@@ -22,7 +22,7 @@ const _toCam = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
 
 export interface ExtrudeArrow {
-  side: 1 | 2;
+  side: number;
   plane: PlaneId | null;
   /** Where the pull starts. Drag distance is measured from here along `normal`. */
   origin: THREE.Vector3;
@@ -347,7 +347,7 @@ export function syncFilletArrow(
 export function syncMultiArrows(
   group: THREE.Group,
   specs: Array<{
-    id: 1 | 2;
+    id: number;
     origin: THREE.Vector3;
     direction: THREE.Vector3;
     normal: THREE.Vector3;
@@ -690,7 +690,7 @@ function flatArrow(
   normal: THREE.Vector3,
   direction: THREE.Vector3,
   travel: number,
-  side: 1 | 2,
+  side: number,
 ): ExtrudeArrow {
   const dir = direction.clone();
   if (dir.lengthSq() < 1e-12) dir.copy(normal);

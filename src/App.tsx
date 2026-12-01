@@ -30,6 +30,8 @@ import { ChamferHud } from './ui/ChamferHud';
 import { ShellHud } from './ui/ShellHud';
 import { SphereHud } from './ui/SphereHud';
 import { CylinderHud } from './ui/CylinderHud';
+import { TorusHud } from './ui/TorusHud';
+import { BoxHud } from './ui/BoxHud';
 import { HoleHud } from './ui/HoleHud';
 import { CombineHud } from './ui/CombineHud';
 import { SplitBodyHud } from './ui/SplitBodyHud';
@@ -400,6 +402,8 @@ export const App: React.FC = () => {
       <ShellHud />
       <SphereHud />
       <CylinderHud />
+      <TorusHud />
+      <BoxHud />
       <HoleHud />
       <CombineHud />
       <SplitBodyHud />

@@ -38,8 +38,10 @@ const TOOL_ALIASES: Record<string, string[]> = {
   offsetPlane: ['offset', 'offset plane', 'plane', 'construction', 'datum', 'construction plane'],
   planeAtAngle: ['angle', 'plane at angle', 'angled plane', 'plane', 'construction', 'datum', 'tilt'],
   midplane: ['midplane', 'mid plane', 'middle plane', 'center plane', 'bisect', 'plane', 'construction', 'datum'],
+  box: ['box', 'cube', 'block', 'rectangular', 'prism', 'primitive', 'shape', 'prebaked', 'solid'],
   sphere: ['sphere', 'ball', 'orb', 'globe', 'primitive', 'shape', 'prebaked', 'solid'],
   cylinder: ['cylinder', 'tube', 'rod', 'peg', 'pin', 'primitive', 'shape', 'prebaked', 'solid'],
+  torus: ['torus', 'donut', 'doughnut', 'ring', 'o-ring', 'primitive', 'shape', 'prebaked', 'solid'],
 };
 
 function sectionColor(section: string, toolId?: string): string {

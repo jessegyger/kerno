@@ -16,6 +16,7 @@ import { formatSketchMm } from '../sketch/snaps';
 import { requestDragFocus } from '../ui/dragInput';
 import './sphere';
 import type { PrimitiveOperation, PrimitivePlane, Vec3 } from './sphere';
+import { holdPrimitivePreview } from './primitivePreviewHold';
 
 // Sphere Cut/Intersect preview runs 100% on the GPU (cutMask.ts + spherePreview.ts)
 // so dragging stays locked at 120 FPS with zero B-Rep boolean calls until Commit.
@@ -546,6 +547,7 @@ export const useSphereStore = create<SphereState>((set, get) => ({
       });
     }
 
+    holdPrimitivePreview('sphere');
     s.close();
     return true;
   },

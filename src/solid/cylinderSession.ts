@@ -16,6 +16,7 @@ import { requestDragFocus } from '../ui/dragInput';
 import type { SphereHoverCenter, SphereHoverPlane } from './sphereSession';
 import './cylinder';
 import type { PrimitiveOperation, PrimitivePlane, Vec3 } from './sphere';
+import { clearHeldPrimitivePreview, holdPrimitivePreview } from './primitivePreviewHold';
 
 export type CylinderStep = 'pick-plane' | 'pick-center' | 'pick-diameter' | 'size';
 
@@ -285,6 +286,7 @@ export const useCylinderStore = create<CylinderState>((set, get) => ({
   error: null,
 
   open: () => {
+    clearHeldPrimitivePreview();
     activateTool('cylinder');
     set({
       active: true,
@@ -610,6 +612,7 @@ export const useCylinderStore = create<CylinderState>((set, get) => ({
       });
     }
 
+    holdPrimitivePreview('cylinder');
     s.close();
     return true;
   },

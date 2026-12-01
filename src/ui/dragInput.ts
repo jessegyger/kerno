@@ -29,6 +29,11 @@ export type DragInputId =
   | 'sphere-diameter'
   | 'cylinder-diameter'
   | 'cylinder-height'
+  | 'torus-diameter'
+  | 'torus-thickness'
+  | 'box-length'
+  | 'box-width'
+  | 'box-height'
   | 'hole-depth'
   | 'hole-diameter'
   | 'chamfer-d1'
@@ -149,6 +154,11 @@ export function grabDragArrow(
     | 'sphere-diameter'
   | 'cylinder-diameter'
   | 'cylinder-height'
+  | 'torus-diameter'
+  | 'torus-thickness'
+  | 'box-length'
+  | 'box-width'
+  | 'box-height'
     | 'hole-depth'
     | 'hole-diameter'
     | 'chamfer-d1'
@@ -204,7 +214,15 @@ export function grabDragArrow(
     requestDragFocus('sphere-diameter');
     return;
   }
-  if (tool === 'cylinder-diameter' || tool === 'cylinder-height') {
+  if (
+    tool === 'cylinder-diameter' ||
+    tool === 'cylinder-height' ||
+    tool === 'torus-diameter' ||
+    tool === 'torus-thickness' ||
+    tool === 'box-length' ||
+    tool === 'box-width' ||
+    tool === 'box-height'
+  ) {
     requestDragFocus(tool);
     return;
   }

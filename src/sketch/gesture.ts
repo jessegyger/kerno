@@ -70,6 +70,8 @@ export interface ToolGestureHost {
   /** The sphere diameter arrow, when Sphere is open. */
   sphereArrows?: ExtrudeArrow[];
   cylinderArrows?: ExtrudeArrow[];
+  torusArrows?: ExtrudeArrow[];
+  boxArrows?: ExtrudeArrow[];
   /** The hole depth arrow, when Hole is open and the hole is not through. */
   holeArrows?: ExtrudeArrow[];
   /** The hole diameter arrow, in the face plane. */

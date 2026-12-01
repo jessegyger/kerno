@@ -70,7 +70,7 @@ function grabArrow(event: ToolPointer, host: ToolGestureHost): boolean {
   }
   const wpp = worldUnitsPerPixel(host.camera, host.viewHeight, Math.max(host.camera.position.distanceTo(arrow.origin), 1));
   drag = {
-    side: arrow.side,
+    side: arrow.side === 2 ? 2 : 1,
     origin: arrow.origin,
     normal: arrow.normal,
     x: event.clientX,

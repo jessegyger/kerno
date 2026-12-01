@@ -1854,6 +1854,138 @@ export class SMLibKernelAdapter {
   }
 
   /**
+   * Create a torus centered at `center` with ring axis `axisDir`, major radius `majorRadius`
+   * (center of ring to center of tube), and minor radius `minorRadius` (tube radius).
+   */
+  public createTorus(
+    featureId: string,
+    center: [number, number, number],
+    axisDir: [number, number, number],
+    majorRadius: number,
+    minorRadius: number,
+  ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    if (!(majorRadius > 0)) throw new Error('Torus major radius must be greater than zero.');
+    if (!(minorRadius > 0)) throw new Error('Torus tube radius must be greater than zero.');
+    if (minorRadius >= majorRadius) {
+      throw new Error('Torus thickness must be smaller than its diameter.');
+    }
+
+    const len = Math.hypot(axisDir[0], axisDir[1], axisDir[2]) || 1;
+    const dir: [number, number, number] = [
+      axisDir[0] / len,
+      axisDir[1] / len,
+      axisDir[2] / len,
+    ];
+
+    let part = this.smlib.Torus(majorRadius, minorRadius);
+    const dot = dir[2];
+    if (dot < 0.999999) {
+      const rotAxis: [number, number, number] =
+        dot < -0.999999 ? [1, 0, 0] : [-dir[1], dir[0], 0];
+      const angle =
+        dot < -0.999999 ? 180 : (Math.acos(Math.max(-1, Math.min(1, dot))) * 180) / Math.PI;
+      part = part.rotate(new this.smlib.Axis([0, 0, 0], rotAxis), angle);
+    }
+    if (center[0] !== 0 || center[1] !== 0 || center[2] !== 0) {
+      part = part.translate(center[0], center[1], center[2]);
+    }
+
+    const faces = [...part.faces()];
+    faces.forEach((face, idx) => {
+      const role = faces.length === 1 ? 'torus' : `torus.${idx}`;
+      part = part.named(makeFaceName(featureId, role), { faces: [face] });
+    });
+
+    return { part, shape: asShape(part), nameTable: indexPart(part) };
+  }
+
+  /**
+   * Create an oriented box centered at `center` with local axes `(xAxis, yAxis, zAxis)`
+   * and full dimensions `(length, width, height)` in mm, stamping its 6 faces stably.
+   */
+  public createOrientedBox(
+    featureId: string,
+    center: [number, number, number],
+    xAxis: [number, number, number],
+    yAxis: [number, number, number],
+    zAxis: [number, number, number],
+    length: number,
+    width: number,
+    height: number,
+  ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    const absL = Math.abs(length);
+    const absW = Math.abs(width);
+    const absH = Math.abs(height);
+    if (!(absL > 0) || !(absW > 0) || !(absH > 0)) {
+      throw new Error('Box dimensions must be greater than zero.');
+    }
+
+    // Orthonormalize right-handed basis (x, y, z)
+    const xLen = Math.hypot(xAxis[0], xAxis[1], xAxis[2]) || 1;
+    const xx = xAxis[0] / xLen, xy = xAxis[1] / xLen, xz = xAxis[2] / xLen;
+    const zLen = Math.hypot(zAxis[0], zAxis[1], zAxis[2]) || 1;
+    const zx = zAxis[0] / zLen, zy = zAxis[1] / zLen, zz = zAxis[2] / zLen;
+    // y = z x x to guarantee det = +1
+    let yx = zy * xz - zz * xy;
+    let yy = zz * xx - zx * xz;
+    let yz = zx * xy - zy * xx;
+    const yLen = Math.hypot(yx, yy, yz);
+    if (yLen > 1e-8) {
+      yx /= yLen; yy /= yLen; yz /= yLen;
+    } else {
+      const yl = Math.hypot(yAxis[0], yAxis[1], yAxis[2]) || 1;
+      yx = yAxis[0] / yl; yy = yAxis[1] / yl; yz = yAxis[2] / yl;
+    }
+
+    let part = this.smlib.Box(absL, absW, absH);
+
+    // Convert 3x3 rotation matrix R = [x | y | z] to axis-angle and rotate the box.
+    const trace = xx + yy + zz;
+    if (trace < 2.999999) {
+      if (trace <= -0.999999) {
+        // 180-degree rotation: pick largest diagonal column + I
+        let ax: [number, number, number];
+        if (xx >= yy && xx >= zz) {
+          ax = [Math.sqrt(Math.max(0, (xx + 1) * 0.5)), xy / (2 * Math.sqrt(Math.max(1e-12, (xx + 1) * 0.5))), xz / (2 * Math.sqrt(Math.max(1e-12, (xx + 1) * 0.5)))];
+        } else if (yy >= zz) {
+          const s = Math.sqrt(Math.max(1e-12, (yy + 1) * 0.5));
+          ax = [yx / (2 * s), s, yz / (2 * s)];
+        } else {
+          const s = Math.sqrt(Math.max(1e-12, (zz + 1) * 0.5));
+          ax = [zx / (2 * s), zy / (2 * s), s];
+        }
+        part = part.rotate(new this.smlib.Axis([0, 0, 0], ax), 180);
+      } else {
+        const angleRad = Math.acos(Math.max(-1, Math.min(1, (trace - 1) * 0.5)));
+        const sinA = 2 * Math.sin(angleRad);
+        if (Math.abs(sinA) > 1e-8) {
+          // Columns of R are x=(xx,xy,xz), y=(yx,yy,yz), z=(zx,zy,zz)
+          // R_21 - R_12 = yz - zy, R_02 - R_20 = zx - xz, R_10 - R_01 = xy - yx
+          const ax: [number, number, number] = [
+            (yz - zy) / sinA,
+            (zx - xz) / sinA,
+            (xy - yx) / sinA,
+          ];
+          part = part.rotate(new this.smlib.Axis([0, 0, 0], ax), (angleRad * 180) / Math.PI);
+        }
+      }
+    }
+
+    if (center[0] !== 0 || center[1] !== 0 || center[2] !== 0) {
+      part = part.translate(center[0], center[1], center[2]);
+    }
+
+    const faces = [...part.faces()];
+    faces.forEach((face, idx) => {
+      part = part.named(makeFaceName(featureId, `box.${idx}`), { faces: [face] });
+    });
+
+    return { part, shape: asShape(part), nameTable: indexPart(part) };
+  }
+
+  /**
    * Hollow a solid. Walls grow inward. No openings leaves a closed hollow.
    * Sharp corners keep a constant wall; if the kernel refuses that, the default corners are used.
    */

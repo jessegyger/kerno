@@ -22,5 +22,7 @@ import '../solid/revolveEval';
 import '../solid/shellEval';
 import '../solid/sphereEval';
 import '../solid/cylinderEval';
+import '../solid/torusEval';
+import '../solid/boxEval';
 import '../solid/splitBodyEval';
 import '../solid/textEval';
