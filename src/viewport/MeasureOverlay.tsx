@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { flushSync } from 'react-dom';
 import * as THREE from 'three';
 import type { MeasureEntity, MeasureOverlayVisual, MeasureResult, Vec3 } from '../measure/measureMath';
 import { useMeasureStore } from '../measure/measureSession';
@@ -158,7 +159,7 @@ export const MeasureOverlayView: React.FC<MeasureOverlayViewProps> = ({
   useEffect(() => {
     if (!camera || !active || externalStamp !== undefined) return;
     let prev = '';
-    const check = () => {
+    const check = (sync: boolean) => {
       const el = containerRef.current;
       const w = el?.clientWidth ?? window.innerWidth;
       const h = el?.clientHeight ?? window.innerHeight;
@@ -167,11 +168,15 @@ export const MeasureOverlayView: React.FC<MeasureOverlayViewProps> = ({
       const next = `${w}x${h}:${m[0].toFixed(4)},${m[1].toFixed(4)},${m[2].toFixed(4)},${m[4].toFixed(4)},${m[5].toFixed(4)},${m[6].toFixed(4)},${m[12].toFixed(3)},${m[13].toFixed(3)},${m[14].toFixed(3)}:${p[0].toFixed(5)},${p[5].toFixed(5)}`;
       if (next !== prev) {
         prev = next;
-        setCamStamp(next);
+        if (sync) {
+          flushSync(() => setCamStamp(next));
+        } else {
+          setCamStamp(next);
+        }
       }
     };
-    check();
-    return subscribeCameraFrame(check);
+    check(false);
+    return subscribeCameraFrame(() => check(true));
   }, [camera, containerRef, active, externalStamp]);
 
   const projected = useMemo(() => {

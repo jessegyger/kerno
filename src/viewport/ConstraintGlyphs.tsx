@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import * as THREE from 'three';
 import { useDocumentStore } from '../core/commands/store';
 import { lengthMm, parameterContext } from '../core/expressions/parameters';
@@ -1420,7 +1421,7 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
   useEffect(() => {
     if (!camera || hidden) return;
     let prev = '';
-    const check = () => {
+    const check = (sync: boolean) => {
       const el = containerRef.current;
       const w = el?.clientWidth ?? window.innerWidth;
       const h = el?.clientHeight ?? window.innerHeight;
@@ -1429,11 +1430,15 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
       const next = `${w}x${h}:${m[0].toFixed(4)},${m[1].toFixed(4)},${m[2].toFixed(4)},${m[4].toFixed(4)},${m[5].toFixed(4)},${m[6].toFixed(4)},${m[12].toFixed(3)},${m[13].toFixed(3)},${m[14].toFixed(3)}:${p[0].toFixed(5)},${p[5].toFixed(5)}`;
       if (next !== prev) {
         prev = next;
-        setCamStamp(next);
+        if (sync) {
+          flushSync(() => setCamStamp(next));
+        } else {
+          setCamStamp(next);
+        }
       }
     };
-    check();
-    return subscribeCameraFrame(check);
+    check(false);
+    return subscribeCameraFrame(() => check(true));
   }, [camera, containerRef, hidden]);
 
   // Visible sketches whose constraints/dimensions should be rendered
@@ -1503,6 +1508,8 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
     return map;
   }, [document, hidden]);
 
+  const paramCtx = useMemo(() => parameterContext(document), [document]);
+
   const { glyphs, dimensions, offsetMarks } = useMemo(() => {
     void camStamp;
     const glyphOut: GlyphPlacement[] = [];
@@ -1521,7 +1528,7 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
     const el = containerRef.current;
     const width = el?.clientWidth || window.innerWidth || 1280;
     const height = el?.clientHeight || window.innerHeight || 800;
-    const ctx = parameterContext(document);
+    const ctx = paramCtx;
 
     for (const { sketch, warning } of visibleSketches) {
       const sketchLoopsUv = loopsBySketch.get(sketch.id) ?? [];
@@ -2743,9 +2750,10 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
             }}
             style={{
               position: 'absolute',
-              left: mark.x,
-              top: mark.y,
-              transform: 'translate(-50%, -50%)',
+              left: 0,
+              top: 0,
+              transform: `translate3d(${mark.x}px, ${mark.y}px, 0) translate(-50%, -50%)`,
+              willChange: 'transform',
               width: 16,
               height: 16,
               padding: 0,
@@ -2824,9 +2832,10 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
             }}
             style={{
               position: 'absolute',
-              left: g.x,
-              top: g.y,
-              transform: 'translate(-50%, -50%)',
+              left: 0,
+              top: 0,
+              transform: `translate3d(${g.x}px, ${g.y}px, 0) translate(-50%, -50%)`,
+              willChange: 'transform',
               width: 20,
               height: 20,
               padding: 0,
@@ -2866,9 +2875,10 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
             data-flashing={flashing ? 'true' : undefined}
             style={{
               position: 'absolute',
-              left: d.x,
-              top: d.y,
-              transform: 'translate(-50%, -50%)',
+              left: 0,
+              top: 0,
+              transform: `translate3d(${d.x}px, ${d.y}px, 0) translate(-50%, -50%)`,
+              willChange: 'transform',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',

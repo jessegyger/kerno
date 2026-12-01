@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
 import * as THREE from 'three';
+import { subscribeCameraFrame } from './camera';
 import type { ChamferSwapBadgeAnchor } from './chamferMesh';
 
 interface Props {
@@ -28,9 +30,8 @@ export const SolidChamferSwapBadges: React.FC<Props> = ({
 
   useEffect(() => {
     if (!active || !camera || badges.length === 0) return;
-    let raf = 0;
     let prev = '';
-    const tick = () => {
+    const check = (sync: boolean) => {
       const el = containerRef.current;
       const w = el?.clientWidth ?? window.innerWidth;
       const h = el?.clientHeight ?? window.innerHeight;
@@ -39,12 +40,15 @@ export const SolidChamferSwapBadges: React.FC<Props> = ({
       const key = `${w}x${h}:${m[0].toFixed(4)},${m[4].toFixed(4)},${m[12].toFixed(3)},${m[13].toFixed(3)},${m[14].toFixed(3)}:${p[0].toFixed(5)}`;
       if (key !== prev) {
         prev = key;
-        setCamTick((t) => t + 1);
+        if (sync) {
+          flushSync(() => setCamTick((t) => t + 1));
+        } else {
+          setCamTick((t) => t + 1);
+        }
       }
-      raf = requestAnimationFrame(tick);
     };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
+    check(false);
+    return subscribeCameraFrame(() => check(true));
   }, [active, camera, containerRef, badges.length]);
 
   if (!active || !camera || badges.length === 0) return null;
@@ -102,9 +106,10 @@ export const SolidChamferSwapBadges: React.FC<Props> = ({
           }}
           style={{
             position: 'absolute',
-            left: b.x,
-            top: b.y,
-            transform: 'translate(-50%, -50%)',
+            left: 0,
+            top: 0,
+            transform: `translate3d(${b.x}px, ${b.y}px, 0) translate(-50%, -50%)`,
+            willChange: 'transform',
             width: 20,
             height: 20,
             padding: 0,
