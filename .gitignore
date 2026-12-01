@@ -33,3 +33,7 @@ fusion/FusionGcadBridge/gcad-bridge.log
 # Fusion add-in test scratch
 fusion/FusionGcadBridge_broken/
 
+# Local LAN dev server config
+.kerno-network.json
+
+

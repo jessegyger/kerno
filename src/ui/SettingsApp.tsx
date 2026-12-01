@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { ArrowLeftRight, Cable, Cloud, Keyboard, LayoutGrid, Palette, RotateCcw, Search, Settings2, Sparkles, X } from 'lucide-react';
+import { ArrowLeftRight, Cable, Cloud, Keyboard, LayoutGrid, Palette, RotateCcw, Search, Settings2, Sparkles, Wifi, X } from 'lucide-react';
 import { CLOUD_SYNC_BUILD_ENABLED, formatBytes } from '../cloud/plans';
 import { useCloudStore } from '../cloud/cloudStore';
 import { ExportDialog, ImportDialog } from './FileDialogs';
@@ -17,6 +17,7 @@ import {
 import { useThemeStore } from './themeStore';
 import { AiSettingsPanel } from './ai/AiSettingsPanel';
 import { FusionBridgeSetupSection } from './FusionBridgeSetupPage';
+import { NetworkSettingsPanel } from './NetworkSettingsPanel';
 import { ToolbarsSettingsPanel } from './ToolbarsSettingsPanel';
 import { KeybindingsSettingsPanel } from './KeybindingsSettingsPanel';
 import {
@@ -64,6 +65,12 @@ const SECTIONS: { id: SettingsSection; label: string; icon: ReactNode; blurb: st
     label: 'Cloud & Sync',
     icon: <Cloud size={15} />,
     blurb: 'Cross-device account sync and storage plan',
+  },
+  {
+    id: 'network',
+    label: 'Network',
+    icon: <Wifi size={15} />,
+    blurb: 'Local LAN broadcast, port, and server restart',
   },
   {
     id: 'ai',
@@ -293,6 +300,7 @@ export function SettingsSectionPane({
         {section === 'keybindings' && <KeybindingsSettingsPanel />}
         {section === 'general' && <GeneralSection />}
         {section === 'account' && <AccountSection onClose={onClose} />}
+        {section === 'network' && <NetworkSettingsPanel />}
         {section === 'ai' && <AiSettingsPanel />}
         {section === 'fusion-bridge' && <FusionBridgeSetupSection />}
       </div>

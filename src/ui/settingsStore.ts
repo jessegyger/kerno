@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { useCloudStore } from '../cloud/cloudStore';
 
-export type SettingsSection = 'general' | 'appearance' | 'toolbars' | 'keybindings' | 'import-export' | 'account' | 'ai' | 'fusion-bridge';
+export type SettingsSection = 'general' | 'appearance' | 'toolbars' | 'keybindings' | 'import-export' | 'account' | 'network' | 'ai' | 'fusion-bridge';
 export type SettingsIoMode = 'import' | 'export';
 /** Isometric is the orthographic view a CAD part is normally read in. */
 export type ProjectionMode = 'isometric' | 'perspective';
