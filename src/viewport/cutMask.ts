@@ -100,6 +100,13 @@ interface CutUniforms {
   uBoxCutY: { value: THREE.Vector3 };
   uBoxCutZ: { value: THREE.Vector3 };
   uBoxCutHalf: { value: THREE.Vector3 };
+  uCoilCutMode: { value: number };
+  uCoilCutOrigin: { value: THREE.Vector3 };
+  uCoilCutX: { value: THREE.Vector3 };
+  uCoilCutY: { value: THREE.Vector3 };
+  uCoilCutAxis: { value: THREE.Vector3 };
+  uCoilCutParams: { value: THREE.Vector4 }; // (majorR, sectionR, pitch, absHeight)
+  uCoilCutEndRadius: { value: number };
 }
 
 let fallback: THREE.DataTexture | null = null;
@@ -154,6 +161,13 @@ const uniforms: CutUniforms = {
   uBoxCutY: existingUniforms?.uBoxCutY ?? { value: new THREE.Vector3(0, 1, 0) },
   uBoxCutZ: existingUniforms?.uBoxCutZ ?? { value: new THREE.Vector3(0, 0, 1) },
   uBoxCutHalf: existingUniforms?.uBoxCutHalf ?? { value: new THREE.Vector3() },
+  uCoilCutMode: existingUniforms?.uCoilCutMode ?? { value: 0 },
+  uCoilCutOrigin: existingUniforms?.uCoilCutOrigin ?? { value: new THREE.Vector3() },
+  uCoilCutX: existingUniforms?.uCoilCutX ?? { value: new THREE.Vector3(1, 0, 0) },
+  uCoilCutY: existingUniforms?.uCoilCutY ?? { value: new THREE.Vector3(0, 1, 0) },
+  uCoilCutAxis: existingUniforms?.uCoilCutAxis ?? { value: new THREE.Vector3(0, 0, 1) },
+  uCoilCutParams: existingUniforms?.uCoilCutParams ?? { value: new THREE.Vector4(0, 0, 1, 0) },
+  uCoilCutEndRadius: existingUniforms?.uCoilCutEndRadius ?? { value: 0 },
 };
 (globalThis as Record<string, unknown>)[GLOBAL_CUT_UNIFORMS_KEY] = uniforms;
 
@@ -336,6 +350,47 @@ export function showBoxCutMask(
   }
 }
 
+export function clearCoilCutMask() {
+  uniforms.uCoilCutMode.value = 0;
+  uniforms.uCoilCutParams.value.set(0, 0, 1, 0);
+  uniforms.uCoilCutEndRadius.value = 0;
+}
+
+export function showCoilCutMask(
+  origin: [number, number, number],
+  xAxis: [number, number, number],
+  yAxis: [number, number, number],
+  normal: [number, number, number],
+  majorRadius: number,
+  sectionRadius: number,
+  height: number,
+  revolutions: number,
+  mode: 'cut' | 'intersect',
+  rimColorHex?: string,
+  endRadius?: number,
+) {
+  const absH = Math.abs(height);
+  if (!(majorRadius > 0) || !(sectionRadius > 0) || !(absH > 0) || !(revolutions > 0)) {
+    clearCoilCutMask();
+    return;
+  }
+  const sign = height >= 0 ? 1 : -1;
+  uniforms.uCoilCutOrigin.value.set(origin[0], origin[1], origin[2]);
+  uniforms.uCoilCutX.value.set(xAxis[0], xAxis[1], xAxis[2]).normalize();
+  uniforms.uCoilCutY.value.set(yAxis[0], yAxis[1], yAxis[2]).normalize();
+  uniforms.uCoilCutAxis.value.set(normal[0] * sign, normal[1] * sign, normal[2] * sign).normalize();
+  const pitch = absH / revolutions;
+  uniforms.uCoilCutParams.value.set(majorRadius, sectionRadius, pitch, absH);
+  uniforms.uCoilCutEndRadius.value =
+    typeof endRadius === 'number' && Number.isFinite(endRadius) && endRadius > 0
+      ? endRadius
+      : majorRadius;
+  uniforms.uCoilCutMode.value = mode === 'cut' ? 1 : 2;
+  if (rimColorHex) {
+    uniforms.uSphereRimColor.value.set(rimColorHex);
+  }
+}
+
 export function injectSphereCutLineMask(shader: {
   uniforms: Record<string, { value: unknown }>;
   vertexShader: string;
@@ -362,6 +417,13 @@ export function injectSphereCutLineMask(shader: {
   shader.uniforms.uBoxCutY = uniforms.uBoxCutY;
   shader.uniforms.uBoxCutZ = uniforms.uBoxCutZ;
   shader.uniforms.uBoxCutHalf = uniforms.uBoxCutHalf;
+  shader.uniforms.uCoilCutMode = uniforms.uCoilCutMode;
+  shader.uniforms.uCoilCutOrigin = uniforms.uCoilCutOrigin;
+  shader.uniforms.uCoilCutX = uniforms.uCoilCutX;
+  shader.uniforms.uCoilCutY = uniforms.uCoilCutY;
+  shader.uniforms.uCoilCutAxis = uniforms.uCoilCutAxis;
+  shader.uniforms.uCoilCutParams = uniforms.uCoilCutParams;
+  shader.uniforms.uCoilCutEndRadius = uniforms.uCoilCutEndRadius;
 
   if (shader.vertexShader.includes('attribute vec3 instanceStart;')) {
     shader.vertexShader =
@@ -402,6 +464,13 @@ export function injectSphereCutLineMask(shader: {
     `uniform vec3 uBoxCutY;\n` +
     `uniform vec3 uBoxCutZ;\n` +
     `uniform vec3 uBoxCutHalf;\n` +
+    `uniform float uCoilCutMode;\n` +
+    `uniform vec3 uCoilCutOrigin;\n` +
+    `uniform vec3 uCoilCutX;\n` +
+    `uniform vec3 uCoilCutY;\n` +
+    `uniform vec3 uCoilCutAxis;\n` +
+    `uniform vec4 uCoilCutParams;\n` +
+    `uniform float uCoilCutEndRadius;\n` +
     `varying vec3 vSphereCutLinePos;\n` +
     shader.fragmentShader.replace(
       '#include <clipping_planes_fragment>',
@@ -445,6 +514,31 @@ export function injectSphereCutLineMask(shader: {
           if (bSdfL < 0.0) discard;
         } else {
           if (bSdfL > 0.0) discard;
+        }
+      }
+      if (uCoilCutMode > 0.5 && uCoilCutParams.y > 0.0) {
+        vec3 kRelL = vSphereCutLinePos - uCoilCutOrigin;
+        float kHL = dot(kRelL, uCoilCutAxis);
+        float kXL = dot(kRelL, uCoilCutX);
+        float kYL = dot(kRelL, uCoilCutY);
+        float kRL = length(vec2(kXL, kYL));
+        float kAngL = atan(kYL, kXL);
+        if (kAngL < 0.0) kAngL += 6.2831853;
+        float kPitchL = uCoilCutParams.z;
+        float kMaxHL = uCoilCutParams.w;
+        float kTurnL = floor((kHL / kPitchL) - (kAngL / 6.2831853) + 0.5);
+        float kBestL = 1e9;
+        for (int ki = -1; ki <= 1; ki++) {
+          float kh = clamp((kTurnL + float(ki) + kAngL / 6.2831853) * kPitchL, 0.0, kMaxHL);
+          float kRadL = mix(uCoilCutParams.x, uCoilCutEndRadius, clamp(kh / max(kMaxHL, 1e-4), 0.0, 1.0));
+          float kd = length(vec2(kRL - kRadL, kHL - kh));
+          if (kd < kBestL) kBestL = kd;
+        }
+        float kSdfL = kBestL - uCoilCutParams.y;
+        if (uCoilCutMode < 1.5) {
+          if (kSdfL < 0.0) discard;
+        } else {
+          if (kSdfL > 0.0) discard;
         }
       }`,
     );
@@ -494,6 +588,13 @@ export function injectCutMask(shader: { uniforms: Record<string, { value: unknow
     `uniform vec3 uBoxCutY;\n` +
     `uniform vec3 uBoxCutZ;\n` +
     `uniform vec3 uBoxCutHalf;\n` +
+    `uniform float uCoilCutMode;\n` +
+    `uniform vec3 uCoilCutOrigin;\n` +
+    `uniform vec3 uCoilCutX;\n` +
+    `uniform vec3 uCoilCutY;\n` +
+    `uniform vec3 uCoilCutAxis;\n` +
+    `uniform vec4 uCoilCutParams;\n` +
+    `uniform float uCoilCutEndRadius;\n` +
     `varying vec3 vCutWorldPos;\n` +
     `varying vec3 vCutWorldNormal;\n` +
     shader.fragmentShader.replace(
@@ -538,6 +639,31 @@ export function injectCutMask(shader: { uniforms: Record<string, { value: unknow
           if (bSdf < 0.0) discard;
         } else {
           if (bSdf > 0.0) discard;
+        }
+      }
+      if (uCoilCutMode > 0.5 && uCoilCutParams.y > 0.0) {
+        vec3 kRel = vCutWorldPos - uCoilCutOrigin;
+        float kH = dot(kRel, uCoilCutAxis);
+        float kX = dot(kRel, uCoilCutX);
+        float kY = dot(kRel, uCoilCutY);
+        float kR = length(vec2(kX, kY));
+        float kAng = atan(kY, kX);
+        if (kAng < 0.0) kAng += 6.2831853;
+        float kPitch = uCoilCutParams.z;
+        float kMaxH = uCoilCutParams.w;
+        float kTurn = floor((kH / kPitch) - (kAng / 6.2831853) + 0.5);
+        float kBest = 1e9;
+        for (int ki = -1; ki <= 1; ki++) {
+          float kh = clamp((kTurn + float(ki) + kAng / 6.2831853) * kPitch, 0.0, kMaxH);
+          float kRad = mix(uCoilCutParams.x, uCoilCutEndRadius, clamp(kh / max(kMaxH, 1e-4), 0.0, 1.0));
+          float kd = length(vec2(kR - kRad, kH - kh));
+          if (kd < kBest) kBest = kd;
+        }
+        float kSdf = kBest - uCoilCutParams.y;
+        if (uCoilCutMode < 1.5) {
+          if (kSdf < 0.0) discard;
+        } else {
+          if (kSdf > 0.0) discard;
         }
       }
       if (uCutActive > 0.5 && uCutDist > 0.0) {
@@ -613,6 +739,32 @@ export function injectCutMask(shader: { uniforms: Record<string, { value: unknow
         if (bRimDelta < bRimWidth) {
           float bRimMix = 1.0 - smoothstep(bRimWidth * 0.45, bRimWidth, bRimDelta);
           gl_FragColor.rgb = mix(gl_FragColor.rgb, uSphereRimColor, bRimMix * 0.9);
+        }
+      }
+      if (uCoilCutMode > 0.5 && uCoilCutParams.y > 0.0) {
+        vec3 kRimRel = vCutWorldPos - uCoilCutOrigin;
+        float kRimH = dot(kRimRel, uCoilCutAxis);
+        float kRimX = dot(kRimRel, uCoilCutX);
+        float kRimY = dot(kRimRel, uCoilCutY);
+        float kRimR = length(vec2(kRimX, kRimY));
+        float kRimAng = atan(kRimY, kRimX);
+        if (kRimAng < 0.0) kRimAng += 6.2831853;
+        float kRimPitch = uCoilCutParams.z;
+        float kRimMaxH = uCoilCutParams.w;
+        float kRimTurn = floor((kRimH / kRimPitch) - (kRimAng / 6.2831853) + 0.5);
+        float kRimBest = 1e9;
+        for (int ki = -1; ki <= 1; ki++) {
+          float kh = clamp((kRimTurn + float(ki) + kRimAng / 6.2831853) * kRimPitch, 0.0, kRimMaxH);
+          float kRimRad = mix(uCoilCutParams.x, uCoilCutEndRadius, clamp(kh / max(kRimMaxH, 1e-4), 0.0, 1.0));
+          float kd = length(vec2(kRimR - kRimRad, kRimH - kh));
+          if (kd < kRimBest) kRimBest = kd;
+        }
+        float kRimSdf = kRimBest - uCoilCutParams.y;
+        float kRimDelta = abs(kRimSdf);
+        float kRimWidth = max(fwidth(kRimSdf) * 1.6, 0.02);
+        if (kRimDelta < kRimWidth) {
+          float kRimMix = 1.0 - smoothstep(kRimWidth * 0.45, kRimWidth, kRimDelta);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, uSphereRimColor, kRimMix * 0.9);
         }
       }
       #include <dithering_fragment>`,

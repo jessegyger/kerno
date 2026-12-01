@@ -60,6 +60,7 @@ export function syncSpherePreview(group: THREE.Group, spec: SpherePreviewSpec | 
   const yAxis = new THREE.Vector3(...spec.plane.y).normalize();
 
   if (spec.mode === 'pick-center') {
+    if (spec.snappedOrigin) return;
     const arm = 4.5;
     const pts = [
       origin.clone().addScaledVector(xAxis, -arm),

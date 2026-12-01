@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useDocumentStore } from '../core/commands/store';
 import { useConstructionPlaneStore } from '../construction/constructionPlaneSession';
-import type { AnglePlaneAxisRef, OffsetPlaneBaseRef } from '../construction/planes';
+import type { AlongPathRef, AnglePlaneAxisRef, OffsetPlaneBaseRef } from '../construction/planes';
 import { autoFocusSelect, bindDraggedInput } from './dragInput';
 import {
   HudActions,
@@ -77,6 +77,9 @@ export function ConstructionPlaneHud() {
   const midplane1 = useConstructionPlaneStore((s) => s.midplane1);
   const midplane2 = useConstructionPlaneStore((s) => s.midplane2);
   const midplanePick = useConstructionPlaneStore((s) => s.midplanePick);
+  const pathRef = useConstructionPlaneStore((s) => s.pathRef);
+  const pathDistance = useConstructionPlaneStore((s) => s.pathDistance);
+  const pathDistanceTyped = useConstructionPlaneStore((s) => s.pathDistanceTyped);
   const showOriginPicker = useConstructionPlaneStore((s) => s.showOriginPicker);
   const error = useConstructionPlaneStore((s) => s.error);
 
@@ -87,6 +90,8 @@ export function ConstructionPlaneHud() {
   const setAngleValue = useConstructionPlaneStore((s) => s.setAngleValue);
   const setMidplaneSide = useConstructionPlaneStore((s) => s.setMidplaneSide);
   const setMidplanePick = useConstructionPlaneStore((s) => s.setMidplanePick);
+  const setPathRef = useConstructionPlaneStore((s) => s.setPathRef);
+  const setPathDistance = useConstructionPlaneStore((s) => s.setPathDistance);
   const commit = useConstructionPlaneStore((s) => s.commit);
   const close = useConstructionPlaneStore((s) => s.close);
 
@@ -94,12 +99,16 @@ export function ConstructionPlaneHud() {
 
   const distRef = useRef<HTMLInputElement>(null);
   const angleRef = useRef<HTMLInputElement>(null);
+  const pathDistRef = useRef<HTMLInputElement>(null);
   const [hot, setHot] = useState(false);
 
   useEffect(() => {
     if (!active) return;
     if (tool === 'offset') {
       return bindDraggedInput('construction-offset-distance', () => distRef.current);
+    }
+    if (tool === 'alongPath') {
+      return bindDraggedInput('construction-path-distance', () => pathDistRef.current);
     }
     return bindDraggedInput('construction-angle-deg', () => angleRef.current);
   }, [active, tool]);
@@ -109,11 +118,14 @@ export function ConstructionPlaneHud() {
     if (tool === 'offset') {
       if (!offsetBase || offsetDistanceTyped) return;
       autoFocusSelect(distRef.current);
+    } else if (tool === 'alongPath') {
+      if (!pathRef || pathDistanceTyped) return;
+      autoFocusSelect(pathDistRef.current);
     } else if (tool === 'angle') {
       if (!angleAxis || angleTyped) return;
       autoFocusSelect(angleRef.current);
     }
-  }, [active, tool, offsetBase, offsetDistance, offsetDistanceTyped, angleAxis, angleValue, angleTyped]);
+  }, [active, tool, offsetBase, offsetDistance, offsetDistanceTyped, angleAxis, angleValue, angleTyped, pathRef, pathDistance, pathDistanceTyped]);
 
   if (!active) return null;
 
@@ -122,7 +134,9 @@ export function ConstructionPlaneHud() {
       ? Boolean(offsetBase)
       : tool === 'midplane'
         ? Boolean(midplane1 && midplane2)
-        : Boolean(angleAxis);
+        : tool === 'alongPath'
+          ? Boolean(pathRef)
+          : Boolean(angleAxis);
 
   const title =
     tool === 'offset'
@@ -133,11 +147,22 @@ export function ConstructionPlaneHud() {
         ? editingId
           ? 'Edit Midplane'
           : 'Midplane'
-        : editingId
-          ? 'Edit Plane at Angle'
-          : 'Plane at Angle';
+        : tool === 'alongPath'
+          ? editingId
+            ? 'Edit Plane Along Path'
+            : 'Plane Along Path'
+          : editingId
+            ? 'Edit Plane at Angle'
+            : 'Plane at Angle';
 
-  const toolId = tool === 'offset' ? 'offsetPlane' : tool === 'midplane' ? 'midplane' : 'planeAtAngle';
+  const toolId =
+    tool === 'offset'
+      ? 'offsetPlane'
+      : tool === 'midplane'
+        ? 'midplane'
+        : tool === 'alongPath'
+          ? 'planeAlongPath'
+          : 'planeAtAngle';
 
   return (
     <ToolHudShell
@@ -163,10 +188,13 @@ export function ConstructionPlaneHud() {
         midplane1={midplane1}
         midplane2={midplane2}
         midplanePick={midplanePick}
+        pathRef={pathRef}
+        pathDistance={pathDistance}
         showOriginPicker={showOriginPicker}
         hot={hot}
         distRef={distRef}
         angleRef={angleRef}
+        pathDistRef={pathDistRef}
         setHot={setHot}
         toggleOriginPicker={toggleOriginPicker}
         setOffsetDistance={setOffsetDistance}
@@ -175,6 +203,8 @@ export function ConstructionPlaneHud() {
         setAngleValue={setAngleValue}
         setMidplaneSide={setMidplaneSide}
         setMidplanePick={setMidplanePick}
+        setPathRef={setPathRef}
+        setPathDistance={setPathDistance}
       />
     </ToolHudShell>
   );
@@ -194,10 +224,13 @@ function ConstructionPlaneHudBody({
   midplane1,
   midplane2,
   midplanePick,
+  pathRef,
+  pathDistance,
   showOriginPicker,
   hot,
   distRef,
   angleRef,
+  pathDistRef,
   setHot,
   toggleOriginPicker,
   setOffsetDistance,
@@ -206,8 +239,10 @@ function ConstructionPlaneHudBody({
   setAngleValue,
   setMidplaneSide,
   setMidplanePick,
+  setPathRef,
+  setPathDistance,
 }: {
-  tool: 'offset' | 'midplane' | 'angle';
+  tool: 'offset' | 'midplane' | 'angle' | 'alongPath';
   editingId: string | null;
   ready: boolean;
   datums: Record<string, { name: string }>;
@@ -220,10 +255,13 @@ function ConstructionPlaneHudBody({
   midplane1: OffsetPlaneBaseRef | null;
   midplane2: OffsetPlaneBaseRef | null;
   midplanePick: 1 | 2;
+  pathRef: AlongPathRef | null;
+  pathDistance: string;
   showOriginPicker: boolean;
   hot: boolean;
   distRef: React.RefObject<HTMLInputElement | null>;
   angleRef: React.RefObject<HTMLInputElement | null>;
+  pathDistRef: React.RefObject<HTMLInputElement | null>;
   setHot: (hot: boolean) => void;
   toggleOriginPicker: () => void;
   setOffsetDistance: (value: string, source: 'type' | 'drag') => void;
@@ -232,6 +270,8 @@ function ConstructionPlaneHudBody({
   setAngleValue: (value: string, source: 'type' | 'drag') => void;
   setMidplaneSide: (slot: 1 | 2, side: OffsetPlaneBaseRef | null) => void;
   setMidplanePick: (slot: 1 | 2) => void;
+  setPathRef: (path: AlongPathRef | null) => void;
+  setPathDistance: (value: string, source: 'type' | 'drag' | 'snap') => void;
 }) {
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
@@ -311,13 +351,79 @@ function ConstructionPlaneHudBody({
               >
                 {tool === 'offset'
                   ? describeOffsetBase(offsetBase, datums)
-                  : describeAngleAxis(angleAxis)}
+                  : tool === 'alongPath'
+                    ? pathRef
+                      ? pathRef.kind === 'edge'
+                        ? 'Solid Edge'
+                        : 'Sketch Path'
+                      : 'Click a sketch curve or solid edge'
+                    : describeAngleAxis(angleAxis)}
               </span>
             </HudStatusPill>
           </div>
-          {originBtn}
+          {tool === 'alongPath' && pathRef ? (
+            <button
+              type="button"
+              onClick={() => setPathRef(null)}
+              style={modeBtn(false)}
+              title="Pick a different path"
+            >
+              Change
+            </button>
+          ) : (
+            originBtn
+          )}
         </HudPair>
       )}
+
+      {tool === 'alongPath' && pathRef ? (
+        <HudField label="Distance" hideLabelInHorizontal>
+          <HudPair>
+            <label style={adaptiveFieldBoxStyle('construction', hot, layout)}>
+              <input
+                ref={pathDistRef}
+                value={pathDistance}
+                placeholder="0.5"
+                aria-label="Proportional distance along path (0 to 1)"
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
+                onFocus={() => setHot(true)}
+                onBlur={() => setHot(false)}
+                onChange={(event) => setPathDistance(event.target.value, 'type')}
+                style={adaptiveInputStyle(layout, 48, pathDistance)}
+              />
+            </label>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setPathDistance('0', 'snap')}
+              style={modeBtn(pathDistance === '0')}
+              title="Start of path (0)"
+            >
+              0
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setPathDistance('0.5', 'snap')}
+              style={modeBtn(pathDistance === '0.5')}
+              title="Midpoint of path (0.5)"
+            >
+              0.5
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setPathDistance('1', 'snap')}
+              style={modeBtn(pathDistance === '1')}
+              title="End of path (1)"
+            >
+              1
+            </button>
+          </HudPair>
+        </HudField>
+      ) : null}
 
       {tool === 'offset' && offsetBase ? (
         <HudField label="Distance" hideLabelInHorizontal>

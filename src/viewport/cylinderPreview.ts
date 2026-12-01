@@ -74,6 +74,7 @@ export function syncCylinderPreview(group: THREE.Group, spec: CylinderPreviewSpe
   const normal = new THREE.Vector3(...spec.plane.normal).normalize();
 
   if (spec.mode === 'pick-center') {
+    if (spec.snappedOrigin) return;
     const arm = 4.5;
     const pts = [
       origin.clone().addScaledVector(xAxis, -arm),

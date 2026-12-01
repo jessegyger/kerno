@@ -1985,6 +1985,553 @@ export class SMLibKernelAdapter {
     return { part, shape: asShape(part), nameTable: indexPart(part) };
   }
 
+  public createCoil(
+    featureId: string,
+    baseCenter: [number, number, number],
+    axisDir: [number, number, number],
+    radius: number,
+    height: number,
+    revolutions: number,
+    sectionSize: number,
+    section: 'circular' | 'square' | 'triangular' = 'circular',
+    angleDeg = 0,
+  ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    const absH = Math.abs(height);
+    if (!(radius > 0)) throw new Error('Coil radius must be greater than zero.');
+    if (!(absH > 0)) throw new Error('Coil height must be non-zero.');
+    if (!(revolutions > 0)) throw new Error('Coil revolutions must be greater than zero.');
+    if (!(sectionSize > 0)) throw new Error('Coil section size must be greater than zero.');
+
+    const pitch = absH / revolutions;
+    if (sectionSize >= pitch * 0.98) {
+      throw new Error('Coil section size must be smaller than the pitch (height / revolutions) so turns do not self-intersect.');
+    }
+    if (sectionSize * 0.5 >= radius * 0.98) {
+      throw new Error('Coil section size must be smaller than the coil diameter.');
+    }
+
+    const clampedAngle = Math.max(-60, Math.min(60, Number.isFinite(angleDeg) ? angleDeg : 0));
+    const endRadius = Math.max(
+      sectionSize * 0.55 + 0.1,
+      radius + absH * Math.tan((clampedAngle * Math.PI) / 180),
+    );
+    const helix =
+      Math.abs(clampedAngle) > 1e-4
+        ? this.smlib.Helix(pitch, absH, radius, { endRadius })
+        : this.smlib.Helix(pitch, absH, radius);
+    const profile =
+      section === 'square'
+        ? this.smlib.Rectangle(sectionSize, sectionSize)
+        : section === 'triangular'
+          ? this.smlib.RegularPolygon(sectionSize * 0.57735, 3)
+          : this.smlib.Circle(sectionSize * 0.5);
+
+    let part = this.smlib.sweep(profile, helix);
+
+    const len = Math.hypot(axisDir[0], axisDir[1], axisDir[2]) || 1;
+    const sign = height >= 0 ? 1 : -1;
+    const dir: [number, number, number] = [
+      (axisDir[0] / len) * sign,
+      (axisDir[1] / len) * sign,
+      (axisDir[2] / len) * sign,
+    ];
+    const dot = dir[2];
+    if (dot < 0.999999) {
+      const rotAxis: [number, number, number] =
+        dot < -0.999999 ? [1, 0, 0] : [-dir[1], dir[0], 0];
+      const angle =
+        dot < -0.999999 ? 180 : (Math.acos(Math.max(-1, Math.min(1, dot))) * 180) / Math.PI;
+      part = part.rotate(new this.smlib.Axis([0, 0, 0], rotAxis), angle);
+    }
+    if (baseCenter[0] !== 0 || baseCenter[1] !== 0 || baseCenter[2] !== 0) {
+      part = part.translate(baseCenter[0], baseCenter[1], baseCenter[2]);
+    }
+
+    const faces = [...part.faces()];
+    faces.forEach((face, idx) => {
+      part = part.named(makeFaceName(featureId, `coil.${idx}`), { faces: [face] });
+    });
+
+    return { part, shape: asShape(part), nameTable: indexPart(part) };
+  }
+
+  public createPipe(
+    featureId: string,
+    pathSegments: (
+      | { kind: 'line'; a: [number, number, number]; b: [number, number, number] }
+      | { kind: 'arc'; a: [number, number, number]; mid: [number, number, number]; b: [number, number, number] }
+      | { kind: 'circle'; center: [number, number, number]; normal: [number, number, number]; radius: number }
+      | { kind: 'spline'; points: [number, number, number][]; closed?: boolean }
+      | { kind: 'polyline'; points: [number, number, number][]; closed?: boolean }
+    )[],
+    sectionSize: number,
+    section: 'circular' | 'square' | 'triangular' = 'circular',
+    hollow = false,
+    wallThickness = 0,
+    lengthLimit?: number,
+    startOffset = 0,
+  ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    if (!(sectionSize > 0)) throw new Error('Pipe section size must be greater than zero.');
+    if (pathSegments.length === 0) throw new Error('Pipe requires a path.');
+
+    const makeProfile = (size: number) =>
+      section === 'square'
+        ? this.smlib!.Rectangle(size, size)
+        : section === 'triangular'
+          ? this.smlib!.RegularPolygon(size * 0.57735, 3)
+          : this.smlib!.Circle(size * 0.5);
+
+    const edges: ReturnType<NonNullable<typeof this.smlib>['Line']>[] = [];
+    let wireOverride: ReturnType<NonNullable<typeof this.smlib>['Polyline']> | null = null;
+    let remaining =
+      typeof lengthLimit === 'number' && Number.isFinite(lengthLimit) && lengthLimit > 0
+        ? lengthLimit
+        : Infinity;
+
+    const dist3 = (a: [number, number, number], b: [number, number, number]) =>
+      Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    const lerp3 = (a: [number, number, number], b: [number, number, number], t: number): [number, number, number] => [
+      a[0] + (b[0] - a[0]) * t,
+      a[1] + (b[1] - a[1]) * t,
+      a[2] + (b[2] - a[2]) * t,
+    ];
+    const trimPts = (pts: [number, number, number][], closed: boolean, maxL: number) => {
+      const out: [number, number, number][] = [pts[0]];
+      let acc = 0;
+      const count = closed ? pts.length : pts.length - 1;
+      for (let i = 0; i < count; i += 1) {
+        const a = pts[i];
+        const b = pts[(i + 1) % pts.length];
+        const d = dist3(a, b);
+        if (d < 1e-6) continue;
+        if (acc + d >= maxL) {
+          const t = Math.max(0, Math.min(1, (maxL - acc) / d));
+          if (t > 1e-4) out.push(lerp3(a, b, t));
+          return { points: out, consumed: maxL, trimmed: true };
+        }
+        acc += d;
+        out.push(b);
+      }
+      return { points: out, consumed: acc, trimmed: false };
+    };
+
+    // Handle startOffset: < 0 extends backward along start tangent; > 0 trims from the start
+    let workingSegments = pathSegments.slice();
+    if (Number.isFinite(startOffset) && startOffset < -0.01 && workingSegments.length > 0) {
+      const extra = -startOffset;
+      const first = workingSegments[0];
+      if (first.kind === 'line') {
+        const len = dist3(first.a, first.b);
+        if (len > 1e-6) {
+          const extStart: [number, number, number] = [
+            first.a[0] - ((first.b[0] - first.a[0]) / len) * extra,
+            first.a[1] - ((first.b[1] - first.a[1]) / len) * extra,
+            first.a[2] - ((first.b[2] - first.a[2]) / len) * extra,
+          ];
+          workingSegments[0] = { kind: 'line', a: extStart, b: first.b };
+        }
+      } else if ((first.kind === 'spline' || first.kind === 'polyline') && !first.closed && first.points.length >= 2) {
+        const a = first.points[0];
+        const b = first.points[1];
+        const len = dist3(a, b);
+        if (len > 1e-6) {
+          const extStart: [number, number, number] = [
+            a[0] - ((b[0] - a[0]) / len) * extra,
+            a[1] - ((b[1] - a[1]) / len) * extra,
+            a[2] - ((b[2] - a[2]) / len) * extra,
+          ];
+          workingSegments.unshift({ kind: 'line', a: extStart, b: a });
+        }
+      }
+      if (Number.isFinite(remaining)) remaining += extra;
+    } else if (Number.isFinite(startOffset) && startOffset > 0.01 && workingSegments.length > 0) {
+      let skip = startOffset;
+      const trimmedFront: typeof workingSegments = [];
+      for (const seg of workingSegments) {
+        if (skip <= 1e-4) {
+          trimmedFront.push(seg);
+          continue;
+        }
+        if (seg.kind === 'line') {
+          const len = dist3(seg.a, seg.b);
+          if (skip >= len - 1e-4) {
+            skip -= len;
+          } else {
+            trimmedFront.push({ kind: 'line', a: lerp3(seg.a, seg.b, skip / len), b: seg.b });
+            skip = 0;
+          }
+        } else if (seg.kind === 'spline' || seg.kind === 'polyline') {
+          const pts = seg.points;
+          let acc = 0;
+          let cutIdx = -1;
+          let cutPt: [number, number, number] | null = null;
+          for (let i = 0; i < pts.length - 1; i += 1) {
+            const d = dist3(pts[i], pts[i + 1]);
+            if (acc + d > skip + 1e-4) {
+              cutIdx = i;
+              cutPt = lerp3(pts[i], pts[i + 1], (skip - acc) / d);
+              break;
+            }
+            acc += d;
+          }
+          if (cutIdx >= 0 && cutPt) {
+            trimmedFront.push({ ...seg, points: [cutPt, ...pts.slice(cutIdx + 1)], closed: false });
+            skip = 0;
+          } else {
+            skip -= acc;
+          }
+        } else {
+          trimmedFront.push(seg);
+          skip = 0;
+        }
+      }
+      if (trimmedFront.length > 0) workingSegments = trimmedFront;
+      if (Number.isFinite(remaining)) remaining = Math.max(0.5, remaining - startOffset);
+    }
+
+    for (const seg of workingSegments) {
+      if (remaining <= 1e-4) break;
+      if (seg.kind === 'line') {
+        const len = dist3(seg.a, seg.b);
+        if (len < 1e-6) continue;
+        if (remaining < len - 1e-4) {
+          edges.push(this.smlib.Line(seg.a, lerp3(seg.a, seg.b, remaining / len)));
+          remaining = 0;
+        } else {
+          edges.push(this.smlib.Line(seg.a, seg.b));
+          remaining -= len;
+        }
+      } else if (seg.kind === 'arc') {
+        const edge = this.smlib.ThreePointArc(seg.a, seg.mid, seg.b);
+        const arcLen = Number(edge.length) || dist3(seg.a, seg.b);
+        if (remaining < arcLen - 1e-4 && arcLen > 1e-4) {
+          const frac = Math.max(0.01, Math.min(0.999, remaining / arcLen));
+          const pMid = edge.pointAt(frac * 0.5);
+          const pEnd = edge.pointAt(frac);
+          edges.push(this.smlib.ThreePointArc(seg.a, [pMid.x, pMid.y, pMid.z], [pEnd.x, pEnd.y, pEnd.z]));
+          remaining = 0;
+        } else {
+          edges.push(edge);
+          remaining -= arcLen;
+        }
+      } else if (seg.kind === 'circle') {
+        const plane = new this.smlib.Plane(seg.center, seg.normal);
+        const circ = 2 * Math.PI * seg.radius;
+        if (remaining < circ - 1e-4 && circ > 1e-4) {
+          const deg = Math.max(1, Math.min(359.5, (remaining / circ) * 360));
+          edges.push(this.smlib.CenterArc([0, 0], seg.radius, 0, deg, plane));
+          remaining = 0;
+        } else {
+          edges.push(this.smlib.CenterArc([0, 0], seg.radius, 0, 360, plane));
+          remaining -= circ;
+        }
+      } else if (seg.kind === 'spline') {
+        if (seg.points.length >= 2) {
+          if (Number.isFinite(remaining)) {
+            const tr = trimPts(seg.points, Boolean(seg.closed), remaining);
+            if (tr.points.length >= 2) {
+              edges.push(
+                tr.points.length === 2
+                  ? this.smlib.Line(tr.points[0], tr.points[1])
+                  : this.smlib.Spline(...tr.points, { closed: tr.trimmed ? false : Boolean(seg.closed) }),
+              );
+            }
+            remaining = tr.trimmed ? 0 : remaining - tr.consumed;
+          } else {
+            edges.push(
+              seg.points.length === 2
+                ? this.smlib.Line(seg.points[0], seg.points[1])
+                : this.smlib.Spline(...seg.points, { closed: Boolean(seg.closed) }),
+            );
+          }
+        }
+      } else if (seg.kind === 'polyline') {
+        if (seg.points.length >= 2) {
+          const tr = Number.isFinite(remaining)
+            ? trimPts(seg.points, Boolean(seg.closed), remaining)
+            : { points: seg.points, consumed: 0, trimmed: false };
+          const pts = tr.points;
+          if (pts.length === 2) {
+            edges.push(this.smlib.Line(pts[0], pts[1]));
+          } else if (pts.length > 2 && pathSegments.length === 1) {
+            wireOverride = this.smlib.Polyline(...pts, { close: tr.trimmed ? false : Boolean(seg.closed) });
+          } else {
+            for (let i = 1; i < pts.length; i += 1) {
+              edges.push(this.smlib.Line(pts[i - 1], pts[i]));
+            }
+          }
+          if (Number.isFinite(remaining)) {
+            remaining = tr.trimmed ? 0 : remaining - tr.consumed;
+          }
+        }
+      }
+    }
+
+    // If an explicit length exceeds an open path, extend smoothly along the end tangent
+    if (Number.isFinite(remaining) && remaining > 0.01 && pathSegments.length > 0) {
+      const last = pathSegments[pathSegments.length - 1];
+      if (last.kind === 'line') {
+        const len = dist3(last.a, last.b);
+        if (len > 1e-6) {
+          const ext: [number, number, number] = [
+            last.b[0] + ((last.b[0] - last.a[0]) / len) * remaining,
+            last.b[1] + ((last.b[1] - last.a[1]) / len) * remaining,
+            last.b[2] + ((last.b[2] - last.a[2]) / len) * remaining,
+          ];
+          if (edges.length > 0 && pathSegments.length === 1) {
+            edges[0] = this.smlib.Line(last.a, ext);
+          } else {
+            edges.push(this.smlib.Line(last.b, ext));
+          }
+        }
+      } else if ((last.kind === 'spline' || last.kind === 'polyline') && !last.closed && last.points.length >= 2) {
+        const a = last.points[last.points.length - 2];
+        const b = last.points[last.points.length - 1];
+        const len = dist3(a, b);
+        if (len > 1e-6) {
+          const ext: [number, number, number] = [
+            b[0] + ((b[0] - a[0]) / len) * remaining,
+            b[1] + ((b[1] - a[1]) / len) * remaining,
+            b[2] + ((b[2] - a[2]) / len) * remaining,
+          ];
+          if (wireOverride) {
+            wireOverride = this.smlib.Polyline(...last.points, ext, { close: false });
+          } else {
+            edges.push(this.smlib.Line(b, ext));
+          }
+        }
+      }
+    }
+
+    const pathObj = wireOverride ?? (edges.length === 1 ? edges[0] : new this.smlib.Wire(edges));
+    if (!pathObj) throw new Error('Pipe path has no valid geometry.');
+
+    const isHollow = hollow && wallThickness > 0 && wallThickness * 2 < sectionSize * 0.96;
+    const outerProfile = makeProfile(sectionSize);
+    let part: SmlibPart;
+    if (isHollow) {
+      const innerSize = sectionSize - wallThickness * 2;
+      const innerProfile = makeProfile(innerSize);
+      try {
+        const annular = outerProfile.cut(innerProfile);
+        part = this.smlib.sweep(annular, pathObj);
+      } catch {
+        const outerPart = this.smlib.sweep(outerProfile, pathObj);
+        const innerPart = this.smlib.sweep(innerProfile, pathObj);
+        part = outerPart.cut(innerPart);
+      }
+    } else {
+      part = this.smlib.sweep(outerProfile, pathObj);
+    }
+
+    const faces = [...part.faces()];
+    faces.forEach((face, idx) => {
+      part = part.named(makeFaceName(featureId, `pipe.${idx}`), { faces: [face] });
+    });
+
+    return { part, shape: asShape(part), nameTable: indexPart(part) };
+  }
+
+  public createSweep(
+    featureId: string,
+    profileUv: [number, number][],
+    profileHoles: [number, number][][],
+    pathSegments: (
+      | { kind: 'line'; a: [number, number, number]; b: [number, number, number] }
+      | { kind: 'arc'; a: [number, number, number]; mid: [number, number, number]; b: [number, number, number] }
+      | { kind: 'circle'; center: [number, number, number]; normal: [number, number, number]; radius: number }
+      | { kind: 'spline'; points: [number, number, number][]; closed?: boolean }
+      | { kind: 'polyline'; points: [number, number, number][]; closed?: boolean }
+    )[],
+    distanceRatio = 1,
+    twistDeg = 0,
+    taperDeg = 0,
+  ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    if (profileUv.length < 3) throw new Error('Sweep requires a closed profile.');
+    if (pathSegments.length === 0) throw new Error('Sweep requires a path.');
+
+    const ratio = Math.max(0.01, Math.min(1, Number.isFinite(distanceRatio) ? distanceRatio : 1));
+    const dist3 = (a: [number, number, number], b: [number, number, number]) =>
+      Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    const lerp3 = (a: [number, number, number], b: [number, number, number], t: number): [number, number, number] => [
+      a[0] + (b[0] - a[0]) * t,
+      a[1] + (b[1] - a[1]) * t,
+      a[2] + (b[2] - a[2]) * t,
+    ];
+
+    // Measure total path length if ratio < 1
+    let totalLen = 0;
+    if (ratio < 0.999) {
+      for (const seg of pathSegments) {
+        if (seg.kind === 'line') totalLen += dist3(seg.a, seg.b);
+        else if (seg.kind === 'arc') totalLen += Number(this.smlib.ThreePointArc(seg.a, seg.mid, seg.b).length) || dist3(seg.a, seg.b);
+        else if (seg.kind === 'circle') totalLen += 2 * Math.PI * seg.radius;
+        else {
+          const cnt = seg.closed ? seg.points.length : seg.points.length - 1;
+          for (let i = 0; i < cnt; i += 1) {
+            totalLen += dist3(seg.points[i], seg.points[(i + 1) % seg.points.length]);
+          }
+        }
+      }
+    }
+    let remaining = ratio < 0.999 && totalLen > 1e-4 ? ratio * totalLen : Infinity;
+
+    const edges: ReturnType<NonNullable<typeof this.smlib>['Line']>[] = [];
+    let wireOverride: ReturnType<NonNullable<typeof this.smlib>['Polyline']> | null = null;
+
+    for (const seg of pathSegments) {
+      if (remaining <= 1e-4) break;
+      if (seg.kind === 'line') {
+        const len = dist3(seg.a, seg.b);
+        if (len < 1e-6) continue;
+        if (remaining < len - 1e-4) {
+          edges.push(this.smlib.Line(seg.a, lerp3(seg.a, seg.b, remaining / len)));
+          remaining = 0;
+        } else {
+          edges.push(this.smlib.Line(seg.a, seg.b));
+          remaining -= len;
+        }
+      } else if (seg.kind === 'arc') {
+        const edge = this.smlib.ThreePointArc(seg.a, seg.mid, seg.b);
+        const arcLen = Number(edge.length) || dist3(seg.a, seg.b);
+        if (remaining < arcLen - 1e-4 && arcLen > 1e-4) {
+          const frac = Math.max(0.01, Math.min(0.999, remaining / arcLen));
+          const pMid = edge.pointAt(frac * 0.5);
+          const pEnd = edge.pointAt(frac);
+          edges.push(this.smlib.ThreePointArc(seg.a, [pMid.x, pMid.y, pMid.z], [pEnd.x, pEnd.y, pEnd.z]));
+          remaining = 0;
+        } else {
+          edges.push(edge);
+          remaining -= arcLen;
+        }
+      } else if (seg.kind === 'circle') {
+        const plane = new this.smlib.Plane(seg.center, seg.normal);
+        const circ = 2 * Math.PI * seg.radius;
+        if (remaining < circ - 1e-4 && circ > 1e-4) {
+          const deg = Math.max(1, Math.min(359.5, (remaining / circ) * 360));
+          edges.push(this.smlib.CenterArc([0, 0], seg.radius, 0, deg, plane));
+          remaining = 0;
+        } else {
+          edges.push(this.smlib.CenterArc([0, 0], seg.radius, 0, 360, plane));
+          remaining -= circ;
+        }
+      } else if (seg.kind === 'spline') {
+        if (seg.points.length >= 2) {
+          const pts = seg.points;
+          if (Number.isFinite(remaining)) {
+            const out: [number, number, number][] = [pts[0]];
+            let acc = 0;
+            const cnt = seg.closed ? pts.length : pts.length - 1;
+            let trimmed = false;
+            for (let i = 0; i < cnt; i += 1) {
+              const a = pts[i];
+              const b = pts[(i + 1) % pts.length];
+              const d = dist3(a, b);
+              if (d < 1e-6) continue;
+              if (acc + d >= remaining) {
+                const t = Math.max(0, Math.min(1, (remaining - acc) / d));
+                if (t > 1e-4) out.push(lerp3(a, b, t));
+                trimmed = true;
+                break;
+              }
+              acc += d;
+              out.push(b);
+            }
+            if (out.length >= 2) {
+              edges.push(
+                out.length === 2
+                  ? this.smlib.Line(out[0], out[1])
+                  : this.smlib.Spline(...out, { closed: trimmed ? false : Boolean(seg.closed) }),
+              );
+            }
+            remaining = trimmed ? 0 : remaining - acc;
+          } else {
+            edges.push(
+              pts.length === 2
+                ? this.smlib.Line(pts[0], pts[1])
+                : this.smlib.Spline(...pts, { closed: Boolean(seg.closed) }),
+            );
+          }
+        }
+      } else if (seg.kind === 'polyline') {
+        if (seg.points.length >= 2) {
+          if (seg.points.length === 2) {
+            edges.push(this.smlib.Line(seg.points[0], seg.points[1]));
+          } else if (pathSegments.length === 1) {
+            wireOverride = this.smlib.Polyline(...seg.points, { close: Boolean(seg.closed) });
+          } else {
+            for (let i = 1; i < seg.points.length; i += 1) {
+              edges.push(this.smlib.Line(seg.points[i - 1], seg.points[i]));
+            }
+          }
+        }
+      }
+    }
+
+    const pathObj = wireOverride ?? (edges.length === 1 ? edges[0] : new this.smlib.Wire(edges));
+    if (!pathObj) throw new Error('Sweep path has no valid geometry.');
+
+    // Center profile on its bounding-box center so off-origin sketches sweep cleanly along the path
+    let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+    for (const [u, v] of profileUv) {
+      if (u < minU) minU = u;
+      if (u > maxU) maxU = u;
+      if (v < minV) minV = v;
+      if (v > maxV) maxV = v;
+    }
+    const cu = Number.isFinite(minU) ? (minU + maxU) * 0.5 : 0;
+    const cv = Number.isFinite(minV) ? (minV + maxV) * 0.5 : 0;
+    const centeredUv: [number, number][] = profileUv.map(([u, v]) => [u - cu, v - cv]);
+    const centeredHoles: [number, number][][] = profileHoles.map((hole) =>
+      hole.map(([u, v]) => [u - cu, v - cv]),
+    );
+
+    const profileSketch = buildRegionWithHoles(this.smlib, this.smlib.Plane.XY, centeredUv, centeredHoles);
+    const twist = Number.isFinite(twistDeg) ? twistDeg : 0;
+    const taper = Number.isFinite(taperDeg) ? Math.max(-60, Math.min(60, taperDeg)) : 0;
+    const profR = Math.max(0.5, Math.max(maxU - minU, maxV - minV) * 0.5);
+    const sweptLen = Number((pathObj as { length?: number }).length) || totalLen || 10;
+    const endScale =
+      Math.abs(taper) > 1e-4
+        ? Math.max(0.05, 1 + (sweptLen * Math.tan((taper * Math.PI) / 180)) / profR)
+        : 1;
+    const sweepOpts: { twist?: number; scale?: [number, number] } = {};
+    if (Math.abs(twist) > 1e-4) sweepOpts.twist = twist;
+    if (Math.abs(endScale - 1) > 1e-4) sweepOpts.scale = [1, endScale];
+    const hasOpts = Object.keys(sweepOpts).length > 0;
+
+    let part: SmlibPart;
+    try {
+      part = this.smlib.sweep(profileSketch, pathObj, hasOpts ? sweepOpts : undefined);
+    } catch (primaryErr) {
+      // On tight curved splines where SMLib's strict analytical sweep rejects curvature,
+      // fall back to Z-up frame and then the multi-station skinning sweep (0.01° twist).
+      if (Math.abs(twist) <= 1e-4) {
+        try {
+          part = this.smlib.sweep(profileSketch, pathObj, { ...sweepOpts, up: [0, 0, 1] });
+        } catch {
+          try {
+            part = this.smlib.sweep(profileSketch, pathObj, { ...sweepOpts, twist: 0.01 });
+          } catch {
+            throw primaryErr;
+          }
+        }
+      } else {
+        throw primaryErr;
+      }
+    }
+
+    const faces = [...part.faces()];
+    faces.forEach((face, idx) => {
+      part = part.named(makeFaceName(featureId, `sweep.${idx}`), { faces: [face] });
+    });
+
+    return { part, shape: asShape(part), nameTable: indexPart(part) };
+  }
+
   /**
    * Hollow a solid. Walls grow inward. No openings leaves a closed hollow.
    * Sharp corners keep a constant wall; if the kernel refuses that, the default corners are used.

@@ -10,6 +10,7 @@ import { worldUnitsPerPixel } from '../viewport/planes';
 import { arrowUnderPointer, dragDistance, faceFromHit, solidFaceUserData } from '../viewport/pointerMath';
 import { intersectUnclipped } from '../viewport/sectionMesh';
 import type { PrimitivePlane, Vec3 } from './sphere';
+import { snapPrimitivePointOnPlane } from './primitiveSnap';
 import { parseSphereDiameterMm, useSphereStore } from './sphereSession';
 
 interface SphereRadiusDrag {
@@ -211,35 +212,11 @@ export function rayPointOnPlane(
 ): { point: Vec3; uv: [number, number]; snappedOrigin: boolean } | null {
   const origin = new THREE.Vector3(...plane.origin);
   const normal = new THREE.Vector3(...plane.normal).normalize();
-  const xAxis = new THREE.Vector3(...plane.x).normalize();
-  const yAxis = new THREE.Vector3(...plane.y).normalize();
   const mathPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, origin);
   const hit = new THREE.Vector3();
   if (!host.raycaster.ray.intersectPlane(mathPlane, hit)) return null;
 
-  const delta = hit.clone().sub(origin);
-  let u = delta.dot(xAxis);
-  let v = delta.dot(yAxis);
-
-  // Snap to plane origin within ~12 screen pixels.
-  const distToCam = Math.max(host.camera.position.distanceTo(origin), 1);
-  const snapTol = worldUnitsPerPixel(host.camera, host.viewHeight, distToCam) * 12;
-  let snappedOrigin = false;
-  if (Math.hypot(u, v) <= snapTol) {
-    u = 0;
-    v = 0;
-    snappedOrigin = true;
-  } else {
-    u = Math.round(u * 100) / 100;
-    v = Math.round(v * 100) / 100;
-  }
-
-  const world = origin.clone().addScaledVector(xAxis, u).addScaledVector(yAxis, v);
-  return {
-    point: [world.x, world.y, world.z],
-    uv: [u, v],
-    snappedOrigin,
-  };
+  return snapPrimitivePointOnPlane(hit, plane, host.camera, host.viewHeight);
 }
 
 export const sphereGesture: ToolGesture = {

@@ -96,6 +96,18 @@ export type AnglePlaneRefPlane =
       faceRef?: TopoRef;
     };
 
+export interface AlongPathRef {
+  kind: 'sketch' | 'edge' | 'custom';
+  sketchId?: string;
+  itemIds?: string[];
+  bodyId?: string;
+  edgeName?: string;
+  edgeNames?: string[];
+  edgeRef?: TopoRef;
+  points: Vec3[];
+  closed?: boolean;
+}
+
 export interface PlaneFrame {
   origin: Vec3;
   x: Vec3;
@@ -106,7 +118,11 @@ export interface PlaneFrame {
 export interface ResolvedConstructionPlane extends PlaneFrame {
   id: string;
   name: string;
-  type: 'construction.offsetPlane' | 'construction.anglePlane' | 'construction.midplane';
+  type:
+    | 'construction.offsetPlane'
+    | 'construction.anglePlane'
+    | 'construction.midplane'
+    | 'construction.planeAlongPath';
   feature: FeatureNode;
   visible: boolean;
   bounds?: ConstructionPlaneBounds;
@@ -128,8 +144,53 @@ export function isConstructionPlaneType(type: string): boolean {
   return (
     type === 'construction.offsetPlane' ||
     type === 'construction.anglePlane' ||
-    type === 'construction.midplane'
+    type === 'construction.midplane' ||
+    type === 'construction.planeAlongPath'
   );
+}
+
+export function computePlaneAlongPathFrame(
+  points: Vec3[],
+  closed: boolean,
+  ratio: number,
+): PlaneFrame {
+  if (points.length < 2) {
+    return { origin: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], normal: [0, 0, 1] };
+  }
+  const tClamped = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 0.5));
+  const segCount = closed ? points.length : points.length - 1;
+  let total = 0;
+  for (let i = 0; i < segCount; i += 1) {
+    const a = points[i];
+    const b = points[(i + 1) % points.length];
+    total += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+  }
+  const target = tClamped * total;
+  let acc = 0;
+  let origin: Vec3 = [...points[0]];
+  let tangent: Vec3 = normalize3(sub3(points[1], points[0]));
+
+  for (let i = 0; i < segCount; i += 1) {
+    const a = points[i];
+    const b = points[(i + 1) % points.length];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    if (len < 1e-6) continue;
+    const dir = normalize3(sub3(b, a));
+    if (acc + len >= target || i === segCount - 1) {
+      const localT = Math.max(0, Math.min(1, (target - acc) / len));
+      origin = [
+        a[0] + (b[0] - a[0]) * localT,
+        a[1] + (b[1] - a[1]) * localT,
+        a[2] + (b[2] - a[2]) * localT,
+      ];
+      tangent = dir;
+      break;
+    }
+    acc += len;
+  }
+
+  const ortho = orthonormalFrameFromNormal(tangent);
+  return { origin, x: ortho.x, y: ortho.y, normal: ortho.normal };
 }
 
 export function normalize3(v: Vec3): Vec3 {
@@ -469,6 +530,13 @@ export function evaluateConstructionFeatureFrame(
     if (!f1 || !f2) return null;
     return computeMidplaneFrame(f1.origin, f1.normal, f2.origin, f2.normal);
   }
+  if (feature.type === 'construction.planeAlongPath') {
+    const path = feature.params.path as AlongPathRef | undefined;
+    if (!path || !Array.isArray(path.points) || path.points.length < 2) return null;
+    const rawDist = Number(feature.params.distance ?? 0.5);
+    const ratio = Number.isFinite(rawDist) ? Math.max(0, Math.min(1, rawDist)) : 0.5;
+    return computePlaneAlongPathFrame(path.points, Boolean(path.closed), ratio);
+  }
   return null;
 }
 
@@ -490,7 +558,8 @@ export function resolveDocumentConstructionPlanes(
     if (
       feature.type !== 'construction.offsetPlane' &&
       feature.type !== 'construction.anglePlane' &&
-      feature.type !== 'construction.midplane'
+      feature.type !== 'construction.midplane' &&
+      feature.type !== 'construction.planeAlongPath'
     ) {
       continue;
     }
@@ -801,6 +870,67 @@ globalCommandRegistry.register({
         ...(bounds ? { bounds } : {}),
       },
       refs: midplaneFeatureRefs(plane1, plane2),
+      status: 'ok',
+    };
+    const withFeature = insertFeature(doc, feature);
+    return syncConstructionDatumsInDoc(withFeature);
+  },
+});
+
+const AlongPathRefSchema = z.object({
+  kind: z.enum(['sketch', 'edge', 'custom']),
+  sketchId: z.string().optional(),
+  itemIds: z.array(z.string()).optional(),
+  bodyId: z.string().optional(),
+  edgeName: z.string().optional(),
+  edgeNames: z.array(z.string()).optional(),
+  edgeRef: TopoRefSchema.optional(),
+  points: z.array(z.tuple([z.number(), z.number(), z.number()])),
+  closed: z.boolean().optional(),
+});
+
+const CreatePlaneAlongPathSchema = z.object({
+  id: z.string().optional(),
+  name: z.string().optional(),
+  path: AlongPathRefSchema,
+  distance: z.union([z.number(), z.string()]).default(0.5),
+  bounds: BoundsSchema.optional(),
+});
+
+export function planeAlongPathFeatureRefs(path: AlongPathRef): Record<string, { kind: 'topo'; body: string; name: string; signature: TopoRef['signature']; policy: TopoRef['policy'] } | { kind: 'feature'; id: string }> {
+  const refs: Record<string, { kind: 'topo'; body: string; name: string; signature: TopoRef['signature']; policy: TopoRef['policy'] } | { kind: 'feature'; id: string }> = {};
+  if (path.edgeRef) {
+    refs.path = path.edgeRef;
+  } else if (path.sketchId) {
+    refs.path = { kind: 'feature', id: path.sketchId };
+  }
+  return refs;
+}
+
+globalCommandRegistry.register({
+  type: 'construction.planeAlongPath.create',
+  version: 1,
+  description: 'Creates a construction plane perpendicular to a sketch curve or solid edge at a proportional distance (0 to 1) along the path.',
+  schema: CreatePlaneAlongPathSchema,
+  execute: (doc, params) => {
+    const id = params.id || mintId('pln_');
+    const name = params.name || nextConstructionPlaneName(doc);
+    const path = params.path as AlongPathRef;
+    const rawDist = typeof params.distance === 'number' ? params.distance : Number.parseFloat(String(params.distance));
+    const distance = Number.isFinite(rawDist) ? Math.max(0, Math.min(1, rawDist)) : 0.5;
+    const bounds = parseConstructionPlaneBounds(params.bounds);
+    const feature: FeatureNode = {
+      id,
+      type: 'construction.planeAlongPath',
+      typeVersion: 1,
+      name,
+      suppressed: false,
+      params: {
+        path,
+        distance,
+        ...(bounds ? { bounds } : {}),
+      },
+      refs: planeAlongPathFeatureRefs(path),
       status: 'ok',
     };
     const withFeature = insertFeature(doc, feature);

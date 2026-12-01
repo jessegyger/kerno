@@ -4699,7 +4699,8 @@ function selectedSketchPlane(): { kind: 'origin'; plane: PlaneId } | { kind: 'da
     feature &&
     (feature.type === 'construction.offsetPlane' ||
       feature.type === 'construction.anglePlane' ||
-      feature.type === 'construction.midplane')
+      feature.type === 'construction.midplane' ||
+      feature.type === 'construction.planeAlongPath')
   ) {
     return { kind: 'datum', id };
   }

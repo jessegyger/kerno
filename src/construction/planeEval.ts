@@ -7,11 +7,13 @@ import {
   computeAnglePlaneFrame,
   computeMidplaneFrame,
   computeOffsetPlaneFrame,
+  computePlaneAlongPathFrame,
   defaultRefNormalForAxis,
   orthonormalFrameFromNormal,
   resolveAngleAxisLine,
   resolveAngleRefNormal,
   resolveOffsetBaseFrame,
+  type AlongPathRef,
   type AnglePlaneAxisRef,
   type AnglePlaneRefPlane,
   type OffsetPlaneBaseRef,
@@ -246,4 +248,27 @@ registerFeatureEvaluator('construction.midplane', (adapter, doc, feature, bodies
     kind: 'pass',
     ...(warning ? { status: 'warning' as const, statusMessage: warning } : {}),
   };
+});
+
+registerFeatureEvaluator('construction.planeAlongPath', (_adapter, doc, feature) => {
+  const path = feature.params.path as AlongPathRef | undefined;
+  if (!path || !Array.isArray(path.points) || path.points.length < 2) {
+    throw new Error('Plane Along Path needs a sketch curve or solid edge.');
+  }
+  const rawDist = Number(feature.params.distance ?? 0.5);
+  const ratio = Number.isFinite(rawDist) ? Math.max(0, Math.min(1, rawDist)) : 0.5;
+  const frame = computePlaneAlongPathFrame(path.points, Boolean(path.closed), ratio);
+
+  doc.datums[feature.id] = {
+    id: feature.id,
+    name: feature.name,
+    kind: 'plane',
+    origin: frame.origin,
+    direction: frame.normal,
+    up: frame.y,
+    builtIn: false,
+    visible: feature.visible !== false,
+  };
+
+  return { kind: 'pass' };
 });

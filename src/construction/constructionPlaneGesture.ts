@@ -21,9 +21,12 @@ import { worldUnitsPerPixel } from '../viewport/planes';
 import { arrowUnderPointer, dragDistance, faceFromHit, solidFaceUserData } from '../viewport/pointerMath';
 import { intersectUnclipped } from '../viewport/sectionMesh';
 import type { AngleGizmoHandle } from './angleGizmo';
+import { pickPipePathUnderPointer } from '../solid/pipeGesture';
+import { totalPathLength } from '../solid/pipeSession';
 import {
   parseConstructionAngleDeg,
   parseConstructionOffsetMm,
+  parseConstructionPathRatio,
   useConstructionPlaneStore,
 } from './constructionPlaneSession';
 import type { Vec3 } from './planes';
@@ -717,4 +720,182 @@ export const midplanePlaneGesture: ToolGesture = {
     useConstructionPlaneStore.getState().tool === 'midplane' && fallbackPointerDown(e, h),
   pointerMove: (e, h) =>
     useConstructionPlaneStore.getState().tool === 'midplane' && pointerMove(e, h),
+};
+
+interface PathDistanceDrag {
+  origin: THREE.Vector3;
+  direction: THREE.Vector3;
+  x: number;
+  y: number;
+  startRatio: number;
+  totalLen: number;
+  grabAlong: number | null;
+  screenX: number;
+  screenY: number;
+  wpp: number;
+}
+
+let pathDrag: PathDistanceDrag | null = null;
+
+function closestRatioOnPolyline(
+  ray: THREE.Ray,
+  points: Vec3[],
+  closed: boolean,
+): number | null {
+  if (points.length < 2) return null;
+  const count = closed ? points.length : points.length - 1;
+  let total = 0;
+  const segLens: number[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const a = points[i];
+    const b = points[(i + 1) % points.length];
+    const l = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    segLens.push(l);
+    total += l;
+  }
+  if (total < 1e-6) return 0;
+
+  let bestSq = Infinity;
+  let bestDist = 0;
+  let acc = 0;
+  const va = new THREE.Vector3();
+  const vb = new THREE.Vector3();
+  const cRay = new THREE.Vector3();
+  const cSeg = new THREE.Vector3();
+
+  for (let i = 0; i < count; i += 1) {
+    const l = segLens[i];
+    if (l < 1e-6) continue;
+    const a = points[i];
+    const b = points[(i + 1) % points.length];
+    va.set(a[0], a[1], a[2]);
+    vb.set(b[0], b[1], b[2]);
+    const sq = ray.distanceSqToSegment(va, vb, cRay, cSeg);
+    if (sq < bestSq) {
+      bestSq = sq;
+      const localD = Math.max(0, Math.min(l, cSeg.distanceTo(va)));
+      bestDist = acc + localD;
+    }
+    acc += l;
+  }
+  return Math.max(0, Math.min(1, bestDist / total));
+}
+
+export const alongPathPlaneGesture: ToolGesture = {
+  claimPointerDown: (event, host) => {
+    const store = useConstructionPlaneStore.getState();
+    if (!store.active || store.tool !== 'alongPath' || !store.pathRef) return false;
+    const live = host.constructionArrows ?? [];
+    if (live.length === 0) return false;
+    const arrow = arrowUnderPointer(host.raycaster, live, host.camera, host.pickHeight);
+    if (!arrow) return false;
+    const totalLen = Math.max(totalPathLength(store.pathRef.points, Boolean(store.pathRef.closed)), 1);
+    const startRatio = parseConstructionPathRatio(store.pathDistance);
+    const screen = screenAlong(arrow, host);
+    const grabAlong = dragDistance(host.raycaster.ray, arrow.origin, arrow.direction, host.camera);
+    pathDrag = {
+      origin: arrow.origin.clone(),
+      direction: arrow.direction.clone(),
+      x: event.clientX,
+      y: event.clientY,
+      startRatio,
+      totalLen,
+      grabAlong,
+      screenX: screen.screenX,
+      screenY: screen.screenY,
+      wpp: screen.wpp,
+    };
+    grabDragArrow('construction-path-distance');
+    host.markArrow(live, arrow);
+    host.setCursor('grabbing');
+    return true;
+  },
+
+  claimPointerMove: (event, host) => {
+    if (!pathDrag) return false;
+    const store = useConstructionPlaneStore.getState();
+    let raw: number;
+    const directRatio = store.pathRef
+      ? closestRatioOnPolyline(host.raycaster.ray, store.pathRef.points, Boolean(store.pathRef.closed))
+      : null;
+    if (directRatio !== null) {
+      raw = directRatio;
+    } else {
+      const along = dragDistance(host.raycaster.ray, pathDrag.origin, pathDrag.direction, host.camera);
+      const travel =
+        along != null && pathDrag.grabAlong != null
+          ? along - pathDrag.grabAlong
+          : ((event.clientX - pathDrag.x) * pathDrag.screenX +
+              (event.clientY - pathDrag.y) * pathDrag.screenY) *
+            pathDrag.wpp;
+      raw = Math.max(0, Math.min(1, pathDrag.startRatio + travel / pathDrag.totalLen));
+    }
+    const clamped = Math.max(0, Math.min(1, Math.round(raw * 1000) / 1000));
+    requestDragFocus('construction-path-distance');
+    host.setCursor('grabbing');
+    store.setPathDistance(String(clamped), 'drag');
+    return true;
+  },
+
+  fallbackPointerDown: (_event, host) => {
+    const store = useConstructionPlaneStore.getState();
+    if (!store.active || store.tool !== 'alongPath') return false;
+    const picked = pickPipePathUnderPointer(host);
+    if (picked) {
+      store.setPathRef({
+        kind: picked.kind,
+        sketchId: picked.sketchId,
+        itemIds: picked.itemIds,
+        bodyId: picked.bodyId,
+        edgeName: picked.edgeName,
+        edgeNames: picked.edgeNames,
+        edgeRef: picked.edgeRef,
+        points: picked.points,
+        closed: picked.closed,
+      });
+      return true;
+    }
+    return false;
+  },
+
+  pointerMove: (_event, host) => {
+    const store = useConstructionPlaneStore.getState();
+    if (!store.active || store.tool !== 'alongPath') return false;
+    const live = host.constructionArrows ?? [];
+    if (store.pathRef && live.length > 0) {
+      const arrow = arrowUnderPointer(host.raycaster, live, host.camera, host.pickHeight);
+      host.markArrow(live, arrow);
+      if (arrow) {
+        store.setHoveredPath(null);
+        host.setCursor('grab');
+        return true;
+      }
+    }
+    const hovered = pickPipePathUnderPointer(host);
+    store.setHoveredPath(
+      hovered
+        ? {
+            kind: hovered.kind,
+            sketchId: hovered.sketchId,
+            itemIds: hovered.itemIds,
+            bodyId: hovered.bodyId,
+            edgeName: hovered.edgeName,
+            edgeNames: hovered.edgeNames,
+            edgeRef: hovered.edgeRef,
+            points: hovered.points,
+            closed: hovered.closed,
+          }
+        : null,
+    );
+    host.setCursor(hovered ? 'pointer' : 'default');
+    return true;
+  },
+
+  pointerUp: (_event, host) => {
+    if (pathDrag) {
+      pathDrag = null;
+      host.setCursor('');
+      requestDragFocus('construction-path-distance');
+    }
+  },
 };

@@ -69,6 +69,7 @@ export function syncBoxPreview(group: THREE.Group, spec: BoxPreviewSpec | null):
   const normal = new THREE.Vector3(...spec.plane.normal).normalize();
 
   if (spec.mode === 'pick-corner1') {
+    if (spec.snappedOrigin) return;
     const arm = 4.5;
     const pts = [
       corner.clone().addScaledVector(xAxis, -arm),

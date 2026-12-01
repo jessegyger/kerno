@@ -72,6 +72,10 @@ export interface ToolGestureHost {
   cylinderArrows?: ExtrudeArrow[];
   torusArrows?: ExtrudeArrow[];
   boxArrows?: ExtrudeArrow[];
+  coilArrows?: ExtrudeArrow[];
+  coilAngleGizmo?: AngleGizmoHandle | null;
+  pipeArrows?: ExtrudeArrow[];
+  sweepArrows?: ExtrudeArrow[];
   /** The hole depth arrow, when Hole is open and the hole is not through. */
   holeArrows?: ExtrudeArrow[];
   /** The hole diameter arrow, in the face plane. */

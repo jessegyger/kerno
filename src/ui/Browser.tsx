@@ -306,7 +306,8 @@ export function Browser() {
     (feature) =>
       feature.type === 'construction.offsetPlane' ||
       feature.type === 'construction.anglePlane' ||
-      feature.type === 'construction.midplane',
+      feature.type === 'construction.midplane' ||
+      feature.type === 'construction.planeAlongPath',
   );
   const bodyList = browserBodyRows(bodies, solids, generation);
 

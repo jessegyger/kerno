@@ -5,6 +5,9 @@
 import '../construction/planeEval';
 import '../sketch/sketchEval';
 import '../solid/boxEval';
+import '../solid/coilEval';
+import '../solid/pipeEval';
+import '../solid/sweepEval';
 import '../solid/chamferEval';
 import '../solid/combineEval';
 import '../solid/extrudeEval';
@@ -23,6 +26,5 @@ import '../solid/shellEval';
 import '../solid/sphereEval';
 import '../solid/cylinderEval';
 import '../solid/torusEval';
-import '../solid/boxEval';
 import '../solid/splitBodyEval';
 import '../solid/textEval';

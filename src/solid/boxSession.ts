@@ -311,9 +311,11 @@ export const useBoxStore = create<BoxState>((set, get) => ({
         ? formatSketchMm(raw)
         : typeof raw === 'string'
           ? raw
-          : raw && typeof raw === 'object' && 'raw' in raw
-            ? String(raw.raw)
-            : fallback;
+          : raw && typeof raw === 'object' && 'expr' in raw
+            ? String((raw as { expr: unknown }).expr)
+            : raw && typeof raw === 'object' && 'raw' in raw
+              ? String((raw as { raw: unknown }).raw)
+              : fallback;
     const corner: Vec3 = Array.isArray(params.corner) ? params.corner : [0, 0, 0];
     const plane: PrimitivePlane = params.plane ?? {
       kind: 'datum',

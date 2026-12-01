@@ -24,6 +24,8 @@ import {
   midplaneFeatureRefs,
   offsetPlaneFeatureRefs,
   parseConstructionPlaneBounds,
+  planeAlongPathFeatureRefs,
+  type AlongPathRef,
   type AnglePlaneAxisRef,
   type AnglePlaneRefPlane,
   type ConstructionPlaneBounds,
@@ -77,9 +79,17 @@ export function parseConstructionAngleDeg(raw: string): number {
   return Number.isFinite(num) ? num : 0;
 }
 
+export function parseConstructionPathRatio(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return 0.5;
+  const num = Number.parseFloat(trimmed);
+  if (!Number.isFinite(num)) return 0.5;
+  return Math.max(0, Math.min(1, num));
+}
+
 interface ConstructionPlaneSession {
   active: boolean;
-  tool: 'offset' | 'angle' | 'midplane';
+  tool: 'offset' | 'angle' | 'midplane' | 'alongPath';
   editingId: string | null;
 
   offsetBase: OffsetPlaneBaseRef | null;
@@ -97,6 +107,11 @@ interface ConstructionPlaneSession {
   midplane2: OffsetPlaneBaseRef | null;
   midplanePick: 1 | 2;
 
+  pathRef: AlongPathRef | null;
+  pathDistance: string;
+  pathDistanceTyped: boolean;
+  hoveredPath: AlongPathRef | null;
+
   hoveredFace: ConstructionHoveredFace | null;
   hoveredDatum: PlaneId | null;
   hoveredDatumAxis: 'dat_axis_x' | 'dat_axis_y' | 'dat_axis_z' | null;
@@ -110,6 +125,7 @@ interface ConstructionPlaneSession {
   openOffset: () => void;
   openAngle: () => void;
   openMidplane: () => void;
+  openAlongPath: () => void;
   edit: (feature: FeatureNode) => void;
   close: () => void;
 
@@ -133,6 +149,11 @@ interface ConstructionPlaneSession {
   pickMidplaneRef: (ref: OffsetPlaneBaseRef) => void;
   setMidplanePick: (slot: 1 | 2) => void;
   setMidplaneWorldPlane: (plane: PlaneId) => void;
+
+  setPathRef: (path: AlongPathRef | null) => void;
+  setPathDistance: (distance: string, source?: 'drag' | 'type' | 'snap') => void;
+  armPathDistance: () => void;
+  setHoveredPath: (hover: AlongPathRef | null) => void;
 
   setHoveredFace: (face: ConstructionHoveredFace | null) => void;
   setHoveredDatum: (datum: PlaneId | null) => void;
@@ -163,6 +184,10 @@ function resetState() {
     midplane1: null as OffsetPlaneBaseRef | null,
     midplane2: null as OffsetPlaneBaseRef | null,
     midplanePick: 1 as 1 | 2,
+    pathRef: null as AlongPathRef | null,
+    pathDistance: '0.5',
+    pathDistanceTyped: false,
+    hoveredPath: null as AlongPathRef | null,
     hoveredFace: null as ConstructionHoveredFace | null,
     hoveredDatum: null as PlaneId | null,
     hoveredDatumAxis: null as 'dat_axis_x' | 'dat_axis_y' | 'dat_axis_z' | null,
@@ -260,21 +285,43 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
     });
   },
 
+  openAlongPath: () => {
+    activateTool('planeAlongPath', 'Construction');
+    set({
+      ...resetState(),
+      active: true,
+      tool: 'alongPath',
+    });
+  },
+
   edit: (feature) => {
     const isAngle = feature.type === 'construction.anglePlane';
     const isOffset = feature.type === 'construction.offsetPlane';
     const isMidplane = feature.type === 'construction.midplane';
-    if (!isAngle && !isOffset && !isMidplane) return;
+    const isAlongPath = feature.type === 'construction.planeAlongPath';
+    if (!isAngle && !isOffset && !isMidplane && !isAlongPath) return;
     if (!rollBeforeFeature(feature.id)) {
       resumeFeatureTip();
       return;
     }
     activateTool(
-      isAngle ? 'planeAtAngle' : isMidplane ? 'midplane' : 'offsetPlane',
+      isAngle ? 'planeAtAngle' : isMidplane ? 'midplane' : isAlongPath ? 'planeAlongPath' : 'offsetPlane',
       'Construction',
     );
     const existingBounds = parseConstructionPlaneBounds(feature.params.bounds) ?? null;
-    if (isOffset) {
+    if (isAlongPath) {
+      const path = (feature.params.path as AlongPathRef | undefined) ?? null;
+      const dist = String(feature.params.distance ?? 0.5);
+      set({
+        ...resetState(),
+        active: true,
+        tool: 'alongPath',
+        editingId: feature.id,
+        pathRef: path ? structuredClone(path) : null,
+        pathDistance: dist,
+        previewBounds: existingBounds,
+      });
+    } else if (isOffset) {
       const base = (feature.params.base as OffsetPlaneBaseRef | undefined) ?? null;
       const dist = formatExprInput(feature.params.distance, '0');
       const flipped = Boolean(feature.params.flipped);
@@ -472,6 +519,40 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
 
   setPreviewBounds: (previewBounds) => set({ previewBounds }),
 
+  setPathRef: (pathRef) =>
+    set({
+      pathRef,
+      hoveredPath: null,
+      pathDistanceTyped: false,
+      error: null,
+    }),
+
+  setPathDistance: (pathDistance, source = 'type') =>
+    set({
+      pathDistance,
+      pathDistanceTyped: source === 'type',
+      error: null,
+    }),
+
+  armPathDistance: () => set({ pathDistanceTyped: false }),
+
+  setHoveredPath: (hoveredPath) => {
+    const prev = get().hoveredPath;
+    if (prev === hoveredPath) return;
+    if (
+      prev &&
+      hoveredPath &&
+      prev.kind === hoveredPath.kind &&
+      prev.sketchId === hoveredPath.sketchId &&
+      prev.edgeName === hoveredPath.edgeName &&
+      prev.bodyId === hoveredPath.bodyId &&
+      prev.points.length === hoveredPath.points.length
+    ) {
+      return;
+    }
+    set({ hoveredPath });
+  },
+
   clearHovers: () =>
     set({
       hoveredFace: null,
@@ -480,6 +561,7 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
       hoveredEdge: null,
       hoveredSketchLine: null,
       hoveredConstructionId: null,
+      hoveredPath: null,
     }),
 
   commit: () => {
@@ -615,6 +697,66 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
       return;
     }
 
+    // Plane along path
+    if (state.tool === 'alongPath') {
+      if (!state.pathRef || state.pathRef.points.length < 2) {
+        set({ error: 'Select a sketch curve or solid edge.' });
+        return;
+      }
+      const ratio = parseConstructionPathRatio(state.pathDistance);
+      const { editingId, pathRef, previewBounds } = state;
+      const cmd = editingId
+        ? {
+            type: 'feature.update' as const,
+            version: 1,
+            params: {
+              id: editingId,
+              params: {
+                path: pathRef,
+                distance: ratio,
+                ...(previewBounds ? { bounds: previewBounds } : {}),
+              },
+              refs: planeAlongPathFeatureRefs(pathRef),
+            },
+            meta: { source: 'ui' as const, label: 'Edit Plane Along Path' },
+          }
+        : {
+            type: 'construction.planeAlongPath.create' as const,
+            version: 1,
+            params: {
+              path: pathRef,
+              distance: ratio,
+              ...(previewBounds ? { bounds: previewBounds } : {}),
+            },
+            meta: { source: 'ui' as const, label: 'Plane Along Path' },
+          };
+      runAcceptedCommand(
+        cmd,
+        () => {
+          deactivateTool('planeAlongPath');
+          set(resetState());
+          useSelectionStore.getState().clear();
+          try {
+            useDocumentStore.getState().dispatch(cmd);
+            if (editingId) resumeFeatureTip();
+          } catch (err) {
+            activateTool('planeAlongPath', 'Construction');
+            set({
+              ...resetState(),
+              active: true,
+              tool: 'alongPath',
+              editingId,
+              pathRef,
+              pathDistance: String(ratio),
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        },
+        (message) => set({ error: message }),
+      );
+      return;
+    }
+
     // Angle plane
     if (!state.angleAxis) {
       set({ error: 'Select a linear edge, sketch line, or axis.' });
@@ -721,5 +863,18 @@ registerToolSession({
   close: () => {
     const s = useConstructionPlaneStore.getState();
     if (s.active && s.tool === 'midplane') s.close();
+  },
+});
+
+registerToolSession({
+  id: 'planeAlongPath',
+  section: 'Construction',
+  isActive: () => {
+    const s = useConstructionPlaneStore.getState();
+    return s.active && s.tool === 'alongPath';
+  },
+  close: () => {
+    const s = useConstructionPlaneStore.getState();
+    if (s.active && s.tool === 'alongPath') s.close();
   },
 });

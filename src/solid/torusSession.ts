@@ -299,18 +299,22 @@ export const useTorusStore = create<TorusState>((set, get) => ({
         ? formatSketchMm(rawDiam)
         : typeof rawDiam === 'string'
           ? rawDiam
-          : rawDiam && typeof rawDiam === 'object' && 'raw' in rawDiam
-            ? String(rawDiam.raw)
-            : DEFAULT_DIAMETER;
+          : rawDiam && typeof rawDiam === 'object' && 'expr' in rawDiam
+            ? String((rawDiam as { expr: unknown }).expr)
+            : rawDiam && typeof rawDiam === 'object' && 'raw' in rawDiam
+              ? String((rawDiam as { raw: unknown }).raw)
+              : DEFAULT_DIAMETER;
     const rawThick = params.thickness;
     const thickness =
       typeof rawThick === 'number'
         ? formatSketchMm(rawThick)
         : typeof rawThick === 'string'
           ? rawThick
-          : rawThick && typeof rawThick === 'object' && 'raw' in rawThick
-            ? String(rawThick.raw)
-            : DEFAULT_THICKNESS;
+          : rawThick && typeof rawThick === 'object' && 'expr' in rawThick
+            ? String((rawThick as { expr: unknown }).expr)
+            : rawThick && typeof rawThick === 'object' && 'raw' in rawThick
+              ? String((rawThick as { raw: unknown }).raw)
+              : DEFAULT_THICKNESS;
     const center: Vec3 = Array.isArray(params.center) ? params.center : [0, 0, 0];
     const plane: PrimitivePlane = params.plane ?? {
       kind: 'datum',

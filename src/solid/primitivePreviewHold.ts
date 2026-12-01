@@ -5,7 +5,7 @@
  */
 import { useKernelStore } from '../kernel/client';
 
-export type HeldPrimitiveKind = 'sphere' | 'cylinder' | 'torus' | 'box';
+export type HeldPrimitiveKind = 'sphere' | 'cylinder' | 'torus' | 'box' | 'coil' | 'pipe' | 'sweep';
 
 let heldKind: HeldPrimitiveKind | null = null;
 let heldAtGen = -1;

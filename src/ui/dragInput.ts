@@ -34,6 +34,13 @@ export type DragInputId =
   | 'box-length'
   | 'box-width'
   | 'box-height'
+  | 'coil-diameter'
+  | 'coil-height'
+  | 'coil-section'
+  | 'coil-angle'
+  | 'pipe-section'
+  | 'pipe-length'
+  | 'sweep-distance'
   | 'hole-depth'
   | 'hole-diameter'
   | 'chamfer-d1'
@@ -57,6 +64,7 @@ export type DragInputId =
   | 'section-offset'
   | 'construction-offset-distance'
   | 'construction-angle-deg'
+  | 'construction-path-distance'
   | 'asset-width'
   | 'asset-height'
   | 'asset-scale'
@@ -159,6 +167,13 @@ export function grabDragArrow(
   | 'box-length'
   | 'box-width'
   | 'box-height'
+  | 'coil-diameter'
+  | 'coil-height'
+  | 'coil-section'
+  | 'coil-angle'
+  | 'pipe-section'
+  | 'pipe-length'
+  | 'sweep-distance'
     | 'hole-depth'
     | 'hole-diameter'
     | 'chamfer-d1'
@@ -182,6 +197,7 @@ export function grabDragArrow(
     | 'section-offset'
     | 'construction-offset-distance'
     | 'construction-angle-deg'
+    | 'construction-path-distance'
     | MoveDragInputId,
 ) {
   if (tool === 'construction-offset-distance') {
@@ -192,6 +208,11 @@ export function grabDragArrow(
   if (tool === 'construction-angle-deg') {
     useConstructionPlaneStore.getState().armAngleValue();
     requestDragFocus('construction-angle-deg');
+    return;
+  }
+  if (tool === 'construction-path-distance') {
+    useConstructionPlaneStore.getState().armPathDistance();
+    requestDragFocus('construction-path-distance');
     return;
   }
   if (tool === 'section-offset') {
@@ -221,7 +242,14 @@ export function grabDragArrow(
     tool === 'torus-thickness' ||
     tool === 'box-length' ||
     tool === 'box-width' ||
-    tool === 'box-height'
+    tool === 'box-height' ||
+    tool === 'coil-diameter' ||
+    tool === 'coil-height' ||
+    tool === 'coil-section' ||
+    tool === 'coil-angle' ||
+    tool === 'pipe-section' ||
+    tool === 'pipe-length' ||
+    tool === 'sweep-distance'
   ) {
     requestDragFocus(tool);
     return;

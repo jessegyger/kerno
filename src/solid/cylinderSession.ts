@@ -332,18 +332,22 @@ export const useCylinderStore = create<CylinderState>((set, get) => ({
         ? formatSketchMm(rawDiam)
         : typeof rawDiam === 'string'
           ? rawDiam
-          : rawDiam && typeof rawDiam === 'object' && 'raw' in rawDiam
-            ? String(rawDiam.raw)
-            : DEFAULT_DIAMETER;
+          : rawDiam && typeof rawDiam === 'object' && 'expr' in rawDiam
+            ? String((rawDiam as { expr: unknown }).expr)
+            : rawDiam && typeof rawDiam === 'object' && 'raw' in rawDiam
+              ? String((rawDiam as { raw: unknown }).raw)
+              : DEFAULT_DIAMETER;
     const rawH = params.height;
     const height =
       typeof rawH === 'number'
         ? formatSketchMm(rawH)
         : typeof rawH === 'string'
           ? rawH
-          : rawH && typeof rawH === 'object' && 'raw' in rawH
-            ? String(rawH.raw)
-            : DEFAULT_HEIGHT;
+          : rawH && typeof rawH === 'object' && 'expr' in rawH
+            ? String((rawH as { expr: unknown }).expr)
+            : rawH && typeof rawH === 'object' && 'raw' in rawH
+              ? String((rawH as { raw: unknown }).raw)
+              : DEFAULT_HEIGHT;
     const center: Vec3 = Array.isArray(params.center) ? params.center : [0, 0, 0];
     const plane: PrimitivePlane = params.plane ?? {
       kind: 'datum',

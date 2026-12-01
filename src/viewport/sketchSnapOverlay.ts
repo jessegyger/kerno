@@ -118,6 +118,125 @@ export function collectSketchCurveSnaps(
   return { ends, arcs };
 }
 
+/**
+ * Snaps to geometry from OTHER visible sketches that touches or pierces the active
+ * sketch plane (e.g., hinge lines on a Plane at Angle, or pierce points on a Plane Along Path).
+ */
+function collectCrossPlaneSketchSnaps(
+  doc: DocumentModel,
+  plane: PlaneId,
+  placement: SketchPlacement | null | undefined,
+  ends: Pt[],
+  mids: Pt[],
+  segments: { a: Pt; b: Pt; host?: boolean; alwaysGuide?: boolean; poly?: Pt[] }[],
+): void {
+  const frame = frameVectors(plane, placement);
+  const o = frame.origin;
+  const n = frame.normal;
+  const ctx = parameterContext(doc);
+  const TOL = 0.15;
+
+  const signedDist = (p: THREE.Vector3) =>
+    (p.x - o.x) * n.x + (p.y - o.y) * n.y + (p.z - o.z) * n.z;
+  const asPt = (p: THREE.Vector3): Pt => [p.x, p.y, p.z];
+
+  const checkSegment = (a: THREE.Vector3, b: THREE.Vector3, addLineIfCoplanar: boolean) => {
+    const da = signedDist(a);
+    const db = signedDist(b);
+    const onA = Math.abs(da) <= TOL;
+    const onB = Math.abs(db) <= TOL;
+    if (onA) ends.push(asPt(a));
+    if (onB) ends.push(asPt(b));
+    if (onA && onB && addLineIfCoplanar) {
+      const aP = asPt(a);
+      const bP = asPt(b);
+      segments.push({ a: aP, b: bP, host: true });
+      mids.push([(aP[0] + bP[0]) * 0.5, (aP[1] + bP[1]) * 0.5, (aP[2] + bP[2]) * 0.5]);
+    } else if ((da < -TOL && db > TOL) || (da > TOL && db < -TOL)) {
+      const t = -da / (db - da);
+      ends.push([
+        a.x + (b.x - a.x) * t,
+        a.y + (b.y - a.y) * t,
+        a.z + (b.z - a.z) * t,
+      ]);
+    }
+  };
+
+  for (let index = 0; index < doc.features.length; index += 1) {
+    const feature = doc.features[index];
+    if (!feature || feature.type !== 'sketch' || feature.suppressed) continue;
+    if (!sketchShownAtPlayhead(doc, index)) continue;
+    const sk = sketchById(doc, feature.id);
+    if (!sk) continue;
+    if (sk.plane === plane && coplanarPlacement(sk.placement, placement)) continue;
+
+    const toW = (uv: [number, number]) => fromPlaneUv(uv, sk.plane, sk.placement);
+
+    for (const line of sk.lines) {
+      const p1Id = `${line.id}_p1`;
+      const p2Id = `${line.id}_p2`;
+      let aUv: [number, number] | null = null;
+      let bUv: [number, number] | null = null;
+      if (sk.solved[p1Id]?.length >= 2 && sk.solved[p2Id]?.length >= 2) {
+        aUv = [sk.solved[p1Id][0], sk.solved[p1Id][1]];
+        bUv = [sk.solved[p2Id][0], sk.solved[p2Id][1]];
+      } else {
+        try {
+          const uv = lineUv(line, ctx);
+          aUv = uv.start;
+          bUv = uv.end;
+        } catch {
+          continue;
+        }
+      }
+      checkSegment(toW(aUv), toW(bUv), true);
+    }
+
+    for (const sp of sk.splines) {
+      if (sp.points.length < 2) continue;
+      for (const pt of sp.points) {
+        const w = toW(pt);
+        if (Math.abs(signedDist(w)) <= TOL) ends.push(asPt(w));
+      }
+      const sampled = sampleSplinePoints(sp.points, Boolean(sp.closed), 16).map(toW);
+      const count = sp.closed ? sampled.length : sampled.length - 1;
+      for (let i = 0; i < count; i += 1) {
+        checkSegment(sampled[i], sampled[(i + 1) % sampled.length], false);
+      }
+    }
+
+    for (const arc of sk.arcs) {
+      const p1Id = `${arc.id}_p1`;
+      const p2Id = `${arc.id}_p2`;
+      const aUv: [number, number] =
+        sk.solved[p1Id]?.length >= 2 ? [sk.solved[p1Id][0], sk.solved[p1Id][1]] : arc.start;
+      const bUv: [number, number] =
+        sk.solved[p2Id]?.length >= 2 ? [sk.solved[p2Id][0], sk.solved[p2Id][1]] : arc.end;
+      const fitted = fitArc(aUv, bUv, arc.mid);
+      for (const uv of [aUv, bUv, arc.mid, ...(fitted ? [fitted.center] : [])]) {
+        const w = toW(uv);
+        if (Math.abs(signedDist(w)) <= TOL) ends.push(asPt(w));
+      }
+    }
+
+    for (const circle of sk.circles) {
+      const cId = `${circle.id}_c`;
+      const cUv: [number, number] =
+        sk.solved[cId]?.length >= 2 ? [sk.solved[cId][0], sk.solved[cId][1]] : circle.center;
+      const cW = toW(cUv);
+      if (Math.abs(signedDist(cW)) <= TOL) ends.push(asPt(cW));
+    }
+
+    for (const ent of Object.values(sk.entities)) {
+      if (ent.kind !== 'point' || ent.ownerId || ent.virtual) continue;
+      const uv: [number, number] =
+        sk.solved[ent.id]?.length >= 2 ? [sk.solved[ent.id][0], sk.solved[ent.id][1]] : [ent.x, ent.y];
+      const w = toW(uv);
+      if (Math.abs(signedDist(w)) <= TOL) ends.push(asPt(w));
+    }
+  }
+}
+
 export function placeOnPlane(hit: THREE.Vector3, plane: PlaneId, camera: THREE.Camera, viewHeight: number) {
   const sketch = useSketchStore.getState();
   const ends: Pt[] = [];
@@ -162,6 +281,7 @@ export function placeOnPlane(hit: THREE.Vector3, plane: PlaneId, camera: THREE.C
   }
   const sketchCurves = collectSketchCurveSnaps(doc, plane, sketch.placement);
   ends.push(...sketchCurves.ends);
+  collectCrossPlaneSketchSnaps(doc, plane, sketch.placement, ends, mids, segments);
   const host = hostGeometry(plane, camera);
   for (const edge of host.lines) segments.push({ ...edge, host: true });
   const from = sketch.draft.length ? sketch.draft[sketch.draft.length - 1] : null;

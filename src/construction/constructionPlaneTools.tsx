@@ -1,6 +1,11 @@
 import { registerSketchTool } from '../sketch/registry';
 import { constructionPlaneEdgeGesture } from './constructionPlaneEdgeGesture';
-import { anglePlaneGesture, midplanePlaneGesture, offsetPlaneGesture } from './constructionPlaneGesture';
+import {
+  alongPathPlaneGesture,
+  anglePlaneGesture,
+  midplanePlaneGesture,
+  offsetPlaneGesture,
+} from './constructionPlaneGesture';
 import { useConstructionPlaneStore } from './constructionPlaneSession';
 import './planes';
 
@@ -154,6 +159,30 @@ registerSketchTool({
   gesture: constructionPlaneEdgeGesture,
 });
 
+export function PlaneAlongPathIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+      {/* Curved path */}
+      <path
+        d="M2.2 13.4 C4.5 9.8 6.5 6.8 13.8 3.2"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+      />
+      {/* Plane perpendicular to path */}
+      <path
+        d="M5.2 4.4 11.4 6.6 10.2 11.6 4.0 9.4Z"
+        fill="currentColor"
+        fillOpacity="0.24"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 registerSketchTool({
   id: 'midplane',
   label: 'Midplane',
@@ -164,4 +193,16 @@ registerSketchTool({
   start: () => useConstructionPlaneStore.getState().openMidplane(),
   edit: (feature) => useConstructionPlaneStore.getState().edit(feature),
   gesture: midplanePlaneGesture,
+});
+
+registerSketchTool({
+  id: 'planeAlongPath',
+  label: 'Plane Along Path',
+  section: 'Construction',
+  family: 'solid',
+  featureType: 'construction.planeAlongPath',
+  icon: <PlaneAlongPathIcon />,
+  start: () => useConstructionPlaneStore.getState().openAlongPath(),
+  edit: (feature) => useConstructionPlaneStore.getState().edit(feature),
+  gesture: alongPathPlaneGesture,
 });
