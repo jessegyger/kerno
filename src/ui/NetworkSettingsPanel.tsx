@@ -2,6 +2,11 @@ import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { Check, Copy, RefreshCw, Wifi, WifiOff } from 'lucide-react';
 import { cssVar } from './theme';
 
+interface LanEntry {
+  name: string;
+  url: string;
+}
+
 interface NetworkStatus {
   available: true;
   lanEnabled: boolean;
@@ -9,6 +14,7 @@ interface NetworkStatus {
   activePort: number;
   localUrl: string;
   lanUrls: string[];
+  lanEntries: LanEntry[];
 }
 
 export function NetworkSettingsPanel() {
@@ -40,13 +46,18 @@ export function NetworkSettingsPanel() {
         setStatus(null);
         return;
       }
+      const lanUrls = Array.isArray(data.lanUrls) ? data.lanUrls : [];
+      const lanEntries: LanEntry[] = Array.isArray(data.lanEntries)
+        ? data.lanEntries
+        : lanUrls.map((url) => ({ name: 'LAN', url }));
       const next: NetworkStatus = {
         available: true,
         lanEnabled: Boolean(data.lanEnabled),
         port: typeof data.port === 'number' ? data.port : 5173,
         activePort: typeof data.activePort === 'number' ? data.activePort : 5173,
         localUrl: typeof data.localUrl === 'string' ? data.localUrl : 'http://localhost:5173',
-        lanUrls: Array.isArray(data.lanUrls) ? data.lanUrls : [],
+        lanUrls,
+        lanEntries,
       };
       setStatus(next);
       setUnavailable(false);
@@ -139,7 +150,18 @@ export function NetworkSettingsPanel() {
 
   const copyUrl = async (url: string) => {
     try {
-      await navigator.clipboard.writeText(url);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = url;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
       setCopiedUrl(url);
       window.setTimeout(() => setCopiedUrl((prev) => (prev === url ? null : prev)), 1500);
     } catch {
@@ -326,9 +348,9 @@ export function NetworkSettingsPanel() {
           <div style={{ fontSize: 12, color: cssVar('text-muted'), marginBottom: 10 }}>
             Open this address in a browser on your laptop or tablet on the same network:
           </div>
-          {status.lanUrls.length > 0 ? (
+          {status.lanEntries.length > 0 ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {status.lanUrls.map((url) => {
+              {status.lanEntries.map(({ name, url }) => {
                 const copied = copiedUrl === url;
                 return (
                   <div
@@ -344,16 +366,34 @@ export function NetworkSettingsPanel() {
                       border: `1px solid ${cssVar('border')}`,
                     }}
                   >
-                    <code
-                      style={{
-                        fontFamily: 'ui-monospace, monospace',
-                        fontSize: 12.5,
-                        color: cssVar('text'),
-                        userSelect: 'all',
-                      }}
-                    >
-                      {url}
-                    </code>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 600,
+                          color: cssVar('text-muted'),
+                          padding: '1px 6px',
+                          borderRadius: 4,
+                          background: cssVar('section-bg'),
+                          border: `1px solid ${cssVar('border')}`,
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {name}
+                      </span>
+                      <code
+                        style={{
+                          fontFamily: 'ui-monospace, monospace',
+                          fontSize: 12.5,
+                          color: cssVar('text'),
+                          userSelect: 'all',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {url}
+                      </code>
+                    </div>
                     <button
                       type="button"
                       onClick={() => void copyUrl(url)}
@@ -369,6 +409,7 @@ export function NetworkSettingsPanel() {
                         display: 'inline-flex',
                         alignItems: 'center',
                         gap: 5,
+                        flexShrink: 0,
                       }}
                     >
                       {copied ? <Check size={12} /> : <Copy size={12} />}

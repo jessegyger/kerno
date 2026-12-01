@@ -38,35 +38,61 @@ export function writeNetworkConfig(rootDir: string, cfg: LocalNetworkConfig): vo
   fs.writeFileSync(filePath, `${JSON.stringify(cfg, null, 2)}\n`, 'utf8');
 }
 
-function getLanIpv4Addresses(): string[] {
+interface LanInterfaceEntry {
+  name: string;
+  ip: string;
+}
+
+const VIRTUAL_IFACE_RE =
+  /vethernet|wsl|docker|vbox|virtualbox|vmware|hyper-v|default switch|loopback|isatap|teredo|virbr|br-|cni|flannel|awdl|llw|utun|hamachi|radmin/i;
+
+function getLanInterfaces(): LanInterfaceEntry[] {
   const ifaces = os.networkInterfaces();
-  const addrs: string[] = [];
-  for (const entries of Object.values(ifaces)) {
+  const seen = new Set<string>();
+  const primary: LanInterfaceEntry[] = [];
+  const fallback: LanInterfaceEntry[] = [];
+
+  for (const [name, entries] of Object.entries(ifaces)) {
     if (!entries) continue;
     for (const entry of entries) {
-      if (entry.family === 'IPv4' && !entry.internal && entry.address) {
-        addrs.push(entry.address);
+      if (entry.family !== 'IPv4' || entry.internal || !entry.address) continue;
+      // Skip APIPA link-local addresses (169.254.x.x)
+      if (entry.address.startsWith('169.254.')) continue;
+      if (seen.has(entry.address)) continue;
+      seen.add(entry.address);
+      if (VIRTUAL_IFACE_RE.test(name)) {
+        fallback.push({ name, ip: entry.address });
+      } else {
+        primary.push({ name, ip: entry.address });
       }
     }
   }
-  const rank = (ip: string): number => {
-    if (ip.startsWith('192.168.')) return 0;
-    if (ip.startsWith('10.')) return 1;
-    if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)) return 2;
-    return 3;
+
+  const list = primary.length > 0 ? primary : fallback;
+  const rank = (item: LanInterfaceEntry): number => {
+    const isWifiOrEth = /wi-?fi|wlan|ethernet|en0|eth0/i.test(item.name) ? 0 : 10;
+    const ipRank = item.ip.startsWith('192.168.')
+      ? 0
+      : item.ip.startsWith('10.')
+        ? 1
+        : /^172\.(1[6-9]|2\d|3[0-1])\./.test(item.ip)
+          ? 2
+          : 3;
+    return isWifiOrEth + ipRank;
   };
-  return Array.from(new Set(addrs)).sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  return list.sort((a, b) => rank(a) - rank(b) || a.ip.localeCompare(b.ip));
 }
 
 function buildStatusPayload(cfg: LocalNetworkConfig, activePort: number) {
-  const lanIps = getLanIpv4Addresses();
+  const lanIfaces = getLanInterfaces();
   return {
     available: true,
     lanEnabled: cfg.lanEnabled,
     port: cfg.port,
     activePort,
     localUrl: `http://localhost:${activePort}`,
-    lanUrls: lanIps.map((ip) => `http://${ip}:${activePort}`),
+    lanUrls: lanIfaces.map((i) => `http://${i.ip}:${activePort}`),
+    lanEntries: lanIfaces.map((i) => ({ name: i.name, url: `http://${i.ip}:${activePort}` })),
   };
 }
 
