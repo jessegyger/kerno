@@ -23,6 +23,7 @@ function readKernelVersion(): string {
 }
 
 export default defineConfig({
+  ...(process.env.VITE_CACHE_DIR ? { cacheDir: process.env.VITE_CACHE_DIR } : {}),
   define: {
     __BUILD_TIME__: JSON.stringify(Date.now()),
     __KERNEL_VERSION__: JSON.stringify(readKernelVersion()),
