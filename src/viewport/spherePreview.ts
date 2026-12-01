@@ -9,6 +9,7 @@ export interface SpherePreviewSpec {
   radius?: number;
   operation?: PrimitiveOperation;
   snappedOrigin?: boolean;
+  hasKernelPreview?: boolean;
 }
 
 function clearGroup(group: THREE.Group): void {
@@ -33,7 +34,6 @@ export function syncSpherePreview(group: THREE.Group, spec: SpherePreviewSpec | 
   const origin = new THREE.Vector3(...spec.center);
   const xAxis = new THREE.Vector3(...spec.plane.x).normalize();
   const yAxis = new THREE.Vector3(...spec.plane.y).normalize();
-  const normal = new THREE.Vector3(...spec.plane.normal).normalize();
 
   if (spec.mode === 'pick-center') {
     const arm = 4.5;
@@ -55,7 +55,6 @@ export function syncSpherePreview(group: THREE.Group, spec: SpherePreviewSpec | 
     cross.raycast = () => null;
     group.add(cross);
 
-    // Small ring at cursor/origin snap point on the plane
     const ringSegs = 28;
     const ringRadius = spec.snappedOrigin ? 2.4 : 1.5;
     const ringPts: THREE.Vector3[] = [];
@@ -94,13 +93,25 @@ export function syncSpherePreview(group: THREE.Group, spec: SpherePreviewSpec | 
       ? '#38bdf8'
       : themeColor('solid-face') || '#968e82';
 
+  // When a live kernel Cut/Intersect preview is already showing the carved/intersected solid,
+  // keep the tool sphere as a subtle translucent ghost so the actual cut cavity reads cleanly.
+  const opacity = isCut
+    ? spec.hasKernelPreview
+      ? 0.22
+      : 0.42
+    : isIntersect
+      ? spec.hasKernelPreview
+        ? 0.14
+        : 0.38
+      : 0.9;
+
   const sphereGeo = new THREE.SphereGeometry(radius, 48, 32);
   const sphereMat = new THREE.MeshStandardMaterial({
     color: faceColor,
     roughness: isCut || isIntersect ? 0.45 : 0.62,
     metalness: 0.08,
     transparent: true,
-    opacity: isCut || isIntersect ? 0.45 : 0.86,
+    opacity,
     depthWrite: !(isCut || isIntersect),
     side: isCut || isIntersect ? THREE.DoubleSide : THREE.FrontSide,
   });
@@ -109,40 +120,4 @@ export function syncSpherePreview(group: THREE.Group, spec: SpherePreviewSpec | 
   mesh.renderOrder = isCut || isIntersect ? 140 : 120;
   mesh.raycast = () => null;
   group.add(mesh);
-
-  // Subtle equator ring in the placement plane for crisp spatial read
-  const ringSegs = 64;
-  const eqPts: THREE.Vector3[] = [];
-  for (let i = 0; i <= ringSegs; i += 1) {
-    const a = (i / ringSegs) * Math.PI * 2;
-    eqPts.push(
-      origin
-        .clone()
-        .addScaledVector(xAxis, Math.cos(a) * radius)
-        .addScaledVector(yAxis, Math.sin(a) * radius),
-    );
-  }
-  const eqGeo = new THREE.BufferGeometry().setFromPoints(eqPts);
-  const eqMat = new THREE.LineBasicMaterial({
-    color: isCut ? '#fca5a5' : isIntersect ? '#7dd3fc' : accentHex,
-    transparent: true,
-    opacity: 0.72,
-  });
-  const eq = new THREE.Line(eqGeo, eqMat);
-  eq.renderOrder = 145;
-  eq.raycast = () => null;
-  group.add(eq);
-
-  // Subtle center marker dot
-  const dotGeo = new THREE.SphereGeometry(Math.max(0.35, Math.min(1.4, radius * 0.04)), 14, 10);
-  const dotMat = new THREE.MeshBasicMaterial({
-    color: accentHex,
-    depthTest: false,
-    toneMapped: false,
-  });
-  const dot = new THREE.Mesh(dotGeo, dotMat);
-  dot.position.copy(origin).addScaledVector(normal, 0.001);
-  dot.renderOrder = 210;
-  dot.raycast = () => null;
-  group.add(dot);
 }

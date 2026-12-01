@@ -18,7 +18,7 @@ import { resetSvgGroupFromAsset, useAssetPlaceStore } from '../sketch/assetPlace
 import { duplicateSketchText, duplicateSolidText, useTextSession } from '../sketch/textSession';
 import { sketchesAtPlayhead } from '../sketch/visibility';
 import { sketchIsFullyConstrained } from '../sketch/dragLock';
-import { Box, ChevronDown, ChevronRight, Download, Eye, EyeOff, FileCode2, FilePlus2, Focus, Image as ImageIcon, Lock, Orbit, Printer, Type } from 'lucide-react';
+import { Box, ChevronDown, ChevronRight, Download, Eye, EyeOff, FileCode2, FilePlus2, Focus, Image as ImageIcon, Lock, Orbit, Palette, Printer, Type } from 'lucide-react';
 import { newDesignFromBody } from '../core/io/fileActions';
 import { useSettingsStore } from './settingsStore';
 import { usePrintStore } from '../print/printStore';
@@ -199,8 +199,12 @@ export function Browser() {
   const appearanceEditingGroupId = useAppearanceStore((s) => s.editingGroupId);
   const appearanceHoveredGroupId = useAppearanceStore((s) => s.hoveredGroupId);
   const appearanceBrowserSelectedGroupId = useAppearanceStore((s) => s.browserSelectedGroupId);
+  const appearanceHideAll = useAppearanceStore((s) => s.hideAllAppearances);
+  const appearanceHiddenGroupIds = useAppearanceStore((s) => s.hiddenGroupIds);
   const setAppearanceHoveredGroupId = useAppearanceStore((s) => s.setHoveredGroupId);
   const setAppearanceBrowserSelectedGroupId = useAppearanceStore((s) => s.setBrowserSelectedGroupId);
+  const toggleHideAllAppearances = useAppearanceStore((s) => s.toggleHideAllAppearances);
+  const toggleAppearanceGroupHidden = useAppearanceStore((s) => s.toggleGroupHidden);
   const analyses = rawAnalyses ?? EMPTY_ANALYSES;
   const solids = useKernelStore((s) => s.solids);
   const generation = useKernelStore((s) => s.generation);
@@ -985,6 +989,25 @@ export function Browser() {
                 )
               }
             />
+            {appearanceAssignments.length > 0 ? (
+              <button
+                type="button"
+                aria-label={appearanceHideAll ? 'Show all appearances' : 'Hide all appearances'}
+                title={appearanceHideAll ? 'Show all appearances' : 'Hide all appearances'}
+                onClick={toggleHideAllAppearances}
+                style={{
+                  ...eye,
+                  width: 'auto',
+                  padding: '0 4px',
+                  gap: 2,
+                  borderRadius: 4,
+                  color: appearanceHideAll ? cssVar('accent') : cssVar('text-muted'),
+                }}
+              >
+                <Palette size={11} />
+                {appearanceHideAll ? <EyeOff size={11} /> : <Eye size={11} />}
+              </button>
+            ) : null}
           </div>
           {open.bodies &&
             bodyList.map((body) => {
@@ -1250,6 +1273,8 @@ export function Browser() {
                     const isBrowserSelected =
                       !appearanceActive && appearanceBrowserSelectedGroupId === appItem.id;
                     const isAppHovered = appearanceHoveredGroupId === appItem.id;
+                    const isGroupHidden = appearanceHiddenGroupIds.includes(appItem.id);
+                    const isVisuallyHidden = appearanceHideAll || isGroupHidden;
                     const isLit = isEditingApp || isBrowserSelected;
                     return (
                       <div
@@ -1257,10 +1282,10 @@ export function Browser() {
                         onMouseEnter={() => setAppearanceHoveredGroupId(appItem.id)}
                         onMouseLeave={() => setAppearanceHoveredGroupId(null)}
                         style={{
-                          ...chip(isLit, false),
+                          ...chip(isLit, isVisuallyHidden && !isLit),
                           marginLeft: 18,
                           height: 22,
-                          padding: '0 7px',
+                          padding: '0 7px 0 3px',
                           ...(isAppHovered && !isLit
                             ? {
                                 background: cssVar('hover-fill'),
@@ -1280,6 +1305,18 @@ export function Browser() {
                           });
                         }}
                       >
+                        <button
+                          type="button"
+                          aria-label={isGroupHidden ? `Show ${appLabel}` : `Hide ${appLabel}`}
+                          title={isGroupHidden ? `Show ${appLabel}` : `Hide ${appLabel}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleAppearanceGroupHidden(appItem.id);
+                          }}
+                          style={{ ...eye, width: 16 }}
+                        >
+                          {isVisuallyHidden ? <EyeOff size={11} /> : <Eye size={11} />}
+                        </button>
                         <button
                           type="button"
                           title={`${appLabel} (click to highlight, double-click to edit)`}

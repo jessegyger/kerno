@@ -642,7 +642,6 @@ export function SketchToolbar() {
           label: 'Prebaked shapes',
           title: 'Shapes (Sphere, Box, Cylinder, Torus…)',
           active: activeSection === 'Primitives' || isOpen,
-          tint: cssVar('palette-primitives'),
         };
       case 'construction':
         return {

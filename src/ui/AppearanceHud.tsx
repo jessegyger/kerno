@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Check, ChevronDown, Eraser, Paintbrush, Palette, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { Check, ChevronDown, Eraser, Eye, EyeOff, Paintbrush, Palette, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import type { AppearanceMaterialId } from '../core/document/types';
 import {
   deriveAppearanceAssignments,
@@ -29,10 +29,14 @@ export function AppearanceHud() {
   const savedColors = useAppearanceStore((s) => s.savedColors);
   const selectedBodyIds = useAppearanceStore((s) => s.selectedBodyIds);
   const selectedFaces = useAppearanceStore((s) => s.selectedFaces);
+  const hideAllAppearances = useAppearanceStore((s) => s.hideAllAppearances);
+  const hiddenGroupIds = useAppearanceStore((s) => s.hiddenGroupIds);
 
   const close = useAppearanceStore((s) => s.close);
   const commit = useAppearanceStore((s) => s.commit);
   const commitPendingShine = useAppearanceStore((s) => s.commitPendingShine);
+  const toggleHideAllAppearances = useAppearanceStore((s) => s.toggleHideAllAppearances);
+  const toggleGroupHidden = useAppearanceStore((s) => s.toggleGroupHidden);
   const startNewGroup = useAppearanceStore((s) => s.startNewGroup);
   const cancelDraftGroup = useAppearanceStore((s) => s.cancelDraftGroup);
   const editGroup = useAppearanceStore((s) => s.editGroup);
@@ -92,34 +96,61 @@ export function AppearanceHud() {
       onClose={close}
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 9, width: 260, fontFamily: 'system-ui, -apple-system, sans-serif' }}>
-        {/* Applied Appearances List (scrollable) + New button */}
+        {/* Applied Appearances List (scrollable) + Hide All + New button */}
         <div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 }}>
             <span style={{ ...sectionLabel, marginBottom: 0 }}>
               Appearances{assignments.length > 0 ? ` (${assignments.length})` : ''}
             </span>
-            <button
-              type="button"
-              onClick={startNewGroup}
-              title="Start a new appearance selection set"
-              style={{
-                height: 20,
-                padding: '0 7px',
-                borderRadius: 5,
-                border: `1px solid ${cssVar('border')}`,
-                background: cssVar('section-bg'),
-                color: cssVar('text'),
-                fontSize: 10.5,
-                fontWeight: 600,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 3,
-                cursor: 'pointer',
-              }}
-            >
-              <Plus size={11} />
-              New
-            </button>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              {assignments.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={toggleHideAllAppearances}
+                  aria-label={hideAllAppearances ? 'Show all appearances' : 'Hide all appearances'}
+                  title={hideAllAppearances ? 'Show all appearances' : 'Hide all appearances'}
+                  style={{
+                    height: 20,
+                    padding: '0 6px',
+                    borderRadius: 5,
+                    border: `1px solid ${hideAllAppearances ? cssVar('accent-border') : cssVar('border')}`,
+                    background: hideAllAppearances ? cssVar('accent-soft') : cssVar('section-bg'),
+                    color: hideAllAppearances ? cssVar('accent') : cssVar('text-muted'),
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {hideAllAppearances ? <EyeOff size={11} /> : <Eye size={11} />}
+                  {hideAllAppearances ? 'Hidden' : 'Hide all'}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={startNewGroup}
+                title="Start a new appearance selection set"
+                style={{
+                  height: 20,
+                  padding: '0 7px',
+                  borderRadius: 5,
+                  border: `1px solid ${cssVar('border')}`,
+                  background: cssVar('section-bg'),
+                  color: cssVar('text'),
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 3,
+                  cursor: 'pointer',
+                }}
+              >
+                <Plus size={11} />
+                New
+              </button>
+            </div>
           </div>
           {(() => {
             const hasSavedDraft = Boolean(
@@ -145,6 +176,8 @@ export function AppearanceHud() {
               >
                 {assignments.map((item) => {
                   const isEditing = item.id === editingGroupId;
+                  const isGroupHidden = hiddenGroupIds.includes(item.id);
+                  const isVisuallyHidden = hideAllAppearances || isGroupHidden;
                   const label = formatAppearanceAssignmentLabel(item);
                   return (
                     <div
@@ -154,14 +187,37 @@ export function AppearanceHud() {
                       style={{
                         display: 'flex',
                         alignItems: 'center',
-                        gap: 6,
+                        gap: 5,
                         padding: '4px 6px',
                         borderRadius: 6,
                         border: `1px solid ${isEditing ? cssVar('accent-border') : cssVar('border')}`,
                         background: isEditing ? cssVar('accent-soft') : cssVar('section-bg'),
                         color: isEditing ? cssVar('accent') : cssVar('text'),
+                        opacity: isVisuallyHidden && !isEditing ? 0.55 : 1,
                       }}
                     >
+                      <button
+                        type="button"
+                        aria-label={isGroupHidden ? `Show ${label}` : `Hide ${label}`}
+                        title={isGroupHidden ? `Show ${label}` : `Hide ${label}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleGroupHidden(item.id);
+                        }}
+                        style={{
+                          border: 'none',
+                          background: 'transparent',
+                          color: isVisuallyHidden ? cssVar('text-muted') : 'inherit',
+                          padding: 2,
+                          borderRadius: 4,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          cursor: 'pointer',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {isVisuallyHidden ? <EyeOff size={11} /> : <Eye size={11} />}
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -843,7 +899,7 @@ function MaterialTextureDropdown({
             overflowY: 'auto',
             padding: 4,
             borderRadius: 8,
-            background: cssVar('panel-solid'),
+            background: cssVar('chrome-inset'),
             border: `1px solid ${cssVar('border-strong')}`,
             boxShadow: cssVar('shadow'),
             display: 'flex',

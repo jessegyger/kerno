@@ -1098,6 +1098,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const appearanceColor = useAppearanceStore((s) => s.color);
   const appearanceShininess = useAppearanceStore((s) => s.shininess);
   const appearanceTextureScale = useAppearanceStore((s) => s.textureScale);
+  const appearanceHideAll = useAppearanceStore((s) => s.hideAllAppearances);
+  const appearanceHiddenGroupIds = useAppearanceStore((s) => s.hiddenGroupIds);
   const appearanceSelectedBodyIds = useAppearanceStore((s) => s.selectedBodyIds);
   const appearanceSelectedFaces = useAppearanceStore((s) => s.selectedFaces);
   const appearanceHoveredGroupId = useAppearanceStore((s) => s.hoveredGroupId);
@@ -3252,14 +3254,41 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         });
         const livePreviewActive =
           appearanceActive && appearanceHasPendingPreview && isAppearanceTargetSelected;
+        const hiddenGroupSet =
+          appearanceHiddenGroupIds.length > 0 ? new Set(appearanceHiddenGroupIds) : null;
+        const resolvedStoredAppearance = (() => {
+          if (appearanceHideAll) return undefined;
+          const allGroups = hiddenGroupSet ? deriveAppearanceAssignments(document) : null;
+          let faceSpec = document.faceAppearances?.[solid.bodyId]?.[appFaceKey];
+          if (faceSpec && hiddenGroupSet && allGroups) {
+            const ownerFaceGroup = allGroups.find(
+              (g) =>
+                g.targetMode === 'face' &&
+                g.faces.some((f) => f.bodyId === solid.bodyId && f.faceKey === appFaceKey),
+            );
+            if (ownerFaceGroup && hiddenGroupSet.has(ownerFaceGroup.id)) {
+              faceSpec = undefined;
+            }
+          }
+          if (faceSpec) return faceSpec;
+          let bodySpec = document.bodies[solid.bodyId]?.appearance;
+          if (bodySpec && hiddenGroupSet && allGroups) {
+            const ownerBodyGroup = allGroups.find(
+              (g) => g.targetMode === 'body' && g.bodyIds.includes(solid.bodyId),
+            );
+            if (ownerBodyGroup && hiddenGroupSet.has(ownerBodyGroup.id)) {
+              bodySpec = undefined;
+            }
+          }
+          return bodySpec;
+        })();
         const faceAppearance = livePreviewActive
           ? appearanceAction === 'clear'
             ? undefined
             : useAppearanceStore.getState().currentSpec()
-          : document.faceAppearances?.[solid.bodyId]?.[appFaceKey] ??
-            document.bodies[solid.bodyId]?.appearance;
-        const useAppearance =
-          !faceSelected && !facePointer && !lit && faceStyle === baseStyle && !shellGhost;
+          : resolvedStoredAppearance;
+        const hoverHighlightOnAppearance = facePointer || (lit && !solidTextOnFace);
+        const useAppearance = !faceSelected && faceStyle === baseStyle && !shellGhost;
         if (useAppearance && faceAppearance) {
           applyAppearanceToMaterial(
             mat,
@@ -3269,6 +3298,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             0.12,
             faceStyle.opacity,
           );
+          if (hoverHighlightOnAppearance) {
+            mat.emissive.set(isAppearanceGroupHighlight ? '#93c5fd' : '#ffffff');
+            mat.emissiveIntensity = isAppearanceGroupHighlight ? 0.28 : 0.14;
+          } else {
+            mat.emissive.set('#000000');
+            mat.emissiveIntensity = 0;
+          }
           mat.depthWrite = !mat.transparent;
         } else {
           applyAppearanceToMaterial(
@@ -3279,6 +3315,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             0.12,
             shellGhost ? SHELL_GHOST_NEAR_OPACITY : faceStyle.opacity,
           );
+          mat.emissive.set('#000000');
+          mat.emissiveIntensity = 0;
           mat.transparent = shellGhost || faceStyle.transparent;
           mat.depthWrite = !(shellGhost || faceStyle.transparent);
         }
@@ -3302,7 +3340,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       });
     }
     applyPullHideRef.current();
-  }, [displaySolids, bodyVisibilityKey, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, document.bodies, document.faceAppearances, document.appearanceAssignments, appearanceActive, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, shellActive, shellTarget, shellBodyId, shellOpenings, shellHoveredBodyId, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceEnabled, clearancePreview.pocketFaceKeys, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, splitBodyActive, splitBodyPick, splitBodyTargets, splitBodyTool, splitBodyHoveredBodyId, splitBodyHoveredFace, mirrorActive, mirrorType, mirrorBodyIds, mirrorFaces, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, sectionActive, sectionHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
+  }, [displaySolids, bodyVisibilityKey, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, document.bodies, document.faceAppearances, document.appearanceAssignments, appearanceActive, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceHideAll, appearanceHiddenGroupIds, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, shellActive, shellTarget, shellBodyId, shellOpenings, shellHoveredBodyId, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceEnabled, clearancePreview.pocketFaceKeys, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, splitBodyActive, splitBodyPick, splitBodyTargets, splitBodyTool, splitBodyHoveredBodyId, splitBodyHoveredFace, mirrorActive, mirrorType, mirrorBodyIds, mirrorFaces, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, sectionActive, sectionHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
 
   /**
    * Faces picked on a solid, kept on screen through the body.
@@ -8112,6 +8150,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     if (sphereStep === 'size' && sphereCenter) {
       const diameterMm = parseSphereDiameterMm(sphereDiameter) ?? 0;
       const radius = diameterMm > 0 ? diameterMm / 2 : 0;
+      const hasKernelPreview = !!(previewSolids && previewSolids.length > 0 && !previewError);
       syncSpherePreview(
         previewGroup,
         radius > 0
@@ -8121,6 +8160,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               center: sphereCenter,
               radius,
               operation: sphereOperation,
+              hasKernelPreview,
             }
           : null,
       );
@@ -8159,6 +8199,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     sphereHoverCenter,
     sphereDiameter,
     sphereOperation,
+    previewSolids,
+    previewError,
     cameraController,
     themeMode,
     themeOverrides,

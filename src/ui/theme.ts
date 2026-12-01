@@ -562,7 +562,7 @@ export const DARK_TOKENS: ThemeTokens = {
   'dir-light-2': '#e8eaed',
   'solid-face': '#2e2f31',
   'solid-face-hover': '#43464c',
-  'solid-face-selected': '#4ea8f0',
+  'solid-face-selected': '#3b6e9c',
   'solid-edge': '#aeb3ba',
   'grid-minor': '#45484f',
   'grid-major': '#5d626b',

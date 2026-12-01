@@ -93,7 +93,21 @@ describe('sphere primitive command, tool registration, and kernel evaluation', (
     expect(cutRegen.error).toBeUndefined();
     expect(cutRegen.features.every((f) => f.status === 'ok')).toBe(true);
     expect(cutRegen.solids).toHaveLength(1);
-    expect(cutRegen.solids[0].faces.some((f) => f.faceName.includes('feat_sphere_cut/sphere'))).toBe(true);
+    const cutSphereFace = cutRegen.solids[0].faces.find((f) => f.faceName.includes('feat_sphere_cut/sphere'));
+    expect(cutSphereFace).toBeDefined();
+    // Concave spherical cut face normals must point INWARD toward the sphere center [0, 0, 15],
+    // not outward (SMLib's raw surface normals are unflipped for reversed faces).
+    let radialDotSum = 0;
+    for (let i = 0; i + 2 < cutSphereFace!.positions.length; i += 3) {
+      const rx = cutSphereFace!.positions[i] - 0;
+      const ry = cutSphereFace!.positions[i + 1] - 0;
+      const rz = cutSphereFace!.positions[i + 2] - 15;
+      radialDotSum +=
+        rx * cutSphereFace!.normals[i] +
+        ry * cutSphereFace!.normals[i + 1] +
+        rz * cutSphereFace!.normals[i + 2];
+    }
+    expect(radialDotSum).toBeLessThan(0);
 
     // Join a 20mm sphere centered on top face (0, 0, 15) — adds half-sphere dome
     const joinDoc = sphereCmd.execute(baseDoc, {
@@ -148,5 +162,67 @@ describe('sphere primitive command, tool registration, and kernel evaluation', (
     expect(sphereOverlapsAnySolid([40, 0, 0], 30, regen.solids)).toBe(false);
     // Expanding past x=10 (radius 32): clips the box -> true
     expect(sphereOverlapsAnySolid([40, 0, 0], 32, regen.solids)).toBe(true);
+  });
+
+  it('never inverts sphere cut trim domain under incremental face-cache tessellation', () => {
+    const sphereCmd = globalCommandRegistry.get('solid.sphere')!;
+    const filletCmd = globalCommandRegistry.get('solid.fillet')!;
+
+    // Build a 12+ face solid (filleted box) and warm up the incremental face cache
+    let baseDoc = createNewDocument();
+    baseDoc.features.push({
+      id: 'feat_box_inc',
+      type: 'solid.box',
+      typeVersion: 1,
+      name: 'Box 1',
+      suppressed: false,
+      params: {
+        width: { expr: '40 mm', unit: 'length' },
+        depth: { expr: '40 mm', unit: 'length' },
+        height: { expr: '30 mm', unit: 'length' },
+      },
+      refs: {},
+      status: 'ok',
+    });
+    const boxRegen = regenerateDocument(baseDoc, adapter);
+    const boxEdges = boxRegen.solids[0].edges.slice(0, 8).map((e) => {
+      const entry = boxRegen.solids[0].nameTable?.edges.get(e.edgeName);
+      return {
+        kind: 'topo' as const,
+        body: 'body_main',
+        name: e.edgeName,
+        ...(entry ? { signature: entry.signature } : {}),
+        policy: 'best' as const,
+      };
+    });
+    baseDoc = filletCmd.execute(baseDoc, {
+      id: 'feat_fillet_inc',
+      radius: '2 mm',
+      edges: boxEdges,
+    });
+    const warmed = regenerateDocument(baseDoc, adapter);
+    expect(warmed.solids[0].faces.length).toBeGreaterThanOrEqual(12);
+
+    // Cut the side of the 12+ face solid with a large sphere (center outside at x=30, r=20)
+    const cutDoc = sphereCmd.execute(baseDoc, {
+      id: 'feat_sphere_inc_cut',
+      diameter: '40 mm',
+      center: [30, 0, 0],
+      operation: 'cut',
+      body: 'body_main',
+    });
+    const cutRegen = regenerateDocument(cutDoc, adapter);
+    expect(cutRegen.error).toBeUndefined();
+    const sphereFace = cutRegen.solids[0].faces.find((f) =>
+      f.faceName.includes('feat_sphere_inc_cut/sphere'),
+    );
+    expect(sphereFace).toBeDefined();
+
+    // Every vertex of the cut sphere face must stay within the box's X<=20 bound (never bulge out to X=50)
+    let maxX = -Infinity;
+    for (let i = 0; i < sphereFace!.positions.length; i += 3) {
+      if (sphereFace!.positions[i] > maxX) maxX = sphereFace!.positions[i];
+    }
+    expect(maxX).toBeLessThanOrEqual(20.1);
   });
 });

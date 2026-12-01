@@ -42,6 +42,10 @@ interface AppearanceSessionState {
   hoveredGroupId: string | null;
   /** Group ID single-clicked in the Browser (highlights its targets in viewport until dismissed or edited). */
   browserSelectedGroupId: string | null;
+  /** When true, all applied appearances are temporarily hidden in the viewport for easier designing. */
+  hideAllAppearances: boolean;
+  /** Individual appearance group IDs temporarily hidden in the viewport. */
+  hiddenGroupIds: string[];
   /** Currently selected targets being edited in realtime. */
   selectedBodyIds: string[];
   selectedFaces: AppearanceFaceTarget[];
@@ -62,6 +66,8 @@ interface AppearanceSessionState {
   deleteGroup: (groupId: string) => void;
   setHoveredGroupId: (groupId: string | null) => void;
   setBrowserSelectedGroupId: (groupId: string | null) => void;
+  toggleHideAllAppearances: () => void;
+  toggleGroupHidden: (groupId: string) => void;
   setTargetMode: (mode: AppearanceTargetMode) => void;
   setFaceSelectMode: (mode: AppearanceFaceSelectMode) => void;
   setAngleThresholdDeg: (deg: number) => void;
@@ -184,6 +190,8 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
   editingGroupId: null,
   hoveredGroupId: null,
   browserSelectedGroupId: null,
+  hideAllAppearances: false,
+  hiddenGroupIds: [],
   selectedBodyIds: [],
   selectedFaces: [],
   bodyClickedFaceKeys: {},
@@ -198,6 +206,21 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
   setBrowserSelectedGroupId: (browserSelectedGroupId) => {
     if (get().browserSelectedGroupId === browserSelectedGroupId) return;
     set({ browserSelectedGroupId });
+  },
+
+  toggleHideAllAppearances: () => {
+    set((s) => ({ hideAllAppearances: !s.hideAllAppearances }));
+  },
+
+  toggleGroupHidden: (groupId) => {
+    set((s) => {
+      const exists = s.hiddenGroupIds.includes(groupId);
+      return {
+        hiddenGroupIds: exists
+          ? s.hiddenGroupIds.filter((id) => id !== groupId)
+          : [...s.hiddenGroupIds, groupId],
+      };
+    });
   },
 
   open: () => {

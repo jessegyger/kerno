@@ -203,7 +203,7 @@ describe('feature edit and the two hovers', () => {
     expect(featureFaces).toEqual(['feat_fillet/blend(a|b)']);
     expect(featureFaces).not.toEqual(body.faces);
     expect(solidFaceStyle({ selected: false, pointer: false, lit: true })).toEqual({
-      color: '#4ea8f0',
+      color: '#3b6e9c',
       opacity: 1,
       transparent: false,
     });

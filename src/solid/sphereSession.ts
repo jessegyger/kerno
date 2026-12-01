@@ -16,6 +16,46 @@ import { formatSketchMm } from '../sketch/snaps';
 import { requestDragFocus } from '../ui/dragInput';
 import './sphere';
 import type { PrimitiveOperation, PrimitivePlane, Vec3 } from './sphere';
+import { spherePreviewDocument } from './spherePreview';
+
+function syncSphereKernelPreview(state: {
+  active: boolean;
+  step: SphereStep;
+  center: Vec3 | null;
+  centerUv: [number, number] | null;
+  plane: PrimitivePlane | null;
+  faceRef: TopoRef | null;
+  diameter: string;
+  operation: PrimitiveOperation;
+  bodyId: string | null;
+}): void {
+  const ks = useKernelStore.getState();
+  if (
+    !state.active ||
+    state.step !== 'size' ||
+    !state.center ||
+    (state.operation !== 'cut' && state.operation !== 'intersect')
+  ) {
+    if (ks.previewSolids || ks.previewError) ks.clearPreview();
+    return;
+  }
+  const mm = parseSphereDiameterMm(state.diameter);
+  if (!mm || mm <= 0) {
+    if (ks.previewSolids || ks.previewError) ks.clearPreview();
+    return;
+  }
+  ks.regeneratePreview(
+    spherePreviewDocument(useDocumentStore.getState().document, {
+      diameter: state.diameter.trim() || formatSketchMm(mm),
+      center: state.center,
+      centerUv: state.centerUv,
+      plane: state.plane,
+      faceRef: state.faceRef,
+      operation: state.operation,
+      body: state.bodyId,
+    }),
+  );
+}
 
 export type SphereStep = 'pick-plane' | 'pick-center' | 'size';
 
@@ -330,11 +370,16 @@ export const useSphereStore = create<SphereState>((set, get) => ({
       showOriginPicker: false,
       error: null,
     });
+    syncSphereKernelPreview(get());
   },
 
   close: () => {
     const wasActive = get().active;
     if (get().editingId) resumeFeatureTip();
+    const ks = useKernelStore.getState();
+    if (!ks.previewCommitHeld && (ks.previewSolids || ks.previewError)) {
+      ks.clearPreview();
+    }
     set({
       active: false,
       editingId: null,
@@ -407,6 +452,7 @@ export const useSphereStore = create<SphereState>((set, get) => ({
       error: null,
     });
     queueMicrotask(() => requestDragFocus('sphere-diameter'));
+    syncSphereKernelPreview(get());
   },
 
   repickPlane: () => {
@@ -421,6 +467,7 @@ export const useSphereStore = create<SphereState>((set, get) => ({
       showOriginPicker: true,
       error: null,
     });
+    syncSphereKernelPreview(get());
   },
 
   repickCenter: () => {
@@ -435,6 +482,7 @@ export const useSphereStore = create<SphereState>((set, get) => ({
       hoverCenter: null,
       error: null,
     });
+    syncSphereKernelPreview(get());
   },
 
   setDiameter: (value, source = 'type') => {
@@ -455,11 +503,15 @@ export const useSphereStore = create<SphereState>((set, get) => ({
       operation: nextOp,
       error: null,
     });
+    syncSphereKernelPreview(get());
   },
 
   armDiameter: () => set({ diameterArmed: true }),
 
-  setOperation: (operation) => set({ operation, operationChosen: true, error: null }),
+  setOperation: (operation) => {
+    set({ operation, operationChosen: true, error: null });
+    syncSphereKernelPreview(get());
+  },
 
   commit: () => {
     const s = get();
@@ -479,6 +531,10 @@ export const useSphereStore = create<SphereState>((set, get) => ({
     }
     const docStore = useDocumentStore.getState();
     const expr = toExpression(s.diameter.trim() || formatSketchMm(mm), 'length');
+    const ks = useKernelStore.getState();
+    if (ks.previewSolids && ks.previewSolids.length > 0 && !ks.previewError) {
+      ks.holdPreview();
+    }
 
     if (s.editingId) {
       const featureId = s.editingId;

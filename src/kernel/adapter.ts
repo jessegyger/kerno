@@ -3673,16 +3673,60 @@ export class SMLibKernelAdapter {
       }
 
       if (changedIndices.length <= Math.floor(faces.length * 0.65)) {
+        // SMLib's `faceMeshesSubset` can invert the UV trim domain on trimmed
+        // doubly-curved periodic faces (sphere, torus) such as concave boolean cuts,
+        // meshing the outer complement of the surface instead of the pocket.
+        const hasPeriodicTrimmedChanged = changedIndices.some((idx) => {
+          const gt = faces[idx]?.geomType;
+          return gt === 'sphere' || gt === 'torus';
+        });
         let subMeshes: ReturnType<NonNullable<SMLibKernelAdapter['smlib']>['faceMeshes']> | null = null;
-        for (const [tol, ang] of tolPairs) {
-          try {
-            subMeshes = this.smlib!.faceMeshesSubset(solid, changedIndices, tol, ang);
-            if (subMeshes && subMeshes.length === changedIndices.length) break;
-            if (subMeshes) {
-              for (const fm of subMeshes) fm.dispose();
+        if (!hasPeriodicTrimmedChanged) {
+          for (const [tol, ang] of tolPairs) {
+            try {
+              subMeshes = this.smlib!.faceMeshesSubset(solid, changedIndices, tol, ang);
+              if (subMeshes && subMeshes.length === changedIndices.length) break;
+              if (subMeshes) {
+                for (const fm of subMeshes) fm.dispose();
+              }
+              subMeshes = null;
+            } catch {
+              subMeshes = null;
             }
-            subMeshes = null;
-          } catch {
+          }
+        }
+        if (subMeshes) {
+          // Verify no subset mesh escaped its own B-Rep face bbox (inverted trim guard).
+          let subsetValid = true;
+          for (let k = 0; k < changedIndices.length; k += 1) {
+            const idx = changedIndices[k]!;
+            const fm = subMeshes[k]!;
+            const fb = faces[idx]?.bbox();
+            if (!fb || fm.vertices.length === 0) continue;
+            const pad = Math.max(
+              1.0,
+              Math.hypot(fb.max.x - fb.min.x, fb.max.y - fb.min.y, fb.max.z - fb.min.z) * 0.05,
+            );
+            for (let v = 0; v + 2 < fm.vertices.length; v += 3) {
+              const vx = fm.vertices[v]!;
+              const vy = fm.vertices[v + 1]!;
+              const vz = fm.vertices[v + 2]!;
+              if (
+                vx < fb.min.x - pad ||
+                vx > fb.max.x + pad ||
+                vy < fb.min.y - pad ||
+                vy > fb.max.y + pad ||
+                vz < fb.min.z - pad ||
+                vz > fb.max.z + pad
+              ) {
+                subsetValid = false;
+                break;
+              }
+            }
+            if (!subsetValid) break;
+          }
+          if (!subsetValid) {
+            for (const fm of subMeshes) fm.dispose();
             subMeshes = null;
           }
         }
@@ -4276,6 +4320,36 @@ function buildMeshVertexNormals(
   } else if (rawNormals) {
     norms.set(rawNormals.subarray(0, norms.length));
   }
+
+  // SMLib can return underlying surface normals without flipping them for reversed
+  // B-Rep faces (such as concave spherical/cylindrical boolean cuts), while the
+  // triangle winding is oriented outward from the solid. Align vertex normals with
+  // the area-weighted triangle winding so concave cuts shade as true cavities.
+  let windingDot = 0;
+  for (let t = 0; t + 2 < indices.length; t += 3) {
+    const i0 = indices[t]! * 3;
+    const i1 = indices[t + 1]! * 3;
+    const i2 = indices[t + 2]! * 3;
+    const e1x = positions[i1]! - positions[i0]!;
+    const e1y = positions[i1 + 1]! - positions[i0 + 1]!;
+    const e1z = positions[i1 + 2]! - positions[i0 + 2]!;
+    const e2x = positions[i2]! - positions[i0]!;
+    const e2y = positions[i2 + 1]! - positions[i0 + 1]!;
+    const e2z = positions[i2 + 2]! - positions[i0 + 2]!;
+    const fnx = e1y * e2z - e1z * e2y;
+    const fny = e1z * e2x - e1x * e2z;
+    const fnz = e1x * e2y - e1y * e2x;
+    const anx = norms[i0]! + norms[i1]! + norms[i2]!;
+    const any = norms[i0 + 1]! + norms[i1 + 1]! + norms[i2 + 1]!;
+    const anz = norms[i0 + 2]! + norms[i1 + 2]! + norms[i2 + 2]!;
+    windingDot += fnx * anx + fny * any + fnz * anz;
+  }
+  if (windingDot < 0) {
+    for (let i = 0; i < norms.length; i += 1) {
+      norms[i] = -norms[i]!;
+    }
+  }
+
   return norms;
 }
 
