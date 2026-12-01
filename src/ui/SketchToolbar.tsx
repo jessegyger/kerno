@@ -628,26 +628,39 @@ export function SketchToolbar() {
     const isOpen = openMenu?.menuId === menuId;
     switch (menuId) {
       case 'sketch':
-        return { label: 'Sketch tools', title: 'Sketch tools', active: inSketch || drawing || isOpen };
+        return {
+          label: 'Sketch tools',
+          title: 'Sketch tools',
+          active: inSketch || drawing || isOpen,
+          tint: cssVar('palette-sketch'),
+        };
       case 'constraints':
         return {
           label: 'Constraint tools',
           title: 'Sketch constraints & dimensions',
           active: constraintTool !== null || isOpen,
+          tint: cssVar('palette-constraints'),
         };
       case 'solid':
-        return { label: 'Solid tools', title: 'Solid tools', active: activeSection === 'Solid' || isOpen };
+        return {
+          label: 'Solid tools',
+          title: 'Solid tools',
+          active: activeSection === 'Solid' || isOpen,
+          tint: cssVar('palette-solid'),
+        };
       case 'primitives':
         return {
           label: 'Prebaked shapes',
           title: 'Shapes (Sphere, Box, Cylinder, Torus…)',
           active: activeSection === 'Primitives' || isOpen,
+          tint: cssVar('palette-primitives'),
         };
       case 'construction':
         return {
           label: 'Construction tools',
           title: 'Construction & analysis',
           active: activeSection === 'Construction' || isOpen,
+          tint: cssVar('palette-construction'),
         };
       case 'file':
         return {
@@ -976,6 +989,7 @@ export function SketchToolbar() {
                               item,
                               label: meta.label,
                               icon: renderMenuIcon(item.menuId),
+                              color: meta.tint ? mutedCategoryColor(meta.tint) : undefined,
                             },
                             ev,
                           )
@@ -1052,29 +1066,24 @@ export function SketchToolbar() {
                           padding: `0 ${menuPadX}px`,
                           borderRadius: 7,
                           cursor: customizing ? 'grab' : 'pointer',
-                          color: meta.tint
-                            ? meta.tint
-                            : meta.active
-                              ? cssVar('accent')
+                          color: meta.active
+                            ? cssVar('accent')
+                            : meta.tint
+                              ? mutedCategoryColor(meta.tint)
                               : cssVar('text'),
-                          background: meta.active
-                            ? meta.tint
-                              ? `color-mix(in srgb, ${meta.tint} 16%, transparent)`
-                              : cssVar('accent-soft')
-                            : 'transparent',
-                          border: `1px solid ${
-                            meta.active
-                              ? meta.tint
-                                ? `color-mix(in srgb, ${meta.tint} 60%, transparent)`
-                                : cssVar('accent-border')
-                              : meta.tint
-                                ? `color-mix(in srgb, ${meta.tint} 36%, transparent)`
-                                : cssVar('border')
-                          }`,
+                          background: meta.active ? cssVar('accent-soft') : 'transparent',
+                          border: `1px solid ${meta.active ? cssVar('accent-border') : cssVar('border')}`,
                         }}
                       >
                         {renderMenuIcon(item.menuId)}
-                        <Caret />
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            color: meta.active ? cssVar('accent') : cssVar('text-muted'),
+                          }}
+                        >
+                          <Caret />
+                        </span>
                       </button>
                       {showRemoveBadge && (bar.items.length > 1 || toolbars.length > 1) ? (
                         <button
@@ -1212,7 +1221,7 @@ export function SketchToolbar() {
                         padding: 0,
                         borderRadius: 7,
                         cursor: customizing ? 'grab' : 'pointer',
-                        color: active ? cssVar('accent') : color,
+                        color: active ? cssVar('accent') : mutedCategoryColor(color),
                         background: active ? cssVar('accent-soft') : 'transparent',
                         border: `1px solid ${active ? cssVar('accent-border') : cssVar('border')}`,
                         transform: iconScale !== 1 ? `scale(1)` : undefined,
@@ -1745,6 +1754,10 @@ const customizePillBtn: CSSProperties = {
   fontSize: 11.5,
   cursor: 'pointer',
 };
+
+function mutedCategoryColor(color: string): string {
+  return `color-mix(in srgb, ${color} 45%, ${cssVar('text-faint')})`;
+}
 
 function Caret() {
   return (

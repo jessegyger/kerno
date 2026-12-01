@@ -1161,7 +1161,9 @@ export function FusionRibbon() {
                           <span
                             style={{
                               display: 'inline-flex',
-                              color: active ? cssVar('accent') : group.color,
+                              color: active
+                                ? cssVar('accent')
+                                : `color-mix(in srgb, ${group.color} 45%, ${cssVar('text-faint')})`,
                               transform: Math.abs(scale - 1) > 0.05 ? `scale(${scale.toFixed(2)})` : undefined,
                             }}
                           >
