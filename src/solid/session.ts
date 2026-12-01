@@ -1,0 +1,831 @@
+import { create } from 'zustand';
+import { useDocumentStore } from '../core/commands/store';
+import { mintId } from '../core/document/edit';
+import { DocumentModel, FeatureNode } from '../core/document/types';
+import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
+import { asExprString, type ExpressionInput, lengthMm, parameterContext, toExpression } from '../core/expressions/parameters';
+import { useKernelStore } from '../kernel/client';
+import { runAcceptedCommand } from '../kernel/commitGate';
+import { documentLoops, documentLoopsForEdit, interiorPoint, loopLineKey, pointInRegion } from '../sketch/loops';
+import { useSketchStore } from '../sketch/store';
+import { featureIdOf, PickedFace, pickedFacesOf, regionKeysOf, useSelectionStore } from '../session/selection';
+import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
+import { ExtrudeProfile, lastSolidBodyId } from './extrude';
+import { FACE_PULL_PREVIEW_ID } from './filletPreview';
+import { inferExtrudeOperation } from './infer';
+import { ExtrudeOperation, ExtrudeSpan } from './span';
+import { ExtrudeFaceBinding, findFaceBinding } from './sketchFaceLink';
+import { computeDocumentRecipeHash } from '../session/meshCache';
+import '../core/commands/coreCommands';
+import './extrude';
+
+interface ExtrudeSession {
+  active: boolean;
+  /** Set while Edit Feature has rolled the playhead back to this extrude. */
+  editingId: string | null;
+  /** Hidden sketches this edit still has to draw, so the arrow has a profile. */
+  editSketchIds: string[];
+  distance: string;
+  distance2: string;
+  span: ExtrudeSpan;
+  operation: ExtrudeOperation;
+  /** True after a Join / Cut / New click. Dragging no longer changes the mode. */
+  operationLocked: boolean;
+  /** Empty distance, flipped so the arrow points opposite the outward normal. */
+  reversed: boolean;
+  /** The distance field has a typed number. Dragging does not replace it. */
+  distanceTyped: boolean;
+  /** Face push-pull. Null while a sketch loop is the target. The first of `faces`. */
+  face: PickedFace | null;
+  /** Every face this pull moves. One drag distance applies to each, along its own normal. */
+  faces: PickedFace[];
+  /** Optional "To Object" snap target face (Fusion-style): keeps profile extrudes flush with this face. */
+  toFace: PickedFace | null;
+  /** 2 after Two Sides is clicked, so that distance field takes focus. */
+  pendingFocus: 1 | 2 | null;
+  /** Association between picked solid face and underlying sketch curve or cap depth */
+  faceBinding: ExtrudeFaceBinding | null;
+  error: string | null;
+  open: () => void;
+  close: () => void;
+  /** A new arrow grab. The live distance replaces a number that was typed. */
+  armDistance: () => void;
+  setDistance: (value: string, source?: 'drag' | 'type' | 'snap', snapTarget?: PickedFace | null) => void;
+  setDistance2: (value: string) => void;
+  setSpan: (span: ExtrudeSpan) => void;
+  setOperation: (operation: ExtrudeOperation) => void;
+  nudgeOperation: (signed: number, cutsMaterial?: boolean) => void;
+  setFace: (face: PickedFace | null) => void;
+  /** Shift-click adds a face, or takes it away when it is already in the pull. */
+  toggleFace: (face: PickedFace) => void;
+  flip: () => void;
+  /** Roll back to this extrude and show its arrow again. */
+  edit: (feature: FeatureNode) => void;
+  commit: () => void;
+}
+
+export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
+  active: false,
+  editingId: null,
+  editSketchIds: [],
+  distance: '',
+  distance2: '',
+  span: 'one',
+  operation: 'new',
+  operationLocked: false,
+  reversed: false,
+  distanceTyped: false,
+  face: null,
+  faces: [],
+  toFace: null,
+  pendingFocus: null,
+  faceBinding: null,
+  error: null,
+
+  open: () => {
+    if (get().editingId) get().close();
+    else if (get().active) return;
+    activateTool('extrude', 'Solid');
+    const doc = useDocumentStore.getState().document;
+    const loops = documentLoops(doc);
+    const session = useSketchStore.getState();
+    let selected = regionKeysOf(useSelectionStore.getState().items).filter((key) => loops.some((loop) => loop.key === key));
+    const sketchLoops =
+      session.mode === 'sketch' && session.sketchId ? loops.filter((loop) => loop.sketchId === session.sketchId) : [];
+    if (selected.length === 0 && sketchLoops.length === 1) {
+      useSelectionStore.getState().clickRegion(sketchLoops[0].key, false);
+      selected = [sketchLoops[0].key];
+    }
+    const picked = pickedFacesOf(useSelectionStore.getState().items);
+    let faces = selected.length === 0 && sketchLoops.length === 0 ? picked.map(copyFace) : [];
+    if (selected.length === 0 && faces.length === 0 && sketchLoops.length === 0 && loops.length === 1) {
+      useSelectionStore.getState().clickRegion(loops[0].key, false);
+      selected = [loops[0].key];
+      faces = [];
+    }
+    const face = faces[0] ?? null;
+    if (selected.length === 0 && sketchLoops.length === 0 && faces.length === 1 && face) {
+      const existingExtrude = findEditableExtrudeForFace(doc, face);
+      if (existingExtrude) {
+        get().edit(existingExtrude);
+        return;
+      }
+    }
+    // Fusion 360 Press/Pull (Q) behavior: solid faces always perform a fast tip-level
+    // Offset Face at the end of the timeline instead of silently rewriting an earlier sketch.
+    // To edit a sketch and replay downstream features, double-click the sketch in the timeline/browser.
+    const rawBinding = faces.length === 1 && face ? findFaceBinding(doc, face) : null;
+    const faceBinding = rawBinding && rawBinding.kind !== 'sketch-curve' ? rawBinding : null;
+    set({
+      active: true,
+      editingId: null,
+      editSketchIds: [],
+      distance: '',
+      distance2: '',
+      span: 'one',
+      operation: lastSolidBodyId(doc) ? 'join' : 'new',
+      operationLocked: false,
+      reversed: false,
+      distanceTyped: false,
+      face,
+      faces,
+      toFace: null,
+      pendingFocus: null,
+      faceBinding,
+      error: null,
+    });
+  },
+
+  close: () => {
+    const editing = get().editingId;
+    const face = get().face;
+    deactivateTool('extrude');
+    if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
+    set({ active: false, error: null, editingId: null, editSketchIds: [], face: null, faces: [], toFace: null, pendingFocus: null, faceBinding: null });
+    if (editing) resumeFeatureTip();
+    if (face && !useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
+  },
+
+  edit: (feature) => {
+    activateTool('extrude', 'Solid');
+    const profiles = storedProfiles(feature);
+    set({ active: false, editingId: feature.id, editSketchIds: [] });
+    if (!rollBeforeFeature(feature.id)) {
+      set({ active: false, editingId: null, editSketchIds: [], error: null });
+      resumeFeatureTip();
+      return;
+    }
+    const doc = useDocumentStore.getState().document;
+    const loops = documentLoops(doc, true);
+    const keys: string[] = [];
+    for (const profile of profiles) {
+      const want = loopLineKey(profile.lines);
+      const matches = loops.filter(
+        (loop) => (loop.sketchId === profile.sketch || loop.sketchIds.includes(profile.sketch)) && loopLineKey(loop.lineIds) === want,
+      );
+      const inside = profile.at ? matches.filter((loop) => pointInRegion(profile.at!, loop)) : [];
+      const match =
+        inside.length > 0
+          ? inside.reduce((best, item) => (Math.abs(polygonArea(item.uv)) < Math.abs(polygonArea(best.uv)) ? item : best))
+          : matches[0];
+      if (match && !keys.includes(match.key)) keys.push(match.key);
+    }
+    useSelectionStore.getState().setRegions(keys);
+    const sketchIds = [...new Set(profiles.flatMap((profile) => (profile.sketches?.length ? profile.sketches : [profile.sketch])))];
+    const distance = asExprString((feature.params.distance as ExpressionInput | undefined) ?? '');
+    const span = asSpan(feature.params.span);
+    const op = asOperation(feature.params.operation);
+    let parsedDist = 0;
+    try {
+      parsedDist = distance.trim() ? lengthMm(distance, parameterContext(doc)) : 0;
+    } catch {
+      parsedDist = 0;
+    }
+    const pulled = profiles.length === 0 ? facesFromFeature(feature) : [];
+    const storedToFaceRaw = feature.params.toFace as { body?: string; face?: string } | undefined;
+    const storedToFaceRef =
+      feature.refs.toFace && !Array.isArray(feature.refs.toFace) && feature.refs.toFace.kind === 'topo'
+        ? feature.refs.toFace
+        : undefined;
+    const restoredToFace: PickedFace | null =
+      span === 'one' && storedToFaceRaw?.body && storedToFaceRef
+        ? (() => {
+            const pose = facePose(storedToFaceRaw.body, storedToFaceRaw.face ?? '', [0, 0, 0], storedToFaceRef.signature);
+            return {
+              bodyId: storedToFaceRaw.body,
+              faceName: storedToFaceRaw.face ?? '',
+              origin: pose.origin,
+              normal: pose.normal,
+              ref: storedToFaceRef,
+            };
+          })()
+        : null;
+    set({
+      active: true,
+      editingId: feature.id,
+      editSketchIds: sketchIds,
+      distance,
+      distance2: span === 'two' ? asExprString((feature.params.distance2 as ExpressionInput | undefined) ?? '0') : '',
+      span,
+      operation: op,
+      // Face pull/push edits unlock Join/Cut flipping when dragged across 0, except positive cuts into another body.
+      operationLocked: profiles.length > 0 || (op === 'cut' && parsedDist > 1e-6),
+      reversed: distance.trim().startsWith('-'),
+      distanceTyped: false,
+      face: pulled[0] ?? null,
+      faces: pulled,
+      toFace: restoredToFace,
+      pendingFocus: null,
+      faceBinding: pulled.length === 1 ? findFaceBinding(useDocumentStore.getState().document, pulled[0]) : null,
+      error: null,
+    });
+  },
+
+  armDistance: () => set({ distanceTyped: false }),
+
+  setDistance: (distance, source = 'drag', snapTarget) => {
+    if (source === 'drag' && get().distanceTyped) return;
+    if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
+    const nextToFace = source === 'snap' ? (snapTarget ? copyFace(snapTarget) : null) : null;
+    set({ distance, reversed: false, error: null, distanceTyped: source === 'type', toFace: nextToFace });
+  },
+  setDistance2: (distance2) => {
+    if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
+    set({ distance2, error: null });
+  },
+  setOperation: (operation) => {
+    if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
+    set({ operation, operationLocked: true, error: null });
+  },
+  nudgeOperation: (signed, cutsMaterial = false) => {
+    if (get().operationLocked) return;
+    const hasBody = !!lastSolidBodyId(useDocumentStore.getState().document);
+    const next = inferExtrudeOperation(hasBody, !!get().face, signed, cutsMaterial);
+    if (get().operation !== next) set({ operation: next });
+  },
+  setFace: (face) => {
+    if (face) useSelectionStore.getState().clearRegions();
+    const doc = useDocumentStore.getState().document;
+    const next = face ? [copyFace(face)] : [];
+    const faceBinding = next.length === 1 ? findFaceBinding(doc, next[0]) : null;
+    set({ face: next[0] ?? null, faces: next, toFace: null, faceBinding, error: null });
+  },
+  toggleFace: (face) => {
+    const current = sessionFaces(get());
+    const next = current.some((item) => samePickedFace(item, face))
+      ? current.filter((item) => !samePickedFace(item, face))
+      : [...current, copyFace(face)];
+    const doc = useDocumentStore.getState().document;
+    const faceBinding = next.length === 1 ? findFaceBinding(doc, next[0]) : null;
+    useSelectionStore.getState().setFace(null);
+    for (const item of next) useSelectionStore.getState().clickFace(item, true);
+    set({ face: next[0] ?? null, faces: next, toFace: null, faceBinding, error: null });
+  },
+  setSpan: (span) => {
+    if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
+    if (span === 'two') set({ span, distance2: '', toFace: null, error: null, pendingFocus: 2 });
+    else set({ span, ...(span !== 'one' ? { toFace: null } : {}), error: null, pendingFocus: null });
+  },
+
+  flip: () => {
+    const distance = get().distance.trim();
+    if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
+    if (!distance || distance === '0' || distance === '-0' || distance === '-') {
+      set({ reversed: !get().reversed, distance: '', distanceTyped: false, toFace: null, error: null });
+      return;
+    }
+    set({
+      reversed: false,
+      distance: distance.startsWith('-') ? distance.slice(1) : `-${distance}`,
+      distanceTyped: false,
+      toFace: null,
+      error: null,
+    });
+  },
+
+  commit: () => {
+    const state = get();
+    const doc = useDocumentStore.getState().document;
+    const selected = new Set(regionKeysOf(useSelectionStore.getState().items));
+    const profileLoops = state.editingId ? documentLoopsForEdit(doc, state.editSketchIds) : documentLoops(doc);
+    const profiles = profileLoops
+      .filter((loop) => selected.has(loop.key))
+      .map((loop) => ({
+        sketch: loop.sketchId,
+        sketches: loop.sketchIds,
+        lines: loop.lineIds,
+        plane: loop.plane,
+        ...(loop.placement ? { placement: loop.placement } : {}),
+        at: interiorPoint(loop),
+      }));
+    const faces = profiles.length === 0 ? sessionFaces(state) : [];
+    const face = faces[0] ?? null;
+    if (!state.editingId && profiles.length === 0 && faces.length === 0) {
+      set({ error: 'Click a closed loop, or a face.' });
+      return;
+    }
+    let distance = 0;
+    let distance2 = 0;
+    const written = state.distance.trim();
+    if (!written) {
+      set({ error: 'Drag the arrow or type a distance.' });
+      return;
+    }
+    try {
+      const ctx = parameterContext(doc);
+      distance = lengthMm(written, ctx);
+      distance2 = state.span === 'two' ? lengthMm(state.distance2 || '0', ctx) : 0;
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+    const reach = state.span === 'two' ? Math.abs(distance) + Math.abs(distance2) : Math.abs(distance);
+    if (reach < 1e-9) {
+      if (!state.editingId) {
+        set({ error: 'Distance must not be zero.' });
+        return;
+      }
+      const id = state.editingId;
+      useKernelStore.setState({ previewCommitHeld: false });
+      try {
+        useDocumentStore.getState().dispatch({
+          type: 'feature.delete',
+          version: 1,
+          params: { id },
+          meta: { source: 'ui', label: 'Delete Extrude' },
+        });
+      } catch (err) {
+        set({ error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+      useSelectionStore.getState().clearRegions();
+      useSelectionStore.getState().setFace(null);
+      if (featureIdOf(useSelectionStore.getState().items) === id) {
+        useSelectionStore.getState().clearFeature();
+      }
+      deactivateTool('extrude');
+      set({
+        active: false,
+        editingId: null,
+        editSketchIds: [],
+        face: null,
+        faces: [],
+        pendingFocus: null,
+        faceBinding: null,
+        error: null,
+      });
+      resumeFeatureTip();
+      return;
+    }
+    if (faces.length > 0) useKernelStore.getState().holdPreview();
+    if (state.editingId) {
+      const id = state.editingId;
+      const idx = doc.features.findIndex((feature) => feature.id === id);
+      const current = idx >= 0 ? doc.features[idx] : undefined;
+      const prevBody = current && typeof current.params.body === 'string' ? current.params.body : undefined;
+      const earlierOwned = (bodyId: string | undefined) =>
+        !!bodyId &&
+        idx > 0 &&
+        doc.features.slice(0, idx).some((f) => {
+          if (f.suppressed) return false;
+          if (f.type === 'solid.box') return bodyId === 'body_main';
+          return (
+            f.params.body === bodyId ||
+            f.params.copyBody === bodyId ||
+            !!f.outputs?.bodies?.includes(bodyId)
+          );
+        });
+      let nextBody = prevBody;
+      let nextOutputs: { bodies: string[] } | undefined;
+      if (profiles.length > 0 && current) {
+        if (state.operation === 'new') {
+          if (!prevBody || earlierOwned(prevBody)) {
+            nextBody = mintId('body_');
+          }
+          nextOutputs = nextBody ? { bodies: [nextBody] } : undefined;
+        } else {
+          const prior = lastSolidBodyId({ ...doc, features: doc.features.slice(0, Math.max(0, idx)), rollbackIndex: null });
+          if (prior && (!prevBody || !earlierOwned(prevBody))) {
+            nextBody = prior;
+            nextOutputs = { bodies: [prior] };
+          }
+        }
+      }
+      const toFaceActive = state.span === 'one' && profiles.length > 0 && state.toFace?.ref ? state.toFace : null;
+      const params: Record<string, unknown> = {
+        distance: toExpression(written, 'length'),
+        distance2: toExpression(state.span === 'two' ? state.distance2 || '0' : '0', 'length'),
+        span: state.span,
+        operation: state.operation,
+        toFace: toFaceActive ? { body: toFaceActive.bodyId, face: toFaceActive.faceName } : undefined,
+        ...(nextBody && nextBody !== prevBody ? { body: nextBody } : {}),
+      };
+      if (profiles.length > 0) params.profiles = profiles;
+      const cmd = {
+        type: 'feature.update' as const,
+        version: 1,
+        params: {
+          id,
+          params,
+          ...(toFaceActive?.ref ? { refs: { toFace: toFaceActive.ref } } : {}),
+          ...(nextOutputs ? { outputs: nextOutputs } : {}),
+        },
+        meta: { source: 'ui' as const, label: 'Edit Extrude' },
+      };
+      runAcceptedCommand(cmd, () => {
+        resumeFeatureTip();
+        try {
+          useDocumentStore.getState().dispatch(cmd);
+        } catch (err) {
+          useKernelStore.setState({ previewCommitHeld: false });
+          set({ error: err instanceof Error ? err.message : String(err) });
+          return;
+        }
+        useSelectionStore.getState().clearRegions();
+        useSelectionStore.getState().setFace(null);
+        set({ active: false, editingId: null, editSketchIds: [], face: null, faces: [], toFace: null, pendingFocus: null, faceBinding: null, error: null });
+      }, (message) => set({ error: message }));
+      return;
+    }
+    if (!face && state.operation === 'cut' && !lastSolidBodyId(doc)) {
+      set({ error: 'Cut needs a body.' });
+      return;
+    }
+    const toFaceActive = state.span === 'one' && profiles.length > 0 && state.toFace?.ref ? state.toFace : null;
+    const cmd = {
+      type: 'solid.extrude' as const,
+      version: 1,
+      params: faces.length > 1
+        ? {
+            faces: faces.map((item) => ({
+              body: item.bodyId,
+              face: item.faceName,
+              at: [item.origin[0], item.origin[1], item.origin[2]] as [number, number, number],
+            })),
+            ...(faces.every((item) => item.ref) ? { faceRefs: faces.map((item) => item.ref!) } : {}),
+            distance: written,
+            distance2: '0',
+            span: 'one' as const,
+            operation: state.operation === 'cut' ? 'cut' : 'join',
+            body: faces[0].bodyId,
+          }
+        : face
+          ? {
+              face: { body: face.bodyId, face: face.faceName },
+              ...(face.ref ? { faceRef: face.ref } : {}),
+              distance: written,
+              distance2: '0',
+              span: 'one' as const,
+              operation: state.operation === 'cut' ? 'cut' : 'join',
+              body: face.bodyId,
+            }
+          : {
+              profiles,
+              ...(toFaceActive?.ref
+                ? {
+                    toFace: { body: toFaceActive.bodyId, face: toFaceActive.faceName },
+                    toFaceRef: toFaceActive.ref,
+                  }
+                : {}),
+              distance: written,
+              distance2: state.span === 'two' ? state.distance2 || '0' : '0',
+              span: state.span,
+              operation: state.operation,
+            },
+      meta: { source: 'ui' as const, label: 'Extrude' },
+    };
+    runAcceptedCommand(cmd, () => {
+      try {
+        useDocumentStore.getState().dispatch(cmd);
+      } catch (err) {
+        useKernelStore.setState({ previewCommitHeld: false });
+        set({ error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+      useSelectionStore.getState().clearRegions();
+      useSelectionStore.getState().setFace(null);
+      if (profiles.length > 0) useSketchStore.getState().finishSketch();
+      deactivateTool('extrude');
+      set({ active: false, editingId: null, editSketchIds: [], face: null, faces: [], toFace: null, pendingFocus: null, faceBinding: null, error: null });
+    }, (message) => set({ error: message }));
+  },
+}));
+
+registerToolSession({
+  id: 'extrude',
+  section: 'Solid',
+  isActive: () => useExtrudeStore.getState().active,
+  close: () => useExtrudeStore.getState().close(),
+});
+
+function storedProfiles(feature: FeatureNode): ExtrudeProfile[] {
+  const raw = feature.params.profiles;
+  if (!Array.isArray(raw)) return [];
+  const profiles: ExtrudeProfile[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const profile = item as ExtrudeProfile;
+    if (typeof profile.sketch !== 'string' || !Array.isArray(profile.lines) || profile.lines.length === 0) continue;
+    profiles.push(profile);
+  }
+  return profiles;
+}
+
+function asSpan(value: unknown): ExtrudeSpan {
+  return value === 'symmetric' || value === 'two' ? value : 'one';
+}
+
+function asOperation(value: unknown): ExtrudeOperation {
+  return value === 'cut' || value === 'new' || value === 'join' ? value : 'join';
+}
+
+function copyFace(face: PickedFace): PickedFace {
+  return {
+    ...face,
+    origin: [face.origin[0], face.origin[1], face.origin[2]],
+    normal: [face.normal[0], face.normal[1], face.normal[2]],
+  };
+}
+
+/** Parallel or opposite normals: one axis, whether or not the faces share a plane. */
+export function facesShareAxis(a: [number, number, number], b: [number, number, number]): boolean {
+  const aLength = Math.hypot(a[0], a[1], a[2]);
+  const bLength = Math.hypot(b[0], b[1], b[2]);
+  if (aLength < 1e-9 || bLength < 1e-9) return false;
+  return Math.abs((a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (aLength * bLength)) >= 0.999;
+}
+
+export function samePickedFace(a: PickedFace, b: PickedFace): boolean {
+  if (a.bodyId !== b.bodyId) return false;
+  if (a.faceName && b.faceName) return a.faceName === b.faceName;
+  if (a.pickToken && b.pickToken) return a.pickToken === b.pickToken;
+  return Math.hypot(a.origin[0] - b.origin[0], a.origin[1] - b.origin[1], a.origin[2] - b.origin[2]) < 0.5;
+}
+
+function sessionFaces(state: { faces?: PickedFace[]; face: PickedFace | null }): PickedFace[] {
+  if (state.faces && state.faces.length > 0) return state.faces;
+  return state.face ? [state.face] : [];
+}
+
+function polygonArea(uv: [number, number][]): number {
+  let area = 0;
+  for (let i = 0; i < uv.length; i += 1) {
+    const a = uv[i];
+    const b = uv[(i + 1) % uv.length];
+    area += a[0] * b[1] - b[0] * a[1];
+  }
+  return area * 0.5;
+}
+
+/** A drag preview of the face pull. The same feature the commit writes, on a copy of the part. */
+export function facePullPreviewDocument(
+  doc: DocumentModel,
+  face: PickedFace,
+  distance: string,
+  operation: ExtrudeOperation,
+  editingId: string | null,
+): DocumentModel {
+  const pull = {
+    face: { body: face.bodyId, face: face.faceName },
+    distance,
+    distance2: '0',
+    span: 'one' as const,
+    operation: operation === 'cut' ? 'cut' : 'join',
+    body: face.bodyId,
+  };
+  if (editingId) {
+    return {
+      ...doc,
+      rollbackIndex: null,
+      features: doc.features.map((feature) =>
+        feature.id === editingId ? { ...feature, params: { ...feature.params, ...pull } } : feature,
+      ),
+    };
+  }
+  return {
+    ...doc,
+    rollbackIndex: null,
+    features: [
+      ...doc.features,
+      {
+        id: FACE_PULL_PREVIEW_ID,
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'Preview Pull',
+        suppressed: false,
+        params: pull,
+        refs: face.ref ? { face: face.ref } : {},
+      },
+    ],
+  };
+}
+
+function facesFromFeature(feature: FeatureNode): PickedFace[] {
+  const listed = feature.params.faces;
+  if (Array.isArray(listed) && listed.length > 0) {
+    const stored = feature.refs.faces;
+    const refs = Array.isArray(stored) ? stored : [];
+    const faces: PickedFace[] = [];
+    listed.forEach((item, index) => {
+      if (!item || typeof item !== 'object') return;
+      const raw = item as { body?: unknown; face?: unknown; at?: unknown };
+      if (typeof raw.body !== 'string') return;
+      const faceName = typeof raw.face === 'string' ? raw.face : '';
+      const at = Array.isArray(raw.at) && raw.at.length >= 3 ? raw.at : null;
+      const origin: [number, number, number] = at
+        ? [Number(at[0]), Number(at[1]), Number(at[2])]
+        : [0, 0, 0];
+      const ref = refs[index];
+      const topo = ref && !Array.isArray(ref) && ref.kind === 'topo' ? ref : undefined;
+      const pose = facePose(raw.body, faceName, origin);
+      faces.push({
+        bodyId: raw.body,
+        faceName,
+        origin: pose.origin,
+        normal: pose.normal,
+        ...(topo ? { ref: topo } : {}),
+      });
+    });
+    if (faces.length > 0) return faces;
+  }
+  const one = faceFromFeature(feature);
+  return one ? [one] : [];
+}
+
+function facePose(
+  bodyId: string,
+  faceName: string,
+  fallback: [number, number, number],
+  refSignature?: { centroid?: readonly number[]; frame?: readonly number[]; geomType?: string },
+): { origin: [number, number, number]; normal: [number, number, number] } {
+  const kernelState = useKernelStore.getState();
+  const doc = useDocumentStore.getState().document;
+  const solidsStale =
+    kernelState.status === 'regenerating' ||
+    kernelState.status === 'loading_model' ||
+    (kernelState.displayRecipeHash !== null && kernelState.displayRecipeHash !== computeDocumentRecipeHash(doc));
+  if (!solidsStale) {
+    const solid = kernelState.solids.find((item) => item.bodyId === bodyId);
+    const mesh = matchFaceMesh(solid, faceName, refSignature, fallback);
+    if (mesh && mesh.positions.length >= 3) {
+      return averagedPose(mesh.positions, mesh.normals);
+    }
+  }
+  const sigOrigin: [number, number, number] =
+    refSignature?.centroid && refSignature.centroid.length >= 3
+      ? [Number(refSignature.centroid[0]), Number(refSignature.centroid[1]), Number(refSignature.centroid[2])]
+      : fallback;
+  const sigNormal: [number, number, number] =
+    refSignature?.frame && refSignature.frame.length >= 6
+      ? unitNormal([Number(refSignature.frame[3]), Number(refSignature.frame[4]), Number(refSignature.frame[5])])
+      : [0, 0, 1];
+  return { origin: sigOrigin, normal: sigNormal };
+}
+
+function unitNormal(v: [number, number, number]): [number, number, number] {
+  const len = Math.hypot(v[0], v[1], v[2]);
+  return len > 1e-8 ? [v[0] / len, v[1] / len, v[2] / len] : [0, 0, 1];
+}
+
+function matchFaceMesh(
+  solid: ReturnType<typeof useKernelStore.getState>['solids'][number] | undefined,
+  faceName: string,
+  refSignature?: { centroid?: readonly number[]; frame?: readonly number[]; geomType?: string },
+  fallbackOrigin?: [number, number, number],
+) {
+  if (!solid) return undefined;
+  if (faceName.length > 0) {
+    const byName = solid.faces.find((item) => item.faceName === faceName);
+    if (byName) return byName;
+  }
+  const targetOrigin: [number, number, number] | null =
+    refSignature?.centroid && refSignature.centroid.length >= 3
+      ? [Number(refSignature.centroid[0]), Number(refSignature.centroid[1]), Number(refSignature.centroid[2])]
+      : fallbackOrigin ?? null;
+  if (!targetOrigin) return undefined;
+  const targetNormal: [number, number, number] | null =
+    refSignature?.frame && refSignature.frame.length >= 6
+      ? unitNormal([Number(refSignature.frame[3]), Number(refSignature.frame[4]), Number(refSignature.frame[5])])
+      : null;
+
+  let best: (typeof solid.faces)[number] | undefined;
+  let bestScore = Infinity;
+  for (const cand of solid.faces) {
+    if (cand.positions.length < 3) continue;
+    if (refSignature?.geomType && cand.geomType && cand.geomType !== refSignature.geomType) continue;
+    const pose = cand.signature?.centroid
+      ? { origin: cand.signature.centroid, normal: averagedPose(cand.positions, cand.normals).normal }
+      : averagedPose(cand.positions, cand.normals);
+    const dist = Math.hypot(
+      pose.origin[0] - targetOrigin[0],
+      pose.origin[1] - targetOrigin[1],
+      pose.origin[2] - targetOrigin[2],
+    );
+    const nDot = targetNormal
+      ? pose.normal[0] * targetNormal[0] + pose.normal[1] * targetNormal[1] + pose.normal[2] * targetNormal[2]
+      : 1;
+    if (targetNormal && nDot < 0.7) continue;
+    const score = dist + (1 - Math.max(-1, Math.min(1, nDot))) * 25;
+    if (score < bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+  return best;
+}
+
+function averagedPose(positions: ArrayLike<number>, normals: ArrayLike<number>): { origin: [number, number, number]; normal: [number, number, number] } {
+  let x = 0;
+  let y = 0;
+  let z = 0;
+  let nx = 0;
+  let ny = 0;
+  let nz = 0;
+  const count = positions.length / 3;
+  for (let i = 0; i < positions.length; i += 3) {
+    x += positions[i];
+    y += positions[i + 1];
+    z += positions[i + 2];
+    nx += normals[i] ?? 0;
+    ny += normals[i + 1] ?? 0;
+    nz += normals[i + 2] ?? 0;
+  }
+  const length = Math.hypot(nx, ny, nz) || 1;
+  return {
+    origin: [x / count, y / count, z / count],
+    normal: [nx / length, ny / length, nz / length],
+  };
+}
+
+function faceFromFeature(feature: FeatureNode): PickedFace | null {
+  const stored = feature.refs.face;
+  const ref = stored && !Array.isArray(stored) && stored.kind === 'topo' ? stored : undefined;
+  const pulled = feature.params.face as { body?: unknown; face?: unknown } | undefined;
+  const bodyId = ref?.body ?? (typeof pulled?.body === 'string' ? pulled.body : '');
+  const faceName = ref?.name ?? (typeof pulled?.face === 'string' ? pulled.face : '');
+  if (!bodyId || (!faceName && !ref)) return null;
+  const pose = facePose(bodyId, faceName, [0, 0, 0], ref?.signature);
+  return {
+    bodyId,
+    faceName,
+    ...(ref ? { ref } : {}),
+    origin: pose.origin,
+    normal: pose.normal,
+  };
+}
+
+function featureTouchesBody(feature: FeatureNode, bodyId: string): boolean {
+  if (feature.outputs?.bodies?.includes(bodyId)) return true;
+  if (feature.params?.body === bodyId || feature.params?.copyBody === bodyId) return true;
+  if (Array.isArray(feature.params?.bodies) && feature.params.bodies.includes(bodyId)) return true;
+  if (Array.isArray(feature.params?.targetBodies) && feature.params.targetBodies.includes(bodyId)) return true;
+  if (Array.isArray(feature.params?.toolBodies) && feature.params.toolBodies.includes(bodyId)) return true;
+  const faceParam = feature.params?.face as { body?: unknown } | undefined;
+  if (faceParam?.body === bodyId) return true;
+  const faceRef = feature.refs?.face as { body?: unknown } | undefined;
+  if (faceRef && !Array.isArray(faceRef) && faceRef.body === bodyId) return true;
+  const facesParam = feature.params?.faces as { body?: unknown }[] | undefined;
+  if (Array.isArray(facesParam) && facesParam.some((item) => item?.body === bodyId)) return true;
+  const edgesParam = feature.params?.edges as { body?: unknown; bodyId?: unknown }[] | undefined;
+  if (Array.isArray(edgesParam) && edgesParam.some((item) => item?.body === bodyId || item?.bodyId === bodyId)) return true;
+  const edgesRef = feature.refs?.edges as { body?: unknown }[] | undefined;
+  if (Array.isArray(edgesRef) && edgesRef.some((item) => item?.body === bodyId)) return true;
+  return false;
+}
+
+/**
+ * When re-extruding a face created or offset by the latest active `solid.extrude` on that body,
+ * edit that extrude feature in place rather than stacking duplicate extrude features.
+ */
+function findEditableExtrudeForFace(doc: DocumentModel, face: PickedFace): FeatureNode | null {
+  const limit = doc.rollbackIndex !== null && doc.rollbackIndex !== undefined
+    ? Math.min(doc.rollbackIndex, doc.features.length)
+    : doc.features.length;
+  for (let i = limit - 1; i >= 0; i -= 1) {
+    const f = doc.features[i];
+    if (!f || f.suppressed || !featureTouchesBody(f, face.bodyId)) continue;
+    if (f.type !== 'solid.extrude') return null;
+
+    const profiles = storedProfiles(f);
+    if (profiles.length > 0) {
+      const span = asSpan(f.params.span);
+      const op = asOperation(f.params.operation);
+      if (
+        span === 'one' &&
+        op !== 'cut' &&
+        face.faceName.startsWith(`${f.id}/`) &&
+        face.faceName.includes('.cap.')
+      ) {
+        return f;
+      }
+      return null;
+    }
+
+    const pulled = f.params.face as { body?: unknown; face?: unknown } | undefined;
+    const fRef = f.refs?.face && !Array.isArray(f.refs.face) && f.refs.face.kind === 'topo'
+      ? f.refs.face
+      : undefined;
+    const fBody = fRef?.body ?? (typeof pulled?.body === 'string' ? pulled.body : '');
+    if (fBody !== face.bodyId) return null;
+
+    const fName = fRef?.name ?? (typeof pulled?.face === 'string' ? pulled.face : '');
+    if (face.faceName.length > 0 && fName.length > 0) {
+      return face.faceName === fName ? f : null;
+    }
+
+    const sig = fRef?.signature;
+    if (!sig || sig.frame.length < 6 || sig.centroid.length < 3) return null;
+    const fn = unitNormal([sig.frame[3], sig.frame[4], sig.frame[5]]);
+    const nDot = face.normal[0] * fn[0] + face.normal[1] * fn[1] + face.normal[2] * fn[2];
+    if (nDot < 0.99) return null;
+    const fc = face.ref?.signature?.centroid;
+    const fOrigin: readonly number[] = fc && fc.length >= 3 ? fc : face.origin;
+    const dx = fOrigin[0] - sig.centroid[0];
+    const dy = fOrigin[1] - sig.centroid[1];
+    const dz = fOrigin[2] - sig.centroid[2];
+    const along = dx * fn[0] + dy * fn[1] + dz * fn[2];
+    const perpSq = dx * dx + dy * dy + dz * dz - along * along;
+    return perpSq <= 0.5 * 0.5 ? f : null;
+  }
+  return null;
+}

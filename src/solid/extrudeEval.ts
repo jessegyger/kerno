@@ -1,0 +1,582 @@
+import type { DocumentModel, FeatureNode } from '../core/document/types';
+import { lengthMm, type ExpressionInput } from '../core/expressions/parameters';
+import { resolveTopoRef } from '../core/naming/names';
+import type { TopoRef } from '../core/naming/topoRef';
+import type { ExtrudeRange, ProfileFrame, ShapeHandle, SMLibKernelAdapter } from '../kernel/adapter';
+import { registerFeatureEvaluator, type BuiltBody } from '../kernel/featureEval';
+import type { PlaneId, SketchPlacement } from '../sketch/placement';
+import { chooseProfileRegion, type ExtrudeProfile, loopsForProfiles, regionsForProfile } from './extrude';
+import { landOnMeetingPlane, MEET_PLANE_MM } from './meet';
+import { extrudeSpanRange, type ExtrudeOperation, type ExtrudeSpan } from './span';
+import { extendThroughCut, extentAlong } from './throughCut';
+
+const DATUM_FRAME: Record<PlaneId, ProfileFrame> = {
+  xy: { origin: [0, 0, 0], x: [1, 0, 0], normal: [0, 0, 1] },
+  xz: { origin: [0, 0, 0], x: [1, 0, 0], normal: [0, -1, 0] },
+  yz: { origin: [0, 0, 0], x: [0, 1, 0], normal: [1, 0, 0] },
+};
+
+registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) => {
+  const many = resolvePulledFaces(feature, bodies);
+  if (many.length > 1) {
+    const distance = lengthMm((feature.params.distance as ExpressionInput | undefined) ?? '0', ctx);
+    if (Math.abs(distance) < 1e-9) throw new Error('Extrude distance must not be zero.');
+    const operation = (feature.params.operation as ExtrudeOperation) || 'join';
+    const grow = operation !== 'cut' && distance > 0;
+    const shrink = operation === 'cut' && distance < 0;
+    const warning = many.find((item) => item.warning);
+    const note = warning?.warning ? { status: 'warning' as const, statusMessage: warning.warning } : {};
+    const touched = [...new Set(many.map((item) => item.body))];
+    if (operation === 'cut' && distance > 0) {
+      const swept = sweepCutOthers(adapter, bodies, many, distance);
+      return { kind: 'solid', bodies: swept.bodies, touched: [...new Set([...touched, ...swept.touched])], ...note };
+    }
+    if (!(grow || shrink)) return { kind: 'solid', bodies, touched, ...note };
+    const next = bodies.slice();
+    const byBody = new Map<string, typeof many>();
+    for (const item of many) {
+      const group = byBody.get(item.body) ?? [];
+      group.push(item);
+      byBody.set(item.body, group);
+    }
+    for (const [bodyId, group] of byBody) {
+      const index = next.findIndex((body) => body.bodyId === bodyId);
+      if (index < 0) throw new Error('Face needs a body.');
+      let shape = next[index].shape;
+      let nameTable = next[index].nameTable;
+      for (const item of group) {
+        const moved = adapter.offsetNamedFace(shape, item.name, distance, item.at);
+        shape = moved.shape;
+        nameTable = moved.nameTable;
+      }
+      next[index] = { bodyId, shape, nameTable };
+    }
+    return { kind: 'solid', bodies: next, touched, ...note };
+  }
+
+  const pulled = resolvePulledFace(feature, bodies);
+  if (pulled) {
+    const index = bodies.findIndex((body) => body.bodyId === pulled.body);
+    if (index < 0) throw new Error('Face needs a body.');
+    const distance = lengthMm((feature.params.distance as ExpressionInput | undefined) ?? '0', ctx);
+    if (Math.abs(distance) < 1e-9) throw new Error('Extrude distance must not be zero.');
+    const operation = (feature.params.operation as ExtrudeOperation) || 'join';
+    const target = bodies[index];
+    const grow = operation !== 'cut' && distance > 0;
+    const shrink = operation === 'cut' && distance < 0;
+    const warning = pulled.warning ? { status: 'warning' as const, statusMessage: pulled.warning } : {};
+    if (operation === 'cut' && distance > 0) {
+      const swept = sweepCutOthers(adapter, bodies, [{ body: pulled.body, name: pulled.name, at: pulled.at }], distance);
+      return { kind: 'solid', bodies: swept.bodies, touched: [...new Set([target.bodyId, ...swept.touched])], ...warning };
+    }
+    const holes = profileLoops(doc, feature);
+    if (grow && holes.length > 0) {
+      const moved = adapter.offsetNamedFace(target.shape, pulled.name, distance, pulled.at);
+      const piece = adapter.extrudeProfiles(
+        profileFrame(holes[0].plane, holes[0].placement),
+        holes.map((loop) => ({ uv: loop.uv, holes: loop.holes })),
+        prismRange('one', distance, 0),
+      );
+      const cut = adapter.cut(moved.shape, piece);
+      const next = bodies.slice();
+      next[index] = { bodyId: target.bodyId, shape: cut, nameTable: adapter.index(cut) };
+      return { kind: 'solid', bodies: next, touched: [target.bodyId], ...warning };
+    }
+    if (grow || shrink) {
+      try {
+        const moved = adapter.offsetNamedFace(target.shape, pulled.name, distance, pulled.at);
+        const next = bodies.slice();
+        next[index] = { bodyId: target.bodyId, shape: moved.shape, nameTable: moved.nameTable };
+        return { kind: 'solid', bodies: next, touched: [target.bodyId], ...warning };
+      } catch (error) {
+        // Pulling a face past the whole thickness of the material behind it leaves no
+        // faces to close up, and the kernel refuses. The same change is a boolean with
+        // the face swept by the distance that was asked for: a cut going in, a fuse coming out.
+        const message = error instanceof Error ? error.message : String(error);
+        if (
+          !/do not close the part again|run into each other|changed nothing|lies on a face of the part|touch only along an edge|tangentially|could not be prepared/i.test(
+            message,
+          )
+        ) {
+          throw error;
+        }
+        try {
+          const tool = adapter.extrudeNamedFace(target.shape, pulled.name, distance, pulled.at);
+          const moved = shrink ? adapter.cutFlush(target.shape, tool) : adapter.fuseFlush(target.shape, tool);
+          const next = bodies.slice();
+          next[index] = { bodyId: target.bodyId, shape: moved, nameTable: adapter.index(moved) };
+          return { kind: 'solid', bodies: next, touched: [target.bodyId], ...warning };
+        } catch {
+          // The sweep was refused, including every flush offset inside that call.
+          // Keep the reason the pull itself gave, and leave this body as it was.
+          throw error;
+        }
+      }
+    }
+    // The arrow points the other way from the operation, so this face is left alone.
+    return { kind: 'solid', bodies, touched: [target.bodyId], ...warning };
+  }
+
+  const fallbackDistance = lengthMm((feature.params.distance as ExpressionInput | undefined) ?? '0', ctx);
+  const distance2 = lengthMm((feature.params.distance2 as ExpressionInput | undefined) ?? '0', ctx);
+  const span = (feature.params.span as ExtrudeSpan) || 'one';
+  const operation = (feature.params.operation as ExtrudeOperation) || 'new';
+  const rawLoops = profileLoops(doc, feature);
+  const firstFrame = rawLoops.length > 0 ? profileFrame(rawLoops[0].plane, rawLoops[0].placement) : null;
+  const liveToFaceDistance =
+    span === 'one' && firstFrame ? resolveToFaceDistance(feature, bodies, firstFrame, fallbackDistance) : null;
+  const distance = liveToFaceDistance ?? fallbackDistance;
+  const requestedEarly = typeof feature.params.body === 'string' ? feature.params.body : '';
+  const hostEarly = bodies.find((body) => body.bodyId === requestedEarly);
+  const loops =
+    operation === 'cut' && hostEarly
+      ? loopsMeetingSolid(adapter, doc, feature, hostEarly.shape, distance, distance2, span)
+      : rawLoops;
+  const byPlane = new Map<
+    string,
+    {
+      plane: PlaneId;
+      profiles: { uv: [number, number][]; holes: [number, number][][]; edgeIds?: string[] }[];
+      curveHints: { id: string; point: [number, number, number] }[];
+      placement: SketchPlacement | null;
+    }
+  >();
+  for (const loop of loops) {
+    const place = loop.placement;
+    const key = place ? `${loop.plane}|${place.origin.join(',')}|${place.normal.join(',')}` : loop.plane;
+    const group = byPlane.get(key) ?? { plane: loop.plane, profiles: [], curveHints: [], placement: place };
+    group.profiles.push({
+      uv: loop.uv,
+      holes: loop.holes,
+      ...(loop.edgeIds ? { edgeIds: loop.edgeIds } : {}),
+    });
+    const f = profileFrame(group.plane, group.placement);
+    const yAxis: [number, number, number] = [
+      f.normal[1] * f.x[2] - f.normal[2] * f.x[1],
+      f.normal[2] * f.x[0] - f.normal[0] * f.x[2],
+      f.normal[0] * f.x[1] - f.normal[1] * f.x[0],
+    ];
+    const toWorld = (uv: [number, number]): [number, number, number] => [
+      f.origin[0] + f.x[0] * uv[0] + yAxis[0] * uv[1],
+      f.origin[1] + f.x[1] * uv[0] + yAxis[1] * uv[1],
+      f.origin[2] + f.x[2] * uv[0] + yAxis[2] * uv[1],
+    ];
+    const holeIds = loop.holeLineIds ?? [];
+    for (let h = 0; h < loop.holes.length; h += 1) {
+      const cid = holeIds[h];
+      const poly = loop.holes[h];
+      if (!cid || !poly || poly.length === 0) continue;
+      group.curveHints.push({ id: cid, point: toWorld(poly[0]) });
+    }
+    const edgeIds = loop.edgeIds ?? [];
+    if (edgeIds.length === loop.uv.length) {
+      let runStart = 0;
+      while (runStart < edgeIds.length) {
+        const eid = edgeIds[runStart];
+        let runEnd = runStart + 1;
+        while (runEnd < edgeIds.length && edgeIds[runEnd] === eid) runEnd += 1;
+        if (eid && !eid.startsWith('face:') && (eid.startsWith('arc_') || eid.startsWith('spl_') || eid.startsWith('cir_') || eid.startsWith('ell_'))) {
+          const midSeg = Math.floor((runStart + runEnd - 1) / 2);
+          const a = loop.uv[midSeg];
+          const b = loop.uv[(midSeg + 1) % loop.uv.length];
+          group.curveHints.push({ id: eid, point: toWorld([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]) });
+        }
+        runStart = runEnd;
+      }
+    }
+    byPlane.set(key, group);
+  }
+  const requested = typeof feature.params.body === 'string' ? feature.params.body : '';
+  const hostIndex = bodies.findIndex((body) => body.bodyId === requested);
+  const next = bodies.slice();
+  const touched: string[] = [];
+  let hostHandled = false;
+  let hostCut = false;
+  if ((operation === 'join' || operation === 'cut') && hostIndex >= 0 && span === 'one' && byPlane.size === 1) {
+    const group = [...byPlane.values()][0];
+    const frame = profileFrame(group.plane, group.placement);
+    const depth =
+      operation === 'cut'
+        ? extendThroughCut(distance, extentAlong(adapter.bbox(next[hostIndex].shape), frame.origin, frame.normal))
+        : distance;
+    const pulledFace = adapter.pullOnFace(
+      next[hostIndex].shape,
+      frame,
+      group.profiles,
+      depth,
+      operation,
+      (gap, gaps) => landOnMeetingPlane(gap, gaps, MEET_PLANE_MM),
+    );
+    if (pulledFace) {
+      const before = adapter.volume(next[hostIndex].shape);
+      const removed = adapter.volume(pulledFace) < before - 0.05;
+      // A profile that only partly covers the face can leave the solid unchanged.
+      // The prism boolean still has to cut whatever of that profile is inside.
+      if (!(operation === 'cut' && !removed)) {
+        hostHandled = true;
+        hostCut = removed;
+        next[hostIndex] = { bodyId: next[hostIndex].bodyId, shape: pulledFace, nameTable: adapter.index(pulledFace) };
+        touched.push(next[hostIndex].bodyId);
+      }
+    }
+  }
+
+  const targeted = operation === 'cut' && hostIndex >= 0 && feature.params.onlyBody === true;
+  const cutThroughOthers = operation === 'cut' || hostCut;
+  if (hostHandled && (!cutThroughOthers || targeted)) return { kind: 'solid', bodies: next, touched };
+  if (hostHandled && cutThroughOthers && next.length === 1) return { kind: 'solid', bodies: next, touched };
+
+  const buildTool = (depth: number, nameFaces: boolean): ShapeHandle => {
+    let prism: ShapeHandle | null = null;
+    for (const group of byPlane.values()) {
+      const piece = adapter.extrudeProfiles(
+        profileFrame(group.plane, group.placement),
+        group.profiles,
+        prismRange(span, depth, distance2),
+        nameFaces ? { featureId: feature.id, planeTag: group.plane, curveHints: group.curveHints } : undefined,
+      );
+      prism = prism ? adapter.fuse(prism, piece) : piece;
+    }
+    if (!prism) throw new Error('Extrude needs a closed profile.');
+    return prism;
+  };
+
+  if (cutThroughOthers) {
+    // A cut that names its body lands in that body only. Fusion does exactly that, so
+    // cutting every body the tool happens to overlap notches neighbours it left alone.
+    // A flush refusal is handled inside the cut, at this depth, and is not stored.
+    const bodies = next.slice();
+    const done: string[] = [];
+    let cachedBaseTool: ShapeHandle | null = null;
+    const getBaseTool = () => {
+      if (!cachedBaseTool) cachedBaseTool = buildTool(distance, false);
+      return cachedBaseTool;
+    };
+    const frame = byPlane.size === 1 ? profileFrame([...byPlane.values()][0].plane, [...byPlane.values()][0].placement) : null;
+    const singleGroup = byPlane.size === 1 ? [...byPlane.values()][0] : null;
+    const singleCandidateBody =
+      bodies.length === 1 && !hostHandled && (!targeted || bodies[0].bodyId === requested);
+    for (let i = 0; i < bodies.length; i += 1) {
+      if (hostHandled && bodies[i].bodyId === requested) continue;
+      if (targeted && bodies[i].bodyId !== requested) continue;
+      const depth =
+        frame && (operation === 'cut' || hostCut)
+          ? extendThroughCut(distance, extentAlong(adapter.bbox(bodies[i].shape), frame.origin, frame.normal))
+          : distance;
+      let cutter: ShapeHandle;
+      if (operation === 'cut' && span === 'one' && frame && singleGroup) {
+        const prepped = adapter.prepareCutExtrusion(
+          bodies[i].shape,
+          frame,
+          singleGroup.profiles,
+          prismRange(span, depth, distance2),
+        );
+        cutter = adapter.extrudeProfiles(prepped.frame, prepped.profiles, prepped.range);
+      } else {
+        cutter = Math.abs(depth - distance) < 1e-9 ? getBaseTool() : buildTool(depth, false);
+      }
+      // On a single-body cut, skip the expensive 3D Boolean intersect() overlap probe
+      // (a fast bbox check already rejects completely disjoint cutters).
+      if (singleCandidateBody) {
+        if (!adapter.bboxesOverlap(bodies[i].shape, cutter)) continue;
+      } else if (!adapter.overlaps(bodies[i].shape, cutter)) {
+        continue;
+      }
+      const cut = adapter.cutFlush(bodies[i].shape, cutter);
+      bodies[i] = { bodyId: bodies[i].bodyId, shape: cut, nameTable: adapter.index(cut) };
+      done.push(bodies[i].bodyId);
+    }
+    if (done.length > 0) return { kind: 'solid' as const, bodies, touched: done };
+    if (hostIndex < 0) throw new Error('Cut needs a body.');
+    const cut = adapter.cutFlush(bodies[hostIndex].shape, getBaseTool());
+    bodies[hostIndex] = { bodyId: bodies[hostIndex].bodyId, shape: cut, nameTable: adapter.index(cut) };
+    return { kind: 'solid' as const, bodies, touched: [bodies[hostIndex].bodyId] };
+  }
+
+  const prism = buildTool(distance, true);
+  if (operation === 'join' && hostIndex >= 0) {
+    const fused = adapter.fuseFlush(next[hostIndex].shape, prism, true);
+    next[hostIndex] = { bodyId: next[hostIndex].bodyId, shape: fused, nameTable: adapter.index(fused) };
+    touched.push(next[hostIndex].bodyId);
+    if (distance < 0 && feature.params.onlyBody !== true) {
+      for (let i = 0; i < next.length; i += 1) {
+        if (next[i].bodyId === next[hostIndex].bodyId) continue;
+        if (!adapter.overlaps(next[i].shape, prism)) continue;
+        const cut = adapter.cutFlush(next[i].shape, prism);
+        next[i] = { bodyId: next[i].bodyId, shape: cut, nameTable: adapter.index(cut) };
+        touched.push(next[i].bodyId);
+      }
+    }
+    return { kind: 'solid', bodies: next, touched };
+  }
+  const bodyId = requested || `body_${feature.id}`;
+  const added = next.filter((body) => body.bodyId !== bodyId);
+  added.push({ bodyId, shape: prism, nameTable: adapter.index(prism) });
+  return { kind: 'solid', bodies: added, touched: [bodyId] };
+});
+
+/**
+ * A face pulled outward through another body. The prism of each face is cut from
+ * every other body it meets. The source face stays where it is.
+ */
+function sweepCutOthers(
+  adapter: SMLibKernelAdapter,
+  bodies: BuiltBody[],
+  faces: { body: string; name: string; at?: [number, number, number] }[],
+  distance: number,
+): { bodies: BuiltBody[]; touched: string[] } {
+  let next = bodies.slice();
+  const touched = new Set<string>();
+  for (const face of faces) {
+    const source = next.find((body) => body.bodyId === face.body);
+    if (!source) continue;
+    let tool: ShapeHandle;
+    try {
+      tool = adapter.extrudeNamedFace(source.shape, face.name, distance, face.at);
+    } catch {
+      continue;
+    }
+    for (let i = 0; i < next.length; i += 1) {
+      if (next[i].bodyId === face.body) continue;
+      try {
+        const before = adapter.volume(next[i].shape);
+        const cut = adapter.cut(next[i].shape, tool);
+        const after = adapter.volume(cut);
+        if (!(after > 0.05 && after < before - 0.05)) continue;
+        next[i] = { bodyId: next[i].bodyId, shape: cut, nameTable: adapter.index(cut) };
+        touched.add(next[i].bodyId);
+      } catch {
+        // This body does not meet the sweep.
+      }
+    }
+  }
+  return { bodies: next, touched: [...touched] };
+}
+
+interface PulledFace {
+  body: string;
+  name: string;
+  at?: [number, number, number];
+  warning?: string;
+}
+
+/**
+ * Every face on a multi-face pull. A single face stays on the older path.
+ * Topo refs line up with `params.faces`. A centroid disambiguates an unnamed face.
+ */
+function resolvePulledFaces(feature: FeatureNode, bodies: BuiltBody[]): PulledFace[] {
+  const listed = feature.params.faces;
+  if (!Array.isArray(listed) || listed.length < 2) return [];
+  const stored = feature.refs.faces;
+  const refs = Array.isArray(stored) ? stored : [];
+  return listed.map((item, index) => {
+    const raw = item as { body?: unknown; face?: unknown; at?: unknown };
+    const body = typeof raw.body === 'string' ? raw.body : '';
+    const name = typeof raw.face === 'string' ? raw.face : '';
+    const at = pointOf(raw.at);
+    const ref = refs[index];
+    const topo = ref && !Array.isArray(ref) && ref.kind === 'topo' ? (ref as TopoRef) : null;
+    if (topo) {
+      const resolved = resolveOneRef(topo, bodies);
+      return { ...resolved, at: resolved.at ?? at };
+    }
+    if (!body) throw new Error('Face needs a body.');
+    return { body, name, ...(at ? { at } : {}) };
+  });
+}
+
+function resolveOneRef(ref: TopoRef, bodies: BuiltBody[]): PulledFace {
+  const host = bodies.find((body) => body.bodyId === ref.body);
+  if (!host) throw new Error('Face needs a body.');
+  const result = resolveTopoRef(ref.name, ref.signature, ref.policy, host.nameTable);
+  if (result.status === 'error' || result.entities.length === 0) {
+    throw new Error(result.message || `Reference lost: entity '${ref.name}' could not be resolved after regeneration. Pick again.`);
+  }
+  const entity = result.entities[0];
+  const warning =
+    result.status === 'warning'
+      ? result.message || 'Face was split. Best matching piece selected.'
+      : undefined;
+  return {
+    body: ref.body,
+    name: entity.name || '',
+    at: entity.signature.centroid,
+    ...(warning ? { warning } : {}),
+  };
+}
+
+function pointOf(value: unknown): [number, number, number] | undefined {
+  if (!Array.isArray(value) || value.length < 3) return undefined;
+  const point = [Number(value[0]), Number(value[1]), Number(value[2])];
+  if (point.some((item) => !Number.isFinite(item))) return undefined;
+  return point as [number, number, number];
+}
+
+/**
+ * The face a pull remembers. A topo ref resolves on the input solid.
+ * A split face warns and the closest piece is pulled. A plain name is unchanged.
+ */
+function resolvePulledFace(
+  feature: FeatureNode,
+  bodies: BuiltBody[],
+): { body: string; name: string; at?: [number, number, number]; warning?: string } | null {
+  const stored = feature.refs.face;
+  const ref = stored && !Array.isArray(stored) && stored.kind === 'topo' ? (stored as TopoRef) : null;
+  if (ref) {
+    const host = bodies.find((body) => body.bodyId === ref.body);
+    if (!host) throw new Error('Face needs a body.');
+    const result = resolveTopoRef(ref.name, ref.signature, ref.policy, host.nameTable);
+    if (result.status === 'error' || result.entities.length === 0) {
+      throw new Error(result.message || `Reference lost: entity '${ref.name}' could not be resolved after regeneration. Pick again.`);
+    }
+    const entity = result.entities[0];
+    const warning =
+      result.status === 'warning'
+        ? { at: entity.signature.centroid, warning: result.message || 'Face was split. Best matching piece selected.' }
+        : {};
+    if (!entity.name) {
+      return { body: ref.body, name: '', at: entity.signature.centroid, ...warning };
+    }
+    return {
+      body: ref.body,
+      name: entity.name,
+      at: entity.signature.centroid,
+      ...warning,
+    };
+  }
+  const pulled = feature.params.face as { body?: string; face?: string; at?: unknown } | undefined;
+  if (pulled && typeof pulled.body === 'string' && typeof pulled.face === 'string') {
+    // The point matters: without it a face with no name is found by picking the first
+    // unnamed face on the body, which is rarely the one the caller means.
+    const at = pointOf(pulled.at);
+    return { body: pulled.body, name: pulled.face, ...(at ? { at } : {}) };
+  }
+  return null;
+}
+
+function prismRange(span: ExtrudeSpan, distance: number, distance2: number): ExtrudeRange {
+  return { ...extrudeSpanRange(span, distance, distance2), both: span === 'symmetric' };
+}
+
+function profileFrame(plane: PlaneId, placement: SketchPlacement | null | undefined): ProfileFrame {
+  if (placement) return { origin: placement.origin, x: placement.x, normal: placement.normal };
+  return DATUM_FRAME[plane];
+}
+
+function storedProfiles(feature: FeatureNode): ExtrudeProfile[] {
+  const profiles = Array.isArray(feature.params.profiles) ? feature.params.profiles : [];
+  return profiles.map((profile) => {
+    const raw = profile as {
+      sketch?: string;
+      lines?: string[];
+      sketches?: string[];
+      plane?: string;
+      placement?: ExtrudeProfile['placement'];
+      at?: unknown;
+    };
+    return {
+      sketch: String(raw.sketch ?? ''),
+      lines: Array.isArray(raw.lines) ? raw.lines.map(String) : [],
+      ...(Array.isArray(raw.sketches) ? { sketches: raw.sketches.map(String) } : {}),
+      ...(raw.plane === 'xy' || raw.plane === 'xz' || raw.plane === 'yz' ? { plane: raw.plane } : {}),
+      ...(raw.placement && typeof raw.placement === 'object' ? { placement: raw.placement } : {}),
+      ...(Array.isArray(raw.at) && raw.at.length >= 2 && Number.isFinite(Number(raw.at[0])) && Number.isFinite(Number(raw.at[1]))
+        ? { at: [Number(raw.at[0]), Number(raw.at[1])] as [number, number] }
+        : {}),
+    };
+  });
+}
+
+function profileLoops(doc: DocumentModel, feature: FeatureNode) {
+  const profiles = storedProfiles(feature);
+  if (profiles.length === 0) return [];
+  return loopsForProfiles(doc, profiles);
+}
+
+/**
+ * A circle centered on a corner is two regions that share every line: one on the face, one off it.
+ * The off-face region misses the solid. The cut uses the region that lies on the face, so the
+ * boolean still removes the corner where the circle and the solid meet.
+ */
+function loopsMeetingSolid(
+  adapter: SMLibKernelAdapter,
+  doc: DocumentModel,
+  feature: FeatureNode,
+  host: ShapeHandle,
+  distance: number,
+  distance2: number,
+  span: ExtrudeSpan,
+) {
+  const profiles = storedProfiles(feature);
+  if (profiles.length === 0) return [];
+  const out: ReturnType<typeof loopsForProfiles> = [];
+  for (const profile of profiles) {
+    const matches = regionsForProfile(doc, profile);
+    const picked = chooseProfileRegion(matches, profile.at);
+    if (matches.length <= 1) {
+      if (picked) out.push(picked);
+      continue;
+    }
+    if (loopOverlapsHost(adapter, host, picked, distance, distance2, span)) {
+      out.push(picked);
+      continue;
+    }
+    const onSolid = matches.filter(
+      (item) => item.key !== picked.key && loopOverlapsHost(adapter, host, item, distance, distance2, span),
+    );
+    out.push(...(onSolid.length > 0 ? onSolid : [picked]));
+  }
+  return out;
+}
+
+function loopOverlapsHost(
+  adapter: SMLibKernelAdapter,
+  host: ShapeHandle,
+  loop: { plane: PlaneId; uv: [number, number][]; holes: [number, number][][]; placement: ExtrudeProfile['placement'] },
+  distance: number,
+  distance2: number,
+  span: ExtrudeSpan,
+): boolean {
+  try {
+    const frame = profileFrame(loop.plane, loop.placement);
+    const reach = span === 'one' ? extendThroughCut(distance, extentAlong(adapter.bbox(host), frame.origin, frame.normal)) : distance;
+    const tool = adapter.extrudeProfiles(frame, [{ uv: loop.uv, holes: loop.holes }], prismRange(span, reach, distance2));
+    return adapter.overlaps(host, tool);
+  } catch {
+    return false;
+  }
+}
+
+function resolveToFaceDistance(
+  feature: FeatureNode,
+  bodies: BuiltBody[],
+  frame: ProfileFrame,
+  fallbackDistance: number,
+): number | null {
+  const rawToFace = feature.params.toFace as { body?: string; face?: string } | undefined;
+  if (!rawToFace?.body) return null;
+  const rawRef = feature.refs.toFace;
+  const ref: TopoRef | null = rawRef && !Array.isArray(rawRef) && rawRef.kind === 'topo' ? rawRef : null;
+  const body = bodies.find((b) => b.bodyId === (ref?.body ?? rawToFace.body));
+  if (!body) return null;
+
+  let centroid: readonly number[] | null = null;
+  if (ref) {
+    const resolved = resolveTopoRef(ref.name, ref.signature, ref.policy, body.nameTable);
+    if (resolved.status !== 'error' && resolved.entities.length > 0) {
+      centroid = resolved.entities[0].signature.centroid;
+    }
+  } else if (rawToFace.face) {
+    const entry = body.nameTable.faces.get(rawToFace.face);
+    if (entry) centroid = entry.signature.centroid;
+  }
+  if (!centroid || centroid.length < 3) return null;
+
+  const live =
+    (centroid[0] - frame.origin[0]) * frame.normal[0] +
+    (centroid[1] - frame.origin[1]) * frame.normal[1] +
+    (centroid[2] - frame.origin[2]) * frame.normal[2];
+  if (!Number.isFinite(live) || Math.abs(live) < 1e-5) return fallbackDistance;
+  return live;
+}
+

@@ -1,0 +1,280 @@
+/**
+ * Shared local-first host-bridge types and formatting helpers.
+ * Open-source Kerno runs 100% locally in the browser with no cloud backend.
+ */
+
+export type PlanTier = 'free' | 'maker' | 'pro';
+export type BillingInterval = 'month' | 'year';
+
+export interface PlanAllowance {
+  tier: PlanTier;
+  name: string;
+  tagline: string;
+  monthlyPriceUsd: number;
+  yearlyPriceUsd: number;
+  maxDesigns: number;
+  maxAssets: number;
+  maxDesignBytes: number;
+  maxTotalBytes: number;
+  prefsSync: boolean;
+  fusionLibraryEnabled: boolean;
+  maxFusionLibraryBytes: number;
+  maxFusionFileBytes: number;
+  popular?: boolean;
+  features: string[];
+}
+
+const LOCAL_ALLOWANCE: PlanAllowance = {
+  tier: 'free',
+  name: 'Local',
+  tagline: '100% local browser storage',
+  monthlyPriceUsd: 0,
+  yearlyPriceUsd: 0,
+  maxDesigns: 0,
+  maxAssets: 0,
+  maxDesignBytes: 0,
+  maxTotalBytes: 0,
+  prefsSync: false,
+  fusionLibraryEnabled: false,
+  maxFusionLibraryBytes: 0,
+  maxFusionFileBytes: 0,
+  features: [],
+};
+
+export const PLAN_ALLOWANCES: Record<PlanTier, PlanAllowance> = {
+  free: LOCAL_ALLOWANCE,
+  maker: LOCAL_ALLOWANCE,
+  pro: LOCAL_ALLOWANCE,
+};
+
+export function planForTier(_tier: unknown): PlanAllowance {
+  return LOCAL_ALLOWANCE;
+}
+
+export interface CloudUser {
+  id: string;
+  email: string;
+  name: string;
+  avatarUrl: string | null;
+  provider: 'google' | 'github';
+  tier: PlanTier;
+  subscriptionStatus: string | null;
+  currentPeriodEnd: string | null;
+}
+
+export interface CloudUsage {
+  designCount: number;
+  totalBytes: number;
+  assetCount?: number;
+  assetBytes?: number;
+  fusionLibraryCount?: number;
+  fusionLibraryBytes?: number;
+}
+
+export const FUSION_LIBRARY_ALLOWED_FILES = [
+  'meta.json',
+  'model.step',
+  'model.f3d',
+  'preview.gmesh',
+  'thumb.png',
+  'manifest.json',
+  'model.stl',
+  'model.igs',
+  'model.sat',
+  'model.smt',
+] as const;
+
+export type FusionLibraryCloudFilename = (typeof FUSION_LIBRARY_ALLOWED_FILES)[number];
+
+export const FUSION_LIBRARY_DAILY_OP_LIMIT = 0;
+
+export interface CloudFusionFileEntry {
+  filename: FusionLibraryCloudFilename;
+  sizeBytes: number;
+  contentHash: string;
+  updatedAt: string;
+}
+
+export interface CloudFusionDesignSummary {
+  key: string;
+  designId: string;
+  name: string;
+  project: string;
+  folderPath: string;
+  version: string;
+  updated: string;
+  exportedAt: string | null;
+  bodyCount: number;
+  totalBytes: number;
+  metaJson: string | null;
+  files: CloudFusionFileEntry[];
+  updatedAt: string;
+}
+
+export interface CloudFusionLibraryUsage {
+  designCount: number;
+  totalBytes: number;
+  maxBytes: number;
+  maxFileBytes: number;
+  dailyOpsUsed: number;
+  dailyOpsLimit: number;
+}
+
+export interface CloudAssetSummary {
+  id: string;
+  kind: 'svg' | 'image' | 'part';
+  name: string;
+  filename: string;
+  ext: string;
+  mime: string;
+  created: string;
+  modified: string;
+  hasThumbnail: boolean;
+  metaJson: string | null;
+  contentHash: string;
+  sizeBytes: number;
+  version: number;
+  updatedAt: string;
+}
+
+export interface AuthSessionResponse {
+  configured: boolean;
+  providers: { google: boolean; github: boolean };
+  billingEnabled: boolean;
+  user: CloudUser | null;
+  allowance: PlanAllowance;
+  usage: CloudUsage;
+}
+
+export interface CloudCameraState {
+  pos: [number, number, number];
+  quat: [number, number, number, number];
+  target: [number, number, number];
+  up: [number, number, number];
+  zoom: number;
+}
+
+export interface CloudSketchSession {
+  sketchId: string;
+  gridSnap: boolean;
+}
+
+export interface CloudDesignSummary {
+  id: string;
+  name: string;
+  created: string;
+  modified: string;
+  named: boolean;
+  hasThumbnail: boolean;
+  camera: CloudCameraState | null;
+  sketchSession: CloudSketchSession | null;
+  contentHash: string;
+  sizeBytes: number;
+  version: number;
+  updatedAt: string;
+}
+
+export interface CloudDesignVersionSummary {
+  version: number;
+  name: string;
+  modified: string;
+  contentHash: string;
+  sizeBytes: number;
+  createdAt: string;
+  current: boolean;
+}
+
+/** Open-source Kerno builds run 100% locally with no cloud sync, login, or billing UI. */
+export const CLOUD_SYNC_BUILD_ENABLED = false;
+
+export interface AiPreferenceSync {
+  provider?: string;
+  models?: Record<string, string>;
+  thinking?: boolean;
+  syncApiKeys?: boolean;
+  apiKeys?: Record<string, string>;
+}
+
+export interface CloudPreferencesPayload {
+  updatedAt: string;
+  theme?: { mode: string; overrides: Record<string, string> };
+  projection?: 'isometric' | 'perspective';
+  drawerView?: 'grid' | 'list';
+  drawerWidth?: number;
+  gridSnap?: boolean;
+  ai?: AiPreferenceSync;
+  workspace?: unknown;
+  savedAppearanceColors?: string[];
+}
+
+const AI_PROVIDER_IDS = ['claude', 'gemini', 'deepseek', 'grok', 'chatgpt'] as const;
+
+export function preferenceSyncBody(prefs: CloudPreferencesPayload): {
+  theme: CloudPreferencesPayload['theme'];
+  projection: CloudPreferencesPayload['projection'];
+  drawerView: CloudPreferencesPayload['drawerView'];
+  drawerWidth: CloudPreferencesPayload['drawerWidth'];
+  gridSnap: CloudPreferencesPayload['gridSnap'];
+  ai?: AiPreferenceSync;
+  workspace?: unknown;
+  savedAppearanceColors?: string[];
+} {
+  const body: {
+    theme: CloudPreferencesPayload['theme'];
+    projection: CloudPreferencesPayload['projection'];
+    drawerView: CloudPreferencesPayload['drawerView'];
+    drawerWidth: CloudPreferencesPayload['drawerWidth'];
+    gridSnap: CloudPreferencesPayload['gridSnap'];
+    ai?: AiPreferenceSync;
+    workspace?: unknown;
+    savedAppearanceColors?: string[];
+  } = {
+    theme: prefs.theme,
+    projection: prefs.projection,
+    drawerView: prefs.drawerView,
+    drawerWidth: prefs.drawerWidth,
+    gridSnap: prefs.gridSnap,
+  };
+  const ai = sanitizeAiPreference(prefs.ai);
+  if (ai) body.ai = ai;
+  if (prefs.workspace && typeof prefs.workspace === 'object') body.workspace = prefs.workspace;
+  if (Array.isArray(prefs.savedAppearanceColors) && prefs.savedAppearanceColors.length > 0) {
+    body.savedAppearanceColors = prefs.savedAppearanceColors.filter((c): c is string => typeof c === 'string').slice(0, 24);
+  }
+  return body;
+}
+
+function sanitizeAiPreference(incoming: AiPreferenceSync | undefined): AiPreferenceSync | undefined {
+  if (!incoming || typeof incoming !== 'object') return undefined;
+  const ai: AiPreferenceSync = {};
+  if (typeof incoming.provider === 'string' && (AI_PROVIDER_IDS as readonly string[]).includes(incoming.provider)) {
+    ai.provider = incoming.provider;
+  }
+  if (incoming.models && typeof incoming.models === 'object') {
+    const models: Record<string, string> = {};
+    for (const id of AI_PROVIDER_IDS) {
+      const value = incoming.models[id];
+      if (typeof value === 'string' && value.trim()) models[id] = value.trim().slice(0, 120);
+    }
+    if (Object.keys(models).length > 0) ai.models = models;
+  }
+  if (typeof incoming.thinking === 'boolean') ai.thinking = incoming.thinking;
+  if (typeof incoming.syncApiKeys === 'boolean') ai.syncApiKeys = incoming.syncApiKeys;
+  if (incoming.syncApiKeys === true && incoming.apiKeys && typeof incoming.apiKeys === 'object') {
+    const apiKeys: Record<string, string> = {};
+    for (const id of AI_PROVIDER_IDS) {
+      const value = incoming.apiKeys[id];
+      if (typeof value === 'string' && value.trim()) apiKeys[id] = value.trim().slice(0, 400);
+    }
+    if (Object.keys(apiKeys).length > 0) ai.apiKeys = apiKeys;
+  }
+  return Object.keys(ai).length > 0 ? ai : undefined;
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}

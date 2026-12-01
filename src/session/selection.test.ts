@@ -1,0 +1,345 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { createNewDocument, GeomSignature } from '../core/document/types';
+import { createEmptyNameTable } from '../core/naming/names';
+import { topoFaceRef } from '../core/naming/topoRef';
+import { SMLibKernelAdapter } from '../kernel/adapter';
+import { regenerateDocument } from '../kernel/regen';
+import { dismissTransient } from '../ui/dismiss';
+import {
+  bodyIdsOf,
+  curvesOf,
+  featureIdOf,
+  pickedFaceOf,
+  pickedFacesOf,
+  regionKeysOf,
+  reresolveSelection,
+  selectionWarning,
+  useSelectionStore,
+  type ResolvedSolid,
+} from './selection';
+
+function faceSig(at: [number, number, number], size = 100): GeomSignature {
+  return {
+    entity: 'face',
+    geomType: 'plane',
+    frame: [...at],
+    centroid: at,
+    size,
+    bbox: [at[0] - 1, at[1] - 1, at[2] - 1, at[0] + 1, at[1] + 1, at[2] + 1],
+    neighborNames: [],
+  };
+}
+
+function solidWith(name: string, signature: GeomSignature): ResolvedSolid {
+  const nameTable = createEmptyNameTable();
+  nameTable.faces.set(name, { name, signature });
+  return {
+    bodyId: 'body_box',
+    nameTable,
+    faces: [
+      {
+        faceName: name,
+        pickToken: 'mesh-new',
+        signature,
+        positions: new Float32Array([0, 0, signature.centroid[2]]),
+        normals: new Float32Array([0, 0, 1]),
+      },
+    ],
+  };
+}
+
+describe('one selection list', () => {
+  beforeEach(() => {
+    useSelectionStore.getState().clear();
+  });
+
+  it('selects whole bodies, adds with shift, and box-selects a set', () => {
+    const store = useSelectionStore.getState();
+    store.clickBody('body_a', false);
+    expect(bodyIdsOf(useSelectionStore.getState().items)).toEqual(['body_a']);
+    store.clickBody('body_b', true);
+    expect(bodyIdsOf(useSelectionStore.getState().items)).toEqual(['body_a', 'body_b']);
+    store.clickBody('body_a', true);
+    expect(bodyIdsOf(useSelectionStore.getState().items)).toEqual(['body_b']);
+    store.clickBody('body_b', false);
+    expect(bodyIdsOf(useSelectionStore.getState().items)).toEqual([]);
+    store.setBodies(['body_c', 'body_d'], false);
+    expect(bodyIdsOf(useSelectionStore.getState().items)).toEqual(['body_c', 'body_d']);
+    store.setBodies(['body_e'], true);
+    expect(bodyIdsOf(useSelectionStore.getState().items)).toEqual(['body_c', 'body_d', 'body_e']);
+    store.clearBodies();
+    expect(bodyIdsOf(useSelectionStore.getState().items)).toEqual([]);
+  });
+
+  it('keeps a feature, a face, an edge, and a region in one list, and dismiss clears it once', () => {
+    const store = useSelectionStore.getState();
+    store.selectFeature('feat_1');
+    store.hoverFeature('feat_1');
+    store.clickRegion('loop-a', false);
+    store.clickCurve({ kind: 'edge', bodyId: 'body_box', edgeName: 'E{a | b}' }, false);
+    store.setFace({
+      bodyId: 'body_box',
+      faceName: 'cap',
+      origin: [0, 0, 10],
+      normal: [0, 0, 1],
+    });
+    const items = useSelectionStore.getState().items;
+    expect(featureIdOf(items)).toBe('feat_1');
+    expect(regionKeysOf(items)).toEqual(['loop-a']);
+    expect(curvesOf(items).map((item) => (item.kind === 'edge' ? item.edgeName : item.lineId))).toEqual(['E{a | b}']);
+    expect(pickedFaceOf(items)?.faceName).toBe('cap');
+
+    dismissTransient();
+    const cleared = useSelectionStore.getState();
+    expect(cleared.items).toEqual([]);
+    expect(cleared.hoveredFeature).toBeNull();
+    expect(cleared.hoveredCurve).toBeNull();
+    expect(cleared.hoveredRegion).toBeNull();
+  });
+
+  it('keeps a signature match and records the warning', () => {
+    const signature = faceSig([0, 0, 10]);
+    useSelectionStore.getState().setFace({
+      bodyId: 'body_box',
+      faceName: 'box/xy.cap.old',
+      origin: [0, 0, 10],
+      normal: [0, 0, 1],
+      pickToken: 'mesh-old',
+      ref: topoFaceRef('body_box', 'box/xy.cap.old', signature),
+    });
+    reresolveSelection([solidWith('box/xy.cap.end', signature)]);
+    const items = useSelectionStore.getState().items;
+    const face = pickedFaceOf(items);
+    expect(face?.faceName).toBe('box/xy.cap.end');
+    expect(face?.ref?.name).toBe('box/xy.cap.end');
+    expect(face?.pickToken).toBe('mesh-new');
+    expect(selectionWarning(items)).toMatch(/name changed/i);
+    expect(items.some((item) => item.kind === 'topo' && item.ref.name === 'box/xy.cap.old')).toBe(false);
+  });
+
+  it('drops a topo ref whose name and place are both gone', () => {
+    const gone = faceSig([80, 0, 5], 10);
+    useSelectionStore.getState().setFace({
+      bodyId: 'body_box',
+      faceName: 'missing',
+      origin: [80, 0, 5],
+      normal: [0, 0, 1],
+      ref: topoFaceRef('body_box', 'missing', gone),
+    });
+    useSelectionStore.getState().selectFeature('feat_1');
+    reresolveSelection([solidWith('box/xy.cap.end', faceSig([0, 0, 10]))]);
+    const items = useSelectionStore.getState().items;
+    expect(pickedFaceOf(items)).toBeNull();
+    expect(featureIdOf(items)).toBe('feat_1');
+    expect(selectionWarning(items)).toBeNull();
+  });
+});
+
+describe('a selected face survives a dimension edit', () => {
+  it('keeps the face when the line expression changes and the name still resolves', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const doc = createNewDocument('Selection');
+    doc.features = [
+      {
+        id: 'sk',
+        type: 'sketch',
+        typeVersion: 1,
+        name: 'Sketch1',
+        suppressed: false,
+        params: {
+          plane: 'xy',
+          lines: [
+            { id: 'a', start: [0, 0], length: '30', angle: '0 deg' },
+            { id: 'b', start: [30, 0], length: '30', angle: '90 deg' },
+            { id: 'c', start: [30, 30], length: '30', angle: '180 deg' },
+            { id: 'd', start: [0, 30], length: '30', angle: '270 deg' },
+          ],
+        },
+        refs: {},
+      },
+      {
+        id: 'box',
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'Extrude1',
+        suppressed: false,
+        params: {
+          profiles: [{ sketch: 'sk', lines: ['a', 'b', 'c', 'd'] }],
+          distance: '10',
+          distance2: '0',
+          span: 'one',
+          operation: 'new',
+        },
+        refs: {},
+      },
+    ];
+
+    const first = regenerateDocument(doc, adapter);
+    const solid = first.solids[0];
+    const cap = solid.faces.find((face) => face.faceName.includes('cap.end') && face.faceName.length > 0);
+    expect(cap?.faceName).toBeTruthy();
+    const signature = solid.nameTable.faces.get(cap!.faceName)?.signature;
+    expect(signature).toBeTruthy();
+    useSelectionStore.getState().clear();
+    useSelectionStore.getState().selectFeature('sk');
+    useSelectionStore.getState().setFace({
+      bodyId: solid.bodyId,
+      faceName: cap!.faceName,
+      origin: signature!.centroid,
+      normal: [0, 0, 1],
+      pickToken: cap!.pickToken,
+      ref: topoFaceRef(solid.bodyId, cap!.faceName, signature!),
+    });
+
+    const grown = {
+      ...doc,
+      features: doc.features.map((feature) => {
+        if (feature.id !== 'sk') return feature;
+        return {
+          ...feature,
+          params: {
+            plane: 'xy',
+            lines: [
+              { id: 'a', start: [0, 0], length: '50', angle: '0 deg' },
+              { id: 'b', start: [50, 0], length: '50', angle: '90 deg' },
+              { id: 'c', start: [50, 50], length: '50', angle: '180 deg' },
+              { id: 'd', start: [0, 50], length: '50', angle: '270 deg' },
+            ],
+          },
+        };
+      }),
+    };
+    const second = regenerateDocument(grown, adapter);
+    expect(second.solids[0].volume).toBeGreaterThan(first.solids[0].volume);
+    reresolveSelection(second.solids);
+    const face = pickedFaceOf(useSelectionStore.getState().items);
+    expect(face).toBeTruthy();
+    expect(second.solids[0].nameTable.faces.has(face!.faceName)).toBe(true);
+    if (second.solids[0].nameTable.faces.has(cap!.faceName)) {
+      expect(face!.faceName).toBe(cap!.faceName);
+    }
+    expect(face!.ref?.name).toBe(face!.faceName);
+    expect(featureIdOf(useSelectionStore.getState().items)).toBe('sk');
+  });
+
+  it('adds faces with Shift or Ctrl, takes one away on a second pass, and keeps the first as the picked face', () => {
+    const store = useSelectionStore.getState();
+    store.clear();
+
+    const face = (bodyId: string, faceName: string, at: number) => ({
+      bodyId,
+      faceName,
+      origin: [at, 0, 10] as [number, number, number],
+      normal: [0, 0, 1] as [number, number, number],
+    });
+    const faceNames = () =>
+      useSelectionStore
+        .getState()
+        .items.flatMap((item) => (item.kind === 'topo' ? [item.ref.name] : []));
+
+    store.clickFace(face('body_a', 'f1', 0), false);
+    store.clickFace(face('body_a', 'f2', 10), true);
+    store.clickFace(face('body_b', 'f1', 20), true);
+    expect(faceNames()).toEqual(['f1', 'f2', 'f1']);
+    // A tool that wants one face still gets the first one picked.
+    expect(pickedFaceOf(useSelectionStore.getState().items)?.faceName).toBe('f1');
+    expect(pickedFacesOf(useSelectionStore.getState().items).map((item) => item.bodyId)).toEqual([
+      'body_a',
+      'body_a',
+      'body_b',
+    ]);
+
+    // The same face again with Shift takes it out and leaves the rest.
+    store.clickFace(face('body_a', 'f2', 10), true);
+    expect(faceNames()).toEqual(['f1', 'f1']);
+
+    // A plain click replaces the whole run.
+    store.clickFace(face('body_a', 'f9', 30), false);
+    expect(faceNames()).toEqual(['f9']);
+  });
+
+  it('adds a second unnamed face on the first Shift click', () => {
+    const store = useSelectionStore.getState();
+    store.clear();
+    const unnamed = (token: string, at: number) => ({
+      bodyId: 'body_a',
+      faceName: '',
+      origin: [at, 0, 10] as [number, number, number],
+      normal: [0, 0, 1] as [number, number, number],
+      pickToken: token,
+    });
+    store.clickFace(unnamed('mesh-a', 0), false);
+    store.clickFace(unnamed('mesh-b', 30), true);
+    const faces = pickedFacesOf(useSelectionStore.getState().items);
+    expect(faces.map((item) => item.pickToken)).toEqual(['mesh-a', 'mesh-b']);
+    store.clickFace(unnamed('mesh-b', 30), true);
+    expect(pickedFacesOf(useSelectionStore.getState().items).map((item) => item.pickToken)).toEqual(['mesh-a']);
+  });
+
+  it('tracks hovered face body separately from hoveredFeature and preserves clicked face body across feature selection', () => {
+    const store = useSelectionStore.getState();
+    store.clear();
+
+    store.hoverFaceBody('body_a');
+    expect(useSelectionStore.getState().hoveredFaceBody).toBe('body_a');
+    expect(useSelectionStore.getState().hoveredFeature).toBeNull();
+
+    store.setFace({
+      bodyId: 'body_a',
+      faceName: 'f1',
+      origin: [0, 0, 10],
+      normal: [0, 0, 1],
+    });
+    expect(pickedFaceOf(useSelectionStore.getState().items)?.bodyId).toBe('body_a');
+
+    store.selectFeature('feat_1');
+    expect(pickedFaceOf(useSelectionStore.getState().items)?.bodyId).toBe('body_a');
+
+    store.setFace({
+      bodyId: 'body_b',
+      faceName: 'f2',
+      origin: [20, 0, 10],
+      normal: [0, 0, 1],
+    });
+    expect(pickedFaceOf(useSelectionStore.getState().items)?.bodyId).toBe('body_b');
+
+    store.clear();
+    expect(useSelectionStore.getState().hoveredFaceBody).toBeNull();
+    expect(pickedFaceOf(useSelectionStore.getState().items)).toBeNull();
+  });
+
+  it('keeps distinct faces sharing a kernel faceName separate when pickTokens differ', () => {
+    const store = useSelectionStore.getState();
+    store.clear();
+
+    const sig = faceSig([0, 0, 10], 10);
+    store.clickFace(
+      {
+        bodyId: 'body_a',
+        faceName: 'ext_1/side',
+        origin: [0, 0, 10],
+        normal: [0, 0, 1],
+        pickToken: 'session:body_a:1',
+        ref: topoFaceRef('body_a', 'ext_1/side', sig),
+      },
+      true,
+    );
+    store.clickFace(
+      {
+        bodyId: 'body_a',
+        faceName: 'ext_1/side',
+        origin: [10, 0, 10],
+        normal: [1, 0, 0],
+        pickToken: 'session:body_a:2',
+        ref: topoFaceRef('body_a', 'ext_1/side', sig),
+      },
+      true,
+    );
+
+    expect(pickedFacesOf(useSelectionStore.getState().items).map((f) => f.pickToken)).toEqual([
+      'session:body_a:1',
+      'session:body_a:2',
+    ]);
+  });
+});

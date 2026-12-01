@@ -1,0 +1,17 @@
+{
+  "name": "Kerno CAD",
+  "short_name": "Kerno",
+  "description": "Browser-first parametric CAD powered by Kernos WASM and Three.js.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#252629",
+  "theme_color": "#14161a",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

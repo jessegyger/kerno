@@ -1,0 +1,964 @@
+import * as THREE from 'three';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
+import { SketchLoop, loopCentroid } from '../sketch/loops';
+import { SketchPlacement } from '../sketch/placement';
+import { PlaneId } from '../sketch/store';
+import { frameVectors, fromPlaneUv, worldUnitsPerPixel } from './planes';
+import { extrudeSpanRange, ExtrudeOperation, ExtrudeSpan } from '../solid/span';
+import { clearCutMask, cutExits, showCutMask, showFaceCutMask } from './cutMask';
+import { findArcsInLoop } from '../sketch/circle';
+import { themeColor } from '../ui/theme';
+import { holeSizeHotColor } from './holeSizeGrabber';
+
+const ARROW_FILL = '#ffffff';
+const ARROW_HOT = '#3b82f6';
+const ARROW_STROKE = '#121418';
+/** Arrow length in pixels. The pull never changes it. */
+const ARROW_SCREEN_PX = 70;
+const UP = new THREE.Vector3(0, 1, 0);
+const _toCam = new THREE.Vector3();
+const _quat = new THREE.Quaternion();
+
+export interface ExtrudeArrow {
+  side: 1 | 2;
+  plane: PlaneId | null;
+  /** Where the pull starts. Drag distance is measured from here along `normal`. */
+  origin: THREE.Vector3;
+  /** Outward axis. Positive drag grows this way. */
+  normal: THREE.Vector3;
+  /** Unit direction the glyph points. */
+  direction: THREE.Vector3;
+  /** How far the glyph rides from the origin, in millimeters. */
+  travel: number;
+  a: THREE.Vector3;
+  b: THREE.Vector3;
+  root: THREE.Group;
+  convex?: boolean;
+}
+
+export interface FacePull {
+  origin: THREE.Vector3;
+  normal: THREE.Vector3;
+  positions?: Float32Array;
+  indices?: Uint32Array;
+  sketchLoops?: {
+    loops: SketchLoop[];
+    span: ExtrudeSpan;
+    distance: number;
+    distance2: number;
+    operation?: ExtrudeOperation;
+  };
+  blendedGeometry?: THREE.BufferGeometry;
+  blendedEdges?: Float32Array;
+  /** Other faces pulled by the same distance, each along its own normal. */
+  also?: FacePull[];
+}
+
+export function syncLoopFills(
+  group: THREE.Group,
+  loops: SketchLoop[],
+  hovered: string | null,
+  selected: string[],
+  cover = false,
+) {
+  clearGroup(group);
+  const chosen = new Set(selected);
+  const ordered = loops
+    .map((loop) => ({ loop, area: Math.abs(polygonArea(loop.uv)) }))
+    .sort((a, b) => b.area - a.area);
+  const textPrefix = (key: string | null) => {
+    if (!key || !key.startsWith('text:')) return null;
+    const parts = key.split(':');
+    return parts.length >= 3 ? `text:${parts[1]}:${parts[2]}:` : null;
+  };
+  const hoveredTextPrefix = textPrefix(hovered);
+  ordered.forEach(({ loop }, index) => {
+    const shape = shapeFrom(loop.uv, loop.holes);
+    if (!shape) return;
+    const on = chosen.has(loop.key);
+    const hot =
+      loop.key === hovered || (hoveredTextPrefix !== null && loop.key.startsWith(hoveredTextPrefix));
+    const geom = new THREE.ShapeGeometry(shape);
+    geom.applyMatrix4(basis(loop.plane, loop.placement));
+    const mat = new THREE.MeshBasicMaterial({
+      color: on ? '#f3dca2' : hot ? '#f8ebd0' : '#4fc3f7',
+      transparent: true,
+      opacity: on && hot ? 0.5 : on ? 0.42 : hot ? 0.2 : 0.1,
+      side: THREE.DoubleSide,
+      depthTest: cover,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = cover ? 2 : 50 + index;
+    mesh.raycast = () => null;
+    group.add(mesh);
+  });
+}
+
+function extrudeLoopsIntoGroup(
+  group: THREE.Group,
+  loops: SketchLoop[],
+  span: ExtrudeSpan,
+  distance: number,
+  distance2: number,
+  operation: ExtrudeOperation,
+  exits: boolean,
+  offsetCap: boolean,
+) {
+  const cut = operation === 'cut';
+  const range = extrudeSpanRange(span, distance, distance2);
+  const depth = range.end - range.start;
+  if (depth <= 1e-4) return;
+  for (const item of loops) {
+    try {
+      const shape = shapeFrom(item.uv, item.holes);
+      if (!shape) continue;
+      const geom = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false });
+      if (cut) {
+        // Local z=0 is at range.start; the sketch (mouth) sits at local z = -range.start.
+        // Always open the mouth. Keep the far floor unless the cut goes through.
+        const mouthLocalZ = -range.start;
+        const farLocalZ = Math.abs(mouthLocalZ) <= 1e-3 ? depth : 0;
+        dropCap(geom, mouthLocalZ, exits ? farLocalZ : undefined);
+      } else if (offsetCap) liftCap(geom);
+      const arcs = [...findArcsInLoop(item.uv), ...(item.holes ?? []).flatMap((h) => findArcsInLoop(h))];
+      if (arcs.length > 0) {
+        smoothExtrudeNormals(geom, arcs);
+      }
+      const itemFrame = frameVectors(item.plane, item.placement);
+      const placed = new THREE.Matrix4().makeBasis(itemFrame.x, itemFrame.y, itemFrame.normal);
+      placed.setPosition(itemFrame.origin.clone().addScaledVector(itemFrame.normal, range.start));
+      geom.applyMatrix4(placed);
+      const sharesFace = offsetCap && item.lineIds.some((id) => id.startsWith('face:'));
+      group.add(
+        ghostMesh(
+          geom,
+          operation,
+          sharesFace && !exits ? { origin: itemFrame.origin, normal: itemFrame.normal } : null,
+          arcs.length > 0,
+        ),
+      );
+    } catch {
+      // One bad region must not wipe the preview.
+    }
+  }
+}
+
+function paintFacePull(
+  group: THREE.Group,
+  face: FacePull,
+  distance: number,
+  operation: ExtrudeOperation,
+  cut: boolean,
+  arrows: ExtrudeArrow[],
+  mask: boolean,
+) {
+  const normal = face.normal.clone().normalize();
+  if (
+    face.sketchLoops &&
+    face.sketchLoops.loops.length > 0 &&
+    Number.isFinite(face.sketchLoops.distance) &&
+    Number.isFinite(face.sketchLoops.distance2)
+  ) {
+    extrudeLoopsIntoGroup(
+      group,
+      face.sketchLoops.loops,
+      face.sketchLoops.span,
+      face.sketchLoops.distance,
+      face.sketchLoops.distance2,
+      face.sketchLoops.operation ?? 'join',
+      false,
+      false,
+    );
+  } else if (face.blendedGeometry) {
+    const hasExplicitEdges = !!face.blendedEdges && face.blendedEdges.length >= 6;
+    const mesh = ghostMesh(face.blendedGeometry, 'join', null, true, !hasExplicitEdges);
+    if (hasExplicitEdges && face.blendedEdges) {
+      const lineGeo = new LineSegmentsGeometry();
+      lineGeo.setPositions(Array.from(face.blendedEdges));
+      const res =
+        typeof window !== 'undefined'
+          ? new THREE.Vector2(window.innerWidth || 1280, window.innerHeight || 720)
+          : new THREE.Vector2(1280, 720);
+      const lineMat = new LineMaterial({
+        color: themeColor('solid-edge') || '#4a463e',
+        linewidth: 2.25,
+        depthTest: true,
+        depthWrite: false,
+        transparent: true,
+        toneMapped: false,
+        resolution: res,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const lines = new LineSegments2(lineGeo, lineMat);
+      lines.frustumCulled = false;
+      lines.renderOrder = 7;
+      lines.raycast = () => null;
+      mesh.add(lines);
+    }
+    group.add(mesh);
+  } else if (face.positions && face.indices && Math.abs(distance) > 1e-4) {
+    group.add(ghostMesh(facePullGeometry(face.positions, face.indices, normal, distance, !cut), operation, { origin: face.origin, normal }));
+    if (cut && mask) {
+      const basis = faceBasis(normal);
+      const dir = normal.clone().multiplyScalar(distance < 0 ? -1 : 1);
+      showFaceCutMask({
+        origin: face.origin,
+        x: basis.x,
+        y: basis.y,
+        dir,
+        dist: Math.abs(distance),
+        lo: 0,
+        hi: Math.abs(distance),
+        positions: face.positions,
+        indices: face.indices,
+      });
+    }
+  }
+  // The face normal already points into the open air. Dragging the other way
+  // changes the distance; the arrow stays pointed out and rides with push or pull.
+  arrows.push(flatArrow(group, null, face.origin, normal, normal.clone(), distance, 1));
+}
+
+export function syncExtrudePreview(
+  group: THREE.Group,
+  loops: SketchLoop[],
+  span: ExtrudeSpan,
+  distance: number,
+  distance2: number,
+  operation: ExtrudeOperation,
+  directionSign: 1 | -1,
+  face: FacePull | null,
+  exitGaps: number[] = [],
+): ExtrudeArrow[] {
+  clearGroup(group);
+  clearCutMask();
+  const arrows: ExtrudeArrow[] = [];
+  const sign: 1 | -1 = distance < 0 ? -1 : distance > 0 ? 1 : directionSign;
+  const cut = operation === 'cut';
+  if (loops.length > 0 && Number.isFinite(distance) && Number.isFinite(distance2)) {
+    const range = extrudeSpanRange(span, distance, distance2);
+    const depth = range.end - range.start;
+    const loop = loops[0];
+    const frame = frameVectors(loop.plane, loop.placement);
+    const exits = cut && cutExits(range.start, range.end, exitGaps);
+    if (depth > 1e-4) {
+      extrudeLoopsIntoGroup(group, loops, span, distance, distance2, operation, exits, true);
+      if (cut) {
+        const dir = frame.normal.clone();
+        if (dir.dot(dir) > 1e-8) {
+          // The mask sits on the face the cut starts on. The inner end is not the mouth.
+          showCutMask({
+            origin: frame.origin.clone(),
+            x: frame.x,
+            y: frame.y,
+            dir,
+            dist: depth,
+            lo: range.start,
+            hi: range.end,
+            polygons: loops.map((item) => ({ uv: item.uv, holes: item.holes })),
+          });
+        }
+      }
+    }
+    const center = fromPlaneUv(loopCentroid(loop.uv), loop.plane, loop.placement);
+    const normal = frame.normal.clone();
+    arrows.push(flatArrow(group, loop.plane, center, normal, normal.clone().multiplyScalar(sign), Math.abs(distance), 1));
+    if (span === 'two') {
+      arrows.push(flatArrow(group, loop.plane, center, normal, normal.clone().multiplyScalar(-sign), Math.abs(distance2), 2));
+    }
+  } else if (face && face.normal.lengthSq() > 1e-8) {
+    paintFacePull(group, face, distance, operation, cut, arrows, true);
+    for (const extra of face.also ?? []) {
+      if (extra.normal.lengthSq() <= 1e-8) continue;
+      paintFacePull(group, extra, distance, operation, cut, arrows, false);
+    }
+  }
+  return arrows;
+}
+
+/**
+ * Flat arrow. Local +Y is the extrude axis. The face twists around that axis
+ * so the black border stays toward the camera, the same as tellme3d.
+ *
+ * One screen size, always. The tail rides the end of the pull or push and the
+ * arrow keeps the direction it was given (out of the solid for a face).
+ */
+export function poseExtrudeArrows(arrows: ExtrudeArrow[], camera: THREE.Camera, viewHeight: number) {
+  for (const arrow of arrows) {
+    const root = arrow.root;
+    const twist = root.children[0] as THREE.Group | undefined;
+    const stroke = twist?.children[0] as THREE.Mesh | undefined;
+    if (stroke?.geometry && !stroke.geometry.boundingBox) stroke.geometry.computeBoundingBox();
+    const box = stroke?.geometry.boundingBox;
+    const tailLocal = (twist?.position.y ?? 0) + (box?.min.y ?? 0);
+    const tipLocal = (twist?.position.y ?? 0) + (box?.max.y ?? 0.81);
+    const spanLocal = Math.max(tipLocal - tailLocal, 0.2);
+    const dist = Math.max(camera.position.distanceTo(arrow.origin), 1);
+    const scale = worldUnitsPerPixel(camera, viewHeight, dist) * ARROW_SCREEN_PX;
+    const ride = arrow.travel;
+    const rootAt = arrow.convex
+      ? arrow.origin.clone().addScaledVector(arrow.direction, ride - tipLocal * scale)
+      : arrow.origin.clone().addScaledVector(arrow.direction, ride - tailLocal * scale);
+    root.position.copy(rootAt);
+    root.quaternion.setFromUnitVectors(UP, arrow.direction);
+    root.scale.setScalar(scale);
+    if (twist) {
+      _toCam.copy(camera.position).sub(rootAt);
+      _quat.copy(root.quaternion).invert();
+      _toCam.applyQuaternion(_quat);
+      if (_toCam.x * _toCam.x + _toCam.z * _toCam.z > 1e-10) {
+        twist.rotation.y = Math.atan2(_toCam.x, _toCam.z);
+      }
+    }
+    if (arrow.convex) {
+      arrow.a.copy(rootAt).addScaledVector(arrow.direction, tailLocal * scale);
+      arrow.b.copy(rootAt).addScaledVector(arrow.direction, tipLocal * scale);
+    } else {
+      arrow.a.copy(arrow.origin).addScaledVector(arrow.direction, ride);
+      arrow.b.copy(arrow.origin).addScaledVector(arrow.direction, ride + spanLocal * scale);
+    }
+  }
+}
+
+export function syncFilletArrow(
+  group: THREE.Group,
+  origin: THREE.Vector3,
+  direction: THREE.Vector3,
+  normal: THREE.Vector3,
+  convex: boolean,
+  travel = 0,
+): ExtrudeArrow {
+  while (group.children.length > 0) {
+    const child = group.children[0];
+    group.remove(child);
+  }
+  const arrow = flatArrow(group, null, origin, normal, direction, travel, 1);
+  arrow.convex = convex;
+  return arrow;
+}
+
+export function syncMultiArrows(
+  group: THREE.Group,
+  specs: Array<{
+    id: 1 | 2;
+    origin: THREE.Vector3;
+    direction: THREE.Vector3;
+    normal: THREE.Vector3;
+    travel: number;
+    convex?: boolean;
+  }>,
+): ExtrudeArrow[] {
+  clearGroup(group);
+  const arrows: ExtrudeArrow[] = [];
+  for (const spec of specs) {
+    const arrow = flatArrow(group, null, spec.origin, spec.normal, spec.direction, spec.travel, spec.id);
+    arrow.convex = Boolean(spec.convex);
+    arrows.push(arrow);
+  }
+  return arrows;
+}
+
+export function setExtrudeArrowHot(arrows: ExtrudeArrow[], hot: ExtrudeArrow | null) {
+  for (const arrow of arrows) {
+    const fill = arrow.root.children[0]?.children[1] as THREE.Mesh | undefined;
+    const mat = fill?.material as THREE.MeshBasicMaterial | undefined;
+    if (mat) mat.color.set(arrow.root.userData.holeSize ? holeSizeHotColor(arrow === hot) : arrow === hot ? ARROW_HOT : ARROW_FILL);
+  }
+}
+
+export function setExtrudePreviewBusy(
+  group: THREE.Group,
+  arrows: ExtrudeArrow[],
+  busy: boolean,
+) {
+  const arrowRoots = new Set<THREE.Object3D>(arrows.map((a) => a.root));
+  for (const arrow of arrows) {
+    arrow.root.userData.busy = busy;
+    const twist = arrow.root.children[0];
+    const stroke = twist?.children[0] as THREE.Mesh | undefined;
+    const fill = twist?.children[1] as THREE.Mesh | undefined;
+    const strokeMat = stroke?.material as THREE.MeshBasicMaterial | undefined;
+    const fillMat = fill?.material as THREE.MeshBasicMaterial | undefined;
+    if (strokeMat) {
+      strokeMat.transparent = busy;
+      strokeMat.opacity = busy ? 0.38 : 1;
+      strokeMat.needsUpdate = true;
+    }
+    if (fillMat) {
+      fillMat.transparent = busy;
+      fillMat.opacity = busy ? 0.48 : 1;
+      fillMat.color.set(busy ? '#d4a348' : ARROW_FILL);
+      fillMat.needsUpdate = true;
+    }
+  }
+  // Keep solid preview walls opaque while the worker is busy (only the drag arrow dims/pulses).
+  void group;
+  void arrowRoots;
+}
+
+export function pulseBusyArrows(arrows: ExtrudeArrow[], nowMs: number) {
+  const alpha = 0.3 + 0.35 * (0.5 + 0.5 * Math.sin(nowMs * 0.008));
+  for (const arrow of arrows) {
+    if (!arrow.root.userData.busy) continue;
+    const twist = arrow.root.children[0];
+    const stroke = twist?.children[0] as THREE.Mesh | undefined;
+    const fill = twist?.children[1] as THREE.Mesh | undefined;
+    const strokeMat = stroke?.material as THREE.MeshBasicMaterial | undefined;
+    const fillMat = fill?.material as THREE.MeshBasicMaterial | undefined;
+    if (strokeMat) strokeMat.opacity = alpha * 0.85;
+    if (fillMat) fillMat.opacity = alpha;
+  }
+}
+
+function ghostMesh(
+  geom: THREE.BufferGeometry,
+  operation: ExtrudeOperation,
+  floor: { origin: THREE.Vector3; normal: THREE.Vector3 } | null,
+  alreadySmoothed = false,
+  drawEdges = true,
+) {
+  const cut = operation === 'cut';
+  if (!alreadySmoothed) {
+    flatShade(geom);
+  }
+  if (cut) {
+    // Inside pocket walls/floor (BackSide): opaque red with depthWrite so pockets never reveal the hollow interior of the body.
+    // Outside faces (FrontSide): translucent red so outer walls (rings, exterior notches, overhangs) stay see-through.
+    // The mouth is open in the mesh (dropCap) and on the solid (injectCutMask) — never a red cap.
+    const backMat = new THREE.MeshStandardMaterial({
+      color: '#e03e36',
+      roughness: 0.35,
+      metalness: 0.05,
+      emissiveIntensity: 0,
+      side: THREE.BackSide,
+      transparent: false,
+      opacity: 1,
+      depthTest: true,
+      depthWrite: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const backMesh = new THREE.Mesh(geom, backMat);
+    backMesh.frustumCulled = false;
+    backMesh.renderOrder = 12;
+    backMesh.raycast = () => null;
+
+    const frontMat = new THREE.MeshStandardMaterial({
+      color: '#e03e36',
+      roughness: 0.35,
+      metalness: 0.05,
+      emissiveIntensity: 0,
+      side: THREE.FrontSide,
+      transparent: true,
+      opacity: 0.34,
+      depthTest: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const frontMesh = new THREE.Mesh(geom, frontMat);
+    frontMesh.frustumCulled = false;
+    frontMesh.renderOrder = 14;
+    frontMesh.raycast = () => null;
+    backMesh.add(frontMesh);
+
+    // X-ray pass (depthTest: false): lets you see the cut volume passing through the solid body.
+    const xrayMat = new THREE.MeshBasicMaterial({
+      color: '#e03e36',
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.22,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const xrayMesh = new THREE.Mesh(geom, xrayMat);
+    xrayMesh.frustumCulled = false;
+    xrayMesh.renderOrder = 16;
+    xrayMesh.raycast = () => null;
+    backMesh.add(xrayMesh);
+
+    if (drawEdges) {
+      const edgeGeom = floor ? floorlessEdges(geom, floor.origin, floor.normal) : new THREE.EdgesGeometry(geom, 25);
+      const edges = new THREE.LineSegments(
+        edgeGeom,
+        new THREE.LineBasicMaterial({ color: '#ff5247', transparent: false, opacity: 1 }),
+      );
+      edges.raycast = () => null;
+      edges.renderOrder = 15;
+      backMesh.add(edges);
+
+      const xrayEdges = new THREE.LineSegments(
+        edgeGeom,
+        new THREE.LineBasicMaterial({
+          color: '#ff6b61',
+          transparent: true,
+          opacity: 0.45,
+          depthTest: false,
+          depthWrite: false,
+        }),
+      );
+      xrayEdges.raycast = () => null;
+      xrayEdges.renderOrder = 17;
+      backMesh.add(xrayEdges);
+    }
+    return backMesh;
+  }
+
+  const solidColor = themeColor('solid-face') || '#ded8ce';
+  const edgeColor = themeColor('solid-edge') || '#4a463e';
+  const mat = new THREE.MeshStandardMaterial({
+    color: solidColor,
+    roughness: 0.35,
+    metalness: 0.05,
+    emissiveIntensity: 0,
+    side: THREE.DoubleSide,
+    transparent: false,
+    opacity: 1,
+    depthTest: true,
+    depthWrite: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const mesh = new THREE.Mesh(geom, mat);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 6;
+  mesh.raycast = () => null;
+  if (drawEdges) {
+    const edges = new THREE.LineSegments(
+      floor ? floorlessEdges(geom, floor.origin, floor.normal) : new THREE.EdgesGeometry(geom, 25),
+      new THREE.LineBasicMaterial({ color: edgeColor, transparent: false, opacity: 1 }),
+    );
+    edges.raycast = () => null;
+    edges.renderOrder = 7;
+    mesh.add(edges);
+  }
+  return mesh;
+}
+
+function smoothExtrudeNormals(
+  geom: THREE.BufferGeometry,
+  arcs: { center: [number, number]; radius: number }[],
+) {
+  const pos = geom.getAttribute('position');
+  if (!pos) return;
+  const count = pos.count;
+  const outP: number[] = [];
+  const outN: number[] = [];
+  const index = geom.getIndex();
+  const triCount = index ? Math.floor(index.count / 3) : Math.floor(count / 3);
+
+  for (let tri = 0; tri < triCount; tri += 1) {
+    const ia = index ? index.getX(tri * 3) : tri * 3;
+    const ib = index ? index.getX(tri * 3 + 1) : tri * 3 + 1;
+    const ic = index ? index.getX(tri * 3 + 2) : tri * 3 + 2;
+
+    const x1 = pos.getX(ia);
+    const y1 = pos.getY(ia);
+    const z1 = pos.getZ(ia);
+    const x2 = pos.getX(ib);
+    const y2 = pos.getY(ib);
+    const z2 = pos.getZ(ib);
+    const x3 = pos.getX(ic);
+    const y3 = pos.getY(ic);
+    const z3 = pos.getZ(ic);
+
+    const isCap = Math.abs(z1 - z2) < 1e-4 && Math.abs(z2 - z3) < 1e-4;
+    if (isCap) {
+      const nz = z1 > 1e-3 ? 1 : -1;
+      outP.push(x1, y1, z1, x2, y2, z2, x3, y3, z3);
+      outN.push(0, 0, nz, 0, 0, nz, 0, 0, nz);
+      continue;
+    }
+
+    let fnx = (y2 - y1) * (z3 - z1) - (z2 - z1) * (y3 - y1);
+    let fny = (z2 - z1) * (x3 - x1) - (x2 - x1) * (z3 - z1);
+    let fnz = (x2 - x1) * (y3 - y1) - (y2 - y1) * (x3 - x1);
+    const flen = Math.hypot(fnx, fny, fnz);
+    if (flen > 1e-12) {
+      fnx /= flen;
+      fny /= flen;
+      fnz /= flen;
+    }
+
+    outP.push(x1, y1, z1, x2, y2, z2, x3, y3, z3);
+
+    const verts = [
+      [x1, y1],
+      [x2, y2],
+      [x3, y3],
+    ];
+    for (const [vx, vy] of verts) {
+      let matchedArc: { center: [number, number]; radius: number } | null = null;
+      for (const arc of arcs) {
+        const d = Math.abs(Math.hypot(vx - arc.center[0], vy - arc.center[1]) - arc.radius);
+        if (d <= 0.15 * arc.radius || d <= 0.15) {
+          matchedArc = arc;
+          break;
+        }
+      }
+      if (matchedArc) {
+        const dx = vx - matchedArc.center[0];
+        const dy = vy - matchedArc.center[1];
+        const len = Math.hypot(dx, dy);
+        const flip = fnx * dx + fny * dy < 0 ? -1 : 1;
+        outN.push(len > 1e-6 ? (flip * dx) / len : fnx, len > 1e-6 ? (flip * dy) / len : fny, 0);
+      } else {
+        outN.push(fnx, fny, fnz);
+      }
+    }
+  }
+
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(outP, 3));
+  geom.setAttribute('normal', new THREE.Float32BufferAttribute(outN, 3));
+  geom.setIndex(null);
+  geom.deleteAttribute('uv');
+}
+
+/** Drop the silhouette that already belongs to the face, so a pull does not draw a seam. */
+/** Give every triangle its own vertices and one flat normal, the same as a solid face. */
+function flatShade(geom: THREE.BufferGeometry) {
+  const src = geom.getAttribute('position');
+  if (!src) return;
+  const index = geom.getIndex();
+  const triCount = index ? Math.floor(index.count / 3) : Math.floor(src.count / 3);
+  const outP: number[] = [];
+  const outN: number[] = [];
+  for (let tri = 0; tri < triCount; tri += 1) {
+    const ia = index ? index.getX(tri * 3) : tri * 3;
+    const ib = index ? index.getX(tri * 3 + 1) : tri * 3 + 1;
+    const ic = index ? index.getX(tri * 3 + 2) : tri * 3 + 2;
+    const x1 = src.getX(ia);
+    const y1 = src.getY(ia);
+    const z1 = src.getZ(ia);
+    const x2 = src.getX(ib);
+    const y2 = src.getY(ib);
+    const z2 = src.getZ(ib);
+    const x3 = src.getX(ic);
+    const y3 = src.getY(ic);
+    const z3 = src.getZ(ic);
+    let nx = (y2 - y1) * (z3 - z1) - (z2 - z1) * (y3 - y1);
+    let ny = (z2 - z1) * (x3 - x1) - (x2 - x1) * (z3 - z1);
+    let nz = (x2 - x1) * (y3 - y1) - (y2 - y1) * (x3 - x1);
+    const len = Math.hypot(nx, ny, nz);
+    if (len < 1e-12) continue;
+    nx /= len;
+    ny /= len;
+    nz /= len;
+    outP.push(x1, y1, z1, x2, y2, z2, x3, y3, z3);
+    outN.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+  }
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(outP, 3));
+  geom.setAttribute('normal', new THREE.Float32BufferAttribute(outN, 3));
+  geom.setIndex(null);
+  geom.deleteAttribute('uv');
+}
+
+function floorlessEdges(geom: THREE.BufferGeometry, origin: THREE.Vector3, normal: THREE.Vector3) {
+  const edges = new THREE.EdgesGeometry(geom, 25);
+  const pos = edges.getAttribute('position');
+  const keep: number[] = [];
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i += 2) {
+    a.fromBufferAttribute(pos, i);
+    b.fromBufferAttribute(pos, i + 1);
+    const da = Math.abs(a.clone().sub(origin).dot(normal));
+    const db = Math.abs(b.clone().sub(origin).dot(normal));
+    if (da < 0.2 && db < 0.2) continue;
+    keep.push(a.x, a.y, a.z, b.x, b.y, b.z);
+  }
+  const next = new THREE.BufferGeometry();
+  next.setAttribute('position', new THREE.Float32BufferAttribute(keep, 3));
+  edges.dispose();
+  return next;
+}
+
+function flatArrow(
+  group: THREE.Group,
+  plane: PlaneId | null,
+  origin: THREE.Vector3,
+  normal: THREE.Vector3,
+  direction: THREE.Vector3,
+  travel: number,
+  side: 1 | 2,
+): ExtrudeArrow {
+  const dir = direction.clone();
+  if (dir.lengthSq() < 1e-12) dir.copy(normal);
+  dir.normalize();
+  const root = new THREE.Group();
+  root.quaternion.setFromUnitVectors(UP, dir);
+  const twist = new THREE.Group();
+  // Sit the glyph just off the face, the same offset tellme3d uses.
+  twist.position.set(0, 0.28, 0);
+  root.add(twist);
+  const { fill, stroke } = arrowGeometries();
+  const strokeMesh = new THREE.Mesh(
+    stroke,
+    new THREE.MeshBasicMaterial({
+      color: ARROW_STROKE,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+    }),
+  );
+  strokeMesh.position.set(0, 0, -0.004);
+  strokeMesh.renderOrder = 220;
+  strokeMesh.raycast = () => null;
+  strokeMesh.frustumCulled = false;
+  const fillMesh = new THREE.Mesh(
+    fill,
+    new THREE.MeshBasicMaterial({
+      color: ARROW_FILL,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  fillMesh.position.set(0, 0, 0.004);
+  fillMesh.renderOrder = 222;
+  fillMesh.raycast = () => null;
+  fillMesh.frustumCulled = false;
+  twist.add(strokeMesh, fillMesh);
+  root.frustumCulled = false;
+  group.add(root);
+  return {
+    side,
+    plane,
+    origin: origin.clone(),
+    normal: normal.clone().normalize(),
+    direction: dir,
+    travel,
+    a: origin.clone(),
+    b: origin.clone().addScaledVector(dir, 12),
+    root,
+  };
+}
+
+function arrowGeometries() {
+  const half = 0.038;
+  const head = 0.15;
+  const shaftTop = 0.4;
+  const tip = 0.78;
+  const base = 0.02;
+  const inner = [
+    new THREE.Vector2(-half, base),
+    new THREE.Vector2(-half, shaftTop),
+    new THREE.Vector2(-head, shaftTop),
+    new THREE.Vector2(0, tip),
+    new THREE.Vector2(head, shaftTop),
+    new THREE.Vector2(half, shaftTop),
+    new THREE.Vector2(half, base),
+  ];
+  // This winding is clockwise, so the left normal is the one that grows the black rim.
+  const outer = offsetPolygon(inner, 0.028);
+  return {
+    fill: new THREE.ShapeGeometry(shapeFromPoints(inner)),
+    stroke: new THREE.ShapeGeometry(shapeFromPoints(outer)),
+  };
+}
+
+function shapeFromPoints(points: THREE.Vector2[]) {
+  const shape = new THREE.Shape();
+  shape.moveTo(points[0].x, points[0].y);
+  for (let i = 1; i < points.length; i += 1) shape.lineTo(points[i].x, points[i].y);
+  shape.closePath();
+  return shape;
+}
+
+function offsetPolygon(points: THREE.Vector2[], distance: number) {
+  const count = points.length;
+  const out: THREE.Vector2[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const prev = points[(index - 1 + count) % count];
+    const curr = points[index];
+    const next = points[(index + 1) % count];
+    const e1 = curr.clone().sub(prev);
+    const e2 = next.clone().sub(curr);
+    if (e1.lengthSq() < 1e-12 || e2.lengthSq() < 1e-12) {
+      out.push(curr.clone());
+      continue;
+    }
+    e1.normalize();
+    e2.normalize();
+    const n1 = new THREE.Vector2(-e1.y, e1.x);
+    const n2 = new THREE.Vector2(-e2.y, e2.x);
+    const miter = n1.clone().add(n2);
+    if (miter.lengthSq() < 1e-10) {
+      out.push(curr.clone().addScaledVector(n1, distance));
+      continue;
+    }
+    miter.normalize();
+    const cos = Math.max(0.2, Math.min(1, n1.dot(miter)));
+    out.push(curr.clone().addScaledVector(miter, distance / cos));
+  }
+  return out;
+}
+
+function faceBasis(normal: THREE.Vector3) {
+  const up = Math.abs(normal.z) > 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
+  const x = new THREE.Vector3().crossVectors(up, normal).normalize();
+  const y = new THREE.Vector3().crossVectors(normal, x).normalize();
+  return { x, y };
+}
+
+/**
+ * Strip end-cap triangles from an ExtrudeGeometry (local +Z).
+ * `mouthZ` is the open end on the sketch. `throughZ` opens the exit end for a through cut.
+ * A pocket keeps the other end as the opaque floor.
+ */
+function dropCap(geom: THREE.BufferGeometry, mouthZ: number, throughZ?: number) {
+  const pos = geom.getAttribute('position');
+  const index = geom.getIndex();
+  const onPlane = (z: number, plane: number) => Math.abs(z - plane) <= 1e-3;
+  const isCap = (za: number, zb: number, zc: number) =>
+    (onPlane(za, mouthZ) && onPlane(zb, mouthZ) && onPlane(zc, mouthZ)) ||
+    (throughZ != null && onPlane(za, throughZ) && onPlane(zb, throughZ) && onPlane(zc, throughZ));
+  if (index) {
+    const keep: number[] = [];
+    for (let i = 0; i < index.count; i += 3) {
+      const ia = index.getX(i);
+      const ib = index.getX(i + 1);
+      const ic = index.getX(i + 2);
+      if (isCap(pos.getZ(ia), pos.getZ(ib), pos.getZ(ic))) continue;
+      keep.push(ia, ib, ic);
+    }
+    geom.setIndex(keep);
+    return;
+  }
+  const next: number[] = [];
+  for (let i = 0; i + 2 < pos.count; i += 3) {
+    if (isCap(pos.getZ(i), pos.getZ(i + 1), pos.getZ(i + 2))) continue;
+    for (let k = 0; k < 3; k += 1) next.push(pos.getX(i + k), pos.getY(i + k), pos.getZ(i + k));
+  }
+  geom.deleteAttribute('normal');
+  geom.deleteAttribute('uv');
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(next, 3));
+  geom.computeVertexNormals();
+}
+
+function liftCap(geom: THREE.BufferGeometry) {
+  const pos = geom.getAttribute('position');
+  for (let i = 0; i < pos.count; i += 1) {
+    if (pos.getZ(i) <= 1e-4) pos.setZ(i, 0.02);
+  }
+  pos.needsUpdate = true;
+}
+
+function facePullGeometry(
+  positions: Float32Array,
+  indices: Uint32Array,
+  normal: THREE.Vector3,
+  distance: number,
+  cap: boolean,
+) {
+  const vertCount = positions.length / 3;
+  const uses = new Map<string, { a: number; b: number; n: number }>();
+  for (let t = 0; t < indices.length; t += 3) {
+    const tri = [indices[t], indices[t + 1], indices[t + 2]];
+    for (let e = 0; e < 3; e += 1) {
+      const a = tri[e];
+      const b = tri[(e + 1) % 3];
+      const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+      const prev = uses.get(key);
+      if (prev) prev.n += 1;
+      else uses.set(key, { a, b, n: 1 });
+    }
+  }
+  const lift = 0;
+  const pos = new Float32Array(vertCount * 2 * 3);
+  for (let i = 0; i < vertCount; i += 1) {
+    pos[i * 3] = positions[i * 3] + normal.x * lift;
+    pos[i * 3 + 1] = positions[i * 3 + 1] + normal.y * lift;
+    pos[i * 3 + 2] = positions[i * 3 + 2] + normal.z * lift;
+    pos[(vertCount + i) * 3] = positions[i * 3] + normal.x * distance;
+    pos[(vertCount + i) * 3 + 1] = positions[i * 3 + 1] + normal.y * distance;
+    pos[(vertCount + i) * 3 + 2] = positions[i * 3 + 2] + normal.z * distance;
+  }
+  const flip = distance < 0;
+  const index: number[] = [];
+  for (let t = 0; t < indices.length; t += 3) {
+    if (flip) {
+      index.push(indices[t] + vertCount, indices[t + 2] + vertCount, indices[t + 1] + vertCount);
+      if (cap) index.push(indices[t], indices[t + 1], indices[t + 2]);
+    } else {
+      index.push(indices[t] + vertCount, indices[t + 1] + vertCount, indices[t + 2] + vertCount);
+      if (cap) index.push(indices[t], indices[t + 2], indices[t + 1]);
+    }
+  }
+  for (const edge of uses.values()) {
+    if (edge.n !== 1) continue;
+    const a2 = edge.a + vertCount;
+    const b2 = edge.b + vertCount;
+    if (flip) index.push(edge.a, b2, edge.b, edge.a, a2, b2);
+    else index.push(edge.a, edge.b, b2, edge.a, b2, a2);
+  }
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geom.setIndex(index);
+  return geom;
+}
+
+function shapeFrom(uv: [number, number][], holes: [number, number][][] = []): THREE.Shape | null {
+  if (uv.length < 3) return null;
+  const shape = new THREE.Shape();
+  shape.moveTo(uv[0][0], uv[0][1]);
+  for (let i = 1; i < uv.length; i++) shape.lineTo(uv[i][0], uv[i][1]);
+  shape.closePath();
+  const outer = polygonArea(uv);
+  for (const hole of holes) {
+    if (hole.length < 3) continue;
+    const ring = polygonArea(hole) * outer > 0 ? [...hole].reverse() : hole;
+    const path = new THREE.Path();
+    path.moveTo(ring[0][0], ring[0][1]);
+    for (let i = 1; i < ring.length; i++) path.lineTo(ring[i][0], ring[i][1]);
+    path.closePath();
+    shape.holes.push(path);
+  }
+  return shape;
+}
+
+function basis(plane: PlaneId, placement?: SketchPlacement | null): THREE.Matrix4 {
+  const frame = frameVectors(plane, placement);
+  const matrix = new THREE.Matrix4().makeBasis(frame.x, frame.y, frame.normal);
+  matrix.setPosition(frame.origin);
+  return matrix;
+}
+
+function polygonArea(uv: [number, number][]): number {
+  let area = 0;
+  for (let i = 0; i < uv.length; i++) {
+    const a = uv[i];
+    const b = uv[(i + 1) % uv.length];
+    area += a[0] * b[1] - b[0] * a[1];
+  }
+  return area / 2;
+}
+
+function clearGroup(group: THREE.Group) {
+  while (group.children.length) {
+    const child = group.children[0];
+    group.remove(child);
+    child.traverse((node) => {
+      const mesh = node as THREE.Mesh;
+      if (mesh.geometry) mesh.geometry.dispose();
+      const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+      if (Array.isArray(mat)) mat.forEach((item) => item.dispose());
+      else if (mat) mat.dispose();
+    });
+  }
+}

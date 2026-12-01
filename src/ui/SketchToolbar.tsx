@@ -1,0 +1,1775 @@
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import {
+  Check,
+  Database,
+  Download,
+  Eye,
+  FilePlus2,
+  FolderUp,
+  GripHorizontal,
+  GripVertical,
+  Layers,
+  Pin,
+  Plus,
+  Printer,
+  RotateCcw,
+  RotateCw,
+  Save,
+  SlidersHorizontal,
+  SquareArrowOutUpRight,
+  Trash2,
+  Upload,
+  Variable,
+  X,
+} from 'lucide-react';
+import { useAssetStore } from '../session/assetStore';
+import '../sketch/lineTool';
+import '../sketch/rectTool';
+import '../sketch/circleTool';
+import '../sketch/arcTool';
+import '../sketch/splineTool';
+import '../sketch/polygonTool';
+import '../sketch/trimTool';
+import '../sketch/extendTool';
+import '../sketch/mirrorTool';
+import '../sketch/offsetTool';
+import '../sketch/fillet2dTool';
+import '../sketch/chamferTool';
+import '../sketch/sketchMoveTool';
+import '../sketch/patternRectTool';
+import '../sketch/patternCircTool';
+import '../sketch/constraintTools';
+import '../solid/extrudeTool';
+import '../solid/revolveTool';
+import '../solid/loftTool';
+import '../solid/filletTool';
+import '../solid/chamferTool';
+import '../solid/shellTool';
+import '../solid/sphereTool';
+import '../solid/holeTool';
+import '../solid/combineTool';
+import '../solid/splitBodyTool';
+import '../solid/mirrorTool';
+import '../solid/patternRectTool';
+import '../solid/patternCircTool';
+import '../solid/moveTool';
+import '../solid/headlessFeatureTools';
+import '../construction/constructionPlaneTools';
+import '../solid/sectionAnalysisTool';
+import '../measure/measureTool';
+import { exportGcadFile, newGcadDocument } from '../core/io/fileActions';
+import { useFusionImportStore } from '../fusion/importSession';
+import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
+import { sketchSections, type SketchToolDef } from '../sketch/registry';
+import { useSketchStore } from '../sketch/store';
+import { useToolCoordinator } from '../session/toolCoordinator';
+import { usePrintStore } from '../print/printStore';
+import { useVariablesWindow } from './variablesStore';
+import { ConstructionMark, ConstraintsMark, PrimitivesMark, SketchMark, SolidMark } from './marks';
+import { MenuItem, menuDividerStyle, menuItemStyle, menuPanelStyle } from './Menu';
+import { useSettingsStore } from './settingsStore';
+import { cssVar } from './theme';
+import {
+  TIMELINE_HEIGHT_PX,
+  publishToolbarBottom,
+  useChromeInsets,
+  useDesignBarBounds,
+} from './chromeLayout';
+import { FusionRibbon } from './FusionRibbon';
+import {
+  resolveToolbarPosition,
+  snapToolbarDrag,
+  useToolbarStore,
+  type SnapGuide,
+  type ToolbarInstance,
+  type ToolbarItem,
+  type ToolbarMenuId,
+  type ToolbarOrientation,
+  type ToolbarRect,
+} from './toolbarStore';
+
+interface OpenMenuState {
+  toolbarId: string;
+  menuId: ToolbarMenuId;
+  anchor: { left: number; top: number; right: number; bottom: number; width: number; height: number };
+  dock: ToolbarInstance['dock'];
+}
+
+interface ContextMenuState {
+  x: number;
+  y: number;
+  items: { label: string; icon?: ReactNode; danger?: boolean; onClick: () => void }[];
+}
+
+interface BarDragState {
+  barId: string;
+  left: number;
+  top: number;
+  orientation: ToolbarOrientation;
+  snapGuide: SnapGuide | null;
+}
+
+type ItemDragSource =
+  | { kind: 'catalog-tool'; toolId: string; label: string; icon: ReactNode; color: string }
+  | { kind: 'catalog-divider'; label: string }
+  | {
+      kind: 'toolbar-item';
+      toolbarId: string;
+      index: number;
+      item: ToolbarItem;
+      label: string;
+      icon: ReactNode;
+      color?: string;
+    };
+
+interface ItemDragState {
+  source: ItemDragSource;
+  x: number;
+  y: number;
+  dropTarget: { toolbarId: string; index: number } | null;
+  dropReady: boolean;
+}
+
+/**
+ * Customizable CAD toolbar workspace.
+ * Supports multiple moveable, edge-dockable, magnetically-snappable toolbars,
+ * pinned icon-only tool buttons, tear-off dropdowns, custom dividers, and Customize Mode.
+ */
+export function SketchToolbar() {
+  const toolbars = useToolbarStore((s) => s.toolbars);
+  const buttonSize = useToolbarStore((s) => s.buttonSize);
+  const workflowPreset = useToolbarStore((s) => s.workflowPreset);
+  const customizing = useToolbarStore((s) => s.customizing);
+  const setCustomizing = useToolbarStore((s) => s.setCustomizing);
+  const moveToolbar = useToolbarStore((s) => s.moveToolbar);
+  const rotateToolbar = useToolbarStore((s) => s.rotateToolbar);
+  const pinToolToMain = useToolbarStore((s) => s.pinToolToMain);
+  const popOutTool = useToolbarStore((s) => s.popOutTool);
+  const tearOffMenu = useToolbarStore((s) => s.tearOffMenu);
+  const addDivider = useToolbarStore((s) => s.addDivider);
+  const insertItem = useToolbarStore((s) => s.insertItem);
+  const moveItem = useToolbarStore((s) => s.moveItem);
+  const tearOffItem = useToolbarStore((s) => s.tearOffItem);
+  const removeItem = useToolbarStore((s) => s.removeItem);
+  const removeToolbar = useToolbarStore((s) => s.removeToolbar);
+  const resetToolbars = useToolbarStore((s) => s.resetToolbars);
+
+  const [openMenu, setOpenMenu] = useState<OpenMenuState | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [hoveredItemId, setHoveredItemId] = useState<string | null>(null);
+  const [hoveredCustomizeKey, setHoveredCustomizeKey] = useState<string | null>(null);
+  const [barDrag, setBarDrag] = useState<BarDragState | null>(null);
+  const [itemDrag, setItemDrag] = useState<ItemDragState | null>(null);
+  const [viewportSize, setViewportSize] = useState(() => ({
+    vw: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    vh: typeof window !== 'undefined' ? window.innerHeight : 800,
+  }));
+  const [measuredSizes, setMeasuredSizes] = useState<Record<string, { width: number; height: number }>>({});
+
+  const barElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const menuPanelRef = useRef<HTMLDivElement>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
+  const suppressClickUntilRef = useRef<number>(0);
+
+  const openSettings = useSettingsStore((s) => s.openSettings);
+  const chrome = useChromeInsets();
+  const designBarBounds = useDesignBarBounds();
+  const settingsOpen = useSettingsStore((s) => s.open);
+  const settingsSection = useSettingsStore((s) => s.section);
+  const mode = useSketchStore((s) => s.mode);
+  const drawTool = useSketchStore((s) => s.tool);
+  const constraintTool = useSketchStore((s) => s.constraintTool);
+  const finishSketch = useSketchStore((s) => s.finishSketch);
+  const inSketch = mode === 'sketch' || mode === 'draw';
+  const drawing = mode === 'draw' || mode === 'pick-plane' || mode === 'pick-sketch';
+  const activeToolId = useToolCoordinator((s) => s.activeToolId);
+  const activeSection = useToolCoordinator((s) => s.activeSection);
+
+  // Track window viewport dimensions
+  useEffect(() => {
+    const onResize = () => setViewportSize({ vw: window.innerWidth, vh: window.innerHeight });
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // Measure toolbar dimensions so clamping, centering, and snapping use live sizes
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return;
+    const measureAll = () => {
+      setMeasuredSizes((prev) => {
+        let changed = false;
+        const next: Record<string, { width: number; height: number }> = { ...prev };
+        for (const [id, el] of barElsRef.current.entries()) {
+          const rect = el.getBoundingClientRect();
+          const w = Math.round(rect.width);
+          const h = Math.round(rect.height);
+          if (w > 0 && h > 0 && (prev[id]?.width !== w || prev[id]?.height !== h)) {
+            next[id] = { width: w, height: h };
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    };
+    measureAll();
+    const observer = new ResizeObserver(measureAll);
+    for (const el of barElsRef.current.values()) observer.observe(el);
+    return () => observer.disconnect();
+  }, [toolbars, buttonSize, inSketch, customizing]);
+
+  // Publish phone toolbar bottom for mobile chrome layout
+  useEffect(() => {
+    const mainEl = barElsRef.current.get('main') ?? barElsRef.current.values().next().value;
+    if (!mainEl || !chrome.phone) {
+      publishToolbarBottom(null);
+      return;
+    }
+    const publish = () => {
+      const rect = mainEl.getBoundingClientRect();
+      publishToolbarBottom(rect.bottom + 8);
+    };
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(mainEl);
+    window.addEventListener('resize', publish);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', publish);
+      publishToolbarBottom(null);
+    };
+  }, [chrome.phone, chrome.toolbarTop, inSketch, openMenu, toolbars, buttonSize]);
+
+  // Dismiss open dropdown / context menu on outside click or Escape
+  useEffect(() => {
+    if (!openMenu && !contextMenu && !customizing) return;
+    const onPointer = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (contextMenu && !contextMenuRef.current?.contains(target)) {
+        setContextMenu(null);
+      }
+      if (openMenu) {
+        const insideMenu = menuPanelRef.current?.contains(target);
+        const insideBar = Array.from(barElsRef.current.values()).some((el) => el.contains(target));
+        if (!insideMenu && !insideBar) setOpenMenu(null);
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (contextMenu) {
+        setContextMenu(null);
+      } else if (openMenu) {
+        setOpenMenu(null);
+      } else if (customizing) {
+        setCustomizing(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointer);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onPointer);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [openMenu, contextMenu, customizing, setCustomizing]);
+
+  const { groups, toolsById } = useMemo(() => {
+    const sections = sketchSections();
+    const sketchGroup = sections.find((s) => s.section === 'Draw' || s.section === 'Sketch') ?? {
+      section: 'Sketch',
+      tools: [],
+    };
+    const constraintsGroup = sections.find((s) => s.section === 'Constraints') ?? {
+      section: 'Constraints',
+      tools: [],
+    };
+    const solidGroup = sections.find((s) => s.section === 'Solid') ?? {
+      section: 'Solid',
+      tools: [],
+    };
+    const primitivesGroup = sections.find((s) => s.section === 'Primitives') ?? {
+      section: 'Primitives',
+      tools: [],
+    };
+    const rawConstructionGroup = sections.find((s) => s.section === 'Construction') ?? {
+      section: 'Construction',
+      tools: [],
+    };
+    const constructionGroup = {
+      ...rawConstructionGroup,
+      tools: [
+        ...rawConstructionGroup.tools.filter(
+          (t) => t.id !== 'sectionAnalysis' && t.id !== 'measure' && t.id !== 'comparator',
+        ),
+        ...rawConstructionGroup.tools.filter((t) => t.id === 'measure'),
+        ...rawConstructionGroup.tools.filter((t) => t.id === 'sectionAnalysis'),
+        ...rawConstructionGroup.tools.filter((t) => t.id === 'comparator'),
+      ],
+    };
+
+    const byId = new Map<string, { tool: SketchToolDef; section: string; color: string }>();
+    const registerGroup = (grp: { section: string; tools: SketchToolDef[] }) => {
+      for (const tool of grp.tools) {
+        const color =
+          tool.id === 'sectionAnalysis' || tool.id === 'measure' || tool.id === 'comparator'
+            ? cssVar('palette-analysis')
+            : grp.section === 'Construction'
+              ? cssVar('palette-construction')
+              : grp.section === 'Primitives'
+                ? cssVar('palette-primitives')
+                : grp.section === 'Solid'
+                  ? cssVar('palette-solid')
+                  : grp.section === 'Constraints'
+                    ? cssVar('palette-constraints')
+                    : cssVar('palette-sketch');
+        byId.set(tool.id, { tool, section: grp.section, color });
+      }
+    };
+    registerGroup(sketchGroup);
+    registerGroup(constraintsGroup);
+    registerGroup(solidGroup);
+    registerGroup(primitivesGroup);
+    registerGroup(constructionGroup);
+
+    return {
+      groups: {
+        sketch: sketchGroup,
+        constraints: constraintsGroup,
+        solid: solidGroup,
+        primitives: primitivesGroup,
+        construction: constructionGroup,
+      },
+      toolsById: byId,
+    };
+  }, []);
+
+  const iconScale = buttonSize / 38;
+  const iconSize = Math.max(14, Math.round(18 * iconScale));
+  const menuPadX = Math.max(5, Math.round(8 * iconScale));
+  const dividerLen = Math.max(14, Math.round(buttonSize * 0.58));
+
+  const runTool = (tool: SketchToolDef) => {
+    setOpenMenu(null);
+    tool.start();
+  };
+
+  // Start dragging a toolbar by its grip handle (always available)
+  const beginBarDrag = (bar: ToolbarInstance, event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || chrome.phone) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setOpenMenu(null);
+    setContextMenu(null);
+
+    const el = barElsRef.current.get(bar.id);
+    if (!el) return;
+    const startRect = el.getBoundingClientRect();
+    let offsetX = event.clientX - startRect.left;
+    let offsetY = event.clientY - startRect.top;
+
+    const otherRects: ToolbarRect[] = [];
+    for (const [otherId, otherEl] of barElsRef.current.entries()) {
+      if (otherId === bar.id) continue;
+      const r = otherEl.getBoundingClientRect();
+      otherRects.push({ id: otherId, left: r.left, top: r.top, width: r.width, height: r.height });
+    }
+
+    const initialSize = { width: startRect.width, height: startRect.height };
+    const swappedSize = { width: startRect.height, height: startRect.width };
+
+    let activeOrientation: ToolbarOrientation = bar.orientation;
+    let activeDock = bar.dock;
+    let lastSnapped = snapToolbarDrag(
+      bar.id,
+      startRect.left,
+      startRect.top,
+      initialSize,
+      otherRects,
+      window.innerWidth,
+      window.innerHeight,
+      chrome,
+      activeOrientation,
+      {
+        pointer: { x: event.clientX, y: event.clientY },
+        previousDock: activeDock,
+        flippedSize: swappedSize,
+      },
+    );
+
+    const onMove = (ev: PointerEvent) => {
+      const curSize = activeOrientation === bar.orientation ? initialSize : swappedSize;
+      const flippedSize = activeOrientation === bar.orientation ? swappedSize : initialSize;
+      const rawLeft = ev.clientX - offsetX;
+      const rawTop = ev.clientY - offsetY;
+
+      const nextSnapped = snapToolbarDrag(
+        bar.id,
+        rawLeft,
+        rawTop,
+        curSize,
+        otherRects,
+        window.innerWidth,
+        window.innerHeight,
+        chrome,
+        activeOrientation,
+        {
+          pointer: { x: ev.clientX, y: ev.clientY },
+          previousDock: activeDock,
+          flippedSize,
+        },
+      );
+
+      // If orientation flipped once at a wall, re-anchor grip smoothly under the pointer
+      if (nextSnapped.orientation !== activeOrientation) {
+        activeOrientation = nextSnapped.orientation;
+        offsetX = activeOrientation === 'vertical' ? Math.round(flippedSize.width / 2) : 14;
+        offsetY = activeOrientation === 'vertical' ? 14 : Math.round(flippedSize.height / 2);
+      }
+      activeDock = nextSnapped.dock;
+      lastSnapped = nextSnapped;
+
+      setBarDrag({
+        barId: bar.id,
+        left: lastSnapped.left,
+        top: lastSnapped.top,
+        orientation: lastSnapped.orientation,
+        snapGuide: lastSnapped.snapGuide,
+      });
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setBarDrag(null);
+      moveToolbar(bar.id, {
+        dock: lastSnapped.dock,
+        x: lastSnapped.x,
+        y: lastSnapped.y,
+        orientation: lastSnapped.orientation,
+        centered: lastSnapped.centered,
+      });
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  // Hit-test which toolbar & slot index the pointer is over during Customize Mode item dragging
+  const computeDropTarget = (x: number, y: number): { toolbarId: string; index: number } | null => {
+    for (const bar of toolbars) {
+      const el = barElsRef.current.get(bar.id);
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      const pad = 10;
+      if (x < rect.left - pad || x > rect.right + pad || y < rect.top - pad || y > rect.bottom + pad) {
+        continue;
+      }
+      const itemNodes = Array.from(el.querySelectorAll<HTMLElement>('[data-tb-item-idx]'));
+      const vertical = bar.orientation === 'vertical';
+      let index = itemNodes.length;
+      for (let i = 0; i < itemNodes.length; i += 1) {
+        const r = itemNodes[i].getBoundingClientRect();
+        const mid = vertical ? r.top + r.height / 2 : r.left + r.width / 2;
+        if ((vertical ? y : x) < mid) {
+          index = i;
+          break;
+        }
+      }
+      return { toolbarId: bar.id, index };
+    }
+    return null;
+  };
+
+  // Global drag-to-reorganize and tear-off on all toolbars (works without Customize Mode!).
+  // Uses a short hold/move threshold so normal clicks never misfire, plus a 180ms dwell
+  // before the target slot slides open to confirm release will take effect.
+  const beginItemDrag = (source: ItemDragSource, event: ReactPointerEvent) => {
+    if (event.button !== 0 || chrome.phone) return;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let lastX = startX;
+    let lastY = startY;
+    let started = false;
+    let currentDrop: { toolbarId: string; index: number } | null = null;
+    let dropReady = false;
+    let lastTargetKey = '__init__';
+    let holdTimer: number | null = null;
+    let settleTimer: number | null = null;
+
+    const targetKeyFor = (drop: { toolbarId: string; index: number } | null) =>
+      drop ? `${drop.toolbarId}:${drop.index}` : 'canvas';
+
+    const scheduleSettle = (drop: { toolbarId: string; index: number } | null, x: number, y: number) => {
+      const key = targetKeyFor(drop);
+      if (key !== lastTargetKey) {
+        lastTargetKey = key;
+        dropReady = false;
+        if (settleTimer !== null) window.clearTimeout(settleTimer);
+        settleTimer = window.setTimeout(() => {
+          settleTimer = null;
+          dropReady = true;
+          setItemDrag({ source, x: lastX, y: lastY, dropTarget: currentDrop, dropReady: true });
+        }, customizing ? 80 : 180);
+      }
+      setItemDrag({ source, x, y, dropTarget: drop, dropReady });
+    };
+
+    const activateDrag = (x: number, y: number) => {
+      if (started) return;
+      started = true;
+      suppressClickUntilRef.current = performance.now() + 300;
+      if (source.kind === 'catalog-tool') setOpenMenu(null);
+      currentDrop = computeDropTarget(x, y);
+      scheduleSettle(currentDrop, x, y);
+    };
+
+    if (!customizing) {
+      holdTimer = window.setTimeout(() => {
+        holdTimer = null;
+        activateDrag(lastX, lastY);
+      }, 240);
+    }
+
+    const onMove = (ev: PointerEvent) => {
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      const dist = Math.hypot(dx, dy);
+      if (!started) {
+        const threshold = customizing ? 6 : 12;
+        if (dist < threshold) return;
+        if (holdTimer !== null) {
+          window.clearTimeout(holdTimer);
+          holdTimer = null;
+        }
+        activateDrag(ev.clientX, ev.clientY);
+        return;
+      }
+      currentDrop = computeDropTarget(ev.clientX, ev.clientY);
+      scheduleSettle(currentDrop, ev.clientX, ev.clientY);
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if (holdTimer !== null) window.clearTimeout(holdTimer);
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (!started) return;
+      suppressClickUntilRef.current = performance.now() + 250;
+      setItemDrag(null);
+
+      // Require the slide-in settle confirmation outside Customize Mode so brief brushes cancel safely
+      if (!dropReady && !customizing) return;
+
+      const drop = currentDrop;
+      if (source.kind === 'catalog-tool') {
+        if (drop) {
+          insertItem(drop.toolbarId, { kind: 'tool', toolId: source.toolId }, drop.index);
+        } else {
+          popOutTool(source.toolId, { x: ev.clientX - buttonSize / 2, y: ev.clientY - buttonSize / 2 });
+        }
+      } else if (source.kind === 'catalog-divider') {
+        if (drop) {
+          addDivider(drop.toolbarId, drop.index);
+        } else {
+          const firstId = toolbars[0]?.id;
+          if (firstId) addDivider(firstId);
+        }
+      } else if (source.kind === 'toolbar-item') {
+        if (drop) {
+          moveItem(source.toolbarId, source.index, drop.toolbarId, drop.index);
+        } else if (source.item.kind === 'menu' && source.item.menuId !== 'file') {
+          const grp = groups[source.item.menuId];
+          tearOffMenu(
+            source.item.menuId,
+            grp.tools.map((t) => t.id),
+            { x: ev.clientX - buttonSize / 2, y: ev.clientY - buttonSize / 2 },
+          );
+        } else if (source.item.kind !== 'divider') {
+          tearOffItem(source.toolbarId, source.index, {
+            x: ev.clientX - buttonSize / 2,
+            y: ev.clientY - buttonSize / 2,
+          });
+        }
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const openContextMenuAt = (x: number, y: number, items: ContextMenuState['items']) => {
+    const clampedX = Math.min(window.innerWidth - 220, Math.max(8, x));
+    const clampedY = Math.min(window.innerHeight - 240, Math.max(8, y));
+    setContextMenu({ x: clampedX, y: clampedY, items });
+  };
+
+  const renderMenuIcon = (menuId: ToolbarMenuId): ReactNode => {
+    switch (menuId) {
+      case 'sketch':
+        return <SketchMark size={iconSize} />;
+      case 'constraints':
+        return <ConstraintsMark size={iconSize} />;
+      case 'solid':
+        return <SolidMark size={iconSize} />;
+      case 'primitives':
+        return <PrimitivesMark size={iconSize} />;
+      case 'construction':
+        return <ConstructionMark size={iconSize} />;
+      case 'file':
+        return <FileIcon size={iconSize} />;
+    }
+  };
+
+  const menuMeta = (menuId: ToolbarMenuId): { label: string; title: string; active: boolean; tint?: string } => {
+    const isOpen = openMenu?.menuId === menuId;
+    switch (menuId) {
+      case 'sketch':
+        return { label: 'Sketch tools', title: 'Sketch tools', active: inSketch || drawing || isOpen };
+      case 'constraints':
+        return {
+          label: 'Constraint tools',
+          title: 'Sketch constraints & dimensions',
+          active: constraintTool !== null || isOpen,
+        };
+      case 'solid':
+        return { label: 'Solid tools', title: 'Solid tools', active: activeSection === 'Solid' || isOpen };
+      case 'primitives':
+        return {
+          label: 'Prebaked shapes',
+          title: 'Shapes (Sphere, Box, Cylinder, Torus…)',
+          active: activeSection === 'Primitives' || isOpen,
+          tint: cssVar('palette-primitives'),
+        };
+      case 'construction':
+        return {
+          label: 'Construction tools',
+          title: 'Construction & analysis',
+          active: activeSection === 'Construction' || isOpen,
+        };
+      case 'file':
+        return {
+          label: 'File and export',
+          title: 'File / Import & Export',
+          active: isOpen || (settingsOpen && settingsSection === 'import-export'),
+        };
+    }
+  };
+
+  const primaryBarId = toolbars.some((b) => b.id === 'main') ? 'main' : toolbars[0]?.id;
+
+  // Compute smart position for open dropdown menu so it opens inward and never clips
+  const computeMenuStyle = (menu: OpenMenuState): CSSProperties => {
+    const vw = viewportSize.vw;
+    const vh = viewportSize.vh;
+    const menuWidth = menu.menuId === 'file' ? 200 : 230;
+    const estHeight = Math.min(vh * 0.72, 420);
+
+    let left = menu.anchor.left;
+    let top = menu.anchor.bottom + 8;
+
+    if (menu.dock === 'left') {
+      left = menu.anchor.right + 8;
+      top = menu.anchor.top;
+    } else if (menu.dock === 'right') {
+      left = menu.anchor.left - menuWidth - 8;
+      top = menu.anchor.top;
+    } else if (menu.dock === 'bottom' || menu.anchor.bottom + estHeight + 16 > vh) {
+      top = Math.max(12, menu.anchor.top - estHeight - 8);
+    }
+
+    left = Math.max(8, Math.min(vw - menuWidth - 8, left));
+    top = Math.max(8, Math.min(vh - 120, top));
+
+    return {
+      ...menuPanelStyle,
+      position: 'fixed',
+      left,
+      top,
+      minWidth: menuWidth,
+      maxHeight: '72vh',
+      overflowY: 'auto',
+      scrollbarWidth: 'none',
+      zIndex: 110,
+    };
+  };
+
+  const activeGroup =
+    openMenu && openMenu.menuId !== 'file' ? groups[openMenu.menuId] : null;
+
+  if (workflowPreset === 'fusion') {
+    return <FusionRibbon />;
+  }
+
+  return (
+    <>
+      <style>{`.gcad-toolbar-menu::-webkit-scrollbar { display: none; }`}</style>
+
+      {toolbars.map((bar) => {
+        const isDraggingThis = barDrag?.barId === bar.id;
+        const measured = measuredSizes[bar.id] ?? {
+          width: bar.orientation === 'vertical' ? buttonSize + 14 : bar.items.length * (buttonSize + 8) + 28,
+          height: bar.orientation === 'vertical' ? bar.items.length * (buttonSize + 8) + 28 : buttonSize + 10,
+        };
+        const resolved = resolveToolbarPosition(
+          bar,
+          measured,
+          viewportSize.vw,
+          viewportSize.vh,
+          chrome,
+          designBarBounds,
+        );
+        const orientation = isDraggingThis ? barDrag.orientation : resolved.orientation;
+        const isVertical = orientation === 'vertical';
+        const left = isDraggingThis ? barDrag.left : resolved.left;
+        const top = isDraggingThis ? barDrag.top : resolved.top;
+        const showSketchFinish = inSketch && bar.id === primaryBarId;
+
+        const containerStyle: CSSProperties = chrome.phone
+          ? {
+              position: 'fixed',
+              top: chrome.toolbarTop,
+              left: 8,
+              right: 72,
+              display: 'flex',
+              justifyContent: 'center',
+              zIndex: 80,
+            }
+          : {
+              position: 'fixed',
+              left,
+              top,
+              zIndex: isDraggingThis ? 105 : 80,
+              userSelect: 'none',
+            };
+
+        return (
+          <div
+            key={bar.id}
+            ref={(el) => {
+              if (el) barElsRef.current.set(bar.id, el);
+              else barElsRef.current.delete(bar.id);
+            }}
+            data-toolbar-id={bar.id}
+            data-toolbar-dock={bar.dock}
+            data-toolbar-orientation={orientation}
+            style={containerStyle}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              const menuItems: ContextMenuState['items'] = [
+                {
+                  label: customizing ? 'Finish Customizing' : 'Customize Toolbars…',
+                  icon: <SlidersHorizontal size={14} />,
+                  onClick: () => setCustomizing(!customizing),
+                },
+                {
+                  label: 'Add Divider',
+                  icon: <Plus size={14} />,
+                  onClick: () => addDivider(bar.id),
+                },
+              ];
+              if (bar.dock === 'float') {
+                menuItems.push({
+                  label: isVertical ? 'Flip to Horizontal' : 'Flip to Vertical',
+                  icon: <RotateCw size={14} />,
+                  onClick: () => rotateToolbar(bar.id),
+                });
+              }
+              if (toolbars.length > 1) {
+                menuItems.push({
+                  label: 'Remove Toolbar',
+                  icon: <Trash2 size={14} />,
+                  danger: true,
+                  onClick: () => removeToolbar(bar.id),
+                });
+              }
+              menuItems.push({
+                label: 'Reset All Toolbars',
+                icon: <RotateCcw size={14} />,
+                onClick: () => resetToolbars(),
+              });
+              openContextMenuAt(event.clientX, event.clientY, menuItems);
+            }}
+          >
+            <div
+              role="toolbar"
+              aria-label={bar.id === 'main' ? 'CAD tools' : 'Custom CAD toolbar'}
+              style={{
+                display: 'inline-flex',
+                flexDirection: isVertical ? 'column' : 'row',
+                alignItems: 'center',
+                flexWrap: 'nowrap',
+                justifyContent: 'center',
+                gap: Math.max(4, Math.round(6 * iconScale)),
+                padding: 4,
+                maxWidth: chrome.phone ? '100%' : undefined,
+                overflowX: chrome.phone ? 'auto' : undefined,
+                touchAction: chrome.phone ? 'pan-x' : undefined,
+                borderRadius: 10,
+                border: `1px solid ${customizing || isDraggingThis ? cssVar('accent-border') : cssVar('border-strong')}`,
+                background: cssVar('chrome'),
+                boxShadow: isDraggingThis ? '0 10px 28px rgba(0,0,0,0.35)' : cssVar('shadow'),
+              }}
+            >
+              {/* Subtle grip handle — always draggable to move / dock / magnetically snap */}
+              {!chrome.phone ? (
+                <div
+                  role="button"
+                  tabIndex={-1}
+                  aria-label="Move toolbar"
+                  title="Drag to move or dock toolbar"
+                  data-toolbar-grip={bar.id}
+                  onPointerDown={(event) => beginBarDrag(bar, event)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    width: isVertical ? buttonSize - 6 : 14,
+                    height: isVertical ? 14 : buttonSize - 6,
+                    color: cssVar('text-faint'),
+                    cursor: isDraggingThis ? 'grabbing' : 'grab',
+                    borderRadius: 5,
+                    flexShrink: 0,
+                    opacity: customizing || isDraggingThis ? 0.95 : 0.55,
+                  }}
+                >
+                  {isVertical ? <GripHorizontal size={13} /> : <GripVertical size={13} />}
+                </div>
+              ) : null}
+
+              {bar.items.map((item, idx) => {
+                const isDropBefore =
+                  itemDrag?.dropTarget?.toolbarId === bar.id && itemDrag.dropTarget.index === idx;
+                const itemKey =
+                  item.kind === 'menu'
+                    ? `menu:${item.menuId}:${idx}`
+                    : item.kind === 'tool'
+                      ? `tool:${item.toolId}:${idx}`
+                      : `div:${item.id}`;
+                const custKey = `${bar.id}:${idx}`;
+                const showRemoveBadge = customizing && hoveredCustomizeKey === custKey;
+
+                const dropSlotBar = isDropBefore ? (
+                  <div
+                    aria-hidden="true"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      width: isVertical ? buttonSize - 4 : itemDrag?.dropReady ? 14 : 4,
+                      height: isVertical ? (itemDrag?.dropReady ? 14 : 4) : buttonSize - 4,
+                      transition: 'width 140ms ease, height 140ms ease, opacity 140ms ease',
+                      opacity: itemDrag?.dropReady ? 1 : 0.45,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: isVertical ? buttonSize - 6 : 3,
+                        height: isVertical ? 3 : buttonSize - 6,
+                        borderRadius: 2,
+                        background: cssVar('accent'),
+                        boxShadow: itemDrag?.dropReady ? `0 0 8px ${cssVar('accent')}` : undefined,
+                      }}
+                    />
+                  </div>
+                ) : null;
+
+                if (item.kind === 'divider') {
+                  return (
+                    <div
+                      key={itemKey}
+                      data-tb-item-idx={idx}
+                      onMouseEnter={() => customizing && setHoveredCustomizeKey(custKey)}
+                      onMouseLeave={() => customizing && setHoveredCustomizeKey(null)}
+                      onPointerDown={(ev) =>
+                        beginItemDrag(
+                          {
+                            kind: 'toolbar-item',
+                            toolbarId: bar.id,
+                            index: idx,
+                            item,
+                            label: 'Divider',
+                            icon: <span style={{ fontSize: 12, fontWeight: 700 }}>|</span>,
+                          },
+                          ev,
+                        )
+                      }
+                      onContextMenu={(ev) => {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        openContextMenuAt(ev.clientX, ev.clientY, [
+                          {
+                            label: 'Remove Divider',
+                            icon: <Trash2 size={14} />,
+                            danger: true,
+                            onClick: () => removeItem(bar.id, idx),
+                          },
+                          {
+                            label: customizing ? 'Finish Customizing' : 'Customize Toolbars…',
+                            icon: <SlidersHorizontal size={14} />,
+                            onClick: () => setCustomizing(!customizing),
+                          },
+                        ]);
+                      }}
+                      style={{
+                        position: 'relative',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        padding: customizing ? (isVertical ? '5px 0' : '0 5px') : isVertical ? '3px 0' : '0 3px',
+                        cursor: customizing ? 'grab' : 'default',
+                      }}
+                    >
+                      {dropSlotBar}
+                      <div
+                        aria-hidden="true"
+                        style={{
+                          width: isVertical ? dividerLen : 1,
+                          height: isVertical ? 1 : dividerLen,
+                          background: customizing ? cssVar('border-strong') : cssVar('border'),
+                        }}
+                      />
+                      {showRemoveBadge ? (
+                        <button
+                          type="button"
+                          aria-label="Remove divider"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removeItem(bar.id, idx);
+                          }}
+                          style={removeBadgeStyle}
+                        >
+                          <X size={9} />
+                        </button>
+                      ) : null}
+                    </div>
+                  );
+                }
+
+                if (item.kind === 'menu') {
+                  const meta = menuMeta(item.menuId);
+                  return (
+                    <div
+                      key={itemKey}
+                      data-tb-item-idx={idx}
+                      style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                      onMouseEnter={() => customizing && setHoveredCustomizeKey(custKey)}
+                      onMouseLeave={() => customizing && setHoveredCustomizeKey(null)}
+                    >
+                      {dropSlotBar}
+                      <button
+                        type="button"
+                        aria-label={meta.label}
+                        aria-expanded={openMenu?.menuId === item.menuId && openMenu.toolbarId === bar.id}
+                        title={meta.title}
+                        onPointerDown={(ev) =>
+                          beginItemDrag(
+                            {
+                              kind: 'toolbar-item',
+                              toolbarId: bar.id,
+                              index: idx,
+                              item,
+                              label: meta.label,
+                              icon: renderMenuIcon(item.menuId),
+                            },
+                            ev,
+                          )
+                        }
+                        onClick={(ev) => {
+                          if (performance.now() < suppressClickUntilRef.current) return;
+                          const rect = ev.currentTarget.getBoundingClientRect();
+                          setOpenMenu((prev) =>
+                            prev && prev.toolbarId === bar.id && prev.menuId === item.menuId
+                              ? null
+                              : {
+                                  toolbarId: bar.id,
+                                  menuId: item.menuId,
+                                  anchor: {
+                                    left: rect.left,
+                                    top: rect.top,
+                                    right: rect.right,
+                                    bottom: rect.bottom,
+                                    width: rect.width,
+                                    height: rect.height,
+                                  },
+                                  dock: bar.dock,
+                                },
+                          );
+                        }}
+                        onContextMenu={(ev) => {
+                          ev.preventDefault();
+                          ev.stopPropagation();
+                          const menuItems: ContextMenuState['items'] = [];
+                          if (item.menuId !== 'file') {
+                            const grp = groups[item.menuId];
+                            menuItems.push({
+                              label: `Tear Off ${grp.section} Tools as Toolbar`,
+                              icon: <SquareArrowOutUpRight size={14} />,
+                              onClick: () =>
+                                tearOffMenu(
+                                  item.menuId,
+                                  grp.tools.map((t) => t.id),
+                                  { x: ev.clientX, y: ev.clientY + 12 },
+                                ),
+                            });
+                          }
+                          menuItems.push({
+                            label: 'Add Divider After',
+                            icon: <Plus size={14} />,
+                            onClick: () => addDivider(bar.id, idx + 1),
+                          });
+                          menuItems.push({
+                            label: customizing ? 'Finish Customizing' : 'Customize Toolbars…',
+                            icon: <SlidersHorizontal size={14} />,
+                            onClick: () => setCustomizing(!customizing),
+                          });
+                          if (bar.items.length > 1 || toolbars.length > 1) {
+                            menuItems.push({
+                              label: 'Remove from Toolbar',
+                              icon: <Trash2 size={14} />,
+                              danger: true,
+                              onClick: () => removeItem(bar.id, idx),
+                            });
+                          }
+                          menuItems.push({
+                            label: 'Reset All Toolbars',
+                            icon: <RotateCcw size={14} />,
+                            onClick: () => resetToolbars(),
+                          });
+                          openContextMenuAt(ev.clientX, ev.clientY, menuItems);
+                        }}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 4,
+                          height: buttonSize,
+                          padding: `0 ${menuPadX}px`,
+                          borderRadius: 7,
+                          cursor: customizing ? 'grab' : 'pointer',
+                          color: meta.tint
+                            ? meta.tint
+                            : meta.active
+                              ? cssVar('accent')
+                              : cssVar('text'),
+                          background: meta.active
+                            ? meta.tint
+                              ? `color-mix(in srgb, ${meta.tint} 16%, transparent)`
+                              : cssVar('accent-soft')
+                            : 'transparent',
+                          border: `1px solid ${
+                            meta.active
+                              ? meta.tint
+                                ? `color-mix(in srgb, ${meta.tint} 60%, transparent)`
+                                : cssVar('accent-border')
+                              : meta.tint
+                                ? `color-mix(in srgb, ${meta.tint} 36%, transparent)`
+                                : cssVar('border')
+                          }`,
+                        }}
+                      >
+                        {renderMenuIcon(item.menuId)}
+                        <Caret />
+                      </button>
+                      {showRemoveBadge && (bar.items.length > 1 || toolbars.length > 1) ? (
+                        <button
+                          type="button"
+                          aria-label={`Remove ${meta.label}`}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removeItem(bar.id, idx);
+                          }}
+                          style={removeBadgeStyle}
+                        >
+                          <X size={9} />
+                        </button>
+                      ) : null}
+
+                      {item.menuId === 'sketch' && showSketchFinish ? (
+                        <div
+                          style={{
+                            display: 'inline-flex',
+                            flexDirection: isVertical ? 'column' : 'row',
+                            alignItems: 'center',
+                            gap: 4,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onClick={finishSketch}
+                            title="Finish sketch"
+                            style={{ ...finishBtn, height: buttonSize }}
+                          >
+                            {isVertical ? <Check size={iconSize} /> : 'Finish Sketch'}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Look at sketch"
+                            title="Look at sketch straight on"
+                            onClick={() => window.dispatchEvent(new CustomEvent('gcad:look-at-sketch'))}
+                            style={{
+                              ...finishBtn,
+                              height: buttonSize,
+                              width: buttonSize,
+                              padding: 0,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            <Eye size={Math.max(14, Math.round(16 * iconScale))} />
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                }
+
+                // Pinned icon-only CAD tool button
+                const entry = toolsById.get(item.toolId);
+                if (!entry) return null;
+                const { tool, color } = entry;
+                const active =
+                  (drawing && tool.id === drawTool) ||
+                  activeToolId === tool.id ||
+                  constraintTool === tool.id;
+                const tooltip = tool.shortcut ? `${tool.label} (${tool.shortcut})` : tool.label;
+
+                return (
+                  <div
+                    key={itemKey}
+                    data-tb-item-idx={idx}
+                    style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}
+                    onMouseEnter={() => customizing && setHoveredCustomizeKey(custKey)}
+                    onMouseLeave={() => customizing && setHoveredCustomizeKey(null)}
+                  >
+                    {dropSlotBar}
+                    <button
+                      type="button"
+                      aria-label={tool.label}
+                      aria-pressed={active}
+                      title={tooltip}
+                      data-pinned-tool={tool.id}
+                      onPointerDown={(ev) =>
+                        beginItemDrag(
+                          {
+                            kind: 'toolbar-item',
+                            toolbarId: bar.id,
+                            index: idx,
+                            item,
+                            label: tool.label,
+                            icon: tool.icon,
+                            color,
+                          },
+                          ev,
+                        )
+                      }
+                      onClick={() => {
+                        if (performance.now() < suppressClickUntilRef.current) return;
+                        if (!customizing) runTool(tool);
+                      }}
+                      onContextMenu={(ev) => {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        const menuItems: ContextMenuState['items'] = [];
+                        if (bar.items.length > 1) {
+                          menuItems.push({
+                            label: 'Pop Out as New Toolbar',
+                            icon: <SquareArrowOutUpRight size={14} />,
+                            onClick: () => tearOffItem(bar.id, idx, { x: ev.clientX, y: ev.clientY + 12 }),
+                          });
+                        }
+                        menuItems.push({
+                          label: 'Add Divider After',
+                          icon: <Plus size={14} />,
+                          onClick: () => addDivider(bar.id, idx + 1),
+                        });
+                        menuItems.push({
+                          label: 'Remove from Toolbar',
+                          icon: <Trash2 size={14} />,
+                          danger: true,
+                          onClick: () => removeItem(bar.id, idx),
+                        });
+                        menuItems.push({
+                          label: customizing ? 'Finish Customizing' : 'Customize Toolbars…',
+                          icon: <SlidersHorizontal size={14} />,
+                          onClick: () => setCustomizing(!customizing),
+                        });
+                        openContextMenuAt(ev.clientX, ev.clientY, menuItems);
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        width: buttonSize,
+                        height: buttonSize,
+                        padding: 0,
+                        borderRadius: 7,
+                        cursor: customizing ? 'grab' : 'pointer',
+                        color: active ? cssVar('accent') : color,
+                        background: active ? cssVar('accent-soft') : 'transparent',
+                        border: `1px solid ${active ? cssVar('accent-border') : cssVar('border')}`,
+                        transform: iconScale !== 1 ? `scale(1)` : undefined,
+                      }}
+                    >
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          transform: Math.abs(iconScale - 1) > 0.04 ? `scale(${iconScale.toFixed(2)})` : undefined,
+                        }}
+                      >
+                        {tool.icon}
+                      </span>
+                    </button>
+                    {showRemoveBadge ? (
+                      <button
+                        type="button"
+                        aria-label={`Remove ${tool.label}`}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removeItem(bar.id, idx);
+                        }}
+                        style={removeBadgeStyle}
+                      >
+                        <X size={9} />
+                      </button>
+                    ) : null}
+                  </div>
+                );
+              })}
+
+              {/* End-of-toolbar drop slot indicator */}
+              {itemDrag?.dropTarget?.toolbarId === bar.id && itemDrag.dropTarget.index >= bar.items.length ? (
+                <div
+                  aria-hidden="true"
+                  style={{
+                    width: isVertical ? buttonSize - 4 : 2.5,
+                    height: isVertical ? 2.5 : buttonSize - 4,
+                    borderRadius: 2,
+                    background: cssVar('accent'),
+                    flexShrink: 0,
+                  }}
+                />
+              ) : null}
+            </div>
+          </div>
+        );
+      })}
+
+      {/* Fallback Finish Sketch bar if the user removed the Sketch dropdown from the primary toolbar */}
+      {inSketch && !toolbars.some((b) => b.id === primaryBarId && b.items.some((i) => i.kind === 'menu' && i.menuId === 'sketch')) ? (
+        <div
+          style={{
+            position: 'fixed',
+            top: chrome.toolbarTop + buttonSize + 18,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 82,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            padding: 4,
+            borderRadius: 10,
+            border: `1px solid ${cssVar('accent-border')}`,
+            background: cssVar('chrome'),
+            boxShadow: cssVar('shadow'),
+          }}
+        >
+          <button type="button" onClick={finishSketch} title="Finish sketch" style={{ ...finishBtn, height: buttonSize }}>
+            Finish Sketch
+          </button>
+          <button
+            type="button"
+            aria-label="Look at sketch"
+            title="Look at sketch straight on"
+            onClick={() => window.dispatchEvent(new CustomEvent('gcad:look-at-sketch'))}
+            style={{
+              ...finishBtn,
+              height: buttonSize,
+              width: buttonSize,
+              padding: 0,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Eye size={16} />
+          </button>
+        </div>
+      ) : null}
+
+      {/* Open File Dropdown */}
+      {openMenu?.menuId === 'file' ? (
+        <div
+          ref={menuPanelRef}
+          role="menu"
+          aria-label="File and export"
+          style={computeMenuStyle(openMenu)}
+        >
+          <MenuItem
+            compact={false}
+            onClick={() => {
+              setOpenMenu(null);
+              void newGcadDocument();
+            }}
+          >
+            <FilePlus2 size={15} />
+            <span>New Part</span>
+          </MenuItem>
+          <MenuItem
+            compact={false}
+            onClick={() => {
+              setOpenMenu(null);
+              openSettings('import-export', 'import');
+            }}
+          >
+            <FolderUp size={15} />
+            <span>Import…</span>
+          </MenuItem>
+          <MenuItem
+            compact={false}
+            onClick={() => {
+              setOpenMenu(null);
+              useFusionImportStore.getState().openWindow();
+            }}
+          >
+            <Upload size={15} />
+            <span>Fusion Import…</span>
+          </MenuItem>
+          <MenuItem
+            compact={false}
+            onClick={() => {
+              setOpenMenu(null);
+              void useFusionLibraryStore.getState().openPage();
+            }}
+          >
+            <Database size={15} />
+            <span>My Fusion Library…</span>
+          </MenuItem>
+          <MenuItem
+            compact={false}
+            onClick={() => {
+              setOpenMenu(null);
+              useAssetStore.getState().openPage();
+            }}
+          >
+            <Layers size={15} />
+            <span>Assets…</span>
+          </MenuItem>
+          <MenuItem
+            compact={false}
+            onClick={() => {
+              setOpenMenu(null);
+              void exportGcadFile();
+            }}
+          >
+            <Save size={15} />
+            <span>Export .krno</span>
+          </MenuItem>
+          <div style={menuDividerStyle} />
+          <MenuItem
+            compact={false}
+            onClick={() => {
+              setOpenMenu(null);
+              openSettings('import-export', 'export');
+            }}
+          >
+            <Download size={15} />
+            <span>Export…</span>
+          </MenuItem>
+          <div style={menuDividerStyle} />
+          <MenuItem
+            compact={false}
+            onClick={() => {
+              setOpenMenu(null);
+              useVariablesWindow.getState().show();
+            }}
+          >
+            <Variable size={15} />
+            <span>Variables</span>
+          </MenuItem>
+          <MenuItem
+            compact={false}
+            onClick={() => {
+              setOpenMenu(null);
+              usePrintStore.getState().open();
+            }}
+          >
+            <Printer size={15} />
+            <span>3D Print…</span>
+          </MenuItem>
+        </div>
+      ) : null}
+
+      {/* Open Tool Category Dropdown */}
+      {activeGroup && openMenu && openMenu.menuId !== 'file' ? (
+        <div
+          ref={menuPanelRef}
+          role="menu"
+          aria-label={`${activeGroup.section} tools`}
+          className="gcad-toolbar-menu"
+          style={computeMenuStyle(openMenu)}
+        >
+          {activeGroup.tools.map((tool, index) => {
+            const active =
+              (drawing && tool.id === drawTool) ||
+              activeToolId === tool.id ||
+              constraintTool === tool.id;
+            const color = toolsById.get(tool.id)?.color ?? cssVar('palette-sketch');
+            const showSectionDivider = openMenu.menuId === 'construction' && tool.id === 'measure' && index > 0;
+            return (
+              <div key={tool.id} style={{ display: 'contents' }}>
+                {showSectionDivider ? (
+                  <div style={{ height: 1, background: cssVar('divider'), margin: '4px 6px' }} />
+                ) : null}
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-pressed={active}
+                  onMouseEnter={() => setHoveredItemId(tool.id)}
+                  onMouseLeave={() => setHoveredItemId(null)}
+                  onPointerDown={(ev) =>
+                    beginItemDrag(
+                      {
+                        kind: 'catalog-tool',
+                        toolId: tool.id,
+                        label: tool.label,
+                        icon: tool.icon,
+                        color,
+                      },
+                      ev,
+                    )
+                  }
+                  onClick={() => {
+                    if (!customizing) runTool(tool);
+                  }}
+                  onContextMenu={(ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    openContextMenuAt(ev.clientX, ev.clientY, [
+                      {
+                        label: 'Pin to Main Toolbar',
+                        icon: <Pin size={14} />,
+                        onClick: () => {
+                          pinToolToMain(tool.id);
+                          setOpenMenu(null);
+                        },
+                      },
+                      {
+                        label: 'Pop Out as New Toolbar',
+                        icon: <SquareArrowOutUpRight size={14} />,
+                        onClick: () => {
+                          popOutTool(tool.id, { x: ev.clientX + 12, y: ev.clientY });
+                          setOpenMenu(null);
+                        },
+                      },
+                      {
+                        label: customizing ? 'Finish Customizing' : 'Customize Toolbars…',
+                        icon: <SlidersHorizontal size={14} />,
+                        onClick: () => setCustomizing(!customizing),
+                      },
+                    ]);
+                  }}
+                  style={{
+                    ...menuItemBtn(active, false, hoveredItemId === tool.id),
+                    borderLeft: `3px solid ${color}`,
+                    paddingLeft: 8,
+                    cursor: customizing ? 'grab' : 'pointer',
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', color, flex: 'none' }}>
+                    {tool.icon}
+                  </span>
+                  <span style={{ flex: 1 }}>{tool.label}</span>
+                  {customizing ? (
+                    <span style={{ fontSize: 10, color: cssVar('text-faint') }}>Drag</span>
+                  ) : tool.shortcut ? (
+                    <kbd
+                      style={{
+                        fontFamily: 'ui-monospace, monospace',
+                        fontSize: 10.5,
+                        padding: '1px 5px',
+                        borderRadius: 4,
+                        background: cssVar('section-bg'),
+                        color: cssVar('text-faint'),
+                        border: `1px solid ${cssVar('border')}`,
+                      }}
+                    >
+                      {tool.shortcut}
+                    </kbd>
+                  ) : null}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {/* Magnetic snap guide line while dragging a toolbar */}
+      {barDrag?.snapGuide ? (
+        <div
+          aria-hidden="true"
+          style={
+            barDrag.snapGuide.axis === 'x'
+              ? {
+                  position: 'fixed',
+                  left: Math.round(barDrag.snapGuide.pos) - 1,
+                  top: Math.round(barDrag.snapGuide.start),
+                  width: 2,
+                  height: Math.max(12, Math.round(barDrag.snapGuide.end - barDrag.snapGuide.start)),
+                  background: cssVar('accent'),
+                  borderRadius: 2,
+                  pointerEvents: 'none',
+                  zIndex: 115,
+                  boxShadow: `0 0 8px ${cssVar('accent')}`,
+                }
+              : {
+                  position: 'fixed',
+                  left: Math.round(barDrag.snapGuide.start),
+                  top: Math.round(barDrag.snapGuide.pos) - 1,
+                  width: Math.max(12, Math.round(barDrag.snapGuide.end - barDrag.snapGuide.start)),
+                  height: 2,
+                  background: cssVar('accent'),
+                  borderRadius: 2,
+                  pointerEvents: 'none',
+                  zIndex: 115,
+                  boxShadow: `0 0 8px ${cssVar('accent')}`,
+                }
+          }
+        />
+      ) : null}
+
+      {/* Customize Mode floating control pill */}
+      {customizing ? (
+        <div
+          role="region"
+          aria-label="Customize toolbars"
+          style={{
+            position: 'fixed',
+            bottom: TIMELINE_HEIGHT_PX + 14,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 112,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '6px 10px',
+            borderRadius: 10,
+            background: cssVar('surface'),
+            border: `1px solid ${cssVar('accent-border')}`,
+            boxShadow: cssVar('shadow'),
+            color: cssVar('text'),
+            fontSize: 12,
+            fontFamily: 'system-ui, -apple-system, sans-serif',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <SlidersHorizontal size={14} style={{ color: cssVar('accent') }} />
+          <span style={{ fontWeight: 600 }}>Customize Toolbars</span>
+          <span style={{ color: cssVar('text-muted'), fontSize: 11.5 }}>
+            Drag tools, dropdowns, or dividers
+          </span>
+          <button
+            type="button"
+            title="Click to add divider or drag onto a toolbar"
+            onPointerDown={(ev) => beginItemDrag({ kind: 'catalog-divider', label: 'Divider' }, ev)}
+            onClick={() => {
+              if (primaryBarId) addDivider(primaryBarId);
+            }}
+            style={customizePillBtn}
+          >
+            <Plus size={12} />
+            <span>Divider</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openSettings('toolbars')}
+            style={customizePillBtn}
+          >
+            Layout &amp; Size
+          </button>
+          <button
+            type="button"
+            onClick={() => resetToolbars()}
+            style={customizePillBtn}
+          >
+            <RotateCcw size={12} />
+            <span>Reset</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCustomizing(false)}
+            style={{
+              ...customizePillBtn,
+              background: cssVar('accent'),
+              color: cssVar('accent-contrast'),
+              borderColor: cssVar('accent'),
+              fontWeight: 600,
+            }}
+          >
+            Done
+          </button>
+        </div>
+      ) : null}
+
+      {/* Floating ghost while dragging an item in Customize Mode */}
+      {itemDrag ? (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'fixed',
+            left: itemDrag.x + 12,
+            top: itemDrag.y + 12,
+            zIndex: 130,
+            pointerEvents: 'none',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '5px 9px',
+            borderRadius: 8,
+            background: cssVar('surface'),
+            border: `1px solid ${cssVar('accent-border')}`,
+            boxShadow: '0 8px 20px rgba(0,0,0,0.35)',
+            color: cssVar('text'),
+            fontSize: 12,
+            fontWeight: 500,
+          }}
+        >
+          {itemDrag.source.kind !== 'catalog-divider' ? (
+            <span style={{ display: 'inline-flex', color: itemDrag.source.color ?? cssVar('text') }}>
+              {itemDrag.source.icon}
+            </span>
+          ) : null}
+          <span>{itemDrag.source.label}</span>
+          <span
+            style={{
+              fontSize: 10.5,
+              fontWeight: itemDrag.dropReady ? 600 : 400,
+              color: itemDrag.dropReady ? cssVar('accent') : cssVar('text-muted'),
+            }}
+          >
+            {itemDrag.dropReady
+              ? itemDrag.dropTarget
+                ? 'Release to place'
+                : 'Release to create toolbar'
+              : 'Hold…'}
+          </span>
+        </div>
+      ) : null}
+
+      {/* Right-click context menu */}
+      {contextMenu ? (
+        <div
+          ref={contextMenuRef}
+          role="menu"
+          aria-label="Toolbar options"
+          style={{
+            ...menuPanelStyle,
+            position: 'fixed',
+            left: contextMenu.x,
+            top: contextMenu.y,
+            minWidth: 200,
+            zIndex: 125,
+          }}
+        >
+          {contextMenu.items.map((item, idx) => (
+            <MenuItem
+              key={idx}
+              compact={false}
+              onClick={() => {
+                setContextMenu(null);
+                item.onClick();
+              }}
+              style={item.danger ? { color: cssVar('danger') } : undefined}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </MenuItem>
+          ))}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+const finishBtn: CSSProperties = {
+  height: 38,
+  padding: '0 12px',
+  borderRadius: 7,
+  border: `1px solid ${cssVar('accent-border')}`,
+  background: 'transparent',
+  color: cssVar('accent'),
+  fontSize: 13,
+  fontWeight: 600,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+};
+
+const removeBadgeStyle: CSSProperties = {
+  position: 'absolute',
+  top: -5,
+  right: -5,
+  width: 15,
+  height: 15,
+  padding: 0,
+  borderRadius: '50%',
+  border: `1px solid ${cssVar('border-strong')}`,
+  background: cssVar('surface'),
+  color: cssVar('text'),
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  cursor: 'pointer',
+  zIndex: 4,
+};
+
+const customizePillBtn: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 4,
+  height: 26,
+  padding: '0 8px',
+  borderRadius: 6,
+  border: `1px solid ${cssVar('border')}`,
+  background: cssVar('section-bg'),
+  color: cssVar('text'),
+  fontSize: 11.5,
+  cursor: 'pointer',
+};
+
+function Caret() {
+  return (
+    <svg width="8" height="5" viewBox="0 0 8 5" aria-hidden="true">
+      <path d="M1 1l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function menuItemBtn(active: boolean, disabled: boolean, hovered = false): CSSProperties {
+  return menuItemStyle({ active, disabled, hovered, compact: false });
+}
+
+function FileIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        d="M3.5 2.5h5.8l3.2 3.2v7.8a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinejoin="round"
+      />
+      <path d="M9.2 2.5v3.3h3.3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+    </svg>
+  );
+}

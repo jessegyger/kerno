@@ -1,0 +1,806 @@
+/**
+ * Geometry Web Worker
+ * Runs SMLib WASM and the CAD regeneration pipeline off the main thread.
+ */
+import {
+  KernelExportOptions,
+  RefinedRegionPatch,
+  RegionRefinementTarget,
+  SMLibKernelAdapter,
+  TessellatedSolid,
+} from './adapter';
+import { DocumentModel } from '../core/document/types';
+import {
+  compressSidecarBytes,
+  decodeBrepCheckpoint,
+  maybeDecompressSidecarBytes,
+} from '../core/io/brepCheckpoint';
+import { readDesignCheckpoint } from '../core/io/designLibrary';
+import { loadCachedCheckpoint, saveCachedCheckpoint } from '../session/meshCache';
+import {
+  buildDocumentBodies,
+  buildDocumentShapes,
+  computePrefixKeys,
+  FeatureReport,
+  regenerateDocument,
+} from './regen';
+import { ensureSketchSolver } from '../sketch/solver';
+import type { RawBbox } from '../fusion/bodyMatch';
+import type { FilletEdgeRef } from '../solid/fillet';
+import { resolveFilletEdges } from '../solid/filletEval';
+
+const adapter = new SMLibKernelAdapter();
+let isInitialized = false;
+
+export interface WorkerRegenRequest {
+  type: 'REGEN_DOCUMENT';
+  document: DocumentModel;
+  generation: number;
+  preview?: boolean;
+  skipTessellateIfCacheHit?: boolean;
+}
+
+/** Rebuild feature reports only. The result is not a preview and not a committed mesh. */
+export interface WorkerProbeRequest {
+  type: 'PROBE_DOCUMENT';
+  requestId: number;
+  document: DocumentModel;
+}
+
+export interface WorkerExportRequest {
+  type: 'EXPORT_FILE';
+  requestId: number;
+  document: DocumentModel;
+  filename: string;
+  options?: KernelExportOptions;
+  bodyIds?: string[];
+}
+
+export interface WorkerPrintMeshRequest {
+  type: 'PRINT_MESHES';
+  requestId: number;
+  document: DocumentModel;
+  bodyIds: string[];
+  angle: number;
+  tolerance: number | null;
+}
+
+export interface WorkerPreviewImportRequest {
+  type: 'PREVIEW_IMPORT_FILE';
+  requestId: number;
+  filename: string;
+  dataBase64: string;
+}
+
+export interface WorkerTessellateDocRequest {
+  type: 'TESSELLATE_DOCUMENT';
+  requestId: number;
+  document: DocumentModel;
+}
+
+export interface WorkerRefineRegionRequest {
+  type: 'REFINE_REGION';
+  requestId: number;
+  generation: number;
+  document: DocumentModel;
+  targets: RegionRefinementTarget[];
+  tolerance: number;
+  angleDeg: number;
+}
+
+export interface WorkerExportImportedBodyRequest {
+  type: 'EXPORT_IMPORTED_BODY';
+  requestId: number;
+  stepFilename: string;
+  dataBase64: string;
+  bodyIndex?: number;
+  bodyIndices?: number[];
+  targetBboxes?: (RawBbox | null)[];
+  outFilename: string;
+  options?: KernelExportOptions;
+}
+
+export interface WorkerFindMaxFilletRequest {
+  type: 'FIND_MAX_FILLET';
+  requestId: number;
+  document: DocumentModel;
+  edges: FilletEdgeRef[];
+}
+
+export interface WorkerPreviewFacePullRequest {
+  type: 'PREVIEW_FACE_PULL';
+  generation: number;
+  document: DocumentModel;
+  bodyId: string;
+  faceName: string;
+  distance: number;
+  at?: [number, number, number];
+  operation: 'join' | 'cut' | 'new';
+}
+
+export type WorkerRequest =
+  | WorkerRegenRequest
+  | WorkerProbeRequest
+  | WorkerExportRequest
+  | WorkerPrintMeshRequest
+  | WorkerPreviewImportRequest
+  | WorkerTessellateDocRequest
+  | WorkerExportImportedBodyRequest
+  | WorkerRefineRegionRequest
+  | WorkerFindMaxFilletRequest
+  | WorkerPreviewFacePullRequest;
+
+export interface WorkerRegenResponse {
+  type: 'REGEN_RESULT';
+  generation: number;
+  solids: TessellatedSolid[];
+  features: FeatureReport[];
+  solveTimeMs: number;
+  memoryUsedMb: number;
+  error?: string;
+  preview?: boolean;
+  resolvedSketches?: Record<string, Record<string, unknown>>;
+  checkpointBytes?: Uint8Array;
+  reusedCachedSolids?: boolean;
+}
+
+export interface WorkerProbeResponse {
+  type: 'PROBE_RESULT';
+  requestId: number;
+  features: FeatureReport[];
+  error?: string;
+}
+
+export interface WorkerExportResponse {
+  type: 'EXPORT_RESULT';
+  requestId: number;
+  data?: Uint8Array | string;
+  error?: string;
+}
+
+export interface WorkerPrintMeshResponse {
+  type: 'PRINT_MESHES_RESULT';
+  requestId: number;
+  meshes?: { bodyId: string; positions: Float32Array; indices: Uint32Array }[];
+  error?: string;
+}
+
+export interface WorkerPreviewImportResponse {
+  type: 'PREVIEW_IMPORT_RESULT';
+  requestId: number;
+  solids?: TessellatedSolid[];
+  error?: string;
+}
+
+export interface WorkerTessellateDocResponse {
+  type: 'TESSELLATE_DOC_RESULT';
+  requestId: number;
+  solids?: TessellatedSolid[];
+  error?: string;
+}
+
+export interface WorkerRefineRegionResponse {
+  type: 'REFINE_REGION_RESULT';
+  requestId: number;
+  generation: number;
+  patches?: RefinedRegionPatch[];
+  error?: string;
+}
+
+export interface WorkerMaxFilletResponse {
+  type: 'MAX_FILLET_RESULT';
+  requestId: number;
+  maxRadiusMm: number;
+  error?: string;
+}
+
+export interface WorkerRegenProgress {
+  type: 'REGEN_PROGRESS';
+  generation: number;
+  progress: number;
+  detail?: string;
+  preview?: boolean;
+}
+
+export interface WorkerPreviewFacePullResponse {
+  type: 'PREVIEW_FACE_PULL_RESULT';
+  generation: number;
+  bodyId: string;
+  operation: 'join' | 'cut' | 'new';
+  solid?: TessellatedSolid;
+  solveTimeMs: number;
+  error?: string;
+}
+
+export interface WorkerReadyResponse {
+  type: 'WORKER_READY';
+}
+
+export type WorkerResponse =
+  | WorkerReadyResponse
+  | WorkerRegenResponse
+  | WorkerRegenProgress
+  | WorkerProbeResponse
+  | WorkerExportResponse
+  | WorkerPrintMeshResponse
+  | WorkerPreviewImportResponse
+  | WorkerTessellateDocResponse
+  | WorkerRefineRegionResponse
+  | WorkerMaxFilletResponse
+  | WorkerPreviewFacePullResponse;
+
+async function hydrateCheckpointsForDoc(doc: DocumentModel): Promise<void> {
+  const limit = doc.rollbackIndex !== null ? doc.rollbackIndex : doc.features.length;
+  const prefixKeys = computePrefixKeys(doc, limit);
+  const tipKey = limit > 0 ? prefixKeys[limit - 1] : undefined;
+  if (tipKey && adapter.getPrefixCache(tipKey)) return;
+  // When the immediate parent prefix is already hot in memory (e.g. adding/editing/probing
+  // the tip feature), OPFS/IDB cannot have a newer snapshot than RAM — skip disk I/O and decompression.
+  const parentKey = limit >= 2 ? prefixKeys[limit - 2] : undefined;
+  if (parentKey && adapter.getPrefixCache(parentKey)) return;
+
+  const tryHydrateBytes = async (rawCkpt: Uint8Array | null, source: string): Promise<boolean> => {
+    if (!rawCkpt || rawCkpt.byteLength === 0) return false;
+    const plain = await maybeDecompressSidecarBytes(rawCkpt);
+    const snaps = decodeBrepCheckpoint(plain);
+    if (snaps && snaps.length > 0) {
+      const hydrated = adapter.hydratePrefixCheckpoints(snaps);
+      if (hydrated > 0) {
+        console.info(
+          `[gcad:checkpoint] hydrated ${hydrated}/${snaps.length} snapshot(s) from ${source} for ${doc.id}`,
+        );
+        return true;
+      }
+      console.warn(
+        `[gcad:checkpoint] failed to deserialize ${snaps.length} snapshot(s) from ${source} for ${doc.id}`,
+      );
+    } else {
+      console.warn(`[gcad:checkpoint] corrupt/unreadable checkpoint from ${source} for ${doc.id}`);
+    }
+    return false;
+  };
+
+  try {
+    if (doc.id && (!tipKey || !adapter.getPrefixCache(tipKey))) {
+      const rawOpfs = await readDesignCheckpoint(doc.id);
+      await tryHydrateBytes(rawOpfs, 'opfs');
+    }
+    if (prefixKeys.length > 0 && (!tipKey || !adapter.getPrefixCache(tipKey))) {
+      const rawIdb = await loadCachedCheckpoint(prefixKeys);
+      await tryHydrateBytes(rawIdb, 'idb');
+    }
+  } catch (err) {
+    console.warn(`[gcad:checkpoint] hydration error for ${doc.id}:`, err);
+  }
+}
+
+self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
+  const data = event.data;
+
+  if (data.type === 'REGEN_DOCUMENT') {
+    const startTime = performance.now();
+
+    try {
+      const wasInit = isInitialized;
+      if (!isInitialized) {
+        if (!data.preview) {
+          self.postMessage({
+            type: 'REGEN_PROGRESS',
+            generation: data.generation,
+            progress: 0.08,
+            detail: 'kernel',
+          } satisfies WorkerRegenProgress);
+        }
+        await Promise.all([adapter.init(), ensureSketchSolver()]);
+        isInitialized = true;
+        if (!data.preview) {
+          self.postMessage({
+            type: 'REGEN_PROGRESS',
+            generation: data.generation,
+            progress: 0.25,
+            detail: 'Restoring',
+          } satisfies WorkerRegenProgress);
+        }
+      }
+
+      // Hydrate persisted binary B-Rep checkpoints before running the scope so restored
+      // handles stay alive in prefixCache across downstream timeline edits.
+      await hydrateCheckpointsForDoc(data.document);
+      if (!data.preview && !wasInit) {
+        self.postMessage({
+          type: 'REGEN_PROGRESS',
+          generation: data.generation,
+          progress: 0.65,
+          detail: 'Rebuilding',
+        } satisfies WorkerRegenProgress);
+      }
+
+      const base = wasInit ? 0.1 : 0.65;
+      let lastProgressPost = 0;
+      const rebuilt = regenerateDocument(
+        data.document,
+        adapter,
+        (p, detail) => {
+          if (data.preview) return;
+          const now = performance.now();
+          if (now - lastProgressPost < 30 && p < 0.8) return;
+          lastProgressPost = now;
+          self.postMessage({
+            type: 'REGEN_PROGRESS',
+            generation: data.generation,
+            progress: base + (0.98 - base) * Math.max(0, Math.min(1, p)),
+            ...(detail ? { detail } : {}),
+          } satisfies WorkerRegenProgress);
+        },
+        {
+          captureCheckpoint: !data.preview,
+          preview: Boolean(data.preview),
+          skipTessellateIfCacheHit: Boolean(data.skipTessellateIfCacheHit && !data.preview),
+        },
+      );
+
+      // Persist compressed checkpoint into local content-addressed IndexedDB right away
+      // so reopening locally (or re-importing the same .gcad file) hits without cloud sync.
+      if (!data.preview && rebuilt.checkpointBytes && rebuilt.checkpointBytes.byteLength > 0 && rebuilt.checkpointKeys?.length) {
+        const ckptKeys = rebuilt.checkpointKeys;
+        const ckptBytesCopy = new Uint8Array(rebuilt.checkpointBytes.byteLength);
+        ckptBytesCopy.set(rebuilt.checkpointBytes);
+        void compressSidecarBytes(ckptBytesCopy)
+          .then((gz) => saveCachedCheckpoint(ckptKeys, gz))
+          .then(() => {
+            console.info(
+              `[gcad:checkpoint] saved local idb checkpoint (${ckptBytesCopy.byteLength} B raw, ${ckptKeys.length} key(s)) for ${data.document.id}`,
+            );
+          })
+          .catch((err) => {
+            console.warn(`[gcad:checkpoint] failed to save local idb checkpoint:`, err);
+          });
+      }
+
+      const response: WorkerRegenResponse = {
+        type: 'REGEN_RESULT',
+        generation: data.generation,
+        solids: rebuilt.solids,
+        features: rebuilt.features,
+        solveTimeMs: rebuilt.solveTimeMs,
+        memoryUsedMb: rebuilt.memoryUsedMb,
+        preview: data.preview,
+        ...(rebuilt.resolvedSketches ? { resolvedSketches: rebuilt.resolvedSketches } : {}),
+        ...(rebuilt.checkpointBytes ? { checkpointBytes: rebuilt.checkpointBytes } : {}),
+        ...(rebuilt.reusedCachedSolids ? { reusedCachedSolids: true } : {}),
+      };
+
+      // Collect transferable Float32Arrays / Uint32Arrays
+      const transferables: Transferable[] = [];
+      for (const s of rebuilt.solids) {
+        for (const f of s.faces) {
+          transferables.push(f.positions.buffer, f.normals.buffer, f.indices.buffer);
+        }
+        for (const edge of s.edges) {
+          transferables.push(edge.points.buffer);
+        }
+      }
+      if (rebuilt.checkpointBytes) {
+        transferables.push(rebuilt.checkpointBytes.buffer);
+      }
+
+      self.postMessage(response, { transfer: transferables });
+    } catch (err: any) {
+      self.postMessage({
+        type: 'REGEN_RESULT',
+        generation: data.generation,
+        solids: [],
+        features: [],
+        solveTimeMs: performance.now() - startTime,
+        memoryUsedMb: 0,
+        error: err?.message || String(err),
+        preview: data.preview,
+      });
+    }
+    return;
+  }
+
+  if (data.type === 'PROBE_DOCUMENT') {
+    try {
+      if (!isInitialized) {
+        await Promise.all([adapter.init(), ensureSketchSolver()]);
+        isInitialized = true;
+      }
+      await hydrateCheckpointsForDoc(data.document);
+      const { features } = buildDocumentBodies(data.document, adapter);
+      const response: WorkerProbeResponse = {
+        type: 'PROBE_RESULT',
+        requestId: data.requestId,
+        features,
+      };
+      self.postMessage(response);
+    } catch (err: any) {
+      self.postMessage({
+        type: 'PROBE_RESULT',
+        requestId: data.requestId,
+        features: [],
+        error: err?.message || String(err),
+      } satisfies WorkerProbeResponse);
+    }
+    return;
+  }
+
+  if (data.type === 'FIND_MAX_FILLET') {
+    try {
+      if (!isInitialized) {
+        await Promise.all([adapter.init(), ensureSketchSolver()]);
+        isInitialized = true;
+      }
+      await hydrateCheckpointsForDoc(data.document);
+      const { bodies } = buildDocumentBodies(data.document, adapter);
+      if (!bodies.length || data.edges.length === 0) {
+        self.postMessage({
+          type: 'MAX_FILLET_RESULT',
+          requestId: data.requestId,
+          maxRadiusMm: 0,
+        } satisfies WorkerMaxFilletResponse);
+        return;
+      }
+      const host =
+        bodies.find((b) => b.bodyId === data.edges[0].body) ??
+        (bodies.length === 1 ? bodies[0] : undefined);
+      if (!host) {
+        self.postMessage({
+          type: 'MAX_FILLET_RESULT',
+          requestId: data.requestId,
+          maxRadiusMm: 0,
+          error: 'Fillet needs the solid that owns the edge.',
+        } satisfies WorkerMaxFilletResponse);
+        return;
+      }
+      const resolved = resolveFilletEdges(host, data.edges);
+      const found = adapter.findMaxFilletRadius(host.shape, resolved.names);
+      self.postMessage({
+        type: 'MAX_FILLET_RESULT',
+        requestId: data.requestId,
+        maxRadiusMm: found.maxRadiusMm,
+        ...(found.error ? { error: found.error } : {}),
+      } satisfies WorkerMaxFilletResponse);
+    } catch (err: any) {
+      self.postMessage({
+        type: 'MAX_FILLET_RESULT',
+        requestId: data.requestId,
+        maxRadiusMm: 0,
+        error: err?.message || String(err),
+      } satisfies WorkerMaxFilletResponse);
+    }
+    return;
+  }
+
+  if (data.type === 'EXPORT_FILE') {
+    try {
+      if (!isInitialized) {
+        await Promise.all([adapter.init(), ensureSketchSolver()]);
+        isInitialized = true;
+      }
+      await hydrateCheckpointsForDoc(data.document);
+      const exported = adapter.withScope(() => {
+        const shapes = buildDocumentShapes(data.document, adapter, data.bodyIds);
+        return adapter.exportShapesToFile(shapes, data.filename, data.options);
+      });
+      const response: WorkerExportResponse = {
+        type: 'EXPORT_RESULT',
+        requestId: data.requestId,
+        data: exported,
+      };
+      const transferables: Transferable[] =
+        exported instanceof Uint8Array ? [exported.buffer] : [];
+      self.postMessage(response, { transfer: transferables });
+    } catch (err: any) {
+      self.postMessage({
+        type: 'EXPORT_RESULT',
+        requestId: data.requestId,
+        error: err?.message || String(err),
+      } satisfies WorkerExportResponse);
+    }
+  }
+
+  if (data.type === 'PRINT_MESHES') {
+    try {
+      if (!isInitialized) {
+        await Promise.all([adapter.init(), ensureSketchSolver()]);
+        isInitialized = true;
+      }
+      await hydrateCheckpointsForDoc(data.document);
+      const meshes = adapter.withScope(() => {
+        const { bodies } = buildDocumentBodies(data.document, adapter);
+        const wanted = new Set(data.bodyIds);
+        const list: { bodyId: string; positions: Float32Array; indices: Uint32Array }[] = [];
+        for (const body of bodies) {
+          if (!wanted.has(body.bodyId)) continue;
+          const mesh = adapter.printMesh(body.shape, data.tolerance, data.angle);
+          list.push({ bodyId: body.bodyId, ...mesh });
+        }
+        return list;
+      });
+      const response: WorkerPrintMeshResponse = {
+        type: 'PRINT_MESHES_RESULT',
+        requestId: data.requestId,
+        meshes,
+      };
+      const transferables: Transferable[] = [];
+      for (const mesh of meshes) transferables.push(mesh.positions.buffer, mesh.indices.buffer);
+      self.postMessage(response, { transfer: transferables });
+    } catch (err: any) {
+      self.postMessage({
+        type: 'PRINT_MESHES_RESULT',
+        requestId: data.requestId,
+        error: err?.message || String(err),
+      } satisfies WorkerPrintMeshResponse);
+    }
+    return;
+  }
+
+  if (data.type === 'PREVIEW_IMPORT_FILE') {
+    try {
+      if (!isInitialized) {
+        await Promise.all([adapter.init(), ensureSketchSolver()]);
+        isInitialized = true;
+      }
+      // Run outside withScope so importCache retains the parsed B-rep handles for workspace insertion.
+      const imported = adapter.importBodiesFromBase64(data.dataBase64, data.filename, 'asset_preview');
+      const solids = imported.map((item, idx) =>
+        adapter.tessellatePreviewSolid(`asset_preview_${idx}`, item.shape, item.nameTable),
+      );
+      const response: WorkerPreviewImportResponse = {
+        type: 'PREVIEW_IMPORT_RESULT',
+        requestId: data.requestId,
+        solids,
+      };
+      const transferables: Transferable[] = [];
+      for (const s of solids) {
+        for (const f of s.faces) transferables.push(f.positions.buffer, f.normals.buffer, f.indices.buffer);
+        for (const edge of s.edges) transferables.push(edge.points.buffer);
+      }
+      self.postMessage(response, { transfer: transferables });
+    } catch (err: any) {
+      self.postMessage({
+        type: 'PREVIEW_IMPORT_RESULT',
+        requestId: data.requestId,
+        error: err?.message || String(err),
+      } satisfies WorkerPreviewImportResponse);
+    }
+    return;
+  }
+
+  if (data.type === 'EXPORT_IMPORTED_BODY') {
+    try {
+      if (!isInitialized) {
+        await Promise.all([adapter.init(), ensureSketchSolver()]);
+        isInitialized = true;
+      }
+      const imported = adapter.importBodiesFromBase64(
+        data.dataBase64,
+        data.stepFilename,
+        'asset_preview',
+      );
+      let shapes: NonNullable<(typeof imported)[number]>['shape'][] = [];
+      if (Array.isArray(data.targetBboxes) && data.targetBboxes.some(Boolean)) {
+        const importedBoxes = imported.map((item) => {
+          try {
+            const box = adapter.bbox(item.shape);
+            return {
+              center: [
+                (box.min.x + box.max.x) * 0.5,
+                (box.min.y + box.max.y) * 0.5,
+                (box.min.z + box.max.z) * 0.5,
+              ] as const,
+              size: [
+                box.max.x - box.min.x,
+                box.max.y - box.min.y,
+                box.max.z - box.min.z,
+              ] as const,
+            };
+          } catch {
+            return null;
+          }
+        });
+        const usedImported = new Set<number>();
+        const fallbackList = Array.isArray(data.bodyIndices) ? data.bodyIndices : [];
+        for (let k = 0; k < data.targetBboxes.length; k += 1) {
+          const tb = data.targetBboxes[k];
+          if (tb) {
+            const tc = [
+              (tb.min[0] + tb.max[0]) * 0.5,
+              (tb.min[1] + tb.max[1]) * 0.5,
+              (tb.min[2] + tb.max[2]) * 0.5,
+            ];
+            const ts = [
+              tb.max[0] - tb.min[0],
+              tb.max[1] - tb.min[1],
+              tb.max[2] - tb.min[2],
+            ];
+            let bestIdx = -1;
+            let bestScore = Infinity;
+            for (let i = 0; i < importedBoxes.length; i += 1) {
+              if (usedImported.has(i)) continue;
+              const ib = importedBoxes[i];
+              if (!ib) continue;
+              const dc = Math.hypot(ib.center[0] - tc[0], ib.center[1] - tc[1], ib.center[2] - tc[2]);
+              const ds = Math.hypot(ib.size[0] - ts[0], ib.size[1] - ts[1], ib.size[2] - ts[2]);
+              const score = dc + ds * 2;
+              if (score < bestScore) {
+                bestScore = score;
+                bestIdx = i;
+              }
+            }
+            if (bestIdx >= 0) {
+              usedImported.add(bestIdx);
+              shapes.push(imported[bestIdx]!.shape);
+              continue;
+            }
+          }
+          const fb = fallbackList[k];
+          if (fb !== undefined && imported[fb] && !usedImported.has(fb)) {
+            usedImported.add(fb);
+            shapes.push(imported[fb]!.shape);
+          }
+        }
+      } else {
+        const wantedIndices =
+          Array.isArray(data.bodyIndices) && data.bodyIndices.length > 0
+            ? data.bodyIndices
+            : data.bodyIndex !== undefined
+              ? [data.bodyIndex]
+              : [];
+        shapes = wantedIndices
+          .map((idx) => imported[idx]?.shape)
+          .filter((s): s is NonNullable<typeof s> => Boolean(s));
+      }
+      if (shapes.length === 0) {
+        throw new Error(`No matching visible bodies were found in ${data.stepFilename}.`);
+      }
+      const exported = adapter.withScope(() =>
+        adapter.exportShapesToFile(shapes, data.outFilename, data.options),
+      );
+      const response: WorkerExportResponse = {
+        type: 'EXPORT_RESULT',
+        requestId: data.requestId,
+        data: exported,
+      };
+      const transferables: Transferable[] =
+        exported instanceof Uint8Array ? [exported.buffer] : [];
+      self.postMessage(response, { transfer: transferables });
+    } catch (err: any) {
+      self.postMessage({
+        type: 'EXPORT_RESULT',
+        requestId: data.requestId,
+        error: err?.message || String(err),
+      } satisfies WorkerExportResponse);
+    }
+    return;
+  }
+
+  if (data.type === 'TESSELLATE_DOCUMENT') {
+    try {
+      if (!isInitialized) {
+        await Promise.all([adapter.init(), ensureSketchSolver()]);
+        isInitialized = true;
+      }
+      await hydrateCheckpointsForDoc(data.document);
+      const solids = adapter.withScope(() => {
+        const { bodies } = buildDocumentBodies(data.document, adapter);
+        return bodies.map((body) =>
+          adapter.tessellateSolid(body.bodyId, body.shape, body.nameTable),
+        );
+      });
+      const response: WorkerTessellateDocResponse = {
+        type: 'TESSELLATE_DOC_RESULT',
+        requestId: data.requestId,
+        solids,
+      };
+      const transferables: Transferable[] = [];
+      for (const s of solids) {
+        for (const f of s.faces) transferables.push(f.positions.buffer, f.normals.buffer, f.indices.buffer);
+        for (const edge of s.edges) transferables.push(edge.points.buffer);
+      }
+      self.postMessage(response, { transfer: transferables });
+    } catch (err: any) {
+      self.postMessage({
+        type: 'TESSELLATE_DOC_RESULT',
+        requestId: data.requestId,
+        error: err?.message || String(err),
+      } satisfies WorkerTessellateDocResponse);
+    }
+    return;
+  }
+
+  if (data.type === 'REFINE_REGION') {
+    try {
+      if (!isInitialized) {
+        await Promise.all([adapter.init(), ensureSketchSolver()]);
+        isInitialized = true;
+      }
+      await hydrateCheckpointsForDoc(data.document);
+      const patches = adapter.withScope(() => {
+        const { bodies } = buildDocumentBodies(data.document, adapter);
+        return adapter.refineBodiesRegion(bodies, data.targets, data.tolerance, data.angleDeg);
+      });
+      const transferables: Transferable[] = [];
+      for (const patch of patches) {
+        for (const f of patch.faces) {
+          transferables.push(f.positions.buffer, f.normals.buffer, f.indices.buffer);
+        }
+        for (const edge of patch.edges) {
+          transferables.push(edge.points.buffer);
+        }
+      }
+      self.postMessage(
+        {
+          type: 'REFINE_REGION_RESULT',
+          requestId: data.requestId,
+          generation: data.generation,
+          patches,
+        } satisfies WorkerRefineRegionResponse,
+        { transfer: transferables },
+      );
+    } catch (err: any) {
+      self.postMessage({
+        type: 'REFINE_REGION_RESULT',
+        requestId: data.requestId,
+        generation: data.generation,
+        error: err?.message || String(err),
+      } satisfies WorkerRefineRegionResponse);
+    }
+    return;
+  }
+
+  if (data.type === 'PREVIEW_FACE_PULL') {
+    const started = performance.now();
+    try {
+      if (!isInitialized) {
+        await Promise.all([adapter.init(), ensureSketchSolver()]);
+        isInitialized = true;
+      }
+      await hydrateCheckpointsForDoc(data.document);
+      const { bodies } = buildDocumentBodies(data.document, adapter);
+      const targetBody = bodies.find((b) => b.bodyId === data.bodyId) ?? bodies[0];
+      if (!targetBody) {
+        throw new Error(`Body not found: ${data.bodyId}`);
+      }
+      const outBodyId = data.operation === 'new' ? `${data.bodyId}__preview_new` : targetBody.bodyId;
+      const solid = adapter.previewFacePull(
+        outBodyId,
+        targetBody.shape,
+        data.faceName,
+        data.distance,
+        data.at,
+        data.operation,
+      );
+      const transferables: Transferable[] = [];
+      for (const f of solid.faces) {
+        transferables.push(f.positions.buffer, f.normals.buffer, f.indices.buffer);
+      }
+      for (const edge of solid.edges) {
+        transferables.push(edge.points.buffer);
+      }
+      self.postMessage(
+        {
+          type: 'PREVIEW_FACE_PULL_RESULT',
+          generation: data.generation,
+          bodyId: data.bodyId,
+          operation: data.operation,
+          solid,
+          solveTimeMs: performance.now() - started,
+        } satisfies WorkerPreviewFacePullResponse,
+        { transfer: transferables },
+      );
+    } catch (err: any) {
+      self.postMessage({
+        type: 'PREVIEW_FACE_PULL_RESULT',
+        generation: data.generation,
+        bodyId: data.bodyId,
+        operation: data.operation,
+        solveTimeMs: performance.now() - started,
+        error: err?.message || String(err),
+      } satisfies WorkerPreviewFacePullResponse);
+    }
+  }
+};
+
+self.postMessage({ type: 'WORKER_READY' } satisfies WorkerReadyResponse);

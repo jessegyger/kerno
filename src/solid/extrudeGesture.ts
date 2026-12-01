@@ -1,0 +1,303 @@
+import * as THREE from 'three';
+import { useDocumentStore } from '../core/commands/store';
+import { lengthMm, parameterContext } from '../core/expressions/parameters';
+import { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
+import { loopCentroid, SketchLoop } from '../sketch/loops';
+import { formatSketchMm } from '../sketch/snaps';
+import { grabDragArrow, requestDragFocus } from '../ui/dragInput';
+import { useSelectionStore } from '../session/selection';
+import { frameVectors, fromPlaneUv, worldUnitsPerPixel } from '../viewport/planes';
+import { arrowUnderPointer, bodyExtentAlong, dragDistance, faceFootprintBox, faceFromHit, meetingGaps, outlineOnFace, solidFaceUserData } from '../viewport/pointerMath';
+import { loopUnderPointer } from '../viewport/regionPointer';
+import { extrudeFaceSnap, faceSnapDistance } from './drag';
+import { faceSweepHitsOther, sweepHitsSolid } from './infer';
+import { landOnMeetingPlane, MEET_SNAP_MM } from './meet';
+import { facesShareAxis, samePickedFace, useExtrudeStore } from './session';
+
+interface ExtrudeDrag {
+  side: 1 | 2;
+  origin: THREE.Vector3;
+  normal: THREE.Vector3;
+  x: number;
+  y: number;
+  value: number;
+  grabAlong: number | null;
+  screenX: number;
+  screenY: number;
+  wpp: number;
+}
+
+let drag: ExtrudeDrag | null = null;
+
+function profilesCut(regions: SketchLoop[], reach: number, host: ToolGestureHost): boolean {
+  if (regions.length === 0 || Math.abs(reach) < 1e-6) return false;
+  const frame = frameVectors(regions[0].plane, regions[0].placement);
+  const faces = host.solids.flatMap((solid) => solid.faces);
+  return sweepHitsSolid(
+    faces,
+    [frame.origin.x, frame.origin.y, frame.origin.z],
+    [frame.x.x, frame.x.y, frame.x.z],
+    [frame.y.x, frame.y.y, frame.y.z],
+    [frame.normal.x, frame.normal.y, frame.normal.z],
+    regions.map((loop) => ({ uv: loop.uv, holes: loop.holes })),
+    reach,
+  );
+}
+
+function grabArrow(event: ToolPointer, host: ToolGestureHost): boolean {
+  const arrow = arrowUnderPointer(host.raycaster, host.arrows, host.camera, host.pickHeight);
+  if (!arrow) return false;
+  grabDragArrow(arrow.side === 2 ? 'extrude-2' : 'extrude');
+  const tool = useExtrudeStore.getState();
+  let value = 0;
+  try {
+    const ctx = parameterContext(useDocumentStore.getState().document);
+    value = lengthMm((arrow.side === 2 ? tool.distance2 : tool.distance) || '0', ctx);
+  } catch {
+    value = 0;
+  }
+  const head = arrow.origin.clone().project(host.camera);
+  const tip = arrow.origin.clone().add(arrow.normal).project(host.camera);
+  let screenX = ((tip.x - head.x) * host.viewWidth) / 2;
+  let screenY = (-(tip.y - head.y) * host.viewHeight) / 2;
+  const screenLength = Math.hypot(screenX, screenY);
+  if (screenLength > 6) {
+    screenX /= screenLength;
+    screenY /= screenLength;
+  } else {
+    screenX = 0;
+    screenY = -1;
+  }
+  const wpp = worldUnitsPerPixel(host.camera, host.viewHeight, Math.max(host.camera.position.distanceTo(arrow.origin), 1));
+  drag = {
+    side: arrow.side,
+    origin: arrow.origin,
+    normal: arrow.normal,
+    x: event.clientX,
+    y: event.clientY,
+    value,
+    grabAlong: dragDistance(host.raycaster.ray, arrow.origin, arrow.normal, host.camera),
+    screenX,
+    screenY,
+    wpp,
+  };
+  return true;
+}
+
+/** The solid face under the pointer. A click takes it as a profile or a snap target. */
+function faceUnderPointer(host: ToolGestureHost): THREE.Intersection | null {
+  const hits = host.raycaster.intersectObjects(host.solidGroup.children, true);
+  return hits.find((hit) => solidFaceUserData(hit.object.userData)) ?? null;
+}
+
+/** The key the viewport lights for a face: its pick token, else its name. */
+function faceKeyOf(hit: THREE.Intersection | null): string | null {
+  const token = hit?.object.userData?.pickToken;
+  if (typeof token === 'string' && token) return token;
+  const named = hit?.object.userData?.faceName;
+  return typeof named === 'string' && named ? named : null;
+}
+
+/** A region on the plane of the chosen profile: a click on it extends the profile, not the distance. */
+function coplanarWithChosen(
+  chosen: SketchLoop | undefined,
+  region: { loop: SketchLoop; dist: number },
+  faceHit: THREE.Intersection | null,
+): boolean {
+  if (!chosen) return false;
+  if (faceHit && region.dist > faceHit.distance + 0.5) return false;
+  const chosenFrame = frameVectors(chosen.plane, chosen.placement);
+  const regionFrame = frameVectors(region.loop.plane, region.loop.placement);
+  if (Math.abs(chosenFrame.normal.dot(regionFrame.normal)) < 0.999) return false;
+  const regionPt = fromPlaneUv(loopCentroid(region.loop.uv), region.loop.plane, region.loop.placement);
+  return Math.abs(regionPt.sub(chosenFrame.origin).dot(chosenFrame.normal)) <= 0.5;
+}
+
+function hasNonZeroLength(expr: string): boolean {
+  const trimmed = expr.trim();
+  if (!trimmed) return false;
+  try {
+    const ctx = parameterContext(useDocumentStore.getState().document);
+    return Math.abs(lengthMm(trimmed, ctx)) > 1e-6;
+  } catch {
+    return true;
+  }
+}
+
+function extrudeStarted(tool: ReturnType<typeof useExtrudeStore.getState>): boolean {
+  return hasNonZeroLength(tool.distance) || (tool.span === 'two' && hasNonZeroLength(tool.distance2));
+}
+
+function clickExtrude(event: ToolPointer, host: ToolGestureHost) {
+  const region = loopUnderPointer(host.raycaster, host.loops);
+  const faceHit = faceUnderPointer(host);
+  const modifying = event.shiftKey || event.ctrlKey || event.metaKey;
+  const tool = useExtrudeStore.getState();
+  const chosen = host.loops.find((loop) => host.selectedLoopKeys.includes(loop.key));
+  const hasFace = Boolean(tool.face) || (tool.faces?.length ?? 0) > 0;
+  const started = extrudeStarted(tool);
+  const coplanar = !!region && coplanarWithChosen(chosen, region, faceHit);
+  if (region && (modifying || (!chosen && !hasFace) || coplanar)) {
+    useSelectionStore.getState().selectFeature(null);
+    useSelectionStore.getState().clickRegion(region.loop.key, modifying || coplanar);
+    useExtrudeStore.getState().setFace(null);
+    return;
+  }
+  if (modifying && faceHit) {
+    const picked = faceFromHit(faceHit);
+    if (picked) {
+      picked.outline = outlineOnFace(faceHit, picked.origin, picked.normal);
+      useExtrudeStore.getState().toggleFace(picked);
+    }
+    return;
+  }
+  // Before extruding (distance at zero), a plain click on another face of the same axis adds/toggles it.
+  // Once dragging has started and distance is non-zero, any clicked face snaps the extrude to it.
+  if (!modifying && !chosen && faceHit && hasFace && !started) {
+    const picked = faceFromHit(faceHit);
+    const current = tool.faces.length > 0 ? tool.faces : tool.face ? [tool.face] : [];
+    const axis = current[0];
+    if (
+      picked &&
+      axis &&
+      facesShareAxis(axis.normal, picked.normal) &&
+      (!current.some((item) => samePickedFace(item, picked)) || current.length > 1)
+    ) {
+      picked.outline = outlineOnFace(faceHit, picked.origin, picked.normal);
+      host.rememberFace(picked);
+      useExtrudeStore.getState().toggleFace(picked);
+      return;
+    }
+  }
+  if (!modifying && (chosen || hasFace) && (faceHit || region)) {
+    const frame = chosen ? frameVectors(chosen.plane, chosen.placement) : null;
+    const origin = frame ? frame.origin : new THREE.Vector3(...tool.face!.origin);
+    const normal = frame ? frame.normal : new THREE.Vector3(...tool.face!.normal).normalize();
+    const point = faceHit ? faceHit.point : fromPlaneUv(loopCentroid(region!.loop.uv), region!.loop.plane, region!.loop.placement);
+    const signed = point.clone().sub(origin).dot(normal);
+    const picked = faceHit ? faceFromHit(faceHit) : null;
+    const extent = faceHit ? bodyExtentAlong(faceHit, origin, normal) : null;
+    // Only a cut is allowed to run out the far side of the clicked body; a join stops
+    // on the face that was clicked.
+    const snap =
+      picked && extent
+        ? extrudeFaceSnap(
+            signed,
+            Math.abs(new THREE.Vector3(...picked.normal).dot(normal)),
+            extent[0],
+            extent[1],
+            tool.operation === 'cut',
+          )
+        : faceSnapDistance(signed);
+    if (snap != null) {
+      const pullFaces = tool.faces.length > 0 ? tool.faces : tool.face ? [tool.face] : [];
+      const srcBox = faceFootprintBox(host.solids, pullFaces, normal);
+      const raw = tool.span === 'symmetric' ? Math.abs(snap) : snap;
+      const landed = tool.span === 'symmetric' ? raw : landOnMeetingPlane(raw, meetingGaps(host.solids, origin, normal, srcBox), MEET_SNAP_MM);
+      const landedOnPicked =
+        !tool.face &&
+        tool.span === 'one' &&
+        !!picked?.ref &&
+        Math.abs(snap - signed) < 0.05;
+      tool.setDistance(formatSketchMm(landed), 'snap', landedOnPicked ? picked : null);
+      const chosenLoops = host.loops.filter((loop) => host.selectedLoopKeys.includes(loop.key));
+      if (tool.span === 'symmetric') {
+        const reach = Math.abs(landed);
+        tool.nudgeOperation(reach, profilesCut(chosenLoops, reach, host) || profilesCut(chosenLoops, -reach, host));
+      } else {
+        tool.nudgeOperation(landed, faceSweepHitsOther(host.solids, pullFaces, landed) || (!tool.face && profilesCut(chosenLoops, landed, host)));
+      }
+    }
+    return;
+  }
+  if (faceHit) {
+    const picked = faceFromHit(faceHit);
+    if (picked) {
+      picked.outline = outlineOnFace(faceHit, picked.origin, picked.normal);
+      host.rememberFace(picked);
+      useExtrudeStore.getState().setFace(picked);
+    }
+  }
+}
+
+/**
+ * Extrude pointer work. The viewport asks the registered tool.
+ * Fillet, face pull, and arc snaps do not come through here.
+ */
+export const extrudeGesture: ToolGesture = {
+  pointerDown(event, host) {
+    if (!useExtrudeStore.getState().active) return false;
+    if (!event.shiftKey && grabArrow(event, host)) return true;
+    clickExtrude(event, host);
+    return true;
+  },
+
+  pointerMove(event, host) {
+    if (drag) {
+      const along = dragDistance(host.raycaster.ray, drag.origin, drag.normal, host.camera);
+      const travel =
+        along != null && drag.grabAlong != null
+          ? along - drag.grabAlong
+          : ((event.clientX - drag.x) * drag.screenX + (event.clientY - drag.y) * drag.screenY) * drag.wpp;
+      requestDragFocus(drag.side === 2 ? 'extrude-distance-2' : 'extrude-distance');
+      const tool = useExtrudeStore.getState();
+      if (drag.side === 2) {
+        tool.setDistance2(formatSketchMm(Math.max(0, drag.value - travel)));
+        return true;
+      }
+      if (tool.face && tool.faceBinding?.kind === 'sketch-curve') {
+        const signed = drag.value + travel;
+        tool.setDistance(formatSketchMm(signed));
+        return true;
+      }
+      const signed = drag.value + travel;
+      if (tool.span === 'symmetric') {
+        tool.setDistance(formatSketchMm(Math.abs(signed)));
+        const chosen = host.loops.filter((loop) => host.selectedLoopKeys.includes(loop.key));
+        const reach = Math.abs(signed);
+        tool.nudgeOperation(reach, profilesCut(chosen, reach, host) || profilesCut(chosen, -reach, host));
+      } else {
+        const pullFaces = tool.faces.length > 0 ? tool.faces : tool.face ? [tool.face] : [];
+        tool.setDistance(formatSketchMm(signed));
+        const chosen = host.loops.filter((loop) => host.selectedLoopKeys.includes(loop.key));
+        tool.nudgeOperation(signed, faceSweepHitsOther(host.solids, pullFaces, signed) || (!tool.face && profilesCut(chosen, signed, host)));
+      }
+      return true;
+    }
+    if (!useExtrudeStore.getState().active) return false;
+    const arrow = arrowUnderPointer(host.raycaster, host.arrows, host.camera, host.pickHeight);
+    host.markArrow(host.arrows, arrow);
+    // The arrow is grabbed before a face is clicked, so it takes the pointer.
+    const faceHit = arrow ? null : faceUnderPointer(host);
+    const region = loopUnderPointer(host.raycaster, host.loops);
+    const tool = useExtrudeStore.getState();
+    const chosen = host.loops.find((loop) => host.selectedLoopKeys.includes(loop.key));
+    const hasProfile = Boolean(chosen || tool.face);
+    const modifying = event.shiftKey || event.ctrlKey || event.metaKey;
+    // Light what the next click takes, so the snap target is known before clicking it.
+    // A region wins only where a click extends the profile instead of setting the distance.
+    const regionWins =
+      !!region && (modifying || !hasProfile || coplanarWithChosen(chosen, region, faceHit));
+    if (regionWins) {
+      useSelectionStore.getState().hoverRegion(region!.loop.key);
+      host.hoverFace?.(null);
+    } else if (faceHit) {
+      useSelectionStore.getState().hoverRegion(null);
+      host.hoverFace?.(faceKeyOf(faceHit));
+    } else if (region) {
+      useSelectionStore.getState().hoverRegion(region.loop.key);
+      host.hoverFace?.(null);
+    } else {
+      useSelectionStore.getState().hoverRegion(null);
+      host.hoverFace?.(null);
+    }
+    if (arrow) host.setCursor('grab');
+    else if (faceHit || region) host.setCursor('pointer');
+    else if (host.cursor() === 'grab' || host.cursor() === 'pointer') host.setCursor('');
+    return true;
+  },
+
+  pointerUp() {
+    drag = null;
+  },
+};

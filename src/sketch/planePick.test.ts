@@ -1,0 +1,309 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import '../core/commands/coreCommands';
+import '../sketch/commands';
+import '../construction/planes';
+import '../construction/constructionPlaneTools';
+import { createNewDocument } from '../core/document/types';
+import { useDocumentStore } from '../core/commands/store';
+import { documentLoops } from './loops';
+import { placementOnFace } from './placement';
+import { createOriginPlanes } from '../viewport/planes';
+import { useSelectionStore } from '../session/selection';
+import { assetPlaceGesture } from './assetPlaceGesture';
+import { useAssetPlaceStore } from './assetPlaceSession';
+import { sketchPointerDown, sketchPointerMove } from './drawGesture';
+import type { ToolGestureHost, ToolPointer } from './gesture';
+import { sketchPlaneBeatsFace, sketchPlaneUnderRay } from './planePick';
+import { useSketchStore } from './store';
+import { midplanePlaneGesture, offsetPlaneGesture } from '../construction/constructionPlaneGesture';
+import { useConstructionPlaneStore } from '../construction/constructionPlaneSession';
+
+const pointer: ToolPointer = { clientX: 0, clientY: 0, shiftKey: false, ctrlKey: false, metaKey: false };
+
+function ray(origin: [number, number, number], direction: [number, number, number]) {
+  return new THREE.Raycaster(new THREE.Vector3(...origin), new THREE.Vector3(...direction).normalize());
+}
+
+function host(raycaster: THREE.Raycaster, extra: Partial<ToolGestureHost> = {}): ToolGestureHost {
+  return {
+    raycaster,
+    camera: new THREE.PerspectiveCamera(),
+    pickHeight: 800,
+    viewWidth: 800,
+    viewHeight: 800,
+    arrows: [],
+    markArrow: () => {},
+    setCursor: () => {},
+    cursor: () => '',
+    loops: documentLoops(useDocumentStore.getState().document),
+    selectedLoopKeys: [],
+    solids: [],
+    solidGroup: new THREE.Group(),
+    rememberFace: () => {},
+    ...extra,
+  };
+}
+
+function faceMesh(z: number) {
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(80, 80), new THREE.MeshBasicMaterial());
+  mesh.position.set(15, 20, z);
+  mesh.userData = { bodyId: 'body_1', faceName: 'top', geomType: 'plane' };
+  mesh.updateMatrixWorld();
+  const group = new THREE.Group();
+  group.add(mesh);
+  return group;
+}
+
+function closedRectangle(id = 'sk_box') {
+  useDocumentStore.getState().dispatch({
+    type: 'sketch.create',
+    version: 1,
+    params: {
+      id,
+      plane: 'xy',
+      outline: [
+        [
+          [0, 0],
+          [30, 0],
+          [30, 40],
+          [0, 40],
+        ],
+      ],
+    },
+  });
+}
+
+function openLine() {
+  useDocumentStore.getState().dispatch({
+    type: 'sketch.create',
+    version: 1,
+    params: { id: 'sk_open', plane: 'xy' },
+  });
+  useDocumentStore.getState().dispatch({
+    type: 'sketch.addLine',
+    version: 1,
+    params: {
+      sketch: 'sk_open',
+      plane: 'xy',
+      id: 'ln_open',
+      start: [0, 0],
+      length: '40',
+      angle: '0',
+    },
+  });
+}
+
+describe('closed sketch plane in the first plane pick', () => {
+  beforeEach(() => {
+    useConstructionPlaneStore.getState().close();
+    useSketchStore.getState().cancel();
+    useAssetPlaceStore.setState({ active: false, step: 'pick-plane', showOrigin: false });
+    useSelectionStore.getState().clear();
+    useDocumentStore.getState().reset(createNewDocument());
+  });
+
+  it('treats a closed sketch as its plane and leaves an open sketch out', () => {
+    closedRectangle();
+    openLine();
+    const doc = useDocumentStore.getState().document;
+    const loops = documentLoops(doc);
+    expect(loops.every((loop) => loop.sketchId === 'sk_box')).toBe(true);
+
+    const hit = sketchPlaneUnderRay(ray([15, 20, 50], [0, 0, -1]), loops, doc);
+    expect(hit?.sketchId).toBe('sk_box');
+    expect(hit?.choice).toEqual({ kind: 'origin', plane: 'xy' });
+
+    useDocumentStore.getState().reset(createNewDocument());
+    openLine();
+    const openDoc = useDocumentStore.getState().document;
+    expect(sketchPlaneUnderRay(ray([20, 0, 50], [0, 0, -1]), documentLoops(openDoc), openDoc)).toBeNull();
+  });
+
+  it('keeps a sketch on a construction plane pointed at that plane', () => {
+    useDocumentStore.getState().dispatch({
+      type: 'construction.offsetPlane.create',
+      version: 1,
+      params: {
+        id: 'cp_offset_1',
+        base: { kind: 'datum', id: 'dat_plane_xy' },
+        distance: '20',
+        flipped: false,
+      },
+    });
+    const place = placementOnFace([0, 0, 20], [0, 0, 1]);
+    useDocumentStore.getState().dispatch({
+      type: 'sketch.create',
+      version: 1,
+      params: {
+        id: 'sk_on_cp',
+        plane: place.plane,
+        planeDatumId: 'cp_offset_1',
+        placement: place.placement,
+        outline: [
+          [
+            [0, 0],
+            [30, 0],
+            [30, 40],
+            [0, 40],
+          ],
+        ],
+      },
+    });
+    const doc = useDocumentStore.getState().document;
+    const hit = sketchPlaneUnderRay(ray([15, 20, 80], [0, 0, -1]), documentLoops(doc), doc);
+    expect(hit?.choice).toEqual({ kind: 'datum', id: 'cp_offset_1' });
+    expect(sketchPlaneBeatsFace(30, 80)).toBe(true);
+    expect(sketchPlaneBeatsFace(10, 10)).toBe(false);
+  });
+
+  it('clicks a closed sketch plane without opening the origin picker, and still picks origin planes', () => {
+    closedRectangle();
+    useSketchStore.setState({ mode: 'pick-plane', showOrigin: false, plane: null, placement: null, tool: 'line' });
+    const throughSketch = host(ray([15, 20, 50], [0, 0, -1]));
+    expect(sketchPointerDown(pointer, throughSketch)).toBe(true);
+    expect(useSketchStore.getState().mode).toBe('draw');
+    expect(useSketchStore.getState().plane).toBe('xy');
+    expect(useSketchStore.getState().placement).toBeNull();
+    expect(useSketchStore.getState().sketchId).not.toBe('sk_box');
+
+    useSketchStore.getState().cancel();
+    useDocumentStore.getState().reset(createNewDocument());
+    openLine();
+    useSketchStore.setState({ mode: 'pick-plane', showOrigin: false, plane: null, placement: null, tool: 'line' });
+    expect(sketchPointerDown(pointer, host(ray([20, 0, 50], [0, 0, -1])))).toBe(true);
+    expect(useSketchStore.getState().mode).toBe('pick-plane');
+
+    useDocumentStore.getState().reset(createNewDocument());
+    closedRectangle();
+    useSketchStore.setState({ mode: 'pick-plane', showOrigin: true, plane: null, placement: null, tool: 'line' });
+    const origin = createOriginPlanes();
+    origin.visible = true;
+    origin.updateMatrixWorld(true);
+    expect(sketchPointerDown(pointer, host(ray([0.5, 40, 0.5], [0, -1, 0]), { originGroup: origin }))).toBe(true);
+    expect(useSketchStore.getState().mode).toBe('draw');
+    expect(useSketchStore.getState().plane).toBe('xz');
+  });
+
+  it('lets a nearer solid face win and takes a sketch plane that sits in front of a face', () => {
+    closedRectangle();
+    useSketchStore.setState({ mode: 'pick-plane', showOrigin: false, plane: null, placement: null, tool: 'line' });
+    sketchPointerDown(pointer, host(ray([15, 20, 80], [0, 0, -1]), { solidGroup: faceMesh(20) }));
+    expect(useSketchStore.getState().placement?.origin[2]).toBeCloseTo(20, 4);
+
+    useSketchStore.getState().cancel();
+    useDocumentStore.getState().reset(createNewDocument());
+    const place = placementOnFace([0, 0, 30], [0, 0, 1]);
+    useDocumentStore.getState().dispatch({
+      type: 'sketch.create',
+      version: 1,
+      params: {
+        id: 'sk_high',
+        plane: place.plane,
+        placement: place.placement,
+        outline: [
+          [
+            [0, 0],
+            [30, 0],
+            [30, 40],
+            [0, 40],
+          ],
+        ],
+      },
+    });
+    useSketchStore.setState({ mode: 'pick-plane', showOrigin: false, plane: null, placement: null, tool: 'line' });
+    const h = host(ray([15, 20, 80], [0, 0, -1]), { solidGroup: faceMesh(0) });
+    let cursor = '';
+    h.setCursor = (next) => {
+      cursor = next;
+    };
+    h.cursor = () => cursor;
+    expect(sketchPointerMove(pointer, h)).toBe(true);
+    expect(cursor).toBe('pointer');
+    expect(useSelectionStore.getState().hoveredRegion).toBeTruthy();
+    expect(sketchPointerDown(pointer, h)).toBe(true);
+    expect(useSketchStore.getState().placement?.origin[2]).toBeCloseTo(30, 4);
+  });
+
+  it('uses a closed sketch as the first plane of offset and midplane, and keeps the origin picker', () => {
+    closedRectangle();
+    openLine();
+    const throughSketch = () => host(ray([15, 20, 50], [0, 0, -1]));
+
+    useConstructionPlaneStore.getState().openOffset();
+    expect(offsetPlaneGesture.fallbackPointerDown?.(pointer, throughSketch())).toBe(true);
+    expect(useConstructionPlaneStore.getState().offsetBase).toEqual({ kind: 'datum', id: 'dat_plane_xy' });
+    useConstructionPlaneStore.getState().commit();
+    const doc = useDocumentStore.getState().document;
+    const offset = doc.features.find((feature) => feature.type === 'construction.offsetPlane')!;
+    expect(offset.params.base).toEqual({ kind: 'datum', id: 'dat_plane_xy' });
+    expect(doc.datums[offset.id].origin[2]).toBeCloseTo(0, 5);
+
+    useDocumentStore.getState().reset(createNewDocument());
+    openLine();
+    useConstructionPlaneStore.getState().openOffset();
+    offsetPlaneGesture.fallbackPointerDown?.(pointer, host(ray([20, 0, 50], [0, 0, -1])));
+    expect(useConstructionPlaneStore.getState().offsetBase).toBeNull();
+
+    useDocumentStore.getState().reset(createNewDocument());
+    closedRectangle();
+    useConstructionPlaneStore.getState().openOffset();
+    offsetPlaneGesture.fallbackPointerDown?.(pointer, host(ray([15, 20, 80], [0, 0, -1]), { solidGroup: faceMesh(20) }));
+    expect(useConstructionPlaneStore.getState().offsetBase?.kind).toBe('face');
+
+    useConstructionPlaneStore.getState().close();
+    useDocumentStore.getState().reset(createNewDocument());
+    closedRectangle();
+    useConstructionPlaneStore.getState().openOffset();
+    useConstructionPlaneStore.getState().setShowOriginPicker(true);
+    const origin = createOriginPlanes();
+    origin.visible = true;
+    origin.updateMatrixWorld(true);
+    offsetPlaneGesture.fallbackPointerDown?.(
+      pointer,
+      host(ray([0.5, 40, 0.5], [0, -1, 0]), { originGroup: origin }),
+    );
+    expect(useConstructionPlaneStore.getState().offsetBase).toEqual({ kind: 'datum', id: 'dat_plane_xz' });
+
+    useDocumentStore.getState().reset(createNewDocument());
+    closedRectangle();
+    useConstructionPlaneStore.getState().openMidplane();
+    expect(useConstructionPlaneStore.getState().midplanePick).toBe(1);
+    midplanePlaneGesture.fallbackPointerDown?.(pointer, throughSketch());
+    expect(useConstructionPlaneStore.getState().midplane1).toEqual({ kind: 'datum', id: 'dat_plane_xy' });
+    expect(useConstructionPlaneStore.getState().midplanePick).toBe(2);
+  });
+
+  it('places an asset on a closed sketch plane without the origin picker', () => {
+    closedRectangle();
+    const width = 200;
+    const height = 200;
+    const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 2000);
+    camera.position.set(15, 20, 80);
+    camera.up.set(0, 1, 0);
+    camera.lookAt(15, 20, 0);
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+    const dom = {
+      getBoundingClientRect: () => ({
+        left: 0,
+        top: 0,
+        width,
+        height,
+        right: width,
+        bottom: height,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    } as HTMLElement;
+    useAssetPlaceStore.setState({ active: true, step: 'pick-plane', showOrigin: false });
+    const event = { ...pointer, clientX: width / 2, clientY: height / 2 };
+    expect(
+      assetPlaceGesture.claimPointerDown?.(event, host(new THREE.Raycaster(), { camera, dom })),
+    ).toBe(true);
+    expect(useAssetPlaceStore.getState().step).toBe('adjust');
+    expect(useAssetPlaceStore.getState().plane).toBe('xy');
+    expect(useAssetPlaceStore.getState().placement).toBeNull();
+  });
+});

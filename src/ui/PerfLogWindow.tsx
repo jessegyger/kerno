@@ -1,0 +1,210 @@
+import React, { useState } from 'react';
+import { Activity, Check, Copy, Trash2 } from 'lucide-react';
+import { useDocumentStore } from '../core/commands/store';
+import { formatPerfLogText, formatPerfMs, usePerfLogStore } from '../session/perfLogStore';
+import { KERNEL_VERSION } from './BuildStamp';
+import { useSettingsStore } from './settingsStore';
+import { cssVar } from './theme';
+import { ToolHudShell } from './ToolHudShell';
+
+export const PerfLogWindow: React.FC = () => {
+  const showPerfLog = useSettingsStore((s) => s.showPerfLog);
+  const setShowPerfLog = useSettingsStore((s) => s.setShowPerfLog);
+  const entries = usePerfLogStore((s) => s.entries);
+  const clear = usePerfLogStore((s) => s.clear);
+  const designName = useDocumentStore((s) => s.document.name);
+  const [copied, setCopied] = useState(false);
+
+  if (!showPerfLog) return null;
+
+  const handleCopy = () => {
+    const text = formatPerfLogText(entries, KERNEL_VERSION, designName);
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).then(() => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1500);
+      });
+    }
+  };
+
+  return (
+    <ToolHudShell
+      category="solid"
+      title="Performance"
+      toolId="perf-log"
+      icon={<Activity size={13} />}
+      as="div"
+      verticalWidth={310}
+      defaultHeight={280}
+      minWidth={220}
+      minHeight={140}
+      zIndex={65}
+      independentPosition
+      onClose={() => setShowPerfLog(false)}
+      closeLabel="Hide performance log"
+      closeTitle="Hide performance log"
+      dataTestId="perf-log-window"
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 6,
+          paddingBottom: 6,
+          borderBottom: `1px solid ${cssVar('border')}`,
+        }}
+      >
+        <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>
+          {KERNEL_VERSION} · {entries.length} op{entries.length === 1 ? '' : 's'}
+        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <button
+            type="button"
+            onClick={handleCopy}
+            disabled={entries.length === 0}
+            title="Copy performance log"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              padding: '3px 7px',
+              borderRadius: 6,
+              border: `1px solid ${cssVar('border-strong')}`,
+              background: cssVar('surface-raised'),
+              color: copied ? '#4ade80' : cssVar('text'),
+              fontSize: 11,
+              fontWeight: 500,
+              cursor: entries.length === 0 ? 'default' : 'pointer',
+              opacity: entries.length === 0 ? 0.45 : 1,
+            }}
+          >
+            {copied ? <Check size={11} /> : <Copy size={11} />}
+            {copied ? 'Copied' : 'Copy'}
+          </button>
+          <button
+            type="button"
+            onClick={clear}
+            disabled={entries.length === 0}
+            title="Clear performance log"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              padding: '3px 7px',
+              borderRadius: 6,
+              border: `1px solid ${cssVar('border-strong')}`,
+              background: cssVar('surface-raised'),
+              color: cssVar('text-muted'),
+              fontSize: 11,
+              fontWeight: 500,
+              cursor: entries.length === 0 ? 'default' : 'pointer',
+              opacity: entries.length === 0 ? 0.45 : 1,
+            }}
+          >
+            <Trash2 size={11} />
+            Clear
+          </button>
+        </div>
+      </div>
+
+      <div
+        className="gcad-tool-hud-scroll"
+        onPointerDown={(e) => e.stopPropagation()}
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 3,
+          flex: 1,
+          minHeight: 0,
+          overflowY: 'auto',
+          paddingTop: 6,
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+          fontSize: 11,
+          userSelect: 'text',
+          WebkitUserSelect: 'text',
+          cursor: 'text',
+        }}
+      >
+        {entries.length === 0 ? (
+          <div style={{ color: cssVar('text-faint'), fontFamily: 'inherit', fontSize: 11, padding: '8px 2px' }}>
+            Drag a face, fillet, or edit the model to record timings.
+          </div>
+        ) : (
+          entries.map((entry) => {
+            const isKernel = entry.engine === 'kernel';
+            const msColor =
+              entry.ms >= 250
+                ? '#f87171'
+                : entry.ms >= 80
+                  ? '#fbbf24'
+                  : '#4ade80';
+            return (
+              <div
+                key={entry.id}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '3px 5px',
+                  borderRadius: 5,
+                  background: 'rgba(255, 255, 255, 0.03)',
+                  userSelect: 'text',
+                  WebkitUserSelect: 'text',
+                }}
+              >
+                <span
+                  style={{
+                    flexShrink: 0,
+                    fontSize: 9.5,
+                    fontWeight: 700,
+                    letterSpacing: '0.03em',
+                    padding: '1px 5px',
+                    borderRadius: 4,
+                    background: isKernel ? 'rgba(251, 191, 36, 0.16)' : 'rgba(56, 189, 248, 0.16)',
+                    color: isKernel ? '#fbbf24' : '#38bdf8',
+                  }}
+                >
+                  {isKernel ? 'KERNEL' : 'MESH'}
+                </span>
+                {' '}
+                <span
+                  title={entry.detail ? `${entry.op} — ${entry.detail}` : entry.op}
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    color: cssVar('text'),
+                    fontFamily: 'system-ui, -apple-system, sans-serif',
+                    fontSize: 11,
+                  }}
+                >
+                  {entry.op}
+                  {entry.detail ? (
+                    <span style={{ color: cssVar('text-muted'), marginLeft: 4, fontSize: 10 }}>
+                      {` ${entry.detail}`}
+                    </span>
+                  ) : null}
+                </span>
+                {' '}
+                <span
+                  style={{
+                    flexShrink: 0,
+                    fontWeight: 600,
+                    color: msColor,
+                    textAlign: 'right',
+                    minWidth: 50,
+                  }}
+                >
+                  {formatPerfMs(entry.ms)}
+                </span>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </ToolHudShell>
+  );
+};

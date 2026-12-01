@@ -1,0 +1,1024 @@
+/**
+ * Kernel Worker Client (Main Thread)
+ * Manages geometry worker lifecycle and triggers regenerations.
+ */
+import { create } from 'zustand';
+import { DocumentModel } from '../core/document/types';
+import { documentRecipeKey } from '../core/document/recipe';
+import { useDocumentStore } from '../core/commands/store';
+import { KernelExportOptions, RefinedRegionPatch, RegionRefinementTarget, TessellatedSolid } from './adapter';
+import type { RawBbox } from '../fusion/bodyMatch';
+import type { PrintMesh } from '../print/printMesh';
+import type {
+  WorkerExportImportedBodyRequest,
+  WorkerExportRequest,
+  WorkerPreviewFacePullRequest,
+  WorkerRegenResponse,
+  WorkerResponse,
+  WorkerTessellateDocRequest,
+} from './worker';
+import { previewImportFileViaPreviewWorker } from './previewClient';
+export type { TessellatedSolid };
+import { reresolveSelection } from '../session/selection';
+import { computeDocumentRecipeHash, saveCachedRegen } from '../session/meshCache';
+import { writeDocumentDisplayMesh } from '../core/io/displayMesh';
+import { compressSidecarBytes } from '../core/io/brepCheckpoint';
+import { writeDesignCheckpoint } from '../core/io/designLibrary';
+import { applyFilletPreviewResult, commitRegenState } from '../solid/filletPreview';
+import type { FilletEdgeRef } from '../solid/fillet';
+import { setAfterUserEdit, takeFailedCommit } from './failedEdit';
+import { WorkerPostQueue } from './workerQueue';
+import { usePerfLogStore } from '../session/perfLogStore';
+
+function describePreviewRegen(features: FeatureReport[]): string {
+  for (let i = features.length - 1; i >= 0; i--) {
+    const id = features[i]?.id ?? '';
+    if (id.includes('fillet')) return 'Fillet (preview)';
+    if (id.includes('chamfer')) return 'Chamfer (preview)';
+    if (id.includes('shell')) return 'Shell (preview)';
+    if (id.includes('hole')) return 'Hole (preview)';
+    if (id.includes('face_pull') || id.includes('pull')) return 'Face Pull (preview)';
+  }
+  return 'B-Rep (preview)';
+}
+
+type FeatureReport = WorkerRegenResponse['features'][number];
+
+let onSidecarsPersisted: ((designId: string) => void) | null = null;
+/** Registers a listener invoked after display mesh / B-Rep checkpoint sidecars persist to OPFS. */
+export function registerSidecarsPersistedHandler(handler: ((designId: string) => void) | null): void {
+  onSidecarsPersisted = handler;
+}
+
+export interface KernelClientState {
+  status: 'idle' | 'loading_worker' | 'loading_model' | 'ready' | 'regenerating' | 'error';
+  solids: TessellatedSolid[];
+  /** Last committed rebuild. Not written onto the document. */
+  features: FeatureReport[];
+  hydratedFromCache: boolean;
+  /** Recipe the solids belong to. Set for a display picture and for a finished rebuild. */
+  displayRecipeHash: string | null;
+  previewSolids: TessellatedSolid[] | null;
+  previewError: string | null;
+  previewBusy: boolean;
+  /** Enter has committed. The preview mesh stays until that rebuild's solids arrive. */
+  previewCommitHeld: boolean;
+  /** True while commitGate is probing an edit before applying it. */
+  commitProbing: boolean;
+  /** Shown after a failed edit is cancelled. Cleared by the next user edit, not by the rebuild that follows the undo. */
+  commitError: string | null;
+  lastSolveTimeMs: number;
+  memoryUsedMb: number;
+  errorMessage: string | null;
+  generation: number;
+  progress: number | null;
+  progressDetail: string | null;
+
+  initWorker: () => void;
+  hydrateCachedRegen: (solids: TessellatedSolid[], features: FeatureReport[]) => void;
+  /** Show a saved picture. Picking and editing stay off until a rebuild replaces it. */
+  showDisplayPicture: (solids: TessellatedSolid[], recipeHash: string) => void;
+  /** Clear stale solids immediately when switching to another design with no display picture. */
+  clearForDocumentSwitch: () => void;
+  regenerate: (doc: DocumentModel) => void;
+  /** Terminates any slow in-flight rebuild for `doc` and starts a fresh rebuild (e.g. after cloud checkpoint arrives). */
+  restartRegen: (doc: DocumentModel) => void;
+  cancelRegen: () => void;
+  regeneratePreview: (doc: DocumentModel) => void;
+  previewFacePull: (
+    doc: DocumentModel,
+    bodyId: string,
+    faceName: string,
+    distance: number,
+    at?: [number, number, number],
+    operation?: 'join' | 'cut' | 'new',
+  ) => void;
+  clearPreview: () => void;
+  holdPreview: () => void;
+  /** Drop the preview and remember why the edit was cancelled. The document is left unchanged. */
+  failCommit: (message: string) => void;
+}
+
+let workerInstance: Worker | null = null;
+const workerQueue = new WorkerPostQueue();
+let currentGeneration = 0;
+let currentPreviewGeneration = 0;
+let previewWorkerBusy = false;
+let pendingPreviewDoc: DocumentModel | null = null;
+let pendingPreviewGen = 0;
+let pendingFacePullReq: Omit<WorkerPreviewFacePullRequest, 'type'> | null = null;
+let minAcceptedFacePullGen = 0;
+let lastDisplayedFacePullGen = 0;
+let hasLoadedOnce = false;
+let inFlightRegenActive = false;
+let inFlightRegenDocId: string | null = null;
+let inFlightRegenFeatureCount = 0;
+let inFlightRegenStartedAt = 0;
+let pendingResolvedSyncRecipeKey: string | null = null;
+
+export function consumeResolvedSyncRecipe(recipeKey: string): boolean {
+  if (pendingResolvedSyncRecipeKey !== null && pendingResolvedSyncRecipeKey === recipeKey) {
+    pendingResolvedSyncRecipeKey = null;
+    return true;
+  }
+  return false;
+}
+const regenDocsByGen = new Map<number, DocumentModel>();
+const regenPreviewGenAtDispatch = new Map<number, number>();
+
+function terminateActiveWorker(): void {
+  currentGeneration++;
+  inFlightRegenActive = false;
+  regenDocsByGen.clear();
+  regenPreviewGenAtDispatch.clear();
+  previewWorkerBusy = false;
+  pendingPreviewDoc = null;
+  pendingPreviewGen = 0;
+  pendingFacePullReq = null;
+  minAcceptedFacePullGen = currentPreviewGeneration;
+  lastDisplayedFacePullGen = currentPreviewGeneration;
+  workerQueue.reset();
+  if (workerInstance) {
+    workerInstance.terminate();
+    workerInstance = null;
+  }
+}
+
+function postToWorker(message: unknown, replaceNonPreviewRegen = false): void {
+  if (!workerInstance) {
+    useKernelStore.getState().initWorker();
+  }
+  workerQueue.post(workerInstance, message, replaceNonPreviewRegen ? 'regen' : undefined);
+}
+let nextExportRequestId = 1;
+const pendingExports = new Map<
+  number,
+  { resolve: (data: Uint8Array | string) => void; reject: (err: Error) => void }
+>();
+let nextProbeRequestId = 1;
+const pendingProbes = new Map<
+  number,
+  { resolve: (result: { features: FeatureReport[]; error?: string }) => void; reject: (err: Error) => void }
+>();
+let nextPrintRequestId = 1;
+const pendingPrintMeshes = new Map<
+  number,
+  { resolve: (meshes: PrintMesh[]) => void; reject: (err: Error) => void }
+>();
+const pendingImportPreviews = new Map<
+  number,
+  { resolve: (solids: TessellatedSolid[]) => void; reject: (err: Error) => void }
+>();
+let nextTessellateDocRequestId = 1;
+const pendingTessellateDocs = new Map<
+  number,
+  { resolve: (solids: TessellatedSolid[]) => void; reject: (err: Error) => void }
+>();
+let nextRefineRegionRequestId = 1;
+const pendingRefineRegions = new Map<
+  number,
+  { resolve: (patches: RefinedRegionPatch[]) => void; reject: (err: Error) => void }
+>();
+let nextMaxFilletRequestId = 1;
+const pendingMaxFillets = new Map<
+  number,
+  { resolve: (result: { maxRadiusMm: number; error?: string }) => void; reject: (err: Error) => void }
+>();
+
+/**
+ * Compile and tessellate a standalone DocumentModel in the worker without altering
+ * the active document or viewport state (used by the Comparator window).
+ */
+export async function tessellateDocumentSolids(doc: DocumentModel): Promise<TessellatedSolid[]> {
+  if (!workerInstance) {
+    useKernelStore.getState().initWorker();
+  }
+  if (!workerInstance) {
+    throw new Error('Geometry worker is unavailable.');
+  }
+  const requestId = nextTessellateDocRequestId++;
+  return new Promise<TessellatedSolid[]>((resolve, reject) => {
+    pendingTessellateDocs.set(requestId, { resolve, reject });
+    const req: WorkerTessellateDocRequest = {
+      type: 'TESSELLATE_DOCUMENT',
+      requestId,
+      document: doc,
+    };
+    postToWorker(req);
+  });
+}
+
+/**
+ * Parse & tessellate a standalone CAD file (STEP/IGES/BREP/SMB/USD) in the dedicated
+ * preview worker without blocking the main CAD workspace worker or timing out on large assemblies.
+ */
+export async function previewImportFile(
+  filename: string,
+  dataBase64: string,
+): Promise<TessellatedSolid[]> {
+  return previewImportFileViaPreviewWorker(filename, dataBase64);
+}
+
+/**
+ * Export one or more bodies from an already-parsed STEP/CAD file (reusing cached B-rep handles).
+ */
+export async function exportImportedBodyFile(
+  stepFilename: string,
+  dataBase64: string,
+  bodyIndices: number | number[],
+  outFilename: string,
+  options?: KernelExportOptions,
+  targetBboxes?: (RawBbox | null)[],
+): Promise<Uint8Array | string> {
+  if (!workerInstance) {
+    useKernelStore.getState().initWorker();
+  }
+  if (!workerInstance) {
+    throw new Error('Geometry worker is unavailable.');
+  }
+  const normalized = Array.isArray(bodyIndices) ? bodyIndices : [bodyIndices];
+  const requestId = nextExportRequestId++;
+  return new Promise<Uint8Array | string>((resolve, reject) => {
+    pendingExports.set(requestId, { resolve, reject });
+    const req: WorkerExportImportedBodyRequest = {
+      type: 'EXPORT_IMPORTED_BODY',
+      requestId,
+      stepFilename,
+      dataBase64,
+      bodyIndices: normalized,
+      ...(targetBboxes ? { targetBboxes } : {}),
+      outFilename,
+      options,
+    };
+    postToWorker(req);
+  });
+}
+
+/**
+ * Tessellate chosen bodies at print quality in the worker. The design is only
+ * read: the meshes feed the print plate preview and its STL/3MF export.
+ */
+export function requestPrintMeshes(
+  doc: DocumentModel,
+  bodyIds: string[],
+  quality: { angle: number; tolerance: number | null },
+): Promise<PrintMesh[]> {
+  if (!workerInstance) {
+    useKernelStore.getState().initWorker();
+  }
+  if (!workerInstance) {
+    return Promise.reject(new Error('Geometry worker is unavailable.'));
+  }
+  const requestId = nextPrintRequestId++;
+  return new Promise<PrintMesh[]>((resolve, reject) => {
+    pendingPrintMeshes.set(requestId, { resolve, reject });
+    postToWorker({
+      type: 'PRINT_MESHES',
+      requestId,
+      document: doc,
+      bodyIds,
+      angle: quality.angle,
+      tolerance: quality.tolerance,
+    });
+  });
+}
+
+export async function exportDocumentFile(
+  doc: DocumentModel,
+  filename: string,
+  options?: KernelExportOptions,
+  bodyIds?: string[],
+): Promise<Uint8Array | string> {
+  if (!workerInstance) {
+    useKernelStore.getState().initWorker();
+  }
+  if (!workerInstance) {
+    throw new Error('Geometry worker is unavailable.');
+  }
+  const requestId = nextExportRequestId++;
+  return new Promise<Uint8Array | string>((resolve, reject) => {
+    pendingExports.set(requestId, { resolve, reject });
+    const req: WorkerExportRequest = {
+      type: 'EXPORT_FILE',
+      requestId,
+      document: doc,
+      filename,
+      options,
+      ...(bodyIds && bodyIds.length > 0 ? { bodyIds } : {}),
+    };
+    postToWorker(req);
+  });
+}
+
+export const useKernelStore = create<KernelClientState>((set, get) => ({
+  status: 'idle',
+  solids: [],
+  features: [],
+  hydratedFromCache: false,
+  displayRecipeHash: null,
+  previewSolids: null,
+  previewError: null,
+  previewBusy: false,
+  previewCommitHeld: false,
+  commitProbing: false,
+  commitError: null,
+  lastSolveTimeMs: 0,
+  memoryUsedMb: 0,
+  errorMessage: null,
+  generation: 0,
+  progress: null,
+  progressDetail: null,
+
+  hydrateCachedRegen: (solids: TessellatedSolid[], features: FeatureReport[]) => {
+    reresolveSelection(solids);
+    set({
+      solids,
+      features,
+      hydratedFromCache: true,
+      displayRecipeHash: null,
+    });
+  },
+
+  showDisplayPicture: (solids: TessellatedSolid[], recipeHash: string) => {
+    set({
+      solids,
+      features: [],
+      hydratedFromCache: true,
+      displayRecipeHash: recipeHash,
+      previewSolids: null,
+      previewError: null,
+      previewCommitHeld: false,
+      status: 'loading_model',
+      errorMessage: null,
+      progress: 0.05,
+      progressDetail: null,
+    });
+  },
+
+  clearForDocumentSwitch: () => {
+    set({
+      solids: [],
+      features: [],
+      hydratedFromCache: false,
+      displayRecipeHash: null,
+      previewSolids: null,
+      previewError: null,
+      previewCommitHeld: false,
+      status: 'loading_model',
+      errorMessage: null,
+      progress: 0.08,
+      progressDetail: null,
+    });
+  },
+
+  initWorker: () => {
+    if (typeof Worker === 'undefined') return;
+    if (workerInstance) return;
+
+    set({ status: 'loading_worker', progress: 0.05, progressDetail: null });
+
+    workerQueue.reset();
+    workerInstance = new Worker(new URL('./worker.ts', import.meta.url), {
+      type: 'module',
+    });
+
+    workerInstance.onmessage = (e: MessageEvent<WorkerResponse>) => {
+      const data = e.data;
+      if (data.type === 'WORKER_READY') {
+        workerQueue.markReady(workerInstance);
+        return;
+      }
+      if (data.type === 'EXPORT_RESULT') {
+        const pending = pendingExports.get(data.requestId);
+        if (!pending) return;
+        pendingExports.delete(data.requestId);
+        if (data.error) pending.reject(new Error(data.error));
+        else pending.resolve(data.data ?? new Uint8Array());
+        return;
+      }
+      if (data.type === 'PRINT_MESHES_RESULT') {
+        const pending = pendingPrintMeshes.get(data.requestId);
+        if (!pending) return;
+        pendingPrintMeshes.delete(data.requestId);
+        if (data.error) pending.reject(new Error(data.error));
+        else pending.resolve(data.meshes ?? []);
+        return;
+      }
+      if (data.type === 'PREVIEW_IMPORT_RESULT') {
+        const pending = pendingImportPreviews.get(data.requestId);
+        if (!pending) return;
+        pendingImportPreviews.delete(data.requestId);
+        if (data.error) pending.reject(new Error(data.error));
+        else pending.resolve(data.solids ?? []);
+        return;
+      }
+      if (data.type === 'TESSELLATE_DOC_RESULT') {
+        const pending = pendingTessellateDocs.get(data.requestId);
+        if (!pending) return;
+        pendingTessellateDocs.delete(data.requestId);
+        if (data.error) pending.reject(new Error(data.error));
+        else pending.resolve(data.solids ?? []);
+        return;
+      }
+      if (data.type === 'REFINE_REGION_RESULT') {
+        const pending = pendingRefineRegions.get(data.requestId);
+        if (!pending) return;
+        pendingRefineRegions.delete(data.requestId);
+        if (data.error || data.generation !== currentGeneration) pending.resolve([]);
+        else pending.resolve(data.patches ?? []);
+        return;
+      }
+      if (data.type === 'PROBE_RESULT') {
+        const pending = pendingProbes.get(data.requestId);
+        if (!pending) return;
+        pendingProbes.delete(data.requestId);
+        pending.resolve({ features: data.features ?? [], error: data.error });
+        return;
+      }
+      if (data.type === 'MAX_FILLET_RESULT') {
+        const pending = pendingMaxFillets.get(data.requestId);
+        if (!pending) return;
+        pendingMaxFillets.delete(data.requestId);
+        pending.resolve({ maxRadiusMm: data.maxRadiusMm, ...(data.error ? { error: data.error } : {}) });
+        return;
+      }
+      if (data.type === 'REGEN_PROGRESS') {
+        if (!data.preview && data.generation === currentGeneration) {
+          set({ progress: data.progress, progressDetail: data.detail ?? null });
+        }
+        return;
+      }
+      if (data.type === 'PREVIEW_FACE_PULL_RESULT') {
+        previewWorkerBusy = false;
+
+        // Dispatch the newest queued face-pull sample (latest-wins) or a queued doc preview.
+        if (pendingFacePullReq && workerInstance) {
+          const nextReq = pendingFacePullReq;
+          pendingFacePullReq = null;
+          previewWorkerBusy = true;
+          postToWorker({
+            type: 'PREVIEW_FACE_PULL',
+            ...nextReq,
+          } satisfies WorkerPreviewFacePullRequest);
+        } else if (pendingPreviewDoc && workerInstance && pendingPreviewGen === currentPreviewGeneration) {
+          const nextDoc = pendingPreviewDoc;
+          const nextGen = pendingPreviewGen;
+          pendingPreviewDoc = null;
+          pendingPreviewGen = 0;
+          previewWorkerBusy = true;
+          postToWorker({
+            type: 'REGEN_DOCUMENT',
+            document: nextDoc,
+            generation: nextGen,
+            preview: true,
+          });
+        }
+
+        // Drop results from a cancelled/committed session or older than what's already on screen.
+        if (data.generation <= minAcceptedFacePullGen || data.generation <= lastDisplayedFacePullGen) {
+          if (!previewWorkerBusy && get().previewBusy) set({ previewBusy: false });
+          return;
+        }
+        lastDisplayedFacePullGen = data.generation;
+
+        if (data.error || !data.solid) {
+          usePerfLogStore.getState().record('kernel', 'Face Pull (preview)', data.solveTimeMs, 'failed');
+          set({
+            previewError: data.error ?? 'Face pull preview failed.',
+            previewBusy: previewWorkerBusy,
+          });
+          return;
+        }
+        usePerfLogStore.getState().record('kernel', 'Face Pull (preview)', data.solveTimeMs, data.operation);
+        const baseSolids = get().solids;
+        const merged =
+          data.operation === 'new'
+            ? [...baseSolids, data.solid]
+            : baseSolids.some((s) => s.bodyId === data.bodyId)
+              ? baseSolids.map((s) => (s.bodyId === data.bodyId ? data.solid! : s))
+              : [data.solid];
+        set({
+          previewSolids: merged,
+          previewError: null,
+          previewBusy: previewWorkerBusy,
+        });
+        return;
+      }
+      if (data.type === 'REGEN_RESULT') {
+        if (data.preview) {
+          previewWorkerBusy = false;
+
+          // Only the latest drag sample is worth computing. A stale solid is not drawn.
+          if (pendingPreviewDoc && workerInstance && pendingPreviewGen === currentPreviewGeneration) {
+            const nextDoc = pendingPreviewDoc;
+            const nextGen = pendingPreviewGen;
+            pendingPreviewDoc = null;
+            pendingPreviewGen = 0;
+            previewWorkerBusy = true;
+            postToWorker({
+              type: 'REGEN_DOCUMENT',
+              document: nextDoc,
+              generation: nextGen,
+              preview: true,
+            });
+          } else {
+            pendingPreviewDoc = null;
+            pendingPreviewGen = 0;
+          }
+
+          if (data.generation <= minAcceptedFacePullGen || data.generation <= lastDisplayedFacePullGen) {
+            if (!previewWorkerBusy && get().previewBusy) set({ previewBusy: false });
+            return;
+          }
+          lastDisplayedFacePullGen = data.generation;
+          const next = applyFilletPreviewResult(data.features ?? [], data.solids, data.error);
+          usePerfLogStore
+            .getState()
+            .record('kernel', describePreviewRegen(data.features ?? []), data.solveTimeMs, next.error ? 'failed' : undefined);
+          const keptSolids =
+            next.error && (!next.solids || next.solids.length === 0) && get().previewSolids?.length
+              ? get().previewSolids
+              : next.solids;
+          set({ previewSolids: keptSolids, previewError: next.error, previewBusy: previewWorkerBusy });
+          return;
+        }
+
+        const docForGen = regenDocsByGen.get(data.generation);
+        const previewGenAtDispatch = regenPreviewGenAtDispatch.get(data.generation) ?? currentPreviewGeneration;
+        regenDocsByGen.delete(data.generation);
+        regenPreviewGenAtDispatch.delete(data.generation);
+        if (data.generation !== currentGeneration) {
+          // Discard stale generation
+          return;
+        }
+        inFlightRegenActive = false;
+
+        hasLoadedOnce = true;
+        const reports = data.features ?? [];
+        const revert = takeFailedCommit(useDocumentStore.getState().undoStack.length, reports, data.error);
+        if (revert) {
+          currentPreviewGeneration++;
+          pendingPreviewDoc = null;
+          pendingPreviewGen = 0;
+          set({
+            status: 'error',
+            previewSolids: null,
+            previewError: null,
+            previewCommitHeld: false,
+            commitError: revert,
+            errorMessage: data.error ?? revert,
+            lastSolveTimeMs: data.solveTimeMs,
+            hydratedFromCache: get().hydratedFromCache,
+            progress: null,
+            progressDetail: null,
+          });
+          useDocumentStore.getState().undo();
+          return;
+        }
+        if (data.error) {
+          usePerfLogStore.getState().record('kernel', 'Full Regen', data.solveTimeMs, 'failed');
+          set({
+            status: 'error',
+            features: reports,
+            hydratedFromCache: get().hydratedFromCache,
+            errorMessage: data.error,
+            lastSolveTimeMs: data.solveTimeMs,
+            progress: null,
+            progressDetail: null,
+          });
+        } else {
+          usePerfLogStore
+            .getState()
+            .record(
+              'kernel',
+              data.reusedCachedSolids ? 'Regen (cache hit)' : 'Full Regen',
+              data.solveTimeMs,
+              `${reports.length} feat`,
+            );
+          const incomingSolids =
+            data.reusedCachedSolids && get().solids.length > 0 ? get().solids : data.solids;
+          // Only keep previewSolids if a NEW preview was started AFTER this committed regen began.
+          // Never let an old preview block Undo/Redo or any committed rebuild from refreshing the viewport.
+          const keepNewerPreview =
+            !get().previewCommitHeld && currentPreviewGeneration > previewGenAtDispatch;
+          const handed = commitRegenState(incomingSolids, get().previewSolids, keepNewerPreview);
+          reresolveSelection(handed.solids);
+          let activeDoc = docForGen;
+          if (data.resolvedSketches && Object.keys(data.resolvedSketches).length > 0) {
+            const synced = useDocumentStore.getState().syncResolvedSketches(data.resolvedSketches);
+            if (synced) {
+              activeDoc = synced;
+              // Record the post-sync recipe so App's effect does not re-trigger another full rebuild loop.
+              pendingResolvedSyncRecipeKey = documentRecipeKey(synced);
+            }
+          }
+          const recipeHash = activeDoc ? computeDocumentRecipeHash(activeDoc) : null;
+          set({
+            status: 'ready',
+            solids: handed.solids,
+            features: reports,
+            hydratedFromCache: false,
+            displayRecipeHash: recipeHash,
+            previewSolids: handed.previewSolids,
+            previewError: handed.previewSolids ? get().previewError : null,
+            previewCommitHeld: false,
+            lastSolveTimeMs: data.solveTimeMs,
+            memoryUsedMb: data.memoryUsedMb,
+            errorMessage: null,
+            progress: null,
+            progressDetail: null,
+          });
+          if (activeDoc && recipeHash && !data.reusedCachedSolids) {
+            void saveCachedRegen(recipeHash, handed.solids, reports);
+            const docId = activeDoc.id;
+            const persistTasks: Promise<unknown>[] = [
+              writeDocumentDisplayMesh(activeDoc, handed.solids).catch(() => undefined),
+            ];
+            if (docId && data.checkpointBytes && data.checkpointBytes.byteLength > 0) {
+              const rawCkpt = data.checkpointBytes;
+              persistTasks.push(
+                compressSidecarBytes(rawCkpt)
+                  .then((gz) => writeDesignCheckpoint(docId, gz))
+                  .catch(() => undefined),
+              );
+            }
+            if (docId) {
+              void Promise.allSettled(persistTasks).then(() => {
+                onSidecarsPersisted?.(docId);
+              });
+            }
+          }
+          if (typeof window !== 'undefined' && handed.solids.length > 0) {
+            window.dispatchEvent(new CustomEvent('gcad:model-ready'));
+          }
+        }
+      }
+    };
+
+    const rejectAllPending = (reason: string) => {
+      const err = new Error(reason);
+      for (const [, p] of pendingExports) p.reject(err);
+      pendingExports.clear();
+      for (const [, p] of pendingProbes) p.reject(err);
+      pendingProbes.clear();
+      for (const [, p] of pendingPrintMeshes) p.reject(err);
+      pendingPrintMeshes.clear();
+      for (const [, p] of pendingImportPreviews) p.reject(err);
+      pendingImportPreviews.clear();
+      for (const [, p] of pendingTessellateDocs) p.reject(err);
+      pendingTessellateDocs.clear();
+      for (const [, p] of pendingRefineRegions) p.resolve([]);
+      pendingRefineRegions.clear();
+    };
+
+    workerInstance.onerror = (err) => {
+      const msg = err.message || 'Worker encountered an unexpected error';
+      inFlightRegenActive = false;
+      workerQueue.reset();
+      rejectAllPending(msg);
+      workerInstance?.terminate();
+      workerInstance = null;
+      set({
+        status: 'error',
+        errorMessage: msg,
+        progress: null,
+        progressDetail: null,
+      });
+    };
+
+    workerInstance.onmessageerror = () => {
+      const msg = 'Worker message deserialization failed.';
+      inFlightRegenActive = false;
+      rejectAllPending(msg);
+    };
+  },
+
+  cancelRegen: () => {
+    const docState = useDocumentStore.getState();
+    const lastUndo = docState.undoStack[docState.undoStack.length - 1];
+    const hasPendingImportStep = Boolean(
+      docState.canUndo &&
+        (lastUndo?.journalEntry?.commands?.some((c) => c.type === 'solid.import') ||
+          lastUndo?.label?.startsWith('Import ')),
+    );
+    terminateActiveWorker();
+    if (hasPendingImportStep) {
+      // Revert an accidental/hung STEP insert cleanly back to the prior document state.
+      set({
+        status: 'ready',
+        progress: null,
+        progressDetail: null,
+        errorMessage: 'Import stopped and reverted to your previous model.',
+      });
+      docState.undo();
+      return;
+    }
+    set({
+      status: 'ready',
+      progress: null,
+      progressDetail: null,
+      errorMessage: 'Rebuild stopped — you can delete or suppress slow features in the timeline.',
+    });
+  },
+
+  regenerate: (doc: DocumentModel) => {
+    const hash = computeDocumentRecipeHash(doc);
+    if (get().hydratedFromCache && get().displayRecipeHash !== hash) {
+      set({
+        solids: [],
+        features: [],
+        hydratedFromCache: false,
+        displayRecipeHash: null,
+      });
+    }
+    // If the single WASM worker has been busy > 1.2s on another document OR the user just deleted/undid
+    // features to rescue a slow/bricked import, terminate the wedged worker so the new rebuild runs immediately.
+    if (
+      workerInstance &&
+      inFlightRegenActive &&
+      Date.now() - inFlightRegenStartedAt > 1200 &&
+      (inFlightRegenDocId !== doc.id ||
+        doc.features.length < inFlightRegenFeatureCount ||
+        doc.rollbackIndex !== null)
+    ) {
+      terminateActiveWorker();
+    }
+    if (!workerInstance) {
+      get().initWorker();
+    }
+    if (!workerInstance) return;
+
+    currentGeneration++;
+    const gen = currentGeneration;
+    regenDocsByGen.set(gen, doc);
+    if (!get().previewCommitHeld) {
+      currentPreviewGeneration++;
+      pendingPreviewDoc = null;
+      pendingPreviewGen = 0;
+      pendingFacePullReq = null;
+      minAcceptedFacePullGen = currentPreviewGeneration;
+      lastDisplayedFacePullGen = currentPreviewGeneration;
+    }
+    regenPreviewGenAtDispatch.set(gen, currentPreviewGeneration);
+    inFlightRegenActive = true;
+    inFlightRegenDocId = doc.id;
+    inFlightRegenFeatureCount = doc.features.length;
+    inFlightRegenStartedAt = Date.now();
+
+    set({
+      status: hasLoadedOnce ? 'regenerating' : 'loading_model',
+      generation: gen,
+      progress: hasLoadedOnce ? 0.1 : 0.12,
+      progressDetail: null,
+      ...(!get().previewCommitHeld
+        ? { previewSolids: null, previewError: null, previewBusy: false }
+        : {}),
+    });
+
+    const stateBefore = get();
+    const canReuseHydratedSolids =
+      stateBefore.hydratedFromCache &&
+      stateBefore.displayRecipeHash === hash &&
+      stateBefore.solids.length > 0 &&
+      stateBefore.solids.every(
+        (s) => Boolean(s.nameTable) && s.faces.length > 0 && s.faces.every((f) => Boolean(f.signature)),
+      );
+
+    postToWorker(
+      {
+        type: 'REGEN_DOCUMENT',
+        document: doc,
+        generation: gen,
+        ...(canReuseHydratedSolids ? { skipTessellateIfCacheHit: true } : {}),
+      },
+      true,
+    );
+  },
+
+  restartRegen: (doc: DocumentModel) => {
+    if (inFlightRegenActive && inFlightRegenDocId === doc.id && workerInstance) {
+      terminateActiveWorker();
+    }
+    get().regenerate(doc);
+  },
+
+  regeneratePreview: (doc: DocumentModel) => {
+    if (typeof Worker === 'undefined') return;
+    if (!workerInstance) {
+      get().initWorker();
+    }
+    if (!workerInstance) return;
+
+    currentPreviewGeneration++;
+    const gen = currentPreviewGeneration;
+    pendingFacePullReq = null;
+    if (get().previewCommitHeld) set({ previewCommitHeld: false });
+
+    if (previewWorkerBusy) {
+      pendingPreviewDoc = doc;
+      pendingPreviewGen = gen;
+      if (!get().previewBusy) set({ previewBusy: true });
+      return;
+    }
+
+    previewWorkerBusy = true;
+    set({ previewBusy: true });
+    postToWorker({
+      type: 'REGEN_DOCUMENT',
+      document: doc,
+      generation: gen,
+      preview: true,
+    });
+  },
+
+  previewFacePull: (
+    doc: DocumentModel,
+    bodyId: string,
+    faceName: string,
+    distance: number,
+    at?: [number, number, number],
+    operation: 'join' | 'cut' | 'new' = 'join',
+  ) => {
+    if (typeof Worker === 'undefined') return;
+    if (!workerInstance) {
+      get().initWorker();
+    }
+    if (!workerInstance) return;
+
+    currentPreviewGeneration++;
+    const gen = currentPreviewGeneration;
+    pendingPreviewDoc = null;
+    pendingPreviewGen = 0;
+    if (get().previewCommitHeld) set({ previewCommitHeld: false });
+
+    const req: Omit<WorkerPreviewFacePullRequest, 'type'> = {
+      generation: gen,
+      document: doc,
+      bodyId,
+      faceName,
+      distance,
+      ...(at ? { at } : {}),
+      operation,
+    };
+
+    if (previewWorkerBusy) {
+      pendingFacePullReq = req;
+      if (!get().previewBusy) set({ previewBusy: true });
+      return;
+    }
+
+    previewWorkerBusy = true;
+    set({ previewBusy: true });
+    postToWorker({
+      type: 'PREVIEW_FACE_PULL',
+      ...req,
+    } satisfies WorkerPreviewFacePullRequest);
+  },
+
+  clearPreview: () => {
+    currentPreviewGeneration++;
+    pendingPreviewDoc = null;
+    pendingPreviewGen = 0;
+    pendingFacePullReq = null;
+    minAcceptedFacePullGen = currentPreviewGeneration;
+    lastDisplayedFacePullGen = currentPreviewGeneration;
+    set({ previewSolids: null, previewError: null, previewBusy: false, previewCommitHeld: false });
+  },
+
+  holdPreview: () => {
+    currentPreviewGeneration++;
+    pendingPreviewDoc = null;
+    pendingPreviewGen = 0;
+    pendingFacePullReq = null;
+    minAcceptedFacePullGen = currentPreviewGeneration;
+    lastDisplayedFacePullGen = currentPreviewGeneration;
+    set({ previewBusy: false, previewCommitHeld: true });
+  },
+
+  failCommit: (message: string) => {
+    currentPreviewGeneration++;
+    pendingPreviewDoc = null;
+    pendingPreviewGen = 0;
+    pendingFacePullReq = null;
+    minAcceptedFacePullGen = currentPreviewGeneration;
+    lastDisplayedFacePullGen = currentPreviewGeneration;
+    set({
+      previewSolids: null,
+      previewError: null,
+      previewBusy: false,
+      previewCommitHeld: false,
+      commitError: message,
+    });
+  },
+}));
+
+setAfterUserEdit(() => {
+  useKernelStore.setState({ commitError: null });
+});
+
+/** False while the viewport is showing a saved picture instead of a rebuilt solid. */
+export function kernelAcceptsModelEdits(): boolean {
+  return !useKernelStore.getState().hydratedFromCache;
+}
+
+/**
+ * Wraps a Three.js object's `raycast` method so picking is suppressed while
+ * the viewport is showing a cached display picture, and resumes automatically
+ * the moment the kernel finishes rebuilding — even when `solids` reuses the
+ * cached mesh array without triggering a React geometry rebuild.
+ */
+export function guardModelRaycast<
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  T extends { raycast: (...args: any[]) => any },
+>(obj: T): T {
+  const originalRaycast = obj.raycast;
+  obj.raycast = function (this: T, ...args: Parameters<T['raycast']>): ReturnType<T['raycast']> {
+    if (!kernelAcceptsModelEdits()) return undefined as ReturnType<T['raycast']>;
+    return originalRaycast.apply(this, args);
+  };
+  return obj;
+}
+
+export function kernelCanProbe(): boolean {
+  if (!workerInstance && typeof Worker !== 'undefined') {
+    useKernelStore.getState().initWorker();
+  }
+  return workerInstance !== null;
+}
+
+/** Feature reports for a document that has not been committed. Does not change the model on screen. */
+export function probeFeatureReports(
+  doc: DocumentModel,
+): Promise<{ features: FeatureReport[]; error?: string }> {
+  if (!workerInstance) {
+    return Promise.reject(new Error('Geometry worker is unavailable.'));
+  }
+  const requestId = nextProbeRequestId++;
+  const startedAt = performance.now();
+  return new Promise((resolve, reject) => {
+    pendingProbes.set(requestId, {
+      resolve: (res) => {
+        const elapsed = performance.now() - startedAt;
+        if (elapsed >= 30) {
+          usePerfLogStore.getState().record('kernel', 'Commit Probe', elapsed, `${doc.features.length} feat`);
+        }
+        resolve(res);
+      },
+      reject,
+    });
+    postToWorker({
+      type: 'PROBE_DOCUMENT',
+      requestId,
+      document: doc,
+    });
+  });
+}
+
+/** Re-tessellate visible zoomed-in faces & edges off the main thread when the user zooms in close. */
+export function refineViewportRegion(
+  doc: DocumentModel,
+  generation: number,
+  targets: RegionRefinementTarget[],
+  tolerance: number,
+  angleDeg: number,
+): Promise<RefinedRegionPatch[]> {
+  if (!workerInstance || targets.length === 0 || generation !== currentGeneration) {
+    return Promise.resolve([]);
+  }
+  const requestId = nextRefineRegionRequestId++;
+  return new Promise((resolve, reject) => {
+    pendingRefineRegions.set(requestId, { resolve, reject });
+    postToWorker({
+      type: 'REFINE_REGION',
+      requestId,
+      generation,
+      document: doc,
+      targets,
+      tolerance,
+      angleDeg,
+    });
+  });
+}
+
+/** Find the largest solvable fillet radius for the given edges in the worker without tessellating. */
+export function findMaxFilletRadius(
+  doc: DocumentModel,
+  edges: FilletEdgeRef[],
+): Promise<{ maxRadiusMm: number; error?: string }> {
+  if (!workerInstance && typeof Worker !== 'undefined') {
+    useKernelStore.getState().initWorker();
+  }
+  if (!workerInstance || edges.length === 0) {
+    return Promise.resolve({ maxRadiusMm: 0 });
+  }
+  const requestId = nextMaxFilletRequestId++;
+  return new Promise((resolve, reject) => {
+    pendingMaxFillets.set(requestId, { resolve, reject });
+    postToWorker({
+      type: 'FIND_MAX_FILLET',
+      requestId,
+      document: doc,
+      edges,
+    });
+  });
+}

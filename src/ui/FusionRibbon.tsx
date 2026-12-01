@@ -1,0 +1,1533 @@
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import {
+  Check,
+  Database,
+  Download,
+  Eye,
+  FilePlus2,
+  FolderUp,
+  GripVertical,
+  Layers,
+  Pin,
+  Printer,
+  RotateCcw,
+  Save,
+  Trash2,
+  Upload,
+  Variable,
+} from 'lucide-react';
+import { useAssetStore } from '../session/assetStore';
+import { exportGcadFile, newGcadDocument } from '../core/io/fileActions';
+import { useFusionImportStore } from '../fusion/importSession';
+import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
+import { sketchSections, type SketchToolDef } from '../sketch/registry';
+import { useSketchStore } from '../sketch/store';
+import { useToolCoordinator } from '../session/toolCoordinator';
+import { usePrintStore } from '../print/printStore';
+import { useVariablesWindow } from './variablesStore';
+import { MenuItem, menuDividerStyle, menuItemStyle, menuPanelStyle } from './Menu';
+import { useSettingsStore } from './settingsStore';
+import { cssVar } from './theme';
+import {
+  avoidDesignBarTopOverlap,
+  TIMELINE_HEIGHT_PX,
+  publishToolbarBottom,
+  useChromeInsets,
+  useDesignBarBounds,
+} from './chromeLayout';
+import { useToolbarStore } from './toolbarStore';
+
+type RibbonTab = 'solid' | 'sketch';
+
+interface RibbonPos {
+  dock: 'top' | 'bottom' | 'float';
+  x: number;
+  y: number;
+  centered: boolean;
+  /** Optional user-resized width in pixels; null auto-fits content. */
+  width: number | null;
+}
+
+interface RibbonGroupDef {
+  id: string;
+  title: string;
+  color: string;
+  pinned: SketchToolDef[];
+  all: SketchToolDef[];
+}
+
+interface OpenDropdownState {
+  groupId: string;
+  anchor: { left: number; top: number; bottom: number };
+}
+
+interface ContextMenuState {
+  x: number;
+  y: number;
+  items: { label: string; icon?: ReactNode; danger?: boolean; onClick: () => void }[];
+}
+
+type RibbonDragSource =
+  | { kind: 'pinned'; groupId: string; index: number; tool: SketchToolDef; color: string }
+  | { kind: 'catalog'; groupId: string; tool: SketchToolDef; color: string };
+
+interface RibbonItemDrag {
+  source: RibbonDragSource;
+  x: number;
+  y: number;
+  dropTarget: { groupId: string; index: number } | null;
+  dropReady: boolean;
+}
+
+const RIBBON_POS_KEY = 'gcad:fusionRibbonPos:v2';
+const RIBBON_PINNED_KEY = 'gcad:fusionRibbonPinned:v1';
+
+const SOLID_CREATE_PRIMARY = ['extrude', 'revolve', 'loft', 'hole'];
+const SOLID_CREATE_ALL = new Set(['extrude', 'revolve', 'loft', 'hole', 'mirror', 'mirror3d', 'patternRect3d', 'patternCirc3d', 'text']);
+const SOLID_MODIFY_PRIMARY = ['fillet', 'chamfer', 'shell', 'combine'];
+
+const SKETCH_CREATE_PRIMARY = ['line', 'rectangle', 'circle', 'arc', 'mirror', 'dimension.distance'];
+const SKETCH_CREATE_ALL = new Set(['line', 'rectangle', 'circle', 'arc', 'spline', 'polygon', 'ellipse', 'text', 'mirror']);
+const SKETCH_MODIFY_PRIMARY = ['sketchFillet', 'trim', 'offset'];
+const SKETCH_MODIFY_ALL = new Set(['sketchFillet', 'chamfer', 'trim', 'extend', 'offset', 'mirror', 'sketchMove', 'patternRect', 'patternCirc']);
+
+const CONSTRAINT_PRIMARY = [
+  'constraint.coincident',
+  'constraint.horizontal',
+  'constraint.vertical',
+  'constraint.tangent',
+];
+
+const INSPECT_IDS = new Set(['measure', 'sectionAnalysis', 'comparator']);
+
+function shortLabel(label: string): string {
+  const map: Record<string, string> = {
+    'Section Analysis': 'Section',
+    'Construction Plane': 'Plane',
+    'Offset Plane': 'Offset',
+    'Plane at Angle': 'Angle',
+    'Midplane': 'Midplane',
+    'Rectangle': 'Rect',
+    'Split Body': 'Split',
+    'Rectangular Pattern': 'Rect Pat',
+    'Circular Pattern': 'Circ Pat',
+    'Sketch Move': 'Move',
+    'Horizontal / Vertical': 'Horiz/Vert',
+    'Distance': 'Dimension',
+    'Coincident': 'Coincide',
+    'Horizontal': 'Horiz',
+    'Vertical': 'Vert',
+    'Perpendicular': 'Perp',
+  };
+  return map[label] ?? label;
+}
+
+function loadRibbonPos(): RibbonPos {
+  const def: RibbonPos = { dock: 'top', x: 0, y: 0, centered: true, width: null };
+  if (typeof window === 'undefined' || !window.localStorage) return def;
+  try {
+    const raw = window.localStorage.getItem(RIBBON_POS_KEY);
+    if (!raw) return def;
+    const parsed = JSON.parse(raw) as Partial<RibbonPos>;
+    const dock = parsed.dock === 'bottom' || parsed.dock === 'float' ? parsed.dock : 'top';
+    return {
+      dock,
+      x: typeof parsed.x === 'number' && Number.isFinite(parsed.x) ? parsed.x : 0,
+      y: typeof parsed.y === 'number' && Number.isFinite(parsed.y) ? parsed.y : 0,
+      centered: parsed.centered !== false && dock !== 'float',
+      width: typeof parsed.width === 'number' && parsed.width >= 320 ? Math.round(parsed.width) : null,
+    };
+  } catch {
+    return def;
+  }
+}
+
+function saveRibbonPos(pos: RibbonPos): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(RIBBON_POS_KEY, JSON.stringify(pos));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function loadPinnedOverrides(): Record<string, string[]> {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(RIBBON_PINNED_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const clean: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(v)) {
+        clean[k] = v.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function savePinnedOverrides(overrides: Record<string, string[]>): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    if (Object.keys(overrides).length === 0) window.localStorage.removeItem(RIBBON_PINNED_KEY);
+    else window.localStorage.setItem(RIBBON_PINNED_KEY, JSON.stringify(overrides));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function pickByOrder(pool: SketchToolDef[], ids: string[]): SketchToolDef[] {
+  const byId = new Map(pool.map((t) => [t.id, t]));
+  const picked: SketchToolDef[] = [];
+  for (const id of ids) {
+    const found = byId.get(id);
+    if (found) picked.push(found);
+  }
+  return picked;
+}
+
+/**
+ * Fusion 360-style labeled ribbon workflow preset.
+ * Sits right at the top, draggable from any open header space, resizable on left/right edges,
+ * with clickable group dropdowns and press-and-drag customization (reorganize, add, remove).
+ */
+export function FusionRibbon() {
+  const buttonSize = useToolbarStore((s) => s.buttonSize);
+  const chrome = useChromeInsets();
+  const openSettings = useSettingsStore((s) => s.openSettings);
+  const mode = useSketchStore((s) => s.mode);
+  const drawTool = useSketchStore((s) => s.tool);
+  const constraintTool = useSketchStore((s) => s.constraintTool);
+  const finishSketch = useSketchStore((s) => s.finishSketch);
+  const inSketch = mode === 'sketch' || mode === 'draw';
+  const drawing = mode === 'draw' || mode === 'pick-plane' || mode === 'pick-sketch';
+  const activeToolId = useToolCoordinator((s) => s.activeToolId);
+
+  const [tab, setTab] = useState<RibbonTab>('solid');
+  const [openDropdown, setOpenDropdown] = useState<OpenDropdownState | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [hoveredItemId, setHoveredItemId] = useState<string | null>(null);
+  const [pos, setPos] = useState<RibbonPos>(() => loadRibbonPos());
+  const [pinnedOverrides, setPinnedOverrides] = useState<Record<string, string[]>>(() => loadPinnedOverrides());
+  const [dragCoords, setDragCoords] = useState<{ left: number; top: number } | null>(null);
+  const [resizeWidth, setResizeWidth] = useState<number | null>(null);
+  const [itemDrag, setItemDrag] = useState<RibbonItemDrag | null>(null);
+  const [viewport, setViewport] = useState(() => ({
+    vw: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    vh: typeof window !== 'undefined' ? window.innerHeight : 800,
+  }));
+  const [ribbonSize, setRibbonSize] = useState({ width: 720, height: 82 });
+
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
+  const suppressClickUntilRef = useRef<number>(0);
+  const prevInSketchRef = useRef(inSketch);
+
+  useEffect(() => {
+    const onResize = () => setViewport({ vw: window.innerWidth, vh: window.innerHeight });
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        setRibbonSize((prev) =>
+          prev.width === Math.round(r.width) && prev.height === Math.round(r.height)
+            ? prev
+            : { width: Math.round(r.width), height: Math.round(r.height) },
+        );
+      }
+    };
+    measure();
+    const obs = new ResizeObserver(measure);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [tab, inSketch, buttonSize, pinnedOverrides, pos.width, resizeWidth]);
+
+  useEffect(() => {
+    if (inSketch && !prevInSketchRef.current) setTab('sketch');
+    else if (!inSketch && prevInSketchRef.current) setTab('solid');
+    prevInSketchRef.current = inSketch;
+  }, [inSketch]);
+
+  useEffect(() => {
+    if (!openDropdown && !contextMenu) return;
+    const onPointer = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (contextMenu && !contextMenuRef.current?.contains(target)) setContextMenu(null);
+      if (openDropdown && !wrapRef.current?.contains(target) && !dropdownRef.current?.contains(target)) {
+        setOpenDropdown(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (contextMenu) setContextMenu(null);
+        else setOpenDropdown(null);
+      }
+    };
+    window.addEventListener('pointerdown', onPointer);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onPointer);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [openDropdown, contextMenu]);
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el || !chrome.phone) {
+      publishToolbarBottom(null);
+      return;
+    }
+    const publish = () => publishToolbarBottom(el.getBoundingClientRect().bottom + 8);
+    publish();
+    const obs = new ResizeObserver(publish);
+    obs.observe(el);
+    return () => {
+      obs.disconnect();
+      publishToolbarBottom(null);
+    };
+  }, [chrome.phone, tab, inSketch, buttonSize]);
+
+  const { solidGroups, sketchGroups, allToolsById } = useMemo(() => {
+    const sections = sketchSections();
+    const sketchTools = sections.find((s) => s.section === 'Draw' || s.section === 'Sketch')?.tools ?? [];
+    const constraintTools = sections.find((s) => s.section === 'Constraints')?.tools ?? [];
+    const solidTools = sections.find((s) => s.section === 'Solid')?.tools ?? [];
+    const primitiveTools = sections.find((s) => s.section === 'Primitives')?.tools ?? [];
+    const rawConstruct = sections.find((s) => s.section === 'Construction')?.tools ?? [];
+
+    const constructPlanes = rawConstruct.filter((t) => !INSPECT_IDS.has(t.id));
+    const inspectTools = rawConstruct.filter((t) => INSPECT_IDS.has(t.id));
+
+    const allPool = [...sketchTools, ...constraintTools, ...solidTools, ...primitiveTools, ...rawConstruct];
+    const byId = new Map(allPool.map((t) => [t.id, t]));
+
+    const solidCreateAll = solidTools.filter((t) => SOLID_CREATE_ALL.has(t.id));
+    const solidModifyAll = solidTools.filter((t) => !SOLID_CREATE_ALL.has(t.id));
+    const solidCreateDefault = pickByOrder(solidTools, SOLID_CREATE_PRIMARY);
+    const solidModifyDefault = pickByOrder(solidTools, SOLID_MODIFY_PRIMARY);
+
+    const sketchAndDimPool = [...sketchTools, ...constraintTools];
+    const sketchCreateAll = [
+      ...sketchTools.filter((t) => SKETCH_CREATE_ALL.has(t.id)),
+      ...constraintTools.filter((t) => t.id.startsWith('dimension.')),
+    ];
+    const sketchModifyAll = sketchTools.filter((t) => SKETCH_MODIFY_ALL.has(t.id));
+    const sketchCreateDefault = pickByOrder(sketchAndDimPool, SKETCH_CREATE_PRIMARY);
+    const sketchModifyDefault = pickByOrder(sketchTools, SKETCH_MODIFY_PRIMARY);
+    const constraintDefault = pickByOrder(constraintTools, CONSTRAINT_PRIMARY);
+    if (constraintDefault.length === 0 && constraintTools.length > 0) {
+      constraintDefault.push(...constraintTools.slice(0, 4));
+    }
+
+    const resolvePinned = (groupId: string, fallback: SketchToolDef[]): SketchToolDef[] => {
+      const override = pinnedOverrides[groupId];
+      if (!override) return fallback;
+      return pickByOrder(allPool, override);
+    };
+
+    const firstSketchTool = sketchTools.find((t) => t.id === 'line') ?? sketchTools[0] ?? null;
+
+    const solid: RibbonGroupDef[] = [
+      ...(firstSketchTool
+        ? [
+            {
+              id: 'solid-sketch',
+              title: 'SKETCH',
+              color: cssVar('palette-sketch'),
+              pinned: resolvePinned('solid-sketch', [firstSketchTool]),
+              all: sketchTools,
+            },
+          ]
+        : []),
+      {
+        id: 'solid-create',
+        title: 'CREATE',
+        color: cssVar('palette-solid'),
+        pinned: resolvePinned('solid-create', solidCreateDefault.length > 0 ? solidCreateDefault : solidCreateAll.slice(0, 4)),
+        all: solidCreateAll,
+      },
+      ...(primitiveTools.length > 0
+        ? [
+            {
+              id: 'solid-primitives',
+              title: 'SHAPES',
+              color: cssVar('palette-primitives'),
+              pinned: resolvePinned('solid-primitives', primitiveTools.slice(0, 2)),
+              all: primitiveTools,
+            },
+          ]
+        : []),
+      {
+        id: 'solid-modify',
+        title: 'MODIFY',
+        color: cssVar('palette-solid'),
+        pinned: resolvePinned('solid-modify', solidModifyDefault.length > 0 ? solidModifyDefault : solidModifyAll.slice(0, 4)),
+        all: solidModifyAll,
+      },
+      ...(constructPlanes.length > 0
+        ? [
+            {
+              id: 'solid-construct',
+              title: 'CONSTRUCT',
+              color: cssVar('palette-construction'),
+              pinned: resolvePinned('solid-construct', constructPlanes.slice(0, 1)),
+              all: constructPlanes,
+            },
+          ]
+        : []),
+      ...(inspectTools.length > 0
+        ? [
+            {
+              id: 'solid-inspect',
+              title: 'INSPECT',
+              color: cssVar('palette-analysis'),
+              pinned: resolvePinned('solid-inspect', inspectTools.slice(0, 1)),
+              all: inspectTools,
+            },
+          ]
+        : []),
+    ];
+
+    const sketch: RibbonGroupDef[] = [
+      {
+        id: 'sketch-create',
+        title: 'CREATE',
+        color: cssVar('palette-sketch'),
+        pinned: resolvePinned('sketch-create', sketchCreateDefault.length > 0 ? sketchCreateDefault : sketchCreateAll.slice(0, 5)),
+        all: sketchCreateAll,
+      },
+      {
+        id: 'sketch-modify',
+        title: 'MODIFY',
+        color: cssVar('palette-sketch'),
+        pinned: resolvePinned('sketch-modify', sketchModifyDefault.length > 0 ? sketchModifyDefault : sketchModifyAll.slice(0, 3)),
+        all: sketchModifyAll,
+      },
+      {
+        id: 'sketch-constraints',
+        title: 'CONSTRAINTS',
+        color: cssVar('palette-constraints'),
+        pinned: resolvePinned('sketch-constraints', constraintDefault),
+        all: constraintTools,
+      },
+      ...(inspectTools.length > 0
+        ? [
+            {
+              id: 'sketch-inspect',
+              title: 'INSPECT',
+              color: cssVar('palette-analysis'),
+              pinned: resolvePinned('sketch-inspect', inspectTools.slice(0, 1)),
+              all: inspectTools,
+            },
+          ]
+        : []),
+    ];
+
+    return { solidGroups: solid, sketchGroups: sketch, allToolsById: byId };
+  }, [pinnedOverrides]);
+
+  const currentGroups = tab === 'sketch' ? sketchGroups : solidGroups;
+
+  const updateGroupPins = (updater: (current: Record<string, string[]>) => Record<string, string[]>) => {
+    setPinnedOverrides((prev) => {
+      // Seed any group we're about to mutate from its current visible pinned list
+      const base: Record<string, string[]> = { ...prev };
+      for (const g of [...solidGroups, ...sketchGroups]) {
+        if (!base[g.id]) base[g.id] = g.pinned.map((t) => t.id);
+      }
+      const next = updater(base);
+      savePinnedOverrides(next);
+      return next;
+    });
+  };
+
+  const pinToolInGroup = (groupId: string, toolId: string, index?: number) => {
+    updateGroupPins((map) => {
+      const list = [...(map[groupId] ?? [])].filter((id) => id !== toolId);
+      const at = index === undefined ? list.length : Math.max(0, Math.min(list.length, index));
+      list.splice(at, 0, toolId);
+      return { ...map, [groupId]: list };
+    });
+  };
+
+  const unpinToolInGroup = (groupId: string, toolId: string) => {
+    updateGroupPins((map) => ({
+      ...map,
+      [groupId]: (map[groupId] ?? []).filter((id) => id !== toolId),
+    }));
+  };
+
+  const moveToolAcrossGroups = (fromGroupId: string, fromIndex: number, toGroupId: string, toIndex: number) => {
+    updateGroupPins((map) => {
+      const src = [...(map[fromGroupId] ?? [])];
+      if (fromIndex < 0 || fromIndex >= src.length) return map;
+      const [moved] = src.splice(fromIndex, 1);
+      if (fromGroupId === toGroupId) {
+        const adj = toIndex > fromIndex ? toIndex - 1 : toIndex;
+        const clamped = Math.max(0, Math.min(src.length, adj));
+        src.splice(clamped, 0, moved);
+        return { ...map, [fromGroupId]: src };
+      }
+      const dst = [...(map[toGroupId] ?? [])].filter((id) => id !== moved);
+      const clamped = Math.max(0, Math.min(dst.length, toIndex));
+      dst.splice(clamped, 0, moved);
+      return { ...map, [fromGroupId]: src, [toGroupId]: dst };
+    });
+  };
+
+  const resetRibbon = () => {
+    setPinnedOverrides({});
+    savePinnedOverrides({});
+    const resetPos: RibbonPos = { dock: 'top', x: 0, y: 0, centered: true, width: null };
+    setPos(resetPos);
+    saveRibbonPos(resetPos);
+  };
+
+  // Top sits right at chrome.toolbarTop (12px on desktop — up where it belongs!)
+  const scale = buttonSize / 38;
+  const btnMinW = Math.round(48 * scale);
+  const btnH = Math.round(42 * scale);
+  const finishPanelWidth = inSketch ? Math.round(160 * scale) : 0;
+
+  const designBarBounds = useDesignBarBounds();
+  const topFloor = Math.max(6, chrome.toolbarTop);
+  const bottomLimit = Math.max(topFloor + ribbonSize.height, viewport.vh - TIMELINE_HEIGHT_PX - 6);
+  const effectiveWidth = resizeWidth ?? pos.width;
+  const outerWidth =
+    effectiveWidth !== null
+      ? Math.min(viewport.vw - 12, effectiveWidth + finishPanelWidth)
+      : undefined;
+  const measuredW = outerWidth ?? ribbonSize.width;
+  const maxLeft = Math.max(6, viewport.vw - measuredW - 6);
+  const maxTop = Math.max(topFloor, bottomLimit - ribbonSize.height);
+
+  // When widened beyond its auto-fit width, progressively pop in more tools from each group's catalog
+  const displayGroups = useMemo(() => {
+    if (effectiveWidth === null) return currentGroups;
+    const slotW = btnMinW + 3;
+    const baseNaturalW =
+      currentGroups.reduce((sum, g) => sum + g.pinned.length * slotW + 10, 0) + 8;
+    let extraSlots = Math.floor((effectiveWidth - baseNaturalW) / slotW);
+    if (extraSlots <= 0) return currentGroups;
+
+    const lists = currentGroups.map((g) => ({
+      ...g,
+      pinned: [...g.pinned],
+      extras: g.all.filter((t) => !g.pinned.some((p) => p.id === t.id)),
+    }));
+
+    let progress = true;
+    while (extraSlots > 0 && progress) {
+      progress = false;
+      for (const g of lists) {
+        if (extraSlots <= 0) break;
+        const next = g.extras.shift();
+        if (next) {
+          g.pinned.push(next);
+          extraSlots -= 1;
+          progress = true;
+        }
+      }
+    }
+    return lists.map(({ extras: _extras, ...rest }) => rest);
+  }, [currentGroups, effectiveWidth, btnMinW]);
+
+  const idealTopLeft =
+    pos.centered && pos.dock !== 'float'
+      ? Math.round(Math.max(6, (viewport.vw - measuredW) / 2))
+      : Math.round(Math.min(maxLeft, Math.max(6, pos.x)));
+  const rawTop =
+    pos.dock === 'top'
+      ? topFloor
+      : pos.dock === 'bottom'
+        ? maxTop
+        : Math.round(Math.min(maxTop, Math.max(topFloor, pos.y)));
+  const needsTabAvoid =
+    designBarBounds &&
+    (pos.dock === 'top' ||
+      (pos.dock === 'float' && rawTop < designBarBounds.bottom + 4 && idealTopLeft < designBarBounds.right + 6));
+  const topPlaced = needsTabAvoid
+    ? avoidDesignBarTopOverlap({
+        vw: viewport.vw,
+        measuredW,
+        topFloor: pos.dock === 'top' ? topFloor : rawTop,
+        idealLeft: idealTopLeft,
+        bounds: designBarBounds,
+      })
+    : null;
+
+  const resolvedLeft = topPlaced
+    ? Math.round(Math.min(maxLeft, Math.max(6, topPlaced.left)))
+    : idealTopLeft;
+  const resolvedTop = topPlaced
+    ? Math.round(Math.min(maxTop, Math.max(topFloor, topPlaced.top)))
+    : rawTop;
+
+  const left = dragCoords ? dragCoords.left : resolvedLeft;
+  const top = dragCoords ? dragCoords.top : resolvedTop;
+
+  const beginDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || chrome.phone) return;
+    // Don't start ribbon drag when clicking a button inside the header
+    if ((event.target as HTMLElement).closest('button')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setOpenDropdown(null);
+    setContextMenu(null);
+
+    const el = wrapRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const offsetX = event.clientX - rect.left;
+    const offsetY = event.clientY - rect.top;
+
+    let nextPos: RibbonPos = pos;
+
+    const onMove = (ev: PointerEvent) => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const floor = Math.max(8, chrome.toolbarTop);
+      const ceil = Math.max(floor + rect.height, vh - TIMELINE_HEIGHT_PX - 8);
+      const maxX = Math.max(8, vw - rect.width - 8);
+      const maxY = Math.max(floor, ceil - rect.height);
+
+      let rawLeft = ev.clientX - offsetX;
+      let rawTop = ev.clientY - offsetY;
+      let dock: RibbonPos['dock'] = 'float';
+      let centered = false;
+
+      if (ev.clientY <= floor + 26) {
+        dock = 'top';
+        rawTop = floor;
+      } else if (ev.clientY >= ceil - 26) {
+        dock = 'bottom';
+        rawTop = maxY;
+      }
+
+      const centerLeft = Math.round((vw - rect.width) / 2);
+      if (dock !== 'float' && Math.abs(rawLeft - centerLeft) <= 22) {
+        rawLeft = centerLeft;
+        centered = true;
+      }
+
+      const clampedLeft = Math.round(Math.min(maxX, Math.max(8, rawLeft)));
+      const clampedTop = Math.round(Math.min(maxY, Math.max(floor, rawTop)));
+      nextPos = { ...pos, dock, x: clampedLeft, y: clampedTop, centered };
+      setDragCoords({ left: clampedLeft, top: clampedTop });
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setDragCoords(null);
+      setPos(nextPos);
+      saveRibbonPos(nextPos);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  // Drag left/right edge of the Fusion ribbon to make it wider or narrower
+  const beginResize = (edge: 'left' | 'right', event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || chrome.phone) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const el = wrapRef.current;
+    if (!el) return;
+    const startRect = el.getBoundingClientRect();
+    const startX = event.clientX;
+    let finalWidth = Math.round(startRect.width);
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const delta = edge === 'right' ? dx : -dx;
+      const factor = pos.centered && pos.dock !== 'float' ? 2 : 1;
+      const maxW = window.innerWidth - 24;
+      finalWidth = Math.round(Math.min(maxW, Math.max(360, startRect.width + delta * factor)));
+      setResizeWidth(finalWidth);
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setResizeWidth(null);
+      const updated: RibbonPos = { ...pos, width: finalWidth };
+      setPos(updated);
+      saveRibbonPos(updated);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  // Hit-test which ribbon group & slot index the pointer is over during item drag
+  const computeRibbonDropTarget = (x: number, y: number): { groupId: string; index: number } | null => {
+    const el = wrapRef.current;
+    if (!el) return null;
+    const wrapRect = el.getBoundingClientRect();
+    if (x < wrapRect.left - 12 || x > wrapRect.right + 12 || y < wrapRect.top - 12 || y > wrapRect.bottom + 12) {
+      return null;
+    }
+    const groupNodes = Array.from(el.querySelectorAll<HTMLElement>('[data-ribbon-group]'));
+    for (const gNode of groupNodes) {
+      const gRect = gNode.getBoundingClientRect();
+      if (x >= gRect.left - 6 && x <= gRect.right + 6) {
+        const groupId = gNode.dataset.ribbonGroup!;
+        const btnNodes = Array.from(gNode.querySelectorAll<HTMLElement>('[data-ribbon-item-idx]'));
+        let index = btnNodes.length;
+        for (let i = 0; i < btnNodes.length; i += 1) {
+          const r = btnNodes[i].getBoundingClientRect();
+          if (x < r.left + r.width / 2) {
+            index = i;
+            break;
+          }
+        }
+        return { groupId, index };
+      }
+    }
+    return null;
+  };
+
+  // Global press-and-drag with hold delay + 180ms slide-in settle confirmation
+  const beginRibbonItemDrag = (source: RibbonDragSource, event: ReactPointerEvent) => {
+    if (event.button !== 0 || chrome.phone) return;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let lastX = startX;
+    let lastY = startY;
+    let started = false;
+    let currentDrop: { groupId: string; index: number } | null = null;
+    let dropReady = false;
+    let lastKey = '__init__';
+    let holdTimer: number | null = null;
+    let settleTimer: number | null = null;
+
+    const keyFor = (d: { groupId: string; index: number } | null) => (d ? `${d.groupId}:${d.index}` : 'remove');
+
+    const scheduleSettle = (d: { groupId: string; index: number } | null, x: number, y: number) => {
+      const k = keyFor(d);
+      if (k !== lastKey) {
+        lastKey = k;
+        dropReady = false;
+        if (settleTimer !== null) window.clearTimeout(settleTimer);
+        settleTimer = window.setTimeout(() => {
+          settleTimer = null;
+          dropReady = true;
+          setItemDrag({ source, x: lastX, y: lastY, dropTarget: currentDrop, dropReady: true });
+        }, 180);
+      }
+      setItemDrag({ source, x, y, dropTarget: d, dropReady });
+    };
+
+    const activate = (x: number, y: number) => {
+      if (started) return;
+      started = true;
+      suppressClickUntilRef.current = performance.now() + 300;
+      if (source.kind === 'catalog') setOpenDropdown(null);
+      currentDrop = computeRibbonDropTarget(x, y);
+      scheduleSettle(currentDrop, x, y);
+    };
+
+    holdTimer = window.setTimeout(() => {
+      holdTimer = null;
+      activate(lastX, lastY);
+    }, 240);
+
+    const onMove = (ev: PointerEvent) => {
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+      if (!started) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 12) return;
+        if (holdTimer !== null) {
+          window.clearTimeout(holdTimer);
+          holdTimer = null;
+        }
+        activate(ev.clientX, ev.clientY);
+        return;
+      }
+      currentDrop = computeRibbonDropTarget(ev.clientX, ev.clientY);
+      scheduleSettle(currentDrop, ev.clientX, ev.clientY);
+    };
+
+    const onUp = () => {
+      if (holdTimer !== null) window.clearTimeout(holdTimer);
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (!started) return;
+      suppressClickUntilRef.current = performance.now() + 250;
+      setItemDrag(null);
+      if (!dropReady) return;
+
+      if (source.kind === 'catalog') {
+        if (currentDrop) {
+          pinToolInGroup(currentDrop.groupId, source.tool.id, currentDrop.index);
+        }
+      } else if (source.kind === 'pinned') {
+        if (currentDrop) {
+          moveToolAcrossGroups(source.groupId, source.index, currentDrop.groupId, currentDrop.index);
+        } else {
+          unpinToolInGroup(source.groupId, source.tool.id);
+        }
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const openContextMenuAt = (x: number, y: number, items: ContextMenuState['items']) => {
+    setContextMenu({
+      x: Math.min(window.innerWidth - 220, Math.max(8, x)),
+      y: Math.min(window.innerHeight - 200, Math.max(8, y)),
+      items,
+    });
+  };
+
+  const openGroupDef =
+    openDropdown && openDropdown.groupId !== 'file' && openDropdown.groupId !== 'insert'
+      ? [...solidGroups, ...sketchGroups].find((g) => g.id === openDropdown.groupId) ?? null
+      : null;
+
+  const computeDropdownStyle = (dd: OpenDropdownState): CSSProperties => {
+    const menuW = 230;
+    const estH = Math.min(viewport.vh * 0.65, 380);
+    const openUp = dd.anchor.bottom + estH + 12 > viewport.vh;
+    const ddLeft = Math.max(8, Math.min(viewport.vw - menuW - 8, dd.anchor.left));
+    const ddTop = openUp ? Math.max(12, dd.anchor.top - estH - 6) : dd.anchor.bottom + 6;
+    return {
+      ...menuPanelStyle,
+      position: 'fixed',
+      left: ddLeft,
+      top: ddTop,
+      minWidth: menuW,
+      maxHeight: '65vh',
+      overflowY: 'auto',
+      scrollbarWidth: 'none',
+      zIndex: 120,
+    };
+  };
+
+  const toggleGroupDropdown = (groupId: string, buttonEl: HTMLButtonElement) => {
+    const r = buttonEl.getBoundingClientRect();
+    setOpenDropdown((prev) =>
+      prev?.groupId === groupId
+        ? null
+        : { groupId, anchor: { left: r.left, top: r.top, bottom: r.bottom } },
+    );
+  };
+
+  return (
+    <>
+      <style>{`.gcad-fusion-menu::-webkit-scrollbar { display: none; }`}</style>
+      <div
+        ref={wrapRef}
+        data-ribbon-preset="fusion"
+        style={{
+          position: 'fixed',
+          left,
+          top,
+          width: outerWidth,
+          maxWidth: 'calc(100vw - 16px)',
+          zIndex: dragCoords ? 105 : 80,
+          display: 'flex',
+          flexDirection: 'column',
+          borderRadius: 10,
+          border: `1px solid ${dragCoords || resizeWidth ? cssVar('accent-border') : cssVar('border-strong')}`,
+          background: cssVar('chrome'),
+          boxShadow: dragCoords ? '0 10px 28px rgba(0,0,0,0.35)' : cssVar('shadow'),
+          userSelect: 'none',
+          fontFamily: 'system-ui, -apple-system, sans-serif',
+        }}
+      >
+        {/* Left & right edge resize handles */}
+        {!chrome.phone ? (
+          <>
+            <div
+              role="separator"
+              aria-label="Resize ribbon left edge"
+              title="Drag to resize width (double-click to auto-fit)"
+              onPointerDown={(e) => beginResize('left', e)}
+              onDoubleClick={() => {
+                const updated: RibbonPos = { ...pos, width: null };
+                setPos(updated);
+                saveRibbonPos(updated);
+              }}
+              style={{
+                position: 'absolute',
+                left: -3,
+                top: 8,
+                bottom: 8,
+                width: 6,
+                cursor: 'ew-resize',
+                zIndex: 3,
+              }}
+            />
+            <div
+              role="separator"
+              aria-label="Resize ribbon right edge"
+              title="Drag to resize width (double-click to auto-fit)"
+              onPointerDown={(e) => beginResize('right', e)}
+              onDoubleClick={() => {
+                const updated: RibbonPos = { ...pos, width: null };
+                setPos(updated);
+                saveRibbonPos(updated);
+              }}
+              style={{
+                position: 'absolute',
+                right: -3,
+                top: 8,
+                bottom: 8,
+                width: 6,
+                cursor: 'ew-resize',
+                zIndex: 3,
+              }}
+            />
+          </>
+        ) : null}
+
+        {/* Top workspace tabs — ANY open space in this header row drags the ribbon! */}
+        <div
+          role="tablist"
+          aria-label="Ribbon workspaces"
+          onPointerDown={beginDrag}
+          onDoubleClick={(e) => {
+            if ((e.target as HTMLElement).closest('button')) return;
+            const reset: RibbonPos = { ...pos, dock: 'top', x: 0, y: 0, centered: true };
+            setPos(reset);
+            saveRibbonPos(reset);
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openContextMenuAt(e.clientX, e.clientY, [
+              {
+                label: 'Reset Ribbon Layout & Tools',
+                icon: <RotateCcw size={14} />,
+                onClick: resetRibbon,
+              },
+            ]);
+          }}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 1,
+            padding: '2px 4px 0 3px',
+            borderBottom: `1px solid ${cssVar('border')}`,
+            cursor: chrome.phone ? 'default' : dragCoords ? 'grabbing' : 'grab',
+          }}
+        >
+          {!chrome.phone ? (
+            <div
+              aria-hidden="true"
+              title="Drag header to move ribbon (double-click to snap top-center)"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 14,
+                height: 20,
+                color: cssVar('text-faint'),
+                marginRight: 1,
+              }}
+            >
+              <GripVertical size={12} />
+            </div>
+          ) : null}
+
+          {([
+            ['solid', 'SOLID'],
+            ['sketch', 'SKETCH'],
+          ] as const).map(([id, label]) => {
+            const active = tab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => {
+                  setTab(id);
+                  setOpenDropdown(null);
+                }}
+                style={{
+                  height: 20,
+                  padding: '0 6px',
+                  border: 'none',
+                  borderBottom: `2px solid ${active ? cssVar('accent') : 'transparent'}`,
+                  background: 'transparent',
+                  color: active ? cssVar('accent') : cssVar('text-muted'),
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  letterSpacing: '0.06em',
+                  cursor: 'pointer',
+                }}
+              >
+                {label}
+              </button>
+            );
+          })}
+
+          {/* Open draggable middle spacer */}
+          <div style={{ flex: 1, minWidth: 28, height: 22 }} title="Drag to move ribbon" />
+
+          <button
+            type="button"
+            aria-label="Insert menu"
+            aria-expanded={openDropdown?.groupId === 'insert'}
+            onClick={(e) => toggleGroupDropdown('insert', e.currentTarget)}
+            style={{
+              height: 22,
+              padding: '0 8px',
+              border: 'none',
+              background: openDropdown?.groupId === 'insert' ? cssVar('accent-soft') : 'transparent',
+              color: openDropdown?.groupId === 'insert' ? cssVar('accent') : cssVar('text-muted'),
+              borderRadius: 5,
+              fontSize: 10.5,
+              fontWeight: 700,
+              letterSpacing: '0.06em',
+              cursor: 'pointer',
+            }}
+          >
+            INSERT ▾
+          </button>
+
+          <button
+            type="button"
+            aria-label="File menu"
+            aria-expanded={openDropdown?.groupId === 'file'}
+            onClick={(e) => toggleGroupDropdown('file', e.currentTarget)}
+            style={{
+              height: 22,
+              padding: '0 8px',
+              border: 'none',
+              background: openDropdown?.groupId === 'file' ? cssVar('accent-soft') : 'transparent',
+              color: openDropdown?.groupId === 'file' ? cssVar('accent') : cssVar('text-muted'),
+              borderRadius: 5,
+              fontSize: 10.5,
+              fontWeight: 700,
+              letterSpacing: '0.06em',
+              cursor: 'pointer',
+            }}
+          >
+            FILE ▾
+          </button>
+        </div>
+
+        {/* Curated Ribbon Groups Row + Pinned non-scrolling FINISH SKETCH */}
+        <div
+          role="toolbar"
+          aria-label="Fusion style CAD ribbon"
+          style={{
+            display: 'flex',
+            alignItems: 'stretch',
+            minWidth: 0,
+          }}
+        >
+          <div
+            className="gcad-scroll"
+            style={{
+              display: 'flex',
+              alignItems: 'stretch',
+              flex: 1,
+              minWidth: 0,
+              gap: 0,
+              padding: '2px 2px 2px',
+              overflowX: 'auto',
+              scrollbarWidth: 'thin',
+            }}
+          >
+          {displayGroups.map((group, gIdx) => {
+            const isOpen = openDropdown?.groupId === group.id;
+            return (
+              <div
+                key={group.id}
+                data-ribbon-group={group.id}
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  padding: '0 3px',
+                  borderRight: gIdx < displayGroups.length - 1 ? `1px solid ${cssVar('border')}` : 'none',
+                  flexShrink: 0,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 1, minHeight: btnH }}>
+                  {group.pinned.map((tool: SketchToolDef, idx: number) => {
+                    const active =
+                      (drawing && tool.id === drawTool) ||
+                      activeToolId === tool.id ||
+                      constraintTool === tool.id;
+                    const tooltip = tool.shortcut ? `${tool.label} (${tool.shortcut})` : tool.label;
+                    const isDropBefore =
+                      itemDrag?.dropTarget?.groupId === group.id && itemDrag.dropTarget.index === idx;
+                    return (
+                      <div
+                        key={`${group.id}:${tool.id}`}
+                        data-ribbon-item-idx={idx}
+                        style={{ display: 'inline-flex', alignItems: 'center' }}
+                      >
+                        {isDropBefore ? (
+                          <div
+                            aria-hidden="true"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              width: itemDrag.dropReady ? 14 : 4,
+                              height: btnH - 6,
+                              transition: 'width 140ms ease, opacity 140ms ease',
+                              opacity: itemDrag.dropReady ? 1 : 0.45,
+                            }}
+                          >
+                            <div
+                              style={{
+                                width: 3,
+                                height: btnH - 8,
+                                borderRadius: 2,
+                                background: cssVar('accent'),
+                                boxShadow: itemDrag.dropReady ? `0 0 8px ${cssVar('accent')}` : undefined,
+                              }}
+                            />
+                          </div>
+                        ) : null}
+                        <button
+                          type="button"
+                          aria-label={tool.label}
+                          aria-pressed={active}
+                          title={tooltip}
+                          onPointerDown={(ev) =>
+                            beginRibbonItemDrag(
+                              { kind: 'pinned', groupId: group.id, index: idx, tool, color: group.color },
+                              ev,
+                            )
+                          }
+                          onClick={() => {
+                            if (performance.now() < suppressClickUntilRef.current) return;
+                            setOpenDropdown(null);
+                            tool.start();
+                          }}
+                          onContextMenu={(ev) => {
+                            ev.preventDefault();
+                            ev.stopPropagation();
+                            openContextMenuAt(ev.clientX, ev.clientY, [
+                              {
+                                label: `Remove "${tool.label}" from Ribbon`,
+                                icon: <Trash2 size={14} />,
+                                danger: true,
+                                onClick: () => unpinToolInGroup(group.id, tool.id),
+                              },
+                              {
+                                label: 'Reset Ribbon Layout & Tools',
+                                icon: <RotateCcw size={14} />,
+                                onClick: resetRibbon,
+                              },
+                            ]);
+                          }}
+                          style={{
+                            display: 'inline-flex',
+                            flexDirection: 'column',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 3,
+                            minWidth: btnMinW,
+                            height: btnH,
+                            padding: '3px 5px',
+                            borderRadius: 7,
+                            cursor: 'pointer',
+                            border: `1px solid ${active ? cssVar('accent-border') : 'transparent'}`,
+                            background: active ? cssVar('accent-soft') : 'transparent',
+                            color: active ? cssVar('accent') : cssVar('text'),
+                          }}
+                        >
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              color: active ? cssVar('accent') : group.color,
+                              transform: Math.abs(scale - 1) > 0.05 ? `scale(${scale.toFixed(2)})` : undefined,
+                            }}
+                          >
+                            {tool.icon}
+                          </span>
+                          <span
+                            style={{
+                              fontSize: Math.max(9.5, Math.round(10 * scale)),
+                              fontWeight: 500,
+                              lineHeight: 1.1,
+                              whiteSpace: 'nowrap',
+                              color: active ? cssVar('accent') : cssVar('text-muted'),
+                            }}
+                          >
+                            {shortLabel(tool.label)}
+                          </span>
+                        </button>
+                      </div>
+                    );
+                  })}
+
+                  {itemDrag?.dropTarget?.groupId === group.id && itemDrag.dropTarget.index >= group.pinned.length ? (
+                    <div
+                      aria-hidden="true"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        width: itemDrag.dropReady ? 14 : 4,
+                        height: btnH - 6,
+                        transition: 'width 140ms ease, opacity 140ms ease',
+                        opacity: itemDrag.dropReady ? 1 : 0.45,
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: 3,
+                          height: btnH - 8,
+                          borderRadius: 2,
+                          background: cssVar('accent'),
+                          boxShadow: itemDrag.dropReady ? `0 0 8px ${cssVar('accent')}` : undefined,
+                        }}
+                      />
+                    </div>
+                  ) : null}
+                </div>
+
+                {/* Clickable group dropdown footer */}
+                <button
+                  type="button"
+                  aria-expanded={isOpen}
+                  aria-label={`${group.title} menu`}
+                  onClick={(e) => toggleGroupDropdown(group.id, e.currentTarget)}
+                  style={{
+                    marginTop: 2,
+                    padding: '1px 6px',
+                    borderRadius: 4,
+                    border: 'none',
+                    background: isOpen ? cssVar('accent-soft') : 'transparent',
+                    color: isOpen ? cssVar('accent') : cssVar('text-faint'),
+                    fontSize: 9,
+                    fontWeight: 700,
+                    letterSpacing: '0.07em',
+                    lineHeight: 1.3,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {group.title} ▾
+                </button>
+              </div>
+            );
+          })}
+          </div>
+
+          {inSketch ? (
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                marginLeft: 'auto',
+                padding: '0 6px 0 8px',
+                borderLeft: `1px solid ${cssVar('border')}`,
+                flexShrink: 0,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <button
+                  type="button"
+                  aria-label="Look at sketch"
+                  title="Look at sketch straight on"
+                  onClick={() => window.dispatchEvent(new CustomEvent('gcad:look-at-sketch'))}
+                  style={{
+                    display: 'inline-flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 3,
+                    minWidth: Math.round(44 * scale),
+                    height: btnH,
+                    padding: '3px 6px',
+                    borderRadius: 7,
+                    cursor: 'pointer',
+                    border: `1px solid ${cssVar('border')}`,
+                    background: 'transparent',
+                    color: cssVar('text'),
+                  }}
+                >
+                  <Eye size={16} />
+                  <span style={{ fontSize: 9.5, lineHeight: 1.1, color: cssVar('text-muted') }}>Look At</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Finish Sketch"
+                  onClick={finishSketch}
+                  title="Finish Sketch"
+                  style={{
+                    display: 'inline-flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 3,
+                    minWidth: Math.round(86 * scale),
+                    height: Math.round(btnH + 4),
+                    padding: '4px 12px',
+                    borderRadius: 8,
+                    cursor: 'pointer',
+                    border: '1px solid #22c55e',
+                    background: '#16a34a',
+                    color: '#ffffff',
+                    fontWeight: 700,
+                    boxShadow: '0 2px 10px rgba(22, 163, 74, 0.35)',
+                  }}
+                >
+                  <Check size={Math.max(18, Math.round(20 * scale))} strokeWidth={2.6} />
+                  <span
+                    style={{
+                      fontSize: Math.max(9.5, Math.round(10 * scale)),
+                      letterSpacing: '0.04em',
+                      lineHeight: 1.1,
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    FINISH SKETCH
+                  </span>
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      {/* Group Catalog Dropdown (supports drag-to-pin AND right-click Pin/Unpin) */}
+      {openDropdown && openGroupDef ? (
+        <div
+          ref={dropdownRef}
+          role="menu"
+          aria-label={`${openGroupDef.title} tools`}
+          className="gcad-fusion-menu"
+          style={computeDropdownStyle(openDropdown)}
+        >
+          {openGroupDef.all.map((tool) => {
+            const active =
+              (drawing && tool.id === drawTool) ||
+              activeToolId === tool.id ||
+              constraintTool === tool.id;
+            const isPinned = openGroupDef.pinned.some((p) => p.id === tool.id);
+            return (
+              <button
+                key={tool.id}
+                type="button"
+                role="menuitem"
+                aria-pressed={active}
+                onMouseEnter={() => setHoveredItemId(tool.id)}
+                onMouseLeave={() => setHoveredItemId(null)}
+                onPointerDown={(ev) =>
+                  beginRibbonItemDrag(
+                    { kind: 'catalog', groupId: openGroupDef.id, tool, color: openGroupDef.color },
+                    ev,
+                  )
+                }
+                onClick={() => {
+                  if (performance.now() < suppressClickUntilRef.current) return;
+                  setOpenDropdown(null);
+                  tool.start();
+                }}
+                onContextMenu={(ev) => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  openContextMenuAt(ev.clientX, ev.clientY, [
+                    isPinned
+                      ? {
+                          label: 'Remove from Ribbon',
+                          icon: <Trash2 size={14} />,
+                          danger: true,
+                          onClick: () => unpinToolInGroup(openGroupDef.id, tool.id),
+                        }
+                      : {
+                          label: `Pin to ${openGroupDef.title} Ribbon`,
+                          icon: <Pin size={14} />,
+                          onClick: () => pinToolInGroup(openGroupDef.id, tool.id),
+                        },
+                  ]);
+                }}
+                style={{
+                  ...menuItemStyle({ active, disabled: false, hovered: hoveredItemId === tool.id, compact: false }),
+                  borderLeft: `3px solid ${openGroupDef.color}`,
+                  paddingLeft: 8,
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', color: openGroupDef.color, flex: 'none' }}>
+                  {tool.icon}
+                </span>
+                <span style={{ flex: 1 }}>{tool.label}</span>
+                {isPinned ? (
+                  <Pin size={11} style={{ color: cssVar('accent'), opacity: 0.85, flexShrink: 0 }} />
+                ) : null}
+                {tool.shortcut ? (
+                  <kbd
+                    style={{
+                      fontFamily: 'ui-monospace, monospace',
+                      fontSize: 10.5,
+                      padding: '1px 5px',
+                      borderRadius: 4,
+                      background: cssVar('section-bg'),
+                      color: cssVar('text-faint'),
+                      border: `1px solid ${cssVar('border')}`,
+                    }}
+                  >
+                    {tool.shortcut}
+                  </kbd>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {/* INSERT Dropdown */}
+      {openDropdown?.groupId === 'insert' ? (
+        <div
+          ref={dropdownRef}
+          role="menu"
+          aria-label="Insert"
+          style={computeDropdownStyle(openDropdown)}
+        >
+          <MenuItem compact={false} onClick={() => { setOpenDropdown(null); openSettings('import-export', 'import'); }}>
+            <FolderUp size={15} /><span>Import CAD / Mesh…</span>
+          </MenuItem>
+          <MenuItem compact={false} onClick={() => { setOpenDropdown(null); useFusionImportStore.getState().openWindow(); }}>
+            <Upload size={15} /><span>Fusion Import…</span>
+          </MenuItem>
+          <MenuItem compact={false} onClick={() => { setOpenDropdown(null); void useFusionLibraryStore.getState().openPage(); }}>
+            <Database size={15} /><span>My Fusion Library…</span>
+          </MenuItem>
+          <MenuItem compact={false} onClick={() => { setOpenDropdown(null); useAssetStore.getState().openPage(); }}>
+            <Layers size={15} /><span>Assets…</span>
+          </MenuItem>
+        </div>
+      ) : null}
+
+      {/* FILE Dropdown */}
+      {openDropdown?.groupId === 'file' ? (
+        <div
+          ref={dropdownRef}
+          role="menu"
+          aria-label="File and export"
+          style={computeDropdownStyle(openDropdown)}
+        >
+          <MenuItem compact={false} onClick={() => { setOpenDropdown(null); void newGcadDocument(); }}>
+            <FilePlus2 size={15} /><span>New Part</span>
+          </MenuItem>
+          <MenuItem compact={false} onClick={() => { setOpenDropdown(null); void exportGcadFile(); }}>
+            <Save size={15} /><span>Export .krno</span>
+          </MenuItem>
+          <MenuItem compact={false} onClick={() => { setOpenDropdown(null); openSettings('import-export', 'export'); }}>
+            <Download size={15} /><span>Export…</span>
+          </MenuItem>
+          <div style={menuDividerStyle} />
+          <MenuItem compact={false} onClick={() => { setOpenDropdown(null); useVariablesWindow.getState().show(); }}>
+            <Variable size={15} /><span>Variables</span>
+          </MenuItem>
+          <MenuItem compact={false} onClick={() => { setOpenDropdown(null); usePrintStore.getState().open(); }}>
+            <Printer size={15} /><span>3D Print…</span>
+          </MenuItem>
+        </div>
+      ) : null}
+
+      {/* Floating item drag ghost */}
+      {itemDrag ? (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'fixed',
+            left: itemDrag.x + 12,
+            top: itemDrag.y + 12,
+            zIndex: 130,
+            pointerEvents: 'none',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '5px 9px',
+            borderRadius: 8,
+            background: cssVar('surface'),
+            border: `1px solid ${cssVar('accent-border')}`,
+            boxShadow: '0 8px 20px rgba(0,0,0,0.35)',
+            color: cssVar('text'),
+            fontSize: 12,
+            fontWeight: 500,
+          }}
+        >
+          <span style={{ display: 'inline-flex', color: itemDrag.source.color }}>
+            {allToolsById.get(itemDrag.source.tool.id)?.icon ?? itemDrag.source.tool.icon}
+          </span>
+          <span>{itemDrag.source.tool.label}</span>
+          <span
+            style={{
+              fontSize: 10.5,
+              fontWeight: itemDrag.dropReady ? 600 : 400,
+              color: itemDrag.dropReady ? cssVar('accent') : cssVar('text-muted'),
+            }}
+          >
+            {itemDrag.dropReady
+              ? itemDrag.dropTarget
+                ? 'Release to place'
+                : itemDrag.source.kind === 'pinned'
+                  ? 'Release to remove'
+                  : 'Cancel'
+              : 'Hold…'}
+          </span>
+        </div>
+      ) : null}
+
+      {/* Right-click context menu */}
+      {contextMenu ? (
+        <div
+          ref={contextMenuRef}
+          role="menu"
+          aria-label="Ribbon options"
+          style={{
+            ...menuPanelStyle,
+            position: 'fixed',
+            left: contextMenu.x,
+            top: contextMenu.y,
+            minWidth: 200,
+            zIndex: 125,
+          }}
+        >
+          {contextMenu.items.map((item, idx) => (
+            <MenuItem
+              key={idx}
+              compact={false}
+              onClick={() => {
+                setContextMenu(null);
+                item.onClick();
+              }}
+              style={item.danger ? { color: cssVar('danger') } : undefined}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </MenuItem>
+          ))}
+        </div>
+      ) : null}
+    </>
+  );
+}

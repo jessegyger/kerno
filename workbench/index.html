@@ -1,0 +1,3142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Component Workbench</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: #101114;
+      color: #ebe6df;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+      width: 100vw;
+      height: 100vh;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+      overscroll-behavior: none;
+    }
+    #viewport-container {
+      width: 100%;
+      height: 100%;
+      position: absolute;
+      top: 0;
+      left: 0;
+      cursor: default;
+      touch-action: none;
+      overscroll-behavior: none;
+    }
+
+    /* Minimal Top Tab Bar */
+    #theme-toggle-btn {
+      position: absolute;
+      top: 14px;
+      left: 18px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(18, 20, 24, 0.92);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      color: #c9c2b6;
+      font-size: 11px;
+      font-weight: 500;
+      padding: 6px 12px;
+      border-radius: 7px;
+      cursor: pointer;
+      z-index: 100;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+      transition: all 0.12s ease;
+    }
+    #theme-toggle-btn:hover {
+      color: #ebe6df;
+      background: rgba(255, 255, 255, 0.08);
+      border-color: rgba(255, 255, 255, 0.18);
+    }
+
+    /* Light Theme Styling */
+    body.light-theme {
+      background-color: #f8fafc;
+      color: #0f172a;
+    }
+    body.light-theme #tab-bar,
+    body.light-theme #subtab-bar,
+    body.light-theme #theme-toggle-btn {
+      background: rgba(255, 255, 255, 0.95);
+      border-color: rgba(0, 0, 0, 0.12);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
+      color: #0f172a;
+    }
+    body.light-theme .tab-btn,
+    body.light-theme .subtab-btn {
+      color: #64748b;
+    }
+    body.light-theme .tab-btn:hover,
+    body.light-theme .subtab-btn:hover {
+      color: #0f172a;
+      background: rgba(0, 0, 0, 0.04);
+    }
+    body.light-theme .tab-btn.active {
+      background: #0f172a;
+      color: #ffffff;
+    }
+    body.light-theme .subtab-btn.active {
+      background: #e2e8f0;
+      color: #0f172a;
+    }
+    body.light-theme #constraints-panel {
+      background: rgba(255, 255, 255, 0.95);
+      border-color: rgba(0, 0, 0, 0.12);
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.10);
+    }
+    body.light-theme .panel-slider-group {
+      color: #334155;
+    }
+    body.light-theme .filter-btn {
+      background: rgba(0, 0, 0, 0.04);
+      border-color: rgba(0, 0, 0, 0.08);
+      color: #64748b;
+    }
+    body.light-theme .filter-btn:hover {
+      color: #0f172a;
+      background: rgba(0, 0, 0, 0.08);
+    }
+    body.light-theme .filter-btn.active {
+      background: #f59e0b;
+      color: #ffffff;
+      border-color: #f59e0b;
+    }
+    body.light-theme #glyph-details-card {
+      background: #f1f5f9;
+      border-color: #cbd5e1;
+      color: #0f172a;
+    }
+    body.light-theme #detail-desc {
+      color: #475569 !important;
+    }
+    body.light-theme #detail-math {
+      color: #0284c7 !important;
+    }
+    body.light-theme .viewcube-nav-btn {
+      color: #334155;
+    }
+    body.light-theme .viewcube-nav-btn:hover {
+      color: #0f172a;
+    }
+
+    #tab-bar {
+      position: absolute;
+      top: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 3px;
+      background: rgba(18, 20, 24, 0.92);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      padding: 4px;
+      border-radius: 7px;
+      z-index: 100;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
+    }
+    .tab-btn {
+      background: transparent;
+      border: none;
+      color: #9b958c;
+      font-size: 11px;
+      font-weight: 500;
+      padding: 6px 14px;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: all 0.12s ease;
+      white-space: nowrap;
+    }
+    .tab-btn:hover {
+      color: #ebe6df;
+      background: rgba(255, 255, 255, 0.04);
+    }
+    .tab-btn.active {
+      background: #2b2d32;
+      color: #ebe6df;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+    }
+
+    #subtab-bar {
+      position: absolute;
+      top: 52px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 3px;
+      background: rgba(22, 24, 29, 0.92);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      padding: 3px;
+      border-radius: 6px;
+      z-index: 99;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+    }
+    .subtab-btn {
+      background: transparent;
+      border: none;
+      color: #8b857c;
+      font-size: 11px;
+      font-weight: 500;
+      padding: 4px 12px;
+      border-radius: 4px;
+      cursor: pointer;
+      transition: all 0.12s ease;
+      white-space: nowrap;
+    }
+    .subtab-btn:hover {
+      color: #ebe6df;
+      background: rgba(255, 255, 255, 0.04);
+    }
+    .subtab-btn.active {
+      background: #34373e;
+      color: #f3dca2;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+    }
+
+
+    /* -------------------------------------------------------------
+       ViewCube Face-Aligned Overlay (Pure White Glyphs, No Boxes)
+       ------------------------------------------------------------- */
+    .viewcube-nav-overlay {
+      position: absolute;
+      top: 82px;
+      right: 84px;
+      width: 0;
+      height: 0;
+      z-index: 95;
+      pointer-events: none;
+      display: none;
+    }
+    .viewcube-nav-btn {
+      position: absolute;
+      background: transparent;
+      border: none;
+      padding: 0;
+      color: #ebe6df;
+      cursor: pointer;
+      pointer-events: auto;
+      display: grid;
+      place-items: center;
+      transition: transform 0.12s ease, color 0.12s ease, filter 0.12s ease;
+      filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.7));
+    }
+    .viewcube-nav-btn:hover {
+      color: #f3dca2;
+      transform: scale(1.18);
+      filter: drop-shadow(0 2px 8px rgba(243, 220, 162, 0.5));
+    }
+    .viewcube-nav-btn.up { left: -8px; top: -48px; width: 16px; height: 14px; }
+    .viewcube-nav-btn.down { left: -8px; top: 34px; width: 16px; height: 14px; }
+    .viewcube-nav-btn.left { left: -48px; top: -7px; width: 14px; height: 16px; }
+    .viewcube-nav-btn.right { left: 34px; top: -7px; width: 14px; height: 16px; }
+    .viewcube-nav-btn.roll-ccw { left: -41px; top: -41px; width: 20px; height: 20px; }
+    .viewcube-nav-btn.roll-cw { left: 21px; top: -41px; width: 20px; height: 20px; }
+    /* Floating Tool Dimension Badges */
+    .floating-cad-badge {
+      position: absolute;
+      background: rgba(24, 26, 31, 0.94);
+      border: 1px solid #2c2e35;
+      border-radius: 6px;
+      padding: 4px 9px;
+      font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #ebe6df;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+      pointer-events: none;
+      z-index: 90;
+      display: none;
+      transform: translate(-50%, -100%) translateY(-14px);
+    }
+    .floating-cad-badge strong {
+      color: #f3dca2;
+      margin-right: 5px;
+    }
+
+    /* Snaps & Constraints Interactive Control Panel */
+    #constraints-panel {
+      position: absolute;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: none;
+      flex-direction: column;
+      gap: 10px;
+      background: rgba(18, 20, 24, 0.94);
+      backdrop-filter: blur(14px);
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      padding: 10px 16px;
+      border-radius: 8px;
+      z-index: 100;
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
+      max-width: 720px;
+      width: 92%;
+    }
+    .panel-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .panel-slider-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      color: #d1cbbd;
+    }
+    .panel-slider-group input[type="range"] {
+      width: 80px;
+      accent-color: #f59e0b;
+      cursor: pointer;
+    }
+    .filter-btn-group {
+      display: flex;
+      gap: 4px;
+    }
+    .filter-btn {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      color: #9b958c;
+      font-size: 10.5px;
+      padding: 3px 8px;
+      border-radius: 4px;
+      cursor: pointer;
+      transition: all 0.1s ease;
+    }
+    .filter-btn:hover {
+      color: #ebe6df;
+      background: rgba(255, 255, 255, 0.08);
+    }
+    .filter-btn.active {
+      background: #f59e0b;
+      color: #121418;
+      font-weight: 600;
+      border-color: #f59e0b;
+    }
+    #glyph-details-card {
+      display: none;
+      background: rgba(26, 29, 35, 0.95);
+      border: 1px solid #383b44;
+      border-radius: 6px;
+      padding: 8px 12px;
+      font-size: 11px;
+      line-height: 1.4;
+      color: #ebe6df;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/": "https://cdn.jsdelivr.net/npm/three@0.160.0/"
+      }
+    }
+  </script>
+</head>
+<body>
+
+  <!-- Theme Switcher (Light / Dark CAD View) -->
+  <button id="theme-toggle-btn" title="Toggle Light / Dark CAD Theme">
+    <span id="theme-icon">☀️</span> <span id="theme-label">Light Theme</span>
+  </button>
+
+  <!-- Top Selection Tabs -->
+  <div id="tab-bar">
+    <button class="tab-btn active" id="tab-btn-arrows" data-tab="arrows">Arrow Gizmos</button>
+    <button class="tab-btn" id="tab-btn-origin" data-tab="origin">Origin / Cube</button>
+    <button class="tab-btn" id="tab-btn-constraints" data-tab="constraints">Snaps & Constraints</button>
+  </div>
+
+  <!-- Arrow Tool Sub-Tabs -->
+  <div id="subtab-bar">
+    <button class="subtab-btn active" data-tool="move">Move Triad</button>
+    <button class="subtab-btn" data-tool="extrude">Extrude Pull</button>
+    <button class="subtab-btn" data-tool="fillet-outer">Fillet Outer Radius</button>
+    <button class="subtab-btn" data-tool="fillet-inner">Fillet Inner Radius</button>
+  </div>
+
+  <!-- Dynamic Floating Dimension Badge -->
+  <div id="floating-badge" class="floating-cad-badge">
+    <strong id="badge-label">Extrude</strong><span id="badge-val">+25.0 mm</span>
+  </div>
+
+
+  <!-- Pure White Vector Navigation Controls for ViewCube -->
+  <div id="viewcube-nav-overlay" class="viewcube-nav-overlay">
+    <button id="btn-turn-up" class="viewcube-nav-btn up" title="Turn 90° Up" aria-label="Turn 90 degrees up">
+      <svg viewBox="0 0 16 14" width="16" height="14"><polygon points="8,1 15,13 1,13" fill="currentColor" /></svg>
+    </button>
+    <button id="btn-turn-down" class="viewcube-nav-btn down" title="Turn 90° Down" aria-label="Turn 90 degrees down">
+      <svg viewBox="0 0 16 14" width="16" height="14"><polygon points="8,13 15,1 1,1" fill="currentColor" /></svg>
+    </button>
+    <button id="btn-turn-left" class="viewcube-nav-btn left" title="Turn 90° Left" aria-label="Turn 90 degrees left">
+      <svg viewBox="0 0 14 16" width="14" height="16"><polygon points="1,8 13,1 13,15" fill="currentColor" /></svg>
+    </button>
+    <button id="btn-turn-right" class="viewcube-nav-btn right" title="Turn 90° Right" aria-label="Turn 90 degrees right">
+      <svg viewBox="0 0 14 16" width="14" height="16"><polygon points="13,8 1,1 1,15" fill="currentColor" /></svg>
+    </button>
+    <button id="btn-roll-ccw" class="viewcube-nav-btn roll-ccw" title="Rotate view 90° Counter-Clockwise">
+      <svg viewBox="0 0 20 20" width="20" height="20">
+        <path d="M 14 3 A 8 8 0 0 0 6 11 L 6 13.5" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" />
+        <polygon points="6,19 10,13 2,13" fill="currentColor" />
+      </svg>
+    </button>
+    <button id="btn-roll-cw" class="viewcube-nav-btn roll-cw" title="Rotate view 90° Clockwise">
+      <svg viewBox="0 0 20 20" width="20" height="20">
+        <path d="M 6 3 A 8 8 0 0 1 14 11 L 14 13.5" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" />
+        <polygon points="14,19 18,13 10,13" fill="currentColor" />
+      </svg>
+    </button>
+  </div>
+
+  <!-- Interactive Snaps & Constraints Control Panel -->
+  <div id="constraints-panel">
+    <div class="panel-row">
+      <div class="filter-btn-group" id="constraints-filter-group">
+        <button class="filter-btn active" data-filter="all">All (16)</button>
+        <button class="filter-btn" data-filter="constraints">Constraints (13)</button>
+        <button class="filter-btn" data-filter="snaps">Live Snaps (3)</button>
+      </div>
+      <div class="panel-slider-group">
+        <span>Size:</span>
+        <input type="range" id="slider-glyph-size" min="14" max="36" value="20" />
+        <span id="label-glyph-size">20px</span>
+      </div>
+      <div class="panel-slider-group">
+        <span>Offset:</span>
+        <input type="range" id="slider-glyph-offset" min="6" max="28" value="12" />
+        <span id="label-glyph-offset">12px</span>
+      </div>
+    </div>
+    <div id="glyph-details-card">
+      <strong id="detail-title" style="color: #f59e0b; font-size: 12px;"></strong>
+      <div id="detail-desc" style="color: #c9c2b6; margin-top: 3px;"></div>
+      <div id="detail-math" style="color: #7dd3fc; font-family: ui-monospace, monospace; font-size: 10.5px; margin-top: 4px;"></div>
+    </div>
+  </div>
+
+  <div id="viewport-container"></div>
+
+  <script type="module">
+    import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+    // -------------------------------------------------------------
+    // 1. Scene & Z-Up Camera Setup
+    // -------------------------------------------------------------
+    const container = document.getElementById('viewport-container');
+    let width = window.innerWidth;
+    let height = window.innerHeight;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#101114');
+
+    const HOME_VIEW_DIR = new THREE.Vector3(1, -1, 1).normalize();
+    const HOME_VIEW_UP = new THREE.Vector3(0, 0, 1);
+    const HOME_VIEW_DISTANCE = 234;
+
+    const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 10000);
+    camera.up.copy(HOME_VIEW_UP);
+    const orbitTarget = new THREE.Vector3(0, 0, 0);
+    camera.position.copy(HOME_VIEW_DIR).multiplyScalar(HOME_VIEW_DISTANCE).add(orbitTarget);
+    camera.lookAt(orbitTarget);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(width, height);
+    renderer.autoClear = false;
+    container.appendChild(renderer.domElement);
+
+    // CAD Studio Lighting
+    const hemiLight = new THREE.HemisphereLight('#f5efe6', '#14161b', 0.85);
+    scene.add(hemiLight);
+    const dirLight1 = new THREE.DirectionalLight('#ffffff', 1.1);
+    dirLight1.position.set(90, -140, 180);
+    scene.add(dirLight1);
+    const dirLight2 = new THREE.DirectionalLight('#d5e0f5', 0.6);
+    dirLight2.position.set(-120, 70, 60);
+    scene.add(dirLight2);
+
+    // -------------------------------------------------------------
+    // 2. Camera Math (Screen Scaling & Ray Projection)
+    // -------------------------------------------------------------
+    function worldUnitsPerPixel(cam, viewHeightPx, distance) {
+      const h = Math.max(viewHeightPx, 1);
+      if (cam.isOrthographicCamera) return (cam.top - cam.bottom) / (cam.zoom * h);
+      const fov = cam.fov || 45;
+      return (2 * Math.tan((fov * Math.PI) / 360) * Math.max(distance, 1e-6)) / h;
+    }
+
+    const _ndc = new THREE.Vector2();
+    const _projRay = new THREE.Raycaster();
+    const _w0 = new THREE.Vector3();
+    const _tmp = new THREE.Vector3();
+    const _x = new THREE.Vector3();
+    const _y = new THREE.Vector3();
+
+    function rayAxisParam(ray, axisOrigin, axisDir) {
+      _w0.copy(ray.origin).sub(axisOrigin);
+      const a = ray.direction.dot(ray.direction);
+      const b = ray.direction.dot(axisDir);
+      const c = axisDir.dot(axisDir);
+      if (c < 1e-12) return 0;
+      const d = ray.direction.dot(_w0);
+      const e = axisDir.dot(_w0);
+      const denom = a * c - b * b;
+      return Math.abs(denom) < 1e-10 ? e / c : (a * e - b * d) / denom;
+    }
+
+    function projectPointerToAxisMm(cam, clientX, clientY, dom, origin, direction) {
+      const rect = dom.getBoundingClientRect();
+      _ndc.set(((clientX - rect.left) / Math.max(rect.width, 1)) * 2 - 1, -((clientY - rect.top) / Math.max(rect.height, 1)) * 2 + 1);
+      _projRay.setFromCamera(_ndc, cam);
+      return rayAxisParam(_projRay.ray, origin, direction);
+    }
+
+    function projectPointerAngleAboutAxisRad(cam, clientX, clientY, dom, origin, axis, zeroDir) {
+      const rect = dom.getBoundingClientRect();
+      _ndc.set(((clientX - rect.left) / Math.max(rect.width, 1)) * 2 - 1, -((clientY - rect.top) / Math.max(rect.height, 1)) * 2 + 1);
+      _projRay.setFromCamera(_ndc, cam);
+      const denom = _projRay.ray.direction.dot(axis);
+      if (Math.abs(denom) < 1e-8) return 0;
+      const t = _w0.copy(origin).sub(_projRay.ray.origin).dot(axis) / denom;
+      _tmp.copy(_projRay.ray.origin).addScaledVector(_projRay.ray.direction, t).sub(origin);
+      _tmp.addScaledVector(axis, -_tmp.dot(axis));
+      if (_tmp.lengthSq() < 1e-10) return 0;
+      if (zeroDir) _x.copy(zeroDir).addScaledVector(axis, -zeroDir.dot(axis)).normalize();
+      else {
+        const helper = Math.abs(axis.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
+        _x.crossVectors(helper, axis).normalize();
+      }
+      _y.crossVectors(axis, _x).normalize();
+      return Math.atan2(_tmp.dot(_y), _tmp.dot(_x));
+    }
+
+    function projectPointerToPlanePoint(cam, clientX, clientY, dom, planeOrigin, planeNormal) {
+      const rect = dom.getBoundingClientRect();
+      _ndc.set(((clientX - rect.left) / Math.max(rect.width, 1)) * 2 - 1, -((clientY - rect.top) / Math.max(rect.height, 1)) * 2 + 1);
+      _projRay.setFromCamera(_ndc, cam);
+      const denom = _projRay.ray.direction.dot(planeNormal);
+      if (Math.abs(denom) < 1e-8) return null;
+      const t = _w0.copy(planeOrigin).sub(_projRay.ray.origin).dot(planeNormal) / denom;
+      if (t < 0) return null;
+      return _projRay.ray.origin.clone().addScaledVector(_projRay.ray.direction, t);
+    }
+
+    // -------------------------------------------------------------
+    // 3. FreeOrbit Navigation (PC, Mac, Mobile & Stylus)
+    // -------------------------------------------------------------
+    const pointers = new Map();
+    let orbiting = false;
+    let panning = false;
+    let pinching = false;
+    let gestureArmed = false;
+    let downX = 0;
+    let downY = 0;
+    let lastX = 0;
+    let lastY = 0;
+    let lastPinchDist = 1;
+    let lastMidX = 0;
+    let lastMidY = 0;
+    let cursorX = 0;
+    let cursorY = 0;
+    let cursorKnown = false;
+    const TAP_SLOP_SQ = 6 * 6;
+
+    function getPinchStats() {
+      const pts = [...pointers.values()];
+      if (pts.length < 2) return null;
+      const [a, b] = pts;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      return { dist: Math.hypot(dx, dy), midX: (a.x + b.x) / 2, midY: (a.y + b.y) / 2 };
+    }
+
+    const rotSpeed = () => (2 * Math.PI) / Math.max(container.clientHeight, 1);
+
+    function orbit(dx, dy) {
+      const speed = rotSpeed();
+      const up = camera.up.clone().normalize();
+      const view = new THREE.Vector3().subVectors(orbitTarget, camera.position).normalize();
+      const right = new THREE.Vector3().crossVectors(view, up).normalize();
+      if (right.lengthSq() < 1e-10) right.set(1, 0, 0);
+
+      const yawQ = new THREE.Quaternion().setFromAxisAngle(up, -dx * speed);
+      const pitchAxis = right.clone().applyQuaternion(yawQ);
+      const pitchQ = new THREE.Quaternion().setFromAxisAngle(pitchAxis, -dy * speed);
+      const q = pitchQ.multiply(yawQ);
+
+      const offset = new THREE.Vector3().subVectors(camera.position, orbitTarget);
+      offset.applyQuaternion(q);
+      camera.position.copy(orbitTarget).add(offset);
+      camera.up.applyQuaternion(q).normalize();
+      camera.lookAt(orbitTarget);
+    }
+
+    function pan(dx, dy) {
+      const dist = camera.position.distanceTo(orbitTarget);
+      const fovRad = (camera.fov * Math.PI) / 180;
+      const wpp = (2 * Math.tan(fovRad / 2) * dist) / Math.max(container.clientHeight, 1);
+
+      const up = camera.up.clone().normalize();
+      const fwd = new THREE.Vector3().subVectors(orbitTarget, camera.position).normalize();
+      const right = new THREE.Vector3().crossVectors(fwd, up).normalize();
+
+      const delta = right.clone().multiplyScalar(-dx * wpp).add(up.clone().multiplyScalar(dy * wpp));
+      camera.position.add(delta);
+      orbitTarget.add(delta);
+    }
+
+    const zoomRaycaster = new THREE.Raycaster();
+    const zoomNdc = new THREE.Vector2();
+    const zoomTargetPlane = new THREE.Plane();
+    const zoomBeforeHit = new THREE.Vector3();
+    const zoomAfterHit = new THREE.Vector3();
+    const zoomDollyOffset = new THREE.Vector3();
+
+    function zoomByScaleAt(scale, clientX, clientY) {
+      if (!Number.isFinite(scale) || Math.abs(1 - scale) < 1e-8) return;
+      const rect = container.getBoundingClientRect();
+      zoomNdc.x = ((clientX - rect.left) / Math.max(rect.width, 1)) * 2 - 1;
+      zoomNdc.y = -((clientY - rect.top) / Math.max(rect.height, 1)) * 2 + 1;
+
+      camera.updateMatrixWorld(true);
+      const viewNormal = new THREE.Vector3().subVectors(camera.position, orbitTarget);
+      if (viewNormal.lengthSq() < 1e-12) return;
+      viewNormal.normalize();
+      zoomTargetPlane.setFromNormalAndCoplanarPoint(viewNormal, orbitTarget);
+
+      zoomRaycaster.setFromCamera(zoomNdc, camera);
+      const hadHit = zoomRaycaster.ray.intersectPlane(zoomTargetPlane, zoomBeforeHit) !== null;
+
+      zoomDollyOffset.subVectors(camera.position, orbitTarget);
+      let dist = zoomDollyOffset.length() * scale;
+      dist = Math.max(0.005, Math.min(50000, dist));
+      zoomDollyOffset.setLength(dist);
+      camera.position.copy(orbitTarget).add(zoomDollyOffset);
+      camera.lookAt(orbitTarget);
+      camera.updateMatrixWorld(true);
+
+      if (hadHit) {
+        zoomRaycaster.setFromCamera(zoomNdc, camera);
+        if (zoomRaycaster.ray.intersectPlane(zoomTargetPlane, zoomAfterHit)) {
+          const sx = zoomBeforeHit.x - zoomAfterHit.x;
+          const sy = zoomBeforeHit.y - zoomAfterHit.y;
+          const sz = zoomBeforeHit.z - zoomAfterHit.z;
+          camera.position.x += sx;
+          camera.position.y += sy;
+          camera.position.z += sz;
+          orbitTarget.x += sx;
+          orbitTarget.y += sy;
+          orbitTarget.z += sz;
+        }
+      }
+      camera.lookAt(orbitTarget);
+    }
+
+    // Camera Slerp Animation
+    const anim = {
+      active: false,
+      q1: new THREE.Quaternion(),
+      q2: new THREE.Quaternion(),
+      target: new THREE.Vector3(),
+      radius: HOME_VIEW_DISTANCE,
+      t: 0
+    };
+
+    function canonicalFaceUp(viewDir) {
+      if (Math.abs(viewDir.z) > 0.9) return new THREE.Vector3(0, 1, 0);
+      return new THREE.Vector3(0, 0, 1);
+    }
+
+    function snapWorldAxis(v) {
+      const ax = Math.abs(v.x);
+      const ay = Math.abs(v.y);
+      const az = Math.abs(v.z);
+      if (ax >= ay && ax >= az) return new THREE.Vector3(v.x >= 0 ? 1 : -1, 0, 0);
+      if (ay >= az) return new THREE.Vector3(0, v.y >= 0 ? 1 : -1, 0);
+      return new THREE.Vector3(0, 0, v.z >= 0 ? 1 : -1);
+    }
+
+    function alignCamera(dir, customUp = null) {
+      const n = dir.clone().normalize();
+      const target = orbitTarget.clone();
+      const radius = Math.max(camera.position.distanceTo(target), 40);
+
+      let up = customUp ? customUp.clone().normalize() : canonicalFaceUp(n);
+      up.addScaledVector(n, -up.dot(n)).normalize();
+      if (up.lengthSq() < 1e-6) up.set(0, 0, 1);
+
+      const endPos = target.clone().addScaledVector(n, radius);
+      const lookMat = new THREE.Matrix4().lookAt(endPos, target, up);
+      const q2 = new THREE.Quaternion().setFromRotationMatrix(lookMat);
+
+      if (camera.quaternion.dot(q2) < 0) q2.set(-q2.x, -q2.y, -q2.z, -q2.w);
+
+      anim.q1.copy(camera.quaternion);
+      anim.q2.copy(q2);
+      anim.target.copy(target);
+      anim.radius = radius;
+      anim.t = 0;
+      anim.active = true;
+    }
+
+    // -------------------------------------------------------------
+    // 4. RESTORED EXACT ORIGIN PLANES GIZMO
+    // -------------------------------------------------------------
+    const originGroup = new THREE.Group();
+    scene.add(originGroup);
+
+    const s = 50;
+    let hoveredPlane = null;
+
+    const centerSphereGeo = new THREE.SphereGeometry(s * 0.06, 16, 16);
+    const centerSphereMat = new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false });
+    const centerSphere = new THREE.Mesh(centerSphereGeo, centerSphereMat);
+    centerSphere.renderOrder = 300;
+    originGroup.add(centerSphere);
+
+    function createPlane(id, normal, pos, rot, hotColor, coolColor) {
+      const grp = new THREE.Group();
+      grp.position.set(...pos);
+      if (rot) grp.rotation.set(...rot);
+
+      const geo = new THREE.PlaneGeometry(s, s);
+      const mat = new THREE.MeshBasicMaterial({
+        color: coolColor,
+        transparent: true,
+        opacity: 0.22,
+        side: THREE.DoubleSide,
+        depthTest: false,
+        depthWrite: false
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.renderOrder = 231;
+      mesh.userData = { isOriginPlane: true, id, normal, hotColor, coolColor };
+      grp.add(mesh);
+
+      const grid = new THREE.GridHelper(s, 4, hotColor, coolColor);
+      grid.rotation.x = Math.PI / 2;
+      grp.add(grid);
+
+      const edges = new THREE.EdgesGeometry(geo);
+      const lineMat = new THREE.LineBasicMaterial({ color: coolColor, linewidth: 2, depthTest: false });
+      const line = new THREE.LineSegments(edges, lineMat);
+      line.renderOrder = 232;
+      grp.add(line);
+
+      return { grp, mesh, line, grid, hotColor, coolColor };
+    }
+
+    const planeUnits = {
+      xy: createPlane("XY", [0, 0, 1], [s / 2, -s / 2, 0], null, "#38bdf8", "#0284c7"),
+      xz: createPlane("XZ", [0, -1, 0], [s / 2, 0, s / 2], [Math.PI / 2, 0, 0], "#4ade80", "#16a34a"),
+      yz: createPlane("YZ", [1, 0, 0], [0, -s / 2, s / 2], [0, Math.PI / 2, 0], "#f87171", "#dc2626")
+    };
+
+    originGroup.add(planeUnits.xy.grp);
+    originGroup.add(planeUnits.xz.grp);
+    originGroup.add(planeUnits.yz.grp);
+
+    function resetPlanes() {
+      if (!hoveredPlane) return;
+      Object.values(planeUnits).forEach(u => {
+        u.mesh.material.color.set(u.coolColor);
+        u.mesh.material.opacity = 0.22;
+        u.line.material.color.set(u.coolColor);
+      });
+      hoveredPlane = null;
+    }
+
+    // -------------------------------------------------------------
+    // 4. Sample 3D CAD Solid Part (For Move / Extrude / Fillet)
+    // -------------------------------------------------------------
+    const sampleBodyGroup = new THREE.Group();
+    sampleBodyGroup.position.set(0, 0, 15);
+    scene.add(sampleBodyGroup);
+
+    let currentPartDims = { w: 40, d: 40, h: 30, r: 0 };
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: '#ded8ce',
+      roughness: 0.35,
+      metalness: 0.05
+    });
+
+    // 4a. Box Solid Part (Convex / Outer Radius Edges)
+    const bodyGeo = new THREE.BoxGeometry(40, 40, 30);
+    const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
+    sampleBodyGroup.add(bodyMesh);
+
+    const bodyEdges = new THREE.LineSegments(
+      new THREE.EdgesGeometry(bodyGeo),
+      new THREE.LineBasicMaterial({ color: '#4a463e', linewidth: 1.5 })
+    );
+    bodyMesh.add(bodyEdges);
+
+    // 4b. L-Shaped Solid Part (With Authentic 90° Inner Concave Corner Edge)
+    const lShape = new THREE.Shape();
+    lShape.moveTo(-20, -15);
+    lShape.lineTo(20, -15);
+    lShape.lineTo(20, 0);
+    lShape.lineTo(0, 0);   // Primary inner concave vertex
+    lShape.lineTo(0, 20);
+    lShape.lineTo(-20, 20);
+    lShape.closePath();
+
+    const lExtrudeSettings = { steps: 1, depth: 40, bevelEnabled: false };
+    const lGeo = new THREE.ExtrudeGeometry(lShape, lExtrudeSettings);
+    lGeo.rotateX(Math.PI / 2);
+    lGeo.translate(0, 20, 0);
+
+    const lBodyMesh = new THREE.Mesh(lGeo, bodyMat);
+    const lBodyEdges = new THREE.LineSegments(
+      new THREE.EdgesGeometry(lGeo),
+      new THREE.LineBasicMaterial({ color: '#4a463e', linewidth: 1.5 })
+    );
+    lBodyMesh.add(lBodyEdges);
+    lBodyMesh.visible = false;
+    sampleBodyGroup.add(lBodyMesh);
+
+    // 4c. Active Edge Highlight Line (CAD Blue #3b82f6)
+    const edgeHighlightGeo = new THREE.BufferGeometry();
+    edgeHighlightGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 0], 3));
+    const edgeHighlightMat = new THREE.LineBasicMaterial({
+      color: '#3b82f6',
+      linewidth: 3,
+      depthTest: false,
+      depthWrite: false
+    });
+    const activeEdgeHighlight = new THREE.Line(edgeHighlightGeo, edgeHighlightMat);
+    activeEdgeHighlight.renderOrder = 48;
+    sampleBodyGroup.add(activeEdgeHighlight);
+    activeEdgeHighlight.visible = false;
+
+    function highlightEdge(p1, p2) {
+      const posAttr = edgeHighlightGeo.attributes.position;
+      posAttr.setXYZ(0, p1.x, p1.y, p1.z);
+      posAttr.setXYZ(1, p2.x, p2.y, p2.z);
+      posAttr.needsUpdate = true;
+      activeEdgeHighlight.visible = true;
+    }
+
+    // 4d. Edge Geometry Classifications (Inner vs Outer Radius Detection)
+    const cubeEdges = [
+      // Top 4 edges (Z = 15)
+      { p1: new THREE.Vector3(20, -20, 15), p2: new THREE.Vector3(20, 20, 15), kind: 'outer', normal: new THREE.Vector3(1, 0, 1) },
+      { p1: new THREE.Vector3(-20, -20, 15), p2: new THREE.Vector3(20, -20, 15), kind: 'outer', normal: new THREE.Vector3(0, -1, 1) },
+      { p1: new THREE.Vector3(-20, -20, 15), p2: new THREE.Vector3(-20, 20, 15), kind: 'outer', normal: new THREE.Vector3(-1, 0, 1) },
+      { p1: new THREE.Vector3(-20, 20, 15), p2: new THREE.Vector3(20, 20, 15), kind: 'outer', normal: new THREE.Vector3(0, 1, 1) },
+      // Vertical 4 edges (Z from -15 to 15)
+      { p1: new THREE.Vector3(20, 20, -15), p2: new THREE.Vector3(20, 20, 15), kind: 'outer', normal: new THREE.Vector3(1, 1, 0) },
+      { p1: new THREE.Vector3(-20, 20, -15), p2: new THREE.Vector3(-20, 20, 15), kind: 'outer', normal: new THREE.Vector3(-1, 1, 0) },
+      { p1: new THREE.Vector3(20, -20, -15), p2: new THREE.Vector3(20, -20, 15), kind: 'outer', normal: new THREE.Vector3(1, -1, 0) },
+      { p1: new THREE.Vector3(-20, -20, -15), p2: new THREE.Vector3(-20, -20, 15), kind: 'outer', normal: new THREE.Vector3(-1, -1, 0) },
+      // Bottom 4 edges (Z = -15)
+      { p1: new THREE.Vector3(20, -20, -15), p2: new THREE.Vector3(20, 20, -15), kind: 'outer', normal: new THREE.Vector3(1, 0, -1) },
+      { p1: new THREE.Vector3(-20, -20, -15), p2: new THREE.Vector3(20, -20, -15), kind: 'outer', normal: new THREE.Vector3(0, -1, -1) },
+      { p1: new THREE.Vector3(-20, -20, -15), p2: new THREE.Vector3(-20, 20, -15), kind: 'outer', normal: new THREE.Vector3(-1, 0, -1) },
+      { p1: new THREE.Vector3(-20, 20, -15), p2: new THREE.Vector3(20, 20, -15), kind: 'outer', normal: new THREE.Vector3(0, 1, -1) }
+    ];
+
+    const lEdges = [
+      // Primary Inner Concave Corner Edge (from (0,-20,0) to (0,20,0)):
+      { p1: new THREE.Vector3(0, -20, 0), p2: new THREE.Vector3(0, 20, 0), kind: 'inner', normal: new THREE.Vector3(1, 0, 1) },
+      // Horizontal Outer Edges along Y:
+      { p1: new THREE.Vector3(20, -20, 0), p2: new THREE.Vector3(20, 20, 0), kind: 'outer', normal: new THREE.Vector3(1, 0, 1) },
+      { p1: new THREE.Vector3(0, -20, 20), p2: new THREE.Vector3(0, 20, 20), kind: 'outer', normal: new THREE.Vector3(1, 0, 1) },
+      { p1: new THREE.Vector3(-20, -20, 20), p2: new THREE.Vector3(-20, 20, 20), kind: 'outer', normal: new THREE.Vector3(-1, 0, 1) },
+      { p1: new THREE.Vector3(-20, -20, -15), p2: new THREE.Vector3(-20, 20, -15), kind: 'outer', normal: new THREE.Vector3(-1, 0, -1) },
+      { p1: new THREE.Vector3(20, -20, -15), p2: new THREE.Vector3(20, 20, -15), kind: 'outer', normal: new THREE.Vector3(1, 0, -1) },
+      // Front Face (Y = -20) Profile Edges:
+      { p1: new THREE.Vector3(-20, -20, -15), p2: new THREE.Vector3(20, -20, -15), kind: 'outer', normal: new THREE.Vector3(0, -1, -1) },
+      { p1: new THREE.Vector3(20, -20, -15), p2: new THREE.Vector3(20, -20, 0), kind: 'outer', normal: new THREE.Vector3(1, -1, 0) },
+      { p1: new THREE.Vector3(20, -20, 0), p2: new THREE.Vector3(0, -20, 0), kind: 'outer', normal: new THREE.Vector3(0, -1, 1) },
+      { p1: new THREE.Vector3(0, -20, 0), p2: new THREE.Vector3(0, -20, 20), kind: 'outer', normal: new THREE.Vector3(1, -1, 0) },
+      { p1: new THREE.Vector3(0, -20, 20), p2: new THREE.Vector3(-20, -20, 20), kind: 'outer', normal: new THREE.Vector3(0, -1, 1) },
+      { p1: new THREE.Vector3(-20, -20, 20), p2: new THREE.Vector3(-20, -20, -15), kind: 'outer', normal: new THREE.Vector3(-1, -1, 0) },
+      // Rear Face (Y = 20) Profile Edges:
+      { p1: new THREE.Vector3(-20, 20, -15), p2: new THREE.Vector3(20, 20, -15), kind: 'outer', normal: new THREE.Vector3(0, 1, -1) },
+      { p1: new THREE.Vector3(20, 20, -15), p2: new THREE.Vector3(20, 20, 0), kind: 'outer', normal: new THREE.Vector3(1, 1, 0) },
+      { p1: new THREE.Vector3(20, 20, 0), p2: new THREE.Vector3(0, 20, 0), kind: 'outer', normal: new THREE.Vector3(0, 1, 1) },
+      { p1: new THREE.Vector3(0, 20, 0), p2: new THREE.Vector3(0, 20, 20), kind: 'outer', normal: new THREE.Vector3(1, 1, 0) },
+      { p1: new THREE.Vector3(0, 20, 20), p2: new THREE.Vector3(-20, 20, 20), kind: 'outer', normal: new THREE.Vector3(0, 1, 1) },
+      { p1: new THREE.Vector3(-20, 20, 20), p2: new THREE.Vector3(-20, 20, -15), kind: 'outer', normal: new THREE.Vector3(-1, 1, 0) }
+    ];
+
+    function createEdgeColliders(edges, parentMesh) {
+      const colliders = [];
+      const colMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
+      edges.forEach(edge => {
+        const v = edge.p2.clone().sub(edge.p1);
+        const len = v.length();
+        const dir = v.clone().normalize();
+        const colGeo = new THREE.CylinderGeometry(3.2, 3.2, len, 8);
+        const colMesh = new THREE.Mesh(colGeo, colMat);
+        const mid = edge.p1.clone().add(edge.p2).multiplyScalar(0.5);
+        colMesh.position.copy(mid);
+        colMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+        colMesh.userData = { isEdgeCollider: true, edgeData: edge };
+        parentMesh.add(colMesh);
+        colliders.push(colMesh);
+      });
+      return colliders;
+    }
+
+    const cubeColliders = createEdgeColliders(cubeEdges, bodyMesh);
+    const lColliders = createEdgeColliders(lEdges, lBodyMesh);
+
+    // -------------------------------------------------------------
+    // 5. Universal Flat Axis Arrow Geometry (Tellme3D TDC-78 / moveGizmo.tsx)
+    // -------------------------------------------------------------
+    const CAD_ARROW_FILL = '#ffffff';
+    const CAD_ARROW_HOT = '#3b82f6';
+    const CAD_ARROW_STROKE = '#121418';
+
+    function shapeFromPoints(points) {
+      const shape = new THREE.Shape();
+      shape.moveTo(points[0].x, points[0].y);
+      for (let i = 1; i < points.length; i += 1) shape.lineTo(points[i].x, points[i].y);
+      shape.closePath();
+      return shape;
+    }
+
+    function offsetPolygon(points, distance) {
+      const count = points.length;
+      const out = [];
+      for (let index = 0; index < count; index += 1) {
+        const prev = points[(index - 1 + count) % count];
+        const curr = points[index];
+        const next = points[(index + 1) % count];
+        const e1 = curr.clone().sub(prev);
+        const e2 = next.clone().sub(curr);
+        if (e1.lengthSq() < 1e-12 || e2.lengthSq() < 1e-12) {
+          out.push(curr.clone());
+          continue;
+        }
+        e1.normalize();
+        e2.normalize();
+        // Outward normal for CCW points: (-e.y, e.x)
+        const n1 = new THREE.Vector2(-e1.y, e1.x);
+        const n2 = new THREE.Vector2(-e2.y, e2.x);
+        const miter = n1.clone().add(n2);
+        if (miter.lengthSq() < 1e-10) {
+          out.push(curr.clone().addScaledVector(n1, distance));
+          continue;
+        }
+        miter.normalize();
+        const cos = Math.max(0.2, Math.min(1, n1.dot(miter)));
+        out.push(curr.clone().addScaledVector(miter, distance / cos));
+      }
+      return out;
+    }
+
+    function createFlatArrowGeometries() {
+      const half = 0.034;
+      const head = 0.125;
+      const shaftTop = 0.44;
+      const tip = 0.78;
+      const base = 0.16;
+      const inner = [
+        new THREE.Vector2(-half, base),
+        new THREE.Vector2(-half, shaftTop),
+        new THREE.Vector2(-head, shaftTop),
+        new THREE.Vector2(0, tip),
+        new THREE.Vector2(head, shaftTop),
+        new THREE.Vector2(half, shaftTop),
+        new THREE.Vector2(half, base)
+      ];
+      // Outward offset matching the 0.024 rim thickness of the rotate dot handles
+      const outer = offsetPolygon(inner, 0.024);
+      return {
+        fillGeo: new THREE.ShapeGeometry(shapeFromPoints(inner)),
+        strokeGeo: new THREE.ShapeGeometry(shapeFromPoints(outer))
+      };
+    }
+
+    const { fillGeo: arrowFillGeo, strokeGeo: arrowStrokeGeo } = createFlatArrowGeometries();
+
+    function createFlatAxisArrow(axisVector, label) {
+      const root = new THREE.Group();
+      root.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), axisVector);
+
+      const twist = new THREE.Group();
+      root.add(twist);
+
+      // Black outline mesh behind fill (renderOrder 45)
+      const strokeMat = new THREE.MeshBasicMaterial({ color: CAD_ARROW_STROKE, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+      const strokeMesh = new THREE.Mesh(arrowStrokeGeo, strokeMat);
+      strokeMesh.position.set(0, 0, -0.003);
+      strokeMesh.renderOrder = 45;
+      twist.add(strokeMesh);
+
+      // White fill mesh in front (renderOrder 46)
+      const fillMat = new THREE.MeshBasicMaterial({ color: CAD_ARROW_FILL, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+      const fillMesh = new THREE.Mesh(arrowFillGeo, fillMat);
+      fillMesh.position.set(0, 0, 0.003);
+      fillMesh.renderOrder = 46;
+      twist.add(fillMesh);
+
+      const userData = { isArrow: true, axisVector: axisVector.clone(), label, root, twist, fillMat, strokeMat };
+      fillMesh.userData = userData;
+      strokeMesh.userData = userData;
+      return { root, twist, fillMesh, strokeMesh, fillMat, strokeMat };
+    }
+
+    // -------------------------------------------------------------
+    // 6. Solid Universal Arrow Gizmo (Move Triad)
+    // -------------------------------------------------------------
+    const gizmoGroup = new THREE.Group();
+    scene.add(gizmoGroup);
+
+    const arrowX = createFlatAxisArrow(new THREE.Vector3(1, 0, 0), 'X');
+    const arrowY = createFlatAxisArrow(new THREE.Vector3(0, 1, 0), 'Y');
+    const arrowZ = createFlatAxisArrow(new THREE.Vector3(0, 0, 1), 'Z');
+    gizmoGroup.add(arrowX.root);
+    gizmoGroup.add(arrowY.root);
+    gizmoGroup.add(arrowZ.root);
+
+    const RING_RADIUS = 1.18;
+    const RING_REST_ANGLES = [Math.PI / 2, -Math.PI / 2, 0];
+    const RING_STROKE = '#121418';
+    const RING_IDLE = '#e8ecf2';
+    const RING_ACTIVE = '#3b82f6';
+    const TICK_COLOR = '#ffffff';
+    const RING_TUBE_STROKE = 0.020;
+    const RING_TUBE_FILL = 0.014;
+    const rotationRings = [];
+
+    function createRotationRing(axisIdx, normalVec, restAngle) {
+      const ringRoot = new THREE.Group();
+      ringRoot.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normalVec);
+
+      let currentAngle = restAngle;
+
+      // Completed 360° full circle when grabbed/hovered
+      const fullGeoStroke = new THREE.TorusGeometry(RING_RADIUS, RING_TUBE_STROKE, 8, 64, Math.PI * 2);
+      const fullStrokeMesh = new THREE.Mesh(fullGeoStroke, new THREE.MeshBasicMaterial({ color: RING_STROKE, depthTest: false, depthWrite: false }));
+      fullStrokeMesh.renderOrder = 41;
+      fullStrokeMesh.visible = false;
+      ringRoot.add(fullStrokeMesh);
+
+      const fullGeoFill = new THREE.TorusGeometry(RING_RADIUS, RING_TUBE_FILL, 8, 64, Math.PI * 2);
+      const fullFillMesh = new THREE.Mesh(fullGeoFill, new THREE.MeshBasicMaterial({ color: RING_ACTIVE, depthTest: false, depthWrite: false }));
+      fullFillMesh.renderOrder = 42;
+      fullFillMesh.visible = false;
+      ringRoot.add(fullFillMesh);
+
+      // Idle 60° arc geometry
+      const ARC_RAD_IDLE = (60 * Math.PI) / 180;
+      const idleArcGroup = new THREE.Group();
+      idleArcGroup.rotation.z = currentAngle;
+      ringRoot.add(idleArcGroup);
+
+      const idleGeoStroke = new THREE.TorusGeometry(RING_RADIUS, RING_TUBE_STROKE, 8, 24, ARC_RAD_IDLE);
+      const idleStrokeMesh = new THREE.Mesh(idleGeoStroke, new THREE.MeshBasicMaterial({ color: RING_STROKE, depthTest: false, depthWrite: false }));
+      idleStrokeMesh.rotation.z = -ARC_RAD_IDLE / 2;
+      idleStrokeMesh.renderOrder = 41;
+      idleArcGroup.add(idleStrokeMesh);
+
+      const idleGeoFill = new THREE.TorusGeometry(RING_RADIUS, RING_TUBE_FILL, 8, 24, ARC_RAD_IDLE);
+      const idleFillMesh = new THREE.Mesh(idleGeoFill, new THREE.MeshBasicMaterial({ color: RING_IDLE, depthTest: false, depthWrite: false }));
+      idleFillMesh.rotation.z = -ARC_RAD_IDLE / 2;
+      idleFillMesh.renderOrder = 42;
+      idleArcGroup.add(idleFillMesh);
+
+      // Rounded end caps for the idle arc
+      const halfArc = ARC_RAD_IDLE / 2;
+      [-halfArc, halfArc].forEach(ang => {
+        const capX = Math.cos(ang) * RING_RADIUS;
+        const capY = Math.sin(ang) * RING_RADIUS;
+
+        const capStroke = new THREE.Mesh(new THREE.SphereGeometry(RING_TUBE_STROKE, 8, 8), new THREE.MeshBasicMaterial({ color: RING_STROKE, depthTest: false, depthWrite: false }));
+        capStroke.position.set(capX, capY, 0);
+        capStroke.renderOrder = 41;
+        idleArcGroup.add(capStroke);
+
+        const capFill = new THREE.Mesh(new THREE.SphereGeometry(RING_TUBE_FILL, 8, 8), new THREE.MeshBasicMaterial({ color: RING_IDLE, depthTest: false, depthWrite: false }));
+        capFill.position.set(capX, capY, 0);
+        capFill.renderOrder = 42;
+        idleArcGroup.add(capFill);
+      });
+
+      // 4 Quadrant 90° markings at [restAngle + k * PI / 2] (k = 0, 1, 2, 3) - STATIONARY
+      const ticksGroup = new THREE.Group();
+      ticksGroup.visible = false;
+      ringRoot.add(ticksGroup);
+
+      for (let k = 0; k < 4; k += 1) {
+        const tickAng = restAngle + (k * Math.PI) / 2;
+        const tickNode = new THREE.Group();
+        tickNode.position.set(Math.cos(tickAng) * RING_RADIUS, Math.sin(tickAng) * RING_RADIUS, 0);
+        tickNode.rotation.set(0, 0, tickAng);
+
+        const strokeBox = new THREE.Mesh(
+          new THREE.BoxGeometry(0.12, 0.034, 0.01),
+          new THREE.MeshBasicMaterial({ color: RING_STROKE, depthTest: false, depthWrite: false })
+        );
+        strokeBox.position.set(0, 0, -0.002);
+        strokeBox.renderOrder = 43;
+        tickNode.add(strokeBox);
+
+        const fillBox = new THREE.Mesh(
+          new THREE.BoxGeometry(0.10, 0.018, 0.01),
+          new THREE.MeshBasicMaterial({ color: TICK_COLOR, depthTest: false, depthWrite: false })
+        );
+        fillBox.renderOrder = 44;
+        tickNode.add(fillBox);
+
+        ticksGroup.add(tickNode);
+      }
+
+      const beadGroup = new THREE.Group();
+      beadGroup.position.set(Math.cos(currentAngle) * RING_RADIUS, Math.sin(currentAngle) * RING_RADIUS, 0);
+      ringRoot.add(beadGroup);
+
+      const beadRimMesh = new THREE.Mesh(new THREE.SphereGeometry(0.09 + 0.024, 16, 16), new THREE.MeshBasicMaterial({ color: CAD_ARROW_STROKE, depthTest: false, depthWrite: false }));
+      beadRimMesh.renderOrder = 43;
+      beadGroup.add(beadRimMesh);
+
+      const beadFillMat = new THREE.MeshBasicMaterial({ color: CAD_ARROW_FILL, depthTest: false, depthWrite: false });
+      const beadFillMesh = new THREE.Mesh(new THREE.SphereGeometry(0.09, 16, 16), beadFillMat);
+      beadFillMesh.renderOrder = 44;
+      beadGroup.add(beadFillMesh);
+
+      function setRingActive(active) {
+        idleArcGroup.visible = !active;
+        fullStrokeMesh.visible = active;
+        fullFillMesh.visible = active;
+        ticksGroup.visible = active;
+      }
+
+      function updateBeadAngle(angRad) {
+        beadGroup.position.set(Math.cos(angRad) * RING_RADIUS, Math.sin(angRad) * RING_RADIUS, 0);
+      }
+
+      function commitBeadAngle(angRad) {
+        currentAngle = angRad;
+        beadGroup.position.set(Math.cos(angRad) * RING_RADIUS, Math.sin(angRad) * RING_RADIUS, 0);
+        idleArcGroup.rotation.z = angRad;
+      }
+
+      const beadUserData = {
+        isRotateBead: true,
+        axisIndex: axisIdx,
+        normalVec: normalVec.clone(),
+        restAngle,
+        fillMat: beadFillMat,
+        arcMat: fullFillMesh.material,
+        beadGroup,
+        ringData: null
+      };
+      beadFillMesh.userData = beadUserData;
+      beadRimMesh.userData = beadUserData;
+
+      const ringData = {
+        ringRoot,
+        idleArcGroup,
+        fullStrokeMesh,
+        fullFillMesh,
+        ticksGroup,
+        beadGroup,
+        beadFillMat,
+        axisIdx,
+        normalVec,
+        initialRestAngle: restAngle,
+        get currentAngle() { return currentAngle; },
+        setRingActive,
+        updateBeadAngle,
+        commitBeadAngle
+      };
+      beadUserData.ringData = ringData;
+
+      gizmoGroup.add(ringRoot);
+      return ringData;
+    }
+
+    rotationRings.push(createRotationRing(0, new THREE.Vector3(1, 0, 0), RING_REST_ANGLES[0]));
+    rotationRings.push(createRotationRing(1, new THREE.Vector3(0, 1, 0), RING_REST_ANGLES[1]));
+    rotationRings.push(createRotationRing(2, new THREE.Vector3(0, 0, 1), RING_REST_ANGLES[2]));
+
+    const centerDiskGroup = new THREE.Group();
+    const diskRimMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.09 + 0.024, 24, 24),
+      new THREE.MeshBasicMaterial({ color: CAD_ARROW_STROKE, depthTest: false, depthWrite: false })
+    );
+    diskRimMesh.renderOrder = 43;
+    centerDiskGroup.add(diskRimMesh);
+
+    const diskFillMat = new THREE.MeshBasicMaterial({ color: CAD_ARROW_FILL, depthTest: false, depthWrite: false });
+    const diskFillMesh = new THREE.Mesh(new THREE.SphereGeometry(0.09, 24, 24), diskFillMat);
+    diskFillMesh.renderOrder = 44;
+    const diskUserData = { isCenterDisk: true, fillMat: diskFillMat };
+    diskFillMesh.userData = diskUserData;
+    diskRimMesh.userData = diskUserData;
+    centerDiskGroup.add(diskFillMesh);
+    gizmoGroup.add(centerDiskGroup);
+    gizmoGroup.position.copy(sampleBodyGroup.position);
+
+    // -------------------------------------------------------------
+    // 6b. Extrude & Fillet Gizmos (Arrow Tools)
+    // -------------------------------------------------------------
+    const extrudeGizmoGroup = new THREE.Group();
+    extrudeGizmoGroup.position.set(0, 0, 30);
+    const extrudeArrow = createFlatAxisArrow(new THREE.Vector3(0, 0, 1), 'Extrude');
+    extrudeGizmoGroup.add(extrudeArrow.root);
+    extrudeArrow.fillMesh.userData.isExtrudeArrow = true;
+    extrudeArrow.strokeMesh.userData.isExtrudeArrow = true;
+    scene.add(extrudeGizmoGroup);
+
+    const filletOuterGizmoGroup = new THREE.Group();
+    filletOuterGizmoGroup.position.set(20, 20, 30);
+    const filletOuterInDir = new THREE.Vector3(-1, -1, 0).normalize();
+    const filletOuterArrow = createFlatAxisArrow(filletOuterInDir, 'Outer Fillet');
+    // Position arrow root outside so its stroke tip stops cleanly outside corner (-0.92 pullback)
+    filletOuterArrow.root.position.copy(filletOuterInDir).multiplyScalar(-0.92);
+    filletOuterGizmoGroup.add(filletOuterArrow.root);
+    filletOuterArrow.fillMesh.userData.isFilletOuterArrow = true;
+    filletOuterArrow.strokeMesh.userData.isFilletOuterArrow = true;
+    scene.add(filletOuterGizmoGroup);
+
+    const filletInnerGizmoGroup = new THREE.Group();
+    filletInnerGizmoGroup.position.set(0, 0, 15);
+    const filletInnerOutDir = new THREE.Vector3(1, 0, 1).normalize();
+    const filletInnerArrow = createFlatAxisArrow(filletInnerOutDir, 'Inner Fillet');
+    // Position arrow at the inner concave corner pointing outward into open cavity
+    filletInnerGizmoGroup.add(filletInnerArrow.root);
+    filletInnerArrow.fillMesh.userData.isFilletInnerArrow = true;
+    filletInnerArrow.strokeMesh.userData.isFilletInnerArrow = true;
+    scene.add(filletInnerGizmoGroup);
+
+    let activeFilletEdge = null;
+    const activeFilletPointLocal = new THREE.Vector3();
+    const filletOuterGizmoOffset = new THREE.Vector3(20, 20, 15);
+    const filletInnerGizmoOffset = new THREE.Vector3(0, 0, 0);
+
+    function selectFilletEdge(edge, edgePointLocal) {
+      if (!edge) return;
+      activeFilletEdge = edge;
+      activeFilletPointLocal.copy(edgePointLocal);
+      highlightEdge(edge.p1, edge.p2);
+
+      const activeMesh = edge.kind === 'inner' ? lBodyMesh : (lBodyMesh.visible ? lBodyMesh : bodyMesh);
+      const worldPt = activeMesh.localToWorld(edgePointLocal.clone());
+      const worldNormal = edge.normal.clone().applyQuaternion(sampleBodyGroup.quaternion).normalize();
+
+      if (edge.kind === 'inner') {
+        currentArrowTool = 'fillet-inner';
+        filletInnerGizmoGroup.position.copy(worldPt);
+        filletInnerGizmoOffset.copy(worldPt).sub(sampleBodyGroup.position);
+        filletInnerArrow.root.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), worldNormal);
+        filletInnerArrow.root.position.set(0, 0, 0);
+        filletInnerGizmoGroup.visible = true;
+        filletOuterGizmoGroup.visible = false;
+      } else {
+        currentArrowTool = 'fillet-outer';
+        filletOuterGizmoGroup.position.copy(worldPt);
+        filletOuterGizmoOffset.copy(worldPt).sub(sampleBodyGroup.position);
+        const inDir = worldNormal.clone().negate();
+        filletOuterArrow.root.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), inDir);
+        // Pulled back cleanly so black outline stroke stops before corner with zero solid penetration
+        filletOuterArrow.root.position.copy(inDir).multiplyScalar(-0.92);
+        filletOuterGizmoGroup.visible = true;
+        filletInnerGizmoGroup.visible = false;
+      }
+      subtabBtns.forEach(b => b.classList.toggle("active", b.dataset.tool === currentArrowTool));
+    }
+
+    const floatingBadge = document.getElementById('floating-badge');
+    const badgeLabel = document.getElementById('badge-label');
+    const badgeVal = document.getElementById('badge-val');
+
+    // -------------------------------------------------------------
+    // 6c. Standardized CAD Snaps & Constraints Showcase (Rigorous Normal Offsets)
+    // -------------------------------------------------------------
+    const constraintsGroup = new THREE.Group();
+    scene.add(constraintsGroup);
+    constraintsGroup.visible = false;
+
+    let glyphConfig = {
+      size: 20,
+      offset: 12,
+      filter: 'all'
+    };
+
+    let isDarkMode = true;
+    let selectedConstraintSpec = null;
+    let hoveredConstraintCard = null;
+
+    // Line Materials
+    const sketchLineMat = new THREE.LineBasicMaterial({ color: '#f1f5f9', linewidth: 2.0 });
+    const sketchDashMat = new THREE.LineDashedMaterial({ color: '#94a3b8', dashSize: 2.5, gapSize: 2, linewidth: 1.5 });
+    const sketchAxisMat = new THREE.LineDashedMaterial({ color: '#f59e0b', dashSize: 3, gapSize: 2, linewidth: 1.5 });
+
+    // Refined Vertex Point Geometries & Materials (Smaller, Crisp Vector Rings)
+    const pointBorderGeo = new THREE.CircleGeometry(0.52, 24);
+    const pointFillGeo = new THREE.CircleGeometry(0.36, 24);
+
+    const pointBorderMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
+    const pointFillMat = new THREE.MeshBasicMaterial({ color: '#64748b' });
+    const pointFixedBorderMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
+    const pointFixedFillMat = new THREE.MeshBasicMaterial({ color: '#f59e0b' });
+
+    function roundRect(ctx, x, y, w, h, r) {
+      if (typeof ctx.roundRect === 'function') {
+        ctx.beginPath();
+        ctx.roundRect(x, y, w, h, r);
+        return;
+      }
+      if (w < 2 * r) r = w / 2;
+      if (h < 2 * r) r = h / 2;
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+    }
+
+    function createGlyphTexture(spec, isSelected) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 128;
+      canvas.height = 128;
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, 128, 128);
+
+      const isSnap = spec.category === 'snaps';
+      // Snaps MUST be vibrant CAD snap green; Constraints are vibrant CAD yellow/amber
+      let mainColor;
+      if (isSnap) {
+        mainColor = isSelected ? '#4ade80' : '#22c55e';
+      } else {
+        mainColor = isSelected ? '#fbbf24' : '#f59e0b';
+      }
+
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
+      ctx.shadowBlur = 6;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 1;
+
+      ctx.strokeStyle = mainColor;
+      ctx.fillStyle = mainColor;
+      ctx.lineWidth = isSelected ? 12.0 : 10.0;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      const id = spec.id;
+      if (id === 'horizontal') {
+        // Distinct CAD horizontal constraint bar: single horizontal line with vertical end caps
+        ctx.beginPath();
+        ctx.moveTo(22, 64); ctx.lineTo(106, 64);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(22, 48); ctx.lineTo(22, 80);
+        ctx.moveTo(106, 48); ctx.lineTo(106, 80);
+        ctx.stroke();
+      } else if (id === 'vertical') {
+        // Distinct CAD vertical constraint bar: single vertical line with horizontal end caps
+        ctx.beginPath();
+        ctx.moveTo(64, 22); ctx.lineTo(64, 106);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(48, 22); ctx.lineTo(80, 22);
+        ctx.moveTo(48, 106); ctx.lineTo(80, 106);
+        ctx.stroke();
+      } else if (id === 'perpendicular') {
+        ctx.beginPath();
+        ctx.moveTo(26, 26); ctx.lineTo(26, 102); ctx.lineTo(102, 102);
+        ctx.stroke();
+        ctx.lineWidth = isSelected ? 8.5 : 7.0;
+        ctx.beginPath();
+        ctx.moveTo(26, 64); ctx.lineTo(64, 64); ctx.lineTo(64, 102);
+        ctx.stroke();
+      } else if (id === 'coincident') {
+        ctx.beginPath();
+        ctx.arc(64, 64, 28, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.lineWidth = 6;
+        ctx.strokeStyle = '#101114';
+        ctx.stroke();
+      } else if (id === 'midpoint') {
+        ctx.beginPath();
+        ctx.moveTo(64, 22); ctx.lineTo(108, 98); ctx.lineTo(20, 98); ctx.closePath();
+        ctx.fill();
+        ctx.lineWidth = 6;
+        ctx.strokeStyle = '#101114';
+        ctx.stroke();
+      } else if (id === 'parallel') {
+        // Distinct CAD parallel: two slanted parallel hashes //
+        ctx.beginPath();
+        ctx.moveTo(34, 104); ctx.lineTo(62, 24);
+        ctx.moveTo(66, 104); ctx.lineTo(94, 24);
+        ctx.stroke();
+      } else if (id === 'equal') {
+        // Distinct mathematical equal sign: two horizontal bars =
+        ctx.beginPath();
+        ctx.moveTo(24, 46); ctx.lineTo(104, 46);
+        ctx.moveTo(24, 82); ctx.lineTo(104, 82);
+        ctx.stroke();
+      } else if (id === 'tangent') {
+        ctx.lineWidth = isSelected ? 11 : 9.5;
+        ctx.beginPath();
+        ctx.arc(64, 46, 26, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(22, 94); ctx.lineTo(106, 94);
+        ctx.stroke();
+      } else if (id === 'concentric') {
+        ctx.lineWidth = isSelected ? 10 : 8.5;
+        ctx.beginPath();
+        ctx.arc(64, 64, 18, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(64, 64, 44, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (id === 'collinear') {
+        ctx.lineWidth = isSelected ? 11 : 9.5;
+        ctx.beginPath();
+        ctx.moveTo(18, 64); ctx.lineTo(54, 64);
+        ctx.moveTo(42, 44); ctx.lineTo(54, 64); ctx.lineTo(42, 84);
+        ctx.moveTo(110, 64); ctx.lineTo(74, 64);
+        ctx.moveTo(86, 44); ctx.lineTo(74, 64); ctx.lineTo(86, 84);
+        ctx.stroke();
+      } else if (id === 'fix') {
+        // Padlock shackle
+        ctx.lineWidth = isSelected ? 10 : 8.5;
+        ctx.beginPath();
+        ctx.arc(64, 42, 20, Math.PI, 0);
+        ctx.lineTo(84, 56);
+        ctx.moveTo(44, 42);
+        ctx.lineTo(44, 56);
+        ctx.stroke();
+        // Padlock body
+        roundRect(ctx, 32, 56, 64, 44, 8);
+        ctx.fill();
+        // Keyhole
+        ctx.shadowColor = 'transparent';
+        ctx.fillStyle = '#101114';
+        ctx.beginPath(); ctx.arc(64, 73, 6, 0, Math.PI * 2); ctx.fill();
+        ctx.fillRect(61, 73, 6, 13);
+      } else if (id === 'symmetry') {
+        ctx.lineWidth = isSelected ? 9 : 7.5;
+        ctx.beginPath();
+        ctx.moveTo(64, 18); ctx.lineTo(64, 110);
+        ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(22, 46); ctx.lineTo(52, 64); ctx.lineTo(22, 82); ctx.closePath(); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(106, 46); ctx.lineTo(76, 64); ctx.lineTo(106, 82); ctx.closePath(); ctx.fill();
+      } else if (id === 'point_on_object') {
+        // Point on object: Crisp, bold X cross
+        ctx.lineWidth = isSelected ? 13 : 11;
+        ctx.beginPath();
+        ctx.moveTo(28, 28); ctx.lineTo(100, 100);
+        ctx.moveTo(100, 28); ctx.lineTo(28, 100);
+        ctx.stroke();
+      } else if (id === 'endpoint_snap') {
+        ctx.lineWidth = isSelected ? 11 : 9.5;
+        ctx.strokeRect(30, 30, 68, 68);
+        ctx.fillStyle = isSelected ? 'rgba(74, 222, 128, 0.4)' : 'rgba(34, 197, 94, 0.3)';
+        ctx.fillRect(30, 30, 68, 68);
+      } else if (id === 'center_snap') {
+        ctx.lineWidth = isSelected ? 9 : 8.0;
+        ctx.beginPath(); ctx.arc(64, 64, 32, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(14, 64); ctx.lineTo(114, 64);
+        ctx.moveTo(64, 14); ctx.lineTo(64, 114);
+        ctx.stroke();
+      } else if (id === 'intersection_snap') {
+        ctx.lineWidth = isSelected ? 13 : 11;
+        ctx.beginPath();
+        ctx.moveTo(26, 26); ctx.lineTo(102, 102);
+        ctx.moveTo(102, 26); ctx.lineTo(26, 102);
+        ctx.stroke();
+      }
+
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.minFilter = THREE.LinearFilter;
+      return texture;
+    }
+
+    function makeTextSprite(message, color = '#64748b') {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 64;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = color;
+      ctx.font = 'bold 20px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(message, 128, 32);
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.minFilter = THREE.LinearFilter;
+      const mat = new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false, depthWrite: false });
+      const sprite = new THREE.Sprite(mat);
+      sprite.scale.set(16, 4, 1);
+      return sprite;
+    }
+
+    function createSketchSegment(parent, p1, p2, isDashed = false, mat = null) {
+      const geo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(p1[0], p1[1], 0),
+        new THREE.Vector3(p2[0], p2[1], 0)
+      ]);
+      const useMat = mat || (isDashed ? sketchDashMat.clone() : sketchLineMat.clone());
+      const line = new THREE.Line(geo, useMat);
+      if (isDashed) line.computeLineDistances();
+      parent.add(line);
+      parent.userData.lines = parent.userData.lines || [];
+      parent.userData.lines.push(line);
+      return line;
+    }
+
+    function createSketchCircle(parent, cx, cy, r, isDashed = false) {
+      const pts = [];
+      const segs = 48;
+      for (let i = 0; i <= segs; i++) {
+        const a = (i / segs) * Math.PI * 2;
+        pts.push(new THREE.Vector3(cx + Math.cos(a) * r, cy + Math.sin(a) * r, 0));
+      }
+      const geo = new THREE.BufferGeometry().setFromPoints(pts);
+      const useMat = isDashed ? sketchDashMat.clone() : sketchLineMat.clone();
+      const line = new THREE.Line(geo, useMat);
+      if (isDashed) line.computeLineDistances();
+      parent.add(line);
+      parent.userData.lines = parent.userData.lines || [];
+      parent.userData.lines.push(line);
+      return line;
+    }
+
+    function createSketchArc(parent, cx, cy, r, startAngle, endAngle) {
+      const pts = [];
+      const segs = 36;
+      for (let i = 0; i <= segs; i++) {
+        const a = startAngle + (i / segs) * (endAngle - startAngle);
+        pts.push(new THREE.Vector3(cx + Math.cos(a) * r, cy + Math.sin(a) * r, 0));
+      }
+      const geo = new THREE.BufferGeometry().setFromPoints(pts);
+      const line = new THREE.Line(geo, sketchLineMat.clone());
+      parent.add(line);
+      parent.userData.lines = parent.userData.lines || [];
+      parent.userData.lines.push(line);
+      return line;
+    }
+
+    function createSketchPoint(parent, x, y, isFixed = false) {
+      const ptGroup = new THREE.Group();
+      ptGroup.position.set(x, y, 0.05);
+
+      const borderMesh = new THREE.Mesh(pointBorderGeo, isFixed ? pointFixedBorderMat : pointBorderMat);
+      borderMesh.position.z = 0.0;
+      ptGroup.add(borderMesh);
+
+      const fillMesh = new THREE.Mesh(pointFillGeo, isFixed ? pointFixedFillMat : pointFillMat);
+      fillMesh.position.z = 0.01;
+      ptGroup.add(fillMesh);
+
+      parent.add(ptGroup);
+      parent.userData.points = parent.userData.points || [];
+      parent.userData.points.push(ptGroup);
+      return ptGroup;
+    }
+
+    const ALL_CARDS = [];
+    const ALL_GLYPHS = [];
+
+    function registerShowcaseCard(col, row, spec, drawGeometry, getGlyphPos) {
+      const colSpacing = 45;
+      const rowSpacing = 38;
+      const cx = (col - 1.5) * colSpacing;
+      const cy = (1.5 - row) * rowSpacing;
+
+      const cardGroup = new THREE.Group();
+      cardGroup.position.set(cx, cy, 0);
+      cardGroup.userData = { lines: [], points: [] };
+      constraintsGroup.add(cardGroup);
+
+      // Clean Title Label
+      const titleSprite = makeTextSprite(spec.name, '#64748b');
+      titleSprite.position.set(0, 13.5, 0.1);
+      cardGroup.add(titleSprite);
+
+      // Draw Specific CAD Geometry
+      drawGeometry(cardGroup);
+
+      // Create Pre-rendered High-Contrast Textures
+      const normalTex = createGlyphTexture(spec, false);
+      const selectedTex = createGlyphTexture(spec, true);
+
+      // Create Sprites (supports 1 or 2 instances, e.g. for Parallel / Equal)
+      const initialPoses = getGlyphPos(0.25, glyphConfig.offset, glyphConfig.size, cx, cy);
+      const posesArray = Array.isArray(initialPoses) ? initialPoses : [initialPoses];
+
+      const sprites = posesArray.map(() => {
+        const spriteMat = new THREE.SpriteMaterial({
+          map: normalTex,
+          transparent: true,
+          depthTest: false,
+          depthWrite: false
+        });
+        const sprite = new THREE.Sprite(spriteMat);
+        sprite.renderOrder = 85;
+        sprite.userData = { isConstraintItem: true, isConstraintGlyph: true, spec };
+        constraintsGroup.add(sprite);
+        return sprite;
+      });
+
+      const glyphObj = {
+        spec,
+        sprites,
+        normalTex,
+        selectedTex,
+        update: function(wpp, sizePx, offPx) {
+          if (!cardGroup.visible) {
+            sprites.forEach(s => { s.visible = false; });
+            return;
+          }
+          const poses = getGlyphPos(wpp, offPx, sizePx, cx, cy);
+          const pList = Array.isArray(poses) ? poses : [poses];
+          const worldDim = wpp * sizePx;
+          sprites.forEach((s, i) => {
+            s.visible = true;
+            if (pList[i]) s.position.copy(pList[i]);
+            s.scale.set(worldDim, worldDim, 1);
+          });
+        }
+      };
+      ALL_GLYPHS.push(glyphObj);
+
+      // Invisible Hit Area (Zero visible boxes)
+      const hitGeo = new THREE.PlaneGeometry(42, 34);
+      const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+      const bgMesh = new THREE.Mesh(hitGeo, hitMat);
+      bgMesh.position.z = -0.15;
+      cardGroup.add(bgMesh);
+
+      const cardObj = {
+        spec,
+        group: cardGroup,
+        bgMesh,
+        titleSprite,
+        glyphObj,
+        lines: cardGroup.userData.lines
+      };
+
+      bgMesh.userData = { isConstraintItem: true, spec, card: cardObj };
+      sprites.forEach(s => { s.userData.card = cardObj; });
+      cardObj.lines.forEach(line => {
+        line.userData = { isConstraintItem: true, spec, card: cardObj };
+      });
+
+      ALL_CARDS.push(cardObj);
+      return cardObj;
+    }
+
+    // =============================================================
+    // ROW 0: Horizontal, Vertical, Perpendicular, Coincident
+    // Centered baseline: y = -2.5
+    // =============================================================
+
+    // 1. Horizontal
+    // Distinct |—| glyph, line at y = -2.5, glyph offset +Y along normal with clearance
+    registerShowcaseCard(
+      0, 0,
+      {
+        id: 'horizontal',
+        name: 'Horizontal',
+        symbol: '—',
+        category: 'constraints',
+        desc: 'Constrains a linear segment to remain strictly parallel to the sketch X-axis.',
+        placement: 'Offset +12px perpendicular from the line center along the normal vector.',
+        solver: 'PlaneGCS: add_constraint({ type: "horizontal", l_id: "l1" })'
+      },
+      (g) => {
+        createSketchSegment(g, [-12, -2.5], [12, -2.5]);
+        createSketchPoint(g, -12, -2.5);
+        createSketchPoint(g, 12, -2.5);
+      },
+      (wpp, off, size, cx, cy) => {
+        const offMm = off * wpp;
+        const halfSize = (size * wpp) * 0.5;
+        return new THREE.Vector3(cx, cy - 2.5 + offMm + halfSize, 0.5);
+      }
+    );
+
+    // 2. Vertical
+    // Distinct —|— glyph, line at x = 0 (y: -13 to 8), glyph offset +X along normal with clearance
+    registerShowcaseCard(
+      1, 0,
+      {
+        id: 'vertical',
+        name: 'Vertical',
+        symbol: '|',
+        category: 'constraints',
+        desc: 'Constrains a linear segment to remain strictly parallel to the sketch Y-axis.',
+        placement: 'Offset +12px perpendicular from the line center along the normal vector.',
+        solver: 'PlaneGCS: add_constraint({ type: "vertical", l_id: "l1" })'
+      },
+      (g) => {
+        createSketchSegment(g, [0, -13], [0, 8]);
+        createSketchPoint(g, 0, -13);
+        createSketchPoint(g, 0, 8);
+      },
+      (wpp, off, size, cx, cy) => {
+        const offMm = off * wpp;
+        const halfSize = (size * wpp) * 0.5;
+        return new THREE.Vector3(cx + offMm + halfSize, cy - 2.5, 0.5);
+      }
+    );
+
+    // 3. Perpendicular
+    // Corner at (-7, -9.5), glyph inside corner along angle bisector
+    registerShowcaseCard(
+      2, 0,
+      {
+        id: 'perpendicular',
+        name: 'Perpendicular',
+        symbol: '⟂',
+        category: 'constraints',
+        desc: 'Constrains two lines to meet at a strict 90° right angle.',
+        placement: 'Directly inside the corner along the angle bisector (+8px, +8px).',
+        solver: 'PlaneGCS: add_constraint({ type: "perpendicular", l1_id: "l1", l2_id: "l2" })'
+      },
+      (g) => {
+        createSketchSegment(g, [-7, -9.5], [9, -9.5]);
+        createSketchSegment(g, [-7, -9.5], [-7, 6.5]);
+        createSketchPoint(g, -7, -9.5);
+        createSketchPoint(g, 9, -9.5);
+        createSketchPoint(g, -7, 6.5);
+      },
+      (wpp, off, size, cx, cy) => {
+        const cornerDist = Math.max(3.2, off * wpp * 0.75 + (size * wpp) * 0.55);
+        return new THREE.Vector3(cx - 7 + cornerDist, cy - 9.5 + cornerDist, 0.5);
+      }
+    );
+
+    // 4. Coincident
+    // Shared vertex at (0, -6.5), glyph centered over the shared vertex point
+    registerShowcaseCard(
+      3, 0,
+      {
+        id: 'coincident',
+        name: 'Coincident',
+        symbol: '●',
+        category: 'constraints',
+        desc: 'Locks two points or vertices together at the exact same coordinate.',
+        placement: 'Directly over the shared joint vertex point.',
+        solver: 'PlaneGCS: add_constraint({ type: "coincident", p1_id: "p1", p2_id: "p2" })'
+      },
+      (g) => {
+        createSketchSegment(g, [-11, 4.5], [0, -6.5]);
+        createSketchSegment(g, [11, 4.5], [0, -6.5]);
+        createSketchPoint(g, -11, 4.5);
+        createSketchPoint(g, 11, 4.5);
+        createSketchPoint(g, 0, -6.5);
+      },
+      (wpp, off, size, cx, cy) => new THREE.Vector3(cx, cy - 6.5, 0.5)
+    );
+
+    // =============================================================
+    // ROW 1: Midpoint, Parallel, Equal, Tangent
+    // =============================================================
+
+    // 5. Midpoint
+    // Horizontal baseline at y = -4, connecting line incoming from [-8, 6] to [0, -4].
+    // Glyph offset OFF TO THE SIDE (+X offset) with guaranteed clearance: never on the line!
+    registerShowcaseCard(
+      0, 1,
+      {
+        id: 'midpoint',
+        name: 'Midpoint',
+        symbol: '▲',
+        category: 'constraints',
+        desc: 'Constrains a point to the exact 50% midpoint of a line segment or arc.',
+        placement: 'Offset to the side of the midpoint junction (+8px clear of all intersecting lines).',
+        solver: 'PlaneGCS: add_constraint({ type: "point_on_segment", p_id: "pMid", l_id: "l1", midpoint: true })'
+      },
+      (g) => {
+        createSketchSegment(g, [-12, -4], [12, -4]);
+        createSketchSegment(g, [-8, 6], [0, -4]);
+        createSketchPoint(g, -12, -4);
+        createSketchPoint(g, 12, -4);
+        createSketchPoint(g, -8, 6);
+        createSketchPoint(g, 0, -4);
+      },
+      (wpp, off, size, cx, cy) => {
+        const offMm = off * wpp;
+        const halfSize = (size * wpp) * 0.5;
+        // Shifted off to the side so it NEVER collides with the vertical or incoming line!
+        return new THREE.Vector3(cx + 6.5 + offMm * 0.4, cy - 4 + offMm + halfSize, 0.5);
+      }
+    );
+
+    // 6. Parallel
+    // Distinct // glyphs placed on BOTH lines, offset along outward normals with clearance
+    registerShowcaseCard(
+      1, 1,
+      {
+        id: 'parallel',
+        name: 'Parallel',
+        symbol: '//',
+        category: 'constraints',
+        desc: 'Constrains two or more lines to maintain identical angular slope.',
+        placement: 'Offset +10px perpendicular from each parallel line.',
+        solver: 'PlaneGCS: add_constraint({ type: "parallel", l1_id: "l1", l2_id: "l2" })'
+      },
+      (g) => {
+        createSketchSegment(g, [-11, 3.5], [11, 6.5]);
+        createSketchSegment(g, [-11, -8.5], [11, -5.5]);
+        createSketchPoint(g, -11, 3.5);
+        createSketchPoint(g, 11, 6.5);
+        createSketchPoint(g, -11, -8.5);
+        createSketchPoint(g, 11, -5.5);
+      },
+      (wpp, off, size, cx, cy) => {
+        const offMm = off * wpp;
+        const halfSize = (size * wpp) * 0.5;
+        return [
+          new THREE.Vector3(cx, cy + 5 + offMm + halfSize, 0.5),
+          new THREE.Vector3(cx, cy - 7 + offMm + halfSize, 0.5)
+        ];
+      }
+    );
+
+    // 7. Equal
+    // Distinct = equal signs placed on BOTH equal lines, offset above each line with clearance
+    registerShowcaseCard(
+      2, 1,
+      {
+        id: 'equal',
+        name: 'Equal',
+        symbol: '=',
+        category: 'constraints',
+        desc: 'Constrains two lines to equal length, or two arcs to equal radius.',
+        placement: 'Positioned at the midpoint of each equal entity.',
+        solver: 'PlaneGCS: add_constraint({ type: "equal_length", l1_id: "l1", l2_id: "l2" })'
+      },
+      (g) => {
+        createSketchSegment(g, [-11, 3], [11, 3]);
+        createSketchSegment(g, [-11, -8], [11, -8]);
+        createSketchPoint(g, -11, 3);
+        createSketchPoint(g, 11, 3);
+        createSketchPoint(g, -11, -8);
+        createSketchPoint(g, 11, -8);
+      },
+      (wpp, off, size, cx, cy) => {
+        const offMm = off * wpp;
+        const halfSize = (size * wpp) * 0.5;
+        return [
+          new THREE.Vector3(cx, cy + 3 + offMm + halfSize, 0.5),
+          new THREE.Vector3(cx, cy - 8 + offMm + halfSize, 0.5)
+        ];
+      }
+    );
+
+    // 8. Tangent
+    // Circle touches line at y = -1, glyph offset +Y above the contact line with clearance
+    registerShowcaseCard(
+      3, 1,
+      {
+        id: 'tangent',
+        name: 'Tangent',
+        symbol: '⊚⎻',
+        category: 'constraints',
+        desc: 'Constrains a curve and line to share a continuous smooth tangent line.',
+        placement: 'At the exact point of osculation (tangency contact).',
+        solver: 'PlaneGCS: add_constraint({ type: "tangent", l_id: "l1", c_id: "c1" })'
+      },
+      (g) => {
+        createSketchCircle(g, 0, -7, 6);
+        createSketchSegment(g, [-12, -1], [12, -1]);
+        createSketchPoint(g, 0, -1);
+        createSketchPoint(g, 0, -7);
+      },
+      (wpp, off, size, cx, cy) => {
+        const offMm = off * wpp;
+        const halfSize = (size * wpp) * 0.5;
+        return new THREE.Vector3(cx, cy - 1 + offMm + halfSize, 0.5);
+      }
+    );
+
+    // =============================================================
+    // ROW 2: Concentric, Collinear, Fix / Lock, Symmetry
+    // =============================================================
+
+    // 9. Concentric
+    // Both circles centered strictly at (0, -2.5), center crosshairs and center point at (0, -2.5).
+    // Glyph offset cleanly above circles (+Y) with clearance!
+    registerShowcaseCard(
+      0, 2,
+      {
+        id: 'concentric',
+        name: 'Concentric',
+        symbol: '◎',
+        category: 'constraints',
+        desc: 'Constrains two or more circles or circular arcs to share the same center point.',
+        placement: 'Offset cleanly above the outer concentric circle (+12px normal).',
+        solver: 'PlaneGCS: add_constraint({ type: "concentric", c1_id: "c1", c2_id: "c2" })'
+      },
+      (g) => {
+        createSketchCircle(g, 0, -2.5, 4.5);
+        createSketchCircle(g, 0, -2.5, 9.5);
+        createSketchSegment(g, [-2.5, -2.5], [2.5, -2.5], true);
+        createSketchSegment(g, [0, -5], [0, 0], true);
+        createSketchPoint(g, 0, -2.5);
+      },
+      (wpp, off, size, cx, cy) => {
+        const offMm = off * wpp;
+        const halfSize = (size * wpp) * 0.5;
+        return new THREE.Vector3(cx, cy - 2.5 + 9.5 + offMm + halfSize, 0.5);
+      }
+    );
+
+    // 10. Collinear
+    // Segments at y = -2.5, glyph offset +Y above the dashed bridge with clearance
+    registerShowcaseCard(
+      1, 2,
+      {
+        id: 'collinear',
+        name: 'Collinear',
+        symbol: '⇥⇤',
+        category: 'constraints',
+        desc: 'Constrains two or more separate lines to lie along the exact same infinite line.',
+        placement: 'Positioned along the dashed extension bridge connecting the segments.',
+        solver: 'PlaneGCS: add_constraint({ type: "collinear", l1_id: "l1", l2_id: "l2" })'
+      },
+      (g) => {
+        createSketchSegment(g, [-12, -2.5], [-4, -2.5]);
+        createSketchSegment(g, [4, -2.5], [12, -2.5]);
+        createSketchSegment(g, [-4, -2.5], [4, -2.5], true);
+        createSketchPoint(g, -12, -2.5);
+        createSketchPoint(g, -4, -2.5);
+        createSketchPoint(g, 4, -2.5);
+        createSketchPoint(g, 12, -2.5);
+      },
+      (wpp, off, size, cx, cy) => {
+        const offMm = off * wpp;
+        const halfSize = (size * wpp) * 0.5;
+        return new THREE.Vector3(cx, cy - 2.5 + offMm + halfSize, 0.5);
+      }
+    );
+
+    // 11. Fix / Lock
+    // Fixed point at (0, -4.5), padlock floats cleanly +Y above the anchor
+    registerShowcaseCard(
+      2, 2,
+      {
+        id: 'fix',
+        name: 'Fix / Lock',
+        symbol: '🔒',
+        category: 'constraints',
+        desc: 'Locks a sketch point or curve in place so its coordinates cannot change.',
+        placement: 'Directly adjacent to the anchored fixed point (+10px normal).',
+        solver: 'PlaneGCS: add_constraint({ type: "fix_point", p_id: "p1", x: 0, y: 0 })'
+      },
+      (g) => {
+        createSketchPoint(g, 0, -4.5, true);
+        createSketchSegment(g, [-4, -4.5], [4, -4.5]);
+        createSketchSegment(g, [-3, -4.5], [-4.5, -6.5]);
+        createSketchSegment(g, [0, -4.5], [-1.5, -6.5]);
+        createSketchSegment(g, [3, -4.5], [1.5, -6.5]);
+        createSketchSegment(g, [0, -4.5], [9, 3.5]);
+        createSketchPoint(g, 9, 3.5);
+      },
+      (wpp, off, size, cx, cy) => {
+        const offMm = off * wpp;
+        const halfSize = (size * wpp) * 0.5;
+        return new THREE.Vector3(cx - 3.5, cy - 4.5 + offMm + halfSize, 0.5);
+      }
+    );
+
+    // 12. Symmetry
+    // Centered on the dashed symmetry axis between mirrored lines
+    registerShowcaseCard(
+      3, 2,
+      {
+        id: 'symmetry',
+        name: 'Symmetry',
+        symbol: '|◁ ▷|',
+        category: 'constraints',
+        desc: 'Constrains pairs of vertices or curves to remain equidistant across a mirror centerline.',
+        placement: 'Straddling the dashed symmetry mirror axis.',
+        solver: 'PlaneGCS: add_constraint({ type: "symmetric", p1_id: "pA", p2_id: "pB", line_id: "axis" })'
+      },
+      (g) => {
+        createSketchSegment(g, [0, -11], [0, 6], true, sketchAxisMat);
+        createSketchSegment(g, [-9, 4], [-4, -8]);
+        createSketchSegment(g, [9, 4], [4, -8]);
+        createSketchPoint(g, -9, 4);
+        createSketchPoint(g, -4, -8);
+        createSketchPoint(g, 9, 4);
+        createSketchPoint(g, 4, -8);
+      },
+      (wpp, off, size, cx, cy) => new THREE.Vector3(cx, cy - 2.5, 0.5)
+    );
+
+    // =============================================================
+    // ROW 3: Point on Object, Endpoint Snap, Center Snap, Intersection Snap
+    // All live snaps rendered in vibrant CAD Snap Green!
+    // =============================================================
+
+    // 13. Point on Object
+    // Line at y = -2.5, point at (0, -2.5). Glyph is a distinct bold X right on the point!
+    registerShowcaseCard(
+      0, 3,
+      {
+        id: 'point_on_object',
+        name: 'Point on Object',
+        symbol: '✕',
+        category: 'constraints',
+        desc: 'Constrains a point to lie on a line, arc, or spline curve anywhere along its length.',
+        placement: 'Directly on the constrained point resting on the curve (represented as a CAD X marker).',
+        solver: 'PlaneGCS: add_constraint({ type: "point_on_line", p_id: "p1", l_id: "l1" })'
+      },
+      (g) => {
+        createSketchSegment(g, [-12, -2.5], [12, -2.5]);
+        createSketchPoint(g, -12, -2.5);
+        createSketchPoint(g, 12, -2.5);
+        createSketchPoint(g, 0, -2.5, true);
+      },
+      (wpp, off, size, cx, cy) => new THREE.Vector3(cx, cy - 2.5, 0.5)
+    );
+
+    // 14. Endpoint Snap
+    // Green square snap marker centered directly over endpoint
+    registerShowcaseCard(
+      1, 3,
+      {
+        id: 'endpoint_snap',
+        name: 'Endpoint Snap',
+        symbol: '■',
+        category: 'snaps',
+        desc: 'Active cursor snap marker locking to the exact endpoint vertex of a line or arc.',
+        placement: 'Directly over the snapped endpoint vertex.',
+        solver: 'Cursor snapping: detects curve vertex endpoint within hit tolerance'
+      },
+      (g) => {
+        createSketchSegment(g, [-11, -2.5], [5, -2.5]);
+        createSketchPoint(g, -11, -2.5);
+        createSketchPoint(g, 5, -2.5);
+        createSketchSegment(g, [5, -7.5], [5, 2.5], true);
+        createSketchSegment(g, [0, -2.5], [10, -2.5], true);
+      },
+      (wpp, off, size, cx, cy) => new THREE.Vector3(cx + 5, cy - 2.5, 0.5)
+    );
+
+    // 15. Center Snap
+    // Green reticle centered directly over arc/circle center
+    registerShowcaseCard(
+      2, 3,
+      {
+        id: 'center_snap',
+        name: 'Center Snap',
+        symbol: '⊕',
+        category: 'snaps',
+        desc: 'Active cursor snap marker locking onto the exact center of a circle or arc.',
+        placement: 'Directly over the arc/circle center coordinates.',
+        solver: 'Cursor snapping: references circle center point coordinates'
+      },
+      (g) => {
+        createSketchArc(g, 0, -2.5, 7.5, 0, Math.PI * 1.5);
+        createSketchPoint(g, 0, -2.5);
+      },
+      (wpp, off, size, cx, cy) => new THREE.Vector3(cx, cy - 2.5, 0.5)
+    );
+
+    // 16. Intersection Snap
+    // Green 'X' cross centered directly over intersection point
+    registerShowcaseCard(
+      3, 3,
+      {
+        id: 'intersection_snap',
+        name: 'Intersection Snap',
+        symbol: '✕',
+        category: 'snaps',
+        desc: 'Active cursor snap marker locking to the crossing point of two intersecting curves.',
+        placement: 'Directly over the calculated intersection coordinates.',
+        solver: 'Cursor snapping: geometric ray-curve / curve-curve intersection point'
+      },
+      (g) => {
+        createSketchSegment(g, [-10, -8.5], [10, 3.5]);
+        createSketchSegment(g, [-10, 3.5], [10, -8.5]);
+        createSketchPoint(g, 0, -2.5);
+      },
+      (wpp, off, size, cx, cy) => new THREE.Vector3(cx, cy - 2.5, 0.5)
+    );
+
+    // UI Event Handlers for Constraints Showcase
+    const constraintsPanel = document.getElementById('constraints-panel');
+    const glyphDetailsCard = document.getElementById('glyph-details-card');
+    const detailTitle = document.getElementById('detail-title');
+    const detailDesc = document.getElementById('detail-desc');
+    const detailMath = document.getElementById('detail-math');
+
+    const sliderGlyphSize = document.getElementById('slider-glyph-size');
+    const labelGlyphSize = document.getElementById('label-glyph-size');
+    const sliderGlyphOffset = document.getElementById('slider-glyph-offset');
+    const labelGlyphOffset = document.getElementById('label-glyph-offset');
+    const filterBtns = document.querySelectorAll('#constraints-filter-group .filter-btn');
+
+    if (sliderGlyphSize) {
+      sliderGlyphSize.addEventListener('input', (e) => {
+        glyphConfig.size = parseInt(e.target.value, 10);
+        labelGlyphSize.innerText = `${glyphConfig.size}px`;
+      });
+    }
+
+    if (sliderGlyphOffset) {
+      sliderGlyphOffset.addEventListener('input', (e) => {
+        glyphConfig.offset = parseInt(e.target.value, 10);
+        labelGlyphOffset.innerText = `${glyphConfig.offset}px`;
+      });
+    }
+
+    filterBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        filterBtns.forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        glyphConfig.filter = btn.dataset.filter;
+        ALL_CARDS.forEach(card => {
+          let visible = true;
+          if (glyphConfig.filter === 'constraints' && card.spec.category !== 'constraints') visible = false;
+          if (glyphConfig.filter === 'snaps' && card.spec.category !== 'snaps') visible = false;
+          card.group.visible = visible;
+        });
+      });
+    });
+
+    function updateAllCardLineColors() {
+      const normalColor = isDarkMode ? '#f1f5f9' : '#1e293b';
+      const hoverColor = isDarkMode ? '#38bdf8' : '#0284c7';
+      const selectedColor = '#f59e0b';
+
+      ALL_CARDS.forEach(card => {
+        const isSelected = selectedConstraintSpec && card.spec.id === selectedConstraintSpec.id;
+        const isHovered = hoveredConstraintCard && hoveredConstraintCard.spec.id === card.spec.id;
+
+        let activeColor = normalColor;
+        if (isSelected) {
+          activeColor = selectedColor;
+        } else if (isHovered) {
+          activeColor = hoverColor;
+        }
+
+        if (card.lines) {
+          card.lines.forEach(l => {
+            if (l.material && !l.material.isLineDashedMaterial) {
+              l.material.color.set(activeColor);
+            }
+          });
+        }
+      });
+    }
+
+    function selectConstraintItem(spec) {
+      if (!spec) return;
+      selectedConstraintSpec = spec;
+      if (!glyphDetailsCard) return;
+      glyphDetailsCard.style.display = 'block';
+      detailTitle.innerText = `${spec.symbol} ${spec.name} (${spec.category === 'snaps' ? 'Live Snap' : 'Geometric Constraint'})`;
+      detailDesc.innerText = spec.desc;
+      detailMath.innerText = `Placement: ${spec.placement}\n${spec.solver}`;
+
+      ALL_CARDS.forEach(card => {
+        const isSelected = card.spec.id === spec.id;
+        card.titleSprite.material.color.set(isSelected ? '#fbbf24' : (isDarkMode ? '#64748b' : '#475569'));
+      });
+      ALL_GLYPHS.forEach(g => {
+        const isSelected = g.spec.id === spec.id;
+        g.sprites.forEach(s => {
+          s.material.map = isSelected ? g.selectedTex : g.normalTex;
+          s.material.needsUpdate = true;
+        });
+      });
+      updateAllCardLineColors();
+    }
+
+    function setTheme(dark) {
+      isDarkMode = dark;
+      document.body.classList.toggle('light-theme', !isDarkMode);
+
+      const themeBtn = document.getElementById('theme-toggle-btn');
+      if (themeBtn) {
+        themeBtn.innerHTML = isDarkMode
+          ? `<span>☀️</span><span>Light Theme</span>`
+          : `<span>🌙</span><span>Dark Theme</span>`;
+      }
+
+      renderer.setClearColor(isDarkMode ? 0x101114 : 0xf8fafc, 1);
+      if (scene.background) scene.background.set(isDarkMode ? '#101114' : '#f8fafc');
+
+      sketchDashMat.color.set(isDarkMode ? '#94a3b8' : '#64748b');
+      sketchAxisMat.color.set(isDarkMode ? '#f59e0b' : '#d97706');
+
+      pointBorderMat.color.set(isDarkMode ? '#ffffff' : '#0f172a');
+      pointFillMat.color.set(isDarkMode ? '#64748b' : '#ffffff');
+      pointFixedBorderMat.color.set(isDarkMode ? '#ffffff' : '#0f172a');
+      pointFixedFillMat.color.set('#f59e0b');
+
+      ALL_CARDS.forEach(card => {
+        const isSelected = selectedConstraintSpec && card.spec.id === selectedConstraintSpec.id;
+        card.titleSprite.material.color.set(isSelected ? '#fbbf24' : (isDarkMode ? '#64748b' : '#475569'));
+      });
+
+      updateAllCardLineColors();
+    }
+
+    const themeToggleBtn = document.getElementById('theme-toggle-btn');
+    if (themeToggleBtn) {
+      themeToggleBtn.addEventListener('click', () => {
+        setTheme(!isDarkMode);
+      });
+    }
+
+    // -------------------------------------------------------------
+    // 7. Chamfered ViewCube Component
+    // -------------------------------------------------------------
+    const hudScene = new THREE.Scene();
+    const hudCamera = new THREE.OrthographicCamera(-width / 2, width / 2, height / 2, -height / 2, -1000, 1000);
+    hudCamera.position.z = 500;
+
+    const CUBE_SIZE = 54;
+    const viewCubeRoot = new THREE.Group();
+    viewCubeRoot.scale.setScalar(CUBE_SIZE);
+    hudScene.add(viewCubeRoot);
+
+    const W = 0.5;
+    const c = 0.14;
+    const a = W - c;
+
+    const VIEWCUBE_ROTATIONS = [Math.PI / 2, -Math.PI / 2, Math.PI, 0, 0, Math.PI];
+
+    function createFaceCanvas(label, textRotation) {
+      const cv = document.createElement("canvas");
+      cv.width = 128;
+      cv.height = 128;
+      const ctx = cv.getContext("2d");
+      ctx.fillStyle = "#ded8ce";
+      ctx.fillRect(0, 0, 128, 128);
+      ctx.save();
+      ctx.translate(64, 64);
+      ctx.rotate(textRotation);
+      ctx.font = "bold 24px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#2c2a26";
+      ctx.fillText(label.toUpperCase(), 0, 0);
+      ctx.restore();
+      const tex = new THREE.CanvasTexture(cv);
+      tex.needsUpdate = true;
+      return tex;
+    }
+
+    const faceMeshes = [];
+    const faceMaterials = [];
+    const FACE_SPECS = [
+      { id: "Right", normal: [1, 0, 0], pos: [W, 0, 0], rot: [0, Math.PI / 2, 0] },
+      { id: "Left", normal: [-1, 0, 0], pos: [-W, 0, 0], rot: [0, -Math.PI / 2, 0] },
+      { id: "Back", normal: [0, 1, 0], pos: [0, W, 0], rot: [-Math.PI / 2, 0, 0] },
+      { id: "Front", normal: [0, -1, 0], pos: [0, -W, 0], rot: [Math.PI / 2, 0, 0] },
+      { id: "Top", normal: [0, 0, 1], pos: [0, 0, W], rot: [0, 0, 0] },
+      { id: "Bottom", normal: [0, 0, -1], pos: [0, 0, -W], rot: [0, Math.PI, 0] }
+    ];
+
+    FACE_SPECS.forEach((spec, idx) => {
+      const tex = createFaceCanvas(spec.id, VIEWCUBE_ROTATIONS[idx]);
+      const mat = new THREE.MeshBasicMaterial({ map: tex, color: "#ffffff", side: THREE.DoubleSide });
+      const geo = new THREE.PlaneGeometry(2 * a, 2 * a);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(...spec.pos);
+      mesh.rotation.set(...spec.rot);
+      mesh.userData = { isCubeFace: true, faceIndex: idx, label: spec.id, normal: new THREE.Vector3(...spec.normal) };
+      viewCubeRoot.add(mesh);
+      faceMeshes.push(mesh);
+      faceMaterials.push(mat);
+
+      const edges = new THREE.EdgesGeometry(geo);
+      const edgeLine = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: "#4a463e", linewidth: 1.5 }));
+      mesh.add(edgeLine);
+    });
+
+    const edgeChamferMeshes = [];
+    const EDGE_CHAMFERS = [
+      { normal: [1, 0, 1], quad: [[W, a, a], [W, -a, a], [a, -a, W], [a, a, W]] },
+      { normal: [1, 0, -1], quad: [[W, -a, -a], [W, a, -a], [a, a, -W], [a, -a, -W]] },
+      { normal: [-1, 0, 1], quad: [[-W, -a, a], [-W, a, a], [-a, a, W], [-a, -a, W]] },
+      { normal: [-1, 0, -1], quad: [[-W, a, -a], [-W, -a, -a], [-a, -a, -W], [-a, a, -W]] },
+      { normal: [1, 1, 0], quad: [[W, a, -a], [W, a, a], [a, W, a], [a, W, -a]] },
+      { normal: [1, -1, 0], quad: [[W, -a, a], [W, -a, -a], [a, -W, -a], [a, -W, a]] },
+      { normal: [-1, 1, 0], quad: [[-W, a, a], [-W, a, -a], [-a, W, -a], [-a, W, a]] },
+      { normal: [-1, -1, 0], quad: [[-W, -a, -a], [-W, -a, a], [-a, -W, a], [-a, -W, -a]] },
+      { normal: [0, 1, 1], quad: [[-a, W, a], [a, W, a], [a, a, W], [-a, a, W]] },
+      { normal: [0, 1, -1], quad: [[a, W, -a], [-a, W, -a], [-a, a, -W], [a, a, -W]] },
+      { normal: [0, -1, 1], quad: [[a, -W, a], [-a, -W, a], [-a, -a, W], [a, -a, W]] },
+      { normal: [0, -1, -1], quad: [[-a, -W, -a], [a, -W, -a], [a, -a, -W], [-a, -a, -W]] }
+    ];
+
+    EDGE_CHAMFERS.forEach((ch) => {
+      const geo = new THREE.BufferGeometry();
+      const [v0, v1, v2, v3] = ch.quad;
+      const vertices = new Float32Array([...v0, ...v1, ...v2, ...v0, ...v2, ...v3]);
+      geo.setAttribute("position", new THREE.BufferAttribute(vertices, 3));
+      geo.computeVertexNormals();
+
+      const mat = new THREE.MeshBasicMaterial({ color: "#ded8ce", side: THREE.DoubleSide });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.userData = { isChamferEdge: true, normal: new THREE.Vector3(...ch.normal).normalize() };
+      viewCubeRoot.add(mesh);
+      edgeChamferMeshes.push(mesh);
+
+      const edges = new THREE.EdgesGeometry(geo);
+      const edgeLine = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: "#6a665e", linewidth: 1 }));
+      mesh.add(edgeLine);
+    });
+
+    const cornerChamferMeshes = [];
+    const CORNER_SIGNS = [
+      [1, 1, 1], [1, 1, -1], [1, -1, 1], [1, -1, -1],
+      [-1, 1, 1], [-1, 1, -1], [-1, -1, 1], [-1, -1, -1]
+    ];
+
+    CORNER_SIGNS.forEach((sgn) => {
+      const [sx, sy, sz] = sgn;
+      const v1 = [sx * W, sy * a, sz * a];
+      const v2 = [sx * a, sy * W, sz * a];
+      const v3 = [sx * a, sy * a, sz * W];
+      const pts = (sx * sy * sz > 0) ? [v1, v2, v3] : [v1, v3, v2];
+
+      const geo = new THREE.BufferGeometry();
+      const vertices = new Float32Array([
+        pts[0][0], pts[0][1], pts[0][2],
+        pts[1][0], pts[1][1], pts[1][2],
+        pts[2][0], pts[2][1], pts[2][2],
+      ]);
+      geo.setAttribute("position", new THREE.BufferAttribute(vertices, 3));
+      geo.computeVertexNormals();
+
+      const mat = new THREE.MeshBasicMaterial({ color: "#ded8ce", side: THREE.DoubleSide });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.userData = { isChamferCorner: true, normal: new THREE.Vector3(...sgn).normalize() };
+      viewCubeRoot.add(mesh);
+      cornerChamferMeshes.push(mesh);
+
+      const edges = new THREE.EdgesGeometry(geo);
+      const edgeLine = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: "#6a665e", linewidth: 1 }));
+      mesh.add(edgeLine);
+    });
+
+    function updateHudLayout() {
+      const marginX = 84;
+      const marginY = 82;
+      viewCubeRoot.position.set(width / 2 - marginX, height / 2 - marginY, 0);
+    }
+    updateHudLayout();
+
+    const navOverlay = document.getElementById("viewcube-nav-overlay");
+
+    function stepTurn(dir) {
+      const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+      const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
+      if (dir === "right") alignCamera(snapWorldAxis(camRight), snapWorldAxis(camUp));
+      else if (dir === "left") alignCamera(snapWorldAxis(camRight.negate()), snapWorldAxis(camUp));
+      else if (dir === "up") alignCamera(snapWorldAxis(camUp), snapWorldAxis(camRight.clone().cross(camUp)));
+      else if (dir === "down") alignCamera(snapWorldAxis(camUp.negate()), snapWorldAxis(camUp.clone().cross(camRight)));
+    }
+
+    function rollCamera(dir) {
+      const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion).normalize();
+      const currentUp = camera.up.clone().normalize();
+      const rollQ = new THREE.Quaternion().setFromAxisAngle(fwd, -dir * (Math.PI / 2));
+      const newUp = currentUp.clone().applyQuaternion(rollQ);
+      alignCamera(fwd.negate(), newUp);
+    }
+
+    document.getElementById("btn-turn-up").addEventListener("click", (e) => { e.stopPropagation(); stepTurn("up"); });
+    document.getElementById("btn-turn-down").addEventListener("click", (e) => { e.stopPropagation(); stepTurn("down"); });
+    document.getElementById("btn-turn-left").addEventListener("click", (e) => { e.stopPropagation(); stepTurn("left"); });
+    document.getElementById("btn-turn-right").addEventListener("click", (e) => { e.stopPropagation(); stepTurn("right"); });
+    document.getElementById("btn-roll-cw").addEventListener("click", (e) => { e.stopPropagation(); rollCamera(1); });
+    document.getElementById("btn-roll-ccw").addEventListener("click", (e) => { e.stopPropagation(); rollCamera(-1); });
+
+    // -------------------------------------------------------------
+    // 8. Raycasting & Dragging Session
+    // -------------------------------------------------------------
+    const raycaster = new THREE.Raycaster();
+    const mouse = new THREE.Vector2();
+    const hudMouse = new THREE.Vector2();
+    const statusTarget = { set innerText(_) {} };
+
+    let activeGizmoDrag = null;
+    let gizmoPosition = new THREE.Vector3(0, 0, 0);
+    let gizmoRotationDeg = new THREE.Vector3(0, 0, 0);
+
+    function checkGizmoIntersection(clientX, clientY) {
+      mouse.x = (clientX / width) * 2 - 1;
+      mouse.y = -(clientY / height) * 2 + 1;
+      raycaster.setFromCamera(mouse, camera);
+
+      const testItems = [];
+      if (gizmoGroup.visible) {
+        testItems.push(
+          arrowX.fillMesh, arrowX.strokeMesh,
+          arrowY.fillMesh, arrowY.strokeMesh,
+          arrowZ.fillMesh, arrowZ.strokeMesh,
+          diskFillMesh, diskRimMesh
+        );
+        rotationRings.forEach(r => {
+          testItems.push(r.beadGroup.children[0]); // rim
+          testItems.push(r.beadGroup.children[1]); // fill
+        });
+      }
+      if (extrudeGizmoGroup.visible) {
+        testItems.push(extrudeArrow.fillMesh, extrudeArrow.strokeMesh);
+      }
+      if (filletOuterGizmoGroup.visible) {
+        testItems.push(filletOuterArrow.fillMesh, filletOuterArrow.strokeMesh);
+      }
+      if (filletInnerGizmoGroup.visible) {
+        testItems.push(filletInnerArrow.fillMesh, filletInnerArrow.strokeMesh);
+      }
+      if (constraintsGroup.visible) {
+        ALL_CARDS.forEach(c => {
+          if (c.group.visible) {
+            testItems.push(c.bgMesh);
+            if (c.lines) c.lines.forEach(l => testItems.push(l));
+          }
+        });
+        ALL_GLYPHS.forEach(g => {
+          g.sprites.forEach(s => { if (s.visible) testItems.push(s); });
+        });
+      }
+
+      if (testItems.length === 0) return null;
+      const hits = raycaster.intersectObjects(testItems, false);
+      return hits.length > 0 ? hits[0] : null;
+    }
+
+    function checkEdgeIntersection(clientX, clientY) {
+      if (currentMainTab !== 'arrows') return null;
+      if (currentArrowTool !== 'fillet-outer' && currentArrowTool !== 'fillet-inner') return null;
+      mouse.x = (clientX / width) * 2 - 1;
+      mouse.y = -(clientY / height) * 2 + 1;
+      raycaster.setFromCamera(mouse, camera);
+
+      const activeColliders = lBodyMesh.visible ? lColliders : cubeColliders;
+      const hits = raycaster.intersectObjects(activeColliders, false);
+      return hits.length > 0 ? hits[0] : null;
+    }
+
+    function checkHudIntersection(clientX, clientY) {
+      if (!viewCubeRoot.visible) return null;
+      hudMouse.x = (clientX / width) * 2 - 1;
+      hudMouse.y = -(clientY / height) * 2 + 1;
+      raycaster.setFromCamera(hudMouse, hudCamera);
+      const allParts = [...faceMeshes, ...edgeChamferMeshes, ...cornerChamferMeshes];
+      const hits = raycaster.intersectObjects(allParts, false);
+      return hits.length > 0 ? hits[0] : null;
+    }
+
+    container.addEventListener("pointerdown", (e) => {
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+
+      // Multi-touch Pinch to Zoom / Two-Finger Pan
+      if (pointers.size >= 2) {
+        const stats = getPinchStats();
+        if (stats) {
+          pinching = true;
+          orbiting = false;
+          panning = false;
+          gestureArmed = true;
+          lastPinchDist = Math.max(stats.dist, 1);
+          lastMidX = stats.midX;
+          lastMidY = stats.midY;
+        }
+        return;
+      }
+
+      // ViewCube Click
+      const hudHit = checkHudIntersection(e.clientX, e.clientY);
+      if (hudHit) {
+        const obj = hudHit.object;
+        if (obj.userData.normal) {
+          alignCamera(obj.userData.normal);
+          if (obj.userData.isCubeFace) statusTarget.innerText = `ViewCube: ${obj.userData.label} Face`;
+          else if (obj.userData.isChamferEdge) statusTarget.innerText = `ViewCube: 45° Chamfer Edge`;
+          else if (obj.userData.isChamferCorner) statusTarget.innerText = `ViewCube: Corner Chamfer`;
+        }
+        return;
+      }
+
+      // 3D Gizmo Click
+      const gizmoHit = checkGizmoIntersection(e.clientX, e.clientY);
+      if (gizmoHit && e.button === 0) {
+        const obj = gizmoHit.object;
+        const u = obj.userData;
+
+        if (u.isConstraintItem || u.isConstraintGlyph) {
+          selectConstraintItem(u.spec);
+          return;
+        } else if (u.isExtrudeArrow) {
+          activeGizmoDrag = {
+            kind: 'extrude',
+            startY: e.clientY,
+            initialH: currentPartDims.h
+          };
+          statusTarget.innerText = 'Dragging Extrude Arrow';
+          return;
+        } else if (u.isFilletOuterArrow) {
+          activeGizmoDrag = {
+            kind: 'fillet-outer',
+            startY: e.clientY,
+            initialR: currentPartDims.r
+          };
+          return;
+        } else if (u.isFilletInnerArrow) {
+          activeGizmoDrag = {
+            kind: 'fillet-inner',
+            startY: e.clientY,
+            initialR: currentPartDims.r
+          };
+          return;
+        } else if (u.isArrow) {
+          const worldOrigin = gizmoGroup.position.clone();
+          const worldAxis = u.axisVector.clone().applyQuaternion(gizmoGroup.quaternion).normalize();
+          const startAlong = projectPointerToAxisMm(camera, e.clientX, e.clientY, container, worldOrigin, worldAxis);
+          activeGizmoDrag = {
+            kind: 'translate',
+            axisVector: worldAxis,
+            axisLabel: u.label,
+            startAlong,
+            initialPos: sampleBodyGroup.position.clone(),
+            item: obj
+          };
+          statusTarget.innerText = `Dragging Arrow: ${u.label} axis`;
+          return;
+        } else if (u.isRotateBead) {
+          const worldOrigin = gizmoGroup.position.clone();
+          const worldAxis = u.normalVec.clone().applyQuaternion(gizmoGroup.quaternion).normalize();
+          const startAngle = projectPointerAngleAboutAxisRad(camera, e.clientX, e.clientY, container, worldOrigin, worldAxis);
+          activeGizmoDrag = {
+            kind: 'rotate',
+            axisVector: worldAxis,
+            axisIndex: u.axisIndex,
+            startAngle,
+            startBeadAngle: u.ringData.currentAngle,
+            initialRot: sampleBodyGroup.quaternion.clone(),
+            initialRotDeg: gizmoRotationDeg.clone(),
+            ringData: u.ringData,
+            item: obj,
+            lastBeadAngle: u.ringData.currentAngle
+          };
+          if (u.ringData) u.ringData.setRingActive(true);
+          const axChar = u.axisIndex === 0 ? 'X' : u.axisIndex === 1 ? 'Y' : 'Z';
+          statusTarget.innerText = `Dragging Rotation Ring: ${axChar} axis (90° marks visible)`;
+          return;
+        } else if (u.isCenterDisk) {
+          const planeOrigin = gizmoGroup.position.clone();
+          const camFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion).normalize();
+          const startHit = projectPointerToPlanePoint(camera, e.clientX, e.clientY, container, planeOrigin, camFwd);
+          activeGizmoDrag = {
+            kind: 'free',
+            planeNormal: camFwd,
+            planeOrigin,
+            startHit,
+            initialPos: sampleBodyGroup.position.clone(),
+            item: obj
+          };
+          return;
+        }
+      }
+
+      // Origin Plane Click
+      if (originGroup.visible && e.button === 0 && !e.shiftKey) {
+        mouse.x = (e.clientX / width) * 2 - 1;
+        mouse.y = -(e.clientY / height) * 2 + 1;
+        raycaster.setFromCamera(mouse, camera);
+        const planeHits = raycaster.intersectObjects([
+          planeUnits.xy.mesh,
+          planeUnits.xz.mesh,
+          planeUnits.yz.mesh
+        ]);
+        if (planeHits.length > 0) {
+          const hit = planeHits[0];
+          const normal = new THREE.Vector3(...hit.object.userData.normal);
+          alignCamera(normal);
+          statusTarget.innerText = `Origin Plane: ${hit.object.userData.id}`;
+          return;
+        }
+      }
+
+      // CAD Solid Part Edge Click (Place Fillet Arrow Right Where Clicked & Detect Inner vs Outer)
+      const edgeHit = checkEdgeIntersection(e.clientX, e.clientY);
+      if (edgeHit && e.button === 0) {
+        const edge = edgeHit.object.userData.edgeData;
+        const activeMesh = lBodyMesh.visible ? lBodyMesh : bodyMesh;
+        const localHit = activeMesh.worldToLocal(edgeHit.point.clone());
+        const seg = edge.p2.clone().sub(edge.p1);
+        const segLenSq = seg.lengthSq();
+        let t = (localHit.clone().sub(edge.p1)).dot(seg) / Math.max(segLenSq, 1e-6);
+        t = Math.max(0.06, Math.min(0.94, t));
+        const edgePtLocal = edge.p1.clone().addScaledVector(seg, t);
+        selectFilletEdge(edge, edgePtLocal);
+        return;
+      }
+
+      // FreeOrbit Controls
+      const isTouch = e.pointerType === "touch";
+      const isPen = e.pointerType === "pen";
+      const shiftDrag = !isTouch && !isPen && e.shiftKey && (e.button === 0 || e.button === 1);
+      const isOrbit = (isTouch && !isPen) || shiftDrag || e.button === 2;
+      const isPan = !isTouch && !isPen && !shiftDrag && e.button === 1;
+
+      orbiting = isOrbit;
+      panning = isPan;
+      pinching = false;
+      gestureArmed = !(isTouch || e.button === 0);
+
+      downX = e.clientX;
+      downY = e.clientY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      try { container.setPointerCapture(e.pointerId); } catch {}
+    });
+
+    container.addEventListener("pointermove", (e) => {
+      cursorX = e.clientX;
+      cursorY = e.clientY;
+      cursorKnown = true;
+
+      if (pointers.has(e.pointerId)) {
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+      }
+
+      // Multi-Touch Pinch/Pan
+      if (pointers.size >= 2) {
+        const stats = getPinchStats();
+        if (stats) {
+          if (!pinching) {
+            pinching = true;
+            lastPinchDist = Math.max(stats.dist, 1);
+            lastMidX = stats.midX;
+            lastMidY = stats.midY;
+          }
+          const scale = lastPinchDist / Math.max(stats.dist, 1);
+          if (Number.isFinite(scale) && Math.abs(1 - scale) > 0.001) {
+            zoomByScaleAt(scale, stats.midX, stats.midY);
+          }
+          pan(stats.midX - lastMidX, stats.midY - lastMidY);
+          lastPinchDist = Math.max(stats.dist, 1);
+          lastMidX = stats.midX;
+          lastMidY = stats.midY;
+        }
+        return;
+      }
+
+      // Active Gizmo Dragging
+      if (activeGizmoDrag) {
+        const ad = activeGizmoDrag;
+        container.style.cursor = "grabbing";
+
+        if (ad.kind === 'translate') {
+          const worldOrigin = gizmoGroup.position.clone();
+          const currentAlong = projectPointerToAxisMm(camera, e.clientX, e.clientY, container, worldOrigin, ad.axisVector);
+          const deltaTravel = currentAlong - ad.startAlong;
+          const travel = ad.axisVector.clone().multiplyScalar(deltaTravel);
+          sampleBodyGroup.position.copy(ad.initialPos).add(travel);
+          gizmoGroup.position.copy(sampleBodyGroup.position);
+          extrudeGizmoGroup.position.copy(sampleBodyGroup.position).add(new THREE.Vector3(0, 0, currentPartDims.h / 2));
+          filletOuterGizmoGroup.position.copy(sampleBodyGroup.position).add(filletOuterGizmoOffset);
+          filletInnerGizmoGroup.position.copy(sampleBodyGroup.position).add(filletInnerGizmoOffset);
+
+          floatingBadge.style.display = 'block';
+          floatingBadge.style.left = `${e.clientX}px`;
+          floatingBadge.style.top = `${e.clientY}px`;
+          badgeLabel.innerText = `Move ${ad.axisLabel}`;
+          badgeVal.innerText = `${deltaTravel >= 0 ? '+' : ''}${deltaTravel.toFixed(1)} mm`;
+          statusTarget.innerText = `Move ${ad.axisLabel}: ${deltaTravel >= 0 ? '+' : ''}${deltaTravel.toFixed(1)} mm`;
+        } else if (ad.kind === 'rotate') {
+          const worldOrigin = gizmoGroup.position.clone();
+          const currentAngle = projectPointerAngleAboutAxisRad(camera, e.clientX, e.clientY, container, worldOrigin, ad.axisVector);
+          let deltaRad = currentAngle - ad.startAngle;
+          while (deltaRad > Math.PI) deltaRad -= Math.PI * 2;
+          while (deltaRad < -Math.PI) deltaRad += Math.PI * 2;
+          let deltaDeg = (deltaRad * 180) / Math.PI;
+
+          // 90° soft stick snapping
+          const snap90 = Math.round(deltaDeg / 90) * 90;
+          if (Math.abs(deltaDeg - snap90) <= 3) {
+            deltaDeg = snap90;
+            deltaRad = (deltaDeg * Math.PI) / 180;
+          }
+
+          const rotQ = new THREE.Quaternion().setFromAxisAngle(ad.axisVector, (deltaDeg * Math.PI) / 180);
+          sampleBodyGroup.quaternion.copy(ad.initialRot).premultiply(rotQ);
+
+          const newBeadAngle = ad.startBeadAngle + deltaRad;
+          ad.lastBeadAngle = newBeadAngle;
+          if (ad.ringData) {
+            ad.ringData.updateBeadAngle(newBeadAngle);
+          }
+
+          const axChar = ad.axisIndex === 0 ? 'X' : ad.axisIndex === 1 ? 'Y' : 'Z';
+          floatingBadge.style.display = 'block';
+          floatingBadge.style.left = `${e.clientX}px`;
+          floatingBadge.style.top = `${e.clientY}px`;
+          badgeLabel.innerText = `Rotate ${axChar}`;
+          badgeVal.innerText = `${deltaDeg.toFixed(1)}°`;
+          statusTarget.innerText = `Rotate ${axChar}: ${deltaDeg.toFixed(1)}° (Snap 90°)`;
+        } else if (ad.kind === 'free') {
+          const currentHit = projectPointerToPlanePoint(camera, e.clientX, e.clientY, container, ad.planeOrigin, ad.planeNormal);
+          if (currentHit && ad.startHit) {
+            const travel = currentHit.clone().sub(ad.startHit);
+            sampleBodyGroup.position.copy(ad.initialPos).add(travel);
+            gizmoGroup.position.copy(sampleBodyGroup.position);
+            extrudeGizmoGroup.position.copy(sampleBodyGroup.position).add(new THREE.Vector3(0, 0, currentPartDims.h / 2));
+            filletOuterGizmoGroup.position.copy(sampleBodyGroup.position).add(filletOuterGizmoOffset);
+            filletInnerGizmoGroup.position.copy(sampleBodyGroup.position).add(filletInnerGizmoOffset);
+
+            const dist = travel.length();
+            floatingBadge.style.display = 'block';
+            floatingBadge.style.left = `${e.clientX}px`;
+            floatingBadge.style.top = `${e.clientY}px`;
+            badgeLabel.innerText = 'Free Move';
+            badgeVal.innerText = `${dist >= 0.1 ? dist.toFixed(1) + ' mm' : '0.0 mm'}`;
+            statusTarget.innerText = `Free Move: (${sampleBodyGroup.position.x.toFixed(1)}, ${sampleBodyGroup.position.y.toFixed(1)}, ${sampleBodyGroup.position.z.toFixed(1)})`;
+          }
+        } else if (ad.kind === 'extrude') {
+          const dy = ad.startY - e.clientY;
+          currentPartDims.h = Math.max(5, ad.initialH + dy * 0.4);
+          bodyMesh.scale.set(1, 1, currentPartDims.h / 30);
+          extrudeGizmoGroup.position.z = sampleBodyGroup.position.z + currentPartDims.h / 2;
+          filletOuterGizmoGroup.position.z = sampleBodyGroup.position.z + currentPartDims.h / 2;
+          filletInnerGizmoGroup.position.z = sampleBodyGroup.position.z + currentPartDims.h / 2;
+
+          floatingBadge.style.display = 'block';
+          floatingBadge.style.left = `${e.clientX}px`;
+          floatingBadge.style.top = `${e.clientY}px`;
+          badgeLabel.innerText = 'Extrude';
+          badgeVal.innerText = `+${currentPartDims.h.toFixed(1)} mm`;
+          statusTarget.innerText = `Extrude: +${currentPartDims.h.toFixed(1)} mm`;
+        } else if (ad.kind === 'fillet-outer') {
+          const dy = ad.startY - e.clientY;
+          currentPartDims.r = Math.max(0, Math.min(10, ad.initialR + dy * 0.15));
+
+          floatingBadge.style.display = 'block';
+          floatingBadge.style.left = `${e.clientX}px`;
+          floatingBadge.style.top = `${e.clientY}px`;
+          badgeLabel.innerText = 'Outer Radius';
+          badgeVal.innerText = `R ${currentPartDims.r.toFixed(1)} mm`;
+          statusTarget.innerText = `Fillet Outer: R ${currentPartDims.r.toFixed(1)} mm`;
+        } else if (ad.kind === 'fillet-inner') {
+          const dy = ad.startY - e.clientY;
+          currentPartDims.r = Math.max(0, Math.min(10, ad.initialR + dy * 0.15));
+
+          floatingBadge.style.display = 'block';
+          floatingBadge.style.left = `${e.clientX}px`;
+          floatingBadge.style.top = `${e.clientY}px`;
+          badgeLabel.innerText = 'Inner Radius';
+          badgeVal.innerText = `R ${currentPartDims.r.toFixed(1)} mm`;
+          statusTarget.innerText = `Fillet Inner: R ${currentPartDims.r.toFixed(1)} mm`;
+
+        }
+        return;
+      }
+
+      // Camera Orbit/Pan Drag
+      if (pointers.has(e.pointerId)) {
+        if (!gestureArmed) {
+          const fromDownX = e.clientX - downX;
+          const fromDownY = e.clientY - downY;
+          if (fromDownX * fromDownX + fromDownY * fromDownY < TAP_SLOP_SQ) return;
+          if (!orbiting && !panning) return;
+          gestureArmed = true;
+          lastX = e.clientX;
+          lastY = e.clientY;
+          return;
+        }
+        const dx = e.clientX - lastX;
+        const dy = e.clientY - lastY;
+        lastX = e.clientX;
+        lastY = e.clientY;
+
+        if (orbiting) orbit(dx, dy);
+        else if (panning) pan(dx, dy);
+        return;
+      }
+
+      // Gizmo Hover Highlighting (Blue CAD_ARROW_HOT)
+      const gizmoHit = checkGizmoIntersection(e.clientX, e.clientY);
+      arrowX.fillMat.color.set(CAD_ARROW_FILL);
+      arrowY.fillMat.color.set(CAD_ARROW_FILL);
+      arrowZ.fillMat.color.set(CAD_ARROW_FILL);
+      diskFillMat.color.set(CAD_ARROW_FILL);
+      rotationRings.forEach(r => {
+        r.beadFillMat.color.set(CAD_ARROW_FILL);
+        if (!activeGizmoDrag || activeGizmoDrag.kind !== 'rotate' || activeGizmoDrag.ringData !== r) {
+          r.setRingActive(false);
+        }
+      });
+      extrudeArrow.fillMat.color.set(CAD_ARROW_FILL);
+      filletOuterArrow.fillMat.color.set(CAD_ARROW_FILL);
+      filletInnerArrow.fillMat.color.set(CAD_ARROW_FILL);
+
+      if (gizmoHit) {
+        const obj = gizmoHit.object;
+        if (obj.userData.isConstraintItem || obj.userData.isConstraintGlyph) {
+          container.style.cursor = "pointer";
+          const card = obj.userData.card;
+          if (hoveredConstraintCard !== card) {
+            hoveredConstraintCard = card;
+            updateAllCardLineColors();
+          }
+          const spec = obj.userData.spec;
+          statusTarget.innerText = `${spec.symbol} ${spec.name}`;
+          return;
+        }
+        if (hoveredConstraintCard !== null) {
+          hoveredConstraintCard = null;
+          updateAllCardLineColors();
+        }
+        container.style.cursor = "grab";
+        if (obj.userData.fillMat) obj.userData.fillMat.color.set(CAD_ARROW_HOT);
+        if (obj.userData.ringData && (!activeGizmoDrag || activeGizmoDrag.ringData === obj.userData.ringData)) {
+          obj.userData.ringData.setRingActive(true);
+        }
+        statusTarget.innerText = `Hover: ${obj.userData.label ? 'Arrow ' + obj.userData.label : (obj.userData.isRotateBead ? 'Rotate Handle' : 'Center Disk')}`;
+        return;
+      }
+
+      // CAD Fillet Edge Hover (Pointer Cursor over Clickable Part Edges)
+      const edgeHit = checkEdgeIntersection(e.clientX, e.clientY);
+      if (edgeHit) {
+        container.style.cursor = "pointer";
+        return;
+      }
+
+      // ViewCube Hover
+      const hudHit = checkHudIntersection(e.clientX, e.clientY);
+      faceMaterials.forEach(m => m.color.set("#ffffff"));
+      edgeChamferMeshes.forEach(m => m.material.color.set("#ded8ce"));
+      cornerChamferMeshes.forEach(m => m.material.color.set("#ded8ce"));
+
+      if (hudHit) {
+        container.style.cursor = "pointer";
+        const obj = hudHit.object;
+        if (obj.userData.isCubeFace) {
+          faceMaterials[obj.userData.faceIndex].color.set("#c9c2b6");
+          statusTarget.innerText = `ViewCube: ${obj.userData.label} Face`;
+        } else if (obj.userData.isChamferEdge || obj.userData.isChamferCorner) {
+          obj.material.color.set("#f3dca2");
+          statusTarget.innerText = obj.userData.isChamferEdge ? "ViewCube: 45° Chamfer Edge" : "ViewCube: Corner Chamfer";
+        }
+        return;
+      }
+
+      // Origin Planes Hover (Highlighting to hotColor & White Rim)
+      if (originGroup.visible) {
+        mouse.x = (e.clientX / width) * 2 - 1;
+        mouse.y = -(e.clientY / height) * 2 + 1;
+        raycaster.setFromCamera(mouse, camera);
+        const planeHits = raycaster.intersectObjects([
+          planeUnits.xy.mesh,
+          planeUnits.xz.mesh,
+          planeUnits.yz.mesh
+        ]);
+        if (planeHits.length > 0) {
+          const hit = planeHits[0];
+          const unit = Object.values(planeUnits).find(u => u.mesh === hit.object);
+          if (unit && hoveredPlane !== unit) {
+            resetPlanes();
+            hoveredPlane = unit;
+            unit.mesh.material.color.set(unit.hotColor);
+            unit.mesh.material.opacity = 0.65;
+            unit.line.material.color.set("#ffffff");
+            container.style.cursor = "pointer";
+            statusTarget.innerText = `Origin Plane: ${unit.mesh.userData.id}`;
+          }
+          return;
+        } else {
+          resetPlanes();
+        }
+      }
+
+      if (hoveredConstraintCard !== null) {
+        hoveredConstraintCard = null;
+        updateAllCardLineColors();
+      }
+
+      container.style.cursor = "default";
+      statusTarget.innerText = "None";
+    });
+
+    const endPointer = (e) => {
+      pointers.delete(e.pointerId);
+      if (activeGizmoDrag) {
+        if (activeGizmoDrag.kind === 'rotate' && activeGizmoDrag.ringData) {
+          if (activeGizmoDrag.lastBeadAngle !== undefined) {
+            activeGizmoDrag.ringData.commitBeadAngle(activeGizmoDrag.lastBeadAngle);
+          }
+          activeGizmoDrag.ringData.setRingActive(false);
+        }
+        floatingBadge.style.display = 'none';
+        activeGizmoDrag = null;
+      }
+      if (pointers.size < 2) pinching = false;
+      if (pointers.size === 0) {
+        orbiting = false;
+        panning = false;
+        gestureArmed = false;
+      }
+      try { if (container.hasPointerCapture(e.pointerId)) container.releasePointerCapture(e.pointerId); } catch {}
+    };
+
+    container.addEventListener("pointerup", endPointer);
+    container.addEventListener("pointercancel", endPointer);
+    container.addEventListener("contextmenu", (e) => e.preventDefault());
+
+    container.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const x = cursorKnown ? cursorX : e.clientX;
+      const y = cursorKnown ? cursorY : e.clientY;
+
+      if (e.ctrlKey) { zoomByScaleAt(Math.exp(e.deltaY * 0.015), x, y); return; }
+      if (e.shiftKey) { orbit(-e.deltaX * 0.8, -e.deltaY * 0.8); return; }
+      if (e.altKey || e.metaKey) {
+        const steps = Math.max(-4, Math.min(4, e.deltaY / 100));
+        zoomByScaleAt(Math.pow(0.90, steps), x, y);
+        return;
+      }
+      if (Math.abs(e.deltaX) > 0 || Math.abs(e.deltaY) < 30) { pan(-e.deltaX, -e.deltaY); return; }
+      const steps = Math.max(-4, Math.min(4, e.deltaY / 100));
+      zoomByScaleAt(Math.pow(0.90, steps), x, y);
+    }, { passive: false });
+
+
+    // Tab Navigation & Visibility Routing (Main Tabs & Arrow Tool Subtabs)
+    let currentMainTab = "arrows";
+    let currentArrowTool = "move";
+
+    const tabBtns = document.querySelectorAll(".tab-btn");
+    const subtabBar = document.getElementById("subtab-bar");
+    const subtabBtns = document.querySelectorAll(".subtab-btn");
+
+    function updateWorkbenchRouting() {
+      tabBtns.forEach(b => b.classList.toggle("active", b.dataset.tab === currentMainTab));
+      subtabBar.style.display = currentMainTab === "arrows" ? "flex" : "none";
+      subtabBtns.forEach(b => b.classList.toggle("active", b.dataset.tool === currentArrowTool));
+
+      // ViewCube is always active in the upper right across all tabs
+      viewCubeRoot.visible = true;
+
+      // Reset visibility
+      originGroup.visible = false;
+      sampleBodyGroup.visible = false;
+      gizmoGroup.visible = false;
+      extrudeGizmoGroup.visible = false;
+      filletOuterGizmoGroup.visible = false;
+      filletInnerGizmoGroup.visible = false;
+      constraintsGroup.visible = false;
+      if (constraintsPanel) constraintsPanel.style.display = "none";
+
+      if (currentMainTab === "origin") {
+        originGroup.visible = true;
+        bodyMesh.visible = false;
+        lBodyMesh.visible = false;
+        activeEdgeHighlight.visible = false;
+      } else if (currentMainTab === "constraints") {
+        constraintsGroup.visible = true;
+        if (constraintsPanel) constraintsPanel.style.display = "flex";
+        bodyMesh.visible = false;
+        lBodyMesh.visible = false;
+        activeEdgeHighlight.visible = false;
+        orbitTarget.set(0, 0, 0);
+        camera.position.set(0, 0, 270);
+        camera.up.set(0, 1, 0);
+        camera.lookAt(0, 0, 0);
+        alignCamera(new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 1, 0));
+        if (ALL_CARDS.length > 0) selectConstraintItem(ALL_CARDS[0].spec);
+      } else {
+        sampleBodyGroup.visible = true;
+        if (currentArrowTool === "move") {
+          bodyMesh.visible = true;
+          lBodyMesh.visible = false;
+          gizmoGroup.visible = true;
+          activeEdgeHighlight.visible = false;
+        } else if (currentArrowTool === "extrude") {
+          bodyMesh.visible = true;
+          lBodyMesh.visible = false;
+          extrudeGizmoGroup.visible = true;
+          activeEdgeHighlight.visible = false;
+        } else if (currentArrowTool === "fillet-outer") {
+          bodyMesh.visible = true;
+          lBodyMesh.visible = false;
+          filletOuterGizmoGroup.visible = true;
+          if (!activeFilletEdge || activeFilletEdge.kind !== 'outer') {
+            selectFilletEdge(cubeEdges[0], new THREE.Vector3(20, 0, 15));
+          } else {
+            selectFilletEdge(activeFilletEdge, activeFilletPointLocal);
+          }
+        } else if (currentArrowTool === "fillet-inner") {
+          bodyMesh.visible = false;
+          lBodyMesh.visible = true;
+          filletInnerGizmoGroup.visible = true;
+          if (!activeFilletEdge || activeFilletEdge.kind !== 'inner') {
+            selectFilletEdge(lEdges[0], new THREE.Vector3(0, 0, 0));
+          } else {
+            selectFilletEdge(activeFilletEdge, activeFilletPointLocal);
+          }
+        }
+      }
+    }
+
+    tabBtns.forEach(btn => {
+      btn.addEventListener("click", () => {
+        currentMainTab = btn.dataset.tab;
+        updateWorkbenchRouting();
+      });
+    });
+
+    subtabBtns.forEach(btn => {
+      btn.addEventListener("click", () => {
+        currentArrowTool = btn.dataset.tool;
+        updateWorkbenchRouting();
+      });
+    });
+
+    // Start with Arrow Gizmos -> Move Triad active
+    updateWorkbenchRouting();
+
+    // -------------------------------------------------------------
+    // 9. Render Loop & Billboard Scaling
+    // -------------------------------------------------------------
+    const clock = new THREE.Clock();
+    let wasFaceAligned = false;
+
+    function render() {
+      requestAnimationFrame(render);
+      const delta = clock.getDelta();
+
+      if (anim.active) {
+        anim.t = Math.min(1, anim.t + Math.min(delta, 0.05) * 3.4);
+        const ease = anim.t < 0.5 ? 2 * anim.t * anim.t : 1 - Math.pow(-2 * anim.t + 2, 2) / 2;
+        const q = anim.q1.clone().slerp(anim.q2, ease);
+
+        const screenUp = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+        camera.up.copy(screenUp);
+        camera.quaternion.copy(q);
+        camera.position.set(0, 0, 1).applyQuaternion(q).multiplyScalar(anim.radius).add(anim.target);
+        camera.lookAt(anim.target);
+
+        if (anim.t >= 1) anim.active = false;
+      }
+
+      // Billboard & scale Universal Gizmo (wpp * 96)
+      if (gizmoGroup.visible) {
+        const dist = Math.max(camera.position.distanceTo(gizmoGroup.position), 1);
+        const wpp = worldUnitsPerPixel(camera, height, dist);
+        const scale = wpp * 96;
+        gizmoGroup.scale.setScalar(scale);
+
+        [arrowX, arrowY, arrowZ].forEach(arrow => {
+          const worldPos = arrow.root.getWorldPosition(new THREE.Vector3());
+          const toCam = camera.position.clone().sub(worldPos).normalize();
+          const localToCam = toCam.clone().applyQuaternion(arrow.root.quaternion.clone().invert());
+          const angle = Math.atan2(localToCam.x, localToCam.z);
+          arrow.twist.rotation.y = angle;
+        });
+
+        centerDiskGroup.quaternion.copy(camera.quaternion).premultiply(gizmoGroup.quaternion.clone().invert());
+      }
+
+      if (extrudeGizmoGroup.visible) {
+        const dist = Math.max(camera.position.distanceTo(extrudeGizmoGroup.position), 1);
+        const scale = worldUnitsPerPixel(camera, height, dist) * 96;
+        extrudeGizmoGroup.scale.setScalar(scale);
+        const toCam = camera.position.clone().sub(extrudeGizmoGroup.position).normalize();
+        const localToCam = toCam.clone().applyQuaternion(extrudeArrow.root.quaternion.clone().invert());
+        extrudeArrow.twist.rotation.y = Math.atan2(localToCam.x, localToCam.z);
+      }
+
+      if (filletOuterGizmoGroup.visible) {
+        const dist = Math.max(camera.position.distanceTo(filletOuterGizmoGroup.position), 1);
+        const scale = worldUnitsPerPixel(camera, height, dist) * 96;
+        filletOuterGizmoGroup.scale.setScalar(scale);
+        const worldPos = filletOuterArrow.root.getWorldPosition(new THREE.Vector3());
+        const toCam = camera.position.clone().sub(worldPos).normalize();
+        const worldQ = filletOuterArrow.root.getWorldQuaternion(new THREE.Quaternion());
+        const localToCam = toCam.clone().applyQuaternion(worldQ.invert());
+        filletOuterArrow.twist.rotation.y = Math.atan2(localToCam.x, localToCam.z);
+      }
+
+      if (filletInnerGizmoGroup.visible) {
+        const dist = Math.max(camera.position.distanceTo(filletInnerGizmoGroup.position), 1);
+        const scale = worldUnitsPerPixel(camera, height, dist) * 96;
+        filletInnerGizmoGroup.scale.setScalar(scale);
+        const worldPos = filletInnerArrow.root.getWorldPosition(new THREE.Vector3());
+        const toCam = camera.position.clone().sub(worldPos).normalize();
+        const worldQ = filletInnerArrow.root.getWorldQuaternion(new THREE.Quaternion());
+        const localToCam = toCam.clone().applyQuaternion(worldQ.invert());
+        filletInnerArrow.twist.rotation.y = Math.atan2(localToCam.x, localToCam.z);
+      }
+
+      if (constraintsGroup.visible) {
+        const dist = Math.max(camera.position.distanceTo(new THREE.Vector3(0, 0, 0)), 1);
+        const wpp = worldUnitsPerPixel(camera, height, dist);
+        ALL_GLYPHS.forEach(g => g.update(wpp, glyphConfig.size, glyphConfig.offset));
+      }
+
+      // Check ViewCube face alignment
+      const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion).normalize();
+      const maxComp = Math.max(Math.abs(fwd.x), Math.abs(fwd.y), Math.abs(fwd.z));
+      const isAligned = maxComp > 0.996 && !anim.active;
+
+      if (isAligned !== wasFaceAligned) {
+        wasFaceAligned = isAligned;
+        const show = isAligned && viewCubeRoot.visible;
+        navOverlay.style.display = show ? "block" : "none";
+      }
+
+      // Synchronize ViewCube rotation
+      if (viewCubeRoot.visible) {
+        const inv = camera.matrix.clone().invert();
+        viewCubeRoot.quaternion.setFromRotationMatrix(inv);
+      }
+
+      renderer.clear();
+      renderer.render(scene, camera);
+
+      if (viewCubeRoot.visible) {
+        renderer.clearDepth();
+        renderer.render(hudScene, hudCamera);
+      }
+    }
+    render();
+
+    // -------------------------------------------------------------
+    // 10. Window Resize
+    // -------------------------------------------------------------
+    window.addEventListener("resize", () => {
+      width = window.innerWidth;
+      height = window.innerHeight;
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+
+      hudCamera.left = -width / 2;
+      hudCamera.right = width / 2;
+      hudCamera.top = height / 2;
+      hudCamera.bottom = -height / 2;
+      hudCamera.updateProjectionMatrix();
+
+      updateHudLayout();
+      renderer.setSize(width, height);
+    });
+  </script>
+</body>
+</html>

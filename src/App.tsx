@@ -1,0 +1,432 @@
+/**
+ * GCAD Root Application Component
+ * Connects Document Store, SMLib Worker, 3D Viewport, and Velocity UX.
+ */
+import React, { useEffect, useRef, useState } from 'react';
+import { useDocumentStore } from './core/commands/store';
+import { consumeResolvedSyncRecipe, kernelAcceptsModelEdits, useKernelStore } from './kernel/client';
+import { Viewport } from './viewport/Viewport';
+import { SketchToolbar } from './ui/SketchToolbar';
+import { Timeline } from './ui/Timeline';
+import { Browser } from './ui/Browser';
+import { DesignBar } from './ui/DesignBar';
+import { DesignDrawer } from './ui/DesignDrawer';
+import { DesignNamePrompt } from './ui/DesignNamePrompt';
+import { CloseTabPrompt } from './ui/CloseTabPrompt';
+import { DesignSwitchVeil } from './ui/DesignSwitchVeil';
+import { useDesignStore } from './session/designStore';
+import { useAssetStore } from './session/assetStore';
+import { useFusionLibraryStore } from './fusion/fusionLibraryStore';
+import { CommandPalette } from './ui/CommandPalette';
+import { BuildStamp } from './ui/BuildStamp';
+import { PerfLogWindow } from './ui/PerfLogWindow';
+import { KernelBusyIndicator } from './ui/KernelBusyIndicator';
+import { LineToolHud } from './ui/LineToolHud';
+import { ExtrudeHud } from './ui/ExtrudeHud';
+import { RevolveHud } from './ui/RevolveHud';
+import { LoftHud } from './ui/LoftHud';
+import { FilletHud } from './ui/FilletHud';
+import { ChamferHud } from './ui/ChamferHud';
+import { ShellHud } from './ui/ShellHud';
+import { SphereHud } from './ui/SphereHud';
+import { HoleHud } from './ui/HoleHud';
+import { CombineHud } from './ui/CombineHud';
+import { SplitBodyHud } from './ui/SplitBodyHud';
+import { MirrorHud } from './ui/MirrorHud';
+import { PatternRectHud } from './ui/PatternRectHud';
+import { PatternCircHud } from './ui/PatternCircHud';
+import { MoveHud } from './ui/MoveHud';
+import { AppearanceHud } from './ui/AppearanceHud';
+import './ui/appearanceTool';
+import { SectionAnalysisHud } from './ui/SectionAnalysisHud';
+import { ConstructionPlaneHud } from './ui/ConstructionPlaneHud';
+import { MeasureHud } from './ui/MeasureHud';
+import { ErrorCopy } from './ui/ErrorCopy';
+import { AiChat } from './ui/ai/AiChat';
+import { CornerGear } from './ui/CornerGear';
+import { SettingsApp } from './ui/SettingsApp';
+import { AssetsPage } from './ui/AssetsPage';
+import { PrintDialog } from './ui/PrintDialog';
+import { VariablesWindow } from './ui/VariablesWindow';
+import { ToastHost } from './ui/Toast';
+import { ComparatorWindow } from './ui/ComparatorWindow';
+import { FusionImportWindow } from './ui/FusionImportWindow';
+import { FusionLibraryPage } from './ui/FusionLibraryPage';
+import { TouchKeysBar } from './ui/TouchKeysBar';
+import { initialPenBarrelState, stepPenBarrel } from './ui/penBarrel';
+import { useCloudStore } from './cloud/cloudStore';
+import { useSettingsStore } from './ui/settingsStore';
+import { usePrintStore } from './print/printStore';
+import { cssVar } from './ui/theme';
+import './core/commands/coreCommands'; // Ensure core commands are registered
+import './sketch/commands';
+import './print/printTool';
+import { documentRecipeKey } from './core/document/recipe';
+import {
+  deleteSelectedConstraints,
+  deleteSelectedFillet,
+  deleteSelectedHole,
+  deleteSelectedLines,
+} from './session/selection';
+import { dismissTransient } from './ui/dismiss';
+import './sketch/lineTool';
+import './sketch/rectTool';
+import './sketch/circleTool';
+import './sketch/arcTool';
+import './sketch/ellipseTool';
+import './sketch/splineTool';
+import './sketch/polygonTool';
+import './sketch/textTool';
+import { TextHud } from './ui/TextHud';
+import './sketch/assetPlaceTool';
+import { useAssetPlaceStore } from './sketch/assetPlaceSession';
+import { AssetPlaceHud } from './ui/AssetPlaceHud';
+import './sketch/mirrorTool';
+import './sketch/offsetTool';
+import './sketch/fillet2dTool';
+import './sketch/chamferTool';
+import './sketch/constraintTools';
+import { useSketchStore } from './sketch/store';
+import './solid/extrudeTool';
+import './solid/textFeature';
+import './solid/revolveTool';
+import './solid/loftTool';
+import './solid/filletTool';
+import './solid/chamferTool';
+import './solid/shellTool';
+import './solid/sphereTool';
+import './solid/holeTool';
+import './solid/combineTool';
+import './solid/combineKeys';
+import './solid/splitBodyTool';
+import './solid/mirrorTool';
+import './solid/patternRectTool';
+import './solid/patternCircTool';
+import './solid/moveTool';
+import './solid/removeFaces';
+import './construction/constructionPlaneTools';
+import './solid/sectionAnalysisTool';
+import './measure/measureTool';
+import './measure/comparatorTool';
+import './solid/import';
+import { ensureSketchSolver } from './sketch/solver';
+import { repeatLastCommand, runToolAction, sketchTools, startRegisteredTool } from './sketch/registry';
+import { editShortcut } from './ui/editKeys';
+import { useToolbarStore } from './ui/toolbarStore';
+import { findToolForShortcutEvent } from './ui/keybindings';
+import { deferSolidTextBrep, takeAcceptedSolidRecipe } from './sketch/solidTextPreview';
+import { stepTextUndo, useTextSession } from './sketch/textSession';
+import { spaceAction, targetOwnsSpace } from './ui/spaceRepeat';
+
+export const App: React.FC = () => {
+  const { document, undo, redo, canUndo, canRedo } = useDocumentStore();
+  const { initWorker, regenerate } = useKernelStore();
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const closeSettings = useSettingsStore((s) => s.closeSettings);
+
+  useEffect(() => {
+    void ensureSketchSolver().then(() => useSketchStore.setState({ solverReady: true }));
+    initWorker();
+    void useCloudStore.getState().init();
+  }, [initWorker]);
+
+  const dragActive = useSketchStore((s) => s.dragSession !== null);
+  const deferSolidTextBrepPreview = useTextSession(deferSolidTextBrep);
+  const lastRegenRecipeRef = useRef<string | null>(null);
+  const skippedSolidTextRecipeRef = useRef<string | null>(null);
+  const recipe = documentRecipeKey(document);
+  const docRecipe = `${document.id}:${recipe}`;
+  useEffect(() => {
+    if (dragActive) return;
+    if (takeAcceptedSolidRecipe(recipe)) {
+      lastRegenRecipeRef.current = docRecipe;
+      skippedSolidTextRecipeRef.current = null;
+      return;
+    }
+    const skipped = skippedSolidTextRecipeRef.current;
+    if (consumeResolvedSyncRecipe(recipe) && skipped !== docRecipe) {
+      lastRegenRecipeRef.current = docRecipe;
+      return;
+    }
+    // Selecting or placing keeps the current body. Leaving that mode, or OK, builds the solid.
+    if (deferSolidTextBrepPreview) {
+      skippedSolidTextRecipeRef.current = docRecipe;
+      return;
+    }
+    if (lastRegenRecipeRef.current === docRecipe && skipped !== docRecipe) {
+      skippedSolidTextRecipeRef.current = null;
+      return;
+    }
+    skippedSolidTextRecipeRef.current = null;
+    lastRegenRecipeRef.current = docRecipe;
+    regenerate(useDocumentStore.getState().document);
+  }, [docRecipe, recipe, dragActive, regenerate, deferSolidTextBrepPreview]);
+
+  // Global Keyboard Shortcuts (Undo, Redo, Command Palette)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // The print dialog is modal: it owns Escape and holds the keyboard.
+      if (usePrintStore.getState().active) return;
+
+      // Saving is automatic; this only skips the trailing wait. Works while typing too.
+      // The first save of an unnamed design asks for a name first.
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        const designs = useDesignStore.getState();
+        if (!designs.isNamed()) designs.openNamePrompt();
+        else void designs.forceSave();
+        return;
+      }
+
+      const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
+
+      // 'S' key opens / toggles the Spotlight Command Palette (unless typing in input/textarea)
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (useDesignStore.getState().namePrompt) {
+          useDesignStore.getState().closeNamePrompt();
+          return;
+        }
+        if (isCommandPaletteOpen) {
+          setIsCommandPaletteOpen(false);
+          return;
+        }
+        if (useSettingsStore.getState().open) {
+          closeSettings();
+          return;
+        }
+        dismissTransient();
+        return;
+      }
+
+      if (useSettingsStore.getState().open) return;
+
+      // A saved picture is on screen. Editing waits until the rebuilt model replaces it.
+      if (!kernelAcceptsModelEdits()) return;
+
+      const shortcut = editShortcut(e, isMac);
+      if (shortcut.prevent) {
+        e.preventDefault();
+        const assetPlace = useAssetPlaceStore.getState();
+        if (assetPlace.active && assetPlace.step === 'adjust') {
+          if (shortcut.action === 'redo') assetPlace.redo();
+          else if (shortcut.action === 'undo') assetPlace.undo();
+          return;
+        }
+        if (useTextSession.getState().active) {
+          if (shortcut.action === 'redo') {
+            if (canRedo) redo();
+          } else if (shortcut.action === 'undo') void stepTextUndo();
+          return;
+        }
+        if (shortcut.action === 'redo') {
+          if (canRedo) redo();
+        } else if (shortcut.action === 'undo' && canUndo) undo();
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      const typing =
+        !!target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      // A focused field owns the keys. A numeric input is where a variable name is typed,
+      // so a tool letter must not switch tools or eat the character.
+      if (!typing && !isCommandPaletteOpen && !e.repeat) {
+        if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key === 'F6') {
+          e.preventDefault();
+          window.dispatchEvent(new CustomEvent('gcad:fit-view'));
+          return;
+        }
+        const keybindings = useToolbarStore.getState().keybindings;
+        const sketchNow = useSketchStore.getState();
+        if (
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          !e.shiftKey &&
+          e.key.toLowerCase() === 'm' &&
+          !Object.prototype.hasOwnProperty.call(keybindings, 'sketchMove') &&
+          sketchNow.sketchId &&
+          (sketchNow.mode === 'sketch' || sketchNow.mode === 'draw')
+        ) {
+          e.preventDefault();
+          if (!startRegisteredTool('sketchMove')) sketchNow.startSketchMove();
+          return;
+        }
+        const tool = findToolForShortcutEvent(e, sketchTools(), keybindings);
+        if (tool) {
+          e.preventDefault();
+          tool.start();
+          return;
+        }
+      }
+      if (typing) return;
+
+      // Space repeats the last command. A text field or dimension box already returned above.
+      const space = spaceAction(e, {
+        targetOwnsKey: targetOwnsSpace(e.target),
+        dimensionEditing: useSketchStore.getState().editingDimension !== null,
+        paletteOpen: isCommandPaletteOpen,
+        overlayOpen:
+          useAssetStore.getState().open ||
+          useFusionLibraryStore.getState().open ||
+          useDesignStore.getState().namePrompt,
+      });
+      if (space !== 'pass') {
+        e.preventDefault();
+        if (space === 'repeat') repeatLastCommand();
+        return;
+      }
+
+      if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (runToolAction('tab')) {
+          e.preventDefault();
+          return;
+        }
+      }
+
+      if (e.key === 'Enter') {
+        if (runToolAction('enter')) {
+          e.preventDefault();
+          return;
+        }
+      }
+
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        const sketch = useSketchStore.getState();
+        if (
+          deleteSelectedConstraints() ||
+          (sketch.selectedSplinePoint &&
+            sketch.deleteSplinePoint(
+              sketch.selectedSplinePoint.sketchId,
+              sketch.selectedSplinePoint.splineId,
+              sketch.selectedSplinePoint.pointId,
+            )) ||
+          deleteSelectedLines() ||
+          deleteSelectedFillet() ||
+          deleteSelectedHole(useKernelStore.getState().solids)
+        ) {
+          e.preventDefault();
+          return;
+        }
+      }
+
+      if ((e.key === 's' || e.key === 'S') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setIsCommandPaletteOpen((prev) => !prev);
+      }
+
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [undo, redo, canUndo, canRedo, isCommandPaletteOpen, closeSettings]);
+
+  // S Pen barrel button opens the S menu. The recognizer ignores finger
+  // long-press, mouse right-click, and the pen orbit button.
+  useEffect(() => {
+    let barrel = initialPenBarrelState;
+    const onPointer = (event: Event) => {
+      const pointer = event as Partial<PointerEvent>;
+      const step = stepPenBarrel(barrel, {
+        type: event.type,
+        pointerType: pointer.pointerType,
+        button: pointer.button,
+        buttons: pointer.buttons,
+        pressure: pointer.pressure,
+      });
+      barrel = step.state;
+      if (step.consume) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      if (step.open) setIsCommandPaletteOpen(true);
+    };
+    const capture = true;
+    window.addEventListener('pointerdown', onPointer, capture);
+    window.addEventListener('pointermove', onPointer, capture);
+    window.addEventListener('pointerup', onPointer, capture);
+    window.addEventListener('pointercancel', onPointer, capture);
+    window.addEventListener('contextmenu', onPointer, capture);
+    window.addEventListener('auxclick', onPointer, capture);
+    return () => {
+      window.removeEventListener('pointerdown', onPointer, capture);
+      window.removeEventListener('pointermove', onPointer, capture);
+      window.removeEventListener('pointerup', onPointer, capture);
+      window.removeEventListener('pointercancel', onPointer, capture);
+      window.removeEventListener('contextmenu', onPointer, capture);
+      window.removeEventListener('auxclick', onPointer, capture);
+    };
+  }, []);
+
+  return (
+    <div
+      style={{
+        width: '100%',
+        height: '100%',
+        overflow: 'hidden',
+        position: 'relative',
+        backgroundColor: cssVar('app-bg'),
+      }}
+    >
+      <SketchToolbar />
+      <Browser />
+      <DesignBar />
+      <DesignDrawer />
+      <DesignNamePrompt />
+      <CloseTabPrompt />
+      <DesignSwitchVeil />
+
+      {/* 2. Full-Screen 3D CAD Viewport */}
+      <Viewport />
+
+      {/* 3. Scrubbable Timeline */}
+      <Timeline />
+
+      {/* 4. 'S'-Key Spotlight Command Palette & Tool HUDs */}
+      <PerfLogWindow />
+      <LineToolHud />
+      <TextHud />
+      <AssetPlaceHud />
+      <ExtrudeHud />
+      <RevolveHud />
+      <LoftHud />
+      <FilletHud />
+      <ChamferHud />
+      <ShellHud />
+      <SphereHud />
+      <HoleHud />
+      <CombineHud />
+      <SplitBodyHud />
+      <MirrorHud />
+      <PatternRectHud />
+      <PatternCircHud />
+      <MoveHud />
+      <AppearanceHud />
+      <SectionAnalysisHud />
+      <ConstructionPlaneHud />
+      <MeasureHud />
+      <ErrorCopy />
+      <AiChat />
+      <CommandPalette
+        isOpen={isCommandPaletteOpen}
+        onClose={() => setIsCommandPaletteOpen(false)}
+      />
+      <CornerGear />
+      <SettingsApp />
+      <AssetsPage />
+      <PrintDialog />
+      <VariablesWindow />
+      <ComparatorWindow />
+      <FusionImportWindow />
+      <FusionLibraryPage />
+      <TouchKeysBar onTogglePalette={() => setIsCommandPaletteOpen((prev) => !prev)} />
+      <ToastHost />
+      <KernelBusyIndicator />
+      <BuildStamp />
+    </div>
+  );
+};

@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Production build outputs
+dist/
+dist-ssr/
+
+# Editor & OS files
+.DS_Store
+Thumbs.db
+*.local
+*.log
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Fusion add-in bytecode
+__pycache__/
+*.pyc
+
+
+# Fusion bridge runtime files
+fusion/FusionGcadBridge/token.txt
+fusion/FusionGcadBridge/gcad-bridge.log
+
+
+# Fusion add-in test scratch
+fusion/FusionGcadBridge_broken/
+

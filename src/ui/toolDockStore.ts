@@ -1,0 +1,497 @@
+import { useEffect, useState } from 'react';
+import { create } from 'zustand';
+import {
+  PHONE_LAYOUT_MAX_PX,
+  TIMELINE_HEIGHT_PX,
+  TOOLBAR_BLOCK_PX,
+  chromeInsets,
+} from './chromeLayout';
+import { type DeviceKind, detectDeviceKind } from './deviceLayout';
+
+export type DockAnchorX = 'left' | 'center' | 'right';
+export type DockAnchorY = 'top' | 'bottom';
+export type DockOrientation = 'landscape' | 'portrait';
+export type DockBucket = `${DeviceKind}:${DockOrientation}`;
+export type HudLayoutMode = 'vertical' | 'horizontal';
+
+export interface ToolDockSpec {
+  anchorX: DockAnchorX;
+  offsetX: number;
+  anchorY: DockAnchorY;
+  offsetY: number;
+  /** Optional explicit layout override; normally inferred from zone position. */
+  layoutHint?: HudLayoutMode;
+}
+
+export interface DockSize {
+  width: number;
+  height: number;
+}
+
+export interface ResolvedDockPlacement {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  pinX: DockAnchorX;
+  pinY: DockAnchorY;
+  layout: HudLayoutMode;
+}
+
+const STORAGE_KEY = 'gcad.toolHudDock.v1';
+const VIEWPORT_EDGE_PAD = 8;
+const TIMELINE_CLEARANCE = TIMELINE_HEIGHT_PX + 8;
+const VERTICAL_DEFAULT_WIDTH = 200;
+
+function readOrientation(vw: number, vh: number): DockOrientation {
+  return vw >= vh ? 'landscape' : 'portrait';
+}
+
+export function getDockBucket(vw: number, vh: number, deviceKind: DeviceKind): DockBucket {
+  return `${deviceKind}:${readOrientation(vw, vh)}`;
+}
+
+/**
+ * Default placement per orientation:
+ * - Landscape desktop/tablet (vw > 640 && vw >= vh): upper-right right below the ViewCube.
+ * - Portrait or phone-width screens: bottom-center ribbon above the timeline.
+ */
+export function defaultToolDockSpec(
+  vw: number,
+  vh: number,
+  _deviceKind?: DeviceKind,
+): ToolDockSpec {
+  if (vw > PHONE_LAYOUT_MAX_PX && vw >= vh) {
+    const chrome = chromeInsets(vw);
+    const defaultTop =
+      vh < 540
+        ? Math.max(8, Math.min(104, chrome.toolbarTop + TOOLBAR_BLOCK_PX + 12))
+        : Math.max(132, chrome.viewCubeMarginY + 50);
+    return {
+      anchorX: 'right',
+      offsetX: 12,
+      anchorY: 'top',
+      offsetY: defaultTop,
+    };
+  }
+  return {
+    anchorX: 'center',
+    offsetX: 0,
+    anchorY: 'bottom',
+    offsetY: TIMELINE_HEIGHT_PX + 12,
+  };
+}
+
+export function defaultToolDockSpecForTool(
+  toolId: string | undefined,
+  vw: number,
+  vh: number,
+  _deviceKind?: DeviceKind,
+): ToolDockSpec | null {
+  if (toolId === 'perf-log') {
+    if (vw > PHONE_LAYOUT_MAX_PX && vw >= vh) {
+      return {
+        anchorX: 'right',
+        offsetX: 12,
+        anchorY: 'bottom',
+        offsetY: TIMELINE_HEIGHT_PX + 28,
+        layoutHint: 'vertical',
+      };
+    }
+    return {
+      anchorX: 'left',
+      offsetX: 12,
+      anchorY: 'bottom',
+      offsetY: TIMELINE_HEIGHT_PX + 28,
+      layoutHint: 'vertical',
+    };
+  }
+  return null;
+}
+
+/**
+ * Zone-based morphing rule:
+ * - Narrow viewports (< 540px wide) always stay horizontal so they don't crowd the canvas.
+ * - Center-top or center-bottom zone (middle 44% horizontally, top/bottom 28% vertically)
+ *   morphs to a wide horizontal bar.
+ * - Left/right sides and corners morph to a compact vertical rectangular palette.
+ */
+export function inferHudLayoutFromCenter(
+  centerX: number,
+  centerY: number,
+  vw: number,
+  vh: number,
+): HudLayoutMode {
+  if (vw < 540 || vh < 340) return 'horizontal';
+  const nx = centerX / Math.max(1, vw);
+  const ny = centerY / Math.max(1, vh);
+  const inCenterBandX = nx >= 0.28 && nx <= 0.72;
+  const inTopOrBottomBand = ny <= 0.28 || ny >= 0.72;
+  if (inCenterBandX && inTopOrBottomBand) return 'horizontal';
+  return 'vertical';
+}
+
+export function inferHudLayoutFromSpec(
+  spec: ToolDockSpec,
+  vw: number,
+  vh: number,
+  estimatedSize?: Partial<DockSize>,
+): HudLayoutMode {
+  if (vw < 540 || vh < 340) return 'horizontal';
+  if (spec.layoutHint) return spec.layoutHint;
+  if (spec.anchorX === 'center') return 'horizontal';
+  const estW = estimatedSize?.width ?? VERTICAL_DEFAULT_WIDTH;
+  const estH = estimatedSize?.height ?? 200;
+  const rawLeft = rawLeftFromSpec(spec, vw, estW);
+  const rawTop = rawTopFromSpec(spec, vh, estH);
+  return inferHudLayoutFromCenter(rawLeft + estW / 2, rawTop + estH / 2, vw, vh);
+}
+
+function rawLeftFromSpec(spec: ToolDockSpec, vw: number, panelW: number): number {
+  if (spec.anchorX === 'left') return spec.offsetX;
+  if (spec.anchorX === 'right') return vw - panelW - spec.offsetX;
+  return vw / 2 - panelW / 2 + spec.offsetX;
+}
+
+function rawTopFromSpec(spec: ToolDockSpec, vh: number, panelH: number): number {
+  if (spec.anchorY === 'top') return spec.offsetY;
+  return vh - panelH - spec.offsetY;
+}
+
+export function clampDockCoordinates(
+  left: number,
+  top: number,
+  panelW: number,
+  panelH: number,
+  vw: number,
+  vh: number,
+): { left: number; top: number } {
+  const maxLeft = Math.max(VIEWPORT_EDGE_PAD, vw - panelW - VIEWPORT_EDGE_PAD);
+  const maxTop = Math.max(VIEWPORT_EDGE_PAD, vh - panelH - TIMELINE_CLEARANCE);
+  return {
+    left: Math.round(Math.min(maxLeft, Math.max(VIEWPORT_EDGE_PAD, left))),
+    top: Math.round(Math.min(maxTop, Math.max(VIEWPORT_EDGE_PAD, top))),
+  };
+}
+
+export function computeDockPlacement(
+  spec: ToolDockSpec,
+  panelSize: DockSize,
+  vw: number,
+  vh: number,
+): ResolvedDockPlacement {
+  const layout = inferHudLayoutFromSpec(spec, vw, vh, panelSize);
+  const effectiveW = Math.max(120, Math.min(panelSize.width, vw - VIEWPORT_EDGE_PAD * 2));
+  const effectiveH = Math.max(40, Math.min(panelSize.height, vh - VIEWPORT_EDGE_PAD * 2));
+  const rawLeft = rawLeftFromSpec(spec, vw, effectiveW);
+  const rawTop = rawTopFromSpec(spec, vh, effectiveH);
+  const clamped = clampDockCoordinates(rawLeft, rawTop, effectiveW, effectiveH, vw, vh);
+  const right = Math.max(
+    VIEWPORT_EDGE_PAD,
+    Math.min(Math.max(VIEWPORT_EDGE_PAD, vw - effectiveW - VIEWPORT_EDGE_PAD), spec.anchorX === 'right' ? spec.offsetX : vw - clamped.left - effectiveW),
+  );
+  const bottom = Math.max(
+    TIMELINE_CLEARANCE,
+    Math.min(Math.max(TIMELINE_CLEARANCE, vh - effectiveH - VIEWPORT_EDGE_PAD), spec.anchorY === 'bottom' ? spec.offsetY : vh - clamped.top - effectiveH),
+  );
+  return {
+    ...clamped,
+    right: Math.round(right),
+    bottom: Math.round(bottom),
+    pinX: spec.anchorX,
+    pinY: spec.anchorY,
+    layout,
+  };
+}
+
+export function specFromRect(
+  left: number,
+  top: number,
+  panelSize: DockSize,
+  vw: number,
+  vh: number,
+): ToolDockSpec {
+  const centerX = left + panelSize.width / 2;
+  const centerY = top + panelSize.height / 2;
+  const layout = inferHudLayoutFromCenter(centerX, centerY, vw, vh);
+
+  let anchorX: DockAnchorX;
+  let offsetX: number;
+  if (layout === 'horizontal' && Math.abs(centerX - vw / 2) <= vw * 0.18) {
+    anchorX = 'center';
+    offsetX = Math.round(centerX - vw / 2);
+  } else if (centerX >= vw / 2) {
+    anchorX = 'right';
+    offsetX = Math.round(Math.max(VIEWPORT_EDGE_PAD, vw - (left + panelSize.width)));
+  } else {
+    anchorX = 'left';
+    offsetX = Math.round(Math.max(VIEWPORT_EDGE_PAD, left));
+  }
+
+  let anchorY: DockAnchorY;
+  let offsetY: number;
+  if (centerY >= vh / 2) {
+    anchorY = 'bottom';
+    offsetY = Math.round(Math.max(TIMELINE_CLEARANCE, vh - (top + panelSize.height)));
+  } else {
+    anchorY = 'top';
+    offsetY = Math.round(Math.max(VIEWPORT_EDGE_PAD, top));
+  }
+
+  return { anchorX, offsetX, anchorY, offsetY, layoutHint: layout };
+}
+
+type DockMap = Partial<Record<DockBucket, ToolDockSpec>>;
+export type ToolDockMap = Record<string, DockMap>;
+export type ToolSizeMap = Record<string, DockSize>;
+
+export interface ToolHudLayoutSnapshot {
+  docks: DockMap;
+  toolDocks: ToolDockMap;
+  toolSizes: ToolSizeMap;
+}
+
+function isValidSpec(v: unknown): v is ToolDockSpec {
+  if (!v || typeof v !== 'object') return false;
+  const o = v as Record<string, unknown>;
+  const validX = o.anchorX === 'left' || o.anchorX === 'center' || o.anchorX === 'right';
+  const validY = o.anchorY === 'top' || o.anchorY === 'bottom';
+  const validHint =
+    o.layoutHint === undefined || o.layoutHint === 'vertical' || o.layoutHint === 'horizontal';
+  return (
+    validX &&
+    validY &&
+    validHint &&
+    typeof o.offsetX === 'number' &&
+    Number.isFinite(o.offsetX) &&
+    typeof o.offsetY === 'number' &&
+    Number.isFinite(o.offsetY)
+  );
+}
+
+function isValidSize(v: unknown): v is DockSize {
+  if (!v || typeof v !== 'object') return false;
+  const o = v as Record<string, unknown>;
+  return (
+    typeof o.width === 'number' &&
+    Number.isFinite(o.width) &&
+    o.width >= 120 &&
+    o.width <= 2400 &&
+    typeof o.height === 'number' &&
+    Number.isFinite(o.height) &&
+    o.height >= 40 &&
+    o.height <= 2400
+  );
+}
+
+function sanitizeDockMap(raw: unknown): DockMap {
+  if (!raw || typeof raw !== 'object') return {};
+  const result: DockMap = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (isValidSpec(v)) {
+      result[k as DockBucket] = {
+        anchorX: v.anchorX,
+        offsetX: Math.round(v.offsetX),
+        anchorY: v.anchorY,
+        offsetY: Math.round(v.offsetY),
+        ...(v.layoutHint ? { layoutHint: v.layoutHint } : {}),
+      };
+    }
+  }
+  return result;
+}
+
+export function sanitizeToolHudLayout(raw: unknown): ToolHudLayoutSnapshot | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  // New structured format: { docks, toolDocks, toolSizes }
+  if ('docks' in obj || 'toolDocks' in obj || 'toolSizes' in obj) {
+    const docks = sanitizeDockMap(obj.docks);
+    const toolDocks: ToolDockMap = {};
+    if (obj.toolDocks && typeof obj.toolDocks === 'object') {
+      for (const [toolId, rawMap] of Object.entries(obj.toolDocks as Record<string, unknown>)) {
+        const cleanId = toolId.trim().slice(0, 80);
+        if (!cleanId) continue;
+        const cleanMap = sanitizeDockMap(rawMap);
+        if (Object.keys(cleanMap).length > 0) toolDocks[cleanId] = cleanMap;
+      }
+    }
+    const toolSizes: ToolSizeMap = {};
+    if (obj.toolSizes && typeof obj.toolSizes === 'object') {
+      for (const [toolId, rawSize] of Object.entries(obj.toolSizes as Record<string, unknown>)) {
+        const cleanId = toolId.trim().slice(0, 80);
+        if (!cleanId || !isValidSize(rawSize)) continue;
+        toolSizes[cleanId] = {
+          width: Math.round(rawSize.width),
+          height: Math.round(rawSize.height),
+        };
+      }
+    }
+    return { docks, toolDocks, toolSizes };
+  }
+  // Legacy flat DockMap format
+  const legacyDocks = sanitizeDockMap(obj);
+  if (Object.keys(legacyDocks).length > 0) {
+    return { docks: legacyDocks, toolDocks: {}, toolSizes: {} };
+  }
+  return undefined;
+}
+
+function loadPersistedLayout(): ToolHudLayoutSnapshot {
+  if (typeof window === 'undefined') return { docks: {}, toolDocks: {}, toolSizes: {} };
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { docks: {}, toolDocks: {}, toolSizes: {} };
+    return sanitizeToolHudLayout(JSON.parse(raw)) ?? { docks: {}, toolDocks: {}, toolSizes: {} };
+  } catch {
+    return { docks: {}, toolDocks: {}, toolSizes: {} };
+  }
+}
+
+function savePersistedLayout(snapshot: ToolHudLayoutSnapshot): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+  } catch {
+    // Ignore storage quota or private-mode restrictions.
+  }
+}
+
+interface ToolDockStoreState {
+  docks: DockMap;
+  toolDocks: ToolDockMap;
+  toolSizes: ToolSizeMap;
+  setDockForBucket: (bucket: DockBucket, spec: ToolDockSpec) => void;
+  resetDockForBucket: (bucket: DockBucket) => void;
+  setToolDock: (toolId: string, bucket: DockBucket, spec: ToolDockSpec) => void;
+  setToolSize: (toolId: string, size: DockSize) => void;
+  resetToolLayout: (toolId: string, bucket: DockBucket) => void;
+  applyLayoutSnapshot: (snapshot: ToolHudLayoutSnapshot) => void;
+  resetAllToolLayouts: () => void;
+}
+
+const initialLayout = loadPersistedLayout();
+
+export const useToolDockStore = create<ToolDockStoreState>((set) => ({
+  docks: initialLayout.docks,
+  toolDocks: initialLayout.toolDocks,
+  toolSizes: initialLayout.toolSizes,
+  setDockForBucket: (bucket, spec) =>
+    set((state) => {
+      const next = { ...state.docks, [bucket]: spec };
+      savePersistedLayout({ docks: next, toolDocks: state.toolDocks, toolSizes: state.toolSizes });
+      return { docks: next };
+    }),
+  resetDockForBucket: (bucket) =>
+    set((state) => {
+      if (!(bucket in state.docks)) return state;
+      const next = { ...state.docks };
+      delete next[bucket];
+      savePersistedLayout({ docks: next, toolDocks: state.toolDocks, toolSizes: state.toolSizes });
+      return { docks: next };
+    }),
+  setToolDock: (toolId, bucket, spec) =>
+    set((state) => {
+      const prevForTool = state.toolDocks[toolId] ?? {};
+      const nextToolDocks: ToolDockMap = {
+        ...state.toolDocks,
+        [toolId]: { ...prevForTool, [bucket]: spec },
+      };
+      savePersistedLayout({ docks: state.docks, toolDocks: nextToolDocks, toolSizes: state.toolSizes });
+      return { toolDocks: nextToolDocks };
+    }),
+  setToolSize: (toolId, size) =>
+    set((state) => {
+      const cleanSize: DockSize = { width: Math.round(size.width), height: Math.round(size.height) };
+      const nextToolSizes: ToolSizeMap = { ...state.toolSizes, [toolId]: cleanSize };
+      savePersistedLayout({ docks: state.docks, toolDocks: state.toolDocks, toolSizes: nextToolSizes });
+      return { toolSizes: nextToolSizes };
+    }),
+  resetToolLayout: (toolId, bucket) =>
+    set((state) => {
+      const nextToolDocks = { ...state.toolDocks };
+      if (nextToolDocks[toolId]) {
+        const perBucket = { ...nextToolDocks[toolId] };
+        delete perBucket[bucket];
+        if (Object.keys(perBucket).length === 0) {
+          delete nextToolDocks[toolId];
+        } else {
+          nextToolDocks[toolId] = perBucket;
+        }
+      }
+      const nextToolSizes = { ...state.toolSizes };
+      delete nextToolSizes[toolId];
+      savePersistedLayout({ docks: state.docks, toolDocks: nextToolDocks, toolSizes: nextToolSizes });
+      return { toolDocks: nextToolDocks, toolSizes: nextToolSizes };
+    }),
+  applyLayoutSnapshot: (snapshot) =>
+    set(() => {
+      const clean: ToolHudLayoutSnapshot = {
+        docks: { ...snapshot.docks },
+        toolDocks: Object.fromEntries(
+          Object.entries(snapshot.toolDocks).map(([k, v]) => [k, { ...v }]),
+        ),
+        toolSizes: Object.fromEntries(
+          Object.entries(snapshot.toolSizes).map(([k, v]) => [k, { ...v }]),
+        ),
+      };
+      savePersistedLayout(clean);
+      return clean;
+    }),
+  resetAllToolLayouts: () =>
+    set(() => {
+      const empty: ToolHudLayoutSnapshot = { docks: {}, toolDocks: {}, toolSizes: {} };
+      savePersistedLayout(empty);
+      return empty;
+    }),
+}));
+
+export function exportToolHudLayout(): ToolHudLayoutSnapshot {
+  const s = useToolDockStore.getState();
+  return {
+    docks: { ...s.docks },
+    toolDocks: Object.fromEntries(
+      Object.entries(s.toolDocks).map(([k, v]) => [k, { ...v }]),
+    ),
+    toolSizes: Object.fromEntries(
+      Object.entries(s.toolSizes).map(([k, v]) => [k, { ...v }]),
+    ),
+  };
+}
+
+export function applyToolHudLayout(snapshot: ToolHudLayoutSnapshot | undefined): void {
+  if (!snapshot) return;
+  useToolDockStore.getState().applyLayoutSnapshot(snapshot);
+}
+
+export function useViewportRect(): { width: number; height: number; deviceKind: DeviceKind } {
+  const [state, setState] = useState(() => ({
+    width: typeof window === 'undefined' ? 1280 : window.innerWidth,
+    height: typeof window === 'undefined' ? 800 : window.innerHeight,
+    deviceKind: detectDeviceKind(),
+  }));
+
+  useEffect(() => {
+    const update = () => {
+      const width = window.innerWidth;
+      const height = window.innerHeight;
+      const deviceKind = detectDeviceKind();
+      setState((prev) =>
+        prev.width === width && prev.height === height && prev.deviceKind === deviceKind
+          ? prev
+          : { width, height, deviceKind },
+      );
+    };
+    update();
+    window.addEventListener('resize', update);
+    window.addEventListener('orientationchange', update);
+    window.visualViewport?.addEventListener('resize', update);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('orientationchange', update);
+      window.visualViewport?.removeEventListener('resize', update);
+    };
+  }, []);
+
+  return state;
+}

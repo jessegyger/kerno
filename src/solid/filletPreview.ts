@@ -1,0 +1,154 @@
+/**
+ * The drag preview is a throw-away fillet on a copy of the part.
+ * It uses the same topo refs as a committed fillet. Kernel status is not an input.
+ * The result replaces the sharp solid. A failed fillet leaves that edge sharp.
+ * After Enter the preview stays up until the committed rebuild replaces it.
+ */
+import { DocumentModel, FeatureNode } from '../core/document/types';
+import { FilletEdgeRef } from './fillet';
+import { CHAMFER_PREVIEW_ID } from './chamferPreview';
+import { COMBINE_PREVIEW_ID } from './combinePreview';
+import { MIRROR_PREVIEW_ID } from './mirrorPreview';
+import { LOFT_PREVIEW_ID } from './loftPreview';
+import { SHELL_PREVIEW_ID } from './shellPreview';
+import { HOLE_PREVIEW_ID } from './holePreview';
+
+export const FILLET_PREVIEW_ID = 'preview_fillet';
+export const FACE_PULL_PREVIEW_ID = 'preview_face_pull';
+export const MOVE_PREVIEW_ID = 'preview_move';
+
+function withoutKernelStatus(feature: FeatureNode): FeatureNode {
+  if (feature.status === undefined && feature.statusMessage === undefined) return feature;
+  const next: FeatureNode = { ...feature };
+  delete next.status;
+  delete next.statusMessage;
+  return next;
+}
+
+export function filletPreviewDocument(
+  doc: DocumentModel,
+  radiusMm: number,
+  edges: FilletEdgeRef[],
+): DocumentModel {
+  const baseFeatures = doc.rollbackIndex !== null ? doc.features.slice(0, doc.rollbackIndex) : doc.features;
+  return {
+    ...doc,
+    rollbackIndex: null,
+    features: [
+      ...baseFeatures.map(withoutKernelStatus),
+      {
+        id: FILLET_PREVIEW_ID,
+        type: 'solid.fillet',
+        typeVersion: 1,
+        name: 'Preview Fillet',
+        suppressed: false,
+        params: { radius: `${radiusMm}mm` },
+        refs: { edges },
+      },
+    ],
+  };
+}
+
+export function sketchFacePreviewDocument(
+  doc: DocumentModel,
+  sketchId: string,
+  solvedParams: Record<string, unknown>,
+): DocumentModel {
+  return {
+    ...doc,
+    rollbackIndex: null,
+    features: [
+      ...doc.features.map((feature) => {
+        const clean = withoutKernelStatus(feature);
+        if (clean.id === sketchId) {
+          return { ...clean, params: { ...clean.params, ...solvedParams } };
+        }
+        return clean;
+      }),
+      {
+        id: FACE_PULL_PREVIEW_ID,
+        type: 'sketch',
+        typeVersion: 1,
+        name: 'Preview Sketch Face',
+        suppressed: false,
+        params: { plane: 'xy', lines: [] },
+        refs: {},
+      },
+    ],
+  };
+}
+
+export interface FilletPreviewReport {
+  id: string;
+  status: string;
+  statusMessage?: string;
+}
+
+/**
+ * The preview fillet's own report decides the picture.
+ * An earlier feature marked failed does not.
+ * Success replaces the sharp edge. Failure shows the solid the fillet was given.
+ */
+export function applyFilletPreviewResult<T>(
+  features: FilletPreviewReport[],
+  solids: T[],
+  workerError: string | undefined,
+): { solids: T[] | null; error: string | null } {
+  if (workerError) return { solids: null, error: workerError };
+  const preview = features.find(
+    (feature) =>
+      feature.id === FILLET_PREVIEW_ID ||
+      feature.id === CHAMFER_PREVIEW_ID ||
+      feature.id === COMBINE_PREVIEW_ID ||
+      feature.id === MIRROR_PREVIEW_ID ||
+      feature.id === LOFT_PREVIEW_ID ||
+      feature.id === FACE_PULL_PREVIEW_ID ||
+      feature.id === MOVE_PREVIEW_ID ||
+      feature.id === SHELL_PREVIEW_ID ||
+      feature.id === HOLE_PREVIEW_ID,
+  );
+  if (!preview) return { solids: null, error: null };
+  if (preview.status === 'error') {
+    const failed =
+      preview.id === FACE_PULL_PREVIEW_ID
+        ? 'Face pull failed.'
+        : preview.id === MOVE_PREVIEW_ID
+          ? 'Move failed.'
+          : preview.id === CHAMFER_PREVIEW_ID
+            ? 'Chamfer failed.'
+            : preview.id === COMBINE_PREVIEW_ID
+              ? 'Combine failed.'
+              : preview.id === MIRROR_PREVIEW_ID
+                ? 'Mirror failed.'
+                : preview.id === LOFT_PREVIEW_ID
+                  ? 'Loft failed.'
+                  : preview.id === SHELL_PREVIEW_ID
+                    ? 'Shell failed.'
+                    : preview.id === HOLE_PREVIEW_ID
+                      ? 'Hole failed.'
+                : 'Fillet failed.';
+    return { solids, error: preview.statusMessage || failed };
+  }
+  return { solids, error: null };
+}
+
+/** The fillet on screen. A preview that is still up wins over the older solid. */
+export function screenSolids<T>(preview: T[] | null, committed: T[]): T[] {
+  if (preview && preview.length > 0) return preview;
+  return committed;
+}
+
+/**
+ * The committed rebuild and the preview retire together.
+ * There is no state where the preview is gone and the solid is still the sharp one.
+ */
+export function commitRegenState<T>(
+  incoming: T[],
+  preview: T[] | null,
+  keepPreview: boolean,
+): { solids: T[]; previewSolids: T[] | null } {
+  return {
+    solids: incoming,
+    previewSolids: keepPreview ? preview : null,
+  };
+}

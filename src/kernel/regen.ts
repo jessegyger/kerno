@@ -1,0 +1,420 @@
+/**
+ * Rebuild the solid from the feature list, top to bottom.
+ * A failed feature records its own error and passes its input bodies through.
+ * Later features still run. Nothing here reads a status written back onto the document.
+ *
+ * The kernel stays in the adapter. Each feature type registers an evaluator.
+ */
+import { DocumentModel, FeatureNode, FeatureStatus } from '../core/document/types';
+import { recipeFeatureParams } from '../core/document/recipe';
+import { applyResolvedSketches } from '../core/document/resolvedSketches';
+import { parameterContext } from '../core/expressions/parameters';
+import { browserBodyRows } from '../ui/browserBodies';
+import { SMLibKernelAdapter, ShapeHandle, TessellatedSolid } from './adapter';
+import { encodeBrepCheckpoint, type CheckpointSnapshotData } from '../core/io/brepCheckpoint';
+import { BuiltBody, featureEvaluator } from './featureEval';
+import './features';
+
+export interface FeatureReport {
+  id: string;
+  status: FeatureStatus;
+  statusMessage?: string;
+  faceNames: string[];
+  edgeNames: string[];
+  /** Bodies this feature created or changed. Empty for a sketch. */
+  bodyIds?: string[];
+}
+
+export interface RegenResult {
+  solids: TessellatedSolid[];
+  features: FeatureReport[];
+  solveTimeMs: number;
+  memoryUsedMb: number;
+  error?: string;
+  resolvedSketches?: Record<string, Record<string, unknown>>;
+  checkpointBytes?: Uint8Array;
+  checkpointKeys?: string[];
+  reusedCachedSolids?: boolean;
+}
+
+export interface RegenOptions {
+  captureCheckpoint?: boolean;
+  preview?: boolean;
+  skipTessellateIfCacheHit?: boolean;
+}
+
+const SLOW_MILESTONE_THRESHOLD_MS = 600;
+const CHECKPOINT_MIN_SOLVE_MS = 120;
+
+export function buildDocumentBodies(
+  doc: DocumentModel,
+  adapter: SMLibKernelAdapter,
+  onFeatureProgress?: (done: number, total: number) => void,
+  onStepTiming?: (index: number, prefixKey: string, elapsedMs: number) => void,
+): {
+  bodies: BuiltBody[];
+  features: FeatureReport[];
+  resolvedSketches: Record<string, Record<string, unknown>>;
+  hitIndex: number;
+} {
+  const workingDoc: DocumentModel = {
+    ...doc,
+    datums: { ...doc.datums },
+    features: doc.features.map((f) => ({ ...f })),
+  };
+  const limit = workingDoc.rollbackIndex !== null ? workingDoc.rollbackIndex : workingDoc.features.length;
+  const ctx = parameterContext(workingDoc);
+  const prefixKeys = computePrefixKeys(workingDoc, limit);
+
+  let hitIdx = -1;
+  let startBodies: BuiltBody[] = [];
+  let startReports: FeatureReport[] = [];
+  for (let i = prefixKeys.length - 1; i >= 0; i -= 1) {
+    const cached = adapter.getPrefixCache(prefixKeys[i]);
+    if (cached) {
+      hitIdx = i;
+      startBodies = cached.bodies.map((b) => ({ ...b }));
+      startReports = cached.reports.map((r) => ({ ...r }));
+      break;
+    }
+  }
+
+  if (hitIdx === workingDoc.features.length - 1) {
+    return { bodies: startBodies, features: startReports, resolvedSketches: {}, hitIndex: hitIdx };
+  }
+
+  // Only warm imports that lie downstream of any prefix cache hit.
+  adapter.warmImportCache(workingDoc, hitIdx + 1);
+
+  const canCache = adapter.isOutsideScope();
+  const runResult = adapter.withScope(() => {
+    const reports: FeatureReport[] = startReports.slice();
+    let bodies: BuiltBody[] = startBodies.slice();
+    const snapshots: { key: string; index: number; bodies: BuiltBody[]; reports: FeatureReport[] }[] = [];
+    const resolvedSketches: Record<string, Record<string, unknown>> = {};
+
+    const totalRemaining = Math.max(1, workingDoc.features.length - (hitIdx + 1));
+    for (let i = hitIdx + 1; i < workingDoc.features.length; i++) {
+      const feature = workingDoc.features[i];
+      if (!feature) continue;
+      if (i >= limit || feature.suppressed) {
+        reports.push({
+          id: feature.id,
+          status: 'suppressed',
+          faceNames: [],
+          edgeNames: [],
+          bodyIds: [],
+        });
+        if (canCache) {
+          snapshots.push({ key: prefixKeys[i], index: i, bodies: bodies.slice(), reports: reports.slice() });
+        }
+        onFeatureProgress?.(i - hitIdx, totalRemaining);
+        continue;
+      }
+
+      const evaluate = featureEvaluator(feature.type);
+      if (!evaluate) {
+        reports.push(failedReport(feature, `Unknown feature type '${feature.type}'.`, bodies));
+        if (canCache) {
+          snapshots.push({ key: prefixKeys[i], index: i, bodies: bodies.slice(), reports: reports.slice() });
+        }
+        onFeatureProgress?.(i - hitIdx, totalRemaining);
+        continue;
+      }
+
+      const prevParams = feature.type === 'sketch' ? feature.params : undefined;
+      const stepStartedAt = performance.now();
+      try {
+        const built = evaluate(adapter, workingDoc, feature, bodies, ctx);
+        if (feature.type === 'sketch' && prevParams) {
+          const prevSolved = (prevParams as { solved?: unknown }).solved;
+          const nextSolved = (feature.params as { solved?: unknown }).solved;
+          const prevOutline = (prevParams as { outline?: unknown }).outline;
+          const nextOutline = (feature.params as { outline?: unknown }).outline;
+          const prevPlace = (prevParams as { placement?: unknown }).placement;
+          const nextPlace = (feature.params as { placement?: unknown }).placement;
+          if (
+            JSON.stringify(prevSolved) !== JSON.stringify(nextSolved) ||
+            JSON.stringify(prevOutline) !== JSON.stringify(nextOutline) ||
+            JSON.stringify(prevPlace) !== JSON.stringify(nextPlace)
+          ) {
+            resolvedSketches[feature.id] = feature.params;
+          }
+        }
+        if (built.kind === 'pass') {
+          reports.push({
+            id: feature.id,
+            status: built.status ?? 'ok',
+            ...(built.statusMessage ? { statusMessage: built.statusMessage } : {}),
+            faceNames: [],
+            edgeNames: [],
+            bodyIds: [],
+          });
+          if (canCache) {
+            snapshots.push({ key: prefixKeys[i], index: i, bodies: bodies.slice(), reports: reports.slice() });
+          }
+          onFeatureProgress?.(i - hitIdx, totalRemaining);
+          continue;
+        }
+        const touched: string[] = [];
+        const taken = new Set(built.bodies.map((body) => body.bodyId));
+        bodies = built.bodies.flatMap((body) => {
+          const pieces = separateLumps(adapter, body, taken);
+          if (!built.touched.includes(body.bodyId)) return pieces;
+          for (const piece of pieces) touched.push(piece.bodyId);
+          return pieces;
+        });
+        const names = touched.length ? bodies.find((body) => body.bodyId === touched[0])?.nameTable : undefined;
+        reports.push({
+          id: feature.id,
+          status: built.status ?? 'ok',
+          ...(built.statusMessage ? { statusMessage: built.statusMessage } : {}),
+          faceNames: names ? [...names.faces.keys()] : [],
+          edgeNames: names ? [...names.edges.keys()] : [],
+          bodyIds: touched,
+        });
+      } catch (err) {
+        reports.push(failedReport(feature, err instanceof Error ? err.message : String(err), bodies));
+      }
+      if (canCache && !feature.id.startsWith('preview_')) {
+        snapshots.push({ key: prefixKeys[i], index: i, bodies: bodies.slice(), reports: reports.slice() });
+      }
+      onStepTiming?.(i, prefixKeys[i], performance.now() - stepStartedAt);
+      onFeatureProgress?.(i - hitIdx, totalRemaining);
+    }
+
+    return { bodies, features: reports, snapshots, resolvedSketches };
+  });
+
+  const canonicalDoc =
+    Object.keys(runResult.resolvedSketches).length > 0
+      ? applyResolvedSketches(doc, runResult.resolvedSketches)
+      : null;
+  const canonicalKeys = canonicalDoc ? computePrefixKeys(canonicalDoc, limit) : null;
+
+  if (canCache) {
+    for (const snap of runResult.snapshots) {
+      adapter.setPrefixCache(snap.key, snap.bodies, snap.reports);
+      const canonicalKey = canonicalKeys?.[snap.index];
+      if (canonicalKey && canonicalKey !== snap.key) {
+        adapter.setPrefixCache(canonicalKey, snap.bodies, snap.reports);
+      }
+    }
+  }
+
+  return {
+    bodies: runResult.bodies,
+    features: runResult.features,
+    resolvedSketches: runResult.resolvedSketches,
+    hitIndex: hitIdx,
+  };
+}
+
+export function buildDocumentShapes(
+  doc: DocumentModel,
+  adapter: SMLibKernelAdapter,
+  bodyIds?: readonly string[],
+): ShapeHandle[] {
+  return adapter.withScope(() => {
+    const { bodies } = buildDocumentBodies(doc, adapter);
+    const rows = browserBodyRows(doc.bodies, bodies, 1);
+    const filter = bodyIds && bodyIds.length > 0 ? new Set(bodyIds) : null;
+    const shapes: ShapeHandle[] = [];
+    for (let idx = 0; idx < bodies.length; idx += 1) {
+      const b = bodies[idx];
+      if (filter && !filter.has(b.bodyId)) continue;
+      const name = rows[idx]?.name ?? doc.bodies[b.bodyId]?.name;
+      shapes.push(name ? adapter.namedShape(b.shape, name) : b.shape);
+    }
+    return shapes;
+  });
+}
+
+export function regenerateDocument(
+  doc: DocumentModel,
+  adapter: SMLibKernelAdapter,
+  onProgress?: (progress: number, detail?: string) => void,
+  options?: RegenOptions,
+): RegenResult {
+  const started = performance.now();
+  let computedSteps = 0;
+  let slowMilestone: { index: number; key: string; elapsedMs: number } | null = null;
+  const limit = doc.rollbackIndex !== null ? doc.rollbackIndex : doc.features.length;
+  const runBuild = () =>
+    buildDocumentBodies(
+      doc,
+      adapter,
+      (done, total) => {
+        onProgress?.(0.8 * (done / total), `${done}/${total}`);
+      },
+      (index, prefixKey, elapsedMs) => {
+        computedSteps += 1;
+        if (
+          index < limit - 1 &&
+          elapsedMs >= SLOW_MILESTONE_THRESHOLD_MS &&
+          (!slowMilestone || elapsedMs > slowMilestone.elapsedMs)
+        ) {
+          slowMilestone = { index, key: prefixKey, elapsedMs };
+        }
+      },
+    );
+  const { bodies, features: reports, resolvedSketches, hitIndex } = options?.preview
+    ? adapter.withPreviewIndexMode(runBuild)
+    : runBuild();
+  const previewFailed =
+    Boolean(options?.preview) &&
+    reports.some((r) => r.id.startsWith('preview_') && r.status === 'error');
+  const fullCacheHit =
+    computedSteps === 0 && doc.features.length > 0 && hitIndex === doc.features.length - 1;
+  const reusedCachedSolids =
+    Boolean(options?.skipTessellateIfCacheHit) && fullCacheHit && !previewFailed;
+  const useFastDragTess =
+    Boolean(options?.preview) &&
+    reports.some((r) => r.id === 'preview_face_pull' || r.id === 'preview_fillet');
+  const solids: TessellatedSolid[] =
+    previewFailed || reusedCachedSolids
+      ? []
+      : bodies.map((body, idx) => {
+          const tess = useFastDragTess
+            ? adapter.tessellateDragPreview(body.bodyId, body.shape)
+            : adapter.tessellateSolid(body.bodyId, body.shape, body.nameTable);
+          onProgress?.(0.8 + 0.18 * ((idx + 1) / Math.max(1, bodies.length)));
+          return tess;
+        });
+  const solveTimeMs = performance.now() - started;
+  let checkpointBytes: Uint8Array | undefined;
+  let checkpointKeys: string[] | undefined;
+  const hasImport = doc.features.some((f) => f && !f.suppressed && f.type === 'solid.import');
+  if (
+    options?.captureCheckpoint &&
+    computedSteps > 0 &&
+    doc.rollbackIndex === null &&
+    bodies.length > 0 &&
+    limit > 0 &&
+    (solveTimeMs >= CHECKPOINT_MIN_SOLVE_MS || hitIndex >= 0 || doc.features.length >= 4 || hasImport)
+  ) {
+    const rawKeys = computePrefixKeys(doc, limit);
+    const canonicalDoc =
+      Object.keys(resolvedSketches).length > 0
+        ? (applyResolvedSketches(doc, resolvedSketches) ?? doc)
+        : doc;
+    const keys = canonicalDoc === doc ? rawKeys : computePrefixKeys(canonicalDoc, limit);
+    const tipIndex = limit - 1;
+    const tipKey = keys[tipIndex];
+    const snaps: CheckpointSnapshotData[] = [];
+    const withAliasKey = (snap: CheckpointSnapshotData, idx: number): CheckpointSnapshotData => {
+      const rawKey = rawKeys[idx];
+      if (rawKey && rawKey !== snap.prefixKey) {
+        return { ...snap, prefixKey: `${snap.prefixKey}\n${rawKey}` };
+      }
+      return snap;
+    };
+    const milestone =
+      slowMilestone ??
+      (hitIndex >= 0 && hitIndex < tipIndex && keys[hitIndex]
+        ? { index: hitIndex, key: keys[hitIndex] }
+        : null);
+    if (milestone && milestone.key !== tipKey) {
+      const snap = adapter.exportPrefixCheckpoint(milestone.key, milestone.index);
+      if (snap) snaps.push(withAliasKey(snap, milestone.index));
+    }
+    if (tipKey) {
+      const tipSnap = adapter.exportPrefixCheckpoint(tipKey, tipIndex);
+      if (tipSnap) snaps.push(withAliasKey(tipSnap, tipIndex));
+    }
+    if (snaps.length > 0) {
+      const encoded = encodeBrepCheckpoint(snaps);
+      if (encoded.byteLength > 0) {
+        checkpointBytes = encoded;
+        checkpointKeys = [...new Set(snaps.flatMap((s) => s.prefixKey.split('\n').filter(Boolean)))];
+      }
+    }
+  }
+  const memory = adapter.getMemoryUsage();
+  return {
+    solids,
+    features: reports,
+    solveTimeMs,
+    memoryUsedMb: memory ? memory.used / (1024 * 1024) : 0,
+    ...(Object.keys(resolvedSketches).length > 0 ? { resolvedSketches } : {}),
+    ...(checkpointBytes ? { checkpointBytes } : {}),
+    ...(checkpointKeys ? { checkpointKeys } : {}),
+    ...(reusedCachedSolids ? { reusedCachedSolids: true } : {}),
+  };
+}
+
+function hashString64(text: string): string {
+  if (text.length <= 256) return text;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `#${text.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+}
+
+export function computePrefixKeys(doc: DocumentModel, limit: number): string[] {
+  let acc = hashString64(JSON.stringify({ parameters: doc.parameters, datums: doc.datums }));
+  const keys: string[] = [];
+  for (let i = 0; i < doc.features.length; i += 1) {
+    const f = doc.features[i];
+    if (!f) {
+      acc = hashString64(`${acc}|missing:${i}`);
+      keys.push(acc);
+      continue;
+    }
+    const active = i < limit && !f.suppressed;
+    const step = active
+      ? hashString64(
+          JSON.stringify({
+            id: f.id,
+            type: f.type,
+            typeVersion: f.typeVersion,
+            params: recipeFeatureParams(f),
+            refs: f.refs,
+          }),
+        )
+      : `suppressed:${f.id}`;
+    acc = hashString64(`${acc}|${step}`);
+    keys.push(acc);
+  }
+  return keys;
+}
+
+function failedReport(feature: FeatureNode, message: string, bodies: BuiltBody[]): FeatureReport {
+  const names = bodies[0]?.nameTable;
+  return {
+    id: feature.id,
+    status: 'error',
+    statusMessage: message,
+    faceNames: names ? [...names.faces.keys()] : [],
+    edgeNames: names ? [...names.edges.keys()] : [],
+    bodyIds: [],
+  };
+}
+
+/** A cut can leave two solids that share no face. Each one is a body of its own. */
+function separateLumps(adapter: SMLibKernelAdapter, body: BuiltBody, taken: Set<string>): BuiltBody[] {
+  const lumps = adapter.lumps(body.shape);
+  if (!lumps || lumps.length <= 1) return [body];
+  return lumps.map((item, index) => ({
+    bodyId: index === 0 ? body.bodyId : nextLumpId(body.bodyId, taken),
+    shape: item.shape,
+    nameTable: adapter.index(item.shape),
+  }));
+}
+
+function nextLumpId(root: string, taken: Set<string>): string {
+  let n = 2;
+  let id = `${root}#${n}`;
+  while (taken.has(id)) {
+    n += 1;
+    id = `${root}#${n}`;
+  }
+  taken.add(id);
+  return id;
+}

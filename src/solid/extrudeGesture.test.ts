@@ -1,0 +1,417 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import { useDocumentStore } from '../core/commands/store';
+import { SketchLoop } from '../sketch/loops';
+import { regionKeysOf, useSelectionStore } from '../session/selection';
+import { toolForFeature } from '../sketch/registry';
+import { bindDraggedInput, type SelectableField } from '../ui/dragInput';
+import { ExtrudeArrow } from '../viewport/loopFill';
+import { useExtrudeStore } from './session';
+import { extrudeGesture } from './extrudeGesture';
+import './extrudeTool';
+import './filletTool';
+
+function field(): SelectableField & { calls: string[] } {
+  const calls: string[] = [];
+  return {
+    calls,
+    focus() {
+      calls.push('focus');
+    },
+    select() {
+      calls.push('select');
+    },
+  };
+}
+
+function arrow(): ExtrudeArrow {
+  return {
+    side: 1,
+    plane: 'xy',
+    origin: new THREE.Vector3(0, 0, 0),
+    normal: new THREE.Vector3(0, 0, 1),
+    direction: new THREE.Vector3(0, 0, 1),
+    travel: 0,
+    a: new THREE.Vector3(0, 0, 0),
+    b: new THREE.Vector3(0, 0, 80),
+    root: new THREE.Group(),
+  };
+}
+
+function cameraAt(z: number) {
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 1000);
+  camera.position.set(0, -200, z);
+  camera.up.set(0, 0, 1);
+  camera.lookAt(0, 0, z);
+  camera.updateMatrixWorld();
+  return camera;
+}
+
+function rayThrough(z: number) {
+  const raycaster = new THREE.Raycaster();
+  raycaster.set(new THREE.Vector3(0, -200, z), new THREE.Vector3(0, 1, 0));
+  return raycaster;
+}
+
+function host(
+  raycaster: THREE.Raycaster,
+  camera: THREE.Camera,
+  loops: SketchLoop[] = [],
+  arrows: ExtrudeArrow[] = [],
+  extra: { solidGroup?: THREE.Group; hoverFace?: (faceKey: string | null) => void } = {},
+) {
+  return {
+    raycaster,
+    camera,
+    pickHeight: 800,
+    viewWidth: 800,
+    viewHeight: 800,
+    arrows,
+    markArrow: () => {},
+    setCursor: () => {},
+    cursor: () => '',
+    loops,
+    selectedLoopKeys: regionKeysOf(useSelectionStore.getState().items),
+    solids: [],
+    solidGroup: extra.solidGroup ?? new THREE.Group(),
+    hoverFace: extra.hoverFace,
+    rememberFace: () => {},
+  };
+}
+
+/** A solid face mesh for the picker, centred where `at` says. */
+function faceMesh(userData: Record<string, unknown>, at: [number, number, number]): THREE.Group {
+  const group = new THREE.Group();
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(20, 20, 20), new THREE.MeshBasicMaterial());
+  Object.assign(mesh.userData, userData);
+  mesh.position.set(...at);
+  group.add(mesh);
+  group.updateMatrixWorld(true);
+  return group;
+}
+
+const downPointer = (clientX = 10, clientY = 10) => ({
+  clientX,
+  clientY,
+  shiftKey: false,
+  ctrlKey: false,
+  metaKey: false,
+});
+
+const square: SketchLoop = {
+  key: 'loop-a',
+  sketchId: 'sk',
+  sketchIds: ['sk'],
+  plane: 'xy',
+  placement: null,
+  lineIds: ['a', 'b', 'c', 'd'],
+  uv: [
+    [0, 0],
+    [20, 0],
+    [20, 20],
+    [0, 20],
+  ],
+  holes: [],
+};
+
+describe('extrude gesture on the tool', () => {
+  beforeEach(() => {
+    useDocumentStore.getState().reset();
+    useSelectionStore.getState().clearRegions();
+    useExtrudeStore.setState({
+      active: false,
+      editingId: null,
+      editSketchIds: [],
+      distance: '',
+      distance2: '',
+      span: 'one',
+      operation: 'new',
+      operationLocked: true,
+      reversed: false,
+      distanceTyped: false,
+      face: null,
+      faces: [],
+      pendingFocus: null,
+      error: null,
+    });
+    extrudeGesture.pointerUp?.({ clientX: 0, clientY: 0, shiftKey: false, ctrlKey: false, metaKey: false }, host(new THREE.Raycaster(), cameraAt(0)));
+  });
+
+  it('is the gesture the extrude tool registers', () => {
+    expect(toolForFeature('solid.extrude')?.gesture).toBe(extrudeGesture);
+    expect(toolForFeature('solid.fillet')?.gesture).toBeTruthy();
+  });
+
+  it('drags the arrow to a new distance and leaves it there when the pointer lifts', () => {
+    useExtrudeStore.setState({ active: true, distance: '', operationLocked: true });
+    const distance = field();
+    const release = bindDraggedInput('extrude-distance', () => distance);
+    const pulled = arrow();
+    const down = { clientX: 0, clientY: 0, shiftKey: false, ctrlKey: false, metaKey: false };
+    expect(extrudeGesture.pointerDown?.(down, host(rayThrough(20), cameraAt(20), [], [pulled]))).toBe(true);
+    expect(distance.calls).toEqual(['focus', 'select']);
+
+    extrudeGesture.pointerMove?.({ ...down, clientY: 12 }, host(rayThrough(45), cameraAt(45), [], [pulled]));
+    expect(useExtrudeStore.getState().distance).toBe('25');
+
+    extrudeGesture.pointerUp?.(down, host(rayThrough(45), cameraAt(45)));
+    extrudeGesture.pointerMove?.({ ...down, clientY: 40 }, host(rayThrough(70), cameraAt(70), [], [pulled]));
+    expect(useExtrudeStore.getState().distance).toBe('25');
+    release();
+  });
+
+  it('focuses the second distance when the opposite arrow is dragged', () => {
+    useExtrudeStore.setState({ active: true, distance: '10', distance2: '4', span: 'two', operationLocked: true });
+    const distance = field();
+    const opposite = field();
+    const releaseDistance = bindDraggedInput('extrude-distance', () => distance);
+    const releaseOpposite = bindDraggedInput('extrude-distance-2', () => opposite);
+    const pulled = { ...arrow(), side: 2 as const };
+    const down = { clientX: 0, clientY: 0, shiftKey: false, ctrlKey: false, metaKey: false };
+    expect(extrudeGesture.pointerDown?.(down, host(rayThrough(20), cameraAt(20), [], [pulled]))).toBe(true);
+    expect(opposite.calls).toEqual(['focus', 'select']);
+    expect(distance.calls).toEqual([]);
+    extrudeGesture.pointerMove?.({ ...down, clientY: 12 }, host(rayThrough(45), cameraAt(45), [], [pulled]));
+    expect(opposite.calls).toEqual(['focus', 'select', 'focus', 'select']);
+    expect(distance.calls).toEqual([]);
+    expect(useExtrudeStore.getState().distance).toBe('10');
+    expect(useExtrudeStore.getState().distance2).not.toBe('4');
+    releaseDistance();
+    releaseOpposite();
+  });
+
+  it('selects the profile under the pointer', () => {
+    useExtrudeStore.setState({ active: true });
+    const raycaster = new THREE.Raycaster();
+    raycaster.set(new THREE.Vector3(10, 10, 80), new THREE.Vector3(0, 0, -1));
+    const down = { clientX: 10, clientY: 10, shiftKey: false, ctrlKey: false, metaKey: false };
+    expect(extrudeGesture.pointerDown?.(down, host(raycaster, cameraAt(0), [square]))).toBe(true);
+    expect(regionKeysOf(useSelectionStore.getState().items)).toEqual(['loop-a']);
+    expect(useExtrudeStore.getState().face).toBeNull();
+  });
+
+  it('adds and toggles coplanar loops on click without requiring Shift', () => {
+    const squareB: SketchLoop = {
+      key: 'loop-b',
+      sketchId: 'sk',
+      sketchIds: ['sk'],
+      plane: 'xy',
+      placement: null,
+      lineIds: ['e', 'f', 'g', 'h'],
+      uv: [
+        [40, 0],
+        [60, 0],
+        [60, 20],
+        [40, 20],
+      ],
+      holes: [],
+    };
+    useExtrudeStore.setState({ active: true });
+    const down = { clientX: 10, clientY: 10, shiftKey: false, ctrlKey: false, metaKey: false };
+
+    const rayA = new THREE.Raycaster();
+    rayA.set(new THREE.Vector3(10, 10, 80), new THREE.Vector3(0, 0, -1));
+    expect(extrudeGesture.pointerDown?.(down, host(rayA, cameraAt(0), [square, squareB]))).toBe(true);
+    expect(regionKeysOf(useSelectionStore.getState().items)).toEqual(['loop-a']);
+
+    const rayB = new THREE.Raycaster();
+    rayB.set(new THREE.Vector3(50, 10, 80), new THREE.Vector3(0, 0, -1));
+    expect(extrudeGesture.pointerDown?.(down, host(rayB, cameraAt(0), [square, squareB]))).toBe(true);
+    expect(regionKeysOf(useSelectionStore.getState().items)).toEqual(['loop-a', 'loop-b']);
+
+    // Clicking loop-b again toggles it off
+    expect(extrudeGesture.pointerDown?.(down, host(rayB, cameraAt(0), [square, squareB]))).toBe(true);
+    expect(regionKeysOf(useSelectionStore.getState().items)).toEqual(['loop-a']);
+  });
+
+  it('lights the face a click would snap the distance to', () => {
+    useExtrudeStore.setState({
+      active: true,
+      // A profile is already chosen, so the next face click sets the distance.
+      face: { bodyId: 'b1', faceName: 'f1', origin: [0, 0, 0], normal: [0, 0, 1] },
+    });
+    const hovered: (string | null)[] = [];
+    const solidGroup = faceMesh({ faceName: 'F1', pickToken: 'tok1', bodyId: 'b1' }, [10, 10, 40]);
+    const raycaster = new THREE.Raycaster();
+    raycaster.set(new THREE.Vector3(10, 10, 80), new THREE.Vector3(0, 0, -1));
+    const moved = extrudeGesture.pointerMove?.(
+      downPointer(),
+      host(raycaster, cameraAt(0), [square], [], { solidGroup, hoverFace: (key) => hovered.push(key) }),
+    );
+    // The tool owns the pointer while it is up, so the viewport does not pick over it.
+    expect(moved).toBe(true);
+    expect(hovered).toEqual(['tok1']);
+    expect(useSelectionStore.getState().hoveredRegion).toBeNull();
+  });
+
+  it('lights the face it would take as the profile, and the region it would take instead', () => {
+    useExtrudeStore.setState({ active: true, face: null });
+    const hovered: (string | null)[] = [];
+    const solidGroup = faceMesh({ faceName: 'F1', pickToken: 'tok1', bodyId: 'b1' }, [10, 10, 40]);
+    const raycaster = new THREE.Raycaster();
+    raycaster.set(new THREE.Vector3(10, 10, 80), new THREE.Vector3(0, 0, -1));
+
+    // No profile yet and a region under the pointer: that region is the profile pick.
+    extrudeGesture.pointerMove?.(
+      downPointer(),
+      host(raycaster, cameraAt(0), [square], [], { solidGroup, hoverFace: (key) => hovered.push(key) }),
+    );
+    expect(hovered).toEqual([null]);
+    expect(useSelectionStore.getState().hoveredRegion).toBe('loop-a');
+
+    // Off every region, the face is what a click would take as the profile.
+    const offRegion = new THREE.Raycaster();
+    offRegion.set(new THREE.Vector3(200, 200, 80), new THREE.Vector3(0, 0, -1));
+    const offGroup = faceMesh({ faceName: 'F1', pickToken: 'tok1', bodyId: 'b1' }, [200, 200, 40]);
+    hovered.length = 0;
+    extrudeGesture.pointerMove?.(
+      downPointer(),
+      host(offRegion, cameraAt(0), [square], [], { solidGroup: offGroup, hoverFace: (key) => hovered.push(key) }),
+    );
+    expect(hovered).toEqual(['tok1']);
+    expect(useSelectionStore.getState().hoveredRegion).toBeNull();
+  });
+
+  it('keeps the profile region lit where a click extends the profile instead of the distance', () => {
+    useExtrudeStore.setState({
+      active: true,
+      face: { bodyId: 'b1', faceName: 'f1', origin: [0, 0, 0], normal: [0, 0, 1] },
+    });
+    useSelectionStore.getState().clickRegion('loop-a', false);
+    const hovered: (string | null)[] = [];
+    // The face sits behind the sketch plane, so the coplanar region is what a click takes.
+    const solidGroup = faceMesh({ faceName: 'F1', pickToken: 'tok1', bodyId: 'b1' }, [10, 10, -60]);
+    const raycaster = new THREE.Raycaster();
+    raycaster.set(new THREE.Vector3(10, 10, 80), new THREE.Vector3(0, 0, -1));
+    extrudeGesture.pointerMove?.(
+      downPointer(),
+      host(raycaster, cameraAt(0), [square], [], { solidGroup, hoverFace: (key) => hovered.push(key) }),
+    );
+    expect(hovered).toEqual([null]);
+    expect(useSelectionStore.getState().hoveredRegion).toBe('loop-a');
+  });
+
+  it('accumulates distance across multiple grabs on a sketch-curve face', () => {
+    useExtrudeStore.setState({
+      active: true,
+      distance: '15',
+      operationLocked: true,
+      face: { bodyId: 'b1', faceName: 'f1', origin: [0, 0, 0], normal: [0, 0, 1] },
+      faceBinding: {
+        kind: 'sketch-curve',
+        featureId: 'ext1',
+        sketchId: 'sk1',
+        sketchFeature: { id: 'sk1', type: 'sketch', typeVersion: 1, name: 'S', suppressed: false, params: { plane: 'xy', lines: [] }, refs: {} },
+        curveId: 'l1',
+        curveKind: 'line',
+        plane: 'xy',
+        placement: null,
+        normalUv: [0, -1],
+        dragTargets: [],
+        baseSketchParams: { plane: 'xy', lines: [] },
+        extrudeDepth: 10,
+        extrudeSpan: 'one',
+      },
+    });
+    const pulled = arrow();
+    const down = { clientX: 0, clientY: 0, shiftKey: false, ctrlKey: false, metaKey: false };
+    expect(extrudeGesture.pointerDown?.(down, host(rayThrough(20), cameraAt(20), [], [pulled]))).toBe(true);
+    extrudeGesture.pointerMove?.({ ...down, clientY: 12 }, host(rayThrough(30), cameraAt(30), [], [pulled]));
+    expect(useExtrudeStore.getState().distance).toBe('25');
+    extrudeGesture.pointerUp?.(down, host(rayThrough(30), cameraAt(30)));
+  });
+
+  it('adds the next face on the same axis, even when that face is on another plane', () => {
+    useExtrudeStore.setState({ active: true, operationLocked: true });
+    const group = new THREE.Group();
+    group.add(faceMesh({ faceName: 'low', pickToken: 'low', bodyId: 'box' }, [0, 0, 0]));
+    group.add(faceMesh({ faceName: 'high', pickToken: 'high', bodyId: 'box' }, [0, 0, 30]));
+    const down = downPointer();
+    const rayLow = new THREE.Raycaster();
+    rayLow.set(new THREE.Vector3(0, 0, 15), new THREE.Vector3(0, 0, -1));
+    expect(extrudeGesture.pointerDown?.(down, host(rayLow, cameraAt(0), [], [], { solidGroup: group }))).toBe(true);
+    expect(useExtrudeStore.getState().faces.map((item) => item.faceName)).toEqual(['low']);
+
+    const rayHigh = new THREE.Raycaster();
+    rayHigh.set(new THREE.Vector3(0, 0, 80), new THREE.Vector3(0, 0, -1));
+    expect(extrudeGesture.pointerDown?.(down, host(rayHigh, cameraAt(0), [], [], { solidGroup: group }))).toBe(true);
+    expect(useExtrudeStore.getState().faces.map((item) => item.faceName)).toEqual(['low', 'high']);
+  });
+
+  it('leaves a face off that axis as a distance snap', () => {
+    useExtrudeStore.setState({
+      active: true,
+      operationLocked: true,
+      face: { bodyId: 'box', faceName: 'top', origin: [0, 0, 10], normal: [0, 0, 1] },
+      faces: [{ bodyId: 'box', faceName: 'top', origin: [0, 0, 10], normal: [0, 0, 1] }],
+    });
+    const ray = new THREE.Raycaster();
+    ray.set(new THREE.Vector3(40, 0, 0), new THREE.Vector3(-1, 0, 0));
+    extrudeGesture.pointerDown?.(
+      downPointer(),
+      host(ray, cameraAt(0), [], [], { solidGroup: faceMesh({ faceName: 'side', pickToken: 'side', bodyId: 'box' }, [0, 0, 0]) }),
+    );
+    expect(useExtrudeStore.getState().faces.map((item) => item.faceName)).toEqual(['top']);
+  });
+
+  it('snaps distance to a clicked same-axis face once extrude is dragged away from zero', () => {
+    useExtrudeStore.setState({ active: true, operationLocked: true });
+    const group = new THREE.Group();
+    group.add(faceMesh({ faceName: 'low', pickToken: 'low', bodyId: 'boxA' }, [0, 0, 0]));
+    group.add(faceMesh({ faceName: 'second', pickToken: 'second', bodyId: 'boxA' }, [30, 0, 0]));
+    group.add(faceMesh({ faceName: 'target', pickToken: 'target', bodyId: 'boxB' }, [60, 0, 25]));
+    const down = downPointer();
+
+    // Before dragging (distance at zero), same-axis faces multi-select.
+    const rayLow = new THREE.Raycaster();
+    rayLow.set(new THREE.Vector3(0, 0, 15), new THREE.Vector3(0, 0, -1));
+    extrudeGesture.pointerDown?.(down, host(rayLow, cameraAt(0), [], [], { solidGroup: group }));
+
+    const raySecond = new THREE.Raycaster();
+    raySecond.set(new THREE.Vector3(30, 0, 15), new THREE.Vector3(0, 0, -1));
+    extrudeGesture.pointerDown?.(down, host(raySecond, cameraAt(0), [], [], { solidGroup: group }));
+    expect(useExtrudeStore.getState().faces.map((item) => item.faceName)).toEqual(['low', 'second']);
+
+    // Once dragged away from zero, clicking another same-axis face snaps distance instead of adding it.
+    useExtrudeStore.getState().setDistance('5', 'drag');
+    const rayTarget = new THREE.Raycaster();
+    rayTarget.set(new THREE.Vector3(60, 0, 80), new THREE.Vector3(0, 0, -1));
+    extrudeGesture.pointerDown?.(down, host(rayTarget, cameraAt(0), [], [], { solidGroup: group }));
+
+    expect(useExtrudeStore.getState().faces.map((item) => item.faceName)).toEqual(['low', 'second']);
+    expect(Number(useExtrudeStore.getState().distance)).toBeGreaterThan(20);
+  });
+
+  it('does not snap to nearby faces while dragging the arrow', () => {
+    useExtrudeStore.setState({
+      active: true,
+      distance: '10',
+      operationLocked: true,
+      face: { bodyId: 'b1', faceName: 'f1', origin: [0, 0, 0], normal: [0, 0, 1] },
+    });
+    const pulled = arrow();
+    const down = { clientX: 0, clientY: 0, shiftKey: false, ctrlKey: false, metaKey: false };
+    // A nearby solid face sits at z = 25.4 (within 1 mm of drag target 25)
+    const box = new THREE.BoxGeometry(10, 10, 10);
+    const nonIdx = box.toNonIndexed();
+    const pos = new Float32Array((nonIdx.getAttribute('position') as THREE.BufferAttribute).array);
+    const norm = new Float32Array((nonIdx.getAttribute('normal') as THREE.BufferAttribute).array);
+    for (let i = 2; i < pos.length; i += 3) pos[i] += 30.4; // z in [25.4 .. 35.4]
+    const nearSolid = {
+      bodyId: 'near',
+      faces: [{ faceName: 'near_bottom', positions: pos, normals: norm, indices: new Uint32Array() }],
+    };
+    const h = {
+      ...host(rayThrough(20), cameraAt(20), [], [pulled]),
+      solids: [nearSolid as never],
+    };
+    expect(extrudeGesture.pointerDown?.(down, h)).toBe(true);
+    extrudeGesture.pointerMove?.({ ...down, clientY: 12 }, { ...h, raycaster: rayThrough(35), camera: cameraAt(35) });
+    // Drag moved by +15 from 10 -> 25; must stay at 25 and NOT snap to 25.4
+    expect(useExtrudeStore.getState().distance).toBe('25');
+    extrudeGesture.pointerUp?.(down, h);
+    box.dispose();
+    nonIdx.dispose();
+  });
+});
+

@@ -1,0 +1,441 @@
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useDocumentStore } from '../core/commands/store';
+import { useKernelStore } from '../kernel/client';
+import type { LoftEndCondition, LoftOperation } from '../solid/loft';
+import { lastSolidBodyId } from '../solid/extrude';
+import { loftEndChoices, useLoftStore } from '../solid/loftSession';
+import { bindDraggedInput } from './dragInput';
+import {
+  HudActions,
+  HudCheckbox,
+  HudPair,
+  HudSection,
+  HudSegmented,
+  HudStatusPill,
+  ToolHudShell,
+  adaptiveModeBtnStyle,
+  useHudLayout,
+} from './ToolHudShell';
+import { VariableOfferInput } from './VariableOfferInput';
+import { hudAccent, hudCommitBtnStyle } from './hudStyles';
+import { cssVar } from './theme';
+
+const END_LABEL: Record<LoftEndCondition, string> = {
+  free: 'Free',
+  direction: 'Direction',
+  tangent: 'Tangent G1',
+};
+
+const END_TITLE: Record<LoftEndCondition, string> = {
+  free: 'No condition at this end',
+  direction: 'Leave or arrive square to the profile',
+  tangent: 'Continue the body face this profile was picked from',
+};
+
+/**
+ * Loft HUD. Ordered profiles (each with reorder, twist angle, and remove),
+ * end conditions, options, operation, and OK.
+ */
+export function LoftHud() {
+  const active = useLoftStore((s) => s.active);
+  const editingId = useLoftStore((s) => s.editingId);
+  const sections = useLoftStore((s) => s.sections);
+  const activeSectionIndex = useLoftStore((s) => s.activeSectionIndex);
+  const start = useLoftStore((s) => s.start);
+  const end = useLoftStore((s) => s.end);
+  const closed = useLoftStore((s) => s.closed);
+  const transition = useLoftStore((s) => s.transition);
+  const operation = useLoftStore((s) => s.operation);
+  const error = useLoftStore((s) => s.error);
+  const store = useLoftStore.getState();
+  const previewError = useKernelStore((s) => s.previewError);
+  const hasBody = useDocumentStore((s) => !!lastSolidBodyId(s.document));
+
+  const twistRefs = useRef<(HTMLInputElement | null)[]>([]);
+  const [hotTwistIndex, setHotTwistIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!active) return;
+    return bindDraggedInput('loft-twist', () => {
+      const idx = useLoftStore.getState().activeSectionIndex;
+      return idx !== null ? twistRefs.current[idx] ?? null : null;
+    });
+  }, [active]);
+
+  if (!active) return null;
+
+  const ready = sections.length >= 2;
+  const startChoices = loftEndChoices(sections[0], closed, transition);
+  const endChoices = loftEndChoices(sections[sections.length - 1], closed, transition);
+  const message = error ?? (ready ? previewError : null);
+
+  return (
+    <ToolHudShell
+      category="solid"
+      toolId="loft"
+      title={editingId ? 'Edit Loft' : 'Loft'}
+      onSubmit={() => store.commit()}
+      onClose={() => store.close()}
+      closeLabel="Cancel loft"
+      error={message}
+      verticalWidth={292}
+    >
+      <LoftHudBody
+        sections={sections}
+        activeSectionIndex={activeSectionIndex}
+        start={start}
+        end={end}
+        startChoices={startChoices}
+        endChoices={endChoices}
+        closed={closed}
+        transition={transition}
+        operation={operation}
+        hasBody={hasBody}
+        ready={ready}
+        hotTwistIndex={hotTwistIndex}
+        twistRefs={twistRefs}
+        setHotTwistIndex={setHotTwistIndex}
+        store={store}
+      />
+    </ToolHudShell>
+  );
+}
+
+function LoftHudBody({
+  sections,
+  activeSectionIndex,
+  start,
+  end,
+  startChoices,
+  endChoices,
+  closed,
+  transition,
+  operation,
+  hasBody,
+  ready,
+  hotTwistIndex,
+  twistRefs,
+  setHotTwistIndex,
+  store,
+}: {
+  sections: ReturnType<typeof useLoftStore.getState>['sections'];
+  activeSectionIndex: number | null;
+  start: LoftEndCondition;
+  end: LoftEndCondition;
+  startChoices: LoftEndCondition[];
+  endChoices: LoftEndCondition[];
+  closed: boolean;
+  transition: 'smooth' | 'ruled';
+  operation: LoftOperation;
+  hasBody: boolean;
+  ready: boolean;
+  hotTwistIndex: number | null;
+  twistRefs: React.MutableRefObject<(HTMLInputElement | null)[]>;
+  setHotTwistIndex: React.Dispatch<React.SetStateAction<number | null>>;
+  store: ReturnType<typeof useLoftStore.getState>;
+}) {
+  const layout = useHudLayout();
+  const isVertical = layout === 'vertical';
+  const accent = hudAccent('solid');
+
+  return (
+    <>
+      <HudStatusPill active filled={sections.length > 0}>
+        <span style={{ ...pillTextStyle, padding: isVertical ? 0 : '0 7px', opacity: sections.length ? 1 : 0.75 }}>
+          {sections.length === 0
+            ? 'Profiles: click sketch regions or flat faces, in order'
+            : `Profiles (${sections.length})`}
+        </span>
+        {sections.length > 0 ? (
+          <button
+            type="button"
+            aria-label="Clear profiles"
+            title="Clear all profiles"
+            onClick={() => store.clearSections()}
+            style={clearBtnStyle}
+          >
+            ×
+          </button>
+        ) : null}
+      </HudStatusPill>
+
+      {sections.length > 0 ? (
+        <div
+          style={
+            isVertical
+              ? { display: 'flex', flexDirection: 'column', gap: 5 }
+              : { display: 'flex', flexWrap: 'wrap', gap: 6, justifyContent: 'center' }
+          }
+        >
+          {sections.map((item, index) => {
+            const isActive = index === activeSectionIndex;
+            const twistHot = hotTwistIndex === index;
+            return (
+              <span
+                key={`${item.kind}-${index}-${item.kind === 'profile' ? item.key : item.face.faceName}`}
+                style={{
+                  ...chipStyle,
+                  width: isVertical ? '100%' : undefined,
+                  justifyContent: isVertical ? 'space-between' : undefined,
+                  borderColor: isActive ? accent : cssVar('border'),
+                  background: isActive ? `color-mix(in srgb, ${accent} 12%, transparent)` : cssVar('section-bg'),
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', minWidth: 0, flex: isVertical ? 1 : undefined }}>
+                  <button
+                    type="button"
+                    aria-label={`Move profile ${index + 1} earlier`}
+                    title="Earlier in the loft"
+                    disabled={index === 0}
+                    onClick={() => store.moveSection(index, -1)}
+                    style={{ ...chipBtnStyle, opacity: index === 0 ? 0.3 : 0.8 }}
+                  >
+                    ‹
+                  </button>
+                  <button
+                    type="button"
+                    title="Select this profile to show its 3D twist ring"
+                    onClick={() => store.setActiveSection(index)}
+                    style={{
+                      ...chipLabelBtnStyle,
+                      color: isActive ? accent : 'inherit',
+                      fontWeight: isActive ? 600 : 500,
+                      flex: isVertical ? 1 : undefined,
+                      textAlign: isVertical ? 'left' : 'center',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {index + 1}. {item.label}
+                  </button>
+                </span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+                  <label
+                    title={`Twist angle for profile ${index + 1} (degrees)`}
+                    style={{
+                      ...twistBoxStyle,
+                      borderColor: twistHot ? accent : cssVar('border'),
+                    }}
+                  >
+                    <VariableOfferInput
+                      ref={(el) => {
+                        twistRefs.current[index] = el;
+                      }}
+                      value={item.twist}
+                      placeholder="0"
+                      aria-label={`Profile ${index + 1} twist angle in degrees`}
+                      inputMode="decimal"
+                      autoComplete="off"
+                      spellCheck={false}
+                      onFocus={() => {
+                        store.setActiveSection(index);
+                        setHotTwistIndex(index);
+                      }}
+                      onBlur={() => setHotTwistIndex((cur) => (cur === index ? null : cur))}
+                      onChange={(event) => store.setTwist(index, event.target.value, 'type')}
+                      style={twistInputStyle}
+                    />
+                    <span style={twistUnitStyle}>°</span>
+                  </label>
+                  <button
+                    type="button"
+                    aria-label={`Move profile ${index + 1} later`}
+                    title="Later in the loft"
+                    disabled={index === sections.length - 1}
+                    onClick={() => store.moveSection(index, 1)}
+                    style={{ ...chipBtnStyle, opacity: index === sections.length - 1 ? 0.3 : 0.8 }}
+                  >
+                    ›
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Remove profile ${index + 1}`}
+                    title="Remove from the loft"
+                    onClick={() => store.removeSection(index)}
+                    style={chipBtnStyle}
+                  >
+                    ×
+                  </button>
+                </span>
+              </span>
+            );
+          })}
+        </div>
+      ) : null}
+
+      <HudSection divided horizontalFullRow>
+        <EndChoice
+          label="Start"
+          value={start}
+          choices={startChoices}
+          onPick={(value) => store.setStart(value)}
+        />
+        <EndChoice label="End" value={end} choices={endChoices} onPick={(value) => store.setEnd(value)} />
+      </HudSection>
+
+      <HudPair>
+        <HudCheckbox
+          checked={closed}
+          disabled={sections.length < 3}
+          onChange={(checked) => store.setClosed(checked)}
+          label="Closed"
+          title="Run from the last profile back to the first (3 or more profiles)"
+        />
+        <HudCheckbox
+          checked={transition === 'ruled'}
+          onChange={(checked) => store.setTransition(checked ? 'ruled' : 'smooth')}
+          label="Ruled"
+          title="Straight spans between profiles instead of one smooth surface"
+        />
+      </HudPair>
+
+      <HudSection title="Operation" divided={false}>
+        <HudSegmented ariaLabel="Loft operation">
+          {([
+            ['join', 'Join'],
+            ['cut', 'Cut'],
+            ['intersect', 'Intersect'],
+            ['new', 'New body'],
+          ] as const).map(([id, label]) => {
+            const disabled = (id === 'cut' || id === 'intersect' || id === 'join') && !hasBody;
+            return (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={operation === id}
+                disabled={disabled}
+                onClick={() => store.setOperation(id as LoftOperation)}
+                style={{
+                  ...adaptiveModeBtnStyle('solid', operation === id, layout),
+                  opacity: disabled ? 0.42 : 1,
+                  cursor: disabled ? 'default' : 'pointer',
+                }}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </HudSegmented>
+      </HudSection>
+
+      <HudActions>
+        <button type="submit" disabled={!ready} style={hudCommitBtnStyle('solid', !ready)}>
+          OK
+        </button>
+      </HudActions>
+    </>
+  );
+}
+
+function EndChoice(props: {
+  label: string;
+  value: LoftEndCondition;
+  choices: LoftEndCondition[];
+  onPick: (value: LoftEndCondition) => void;
+}) {
+  const layout = useHudLayout();
+  return (
+    <HudSection title={props.label} divided={false}>
+      <HudSegmented ariaLabel={`${props.label} condition`}>
+        {props.choices.map((choice) => (
+          <button
+            key={choice}
+            type="button"
+            aria-pressed={props.value === choice}
+            title={END_TITLE[choice]}
+            onClick={() => props.onPick(choice)}
+            style={adaptiveModeBtnStyle('solid', props.value === choice, layout)}
+          >
+            {END_LABEL[choice]}
+          </button>
+        ))}
+      </HudSegmented>
+    </HudSection>
+  );
+}
+
+const pillTextStyle: CSSProperties = {
+  fontSize: 12,
+  fontWeight: 500,
+};
+
+const clearBtnStyle: CSSProperties = {
+  height: '100%',
+  padding: '0 6px 0 2px',
+  border: 'none',
+  background: 'transparent',
+  color: 'inherit',
+  opacity: 0.7,
+  font: 'inherit',
+  fontSize: 13,
+  lineHeight: 1,
+  cursor: 'pointer',
+  flexShrink: 0,
+};
+
+const chipStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  height: 28,
+  borderRadius: 6,
+  border: `1px solid ${cssVar('border')}`,
+  background: cssVar('section-bg'),
+  fontSize: 12,
+  whiteSpace: 'nowrap',
+};
+
+const chipBtnStyle: CSSProperties = {
+  height: '100%',
+  minWidth: 20,
+  padding: '0 4px',
+  border: 'none',
+  background: 'transparent',
+  color: 'inherit',
+  font: 'inherit',
+  fontSize: 13,
+  lineHeight: 1,
+  cursor: 'pointer',
+};
+
+const chipLabelBtnStyle: CSSProperties = {
+  height: '100%',
+  padding: '0 4px',
+  border: 'none',
+  background: 'transparent',
+  color: 'inherit',
+  font: 'inherit',
+  fontSize: 12,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+};
+
+const twistBoxStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  height: 20,
+  margin: '0 2px',
+  padding: '0 4px 0 2px',
+  borderRadius: 4,
+  border: `1px solid ${cssVar('border')}`,
+  background: cssVar('input-bg'),
+};
+
+const twistInputStyle: CSSProperties = {
+  width: 36,
+  height: '100%',
+  border: 'none',
+  background: 'transparent',
+  outline: 'none',
+  padding: '0 2px',
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+  fontSize: 11,
+  fontWeight: 500,
+  color: cssVar('text'),
+  textAlign: 'right',
+};
+
+const twistUnitStyle: CSSProperties = {
+  fontSize: 11,
+  color: cssVar('text-muted'),
+  userSelect: 'none',
+};

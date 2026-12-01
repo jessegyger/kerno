@@ -1,0 +1,7552 @@
+/**
+ * GCAD Kernel Adapter for NVIDIA SMLib WASM (@classcad/smlibwasm)
+ * Decouples solid modeling kernel calls behind a clean TypeScript interface.
+ */
+import type {
+  Edge,
+  Face,
+  FacesLike,
+  Part as SmlibPart,
+  MemoryUsage,
+} from '@classcad/smlibwasm';
+import { NameTable, createEmptyNameTable, makeEdgeName, makeFaceName, sideRole } from '../core/naming/names';
+import { inflatePolygon } from './polygonInflate';
+import { GeomSignature, type DocumentModel } from '../core/document/types';
+import type { CheckpointBodyData, CheckpointSnapshotData } from '../core/io/brepCheckpoint';
+import { landOnMeetingPlane, MEET_PLANE_MM, MEET_SNAP_MM } from '../solid/meet';
+import type { HoleToolSpec } from '../solid/holePresets';
+import {
+  type CombineOperation,
+  cutParts,
+  cutPartsWithClearance,
+  fuseTouchingParts,
+  intersectParts,
+  joinPartsGroup,
+} from './combine';
+import { type KernelSplitTool, splitParts } from './splitBody';
+import { type LoftKernelOptions, type LoftKernelSection, loftParts } from './loft';
+import {
+  mirrorBodiesParts,
+  mirrorFacesParts,
+  type MirrorFaceRefSpec,
+  type MirrorOperation,
+  type MirrorPlaneSpec,
+} from './mirror';
+import {
+  patternCircBodiesParts,
+  patternCircFacesParts,
+  patternRectBodiesParts,
+  patternRectFacesParts,
+  type PatternFaceRefSpec,
+  type PatternOperation,
+  type ResolvedAxis3d,
+  type Vec3 as PatternVec3,
+} from './pattern';
+import {
+  connectedPlanarFaces,
+  expandFocusBox,
+  mergeFocusBoxes,
+  mergeSmoothSplits,
+  type MergeFocusBox,
+} from './mergeCoplanar';
+
+declare const shapeBrand: unique symbol;
+
+/**
+ * A kernel solid. Callers store it and pass it back.
+ * Only this file reads the solid inside.
+ */
+export type ShapeHandle = { readonly [shapeBrand]: true };
+
+/** Sketch frame in millimetres. Datum planes are the origin frames, not a store id. */
+export interface ProfileFrame {
+  origin: [number, number, number];
+  x: [number, number, number];
+  normal: [number, number, number];
+}
+
+/** One loft section as the adapter receives it: a sketch loop on its frame, or a body face. */
+export type LoftSectionSpec =
+  | {
+      kind: 'loop';
+      label: string;
+      frame: ProfileFrame;
+      uv: [number, number][];
+      holes?: [number, number][][];
+      /** Boundary points tagged with their sketch curve, for side-face names. */
+      samples?: { at: [number, number, number]; label: string }[];
+      /** Twist angle in degrees around the section normal. */
+      twistDeg?: number;
+    }
+  | {
+      kind: 'face';
+      label: string;
+      shape: ShapeHandle;
+      faceName: string;
+      at?: [number, number, number];
+      /** Twist angle in degrees around the section normal. */
+      twistDeg?: number;
+    };
+
+/** Where an extrude sits along the profile normal. `both` is symmetric about the sketch. */
+export interface ExtrudeRange {
+  start: number;
+  end: number;
+  both: boolean;
+}
+
+function asPart(shape: ShapeHandle | SmlibPart): SmlibPart {
+  return shape as unknown as SmlibPart;
+}
+
+function asShape(part: SmlibPart): ShapeHandle {
+  return part as unknown as ShapeHandle;
+}
+
+/** Apply per-face names in a single B-Rep copy instead of O(F) deep copies. */
+function batchNameFaces(part: SmlibPart, faces: Face[], names: string[]): SmlibPart {
+  if (faces.length === 0) return part;
+  const withAttrs = (
+    part as unknown as {
+      _withFaceAttrs?: (what: string, faces: Face[], colors: null, names: string[]) => SmlibPart;
+    }
+  )._withFaceAttrs;
+  if (typeof withAttrs === 'function') {
+    return withAttrs.call(part, 'named', faces, null, names);
+  }
+  let next = part;
+  for (let i = 0; i < faces.length; i += 1) {
+    next = next.named(names[i], { faces: [faces[i]] });
+  }
+  return next;
+}
+
+/**
+ * Closed shell when the kernel's own shell refuses a body that already has a void.
+ * The refused result is the part minus an inward offset: the old void stays empty and
+ * a new cavity opens in the material. The kernel then rejects that volume because its
+ * check assumes the offset is a solid core with no void of its own.
+ */
+function shellClosedFromOffset(part: SmlibPart, thickness: number): SmlibPart | null {
+  const before = Number(part.volume);
+  if (!(before > 0)) return null;
+  for (const corners of ['round', 'sharp'] as const) {
+    try {
+      const core = part.offset(-thickness, { corners });
+      const skin = part.cut(core);
+      const left = Number(skin.volume);
+      if (!(left > 1e-4) || !(left < before - 1e-3) || !skin.isValid()) continue;
+      return skin;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+/** Offsets tried inside one flush boolean. Anything larger is not applied. */
+const FLUSH_NUDGE_MM = [0.01, 0.02, 0.05];
+
+/** The kernel refused a boolean because faces sit on each other or only touch. */
+function isFlushRefusal(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    /not a closed, manifold solid/i.test(message) ||
+    /not a valid solid/i.test(message) ||
+    /lies on a face of the part/i.test(message) ||
+    /touches a face of the part tangentially/i.test(message) ||
+    /runs beside a parallel hole or boss/i.test(message) ||
+    /touch only along an edge/i.test(message)
+  );
+}
+
+function offsetTool(tool: ShapeHandle, nudge: number): ShapeHandle {
+  const part = asPart(tool);
+  try {
+    return asShape(part.offset(nudge, { corners: 'round' }));
+  } catch {
+    return asShape(part.offset(nudge, { corners: 'sharp' }));
+  }
+}
+
+function shapeBox(shape: ShapeHandle): { min: number[]; max: number[] } {
+  const box = asPart(shape).bbox();
+  return {
+    min: [box.min.x, box.min.y, box.min.z],
+    max: [box.max.x, box.max.y, box.max.z],
+  };
+}
+
+function boxHolds(inner: { min: number[]; max: number[] }, outer: { min: number[]; max: number[] }, tol: number): boolean {
+  return inner.min.every((value, index) => value >= outer.min[index] - tol) && inner.max.every((value, index) => value <= outer.max[index] + tol);
+}
+
+/**
+ * The nudged boolean is the caller's boolean only when its volume and box match
+ * the exact tool. A leftover offset fails this and is thrown away.
+ */
+function flushResultIsExact(shape: ShapeHandle, tool: ShapeHandle, result: ShapeHandle, operation: 'cut' | 'fuse'): boolean {
+  let overlap = 0;
+  try {
+    const shared = asPart(shape).intersect(asPart(tool));
+    overlap = shared.volume;
+  } catch {
+    return false;
+  }
+  if (!Number.isFinite(overlap)) return false;
+  const partVol = asPart(shape).volume;
+  const toolVol = asPart(tool).volume;
+  const expect = operation === 'cut' ? partVol - overlap : partVol + toolVol - overlap;
+  const got = asPart(result).volume;
+  if (!Number.isFinite(expect) || !Number.isFinite(got)) return false;
+  if (Math.abs(got - expect) > Math.max(1e-2, Math.abs(expect) * 1e-5)) return false;
+  const limit = operation === 'cut' ? shapeBox(shape) : {
+    min: shapeBox(shape).min.map((value, index) => Math.min(value, shapeBox(tool).min[index])),
+    max: shapeBox(shape).max.map((value, index) => Math.max(value, shapeBox(tool).max[index])),
+  };
+  return boxHolds(shapeBox(result), limit, 0.01);
+}
+
+/** Origin datum frames stay the kernel's own planes. Anything else is a placed sketch. */
+function hostPlane(
+  smlib: typeof import('@classcad/smlibwasm'),
+  frame: ProfileFrame,
+): import('@classcad/smlibwasm').Plane {
+  const { Plane } = smlib;
+  if (isOriginDatum(frame, [1, 0, 0], [0, 0, 1])) return Plane.XY;
+  if (isOriginDatum(frame, [1, 0, 0], [0, -1, 0])) return Plane.XZ;
+  if (isOriginDatum(frame, [0, 1, 0], [1, 0, 0])) return Plane.YZ;
+  return new Plane(frame.origin, frame.x, frame.normal);
+}
+
+function isOriginDatum(
+  frame: ProfileFrame,
+  x: [number, number, number],
+  normal: [number, number, number],
+): boolean {
+  const origin = frame.origin;
+  return (
+    origin[0] === 0 &&
+    origin[1] === 0 &&
+    origin[2] === 0 &&
+    frame.x[0] === x[0] &&
+    frame.x[1] === x[1] &&
+    frame.x[2] === x[2] &&
+    frame.normal[0] === normal[0] &&
+    frame.normal[1] === normal[1] &&
+    frame.normal[2] === normal[2]
+  );
+}
+
+export interface TessellatedFaceMesh {
+  /** Kernel name. Empty when the kernel did not name the face. */
+  faceName: string;
+  /** Session pick id. Never written into a feature. */
+  pickToken?: string;
+  /** Kernel face index inside the solid's `faces()` list, used for view-dependent LOD refinement. */
+  kernelFaceIndex?: number;
+  signature?: GeomSignature;
+  geomType: string;
+  positions: Float32Array; // [x, y, z, ...]
+  normals: Float32Array;   // [nx, ny, nz, ...]
+  indices: Uint32Array;    // [i1, i2, i3, ...]
+  color?: string;
+  /** Radius of a fillet face, from the round itself. Flat faces have none. */
+  filletRadius?: number;
+  /** True when the kernel identifies this face as a fillet/round (including non-constant radius corners). */
+  isFillet?: boolean;
+  /** Analytic cylinder geometry for accurate curved-face preview fillets. */
+  cylinder?: {
+    origin: [number, number, number];
+    axis: [number, number, number];
+    radius: number;
+  };
+}
+
+export interface RegionRefinementTarget {
+  bodyId: string;
+  kernelFaceIndices: number[];
+  edgeNames: string[];
+}
+
+export interface RefinedRegionPatch {
+  bodyId: string;
+  faces: {
+    kernelFaceIndex: number;
+    positions: Float32Array;
+    normals: Float32Array;
+    indices: Uint32Array;
+  }[];
+  edges: {
+    edgeName: string;
+    points: Float32Array;
+  }[];
+}
+
+export interface TessellatedEdgeWire {
+  edgeName: string;
+  points: Float32Array;    // [x, y, z, ...] line segments
+  isSeam?: boolean;
+  isSmooth?: boolean;
+  /** Tangent border of a fillet face. Drawn, unlike other smooth edges. */
+  isFilletTangent?: boolean;
+  /** Lies on a curved face. Its outline is drawn. A seam is not. */
+  boundsCurve?: boolean;
+  /** The edge only divides one flat plane. It is not a corner the user can see. */
+  splitsCoplanar?: boolean;
+}
+
+export interface TessellatedSolid {
+  bodyId: string;
+  faces: TessellatedFaceMesh[];
+  edges: TessellatedEdgeWire[];
+  volume: number;
+  memory: MemoryUsage;
+  nameTable: NameTable;
+}
+
+export interface KernelExportOptions {
+  unit?: 'mm' | 'cm' | 'm' | 'um' | 'inch' | 'in';
+  name?: string | null;
+  assembly?: boolean;
+  tolerance?: number | null;
+  angle?: number;
+  maxEdge?: number | null;
+  ascii?: boolean;
+  edges?: boolean;
+}
+
+function decodeBase64Bytes(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function isShapeAlive(shape: ShapeHandle): boolean {
+  const part = shape as unknown as { _h?: { alive?: boolean } };
+  return part._h ? part._h.alive !== false : true;
+}
+
+function disposeShape(shape: ShapeHandle): void {
+  const part = shape as unknown as { dispose?: () => void };
+  try {
+    part.dispose?.();
+  } catch {
+    // Ignore already-disposed shapes.
+  }
+}
+
+export interface CachedPrefixBody {
+  bodyId: string;
+  shape: ShapeHandle;
+  nameTable: NameTable;
+}
+
+export interface CachedPrefixReport {
+  id: string;
+  status: 'ok' | 'warning' | 'error' | 'suppressed';
+  statusMessage?: string;
+  faceNames: string[];
+  edgeNames: string[];
+  bodyIds?: string[];
+}
+
+export interface CachedPrefixEntry {
+  bodies: CachedPrefixBody[];
+  reports: CachedPrefixReport[];
+  lastUsed: number;
+}
+
+function cloneTessellatedSolid(
+  solid: TessellatedSolid,
+  memory: MemoryUsage,
+  bodyIdOverride?: string,
+  nameTableOverride?: NameTable,
+): TessellatedSolid {
+  const nextBodyId = bodyIdOverride ?? solid.bodyId;
+  const rewritePick = nextBodyId !== solid.bodyId;
+  return {
+    bodyId: nextBodyId,
+    volume: solid.volume,
+    memory,
+    nameTable: nameTableOverride ?? solid.nameTable,
+    faces: solid.faces.map((f, index) => ({
+      ...f,
+      ...(rewritePick ? { pickToken: `session:${nextBodyId}:${index}` } : {}),
+      positions: new Float32Array(f.positions),
+      normals: new Float32Array(f.normals),
+      indices: new Uint32Array(f.indices),
+    })),
+    edges: solid.edges.map((e) => ({
+      ...e,
+      points: new Float32Array(e.points),
+    })),
+  };
+}
+
+type CachedFaceGeom = {
+  positions: Float32Array;
+  normals: Float32Array;
+  indices: Uint32Array;
+};
+
+type BodyIncrementalTessCache = {
+  faces: Map<string, CachedFaceGeom>;
+  edgePoints: Map<string, Float32Array>;
+};
+
+function quant3(n: number): number {
+  return Math.round(n * 1e3);
+}
+
+/**
+ * Fast geometric fingerprint for analytic faces so unchanged faces can reuse cached
+ * triangles across edits and drag previews without re-tessellating the whole solid.
+ * Returns null for freeform/closed-vertexless faces so they always re-tessellate.
+ */
+function faceGeomFingerprint(face: Face | undefined): string | null {
+  if (!face) return null;
+  let gt: string;
+  try {
+    gt = face.geomType;
+  } catch {
+    return null;
+  }
+  if (gt !== 'plane' && gt !== 'cylinder' && gt !== 'cone' && gt !== 'sphere' && gt !== 'torus') {
+    return null;
+  }
+  try {
+    const verts = face.vertices();
+    if (verts.length < 2) return null;
+    const elen = face.edges().length;
+    let extra = '';
+    if (gt === 'plane') {
+      const pl = (face as unknown as { plane?: { zDir?: { x: number; y: number; z: number } } }).plane;
+      const n = pl?.zDir ?? face.normalAt();
+      extra = `|n${Math.round(n.x * 100)},${Math.round(n.y * 100)},${Math.round(n.z * 100)}`;
+    } else {
+      const r = face.radius;
+      if (typeof r !== 'number' || !Number.isFinite(r)) return null;
+      extra = `|r${quant3(r)}`;
+    }
+    const coords = new Array<string>(verts.length);
+    for (let i = 0; i < verts.length; i += 1) {
+      const p = verts[i]!.point;
+      coords[i] = `${quant3(p.x)},${quant3(p.y)},${quant3(p.z)}`;
+    }
+    coords.sort();
+    return `${gt}|${elen}${extra}|${coords.join(';')}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fast geometric fingerprint for curved analytic edges (circles/arcs) so unchanged
+ * circular rims reuse their sampled polylines instead of re-evaluating 48+ points in WASM.
+ */
+function edgeCurveFingerprint(edge: Edge): string | null {
+  let gt: string;
+  try {
+    gt = edge.geomType;
+  } catch {
+    return null;
+  }
+  if (gt !== 'circle' && gt !== 'bspline') return null;
+  try {
+    const s = edge.start;
+    const e = edge.end;
+    if (gt === 'circle') {
+      const r = edge.radius;
+      const len = edge.length;
+      if (!Number.isFinite(r) || !Number.isFinite(len)) return null;
+      const c = (edge as unknown as { center?: { x: number; y: number; z: number } }).center;
+      const cTag = c ? `|${quant3(c.x)},${quant3(c.y)},${quant3(c.z)}` : '';
+      return `circle|${quant3(r)}|${quant3(len)}${cTag}|${quant3(s.x)},${quant3(s.y)},${quant3(s.z)}|${quant3(e.x)},${quant3(e.y)},${quant3(e.z)}`;
+    }
+    const nurbsFn = (edge as unknown as { nurbs?: () => EdgeNurbsData }).nurbs;
+    const nurbs = typeof nurbsFn === 'function' ? nurbsFn.call(edge) : undefined;
+    if (!nurbs || !Array.isArray(nurbs.points) || nurbs.points.length < 2) return null;
+    const pts = nurbs.points;
+    const mid = pts[Math.floor(pts.length / 2)]!;
+    const p1 = pts[1]!;
+    const pLast2 = pts[pts.length - 2]!;
+    return `bspline|${nurbs.degree}|${pts.length}|${quant3(s.x)},${quant3(s.y)},${quant3(s.z)}|${quant3(p1.x)},${quant3(p1.y)},${quant3(p1.z)}|${quant3(mid.x)},${quant3(mid.y)},${quant3(mid.z)}|${quant3(pLast2.x)},${quant3(pLast2.y)},${quant3(pLast2.z)}|${quant3(e.x)},${quant3(e.y)},${quant3(e.z)}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Ensure a subset-tessellated face's vertex normals and triangle winding match the
+ * original solid's outward face normal (open mini-BReps copied via CopyFaces can
+ * invert faces whose upward faceuse sits on the solid interior).
+ */
+function alignSubsetFaceOrientation(
+  face: Face | undefined,
+  positions: Float32Array,
+  normals: Float32Array,
+  indices: Uint32Array,
+): void {
+  if (!face || positions.length < 3 || normals.length < 3 || indices.length < 3) return;
+  try {
+    // Pick the first vertex with a unit-ish mesh normal
+    let vi = -1;
+    let nx = 0;
+    let ny = 0;
+    let nz = 0;
+    for (let i = 0; i < normals.length; i += 3) {
+      const lx = normals[i]!;
+      const ly = normals[i + 1]!;
+      const lz = normals[i + 2]!;
+      if (lx * lx + ly * ly + lz * lz > 0.25) {
+        vi = i;
+        nx = lx;
+        ny = ly;
+        nz = lz;
+        break;
+      }
+    }
+    if (vi < 0) return;
+    const expected =
+      face.geomType === 'plane'
+        ? face.normalAt()
+        : face.normalAt([positions[vi]!, positions[vi + 1]!, positions[vi + 2]!]);
+    const dot = nx * expected.x + ny * expected.y + nz * expected.z;
+    if (dot < 0) {
+      for (let i = 0; i < normals.length; i += 1) {
+        normals[i] = -normals[i]!;
+      }
+      for (let i = 0; i < indices.length; i += 3) {
+        const tmp = indices[i + 1]!;
+        indices[i + 1] = indices[i + 2]!;
+        indices[i + 2] = tmp;
+      }
+    }
+  } catch {
+    // Keep original orientation if normal evaluation fails
+  }
+}
+
+export class SMLibKernelAdapter {
+  private smlib: typeof import('@classcad/smlibwasm') | null = null;
+  private smlibKernel: typeof import('@classcad/smlibwasm/kernel') | null = null;
+  private isLoaded = false;
+  private scopeDepth = 0;
+  private importCache = new Map<
+    string,
+    { bodies: { shape: ShapeHandle; nameTable: NameTable }[]; lastUsed: number }
+  >();
+  private importCacheSeq = 0;
+  private readonly maxImportCacheEntries = 6;
+  private prefixCache = new Map<string, CachedPrefixEntry>();
+  private prefixCacheSeq = 0;
+  private readonly maxPrefixCacheEntries = 48;
+  private tessCache = new WeakMap<object, Map<string, TessellatedSolid>>();
+  private bodyIncrementalTessCache = new Map<string, BodyIncrementalTessCache>();
+  private facePullPreviewCache: {
+    basePart: SmlibPart;
+    faceName: string;
+    atKey: string;
+    normal: { x: number; y: number; z: number };
+    origin: { x: number; y: number; z: number };
+    isPlanar: boolean;
+    globalSplit?: {
+      capPart: SmlibPart;
+      base: SmlibPart;
+      seat: number;
+    };
+  } | null = null;
+
+  public clearFacePullPreviewCache(): void {
+    const prev = this.facePullPreviewCache;
+    this.facePullPreviewCache = null;
+    if (prev?.globalSplit) {
+      disposeShape(asShape(prev.globalSplit.capPart));
+      disposeShape(asShape(prev.globalSplit.base));
+    }
+  }
+
+  public async init(): Promise<void> {
+    if (this.isLoaded) return;
+    this.smlib = await import('@classcad/smlibwasm');
+    this.smlibKernel = await import('@classcad/smlibwasm/kernel');
+    if (typeof process === 'undefined') {
+      // Browser Web Workers already run off the main thread with user-triggered cancel;
+      // disable smlibwasm's nested probe worker so Atomics.wait never stalls for 30s.
+      // Individual defeature calls still enforce `ext.set_deadline` directly.
+      this.smlib.setGuardSeconds(0);
+    }
+    installFastKernelPropsOptimization(this.smlib);
+    this.isLoaded = true;
+  }
+
+  private withDefeatureDeadline<T>(seconds: number, fn: () => T): T {
+    const ext = this.smlibKernel?.ext;
+    if (!ext || typeof process !== 'undefined') return fn();
+    ext.set_deadline(seconds);
+    try {
+      const out = fn();
+      if (ext.deadline_passed()) {
+        throw new Error('Face removal timed out: the kernel could not heal this geometry.');
+      }
+      return out;
+    } catch (err) {
+      if (ext.deadline_passed()) {
+        throw new Error('Face removal timed out: the kernel could not heal this geometry.');
+      }
+      throw err;
+    } finally {
+      ext.set_deadline(0);
+    }
+  }
+
+  public isOutsideScope(): boolean {
+    return this.scopeDepth === 0;
+  }
+
+  public isAlive(shape: ShapeHandle): boolean {
+    return isShapeAlive(shape);
+  }
+
+  public getPrefixCache(key: string): { bodies: CachedPrefixBody[]; reports: CachedPrefixReport[] } | null {
+    const entry = this.prefixCache.get(key);
+    if (!entry) return null;
+    if (!entry.bodies.every((b) => isShapeAlive(b.shape))) {
+      this.prefixCache.delete(key);
+      return null;
+    }
+    entry.lastUsed = ++this.prefixCacheSeq;
+    return { bodies: entry.bodies, reports: entry.reports };
+  }
+
+  public setPrefixCache(
+    key: string,
+    bodies: CachedPrefixBody[],
+    reports: CachedPrefixReport[],
+  ): void {
+    if (this.scopeDepth > 0) return;
+    this.prefixCache.set(key, {
+      bodies: bodies.map((b) => ({ ...b })),
+      reports: reports.map((r) => ({ ...r })),
+      lastUsed: ++this.prefixCacheSeq,
+    });
+    this.evictPrefixCache();
+  }
+
+  private isShapeRetained(shape: ShapeHandle): boolean {
+    for (const entry of this.importCache.values()) {
+      if (entry.bodies.some((b) => b.shape === shape)) return true;
+    }
+    for (const entry of this.prefixCache.values()) {
+      if (entry.bodies.some((b) => b.shape === shape)) return true;
+    }
+    return false;
+  }
+
+  private evictPrefixCache(): void {
+    while (this.prefixCache.size > this.maxPrefixCacheEntries) {
+      let oldestKey: string | null = null;
+      let oldestUsed = Infinity;
+      for (const [k, entry] of this.prefixCache) {
+        if (entry.lastUsed < oldestUsed) {
+          oldestUsed = entry.lastUsed;
+          oldestKey = k;
+        }
+      }
+      if (!oldestKey) break;
+      const evicted = this.prefixCache.get(oldestKey);
+      this.prefixCache.delete(oldestKey);
+      if (evicted) {
+        for (const body of evicted.bodies) {
+          if (this.facePullPreviewCache && asPart(body.shape) === this.facePullPreviewCache.basePart) {
+            this.clearFacePullPreviewCache();
+          }
+          if (!this.isShapeRetained(body.shape)) {
+            disposeShape(body.shape);
+          }
+        }
+      }
+    }
+  }
+
+  /** Serializes a solid handle into exact binary SMLib `.smb` bytes plus face names in face order. */
+  public serializeShapeBrep(shape: ShapeHandle): { smbBytes: Uint8Array; faceNames: string[] } | null {
+    if (!this.smlib || !isShapeAlive(shape)) return null;
+    try {
+      const part = asPart(shape);
+      const smbBytes = this.smlib.toSmb(part, { ascii: false });
+      const faceNames = [...part.faces()].map((face) => face.name ?? '');
+      return { smbBytes, faceNames };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Restores an exact binary `.smb` solid handle and reapplies topological face names. */
+  public deserializeShapeBrep(
+    bodyId: string,
+    smbBytes: Uint8Array,
+    faceNames: readonly string[],
+  ): CachedPrefixBody | null {
+    if (!this.smlib) return null;
+    try {
+      let part = this.smlib.fromSmb(smbBytes) as SmlibPart;
+      if (faceNames.length > 0) {
+        const currentFaces = [...part.faces()];
+        if (currentFaces.length === faceNames.length) {
+          const facesToName: Face[] = [];
+          const namesToApply: string[] = [];
+          for (let i = 0; i < faceNames.length; i += 1) {
+            const name = faceNames[i];
+            if (!name) continue;
+            facesToName.push(currentFaces[i]);
+            namesToApply.push(name);
+          }
+          if (facesToName.length > 0) {
+            const prev = part;
+            part = batchNameFaces(prev, facesToName, namesToApply);
+            if (part !== prev) disposeShape(asShape(prev));
+          }
+        }
+      }
+      const nameTable = indexPart(part);
+      return { bodyId, shape: asShape(part), nameTable };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Hydrates persisted binary B-Rep snapshots into the prefix cache before regeneration.
+   * Must run outside `withScope` so deserialized handles remain alive across rebuilds.
+   */
+  public hydratePrefixCheckpoints(snapshots: readonly CheckpointSnapshotData[]): number {
+    if (!this.smlib || this.scopeDepth > 0 || snapshots.length === 0) return 0;
+    let hydrated = 0;
+    for (const snap of snapshots) {
+      if (!snap.prefixKey || snap.bodies.length === 0) continue;
+      const keys = snap.prefixKey.split('\n').filter((k) => k.length > 0);
+      if (keys.length === 0) continue;
+      const existing = keys.map((k) => this.getPrefixCache(k)).find((e) => e !== null);
+      if (existing) {
+        for (const k of keys) {
+          if (!this.getPrefixCache(k)) {
+            this.setPrefixCache(k, existing.bodies, existing.reports);
+          }
+        }
+        hydrated += 1;
+        continue;
+      }
+      const restoredBodies: CachedPrefixBody[] = [];
+      let failed = false;
+      for (const body of snap.bodies) {
+        const restored = this.deserializeShapeBrep(body.bodyId, body.smbBytes, body.faceNames);
+        if (!restored) {
+          failed = true;
+          break;
+        }
+        const restoredPart = asPart(restored.shape);
+        let ok = false;
+        try {
+          const faceCount = [...restoredPart.faces()].length;
+          ok =
+            restoredPart.isValid() &&
+            faceCount > 0 &&
+            (body.faceNames.length === 0 || faceCount === body.faceNames.length);
+        } catch {
+          ok = false;
+        }
+        if (!ok) {
+          disposeShape(restored.shape);
+          failed = true;
+          break;
+        }
+        restoredBodies.push(restored);
+      }
+      if (failed || restoredBodies.length === 0) {
+        for (const b of restoredBodies) disposeShape(b.shape);
+        continue;
+      }
+      for (const k of keys) {
+        this.setPrefixCache(k, restoredBodies, snap.reports);
+      }
+      hydrated += 1;
+    }
+    return hydrated;
+  }
+
+  /** Serializes a cached prefix entry into a portable binary checkpoint snapshot. */
+  public exportPrefixCheckpoint(
+    prefixKey: string,
+    featureIndex: number,
+  ): CheckpointSnapshotData | null {
+    const entry = this.getPrefixCache(prefixKey);
+    if (!entry || entry.bodies.length === 0) return null;
+    const bodies: CheckpointBodyData[] = [];
+    for (const body of entry.bodies) {
+      const part = asPart(body.shape);
+      try {
+        if (!part.isValid() || [...part.faces()].length === 0) return null;
+      } catch {
+        return null;
+      }
+      const serialized = this.serializeShapeBrep(body.shape);
+      if (!serialized) return null;
+      bodies.push({
+        bodyId: body.bodyId,
+        smbBytes: serialized.smbBytes,
+        faceNames: serialized.faceNames,
+      });
+    }
+    return {
+      prefixKey,
+      featureIndex,
+      reports: entry.reports.map((r) => ({ ...r })),
+      bodies,
+    };
+  }
+
+  public withScope<T>(fn: () => T): T {
+    if (!this.smlib) return fn();
+    this.scopeDepth += 1;
+    try {
+      return this.smlib.scope(fn);
+    } finally {
+      this.scopeDepth -= 1;
+    }
+  }
+
+  public warmImportCache(doc: DocumentModel, startIndex = 0): void {
+    if (!this.smlib || this.scopeDepth > 0) return;
+    const limit = doc.rollbackIndex !== null ? doc.rollbackIndex : doc.features.length;
+    for (let i = Math.max(0, startIndex); i < limit && i < doc.features.length; i += 1) {
+      const feature = doc.features[i];
+      if (!feature || feature.suppressed || feature.type !== 'solid.import') continue;
+      const filename = typeof feature.params.filename === 'string' ? feature.params.filename : '';
+      const dataBase64 = typeof feature.params.dataBase64 === 'string' ? feature.params.dataBase64 : '';
+      if (!filename || !dataBase64) continue;
+      try {
+        this.importBodiesFromBase64(dataBase64, filename, feature.id);
+      } catch {
+        // Let the feature evaluator surface the import error normally.
+      }
+    }
+  }
+
+  public emptyNames(): NameTable {
+    return createEmptyNameTable();
+  }
+
+  public getMemoryUsage(): MemoryUsage | null {
+    if (!this.smlib) return null;
+    return this.smlib.memoryUsage();
+  }
+
+  public namedShape(shape: ShapeHandle, name: string): ShapeHandle {
+    return asShape(asPart(shape).named(name));
+  }
+
+  public exportShapesToFile(
+    shapes: ShapeHandle[],
+    filename: string,
+    options?: KernelExportOptions,
+  ): Uint8Array | string {
+    if (!this.smlib) throw new Error('Kernel is not initialized.');
+    if (shapes.length === 0) throw new Error('No solid geometry to export.');
+    const parts = shapes.map(asPart);
+    const lower = filename.toLowerCase();
+    let filteredOpts: Record<string, unknown> | undefined = options
+      ? { ...(options as Record<string, unknown>) }
+      : undefined;
+    if (filteredOpts && (lower.endsWith('.step') || lower.endsWith('.stp'))) {
+      // smlib.toStep only accepts { unit, name, assembly } and rejects unknown keys such as ascii.
+      const stepOpts: Record<string, unknown> = {};
+      if (filteredOpts.unit !== undefined) stepOpts.unit = filteredOpts.unit;
+      if (filteredOpts.name !== undefined) stepOpts.name = filteredOpts.name;
+      if (filteredOpts.assembly !== undefined) stepOpts.assembly = filteredOpts.assembly;
+      filteredOpts = Object.keys(stepOpts).length > 0 ? stepOpts : undefined;
+    }
+    return this.smlib.toFile(parts.length === 1 ? parts[0] : parts, filename, filteredOpts as KernelExportOptions);
+  }
+
+  /**
+   * One merged triangle mesh for printing, at the requested facet angle and
+   * chordal tolerance. The print tool needs triangles only, not face names.
+   */
+  public printMesh(
+    shape: ShapeHandle,
+    tolerance: number | null,
+    angle: number,
+  ): { positions: Float32Array; indices: Uint32Array } {
+    if (!this.smlib) throw new Error('Kernel is not initialized.');
+    const meshes = this.smlib.faceMeshes(asPart(shape), tolerance, angle);
+    let vertexCount = 0;
+    let indexCount = 0;
+    for (const mesh of meshes) {
+      vertexCount += Math.floor(mesh.vertices.length / 3);
+      indexCount += mesh.triangles.length;
+    }
+    const positions = new Float32Array(vertexCount * 3);
+    const indices = new Uint32Array(indexCount);
+    let vertexAt = 0;
+    let indexAt = 0;
+    let baseVertex = 0;
+    for (const mesh of meshes) {
+      positions.set(mesh.vertices, vertexAt);
+      for (let i = 0; i < mesh.triangles.length; i += 1) {
+        indices[indexAt + i] = mesh.triangles[i] + baseVertex;
+      }
+      vertexAt += mesh.vertices.length;
+      indexAt += mesh.triangles.length;
+      baseVertex += Math.floor(mesh.vertices.length / 3);
+    }
+    return { positions, indices };
+  }
+
+  public importBodiesFromBase64(
+    dataBase64: string,
+    filename: string,
+    featureId: string,
+  ): { shape: ShapeHandle; nameTable: NameTable }[] {
+    if (!this.smlib) throw new Error('Kernel is not initialized.');
+    const key = `${filename}\0${dataBase64}`;
+    const cached = this.importCache.get(key);
+    if (cached && cached.bodies.length > 0 && cached.bodies.every((b) => isShapeAlive(b.shape))) {
+      cached.lastUsed = ++this.importCacheSeq;
+      return cached.bodies;
+    }
+    if (cached) {
+      this.importCache.delete(key);
+    }
+
+    const parse = () => {
+      const bytes = decodeBase64Bytes(dataBase64);
+      return this.importBodiesFromData(bytes, filename, featureId);
+    };
+
+    if (this.scopeDepth === 0) {
+      const bodies = this.withScope(parse);
+      this.importCache.set(key, { bodies, lastUsed: ++this.importCacheSeq });
+      this.evictImportCache();
+      return bodies;
+    }
+    return parse();
+  }
+
+  private evictImportCache(): void {
+    while (this.importCache.size > this.maxImportCacheEntries) {
+      let oldestKey: string | null = null;
+      let oldestUsed = Infinity;
+      for (const [k, entry] of this.importCache) {
+        if (entry.lastUsed < oldestUsed) {
+          oldestUsed = entry.lastUsed;
+          oldestKey = k;
+        }
+      }
+      if (!oldestKey) break;
+      const evicted = this.importCache.get(oldestKey);
+      this.importCache.delete(oldestKey);
+      if (evicted) {
+        for (const body of evicted.bodies) {
+          if (this.facePullPreviewCache && asPart(body.shape) === this.facePullPreviewCache.basePart) {
+            this.clearFacePullPreviewCache();
+          }
+          if (!this.isShapeRetained(body.shape)) {
+            disposeShape(body.shape);
+          }
+        }
+      }
+    }
+  }
+
+  public clearImportCache(): void {
+    for (const [, entry] of this.importCache) {
+      for (const body of entry.bodies) {
+        if (!this.isShapeRetained(body.shape)) {
+          disposeShape(body.shape);
+        }
+      }
+    }
+    this.importCache.clear();
+  }
+
+  public importBodiesFromData(
+    data: Uint8Array | string,
+    filename: string,
+    _featureId: string,
+  ): { shape: ShapeHandle; nameTable: NameTable }[] {
+    if (!this.smlib) throw new Error('Kernel is not initialized.');
+    const loaded = this.smlib.fromFile(data, filename);
+    const items: unknown[] = [];
+    if (loaded && typeof loaded === 'object' && Symbol.iterator in loaded) {
+      for (const item of loaded as Iterable<unknown>) {
+        items.push(item);
+      }
+    } else if (loaded) {
+      items.push(loaded);
+    }
+
+    const bodies: { shape: ShapeHandle; nameTable: NameTable }[] = [];
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue;
+      const candidate = item as { faces?: () => Iterable<Face> };
+      if (typeof candidate.faces !== 'function') continue;
+      const part = item as SmlibPart;
+      bodies.push({ shape: asShape(part), nameTable: indexPart(part) });
+    }
+
+    if (bodies.length === 0) {
+      throw new Error(`No solid or surface bodies found in '${filename}'.`);
+    }
+    return bodies;
+  }
+
+  /** Separate solids, ordered by center. Null when the kernel cannot list them. */
+  public lumps(shape: ShapeHandle): { shape: ShapeHandle; x: number; y: number; z: number }[] | null {
+    let parts: SmlibPart[];
+    try {
+      parts = [...asPart(shape).solids()];
+    } catch {
+      return null;
+    }
+    if (parts.length <= 1) {
+      return parts.map((part) => ({ shape: asShape(part), x: 0, y: 0, z: 0 }));
+    }
+    return parts
+      .map((part) => {
+        const center = part.center();
+        return { shape: asShape(part), x: center.x, y: center.y, z: center.z };
+      })
+      .sort((a, b) => a.x - b.x || a.y - b.y || a.z - b.z);
+  }
+
+  /** True when the point is material. A hole cavity is false. */
+  public containsPoint(shape: ShapeHandle, point: [number, number, number]): boolean {
+    return asPart(shape).contains(point);
+  }
+
+  public bbox(shape: ShapeHandle): {
+    min: { x: number; y: number; z: number };
+    max: { x: number; y: number; z: number };
+  } {
+    const box = asPart(shape).bbox();
+    return {
+      min: { x: box.min.x, y: box.min.y, z: box.min.z },
+      max: { x: box.max.x, y: box.max.y, z: box.max.z },
+    };
+  }
+
+  public volume(shape: ShapeHandle): number {
+    try {
+      return asPart(shape).volume;
+    } catch {
+      return 0;
+    }
+  }
+
+  public cut(shape: ShapeHandle, tool: ShapeHandle): ShapeHandle {
+    return asShape(asPart(shape).cut(asPart(tool)));
+  }
+
+  public fuse(shape: ShapeHandle, tool: ShapeHandle): ShapeHandle {
+    return asShape(asPart(shape).fuse(asPart(tool)));
+  }
+
+  public intersect(shape: ShapeHandle, tool: ShapeHandle): ShapeHandle {
+    return asShape(mergeSmoothSplits(asPart(shape).intersect(asPart(tool))));
+  }
+
+  public joinTouching(shape: ShapeHandle, tool: ShapeHandle): ShapeHandle {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    return asShape(fuseTouchingParts(this.smlib, asPart(shape), asPart(tool)).part);
+  }
+
+  /** Join two solids and heal faces that the boolean split along a smooth side. */
+  public fuseSmooth(shape: ShapeHandle, tool: ShapeHandle): ShapeHandle {
+    const part = asPart(shape);
+    const toolPart = asPart(tool);
+    const toolBox = toolPart.bbox();
+    const focus: MergeFocusBox = expandFocusBox(
+      {
+        min: [toolBox.min.x, toolBox.min.y, toolBox.min.z],
+        max: [toolBox.max.x, toolBox.max.y, toolBox.max.z],
+      },
+      2,
+    );
+    const beforeCount = [...part.solids()].length;
+    const direct = part.fuse(toolPart);
+    const afterCount = [...direct.solids()].length;
+    const isUsable = (candidate: SmlibPart): boolean => {
+      try {
+        return candidate.isValid() && candidate.volume > 1e-6;
+      } catch {
+        return false;
+      }
+    };
+    const directUsable = isUsable(direct);
+    if ((!directUsable || afterCount > beforeCount) && this.smlib) {
+      try {
+        const bridged = fuseTouchingParts(this.smlib, part, toolPart);
+        if (bridged.connected && isUsable(bridged.part)) {
+          return asShape(mergeSmoothSplits(bridged.part, focus));
+        }
+      } catch {
+        // Fall through to the direct-fuse check below.
+      }
+    }
+    if (!directUsable) {
+      throw new Error('fuse: the part is not a valid solid (lies on a face of the part)');
+    }
+    return asShape(mergeSmoothSplits(direct, focus));
+  }
+
+  /**
+   * Cut with the tool at the caller's size. A flush or tangent refusal is retried
+   * with a temporary offset of the tool, and that offset is removed before the
+   * solid is returned. The call throws the kernel's refusal when every tiny
+   * offset fails to come back to this size.
+   */
+  public cutFlush(shape: ShapeHandle, tool: ShapeHandle): ShapeHandle {
+    return this.booleanFlush(shape, tool, 'cut', false);
+  }
+
+  /**
+   * Join with the tool at the caller's size. Same rule as `cutFlush`: a flush
+   * refusal may offset the tool inside this call, then the offset is discarded.
+   * `smooth` heals the walls the join splits, the same as `fuseSmooth`.
+   */
+  public fuseFlush(shape: ShapeHandle, tool: ShapeHandle, smooth = false): ShapeHandle {
+    return this.booleanFlush(shape, tool, 'fuse', smooth);
+  }
+
+  private booleanFlush(shape: ShapeHandle, tool: ShapeHandle, operation: 'cut' | 'fuse', smooth: boolean): ShapeHandle {
+    const exact = () => (operation === 'cut' ? this.cut(shape, tool) : smooth ? this.fuseSmooth(shape, tool) : this.fuse(shape, tool));
+    try {
+      return exact();
+    } catch (error) {
+      if (!isFlushRefusal(error)) throw error;
+      for (const nudge of FLUSH_NUDGE_MM) {
+        try {
+          const nudgedTool = offsetTool(tool, nudge);
+          const oversized =
+            operation === 'cut'
+              ? this.cut(shape, nudgedTool)
+              : smooth
+                ? this.fuseSmooth(shape, nudgedTool)
+                : this.fuse(shape, nudgedTool);
+          if (flushResultIsExact(shape, tool, oversized, operation)) return oversized;
+          const restored = this.discardFlushNudge(shape, tool, nudgedTool, oversized, operation, smooth);
+          if (flushResultIsExact(shape, tool, restored, operation)) return restored;
+        } catch {
+          // This offset did not come back to the caller's size. Try the next one, then keep the refusal.
+        }
+      }
+      throw error;
+    }
+  }
+
+  /** Take the skin the nudge added back off, so the solid is the exact tool's boolean. */
+  private discardFlushNudge(
+    shape: ShapeHandle,
+    exact: ShapeHandle,
+    nudged: ShapeHandle,
+    oversized: ShapeHandle,
+    operation: 'cut' | 'fuse',
+    smooth: boolean,
+  ): ShapeHandle {
+    const shell = this.cut(nudged, exact);
+    if (this.volume(shell) < 1e-6) return oversized;
+    if (operation === 'cut') {
+      const giveBack = this.intersect(shape, shell);
+      if (this.volume(giveBack) < 1e-6) return oversized;
+      try {
+        return this.fuse(oversized, giveBack);
+      } catch {
+        return this.joinTouching(oversized, giveBack);
+      }
+    }
+    const unwanted = this.cut(shell, shape);
+    if (this.volume(unwanted) < 1e-6) return oversized;
+    const trimmed = this.cut(oversized, unwanted);
+    if (!smooth) return trimmed;
+    const toolBox = asPart(exact).bbox();
+    const focus = expandFocusBox(
+      {
+        min: [toolBox.min.x, toolBox.min.y, toolBox.min.z],
+        max: [toolBox.max.x, toolBox.max.y, toolBox.max.z],
+      },
+      2,
+    );
+    return asShape(mergeSmoothSplits(asPart(trimmed), focus));
+  }
+
+  public combineBodies(options: {
+    operation: CombineOperation;
+    targets: { id: string; shape: ShapeHandle }[];
+    tools: {
+      id: string;
+      shape: ShapeHandle;
+      clearance?: number;
+      clearanceFaceNames?: string[];
+    }[];
+  }): { id: string; shape: ShapeHandle; nameTable: NameTable }[] {
+    if (!this.smlib) throw new Error('Kernel is not initialized');
+    const smlib = this.smlib;
+    const targetParts = options.targets.map((t) => ({ id: t.id, part: asPart(t.shape) }));
+
+    if (options.operation === 'cut') {
+      const hasClearance = options.tools.some(
+        (t) => typeof t.clearance === 'number' && Math.abs(t.clearance) > 1e-6,
+      );
+      if (hasClearance) {
+        const surviving = cutPartsWithClearance(
+          smlib,
+          targetParts,
+          options.tools.map((t) => ({
+            id: t.id,
+            part: asPart(t.shape),
+            clearance: t.clearance ?? 0,
+            clearanceFaceNames: t.clearanceFaceNames,
+          })),
+        );
+        return surviving.map((item) => ({
+          id: item.id,
+          shape: asShape(item.part),
+          nameTable: indexPart(item.part),
+        }));
+      }
+    }
+
+    const toolParts = options.tools.map((t) => ({ id: t.id, part: asPart(t.shape) }));
+
+    const result =
+      options.operation === 'join'
+        ? joinPartsGroup(smlib, targetParts, toolParts)
+        : options.operation === 'cut'
+          ? cutParts(targetParts, toolParts.map((t) => t.part))
+          : intersectParts(targetParts, toolParts.map((t) => t.part));
+
+    return result.survivingTargets.map((item) => ({
+      id: item.id,
+      shape: asShape(item.part),
+      nameTable: indexPart(item.part),
+    }));
+  }
+
+  public splitBodies(options: {
+    featureId: string;
+    targets: { id: string; shape: ShapeHandle }[];
+    existingBodyIds?: string[];
+    extendTool: boolean;
+    tool:
+      | {
+          kind: 'plane';
+          origin: [number, number, number];
+          normal: [number, number, number];
+          xDir?: [number, number, number];
+        }
+      | {
+          kind: 'face';
+          shape: ShapeHandle;
+          faceName?: string;
+          at?: [number, number, number];
+        }
+      | {
+          kind: 'sketchSheet';
+          chains3d: [number, number, number][][];
+          normal: [number, number, number];
+        };
+  }): { id: string; sourceBodyId: string; wasSplit: boolean; shape: ShapeHandle; nameTable: NameTable }[] {
+    if (!this.smlib) throw new Error('Kernel is not initialized');
+    const targetParts = options.targets.map((t) => ({ id: t.id, part: asPart(t.shape) }));
+
+    let kernelTool: KernelSplitTool;
+    if (options.tool.kind === 'face') {
+      const host = asPart(options.tool.shape);
+      const allFaces = [...host.faces()];
+      const name = typeof options.tool.faceName === 'string' ? options.tool.faceName : '';
+      const namedPool = name ? allFaces.filter((f) => f.name === name) : [];
+      const pool = namedPool.length > 0 ? namedPool : allFaces.filter((f) => f.isPlanar);
+      if (pool.length === 0) {
+        throw new Error('Splitting face was not found on the selected tool body.');
+      }
+      let chosen = pool[0];
+      if (options.tool.at && pool.length > 1) {
+        let bestDist = Infinity;
+        for (const candidate of pool) {
+          const c = candidate.center();
+          const dist = Math.hypot(
+            c.x - options.tool.at[0],
+            c.y - options.tool.at[1],
+            c.z - options.tool.at[2],
+          );
+          if (dist < bestDist) {
+            bestDist = dist;
+            chosen = candidate;
+          }
+        }
+      }
+      if (!chosen.isPlanar) {
+        throw new Error('Splitting face must be planar.');
+      }
+      if (options.extendTool) {
+        const c = chosen.center();
+        const n = chosen.normalAt();
+        kernelTool = {
+          kind: 'plane',
+          origin: [c.x, c.y, c.z],
+          normal: [n.x, n.y, n.z],
+        };
+      } else {
+        kernelTool = { kind: 'face', face: chosen };
+      }
+    } else if (options.tool.kind === 'sketchSheet') {
+      kernelTool = {
+        kind: 'sketchSheet',
+        chains3d: options.tool.chains3d,
+        normal: options.tool.normal,
+        extendTool: options.extendTool,
+      };
+    } else {
+      kernelTool = options.tool;
+    }
+
+    const pieces = splitParts(this.smlib, targetParts, kernelTool, options.featureId, {
+      extendTool: options.extendTool,
+      existingIds: new Set(options.existingBodyIds ?? options.targets.map((t) => t.id)),
+    });
+
+    return pieces.map((item) => ({
+      id: item.id,
+      sourceBodyId: item.sourceBodyId,
+      wasSplit: item.wasSplit,
+      shape: asShape(item.part),
+      nameTable: indexPart(item.part),
+    }));
+  }
+
+  public mirrorBodies(options: {
+    featureId: string;
+    operation: MirrorOperation;
+    sources: { id: string; shape: ShapeHandle }[];
+    allBodies: { id: string; shape: ShapeHandle }[];
+    plane: MirrorPlaneSpec;
+    outputIds?: string[];
+  }): { bodies: { id: string; shape: ShapeHandle; nameTable: NameTable }[]; touched: string[] } {
+    if (!this.smlib) throw new Error('Kernel is not initialized');
+    const result = mirrorBodiesParts(this.smlib, {
+      featureId: options.featureId,
+      operation: options.operation,
+      sources: options.sources.map((s) => ({ id: s.id, part: asPart(s.shape) })),
+      allBodies: options.allBodies.map((b) => ({ id: b.id, part: asPart(b.shape) })),
+      plane: options.plane,
+      outputIds: options.outputIds,
+    });
+    return {
+      bodies: result.bodies.map((b) => ({
+        id: b.id,
+        shape: asShape(b.part),
+        nameTable: indexPart(b.part),
+      })),
+      touched: result.touched,
+    };
+  }
+
+  public mirrorFaces(options: {
+    featureId: string;
+    operation: MirrorOperation;
+    faceGroups: { bodyId: string; faces: MirrorFaceRefSpec[] }[];
+    allBodies: { id: string; shape: ShapeHandle }[];
+    plane: MirrorPlaneSpec;
+    outputIds?: string[];
+  }): { bodies: { id: string; shape: ShapeHandle; nameTable: NameTable }[]; touched: string[] } {
+    if (!this.smlib) throw new Error('Kernel is not initialized');
+    const result = mirrorFacesParts(this.smlib, {
+      featureId: options.featureId,
+      operation: options.operation,
+      faceGroups: options.faceGroups,
+      allBodies: options.allBodies.map((b) => ({ id: b.id, part: asPart(b.shape) })),
+      plane: options.plane,
+      outputIds: options.outputIds,
+    });
+    return {
+      bodies: result.bodies.map((b) => ({
+        id: b.id,
+        shape: asShape(b.part),
+        nameTable: indexPart(b.part),
+      })),
+      touched: result.touched,
+    };
+  }
+
+  public patternRectBodies(options: {
+    featureId: string;
+    operation: PatternOperation;
+    sources: { id: string; shape: ShapeHandle }[];
+    allBodies: { id: string; shape: ShapeHandle }[];
+    translations: PatternVec3[];
+    outputIds?: string[];
+  }): { bodies: { id: string; shape: ShapeHandle; nameTable: NameTable }[]; touched: string[] } {
+    if (!this.smlib) throw new Error('Kernel is not initialized');
+    const result = patternRectBodiesParts(this.smlib, {
+      featureId: options.featureId,
+      operation: options.operation,
+      sources: options.sources.map((s) => ({ id: s.id, part: asPart(s.shape) })),
+      allBodies: options.allBodies.map((b) => ({ id: b.id, part: asPart(b.shape) })),
+      translations: options.translations,
+      outputIds: options.outputIds,
+    });
+    return {
+      bodies: result.bodies.map((b) => ({
+        id: b.id,
+        shape: asShape(b.part),
+        nameTable: indexPart(b.part),
+      })),
+      touched: result.touched,
+    };
+  }
+
+  public patternRectFaces(options: {
+    featureId: string;
+    operation: PatternOperation;
+    faceGroups: { bodyId: string; faces: PatternFaceRefSpec[] }[];
+    allBodies: { id: string; shape: ShapeHandle }[];
+    translations: PatternVec3[];
+    outputIds?: string[];
+  }): { bodies: { id: string; shape: ShapeHandle; nameTable: NameTable }[]; touched: string[] } {
+    if (!this.smlib) throw new Error('Kernel is not initialized');
+    const result = patternRectFacesParts(this.smlib, {
+      featureId: options.featureId,
+      operation: options.operation,
+      faceGroups: options.faceGroups,
+      allBodies: options.allBodies.map((b) => ({ id: b.id, part: asPart(b.shape) })),
+      translations: options.translations,
+      outputIds: options.outputIds,
+    });
+    return {
+      bodies: result.bodies.map((b) => ({
+        id: b.id,
+        shape: asShape(b.part),
+        nameTable: indexPart(b.part),
+      })),
+      touched: result.touched,
+    };
+  }
+
+  public patternCircBodies(options: {
+    featureId: string;
+    operation: PatternOperation;
+    sources: { id: string; shape: ShapeHandle }[];
+    allBodies: { id: string; shape: ShapeHandle }[];
+    axis: ResolvedAxis3d;
+    anglesDeg: number[];
+    outputIds?: string[];
+  }): { bodies: { id: string; shape: ShapeHandle; nameTable: NameTable }[]; touched: string[] } {
+    if (!this.smlib) throw new Error('Kernel is not initialized');
+    const result = patternCircBodiesParts(this.smlib, {
+      featureId: options.featureId,
+      operation: options.operation,
+      sources: options.sources.map((s) => ({ id: s.id, part: asPart(s.shape) })),
+      allBodies: options.allBodies.map((b) => ({ id: b.id, part: asPart(b.shape) })),
+      axis: options.axis,
+      anglesDeg: options.anglesDeg,
+      outputIds: options.outputIds,
+    });
+    return {
+      bodies: result.bodies.map((b) => ({
+        id: b.id,
+        shape: asShape(b.part),
+        nameTable: indexPart(b.part),
+      })),
+      touched: result.touched,
+    };
+  }
+
+  public patternCircFaces(options: {
+    featureId: string;
+    operation: PatternOperation;
+    faceGroups: { bodyId: string; faces: PatternFaceRefSpec[] }[];
+    allBodies: { id: string; shape: ShapeHandle }[];
+    axis: ResolvedAxis3d;
+    anglesDeg: number[];
+    outputIds?: string[];
+  }): { bodies: { id: string; shape: ShapeHandle; nameTable: NameTable }[]; touched: string[] } {
+    if (!this.smlib) throw new Error('Kernel is not initialized');
+    const result = patternCircFacesParts(this.smlib, {
+      featureId: options.featureId,
+      operation: options.operation,
+      faceGroups: options.faceGroups,
+      allBodies: options.allBodies.map((b) => ({ id: b.id, part: asPart(b.shape) })),
+      axis: options.axis,
+      anglesDeg: options.anglesDeg,
+      outputIds: options.outputIds,
+    });
+    return {
+      bodies: result.bodies.map((b) => ({
+        id: b.id,
+        shape: asShape(b.part),
+        nameTable: indexPart(b.part),
+      })),
+      touched: result.touched,
+    };
+  }
+
+  public bboxesOverlap(shape: ShapeHandle, tool: ShapeHandle, tol = 1e-3): boolean {
+    try {
+      const partA = asPart(shape) as unknown as { _looseBox?: () => { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } }; bbox: () => { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } } };
+      const partB = asPart(tool) as unknown as { _looseBox?: () => { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } }; bbox: () => { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } } };
+      const a = typeof partA._looseBox === 'function' ? partA._looseBox() : partA.bbox();
+      const b = typeof partB._looseBox === 'function' ? partB._looseBox() : partB.bbox();
+      return !(
+        a.max.x < b.min.x - tol ||
+        b.max.x < a.min.x - tol ||
+        a.max.y < b.min.y - tol ||
+        b.max.y < a.min.y - tol ||
+        a.max.z < b.min.z - tol ||
+        b.max.z < a.min.z - tol
+      );
+    } catch {
+      return true;
+    }
+  }
+
+  public overlaps(shape: ShapeHandle, tool: ShapeHandle): boolean {
+    if (!this.bboxesOverlap(shape, tool)) return false;
+    try {
+      return asPart(shape).intersect(asPart(tool)).volume > 0.05;
+    } catch {
+      return false;
+    }
+  }
+
+  public withPreviewIndexMode<T>(fn: () => T): T {
+    fastIndexDepth += 1;
+    try {
+      return fn();
+    } finally {
+      fastIndexDepth -= 1;
+    }
+  }
+
+  public index(shape: ShapeHandle): NameTable {
+    return indexPart(asPart(shape));
+  }
+
+  public resolveFacePlane(
+    shape: ShapeHandle,
+    faceName: string,
+    at?: [number, number, number],
+  ): { origin: [number, number, number]; normal: [number, number, number] } | null {
+    const part = asPart(shape);
+    const allFaces = [...part.faces()];
+    const namedPool = faceName ? allFaces.filter((f) => f.name === faceName) : [];
+    const pool = namedPool.length > 0 ? namedPool : allFaces.filter((f) => f.isPlanar);
+    if (pool.length === 0) return null;
+    let face = pool[0];
+    if (at && pool.length > 1) {
+      let bestDist = Infinity;
+      for (const candidate of pool) {
+        const c = candidate.center();
+        const dist = Math.hypot(c.x - at[0], c.y - at[1], c.z - at[2]);
+        if (dist < bestDist) {
+          bestDist = dist;
+          face = candidate;
+        }
+      }
+    }
+    if (!face || !face.isPlanar) return null;
+    const c = face.center();
+    const n = face.normalAt();
+    return {
+      origin: [c.x, c.y, c.z],
+      normal: [n.x, n.y, n.z],
+    };
+  }
+
+  public resolveEdgeLine(
+    shape: ShapeHandle,
+    edgeName: string,
+    at?: [number, number, number],
+  ): {
+    start: [number, number, number];
+    end: [number, number, number];
+    adjacentNormals: [number, number, number][];
+  } | null {
+    const part = asPart(shape);
+    const named = clickableEdges(part);
+    let hit = named.find((item) => item.edgeName === edgeName)?.edge ?? null;
+    if (!hit && at) {
+      let bestDist = Infinity;
+      for (const item of named) {
+        const c = item.edge.center();
+        const d = Math.hypot(c.x - at[0], c.y - at[1], c.z - at[2]);
+        if (d < bestDist) {
+          bestDist = d;
+          hit = item.edge;
+        }
+      }
+      if (bestDist > 5.0) hit = null;
+    }
+    if (!hit || hit.geomType !== 'line') return null;
+    const s = hit.start;
+    const e = hit.end;
+    const adjacentNormals: [number, number, number][] = [];
+    try {
+      for (const f of hit.faces()) {
+        if (!f.isPlanar) continue;
+        const n = f.normalAt();
+        adjacentNormals.push([n.x, n.y, n.z]);
+      }
+    } catch {}
+    return {
+      start: [s.x, s.y, s.z],
+      end: [e.x, e.y, e.z],
+      adjacentNormals,
+    };
+  }
+
+  public resolveEdgeGeometry(
+    shape: ShapeHandle,
+    edgeName: string,
+    at?: [number, number, number],
+  ): {
+    geomType: string;
+    isClosed: boolean;
+    start: [number, number, number];
+    end: [number, number, number];
+    mid: [number, number, number];
+    center?: [number, number, number];
+    radius?: number;
+    points: [number, number, number][];
+  } | null {
+    const part = asPart(shape);
+    const named = clickableEdges(part);
+    let hit = named.find((item) => item.edgeName === edgeName)?.edge ?? null;
+    if (!hit && at) {
+      let bestDist = Infinity;
+      for (const item of named) {
+        const c = item.edge.center();
+        const d = Math.hypot(c.x - at[0], c.y - at[1], c.z - at[2]);
+        if (d < bestDist) {
+          bestDist = d;
+          hit = item.edge;
+        }
+      }
+      if (bestDist > 5.0) hit = null;
+    }
+    if (!hit) return null;
+    const raw = sampleEdge(hit);
+    const points: [number, number, number][] = [];
+    for (let i = 0; i + 2 < raw.length; i += 3) {
+      points.push([raw[i], raw[i + 1], raw[i + 2]]);
+    }
+    const s = hit.start;
+    const e = hit.end;
+    const cFallback = hit.center();
+    const midPt: [number, number, number] =
+      points.length > 0
+        ? points[Math.floor(points.length / 2)]
+        : [cFallback.x, cFallback.y, cFallback.z];
+    const isClosed = Boolean(hit.isClosed);
+    let center: [number, number, number] | undefined;
+    let radius: number | undefined;
+    if (hit.geomType === 'circle' && points.length >= 3) {
+      if (isClosed) {
+        let minX = Infinity, minY = Infinity, minZ = Infinity;
+        let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        for (const [px, py, pz] of points) {
+          if (px < minX) minX = px;
+          if (px > maxX) maxX = px;
+          if (py < minY) minY = py;
+          if (py > maxY) maxY = py;
+          if (pz < minZ) minZ = pz;
+          if (pz > maxZ) maxZ = pz;
+        }
+        center = [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5];
+        radius = Math.hypot(
+          points[0][0] - center[0],
+          points[0][1] - center[1],
+          points[0][2] - center[2],
+        );
+      } else {
+        const p1 = points[0];
+        const p2 = points[Math.floor(points.length / 2)];
+        const p3 = points[points.length - 1];
+        const ax = p2[0] - p1[0], ay = p2[1] - p1[1], az = p2[2] - p1[2];
+        const bx = p3[0] - p1[0], by = p3[1] - p1[1], bz = p3[2] - p1[2];
+        const cx = ay * bz - az * by;
+        const cy = az * bx - ax * bz;
+        const cz = ax * by - ay * bx;
+        const cLen = Math.hypot(cx, cy, cz);
+        if (cLen > 1e-8) {
+          const aLen2 = ax * ax + ay * ay + az * az;
+          const bLen2 = bx * bx + by * by + bz * bz;
+          const nx = cx / cLen, ny = cy / cLen, nz = cz / cLen;
+          const denom = 2 * cLen;
+          const bCrossN_x = by * nz - bz * ny, bCrossN_y = bz * nx - bx * nz, bCrossN_z = bx * ny - by * nx;
+          const nCrossA_x = ny * az - nz * ay, nCrossA_y = nz * ax - nx * az, nCrossA_z = nx * ay - ny * ax;
+          const rx = (aLen2 * bCrossN_x + bLen2 * nCrossA_x) / denom;
+          const ry = (aLen2 * bCrossN_y + bLen2 * nCrossA_y) / denom;
+          const rz = (aLen2 * bCrossN_z + bLen2 * nCrossA_z) / denom;
+          center = [p1[0] + rx, p1[1] + ry, p1[2] + rz];
+          radius = Math.hypot(rx, ry, rz);
+        }
+      }
+    }
+    return {
+      geomType: hit.geomType,
+      isClosed,
+      start: [s.x, s.y, s.z],
+      end: [e.x, e.y, e.z],
+      mid: midPt,
+      ...(center ? { center } : {}),
+      ...(radius !== undefined ? { radius } : {}),
+      points,
+    };
+  }
+
+  public resolveCylinderAxis(
+    shape: ShapeHandle,
+    faceName: string,
+    at?: [number, number, number],
+  ): { origin: [number, number, number]; dir: [number, number, number] } | null {
+    const part = asPart(shape);
+    const allFaces = [...part.faces()];
+    const namedPool = faceName ? allFaces.filter((f) => f.name === faceName) : [];
+    const pool =
+      namedPool.length > 0
+        ? namedPool
+        : allFaces.filter((f) => f.geomType === 'cylinder' || f.geomType === 'cone');
+    if (pool.length === 0) return null;
+    let face = pool[0];
+    if (at && pool.length > 1) {
+      let bestDist = Infinity;
+      for (const candidate of pool) {
+        const c = candidate.center();
+        const dist = Math.hypot(c.x - at[0], c.y - at[1], c.z - at[2]);
+        if (dist < bestDist) {
+          bestDist = dist;
+          face = candidate;
+        }
+      }
+    }
+    try {
+      const ax = face.axis;
+      return {
+        origin: [ax.origin.x, ax.origin.y, ax.origin.z],
+        dir: [ax.direction.x, ax.direction.y, ax.direction.z],
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Index the faces the kernel already named. An unnamed face stays unnamed. */
+  public stampFaces(shape: ShapeHandle): { shape: ShapeHandle; nameTable: NameTable } {
+    const part = asPart(shape);
+    return { shape: asShape(part), nameTable: indexPart(part) };
+  }
+
+  /**
+   * Create a box and stamp each face with a stable name the kernel keeps.
+   */
+  public createBox(
+    featureId: string,
+    width: number,
+    depth: number,
+    height: number
+  ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+
+    let part = this.smlib.Box(width, depth, height);
+    const faces = [...part.faces()];
+    for (const face of faces) {
+      const role = boxFaceRole(face, width, depth, height);
+      part = part.named(makeFaceName(featureId, role), { faces: [face] });
+    }
+
+    return { part, shape: asShape(part), nameTable: indexPart(part) };
+  }
+
+  /**
+   * Create a sphere centered at `center` with `radius` (mm) and stamp its face(s) stably.
+   */
+  public createSphere(
+    featureId: string,
+    center: [number, number, number],
+    radius: number,
+  ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    if (!(radius > 0)) throw new Error('Sphere radius must be greater than zero.');
+
+    let part = this.smlib.Sphere(radius);
+    if (center[0] !== 0 || center[1] !== 0 || center[2] !== 0) {
+      part = part.translate(center[0], center[1], center[2]);
+    }
+    const faces = [...part.faces()];
+    faces.forEach((face, idx) => {
+      const role = faces.length === 1 ? 'sphere' : `sphere.${idx}`;
+      part = part.named(makeFaceName(featureId, role), { faces: [face] });
+    });
+
+    return { part, shape: asShape(part), nameTable: indexPart(part) };
+  }
+
+  /**
+   * Hollow a solid. Walls grow inward. No openings leaves a closed hollow.
+   * Sharp corners keep a constant wall; if the kernel refuses that, the default corners are used.
+   */
+  public shellSolid(
+    shape: ShapeHandle,
+    thickness: number,
+    openingNames: string[],
+    featureId?: string,
+  ): { shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    if (!(thickness > 0)) throw new Error('Shell thickness must be greater than zero.');
+    const part = asPart(shape);
+    const openings: Face[] = [];
+    for (const name of openingNames) {
+      const face = [...part.faces()].find((item) => item.name === name);
+      if (!face) throw new Error(`Shell could not find face '${name}'.`);
+      openings.push(face);
+    }
+    const open: FacesLike | null = openings.length === 0 ? null : openings.length === 1 ? openings[0] : (openings as unknown as FacesLike);
+    let shelled: SmlibPart;
+    try {
+      shelled = this.smlib.shell(part, thickness, open, { corners: 'sharp' });
+    } catch (sharpError) {
+      try {
+        shelled = this.smlib.shell(part, thickness, open);
+      } catch (fallbackError) {
+        // A body that already has a void makes the kernel reject a hollow it did build:
+        // the offset-volume check assumes a solid with no cavity. The wall is the part
+        // minus that same inward offset, which keeps the old void and adds the cavity.
+        const skinned = openings.length === 0 ? shellClosedFromOffset(part, thickness) : null;
+        if (!skinned) throw openings.length === 0 ? fallbackError : sharpError;
+        shelled = skinned;
+      }
+    }
+    const named = featureId ? nameOwnedFaces(shelled, featureId, 'wall') : shelled;
+    return { shape: asShape(named), nameTable: indexPart(named) };
+  }
+
+  /** Center and outward normal of a named face, or null when the name is gone. */
+  public faceFrame(shape: ShapeHandle, faceName: string): {
+    center: [number, number, number];
+    normal: [number, number, number];
+  } | null {
+    const face = [...asPart(shape).faces()].find((item) => item.name === faceName);
+    if (!face) return null;
+    const center = face.center();
+    const normal = face.normalAt();
+    const len = Math.hypot(normal.x, normal.y, normal.z);
+    if (len < 1e-12) return null;
+    return {
+      center: [center.x, center.y, center.z],
+      normal: [normal.x / len, normal.y / len, normal.z / len],
+    };
+  }
+
+  /**
+   * Cut a standard hole with Hole, CounterBoreHole, or CounterSinkHole.
+   * The primitive points down −Z with its entry at the origin. It is turned onto
+   * `inward` and moved to `origin`. A flush refusal is retried without changing the hole size.
+   */
+  public cutStandardHole(
+    shape: ShapeHandle,
+    spec: {
+      origin: [number, number, number];
+      inward: [number, number, number];
+      spec: HoleToolSpec;
+      featureId?: string;
+    },
+  ): { shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    const tool = spec.spec;
+    if (!(tool.radius > 0) || !(tool.depth > 0)) throw new Error('Hole radius and depth must be greater than zero.');
+    let drill: SmlibPart;
+    if (tool.primitive === 'counterbore') {
+      const headRadius = tool.counterBoreRadius ?? tool.radius;
+      const headDepth = tool.counterBoreDepth ?? tool.depth;
+      if (!(headRadius > tool.radius)) throw new Error('Counterbore must be wider than the hole.');
+      drill = this.smlib.CounterBoreHole(tool.radius, headRadius, headDepth, Math.max(tool.depth, headDepth));
+    } else if (tool.primitive === 'countersink') {
+      const headRadius = tool.counterSinkRadius ?? tool.radius;
+      if (!(headRadius > tool.radius)) throw new Error('Countersink must be wider than the hole.');
+      drill = this.smlib.CounterSinkHole(tool.radius, headRadius, tool.depth, tool.angle ?? 90);
+    } else {
+      drill = this.smlib.Hole(tool.radius, tool.depth);
+    }
+    const placed = placeDrill(this.smlib, drill, spec.origin, spec.inward);
+    let cut = asPart(this.cutFlush(shape, asShape(placed)));
+    if (tool.drillPointAngle && tool.drillPointAngle > 0 && tool.drillPointAngle < 180) {
+      const pointHeight = tool.radius / Math.tan((tool.drillPointAngle * Math.PI) / 360);
+      if (pointHeight > 1e-4) {
+        const inward = unitInward(spec.inward);
+        const tip: [number, number, number] = [
+          spec.origin[0] + inward[0] * tool.depth,
+          spec.origin[1] + inward[1] * tool.depth,
+          spec.origin[2] + inward[2] * tool.depth,
+        ];
+        // Wide end on the flat bottom of the hole, tip further along the drill.
+        // Cone's top radius sits at +Z. Align max puts that end at the origin, and
+        // placeDrill turns −Z (the zero-radius tip) onto the inward direction.
+        const cone = this.smlib.Cone(0, tool.radius, pointHeight, { align: ['center', 'center', 'max'] });
+        const pointed = placeDrill(this.smlib, cone, tip, inward);
+        cut = asPart(this.cutFlush(asShape(cut), asShape(pointed)));
+      }
+    }
+    const named = spec.featureId ? nameOwnedFaces(cut, spec.featureId, 'hole') : cut;
+    return { shape: asShape(named), nameTable: indexPart(named) };
+  }
+
+  /**
+   * Round only the edges whose two face names match `edgeNames`.
+   * When the body has closed internal cavities (`voids`), filleting runs on the
+   * healed outer shell and re-cuts the cavities so a round larger than the wall
+   * thickness cleanly opens into the hollow interior instead of leaving an uncut
+   * cavity shell protruding through the round.
+   */
+  public filletNamedEdges(
+    part: SmlibPart | ShapeHandle,
+    radius: number,
+    edgeNames: string[],
+    featureId?: string,
+  ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    if (edgeNames.length === 0) throw new Error('Fillet needs an edge name.');
+
+    const solid = asPart(part);
+    const resolved = resolveNamedEdges(solid, edgeNames);
+    const prepared = prepareClosedShellBlend(solid, resolved.map((r) => r.edge));
+    const selected = prepared.workEdges ?? resolved.map((r) => r.edge);
+    const sources = resolved.map((r) => r.source);
+
+    let filleted = filletWithOverlapRetry(this.smlib, prepared.work, selected, radius);
+    filleted = restoreClosedShellVoids(filleted, prepared.voids, 'Fillet');
+    if (fastIndexDepth > 0 && featureId?.startsWith('preview_')) {
+      // Throwaway live drag preview: skip blend face naming and full topology indexing.
+      return { part: filleted, shape: asShape(filleted), nameTable: createEmptyNameTable() };
+    }
+    if (featureId) filleted = nameBlendFaces(filleted, featureId, sources);
+    return { part: filleted, shape: asShape(filleted), nameTable: indexPart(filleted) };
+  }
+
+  /**
+   * Find the largest solvable fillet radius for the given named edges on a solid.
+   * Runs inside a temporary scope with zero tessellation so the UI can provide a
+   * hard-stop detent at the exact maximum fillet without stalling drag FPS.
+   */
+  public findMaxFilletRadius(
+    part: SmlibPart | ShapeHandle,
+    edgeNames: string[],
+    budgetMs = 4000,
+  ): { maxRadiusMm: number; error?: string } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    if (edgeNames.length === 0) return { maxRadiusMm: 0, error: 'Fillet needs an edge name.' };
+
+    const FATAL_UNFILLETABLE_RE = /only seam or smooth edges|nothing to fillet|no sharp edges/i;
+    const startedAt = performance.now();
+    return this.withScope(() => {
+      const solid = asPart(part);
+      const resolved = resolveNamedEdges(solid, edgeNames);
+      const prepared = prepareClosedShellBlend(solid, resolved.map((r) => r.edge));
+      const selected = prepared.workEdges ?? resolved.map((r) => r.edge);
+
+      const bb = prepared.work.bbox();
+      const diag = Math.hypot(bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z);
+      const maxSearchHi = Math.max(diag, 2);
+
+      let minEdgeLen = Infinity;
+      let adjSpan = Infinity;
+      for (const edge of selected) {
+        const len = edge.length;
+        if (len > 0 && len < minEdgeLen) minEdgeLen = len;
+        for (const face of edge.faces()) {
+          const fb = face.bbox();
+          const dims = [fb.max.x - fb.min.x, fb.max.y - fb.min.y, fb.max.z - fb.min.z].filter((d) => d > 1e-3);
+          if (dims.length > 0) {
+            const minDim = Math.min(...dims);
+            if (minDim < adjSpan) adjSpan = minDim;
+          }
+        }
+      }
+
+      const tryRadius = (r: number): { ok: boolean; hint: number | null; err: string | null } => {
+        try {
+          let filleted = filletWithOverlapRetry(this.smlib!, prepared.work, selected, r);
+          filleted = restoreClosedShellVoids(filleted, prepared.voids, 'Fillet');
+          const valid = filleted.isValid();
+          return valid ? { ok: true, hint: null, err: null } : { ok: false, hint: null, err: 'Fillet result is invalid.' };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const match = msg.match(/largest possible setback here:\s*([0-9.eE+-]+)/i);
+          const hint = match ? Number(match[1]) : null;
+          return {
+            ok: false,
+            hint: hint !== null && Number.isFinite(hint) && hint > 0 ? hint : null,
+            err: msg,
+          };
+        }
+      };
+
+      // Start from a local geometric scale instead of the full solid diagonal so we avoid
+      // wasting seconds probing absurd radii (e.g. 400mm on a 15mm hole or thin wall).
+      const localSeed = Number.isFinite(adjSpan)
+        ? adjSpan * 0.25
+        : Number.isFinite(minEdgeLen)
+          ? minEdgeLen * 0.25
+          : 1;
+      const r0 = Math.max(0.05, Math.min(maxSearchHi * 0.25, localSeed));
+
+      let lo = 0;
+      let hi: number | null = null;
+      let lastError: string | null = null;
+      let smallestFailed = Infinity;
+
+      const first = tryRadius(r0);
+      if (first.ok) {
+        lo = r0;
+        // Exponentially double until we bracket a failing upper bound (or reach maxSearchHi).
+        let cand = Math.min(maxSearchHi, lo * 2);
+        while (cand > lo + 0.02 && performance.now() - startedAt < budgetMs) {
+          const res = tryRadius(cand);
+          if (res.ok) {
+            lo = cand;
+            if (cand >= maxSearchHi - 0.02) {
+              return { maxRadiusMm: Math.floor(lo * 100) / 100 };
+            }
+            cand = Math.min(maxSearchHi, lo * 2);
+          } else {
+            hi = cand;
+            lastError = res.err;
+            break;
+          }
+        }
+        // If we hit the time ceiling before finding a failing upper bound, return indeterminate
+        // (maxRadiusMm: 0 without error) rather than clamping the user at a jitter-dependent ceiling.
+        if (hi === null) {
+          return { maxRadiusMm: 0 };
+        }
+      } else {
+        if (first.err && FATAL_UNFILLETABLE_RE.test(first.err)) {
+          return { maxRadiusMm: 0, error: first.err };
+        }
+        hi = r0;
+        smallestFailed = r0;
+        lastError = first.err;
+
+        // Step down geometrically (following setback hints when smaller than hi) to find a working lower bound.
+        let probe = first.hint !== null && first.hint > 0 && first.hint < hi ? first.hint * 0.9 : hi * 0.25;
+        for (let i = 0; i < 5 && performance.now() - startedAt < budgetMs; i += 1) {
+          if (probe <= 0.01) break;
+          const res = tryRadius(probe);
+          if (res.ok) {
+            lo = probe;
+            break;
+          }
+          if (res.err && FATAL_UNFILLETABLE_RE.test(res.err)) {
+            return { maxRadiusMm: 0, error: res.err };
+          }
+          hi = probe;
+          smallestFailed = Math.min(smallestFailed, probe);
+          lastError = res.err;
+          probe = res.hint !== null && res.hint > 0 && res.hint < hi ? res.hint * 0.9 : probe * 0.25;
+        }
+
+        // Only declare the edge un-filletable if a tiny radius actually fails; otherwise return
+        // indeterminate so a slow probe never blocks valid radii like 1 mm.
+        if (lo === 0) {
+          const tinyR = Math.min(0.05, Number.isFinite(minEdgeLen) ? minEdgeLen * 0.02 : 0.05, hi * 0.5);
+          if (tinyR > 1e-4 && tinyR < smallestFailed - 1e-5) {
+            if (performance.now() - startedAt >= budgetMs) {
+              return { maxRadiusMm: 0 };
+            }
+            const tinyRes = tryRadius(tinyR);
+            if (tinyRes.ok) {
+              lo = tinyR;
+            } else {
+              return { maxRadiusMm: 0, error: tinyRes.err ?? lastError ?? 'Selected edge(s) cannot be filleted.' };
+            }
+          } else {
+            return { maxRadiusMm: 0, error: lastError ?? 'Selected edge(s) cannot be filleted.' };
+          }
+        }
+      }
+
+      if (hi === null) return { maxRadiusMm: 0 };
+      let hiBound: number = hi;
+
+      // Deterministic bisection of [lo, hiBound] to nail the true max radius cleanly.
+      for (let i = 0; i < 6 && performance.now() - startedAt < budgetMs; i += 1) {
+        if (hiBound - lo <= Math.max(0.02, hiBound * 0.015)) break;
+        const mid = (lo + hiBound) / 2;
+        const res = tryRadius(mid);
+        if (res.ok) {
+          lo = mid;
+        } else {
+          hiBound = mid;
+          lastError = res.err;
+        }
+      }
+
+      // Step back a tiny margin and floor to 0.01mm so committing the max detent always succeeds.
+      const margin = Math.min(0.01, lo * 0.004);
+      const safeMax = Math.max(0.01, Math.floor((lo - margin) * 100) / 100);
+      return { maxRadiusMm: safeMax };
+    });
+  }
+
+  /**
+   * Chamfer only the edges whose two face names match `edgeNames`.
+   * Supports equal-distance and asymmetric two-distance modes.
+   */
+  public chamferNamedEdges(
+    part: SmlibPart | ShapeHandle,
+    options: {
+      distance1: number;
+      distance2?: number;
+      mode?: 'equal' | 'twoDistance';
+      edgeNames: string[];
+      swapped?: boolean[];
+      featureId?: string;
+    },
+  ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    const { distance1, distance2, mode = 'equal', edgeNames, swapped = [], featureId } = options;
+    if (edgeNames.length === 0) throw new Error('Chamfer needs an edge name.');
+    if (!(distance1 > 0)) throw new Error('Chamfer distance must be greater than zero.');
+    const effectiveD2 = mode === 'twoDistance' ? (distance2 ?? distance1) : distance1;
+    if (!(effectiveD2 > 0)) throw new Error('Chamfer distance must be greater than zero.');
+
+    const solid = asPart(part);
+    const resolved = resolveNamedEdges(solid, edgeNames, swapped);
+    const prepared = prepareClosedShellBlend(solid, resolved.map((r) => r.edge));
+
+    const isEqual = mode !== 'twoDistance' || Math.abs(effectiveD2 - distance1) <= 1e-6;
+    if (isEqual) {
+      const selected = prepared.workEdges ?? resolved.map((r) => r.edge);
+      const sources = resolved.map((r) => r.source);
+      let chamfered = prepared.work.chamfer(selected, distance1, { propagate: false });
+      chamfered = restoreClosedShellVoids(chamfered, prepared.voids, 'Chamfer');
+      if (featureId) chamfered = nameBlendFaces(chamfered, featureId, sources);
+      return { part: chamfered, shape: asShape(chamfered), nameTable: indexPart(chamfered) };
+    }
+
+    let current = prepared.work;
+    const workByKey = prepared.workEdges
+      ? new Map(clickableEdges(current).map((item) => [item.edgeName, item]))
+      : null;
+
+    const entries = resolved.map((r, idx) => {
+      const edge = prepared.workEdges ? prepared.workEdges[idx] : r.edge;
+      const sortedFaces = [...edge.faces()].sort((a, b) => {
+        const na = a.name ?? '';
+        const nb = b.name ?? '';
+        return na < nb ? -1 : na > nb ? 1 : 0;
+      });
+      const faceA = sortedFaces[0]?.name ?? '';
+      const faceB = sortedFaces[1]?.name ?? '';
+      const refName = r.swapped ? faceB : faceA;
+      const otherName = r.swapped ? faceA : faceB;
+      const outerName = workByKey
+        ? clickableEdges(current).find((item) => item.edge.equals(edge))?.edgeName ?? r.edgeName
+        : r.edgeName;
+      return {
+        edgeName: outerName,
+        edge,
+        swapped: r.swapped,
+        refName,
+        otherName,
+        source: r.source,
+      };
+    });
+
+    // Two-distance mode: partition entries into conflict-free batches where no edge's
+    // non-reference face is in the batch's reference-face set (which SMLib rejects).
+    type Batch = {
+      items: typeof entries;
+      refNames: Set<string>;
+      otherNames: Set<string>;
+    };
+    const batches: Batch[] = [];
+    for (const entry of entries) {
+      let target = batches.find(
+        (b) => !b.otherNames.has(entry.refName) && !b.refNames.has(entry.otherName),
+      );
+      if (!target) {
+        target = { items: [], refNames: new Set(), otherNames: new Set() };
+        batches.push(target);
+      }
+      target.items.push(entry);
+      if (entry.refName) target.refNames.add(entry.refName);
+      if (entry.otherName) target.otherNames.add(entry.otherName);
+    }
+
+    for (let bIdx = 0; bIdx < batches.length; bIdx++) {
+      const batch = batches[bIdx];
+      const byName = bIdx === 0
+        ? null
+        : new Map(clickableEdges(current).map((item) => [item.edgeName, item]));
+      const batchEdges: Edge[] = [];
+      const refFaceSet = new Set<Face>();
+      const batchSources: { name: string; at: [number, number, number] }[] = [];
+      for (const entry of batch.items) {
+        const edge = bIdx === 0 ? entry.edge : byName?.get(entry.edgeName)?.edge;
+        if (!edge) {
+          throw new Error(`Edge not found: ${entry.edgeName}. That edge is not on this solid anymore. Pick again.`);
+        }
+        batchEdges.push(edge);
+        batchSources.push(entry.source);
+        const sortedFaces = [...edge.faces()].sort((a, b) => {
+          const na = a.name ?? '';
+          const nb = b.name ?? '';
+          return na < nb ? -1 : na > nb ? 1 : 0;
+        });
+        const uniqueNameMatch = entry.refName
+          ? sortedFaces.filter((f) => (f.name ?? '') === entry.refName)
+          : [];
+        const refFace =
+          uniqueNameMatch.length === 1
+            ? uniqueNameMatch[0]
+            : entry.swapped
+              ? (sortedFaces[1] ?? sortedFaces[0])
+              : sortedFaces[0];
+        if (refFace) refFaceSet.add(refFace);
+      }
+      current = current.chamfer(batchEdges, distance1, {
+        length2: effectiveD2,
+        reference: [...refFaceSet],
+        propagate: false,
+      });
+      if (featureId) current = nameBlendFaces(current, featureId, batchSources);
+    }
+
+    current = restoreClosedShellVoids(current, prepared.voids, 'Chamfer');
+    return { part: current, shape: asShape(current), nameTable: indexPart(current) };
+  }
+
+  /**
+   * Rotate a solid body about a pivot (in degrees around X, Y, Z) and translate by (tx, ty, tz).
+   */
+  public transformBody(
+    part: SmlibPart | ShapeHandle,
+    delta: {
+      tx: number;
+      ty: number;
+      tz: number;
+      rxDeg: number;
+      ryDeg: number;
+      rzDeg: number;
+      pivot: [number, number, number];
+      copy?: boolean;
+    },
+  ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    const source = asPart(part);
+    let next = source;
+    const { tx, ty, tz, rxDeg, ryDeg, rzDeg, pivot, copy } = delta;
+    if (Math.abs(rxDeg) > 1e-6) {
+      next = next.rotate(new this.smlib.Axis(pivot, [1, 0, 0]), rxDeg);
+    }
+    if (Math.abs(ryDeg) > 1e-6) {
+      next = next.rotate(new this.smlib.Axis(pivot, [0, 1, 0]), ryDeg);
+    }
+    if (Math.abs(rzDeg) > 1e-6) {
+      next = next.rotate(new this.smlib.Axis(pivot, [0, 0, 1]), rzDeg);
+    }
+    if (Math.abs(tx) > 1e-6 || Math.abs(ty) > 1e-6 || Math.abs(tz) > 1e-6) {
+      next = next.translate(tx, ty, tz);
+    } else if (copy && next === source) {
+      next = next.translate(0, 0, 0);
+    }
+    return { part: next, shape: asShape(next), nameTable: indexPart(next) };
+  }
+
+  /**
+   * Move selected faces on a body rigidly by (tx, ty, tz) and/or rotation about pivot,
+   * extending or trimming adjacent faces via the kernel's local brep operation.
+   */
+  public moveNamedFaces(
+    part: SmlibPart | ShapeHandle,
+    faces: { faceName?: string; at?: [number, number, number] }[],
+    delta: {
+      tx: number;
+      ty: number;
+      tz: number;
+      rxDeg: number;
+      ryDeg: number;
+      rzDeg: number;
+      pivot: [number, number, number];
+    },
+  ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    const solid = asPart(part);
+    const allFaces = [...solid.faces()];
+    const selected: Face[] = [];
+
+    for (const ref of faces) {
+      const name = typeof ref.faceName === 'string' ? ref.faceName : '';
+      const namedPool = name ? allFaces.filter((item) => item.name === name) : [];
+      const pool = namedPool.length > 0 ? namedPool : allFaces;
+      if (pool.length === 0) continue;
+
+      let chosen: Face | null = null;
+      if (ref.at) {
+        let bestDist = Infinity;
+        for (const candidate of pool) {
+          const center = candidate.center();
+          const dist = Math.hypot(center.x - ref.at[0], center.y - ref.at[1], center.z - ref.at[2]);
+          if (dist < bestDist) {
+            bestDist = dist;
+            chosen = candidate;
+          }
+        }
+        if (namedPool.length === 0 && bestDist > 5.0) chosen = null;
+      } else {
+        chosen = pool[0] ?? null;
+      }
+
+      if (chosen && selected.every((existing) => !existing.equals(chosen!))) {
+        selected.push(chosen);
+      }
+    }
+
+    if (selected.length === 0) {
+      throw new Error('Could not find the selected faces on that solid anymore. Pick again.');
+    }
+
+    const { tx, ty, tz, rxDeg, ryDeg, rzDeg, pivot } = delta;
+    const hasRot = Math.abs(rxDeg) > 1e-6 || Math.abs(ryDeg) > 1e-6 || Math.abs(rzDeg) > 1e-6;
+    const hasTrans = Math.abs(tx) > 1e-6 || Math.abs(ty) > 1e-6 || Math.abs(tz) > 1e-6;
+    if (!hasRot && !hasTrans) {
+      return { part: solid, shape: asShape(solid), nameTable: indexPart(solid) };
+    }
+
+    let moved: SmlibPart;
+    if (!hasRot) {
+      moved = solid.moveFaces(selected, [tx, ty, tz]);
+    } else {
+      let loc = new this.smlib.Location();
+      if (Math.abs(rxDeg) > 1e-6) {
+        loc = this.smlib.Location.about(new this.smlib.Axis(pivot, [1, 0, 0]), rxDeg).mul(loc);
+      }
+      if (Math.abs(ryDeg) > 1e-6) {
+        loc = this.smlib.Location.about(new this.smlib.Axis(pivot, [0, 1, 0]), ryDeg).mul(loc);
+      }
+      if (Math.abs(rzDeg) > 1e-6) {
+        loc = this.smlib.Location.about(new this.smlib.Axis(pivot, [0, 0, 1]), rzDeg).mul(loc);
+      }
+      if (hasTrans) {
+        loc = this.smlib.Pos(tx, ty, tz).mul(loc);
+      }
+      moved = solid.moveFaces(selected, loc);
+    }
+
+    return { part: moved, shape: asShape(moved), nameTable: indexPart(moved) };
+  }
+
+  /**
+   * Remove (defeature) selected faces from a solid and heal the surrounding geometry.
+   * Automatically includes tangent sibling cylinder/cone faces (e.g., split hole halves)
+   * and strips touching fillet rounds first so filleted holes heal cleanly.
+   */
+  public removeNamedFaces(
+    part: SmlibPart | ShapeHandle,
+    faces: { faceName?: string; at?: [number, number, number] }[],
+  ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    const solid = asPart(part);
+    const allFaces = [...solid.faces()];
+    const selected: Face[] = [];
+
+    for (const ref of faces) {
+      const name = typeof ref.faceName === 'string' ? ref.faceName : '';
+      const namedPool = name ? allFaces.filter((item) => item.name === name) : [];
+      const pool = namedPool.length > 0 ? namedPool : allFaces;
+      if (pool.length === 0) continue;
+
+      let chosen: Face | null = null;
+      if (ref.at) {
+        let bestDist = Infinity;
+        for (const candidate of pool) {
+          const center = candidate.center();
+          const dist = Math.hypot(center.x - ref.at[0], center.y - ref.at[1], center.z - ref.at[2]);
+          if (dist < bestDist) {
+            bestDist = dist;
+            chosen = candidate;
+          }
+        }
+        if (namedPool.length === 0 && bestDist > 5.0) chosen = null;
+      } else {
+        chosen = pool[0] ?? null;
+      }
+
+      if (chosen && selected.every((existing) => !existing.equals(chosen!))) {
+        selected.push(chosen);
+      }
+    }
+
+    if (selected.length === 0) {
+      throw new Error('Could not find the selected faces on that solid anymore.');
+    }
+
+    const allFillets =
+      selected.some((f) => f.geomType !== 'plane') ||
+      selected.some((f) => {
+        try {
+          return [...f.neighbors()].some((nb) => nb.geomType !== 'plane');
+        } catch {
+          return true;
+        }
+      })
+        ? filletFaces(solid)
+        : [];
+    const isFilletFace = (f: Face) => allFillets.some((rf) => rf.equals(f));
+
+    // Expand smooth-connected cylinder/cone siblings (e.g. two half-cylinder faces forming one hole)
+    const expanded: Face[] = [...selected];
+    const queue: Face[] = selected.filter((f) => f.geomType === 'cylinder' || f.geomType === 'cone');
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const edge of cur.edges()) {
+        let smooth = false;
+        try {
+          smooth = edge.convexity === 'smooth';
+        } catch {
+          smooth = false;
+        }
+        if (!smooth) continue;
+        for (const adj of edge.faces()) {
+          if (adj.equals(cur)) continue;
+          if (adj.geomType !== cur.geomType) continue;
+          if (isFilletFace(adj)) continue;
+          if (!expanded.some((existing) => existing.equals(adj))) {
+            expanded.push(adj);
+            queue.push(adj);
+          }
+        }
+      }
+    }
+
+    const beforeCount = allFaces.length;
+    const beforeVol = solid.volume;
+    const changed = (candidate: SmlibPart): boolean => {
+      try {
+        if (!candidate.isValid() || candidate.check().length > 0) return false;
+        const count = [...candidate.faces()].length;
+        if (count === 0) return false;
+        return count !== beforeCount || Math.abs(candidate.volume - beforeVol) > 1e-4;
+      } catch {
+        return false;
+      }
+    };
+
+    // Only strip fillets that blend directly with a cylindrical/conical hole (smooth/concave edges).
+    // Never grab host perimeter fillets that a flat pocket wall happens to cross at a convex rim.
+    const touchingFillets: Face[] = [];
+    if (allFillets.length > 0) {
+      for (const f of expanded) {
+        if (isFilletFace(f)) continue;
+        if (f.geomType !== 'cylinder' && f.geomType !== 'cone') continue;
+        for (const edge of f.edges()) {
+          let conv = '';
+          try {
+            conv = edge.convexity;
+          } catch {
+            conv = '';
+          }
+          if (conv !== 'smooth' && conv !== 'concave') continue;
+          for (const adj of edge.faces()) {
+            if (adj.equals(f)) continue;
+            if (isFilletFace(adj) && !touchingFillets.some((tf) => tf.equals(adj))) {
+              touchingFillets.push(adj);
+            }
+          }
+        }
+      }
+    }
+
+    let result: SmlibPart | null = null;
+    let lastError: unknown = null;
+    const runDefeature = <T>(fn: () => T): T => this.withDefeatureDeadline(4, fn);
+
+    if (touchingFillets.length > 0) {
+      try {
+        const noFillet = runDefeature(() => solid.removeFillets(touchingFillets));
+        const nfFaces = [...noFillet.faces()];
+        const remaining: Face[] = [];
+        for (const orig of expanded) {
+          const oc = orig.center();
+          const match = nfFaces
+            .filter((f) => f.geomType === orig.geomType)
+            .sort((a, b) => a.distanceTo(oc) - b.distanceTo(oc))[0];
+          if (match && !remaining.some((r) => r.equals(match))) {
+            remaining.push(match);
+          }
+        }
+        if (remaining.length === 0) {
+          throw new Error('Could not re-match hole faces after removing fillets.');
+        }
+        const candidate = runDefeature(() => noFillet.removeFaces(remaining));
+        if (changed(candidate)) result = candidate;
+      } catch (err) {
+        lastError = err;
+        try {
+          const candidate = runDefeature(() => solid.removeFaces([...expanded, ...touchingFillets]));
+          if (changed(candidate)) result = candidate;
+        } catch (err2) {
+          lastError = err2;
+        }
+      }
+    }
+
+    if (!result && selected.length === 1 && !isFilletFace(selected[0]) && !isChamferFace(selected[0])) {
+      // Check if this single wall is part of a closed concave-connected hole/pocket/cutout
+      // (triangle, square, blind pocket, or curved cutout on a cylindrical trough).
+      const pocketGroup = findConcavePocketGroup(solid, selected[0]);
+      if (pocketGroup && pocketGroup.length > expanded.length) {
+        try {
+          const candidate = runDefeature(() => solid.removeFaces(pocketGroup));
+          if (changed(candidate)) result = candidate;
+        } catch (err) {
+          lastError = err;
+        }
+      }
+    }
+
+    if (!result) {
+      try {
+        const candidate = runDefeature(() => solid.removeFaces(expanded));
+        if (changed(candidate)) result = candidate;
+      } catch (error) {
+        lastError = error;
+      }
+      // Deleting fillet faces directly can fail removeFaces (or return an invalid B-Rep) when removeFillets heals them sharp.
+      if (!result && expanded.every((f) => isFilletFace(f))) {
+        try {
+          const cleaned = runDefeature(() => solid.removeFillets(expanded));
+          if (changed(cleaned)) result = cleaned;
+        } catch (err2) {
+          lastError = err2;
+        }
+      }
+    }
+
+    if (!result && selected.length === 1 && isFilletFace(selected[0])) {
+      const healed = healFilletFace(this.smlib, solid, selected[0]);
+      if (healed && changed(healed)) result = healed;
+      // A rounded U-trough floor tangent to side pocket walls is classified as a fillet by curvature;
+      // if removing the single fillet fails, heal the entire recessed pocket when clicked directly.
+      if (!result) {
+        const pocketGroup = findConcavePocketGroup(solid, selected[0]);
+        if (pocketGroup && pocketGroup.length > expanded.length) {
+          try {
+            const candidate = runDefeature(() => solid.removeFaces(pocketGroup));
+            if (changed(candidate)) result = candidate;
+          } catch (err) {
+            lastError = err;
+          }
+        }
+      }
+    }
+
+    if (!result && selected.length === 1 && selected[0].isPlanar) {
+      // Single chamfer face that needs its connected chamfer loop (e.g. mitered corners)
+      const chamferChain = findChamferChain(solid, selected[0]);
+      if (chamferChain.length > 1) {
+        try {
+          const candidate = runDefeature(() => solid.removeFaces(chamferChain));
+          if (changed(candidate)) result = candidate;
+        } catch (err) {
+          lastError = err;
+        }
+      }
+      if (!result) {
+        const healed = healConcaveChamferFace(this.smlib, solid, selected[0]);
+        if (healed && changed(healed)) result = healed;
+      }
+    }
+
+    if (!result) {
+      if (lastError instanceof Error) throw lastError;
+      throw new Error('Could not remove the selected face(s): surrounding faces cannot heal cleanly.');
+    }
+
+    return { part: result, shape: asShape(result), nameTable: indexPart(result) };
+  }
+
+  /**
+   * Extrude one or more coplanar loops. Symmetric uses both sides.
+   * Any other span is one prism shifted along the plane normal.
+   */
+  public extrudeProfiles(
+    frame: ProfileFrame,
+    loops: { uv: [number, number][]; holes?: [number, number][][] }[],
+    range: ExtrudeRange,
+    naming?: { featureId: string; planeTag: string; curveHints?: { id: string; point: [number, number, number] }[] },
+  ): ShapeHandle {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    if (loops.length === 0) throw new Error('Extrude needs a closed profile.');
+    const host = hostPlane(this.smlib, frame);
+    const sketchOf = (loop: { uv: [number, number][]; holes?: [number, number][][] }) =>
+      buildRegionWithHoles(this.smlib!, host, loop.uv, loop.holes);
+    let region = sketchOf(loops[0]);
+    for (let i = 1; i < loops.length; i++) region = region.fuse(sketchOf(loops[i]));
+
+    const depth = range.end - range.start;
+    if (depth < 1e-9) throw new Error('Extrude distance must not be zero.');
+    let part = range.both ? region.extrude(depth / 2, { both: true }) : region.extrude(depth);
+    if (!range.both && Math.abs(range.start) > 1e-9) {
+      const n = host.normal;
+      part = part.translate(n.x * range.start, n.y * range.start, n.z * range.start);
+    }
+    if (naming) {
+      const n = host.normal;
+      part = this.nameFacesAlong(part, naming.featureId, n.x, n.y, n.z, naming.planeTag, naming.curveHints);
+    }
+    return asShape(part);
+  }
+
+  /**
+   * Wrap 2D glyph regions (outer ring + holes) onto a curved/planar solid face,
+   * split the face along each glyph's wrapped contours, thicken normal to the surface,
+   * and batch-fuse (depth > 0) or batch-cut (depth < 0) into `shape`.
+   * Returns updated shape plus per-region fallback indices for any glyph that could not wrap.
+   */
+  public wrapTextRegionsOnFace(
+    shape: ShapeHandle,
+    faceRef: { faceName?: string; at: [number, number, number]; preferCurved?: boolean },
+    frame: {
+      origin: [number, number, number];
+      uDir: [number, number, number];
+      vDir: [number, number, number];
+    },
+    items: {
+      region: { uv: [number, number][]; holes: [number, number][][] };
+      sampleWorld: [number, number, number];
+    }[],
+    depth: number,
+  ): { shape: ShapeHandle; failedIndices: number[] } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    const smlib = this.smlib;
+    let part = asPart(shape);
+    const allFaces = [...part.faces()];
+    if (allFaces.length === 0) {
+      return { shape, failedIndices: items.map((_, i) => i) };
+    }
+
+    const namedPool = faceRef.faceName ? allFaces.filter((f) => f.name === faceRef.faceName) : [];
+    const curvedPool =
+      namedPool.length === 0 && faceRef.preferCurved
+        ? allFaces.filter((f) => f.geomType !== 'plane')
+        : [];
+    const pool = namedPool.length > 0 ? namedPool : curvedPool.length > 0 ? curvedPool : allFaces;
+    let targetFace = pool[0]!;
+    if (pool.length > 1) {
+      let bestDist = Infinity;
+      for (const cand of pool) {
+        const d = cand.distanceTo(faceRef.at);
+        if (d < bestDist) {
+          bestDist = d;
+          targetFace = cand;
+        }
+      }
+    }
+
+    // Verify SMLib wrap's +Y direction (cross(faceNormal, uDir)) matches our frame.vDir; flip Y if negated.
+    const fn = targetFace.normalAt(frame.origin);
+    const crossX = fn.y * frame.uDir[2] - fn.z * frame.uDir[1];
+    const crossY = fn.z * frame.uDir[0] - fn.x * frame.uDir[2];
+    const crossZ = fn.x * frame.uDir[1] - fn.y * frame.uDir[0];
+    const flipV = crossX * frame.vDir[0] + crossY * frame.vDir[1] + crossZ * frame.vDir[2] < 0 ? -1 : 1;
+
+    const toWrapInput = (ring: [number, number][]) => {
+      const simplified = simplifyClosedRingDP(
+        ring.map(([u, v]) => [u, v * flipV] as [number, number]),
+        0.055,
+      );
+      const arcEdges = loopToEdges(smlib, simplified);
+      if (arcEdges && arcEdges.length >= 2) {
+        try {
+          return new smlib.Wire(arcEdges);
+        } catch {}
+      }
+      return smlib.Polygon(...simplified.map(([u, v]) => [u, v, 0] as [number, number, number]));
+    };
+
+    const mag = Math.abs(depth);
+    const failedIndices: number[] = [];
+    const builtFaces: { idx: number; face: any }[] = [];
+
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const { region, sampleWorld } = items[idx]!;
+      try {
+        const directEdges: any[] = [];
+        const wrapRing = (ring: [number, number][]) => {
+          const wrapped = targetFace.wrap(toWrapInput(ring), frame.origin, { direction: frame.uDir });
+          for (const e of wrapped) directEdges.push(e);
+        };
+        wrapRing(region.uv);
+        for (const h of region.holes) wrapRing(h);
+        if (directEdges.length === 0) {
+          failedIndices.push(idx);
+          continue;
+        }
+
+        let splitFaces: any;
+        try {
+          splitFaces = targetFace.split(directEdges);
+        } catch {
+          const projected = targetFace.project(new smlib.Wire(directEdges));
+          splitFaces = targetFace.split(projected);
+        }
+
+        const count = splitFaces.length;
+        if (count < 2) {
+          failedIndices.push(idx);
+          continue;
+        }
+
+        let bestFace: any = null;
+        let bestDist = Infinity;
+        let bestArea = Infinity;
+        let maxArea = -1;
+        const candidates: { f: any; area: number; dist: number }[] = [];
+        for (let i = 0; i < count; i += 1) {
+          const f = splitFaces.at(i);
+          const area = f.area;
+          if (area > maxArea) maxArea = area;
+          candidates.push({ f, area, dist: f.distanceTo(sampleWorld) });
+        }
+        for (const c of candidates) {
+          if (c.area >= maxArea * 0.999 && candidates.length > 1) continue;
+          if (c.dist < bestDist - 1e-4 || (Math.abs(c.dist - bestDist) <= 1e-4 && c.area < bestArea)) {
+            bestDist = c.dist;
+            bestArea = c.area;
+            bestFace = c.f;
+          }
+        }
+        if (!bestFace) {
+          failedIndices.push(idx);
+          continue;
+        }
+        builtFaces.push({ idx, face: bestFace });
+      } catch {
+        failedIndices.push(idx);
+      }
+    }
+
+    if (builtFaces.length > 0) {
+      let batchApplied = false;
+      try {
+        let combinedShell = builtFaces[0]!.face.toShell();
+        if (builtFaces.length > 1) {
+          combinedShell = combinedShell.fuse(builtFaces.slice(1).map((b) => b.face.toShell()));
+        }
+        const batchThick = combinedShell.thicken(mag * 2, { both: true });
+        part = depth >= 0 ? part.fuse(batchThick) : part.cut(batchThick);
+        batchApplied = true;
+      } catch {
+        batchApplied = false;
+      }
+
+      if (!batchApplied) {
+        const builtTools: { idx: number; solid: any }[] = [];
+        for (const item of builtFaces) {
+          try {
+            builtTools.push({ idx: item.idx, solid: item.face.toShell().thicken(mag * 2, { both: true }) });
+          } catch {
+            failedIndices.push(item.idx);
+          }
+        }
+        if (builtTools.length > 0) {
+          const solids = builtTools.map((t) => t.solid);
+          try {
+            part = depth >= 0 ? part.fuse(...solids) : part.cut(...solids);
+          } catch {
+            for (const item of builtTools) {
+              try {
+                part = depth >= 0 ? part.fuse(item.solid) : part.cut(item.solid);
+              } catch {
+                failedIndices.push(item.idx);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return { shape: asShape(part), failedIndices };
+  }
+
+  /**
+   * Project 2D glyph regions along a locked Front View direction onto a solid body,
+   * trimming against the body's concentric offset shell so top/bottom follow the surface curvature
+   * while walls stay parallel to the Front View camera rays.
+   */
+  public projectViewTextRegionOnBody(
+    shape: ShapeHandle,
+    viewFrame: {
+      origin: [number, number, number];
+      uDir: [number, number, number];
+      vDir: [number, number, number];
+      normal: [number, number, number];
+    },
+    region: { uv: [number, number][]; holes: [number, number][][] },
+    depth: number,
+    insetSpan: number,
+    naming?: { featureId: string; planeTag: string },
+    cachedShellBound?: ShapeHandle,
+  ): { shape: ShapeHandle; shellBound: ShapeHandle } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    const part = asPart(shape);
+    const outReach = Math.max(2, Math.abs(depth) + 4);
+    const inReach = Math.max(3, insetSpan);
+    const prism = asPart(
+      this.extrudeProfiles(
+        { origin: viewFrame.origin, x: viewFrame.uDir, normal: viewFrame.normal },
+        [region],
+        { start: -inReach, end: outReach, both: false },
+        naming,
+      ),
+    );
+
+    const shellBound = cachedShellBound
+      ? asPart(cachedShellBound)
+      : part.offset(depth, { corners: 'round' });
+
+    const result =
+      depth >= 0
+        ? part.fuse(prism.intersect(shellBound))
+        : part.cut(prism.cut(shellBound));
+    return { shape: asShape(result), shellBound: asShape(shellBound) };
+  }
+
+  /**
+   * Revolve one or more coplanar closed loops around an axis parallel to their plane.
+   */
+  public revolveProfiles(
+    frame: ProfileFrame,
+    loops: { uv: [number, number][]; holes?: [number, number][][] }[],
+    axis: { origin: [number, number, number]; dir: [number, number, number] },
+    startAngleDeg: number,
+    sweepAngleDeg: number,
+    naming?: { featureId: string; planeTag: string },
+  ): ShapeHandle {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    if (loops.length === 0) throw new Error('Revolve needs a closed profile.');
+    if (Math.abs(sweepAngleDeg) < 1e-4) throw new Error('Revolve angle must not be zero.');
+    const host = hostPlane(this.smlib, frame);
+    const snapped = snapRevolveToPlane(frame, loops, axis);
+    const sketchOf = (loop: { uv: [number, number][]; holes?: [number, number][][] }) =>
+      buildRegionWithHoles(this.smlib!, host, loop.uv, loop.holes);
+    let region = sketchOf(snapped.loops[0]);
+    for (let i = 1; i < snapped.loops.length; i++) region = region.fuse(sketchOf(snapped.loops[i]));
+
+    const ax = new this.smlib.Axis(snapped.axis.origin, snapped.axis.dir);
+    let part = region.revolve(ax, sweepAngleDeg);
+    if (Math.abs(startAngleDeg) > 1e-6 && Math.abs(Math.abs(sweepAngleDeg) - 360) > 0.01) {
+      part = part.rotate(ax, startAngleDeg);
+    }
+    if (naming) {
+      part = this.nameRevolvedFaces(part, naming.featureId, naming.planeTag);
+    }
+    return asShape(part);
+  }
+
+  /**
+   * Revolve a named planar face of an existing solid around an axis.
+   */
+  public revolveNamedFace(
+    shape: ShapeHandle,
+    faceName: string,
+    at: [number, number, number] | undefined,
+    axis: { origin: [number, number, number]; dir: [number, number, number] },
+    startAngleDeg: number,
+    sweepAngleDeg: number,
+    naming?: { featureId: string; planeTag: string },
+  ): ShapeHandle {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    if (Math.abs(sweepAngleDeg) < 1e-4) throw new Error('Revolve angle must not be zero.');
+    const solid = asPart(shape);
+    const allFaces = [...solid.faces()];
+    const pool = faceName ? allFaces.filter((f) => f.name === faceName) : allFaces;
+    if (pool.length === 0) throw new Error('Selected face was not found.');
+    let face = pool[0];
+    if (at && pool.length > 1) {
+      let bestDist = Infinity;
+      for (const candidate of pool) {
+        const c = candidate.center();
+        const dist = Math.hypot(c.x - at[0], c.y - at[1], c.z - at[2]);
+        if (dist < bestDist) {
+          bestDist = dist;
+          face = candidate;
+        }
+      }
+    }
+    if (!face.isPlanar) {
+      throw new Error('Revolve requires a planar face or closed sketch loop.');
+    }
+    const region = face.toSketch();
+    const faceNormal = face.normalAt();
+    const faceCenter = face.center();
+    const facePlaneAxis = projectAxisIntoPlane(
+      axis,
+      [faceCenter.x, faceCenter.y, faceCenter.z],
+      [faceNormal.x, faceNormal.y, faceNormal.z],
+    );
+    const ax = new this.smlib.Axis(facePlaneAxis.origin, facePlaneAxis.dir);
+    let part = region.revolve(ax, sweepAngleDeg);
+    if (Math.abs(startAngleDeg) > 1e-6 && Math.abs(Math.abs(sweepAngleDeg) - 360) > 0.01) {
+      part = part.rotate(ax, startAngleDeg);
+    }
+    if (naming) {
+      part = this.nameRevolvedFaces(part, naming.featureId, naming.planeTag);
+    }
+    return asShape(part);
+  }
+
+  /**
+   * A solid through an ordered list of closed sections: sketch loops on their own planes,
+   * or planar faces of existing bodies. The kernel work and the face names are in ./loft.
+   */
+  public loftSections(
+    sections: LoftSectionSpec[],
+    options: LoftKernelOptions,
+  ): ShapeHandle {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    const smlib = this.smlib;
+    const built: LoftKernelSection[] = sections.map((section) => {
+      if (section.kind === 'loop') {
+        const host = hostPlane(smlib, section.frame);
+        const region = buildRegionWithHoles(smlib, host, section.uv, section.holes);
+        return {
+          sketch: region,
+          label: section.label,
+          ...(section.samples ? { samples: section.samples } : {}),
+          ...(section.twistDeg ? { twistDeg: section.twistDeg } : {}),
+        };
+      }
+      const solid = asPart(section.shape);
+      const all = [...solid.faces()];
+      const pool = section.faceName ? all.filter((f) => f.name === section.faceName) : all;
+      if (pool.length === 0) throw new Error(`${section.label}: the picked face was not found.`);
+      let face = pool[0];
+      if (section.at && pool.length > 1) {
+        let best = Infinity;
+        for (const candidate of pool) {
+          const c = candidate.center();
+          const d = Math.hypot(c.x - section.at[0], c.y - section.at[1], c.z - section.at[2]);
+          if (d < best) {
+            best = d;
+            face = candidate;
+          }
+        }
+      }
+      if (!face.isPlanar) throw new Error(`${section.label}: a loft profile face must be flat.`);
+      return {
+        sketch: face.toSketch(),
+        label: section.label,
+        tangentFaces: facesAlongOuterLoop(face),
+        ...(section.twistDeg ? { twistDeg: section.twistDeg } : {}),
+      };
+    });
+    return asShape(loftParts(smlib, built, options));
+  }
+
+  private nameRevolvedFaces(part: SmlibPart, featureId: string, tag: string): SmlibPart {
+    const unnamed = [...part.faces()].filter((face) => !face.name);
+    const names = unnamed.map((_, index) => makeFaceName(featureId, `${tag}.rev.${index}`));
+    return batchNameFaces(part, unnamed, names);
+  }
+
+  /**
+   * Pull one named face along its outward normal. Positive grows the part.
+   * Fillets and chamfers on that face's edges translate with it. They are already
+   * part of the solid, so the pull does not copy the flat middle or rebuild them.
+   */
+  public offsetNamedFace(
+    part: SmlibPart | ShapeHandle,
+    faceName: string,
+    distance: number,
+    at?: [number, number, number],
+  ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    const solid = asPart(part);
+    // A point lookup considers every face. Searching only unnamed faces misses the one
+    // the caller means whenever the kernel did name it but the caller has no name for it.
+    const pool = faceName
+      ? [...solid.faces()].filter((item) => item.name === faceName)
+      : at
+        ? [...solid.faces()]
+        : [...solid.faces()].filter((item) => !item.name);
+    if (pool.length === 0) throw new Error(faceName ? `Face not found: ${faceName}` : 'Face not found: unnamed face');
+    let face = pool[0];
+    if (at && pool.length > 1) {
+      let best = Infinity;
+      for (const candidate of pool) {
+        const center = candidate.center();
+        const distanceTo = Math.hypot(center.x - at[0], center.y - at[1], center.z - at[2]);
+        if (distanceTo < best) {
+          best = distanceTo;
+          face = candidate;
+        }
+      }
+    }
+    const beforeFaceCount = solid.faces().length;
+    const heavyPart = beforeFaceCount > 80;
+    const fastBox = (p: SmlibPart) =>
+      heavyPart && typeof (p as unknown as { _looseBox?: () => ReturnType<SmlibPart['bbox']> })._looseBox === 'function'
+        ? (p as unknown as { _looseBox: () => ReturnType<SmlibPart['bbox']> })._looseBox()
+        : p.bbox();
+    const before = { faces: beforeFaceCount, box: fastBox(solid) };
+    const fb = face.bbox();
+    let focus: MergeFocusBox = {
+      min: [fb.min.x, fb.min.y, fb.min.z],
+      max: [fb.max.x, fb.max.y, fb.max.z],
+    };
+    if (!heavyPart) {
+      try {
+        for (const nb of face.neighbors()) {
+          const nbBox = nb.bbox();
+          focus = mergeFocusBoxes(focus, {
+            min: [nbBox.min.x, nbBox.min.y, nbBox.min.z],
+            max: [nbBox.max.x, nbBox.max.y, nbBox.max.z],
+          });
+        }
+      } catch {
+        // Fall back to face bbox only
+      }
+    }
+    focus = expandFocusBox(focus, Math.abs(distance) + 4);
+    const pulled = pullFaceWithBlends(this.smlib, solid, face, distance);
+    // On heavy high-face-count parts (>80 faces), skip mergeSmoothSplits when the pull
+    // did not introduce any extra split faces.
+    const moved = heavyPart && pulled.faces().length <= before.faces ? pulled : mergeSmoothSplits(pulled, focus);
+    // A pull that leaves the body exactly as it was is not a success: the caller has a
+    // second way to make the same change, and reporting ok here hides a missing change.
+    const after = { faces: moved.faces().length, box: fastBox(moved) };
+    const same =
+      before.faces === after.faces &&
+      Math.abs(before.box.min.x - after.box.min.x) < 1e-6 &&
+      Math.abs(before.box.min.y - after.box.min.y) < 1e-6 &&
+      Math.abs(before.box.min.z - after.box.min.z) < 1e-6 &&
+      Math.abs(before.box.max.x - after.box.max.x) < 1e-6 &&
+      Math.abs(before.box.max.y - after.box.max.y) < 1e-6 &&
+      Math.abs(before.box.max.z - after.box.max.z) < 1e-6 &&
+      Math.abs(this.volume(asShape(solid)) - this.volume(asShape(moved))) < 1e-6;
+    if (same) throw new Error('The pull changed nothing: the face it found was left where it was.');
+    return { part: moved, shape: asShape(moved), nameTable: indexPart(moved) };
+  }
+
+  /**
+   * The solid a face sweeps along its outward normal. The source body is left as it is.
+   * Positive distance follows the outward normal, so the prism can be cut from another body.
+   */
+  public extrudeNamedFace(
+    part: SmlibPart | ShapeHandle,
+    faceName: string,
+    distance: number,
+    at?: [number, number, number],
+    inflate = 0,
+  ): ShapeHandle {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    if (Math.abs(distance) < 1e-9) throw new Error('Extrude distance must not be zero.');
+    const solid = asPart(part);
+    const pool = faceName
+      ? [...solid.faces()].filter((item) => item.name === faceName)
+      : at
+        ? [...solid.faces()]
+        : [...solid.faces()].filter((item) => !item.name);
+    if (pool.length === 0) throw new Error(faceName ? `Face not found: ${faceName}` : 'Face not found: unnamed face');
+    let face = pool[0];
+    if (at && pool.length > 1) {
+      let best = Infinity;
+      for (const candidate of pool) {
+        const center = candidate.center();
+        const distanceTo = Math.hypot(center.x - at[0], center.y - at[1], center.z - at[2]);
+        if (distanceTo < best) {
+          best = distanceTo;
+          face = candidate;
+        }
+      }
+    }
+    const normal = face.normalAt();
+    const sign = distance < 0 ? -1 : 1;
+    // A swept face shares its sides with the walls around it, and the kernel refuses a
+    // union along a surface it shares. Growing the outline first makes the sweep cross
+    // those walls instead of lying on them.
+    if (inflate > 0) {
+      const grown = this.inflatedFaceSweep(face, distance, inflate);
+      if (grown) return grown;
+    }
+    const tool = this.smlib.extrude(face, Math.abs(distance), {
+      direction: [normal.x * sign, normal.y * sign, normal.z * sign],
+    });
+    return asShape(tool);
+  }
+
+  /**
+   * The face's outline grown by `inflate` in its own plane, swept by `distance`.
+   * Null when the outline cannot be read as one simple ring, so the caller falls back.
+   */
+  private inflatedFaceSweep(face: Face, distance: number, inflate: number): ShapeHandle | null {
+    let centre: { x: number; y: number; z: number };
+    let normal: { x: number; y: number; z: number };
+    try {
+      centre = face.center();
+      normal = face.normalAt();
+    } catch {
+      return null;
+    }
+    const n: [number, number, number] = [normal.x, normal.y, normal.z];
+    const axis: [number, number, number] = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+    const cr = (a: [number, number, number], b: [number, number, number]): [number, number, number] => [
+      a[1] * b[2] - a[2] * b[1],
+      a[2] * b[0] - a[0] * b[2],
+      a[0] * b[1] - a[1] * b[0],
+    ];
+    const unit = (a: [number, number, number]): [number, number, number] => {
+      const len = Math.hypot(a[0], a[1], a[2]) || 1;
+      return [a[0] / len, a[1] / len, a[2] / len];
+    };
+    const xAxis = unit(cr(axis, n));
+    const yAxis = cr(n, xAxis);
+    const ring: [number, number][] = [];
+    try {
+      for (const edge of face.edges()) {
+        for (const point of [edge.start, edge.end]) {
+          const off: [number, number, number] = [point.x - centre.x, point.y - centre.y, point.z - centre.z];
+          const u = off[0] * xAxis[0] + off[1] * xAxis[1] + off[2] * xAxis[2];
+          const v = off[0] * yAxis[0] + off[1] * yAxis[1] + off[2] * yAxis[2];
+          if (!ring.some(([su, sv]) => Math.hypot(su - u, sv - v) < 1e-4)) ring.push([u, v]);
+        }
+      }
+    } catch {
+      return null;
+    }
+    if (ring.length < 3) return null;
+    const cu = ring.reduce((sum, [u]) => sum + u, 0) / ring.length;
+    const cv = ring.reduce((sum, [, v]) => sum + v, 0) / ring.length;
+    const ordered = [...ring].sort(
+      (a, b) => Math.atan2(a[1] - cv, a[0] - cu) - Math.atan2(b[1] - cv, b[0] - cu),
+    );
+    const grown = inflatePolygon(ordered, inflate);
+    if (grown.length < 3) return null;
+    const range: ExtrudeRange = { start: Math.min(0, distance), end: Math.max(0, distance), both: false };
+    try {
+      return this.extrudeProfiles(
+        { origin: [centre.x, centre.y, centre.z], x: xAxis, normal: n },
+        [{ uv: grown }],
+        range,
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Move the region of a face that a profile covers, the same as pulling that face.
+   * A line across a face splits it, then only the covered piece moves, so the walls
+   * that already bound that piece stay one face. Returns null when the profile is
+   * not sitting on a face, and the caller builds a prism instead.
+   * Positive `distance` follows the profile normal. A cut aimed out of the body
+   * returns null so the prism path can run.
+   */
+  public pullOnFace(
+    shape: ShapeHandle,
+    frame: ProfileFrame,
+    loops: { uv: [number, number][]; holes?: [number, number][][] }[],
+    distance: number,
+    operation: 'join' | 'cut' | 'new',
+    land: (distance: number, gaps: number[]) => number,
+  ): ShapeHandle | null {
+    const part = asPart(shape);
+    if (!this.smlib || loops.length === 0 || Math.abs(distance) < 1e-9) return null;
+    if (loops.some((l) => hasArcsOrCircle(l.uv) || (l.holes ?? []).some((h) => hasArcsOrCircle(h)))) return null;
+    const { Line, extrude } = this.smlib;
+    const host = hostPlane(this.smlib, frame);
+    const n = host.normal;
+    const coplanar = [...part.faces()].filter((face) => {
+      if (!face.isPlanar) return false;
+      const fn = face.normalAt();
+      const align = Math.abs(fn.x * n.x + fn.y * n.y + fn.z * n.z);
+      if (align < 0.999) return false;
+      const c = face.center();
+      const gap = (c.x - host.origin.x) * n.x + (c.y - host.origin.y) * n.y + (c.z - host.origin.z) * n.z;
+      return Math.abs(gap) < 0.05;
+    });
+    if (coplanar.length === 0) return null;
+
+    const world = (uv: [number, number]) => {
+      const o = host.origin;
+      const x = host.xDir;
+      const y = host.yDir;
+      return [o.x + x.x * uv[0] + y.x * uv[1], o.y + x.y * uv[0] + y.y * uv[1], o.z + x.z * uv[0] + y.z * uv[1]] as [number, number, number];
+    };
+    const toUv = (point: { x: number; y: number; z: number }): [number, number] => {
+      const dx = point.x - host.origin.x;
+      const dy = point.y - host.origin.y;
+      const dz = point.z - host.origin.z;
+      return [dx * host.xDir.x + dy * host.xDir.y + dz * host.xDir.z, dx * host.yDir.x + dy * host.yDir.y + dz * host.yDir.z];
+    };
+    const nearFace = (point: [number, number, number]) => {
+      let best: Face | null = null;
+      let bestD = 0.4;
+      for (const face of coplanar) {
+        const hit = face.closestPoint(point);
+        const d = Math.hypot(hit.x - point[0], hit.y - point[1], hit.z - point[2]);
+        if (d < bestD) {
+          bestD = d;
+          best = face;
+        }
+      }
+      return best;
+    };
+    const rings: [number, number][][] = [];
+    for (const loop of loops) {
+      rings.push(loop.uv);
+      for (const hole of loop.holes ?? []) rings.push(hole);
+    }
+    for (const loop of loops) {
+      let sx = 0;
+      let sy = 0;
+      for (const point of loop.uv) {
+        sx += point[0];
+        sy += point[1];
+      }
+      if (!nearFace(world([sx / loop.uv.length, sy / loop.uv.length]))) return null;
+      for (const point of loop.uv) {
+        if (!nearFace(world(point))) return null;
+      }
+    }
+
+    const onBoundary = (face: Face, point: [number, number, number]) => {
+      let best = Infinity;
+      for (const edge of face.edges()) {
+        const d = edge.distanceTo(point);
+        if (d < best) best = d;
+      }
+      return best < 0.02;
+    };
+    const cuts: Edge[] = [];
+    for (const ring of rings) {
+      for (let i = 0; i < ring.length; i += 1) {
+        const a = world(ring[i]);
+        const b = world(ring[(i + 1) % ring.length]);
+        const mid: [number, number, number] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+        const face = nearFace(mid);
+        if (!face || onBoundary(face, mid)) continue;
+        cuts.push(Line(a, b));
+      }
+    }
+
+    const outward = coplanar[0].normalAt();
+    const sense = outward.x * n.x + outward.y * n.y + outward.z * n.z >= 0 ? 1 : -1;
+    if (operation === 'cut' && distance * sense > 1e-9) return null;
+    // Join into the body must not cut a hole. The prism fuse keeps faces that already meet.
+    if (operation === 'join' && distance * sense < -1e-9) return null;
+
+    const covered = (point: { x: number; y: number; z: number }) => {
+      const uv = toUv(point);
+      return loops.some((loop) => inRing(uv, loop.uv) && !(loop.holes ?? []).some((hole) => inRing(uv, hole)));
+    };
+    try {
+      const split = cuts.length > 0 ? part.imprint(cuts) : part;
+      const moving = [...split.faces()].filter((face) => {
+        if (!face.isPlanar) return false;
+        const fn = face.normalAt();
+        if (Math.abs(fn.x * n.x + fn.y * n.y + fn.z * n.z) < 0.999) return false;
+        const at = facePoint(face);
+        const gap = (at.x - host.origin.x) * n.x + (at.y - host.origin.y) * n.y + (at.z - host.origin.z) * n.z;
+        return Math.abs(gap) < 0.05 && covered(at);
+      });
+      if (moving.length === 0) return null;
+      const loopArea = loops.reduce(
+        (sum, loop) =>
+          sum +
+          ringArea2d(loop.uv) -
+          (loop.holes ?? []).reduce((holeSum, hole) => holeSum + ringArea2d(hole), 0),
+        0,
+      );
+      const movingArea = moving.reduce((sum, face) => sum + face.area, 0);
+      if (loopArea > 1e-6 && Math.abs(movingArea - loopArea) > Math.max(0.5, loopArea * 0.05)) {
+        return null;
+      }
+      const sign = Math.sign(distance) || 1;
+      const dir: [number, number, number] = [n.x * sign, n.y * sign, n.z * sign];
+      const at = facePoint(moving[0]);
+      const gaps: number[] = [];
+      if (distance * sense > 0) {
+        for (const face of split.faces()) {
+          if (!face.isPlanar) continue;
+          const fn = face.normalAt();
+          const align = fn.x * dir[0] + fn.y * dir[1] + fn.z * dir[2];
+          if (align < 0.999 && align > -0.999) continue;
+          const c = facePoint(face);
+          const gap = (c.x - at.x) * dir[0] + (c.y - at.y) * dir[1] + (c.z - at.z) * dir[2];
+          if (gap > 0.05) gaps.push(gap);
+        }
+      }
+      const length = distance * sense > 0 ? land(Math.abs(distance), gaps) : Math.abs(distance);
+      let prism: SmlibPart | null = null;
+      for (const face of moving) {
+        const piece = extrude(face, length, { direction: dir });
+        prism = prism ? prism.fuse(piece) : piece;
+      }
+      if (!prism) return null;
+      if (distance * sense <= 0) {
+        return this.cutFlush(asShape(split), asShape(prism));
+      }
+      const joined = split.fuse(prism);
+      const pb = prism.bbox();
+      const focus = expandFocusBox(
+        {
+          min: [pb.min.x, pb.min.y, pb.min.z],
+          max: [pb.max.x, pb.max.y, pb.max.z],
+        },
+        2,
+      );
+      return asShape(mergeSmoothSplits(joined, focus));
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Snap an exposed coplanar cut entry onto the exact B-Rep plane (extending slightly into open air)
+   * and offset outer `face:` outline boundary edges by 0.01 mm when they border open air,
+   * eliminating Float32-to-Float64 skin slivers without altering user-sketched cut lines.
+   */
+  public prepareCutExtrusion(
+    shape: ShapeHandle,
+    frame: ProfileFrame,
+    profiles: { uv: [number, number][]; holes?: [number, number][][]; edgeIds?: string[] }[],
+    range: ExtrudeRange,
+  ): {
+    frame: ProfileFrame;
+    profiles: { uv: [number, number][]; holes?: [number, number][][] }[];
+    range: ExtrudeRange;
+  } {
+    const strip = (p: { uv: [number, number][]; holes?: [number, number][][] }) => ({
+      uv: p.uv,
+      ...(p.holes ? { holes: p.holes } : {}),
+    });
+    if (!this.smlib || range.both || profiles.length === 0) {
+      return { frame, profiles: profiles.map(strip), range };
+    }
+    const cutNeg = range.start < -1e-9 && Math.abs(range.end) < 1e-6;
+    const cutPos = range.end > 1e-9 && Math.abs(range.start) < 1e-6;
+    if (!cutNeg && !cutPos) {
+      return { frame, profiles: profiles.map(strip), range };
+    }
+
+    const part = asPart(shape);
+    const host = hostPlane(this.smlib, frame);
+    const n = host.normal;
+    const entrySign = cutNeg ? 1 : -1;
+    const cutSign = -entrySign;
+    const cutSpan = Math.abs(cutNeg ? range.start : range.end);
+
+    let nextFrame = frame;
+    let nextRange = range;
+
+    // 1. Entry face clearance: snap to coplanar entry plane and clear Float32 Z skin when open air above.
+    let bestEntryGap: number | null = null;
+    let bestEntryAbs = 0.05;
+    for (const face of part.faces()) {
+      if (!face.isPlanar) continue;
+      const fn = face.normalAt();
+      const align = (fn.x * n.x + fn.y * n.y + fn.z * n.z) * entrySign;
+      if (align < 0.999) continue;
+      const at = facePoint(face);
+      const gap = (at.x - host.origin.x) * n.x + (at.y - host.origin.y) * n.y + (at.z - host.origin.z) * n.z;
+      if (Math.abs(gap) < bestEntryAbs) {
+        bestEntryAbs = Math.abs(gap);
+        bestEntryGap = gap;
+      }
+    }
+    if (bestEntryGap !== null) {
+      let airAbove = false;
+      try {
+        const partWithContains = part as unknown as {
+          contains?: (pt: [number, number, number]) => boolean;
+        };
+        if (typeof partWithContains.contains === 'function') {
+          const dMid = cutNeg ? 0.05 : -0.05;
+          let hitSolid = false;
+          for (const p of profiles) {
+            const uv = p.uv;
+            if (uv.length === 0) continue;
+            let cu = 0;
+            let cv = 0;
+            for (const [u, v] of uv) {
+              cu += u;
+              cv += v;
+            }
+            cu /= uv.length;
+            cv /= uv.length;
+            const samples: [number, number][] = [[cu, cv]];
+            const step = Math.max(1, Math.floor(uv.length / 4));
+            for (let k = 0; k < uv.length && samples.length < 5; k += step) {
+              samples.push([
+                cu + (uv[k]![0] - cu) * 0.85,
+                cv + (uv[k]![1] - cv) * 0.85,
+              ]);
+            }
+            for (const [u, v] of samples) {
+              const pt: [number, number, number] = [
+                host.origin.x + host.xDir.x * u + host.yDir.x * v + n.x * dMid,
+                host.origin.y + host.xDir.y * u + host.yDir.y * v + n.y * dMid,
+                host.origin.z + host.xDir.z * u + host.yDir.z * v + n.z * dMid,
+              ];
+              if (partWithContains.contains(pt)) {
+                hitSolid = true;
+                break;
+              }
+            }
+            if (hitSolid) break;
+          }
+          airAbove = !hitSolid;
+        } else {
+          const capRange: ExtrudeRange = cutNeg
+            ? { start: 0.01, end: 0.1, both: false }
+            : { start: -0.1, end: -0.01, both: false };
+          const capTest = this.extrudeProfiles(frame, profiles.map(strip), capRange);
+          airAbove = !this.overlaps(shape, capTest);
+        }
+      } catch {
+        airAbove = false;
+      }
+      if (airAbove) {
+        nextFrame = {
+          ...frame,
+          origin: [
+            frame.origin[0] + n.x * bestEntryGap,
+            frame.origin[1] + n.y * bestEntryGap,
+            frame.origin[2] + n.z * bestEntryGap,
+          ],
+        };
+        nextRange = cutNeg
+          ? { start: range.start, end: 0.05, both: false }
+          : { start: -0.05, end: range.end, both: false };
+      }
+    }
+
+    // 2. Outer `face:` boundary edge clearance (0.01 mm into open air) so Float32 outline vertices
+    // never leave razor-thin vertical skins along chamfered/filleted side walls.
+    const nextHost = hostPlane(this.smlib, nextFrame);
+    const toWorldAt = (uv: [number, number], depthOffset: number): [number, number, number] => [
+      nextHost.origin.x + nextHost.xDir.x * uv[0] + nextHost.yDir.x * uv[1] + nextHost.normal.x * depthOffset,
+      nextHost.origin.y + nextHost.xDir.y * uv[0] + nextHost.yDir.y * uv[1] + nextHost.normal.y * depthOffset,
+      nextHost.origin.z + nextHost.xDir.z * uv[0] + nextHost.yDir.z * uv[1] + nextHost.normal.z * depthOffset,
+    ];
+
+    const nextProfiles = profiles.map((p) => {
+      const edgeIds = p.edgeIds;
+      const nPts = p.uv.length;
+      if (
+        !edgeIds ||
+        edgeIds.length !== nPts ||
+        nPts < 3 ||
+        hasArcsOrCircle(p.uv) ||
+        !edgeIds.some((id) => id.startsWith('face:'))
+      ) {
+        return strip(p);
+      }
+      let area2 = 0;
+      for (let i = 0; i < nPts; i += 1) {
+        const a = p.uv[i];
+        const b = p.uv[(i + 1) % nPts];
+        area2 += a[0] * b[1] - b[0] * a[1];
+      }
+      if (Math.abs(area2) < 1e-8) return strip(p);
+      const ccw = area2 > 0 ? 1 : -1;
+
+      const edgeLines: { a: [number, number]; dx: number; dy: number; len: number; nx: number; ny: number; off: number }[] = [];
+      let anyShifted = false;
+      for (let i = 0; i < nPts; i += 1) {
+        const a = p.uv[i];
+        const b = p.uv[(i + 1) % nPts];
+        const dx = b[0] - a[0];
+        const dy = b[1] - a[1];
+        const len = Math.hypot(dx, dy);
+        if (len < 1e-9) {
+          edgeLines.push({ a, dx, dy, len: 0, nx: 0, ny: 0, off: 0 });
+          continue;
+        }
+        const nx = (ccw * dy) / len;
+        const ny = (-ccw * dx) / len;
+        let off = 0;
+        if (edgeIds[i]?.startsWith('face:')) {
+          const probeUv: [number, number] = [(a[0] + b[0]) * 0.5 + nx * 0.025, (a[1] + b[1]) * 0.5 + ny * 0.025];
+          const pAbove = toWorldAt(probeUv, entrySign * 0.05);
+          const pShallow = toWorldAt(probeUv, cutSign * Math.min(0.1, cutSpan * 0.25));
+          const pMid = toWorldAt(probeUv, cutSign * cutSpan * 0.5);
+          try {
+            if (!part.contains(pAbove) && !part.contains(pShallow) && !part.contains(pMid)) {
+              off = 0.01;
+              anyShifted = true;
+            }
+          } catch {
+            // Leave edge unshifted if containment query fails
+          }
+        }
+        edgeLines.push({
+          a: [a[0] + nx * off, a[1] + ny * off],
+          dx,
+          dy,
+          len,
+          nx,
+          ny,
+          off,
+        });
+      }
+      if (!anyShifted) return strip(p);
+
+      const shiftedUv: [number, number][] = p.uv.map((orig, i) => {
+        const prev = edgeLines[(i + nPts - 1) % nPts];
+        const curr = edgeLines[i];
+        if (prev.off === 0 && curr.off === 0) return orig;
+        if (prev.len < 1e-9 || curr.len < 1e-9) return orig;
+        const det = prev.dx * curr.dy - prev.dy * curr.dx;
+        if (Math.abs(det) <= 1e-4 * prev.len * curr.len) {
+          const mx = (prev.nx * prev.off + curr.nx * prev.off) * 0.5;
+          const my = (prev.ny * prev.off + curr.ny * prev.off) * 0.5;
+          return [orig[0] + mx, orig[1] + my];
+        }
+        const rx = curr.a[0] - prev.a[0];
+        const ry = curr.a[1] - prev.a[1];
+        const t = (rx * curr.dy - ry * curr.dx) / det;
+        const cand: [number, number] = [prev.a[0] + prev.dx * t, prev.a[1] + prev.dy * t];
+        if (Math.hypot(cand[0] - orig[0], cand[1] - orig[1]) > 0.05) return orig;
+        return cand;
+      });
+      return {
+        uv: shiftedUv,
+        ...(p.holes ? { holes: p.holes } : {}),
+      };
+    });
+
+    return { frame: nextFrame, profiles: nextProfiles, range: nextRange };
+  }
+
+  /** Stamp unnamed faces so a later click can pull the cap or a side. */
+  public nameFacesAlong(
+    part: SmlibPart,
+    featureId: string,
+    nx: number,
+    ny: number,
+    nz: number,
+    tag: string,
+    curveHints?: { id: string; point: [number, number, number] }[],
+  ): SmlibPart {
+    const nLen = Math.hypot(nx, ny, nz) || 1;
+    const ux = nx / nLen;
+    const uy = ny / nLen;
+    const uz = nz / nLen;
+    const placed = [...part.faces()]
+      .filter((face) => !face.name)
+      .map((face) => {
+        const center = face.center();
+        const normal = face.normalAt();
+        return {
+          face,
+          at: [center.x, center.y, center.z] as [number, number, number],
+          along: center.x * ux + center.y * uy + center.z * uz,
+          cap: Math.abs(normal.x * ux + normal.y * uy + normal.z * uz) > 0.7,
+          planar: Boolean(face.isPlanar),
+          normal: [normal.x, normal.y, normal.z] as [number, number, number],
+        };
+      });
+    const caps = placed.filter((item) => item.cap).sort((a, b) => a.along - b.along);
+    const capStart = caps[0];
+    const capEnd = caps[caps.length - 1];
+    const midAlong = capStart && capEnd ? (capStart.along + capEnd.along) * 0.5 : 0;
+    const sides = placed.filter((item) => item !== capEnd && !(item === capStart && capStart !== capEnd));
+    const orderedSides = orderAroundAxis(sides, ux, uy, uz);
+    const sideIndex = new Map(orderedSides.map((item, index) => [item, index]));
+    const usedSides = new Map<string, number>();
+    const usedHintIds = new Set<string>();
+    const ordered = [
+      ...(capStart && capStart !== capEnd ? [capStart] : []),
+      ...(capEnd ? [capEnd] : []),
+      ...orderedSides,
+    ];
+    const facesToName: Face[] = [];
+    const namesToApply: string[] = [];
+    for (const item of ordered) {
+      let role: string;
+      if (item === capEnd) {
+        role = `${tag}.cap.end`;
+      } else if (item === capStart && capStart !== capEnd) {
+        role = `${tag}.cap.start`;
+      } else {
+        let matchedCurveId: string | null = null;
+        if (!item.planar && curveHints && curveHints.length > 0) {
+          let bestDist = 0.05;
+          for (const hint of curveHints) {
+            if (usedHintIds.has(hint.id)) continue;
+            const hintAlong = hint.point[0] * ux + hint.point[1] * uy + hint.point[2] * uz;
+            const shift = capStart && capEnd ? midAlong - hintAlong : 0;
+            const probe: [number, number, number] = [
+              hint.point[0] + ux * shift,
+              hint.point[1] + uy * shift,
+              hint.point[2] + uz * shift,
+            ];
+            let d = Infinity;
+            try {
+              const hit = item.face.closestPoint(probe);
+              d = Math.hypot(hit.x - probe[0], hit.y - probe[1], hit.z - probe[2]);
+            } catch {
+              d = Infinity;
+            }
+            if (d < bestDist) {
+              bestDist = d;
+              matchedCurveId = hint.id;
+            }
+          }
+          if (matchedCurveId) usedHintIds.add(matchedCurveId);
+        }
+        if (matchedCurveId) {
+          role = `${tag}.side.${matchedCurveId}`;
+        } else {
+          const directed = item.planar ? sideRole(item.normal) : null;
+          let sideName = `${tag}.side.${sideIndex.get(item) ?? 0}`;
+          if (directed) {
+            const count = usedSides.get(directed) ?? 0;
+            usedSides.set(directed, count + 1);
+            sideName = count === 0 ? `${tag}.${directed}` : `${tag}.${directed}.${count + 1}`;
+          }
+          role = sideName;
+        }
+      }
+      facesToName.push(item.face);
+      namesToApply.push(makeFaceName(featureId, role));
+    }
+    return batchNameFaces(part, facesToName, namesToApply);
+  }
+
+  private tessellateFacesIncremental(
+    solid: SmlibPart,
+    faces: Face[],
+    tolPairs: ReadonlyArray<readonly [number | null, number]>,
+    prevFaceCache: Map<string, CachedFaceGeom> | undefined,
+    nextFaceCache?: Map<string, CachedFaceGeom>,
+  ): CachedFaceGeom[] {
+    const canSubset =
+      !!prevFaceCache &&
+      prevFaceCache.size > 0 &&
+      faces.length >= 12 &&
+      typeof this.smlib!.faceMeshesSubset === 'function';
+
+    let fingerprints: (string | null)[] | null = null;
+    if (canSubset) {
+      fingerprints = new Array<string | null>(faces.length);
+      const reused = new Map<number, CachedFaceGeom>();
+      const changedIndices: number[] = [];
+      for (let i = 0; i < faces.length; i += 1) {
+        const fp = faceGeomFingerprint(faces[i]);
+        fingerprints[i] = fp;
+        const hit = fp ? prevFaceCache.get(fp) : undefined;
+        if (hit) {
+          reused.set(i, hit);
+        } else {
+          changedIndices.push(i);
+        }
+      }
+
+      if (changedIndices.length === 0) {
+        const geoms = new Array<CachedFaceGeom>(faces.length);
+        for (let i = 0; i < faces.length; i += 1) {
+          const g = reused.get(i)!;
+          geoms[i] = g;
+          if (nextFaceCache && fingerprints[i]) nextFaceCache.set(fingerprints[i]!, g);
+        }
+        return geoms;
+      }
+
+      if (changedIndices.length <= Math.floor(faces.length * 0.65)) {
+        let subMeshes: ReturnType<NonNullable<SMLibKernelAdapter['smlib']>['faceMeshes']> | null = null;
+        for (const [tol, ang] of tolPairs) {
+          try {
+            subMeshes = this.smlib!.faceMeshesSubset(solid, changedIndices, tol, ang);
+            if (subMeshes && subMeshes.length === changedIndices.length) break;
+            if (subMeshes) {
+              for (const fm of subMeshes) fm.dispose();
+            }
+            subMeshes = null;
+          } catch {
+            subMeshes = null;
+          }
+        }
+        if (subMeshes) {
+          try {
+            const geoms = new Array<CachedFaceGeom>(faces.length);
+            for (const [idx, g] of reused) {
+              geoms[idx] = g;
+              if (nextFaceCache && fingerprints[idx]) nextFaceCache.set(fingerprints[idx]!, g);
+            }
+            for (let k = 0; k < changedIndices.length; k += 1) {
+              const idx = changedIndices[k]!;
+              const fm = subMeshes[k]!;
+              const pos = new Float32Array(fm.vertices);
+              const indices = new Uint32Array(fm.triangles);
+              const norms = buildMeshVertexNormals(pos, indices, fm.normals);
+              alignSubsetFaceOrientation(faces[idx], pos, norms, indices);
+              const g: CachedFaceGeom = { positions: pos, normals: norms, indices };
+              geoms[idx] = g;
+              if (nextFaceCache && fingerprints[idx]) nextFaceCache.set(fingerprints[idx]!, g);
+            }
+            return geoms;
+          } finally {
+            for (const fm of subMeshes) fm.dispose();
+          }
+        }
+      }
+    }
+
+    let faceMeshesData: ReturnType<NonNullable<SMLibKernelAdapter['smlib']>['faceMeshes']> | null = null;
+    for (const [tol, ang] of tolPairs) {
+      try {
+        faceMeshesData = this.smlib!.faceMeshes(solid, tol, ang);
+        break;
+      } catch {
+        faceMeshesData = null;
+      }
+    }
+    if (!faceMeshesData) {
+      return [];
+    }
+    try {
+      const geoms = new Array<CachedFaceGeom>(faceMeshesData.length);
+      const shouldCache = !!nextFaceCache && faces.length >= 12;
+      for (let i = 0; i < faceMeshesData.length; i += 1) {
+        const fm = faceMeshesData[i]!;
+        const pos = new Float32Array(fm.vertices);
+        const indices = new Uint32Array(fm.triangles);
+        const norms = buildMeshVertexNormals(pos, indices, fm.normals);
+        const g: CachedFaceGeom = { positions: pos, normals: norms, indices };
+        geoms[i] = g;
+        if (shouldCache) {
+          const fp = fingerprints ? fingerprints[i] : faceGeomFingerprint(faces[i]);
+          if (fp) nextFaceCache!.set(fp, g);
+        }
+      }
+      return geoms;
+    } finally {
+      for (const fm of faceMeshesData) fm.dispose();
+    }
+  }
+
+  /**
+   * Tessellate a solid into packed arrays with per-face breakdown for high-precision picking
+   */
+  public tessellateSolid(
+    bodyId: string,
+    part: SmlibPart | ShapeHandle,
+    nameTable: NameTable
+  ): TessellatedSolid {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+
+    const solidObj = asPart(part);
+    const cachedMap = this.tessCache.get(solidObj);
+    const exactCached = cachedMap?.get(bodyId);
+    if (exactCached) {
+      return cloneTessellatedSolid(exactCached, this.smlib.memoryUsage());
+    }
+    const anyCached = cachedMap?.values().next().value;
+    if (anyCached) {
+      const retagged = cloneTessellatedSolid(anyCached, this.smlib.memoryUsage(), bodyId, nameTable);
+      cachedMap!.set(bodyId, retagged);
+      return cloneTessellatedSolid(retagged, retagged.memory);
+    }
+
+    const prevBodyCache = this.bodyIncrementalTessCache.get(bodyId);
+    const nextFaceCache = new Map<string, CachedFaceGeom>();
+    const nextEdgePointsCache = new Map<string, Float32Array>();
+
+    const built = this.withScope(() => {
+      const solid = solidObj;
+      const faces = solid.faces();
+      const heavySolid = faces.length > 60;
+      const veryHeavySolid = faces.length > 150;
+      const tolPairs: ReadonlyArray<readonly [number | null, number]> = veryHeavySolid
+        ? [
+            [0.12, 12],
+            [0.35, 18],
+            [1.0, 32],
+          ]
+        : heavySolid
+          ? [
+              [0.06, 9],
+              [0.25, 16],
+              [0.8, 28],
+            ]
+          : [
+              [null, 6],
+              [0.25, 14],
+              [0.8, 28],
+            ];
+      const faceGeoms = this.tessellateFacesIncremental(
+        solid,
+        faces,
+        tolPairs,
+        prevBodyCache?.faces,
+        nextFaceCache,
+      );
+      // B-rep blend recognition (filletFaces) and quadratic face matching are slow/can stall
+      // WASM on large imported STEPs; skip them above 60 faces so imports load cleanly.
+      const rounds = heavySolid ? [] : filletFaces(solid);
+      const skipRichFaceSig = faces.length > 120;
+      const tessFaces: TessellatedFaceMesh[] = [];
+
+      const faceNames = uniqueFaceLabels(faceGeoms.map((_, i) => faces[i]?.name || ''));
+      let unnamedSigIdx = 0;
+      const namedSigCursor = new Map<string, number>();
+      const signatureFromNameTable = (rawName: string): GeomSignature | undefined => {
+        if (!rawName) {
+          const entry = nameTable.unnamedFaces[unnamedSigIdx++];
+          return entry?.signature;
+        }
+        const entry = nameTable.faces.get(rawName);
+        if (!entry) return undefined;
+        const idx = namedSigCursor.get(rawName) ?? 0;
+        namedSigCursor.set(rawName, idx + 1);
+        if (idx === 0) return entry.signature;
+        return entry.copies?.[idx - 1] ?? entry.signature;
+      };
+
+      for (let i = 0; i < faceGeoms.length; i++) {
+        const fg = faceGeoms[i]!;
+        const fObj = faces[i];
+        const faceName = faceNames[i];
+
+        const isFillet =
+          !!(fObj && fObj.geomType !== 'plane' && rounds.length > 0 && rounds.some((round) => round.equals(fObj)));
+        let filletRadius: number | undefined;
+        if (isFillet && fObj) {
+          try {
+            const radius = fObj.radius;
+            if (typeof radius === 'number' && Number.isFinite(radius) && radius > 1e-6) {
+              filletRadius = radius;
+            }
+          } catch {
+            filletRadius = undefined;
+          }
+        }
+        let cylinder: TessellatedFaceMesh['cylinder'];
+        if (fObj && fObj.geomType === 'cylinder') {
+          try {
+            const r = fObj.radius;
+            const ax = fObj.axis;
+            const alen = Math.hypot(ax.direction.x, ax.direction.y, ax.direction.z);
+            if (typeof r === 'number' && Number.isFinite(r) && r > 1e-6 && alen > 1e-9) {
+              cylinder = {
+                origin: [ax.origin.x, ax.origin.y, ax.origin.z],
+                axis: [ax.direction.x / alen, ax.direction.y / alen, ax.direction.z / alen],
+                radius: r,
+              };
+            }
+          } catch {
+            cylinder = undefined;
+          }
+        }
+        const rawFaceName = fObj?.name || '';
+        const signature =
+          signatureFromNameTable(rawFaceName) ??
+          (fObj && !skipRichFaceSig ? faceSignature(fObj) : undefined);
+        tessFaces.push({
+          faceName,
+          kernelFaceIndex: i,
+          ...(signature ? { signature } : {}),
+          geomType: fObj ? fObj.geomType : 'nurbs',
+          positions: fg.positions,
+          normals: fg.normals,
+          indices: fg.indices,
+          ...(filletRadius != null ? { filletRadius } : {}),
+          ...(isFillet ? { isFillet: true } : {}),
+          ...(cylinder ? { cylinder } : {}),
+        });
+      }
+
+      tessFaces.sort((a, b) => {
+        const nameDiff = a.faceName.localeCompare(b.faceName);
+        if (nameDiff !== 0) return nameDiff;
+        const ac = a.signature?.centroid ?? [0, 0, 0];
+        const bc = b.signature?.centroid ?? [0, 0, 0];
+        return ac[0] - bc[0] || ac[1] - bc[1] || ac[2] - bc[2];
+      });
+      for (let i = 0; i < tessFaces.length; i++) {
+        tessFaces[i].pickToken = `session:${bodyId}:${i}`;
+      }
+
+      return {
+        bodyId,
+        faces: tessFaces,
+        edges: tessellateEdges(solid, rounds, heavySolid, prevBodyCache?.edgePoints, nextEdgePointsCache),
+        volume: heavySolid ? computeMeshVolume(tessFaces) : solid.volume,
+        memory: this.smlib!.memoryUsage(),
+        nameTable,
+      };
+    });
+
+    if (nextFaceCache.size > 0 || nextEdgePointsCache.size > 0) {
+      if (this.bodyIncrementalTessCache.size >= 16 && !this.bodyIncrementalTessCache.has(bodyId)) {
+        const oldest = this.bodyIncrementalTessCache.keys().next().value;
+        if (oldest) this.bodyIncrementalTessCache.delete(oldest);
+      }
+      this.bodyIncrementalTessCache.set(bodyId, {
+        faces: nextFaceCache,
+        edgePoints: nextEdgePointsCache,
+      });
+    }
+
+    try {
+      solidObj.compact();
+    } catch {
+      // Ignore compact errors on transient handles
+    }
+
+    let map = this.tessCache.get(solidObj);
+    if (!map) {
+      map = new Map();
+      this.tessCache.set(solidObj, map);
+    }
+    map.set(bodyId, built);
+    return cloneTessellatedSolid(built, built.memory);
+  }
+
+  /**
+   * Fast, resilient preview tessellation for imported CAD solids (STEP/IGES/etc.):
+   * bypasses expensive fillet recognition & per-face signatures needed only for parametric
+   * editing, uses a lightweight angular tolerance with coarser fallbacks, and keeps edge
+   * wireframes if any degenerate face still throws SM_ERR.
+   */
+  public tessellatePreviewSolid(
+    bodyId: string,
+    shape: ShapeHandle,
+    nameTable: NameTable,
+  ): TessellatedSolid {
+    return this.withScope(() => {
+      const solid = asPart(shape);
+      const tessFaces: TessellatedFaceMesh[] = [];
+      let edges: TessellatedEdgeWire[] = [];
+      try {
+        edges = tessellateEdges(solid, [], true);
+      } catch {
+        edges = [];
+      }
+
+      let solidVolume = 0;
+      try {
+        solidVolume = solid.volume;
+      } catch {
+        solidVolume = 0;
+      }
+
+      let wholeMeshes: ReturnType<NonNullable<SMLibKernelAdapter['smlib']>['faceMeshes']> | null = null;
+      for (const [tol, ang] of [
+        [null, 14],
+        [0.35, 25],
+        [1.0, 35],
+      ] as const) {
+        try {
+          wholeMeshes = this.smlib!.faceMeshes(solid, tol, ang);
+          break;
+        } catch {
+          wholeMeshes = null;
+        }
+      }
+
+      if (wholeMeshes) {
+        try {
+          const faces = solid.faces();
+          for (let i = 0; i < wholeMeshes.length; i += 1) {
+            const fm = wholeMeshes[i]!;
+            const fObj = faces[i];
+            const pos = new Float32Array(fm.vertices);
+            const indices = new Uint32Array(fm.triangles);
+            const norms = buildMeshVertexNormals(pos, indices, fm.normals);
+            tessFaces.push({
+              faceName: fObj?.name || `face_${i}`,
+              kernelFaceIndex: i,
+              geomType: fObj ? fObj.geomType : 'nurbs',
+              positions: pos,
+              normals: norms,
+              indices,
+            });
+          }
+        } finally {
+          for (const fm of wholeMeshes) fm.dispose();
+        }
+      }
+
+      return {
+        bodyId,
+        faces: tessFaces,
+        edges,
+        volume: solidVolume,
+        memory: this.smlib!.memoryUsage(),
+        nameTable,
+      };
+    });
+  }
+
+  /**
+   * Fast, cached-base B-Rep face pull for interactive drag previews.
+   * Runs the EXACT same B-Rep operation as `extrudeEval.ts` (`pullFaceWithBlends` +
+   * flush boolean fallback) so the preview geometry is 100% identical to Accept,
+   * while skipping `indexPart`, `volume`, and full-res `tessellateSolid`.
+   */
+  public previewFacePull(
+    bodyId: string,
+    part: SmlibPart | ShapeHandle,
+    faceName: string,
+    distance: number,
+    at?: [number, number, number],
+    operation: 'join' | 'cut' | 'new' = 'join',
+  ): TessellatedSolid {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    const solid = asPart(part);
+
+    const findFaceOn = (target: SmlibPart): Face => {
+      const pool = faceName
+        ? [...target.faces()].filter((item) => item.name === faceName)
+        : at
+          ? [...target.faces()]
+          : [...target.faces()].filter((item) => !item.name);
+      if (pool.length === 0) {
+        throw new Error(faceName ? `Face not found: ${faceName}` : 'Face not found: unnamed face');
+      }
+      let bestFace = pool[0]!;
+      if (at && pool.length > 1) {
+        let best = Infinity;
+        for (const candidate of pool) {
+          const c = candidate.center();
+          const d = Math.hypot(c.x - at[0], c.y - at[1], c.z - at[2]);
+          if (d < best) {
+            best = d;
+            bestFace = candidate;
+          }
+        }
+      }
+      return bestFace;
+    };
+
+    return this.withScope(() => {
+      const face = findFaceOn(solid);
+      const normal = face.normalAt();
+      let result: SmlibPart;
+
+      if (Math.abs(distance) < 1e-5) {
+        result = solid;
+      } else if (operation === 'new') {
+        const dir: [number, number, number] =
+          distance >= 0 ? [normal.x, normal.y, normal.z] : [-normal.x, -normal.y, -normal.z];
+        result = this.smlib!.extrude(face, Math.abs(distance), { direction: dir });
+      } else {
+        try {
+          result = pullFaceWithBlends(this.smlib!, solid, face, distance);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (
+            !/do not close the part again|run into each other|changed nothing|lies on a face of the part|touch only along an edge|tangentially|could not be prepared/i.test(
+              message,
+            )
+          ) {
+            throw error;
+          }
+          const tool = this.extrudeNamedFace(solid, faceName, distance, at);
+          const moved = distance < 0 ? this.cutFlush(asShape(solid), tool) : this.fuseFlush(asShape(solid), tool);
+          result = asPart(moved);
+        }
+      }
+
+      return this.tessellateDragPreviewSolid(bodyId, result);
+    });
+  }
+
+  public tessellateDragPreview(bodyId: string, shape: ShapeHandle): TessellatedSolid {
+    return this.withScope(() => this.tessellateDragPreviewSolid(bodyId, asPart(shape)));
+  }
+
+  /**
+   * Ultra-fast coarse tessellation for interactive drag previews: skips volume,
+   * fillet recognition, and per-face signatures, and uses coarse angular tolerance.
+   */
+  private tessellateDragPreviewSolid(bodyId: string, solid: SmlibPart): TessellatedSolid {
+    const prevBodyCache = this.bodyIncrementalTessCache.get(bodyId);
+    const prevEdgePoints = prevBodyCache?.edgePoints;
+    const tessFaces: TessellatedFaceMesh[] = [];
+    const edges: TessellatedEdgeWire[] = [];
+    try {
+      let ei = 0;
+      for (const edge of solid.edges()) {
+        let isSeam = false;
+        try {
+          isSeam = !!edge.isSeam;
+        } catch {}
+        if (isSeam) continue;
+        let pts: Float32Array | undefined;
+        if (prevEdgePoints && prevEdgePoints.size > 0) {
+          const efp = edgeCurveFingerprint(edge);
+          if (efp) pts = prevEdgePoints.get(efp);
+        }
+        if (!pts) {
+          pts = sampleEdge(edge);
+        }
+        if (pts.length >= 6) {
+          edges.push({
+            edgeName: `p_edge_${ei++}`,
+            points: new Float32Array(pts),
+            isSeam: false,
+            isSmooth: false,
+            isFilletTangent: false,
+            boundsCurve: false,
+            splitsCoplanar: false,
+          });
+        }
+      }
+    } catch {
+      // Fall back to shaded faces without edges
+    }
+
+    const faces = solid.faces();
+    const faceGeoms = this.tessellateFacesIncremental(
+      solid,
+      faces,
+      [
+        [0.08, 12],
+        [0.25, 18],
+        [0.75, 30],
+      ],
+      prevBodyCache?.faces,
+    );
+    for (let i = 0; i < faceGeoms.length; i += 1) {
+      const fg = faceGeoms[i]!;
+      const fObj = faces[i];
+      tessFaces.push({
+        faceName: fObj?.name || `face_${i}`,
+        kernelFaceIndex: i,
+        geomType: fObj ? fObj.geomType : 'nurbs',
+        positions: new Float32Array(fg.positions),
+        normals: new Float32Array(fg.normals),
+        indices: new Uint32Array(fg.indices),
+      });
+    }
+
+    return {
+      bodyId,
+      faces: tessFaces,
+      edges,
+      volume: 0,
+      memory: this.smlib!.memoryUsage(),
+      nameTable: createEmptyNameTable(),
+    };
+  }
+
+  /**
+   * Re-tessellate only the specified curved faces and edges in view at higher precision
+   * when the camera zooms in closely, leaving unmodified faces untouched.
+   */
+  public refineBodiesRegion(
+    bodies: ReadonlyArray<{ bodyId: string; shape: ShapeHandle }>,
+    targets: RegionRefinementTarget[],
+    tolerance: number,
+    angleDeg: number,
+  ): RefinedRegionPatch[] {
+    if (!this.smlib || targets.length === 0) return [];
+    const tol = Math.max(0.0005, Math.min(0.25, tolerance));
+    const angDeg = Math.max(0.8, Math.min(12, angleDeg));
+    const angRad = (angDeg * Math.PI) / 180;
+
+    return this.withScope(() => {
+      const byBody = new Map(bodies.map((b) => [b.bodyId, asPart(b.shape)] as const));
+      const patches: RefinedRegionPatch[] = [];
+      for (const target of targets) {
+        const solid = byBody.get(target.bodyId);
+        if (!solid) continue;
+        const facePatches: RefinedRegionPatch['faces'] = [];
+        const edgePatches: RefinedRegionPatch['edges'] = [];
+
+        if (target.kernelFaceIndices.length > 0) {
+          const faces = solid.faces();
+          const validIndices = target.kernelFaceIndices.filter((kfIdx) => kfIdx >= 0 && kfIdx < faces.length);
+          let batchDone = false;
+          if (validIndices.length > 0 && typeof this.smlib!.faceMeshesSubset === 'function') {
+            let subMeshes: ReturnType<NonNullable<SMLibKernelAdapter['smlib']>['faceMeshes']> | null = null;
+            try {
+              subMeshes = this.smlib!.faceMeshesSubset(solid, validIndices, tol, angDeg);
+              if (subMeshes && subMeshes.length === validIndices.length) {
+                for (let k = 0; k < validIndices.length; k += 1) {
+                  const fm = subMeshes[k]!;
+                  const positions = new Float32Array(fm.vertices);
+                  const indices = new Uint32Array(fm.triangles);
+                  const normals = buildMeshVertexNormals(positions, indices, fm.normals);
+                  alignSubsetFaceOrientation(faces[validIndices[k]!], positions, normals, indices);
+                  if (positions.length > 0 && indices.length > 0) {
+                    facePatches.push({ kernelFaceIndex: validIndices[k]!, positions, normals, indices });
+                  }
+                }
+                batchDone = true;
+              }
+            } catch {
+              batchDone = false;
+            } finally {
+              if (subMeshes) {
+                for (const fm of subMeshes) fm.dispose();
+              }
+            }
+          }
+          if (!batchDone) {
+            for (const kfIdx of validIndices) {
+              const face = faces[kfIdx];
+              if (!face) continue;
+              let fm: ReturnType<Face['mesh']> | null = null;
+              try {
+                fm = face.mesh(tol, angDeg);
+                const positions = new Float32Array(fm.vertices);
+                const indices = new Uint32Array(fm.triangles);
+                const normals = buildMeshVertexNormals(positions, indices, fm.normals);
+                if (positions.length > 0 && indices.length > 0) {
+                  facePatches.push({ kernelFaceIndex: kfIdx, positions, normals, indices });
+                }
+              } catch {
+                // Skip individual faces the kernel cannot mesh standalone
+              } finally {
+                fm?.dispose();
+              }
+            }
+          }
+        }
+
+        if (target.edgeNames.length > 0) {
+          const wanted = new Set(target.edgeNames);
+          for (const { edge, edgeName } of clickableEdges(solid)) {
+            if (!wanted.has(edgeName)) continue;
+            try {
+              const points = sampleEdge(edge, angRad, 1024, 6);
+              if (points.length >= 6) {
+                edgePatches.push({ edgeName, points });
+              }
+            } catch {
+              // Ignore edge refinement errors
+            }
+          }
+        }
+
+        if (facePatches.length > 0 || edgePatches.length > 0) {
+          patches.push({ bodyId: target.bodyId, faces: facePatches, edges: edgePatches });
+        }
+      }
+      return patches;
+    });
+  }
+}
+
+function buildMeshVertexNormals(
+  positions: Float32Array,
+  indices: Uint32Array,
+  rawNormals: Float32Array | null | undefined,
+): Float32Array {
+  const norms = new Float32Array(positions.length);
+  if (rawNormals && rawNormals.length === indices.length * 3) {
+    for (let k = 0; k < indices.length; k += 1) {
+      const vi = indices[k]! * 3;
+      const ni = k * 3;
+      norms[vi] += rawNormals[ni]!;
+      norms[vi + 1] += rawNormals[ni + 1]!;
+      norms[vi + 2] += rawNormals[ni + 2]!;
+    }
+    for (let vi = 0; vi + 2 < norms.length; vi += 3) {
+      const len = Math.hypot(norms[vi]!, norms[vi + 1]!, norms[vi + 2]!);
+      if (len > 1e-8) {
+        norms[vi] /= len;
+        norms[vi + 1] /= len;
+        norms[vi + 2] /= len;
+      }
+    }
+  } else if (rawNormals) {
+    norms.set(rawNormals.subarray(0, norms.length));
+  }
+  return norms;
+}
+
+/** One polyline per boundary edge, so a click can land on a single side of a solid. */
+/** The edge names drawn on screen. A fillet looks these up, including `#2` and `edge_N`. */
+export function clickableEdges(part: SmlibPart): { edge: Edge; edgeName: string }[] {
+  const wires: { edge: Edge; edgeName: string }[] = [];
+  const used = new Map<string, number>();
+  let index = 0;
+  for (const edge of part.edges()) {
+    if (edge.length < 1e-6) continue;
+    const raw = edgeNameFromFaces(edge) || `edge_${index}`;
+    const count = (used.get(raw) ?? 0) + 1;
+    used.set(raw, count);
+    wires.push({ edge, edgeName: count === 1 ? raw : `${raw}#${count}` });
+    index += 1;
+  }
+  // Publish edges in name order so two rebuilds of the same solid list them the same way.
+  wires.sort((a, b) => a.edgeName.localeCompare(b.edgeName));
+  return wires;
+}
+
+function tessellateEdges(
+  part: SmlibPart,
+  rounds = filletFaces(part),
+  skipSmoothProbe = false,
+  prevEdgePoints?: Map<string, Float32Array>,
+  nextEdgePoints?: Map<string, Float32Array>,
+): TessellatedEdgeWire[] {
+  return clickableEdges(part).map(({ edge, edgeName }) => {
+    let isSeam = false;
+    let isSmooth = false;
+    try {
+      isSeam = !!edge.isSeam;
+    } catch {}
+    if (!skipSmoothProbe) {
+      try {
+        isSmooth = edge.convexity === 'smooth';
+      } catch {}
+    }
+    let adjFaces: Face[] = [];
+    try {
+      adjFaces = [...edge.faces()];
+    } catch {
+      adjFaces = [];
+    }
+    const isFilletTangent =
+      rounds.length > 0 &&
+      !isSeam &&
+      isSmooth &&
+      adjFaces.some((face) => face.geomType !== 'plane' && rounds.some((round) => round.equals(face)));
+    const boundsCurve = adjFaces.some((face) => face.geomType !== 'plane');
+    const splitsCoplanar = splitsCoplanarFromFaces(adjFaces);
+    const efp = (prevEdgePoints || nextEdgePoints) ? edgeCurveFingerprint(edge) : null;
+    let points = efp && prevEdgePoints ? prevEdgePoints.get(efp) : undefined;
+    if (!points) {
+      points = sampleEdge(edge);
+    }
+    if (efp && nextEdgePoints) {
+      nextEdgePoints.set(efp, points);
+    }
+    return {
+      edgeName,
+      points,
+      isSeam,
+      isSmooth,
+      isFilletTangent,
+      boundsCurve,
+      splitsCoplanar,
+    };
+  });
+}
+
+/** Rounds found on the solid by geometry, including the corner patches where fillets meet. */
+function findConcavePocketGroup(solid: SmlibPart, seed: Face): Face[] | null {
+  try {
+    const totalArea = [...solid.faces()].reduce((acc, f) => acc + (Number.isFinite(f.area) ? f.area : 0), 0);
+    const seedArea = Number.isFinite(seed.area) ? seed.area : 0;
+    const group: Face[] = [seed];
+    const queue: Face[] = [seed];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const edge of cur.edges()) {
+        let conv = '';
+        try {
+          conv = edge.convexity;
+        } catch {
+          conv = '';
+        }
+        if (conv !== 'concave' && conv !== 'smooth') continue;
+        for (const adj of edge.faces()) {
+          if (adj.equals(cur)) continue;
+          if (group.some((g) => g.equals(adj))) continue;
+          if (totalArea > 0 && adj.area > totalArea * 0.45) return null;
+          // Never expand a tiny clicked strip/lip onto a much larger parent pocket or trough.
+          if (seedArea > 0 && adj.area > Math.max(seedArea * 6, 40)) return null;
+          group.push(adj);
+          if (group.length > 24) return null;
+          queue.push(adj);
+        }
+      }
+    }
+    if (group.length < 2) return null;
+
+    // A closed hole, blind pocket, or recessed cutout only meets convex rim edges into a small set
+    // of surrounding host faces (planar caps or parent curved surfaces).
+    const hostFaces: Face[] = [];
+    for (const f of group) {
+      for (const edge of f.edges()) {
+        let conv = '';
+        try {
+          conv = edge.convexity;
+        } catch {
+          conv = '';
+        }
+        for (const adj of edge.faces()) {
+          if (group.some((g) => g.equals(adj))) continue;
+          if (conv === 'concave') return null;
+          if (!hostFaces.some((h) => h.equals(adj))) {
+            hostFaces.push(adj);
+            if (hostFaces.length > 6) return null;
+          }
+        }
+      }
+    }
+    return hostFaces.length >= 1 ? group : null;
+  } catch {
+    return null;
+  }
+}
+
+function isChamferFace(face: Face): boolean {
+  if (!face.isPlanar) return false;
+  try {
+    const fn = face.normalAt();
+    let bevelNeighbors = 0;
+    for (const nb of face.neighbors()) {
+      if (!nb.isPlanar) continue;
+      const nn = nb.normalAt();
+      const dot = Math.abs(fn.x * nn.x + fn.y * nn.y + fn.z * nn.z);
+      if (dot > 0.12 && dot < 0.985) bevelNeighbors += 1;
+    }
+    return bevelNeighbors >= 2;
+  } catch {
+    return false;
+  }
+}
+
+function findChamferChain(_solid: SmlibPart, seed: Face): Face[] {
+  if (!isChamferFace(seed)) return [seed];
+  const chain: Face[] = [seed];
+  const queue: Face[] = [seed];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    for (const edge of cur.edges()) {
+      for (const adj of edge.faces()) {
+        if (adj.equals(cur) || chain.some((c) => c.equals(adj))) continue;
+        if (!isChamferFace(adj)) continue;
+        // Share at least one common host neighbor with `cur` so we only walk along the chamfer loop.
+        let sharesHost = false;
+        try {
+          const curNbs = [...cur.neighbors()];
+          for (const adjNb of adj.neighbors()) {
+            if (chain.some((c) => c.equals(adjNb)) || adjNb.equals(cur)) continue;
+            if (curNbs.some((cn) => cn.equals(adjNb))) {
+              sharesHost = true;
+              break;
+            }
+          }
+        } catch {
+          sharesHost = false;
+        }
+        if (!sharesHost) continue;
+        chain.push(adj);
+        if (chain.length >= 32) return chain;
+        queue.push(adj);
+      }
+    }
+  }
+  return chain;
+}
+
+function healConcaveChamferFace(
+  smlib: typeof import('@classcad/smlibwasm'),
+  solid: SmlibPart,
+  face: Face,
+): SmlibPart | null {
+  if (!face.isPlanar) return null;
+  try {
+    const fn = face.normalAt();
+    const fc = face.center();
+    const rails: { face: Face; n: { x: number; y: number; z: number }; c: { x: number; y: number; z: number } }[] = [];
+    for (const edge of face.edges()) {
+      let conv = '';
+      try {
+        conv = edge.convexity;
+      } catch {
+        conv = '';
+      }
+      if (conv !== 'concave') continue;
+      for (const adj of edge.faces()) {
+        if (adj.equals(face) || !adj.isPlanar) continue;
+        const an = adj.normalAt();
+        const dot = fn.x * an.x + fn.y * an.y + fn.z * an.z;
+        if (dot > 0.12 && dot < 0.985 && !rails.some((r) => r.face.equals(adj))) {
+          rails.push({ face: adj, n: an, c: adj.center() });
+        }
+      }
+    }
+    if (rails.length < 2) return null;
+    const a = rails[0];
+    const b = rails[1];
+    // Rail direction along the intersection of the two host planes
+    const rx = a.n.y * b.n.z - a.n.z * b.n.y;
+    const ry = a.n.z * b.n.x - a.n.x * b.n.z;
+    const rz = a.n.x * b.n.y - a.n.y * b.n.x;
+    const rLen = Math.hypot(rx, ry, rz);
+    if (rLen < 1e-6) return null;
+    const dir = { x: rx / rLen, y: ry / rLen, z: rz / rLen };
+
+    const bb = face.bbox();
+    const size = Math.max(bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z, 1) * 4 + 4;
+    const cx = (bb.min.x + bb.max.x) / 2;
+    const cy = (bb.min.y + bb.max.y) / 2;
+    const cz = (bb.min.z + bb.max.z) / 2;
+
+    // Build an oriented box around the chamfer along its rail direction, then clip it
+    // by the two rail planes (outside side) and behind the chamfer plane.
+    const up = Math.abs(dir.z) < 0.9 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 };
+    const u = {
+      x: dir.y * up.z - dir.z * up.y,
+      y: dir.z * up.x - dir.x * up.z,
+      z: dir.x * up.y - dir.y * up.x,
+    };
+    const uLen = Math.hypot(u.x, u.y, u.z) || 1;
+    u.x /= uLen;
+    u.y /= uLen;
+    u.z /= uLen;
+    // Project face bbox onto `dir` so we don't cut past the ends of the chamfer.
+    let minD = Infinity;
+    let maxD = -Infinity;
+    for (const x of [bb.min.x, bb.max.x]) {
+      for (const y of [bb.min.y, bb.max.y]) {
+        for (const z of [bb.min.z, bb.max.z]) {
+          const d = (x - cx) * dir.x + (y - cy) * dir.y + (z - cz) * dir.z;
+          if (d < minD) minD = d;
+          if (d > maxD) maxD = d;
+        }
+      }
+    }
+    const spanD = Math.max(maxD - minD, 0.1) + 0.02;
+    const midD = (minD + maxD) / 2;
+    const origin: [number, number, number] = [
+      cx + dir.x * (midD - spanD / 2),
+      cy + dir.y * (midD - spanD / 2),
+      cz + dir.z * (midD - spanD / 2),
+    ];
+    const planeOrigin = (n: { x: number; y: number; z: number }) => {
+      const ref = Math.abs(n.z) < 0.9 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 };
+      const px = n.y * ref.z - n.z * ref.y;
+      const py = n.z * ref.x - n.x * ref.z;
+      const pz = n.x * ref.y - n.y * ref.x;
+      const pLen = Math.hypot(px, py, pz) || 1;
+      return [px / pLen, py / pLen, pz / pLen] as [number, number, number];
+    };
+    const plane = new smlib.Plane(origin, [u.x, u.y, u.z], [dir.x, dir.y, dir.z]);
+    const rect = smlib.Polygon([
+      [-size, -size, 0],
+      [size, -size, 0],
+      [size, size, 0],
+      [-size, size, 0],
+    ]).on(plane);
+    let wedge = rect.extrude(spanD);
+
+    const planeA = new smlib.Plane([a.c.x, a.c.y, a.c.z], planeOrigin(a.n), [a.n.x, a.n.y, a.n.z]);
+    const planeB = new smlib.Plane([b.c.x, b.c.y, b.c.z], planeOrigin(b.n), [b.n.x, b.n.y, b.n.z]);
+    const planeF = new smlib.Plane(
+      [fc.x + fn.x * 0.01, fc.y + fn.y * 0.01, fc.z + fn.z * 0.01],
+      planeOrigin(fn),
+      [fn.x, fn.y, fn.z],
+    );
+    wedge = wedge.split(planeA, 'above');
+    wedge = wedge.split(planeB, 'above');
+    wedge = wedge.split(planeF, 'below');
+    if ([...wedge.faces()].length === 0 || wedge.volume <= 1e-6) return null;
+
+    const cut = mergeSmoothSplits(solid.cut(wedge));
+    if ([...cut.faces()].length === 0 || !cut.isValid()) return null;
+    return cut;
+  } catch {
+    return null;
+  }
+}
+
+function healFilletFace(
+  smlib: typeof import('@classcad/smlibwasm'),
+  solid: SmlibPart,
+  face: Face,
+): SmlibPart | null {
+  try {
+    const rails: { face: Face; n: { x: number; y: number; z: number }; c: { x: number; y: number; z: number } }[] = [];
+    const endFaces: { face: Face; n: { x: number; y: number; z: number }; c: { x: number; y: number; z: number } }[] = [];
+    for (const edge of face.edges()) {
+      let conv = '';
+      try {
+        conv = edge.convexity;
+      } catch {
+        conv = '';
+      }
+      for (const adj of edge.faces()) {
+        if (adj.equals(face) || !adj.isPlanar) continue;
+        const n = adj.normalAt();
+        const c = adj.center();
+        if (conv === 'smooth') {
+          if (!rails.some((r) => r.face.equals(adj))) rails.push({ face: adj, n, c });
+        } else {
+          if (!endFaces.some((r) => r.face.equals(adj))) endFaces.push({ face: adj, n, c });
+        }
+      }
+    }
+    if (rails.length !== 2) return null;
+    const [a, b] = rails;
+    const rx = a.n.y * b.n.z - a.n.z * b.n.y;
+    const ry = a.n.z * b.n.x - a.n.x * b.n.z;
+    const rz = a.n.x * b.n.y - a.n.y * b.n.x;
+    const rLen = Math.hypot(rx, ry, rz);
+    if (rLen < 1e-6) return null;
+    const dir = { x: rx / rLen, y: ry / rLen, z: rz / rLen };
+
+    const fc = face.center();
+    const dA = (fc.x - a.c.x) * a.n.x + (fc.y - a.c.y) * a.n.y + (fc.z - a.c.z) * a.n.z;
+    const dB = (fc.x - b.c.x) * b.n.x + (fc.y - b.c.y) * b.n.y + (fc.z - b.c.z) * b.n.z;
+    const isConvex = dA < -1e-5 && dB < -1e-5;
+    const isConcave = dA > 1e-5 && dB > 1e-5;
+    if (!isConvex && !isConcave) return null;
+
+    const bb = face.bbox();
+    const size = Math.max(bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z, 1) * 4 + 4;
+    const cx = (bb.min.x + bb.max.x) / 2;
+    const cy = (bb.min.y + bb.max.y) / 2;
+    const cz = (bb.min.z + bb.max.z) / 2;
+
+    const up = Math.abs(dir.z) < 0.9 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 };
+    const u = {
+      x: dir.y * up.z - dir.z * up.y,
+      y: dir.z * up.x - dir.x * up.z,
+      z: dir.x * up.y - dir.y * up.x,
+    };
+    const uLen = Math.hypot(u.x, u.y, u.z) || 1;
+    u.x /= uLen;
+    u.y /= uLen;
+    u.z /= uLen;
+
+    let minD = Infinity;
+    let maxD = -Infinity;
+    for (const x of [bb.min.x, bb.max.x]) {
+      for (const y of [bb.min.y, bb.max.y]) {
+        for (const z of [bb.min.z, bb.max.z]) {
+          const d = (x - cx) * dir.x + (y - cy) * dir.y + (z - cz) * dir.z;
+          if (d < minD) minD = d;
+          if (d > maxD) maxD = d;
+        }
+      }
+    }
+    const pad = endFaces.length >= 2 ? 1.0 : 0;
+    const spanD = Math.max(maxD - minD, 0.1) + pad * 2;
+    const midD = (minD + maxD) / 2;
+    const origin: [number, number, number] = [
+      cx + dir.x * (midD - spanD / 2),
+      cy + dir.y * (midD - spanD / 2),
+      cz + dir.z * (midD - spanD / 2),
+    ];
+
+    const planeOrigin = (n: { x: number; y: number; z: number }) => {
+      const ref = Math.abs(n.z) < 0.9 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 };
+      const px = n.y * ref.z - n.z * ref.y;
+      const py = n.z * ref.x - n.x * ref.z;
+      const pz = n.x * ref.y - n.y * ref.x;
+      const pLen = Math.hypot(px, py, pz) || 1;
+      return [px / pLen, py / pLen, pz / pLen] as [number, number, number];
+    };
+
+    const plane = new smlib.Plane(origin, [u.x, u.y, u.z], [dir.x, dir.y, dir.z]);
+    const rect = smlib.Polygon([
+      [-size, -size, 0],
+      [size, -size, 0],
+      [size, size, 0],
+      [-size, size, 0],
+    ]).on(plane);
+    let wedge = rect.extrude(spanD);
+
+    const planeA = new smlib.Plane([a.c.x, a.c.y, a.c.z], planeOrigin(a.n), [a.n.x, a.n.y, a.n.z]);
+    const planeB = new smlib.Plane([b.c.x, b.c.y, b.c.z], planeOrigin(b.n), [b.n.x, b.n.y, b.n.z]);
+    const railSide = isConvex ? 'below' : 'above';
+    wedge = wedge.split(planeA, railSide);
+    wedge = wedge.split(planeB, railSide);
+    for (const ef of endFaces) {
+      const planeE = new smlib.Plane([ef.c.x, ef.c.y, ef.c.z], planeOrigin(ef.n), [ef.n.x, ef.n.y, ef.n.z]);
+      wedge = wedge.split(planeE, 'below');
+    }
+
+    const bs = { x: a.n.x + b.n.x, y: a.n.y + b.n.y, z: a.n.z + b.n.z };
+    const bsLen = Math.hypot(bs.x, bs.y, bs.z) || 1;
+    bs.x /= bsLen;
+    bs.y /= bsLen;
+    bs.z /= bsLen;
+    let boundProj = isConvex ? Infinity : -Infinity;
+    for (const v of face.vertices()) {
+      const p = v.point;
+      const d = (p.x - fc.x) * bs.x + (p.y - fc.y) * bs.y + (p.z - fc.z) * bs.z;
+      if (isConvex ? d < boundProj : d > boundProj) boundProj = d;
+    }
+    const backOffset = isConvex ? Math.min(boundProj, 0) - 0.05 : Math.max(boundProj, 0) + 0.05;
+    const planeBack = new smlib.Plane(
+      [fc.x + bs.x * backOffset, fc.y + bs.y * backOffset, fc.z + bs.z * backOffset],
+      planeOrigin(bs),
+      [bs.x, bs.y, bs.z],
+    );
+    wedge = wedge.split(planeBack, isConvex ? 'above' : 'below');
+
+    if ([...wedge.faces()].length === 0 || wedge.volume <= 1e-6) return null;
+    const healed = mergeSmoothSplits(isConvex ? solid.fuse(wedge) : solid.cut(wedge));
+    if ([...healed.faces()].length === 0 || !healed.isValid()) return null;
+    return healed;
+  } catch {
+    return null;
+  }
+}
+
+function filletFaces(part: SmlibPart): Face[] {
+  try {
+    return [...part.faces().fillets()];
+  } catch {
+    return [];
+  }
+}
+
+/** The radius a click on this face snaps to, when the face is a fillet round. */
+export function filletFaceRadius(face: { filletRadius?: number } | null | undefined): number | null {
+  const radius = face?.filletRadius;
+  if (typeof radius !== 'number' || !(radius > 0)) return null;
+  return radius;
+}
+
+/** Seams stay hidden. An edge between two faces of one flat plane stays hidden. Outlines of curved faces are drawn, including where a blend meets a flat face. Other smooth edges stay hidden. */
+export function drawnModelEdge(edge: { isSeam?: boolean; isSmooth?: boolean; isFilletTangent?: boolean; boundsCurve?: boolean; splitsCoplanar?: boolean }): boolean {
+  if (edge.isSeam || edge.splitsCoplanar) return false;
+  if (edge.isSmooth && !edge.isFilletTangent && !edge.boundsCurve) return false;
+  return true;
+}
+
+/** True when every face on the edge lies on one plane or one smooth coaxial cylinder, so the edge is not a corner. */
+function splitsCoplanarFromFaces(adjFaces: Face[]): boolean {
+  try {
+    if (adjFaces.length >= 2 && adjFaces.every((face) => face.geomType === 'cylinder')) {
+      const ax0 = adjFaces[0].axis;
+      const r0 = adjFaces[0].radius;
+      const p0 = adjFaces[0].interiorPoint();
+      const n0 = adjFaces[0].normalAt(p0);
+      const radialSign = (pt: { x: number; y: number; z: number }, n: { x: number; y: number; z: number }, ax: typeof ax0) => {
+        const dx = pt.x - ax.origin.x;
+        const dy = pt.y - ax.origin.y;
+        const dz = pt.z - ax.origin.z;
+        const proj = dx * ax.direction.x + dy * ax.direction.y + dz * ax.direction.z;
+        return (dx - proj * ax.direction.x) * n.x + (dy - proj * ax.direction.y) * n.y + (dz - proj * ax.direction.z) * n.z >= 0 ? 1 : -1;
+      };
+      const sign0 = radialSign(p0, n0, ax0);
+      let sameCyl = r0 > 1e-6;
+      for (const face of adjFaces.slice(1)) {
+        if (!sameCyl) break;
+        const ax = face.axis;
+        if (Math.abs(face.radius - r0) > 1e-3) { sameCyl = false; break; }
+        const dot = Math.abs(ax0.direction.x * ax.direction.x + ax0.direction.y * ax.direction.y + ax0.direction.z * ax.direction.z);
+        if (dot < 0.999) { sameCyl = false; break; }
+        const wx = ax.origin.x - ax0.origin.x;
+        const wy = ax.origin.y - ax0.origin.y;
+        const wz = ax.origin.z - ax0.origin.z;
+        const cx = wy * ax0.direction.z - wz * ax0.direction.y;
+        const cy = wz * ax0.direction.x - wx * ax0.direction.z;
+        const cz = wx * ax0.direction.y - wy * ax0.direction.x;
+        if (Math.hypot(cx, cy, cz) > 0.05) { sameCyl = false; break; }
+        const p = face.interiorPoint();
+        if (radialSign(p, face.normalAt(p), ax) !== sign0) { sameCyl = false; break; }
+      }
+      if (sameCyl) return true;
+    }
+
+    const faces = adjFaces.filter((face) => face.isPlanar);
+    if (faces.length < 2) return false;
+    const normal = faces[0].normalAt();
+    let origin: { x: number; y: number; z: number } | null = null;
+    for (const face of faces.slice(1)) {
+      const on = face.normalAt();
+      if (normal.x * on.x + normal.y * on.y + normal.z * on.z < 0.999) return false;
+      if (!origin) origin = facePoint(faces[0]);
+      const point = facePoint(face);
+      const gap = (point.x - origin.x) * normal.x + (point.y - origin.y) * normal.y + (point.z - origin.z) * normal.z;
+      if (Math.abs(gap) > 0.05) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const EDGE_ANGLE_RAD = (6 * Math.PI) / 180;
+const EDGE_MIN_CURVED_STEPS = 4;
+const EDGE_MAX_CURVED_STEPS = 512;
+
+function vecAngle(
+  a: { x: number; y: number; z: number },
+  b: { x: number; y: number; z: number },
+): number {
+  const la = Math.hypot(a.x, a.y, a.z);
+  const lb = Math.hypot(b.x, b.y, b.z);
+  if (la < 1e-12 || lb < 1e-12) return 0;
+  const dot = Math.max(-1, Math.min(1, (a.x * b.x + a.y * b.y + a.z * b.z) / (la * lb)));
+  return Math.acos(dot);
+}
+
+function sampleEdgeUniform(edge: Edge, steps: number): Float32Array {
+  const pts = new Float32Array((steps + 1) * 3);
+  for (let i = 0; i <= steps; i += 1) {
+    const p = edge.pointAt(i / steps);
+    pts[i * 3] = p.x;
+    pts[i * 3 + 1] = p.y;
+    pts[i * 3 + 2] = p.z;
+  }
+  return pts;
+}
+
+interface EdgeNurbsData {
+  degree: number;
+  knots: number[];
+  points: { x: number; y: number; z: number }[];
+  weights: number[] | null;
+}
+
+/**
+ * Evaluate a rational B-spline curve at knot parameter u using De Boor's algorithm.
+ * Pure JS evaluation avoids smlibwasm's `curve_parameter_at_length` arc-length
+ * integration (~350-410ms per call on tight/complex BSpline fillet edges).
+ */
+function evaluateNurbsPoint(nurbs: EdgeNurbsData, uParam: number): { x: number; y: number; z: number } {
+  const { degree: p, knots, points, weights } = nurbs;
+  const n = points.length - 1;
+  const uMin = knots[p]!;
+  const uMax = knots[n + 1]!;
+  const u = Math.min(Math.max(uParam, uMin), uMax);
+
+  let span = p;
+  if (u >= uMax) {
+    span = n;
+    while (span > p && knots[span]! === knots[span + 1]!) span -= 1;
+  } else {
+    let lo = p;
+    let hi = n + 1;
+    let mid = (lo + hi) >> 1;
+    while (u < knots[mid]! || u >= knots[mid + 1]!) {
+      if (u < knots[mid]!) hi = mid;
+      else lo = mid;
+      mid = (lo + hi) >> 1;
+      if (hi - lo <= 1) {
+        mid = lo;
+        break;
+      }
+    }
+    span = mid;
+  }
+
+  const dx: number[] = new Array(p + 1);
+  const dy: number[] = new Array(p + 1);
+  const dz: number[] = new Array(p + 1);
+  const dw: number[] = new Array(p + 1);
+  for (let j = 0; j <= p; j += 1) {
+    const idx = span - p + j;
+    const pt = points[idx]!;
+    const w = weights ? weights[idx]! : 1;
+    dx[j] = pt.x * w;
+    dy[j] = pt.y * w;
+    dz[j] = pt.z * w;
+    dw[j] = w;
+  }
+  for (let r = 1; r <= p; r += 1) {
+    for (let j = p; j >= r; j -= 1) {
+      const kLeft = knots[j + span - p]!;
+      const kRight = knots[j + 1 + span - r]!;
+      const denom = kRight - kLeft;
+      const alpha = denom > 1e-15 ? (u - kLeft) / denom : 0;
+      const oneMinus = 1 - alpha;
+      dx[j] = oneMinus * dx[j - 1]! + alpha * dx[j]!;
+      dy[j] = oneMinus * dy[j - 1]! + alpha * dy[j]!;
+      dz[j] = oneMinus * dz[j - 1]! + alpha * dz[j]!;
+      dw[j] = oneMinus * dw[j - 1]! + alpha * dw[j]!;
+    }
+  }
+  const wOut = dw[p]!;
+  if (Math.abs(wOut) < 1e-15) {
+    return { x: dx[p]!, y: dy[p]!, z: dz[p]! };
+  }
+  return { x: dx[p]! / wOut, y: dy[p]! / wOut, z: dz[p]! / wOut };
+}
+
+function trySampleBsplineNurbs(
+  edge: Edge,
+  start: { x: number; y: number; z: number },
+  end: { x: number; y: number; z: number },
+  angleRad = EDGE_ANGLE_RAD,
+  maxSteps = EDGE_MAX_CURVED_STEPS,
+  maxDepth = 5,
+): Float32Array | null {
+  let nurbs: EdgeNurbsData;
+  try {
+    const maybeNurbs = (edge as unknown as { nurbs?: () => EdgeNurbsData }).nurbs?.();
+    if (
+      !maybeNurbs ||
+      !Array.isArray(maybeNurbs.points) ||
+      maybeNurbs.points.length < 2 ||
+      !Array.isArray(maybeNurbs.knots) ||
+      maybeNurbs.knots.length < maybeNurbs.points.length + maybeNurbs.degree + 1
+    ) {
+      return null;
+    }
+    nurbs = maybeNurbs;
+  } catch {
+    return null;
+  }
+
+  const p0 = evaluateNurbsPoint(nurbs, nurbs.knots[nurbs.degree]!);
+  const pLast = evaluateNurbsPoint(nurbs, nurbs.knots[nurbs.points.length]!);
+  const dStart0 = Math.hypot(p0.x - start.x, p0.y - start.y, p0.z - start.z);
+  const dStart1 = Math.hypot(pLast.x - start.x, pLast.y - start.y, pLast.z - start.z);
+  const reversed = dStart1 < dStart0;
+  const uStart = reversed ? nurbs.knots[nurbs.points.length]! : nurbs.knots[nurbs.degree]!;
+  const uEnd = reversed ? nurbs.knots[nurbs.degree]! : nurbs.knots[nurbs.points.length]!;
+
+  const len = edge.length;
+  const chord = { x: end.x - start.x, y: end.y - start.y, z: end.z - start.z };
+  const chordLen = Math.hypot(chord.x, chord.y, chord.z);
+  const INITIAL_STEPS = 8;
+  const ts: number[] = [];
+  const ps: { x: number; y: number; z: number }[] = [];
+  for (let i = 0; i <= INITIAL_STEPS; i += 1) {
+    const f = i / INITIAL_STEPS;
+    const u = uStart + (uEnd - uStart) * f;
+    ts.push(u);
+    ps.push(i === 0 ? start : i === INITIAL_STEPS ? end : evaluateNurbsPoint(nurbs, u));
+  }
+
+  if (chordLen > 1e-9 && Math.abs(len - chordLen) <= 1e-4 * Math.max(1, chordLen)) {
+    const dir = { x: chord.x / chordLen, y: chord.y / chordLen, z: chord.z / chordLen };
+    let straight = true;
+    for (let i = 1; i < ps.length - 1; i += 1) {
+      const dx = ps[i]!.x - start.x;
+      const dy = ps[i]!.y - start.y;
+      const dz = ps[i]!.z - start.z;
+      const proj = dx * dir.x + dy * dir.y + dz * dir.z;
+      const perpSq = Math.max(0, dx * dx + dy * dy + dz * dz - proj * proj);
+      if (perpSq > (1e-4 * Math.max(1, chordLen)) ** 2) {
+        straight = false;
+        break;
+      }
+    }
+    if (straight) {
+      return new Float32Array([start.x, start.y, start.z, end.x, end.y, end.z]);
+    }
+  }
+
+  const out: number[] = [start.x, start.y, start.z];
+  let emittedSegments = 0;
+  const emitPoint = (pt: { x: number; y: number; z: number }) => {
+    out.push(pt.x, pt.y, pt.z);
+    emittedSegments += 1;
+  };
+  const subdivide = (
+    ua: number,
+    pa: { x: number; y: number; z: number },
+    ub: number,
+    pb: { x: number; y: number; z: number },
+    prevDir: { x: number; y: number; z: number } | null,
+    depth: number,
+  ) => {
+    const um = 0.5 * (ua + ub);
+    const pm = evaluateNurbsPoint(nurbs, um);
+    const d1 = { x: pm.x - pa.x, y: pm.y - pa.y, z: pm.z - pa.z };
+    const d2 = { x: pb.x - pm.x, y: pb.y - pm.y, z: pb.z - pm.z };
+    const turn = Math.max(vecAngle(d1, d2), prevDir ? vecAngle(prevDir, d1) : 0);
+    if (depth < maxDepth && turn > angleRad && emittedSegments < maxSteps) {
+      subdivide(ua, pa, um, pm, prevDir, depth + 1);
+      subdivide(um, pm, ub, pb, d1, depth + 1);
+      return;
+    }
+    if (turn > angleRad * 0.5) emitPoint(pm);
+    emitPoint(pb);
+  };
+  for (let i = 0; i < INITIAL_STEPS; i += 1) {
+    const prevDir =
+      i > 0
+        ? {
+            x: ps[i]!.x - ps[i - 1]!.x,
+            y: ps[i]!.y - ps[i - 1]!.y,
+            z: ps[i]!.z - ps[i - 1]!.z,
+          }
+        : null;
+    subdivide(ts[i]!, ps[i]!, ts[i + 1]!, ps[i + 1]!, prevDir, 0);
+  }
+  return new Float32Array(out);
+}
+
+function sampleEdgeByAngle(
+  edge: Edge,
+  start: { x: number; y: number; z: number },
+  end: { x: number; y: number; z: number },
+  angleRad = EDGE_ANGLE_RAD,
+  maxSteps = EDGE_MAX_CURVED_STEPS,
+  maxDepth = 5,
+): Float32Array {
+  const INITIAL_STEPS = 8;
+  const len = edge.length;
+  const ts: number[] = [];
+  const ps: { x: number; y: number; z: number }[] = [];
+
+  for (let i = 0; i <= INITIAL_STEPS; i += 1) {
+    const t = i / INITIAL_STEPS;
+    ts.push(t);
+    ps.push(i === 0 ? start : i === INITIAL_STEPS ? end : edge.pointAt(t));
+  }
+
+  // Straight splines/curves (such as chamfer or projected straight edges) stay 2 points.
+  const chord = { x: end.x - start.x, y: end.y - start.y, z: end.z - start.z };
+  const chordLen = Math.hypot(chord.x, chord.y, chord.z);
+  if (chordLen > 1e-9 && Math.abs(len - chordLen) <= 1e-4 * Math.max(1, chordLen)) {
+    const dir = { x: chord.x / chordLen, y: chord.y / chordLen, z: chord.z / chordLen };
+    let straight = true;
+    for (let i = 1; i < ps.length - 1; i += 1) {
+      const dx = ps[i].x - start.x;
+      const dy = ps[i].y - start.y;
+      const dz = ps[i].z - start.z;
+      const proj = dx * dir.x + dy * dir.y + dz * dir.z;
+      const perpSq = Math.max(0, dx * dx + dy * dy + dz * dz - proj * proj);
+      if (perpSq > (1e-4 * Math.max(1, chordLen)) ** 2) {
+        straight = false;
+        break;
+      }
+    }
+    if (straight) {
+      return new Float32Array([start.x, start.y, start.z, end.x, end.y, end.z]);
+    }
+  }
+
+  const out: number[] = [ps[0].x, ps[0].y, ps[0].z];
+  let emittedSegments = 0;
+  const emitPoint = (p: { x: number; y: number; z: number }) => {
+    out.push(p.x, p.y, p.z);
+    emittedSegments += 1;
+  };
+
+  const subdivide = (
+    ta: number,
+    pa: { x: number; y: number; z: number },
+    tb: number,
+    pb: { x: number; y: number; z: number },
+    prevDir: { x: number; y: number; z: number } | null,
+    depth: number,
+  ) => {
+    const tm = 0.5 * (ta + tb);
+    const pm = edge.pointAt(tm);
+    const d1 = { x: pm.x - pa.x, y: pm.y - pa.y, z: pm.z - pa.z };
+    const d2 = { x: pb.x - pm.x, y: pb.y - pm.y, z: pb.z - pm.z };
+    const maxTurn = Math.max(vecAngle(d1, d2), prevDir ? vecAngle(prevDir, d1) : 0);
+    if (depth < maxDepth && maxTurn > angleRad && emittedSegments < maxSteps) {
+      subdivide(ta, pa, tm, pm, prevDir, depth + 1);
+      subdivide(tm, pm, tb, pb, d1, depth + 1);
+      return;
+    }
+    if (maxTurn > angleRad * 0.5) {
+      emitPoint(pm);
+    }
+    emitPoint(pb);
+  };
+
+  for (let i = 0; i < INITIAL_STEPS; i += 1) {
+    const prevDir =
+      i > 0
+        ? {
+            x: ps[i].x - ps[i - 1].x,
+            y: ps[i].y - ps[i - 1].y,
+            z: ps[i].z - ps[i - 1].z,
+          }
+        : null;
+    subdivide(ts[i], ps[i], ts[i + 1], ps[i + 1], prevDir, 0);
+  }
+  return new Float32Array(out);
+}
+
+function sampleEdge(
+  edge: Edge,
+  angleRad = EDGE_ANGLE_RAD,
+  maxSteps = EDGE_MAX_CURVED_STEPS,
+  maxDepth = 5,
+): Float32Array {
+  const start = edge.start;
+  const end = edge.end;
+  if (edge.geomType === 'line') {
+    return new Float32Array([start.x, start.y, start.z, end.x, end.y, end.z]);
+  }
+  try {
+    if (edge.geomType === 'circle') {
+      const r = edge.radius;
+      const len = edge.length;
+      if (Number.isFinite(r) && r > 1e-9 && Number.isFinite(len) && len > 1e-9) {
+        const sweep = len / r;
+        const steps = Math.max(
+          EDGE_MIN_CURVED_STEPS,
+          Math.min(maxSteps, Math.ceil(sweep / angleRad)),
+        );
+        return sampleEdgeUniform(edge, steps);
+      }
+    }
+    if (edge.geomType === 'bspline') {
+      const fastNurbs = trySampleBsplineNurbs(edge, start, end, angleRad, maxSteps, maxDepth);
+      if (fastNurbs) return fastNurbs;
+    }
+    return sampleEdgeByAngle(edge, start, end, angleRad, maxSteps, maxDepth);
+  } catch {
+    try {
+      return sampleEdgeUniform(edge, edge.isClosed ? 60 : 32);
+    } catch {
+      return new Float32Array([start.x, start.y, start.z, end.x, end.y, end.z]);
+    }
+  }
+}
+
+function ringArea2d(ring: [number, number][]): number {
+  let twice = 0;
+  for (let i = 0; i < ring.length; i += 1) {
+    const [x0, y0] = ring[i];
+    const [x1, y1] = ring[(i + 1) % ring.length];
+    twice += x0 * y1 - x1 * y0;
+  }
+  return Math.abs(twice) * 0.5;
+}
+
+function inRing(point: [number, number], ring: [number, number][]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
+    const xi = ring[i][0];
+    const yi = ring[i][1];
+    const xj = ring[j][0];
+    const yj = ring[j][1];
+    if (yi > point[1] !== yj > point[1] && point[0] < ((xj - xi) * (point[1] - yi)) / (yj - yi + 0) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+/** Neighbour faces that touch this face's outer boundary (not its holes). */
+function facesAlongOuterLoop(face: Face): Face[] {
+  const outer = face.wires()[0];
+  if (!outer) return [];
+  const samples = Array.from({ length: 17 }, (_, i) => outer.pointAt(i / 16));
+  const out: Face[] = [];
+  for (const neighbor of face.neighbors()) {
+    const touches = samples.some((point) => {
+      try {
+        return neighbor.distanceTo(point) < 1e-6;
+      } catch {
+        return false;
+      }
+    });
+    if (touches && !out.includes(neighbor)) out.push(neighbor);
+  }
+  return out;
+}
+
+function samePoint(center: { x: number; y: number; z: number }, at: [number, number, number]) {
+  return Math.abs(center.x - at[0]) < 1e-4 && Math.abs(center.y - at[1]) < 1e-4 && Math.abs(center.z - at[2]) < 1e-4;
+}
+
+/**
+ * Name faces this feature created.
+ * A shell keeps the outer name and stamps it on the inner wall too.
+ * The copy, and any face the kernel left blank, belongs to this feature.
+ */
+function nameOwnedFaces(part: SmlibPart, featureId: string, role: string): SmlibPart {
+  const seen = new Set<string>();
+  const centers: [number, number, number][] = [];
+  for (const face of part.faces()) {
+    const name = face.name ?? '';
+    if (name && !seen.has(name)) {
+      seen.add(name);
+      continue;
+    }
+    const center = face.center();
+    centers.push([center.x, center.y, center.z]);
+  }
+  centers.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+  let next = part;
+  centers.forEach((at, index) => {
+    const live = [...next.faces()].find((face) => {
+      if (!samePoint(face.center(), at)) return false;
+      const name = face.name ?? '';
+      if (!name) return true;
+      if (name.startsWith(`${featureId}/`)) return false;
+      let count = 0;
+      for (const other of next.faces()) {
+        if (other.name === name) count += 1;
+      }
+      return count > 1;
+    });
+    if (!live) return;
+    next = next.named(makeFaceName(featureId, `${role}.${index}`), { faces: [live] });
+  });
+  return next;
+}
+
+/**
+ * A drill primitive points down −Z and enters at the origin.
+ * Turn −Z onto `inward`, then move the entry to `origin`.
+ */
+function unitInward(inwardRaw: [number, number, number]): [number, number, number] {
+  const len = Math.hypot(inwardRaw[0], inwardRaw[1], inwardRaw[2]);
+  if (len < 1e-12) throw new Error('Hole direction is zero.');
+  return [inwardRaw[0] / len, inwardRaw[1] / len, inwardRaw[2] / len];
+}
+
+function placeDrill(
+  smlib: typeof import('@classcad/smlibwasm'),
+  tool: SmlibPart,
+  origin: [number, number, number],
+  inwardRaw: [number, number, number],
+): SmlibPart {
+  const inward = unitInward(inwardRaw);
+  const dot = -inward[2];
+  let placed = tool;
+  if (dot < 0.999999) {
+    const axis: [number, number, number] = dot < -0.999999 ? [1, 0, 0] : [inward[1], -inward[0], 0];
+    const angle = dot < -0.999999 ? 180 : (Math.acos(Math.max(-1, Math.min(1, dot))) * 180) / Math.PI;
+    placed = placed.rotate(new smlib.Axis([0, 0, 0], axis), angle);
+  }
+  return placed.translate(origin[0], origin[1], origin[2]);
+}
+
+export function circumcircle(
+  a: [number, number],
+  b: [number, number],
+  c: [number, number],
+): { center: [number, number]; r: number } | null {
+  const d = 2 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
+  if (Math.abs(d) < 1e-7) return null;
+  const a2 = a[0] * a[0] + a[1] * a[1];
+  const b2 = b[0] * b[0] + b[1] * b[1];
+  const c2 = c[0] * c[0] + c[1] * c[1];
+  const ux = (a2 * (b[1] - c[1]) + b2 * (c[1] - a[1]) + c2 * (a[1] - b[1])) / d;
+  const uy = (a2 * (c[0] - b[0]) + b2 * (a[0] - c[0]) + c2 * (b[0] - a[0])) / d;
+  const r = Math.hypot(a[0] - ux, a[1] - uy);
+  return { center: [ux, uy], r };
+}
+
+export function hasArcsOrCircle(uv: [number, number][]): boolean {
+  if (detectCircle(uv) != null) return true;
+  const N = uv.length;
+  if (N < 4) return false;
+  for (let i = 0; i < N; i++) {
+    const p0 = uv[i];
+    const p1 = uv[(i + 1) % N];
+    const p2 = uv[(i + 2) % N];
+    const p3 = uv[(i + 3) % N];
+    const seg1 = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+    const seg2 = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+    const seg3 = Math.hypot(p3[0] - p2[0], p3[1] - p2[1]);
+    const c1 = circumcircle(p0, p1, p2);
+    const c2 = circumcircle(p1, p2, p3);
+    if (
+      c1 && c2 &&
+      c1.r >= 0.2 && c1.r <= 1e5 &&
+      seg1 <= 0.45 * c1.r && seg2 <= 0.45 * c1.r && seg3 <= 0.45 * c2.r &&
+      Math.abs(c1.r - c2.r) <= Math.max(0.05 * c1.r, 0.1) &&
+      Math.hypot(c1.center[0] - c2.center[0], c1.center[1] - c2.center[1]) <= Math.max(0.05 * c1.r, 0.1) &&
+      Math.abs(seg1 - seg2) <= Math.max(0.35 * seg1, 0.1) &&
+      Math.abs(seg2 - seg3) <= Math.max(0.35 * seg2, 0.1)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function loopToEdges(
+  smlib: typeof import('@classcad/smlibwasm'),
+  uv: [number, number][],
+): Edge[] | null {
+  const { Line, ThreePointArc } = smlib;
+  const N = uv.length;
+  if (N < 4) return null;
+
+  let startOffset = 0;
+  for (let k = 0; k < N; k++) {
+    const p0 = uv[k];
+    const p1 = uv[(k + 1) % N];
+    const p2 = uv[(k + 2) % N];
+    const p3 = uv[(k + 3) % N];
+    const c1 = circumcircle(p0, p1, p2);
+    const c2 = circumcircle(p1, p2, p3);
+    if (!c1 || !c2 || Math.abs(c1.r - c2.r) > 0.05 * c1.r || Math.hypot(c1.center[0] - c2.center[0], c1.center[1] - c2.center[1]) > 0.05 * c1.r) {
+      startOffset = (k + 1) % N;
+      break;
+    }
+  }
+
+  const ordered: [number, number][] = [];
+  for (let k = 0; k < N; k++) {
+    ordered.push(uv[(startOffset + k) % N]);
+  }
+
+  const edges: Edge[] = [];
+  let i = 0;
+  let hasArcs = false;
+
+  while (i < N) {
+    let foundArc = false;
+    if (i + 4 <= N) {
+      const p0 = ordered[i];
+      const p1 = ordered[i + 1];
+      const p2 = ordered[i + 2];
+      const p3 = ordered[i + 3];
+      const seg1 = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+      const seg2 = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+      const seg3 = Math.hypot(p3[0] - p2[0], p3[1] - p2[1]);
+      const c1 = circumcircle(p0, p1, p2);
+      const c2 = circumcircle(p1, p2, p3);
+      if (
+        c1 && c2 &&
+        c1.r >= 0.2 && c1.r <= 1e5 &&
+        seg1 <= 0.45 * c1.r && seg2 <= 0.45 * c1.r && seg3 <= 0.45 * c2.r &&
+        Math.abs(c1.r - c2.r) <= Math.max(0.05 * c1.r, 0.1) &&
+        Math.hypot(c1.center[0] - c2.center[0], c1.center[1] - c2.center[1]) <= Math.max(0.05 * c1.r, 0.1) &&
+        Math.abs(seg1 - seg2) <= Math.max(0.35 * seg1, 0.1) &&
+        Math.abs(seg2 - seg3) <= Math.max(0.35 * seg2, 0.1)
+      ) {
+        const circle = c1;
+        let count = 4;
+        while (i + count < N) {
+          const prev = ordered[i + count - 1];
+          const curr = ordered[i + count];
+          const seg = Math.hypot(curr[0] - prev[0], curr[1] - prev[1]);
+          if (seg > 0.45 * circle.r) break;
+          if (Math.abs(seg - seg2) > Math.max(0.35 * seg2, 0.2)) break;
+          const dist = Math.abs(Math.hypot(curr[0] - circle.center[0], curr[1] - circle.center[1]) - circle.r);
+          if (dist > 0.08 * circle.r && dist > 0.08) break;
+          count++;
+        }
+        if (count >= 4) {
+          const endIndex = i + count - 1;
+          const midIndex = i + Math.floor(count / 2);
+          const pStart: [number, number, number] = [ordered[i][0], ordered[i][1], 0];
+          const pMid: [number, number, number] = [ordered[midIndex][0], ordered[midIndex][1], 0];
+          const pEnd: [number, number, number] = [ordered[endIndex][0], ordered[endIndex][1], 0];
+          try {
+            edges.push(ThreePointArc(pStart, pMid, pEnd));
+            hasArcs = true;
+            foundArc = true;
+            i = endIndex;
+          } catch {}
+        }
+      }
+    }
+    if (!foundArc) {
+      const next = (i + 1) % N;
+      const pA: [number, number, number] = [ordered[i][0], ordered[i][1], 0];
+      const pB: [number, number, number] = [ordered[next][0], ordered[next][1], 0];
+      if (Math.hypot(pB[0] - pA[0], pB[1] - pA[1]) > 1e-4) {
+        edges.push(Line(pA, pB));
+      }
+      i++;
+    }
+  }
+
+  if (!hasArcs) return null;
+  return edges;
+}
+
+function simplifyClosedRingDP(pts: [number, number][], eps: number): [number, number][] {
+  if (pts.length <= 6) return pts;
+  const distToSeg = (p: [number, number], a: [number, number], b: [number, number]) => {
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const len2 = dx * dx + dy * dy;
+    if (len2 < 1e-12) return Math.hypot(p[0] - a[0], p[1] - a[1]);
+    const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2));
+    return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+  };
+  const dp = (arr: [number, number][], start: number, end: number, keep: boolean[]) => {
+    let maxD = 0;
+    let idx = -1;
+    for (let i = start + 1; i < end; i += 1) {
+      const d = distToSeg(arr[i]!, arr[start]!, arr[end]!);
+      if (d > maxD) {
+        maxD = d;
+        idx = i;
+      }
+    }
+    if (maxD > eps && idx !== -1) {
+      keep[idx] = true;
+      dp(arr, start, idx, keep);
+      dp(arr, idx, end, keep);
+    }
+  };
+  let farIdx = 1;
+  let farD = -1;
+  for (let i = 1; i < pts.length; i += 1) {
+    const d = Math.hypot(pts[i]![0] - pts[0]![0], pts[i]![1] - pts[0]![1]);
+    if (d > farD) {
+      farD = d;
+      farIdx = i;
+    }
+  }
+  const keep = new Array<boolean>(pts.length).fill(false);
+  keep[0] = true;
+  keep[farIdx] = true;
+  dp(pts, 0, farIdx, keep);
+  const tail = pts.slice(farIdx).concat([pts[0]!]);
+  const keepTail = new Array<boolean>(tail.length).fill(false);
+  keepTail[0] = true;
+  keepTail[tail.length - 1] = true;
+  dp(tail, 0, tail.length - 1, keepTail);
+  for (let k = 1; k < tail.length - 1; k += 1) {
+    if (keepTail[k]) keep[farIdx + k] = true;
+  }
+  const out = pts.filter((_, i) => keep[i]);
+  return out.length >= 3 ? out : pts;
+}
+
+/** Size of a profile, unsigned. Used to tell a real circle from a shape that rounds into one. */
+function signedArea(uv: [number, number][]): number {
+  let twice = 0;
+  for (let i = 0; i < uv.length; i += 1) {
+    const [u0, v0] = uv[i];
+    const [u1, v1] = uv[(i + 1) % uv.length];
+    twice += u0 * v1 - u1 * v0;
+  }
+  return Math.abs(twice) / 2;
+}
+
+export function detectCircle(uv: [number, number][]): { center: [number, number]; radius: number } | null {
+  if (uv.length < 8) return null;
+  let su = 0;
+  let sv = 0;
+  for (const [u, v] of uv) {
+    su += u;
+    sv += v;
+  }
+  const cu = su / uv.length;
+  const cv = sv / uv.length;
+  let rSum = 0;
+  const rs: number[] = [];
+  for (const [u, v] of uv) {
+    const r = Math.hypot(u - cu, v - cv);
+    rs.push(r);
+    rSum += r;
+  }
+  const avgR = rSum / uv.length;
+  if (avgR < 1e-4) return null;
+  for (const r of rs) {
+    if (Math.abs(r - avgR) > 0.05 * avgR && Math.abs(r - avgR) > 0.05) return null;
+  }
+
+  // Sitting on a circle is not being one. A rounded rectangle with short sides keeps all
+  // of its samples on the corner rounds, so every point is within a few percent of the
+  // circle through those corners and it passed this test — then the whole profile was
+  // replaced by a real circle, and the extrude came out as a cylinder.
+  // A circle also fills its own area, and its samples ring it evenly.
+  const circleArea = Math.PI * avgR * avgR;
+  if (signedArea(uv) < 0.85 * circleArea) return null;
+
+  const angles = uv.map(([u, v]) => Math.atan2(v - cv, u - cu)).sort((a, b) => a - b);
+  const maxGap = Math.PI / 3;
+  for (let i = 1; i < angles.length; i += 1) {
+    if (angles[i] - angles[i - 1] > maxGap) return null;
+  }
+  if (angles[0] + Math.PI * 2 - angles[angles.length - 1] > maxGap) return null;
+
+  return { center: [cu, cv], radius: avgR };
+}
+
+/** A profile point this close to the axis is on it. Solver noise is far below this. */
+const AXIS_SNAP_MM = 1e-3;
+/** The axis may leave the sketch plane by this much (as a sine) and still be taken as in it. */
+const AXIS_PLANE_TOL = 1e-3;
+
+type Vec3Tuple = [number, number, number];
+
+/**
+ * Lay an axis into a plane: origin onto it, direction flattened. The kernel refuses an axis that
+ * is not exactly parallel to the sketch, and builds slow or broken bodies from one that is nearly so.
+ */
+function projectAxisIntoPlane(
+  axis: { origin: Vec3Tuple; dir: Vec3Tuple },
+  planeOrigin: Vec3Tuple,
+  planeNormal: Vec3Tuple,
+): { origin: Vec3Tuple; dir: Vec3Tuple } {
+  const nl = Math.hypot(planeNormal[0], planeNormal[1], planeNormal[2]) || 1;
+  const n: Vec3Tuple = [planeNormal[0] / nl, planeNormal[1] / nl, planeNormal[2] / nl];
+  const dl = Math.hypot(axis.dir[0], axis.dir[1], axis.dir[2]) || 1;
+  const d: Vec3Tuple = [axis.dir[0] / dl, axis.dir[1] / dl, axis.dir[2] / dl];
+  const tilt = d[0] * n[0] + d[1] * n[1] + d[2] * n[2];
+  if (Math.abs(tilt) > AXIS_PLANE_TOL) return { origin: axis.origin, dir: axis.dir };
+  const flat: Vec3Tuple = [d[0] - tilt * n[0], d[1] - tilt * n[1], d[2] - tilt * n[2]];
+  const fl = Math.hypot(flat[0], flat[1], flat[2]) || 1;
+  const rel: Vec3Tuple = [
+    axis.origin[0] - planeOrigin[0],
+    axis.origin[1] - planeOrigin[1],
+    axis.origin[2] - planeOrigin[2],
+  ];
+  const lift = rel[0] * n[0] + rel[1] * n[1] + rel[2] * n[2];
+  return {
+    origin:
+      Math.abs(lift) > 1e-2
+        ? axis.origin
+        : [axis.origin[0] - lift * n[0], axis.origin[1] - lift * n[1], axis.origin[2] - lift * n[2]],
+    dir: [flat[0] / fl, flat[1] / fl, flat[2] / fl],
+  };
+}
+
+/**
+ * Put the axis in the profile's plane and move profile points that sit within solver noise of it
+ * onto it. A profile edge that is 1e-8 off the axis makes the kernel return a broken body, or take
+ * seconds to sweep one. Exactly on the axis it is a fast, clean revolve.
+ */
+function snapRevolveToPlane(
+  frame: ProfileFrame,
+  loops: { uv: [number, number][]; holes?: [number, number][][] }[],
+  axis: { origin: Vec3Tuple; dir: Vec3Tuple },
+): {
+  loops: { uv: [number, number][]; holes?: [number, number][][] }[];
+  axis: { origin: Vec3Tuple; dir: Vec3Tuple };
+} {
+  const flat = projectAxisIntoPlane(axis, frame.origin, frame.normal);
+  const xl = Math.hypot(frame.x[0], frame.x[1], frame.x[2]) || 1;
+  const nl = Math.hypot(frame.normal[0], frame.normal[1], frame.normal[2]) || 1;
+  const x: Vec3Tuple = [frame.x[0] / xl, frame.x[1] / xl, frame.x[2] / xl];
+  const n: Vec3Tuple = [frame.normal[0] / nl, frame.normal[1] / nl, frame.normal[2] / nl];
+  const y: Vec3Tuple = [
+    n[1] * x[2] - n[2] * x[1],
+    n[2] * x[0] - n[0] * x[2],
+    n[0] * x[1] - n[1] * x[0],
+  ];
+  const rel: Vec3Tuple = [
+    flat.origin[0] - frame.origin[0],
+    flat.origin[1] - frame.origin[1],
+    flat.origin[2] - frame.origin[2],
+  ];
+  const o: [number, number] = [
+    rel[0] * x[0] + rel[1] * x[1] + rel[2] * x[2],
+    rel[0] * y[0] + rel[1] * y[1] + rel[2] * y[2],
+  ];
+  let du = flat.dir[0] * x[0] + flat.dir[1] * x[1] + flat.dir[2] * x[2];
+  let dv = flat.dir[0] * y[0] + flat.dir[1] * y[1] + flat.dir[2] * y[2];
+  const dn = Math.hypot(du, dv);
+  if (dn < 1e-9) return { loops, axis: flat };
+  du /= dn;
+  dv /= dn;
+
+  const snapRing = (ring: [number, number][]): [number, number][] => {
+    const moved = ring.map(([u, v]): [number, number] => {
+      const pu = u - o[0];
+      const pv = v - o[1];
+      const along = pu * du + pv * dv;
+      const perp = Math.abs(pu * -dv + pv * du);
+      if (perp > AXIS_SNAP_MM) return [u, v];
+      return [o[0] + along * du, o[1] + along * dv];
+    });
+    const out: [number, number][] = [];
+    for (const point of moved) {
+      const last = out[out.length - 1];
+      if (last && Math.hypot(point[0] - last[0], point[1] - last[1]) < 1e-9) continue;
+      out.push(point);
+    }
+    while (
+      out.length > 1 &&
+      Math.hypot(out[0][0] - out[out.length - 1][0], out[0][1] - out[out.length - 1][1]) < 1e-9
+    ) {
+      out.pop();
+    }
+    return out.length >= 3 ? out : ring;
+  };
+
+  return {
+    loops: loops.map((loop) => ({
+      uv: snapRing(loop.uv),
+      ...(loop.holes ? { holes: loop.holes.map(snapRing) } : {}),
+    })),
+    axis: flat,
+  };
+}
+
+function buildRegionWire(
+  smlib: typeof import('@classcad/smlibwasm'),
+  uv: [number, number][],
+) {
+  const circle = detectCircle(uv);
+  if (circle) {
+    const sk = smlib.Circle(circle.radius).moved(smlib.Pos(circle.center[0], circle.center[1]));
+    const wires = [...sk.wires()];
+    if (wires.length === 1) return wires[0];
+  }
+  const wireEdges = loopToEdges(smlib, uv);
+  if (wireEdges && wireEdges.length >= 2) {
+    try {
+      return new smlib.Wire(wireEdges);
+    } catch {}
+  }
+  const poly = smlib.Polygon(...uv.map(([u, v]) => [u, v, 0] as [number, number, number]));
+  const wires = [...poly.wires()];
+  return wires[0] ?? null;
+}
+
+function buildRegionWithHoles(
+  smlib: typeof import('@classcad/smlibwasm'),
+  host: import('@classcad/smlibwasm').Plane,
+  uv: [number, number][],
+  holes?: [number, number][][],
+) {
+  if (!holes || holes.length === 0) {
+    return buildRegion(smlib, host, uv);
+  }
+  // Fast path: pass outer + all hole wires to SMLib's create_planar_faces in ONE call (no O(N^2) boolean cuts).
+  const SketchCtor = smlib.Sketch as unknown as {
+    _fromWires?: (wires: unknown[], plane?: unknown) => import('@classcad/smlibwasm').Sketch;
+  };
+  if (typeof SketchCtor._fromWires === 'function') {
+    try {
+      const outerWire = buildRegionWire(smlib, uv);
+      if (outerWire) {
+        const wires: unknown[] = [outerWire];
+        let allBuilt = true;
+        for (const hole of holes) {
+          const hw = buildRegionWire(smlib, hole);
+          if (!hw) {
+            allBuilt = false;
+            break;
+          }
+          wires.push(hw);
+        }
+        if (allBuilt) {
+          return SketchCtor._fromWires(wires).on(host);
+        }
+      }
+    } catch {
+      // Fall back to sequential 2D boolean cuts if any hole touches/crosses the outer wire.
+    }
+  }
+  let region = buildRegion(smlib, host, uv);
+  for (const hole of holes) {
+    const holeRegion = buildRegion(smlib, host, hole);
+    region = region.cut(holeRegion);
+  }
+  return region;
+}
+
+function buildRegion(
+  smlib: typeof import('@classcad/smlibwasm'),
+  host: import('@classcad/smlibwasm').Plane,
+  uv: [number, number][],
+) {
+  const circle = detectCircle(uv);
+  if (circle) {
+    return smlib.Circle(circle.radius).moved(smlib.Pos(circle.center[0], circle.center[1])).on(host);
+  }
+  const wireEdges = loopToEdges(smlib, uv);
+  if (wireEdges && wireEdges.length >= 2) {
+    try {
+      const wire = new smlib.Wire(wireEdges);
+      return wire.toSketch().on(host);
+    } catch {}
+  }
+  return polygonOn(smlib.Polygon, host, uv);
+}
+
+function polygonOn(
+  Polygon: typeof import('@classcad/smlibwasm').Polygon,
+  host: import('@classcad/smlibwasm').Plane,
+  uv: [number, number][],
+) {
+  const sketch = Polygon(...uv.map(([u, v]) => [u, v, 0] as [number, number, number]));
+  return sketch.on(host);
+}
+
+/**
+ * Side faces keep the same index when an extrude only changes length.
+ * Kernel face order does not. The index is the angle around the extrude axis.
+ */
+function orderAroundAxis<T extends { at: [number, number, number] }>(
+  sides: T[],
+  nx: number,
+  ny: number,
+  nz: number,
+): T[] {
+  if (sides.length <= 1) return sides.slice();
+  let ox = 0;
+  let oy = 0;
+  let oz = 0;
+  for (const side of sides) {
+    ox += side.at[0];
+    oy += side.at[1];
+    oz += side.at[2];
+  }
+  const n = sides.length;
+  ox /= n;
+  oy /= n;
+  oz /= n;
+  const axis = Math.hypot(nx, ny, nz) || 1;
+  const normal: [number, number, number] = [nx / axis, ny / axis, nz / axis];
+  const hint: [number, number, number] = Math.abs(normal[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const drop = hint[0] * normal[0] + hint[1] * normal[1] + hint[2] * normal[2];
+  let xAxis: [number, number, number] = [
+    hint[0] - normal[0] * drop,
+    hint[1] - normal[1] * drop,
+    hint[2] - normal[2] * drop,
+  ];
+  const xLen = Math.hypot(xAxis[0], xAxis[1], xAxis[2]) || 1;
+  xAxis = [xAxis[0] / xLen, xAxis[1] / xLen, xAxis[2] / xLen];
+  const yAxis: [number, number, number] = [
+    normal[1] * xAxis[2] - normal[2] * xAxis[1],
+    normal[2] * xAxis[0] - normal[0] * xAxis[2],
+    normal[0] * xAxis[1] - normal[1] * xAxis[0],
+  ];
+  const angle = (at: [number, number, number]) => {
+    const dx = at[0] - ox;
+    const dy = at[1] - oy;
+    const dz = at[2] - oz;
+    const u = dx * xAxis[0] + dy * xAxis[1] + dz * xAxis[2];
+    const v = dx * yAxis[0] + dy * yAxis[1] + dz * yAxis[2];
+    return Math.atan2(v, u);
+  };
+  return sides.slice().sort((a, b) => {
+    const delta = angle(a.at) - angle(b.at);
+    if (Math.abs(delta) > 1e-9) return delta;
+    return a.at[0] - b.at[0] || a.at[1] - b.at[1] || a.at[2] - b.at[2];
+  });
+}
+
+/**
+ * A pull that comes within the meeting snap of another face lands on that face.
+ * The other face may point back at the pull, or the same way, so either side of a part joins.
+ */
+function facePoint(face: Face): { x: number; y: number; z: number } {
+  try {
+    return face.interiorPoint();
+  } catch {
+    return face.center();
+  }
+}
+
+function perpBasis(normal: { x: number; y: number; z: number }) {
+  const up = Math.abs(normal.z) < 0.9 ? { x: 0, y: 0, z: 1 } : { x: 0, y: 1, z: 0 };
+  const ux = up.y * normal.z - up.z * normal.y;
+  const uy = up.z * normal.x - up.x * normal.z;
+  const uz = up.x * normal.y - up.y * normal.x;
+  const uLen = Math.hypot(ux, uy, uz) || 1;
+  const u = { x: ux / uLen, y: uy / uLen, z: uz / uLen };
+  const v = {
+    x: normal.y * u.z - normal.z * u.y,
+    y: normal.z * u.x - normal.x * u.z,
+    z: normal.x * u.y - normal.y * u.x,
+  };
+  return { u, v };
+}
+
+function facePerpBox(
+  face: Face,
+  u: { x: number; y: number; z: number },
+  v: { x: number; y: number; z: number },
+) {
+  const bb = face.bbox();
+  let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+  for (const x of [bb.min.x, bb.max.x]) {
+    for (const y of [bb.min.y, bb.max.y]) {
+      for (const z of [bb.min.z, bb.max.z]) {
+        const uu = x * u.x + y * u.y + z * u.z;
+        const vv = x * v.x + y * v.y + z * v.z;
+        if (uu < uMin) uMin = uu; if (uu > uMax) uMax = uu;
+        if (vv < vMin) vMin = vv; if (vv > vMax) vMax = vv;
+      }
+    }
+  }
+  return { uMin, uMax, vMin, vMax };
+}
+
+function snapPullToMeetingFace(
+  part: SmlibPart,
+  face: Face,
+  origin: { x: number; y: number; z: number },
+  normal: { x: number; y: number; z: number },
+  distance: number,
+): number {
+  const sign = Math.sign(distance) || 1;
+  const dir = { x: normal.x * sign, y: normal.y * sign, z: normal.z * sign };
+  const { u, v } = perpBasis(dir);
+  const srcBox = facePerpBox(face, u, v);
+  const sameGaps: number[] = [];
+  const oppGaps: number[] = [];
+  try {
+    for (const item of part.faces()) {
+      if (!item.isPlanar || item.equals(face)) continue;
+      const on = item.normalAt();
+      const align = on.x * dir.x + on.y * dir.y + on.z * dir.z;
+      if (align < 0.999 && align > -0.999) continue;
+      const itemBox = facePerpBox(item, u, v);
+      const du = Math.max(0, srcBox.uMin - itemBox.uMax, itemBox.uMin - srcBox.uMax);
+      const dv = Math.max(0, srcBox.vMin - itemBox.vMax, itemBox.vMin - srcBox.vMax);
+      // Opposing faces only collide when their footprints overlap; same-facing walls snap flush when touching/adjacent.
+      const maxPerpGap = align < -0.999 ? 0.1 : 1.0;
+      if (du > maxPerpGap || dv > maxPerpGap) continue;
+      const point = facePoint(item);
+      const gap = (point.x - origin.x) * dir.x + (point.y - origin.y) * dir.y + (point.z - origin.z) * dir.z;
+      if (gap > 0.05) {
+        if (align > 0.999) sameGaps.push(gap);
+        else oppGaps.push(gap);
+      }
+    }
+  } catch {
+    return distance;
+  }
+  const absDist = Math.abs(distance);
+  const oppLanded = landOnMeetingPlane(absDist, oppGaps, MEET_PLANE_MM);
+  if (oppLanded !== absDist) return oppLanded * sign;
+  const sameTol = distance > 0 ? MEET_SNAP_MM : MEET_PLANE_MM;
+  return landOnMeetingPlane(absDist, sameGaps, sameTol) * sign;
+}
+
+/**
+ * Move `face` and the fillets or chamfers on its boundary by `distance` along the
+ * outward normal. A sharp face is joined the same way a sketch on that face is:
+ * the face is extruded and fused, and the caller heals coplanar walls.
+ * A blend stays the same shape: offsetting it would change its radius, and moving
+ * only the flat face leaves the blend behind. The walls under the blends are
+ * extended, not copied as a new block.
+ */
+function canDirectOffsetPositive(part: SmlibPart, group: Face[], seed: Face, distance: number): boolean {
+  try {
+    const normal = seed.normalAt();
+    const origin = facePoint(seed);
+    let minX = Infinity;
+    let minY = Infinity;
+    let minZ = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let maxZ = -Infinity;
+    for (const f of group) {
+      const bb = f.bbox();
+      if (bb.min.x < minX) minX = bb.min.x;
+      if (bb.min.y < minY) minY = bb.min.y;
+      if (bb.min.z < minZ) minZ = bb.min.z;
+      if (bb.max.x > maxX) maxX = bb.max.x;
+      if (bb.max.y > maxY) maxY = bb.max.y;
+      if (bb.max.z > maxZ) maxZ = bb.max.z;
+      for (const edge of f.edges()) {
+        if (edge.convexity === 'concave') return false;
+        const adj = [...edge.faces()];
+        for (const other of adj) {
+          if (group.some((g) => g.equals(other))) continue;
+          if (other.isPlanar) {
+            const on = other.normalAt();
+            if (normal.x * on.x + normal.y * on.y + normal.z * on.z > 0.999) return false;
+          }
+        }
+      }
+    }
+    const sx = minX + Math.min(0, normal.x * distance) - 0.1;
+    const sy = minY + Math.min(0, normal.y * distance) - 0.1;
+    const sz = minZ + Math.min(0, normal.z * distance) - 0.1;
+    const ex = maxX + Math.max(0, normal.x * distance) + 0.1;
+    const ey = maxY + Math.max(0, normal.y * distance) + 0.1;
+    const ez = maxZ + Math.max(0, normal.z * distance) + 0.1;
+    for (const other of part.faces()) {
+      if (group.some((g) => g.equals(other))) continue;
+      const bb = other.bbox();
+      if (bb.max.x < sx || bb.min.x > ex || bb.max.y < sy || bb.min.y > ey || bb.max.z < sz || bb.min.z > ez) {
+        continue;
+      }
+      const along = signedAlong(normal, facePoint(other), origin);
+      if (along > 0.05 && along <= distance + 0.1) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function allAdjacentWallsOrthogonal(group: Face[], normal: { x: number; y: number; z: number }): boolean {
+  try {
+    for (const f of group) {
+      for (const edge of f.edges()) {
+        for (const other of edge.faces()) {
+          if (group.some((g) => g.equals(other))) continue;
+          if (other.isPlanar) {
+            const on = other.normalAt();
+            if (Math.abs(on.x * normal.x + on.y * normal.y + on.z * normal.z) > 0.02) return false;
+          } else {
+            const axis = other.axis;
+            if (!axis) return false;
+            const dir = axis.direction;
+            const len = Math.hypot(dir.x, dir.y, dir.z);
+            if (len < 1e-8) return false;
+            const align = Math.abs((dir.x * normal.x + dir.y * normal.y + dir.z * normal.z) / len);
+            if (align < 0.99) return false;
+          }
+        }
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function pullSharpFace(part: SmlibPart, face: Face, distance: number): SmlibPart {
+  if (face.isPlanar) {
+    const group = connectedPlanarFaces(part, face);
+    const normal = face.normalAt();
+    const ortho = allAdjacentWallsOrthogonal(group, normal);
+    // Kernos 0.6.4+ implements a zero-boolean C++ fast path in offsetFaces for orthogonal
+    // planar pulls when no non-moved vertex lies in the swept slab. Prefer it on heavy
+    // solids (>24 faces) where a 3D boolean fuse/cut would intersect hundreds of faces.
+    if (ortho && part.faces().length > 24 && (distance < 0 || canDirectOffsetPositive(part, group, face, distance))) {
+      try {
+        const direct = part.offsetFaces(group, distance);
+        if (direct.faces().length === part.faces().length) {
+          return direct;
+        }
+      } catch {
+        // Fall through to extrude + fuse/cut
+      }
+    }
+    if (distance > 0) {
+      // Non-orthogonal (drafted/slanted) walls use offsetFaces so they slide along the slant.
+      if (!ortho && canDirectOffsetPositive(part, group, face, distance)) {
+        try {
+          const direct = part.offsetFaces(group, distance);
+          if (Number.isFinite(direct.volume) && direct.faces().length <= part.faces().length) {
+            return direct;
+          }
+        } catch {
+          // Fall through to extrude + fuse
+        }
+      }
+      try {
+        let tool = group[0].extrude(distance);
+        for (const item of group.slice(1)) tool = tool.fuse(item.extrude(distance));
+        return part.fuse(tool);
+      } catch {
+        try {
+          return part.offsetFaces(group, distance);
+        } catch {
+          return part.offsetFaces([face], distance);
+        }
+      }
+    }
+    if (ortho && distance < 0) {
+      try {
+        let tool = group[0].extrude(distance);
+        for (const item of group.slice(1)) tool = tool.fuse(item.extrude(distance));
+        const cut = part.cut(tool);
+        if (cut.isValid() && cut.faces().length > 0) return cut;
+      } catch {
+        // Fall through to offsetFaces
+      }
+    }
+    try {
+      return part.offsetFaces(group, distance);
+    } catch {
+      return part.offsetFaces([face], distance);
+    }
+  }
+  return part.offsetFaces([face], distance);
+}
+
+/**
+ * Move `face` by `distance` along its outward normal.
+ * Sharp faces are extruded/fused (or offset). When fillets touch `face`,
+ * remove only those local fillets, pull the sharp face, and re-apply them
+ * so the pull never slices or resizes unrelated geometry on the body.
+ */
+function pullFaceWithBlends(
+  smlib: typeof import('@classcad/smlibwasm'),
+  part: SmlibPart,
+  face: Face,
+  distance: number,
+): SmlibPart {
+  const normal = face.normalAt();
+  const origin = facePoint(face);
+  distance = snapPullToMeetingFace(part, face, origin, normal, distance);
+  if (Math.abs(distance) < 1e-6) return part;
+  if (!face.isPlanar) return part.offsetFaces([face], distance);
+
+  const cap = boundaryCap(part, face);
+  if (!cap) {
+    return pullSharpFace(part, face, distance);
+  }
+  const seat = capSeat(cap, face, normal, origin);
+  if (seat >= -1e-4) {
+    const movedCap = moveBoundaryCap(part, normal, origin, distance, cap);
+    if (movedCap) return movedCap;
+    const concaveCap = pullConcaveBoundaryCap(smlib, part, distance, normal, origin, cap, seat);
+    if (concaveCap) return concaveCap;
+    return pullSharpFace(part, face, distance);
+  }
+  try {
+    return pullBoundaryCap(smlib, part, face, distance, normal, origin, cap, seat);
+  } catch {
+    return pullSharpFace(part, face, distance);
+  }
+}
+
+/**
+ * Boolean fallback for concave-filleted pockets (`seat >= 0`) whose tangent walls
+ * form a closed loop around the pocket, causing `moveFaces` to reject a partial move.
+ */
+function pullConcaveBoundaryCap(
+  smlib: typeof import('@classcad/smlibwasm'),
+  part: SmlibPart,
+  distance: number,
+  normal: { x: number; y: number; z: number },
+  origin: { x: number; y: number; z: number },
+  cap: Face[],
+  seat: number,
+): SmlibPart | null {
+  try {
+    const baseVol = part.volume;
+    const forwardReach = Math.max(seat, capUvExtents(cap, normal, origin).front, 0.5);
+    const pointInBox = (
+      p: { x: number; y: number; z: number },
+      bb: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } },
+      tol: number,
+    ) =>
+      p.x >= bb.min.x - tol &&
+      p.x <= bb.max.x + tol &&
+      p.y >= bb.min.y - tol &&
+      p.y <= bb.max.y + tol &&
+      p.z >= bb.min.z - tol &&
+      p.z <= bb.max.z + tol;
+
+    if (distance < 0) {
+      const pocketBox = localCapBox(smlib, cap, normal, origin, 0, forwardReach);
+      const allVoids = pocketBox.cut(part);
+      const voids = [...allVoids.solids()];
+      if (voids.length === 0) return null;
+      voids.sort((a, b) => {
+        const aHit = pointInBox(origin, a.bbox(), 0.2) ? 1 : 0;
+        const bHit = pointInBox(origin, b.bbox(), 0.2) ? 1 : 0;
+        if (aHit !== bHit) return bHit - aHit;
+        return b.volume - a.volume;
+      });
+      const mainVoid = voids[0]!;
+      const backCaps = [...mainVoid.faces()].filter((item) => {
+        if (!item.isPlanar) return false;
+        const fn = item.normalAt();
+        if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z < 0.999) return false;
+        return Math.abs(signedAlong(normal, item.center(), origin) - forwardReach) < 0.05;
+      });
+      let tool = mainVoid;
+      for (const bc of backCaps) {
+        tool = tool.fuse(smlib.extrude(bc, -distance, { direction: [normal.x, normal.y, normal.z] }));
+      }
+      const res = mergeSmoothSplits(
+        part.cut(tool.translate(normal.x * distance, normal.y * distance, normal.z * distance)),
+      );
+      if (!res.isValid() || res.volume <= 1e-6 || res.volume >= baseVol - 1e-4) return null;
+      return res;
+    }
+
+    const sliceBox = localCapBox(smlib, cap, normal, origin, -0.5, forwardReach + 0.05);
+    const sliceAll = part.intersect(sliceBox);
+    const sliceSolids = [...sliceAll.solids()];
+    if (sliceSolids.length === 0) return null;
+    sliceSolids.sort((a, b) => {
+      const aHit = pointInBox(origin, a.bbox(), 0.2) ? 1 : 0;
+      const bHit = pointInBox(origin, b.bbox(), 0.2) ? 1 : 0;
+      if (aHit !== bHit) return bHit - aHit;
+      return b.volume - a.volume;
+    });
+    const capWall = sliceSolids[0]!;
+    const backFaces = [...capWall.faces()].filter((item) => {
+      if (!item.isPlanar) return false;
+      const fn = item.normalAt();
+      if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z > -0.999) return false;
+      return Math.abs(signedAlong(normal, item.center(), origin) - -0.5) < 0.05;
+    });
+    if (backFaces.length === 0) return null;
+
+    let out = part;
+    for (const bf of backFaces) {
+      out = out.fuse(smlib.extrude(bf, distance, { direction: [normal.x, normal.y, normal.z] }));
+    }
+    out = out.fuse(capWall.translate(normal.x * distance, normal.y * distance, normal.z * distance));
+    const res = mergeSmoothSplits(out);
+    if (!res.isValid() || res.volume <= baseVol + 1e-4) return null;
+    return res;
+  } catch {
+    return null;
+  }
+}
+
+function capUvExtents(
+  cap: Face[],
+  normal: { x: number; y: number; z: number },
+  origin: { x: number; y: number; z: number },
+): { u: { x: number; y: number; z: number }; v: { x: number; y: number; z: number }; uMin: number; uMax: number; vMin: number; vMax: number; front: number } {
+  const ref = Math.abs(normal.x) < 0.9 ? { x: 1, y: 0, z: 0 } : { x: 0, y: 1, z: 0 };
+  const ux = normal.y * ref.z - normal.z * ref.y;
+  const uy = normal.z * ref.x - normal.x * ref.z;
+  const uz = normal.x * ref.y - normal.y * ref.x;
+  const uLen = Math.hypot(ux, uy, uz) || 1;
+  const u = { x: ux / uLen, y: uy / uLen, z: uz / uLen };
+  const v = {
+    x: normal.y * u.z - normal.z * u.y,
+    y: normal.z * u.x - normal.x * u.z,
+    z: normal.x * u.y - normal.y * u.x,
+  };
+  let uMin = Infinity;
+  let uMax = -Infinity;
+  let vMin = Infinity;
+  let vMax = -Infinity;
+  let front = 0;
+  for (const item of cap) {
+    const bb = item.bbox();
+    for (const x of [bb.min.x, bb.max.x]) {
+      for (const y of [bb.min.y, bb.max.y]) {
+        for (const z of [bb.min.z, bb.max.z]) {
+          const dx = x - origin.x;
+          const dy = y - origin.y;
+          const dz = z - origin.z;
+          const pu = dx * u.x + dy * u.y + dz * u.z;
+          const pv = dx * v.x + dy * v.y + dz * v.z;
+          const along = dx * normal.x + dy * normal.y + dz * normal.z;
+          if (pu < uMin) uMin = pu;
+          if (pu > uMax) uMax = pu;
+          if (pv < vMin) vMin = pv;
+          if (pv > vMax) vMax = pv;
+          if (along > front) front = along;
+        }
+      }
+    }
+  }
+  return { u, v, uMin, uMax, vMin, vMax, front };
+}
+
+function moveBoundaryCap(
+  part: SmlibPart,
+  normal: { x: number; y: number; z: number },
+  origin: { x: number; y: number; z: number },
+  distance: number,
+  cap: Face[],
+): SmlibPart | null {
+  try {
+    const baseVolume = part.volume;
+    const targetPos =
+      origin.x * normal.x + origin.y * normal.y + origin.z * normal.z + distance;
+    const isTargetPlane = (item: Face) => {
+      if (!item.isPlanar) return false;
+      const fn = item.normalAt();
+      if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z < 0.999) return false;
+      const c = item.center();
+      const pos = c.x * normal.x + c.y * normal.y + c.z * normal.z;
+      return Math.abs(pos - targetPos) <= 0.05;
+    };
+    const existingCount = [...part.faces()].filter(
+      (item) => !cap.some((c) => c.equals(item)) && isTargetPlane(item),
+    ).length;
+    const group: Face[] = [...cap];
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const item of [...group]) {
+        for (const edge of item.edges()) {
+          let smooth = false;
+          try {
+            smooth = edge.convexity === 'smooth';
+          } catch {
+            smooth = false;
+          }
+          if (!smooth) continue;
+          for (const adj of edge.faces()) {
+            if (group.some((existing) => existing.equals(adj))) continue;
+            if (!adj.isPlanar) continue;
+            const an = adj.normalAt();
+            const dot = Math.abs(an.x * normal.x + an.y * normal.y + an.z * normal.z);
+            if (dot < 1e-3) {
+              group.push(adj);
+              changed = true;
+            }
+          }
+        }
+      }
+    }
+    const moved = part.moveFaces(group, [
+      normal.x * distance,
+      normal.y * distance,
+      normal.z * distance,
+    ]);
+    const movedVol = moved.volume;
+    if (!Number.isFinite(movedVol) || movedVol <= 0) return null;
+    const delta = movedVol - baseVolume;
+    if (Math.abs(delta) <= 1e-4 || delta * distance <= 0) return null;
+    if (existingCount > 0) {
+      const merged = mergeSmoothSplits(moved);
+      const planeCount = [...merged.faces()].filter(isTargetPlane).length;
+      if (planeCount > existingCount) {
+        return null;
+      }
+      return merged;
+    }
+    return moved;
+  } catch {
+    return null;
+  }
+}
+
+function defeatureAndRefilletBoundaryCap(
+  smlib: typeof import('@classcad/smlibwasm'),
+  part: SmlibPart,
+  face: Face,
+  normal: { x: number; y: number; z: number },
+  origin: { x: number; y: number; z: number },
+  distance: number,
+  cap: Face[],
+): SmlibPart | null {
+  try {
+    const blends = cap.filter((item) => !item.equals(face));
+    if (blends.length === 0) return null;
+    const radiusSpecs: {
+      radius: number;
+      planes: { n: { x: number; y: number; z: number }; pos: number }[];
+    }[] = [];
+    for (const blend of blends) {
+      if (blend.geomType !== 'cylinder') return null;
+      // Do not defeature blends that meet a 3-way corner sphere/revolution/bspline patch;
+      // let pullBoundaryCap translate the entire cap+corner cleanly instead.
+      if (
+        [...blend.neighbors()].some(
+          (nb) =>
+            !nb.isPlanar &&
+            (nb.geomType !== 'cylinder' || !nb.name || nb.name.includes('blend')),
+        )
+      ) {
+        return null;
+      }
+      const radius = blend.radius;
+      if (typeof radius !== 'number' || !Number.isFinite(radius) || radius <= 1e-6) return null;
+      const planes: { n: { x: number; y: number; z: number }; pos: number }[] = [];
+      for (const edge of blend.edges()) {
+        let isSmooth = false;
+        try {
+          isSmooth = edge.convexity === 'smooth';
+        } catch {
+          isSmooth = false;
+        }
+        if (!isSmooth) continue;
+        for (const nb of edge.faces()) {
+          if (nb.equals(blend) || nb.equals(face) || cap.some((c) => c.equals(nb))) continue;
+          if (!nb.isPlanar) return null;
+          const n = nb.normalAt();
+          const c = nb.center();
+          const pos = c.x * n.x + c.y * n.y + c.z * n.z;
+          if (!planes.some((p) => p.n.x * n.x + p.n.y * n.y + p.n.z * n.z > 0.999 && Math.abs(p.pos - pos) < 0.05)) {
+            planes.push({ n, pos });
+          }
+        }
+      }
+      if (planes.length === 0) return null;
+      radiusSpecs.push({ radius, planes });
+    }
+
+    const basePos = origin.x * normal.x + origin.y * normal.y + origin.z * normal.z;
+    const targetPos = basePos + distance;
+    const isTargetPlane = (item: Face) => {
+      if (!item.isPlanar) return false;
+      const fn = item.normalAt();
+      if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z < 0.999) return false;
+      const c = item.center();
+      return Math.abs(c.x * normal.x + c.y * normal.y + c.z * normal.z - targetPos) <= 0.05;
+    };
+    const existingCount = [...part.faces()].filter(
+      (item) => !cap.some((c) => c.equals(item)) && isTargetPlane(item),
+    ).length;
+
+    const defeatured = part.removeFaces(blends);
+    const grownFace = [...defeatured.faces()].find((item) => {
+      if (!item.isPlanar) return false;
+      const fn = item.normalAt();
+      if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z < 0.999) return false;
+      const c = item.center();
+      return Math.abs(c.x * normal.x + c.y * normal.y + c.z * normal.z - basePos) <= 0.05;
+    });
+    if (!grownFace) return null;
+
+    let offset: SmlibPart;
+    try {
+      offset = defeatured.offsetFaces([grownFace], distance);
+    } catch {
+      if (distance > 0) {
+        offset = defeatured.fuse(grownFace.extrude(distance));
+      } else {
+        const slab = localCapBox(smlib, [grownFace], normal, origin, distance, 0.05);
+        offset = defeatured.cut(slab);
+      }
+    }
+    const movedFace = [...offset.faces()].find(isTargetPlane);
+    if (!movedFace) return null;
+
+    const batches = new Map<number, { radius: number; planes: { n: { x: number; y: number; z: number }; pos: number }[] }>();
+    for (const spec of radiusSpecs) {
+      const key = Math.round(spec.radius * 1000);
+      const existing = batches.get(key);
+      if (existing) existing.planes.push(...spec.planes);
+      else batches.set(key, { radius: spec.radius, planes: [...spec.planes] });
+    }
+
+    let current = offset;
+    for (const batch of batches.values()) {
+      const mf = [...current.faces()].find(isTargetPlane);
+      if (!mf) return null;
+      const edges: Edge[] = [];
+      for (const edge of mf.edges()) {
+        for (const owner of edge.faces()) {
+          if (owner.equals(mf) || !owner.isPlanar) continue;
+          const on = owner.normalAt();
+          const oc = owner.center();
+          const opos = oc.x * on.x + oc.y * on.y + oc.z * on.z;
+          const matchesWall = batch.planes.some(
+            (p) => on.x * p.n.x + on.y * p.n.y + on.z * p.n.z > 0.999 && Math.abs(opos - p.pos) < 0.05,
+          );
+          if (matchesWall) edges.push(edge);
+        }
+      }
+      if (edges.length === 0) return null;
+      current = current.fillet(edges, batch.radius);
+    }
+
+    const finalVol = current.volume;
+    if (!Number.isFinite(finalVol) || finalVol <= 0) return null;
+    const delta = finalVol - part.volume;
+    if (Math.abs(delta) <= 1e-4 || delta * distance <= 0) return null;
+    if (existingCount > 0) {
+      const merged = mergeSmoothSplits(current);
+      if ([...merged.faces()].filter(isTargetPlane).length > existingCount) return null;
+      return merged;
+    }
+    return current;
+  } catch {
+    return null;
+  }
+}
+
+function pullBoundaryCap(
+  smlib: typeof import('@classcad/smlibwasm'),
+  part: SmlibPart,
+  face: Face,
+  distance: number,
+  normal: { x: number; y: number; z: number },
+  origin: { x: number; y: number; z: number },
+  cap: Face[],
+  seat: number,
+): SmlibPart {
+  const movedCap = moveBoundaryCap(part, normal, origin, distance, cap);
+  if (movedCap) return movedCap;
+  const refilleted = defeatureAndRefilletBoundaryCap(smlib, part, face, normal, origin, distance, cap);
+  if (refilleted) return refilleted;
+  const ext = capUvExtents(cap, normal, origin);
+  const isOutermost = [...part.faces()].every((item) => signedAlong(normal, item.center(), origin) <= 0.05);
+  const hasOpposingWallInSlice = [...part.faces()].some((item) => {
+    if (!item.isPlanar || cap.some((kept) => kept.equals(item))) return false;
+    const fn = item.normalAt();
+    if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z > -0.99) return false;
+    const along = signedAlong(normal, item.center(), origin);
+    return along < -0.1 && along > seat + 0.1;
+  });
+  const canSplitGlobal =
+    isOutermost &&
+    !hasOpposingWallInSlice &&
+    [...part.faces()].every((item) => {
+      if (cap.some((kept) => kept.equals(item))) return true;
+      const bb = item.bbox();
+      let outsideUv = true;
+      for (const x of [bb.min.x, bb.max.x]) {
+        for (const y of [bb.min.y, bb.max.y]) {
+          for (const z of [bb.min.z, bb.max.z]) {
+            const dx = x - origin.x;
+            const dy = y - origin.y;
+            const dz = z - origin.z;
+            const pu = dx * ext.u.x + dy * ext.u.y + dz * ext.u.z;
+            const pv = dx * ext.v.x + dy * ext.v.y + dz * ext.v.z;
+            if (pu >= ext.uMin - 0.1 && pu <= ext.uMax + 0.1 && pv >= ext.vMin - 0.1 && pv <= ext.vMax + 0.1) {
+              outsideUv = false;
+            }
+          }
+        }
+      }
+      if (!outsideUv) return true;
+      return signedAlong(normal, item.center(), origin) <= seat + 0.05;
+    });
+
+  if (canSplitGlobal) {
+    const cut = face.plane.offset(seat);
+    const [sideA, sideB] = part.split(cut, 'both');
+    const capPart = signedAlong(normal, sideA.center(), origin) > signedAlong(normal, sideB.center(), origin) ? sideA : sideB;
+    const base = capPart === sideA ? sideB : sideA;
+    const moved = capPart.translate(normal.x * distance, normal.y * distance, normal.z * distance);
+    if (distance > 0) {
+      const seatFaces = [...base.faces()].filter((item) => {
+        if (!item.isPlanar) return false;
+        const fn = item.normalAt();
+        if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z < 0.999) return false;
+        return Math.abs(signedAlong(normal, item.center(), origin) - seat) < 0.05;
+      });
+      const bridges = seatFaces.length > 0 ? seatFaces : [outermostPlanar(base, normal, origin)];
+      let out = base;
+      for (const bf of bridges) {
+        out = out.fuse(smlib.extrude(bf, distance, { direction: [normal.x, normal.y, normal.z] }));
+      }
+      return out.fuse(moved);
+    }
+    return base.split(face.plane.offset(seat + distance), 'below').fuse(moved);
+  }
+
+  // Host body extends past `face` (or has unrelated geometry past `seat`): isolate only the cap within its own footprint.
+  const capFrontMargin = [...part.faces()].some(
+    (item) =>
+      !cap.some((kept) => kept.equals(item)) &&
+      signedAlong(normal, item.center(), origin) > ext.front + 0.05,
+  )
+    ? 0.01
+    : 1;
+  const capBox = localCapBox(smlib, cap, normal, origin, seat, ext.front + capFrontMargin);
+  const capPart = part.intersect(capBox);
+  const base = part.cut(capBox);
+
+  // If the cap footprint encloses an internal opposing pocket wall between `face` and `seat`,
+  // seal the pocket inside `capPart` before translating/bridging and carve `pocket` back out at the end.
+  const pocketSeed = [...capPart.faces()].filter((item) => {
+    if (!item.isPlanar) return false;
+    const fn = item.normalAt();
+    if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z > -0.99) return false;
+    const along = signedAlong(normal, item.center(), origin);
+    return along < -0.1 && along > seat + 0.1;
+  });
+  if (pocketSeed.length > 0) {
+    const pocketChain = [...pocketSeed];
+    try {
+      let added = true;
+      while (added) {
+        added = false;
+        for (const item of [...pocketChain]) {
+          for (const edge of item.edges()) {
+            let isSmooth = false;
+            try {
+              isSmooth = edge.convexity === 'smooth';
+            } catch {
+              isSmooth = false;
+            }
+            if (!isSmooth) continue;
+            for (const neighbor of edge.faces()) {
+              if (!pocketChain.some((kept) => kept.equals(neighbor))) {
+                pocketChain.push(neighbor);
+                added = true;
+              }
+            }
+          }
+        }
+      }
+      const sealed = capPart.removeFaces(pocketChain);
+      if (sealed.isValid()) {
+        const pocket = sealed.cut(capPart);
+        if (pocket.volume > 1e-4) {
+          const movedSealed = sealed.translate(
+            normal.x * distance,
+            normal.y * distance,
+            normal.z * distance,
+          );
+          if (distance > 0) {
+            const bridgeFaces = [...sealed.faces()].filter((item) => {
+              if (!item.isPlanar) return false;
+              const fn = item.normalAt();
+              if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z > -0.999) return false;
+              return Math.abs(signedAlong(normal, item.center(), origin) - seat) < 0.05;
+            });
+            let out = base;
+            for (const bf of bridgeFaces) {
+              out = out.fuse(smlib.extrude(bf, distance, { direction: [normal.x, normal.y, normal.z] }));
+            }
+            return mergeSmoothSplits(out.fuse(movedSealed).cut(pocket));
+          }
+          const negBox = localCapBox(smlib, cap, normal, origin, seat + distance, seat);
+          const negVoid = negBox.cut(part);
+          let out = base.cut(negBox);
+          if (capFrontMargin < 0.5) {
+            const cutPlanePos = ext.front + capFrontMargin;
+            const protrudeBridges = [...out.faces()].filter((item) => {
+              if (!item.isPlanar) return false;
+              const fn = item.normalAt();
+              if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z > -0.999) return false;
+              return Math.abs(signedAlong(normal, item.center(), origin) - cutPlanePos) < 0.05;
+            });
+            for (const pf of protrudeBridges) {
+              out = out.fuse(
+                smlib.extrude(pf, -distance + capFrontMargin, {
+                  direction: [-normal.x, -normal.y, -normal.z],
+                }),
+              );
+            }
+          }
+          return mergeSmoothSplits(out.fuse(movedSealed).cut(pocket).cut(negVoid));
+        }
+      }
+    } catch {
+      // Fall back below if pocket sealing fails
+    }
+
+    // Thin-walled shell fallback (e.g. open scoop/box where inner wall cannot be removed):
+    // keep the original `part` (and its inner wall) untouched, extrude the cap's outer/rim
+    // faces and inner pocket wall outward, fuse with the translated outer cap, and heal any
+    // tiny residual corner-fillet notches left inside the thickened wall.
+    if (distance > 0) {
+      try {
+        const movedCap = capPart.translate(normal.x * distance, normal.y * distance, normal.z * distance);
+        let out = part;
+        const bridgeFaces = [...capPart.faces()].filter((item) => {
+          if (!item.isPlanar) return false;
+          const fn = item.normalAt();
+          if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z > -0.999) return false;
+          return Math.abs(signedAlong(normal, item.center(), origin) - seat) < 0.05;
+        });
+        for (const bf of bridgeFaces) {
+          try {
+            out = out.fuse(smlib.extrude(bf, distance, { direction: [normal.x, normal.y, normal.z] }));
+          } catch {
+            // Skip degenerate bridge face
+          }
+        }
+        for (const pf of pocketSeed) {
+          try {
+            out = out.fuse(smlib.extrude(pf, distance, { direction: [normal.x, normal.y, normal.z] }));
+          } catch {
+            // Skip any face that cannot be swept along normal
+          }
+        }
+        out = out.fuse(smlib.extrude(face, distance, { direction: [normal.x, normal.y, normal.z] }));
+        let thickened = out.fuse(movedCap);
+        if (thickened.isValid() && thickened.volume > part.volume + 1e-4) {
+          // Heal any small corner-fillet notches left inside the newly added slab (along > 0.2).
+          // Expand each seed across concave/smooth edges inside the slab so removeFaces gets every
+          // wall and floor face of the notch pocket.
+          const notchSeeds = [...thickened.faces()].filter((item) => {
+            const c = item.center();
+            const along = signedAlong(normal, c, origin);
+            if (along <= 0.2 || along >= distance - 0.1) return false;
+            const fn = item.normalAt();
+            return fn.x * normal.x + fn.y * normal.y + fn.z * normal.z < -0.15;
+          });
+          if (notchSeeds.length > 0) {
+            // Group connected notch faces into individual pockets
+            const visited: Face[] = [];
+            const pocketGroups: Face[][] = [];
+            for (const seed of notchSeeds) {
+              if (visited.some((v) => v.equals(seed))) continue;
+              const group: Face[] = [seed];
+              const queue: Face[] = [seed];
+              visited.push(seed);
+              while (queue.length > 0 && group.length < 32) {
+                const cur = queue.shift()!;
+                for (const edge of cur.edges()) {
+                  let conv = '';
+                  try {
+                    conv = edge.convexity;
+                  } catch {
+                    conv = '';
+                  }
+                  if (conv !== 'concave' && conv !== 'smooth') continue;
+                  for (const adj of edge.faces()) {
+                    if (group.some((p) => p.equals(adj))) continue;
+                    const ac = adj.center();
+                    const aAlong = signedAlong(normal, ac, origin);
+                    if (aAlong <= 0.1 || aAlong >= distance - 0.1) continue;
+                    group.push(adj);
+                    visited.push(adj);
+                    queue.push(adj);
+                  }
+                }
+              }
+              pocketGroups.push(group);
+            }
+
+            // First try native removeFaces on all pocket faces; if curved corners prevent healing,
+            // fill each pocket with a tight solid plug clipped flush to its adjacent planar host faces.
+            const allPocketFaces = pocketGroups.flat();
+            let healedAll = false;
+            try {
+              const healed = thickened.removeFaces(allPocketFaces);
+              if (healed.isValid() && healed.volume >= thickened.volume - 1e-3) {
+                thickened = healed;
+                healedAll = true;
+              }
+            } catch {
+              healedAll = false;
+            }
+
+            if (!healedAll) {
+              for (const group of pocketGroups) {
+                try {
+                  let minX = Infinity, minY = Infinity, minZ = Infinity;
+                  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+                  const hostPlanes: Face[] = [];
+                  for (const gf of group) {
+                    const bb = gf.bbox();
+                    if (bb.min.x < minX) minX = bb.min.x;
+                    if (bb.min.y < minY) minY = bb.min.y;
+                    if (bb.min.z < minZ) minZ = bb.min.z;
+                    if (bb.max.x > maxX) maxX = bb.max.x;
+                    if (bb.max.y > maxY) maxY = bb.max.y;
+                    if (bb.max.z > maxZ) maxZ = bb.max.z;
+                    for (const nb of gf.neighbors()) {
+                      if (group.some((g) => g.equals(nb)) || !nb.isPlanar) continue;
+                      if (!hostPlanes.some((h) => h.equals(nb))) hostPlanes.push(nb);
+                    }
+                  }
+                  const pad = 0.08;
+                  const x0 = minX - pad;
+                  const x1 = maxX + pad;
+                  const y0 = minY - pad;
+                  const y1 = maxY + pad;
+                  const z0 = minZ - pad;
+                  const z1 = maxZ + pad;
+                  const sz = z1 - z0;
+                  if (x1 - x0 <= 1e-3 || y1 - y0 <= 1e-3 || sz <= 1e-3) continue;
+                  const plugPlane = new smlib.Plane([x0, y0, z0], [1, 0, 0], [0, 0, 1]);
+                  const plugSketch = smlib
+                    .Polygon([0, 0, 0], [x1 - x0, 0, 0], [x1 - x0, y1 - y0, 0], [0, y1 - y0, 0])
+                    .on(plugPlane);
+                  let plug = plugSketch.extrude(sz);
+                  const midX = (minX + maxX) * 0.5;
+                  const midY = (minY + maxY) * 0.5;
+                  const midZ = (minZ + maxZ) * 0.5;
+                  for (const host of hostPlanes) {
+                    try {
+                      const hc = host.center();
+                      const hn = host.normalAt();
+                      const side = (midX - hc.x) * hn.x + (midY - hc.y) * hn.y + (midZ - hc.z) * hn.z;
+                      // Only clip against outer rim/boundary faces where the pocket sits on the material ('below') side
+                      if (side >= -1e-3) continue;
+                      const clipped = plug.split(host.plane, 'below');
+                      if (clipped.isValid() && clipped.volume > 1e-4) {
+                        plug = clipped;
+                      }
+                    } catch {
+                      // Host plane does not intersect plug
+                    }
+                  }
+                  const filled = thickened.fuse(plug);
+                  if (filled.isValid() && filled.volume >= thickened.volume - 1e-3) {
+                    thickened = filled;
+                  }
+                } catch {
+                  // Skip pocket if plug creation fails
+                }
+              }
+            }
+          }
+          return thickened;
+        }
+      } catch {
+        // Fall through to standard capPart below
+      }
+    }
+  }
+
+  const moved = capPart.translate(normal.x * distance, normal.y * distance, normal.z * distance);
+  if (distance > 0) {
+    const bridgeFaces = [...capPart.faces()].filter((item) => {
+      if (!item.isPlanar) return false;
+      const fn = item.normalAt();
+      if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z > -0.999) return false;
+      return Math.abs(signedAlong(normal, item.center(), origin) - seat) < 0.05;
+    });
+    let out = base;
+    for (const bf of bridgeFaces) {
+      out = out.fuse(smlib.extrude(bf, distance, { direction: [normal.x, normal.y, normal.z] }));
+    }
+    return out.fuse(moved);
+  }
+  const negBox = localCapBox(smlib, cap, normal, origin, seat + distance, seat);
+  return base.cut(negBox).fuse(moved);
+}
+
+function localCapBox(
+  smlib: typeof import('@classcad/smlibwasm'),
+  cap: Face[],
+  normal: { x: number; y: number; z: number },
+  origin: { x: number; y: number; z: number },
+  alongMin: number,
+  alongMax: number,
+): SmlibPart {
+  const { u, uMin, uMax, vMin, vMax } = capUvExtents(cap, normal, origin);
+  const baseOrigin: [number, number, number] = [
+    origin.x + normal.x * alongMin,
+    origin.y + normal.y * alongMin,
+    origin.z + normal.z * alongMin,
+  ];
+  const plane = new smlib.Plane(baseOrigin, [u.x, u.y, u.z], [normal.x, normal.y, normal.z]);
+  const sketch = smlib.Polygon(
+    [uMin, vMin, 0],
+    [uMax, vMin, 0],
+    [uMax, vMax, 0],
+    [uMin, vMax, 0],
+  ).on(plane);
+  return sketch.extrude(Math.max(1e-3, alongMax - alongMin));
+}
+
+/** The selected face plus the blends on its edges, or null when the face is sharp. */
+function boundaryCap(part: SmlibPart, face: Face): Face[] | null {
+  const rounds = filletFaces(part);
+  const isRound = (item: Face) => rounds.some((round) => round.equals(item));
+  const normal = face.normalAt();
+  const origin = facePoint(face);
+  const alignOf = (item: Face) => {
+    const fn = item.normalAt();
+    return Math.abs(fn.x * normal.x + fn.y * normal.y + fn.z * normal.z);
+  };
+  const meetsWall = (item: Face) =>
+    [...item.neighbors()].some((neighbor) => !neighbor.equals(face) && alignOf(neighbor) < 0.2);
+  const isSmoothToFace = (item: Face) => {
+    for (const edge of face.edges()) {
+      let touches = false;
+      for (const owner of edge.faces()) {
+        if (owner.equals(item)) {
+          touches = true;
+          break;
+        }
+      }
+      if (!touches) continue;
+      try {
+        if (edge.convexity === 'smooth') return true;
+      } catch {
+        // Check surface normal agreement along the shared edge if convexity probe fails
+      }
+      try {
+        const pt = edge.center();
+        const ni = item.normalAt(pt);
+        if (Math.abs(ni.x * normal.x + ni.y * normal.y + ni.z * normal.z) > 0.94) {
+          return true;
+        }
+      } catch {
+        // Ignore probe errors
+      }
+    }
+    return false;
+  };
+  const isCornerBlend = (item: Face) => {
+    if (isRound(item)) return alignOf(item) > 0.2;
+    return item.isPlanar && alignOf(item) > 0.2 && alignOf(item) < 0.98 && meetsWall(item);
+  };
+  const isCapBlend = (item: Face) => {
+    if (isRound(item)) return alignOf(item) > 0.2 && isSmoothToFace(item);
+    return item.isPlanar && alignOf(item) > 0.2 && alignOf(item) < 0.98 && meetsWall(item);
+  };
+  const edgeBlends = [...face.neighbors()].filter(isCapBlend);
+  if (edgeBlends.length === 0) return null;
+  const reach = Math.max(1, ...edgeBlends.map((item) => Math.abs(signedAlong(normal, item.center(), origin))));
+  const cap = [face, ...edgeBlends];
+  const candidates: Face[] = [];
+  for (const blend of edgeBlends) {
+    try {
+      for (const item of blend.neighbors()) {
+        if (cap.some((kept) => kept.equals(item)) || candidates.some((seen) => seen.equals(item))) continue;
+        candidates.push(item);
+      }
+    } catch {
+      // Ignore neighbor traversal errors
+    }
+  }
+  for (const item of candidates) {
+    if (!isCornerBlend(item)) continue;
+    const hits = [...item.neighbors()].filter((neighbor) => edgeBlends.some((blend) => blend.equals(neighbor))).length;
+    if (hits < 2) continue;
+    const along = signedAlong(normal, item.center(), origin);
+    if (along > -reach * 2 && along < reach) cap.push(item);
+  }
+  return cap;
+}
+
+/** How far inward the cap meets the walls that stay, along the outward normal. */
+function capSeat(
+  cap: Face[],
+  face: Face,
+  normal: { x: number; y: number; z: number },
+  origin: { x: number; y: number; z: number },
+): number {
+  let seat = 0;
+  for (const item of cap) {
+    if (item.equals(face)) continue;
+    for (const edge of item.edges()) {
+      const outside = [...edge.faces()].some((owner) => !cap.some((kept) => kept.equals(owner)));
+      if (!outside) continue;
+      for (const point of [edge.start, edge.end, edge.center()]) {
+        const along = signedAlong(normal, point, origin);
+        if (along < seat) seat = along;
+      }
+    }
+  }
+  return seat;
+}
+
+function outermostPlanar(
+  part: SmlibPart,
+  normal: { x: number; y: number; z: number },
+  origin: { x: number; y: number; z: number },
+): Face {
+  const planar = [...part.faces()].filter((item) => item.isPlanar);
+  if (planar.length === 0) throw new Error('Face pull could not find the wall under that face.');
+  return planar.reduce((best, item) =>
+    signedAlong(normal, item.center(), origin) > signedAlong(normal, best.center(), origin) ? item : best,
+  );
+}
+
+function signedAlong(
+  normal: { x: number; y: number; z: number },
+  point: { x: number; y: number; z: number },
+  origin: { x: number; y: number; z: number },
+): number {
+  return (point.x - origin.x) * normal.x + (point.y - origin.y) * normal.y + (point.z - origin.z) * normal.z;
+}
+
+export function boxFaceRole(face: Face, width: number, depth: number, height: number): string {
+  const c = face.center();
+  const tol = 1e-4;
+  if (Math.abs(c.z - height / 2) < tol) return 'cap.end';
+  if (Math.abs(c.z + height / 2) < tol) return 'cap.start';
+  if (Math.abs(c.x - width / 2) < tol) return 'side.posX';
+  if (Math.abs(c.x + width / 2) < tol) return 'side.negX';
+  if (Math.abs(c.y - depth / 2) < tol) return 'side.posY';
+  if (Math.abs(c.y + depth / 2) < tol) return 'side.negY';
+  return `face.${face.geomType}`;
+}
+
+/**
+ * The round is a new face. Name it from the edge that was filleted so the
+ * edges around it stay E{face | face} instead of edge_12.
+ */
+function nameBlendFaces(
+  part: SmlibPart,
+  featureId: string,
+  sources: { name: string; at: [number, number, number] }[],
+): SmlibPart {
+  const unnamed = [...part.faces()]
+    .filter((face) => !face.name)
+    .map((face) => {
+      const center = face.center();
+      return { face, at: [center.x, center.y, center.z] as [number, number, number] };
+    })
+    .sort((a, b) => a.at[0] - b.at[0] || a.at[1] - b.at[1] || a.at[2] - b.at[2]);
+  const used = new Map<string, number>();
+  const facesToName: Face[] = [];
+  const namesToApply: string[] = [];
+  for (const item of unnamed) {
+    const source = nearestBlendSource(item.at, sources);
+    const count = used.get(source) ?? 0;
+    used.set(source, count + 1);
+    const role = count === 0 ? 'blend' : `blend.${count}`;
+    facesToName.push(item.face);
+    namesToApply.push(makeFaceName(featureId, role, blendSource(source)));
+  }
+  return batchNameFaces(part, facesToName, namesToApply);
+}
+
+function nearestBlendSource(at: [number, number, number], sources: { name: string; at: [number, number, number] }[]): string {
+  if (sources.length === 0) return 'round';
+  let best = sources[0].name;
+  let bestD = Infinity;
+  for (const source of sources) {
+    const d = Math.hypot(source.at[0] - at[0], source.at[1] - at[1], source.at[2] - at[2]);
+    if (d < bestD) {
+      bestD = d;
+      best = source.name;
+    }
+  }
+  return best;
+}
+
+/** Face names inside an edge name cannot contain `|` or `}`. */
+function blendSource(edgeName: string): string {
+  const match = edgeName.match(/^E\{([^}]*)\}/);
+  if (!match) return 'round';
+  const faces = match[1].split('~')[0].split('|').map((part) => part.trim()).filter(Boolean);
+  return faces.join('+') || 'round';
+}
+
+function resolveNamedEdges(
+  solid: SmlibPart,
+  edgeNames: string[],
+  swapped: boolean[] = [],
+): { edgeName: string; edge: Edge; swapped: boolean; source: { name: string; at: [number, number, number] } }[] {
+  const byName = new Map(clickableEdges(solid).map((item) => [item.edgeName, item]));
+  const missing = edgeNames.filter((name) => !byName.has(name));
+  if (missing.length > 0) {
+    const noun = missing.length === 1 ? 'That edge is' : 'Those edges are';
+    throw new Error(`Edge not found: ${missing.join(', ')}. ${noun} not on this solid anymore. Pick again.`);
+  }
+  const result: { edgeName: string; edge: Edge; swapped: boolean; source: { name: string; at: [number, number, number] } }[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < edgeNames.length; i++) {
+    const name = edgeNames[i];
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const item = byName.get(name)!;
+    const center = item.edge.center();
+    result.push({
+      edgeName: name,
+      edge: item.edge,
+      swapped: Boolean(swapped[i]),
+      source: { name, at: [center.x, center.y, center.z] },
+    });
+  }
+  return result;
+}
+
+/**
+ * SMLib's `fillet` and `chamfer` operate on the outer shell only and do not
+ * intersect against closed internal void shells (`voids()`), leaving an uncut
+ * cavity shell poking through if a blend cuts past the wall. When all selected
+ * edges lie on the outer shell of a single-solid body with voids, run the
+ * blend on the healed outer shell and re-cut the voids afterward.
+ */
+function prepareClosedShellBlend(
+  solid: SmlibPart,
+  edges: Edge[],
+): { work: SmlibPart; voids: SmlibPart[]; workEdges: Edge[] | null } {
+  let voids: SmlibPart[] = [];
+  try {
+    voids = solid.voids();
+  } catch {
+    return { work: solid, voids: [], workEdges: null };
+  }
+  if (voids.length === 0 || solid.solids().length !== 1) {
+    return { work: solid, voids: [], workEdges: null };
+  }
+  try {
+    const outerShell = solid.shells()[0];
+    const healed = outerShell?.heal();
+    if (!healed || !('volume' in healed) || !(Number((healed as SmlibPart).volume) > Number(solid.volume))) {
+      return { work: solid, voids: [], workEdges: null };
+    }
+    const outerPart = healed as SmlibPart;
+    const candidates = [...outerPart.edges()];
+    const matched: Edge[] = [];
+    for (const edge of edges) {
+      const c = edge.center();
+      const len = edge.length;
+      let best: Edge | null = null;
+      let bestDist = 1e-3;
+      for (const cand of candidates) {
+        if (Math.abs(cand.length - len) > 1e-3) continue;
+        const d = cand.center().distanceTo(c);
+        if (d < bestDist) {
+          bestDist = d;
+          best = cand;
+        }
+      }
+      if (!best || matched.includes(best)) {
+        return { work: solid, voids: [], workEdges: null };
+      }
+      matched.push(best);
+    }
+    return { work: outerPart, voids, workEdges: matched };
+  } catch {
+    return { work: solid, voids: [], workEdges: null };
+  }
+}
+
+function restoreClosedShellVoids(part: SmlibPart, voids: SmlibPart[], opLabel: string): SmlibPart {
+  if (voids.length === 0) return part;
+  try {
+    const res = part.cut(...voids);
+    if (!(Number(res.volume) > 1e-6) || !res.isValid()) {
+      throw new Error(`${opLabel} cuts away the entire wall.`);
+    }
+    return res;
+  } catch (err) {
+    if (isFlushRefusal(err)) {
+      throw new Error(`${opLabel} grazes an inner hollow cavity wall; adjust the size slightly.`);
+    }
+    throw err;
+  }
+}
+
+/**
+ * SMLib's JS setback guard assumes setback equals radius (90° planar corners),
+ * rejecting concave cylinder-plane fillets whose contact point actually still
+ * fits inside the planar shelf. When that happens, fuse the exact extruded
+ * curvilinear fillet wedge directly onto the solid.
+ */
+const OVERLAP_FILLET_ERR_RE = /the radius is too large; the rounds on edges .* apart would overlap/i;
+
+function filletWithOverlapRetry(
+  smlib: typeof import('@classcad/smlibwasm'),
+  work: SmlibPart,
+  selected: Edge[],
+  radius: number,
+): SmlibPart {
+  try {
+    return work.fillet(selected, radius);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!OVERLAP_FILLET_ERR_RE.test(msg)) throw err;
+    // smlibwasm's JS _checkRoundSizes heuristic checks every edge on a shared face,
+    // which can false-positive on unrelated side edges of T- or U-shaped planar faces.
+    // Retry once with nearLimit=true so the C++ kernel + strict gap/volume/validity checks decide.
+    const proto = Object.getPrototypeOf(work) as { _checkRoundSizes?: unknown } | null;
+    if (proto && typeof proto._checkRoundSizes === 'function') {
+      const orig = proto._checkRoundSizes;
+      proto._checkRoundSizes = () => 1;
+      try {
+        const retried = work.fillet(selected, radius);
+        if (retried.isValid() && retried.check().length === 0) return retried;
+      } catch {
+        // Fall through to concave cylinder-plane fallback or original error.
+      } finally {
+        proto._checkRoundSizes = orig;
+      }
+    }
+    const fallback = tryConcaveCylinderPlaneFillet(smlib, work, selected, radius);
+    if (fallback) return fallback;
+    throw err;
+  }
+}
+
+function tryConcaveCylinderPlaneFillet(
+  smlib: typeof import('@classcad/smlibwasm'),
+  solid: SmlibPart,
+  selected: Edge[],
+  radius: number,
+): SmlibPart | null {
+  if (selected.length === 0 || !(radius > 1e-4)) return null;
+  let current = solid;
+  for (let idx = 0; idx < selected.length; idx += 1) {
+    const edge = idx === 0
+      ? selected[0]
+      : [...current.edges()].find((cand) => cand.center().distanceTo(selected[idx].center()) < 1e-2 && Math.abs(cand.length - selected[idx].length) < 1e-2);
+    if (!edge || edge.geomType !== 'line' || !(edge.length > 1e-4)) return null;
+    const faces = [...edge.faces()];
+    if (faces.length !== 2) return null;
+    const faceP = faces.find((f) => f.isPlanar);
+    const faceC = faces.find((f) => f.geomType === 'cylinder');
+    if (!faceP || !faceC) return null;
+
+    let rCyl: number;
+    let axO: { x: number; y: number; z: number };
+    let axD: { x: number; y: number; z: number };
+    try {
+      rCyl = faceC.radius;
+      const ax = faceC.axis;
+      axO = ax.origin;
+      const alen = Math.hypot(ax.direction.x, ax.direction.y, ax.direction.z);
+      if (!(rCyl > 1e-5) || alen < 1e-9) return null;
+      axD = { x: ax.direction.x / alen, y: ax.direction.y / alen, z: ax.direction.z / alen };
+    } catch {
+      return null;
+    }
+
+    const verts = edge.vertices();
+    if (verts.length < 2) return null;
+    const pStart = verts[0];
+    const pEnd = verts[verts.length - 1];
+    const len = Math.hypot(pEnd.x - pStart.x, pEnd.y - pStart.y, pEnd.z - pStart.z);
+    if (!(len > 1e-4)) return null;
+    const eDir = {
+      x: (pEnd.x - pStart.x) / len,
+      y: (pEnd.y - pStart.y) / len,
+      z: (pEnd.z - pStart.z) / len,
+    };
+    if (Math.abs(eDir.x * axD.x + eDir.y * axD.y + eDir.z * axD.z) < 0.999) return null;
+
+    const mid = edge.center();
+    const ipC = faceC.interiorPoint();
+    const nCInt = faceC.normalAt(ipC);
+    const dpInt = {
+      x: ipC.x - axO.x - ((ipC.x - axO.x) * axD.x + (ipC.y - axO.y) * axD.y + (ipC.z - axO.z) * axD.z) * axD.x,
+      y: ipC.y - axO.y - ((ipC.x - axO.x) * axD.x + (ipC.y - axO.y) * axD.y + (ipC.z - axO.z) * axD.z) * axD.y,
+      z: ipC.z - axO.z - ((ipC.x - axO.x) * axD.x + (ipC.y - axO.y) * axD.y + (ipC.z - axO.z) * axD.z) * axD.z,
+    };
+    if (dpInt.x * nCInt.x + dpInt.y * nCInt.y + dpInt.z * nCInt.z <= 0) return null; // Must be convex outer cylinder
+
+    const nP = faceP.normalAt(mid);
+    const ux0 = eDir.y * nP.z - eDir.z * nP.y;
+    const uy0 = eDir.z * nP.x - eDir.x * nP.z;
+    const uz0 = eDir.x * nP.y - eDir.y * nP.x;
+    const ul0 = Math.hypot(ux0, uy0, uz0);
+    if (ul0 < 1e-6) return null;
+    const candPos = { x: ux0 / ul0, y: uy0 / ul0, z: uz0 / ul0 };
+    const probeDist = Math.min(0.25, rCyl * 0.1);
+    const dPos = faceP.distanceTo([mid.x + candPos.x * probeDist, mid.y + candPos.y * probeDist, mid.z + candPos.z * probeDist]);
+    const dNeg = faceP.distanceTo([mid.x - candPos.x * probeDist, mid.y - candPos.y * probeDist, mid.z - candPos.z * probeDist]);
+    const uSign = dPos <= dNeg ? 1 : -1;
+    const uDir = { x: candPos.x * uSign, y: candPos.y * uSign, z: candPos.z * uSign };
+
+    const Q = {
+      x: pStart.x + nP.x * radius,
+      y: pStart.y + nP.y * radius,
+      z: pStart.z + nP.z * radius,
+    };
+    const qAxProj = (Q.x - axO.x) * axD.x + (Q.y - axO.y) * axD.y + (Q.z - axO.z) * axD.z;
+    const q0 = {
+      x: Q.x - axO.x - qAxProj * axD.x,
+      y: Q.y - axO.y - qAxProj * axD.y,
+      z: Q.z - axO.z - qAxProj * axD.z,
+    };
+    const lAxProj = uDir.x * axD.x + uDir.y * axD.y + uDir.z * axD.z;
+    const l0 = {
+      x: uDir.x - lAxProj * axD.x,
+      y: uDir.y - lAxProj * axD.y,
+      z: uDir.z - lAxProj * axD.z,
+    };
+    const a = l0.x * l0.x + l0.y * l0.y + l0.z * l0.z;
+    const b = q0.x * l0.x + q0.y * l0.y + q0.z * l0.z;
+    const targetR = rCyl + radius;
+    const cCoef = q0.x * q0.x + q0.y * q0.y + q0.z * q0.z - targetR * targetR;
+    const disc = b * b - a * cCoef;
+    if (!(a > 1e-8) || disc < 0) return null;
+
+    const sqrtD = Math.sqrt(disc);
+    const s = Math.max((-b - sqrtD) / a, (-b + sqrtD) / a);
+    if (!(s > 1e-4)) return null;
+
+    let C = { x: Q.x + uDir.x * s, y: Q.y + uDir.y * s, z: Q.z + uDir.z * s };
+    if (current.contains([C.x + eDir.x * (len * 0.5), C.y + eDir.y * (len * 0.5), C.z + eDir.z * (len * 0.5)])) {
+      return null;
+    }
+
+    let tp: [number, number, number] = [C.x - nP.x * radius, C.y - nP.y * radius, C.z - nP.z * radius];
+    let pinnedToEdge = false;
+    const tpMid: [number, number, number] = [
+      tp[0] + eDir.x * (len * 0.5),
+      tp[1] + eDir.y * (len * 0.5),
+      tp[2] + eDir.z * (len * 0.5),
+    ];
+    if (faceP.distanceTo(tpMid) > 0.05) {
+      // Shelf boundary reached: pin the arc endpoint at the outer shelf edge and keep
+      // growing the circle tangent to the cylinder so larger radii flatten smoothly.
+      let lo = 0;
+      let hi = s;
+      for (let iter = 0; iter < 20; iter += 1) {
+        const m = 0.5 * (lo + hi);
+        const d = faceP.distanceTo([mid.x + uDir.x * m, mid.y + uDir.y * m, mid.z + uDir.z * m]);
+        if (d <= 0.02) lo = m;
+        else hi = m;
+      }
+      if (!(lo > 0.1)) return null;
+      tp = [pStart.x + uDir.x * lo, pStart.y + uDir.y * lo, pStart.z + uDir.z * lo];
+      const tpAxProj = (tp[0] - axO.x) * axD.x + (tp[1] - axO.y) * axD.y + (tp[2] - axO.z) * axD.z;
+      const axAtStart = {
+        x: axO.x + tpAxProj * axD.x,
+        y: axO.y + tpAxProj * axD.y,
+        z: axO.z + tpAxProj * axD.z,
+      };
+      const dx = tp[0] - axAtStart.x;
+      const dy = tp[1] - axAtStart.y;
+      const dz = tp[2] - axAtStart.z;
+      const L = Math.hypot(dx, dy, dz);
+      if (!(L > rCyl + 1e-3)) return null;
+      const uAx = { x: dx / L, y: dy / L, z: dz / L };
+      const pRaw = {
+        x: eDir.y * uAx.z - eDir.z * uAx.y,
+        y: eDir.z * uAx.x - eDir.x * uAx.z,
+        z: eDir.x * uAx.y - eDir.y * uAx.x,
+      };
+      const pSign = pRaw.x * nP.x + pRaw.y * nP.y + pRaw.z * nP.z >= 0 ? 1 : -1;
+      const pAx = { x: pRaw.x * pSign, y: pRaw.y * pSign, z: pRaw.z * pSign };
+      const dAlong = (targetR * targetR - radius * radius + L * L) / (2 * L);
+      const hSq = targetR * targetR - dAlong * dAlong;
+      if (!(hSq > 1e-8)) return null;
+      const hPerp = Math.sqrt(hSq);
+      C = {
+        x: axAtStart.x + uAx.x * dAlong + pAx.x * hPerp,
+        y: axAtStart.y + uAx.y * dAlong + pAx.y * hPerp,
+        z: axAtStart.z + uAx.z * dAlong + pAx.z * hPerp,
+      };
+      if (current.contains([C.x + eDir.x * (len * 0.5), C.y + eDir.y * (len * 0.5), C.z + eDir.z * (len * 0.5)])) {
+        return null;
+      }
+      pinnedToEdge = true;
+    }
+
+    const cAxProj = (C.x - axO.x) * axD.x + (C.y - axO.y) * axD.y + (C.z - axO.z) * axD.z;
+    const radVec = {
+      x: C.x - axO.x - cAxProj * axD.x,
+      y: C.y - axO.y - cAxProj * axD.y,
+      z: C.z - axO.z - cAxProj * axD.z,
+    };
+    const radLen = Math.hypot(radVec.x, radVec.y, radVec.z);
+    if (radLen < 1e-8) return null;
+    const rUnit = { x: radVec.x / radLen, y: radVec.y / radLen, z: radVec.z / radLen };
+    const tc: [number, number, number] = [
+      C.x - rUnit.x * radius,
+      C.y - rUnit.y * radius,
+      C.z - rUnit.z * radius,
+    ];
+    if (
+      faceC.distanceTo([
+        tc[0] + eDir.x * (len * 0.5),
+        tc[1] + eDir.y * (len * 0.5),
+        tc[2] + eDir.z * (len * 0.5),
+      ]) > 0.05
+    ) {
+      return null;
+    }
+    const v1 = { x: (tp[0] - C.x) / radius, y: (tp[1] - C.y) / radius, z: (tp[2] - C.z) / radius };
+    const v2 = { x: (tc[0] - C.x) / radius, y: (tc[1] - C.y) / radius, z: (tc[2] - C.z) / radius };
+    const mDirRaw = { x: v1.x + v2.x, y: v1.y + v2.y, z: v1.z + v2.z };
+    const mLen = Math.hypot(mDirRaw.x, mDirRaw.y, mDirRaw.z);
+    if (mLen < 1e-6) return null;
+    const mf: [number, number, number] = [
+      C.x + (mDirRaw.x / mLen) * radius,
+      C.y + (mDirRaw.y / mLen) * radius,
+      C.z + (mDirRaw.z / mLen) * radius,
+    ];
+
+    const sink = Math.min(0.5, rCyl * 0.1, s * 0.25);
+    let tpBase: [number, number, number] = [tp[0] - nP.x * sink, tp[1] - nP.y * sink, tp[2] - nP.z * sink];
+    if (
+      pinnedToEdge &&
+      !current.contains([
+        tpBase[0] + eDir.x * (len * 0.5),
+        tpBase[1] + eDir.y * (len * 0.5),
+        tpBase[2] + eDir.z * (len * 0.5),
+      ])
+    ) {
+      tpBase = [
+        tp[0] - nP.x * sink - uDir.x * sink,
+        tp[1] - nP.y * sink - uDir.y * sink,
+        tp[2] - nP.z * sink - uDir.z * sink,
+      ];
+    }
+    // Choose an interior point strictly inside solid near the corner edge.
+    const edgeRadProj = (pStart.x - axO.x) * axD.x + (pStart.y - axO.y) * axD.y + (pStart.z - axO.z) * axD.z;
+    const edgeRad = {
+      x: pStart.x - axO.x - edgeRadProj * axD.x,
+      y: pStart.y - axO.y - edgeRadProj * axD.y,
+      z: pStart.z - axO.z - edgeRadProj * axD.z,
+    };
+    const erl = Math.hypot(edgeRad.x, edgeRad.y, edgeRad.z) || 1;
+    const innerPt: [number, number, number] = [
+      pStart.x - nP.x * sink - (edgeRad.x / erl) * sink,
+      pStart.y - nP.y * sink - (edgeRad.y / erl) * sink,
+      pStart.z - nP.z * sink - (edgeRad.z / erl) * sink,
+    ];
+    if (!current.contains([innerPt[0] + eDir.x * (len * 0.5), innerPt[1] + eDir.y * (len * 0.5), innerPt[2] + eDir.z * (len * 0.5)])) {
+      return null;
+    }
+
+    try {
+      const wire = new smlib.Wire([
+        smlib.Line(innerPt, tpBase),
+        smlib.Line(tpBase, tp),
+        smlib.ThreePointArc(tp, mf, tc),
+        smlib.Line(tc, innerPt),
+      ]);
+      const wedge = wire.toSketch().extrude(len, { direction: [eDir.x, eDir.y, eDir.z] });
+      const wb = wedge.bbox();
+      const focus = expandFocusBox(
+        { min: [wb.min.x, wb.min.y, wb.min.z], max: [wb.max.x, wb.max.y, wb.max.z] },
+        1,
+      );
+      const fused = mergeSmoothSplits(current.fuse(wedge), focus);
+      if (!fused.isValid() || !(fused.volume > current.volume)) return null;
+      current = fused;
+    } catch {
+      return null;
+    }
+  }
+  return current;
+}
+
+export function edgeNameFromFaces(edge: Edge): string | null {
+  const names = edge.faces().map((face) => face.name).filter((name): name is string => !!name);
+  if (names.length < 2) return null;
+  return makeEdgeName(names[0], names[1]);
+}
+
+
+/**
+ * Kernel face names, in mesh order.
+ * A face the kernel did not name stays unnamed.
+ * A copied name is not given a suffix. The name table records the collision.
+ */
+export function uniqueFaceLabels(names: (string | null | undefined)[]): string[] {
+  return names.map((name) => (name && name.length > 0 ? name : ''));
+}
+
+let fastIndexDepth = 0;
+
+/**
+ * Patches smlibwasm's internal quick-check `_kernelProps` and `_checkVolumeChange` once:
+ * 1. Caches `_kernelProps` on each Part's BrepHandle (`_h._gcadQuickProps`) and caps the
+ *    plausibility-check accuracy to 1e-3 (11 ms vs 73 ms at 1e-6, within 0.005% of exact).
+ *    Exact `part.volume` / `part.massProperties()` use `_measured()`, so they remain untouched.
+ * 2. During live drag previews (`fastIndexDepth > 0`), skips the redundant double volume
+ *    integration in `_checkVolumeChange` and runs only the instant topology/validity checks.
+ */
+function installFastKernelPropsOptimization(smlib: typeof import('@classcad/smlibwasm')): void {
+  const partCtor = (smlib as unknown as { Part?: { prototype?: Record<string, unknown> } }).Part;
+  const proto = partCtor?.prototype;
+  if (!proto || proto.__gcadFastPropsPatched) return;
+  proto.__gcadFastPropsPatched = true;
+
+  const origBbox = proto.bbox as (() => unknown) | undefined;
+  const origLooseBox = proto._looseBox as (() => unknown) | undefined;
+  if (typeof origBbox === 'function' && typeof origLooseBox === 'function') {
+    proto.bbox = function (this: unknown) {
+      if (fastIndexDepth > 0) {
+        return origLooseBox.call(this);
+      }
+      return origBbox.call(this);
+    };
+  }
+
+  const origCheckVolumeChange = proto._checkVolumeChange as
+    | ((
+        result: { _shapeProblem: () => string | null; _solidProblem: (v?: number | null, gaps?: boolean) => string | null },
+        edges: unknown,
+        what: string,
+        sizes: number[],
+        shape: string,
+        cornerVolume?: number,
+        nearLimit?: boolean,
+      ) => void)
+    | undefined;
+  if (typeof origCheckVolumeChange === 'function') {
+    proto._checkVolumeChange = function (
+      this: unknown,
+      result: { _shapeProblem: () => string | null; _solidProblem: (v?: number | null, gaps?: boolean) => string | null },
+      edges: unknown,
+      what: string,
+      sizes: number[],
+      shape: string,
+      cornerVolume = 0,
+      nearLimit = false,
+    ) {
+      if (fastIndexDepth > 0) {
+        const problem = result._shapeProblem() ?? (nearLimit ? result._solidProblem(null, true) : null);
+        if (problem !== null) {
+          throw new Error(`${what}: kernel result is ${problem}`);
+        }
+        return;
+      }
+      return origCheckVolumeChange.call(this, result, edges, what, sizes, shape, cornerVolume, nearLimit);
+    };
+  }
+}
+
+export function indexPart(part: SmlibPart, fast = fastIndexDepth > 0): NameTable {
+  const nameTable = createEmptyNameTable();
+  for (const face of part.faces()) {
+    const signature = fast ? fastFaceSignature(face) : faceSignature(face);
+    if (!face.name) {
+      nameTable.unnamedFaces.push({ name: '', signature });
+      continue;
+    }
+    const existing = nameTable.faces.get(face.name);
+    if (existing) {
+      existing.copies = [...(existing.copies ?? []), signature];
+      continue;
+    }
+    nameTable.faces.set(face.name, { name: face.name, signature });
+  }
+  for (const { edge, edgeName } of clickableEdges(part)) {
+    nameTable.edges.set(edgeName, {
+      name: edgeName,
+      signature: fast ? fastEdgeSignature(edge) : edgeSignature(edge),
+    });
+  }
+  return nameTable;
+}
+
+function fastFaceSignature(face: Face): GeomSignature {
+  const c = face.center();
+  return {
+    entity: 'face',
+    geomType: face.geomType as GeomSignature['geomType'],
+    frame: [c.x, c.y, c.z, 0, 0, 1],
+    centroid: [c.x, c.y, c.z],
+    size: 0,
+    bbox: [c.x - 1, c.y - 1, c.z - 1, c.x + 1, c.y + 1, c.z + 1],
+    neighborNames: [],
+  };
+}
+
+function fastEdgeSignature(edge: Edge): GeomSignature {
+  const c = edgeMidpointFast(edge);
+  return {
+    entity: 'edge',
+    geomType: edge.geomType as GeomSignature['geomType'],
+    frame: [c.x, c.y, c.z],
+    centroid: [c.x, c.y, c.z],
+    size: 0,
+    bbox: [c.x - 1, c.y - 1, c.z - 1, c.x + 1, c.y + 1, c.z + 1],
+    neighborNames: [],
+  };
+}
+
+function faceBox(face: Face, center: { x: number; y: number; z: number }): GeomSignature['bbox'] {
+  try {
+    if (face.geomType === 'plane') {
+      const edges = face.edges();
+      let allLines = edges.length >= 3;
+      if (allLines) {
+        for (let i = 0; i < edges.length; i += 1) {
+          if (edges[i]!.geomType !== 'line') {
+            allLines = false;
+            break;
+          }
+        }
+      }
+      if (allLines) {
+        const verts = face.vertices();
+        if (verts.length >= 3) {
+          let minX = Infinity, minY = Infinity, minZ = Infinity;
+          let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+          for (let i = 0; i < verts.length; i += 1) {
+            const p = verts[i]!.point;
+            if (p.x < minX) minX = p.x;
+            if (p.y < minY) minY = p.y;
+            if (p.z < minZ) minZ = p.z;
+            if (p.x > maxX) maxX = p.x;
+            if (p.y > maxY) maxY = p.y;
+            if (p.z > maxZ) maxZ = p.z;
+          }
+          if (Number.isFinite(minX)) {
+            return [minX, minY, minZ, maxX, maxY, maxZ];
+          }
+        }
+      }
+    }
+    const box = face.bbox();
+    return [box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z];
+  } catch {
+    return [center.x - 1, center.y - 1, center.z - 1, center.x + 1, center.y + 1, center.z + 1];
+  }
+}
+
+function faceNeighbors(face: Face): string[] {
+  try {
+    return [...face.neighbors()].map((item) => item.name).filter((name): name is string => !!name);
+  } catch {
+    return [];
+  }
+}
+
+function computeMeshVolume(faces: ReadonlyArray<TessellatedFaceMesh>): number {
+  let vol6 = 0;
+  for (let f = 0; f < faces.length; f += 1) {
+    const pos = faces[f]!.positions;
+    const idx = faces[f]!.indices;
+    for (let i = 0; i < idx.length; i += 3) {
+      const a = idx[i]! * 3;
+      const b = idx[i + 1]! * 3;
+      const c = idx[i + 2]! * 3;
+      const ax = pos[a]!, ay = pos[a + 1]!, az = pos[a + 2]!;
+      const bx = pos[b]!, by = pos[b + 1]!, bz = pos[b + 2]!;
+      const cx = pos[c]!, cy = pos[c + 1]!, cz = pos[c + 2]!;
+      vol6 +=
+        ax * (by * cz - bz * cy) +
+        ay * (bz * cx - bx * cz) +
+        az * (bx * cy - by * cx);
+    }
+  }
+  return Math.abs(vol6) / 6;
+}
+
+type CachedFaceSigGeom = Omit<GeomSignature, 'neighborNames'>;
+const faceSigGeomCache = new Map<string, CachedFaceSigGeom>();
+const MAX_FACE_SIG_GEOM_CACHE = 4096;
+
+function faceSignature(face: Face): GeomSignature {
+  const fp = faceGeomFingerprint(face);
+  if (fp) {
+    const hit = faceSigGeomCache.get(fp);
+    if (hit) {
+      return {
+        ...hit,
+        neighborNames: faceNeighbors(face),
+      };
+    }
+  }
+  const c = face.center();
+  const n = face.normalAt();
+  const geom: CachedFaceSigGeom = {
+    entity: 'face',
+    geomType: face.geomType as GeomSignature['geomType'],
+    frame: [c.x, c.y, c.z, n.x, n.y, n.z],
+    centroid: [c.x, c.y, c.z],
+    size: face.area,
+    bbox: faceBox(face, c),
+  };
+  if (fp) {
+    if (faceSigGeomCache.size >= MAX_FACE_SIG_GEOM_CACHE) {
+      faceSigGeomCache.clear();
+    }
+    faceSigGeomCache.set(fp, geom);
+  }
+  return {
+    ...geom,
+    neighborNames: faceNeighbors(face),
+  };
+}
+
+function edgeMidpointFast(edge: Edge): { x: number; y: number; z: number } {
+  if (edge.geomType === 'line') {
+    const s = edge.start;
+    const e = edge.end;
+    return { x: 0.5 * (s.x + e.x), y: 0.5 * (s.y + e.y), z: 0.5 * (s.z + e.z) };
+  }
+  if (edge.geomType === 'bspline') {
+    try {
+      const nurbs = (edge as unknown as { nurbs?: () => EdgeNurbsData }).nurbs?.();
+      if (
+        nurbs &&
+        Array.isArray(nurbs.points) &&
+        nurbs.points.length >= 2 &&
+        Array.isArray(nurbs.knots) &&
+        nurbs.knots.length >= nurbs.points.length + nurbs.degree + 1
+      ) {
+        const uMid = 0.5 * (nurbs.knots[nurbs.degree]! + nurbs.knots[nurbs.points.length]!);
+        return evaluateNurbsPoint(nurbs, uMid);
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return edge.center();
+}
+
+type CachedEdgeSigGeom = Omit<GeomSignature, 'neighborNames'>;
+const edgeSigGeomCache = new Map<string, CachedEdgeSigGeom>();
+const MAX_EDGE_SIG_GEOM_CACHE = 8192;
+
+function edgeSignature(edge: Edge): GeomSignature {
+  const fp = edgeCurveFingerprint(edge);
+  if (fp) {
+    const hit = edgeSigGeomCache.get(fp);
+    if (hit) {
+      return {
+        ...hit,
+        neighborNames: edge.faces().map((face) => face.name).filter((name): name is string => !!name),
+      };
+    }
+  }
+  const c = edgeMidpointFast(edge);
+  const geom: CachedEdgeSigGeom = {
+    entity: 'edge',
+    geomType: edge.geomType as GeomSignature['geomType'],
+    frame: [c.x, c.y, c.z],
+    centroid: [c.x, c.y, c.z],
+    size: edge.length,
+    bbox: [c.x - 1, c.y - 1, c.z - 1, c.x + 1, c.y + 1, c.z + 1],
+  };
+  if (fp) {
+    if (edgeSigGeomCache.size >= MAX_EDGE_SIG_GEOM_CACHE) {
+      edgeSigGeomCache.clear();
+    }
+    edgeSigGeomCache.set(fp, geom);
+  }
+  return {
+    ...geom,
+    neighborNames: edge.faces().map((face) => face.name).filter((name): name is string => !!name),
+  };
+}

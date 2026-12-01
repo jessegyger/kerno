@@ -1,0 +1,1198 @@
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { ArrowLeftRight, Cable, Cloud, Keyboard, LayoutGrid, Palette, RotateCcw, Search, Settings2, Sparkles, X } from 'lucide-react';
+import { CLOUD_SYNC_BUILD_ENABLED, formatBytes } from '../cloud/plans';
+import { useCloudStore } from '../cloud/cloudStore';
+import { ExportDialog, ImportDialog } from './FileDialogs';
+import { useSettingsStore, type SettingsIoMode, type SettingsSection } from './settingsStore';
+import { useSketchStore } from '../sketch/store';
+import {
+  TOKEN_GROUPS,
+  THEME_PRESETS,
+  THEME_TOKEN_META,
+  baseTokens,
+  cssVar,
+  type ThemeTokenGroup,
+  type ThemeTokenId,
+} from './theme';
+import { useThemeStore } from './themeStore';
+import { AiSettingsPanel } from './ai/AiSettingsPanel';
+import { FusionBridgeSetupSection } from './FusionBridgeSetupPage';
+import { ToolbarsSettingsPanel } from './ToolbarsSettingsPanel';
+import { KeybindingsSettingsPanel } from './KeybindingsSettingsPanel';
+import {
+  SETTINGS_RESIZE_EDGES,
+  dragSettingsFrame,
+  loadSettingsFrame,
+  saveSettingsFrame,
+  type SettingsEdge,
+  type SettingsFrame,
+} from './settingsFrame';
+
+const SECTIONS: { id: SettingsSection; label: string; icon: ReactNode; blurb: string }[] = [
+  {
+    id: 'general',
+    label: 'General',
+    icon: <Settings2 size={15} />,
+    blurb: 'Units, snapping, and camera',
+  },
+  {
+    id: 'appearance',
+    label: 'Appearance',
+    icon: <Palette size={15} />,
+    blurb: 'Light / dark mode and every theme color',
+  },
+  {
+    id: 'toolbars',
+    label: 'Toolbars & Layout',
+    icon: <LayoutGrid size={15} />,
+    blurb: 'Toolbar size, custom layouts, cloud profile, and export',
+  },
+  {
+    id: 'keybindings',
+    label: 'Keybindings',
+    icon: <Keyboard size={15} />,
+    blurb: 'Customize keyboard shortcuts and load presets',
+  },
+  {
+    id: 'import-export',
+    label: 'Import / Export',
+    icon: <ArrowLeftRight size={15} />,
+    blurb: 'Bring CAD in or ship meshes, B-rep, and .krno',
+  },
+  {
+    id: 'account',
+    label: 'Cloud & Sync',
+    icon: <Cloud size={15} />,
+    blurb: 'Cross-device account sync and storage plan',
+  },
+  {
+    id: 'ai',
+    label: 'AI',
+    icon: <Sparkles size={15} />,
+    blurb: 'API keys, model, and thinking',
+  },
+  {
+    id: 'fusion-bridge',
+    label: 'Fusion bridge',
+    icon: <Cable size={15} />,
+    blurb: 'Paste the Fusion add-in and run it',
+  },
+];
+
+export function SettingsApp() {
+  const open = useSettingsStore((s) => s.open);
+  const section = useSettingsStore((s) => s.section);
+  const setSection = useSettingsStore((s) => s.setSection);
+  const closeSettings = useSettingsStore((s) => s.closeSettings);
+  const ioMode = useSettingsStore((s) => s.ioMode);
+  const setIoMode = useSettingsStore((s) => s.setIoMode);
+  const [narrow, setNarrow] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 720px)').matches : false,
+  );
+  const [frame, setFrame] = useState<SettingsFrame>(() =>
+    typeof window === 'undefined'
+      ? { x: 24, y: 24, w: 920, h: 720 }
+      : loadSettingsFrame({ w: window.innerWidth, h: window.innerHeight }),
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 720px)');
+    const onChange = () => setNarrow(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    if (!open || narrow) return;
+    setFrame(loadSettingsFrame({ w: window.innerWidth, h: window.innerHeight }));
+  }, [open, narrow]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeSettings();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open, closeSettings]);
+
+  if (!open) return null;
+
+  const active = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0];
+  const viewport = () => ({ w: window.innerWidth, h: window.innerHeight });
+  const startDrag = (edge: SettingsEdge, event: ReactPointerEvent) => {
+    if (narrow || event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const start = frame;
+    const onMove = (ev: PointerEvent) => {
+      setFrame(dragSettingsFrame(start, ev.clientX - startX, ev.clientY - startY, edge, viewport()));
+    };
+    const onUp = (ev: PointerEvent) => {
+      const next = dragSettingsFrame(start, ev.clientX - startX, ev.clientY - startY, edge, viewport());
+      setFrame(next);
+      saveSettingsFrame(next);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  return (
+    <div
+      style={{ ...backdropStyle, padding: narrow ? 0 : undefined }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Settings"
+        style={{
+          ...shellStyle,
+          position: 'absolute',
+          boxSizing: 'border-box',
+          ...(narrow
+            ? { left: 0, top: 0, width: '100%', height: '100%', maxWidth: '100%', maxHeight: '100%', borderRadius: 0 }
+            : { left: frame.x, top: frame.y, width: frame.w, height: frame.h, maxWidth: 'none', maxHeight: 'none' }),
+        }}
+      >
+        {!narrow
+          ? SETTINGS_RESIZE_EDGES.map((edge) => (
+              <div
+                key={edge}
+                data-settings-resize={edge}
+                onPointerDown={(event) => startDrag(edge, event)}
+                style={resizeHandleStyle(edge)}
+              />
+            ))
+          : null}
+        <div
+          style={{
+            display: 'flex',
+            flex: 1,
+            minHeight: 0,
+            flexDirection: 'column',
+            overflow: 'hidden',
+            borderRadius: 'inherit',
+          }}
+        >
+          <div
+            style={{ ...headerStyle, cursor: narrow ? 'default' : 'grab' }}
+            onPointerDown={(event) => {
+              const target = event.target as HTMLElement | null;
+              if (target?.closest('button, input, textarea, select, a')) return;
+              startDrag('move', event);
+            }}
+          >
+            <div>
+              <div style={{ fontSize: 15, fontWeight: 600, color: cssVar('text') }}>Settings</div>
+              <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 2 }}>{active.blurb}</div>
+            </div>
+            <button type="button" aria-label="Close settings" onClick={closeSettings} style={closeBtnStyle}>
+              <X size={16} />
+            </button>
+          </div>
+
+          <SettingsSectionPane
+            section={section}
+            narrow={narrow}
+            ioMode={ioMode}
+            setIoMode={setIoMode}
+            setSection={setSection}
+            onClose={closeSettings}
+            onChromePointerDown={(event) => startDrag('move', event)}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function SettingsSectionPane({
+  section,
+  narrow,
+  ioMode,
+  setIoMode,
+  setSection,
+  onClose,
+  onChromePointerDown,
+}: {
+  section: SettingsSection;
+  narrow: boolean;
+  ioMode: SettingsIoMode;
+  setIoMode: (mode: SettingsIoMode) => void;
+  setSection: (section: SettingsSection) => void;
+  onClose: () => void;
+  onChromePointerDown?: (event: ReactPointerEvent<HTMLElement>) => void;
+}) {
+  const contentRef = useRef<HTMLDivElement>(null);
+  const configured = useCloudStore((s) => s.configured);
+  const user = useCloudStore((s) => s.user);
+  const showCloudSection = CLOUD_SYNC_BUILD_ENABLED && (configured || Boolean(user));
+  const visibleSections = showCloudSection ? SECTIONS : SECTIONS.filter((item) => item.id !== 'account');
+  useEffect(() => {
+    const node = contentRef.current;
+    if (node) node.scrollTop = 0;
+  }, [section]);
+
+  return (
+    <div
+      style={{
+        display: 'flex',
+        flex: 1,
+        minHeight: 0,
+        flexDirection: narrow ? 'column' : 'row',
+      }}
+    >
+      <nav
+        aria-label="Settings sections"
+        className="gcad-scroll"
+        onPointerDown={(event) => {
+          const target = event.target as HTMLElement | null;
+          if (target?.closest('button, input, textarea, select, a')) return;
+          onChromePointerDown?.(event);
+        }}
+        style={{
+          ...(narrow ? narrowNavStyle : sideNavStyle),
+        }}
+      >
+        {visibleSections.map((item) => {
+          const selected = item.id === section;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              aria-current={selected ? 'page' : undefined}
+              onClick={() => setSection(item.id)}
+              style={navBtnStyle(selected, narrow)}
+            >
+              <span style={{ color: selected ? cssVar('accent') : cssVar('text-faint'), display: 'inline-flex' }}>
+                {item.icon}
+              </span>
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      <div ref={contentRef} className="gcad-scroll" data-settings-content style={contentStyle}>
+        {section === 'import-export' && (
+          <ImportExportSection ioMode={ioMode} setIoMode={setIoMode} onClose={onClose} />
+        )}
+        {section === 'appearance' && <AppearanceSection />}
+        {section === 'toolbars' && <ToolbarsSettingsPanel onClose={onClose} />}
+        {section === 'keybindings' && <KeybindingsSettingsPanel />}
+        {section === 'general' && <GeneralSection />}
+        {section === 'account' && <AccountSection onClose={onClose} />}
+        {section === 'ai' && <AiSettingsPanel />}
+        {section === 'fusion-bridge' && <FusionBridgeSetupSection />}
+      </div>
+    </div>
+  );
+}
+
+function ImportExportSection({
+  ioMode,
+  setIoMode,
+  onClose,
+}: {
+  ioMode: SettingsIoMode;
+  setIoMode: (mode: SettingsIoMode) => void;
+  onClose: () => void;
+}) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div
+        role="tablist"
+        aria-label="Import or export"
+        style={{
+          display: 'inline-flex',
+          alignSelf: 'flex-start',
+          padding: 3,
+          borderRadius: 9,
+          background: cssVar('section-bg'),
+          border: `1px solid ${cssVar('border')}`,
+          gap: 2,
+        }}
+      >
+        {([
+          ['import', 'Import'],
+          ['export', 'Export'],
+        ] as const).map(([id, label]) => {
+          const active = ioMode === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setIoMode(id)}
+              style={{
+                height: 30,
+                padding: '0 14px',
+                borderRadius: 7,
+                border: 'none',
+                cursor: 'pointer',
+                fontSize: 12.5,
+                fontWeight: 600,
+                color: active ? cssVar('accent') : cssVar('text-faint'),
+                background: active ? cssVar('accent-soft') : 'transparent',
+              }}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
+
+      {ioMode === 'import' ? (
+        <ImportDialog open embedded onClose={onClose} />
+      ) : (
+        <ExportDialog open embedded onClose={onClose} />
+      )}
+    </div>
+  );
+}
+
+function AppearanceSection() {
+  const mode = useThemeStore((s) => s.mode);
+  const overrides = useThemeStore((s) => s.overrides);
+  const setMode = useThemeStore((s) => s.setMode);
+  const setToken = useThemeStore((s) => s.setToken);
+  const resetToken = useThemeStore((s) => s.resetToken);
+  const resetAllOverrides = useThemeStore((s) => s.resetAllOverrides);
+  const [groupFilter, setGroupFilter] = useState<ThemeTokenGroup | 'all'>('chrome');
+  const [colorSearch, setColorSearch] = useState('');
+
+  const tokens = useMemo(() => {
+    return { ...baseTokens(mode), ...overrides } as Record<ThemeTokenId, string>;
+  }, [mode, overrides]);
+
+  const overrideCount = Object.keys(overrides).length;
+  const normalizedQuery = colorSearch.trim().toLowerCase();
+
+  const visible = THEME_TOKEN_META.filter((t) => {
+    if (!normalizedQuery) return groupFilter === 'all' || t.group === groupFilter;
+    const groupLabel = (TOKEN_GROUPS.find((g) => g.id === t.group)?.label ?? t.group).toLowerCase();
+    const val = (tokens[t.id as ThemeTokenId] ?? '').toLowerCase();
+    return (
+      t.label.toLowerCase().includes(normalizedQuery) ||
+      t.id.toLowerCase().includes(normalizedQuery) ||
+      groupLabel.includes(normalizedQuery) ||
+      val.includes(normalizedQuery)
+    );
+  });
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      <PlaceholderCard
+        title="Preset"
+        body="Five full palettes. Dark is the default. Choice and any color edits persist in this browser."
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            {THEME_PRESETS.map((preset) => (
+              <ModeChip
+                key={preset.id}
+                label={preset.label}
+                active={mode === preset.id}
+                onClick={() => setMode(preset.id)}
+              />
+            ))}
+          </div>
+          <div style={{ fontSize: 11.5, color: cssVar('text-muted'), lineHeight: 1.4 }}>
+            {THEME_PRESETS.find((p) => p.id === mode)?.blurb}
+          </div>
+        </div>
+      </PlaceholderCard>
+
+      <PlaceholderCard
+        title="Colors"
+        body="Every listed token drives CSS variables and CAD colors (chrome, solids, construction, analysis, origin planes, sketch, gear). Edits override the current preset and persist until reset."
+      >
+        <div style={searchBoxWrapStyle}>
+          <Search size={13} style={{ color: cssVar('text-muted'), flex: 'none' }} />
+          <input
+            type="text"
+            aria-label="Search colors"
+            placeholder="Search colors (e.g. construction, analysis, plane, sketch)..."
+            value={colorSearch}
+            onChange={(e) => setColorSearch(e.target.value)}
+            style={searchInputStyle}
+            spellCheck={false}
+          />
+          {colorSearch ? (
+            <button
+              type="button"
+              aria-label="Clear color search"
+              onClick={() => setColorSearch('')}
+              style={clearSearchBtnStyle}
+            >
+              <X size={12} />
+            </button>
+          ) : null}
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, width: '100%' }}>
+          <FilterChip
+            label="UI chrome"
+            active={!normalizedQuery && groupFilter === 'chrome'}
+            onClick={() => {
+              setColorSearch('');
+              setGroupFilter('chrome');
+            }}
+          />
+          <FilterChip
+            label="Viewport"
+            active={!normalizedQuery && groupFilter === 'viewport'}
+            onClick={() => {
+              setColorSearch('');
+              setGroupFilter('viewport');
+            }}
+          />
+          <FilterChip
+            label="Planes"
+            active={!normalizedQuery && groupFilter === 'planes'}
+            onClick={() => {
+              setColorSearch('');
+              setGroupFilter('planes');
+            }}
+          />
+          <FilterChip
+            label="Analysis"
+            active={!normalizedQuery && groupFilter === 'analysis'}
+            onClick={() => {
+              setColorSearch('');
+              setGroupFilter('analysis');
+            }}
+          />
+          <FilterChip
+            label="Sketch"
+            active={!normalizedQuery && groupFilter === 'sketch'}
+            onClick={() => {
+              setColorSearch('');
+              setGroupFilter('sketch');
+            }}
+          />
+          <FilterChip
+            label="Gear"
+            active={!normalizedQuery && groupFilter === 'gear'}
+            onClick={() => {
+              setColorSearch('');
+              setGroupFilter('gear');
+            }}
+          />
+          <FilterChip
+            label="All"
+            active={!normalizedQuery && groupFilter === 'all'}
+            onClick={() => {
+              setColorSearch('');
+              setGroupFilter('all');
+            }}
+          />
+          {overrideCount > 0 ? (
+            <button type="button" onClick={resetAllOverrides} style={resetAllBtnStyle} title="Clear token overrides">
+              <RotateCcw size={12} />
+              Reset {overrideCount} override{overrideCount === 1 ? '' : 's'}
+            </button>
+          ) : null}
+        </div>
+
+        <div className="gcad-scroll" style={tokenListStyle}>
+          {visible.length === 0 ? (
+            <div style={{ padding: '18px 12px', textAlign: 'center', fontSize: 12, color: cssVar('text-muted') }}>
+              No color tokens match &ldquo;{colorSearch.trim()}&rdquo;.
+            </div>
+          ) : (
+            visible.map((meta) => {
+              const id = meta.id as ThemeTokenId;
+              const value = tokens[id];
+              const overridden = id in overrides;
+              return (
+                <TokenRow
+                  key={id}
+                  id={id}
+                  label={meta.label}
+                  group={meta.group}
+                  kind={meta.kind}
+                  hint={meta.hint}
+                  value={value}
+                  overridden={overridden}
+                  onChange={(next) => setToken(id, next)}
+                  onReset={() => resetToken(id)}
+                />
+              );
+            })
+          )}
+        </div>
+
+        <div style={{ fontSize: 11.5, color: cssVar('text-muted'), lineHeight: 1.45, marginTop: 4 }}>
+          Still hardcoded in places (some constraint glyph semantics, ViewCube faces, preview drag arrows).
+        </div>
+      </PlaceholderCard>
+    </div>
+  );
+}
+
+function TokenRow({
+  id,
+  label,
+  group,
+  kind,
+  hint,
+  value,
+  overridden,
+  onChange,
+  onReset,
+}: {
+  id: ThemeTokenId;
+  label: string;
+  group: ThemeTokenGroup;
+  kind: 'hex' | 'css';
+  hint?: string;
+  value: string;
+  overridden: boolean;
+  onChange: (value: string) => void;
+  onReset: () => void;
+}) {
+  const groupLabel = TOKEN_GROUPS.find((g) => g.id === group)?.label ?? group;
+  const hexForPicker = kind === 'hex' && /^#[0-9a-fA-F]{6}$/.test(value) ? value : '#888888';
+
+  return (
+    <div style={tokenRowStyle}>
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <div style={{ fontSize: 12.5, fontWeight: 600, color: cssVar('text') }}>{label}</div>
+        <div style={{ fontSize: 10.5, color: cssVar('text-muted'), marginTop: 2 }}>
+          {groupLabel} · <code style={{ fontSize: 10 }}>{id}</code>
+          {overridden ? <span style={{ color: cssVar('accent'), marginLeft: 6 }}>edited</span> : null}
+        </div>
+        {hint ? (
+          <div style={{ fontSize: 10.5, color: cssVar('text-faint'), marginTop: 2 }}>{hint}</div>
+        ) : null}
+      </div>
+      {kind === 'hex' ? (
+        <input
+          type="color"
+          aria-label={`${label} color`}
+          value={hexForPicker}
+          onInput={(e) => onChange((e.target as HTMLInputElement).value)}
+          onChange={(e) => onChange(e.target.value)}
+          style={{
+            width: 36,
+            height: 28,
+            padding: 0,
+            border: `1px solid ${cssVar('border')}`,
+            borderRadius: 6,
+            background: 'transparent',
+            cursor: 'pointer',
+          }}
+        />
+      ) : (
+        <span
+          aria-hidden
+          style={{
+            width: 28,
+            height: 28,
+            borderRadius: 6,
+            border: `1px solid ${cssVar('border')}`,
+            background: value,
+            flex: 'none',
+          }}
+        />
+      )}
+      <input
+        type="text"
+        aria-label={`${label} value`}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        style={tokenTextStyle}
+        spellCheck={false}
+      />
+      <button
+        type="button"
+        aria-label={`Reset ${label}`}
+        disabled={!overridden}
+        onClick={onReset}
+        style={{
+          ...resetTokenBtnStyle,
+          opacity: overridden ? 1 : 0.35,
+          cursor: overridden ? 'pointer' : 'default',
+        }}
+      >
+        <RotateCcw size={12} />
+      </button>
+    </div>
+  );
+}
+
+function GeneralSection() {
+  const gridSnap = useSketchStore((s) => s.gridSnap);
+  const setGridSnap = useSketchStore((s) => s.setGridSnap);
+  const projection = useSettingsStore((s) => s.projection);
+  const setProjection = useSettingsStore((s) => s.setProjection);
+  const touchKeys = useSettingsStore((s) => s.touchKeys);
+  const setTouchKeys = useSettingsStore((s) => s.setTouchKeys);
+  const showPerfLog = useSettingsStore((s) => s.showPerfLog);
+  const setShowPerfLog = useSettingsStore((s) => s.setShowPerfLog);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      <PlaceholderCard
+        title="Snap to grid"
+        body="Sketch points land on the grid while you draw and drag. Off, the pointer goes where it is."
+      >
+        <SwitchRow label="Snap to grid" checked={gridSnap} onChange={setGridSnap} />
+        <span style={{ fontSize: 12, fontWeight: 600, color: gridSnap ? cssVar('accent') : cssVar('text-faint') }}>
+          {gridSnap ? 'On' : 'Off'}
+        </span>
+      </PlaceholderCard>
+
+      <PlaceholderCard
+        title="Camera projection"
+        body="Isometric is orthographic: parallel edges stay parallel, the view a part is read in. Perspective converges them the way a camera does. The eye stays put, so switching does not jump the part."
+      >
+        <ModeChip
+          label="Isometric"
+          active={projection === 'isometric'}
+          onClick={() => setProjection('isometric')}
+        />
+        <ModeChip
+          label="Perspective"
+          active={projection === 'perspective'}
+          onClick={() => setProjection('perspective')}
+        />
+      </PlaceholderCard>
+
+      <PlaceholderCard
+        title="On-screen shortcut keys (this device only)"
+        body="Skinny right-edge key bar (Esc, L, X, C, R, Q, S…) for tablets, phones, and pen use without a keyboard. Saved locally in this browser — never synced to the cloud."
+      >
+        <ModeChip
+          label="Auto (Tablet / Phone)"
+          active={touchKeys === 'auto'}
+          onClick={() => setTouchKeys('auto')}
+        />
+        <ModeChip
+          label="Always On"
+          active={touchKeys === 'on'}
+          onClick={() => setTouchKeys('on')}
+        />
+        <ModeChip
+          label="Off"
+          active={touchKeys === 'off'}
+          onClick={() => setTouchKeys('off')}
+        />
+      </PlaceholderCard>
+
+      <PlaceholderCard
+        title="Performance log"
+        body="Shows a movable, resizable floating window listing recent operation timings in ms, whether the B-Rep kernel or fast mesh preview was used, with Clear and Copy buttons. Saved locally in this browser."
+      >
+        <SwitchRow label="Show performance log" checked={showPerfLog} onChange={setShowPerfLog} />
+        <span style={{ fontSize: 12, fontWeight: 600, color: showPerfLog ? cssVar('accent') : cssVar('text-faint') }}>
+          {showPerfLog ? 'On' : 'Off'}
+        </span>
+      </PlaceholderCard>
+
+      <PlaceholderCard title="Default units" body="Expression evaluator already prefers millimeters.">
+        <OptionChip active label="Millimeters" />
+        <OptionChip label="Inches (soon)" disabled />
+      </PlaceholderCard>
+
+      <PlaceholderCard
+        title="Autosave"
+        body="Documents already snapshot locally while you work. Toggle controls come later."
+      >
+        <OptionChip active label="On (local)" />
+      </PlaceholderCard>
+
+      <div
+        style={{
+          padding: '14px 16px',
+          borderRadius: 10,
+          background: cssVar('section-bg'),
+          border: `1px solid ${cssVar('border')}`,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 14,
+        }}
+      >
+        <img
+          src="/favicon.svg"
+          alt="Kerno CAD"
+          width={40}
+          height={40}
+          style={{ borderRadius: 9, flexShrink: 0, display: 'block' }}
+        />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+          <div style={{ fontSize: 14, fontWeight: 650, color: cssVar('text') }}>Kerno CAD</div>
+          <div style={{ fontSize: 12, color: cssVar('text-muted'), lineHeight: 1.45 }}>
+            Open-source, browser-first parametric CAD. Native format: <code>.krno</code> (also opens <code>.gcad</code>).
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AccountSection({ onClose }: { onClose: () => void }) {
+  const user = useCloudStore((s) => s.user);
+  const allowance = useCloudStore((s) => s.allowance);
+  const usage = useCloudStore((s) => s.usage);
+  const billingEnabled = useCloudStore((s) => s.billingEnabled);
+  const prefsSyncStatus = useCloudStore((s) => s.prefsSyncStatus);
+  const lastPrefsSyncedAt = useCloudStore((s) => s.lastPrefsSyncedAt);
+  const openAuthModal = useCloudStore((s) => s.openAuthModal);
+  const openBillingPortal = useCloudStore((s) => s.openBillingPortal);
+  const flushPrefsSync = useCloudStore((s) => s.flushPrefsSync);
+  const flushAllSync = useCloudStore((s) => s.flushAllSync);
+  const signOut = useCloudStore((s) => s.signOut);
+
+  if (!user) {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+        <PlaceholderCard
+          title="Cloud Sync (Optional)"
+          body="Kerno works completely free in your browser with local storage. Sign in with Google or GitHub anytime to sync your themes, settings, and up to 3 designs for free across your computers."
+        >
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              openAuthModal();
+            }}
+            style={optionChipStyle(true, false)}
+          >
+            Sign in for free cloud sync
+          </button>
+        </PlaceholderCard>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      <PlaceholderCard
+        title={user.name || user.email}
+        body={`Signed in with ${user.provider === 'google' ? 'Google' : 'GitHub'} (${user.email}). Current plan: ${allowance.name}.`}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            onClose();
+            openAuthModal();
+          }}
+          style={optionChipStyle(true, false)}
+        >
+          {user.tier === 'pro' ? 'View plan & usage' : 'Upgrade plan'}
+        </button>
+        {user.tier !== 'free' && billingEnabled ? (
+          <button type="button" onClick={() => void openBillingPortal()} style={optionChipStyle(false, false)}>
+            Manage billing
+          </button>
+        ) : null}
+        <button type="button" onClick={() => void signOut()} style={optionChipStyle(false, false)}>
+          Sign out
+        </button>
+      </PlaceholderCard>
+
+      <PlaceholderCard
+        title="Cloud Storage Allowance"
+        body={`${usage.designCount} of ${allowance.maxDesigns} synced designs used · ${formatBytes(usage.totalBytes)} of ${formatBytes(allowance.maxTotalBytes)} stored (max ${formatBytes(allowance.maxDesignBytes)} per design).`}
+      >
+        <OptionChip active label={`${usage.designCount} / ${allowance.maxDesigns} slots`} />
+        <OptionChip label={`${formatBytes(usage.totalBytes)} used`} />
+      </PlaceholderCard>
+
+      <PlaceholderCard
+        title="Settings & Workspace Sync"
+        body={
+          lastPrefsSyncedAt
+            ? `Themes, custom color tokens, projection mode, drawer layout, and sketch snap settings sync automatically. Last synced: ${new Date(lastPrefsSyncedAt).toLocaleString()}.`
+            : 'Themes, custom color tokens, projection mode, and layout sync automatically whenever you change them.'
+        }
+      >
+        <button
+          type="button"
+          onClick={() => {
+            void flushPrefsSync();
+            void flushAllSync();
+          }}
+          style={optionChipStyle(prefsSyncStatus === 'synced', false)}
+        >
+          {prefsSyncStatus === 'syncing' ? 'Syncing…' : 'Sync everything now'}
+        </button>
+        <OptionChip label={prefsSyncStatus === 'error' ? 'Sync error' : prefsSyncStatus === 'synced' ? 'Up to date' : 'Ready'} />
+      </PlaceholderCard>
+    </div>
+  );
+}
+
+function SwitchRow({
+  label,
+  checked,
+  onChange,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={() => onChange(!checked)}
+      style={switchTrackStyle(checked)}
+    >
+      <span aria-hidden style={switchKnobStyle(checked)} />
+    </button>
+  );
+}
+
+function PlaceholderCard({
+  title,
+  body,
+  children,
+}: {
+  title: string;
+  body: string;
+  children?: ReactNode;
+}) {
+  return (
+    <section
+      style={{
+        padding: '14px 16px',
+        borderRadius: 10,
+        background: cssVar('section-bg'),
+        border: `1px solid ${cssVar('border-muted')}`,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 10,
+      }}
+    >
+      <div>
+        <div style={{ fontSize: 13.5, fontWeight: 600, color: cssVar('text') }}>{title}</div>
+        <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 4, lineHeight: 1.45 }}>{body}</div>
+      </div>
+      {children ? (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>{children}</div>
+      ) : null}
+    </section>
+  );
+}
+
+function ModeChip({
+  label,
+  active,
+  onClick,
+}: {
+  label: string;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button type="button" onClick={onClick} aria-pressed={active} style={optionChipStyle(active, false)}>
+      {label}
+    </button>
+  );
+}
+
+function FilterChip({
+  label,
+  active,
+  onClick,
+}: {
+  label: string;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button type="button" onClick={onClick} aria-pressed={active} style={optionChipStyle(active, false)}>
+      {label}
+    </button>
+  );
+}
+
+function OptionChip({
+  label,
+  active = false,
+  disabled = false,
+}: {
+  label: string;
+  active?: boolean;
+  disabled?: boolean;
+}) {
+  return <span style={optionChipStyle(active, disabled)}>{label}</span>;
+}
+
+function optionChipStyle(active: boolean, disabled: boolean): CSSProperties {
+  return {
+    display: 'inline-flex',
+    alignItems: 'center',
+    height: 28,
+    padding: '0 11px',
+    borderRadius: 7,
+    fontSize: 12,
+    fontWeight: 600,
+    border: `1px solid ${active ? cssVar('accent-border-strong') : cssVar('border')}`,
+    background: active ? cssVar('accent-soft') : cssVar('section-bg'),
+    color: disabled ? cssVar('text-disabled') : active ? cssVar('accent') : cssVar('text'),
+    opacity: disabled ? 0.75 : 1,
+    cursor: disabled ? 'default' : 'pointer',
+  };
+}
+
+function switchTrackStyle(on: boolean): CSSProperties {
+  return {
+    position: 'relative',
+    width: 42,
+    height: 24,
+    padding: 0,
+    borderRadius: 999,
+    border: `1px solid ${on ? cssVar('accent-border-strong') : cssVar('border')}`,
+    background: on ? cssVar('accent-soft') : cssVar('section-bg'),
+    cursor: 'pointer',
+    flex: 'none',
+    transition: 'background 120ms ease, border-color 120ms ease',
+  };
+}
+
+function switchKnobStyle(on: boolean): CSSProperties {
+  return {
+    position: 'absolute',
+    top: 2,
+    left: on ? 20 : 2,
+    width: 18,
+    height: 18,
+    borderRadius: '50%',
+    background: on ? cssVar('accent') : cssVar('text-faint'),
+    transition: 'left 120ms ease, background 120ms ease',
+  };
+}
+
+const backdropStyle: CSSProperties = {
+  position: 'fixed',
+  inset: 0,
+  zIndex: 210,
+  background: 'transparent',
+};
+
+const shellStyle: CSSProperties = {
+  borderRadius: 14,
+  background: cssVar('surface'),
+  border: `1px solid ${cssVar('border')}`,
+  boxShadow: cssVar('shadow'),
+  color: cssVar('text'),
+  display: 'flex',
+  flexDirection: 'column',
+  overflow: 'visible',
+};
+
+const headerStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  padding: '15px 20px',
+  borderBottom: `1px solid ${cssVar('border-muted')}`,
+  flex: 'none',
+};
+
+const closeBtnStyle: CSSProperties = {
+  width: 30,
+  height: 30,
+  borderRadius: 7,
+  border: `1px solid ${cssVar('border')}`,
+  background: 'transparent',
+  color: cssVar('text-faint'),
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  cursor: 'pointer',
+};
+
+const sideNavStyle: CSSProperties = {
+  width: 200,
+  flex: 'none',
+  padding: 12,
+  borderRight: `1px solid ${cssVar('border-muted')}`,
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 4,
+  overflowY: 'auto',
+  background: cssVar('nav-bg'),
+};
+
+const narrowNavStyle: CSSProperties = {
+  flex: 'none',
+  padding: '10px 12px',
+  borderBottom: `1px solid ${cssVar('border-muted')}`,
+  display: 'flex',
+  flexDirection: 'row',
+  gap: 6,
+  overflowX: 'auto',
+  background: cssVar('nav-bg'),
+};
+
+function resizeHandleStyle(edge: (typeof SETTINGS_RESIZE_EDGES)[number]): CSSProperties {
+  const corner = edge.length === 2;
+  const horizontal = edge === 'n' || edge === 's';
+  const cursor =
+    edge === 'n' || edge === 's'
+      ? 'ns-resize'
+      : edge === 'e' || edge === 'w'
+        ? 'ew-resize'
+        : edge === 'ne' || edge === 'sw'
+          ? 'nesw-resize'
+          : 'nwse-resize';
+  return {
+    position: 'absolute',
+    zIndex: 2,
+    touchAction: 'none',
+    cursor,
+    ...(edge.includes('n') ? { top: 0 } : null),
+    ...(edge.includes('s') ? { bottom: 0 } : null),
+    ...(edge.includes('w') ? { left: 0 } : null),
+    ...(edge.includes('e') ? { right: 0 } : null),
+    ...(corner
+      ? { width: 22, height: 22, margin: -6 }
+      : horizontal
+        ? { left: 16, right: 16, height: 14, marginTop: edge.includes('n') ? -6 : 0, marginBottom: edge.includes('s') ? -6 : 0 }
+        : { top: 16, bottom: 16, width: 14, marginLeft: edge.includes('w') ? -6 : 0, marginRight: edge.includes('e') ? -6 : 0 }),
+  };
+}
+
+function navBtnStyle(selected: boolean, narrow: boolean): CSSProperties {
+  return {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 9,
+    height: narrow ? 34 : 38,
+    padding: narrow ? '0 12px' : '0 12px',
+    borderRadius: 8,
+    border: `1px solid ${selected ? cssVar('accent-border') : 'transparent'}`,
+    background: selected ? cssVar('accent-soft') : 'transparent',
+    color: selected ? cssVar('text') : cssVar('text'),
+    fontSize: 13,
+    fontWeight: selected ? 600 : 500,
+    cursor: 'pointer',
+    textAlign: 'left',
+    whiteSpace: 'nowrap',
+    justifyContent: narrow ? 'center' : 'flex-start',
+    opacity: selected ? 1 : 0.85,
+  };
+}
+
+const contentStyle: CSSProperties = {
+  flex: 1,
+  minWidth: 0,
+  overflowY: 'auto',
+  padding: '16px 18px 20px',
+};
+
+const tokenListStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 6,
+  width: '100%',
+  maxHeight: 340,
+  overflowY: 'auto',
+  paddingRight: 4,
+};
+
+const tokenRowStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 8,
+  padding: '8px 10px',
+  borderRadius: 8,
+  border: `1px solid ${cssVar('border-muted')}`,
+  background: cssVar('chrome-inset'),
+};
+
+const tokenTextStyle: CSSProperties = {
+  width: 148,
+  height: 28,
+  borderRadius: 6,
+  border: `1px solid ${cssVar('border')}`,
+  background: cssVar('input-bg'),
+  color: cssVar('text'),
+  fontSize: 11.5,
+  padding: '0 8px',
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+};
+
+const resetTokenBtnStyle: CSSProperties = {
+  width: 28,
+  height: 28,
+  borderRadius: 6,
+  border: `1px solid ${cssVar('border')}`,
+  background: 'transparent',
+  color: cssVar('text-faint'),
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+};
+
+const searchBoxWrapStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 8,
+  width: '100%',
+  height: 32,
+  padding: '0 10px',
+  borderRadius: 8,
+  border: `1px solid ${cssVar('border')}`,
+  background: cssVar('input-bg'),
+};
+
+const searchInputStyle: CSSProperties = {
+  flex: 1,
+  minWidth: 0,
+  height: '100%',
+  border: 'none',
+  outline: 'none',
+  background: 'transparent',
+  color: cssVar('text'),
+  fontSize: 12.5,
+};
+
+const clearSearchBtnStyle: CSSProperties = {
+  width: 20,
+  height: 20,
+  borderRadius: 5,
+  border: 'none',
+  background: 'transparent',
+  color: cssVar('text-muted'),
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  cursor: 'pointer',
+  padding: 0,
+};
+
+const resetAllBtnStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 6,
+  height: 28,
+  padding: '0 10px',
+  borderRadius: 7,
+  border: `1px solid ${cssVar('border')}`,
+  background: 'transparent',
+  color: cssVar('text-faint'),
+  fontSize: 12,
+  fontWeight: 600,
+  cursor: 'pointer',
+  marginLeft: 'auto',
+};

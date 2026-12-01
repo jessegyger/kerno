@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <title>Kerno CAD</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" content="#14161a" />
+    <meta name="application-name" content="Kerno CAD" />
+    <meta name="apple-mobile-web-app-title" content="Kerno CAD" />
+    <meta name="description" content="Kerno CAD — ultra-lightweight, high-performance, browser-first parametric CAD powered by Kernos WASM and Three.js." />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Kerno CAD" />
+    <meta property="og:title" content="Kerno CAD" />
+    <meta property="og:description" content="Ultra-lightweight, high-performance, browser-first parametric CAD powered by Kernos WASM and Three.js." />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="Kerno CAD" />
+    <meta name="twitter:description" content="Ultra-lightweight, high-performance, browser-first parametric CAD powered by Kernos WASM and Three.js." />
+    <style>
+      :root {
+        --gcad-app-bg: #101114;
+        --gcad-text: #ebe6df;
+        --gcad-viewport-bg: #101114;
+      }
+      * { box-sizing: border-box; }
+      html, body, #root {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100vh;
+        height: 100dvh;
+        overflow: hidden;
+        background-color: var(--gcad-app-bg);
+        color: var(--gcad-text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        user-select: none;
+        -webkit-user-select: none;
+        overscroll-behavior: none;
+      }
+      .gcad-scroll {
+        scrollbar-width: thin;
+        scrollbar-color: var(--gcad-border-strong, rgba(255,255,255,0.22)) transparent;
+      }
+      .gcad-scroll::-webkit-scrollbar {
+        width: 9px;
+        height: 9px;
+      }
+      .gcad-scroll::-webkit-scrollbar-track {
+        background: transparent;
+        border-radius: 999px;
+      }
+      .gcad-scroll::-webkit-scrollbar-thumb {
+        background: var(--gcad-border-strong, rgba(255,255,255,0.22));
+        border-radius: 999px;
+        border: 2px solid transparent;
+        background-clip: content-box;
+      }
+      .gcad-scroll::-webkit-scrollbar-thumb:hover {
+        background: var(--gcad-text-muted, rgba(255,255,255,0.38));
+        border: 2px solid transparent;
+        background-clip: content-box;
+      }
+      .gcad-scroll::-webkit-scrollbar-corner {
+        background: transparent;
+      }
+      /* Timeline and browser. Chrome draws the 4px thumb below.
+         Firefox has no webkit scrollbar, so it gets the thin standard bar instead. */
+      .gcad-chrome-scroll::-webkit-scrollbar {
+        width: 4px;
+        height: 4px;
+      }
+      @supports not selector(::-webkit-scrollbar) {
+        .gcad-chrome-scroll {
+          scrollbar-width: thin;
+          scrollbar-color: color-mix(in srgb, var(--gcad-text-muted, #8f8a80) 65%, transparent) transparent;
+        }
+      }
+      .gcad-chrome-scroll::-webkit-scrollbar-track {
+        background: transparent;
+      }
+      .gcad-chrome-scroll::-webkit-scrollbar-thumb {
+        background: color-mix(in srgb, var(--gcad-text-muted, #8f8a80) 55%, transparent);
+        border-radius: 999px;
+      }
+      .gcad-chrome-scroll::-webkit-scrollbar-thumb:hover,
+      .gcad-chrome-scroll::-webkit-scrollbar-thumb:active {
+        background: color-mix(in srgb, var(--gcad-text-muted, #8f8a80) 90%, transparent);
+      }
+      .gcad-chrome-scroll::-webkit-scrollbar-corner {
+        background: transparent;
+      }
+      /* The timeline draws its own thumb. Hide the native bar that sat on the screen edge. */
+      .gcad-timeline-scroll {
+        scrollbar-width: none;
+      }
+      .gcad-timeline-scroll::-webkit-scrollbar {
+        display: none;
+        width: 0;
+        height: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

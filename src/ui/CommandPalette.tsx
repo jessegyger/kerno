@@ -1,0 +1,282 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { sketchTools, toolFamily, type ToolFamily } from '../sketch/registry';
+import { useSketchStore } from '../sketch/store';
+import { ConstraintsMark, PrimitivesMark, SketchMark, SolidMark } from './marks';
+import { paletteActions } from './paletteActions';
+import { cssVar } from './theme';
+import { useToolbarStore } from './toolbarStore';
+import { effectiveToolShortcut } from './keybindings';
+
+interface CommandPaletteProps {
+  isOpen: boolean;
+  onClose: () => void;
+}
+
+const TOOL_ALIASES: Record<string, string[]> = {
+  line: ['l', 'line'],
+  rectangle: ['r', 'rect', 'rectangle'],
+  circle: ['c', 'circle', 'circ'],
+  arc: ['a', 'arc', '3-point arc', 'threepointarc'],
+  spline: ['spline', 'spl', 'curve', 'fit point spline'],
+  polygon: ['polygon', 'poly', 'ngon', 'hex', 'hexagon', 'pentagon', 'octagon', 'triangle'],
+  trim: ['t', 'trim', 'cut'],
+  extend: ['e', 'extend'],
+  sketchFillet: ['fillet', 'sketch fillet', 'round', 'corner'],
+  chamfer: ['chamfer', 'bevel', 'sketch chamfer'],
+  sketchMove: ['move', 'copy', 'rotate', 'translate', 'sketch move', 'm'],
+  extrude: ['q', 'extrude', 'pad', 'push', 'pull', 'boss'],
+  revolve: ['v', 'revolve', 'lathe', 'spin', 'turn', 'axis', 'shaft'],
+  fillet: ['f', 'fillet', 'round', 'blend'],
+  chamfer3d: ['chamfer', 'bevel', 'solid chamfer'],
+  combine: ['combine', 'boolean', 'union', 'join', 'cut', 'intersect', 'merge'],
+  splitBody: ['split', 'split body', 'slice', 'divide', 'cut'],
+  mirror3d: ['mirror', 'reflect', 'flip', 'symmetry', 'solid mirror'],
+  patternRect3d: ['rectangular pattern', 'rect pattern', 'linear pattern', 'pattern', 'array', 'grid', 'solid pattern', 'repeat'],
+  patternCirc3d: ['circular pattern', 'circ pattern', 'radial pattern', 'polar pattern', 'pattern', 'array', 'radial', 'solid pattern', 'repeat'],
+  sectionAnalysis: ['section', 'section analysis', 'cutaway', 'cross section', 'slice', 'analysis', 'inspect'],
+  measure: ['i', 'measure', 'inspect', 'distance', 'angle', 'length', 'area', 'radius', 'diameter', 'tangent'],
+  offsetPlane: ['offset', 'offset plane', 'plane', 'construction', 'datum', 'construction plane'],
+  planeAtAngle: ['angle', 'plane at angle', 'angled plane', 'plane', 'construction', 'datum', 'tilt'],
+  midplane: ['midplane', 'mid plane', 'middle plane', 'center plane', 'bisect', 'plane', 'construction', 'datum'],
+  sphere: ['sphere', 'ball', 'orb', 'globe', 'primitive', 'shape', 'prebaked', 'solid'],
+};
+
+function sectionColor(section: string, toolId?: string): string {
+  if (toolId === 'sectionAnalysis' || toolId === 'measure') return cssVar('palette-analysis');
+  if (section === 'Construction') return cssVar('palette-construction');
+  if (section === 'Primitives') return cssVar('palette-primitives');
+  if (section === 'Solid') return cssVar('palette-solid');
+  if (section === 'Constraints') return cssVar('palette-constraints');
+  return cssVar('palette-sketch');
+}
+
+function FamilyBadge({ family }: { family: ToolFamily }) {
+  const label =
+    family === 'solid'
+      ? 'Solid'
+      : family === 'primitives'
+        ? 'Shapes'
+        : family === 'constraints'
+          ? 'Constraints'
+          : 'Sketch';
+  return (
+    <span
+      title={label}
+      aria-label={label}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flex: 'none',
+        color: family === 'primitives' ? cssVar('palette-primitives') : cssVar('text-faint'),
+        opacity: 0.85,
+      }}
+    >
+      {family === 'solid' ? (
+        <SolidMark size={12} />
+      ) : family === 'primitives' ? (
+        <PrimitivesMark size={12} />
+      ) : family === 'constraints' ? (
+        <ConstraintsMark size={12} />
+      ) : (
+        <SketchMark size={12} />
+      )}
+    </span>
+  );
+}
+
+export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose }) => {
+  const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const mode = useSketchStore((s) => s.mode);
+  const inSketch = mode === 'sketch' || mode === 'draw' || mode === 'pick-plane' || mode === 'pick-sketch';
+
+  useEffect(() => {
+    if (!isOpen) {
+      setQuery('');
+      setActiveIndex(0);
+      return;
+    }
+    const id = window.setTimeout(() => inputRef.current?.focus(), 20);
+    return () => window.clearTimeout(id);
+  }, [isOpen]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query]);
+
+  if (!isOpen) return null;
+
+  const keybindings = useToolbarStore.getState().keybindings;
+  // All tools: sketch + solid + constraints. Duplicate labels are OK; family badge disambiguates.
+  // App actions (dialogs and jobs) share the list and the search.
+  const tools = [
+    ...sketchTools()
+      .filter((tool) => !tool.hidden)
+      .map((tool, index) => ({
+      id: tool.id,
+      label: tool.label,
+      section: tool.section,
+      family: toolFamily(tool) as ToolFamily | null,
+      icon: tool.icon,
+      shortcut: effectiveToolShortcut(tool, keybindings),
+      keys: TOOL_ALIASES[tool.id] ?? [tool.id, tool.label.toLowerCase()],
+      run: tool.start,
+      index,
+    })),
+    ...paletteActions().map((action, index) => ({
+      id: action.id,
+      label: action.label,
+      section: action.section,
+      family: null as ToolFamily | null,
+      icon: action.icon ?? null,
+      shortcut: '',
+      keys: [action.id, action.label.toLowerCase(), ...action.keywords.map((key) => key.toLowerCase())],
+      run: action.run,
+      index: 500 + index,
+    })),
+  ];
+
+  const q = query.trim().toLowerCase();
+  const matches = q
+    ? tools
+        .map((tool) => {
+          const label = tool.label.toLowerCase();
+          const shortcut = tool.shortcut.toLowerCase();
+          let tier = 99;
+          if (shortcut === q || tool.keys.includes(q) || label === q) tier = 0;
+          else if (label.startsWith(q) || tool.keys.some((k) => k.startsWith(q))) tier = 1;
+          else if (label.includes(q) || tool.keys.some((k) => k.includes(q))) tier = 2;
+          if (tier === 99) return null;
+          // Soft-rank only: current workbench family first; never hide the other families.
+          const isSolid = tool.family === 'solid';
+          const contextTier = inSketch ? (isSolid ? 1 : 0) : isSolid ? 0 : 1;
+          return { tool, tier, contextTier };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+        .sort((a, b) => a.tier - b.tier || a.contextTier - b.contextTier || a.tool.index - b.tool.index)
+        .map((item) => item.tool)
+    : [];
+
+  const clampedIndex = matches.length > 0 ? Math.min(activeIndex, matches.length - 1) : 0;
+
+  const run = (idx = clampedIndex) => {
+    if (matches.length === 0) return;
+    matches[idx]?.run();
+    onClose();
+  };
+
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        top: '66.67vh',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        width: 270,
+        zIndex: 80,
+        background: cssVar('surface'),
+        border: `1px solid ${cssVar('border')}`,
+        borderRadius: 8,
+        boxShadow: cssVar('shadow'),
+        overflow: 'hidden',
+      }}
+    >
+      <style>{`.gcad-palette-list::-webkit-scrollbar { display: none; }`}</style>
+      <input
+        ref={inputRef}
+        value={query}
+        placeholder="Search tools..."
+        onChange={(e) => setQuery(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            if (matches.length > 0) setActiveIndex((i) => (i + 1) % matches.length);
+            return;
+          }
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            if (matches.length > 0) setActiveIndex((i) => (i - 1 + matches.length) % matches.length);
+            return;
+          }
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            run(clampedIndex);
+          }
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            onClose();
+          }
+        }}
+        style={{
+          width: '100%',
+          boxSizing: 'border-box',
+          background: 'transparent',
+          border: 'none',
+          outline: 'none',
+          color: cssVar('text'),
+          fontSize: 13,
+          padding: '9px 12px',
+        }}
+      />
+      {matches.length > 0 && (
+        <div
+          className="gcad-palette-list"
+          style={{
+            maxHeight: 'calc(33.33vh - 64px)',
+            overflowY: 'auto',
+            scrollbarWidth: 'none',
+          }}
+        >
+          {matches.map((tool, idx) => {
+            const color = sectionColor(tool.section, tool.id);
+            const isActive = idx === clampedIndex;
+            return (
+              <button
+                key={tool.id}
+                type="button"
+                onMouseEnter={() => setActiveIndex(idx)}
+                onClick={() => run(idx)}
+                style={{
+                  display: 'flex',
+                  width: '100%',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  background: isActive ? cssVar('hover-fill') : cssVar('section-bg'),
+                  border: 'none',
+                  borderTop: `1px solid ${cssVar('border-muted')}`,
+                  borderLeft: `3px solid ${color}`,
+                  color: isActive ? cssVar('text') : cssVar('text'),
+                  fontSize: 12,
+                  fontWeight: isActive ? 600 : 400,
+                  padding: '7px 10px 7px 9px',
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', color, flex: 'none' }}>
+                    {tool.icon}
+                  </span>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {tool.label}
+                  </span>
+                </span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flex: 'none' }}>
+                  {tool.shortcut ? (
+                    <span style={{ color: isActive ? cssVar('text-faint') : cssVar('text-muted'), fontSize: 10 }}>
+                      {tool.shortcut}
+                    </span>
+                  ) : null}
+                  {tool.family ? <FamilyBadge family={tool.family} /> : null}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};

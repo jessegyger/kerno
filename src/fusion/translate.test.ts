@@ -1,0 +1,376 @@
+import { describe, expect, it } from 'vitest';
+import type { GeomSignature } from '../core/document/types';
+import type { TessellatedSolid } from '../kernel/adapter';
+import type { SketchLoop } from '../sketch/loops';
+import { readManifest, type FusionManifest } from './manifest';
+import {
+  commandsFor,
+  curveGcadId,
+  mmText,
+  parameterCommands,
+  planManifest,
+  sketchCommands,
+  sketchGcadId,
+} from './translate';
+
+const FRAME = {
+  origin: [0, 0, 0],
+  xAxis: [1, 0, 0],
+  yAxis: [0, 1, 0],
+  normal: [0, 0, 1],
+} as const;
+
+function sampleManifest(): unknown {
+  return {
+    version: 1,
+    source: {
+      app: 'fusion',
+      designId: 'urn:adsk:doc:1',
+      designName: 'Bracket',
+      exportedAt: '2026-11-23T08:00:00.000Z',
+      units: 'mm',
+    },
+    parameters: [
+      { name: 'wall', expression: '3 mm', unit: 'mm' },
+      { name: 'tilt', expression: '15 deg', unit: 'deg' },
+      { name: 'holes', expression: '4', unit: '' },
+    ],
+    steps: [
+      {
+        kind: 'sketch',
+        id: 'sketch-1',
+        name: 'Sketch1',
+        frame: FRAME,
+        curves: [
+          { kind: 'line', start: [0, 0], end: [40, 0] },
+          { kind: 'line', start: [40, 0], end: [40, 30] },
+          { kind: 'line', start: [40, 30], end: [0, 30] },
+          { kind: 'line', start: [0, 30], end: [0, 0] },
+          { kind: 'circle', center: [20, 15], radius: 4 },
+        ],
+      },
+      {
+        kind: 'feature',
+        type: 'extrude',
+        id: 'extrude-1',
+        name: 'Extrude1',
+        sketchStepId: 'sketch-1',
+        sketchName: 'Sketch1',
+        profiles: [{ curves: [0, 1, 2, 3, 4] }],
+        distance: 'wall',
+        span: 'one',
+        operation: 'new',
+      },
+      {
+        kind: 'feature',
+        type: 'fillet',
+        id: 'fillet-1',
+        name: 'Fillet1',
+        radius: '2 mm',
+        edges: [{ midpoint: [5, 0, 20] }],
+      },
+      {
+        kind: 'feature',
+        type: 'shell',
+        id: 'shell-1',
+        name: 'Shell1',
+        reason: 'Shell has no gcad equivalent yet.',
+      },
+    ],
+    warnings: ['Sketch1 has one projected edge that was skipped.'],
+  };
+}
+
+function manifest(): FusionManifest {
+  return readManifest(sampleManifest());
+}
+
+function loop(lineIds: string[]): SketchLoop {
+  return {
+    key: lineIds.join(','),
+    sketchId: sketchGcadId(0),
+    sketchIds: [sketchGcadId(0)],
+    plane: 'xy',
+    placement: null,
+    lineIds,
+    uv: [
+      [0, 0],
+      [40, 0],
+      [40, 30],
+      [0, 30],
+    ],
+    holes: [],
+  };
+}
+
+function edgeSolid(): TessellatedSolid {
+  const signature: GeomSignature = {
+    entity: 'edge',
+    geomType: 'line',
+    frame: [5, 0, 20],
+    centroid: [5, 0, 20],
+    size: 10,
+    bbox: [0, 0, 20, 10, 0, 20],
+    neighborNames: ['feat_a/cap.end', 'feat_a/side.posX'],
+  };
+  return {
+    bodyId: 'body_1',
+    faces: [],
+    edges: [
+      {
+        edgeName: 'E{feat_a/cap.end | feat_a/side.posX}',
+        points: new Float32Array([0, 0, 20, 5, 0, 20, 10, 0, 20]),
+      },
+    ],
+    volume: 1,
+    memory: { used: 0, total: 0, peak: 0 } as unknown as TessellatedSolid['memory'],
+    nameTable: {
+      faces: new Map(),
+      edges: new Map([['E{feat_a/cap.end | feat_a/side.posX}', { name: 'E{feat_a/cap.end | feat_a/side.posX}', signature }]]),
+      vertices: new Map(),
+      unnamedFaces: [],
+    },
+  };
+}
+
+describe('fusion manifest', () => {
+  it('reads a manifest and rejects a version mismatch with a sentence', () => {
+    expect(manifest().source.designName).toBe('Bracket');
+    const wrong = { ...(sampleManifest() as Record<string, unknown>), version: 2 };
+    expect(() => readManifest(wrong)).toThrow(/version 2/);
+  });
+
+  it('names the field that is wrong', () => {
+    const broken = sampleManifest() as Record<string, unknown>;
+    const steps = broken.steps as Record<string, unknown>[];
+    steps[0] = { ...steps[0], curves: [{ kind: 'line', start: [0, 0], end: [1] }] };
+    expect(() => readManifest(broken)).toThrow(/steps\[0\]\.curves\[0\]\.end/);
+  });
+});
+
+describe('planning', () => {
+  it('plans a sketch, an extrude, a fillet, and reports the shell as unsupported', () => {
+    const plan = planManifest(manifest());
+    expect(plan.map((step) => step.build.kind)).toEqual(['commands', 'resolve', 'resolve', 'unsupported']);
+    expect(plan[3].build).toEqual({ kind: 'unsupported', reason: 'Shell has no gcad equivalent yet.' });
+  });
+
+  it('explains that a symmetric distance is halved', () => {
+    const doc = sampleManifest() as Record<string, unknown>;
+    const steps = doc.steps as Record<string, unknown>[];
+    steps[1] = { ...steps[1], span: 'symmetric' };
+    const plan = planManifest(readManifest(doc));
+    expect(plan[1].note).toContain('half of it each way');
+  });
+
+  it('draws a sketch that lost a curve, and says which part is missing', () => {
+    const doc = sampleManifest() as Record<string, unknown>;
+    const steps = doc.steps as Record<string, unknown>[];
+    steps[0] = { ...steps[0], reason: 'Sketch Sketch1: 4 of 8 curves came across (arc could not be read).' };
+    const plan = planManifest(readManifest(doc));
+    expect(plan[0].build.kind).toBe('commands');
+    expect(plan[0].note).toContain('4 of 8');
+  });
+
+  it('reports a sketch that had nothing it could read', () => {
+    const doc = sampleManifest() as Record<string, unknown>;
+    const steps = doc.steps as Record<string, unknown>[];
+    steps[0] = { ...steps[0], curves: [], reason: 'Sketch Sketch1 has no lines, arcs, or circles.' };
+    const plan = planManifest(readManifest(doc));
+    expect(plan[0].build).toEqual({ kind: 'unsupported', reason: 'Sketch Sketch1 has no lines, arcs, or circles.' });
+  });
+});
+
+describe('sketch commands', () => {
+  it('creates the sketch once and one command per curve', () => {
+    const parsed = manifest();
+    const step = parsed.steps[0];
+    if (step.kind !== 'sketch') throw new Error('expected a sketch');
+    const commands = sketchCommands(step, 0);
+    expect(commands[0].type).toBe('sketch.create');
+    expect(commands[0].params).toMatchObject({ id: sketchGcadId(0), name: 'Sketch1', plane: 'xy' });
+    expect(commands.slice(1).map((command) => command.type)).toEqual([
+      'sketch.addLine',
+      'sketch.addLine',
+      'sketch.addLine',
+      'sketch.addLine',
+      'sketch.addCircle',
+    ]);
+  });
+
+  it('writes a line as start, length, and angle', () => {
+    const parsed = manifest();
+    const step = parsed.steps[0];
+    if (step.kind !== 'sketch') throw new Error('expected a sketch');
+    const line = sketchCommands(step, 0)[2];
+    expect(line.params).toMatchObject({
+      sketch: sketchGcadId(0),
+      id: curveGcadId(0, 1),
+      start: [40, 0],
+      length: mmText(30),
+      angle: '90 deg',
+    });
+  });
+
+  it('skips a zero-length line instead of failing the whole sketch', () => {
+    const parsed = manifest();
+    const step = parsed.steps[0];
+    if (step.kind !== 'sketch') throw new Error('expected a sketch');
+    const degenerate = {
+      ...step,
+      curves: [...step.curves, { kind: 'line' as const, start: [0, 0] as [number, number], end: [0, 0] as [number, number] }],
+    };
+    expect(sketchCommands(degenerate, 0)).toHaveLength(6);
+  });
+});
+
+describe('parameters', () => {
+  it('sets a length, an angle, and a plain count', () => {
+    const commands = parameterCommands(manifest());
+    expect(commands.map((command) => command.params)).toMatchObject([
+      { name: 'wall', unitKind: 'length' },
+      { name: 'tilt', unitKind: 'angle' },
+      { name: 'holes', unitKind: 'scalar' },
+    ]);
+  });
+});
+
+describe('extrude', () => {
+  it('reads the closed loop from gcad and extrudes it', () => {
+    const parsed = manifest();
+    const plan = planManifest(parsed);
+    const ids = [0, 1, 2, 3, 4].map((index) => curveGcadId(0, index));
+    const commands = commandsFor(plan[1], parsed, { loops: [loop(ids)], solids: [] });
+    expect(commands).toHaveLength(1);
+    expect(commands[0].type).toBe('solid.extrude');
+    expect(commands[0].params).toMatchObject({
+      distance: 'wall',
+      span: 'one',
+      operation: 'new',
+      name: 'Extrude1',
+    });
+    const profiles = (commands[0].params as { profiles: { lines: string[] }[] }).profiles;
+    expect(profiles[0].lines).toEqual(ids);
+  });
+
+  it('says how many regions gcad found when the profile is not closed', () => {
+    const parsed = manifest();
+    const plan = planManifest(parsed);
+    expect(() => commandsFor(plan[1], parsed, { loops: [], solids: [] })).toThrow(
+      /profile 1 is not a closed loop in gcad.*found 0 closed region/,
+    );
+  });
+
+  it('halves a symmetric distance', () => {
+    const doc = sampleManifest() as Record<string, unknown>;
+    const steps = doc.steps as Record<string, unknown>[];
+    steps[1] = { ...steps[1], span: 'symmetric', distance: '40 mm' };
+    const parsed = readManifest(doc);
+    const plan = planManifest(parsed);
+    const ids = [0, 1, 2, 3, 4].map((index) => curveGcadId(0, index));
+    const commands = commandsFor(plan[1], parsed, { loops: [loop(ids)], solids: [] });
+    expect((commands[0].params as { distance: string }).distance).toBe('(40 mm) / 2');
+  });
+
+  it('picks the region by area when the curve ids cannot settle it', () => {
+    const doc = sampleManifest() as Record<string, unknown>;
+    const steps = doc.steps as Record<string, unknown>[];
+    // Fusion's profile area is 400. Two regions exist and neither shares its curve ids:
+    // the sketch has curves lying on top of each other, so only the area can decide.
+    steps[1] = { ...steps[1], profiles: [{ curves: [0, 1, 2, 3], area: 400 }] };
+    const parsed = readManifest(doc);
+    const plan = planManifest(parsed);
+
+    const big: SketchLoop = {
+      ...loop([0, 1, 2, 3, 4].map((index) => curveGcadId(0, index))),
+      uv: [
+        [0, 0],
+        [40, 0],
+        [40, 30],
+        [0, 30],
+      ],
+    };
+    const wantedIds = [7, 8, 9, 10].map((index) => curveGcadId(0, index));
+    const small: SketchLoop = {
+      ...loop(wantedIds),
+      uv: [
+        [0, 0],
+        [20, 0],
+        [20, 20],
+        [0, 20],
+      ],
+    };
+
+    const commands = commandsFor(plan[1], parsed, { loops: [big, small], solids: [] });
+    const profiles = (commands[0].params as { profiles: { lines: string[] }[] }).profiles;
+    expect(profiles[0].lines).toEqual(small.lineIds);
+  });
+
+  it('extrudes the outer boundary when the profile has a hole cut out of it', () => {
+    const parsed = manifest();
+    const plan = planManifest(parsed);
+    const outer = [0, 1, 2, 3].map((index) => curveGcadId(0, index));
+    const inner = [curveGcadId(0, 4)];
+    // gcad returns the outer region carrying the hole, and the hole's own loop as a
+    // second region. Both are made of curves the profile named.
+    const outerLoop: SketchLoop = {
+      ...loop(outer),
+      holes: [
+        [
+          [18, 13],
+          [22, 13],
+          [22, 17],
+          [18, 17],
+        ],
+      ],
+    };
+    const innerLoop: SketchLoop = {
+      ...loop(inner),
+      key: inner.join(','),
+      uv: [
+        [18, 13],
+        [22, 13],
+        [22, 17],
+        [18, 17],
+      ],
+    };
+    const commands = commandsFor(plan[1], parsed, { loops: [outerLoop, innerLoop], solids: [] });
+    const profiles = (commands[0].params as { profiles: { lines: string[] }[] }).profiles;
+    expect(profiles[0].lines).toEqual(outer);
+  });
+});
+
+describe('fillet', () => {
+  it('matches a Fusion edge midpoint to the gcad edge name and signature', () => {
+    const parsed = manifest();
+    const plan = planManifest(parsed);
+    const commands = commandsFor(plan[2], parsed, { loops: [], solids: [edgeSolid()] });
+    expect(commands[0].type).toBe('solid.fillet');
+    const edges = (commands[0].params as { edges: { name: string; body: string; policy: string }[] }).edges;
+    expect(edges).toHaveLength(1);
+    expect(edges[0]).toMatchObject({
+      name: 'E{feat_a/cap.end | feat_a/side.posX}',
+      body: 'body_1',
+      policy: 'all',
+    });
+  });
+
+  it('does not guess when the edge is nowhere near', () => {
+    const moved = sampleManifest() as Record<string, unknown>;
+    const steps = moved.steps as Record<string, unknown>[];
+    steps[2] = {
+      ...steps[2],
+      edges: [{ midpoint: [500, 500, 500] }],
+    };
+    const far = readManifest(moved);
+    expect(() => commandsFor(planManifest(far)[2], far, { loops: [], solids: [edgeSolid()] })).toThrow(
+      /did not match gcad geometry/,
+    );
+  });
+
+  it('asks for the earlier steps when there is no solid yet', () => {
+    const parsed = manifest();
+    const plan = planManifest(parsed);
+    expect(() => commandsFor(plan[2], parsed, { loops: [], solids: [] })).toThrow(/no solid to round yet/);
+  });
+});

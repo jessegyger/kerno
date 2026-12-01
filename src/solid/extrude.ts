@@ -1,0 +1,425 @@
+/**
+ * Extrude command. The bar and a machine call send the same object.
+ * Distance is a signed length: negative goes opposite the plane normal.
+ */
+import { z } from 'zod';
+import { BodyMeta, DocumentModel, FeatureNode } from '../core/document/types';
+import { ExprInputSchema, toExpression } from '../core/expressions/parameters';
+import { TopoRef, TopoRefSchema } from '../core/naming/topoRef';
+import { hideFeatures, insertFeature, mintId, nextDisplayName } from '../core/document/edit';
+import { globalCommandRegistry } from '../core/commands/registry';
+import { findSketch } from '../sketch/model';
+import { readLineLoops } from '../sketch/outlineProfile';
+import { playheadLimit } from '../sketch/visibility';
+import { documentLoops, loopLineKey, outlineProfileRef, pointInRegion, SketchLoop } from '../sketch/loops';
+import type { PlaneId, SketchPlacement } from '../sketch/placement';
+import { ExtrudeOperation, ExtrudeSpan } from './span';
+
+const Vec3 = z.tuple([z.number(), z.number(), z.number()]);
+
+const PlacementSchema = z.object({
+  origin: Vec3,
+  x: Vec3,
+  y: Vec3,
+  normal: Vec3,
+});
+
+const ProfileSchema = z.object({
+  sketch: z.string(),
+  /**
+   * Line ids of a profile drawn with sketch entities.
+   * Omit them for an outline sketch: each outline loop is already a profile.
+   */
+  lines: z.array(z.string()).optional(),
+  /** Which outline loop to extrude. Omit to use every outline loop on the sketch. */
+  outline: z.number().int().nonnegative().optional(),
+  sketches: z.array(z.string()).optional(),
+  plane: z.enum(['xy', 'xz', 'yz']).optional(),
+  placement: PlacementSchema.optional(),
+  /** A point in the region that was selected, when several regions share these lines. */
+  at: z.tuple([z.number(), z.number()]).optional(),
+});
+
+const FaceSchema = z.object({
+  body: z.string(),
+  face: z.string(),
+  /** Centroid captured at the click. Unnamed faces are found from here. */
+  at: Vec3.optional(),
+});
+
+const ExtrudeSchema = z
+  .object({
+    profiles: z.array(ProfileSchema).optional(),
+    face: FaceSchema.optional(),
+    /** Every face in one pull. Each moves along its own outward normal. */
+    faces: z.array(FaceSchema).min(1).optional(),
+    faceRef: TopoRefSchema.optional(),
+    faceRefs: z.array(TopoRefSchema).optional(),
+    /** Optional snap target face ("To Object" extent): keeps extrude flush with this face across upstream edits. */
+    toFace: FaceSchema.optional(),
+    toFaceRef: TopoRefSchema.optional(),
+    distance: ExprInputSchema,
+    distance2: ExprInputSchema.optional(),
+    span: z.enum(['one', 'symmetric', 'two']),
+    operation: z.enum(['join', 'cut', 'new']),
+    body: z.string().optional(),
+    /** Cut only this body. Fusion imports cut the body they name, nothing else. */
+    onlyBody: z.boolean().optional(),
+    id: z.string().optional(),
+    name: z.string().optional(),
+  })
+  .refine((value) => (value.profiles && value.profiles.length > 0) || !!value.face || (value.faces && value.faces.length > 0), {
+    message: 'Extrude needs a closed profile or a face.',
+  });
+
+export interface ExtrudeProfile {
+  sketch: string;
+  lines: string[];
+  sketches?: string[];
+  /** Frame of the sketch this profile was picked on. Regen reads the polygon from that sketch. */
+  plane?: PlaneId;
+  placement?: SketchPlacement | null;
+  /** Plane coordinates of a point inside the region that was selected. */
+  at?: [number, number];
+}
+
+/** What a tool may send. An outline sketch omits line ids and names a loop instead. */
+export interface ExtrudeProfileInput extends Omit<ExtrudeProfile, 'lines'> {
+  lines?: string[];
+  /** Outline loop index. Omit to extrude every outline loop. */
+  outline?: number;
+}
+
+/**
+ * An outline sketch stores polygons, not line ids.
+ * Each outline loop becomes the same profile a face-border extrude already uses.
+ */
+export function profilesForExtrude(doc: DocumentModel, profiles: ExtrudeProfileInput[]): ExtrudeProfile[] {
+  const expanded: ExtrudeProfile[] = [];
+  for (const profile of profiles) {
+    if (profile.lines && profile.lines.length > 0) {
+      expanded.push({ ...profile, lines: profile.lines });
+      continue;
+    }
+    const found = profile.sketch ? findSketch(doc, profile.sketch) : null;
+    if (!found) throw new Error(`No sketch named '${profile.sketch}'.`);
+    const lineLoops = readLineLoops(found.feature.params.lineLoops);
+    if (lineLoops.length > 0) {
+      const indexes = profile.outline !== undefined ? [profile.outline] : lineLoops.map((_, index) => index);
+      for (const index of indexes) {
+        const lines = lineLoops[index];
+        if (!lines) {
+          throw new Error(`Profile loop ${index} on '${found.sketch.name}' is not a closed profile.`);
+        }
+        expanded.push({
+          sketch: found.sketch.id,
+          lines: [...lines],
+          plane: profile.plane ?? found.sketch.plane,
+          ...(profile.placement || found.sketch.placement
+            ? { placement: profile.placement ?? found.sketch.placement }
+            : {}),
+          ...(profile.sketches?.length ? { sketches: [...profile.sketches] } : {}),
+          ...(profile.at ? { at: [profile.at[0], profile.at[1]] as [number, number] } : {}),
+        });
+      }
+      continue;
+    }
+    const outline = found.sketch.outline;
+    if (outline.length === 0) {
+      throw new Error(
+        `Sketch '${found.sketch.name}' has no closed profile. Pass line ids, or an outline loop.`,
+      );
+    }
+    const indexes = profile.outline !== undefined ? [profile.outline] : outline.map((_, index) => index);
+    for (const index of indexes) {
+      const loop = outline[index];
+      if (!loop || loop.length < 3) {
+        throw new Error(`Outline loop ${index} on '${found.sketch.name}' is not a closed profile.`);
+      }
+      const resolved = outlineProfileRef(
+        found.sketch.id,
+        index,
+        loop.length,
+        profile.plane ?? found.sketch.plane,
+        profile.placement ?? found.sketch.placement,
+      );
+      expanded.push({
+        ...resolved,
+        ...(profile.sketches?.length ? { sketches: [...profile.sketches] } : {}),
+        ...(profile.at ? { at: [profile.at[0], profile.at[1]] as [number, number] } : {}),
+      });
+    }
+  }
+  return expanded;
+}
+
+/** Every closed region that uses this profile's lines. A circle cut by a face edge is more than one. */
+export function regionsForProfile(doc: DocumentModel, profile: ExtrudeProfile): SketchLoop[] {
+  const found = profile.sketch ? findSketch(doc, profile.sketch) : null;
+  const sketchId = found?.sketch.id ?? profile.sketch;
+  const named = new Set<string>();
+  if (sketchId) named.add(sketchId);
+  for (const id of profile.sketches ?? []) {
+    const item = findSketch(doc, id);
+    const resolved = item?.sketch.id ?? id;
+    if (resolved) named.add(resolved);
+  }
+  const subset: DocumentModel = {
+    ...doc,
+    features: doc.features.filter((feature) => feature.type !== 'sketch' || named.has(feature.id)),
+  };
+  const want = loopLineKey(profile.lines);
+  const allLoops = documentLoops(subset, true);
+  const matches = allLoops.filter(
+    (item) => loopLineKey(item.lineIds) === want,
+  );
+  const lines = profile.lines;
+  if (matches.length > 0 || lines.length === 0) return matches;
+
+  // When an upstream edit changes the tessellation vertex count or starting vertex of a hosted
+  // face outline, every outline edge still carries `face:<sketchId>:<loopIndex>:*`.
+  const facePrefixOf = (id: string): string | null => {
+    const m = id.match(/^face:([^:]+):(\d+):/);
+    return m ? `face:${m[1]}:${m[2]}:` : null;
+  };
+  const outlinePrefixes = new Set<string>();
+  const sketchLines: string[] = [];
+  for (const id of lines) {
+    const prefix = facePrefixOf(id);
+    if (prefix) outlinePrefixes.add(prefix);
+    else sketchLines.push(id);
+  }
+  if (outlinePrefixes.size > 0) {
+    if (sketchLines.length === 0 && outlinePrefixes.size === 1) {
+      const [prefix] = outlinePrefixes;
+      const prefixMatches = allLoops.filter(
+        (item) => item.lineIds.length > 0 && item.lineIds.every((id) => id.startsWith(prefix)),
+      );
+      if (prefixMatches.length > 0) return prefixMatches;
+    } else if (sketchLines.length > 0) {
+      const wantSketchKey = loopLineKey(sketchLines);
+      const mixedExact = allLoops.filter((item) => {
+        const itemSketch: string[] = [];
+        let hasWantedOutline = false;
+        for (const id of item.lineIds) {
+          const p = facePrefixOf(id);
+          if (p) {
+            if (outlinePrefixes.has(p)) hasWantedOutline = true;
+          } else {
+            itemSketch.push(id);
+          }
+        }
+        return hasWantedOutline && loopLineKey(itemSketch) === wantSketchKey;
+      });
+      if (mixedExact.length > 0) return mixedExact;
+      const mixedSuperset = allLoops.filter(
+        (item) =>
+          sketchLines.every((id) => item.lineIds.includes(id)) &&
+          item.lineIds.some((id) => {
+            const p = facePrefixOf(id);
+            return p !== null && outlinePrefixes.has(p);
+          }),
+      );
+      if (mixedSuperset.length > 0) return mixedSuperset;
+
+      // If a sketch profile was previously clipped by a host face outline (e.g. a star spike
+      // intersecting a cutout edge) and was moved/scaled clear of that outline, match the clean
+      // sketch-only loop formed by those same sketch curves.
+      const sketchOnlyExact = allLoops.filter((item) => loopLineKey(item.lineIds) === wantSketchKey);
+      if (sketchOnlyExact.length > 0) return sketchOnlyExact;
+      if (sketchLines.length >= 2) {
+        const sketchOnlySuperset = allLoops.filter((item) =>
+          sketchLines.every((id) => item.lineIds.includes(id)),
+        );
+        if (sketchOnlySuperset.length > 0) return sketchOnlySuperset;
+      }
+    }
+  }
+
+  // If a nested hole (e.g. a circle) was dragged across an outer boundary edge,
+  // the outer region's boundary now includes that crossing curve too. Match any region
+  // on this sketch whose boundary still contains all of the original profile's lines.
+  if (lines.length > 1) {
+    const superset = allLoops.filter(
+      (item) => lines.every((id) => item.lineIds.includes(id)),
+    );
+    if (superset.length > 0) return superset;
+  }
+
+  // If another curve in the same sketch now crosses this profile (e.g. a circle dragged
+  // halfway across a rectangle edge for a cut extrude), isolate the profile's own curves
+  // so the original closed loop (e.g. the full circle) still resolves cleanly.
+  const wantSet = new Set(lines);
+  const usesOutline = lines.some((id) => id.startsWith('face:'));
+  const isolated: DocumentModel = {
+    ...subset,
+    features: subset.features.map((feature) => {
+      if (feature.type !== 'sketch' || feature.id !== sketchId) return feature;
+      const params = feature.params as Record<string, unknown>;
+      const filterIds = (arr: unknown) =>
+        Array.isArray(arr)
+          ? arr.filter((item) => item && typeof item === 'object' && wantSet.has((item as { id?: string }).id ?? ''))
+          : arr;
+      return {
+        ...feature,
+        params: {
+          ...params,
+          lines: filterIds(params.lines),
+          circles: filterIds(params.circles),
+          arcs: filterIds(params.arcs),
+          splines: filterIds(params.splines),
+          ...(!usesOutline ? { outline: [], outlineState: undefined } : {}),
+        },
+      };
+    }),
+  };
+  return documentLoops(isolated, true).filter(
+    (item) => loopLineKey(item.lineIds) === want,
+  );
+}
+
+/** The polygon is rebuilt from the sketches this profile names, including an outline loop. */
+export function loopsForProfiles(doc: DocumentModel, profiles: ExtrudeProfileInput[]): SketchLoop[] {
+  return profilesForExtrude(doc, profiles).map((profile) =>
+    chooseProfileRegion(regionsForProfile(doc, profile), profile.at),
+  );
+}
+
+/**
+ * The region the pointer was in. Several regions can share one circle and the face edges that cut it.
+ * Without a stored point, the larger region is the circle's interior.
+ */
+export function chooseProfileRegion(matches: SketchLoop[], at?: [number, number] | null): SketchLoop {
+  if (matches.length === 0) throw new Error('A selected profile is no longer a closed loop.');
+  if (at && Number.isFinite(at[0]) && Number.isFinite(at[1])) {
+    const inside = matches.filter((item) => pointInRegion(at, item));
+    if (inside.length > 0) return smallestRegion(inside);
+  }
+  return matches.reduce((best, item) => (polygonArea(item.uv) > polygonArea(best.uv) ? item : best));
+}
+
+function smallestRegion(matches: SketchLoop[]): SketchLoop {
+  return matches.reduce((best, item) => (polygonArea(item.uv) < polygonArea(best.uv) ? item : best));
+}
+
+function polygonArea(uv: [number, number][]): number {
+  let twice = 0;
+  for (let i = 0; i < uv.length; i++) {
+    const p = uv[i];
+    const q = uv[(i + 1) % uv.length];
+    twice += p[0] * q[1] - q[0] * p[1];
+  }
+  return Math.abs(twice) * 0.5;
+}
+
+function intentProfile(profile: ExtrudeProfile): ExtrudeProfile {
+  return {
+    sketch: profile.sketch,
+    lines: [...profile.lines],
+    ...(profile.sketches?.length ? { sketches: [...profile.sketches] } : {}),
+    ...(profile.plane ? { plane: profile.plane } : {}),
+    ...(profile.placement ? { placement: profile.placement } : {}),
+    ...(profile.at ? { at: [profile.at[0], profile.at[1]] as [number, number] } : {}),
+  };
+}
+
+export function lastSolidBodyId(doc: DocumentModel): string | null {
+  let body: string | null = null;
+  const limit = playheadLimit(doc);
+  for (let i = 0; i < limit; i++) {
+    const feature = doc.features[i];
+    if (!feature || feature.suppressed) continue;
+    if (feature.type === 'solid.box') body = 'body_main';
+    else if (
+      (feature.type === 'solid.extrude' ||
+        feature.type === 'solid.revolve' ||
+        feature.type === 'solid.loft' ||
+        feature.type === 'solid.import') &&
+      typeof feature.params.body === 'string'
+    ) {
+      body = feature.params.body;
+    }
+  }
+  return body;
+}
+
+function withBody(doc: DocumentModel, id: string): Record<string, BodyMeta> {
+  if (doc.bodies[id]) return doc.bodies;
+  return {
+    ...doc.bodies,
+    [id]: { id, name: nextDisplayName(doc, 'body', 'Body'), color: '#ded8ce', visible: true, opacity: 1 },
+  };
+}
+
+globalCommandRegistry.register({
+  type: 'solid.extrude',
+  version: 1,
+  description:
+    'Extrudes closed sketch profiles, or pulls one or more faces. Omit lines and each closed profile is extruded. An outline loop is a profile: pass outline as a loop index to extrude one loop, or omit it to extrude every loop. A rectangle profile has two driving dimensions, width and height. distance is the driving dimension of this extrude, not a sketch dimension. distance accepts "20", "20 mm", or {expr, unit}. span one follows the sketch normal in the positive-distance direction only: XY is +Z, XZ is -Y, YZ is +X. Negative distance goes the opposite way. symmetric goes both ways. two uses distance and distance2. The result states which way span one goes. operation is join, cut, or new. A profile extrude hides its sketches. Side faces are named side.posX (+X), side.negX, side.posY, side.negY, side.posZ, and side.negZ.',
+  schema: ExtrudeSchema,
+  execute: (doc, params) => {
+    const listed = (params.faces as { body: string; face: string; at?: [number, number, number] }[] | undefined) ?? [];
+    const single = params.face as { body: string; face: string; at?: [number, number, number] } | undefined;
+    const faceList = listed.length > 0 ? listed : single ? [single] : [];
+    const faceRef = params.faceRef as TopoRef | undefined;
+    const faceRefs = (params.faceRefs as TopoRef[] | undefined) ?? [];
+    const listedProfiles = (params.profiles as ExtrudeProfileInput[] | undefined) ?? [];
+    const profiles: ExtrudeProfile[] = listedProfiles.length > 0 ? profilesForExtrude(doc, listedProfiles) : [];
+    if (faceList.length === 0) loopsForProfiles(doc, profiles);
+    const operation = params.operation as ExtrudeOperation;
+    const span = params.span as ExtrudeSpan;
+    const existing = lastSolidBodyId(doc);
+    if (faceList.length === 0 && operation === 'cut' && !existing && !params.body) throw new Error('Cut needs a body.');
+    const minted = mintId('body_');
+    const body = faceList.length
+      ? faceList[0].body
+      : params.body || (operation === 'new' ? minted : existing || minted);
+    if (faceList.length === 0 && operation === 'cut' && !existing && !doc.bodies[body] && body !== 'body_main') {
+      throw new Error('Cut needs a body.');
+    }
+    const bodyIds = faceList.length ? [...new Set(faceList.map((item) => item.body))] : [body];
+    const storedFaces = faceList.map((item) => ({
+      body: item.body,
+      face: item.face,
+      ...(item.at ? { at: item.at } : {}),
+    }));
+    const toFace = params.toFace as { body: string; face: string; at?: [number, number, number] } | undefined;
+    const toFaceRef = params.toFaceRef as TopoRef | undefined;
+    const refs: FeatureNode['refs'] =
+      storedFaces.length > 1 && faceRefs.length === storedFaces.length
+        ? { face: faceRefs[0], faces: faceRefs }
+        : faceRef
+          ? { face: faceRef }
+          : {};
+    if (toFaceRef && span === 'one') {
+      refs.toFace = toFaceRef;
+    }
+    const feat: FeatureNode = {
+      id: params.id || mintId('feat_'),
+      type: 'solid.extrude',
+      typeVersion: 1,
+      name: params.name || nextDisplayName(doc, 'solid.extrude', 'Extrude'),
+      suppressed: false,
+      params: {
+        ...(profiles.length ? { profiles: profiles.map(intentProfile) } : {}),
+        ...(storedFaces.length === 1 ? { face: storedFaces[0] } : {}),
+        ...(storedFaces.length > 1 ? { face: storedFaces[0], faces: storedFaces } : {}),
+        ...(toFace && span === 'one' ? { toFace: { body: toFace.body, face: toFace.face, ...(toFace.at ? { at: toFace.at } : {}) } } : {}),
+        distance: toExpression(params.distance, 'length'),
+        distance2: toExpression(params.distance2 || '0', 'length'),
+        span,
+        operation,
+        body,
+        ...(params.onlyBody ? { onlyBody: true } : {}),
+      },
+      refs,
+      status: 'ok',
+      outputs: { bodies: bodyIds },
+    };
+    const hide = new Set(profiles.flatMap((profile) => (profile.sketches?.length ? profile.sketches : [profile.sketch])));
+    const hidden = hideFeatures(doc, hide);
+    let bodies = hidden.bodies;
+    for (const id of bodyIds) bodies = withBody({ ...hidden, bodies }, id);
+    return insertFeature({ ...hidden, bodies }, feat);
+  },
+});

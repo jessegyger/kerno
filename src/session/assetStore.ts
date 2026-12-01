@@ -1,0 +1,1336 @@
+/**
+ * Asset Library store & staged import flow.
+ * Handles unlimited local OPFS assets (SVGs with non-destructive variants, images,
+ * and reusable 3D parts), staged import previews (including zero-double-work STEP
+ * tessellations from the geometry worker), and dispatching into the workspace.
+ */
+import { create } from 'zustand';
+import {
+  CloudApiError,
+  apiDeleteCloudAsset,
+  apiGetCloudAsset,
+  apiListCloudAssets,
+  apiPutCloudAsset,
+  blobToBase64,
+  sha256Text,
+} from '../cloud/client';
+import type { CloudAssetSummary } from '../cloud/plans';
+import { useCloudStore } from '../cloud/cloudStore';
+import { mintId } from '../core/document/edit';
+import { parseGcad, serializeGcad } from '../core/document/format';
+import { useDocumentStore } from '../core/commands/store';
+import { exportDocumentFile, previewImportFile, type TessellatedSolid } from '../kernel/client';
+import { closeAllTools } from './toolCoordinator';
+import {
+  EMPTY_ASSET_INDEX,
+  assetKindForExtension,
+  deleteAssetFiles,
+  deleteAssetVariantSvg,
+  mimeForAssetExt,
+  nextAssetName,
+  readAssetIndex,
+  readAssetOriginalBytes,
+  readAssetOriginalText,
+  readAssetThumbnail,
+  readAssetVariantSvg,
+  stemFromFilename,
+  updateAsset,
+  withAsset,
+  withoutAsset,
+  writeAssetIndex,
+  writeAssetOriginalBytes,
+  writeAssetThumbnail,
+  writeAssetVariantSvg,
+  type AssetIndex,
+  type AssetKind,
+  type AssetSummary,
+  type SvgVariant,
+} from '../core/io/assetLibrary';
+import { imageBlobToThumbnail, readImageDimensions, svgPathsToThumbnail } from '../core/io/assetThumbnails';
+import {
+  analyzeSvgPolylines,
+  simplifySvgDocument,
+  type SvgPolyline,
+  type SvgSimplifyOptions,
+  type SvgSimplifyResult,
+} from '../core/io/svgImport';
+
+export type AssetFilter = 'all' | AssetKind;
+export type AssetViewMode = 'grid' | 'list';
+
+export interface StagedImport {
+  id: string;
+  kind: AssetKind;
+  name: string;
+  filename: string;
+  ext: string;
+  mime: string;
+  bytes: Uint8Array;
+  dataBase64: string;
+  rawText?: string;
+  svgResult?: SvgSimplifyResult;
+  svgOptions?: Required<Pick<SvgSimplifyOptions, 'detail' | 'collinearDeg' | 'minSizeMm' | 'closeGapMm'>>;
+  svgEditedManually?: boolean;
+  imageDataUrl?: string;
+  pixelWidth?: number;
+  pixelHeight?: number;
+  loadingPreview?: boolean;
+  previewSolids?: TessellatedSolid[] | null;
+  previewError?: string | null;
+  /** Set once the user clicks "Add to Assets" from the staging preview. */
+  savedAssetId?: string | null;
+}
+
+/** Pending placement request handed off to workspace placement tools (Phase 2). */
+export interface PendingAssetPlacement {
+  kind: AssetKind;
+  assetId?: string | null;
+  name: string;
+  filename: string;
+  svgText?: string;
+  svgResult?: SvgSimplifyResult;
+  imageDataUrl?: string;
+  pixelWidth?: number;
+  pixelHeight?: number;
+  dataBase64?: string;
+}
+
+interface CloudAssetPayload {
+  version: 1;
+  originalBase64: string;
+  variants?: Array<{ meta: SvgVariant; svgText: string }>;
+}
+
+interface CloudAssetMeta {
+  widthMm?: number;
+  heightMm?: number;
+  pixelWidth?: number;
+  pixelHeight?: number;
+  originalSegmentCount?: number;
+  activeVariantId?: string | null;
+  variants?: SvgVariant[];
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    const slice = bytes.subarray(i, i + chunk);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+export function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+const DEFAULT_SVG_OPTIONS = {
+  detail: 80,
+  collinearDeg: 4,
+  minSizeMm: 0,
+  closeGapMm: 0.05,
+};
+
+const cachedPartSolids = new Map<string, TessellatedSolid[]>();
+
+export function getCachedAssetPartSolids(key: string): TessellatedSolid[] | null {
+  return cachedPartSolids.get(key) ?? null;
+}
+
+interface AssetStoreState {
+  ready: boolean;
+  open: boolean;
+  index: AssetIndex;
+  filter: AssetFilter;
+  view: AssetViewMode;
+  search: string;
+  selectedId: string | null;
+  staged: StagedImport | null;
+  thumbTick: number;
+  error: string | null;
+  pendingPlacement: PendingAssetPlacement | null;
+  cloudAssets: CloudAssetSummary[];
+  cloudSyncingIds: Record<string, boolean>;
+  cloudDownloadingIds: Record<string, boolean>;
+  cloudError: string | null;
+
+  init: () => Promise<void>;
+  openPage: (opts?: { selectId?: string | null; filter?: AssetFilter }) => void;
+  closePage: () => void;
+  setFilter: (filter: AssetFilter) => void;
+  setView: (view: AssetViewMode) => void;
+  setSearch: (search: string) => void;
+  selectAsset: (id: string | null) => void;
+
+  /** Stage any imported file (SVG, image, or 3D CAD/STEP) into the Assets preview page. */
+  stageImportedFile: (file: File) => Promise<void>;
+  /** Stage directly in-page from Assets dropzone/picker. */
+  updateStagedSvgOptions: (patch: Partial<StagedImport['svgOptions']>) => void;
+  updateStagedSvgPaths: (paths: SvgPolyline[]) => void;
+  setStagedName: (name: string) => void;
+  clearStaged: () => void;
+  /** Save the currently staged file into the local OPFS Asset Library (immutable original). */
+  saveStagedToAssets: (opts?: { saveInitialVariant?: boolean }) => Promise<AssetSummary>;
+  /** Place the staged asset into the workspace (optionally saving it to Assets first). */
+  placeStagedInWorkspace: (saveToAssets: boolean) => Promise<void>;
+  /** Place an existing saved asset from the library into the workspace. */
+  placeSavedAssetInWorkspace: (
+    assetId: string,
+    opts?: { svgOverrideResult?: SvgSimplifyResult },
+  ) => Promise<void>;
+  /** Open a saved `.gcad` part asset as its own editable design document. */
+  openPartAssetAsDesign: (assetId: string) => Promise<void>;
+  clearPendingPlacement: () => void;
+
+  /** Save the active design in the workspace as a reusable 3D Part asset. */
+  saveCurrentDesignAsAsset: (customName?: string) => Promise<AssetSummary>;
+
+  /** Rename, duplicate, delete, or manage SVG variants non-destructively. */
+  renameAsset: (id: string, name: string) => Promise<void>;
+  duplicateAsset: (id: string) => Promise<AssetSummary | null>;
+  deleteAsset: (id: string, opts?: { alsoCloud?: boolean }) => Promise<void>;
+  getAssetDownloadFile: (id: string) => Promise<{ filename: string; mime: string; bytes: Uint8Array } | null>;
+  saveSvgVariant: (
+    assetId: string,
+    opts: {
+      name?: string;
+      options: Required<Pick<SvgSimplifyOptions, 'detail' | 'collinearDeg' | 'minSizeMm' | 'closeGapMm'>>;
+      customPaths?: SvgPolyline[];
+    },
+  ) => Promise<SvgVariant>;
+  setActiveSvgVariant: (assetId: string, variantId: string | null) => Promise<void>;
+  deleteSvgVariant: (assetId: string, variantId: string) => Promise<void>;
+  saveSvgAsNewAsset: (opts: {
+    name?: string;
+    svgText: string;
+    widthMm: number;
+    heightMm: number;
+    paths: SvgPolyline[];
+  }) => Promise<AssetSummary>;
+  /** Update cached 3D thumbnail for a part asset once preview canvas renders. */
+  savePartThumbnail: (assetId: string, blob: Blob) => Promise<void>;
+  /** Load cached or worker-generated 3D preview solids for a saved part asset. */
+  loadPartPreviewSolids: (asset: AssetSummary) => Promise<TessellatedSolid[]>;
+  /** Load SVG original or active variant text. */
+  loadAssetSvgText: (asset: AssetSummary, variantId?: string | null) => Promise<{ rawOriginal: string; activeText: string }>;
+  /** Load image data URL for a saved image asset. */
+  loadAssetImageUrl: (asset: AssetSummary) => Promise<string | null>;
+  readThumbnail: (assetId: string) => Promise<Blob | null>;
+
+  /** Opt-in per-asset cloud sync & cloud library download/delete. */
+  refreshCloudAssets: () => Promise<void>;
+  toggleAssetCloudSync: (id: string) => Promise<void>;
+  downloadCloudAsset: (cloudAsset: CloudAssetSummary) => Promise<AssetSummary>;
+  deleteCloudOnlyAsset: (id: string) => Promise<void>;
+}
+
+let inMemoryFallbackIndex: AssetIndex = { ...EMPTY_ASSET_INDEX, assets: [] };
+const inMemoryOriginals = new Map<string, Uint8Array>();
+const inMemoryVariants = new Map<string, string>();
+const inMemoryThumbs = new Map<string, Blob>();
+
+async function persistIndex(index: AssetIndex): Promise<void> {
+  inMemoryFallbackIndex = index;
+  try {
+    await writeAssetIndex(index);
+  } catch {
+    // Fallback for test environments without OPFS
+  }
+}
+
+async function persistOriginal(id: string, ext: string, bytes: Uint8Array): Promise<void> {
+  inMemoryOriginals.set(id, bytes);
+  try {
+    await writeAssetOriginalBytes(id, ext, bytes);
+  } catch {
+    // Fallback for test environments without OPFS
+  }
+}
+
+async function loadOriginalBytes(asset: AssetSummary): Promise<Uint8Array | null> {
+  const fromOpfs = await readAssetOriginalBytes(asset.id, asset.ext);
+  if (fromOpfs) return fromOpfs;
+  return inMemoryOriginals.get(asset.id) ?? null;
+}
+
+async function loadOriginalText(asset: AssetSummary): Promise<string | null> {
+  const fromOpfs = await readAssetOriginalText(asset.id, asset.ext);
+  if (fromOpfs !== null) return fromOpfs;
+  const mem = inMemoryOriginals.get(asset.id);
+  return mem ? new TextDecoder().decode(mem) : null;
+}
+
+async function persistVariant(id: string, variantId: string, svgText: string): Promise<void> {
+  inMemoryVariants.set(`${id}:${variantId}`, svgText);
+  try {
+    await writeAssetVariantSvg(id, variantId, svgText);
+  } catch {
+    // Fallback
+  }
+}
+
+async function loadVariantText(id: string, variantId: string): Promise<string | null> {
+  const fromOpfs = await readAssetVariantSvg(id, variantId);
+  if (fromOpfs !== null) return fromOpfs;
+  return inMemoryVariants.get(`${id}:${variantId}`) ?? null;
+}
+
+async function persistThumb(id: string, blob: Blob | null): Promise<boolean> {
+  if (!blob) return false;
+  inMemoryThumbs.set(id, blob);
+  try {
+    await writeAssetThumbnail(id, blob);
+  } catch {
+    // Fallback
+  }
+  return true;
+}
+
+function insertPartIntoWorkspace(filename: string, dataBase64: string, nameHint?: string): void {
+  closeAllTools();
+  useDocumentStore.getState().dispatch({
+    type: 'solid.import',
+    version: 1,
+    params: {
+      filename,
+      dataBase64,
+      ...(nameHint ? { name: `Import ${nameHint}` } : {}),
+    },
+  });
+}
+
+async function insertGcadPartIntoWorkspace(jsonText: string, filename: string, nameHint: string): Promise<void> {
+  const doc = parseGcad(jsonText);
+  const stem = stemFromFilename(filename, nameHint || 'part');
+  const smbFilename = `${stem}.smb`;
+  const exported = await exportDocumentFile(doc, smbFilename, { ascii: false });
+  const bytes = typeof exported === 'string' ? new TextEncoder().encode(exported) : exported;
+  if (!bytes || bytes.byteLength === 0) {
+    throw new Error(`Part '${nameHint}' produced no solid geometry to insert.`);
+  }
+  insertPartIntoWorkspace(smbFilename, bytesToBase64(bytes), nameHint);
+}
+
+export const useAssetStore = create<AssetStoreState>((set, get) => ({
+  ready: false,
+  open: false,
+  index: { ...EMPTY_ASSET_INDEX, assets: [] },
+  filter: 'all',
+  view: 'grid',
+  search: '',
+  selectedId: null,
+  staged: null,
+  thumbTick: 0,
+  error: null,
+  pendingPlacement: null,
+  cloudAssets: [],
+  cloudSyncingIds: {},
+  cloudDownloadingIds: {},
+  cloudError: null,
+
+  init: async () => {
+    if (get().ready) return;
+    const disk = await readAssetIndex();
+    const index = disk ?? inMemoryFallbackIndex;
+    set({ ready: true, index });
+  },
+
+  openPage: (opts) => {
+    void get().init();
+    if (useCloudStore.getState().user) {
+      void get().refreshCloudAssets();
+    }
+    set((s) => ({
+      open: true,
+      error: null,
+      cloudError: null,
+      ...(opts?.filter ? { filter: opts.filter } : {}),
+      ...(opts?.selectId !== undefined ? { selectedId: opts.selectId, staged: null } : {}),
+      ...(opts === undefined && !s.selectedId && !s.staged && s.index.assets[0]
+        ? { selectedId: s.index.assets[0].id }
+        : {}),
+    }));
+  },
+
+  closePage: () => set({ open: false, error: null }),
+  setFilter: (filter) => set({ filter }),
+  setView: (view) => set({ view }),
+  setSearch: (search) => set({ search }),
+  selectAsset: (id) => set({ selectedId: id, staged: null, error: null }),
+
+  stageImportedFile: async (file) => {
+    await get().init();
+    const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+    const kind = assetKindForExtension(ext);
+    if (!kind) {
+      throw new Error(
+        `Unsupported asset type '.${ext || 'unknown'}'. Supported: .svg, .png, .jpg, .webp, .step, .stp, .igs, .brep, .smb, .usd, .krno, .gcad.`,
+      );
+    }
+
+    const buffer = await file.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    const dataBase64 = bytesToBase64(bytes);
+    const mime = file.type || mimeForAssetExt(ext);
+    const stagedId = mintId('stg_');
+    const name = stemFromFilename(file.name, 'Asset');
+
+    if (kind === 'svg') {
+      const rawText = new TextDecoder().decode(bytes);
+      const svgOptions = { ...DEFAULT_SVG_OPTIONS };
+      const svgResult = simplifySvgDocument(rawText, svgOptions);
+      set({
+        open: true,
+        selectedId: null,
+        error: null,
+        staged: {
+          id: stagedId,
+          kind,
+          name,
+          filename: file.name,
+          ext,
+          mime,
+          bytes,
+          dataBase64,
+          rawText,
+          svgOptions,
+          svgResult,
+          savedAssetId: null,
+        },
+      });
+      return;
+    }
+
+    if (kind === 'image') {
+      const blob = new Blob([bytes], { type: mime });
+      const info = await readImageDimensions(blob);
+      set({
+        open: true,
+        selectedId: null,
+        error: null,
+        staged: {
+          id: stagedId,
+          kind,
+          name,
+          filename: file.name,
+          ext,
+          mime,
+          bytes,
+          dataBase64,
+          imageDataUrl: info.dataUrl,
+          pixelWidth: info.width,
+          pixelHeight: info.height,
+          savedAssetId: null,
+        },
+      });
+      return;
+    }
+
+    // 3D Part: stage immediately and kick off worker preview once (cached in importCache + tessCache!)
+    set({
+      open: true,
+      selectedId: null,
+      error: null,
+      staged: {
+        id: stagedId,
+        kind: 'part',
+        name,
+        filename: file.name,
+        ext,
+        mime,
+        bytes,
+        dataBase64,
+        loadingPreview: true,
+        previewSolids: null,
+        previewError: null,
+        savedAssetId: null,
+      },
+    });
+
+    if (ext === 'krno' || ext === 'gcad' || ext === 'json') {
+      try {
+        const text = new TextDecoder().decode(bytes);
+        parseGcad(text);
+        set((s) =>
+          s.staged?.id === stagedId
+            ? { staged: { ...s.staged, loadingPreview: false, rawText: text } }
+            : s,
+        );
+      } catch (err) {
+        set((s) =>
+          s.staged?.id === stagedId
+            ? {
+                staged: {
+                  ...s.staged,
+                  loadingPreview: false,
+                  previewError: err instanceof Error ? err.message : String(err),
+                },
+              }
+            : s,
+        );
+      }
+      return;
+    }
+
+    try {
+      const solids = await previewImportFile(file.name, dataBase64);
+      cachedPartSolids.set(`${file.name}\0${dataBase64}`, solids);
+      set((s) =>
+        s.staged?.id === stagedId
+          ? {
+              staged: {
+                ...s.staged,
+                loadingPreview: false,
+                previewSolids: solids,
+                previewError: null,
+              },
+            }
+          : s,
+      );
+    } catch (err) {
+      set((s) =>
+        s.staged?.id === stagedId
+          ? {
+              staged: {
+                ...s.staged,
+                loadingPreview: false,
+                previewSolids: null,
+                previewError: err instanceof Error ? err.message : String(err),
+              },
+            }
+          : s,
+      );
+    }
+  },
+
+  updateStagedSvgOptions: (patch) => {
+    const staged = get().staged;
+    if (!staged || staged.kind !== 'svg' || !staged.rawText) return;
+    const nextOpts = { ...(staged.svgOptions ?? DEFAULT_SVG_OPTIONS), ...patch };
+    const svgResult = simplifySvgDocument(staged.rawText, nextOpts);
+    set({
+      staged: {
+        ...staged,
+        svgOptions: nextOpts,
+        svgResult,
+        svgEditedManually: false,
+      },
+    });
+  },
+
+  updateStagedSvgPaths: (paths) => {
+    const staged = get().staged;
+    if (!staged || staged.kind !== 'svg' || !staged.svgResult) return;
+    const analyzed = analyzeSvgPolylines(paths, staged.svgResult.widthMm, staged.svgResult.heightMm);
+    set({
+      staged: {
+        ...staged,
+        svgEditedManually: true,
+        svgResult: {
+          ...staged.svgResult,
+          paths: analyzed.paths,
+          simplifiedSvg: analyzed.simplifiedSvg,
+          simplifiedSegmentCount: analyzed.simplifiedSegmentCount,
+          simplifiedPointCount: analyzed.simplifiedPointCount,
+          closedLoopCount: analyzed.closedLoopCount,
+          openPathCount: analyzed.openPathCount,
+        },
+      },
+    });
+  },
+
+  setStagedName: (name) => {
+    const staged = get().staged;
+    if (!staged) return;
+    set({ staged: { ...staged, name } });
+  },
+
+  clearStaged: () => set({ staged: null }),
+
+  saveStagedToAssets: async (opts) => {
+    const staged = get().staged;
+    if (!staged) throw new Error('No staged file to save.');
+    await get().init();
+    const index = get().index;
+    const now = new Date().toISOString();
+    const id = staged.savedAssetId ?? mintId('ast_');
+    const existing = index.assets.find((a) => a.id === id);
+    const name = existing ? existing.name : nextAssetName(index, staged.name);
+
+    await persistOriginal(id, staged.ext, staged.bytes);
+
+    let thumbOk = false;
+    let variants: SvgVariant[] | undefined;
+    let activeVariantId: string | null = null;
+    let originalSegmentCount: number | undefined;
+    let widthMm: number | undefined;
+    let heightMm: number | undefined;
+
+    if (staged.kind === 'svg' && staged.rawText) {
+      const baseline = simplifySvgDocument(staged.rawText, { detail: 100 });
+      originalSegmentCount = baseline.originalSegmentCount;
+      widthMm = baseline.widthMm;
+      heightMm = baseline.heightMm;
+      const previewRes = staged.svgResult ?? baseline;
+      const thumbBlob = await svgPathsToThumbnail(previewRes.paths, previewRes.widthMm, previewRes.heightMm);
+      thumbOk = await persistThumb(id, thumbBlob);
+
+      const saveVariant =
+        opts?.saveInitialVariant ??
+        Boolean(staged.svgEditedManually || (staged.svgResult && staged.svgOptions && staged.svgOptions.detail < 99));
+      if (saveVariant && staged.svgResult && staged.svgOptions) {
+        const varId = mintId('var_');
+        const variant: SvgVariant = {
+          id: varId,
+          name: `Clean (${staged.svgResult.simplifiedSegmentCount} lines)`,
+          created: now,
+          ...staged.svgOptions,
+          segmentCount: staged.svgResult.simplifiedSegmentCount,
+          loopCount: staged.svgResult.closedLoopCount,
+          widthMm: staged.svgResult.widthMm,
+          heightMm: staged.svgResult.heightMm,
+        };
+        await persistVariant(id, varId, staged.svgResult.simplifiedSvg);
+        variants = [variant];
+        activeVariantId = varId;
+      } else {
+        variants = [];
+      }
+    } else if (staged.kind === 'image') {
+      const copy = new Uint8Array(staged.bytes.byteLength);
+      copy.set(staged.bytes);
+      const thumbBlob = await imageBlobToThumbnail(new Blob([copy.buffer], { type: staged.mime }));
+      thumbOk = await persistThumb(id, thumbBlob);
+    }
+
+    const summary: AssetSummary = {
+      id,
+      kind: staged.kind,
+      name,
+      filename: staged.filename,
+      ext: staged.ext,
+      mime: staged.mime,
+      sizeBytes: staged.bytes.byteLength,
+      created: existing?.created ?? now,
+      modified: now,
+      thumbnail: thumbOk,
+      ...(widthMm !== undefined ? { widthMm } : {}),
+      ...(heightMm !== undefined ? { heightMm } : {}),
+      ...(staged.pixelWidth ? { pixelWidth: staged.pixelWidth } : {}),
+      ...(staged.pixelHeight ? { pixelHeight: staged.pixelHeight } : {}),
+      ...(originalSegmentCount !== undefined ? { originalSegmentCount } : {}),
+      ...(variants ? { variants, activeVariantId } : {}),
+    };
+
+    const nextIndex = withAsset(index, summary);
+    await persistIndex(nextIndex);
+    set((s) => ({
+      index: nextIndex,
+      selectedId: id,
+      thumbTick: s.thumbTick + 1,
+      staged: s.staged?.id === staged.id ? { ...s.staged, savedAssetId: id } : s.staged,
+    }));
+    return summary;
+  },
+
+  placeStagedInWorkspace: async (saveToAssets) => {
+    const staged = get().staged;
+    if (!staged) return;
+    let assetId = staged.savedAssetId ?? null;
+    if (saveToAssets && !assetId) {
+      const saved = await get().saveStagedToAssets();
+      assetId = saved.id;
+    }
+    if (staged.kind === 'part') {
+      if (staged.ext === 'krno' || staged.ext === 'gcad' || staged.ext === 'json') {
+        const text = staged.rawText ?? new TextDecoder().decode(staged.bytes);
+        await insertGcadPartIntoWorkspace(text, staged.filename, staged.name);
+        set({ open: false, staged: null });
+        return;
+      }
+      set({ open: false, staged: null });
+      insertPartIntoWorkspace(staged.filename, staged.dataBase64, staged.name);
+      return;
+    }
+
+    if (staged.kind === 'svg') {
+      const svgResult = staged.svgResult ?? simplifySvgDocument(staged.rawText ?? '', DEFAULT_SVG_OPTIONS);
+      set({
+        open: false,
+        staged: null,
+        pendingPlacement: {
+          kind: 'svg',
+          assetId,
+          name: staged.name,
+          filename: staged.filename,
+          svgText: svgResult.simplifiedSvg,
+          svgResult,
+        },
+      });
+      return;
+    }
+
+    set({
+      open: false,
+      staged: null,
+      pendingPlacement: {
+        kind: 'image',
+        assetId,
+        name: staged.name,
+        filename: staged.filename,
+        imageDataUrl: staged.imageDataUrl,
+        pixelWidth: staged.pixelWidth,
+        pixelHeight: staged.pixelHeight,
+      },
+    });
+  },
+
+  placeSavedAssetInWorkspace: async (assetId, opts) => {
+    const asset = get().index.assets.find((a) => a.id === assetId);
+    if (!asset) return;
+    if (asset.kind === 'part') {
+      const bytes = await loadOriginalBytes(asset);
+      if (!bytes) throw new Error('Asset file could not be read from browser storage.');
+      if (asset.ext === 'krno' || asset.ext === 'gcad' || asset.ext === 'json') {
+        const text = new TextDecoder().decode(bytes);
+        await insertGcadPartIntoWorkspace(text, asset.filename, asset.name);
+        set({ open: false });
+        return;
+      }
+      const dataBase64 = bytesToBase64(bytes);
+      set({ open: false });
+      insertPartIntoWorkspace(asset.filename, dataBase64, asset.name);
+      return;
+    }
+
+    if (asset.kind === 'svg') {
+      const svgResult =
+        opts?.svgOverrideResult ??
+        simplifySvgDocument((await get().loadAssetSvgText(asset)).activeText, { detail: 100 });
+      set({
+        open: false,
+        pendingPlacement: {
+          kind: 'svg',
+          assetId: asset.id,
+          name: asset.name,
+          filename: asset.filename,
+          svgText: svgResult.simplifiedSvg,
+          svgResult,
+        },
+      });
+      return;
+    }
+
+    const dataUrl = await get().loadAssetImageUrl(asset);
+    if (!dataUrl) throw new Error('Image file could not be read from browser storage.');
+    set({
+      open: false,
+      pendingPlacement: {
+        kind: 'image',
+        assetId: asset.id,
+        name: asset.name,
+        filename: asset.filename,
+        imageDataUrl: dataUrl,
+        pixelWidth: asset.pixelWidth,
+        pixelHeight: asset.pixelHeight,
+      },
+    });
+  },
+
+  openPartAssetAsDesign: async (assetId) => {
+    const asset = get().index.assets.find((a) => a.id === assetId);
+    if (!asset || asset.kind !== 'part' || (asset.ext !== 'krno' && asset.ext !== 'gcad' && asset.ext !== 'json')) return;
+    const bytes = await loadOriginalBytes(asset);
+    if (!bytes) throw new Error('Asset file could not be read from browser storage.');
+    const text = new TextDecoder().decode(bytes);
+    set({ open: false });
+    const { useDesignStore } = await import('./designStore');
+    await useDesignStore.getState().importDocument(text, asset.name);
+  },
+
+  clearPendingPlacement: () => set({ pendingPlacement: null }),
+
+  saveCurrentDesignAsAsset: async (customName) => {
+    await get().init();
+    const doc = useDocumentStore.getState().document;
+    const json = serializeGcad(doc);
+    const bytes = new TextEncoder().encode(json);
+    const index = get().index;
+    const id = mintId('ast_');
+    const name = nextAssetName(index, customName?.trim() || doc.name || 'Saved Part');
+    const now = new Date().toISOString();
+    await persistOriginal(id, 'krno', bytes);
+    const summary: AssetSummary = {
+      id,
+      kind: 'part',
+      name,
+      filename: `${name}.krno`,
+      ext: 'krno',
+      mime: 'application/json',
+      sizeBytes: bytes.byteLength,
+      created: now,
+      modified: now,
+      thumbnail: false,
+    };
+    const nextIndex = withAsset(index, summary);
+    await persistIndex(nextIndex);
+    set({ index: nextIndex, selectedId: id, staged: null });
+    return summary;
+  },
+
+  renameAsset: async (id, name) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const nextIndex = updateAsset(get().index, id, { name: trimmed, modified: new Date().toISOString() });
+    await persistIndex(nextIndex);
+    set({ index: nextIndex });
+  },
+
+  duplicateAsset: async (id) => {
+    await get().init();
+    const src = get().index.assets.find((a) => a.id === id);
+    if (!src) return null;
+    const bytes = await loadOriginalBytes(src);
+    if (!bytes) throw new Error('Asset file could not be read for copying.');
+
+    const newId = mintId('ast_');
+    const now = new Date().toISOString();
+    const name = nextAssetName(get().index, `${src.name} copy`);
+    await persistOriginal(newId, src.ext, bytes);
+
+    let thumbOk = false;
+    const thumbBlob = await get().readThumbnail(src.id);
+    if (thumbBlob) {
+      thumbOk = await persistThumb(newId, thumbBlob);
+    }
+
+    let variants: SvgVariant[] | undefined;
+    let activeVariantId: string | null | undefined;
+    const variantIdMap = new Map<string, string>();
+    if (src.kind === 'svg' && src.variants) {
+      variants = [];
+      for (const v of src.variants) {
+        const newVarId = mintId('var_');
+        variantIdMap.set(v.id, newVarId);
+        const vText = await loadVariantText(src.id, v.id);
+        if (vText !== null) await persistVariant(newId, newVarId, vText);
+        variants.push({ ...v, id: newVarId });
+      }
+      activeVariantId = src.activeVariantId ? (variantIdMap.get(src.activeVariantId) ?? null) : null;
+    }
+
+    const summary: AssetSummary = {
+      ...src,
+      id: newId,
+      name,
+      created: now,
+      modified: now,
+      thumbnail: thumbOk,
+      ...(variants ? { variants, activeVariantId: activeVariantId ?? null } : {}),
+      cloudSynced: false,
+      cloudVersion: undefined,
+      cloudSyncedHash: undefined,
+      cloudSyncedAt: undefined,
+    };
+    const nextIndex = withAsset(get().index, summary);
+    await persistIndex(nextIndex);
+    set((s) => ({
+      index: nextIndex,
+      selectedId: newId,
+      staged: null,
+      thumbTick: s.thumbTick + 1,
+    }));
+    return summary;
+  },
+
+  deleteAsset: async (id, opts) => {
+    const asset = get().index.assets.find((a) => a.id === id);
+    if (opts?.alsoCloud && asset?.cloudSynced) {
+      try {
+        const res = await apiDeleteCloudAsset(id);
+        useCloudStore.setState({ usage: res.usage, allowance: res.allowance });
+        set((s) => ({ cloudAssets: s.cloudAssets.filter((c) => c.id !== id) }));
+      } catch (err) {
+        set({ cloudError: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    await deleteAssetFiles(id).catch(() => undefined);
+    inMemoryOriginals.delete(id);
+    inMemoryThumbs.delete(id);
+    const nextIndex = withoutAsset(get().index, id);
+    await persistIndex(nextIndex);
+    set((s) => ({
+      index: nextIndex,
+      selectedId: s.selectedId === id ? nextIndex.assets[0]?.id ?? null : s.selectedId,
+    }));
+  },
+
+  getAssetDownloadFile: async (id) => {
+    const asset = get().index.assets.find((a) => a.id === id);
+    if (!asset) return null;
+    if (asset.kind === 'svg') {
+      const { activeText } = await get().loadAssetSvgText(asset);
+      const base = asset.name.trim().replace(/[^a-zA-Z0-9._-]+/g, '_') || 'asset';
+      const filename = base.toLowerCase().endsWith('.svg') ? base : `${base}.svg`;
+      return { filename, mime: 'image/svg+xml', bytes: new TextEncoder().encode(activeText) };
+    }
+    const bytes = await loadOriginalBytes(asset);
+    if (!bytes) return null;
+    return { filename: asset.filename, mime: asset.mime || mimeForAssetExt(asset.ext), bytes };
+  },
+
+  saveSvgVariant: async (assetId, opts) => {
+    const asset = get().index.assets.find((a) => a.id === assetId);
+    if (!asset || asset.kind !== 'svg') throw new Error('Asset is not an SVG.');
+    const rawOriginal = await loadOriginalText(asset);
+    if (!rawOriginal) throw new Error('Original SVG file could not be read.');
+    const baseRes = simplifySvgDocument(rawOriginal, opts.options);
+    const analyzed = opts.customPaths
+      ? analyzeSvgPolylines(opts.customPaths, baseRes.widthMm, baseRes.heightMm)
+      : null;
+    const savedPaths = analyzed ? analyzed.paths : baseRes.paths;
+    const savedSvg = analyzed ? analyzed.simplifiedSvg : baseRes.simplifiedSvg;
+    const segCount = analyzed ? analyzed.simplifiedSegmentCount : baseRes.simplifiedSegmentCount;
+    const loopCount = analyzed ? analyzed.closedLoopCount : baseRes.closedLoopCount;
+    const varId = mintId('var_');
+    const now = new Date().toISOString();
+    const variant: SvgVariant = {
+      id: varId,
+      name: opts.name?.trim() || `Edit (${segCount} lines)`,
+      created: now,
+      ...opts.options,
+      segmentCount: segCount,
+      loopCount,
+      widthMm: baseRes.widthMm,
+      heightMm: baseRes.heightMm,
+    };
+    await persistVariant(assetId, varId, savedSvg);
+    const thumbBlob = await svgPathsToThumbnail(savedPaths, baseRes.widthMm, baseRes.heightMm);
+    const thumbOk = await persistThumb(assetId, thumbBlob);
+    const nextVariants = [...(asset.variants ?? []), variant];
+    const nextIndex = updateAsset(get().index, assetId, {
+      variants: nextVariants,
+      activeVariantId: varId,
+      modified: now,
+      ...(thumbOk ? { thumbnail: true } : {}),
+    });
+    await persistIndex(nextIndex);
+    set((s) => ({ index: nextIndex, thumbTick: s.thumbTick + 1 }));
+    return variant;
+  },
+
+  setActiveSvgVariant: async (assetId, variantId) => {
+    const asset = get().index.assets.find((a) => a.id === assetId);
+    if (!asset || asset.kind !== 'svg') return;
+    const rawOriginal = await loadOriginalText(asset);
+    let thumbOk = asset.thumbnail;
+    if (rawOriginal) {
+      const activeText = variantId ? (await loadVariantText(assetId, variantId)) ?? rawOriginal : rawOriginal;
+      const res = simplifySvgDocument(activeText, { detail: 100 });
+      const thumbBlob = await svgPathsToThumbnail(res.paths, res.widthMm, res.heightMm);
+      if (thumbBlob) thumbOk = await persistThumb(assetId, thumbBlob);
+    }
+    const nextIndex = updateAsset(get().index, assetId, {
+      activeVariantId: variantId,
+      modified: new Date().toISOString(),
+      thumbnail: thumbOk,
+    });
+    await persistIndex(nextIndex);
+    set((s) => ({ index: nextIndex, thumbTick: s.thumbTick + 1 }));
+  },
+
+  deleteSvgVariant: async (assetId, variantId) => {
+    const asset = get().index.assets.find((a) => a.id === assetId);
+    if (!asset || asset.kind !== 'svg') return;
+    await deleteAssetVariantSvg(assetId, variantId).catch(() => undefined);
+    inMemoryVariants.delete(`${assetId}:${variantId}`);
+    const nextVariants = (asset.variants ?? []).filter((v) => v.id !== variantId);
+    const nextActive = asset.activeVariantId === variantId ? null : asset.activeVariantId ?? null;
+    const nextIndex = updateAsset(get().index, assetId, {
+      variants: nextVariants,
+      activeVariantId: nextActive,
+      modified: new Date().toISOString(),
+    });
+    await persistIndex(nextIndex);
+    set({ index: nextIndex });
+  },
+
+  saveSvgAsNewAsset: async (opts) => {
+    await get().init();
+    const id = mintId('ast_');
+    const now = new Date().toISOString();
+    const name = nextAssetName(get().index, opts.name?.trim() || 'Edited SVG');
+    const analyzed = analyzeSvgPolylines(opts.paths, opts.widthMm, opts.heightMm);
+    const svgText = opts.svgText || analyzed.simplifiedSvg;
+    const bytes = new TextEncoder().encode(svgText);
+    await persistOriginal(id, 'svg', bytes);
+    const thumbBlob = await svgPathsToThumbnail(analyzed.paths, opts.widthMm, opts.heightMm);
+    const thumbOk = await persistThumb(id, thumbBlob);
+    const stem = name.replace(/[^a-zA-Z0-9._-]+/g, '_') || 'asset';
+    const summary: AssetSummary = {
+      id,
+      kind: 'svg',
+      name,
+      filename: stem.toLowerCase().endsWith('.svg') ? stem : `${stem}.svg`,
+      ext: 'svg',
+      mime: 'image/svg+xml',
+      sizeBytes: bytes.byteLength,
+      created: now,
+      modified: now,
+      thumbnail: thumbOk,
+      widthMm: opts.widthMm,
+      heightMm: opts.heightMm,
+      originalSegmentCount: analyzed.simplifiedSegmentCount,
+      variants: [],
+      activeVariantId: null,
+      cloudSynced: false,
+    };
+    const nextIndex = withAsset(get().index, summary);
+    await persistIndex(nextIndex);
+    set((s) => ({
+      index: nextIndex,
+      selectedId: id,
+      staged: null,
+      thumbTick: s.thumbTick + 1,
+    }));
+    return summary;
+  },
+
+  savePartThumbnail: async (assetId, blob) => {
+    const ok = await persistThumb(assetId, blob);
+    if (!ok) return;
+    const nextIndex = updateAsset(get().index, assetId, { thumbnail: true });
+    await persistIndex(nextIndex);
+    set((s) => ({ index: nextIndex, thumbTick: s.thumbTick + 1 }));
+  },
+
+  loadPartPreviewSolids: async (asset) => {
+    const bytes = await loadOriginalBytes(asset);
+    if (!bytes) throw new Error('Part file not found in local storage.');
+    const dataBase64 = bytesToBase64(bytes);
+    const cacheKey = `${asset.filename}\0${dataBase64}`;
+    const hit = cachedPartSolids.get(cacheKey);
+    if (hit) return hit;
+    const solids = await previewImportFile(asset.filename, dataBase64);
+    cachedPartSolids.set(cacheKey, solids);
+    return solids;
+  },
+
+  loadAssetSvgText: async (asset, variantId) => {
+    const rawOriginal = await loadOriginalText(asset);
+    if (!rawOriginal) throw new Error('SVG file not found in local storage.');
+    const targetVariant = variantId === undefined ? asset.activeVariantId : variantId;
+    if (targetVariant) {
+      const variantText = await loadVariantText(asset.id, targetVariant);
+      if (variantText) return { rawOriginal, activeText: variantText };
+    }
+    return { rawOriginal, activeText: rawOriginal };
+  },
+
+  loadAssetImageUrl: async (asset) => {
+    const bytes = await loadOriginalBytes(asset);
+    if (!bytes) return null;
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const info = await readImageDimensions(new Blob([copy.buffer], { type: asset.mime }));
+    return info.dataUrl;
+  },
+
+  readThumbnail: async (assetId) => {
+    const disk = await readAssetThumbnail(assetId);
+    if (disk) return disk;
+    return inMemoryThumbs.get(assetId) ?? null;
+  },
+
+  refreshCloudAssets: async () => {
+    const user = useCloudStore.getState().user;
+    if (!user) {
+      set({ cloudAssets: [] });
+      return;
+    }
+    try {
+      const res = await apiListCloudAssets();
+      const cloudMap = new Map(res.assets.map((c) => [c.id, c]));
+      let nextIndex = get().index;
+      let changed = false;
+      const updatedAssets = nextIndex.assets.map((local) => {
+        const remote = cloudMap.get(local.id);
+        if (remote) {
+          if (!local.cloudSynced || local.cloudVersion !== remote.version || local.cloudSyncedHash !== remote.contentHash) {
+            changed = true;
+            return {
+              ...local,
+              cloudSynced: true,
+              cloudVersion: remote.version,
+              cloudSyncedHash: remote.contentHash,
+              cloudSyncedAt: remote.updatedAt,
+            };
+          }
+          return local;
+        }
+        if (local.cloudSynced) {
+          changed = true;
+          return {
+            ...local,
+            cloudSynced: false,
+            cloudVersion: undefined,
+            cloudSyncedHash: undefined,
+            cloudSyncedAt: undefined,
+          };
+        }
+        return local;
+      });
+      if (changed) {
+        nextIndex = { ...nextIndex, assets: updatedAssets };
+        await persistIndex(nextIndex);
+      }
+      useCloudStore.setState({ usage: res.usage, allowance: res.allowance });
+      set({
+        cloudAssets: res.assets,
+        ...(changed ? { index: nextIndex } : {}),
+        cloudError: null,
+      });
+    } catch (err) {
+      set({ cloudError: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  toggleAssetCloudSync: async (id) => {
+    const cloud = useCloudStore.getState();
+    if (!cloud.user) {
+      cloud.openAuthModal();
+      return;
+    }
+    const asset = get().index.assets.find((a) => a.id === id);
+    if (!asset) return;
+
+    set((s) => ({
+      cloudSyncingIds: { ...s.cloudSyncingIds, [id]: true },
+      cloudError: null,
+    }));
+
+    try {
+      if (asset.cloudSynced) {
+        const res = await apiDeleteCloudAsset(id);
+        const nextIndex = updateAsset(get().index, id, {
+          cloudSynced: false,
+          cloudVersion: undefined,
+          cloudSyncedHash: undefined,
+          cloudSyncedAt: undefined,
+        });
+        await persistIndex(nextIndex);
+        useCloudStore.setState({ usage: res.usage, allowance: res.allowance });
+        set((s) => ({
+          index: nextIndex,
+          cloudAssets: s.cloudAssets.filter((c) => c.id !== id),
+        }));
+      } else {
+        const bytes = await loadOriginalBytes(asset);
+        if (!bytes) throw new Error('Local asset file could not be read.');
+        const variantsPayload: Array<{ meta: SvgVariant; svgText: string }> = [];
+        if (asset.kind === 'svg' && asset.variants?.length) {
+          for (const v of asset.variants) {
+            const svgText = await loadVariantText(asset.id, v.id);
+            if (svgText !== null) variantsPayload.push({ meta: v, svgText });
+          }
+        }
+        const payloadObj: CloudAssetPayload = {
+          version: 1,
+          originalBase64: bytesToBase64(bytes),
+          ...(variantsPayload.length > 0 ? { variants: variantsPayload } : {}),
+        };
+        const payloadJson = JSON.stringify(payloadObj);
+        const contentHash = await sha256Text(payloadJson);
+        const metaObj: CloudAssetMeta = {
+          ...(asset.widthMm !== undefined ? { widthMm: asset.widthMm } : {}),
+          ...(asset.heightMm !== undefined ? { heightMm: asset.heightMm } : {}),
+          ...(asset.pixelWidth !== undefined ? { pixelWidth: asset.pixelWidth } : {}),
+          ...(asset.pixelHeight !== undefined ? { pixelHeight: asset.pixelHeight } : {}),
+          ...(asset.originalSegmentCount !== undefined ? { originalSegmentCount: asset.originalSegmentCount } : {}),
+          ...(asset.activeVariantId !== undefined ? { activeVariantId: asset.activeVariantId } : {}),
+          ...(asset.variants?.length ? { variants: asset.variants } : {}),
+        };
+        const thumbBlob = await get().readThumbnail(asset.id);
+        const thumbnailBase64 = thumbBlob ? await blobToBase64(thumbBlob) : null;
+        const res = await apiPutCloudAsset(id, {
+          kind: asset.kind,
+          name: asset.name,
+          filename: asset.filename,
+          ext: asset.ext,
+          mime: asset.mime,
+          created: asset.created,
+          modified: asset.modified,
+          metaJson: Object.keys(metaObj).length > 0 ? JSON.stringify(metaObj) : null,
+          contentHash,
+          payloadJson,
+          thumbnailBase64,
+        });
+
+        const nextIndex = updateAsset(get().index, id, {
+          cloudSynced: true,
+          cloudVersion: res.asset?.version ?? (asset.cloudVersion ?? 0) + 1,
+          cloudSyncedHash: res.asset?.contentHash ?? contentHash,
+          cloudSyncedAt: res.asset?.updatedAt ?? new Date().toISOString(),
+        });
+        await persistIndex(nextIndex);
+        useCloudStore.setState({ usage: res.usage, allowance: res.allowance });
+        set((s) => {
+          const filtered = s.cloudAssets.filter((c) => c.id !== id);
+          return {
+            index: nextIndex,
+            cloudAssets: res.asset ? [res.asset, ...filtered] : filtered,
+          };
+        });
+      }
+    } catch (err) {
+      if (err instanceof CloudApiError) {
+        if (err.usage && err.allowance) {
+          useCloudStore.setState({ usage: err.usage, allowance: err.allowance });
+        }
+        if (
+          err.code === 'PLAN_ASSET_LIMIT' ||
+          err.code === 'PLAN_STORAGE_LIMIT' ||
+          err.code === 'PLAN_FILE_SIZE_LIMIT'
+        ) {
+          const tier = useCloudStore.getState().user?.tier ?? 'free';
+          useCloudStore.getState().openAuthModal(tier === 'free' ? 'maker' : 'pro');
+        }
+      }
+      set({ cloudError: err instanceof Error ? err.message : String(err) });
+    } finally {
+      set((s) => {
+        const next = { ...s.cloudSyncingIds };
+        delete next[id];
+        return { cloudSyncingIds: next };
+      });
+    }
+  },
+
+  downloadCloudAsset: async (cloudAsset) => {
+    await get().init();
+    set((s) => ({
+      cloudDownloadingIds: { ...s.cloudDownloadingIds, [cloudAsset.id]: true },
+      cloudError: null,
+    }));
+    try {
+      const { asset: remote, payloadJson } = await apiGetCloudAsset(cloudAsset.id);
+      const payload = JSON.parse(payloadJson) as CloudAssetPayload;
+      const bytes = base64ToBytes(payload.originalBase64);
+      const ext = remote.ext || remote.filename.split('.').pop()?.toLowerCase() || 'dat';
+      await persistOriginal(remote.id, ext, bytes);
+
+      for (const v of payload.variants ?? []) {
+        await persistVariant(remote.id, v.meta.id, v.svgText);
+      }
+
+      let meta: CloudAssetMeta = {};
+      if (remote.metaJson) {
+        try {
+          meta = JSON.parse(remote.metaJson) as CloudAssetMeta;
+        } catch {
+          meta = {};
+        }
+      }
+
+      let hasThumb = false;
+      if (remote.hasThumbnail && typeof fetch !== 'undefined') {
+        try {
+          const thumbResp = await fetch(`/api/sync/assets/${encodeURIComponent(remote.id)}/thumbnail`, {
+            credentials: 'include',
+          });
+          if (thumbResp.ok) {
+            hasThumb = await persistThumb(remote.id, await thumbResp.blob());
+          }
+        } catch {
+          // Thumbnail fetch failure is non-fatal
+        }
+      }
+      if (!hasThumb && remote.kind === 'image') {
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        const thumbBlob = await imageBlobToThumbnail(new Blob([copy.buffer], { type: remote.mime }));
+        hasThumb = await persistThumb(remote.id, thumbBlob);
+      } else if (!hasThumb && remote.kind === 'svg') {
+        const rawText = new TextDecoder().decode(bytes);
+        const activeVar = (payload.variants ?? []).find((v) => v.meta.id === meta.activeVariantId);
+        const res = simplifySvgDocument(activeVar?.svgText ?? rawText, { detail: 100 });
+        const thumbBlob = await svgPathsToThumbnail(res.paths, res.widthMm, res.heightMm);
+        hasThumb = await persistThumb(remote.id, thumbBlob);
+      }
+
+      const summary: AssetSummary = {
+        id: remote.id,
+        kind: remote.kind,
+        name: remote.name,
+        filename: remote.filename,
+        ext,
+        mime: remote.mime,
+        sizeBytes: bytes.byteLength,
+        created: remote.created,
+        modified: remote.modified,
+        thumbnail: hasThumb,
+        ...(meta.widthMm !== undefined ? { widthMm: meta.widthMm } : {}),
+        ...(meta.heightMm !== undefined ? { heightMm: meta.heightMm } : {}),
+        ...(meta.pixelWidth !== undefined ? { pixelWidth: meta.pixelWidth } : {}),
+        ...(meta.pixelHeight !== undefined ? { pixelHeight: meta.pixelHeight } : {}),
+        ...(meta.originalSegmentCount !== undefined ? { originalSegmentCount: meta.originalSegmentCount } : {}),
+        ...(meta.variants?.length ? { variants: meta.variants } : {}),
+        ...(meta.activeVariantId !== undefined ? { activeVariantId: meta.activeVariantId } : {}),
+        cloudSynced: true,
+        cloudVersion: remote.version,
+        cloudSyncedHash: remote.contentHash,
+        cloudSyncedAt: remote.updatedAt,
+      };
+
+      const exists = get().index.assets.some((a) => a.id === summary.id);
+      const nextIndex = exists
+        ? updateAsset(get().index, summary.id, summary)
+        : withAsset(get().index, summary);
+      await persistIndex(nextIndex);
+      set((s) => ({
+        index: nextIndex,
+        selectedId: summary.id,
+        staged: null,
+        thumbTick: s.thumbTick + 1,
+      }));
+      return summary;
+    } catch (err) {
+      set({ cloudError: err instanceof Error ? err.message : String(err) });
+      throw err;
+    } finally {
+      set((s) => {
+        const next = { ...s.cloudDownloadingIds };
+        delete next[cloudAsset.id];
+        return { cloudDownloadingIds: next };
+      });
+    }
+  },
+
+  deleteCloudOnlyAsset: async (id) => {
+    set((s) => ({
+      cloudSyncingIds: { ...s.cloudSyncingIds, [id]: true },
+      cloudError: null,
+    }));
+    try {
+      const res = await apiDeleteCloudAsset(id);
+      useCloudStore.setState({ usage: res.usage, allowance: res.allowance });
+      set((s) => ({
+        cloudAssets: s.cloudAssets.filter((c) => c.id !== id),
+      }));
+    } catch (err) {
+      set({ cloudError: err instanceof Error ? err.message : String(err) });
+    } finally {
+      set((s) => {
+        const next = { ...s.cloudSyncingIds };
+        delete next[id];
+        return { cloudSyncingIds: next };
+      });
+    }
+  },
+}));

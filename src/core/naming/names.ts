@@ -1,0 +1,439 @@
+/**
+ * Topological Naming Canon & Helpers
+ * Normative spec: docs/TOPOLOGICAL_NAMING.md
+ */
+import { GeomSignature, SplitPolicy } from '../document/types';
+
+export function makeFaceName(origin: string, role: string, source?: string, tag?: string): string {
+  let name = `${origin}/${role}`;
+  if (source) name += `(${source})`;
+  if (tag) name += tag;
+  return name;
+}
+
+export function makeEdgeName(faceA: string, faceB: string, disambiguator?: string): string {
+  const sorted = [faceA, faceB].sort();
+  let name = `E{${sorted[0]} | ${sorted[1]}}`;
+  if (disambiguator) name += `~${disambiguator}`;
+  return name;
+}
+
+/** Axis-aligned wall direction. A box side is +X, not an ordinal. */
+export function sideDirection(normal: [number, number, number]): '+X' | '-X' | '+Y' | '-Y' | '+Z' | '-Z' | null {
+  const abs = [Math.abs(normal[0]), Math.abs(normal[1]), Math.abs(normal[2])];
+  const max = Math.max(abs[0], abs[1], abs[2]);
+  if (max < 0.85) return null;
+  const winners = abs.filter((value) => Math.abs(value - max) < 0.15).length;
+  if (winners !== 1) return null;
+  const index = abs.indexOf(max);
+  const sign = normal[index] >= 0 ? '+' : '-';
+  return `${sign}${'XYZ'[index]}` as '+X' | '-X' | '+Y' | '-Y' | '+Z' | '-Z';
+}
+
+/** Kernel role for an axis-aligned side, such as side.posX for +X. */
+export function sideRole(normal: [number, number, number]): string | null {
+  const direction = sideDirection(normal);
+  if (!direction) return null;
+  const word = direction[0] === '+' ? 'pos' : 'neg';
+  return `side.${word}${direction[1]}`;
+}
+
+export function makeVertexName(faces: string[], disambiguator?: string): string {
+  const sorted = [...faces].sort();
+  let name = `V{${sorted.join(', ')}}`;
+  if (disambiguator) name += `~${disambiguator}`;
+  return name;
+}
+
+export interface NamedEntity {
+  name: string;
+  signature: GeomSignature;
+  isWeak?: boolean;
+  /** Other pieces that share this kernel name. A split, not a new name. */
+  copies?: GeomSignature[];
+}
+
+export interface NameTable {
+  faces: Map<string, NamedEntity>;
+  edges: Map<string, NamedEntity>;
+  vertices: Map<string, NamedEntity>;
+  /** Faces the kernel did not name. They are not given an index. */
+  unnamedFaces: NamedEntity[];
+}
+
+export function createEmptyNameTable(): NameTable {
+  return {
+    faces: new Map(),
+    edges: new Map(),
+    vertices: new Map(),
+    unnamedFaces: [],
+  };
+}
+
+export type ResolutionStatus = 'ok' | 'warning' | 'error';
+
+export interface ResolutionResult {
+  status: ResolutionStatus;
+  entities: NamedEntity[];
+  message?: string;
+  repairedByFallback?: boolean;
+}
+
+/**
+ * Score geometric signature match between reference signature and candidate signature.
+ * Returns score between 0.0 and 1.0.
+ */
+export function scoreSignatureMatch(
+  ref: GeomSignature,
+  candidate: GeomSignature,
+  table?: NameTable,
+): number {
+  if (ref.geomType !== candidate.geomType) return 0.0;
+  if (ref.entity !== candidate.entity) return 0.0;
+
+  let score = 0.40; // Base score for matching entity & geometry type
+
+  // Distance between centroids
+  const dx = ref.centroid[0] - candidate.centroid[0];
+  const dy = ref.centroid[1] - candidate.centroid[1];
+  const dz = ref.centroid[2] - candidate.centroid[2];
+  let dist = Math.hypot(dx, dy, dz);
+
+  // SMLib circle edge centroids sit on the circle seam (cx - r, cy, z), so changing radius r
+  // shifts the seam centroid by |Δr| even when the circle center has not moved.
+  if (ref.geomType === 'circle' && candidate.geomType === 'circle' && ref.size > 0 && candidate.size > 0) {
+    const deltaRadius = Math.abs(candidate.size - ref.size) / (2 * Math.PI);
+    dist = Math.max(0, dist - deltaRadius);
+  }
+
+  const distScore = 1 / (1 + (dist / 6.0) ** 2);
+  score += distScore * 0.25;
+
+  // Size ratio (area or length)
+  if (ref.size > 0 && candidate.size > 0) {
+    const ratio = Math.min(ref.size, candidate.size) / Math.max(ref.size, candidate.size);
+    score += ratio * 0.10;
+  }
+
+  // Neighbor topological overlap (prioritizing surviving neighbor face names)
+  if (ref.neighborNames.length > 0 && candidate.neighborNames.length > 0) {
+    const setB = new Set(candidate.neighborNames);
+    const surviving = table ? ref.neighborNames.filter((n) => table.faces.has(n)) : [];
+    if (surviving.length > 0) {
+      let hits = 0;
+      for (const n of surviving) {
+        if (setB.has(n)) hits++;
+      }
+      score += (hits / surviving.length) * 0.25;
+    } else {
+      const setA = new Set(ref.neighborNames);
+      let intersection = 0;
+      for (const n of setA) {
+        if (setB.has(n)) intersection++;
+      }
+      const overlap = intersection / Math.max(setA.size, setB.size);
+      score += overlap * 0.25;
+    }
+  }
+
+  return Math.min(1.0, score);
+}
+
+/** Same geometric entity. Farther than this, the name belongs to something else. */
+const SAME_PLACE_MM = 1;
+
+function centroidDistance(a: [number, number, number], b: [number, number, number]): number {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}
+
+function normalizeFaceRoleName(faceName: string): string {
+  // Strip trailing numeric sub-face indices like `/face.rev.3` -> `/face.rev` or `.2` on side/blend roles
+  return faceName.trim().replace(/\.\d+(?=$|\()/, '');
+}
+
+function normalizedEdgeFacePair(edgeName: string): string | null {
+  const m = edgeName.match(/^E\{([^|}]+)\|([^}]+)\}/);
+  if (!m) return null;
+  const a = normalizeFaceRoleName(m[1]);
+  const b = normalizeFaceRoleName(m[2].split('~')[0]);
+  if (!a || !b) return null;
+  return a <= b ? `${a}|${b}` : `${b}|${a}`;
+}
+
+/** A zero centroid and zero size means the caller stored a name and no place. */
+function signatureIsPlaced(signature: GeomSignature): boolean {
+  if (signature.size > 1e-6) return true;
+  return signature.centroid.some((value) => Math.abs(value) > 1e-6);
+}
+
+function samePlace(reference: GeomSignature, candidate: GeomSignature): boolean {
+  if (!signatureIsPlaced(reference)) return true;
+  if (reference.entity !== candidate.entity || reference.geomType !== candidate.geomType) return false;
+  return centroidDistance(reference.centroid, candidate.centroid) <= SAME_PLACE_MM;
+}
+
+/**
+ * The edge whose center is the stored center, when that is unambiguous.
+ * A name that moved onto another corner does not win this.
+ */
+function entityAtSignature(
+  collection: Map<string, NamedEntity>,
+  targetSignature: GeomSignature,
+): NamedEntity | null {
+  if (!signatureIsPlaced(targetSignature)) return null;
+  let nearest: NamedEntity | null = null;
+  let nearestDistance = Infinity;
+  let secondDistance = Infinity;
+  for (const entity of collection.values()) {
+    if (entity.signature.entity !== targetSignature.entity) continue;
+    if (entity.signature.geomType !== targetSignature.geomType) continue;
+    const distance = centroidDistance(targetSignature.centroid, entity.signature.centroid);
+    if (distance < nearestDistance) {
+      secondDistance = nearestDistance;
+      nearest = entity;
+      nearestDistance = distance;
+    } else if (distance < secondDistance) {
+      secondDistance = distance;
+    }
+  }
+  if (!nearest || nearestDistance > SAME_PLACE_MM) return null;
+  if (secondDistance - nearestDistance < SAME_PLACE_MM) return null;
+  return nearest;
+}
+
+/**
+ * Resolve a topological reference against an evaluated NameTable.
+ * An exact name that still sits on the stored geometry is that edge.
+ * A name that moved onto another corner falls through to the stored place.
+ * If that place is empty, the name is the same edge after an upstream edit.
+ */
+export function resolveTopoRef(
+  targetName: string,
+  targetSignature: GeomSignature,
+  policy: SplitPolicy,
+  table: NameTable
+): ResolutionResult {
+  const collection =
+    targetSignature.entity === 'face'
+      ? table.faces
+      : targetSignature.entity === 'edge'
+      ? table.edges
+      : table.vertices;
+
+  // An unnamed face is not given an index. The stored place picks it.
+  // Two unnamed pieces at that place are a split.
+  if (targetSignature.entity === 'face' && targetName.length === 0) {
+    const unnamed = table.unnamedFaces ?? [];
+    const near = unnamed.filter((entity) => samePlace(targetSignature, entity.signature));
+    if (near.length === 1) return { status: 'ok', entities: near };
+    if (near.length > 1) {
+      if (policy === 'ask') {
+        return {
+          status: 'error',
+          entities: near,
+          message: `Face was split into ${near.length} pieces. Explicit selection required.`,
+        };
+      }
+      if (policy === 'all') {
+        return {
+          status: 'warning',
+          entities: near,
+          message: `Face was split into ${near.length} pieces. Selected all descendants.`,
+        };
+      }
+      let best = near[0];
+      let bestDistance = centroidDistance(targetSignature.centroid, best.signature.centroid);
+      for (const piece of near.slice(1)) {
+        const distance = centroidDistance(targetSignature.centroid, piece.signature.centroid);
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          best = piece;
+        }
+      }
+      return {
+        status: 'warning',
+        entities: [best],
+        message: 'Face was split. Best matching piece selected.',
+      };
+    }
+  }
+
+  // 1. Exact name. A centroid that moved with an upstream edit is still this edge.
+  // A name that now sits on a different corner is not accepted here; the stored
+  // place is tried below, and this name is used only if that place is empty.
+  // Two pieces that share the name are a split: warn and keep the closest piece.
+  const named = collection.get(targetName);
+  if (named?.copies && named.copies.length > 0) {
+    const pieces: NamedEntity[] = [
+      { name: named.name, signature: named.signature },
+      ...named.copies.map((signature) => ({ name: named.name, signature })),
+    ];
+    if (policy === 'ask') {
+      return {
+        status: 'error',
+        entities: pieces,
+        message: `Face was split into ${pieces.length} pieces. Explicit selection required.`,
+      };
+    }
+    if (policy === 'all') {
+      return {
+        status: 'warning',
+        entities: pieces,
+        message: `Face was split into ${pieces.length} pieces. Selected all descendants.`,
+      };
+    }
+    let best = pieces[0];
+    let bestDistance = centroidDistance(targetSignature.centroid, best.signature.centroid);
+    for (const piece of pieces.slice(1)) {
+      const distance = centroidDistance(targetSignature.centroid, piece.signature.centroid);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = piece;
+      }
+    }
+    return {
+      status: 'warning',
+      entities: [best],
+      message: 'Face was split. Best matching piece selected.',
+    };
+  }
+  if (named && samePlace(targetSignature, named.signature)) {
+    return {
+      status: 'ok',
+      entities: [named],
+    };
+  }
+
+  // 2. Lineage / Split Descendants (e.g. name#split(...))
+  const splitDescendants: NamedEntity[] = [];
+  for (const [name, entity] of collection.entries()) {
+    if (name.startsWith(`${targetName}#split`) || name.startsWith(`${targetName}+merge`)) {
+      splitDescendants.push(entity);
+    }
+  }
+
+  if (splitDescendants.length > 0) {
+    if (policy === 'all') {
+      return {
+        status: 'warning',
+        entities: splitDescendants,
+        message: `Entity was split into ${splitDescendants.length} pieces. Selected all descendants.`,
+      };
+    }
+    if (policy === 'best') {
+      let bestScore = -1;
+      let bestEntity: NamedEntity = splitDescendants[0];
+      for (const ent of splitDescendants) {
+        const sc = scoreSignatureMatch(targetSignature, ent.signature);
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestEntity = ent;
+        }
+      }
+      return {
+        status: 'warning',
+        entities: [bestEntity],
+        message: `Entity was split. Best matching piece selected (score: ${bestScore.toFixed(2)}).`,
+      };
+    }
+    return {
+      status: 'error',
+      entities: splitDescendants,
+      message: `Entity was split into ${splitDescendants.length} pieces. Explicit selection required.`,
+    };
+  }
+
+  // 3. The stored center, when one edge is still there and the name is not.
+  const placed = entityAtSignature(collection, targetSignature);
+  if (placed) {
+    return {
+      status: 'warning',
+      entities: [placed],
+      repairedByFallback: true,
+      message: 'Edge matched by geometry after its name changed.',
+    };
+  }
+
+  // 4. The same face pair, moved. Nothing is left at the old center, so the
+  // name was not stolen by another corner. An extrude resize does this.
+  if (named) {
+    return {
+      status: 'ok',
+      entities: [named],
+    };
+  }
+
+  // 4b. For edges E{faceA | faceB}, when an upstream feature edit (e.g. changing Revolve angle)
+  // re-indexes one of the adjacent faces (face.rev.3 -> face.rev.1) and moves the edge beyond
+  // the strict 1mm centroid check, match the edge sharing the same normalized feature-role pair.
+  if (targetSignature.entity === 'edge') {
+    const targetPair = normalizedEdgeFacePair(targetName);
+    if (targetPair) {
+      const roleMatches: NamedEntity[] = [];
+      for (const entity of collection.values()) {
+        if (entity.signature.geomType !== targetSignature.geomType) continue;
+        const candPair = normalizedEdgeFacePair(entity.name);
+        if (candPair && candPair === targetPair) {
+          roleMatches.push(entity);
+        }
+      }
+      if (roleMatches.length === 1) {
+        return {
+          status: 'warning',
+          entities: [roleMatches[0]],
+          repairedByFallback: true,
+          message: 'Edge matched by feature topology after upstream edit.',
+        };
+      }
+      if (roleMatches.length > 1) {
+        let best = roleMatches[0];
+        let bestSc = scoreSignatureMatch(targetSignature, best.signature, table);
+        for (const cand of roleMatches.slice(1)) {
+          const sc = scoreSignatureMatch(targetSignature, cand.signature, table);
+          if (sc > bestSc) {
+            bestSc = sc;
+            best = cand;
+          }
+        }
+        return {
+          status: 'warning',
+          entities: [best],
+          repairedByFallback: true,
+          message: 'Edge matched by feature topology after upstream edit.',
+        };
+      }
+    }
+  }
+
+  // 5. Fallback: Geometric Signature match
+  let highestScore = 0;
+  let highestCandidate: NamedEntity | null = null;
+  let runnerUpScore = 0;
+
+  for (const entity of collection.values()) {
+    const sc = scoreSignatureMatch(targetSignature, entity.signature, table);
+    if (sc > highestScore) {
+      runnerUpScore = highestScore;
+      highestScore = sc;
+      highestCandidate = entity;
+    } else if (sc > runnerUpScore) {
+      runnerUpScore = sc;
+    }
+  }
+
+  if (highestCandidate && highestScore >= 0.85 && highestScore - runnerUpScore >= 0.15) {
+    return {
+      status: 'warning',
+      entities: [highestCandidate],
+      repairedByFallback: true,
+      message: `Reference repaired via geometric signature match (confidence: ${(highestScore * 100).toFixed(0)}%). Please confirm.`,
+    };
+  }
+
+  // 6. Lost reference
+  return {
+    status: 'error',
+    entities: [],
+    message: `Reference lost: entity '${targetName}' could not be resolved after regeneration. Pick again.`,
+  };
+}

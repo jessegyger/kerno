@@ -1,0 +1,153 @@
+import React, { useEffect, useState } from 'react';
+import { type KernelClientState, useKernelStore } from '../kernel/client';
+import { cssVar } from './theme';
+import { BUSY_BOTTOM } from './chromeLayout';
+
+const PHASE_DETAILS = new Set(['kernel', 'Restoring', 'Rebuilding']);
+
+export function kernelBusyLabel(
+  status: KernelClientState['status'],
+  hydratedFromCache = false,
+  detail?: string | null,
+): string | null {
+  if (status === 'ready' || status === 'error' || status === 'idle') {
+    if (hydratedFromCache && status !== 'error') {
+      if (detail === 'kernel') return 'Loading kernel…';
+      if (detail === 'Restoring') return 'Restoring…';
+      if (detail === 'Rebuilding') return 'Updating model…';
+      return 'Preparing kernel…';
+    }
+    return null;
+  }
+  if (status === 'loading_worker' || detail === 'kernel') return 'Loading kernel…';
+  if (detail === 'Restoring') return 'Restoring…';
+  if (detail === 'Rebuilding') return 'Updating model…';
+  if (hydratedFromCache) {
+    if (detail) return 'Updating model…';
+    return 'Preparing kernel…';
+  }
+  if (status === 'loading_model') return 'Loading model…';
+  if (status === 'regenerating') return 'Updating model…';
+  return null;
+}
+
+export const KernelBusyIndicator: React.FC = () => {
+  const status = useKernelStore((s) => s.status);
+  const hydratedFromCache = useKernelStore((s) => s.hydratedFromCache);
+  const progress = useKernelStore((s) => s.progress);
+  const progressDetail = useKernelStore((s) => s.progressDetail);
+  const cancelRegen = useKernelStore((s) => s.cancelRegen);
+  const [showStop, setShowStop] = useState(false);
+  const label = kernelBusyLabel(status, hydratedFromCache, progressDetail);
+  const busy = label !== null;
+  const stepDetail = progressDetail && !PHASE_DETAILS.has(progressDetail) ? progressDetail : null;
+
+  useEffect(() => {
+    if (!busy) {
+      setShowStop(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowStop(true), 1200);
+    return () => window.clearTimeout(timer);
+  }, [busy]);
+
+  if (!label) return null;
+
+  const pct = Math.max(4, Math.min(100, Math.round((progress ?? 0.06) * 100)));
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      aria-label={label}
+      style={{
+        position: 'absolute',
+        right: 12,
+        bottom: BUSY_BOTTOM,
+        zIndex: 48,
+        pointerEvents: 'none',
+        userSelect: 'none',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 4,
+        minWidth: 164,
+        width: 'auto',
+        maxWidth: 'calc(100vw - 24px)',
+        boxSizing: 'border-box',
+        padding: '5px 10px',
+        borderRadius: 8,
+        background: cssVar('surface'),
+        border: `1px solid ${cssVar('border')}`,
+        boxShadow: cssVar('shadow'),
+        backdropFilter: 'blur(8px)',
+        color: cssVar('text'),
+        fontSize: 10.5,
+        fontWeight: 500,
+        lineHeight: 1.2,
+        fontFamily: 'system-ui, -apple-system, sans-serif',
+      }}
+    >
+      <style>{`@keyframes gcad-kernel-spin { to { transform: rotate(360deg); } }`}</style>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, whiteSpace: 'nowrap' }}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          <span
+            aria-hidden="true"
+            style={{
+              width: 10,
+              height: 10,
+              borderRadius: '50%',
+              border: `1.5px solid ${cssVar('border-strong')}`,
+              borderTopColor: cssVar('accent'),
+              animation: 'gcad-kernel-spin 0.75s linear infinite',
+              flexShrink: 0,
+            }}
+          />
+          <span>{label}</span>
+        </span>
+        <span style={{ fontSize: 9.5, color: cssVar('text-muted'), fontVariantNumeric: 'tabular-nums', display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+          <span>{stepDetail ? `${stepDetail} · ${pct}%` : `${pct}%`}</span>
+          {showStop && (
+            <button
+              type="button"
+              onClick={cancelRegen}
+              style={{
+                pointerEvents: 'auto',
+                cursor: 'pointer',
+                border: `1px solid ${cssVar('border-strong')}`,
+                background: cssVar('surface-solid'),
+                color: cssVar('danger'),
+                borderRadius: 4,
+                padding: '1px 5px',
+                fontSize: 9.5,
+                fontWeight: 600,
+              }}
+              title="Stop slow model rebuild without locking up your designs"
+            >
+              Stop
+            </button>
+          )}
+        </span>
+      </div>
+      <div
+        aria-hidden="true"
+        style={{
+          width: '100%',
+          height: 4,
+          borderRadius: 999,
+          background: cssVar('border-strong'),
+          overflow: 'hidden',
+        }}
+      >
+        <div
+          style={{
+            width: `${pct}%`,
+            height: '100%',
+            borderRadius: 999,
+            background: cssVar('accent'),
+            transition: 'width 120ms ease-out',
+          }}
+        />
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,315 @@
+import * as THREE from 'three';
+import type { FeatureNode } from '../core/document/types';
+import { resolveTopoRef } from '../core/naming/names';
+import type { TopoRef } from '../core/naming/topoRef';
+import type { SMLibKernelAdapter } from '../kernel/adapter';
+import { registerFeatureEvaluator, type BuiltBody } from '../kernel/featureEval';
+import { coplanarFaceGroups } from '../viewport/coplanarFaces';
+import { unifiedFaceOutlineUv } from '../viewport/faceOutline';
+import { toPlaneUv } from '../viewport/planes';
+import { resolveSketchExternalRefsInDoc } from './externalRefs';
+import type { SketchParams } from './model';
+import { regenerateOffsets } from './offsetRelation';
+import { regenerateCornerRelations } from './cornerRelation';
+import { withRegeneratedMirrors } from './mirrorRelation';
+import {
+  prepareSketchForSolve,
+  regeneratePatterns,
+  solvePreparedSketch,
+  stampPatternCopiesOfOffsets,
+} from './patternRelation';
+import { placementOnFace, type PlaneId, type SketchPlacement } from './placement';
+
+/**
+ * A sketch stores curves and constraints. During regen it deterministically
+ * re-solves from its persisted warm-start coordinates (and live external links)
+ * so downstream solid features see up-to-date solved geometry.
+ */
+registerFeatureEvaluator('sketch', (adapter, doc, feature, bodies, ctx) => {
+  const planeRef = feature.refs.plane;
+  if (planeRef && !Array.isArray(planeRef) && planeRef.kind === 'datum') {
+    const datum = doc.datums[planeRef.id];
+    if (datum && !datum.builtIn && datum.kind === 'plane') {
+      const built = placementOnFace(datum.origin, datum.direction);
+      feature.params = {
+        ...feature.params,
+        plane: built.plane,
+        placement: built.placement,
+      };
+    }
+  }
+  const params = feature.params as unknown as SketchParams | undefined;
+  if (params && Array.isArray(params.lines)) {
+    const refreshed = refreshHostedOutline(adapter, feature, params, bodies);
+    const resolvedExt = resolveSketchExternalRefsInDoc(refreshed, doc, bodies, adapter, ctx);
+    const prepared = prepareSketchForSolve(resolvedExt.params);
+    const { params: solvedParams, result } = solvePreparedSketch(prepared, ctx);
+    const offsetDimIds = new Set<string>();
+    for (const rel of solvedParams.offsets ?? []) {
+      if (rel.dimensionId) offsetDimIds.add(rel.dimensionId);
+      if (rel.dimension2Id) offsetDimIds.add(rel.dimension2Id);
+    }
+    const patterns = solvedParams.patterns ?? prepared.patterns;
+    const patterned = patterns?.length
+      ? regeneratePatterns(feature, { ...solvedParams, patterns }, ctx)
+      : solvedParams;
+    const cornerRelations = patterned.cornerRelations ?? prepared.cornerRelations;
+    const withCorners = cornerRelations?.length
+      ? regenerateCornerRelations(feature, { ...patterned, cornerRelations }, ctx)
+      : patterned;
+    const mirrors = withCorners.mirrors ?? prepared.mirrors;
+    const mirrored = withRegeneratedMirrors(withCorners, mirrors, ctx);
+    const forOffsets: SketchParams =
+      offsetDimIds.size > 0 && resolvedExt.params.dimensions
+        ? {
+            ...mirrored,
+            dimensions: {
+              ...Object.fromEntries(
+                Object.entries(resolvedExt.params.dimensions).filter(([id]) => offsetDimIds.has(id)),
+              ),
+              ...(mirrored.dimensions ?? {}),
+            },
+          }
+        : mirrored;
+    const regenerated = regenerateOffsets(feature, forOffsets, ctx);
+    const finalParams = stampPatternCopiesOfOffsets(regenerated, ctx);
+    feature.params = finalParams as unknown as Record<string, unknown>;
+    if (result.status === 'conflict') {
+      return {
+        kind: 'pass',
+        status: 'warning',
+        statusMessage: `Conflicting sketch constraints (${result.conflicting.join(', ')})`,
+      };
+    }
+  }
+  return { kind: 'pass' };
+});
+
+function refreshHostedOutline(
+  adapter: SMLibKernelAdapter,
+  feature: FeatureNode,
+  params: SketchParams,
+  bodies: readonly BuiltBody[],
+): SketchParams {
+  const rawHost = feature.refs.host;
+  const hostRef = rawHost && !Array.isArray(rawHost) && rawHost.kind === 'topo' ? (rawHost as TopoRef) : null;
+  if (!hostRef || bodies.length === 0) return params;
+
+  const hostBody = bodies.find((b) => b.bodyId === hostRef.body) ?? bodies[0];
+  if (!hostBody) return params;
+
+  const res = resolveTopoRef(hostRef.name, hostRef.signature, hostRef.policy, hostBody.nameTable);
+  if (res.status === 'error' || res.entities.length === 0) return params;
+
+  const entity = res.entities[0];
+  const plane: PlaneId = params.plane;
+  let placement: SketchPlacement | null = params.placement ?? null;
+  if (placement) {
+    const n = placement.normal;
+    const o = placement.origin;
+    const c = entity.signature.centroid;
+    const delta = (c[0] - o[0]) * n[0] + (c[1] - o[1]) * n[1] + (c[2] - o[2]) * n[2];
+    if (Math.abs(delta) > 1e-4) {
+      placement = {
+        ...placement,
+        origin: [o[0] + n[0] * delta, o[1] + n[1] * delta, o[2] + n[2] * delta],
+      };
+    }
+  }
+
+  let tess: ReturnType<SMLibKernelAdapter['tessellateSolid']>;
+  try {
+    tess = adapter.tessellateSolid(hostBody.bodyId, hostBody.shape, hostBody.nameTable);
+  } catch {
+    return placement && placement !== params.placement ? { ...params, placement } : params;
+  }
+
+  const targetFaceIdx = findMatchingFaceIndex(tess.faces, entity.name, entity.signature.centroid);
+  if (targetFaceIdx < 0) return placement && placement !== params.placement ? { ...params, placement } : params;
+
+  const groups = coplanarFaceGroups(tess.faces);
+  const targetGroup = groups[targetFaceIdx];
+  const groupMeshes = tess.faces.filter((_, idx) => groups[idx] === targetGroup);
+  if (groupMeshes.length === 0) return params;
+
+  const freshLoops = unifiedFaceOutlineUv(groupMeshes, (x, y, z) => {
+    const uv = toPlaneUv(new THREE.Vector3(x, y, z), plane, placement);
+    return [uv[0], uv[1]];
+  });
+  if (freshLoops.length === 0) return params;
+
+  const oldOutline = Array.isArray(params.outline) ? params.outline : [];
+  const nextOutline = alignOutlineLoops(oldOutline, freshLoops);
+  return {
+    ...params,
+    ...(placement ? { placement } : {}),
+    outline: nextOutline,
+  };
+}
+
+function findMatchingFaceIndex(
+  faces: { faceName: string; positions: Float32Array }[],
+  targetName: string,
+  centroid: [number, number, number],
+): number {
+  let bestIdx = -1;
+  let bestDist = Infinity;
+  for (let i = 0; i < faces.length; i += 1) {
+    const f = faces[i];
+    if (targetName ? f.faceName !== targetName : f.faceName !== '') continue;
+    const pos = f.positions;
+    if (pos.length < 3) {
+      if (bestIdx < 0) bestIdx = i;
+      continue;
+    }
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    const count = pos.length / 3;
+    for (let k = 0; k < pos.length; k += 3) {
+      sx += pos[k];
+      sy += pos[k + 1];
+      sz += pos[k + 2];
+    }
+    const d = Math.hypot(sx / count - centroid[0], sy / count - centroid[1], sz / count - centroid[2]);
+    if (d < bestDist) {
+      bestDist = d;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+function loopMetrics(loop: [number, number][]): { center: [number, number]; area: number } {
+  let twice = 0;
+  let cx = 0;
+  let cy = 0;
+  for (let i = 0; i < loop.length; i += 1) {
+    const p = loop[i];
+    const q = loop[(i + 1) % loop.length];
+    const cross = p[0] * q[1] - q[0] * p[1];
+    twice += cross;
+    cx += (p[0] + q[0]) * cross;
+    cy += (p[1] + q[1]) * cross;
+  }
+  if (Math.abs(twice) < 1e-9 || loop.length === 0) {
+    let sx = 0;
+    let sy = 0;
+    for (const p of loop) {
+      sx += p[0];
+      sy += p[1];
+    }
+    const n = Math.max(loop.length, 1);
+    return { center: [sx / n, sy / n], area: 0 };
+  }
+  return { center: [cx / (3 * twice), cy / (3 * twice)], area: Math.abs(twice) * 0.5 };
+}
+
+function signedLoopArea2(loop: [number, number][]): number {
+  let twice = 0;
+  for (let i = 0; i < loop.length; i += 1) {
+    const p = loop[i];
+    const q = loop[(i + 1) % loop.length];
+    twice += p[0] * q[1] - q[0] * p[1];
+  }
+  return twice;
+}
+
+/**
+ * Aligns a refreshed outline polygon's winding direction and starting vertex to the
+ * previously stored outline loop so `face:<sketch>:<loop>:<edge>` edge indices stay
+ * stable across tessellator or upstream B-Rep changes.
+ */
+function alignLoopOrder(
+  oldLoop: [number, number][],
+  freshLoop: [number, number][],
+): [number, number][] {
+  if (oldLoop.length < 3 || freshLoop.length < 3) return freshLoop;
+
+  // 1. Match winding direction (signed area sign).
+  const oldSign = signedLoopArea2(oldLoop);
+  const freshSign = signedLoopArea2(freshLoop);
+  let oriented = freshLoop;
+  if (oldSign * freshSign < 0) {
+    oriented = freshLoop.slice().reverse();
+  }
+
+  // 2. Choose cyclic shift so edge 0 (vertex 0 -> vertex 1) aligns with oldLoop's edge 0.
+  const n = oriented.length;
+  let bestShift = 0;
+  let bestScore = Infinity;
+  const o0 = oldLoop[0];
+  const o1 = oldLoop[1 % oldLoop.length];
+  const oldLen = oldLoop.length;
+
+  if (n === oldLen && n <= 64) {
+    // Exact vertex-count match: minimize total squared distance across all vertices.
+    for (let shift = 0; shift < n; shift += 1) {
+      let score = 0;
+      for (let i = 0; i < n; i += 1) {
+        const p = oriented[(i + shift) % n];
+        const q = oldLoop[i];
+        const dx = p[0] - q[0];
+        const dy = p[1] - q[1];
+        score += dx * dx + dy * dy;
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        bestShift = shift;
+      }
+    }
+  } else {
+    // Different vertex count: match vertex 0 + next-vertex direction to oldLoop[0] -> oldLoop[1].
+    for (let shift = 0; shift < n; shift += 1) {
+      const p0 = oriented[shift];
+      const p1 = oriented[(shift + 1) % n];
+      const d0 = Math.hypot(p0[0] - o0[0], p0[1] - o0[1]);
+      const d1 = Math.hypot(p1[0] - o1[0], p1[1] - o1[1]);
+      const score = d0 * 2 + d1;
+      if (score < bestScore) {
+        bestScore = score;
+        bestShift = shift;
+      }
+    }
+  }
+
+  if (bestShift === 0) return oriented;
+  return [...oriented.slice(bestShift), ...oriented.slice(0, bestShift)];
+}
+
+export function alignOutlineLoops(
+  oldLoops: [number, number][][],
+  freshLoops: [number, number][][],
+): [number, number][][] {
+  if (oldLoops.length === 0) return freshLoops;
+  const oldStats = oldLoops.map((loop) => (loop.length >= 3 ? loopMetrics(loop) : null));
+  const freshStats = freshLoops.map((loop) => loopMetrics(loop));
+
+  const pairs: { oi: number; fi: number; cost: number }[] = [];
+  for (let oi = 0; oi < oldLoops.length; oi += 1) {
+    const o = oldStats[oi];
+    if (!o) continue;
+    for (let fi = 0; fi < freshLoops.length; fi += 1) {
+      const f = freshStats[fi];
+      const dist = Math.hypot(f.center[0] - o.center[0], f.center[1] - o.center[1]);
+      const scaleDiff = Math.abs(Math.sqrt(f.area) - Math.sqrt(o.area));
+      pairs.push({ oi, fi, cost: dist + scaleDiff * 2 });
+    }
+  }
+  pairs.sort((a, b) => a.cost - b.cost);
+
+  const matched = new Array<[number, number][] | undefined>(oldLoops.length).fill(undefined);
+  const usedFresh = new Set<number>();
+  for (const pair of pairs) {
+    if (matched[pair.oi] !== undefined || usedFresh.has(pair.fi)) continue;
+    matched[pair.oi] = alignLoopOrder(oldLoops[pair.oi], freshLoops[pair.fi]);
+    usedFresh.add(pair.fi);
+  }
+
+  const out: [number, number][][] = matched.map((loop) => loop ?? []);
+  for (let fi = 0; fi < freshLoops.length; fi += 1) {
+    if (!usedFresh.has(fi)) out.push(freshLoops[fi]);
+  }
+  return out;
+}
+

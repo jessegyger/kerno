@@ -1,0 +1,342 @@
+import { describe, expect, it, beforeEach, vi } from 'vitest';
+import { setMaxFilletFinder, useFilletStore } from './filletSession';
+import { useDocumentStore } from '../core/commands/store';
+import { createNewDocument, GeomSignature } from '../core/document/types';
+import { createEmptyNameTable } from '../core/naming/names';
+import { TessellatedEdgeWire, TessellatedSolid } from '../kernel/adapter';
+import { useKernelStore } from '../kernel/client';
+import { setCommitProbe } from '../kernel/commitGate';
+import { curvesOf, useSelectionStore } from '../session/selection';
+import { FilletEdgeRef, topoEdgeRef } from './fillet';
+import { filletChainRefs } from './filletGizmo';
+import './fillet';
+
+const blank: GeomSignature = {
+  entity: 'edge',
+  geomType: 'line',
+  frame: [0, 0, 0],
+  centroid: [0, 0, 0],
+  size: 0,
+  bbox: [0, 0, 0, 0, 0, 0],
+  neighborNames: [],
+};
+
+function edge(name: string): FilletEdgeRef {
+  return topoEdgeRef('body_main', name, blank);
+}
+
+function sig(at: readonly [number, number, number]): GeomSignature {
+  return {
+    entity: 'edge',
+    geomType: 'line',
+    frame: [0, 0, 0],
+    centroid: [at[0], at[1], at[2]],
+    size: 1,
+    bbox: [at[0], at[1], at[2], at[0], at[1], at[2]],
+    neighborNames: [],
+  };
+}
+
+function solidWith(bodyId: string, wires: TessellatedEdgeWire[]): TessellatedSolid {
+  const nameTable = createEmptyNameTable();
+  for (const wire of wires) {
+    nameTable.edges.set(wire.edgeName, {
+      name: wire.edgeName,
+      signature: sig([wire.points[0], wire.points[1], wire.points[2]]),
+    });
+  }
+  return {
+    bodyId,
+    faces: [],
+    edges: wires,
+    volume: 1,
+    memory: { used: 0, heap: 0, limit: 0, handles: 0, crashes: 0 },
+    nameTable,
+  };
+}
+
+/** A closed run of edges that meet tangentially, plus one sharp spur. */
+function tangentLoop(): TessellatedSolid {
+  const count = 24;
+  const at = (i: number): [number, number, number] => {
+    const angle = (i / count) * Math.PI * 2;
+    return [Math.cos(angle) * 10, Math.sin(angle) * 10, 0];
+  };
+  const wires: TessellatedEdgeWire[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const a = at(i);
+    const b = at(i + 1);
+    wires.push({ edgeName: `edge_${i}`, points: new Float32Array([...a, ...b]) });
+  }
+  const start = at(0);
+  wires.push({
+    edgeName: 'spur',
+    points: new Float32Array([start[0], start[1], start[2], start[0], start[1], start[2] + 8]),
+  });
+  return solidWith('body_loop', wires);
+}
+
+describe('filletSession store', () => {
+  beforeEach(() => {
+    useDocumentStore.setState({ document: createNewDocument() });
+    useKernelStore.getState().clearPreview();
+    useKernelStore.setState({ solids: [] });
+    useSelectionStore.getState().clearCurves();
+    useFilletStore.getState().close();
+  });
+
+  it('opens and closes cleanly', () => {
+    useFilletStore.getState().open();
+    expect(useFilletStore.getState().active).toBe(true);
+    expect(useFilletStore.getState().radius).toBe('0');
+
+    useFilletStore.getState().close();
+    expect(useFilletStore.getState().active).toBe(false);
+  });
+
+  it('toggles edges and updates anchorEdge', () => {
+    useFilletStore.getState().open();
+    const edge1 = edge('E{faceA | faceB}');
+    const edge2 = edge('E{faceB | faceC}');
+
+    useFilletStore.getState().toggleEdge(edge1);
+    expect(useFilletStore.getState().edges).toHaveLength(1);
+    expect(useFilletStore.getState().anchorEdge).toEqual(edge1);
+
+    useFilletStore.getState().toggleEdge(edge2);
+    expect(useFilletStore.getState().edges).toHaveLength(2);
+    expect(useFilletStore.getState().anchorEdge).toEqual(edge2);
+
+    // Toggle edge1 off
+    useFilletStore.getState().toggleEdge(edge1);
+    expect(useFilletStore.getState().edges).toHaveLength(1);
+    expect(useFilletStore.getState().anchorEdge).toEqual(edge2);
+  });
+
+  it('commits a valid fillet to the document store', () => {
+    useFilletStore.getState().open();
+    useFilletStore.getState().toggleEdge(edge('E{faceA | faceB}'));
+    expect(useDocumentStore.getState().document.features).toHaveLength(0);
+    useFilletStore.getState().setRadius('3.5mm');
+    useFilletStore.getState().commit();
+
+    expect(useFilletStore.getState().active).toBe(false);
+    const doc = useDocumentStore.getState().document;
+    expect(doc.features).toHaveLength(1);
+    expect(doc.features[0].type).toBe('solid.fillet');
+    expect(doc.features[0].params).toEqual({ radius: { expr: '3.5mm', unit: 'length' } });
+    expect(doc.features[0].refs.edges).toEqual([edge('E{faceA | faceB}')]);
+  });
+
+  it('does not commit when the radius is still 0', () => {
+    useFilletStore.getState().open();
+    useFilletStore.getState().toggleEdge(edge('E{faceA | faceB}'));
+    useFilletStore.getState().commit();
+
+    expect(useFilletStore.getState().active).toBe(true);
+    expect(useDocumentStore.getState().document.features).toHaveLength(0);
+    expect(useFilletStore.getState().error).toMatch(/greater than zero/i);
+  });
+
+  it('prevents commit with 0 edges', () => {
+    useFilletStore.getState().open();
+    useFilletStore.getState().commit();
+
+    expect(useFilletStore.getState().active).toBe(true);
+    expect(useFilletStore.getState().error).toMatch(/at least one edge/i);
+  });
+
+  it('preserves existing radius when selecting another edge or chain', () => {
+    useFilletStore.getState().open();
+    const edge1 = edge('E{faceA | faceB}');
+    const edge2 = edge('E{faceB | faceC}');
+
+    useFilletStore.getState().toggleEdge(edge1);
+    useFilletStore.getState().setRadius('6.5mm');
+    expect(useFilletStore.getState().radius).toBe('6.5mm');
+
+    // Add another edge
+    useFilletStore.getState().toggleEdge(edge2);
+    expect(useFilletStore.getState().edges).toHaveLength(2);
+    // Radius must still be 6.5mm, not reset
+    expect(useFilletStore.getState().radius).toBe('6.5mm');
+
+    // Commit applies 6.5mm to both edges
+    useFilletStore.getState().commit();
+    const doc = useDocumentStore.getState().document;
+    expect(doc.features[0].params.radius).toEqual({ expr: '6.5mm', unit: 'length' });
+    const stored = doc.features[0].refs.edges;
+    const names = (Array.isArray(stored) ? stored : []).map((ref) => (ref.kind === 'topo' ? ref.name : ''));
+    expect(names).toEqual(['E{faceA | faceB}', 'E{faceB | faceC}']);
+  });
+
+  it('keeps the preview fillet on screen when Enter commits it', () => {
+    useFilletStore.getState().open();
+    useFilletStore.getState().toggleEdge(edge('E{faceA | faceB}'));
+    useFilletStore.getState().setRadius('3mm');
+    const preview = [{ bodyId: 'body_main', marker: 'rounded' }];
+    useKernelStore.setState({ previewSolids: preview as never, previewError: null, previewCommitHeld: false });
+
+    useFilletStore.getState().commit();
+
+    expect(useFilletStore.getState().active).toBe(false);
+    expect(useDocumentStore.getState().document.features).toHaveLength(1);
+    expect(useKernelStore.getState().previewSolids).toBe(preview);
+    expect(useKernelStore.getState().previewCommitHeld).toBe(true);
+  });
+
+  it('selects the whole tangent loop when F is pressed on one edge', () => {
+    useKernelStore.setState({ solids: [tangentLoop()] });
+    useSelectionStore.getState().setCurves([{ kind: 'edge', bodyId: 'body_loop', edgeName: 'edge_0' }]);
+
+    useFilletStore.getState().open();
+
+    const names = useFilletStore.getState().edges.map((item) => item.name);
+    expect(names).toHaveLength(24);
+    expect(names).not.toContain('spur');
+    expect(names[0]).toBe('edge_0');
+    expect(useFilletStore.getState().anchorEdge?.name).toBe('edge_0');
+    expect(curvesOf(useSelectionStore.getState().items).map((item) => (item.kind === 'edge' ? item.edgeName : ''))).toEqual(names);
+    expect(useFilletStore.getState().radius).toBe('0');
+    expect(useDocumentStore.getState().document.features).toHaveLength(0);
+  });
+
+  it('keeps the drag arrow on the clicked edge when a loop fills in', () => {
+    const solid = tangentLoop();
+    useKernelStore.setState({ solids: [solid] });
+    useFilletStore.getState().open();
+    const chain = filletChainRefs('body_loop', 'edge_7', solid);
+    expect(chain.length).toBeGreaterThan(1);
+    expect(chain[chain.length - 1].name).not.toBe('edge_7');
+
+    useFilletStore.getState().toggleEdgeChain(chain);
+
+    expect(useFilletStore.getState().edges).toHaveLength(chain.length);
+    expect(useFilletStore.getState().anchorEdge?.name).toBe('edge_7');
+  });
+
+  it('does not pull a sharp corner into the fillet when F is pressed', () => {
+    const corner = solidWith('body_corner', [
+      { edgeName: 'along', points: new Float32Array([0, 0, 0, 10, 0, 0]) },
+      { edgeName: 'up', points: new Float32Array([10, 0, 0, 10, 10, 0]) },
+    ]);
+    useKernelStore.setState({ solids: [corner] });
+    useSelectionStore.getState().setCurves([{ kind: 'edge', bodyId: 'body_corner', edgeName: 'along' }]);
+
+    useFilletStore.getState().open();
+
+    expect(useFilletStore.getState().edges.map((item) => item.name)).toEqual(['along']);
+  });
+
+  it('skips kernel regeneratePreview when changing radius or toggling edges', () => {
+    const regenSpy = vi.fn();
+    const orig = useKernelStore.getState().regeneratePreview;
+    useKernelStore.setState({ regeneratePreview: regenSpy });
+    try {
+      useFilletStore.getState().open();
+      useFilletStore.getState().toggleEdge(edge('E{faceA | faceB}'));
+      useFilletStore.getState().setRadius('4mm', 'drag');
+      useFilletStore.getState().setRadius('5mm', 'type');
+      useFilletStore.getState().setEdges([edge('E{faceB | faceC}')]);
+      expect(regenSpy).not.toHaveBeenCalled();
+    } finally {
+      useKernelStore.setState({ regeneratePreview: orig });
+    }
+  });
+
+  it('stays open with selected edges and radius intact when commit fails, allowing adjustment and retry', async () => {
+    let fail = true;
+    setCommitProbe(async (doc) => ({
+      features: doc.features.map((f) => ({
+        id: f.id,
+        status: fail ? 'error' : 'ok',
+        statusMessage: fail ? 'Fillet radius too large.' : undefined,
+      })),
+    }));
+    try {
+      useFilletStore.getState().open();
+      useFilletStore.getState().setRadius('25', 'type');
+      useFilletStore.getState().toggleEdge(edge('E{faceA | faceB}'));
+
+      useFilletStore.getState().commit();
+      await new Promise((r) => setTimeout(r, 0));
+
+      const afterErr = useFilletStore.getState();
+      expect(afterErr.active).toBe(true);
+      expect(afterErr.error).toBe('Fillet radius too large.');
+      expect(afterErr.radius).toBe('25');
+      expect(afterErr.edges).toHaveLength(1);
+      expect(curvesOf(useSelectionStore.getState().items)).toHaveLength(1);
+      expect(useDocumentStore.getState().document.features).toHaveLength(0);
+
+      fail = false;
+      useFilletStore.getState().setRadius('3', 'type');
+      expect(useFilletStore.getState().error).toBeNull();
+      expect(useKernelStore.getState().commitError).toBeNull();
+
+      useFilletStore.getState().commit();
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(useFilletStore.getState().active).toBe(false);
+      expect(useDocumentStore.getState().document.features.some((f) => f.type === 'solid.fillet')).toBe(true);
+    } finally {
+      setCommitProbe(null);
+    }
+  });
+
+  it('hard-stops drag at maxRadiusMm without disappearing, backs off immediately, and settles to real B-Rep on release', async () => {
+    const regenSpy = vi.fn();
+    const origRegen = useKernelStore.getState().regeneratePreview;
+    setMaxFilletFinder(async () => ({ maxRadiusMm: 0.88 }));
+    useKernelStore.setState({ regeneratePreview: regenSpy });
+
+    try {
+      useFilletStore.getState().open();
+      useFilletStore.getState().toggleEdge(edge('E{faceA | faceB}'));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(useFilletStore.getState().maxRadiusMm).toBeCloseTo(0.88, 4);
+
+      useFilletStore.getState().beginDrag();
+      // Drag within limit: 60fps mesh active, not at stop
+      useFilletStore.getState().setRadius('0.5', 'drag');
+      expect(useFilletStore.getState().radius).toBe('0.5');
+      expect(useFilletStore.getState().atMaxLimit).toBe(false);
+      expect(useFilletStore.getState().previewSuppressed).toBe(false);
+      expect(regenSpy).not.toHaveBeenCalled();
+
+      // Drag past maxRadiusMm: clamps right onto 0.88 without disappearing or suppressing preview
+      useFilletStore.getState().setRadius('2.5', 'drag');
+      expect(useFilletStore.getState().radius).toBe('0.88');
+      expect(useFilletStore.getState().atMaxLimit).toBe(true);
+      expect(useFilletStore.getState().previewSuppressed).toBe(false);
+      expect(useFilletStore.getState().limitWarning).toBeNull();
+
+      // Pulling back below 0.88 immediately resumes smooth drag with zero wait
+      useFilletStore.getState().setRadius('0.7', 'drag');
+      expect(useFilletStore.getState().radius).toBe('0.7');
+      expect(useFilletStore.getState().atMaxLimit).toBe(false);
+      expect(useFilletStore.getState().previewSuppressed).toBe(false);
+
+      // Releasing the arrow triggers real kernel B-Rep preview immediately
+      useFilletStore.getState().endDrag();
+      expect(regenSpy).toHaveBeenCalledTimes(1);
+
+      // Simulate worker returning the exact real B-Rep mesh
+      const realSolid = [{ bodyId: 'body_main', marker: 'real_brep' }] as never;
+      useKernelStore.setState({ previewSolids: realSolid, previewError: null, previewBusy: false });
+      expect(useFilletStore.getState().settledRadiusMm).toBeCloseTo(0.7, 3);
+
+      // Typing a value above maxRadiusMm warns immediately without overwriting user text
+      useFilletStore.getState().setRadius('5', 'type');
+      expect(useFilletStore.getState().radius).toBe('5');
+      expect(useFilletStore.getState().previewSuppressed).toBe(true);
+      expect(useFilletStore.getState().limitWarning).toMatch(/max 0\.88 mm/i);
+    } finally {
+      setMaxFilletFinder(null);
+      useKernelStore.setState({ regeneratePreview: origRegen });
+    }
+  });
+});
+

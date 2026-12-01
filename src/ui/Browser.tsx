@@ -1,0 +1,2266 @@
+/**
+ * Floating list of sketches and bodies.
+ * Each row is only as wide as its name. A long list scrolls inside the panel, above the timeline.
+ * One click highlights. A double click opens the sketch.
+ */
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
+import '../core/commands/coreCommands';
+import { useDocumentStore } from '../core/commands/store';
+import { kernelAcceptsModelEdits, useKernelStore } from '../kernel/client';
+import { useSketchStore } from '../sketch/store';
+import { readSketch, type SketchCornerRelation, type SketchImageCanvas, type SketchMirrorRelation, type SketchOffsetRelation, type SketchPatternRelation, type SketchSvgGroup } from '../sketch/model';
+import type { SketchText } from '../sketch/text';
+import { cornerDisplayTitle, cornerKindIndex, cornerMemberIds, selectCornerGeometry } from '../sketch/cornerRelation';
+import { mirrorDisplayTitle, mirrorIndex, mirrorMemberIds, selectMirrorGeometry } from '../sketch/mirrorRelation';
+import { offsetDisplayTitle, offsetMemberIds, selectOffsetGeometry } from '../sketch/offsetRelation';
+import { patternDisplayTitle, patternKindIndex, patternMemberIds, selectPatternGeometry } from '../sketch/patternRelation';
+import { resetSvgGroupFromAsset, useAssetPlaceStore } from '../sketch/assetPlaceSession';
+import { duplicateSketchText, duplicateSolidText, useTextSession } from '../sketch/textSession';
+import { sketchesAtPlayhead } from '../sketch/visibility';
+import { sketchIsFullyConstrained } from '../sketch/dragLock';
+import { Box, ChevronDown, ChevronRight, Download, Eye, EyeOff, FileCode2, FilePlus2, Focus, Image as ImageIcon, Lock, Orbit, Printer, Type } from 'lucide-react';
+import { newDesignFromBody } from '../core/io/fileActions';
+import { useSettingsStore } from './settingsStore';
+import { usePrintStore } from '../print/printStore';
+import { bodyIdsOf, curvesOf, featureIdOf, pickedFaceOf, useSelectionStore } from '../session/selection';
+import { useCombineStore } from '../solid/combineSession';
+import { useMoveStore } from '../solid/moveSession';
+import { useSplitBodyStore } from '../solid/splitBodySession';
+import { useMirrorStore } from '../solid/mirrorSession';
+import { usePatternCircStore } from '../solid/patternCircSession';
+import { usePatternRectStore } from '../solid/patternRectSession';
+import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
+import { useConstructionPlaneStore } from '../construction/constructionPlaneSession';
+import type { FeatureNode, SectionAnalysis } from '../core/document/types';
+import {
+  deriveAppearanceAssignments,
+  formatAppearanceAssignmentLabel,
+} from '../core/appearance/assignments';
+import { useAppearanceStore } from './appearanceSession';
+import { browserBodyRows } from './browserBodies';
+import { useDesignStore } from '../session/designStore';
+import { SketchMark } from './marks';
+import { MenuItem, menuDividerStyle, menuPanelStyle } from './Menu';
+import { toast } from './Toast';
+import { cssVar } from './theme';
+import { TIMELINE_HEIGHT_PX, useChromeInsets } from './chromeLayout';
+
+type BrowserMenu =
+  | { kind: 'sketch'; id: string; name: string; x: number; y: number }
+  | { kind: 'sketchText'; sketchId: string; text: SketchText; x: number; y: number }
+  | { kind: 'solidText'; feature: FeatureNode; label: string; x: number; y: number }
+  | { kind: 'svgGroup'; sketchId: string; group: SketchSvgGroup; x: number; y: number }
+  | { kind: 'canvas'; sketchId: string; canvas: SketchImageCanvas; x: number; y: number }
+  | { kind: 'body'; id: string; name: string; visible: boolean; deletable: boolean; x: number; y: number }
+  | { kind: 'appearance'; id: string; label: string; x: number; y: number }
+  | { kind: 'analysis'; item: SectionAnalysis; x: number; y: number }
+  | { kind: 'construction'; feature: FeatureNode; x: number; y: number }
+  | { kind: 'pattern'; sketchId: string; pattern: SketchPatternRelation; title: string; x: number; y: number }
+  | { kind: 'corner'; sketchId: string; relation: SketchCornerRelation; title: string; x: number; y: number }
+  | { kind: 'mirror'; sketchId: string; relation: SketchMirrorRelation; title: string; x: number; y: number }
+  | { kind: 'offset'; sketchId: string; relation: SketchOffsetRelation; title: string; x: number; y: number };
+
+const EMPTY_ANALYSES: readonly SectionAnalysis[] = [];
+
+function PatternKindIcon({ kind }: { kind: 'rect' | 'circ' }) {
+  const common = {
+    width: 12,
+    height: 12,
+    viewBox: '0 0 16 16',
+    'aria-hidden': true as const,
+    style: { flex: 'none' as const, color: cssVar('accent') },
+  };
+  if (kind === 'circ') {
+    return (
+      <svg {...common}>
+        <circle cx="8" cy="8" r="5.2" fill="none" stroke="currentColor" strokeWidth="1.2" strokeDasharray="1.8 1.8" opacity="0.65" />
+        <circle cx="8" cy="8" r="1.1" fill="currentColor" />
+        <circle cx="8" cy="2.8" r="1.65" fill="currentColor" />
+        <circle cx="12.5" cy="10.6" r="1.55" fill="none" stroke="currentColor" strokeWidth="1.25" />
+        <circle cx="3.5" cy="10.6" r="1.55" fill="none" stroke="currentColor" strokeWidth="1.25" />
+      </svg>
+    );
+  }
+  return (
+    <svg {...common}>
+      <rect x="2" y="2" width="4.5" height="4.5" rx="0.9" fill="currentColor" />
+      <rect x="9.5" y="2" width="4.5" height="4.5" rx="0.9" fill="none" stroke="currentColor" strokeWidth="1.25" />
+      <rect x="2" y="9.5" width="4.5" height="4.5" rx="0.9" fill="none" stroke="currentColor" strokeWidth="1.25" />
+      <rect x="9.5" y="9.5" width="4.5" height="4.5" rx="0.9" fill="none" stroke="currentColor" strokeWidth="1.25" />
+    </svg>
+  );
+}
+
+function CornerKindIcon({ kind }: { kind: 'fillet' | 'chamfer' }) {
+  const common = { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, 'aria-hidden': true as const };
+  return (
+    <svg {...common}>
+      {kind === 'fillet' ? (
+        <path d="M3 13 V7 Q3 3 7 3 H13" />
+      ) : (
+        <path d="M3 13 V8 L8 3 H13" />
+      )}
+    </svg>
+  );
+}
+
+function MirrorKindIcon() {
+  const common = {
+    width: 12,
+    height: 12,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.4,
+    'aria-hidden': true as const,
+    style: { flex: 'none' as const, color: cssVar('accent') },
+  };
+  return (
+    <svg {...common}>
+      <path d="M2 3 L8 8 L2 13" />
+      <path d="M14 3 L8 8 L14 13" />
+      <path d="M8 2 V14" />
+    </svg>
+  );
+}
+
+function OffsetKindIcon() {
+  return (
+    <svg width={12} height={12} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} aria-hidden>
+      <path d="M3 11 L8 4 L13 11" />
+      <path d="M5 13 L8 8.5 L11 13" opacity="0.7" />
+    </svg>
+  );
+}
+
+function PatternBrowserRow({
+  title,
+  kind,
+  selected,
+  hidden,
+  onMenu,
+  onSelect,
+  onEdit,
+  onHover,
+  onLeave,
+}: {
+  title: string;
+  kind: 'rect' | 'circ' | 'fillet' | 'chamfer' | 'mirror' | 'offset';
+  selected: boolean;
+  hidden: boolean;
+  onMenu: (event: MouseEvent<HTMLDivElement>) => void;
+  onSelect: () => void;
+  onEdit: () => void;
+  onHover?: () => void;
+  onLeave?: () => void;
+}) {
+  return (
+    <div
+      style={{ ...chip(selected, hidden), marginLeft: 26 }}
+      onContextMenu={onMenu}
+      onMouseEnter={onHover}
+      onMouseLeave={onLeave}
+    >
+      <button
+        type="button"
+        aria-label={title}
+        title={`${title} (double-click to edit)`}
+        onClick={onSelect}
+        onDoubleClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          onEdit();
+        }}
+        style={{ ...nameBtn(selected), paddingLeft: 6 }}
+      >
+        {kind === 'offset' ? (
+          <OffsetKindIcon />
+        ) : kind === 'mirror' ? (
+          <MirrorKindIcon />
+        ) : kind === 'fillet' || kind === 'chamfer' ? (
+          <CornerKindIcon kind={kind} />
+        ) : (
+          <PatternKindIcon kind={kind} />
+        )}
+        <span style={label}>{title}</span>
+      </button>
+    </div>
+  );
+}
+
+export function Browser() {
+  const document = useDocumentStore((s) => s.document);
+  const features = document.features;
+  const rollbackIndex = document.rollbackIndex;
+  const bodies = document.bodies;
+  const rawAnalyses = document.analyses;
+  const appearanceAssignments = useMemo(() => deriveAppearanceAssignments(document), [document]);
+  const appearanceActive = useAppearanceStore((s) => s.active);
+  const appearanceEditingGroupId = useAppearanceStore((s) => s.editingGroupId);
+  const appearanceHoveredGroupId = useAppearanceStore((s) => s.hoveredGroupId);
+  const appearanceBrowserSelectedGroupId = useAppearanceStore((s) => s.browserSelectedGroupId);
+  const setAppearanceHoveredGroupId = useAppearanceStore((s) => s.setHoveredGroupId);
+  const setAppearanceBrowserSelectedGroupId = useAppearanceStore((s) => s.setBrowserSelectedGroupId);
+  const analyses = rawAnalyses ?? EMPTY_ANALYSES;
+  const solids = useKernelStore((s) => s.solids);
+  const generation = useKernelStore((s) => s.generation);
+  const setFeatureVisible = useDocumentStore((s) => s.setFeatureVisible);
+  const setFeaturesVisible = useDocumentStore((s) => s.setFeaturesVisible);
+  const setBodyVisible = useDocumentStore((s) => s.setBodyVisible);
+  const setBodiesVisible = useDocumentStore((s) => s.setBodiesVisible);
+  const setAnalysisVisible = useDocumentStore((s) => s.setAnalysisVisible);
+  const openSketch = useSketchStore((s) => s.openSketch);
+  const solverReady = useSketchStore((s) => s.solverReady);
+  const selectedId = useSelectionStore((s) => featureIdOf(s.items));
+  const pickedFaceBodyId = useSelectionStore((s) => pickedFaceOf(s.items)?.bodyId ?? null);
+  const selectionItems = useSelectionStore((s) => s.items);
+  const selectedBodyIds = useMemo(() => bodyIdsOf(selectionItems), [selectionItems]);
+  const clickBody = useSelectionStore((s) => s.clickBody);
+  const moveActive = useMoveStore((s) => s.active);
+  const moveTarget = useMoveStore((s) => s.target);
+  const moveBodyIds = useMoveStore((s) => s.bodyIds);
+  const toggleMoveBody = useMoveStore((s) => s.toggleBodyPick);
+  const hoveredFaceBodyId = useSelectionStore((s) => s.hoveredFaceBody);
+  const select = useSelectionStore((s) => s.selectFeature);
+  const hover = useSelectionStore((s) => s.hoverFeature);
+  const sectionActive = useSectionAnalysisStore((s) => s.active);
+  const sectionEditingId = useSectionAnalysisStore((s) => s.editingId);
+  const sectionHoveredFace = useSectionAnalysisStore((s) => s.hoveredFace);
+  const constructionActive = useConstructionPlaneStore((s) => s.active);
+  const constructionEditingId = useConstructionPlaneStore((s) => s.editingId);
+  const constructionHoveredFace = useConstructionPlaneStore((s) => s.hoveredFace);
+  const combineActive = useCombineStore((s) => s.active);
+  const combineTargets = useCombineStore((s) => s.targetBodies);
+  const combineTools = useCombineStore((s) => s.toolBodies);
+  const combineHoveredBodyId = useCombineStore((s) => s.hoveredBodyId);
+  const combineToggleBodyPick = useCombineStore((s) => s.toggleBodyPick);
+  const combineSetHoveredBody = useCombineStore((s) => s.setHoveredBody);
+  const splitBodyActive = useSplitBodyStore((s) => s.active);
+  const splitBodyPick = useSplitBodyStore((s) => s.pick);
+  const splitBodyTargets = useSplitBodyStore((s) => s.targetBodies);
+  const splitBodyHoveredBodyId = useSplitBodyStore((s) => s.hoveredBodyId);
+  const splitBodyHoveredFace = useSplitBodyStore((s) => s.hoveredFace);
+  const splitBodyToggleBodyPick = useSplitBodyStore((s) => s.toggleBodyPick);
+  const splitBodySetHoveredBody = useSplitBodyStore((s) => s.setHoveredBody);
+  const mirrorActive = useMirrorStore((s) => s.active);
+  const mirrorType = useMirrorStore((s) => s.type);
+  const mirrorPick = useMirrorStore((s) => s.pick);
+  const mirrorBodyIds = useMirrorStore((s) => s.bodyIds);
+  const mirrorHoveredBodyId = useMirrorStore((s) => s.hoveredBodyId);
+  const mirrorHoveredFace = useMirrorStore((s) => s.hoveredFace);
+  const mirrorToggleBodyPick = useMirrorStore((s) => s.toggleBodyPick);
+  const mirrorSetHoveredBody = useMirrorStore((s) => s.setHoveredBody);
+  const patRectActive = usePatternRectStore((s) => s.active);
+  const patRectType = usePatternRectStore((s) => s.type);
+  const patRectBodyIds = usePatternRectStore((s) => s.bodyIds);
+  const patRectHoveredBodyId = usePatternRectStore((s) => s.hoveredBodyId);
+  const patRectHoveredFace = usePatternRectStore((s) => s.hoveredFace);
+  const patRectToggleBodyPick = usePatternRectStore((s) => s.toggleBodyPick);
+  const patRectSetHoveredBody = usePatternRectStore((s) => s.setHoveredBody);
+  const patCircActive = usePatternCircStore((s) => s.active);
+  const patCircType = usePatternCircStore((s) => s.type);
+  const patCircBodyIds = usePatternCircStore((s) => s.bodyIds);
+  const patCircHoveredBodyId = usePatternCircStore((s) => s.hoveredBodyId);
+  const patCircHoveredFace = usePatternCircStore((s) => s.hoveredFace);
+  const patCircToggleBodyPick = usePatternCircStore((s) => s.toggleBodyPick);
+  const patCircSetHoveredBody = usePatternCircStore((s) => s.setHoveredBody);
+  const [open, setOpen] = useState({ sketches: true, bodies: true, construction: true, analysis: true });
+  const [expandedSketches, setExpandedSketches] = useState<Record<string, boolean>>({});
+  const [expandedBodies, setExpandedBodies] = useState<Record<string, boolean>>({});
+  const drawerOpen = useDesignStore((s) => s.drawerOpen);
+  const drawerWidth = useDesignStore((s) => s.drawerWidth);
+  const chrome = useChromeInsets();
+  const [windowWidth, setWindowWidth] = useState(() =>
+    typeof window === 'undefined' ? 1280 : window.innerWidth,
+  );
+  useEffect(() => {
+    const onResize = () => setWindowWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  /**
+   * Step aside for the design drawer so both can be open on a wide screen. On a narrow
+   * one there is no room, and the drawer covers the browser instead of pushing it off.
+   */
+  const drawerBump = drawerOpen && windowWidth - drawerWidth >= 380 ? drawerWidth : 0;
+  const [menu, setMenu] = useState<BrowserMenu | null>(null);
+  const [renamingBodyId, setRenamingBodyId] = useState<string | null>(null);
+  const [renamingSketchId, setRenamingSketchId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  const renameDoneRef = useRef(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const editingSolidTextId = useTextSession((s) =>
+    s.active && s.mode === 'solid' ? s.editingFeatureId : null,
+  );
+  const sketches = sketchesAtPlayhead({ features, rollbackIndex });
+  const solidTextFeatures = useMemo(() => {
+    const activeFeatures = rollbackIndex != null ? features.slice(0, rollbackIndex) : features;
+    return activeFeatures.filter((feature) => feature.type === 'solid.text' && !feature.suppressed);
+  }, [features, rollbackIndex]);
+  const constructionPlanes = features.filter(
+    (feature) =>
+      feature.type === 'construction.offsetPlane' ||
+      feature.type === 'construction.anglePlane' ||
+      feature.type === 'construction.midplane',
+  );
+  const bodyList = browserBodyRows(bodies, solids, generation);
+
+  useEffect(() => {
+    if (!renamingBodyId && !renamingSketchId) return;
+    const input = renameInputRef.current;
+    if (!input) return;
+    input.focus();
+    input.select();
+  }, [renamingBodyId, renamingSketchId]);
+
+  useEffect(() => {
+    if (renamingBodyId && !bodyList.some((b) => b.id === renamingBodyId)) {
+      setRenamingBodyId(null);
+    }
+  }, [renamingBodyId, bodyList]);
+
+  const startBodyRename = (id: string, name: string) => {
+    renameDoneRef.current = false;
+    setMenu(null);
+    setRenamingSketchId(null);
+    setRenamingBodyId(id);
+    setRenameDraft(name);
+    select(id);
+  };
+
+  const startSketchRename = (id: string, name: string) => {
+    renameDoneRef.current = false;
+    setMenu(null);
+    setRenamingBodyId(null);
+    setRenamingSketchId(id);
+    setRenameDraft(name);
+    select(id);
+  };
+
+  const cancelBodyRename = () => {
+    if (renameDoneRef.current) return;
+    renameDoneRef.current = true;
+    setRenamingBodyId(null);
+  };
+
+  const commitBodyRename = () => {
+    if (renameDoneRef.current || !renamingBodyId) return;
+    renameDoneRef.current = true;
+    const id = renamingBodyId;
+    const trimmed = renameDraft.trim();
+    setRenamingBodyId(null);
+    if (!trimmed) return;
+    const currentBody = bodyList.find((b) => b.id === id);
+    const existingMeta = bodies[id];
+    if (
+      currentBody &&
+      trimmed === currentBody.name &&
+      existingMeta &&
+      (!id.includes('#') || existingMeta.name === trimmed)
+    ) {
+      return;
+    }
+    if (!kernelAcceptsModelEdits()) return;
+    const takenNames = bodyList.filter((b) => b.id !== id).map((b) => b.name);
+    useDocumentStore.getState().dispatch({
+      type: 'body.rename',
+      version: 1,
+      params: { id, name: trimmed, takenNames },
+      meta: { source: 'ui', label: 'Rename Body' },
+    });
+  };
+
+  const cancelSketchRename = () => {
+    if (renameDoneRef.current) return;
+    renameDoneRef.current = true;
+    setRenamingSketchId(null);
+  };
+
+  const commitSketchRename = () => {
+    if (renameDoneRef.current || !renamingSketchId) return;
+    renameDoneRef.current = true;
+    const id = renamingSketchId;
+    const trimmed = renameDraft.trim();
+    setRenamingSketchId(null);
+    if (!trimmed || !kernelAcceptsModelEdits()) return;
+    const current = sketches.find((sketch) => sketch.id === id);
+    if (current && current.name === trimmed) return;
+    useDocumentStore.getState().dispatch({
+      type: 'feature.rename',
+      version: 1,
+      params: { id, name: trimmed },
+      meta: { source: 'ui', label: 'Rename Sketch' },
+    });
+  };
+
+  useEffect(() => {
+    if (!menu) return;
+    const onPointer = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (menuRef.current?.contains(target)) return;
+      setMenu(null);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setMenu(null);
+    };
+    window.addEventListener('pointerdown', onPointer);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointer);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [menu]);
+
+  const deleteSketch = (id: string) => {
+    if (!kernelAcceptsModelEdits()) return;
+    if (useSketchStore.getState().sketchId === id) {
+      useSketchStore.getState().finishSketch();
+    }
+    useDocumentStore.getState().dispatch({
+      type: 'feature.delete',
+      version: 1,
+      params: { id },
+      meta: { source: 'ui', label: 'Delete Sketch' },
+    });
+    if (featureIdOf(useSelectionStore.getState().items) === id) {
+      useSelectionStore.getState().clearFeature();
+    }
+    setMenu(null);
+  };
+
+  const deleteBody = (id: string) => {
+    if (!kernelAcceptsModelEdits()) return;
+    useDocumentStore.getState().dispatch({
+      type: 'body.delete',
+      version: 1,
+      params: { id },
+      meta: { source: 'ui', label: 'Delete Body' },
+    });
+    if (featureIdOf(useSelectionStore.getState().items) === id) {
+      useSelectionStore.getState().clearFeature();
+    }
+    setMenu(null);
+  };
+
+  const deleteAnalysis = (id: string) => {
+    if (!kernelAcceptsModelEdits()) return;
+    if (useSectionAnalysisStore.getState().editingId === id) {
+      useSectionAnalysisStore.getState().close();
+    }
+    useDocumentStore.getState().dispatch({
+      type: 'analysis.section.delete',
+      version: 1,
+      params: { id },
+      meta: { source: 'ui', label: 'Delete Section Analysis' },
+    });
+    setMenu(null);
+  };
+
+  const deleteConstruction = (id: string) => {
+    if (!kernelAcceptsModelEdits()) return;
+    if (useConstructionPlaneStore.getState().editingId === id) {
+      useConstructionPlaneStore.getState().close();
+    }
+    useDocumentStore.getState().dispatch({
+      type: 'feature.delete',
+      version: 1,
+      params: { id },
+      meta: { source: 'ui', label: 'Delete Construction Plane' },
+    });
+    if (featureIdOf(useSelectionStore.getState().items) === id) {
+      useSelectionStore.getState().clearFeature();
+    }
+    setMenu(null);
+  };
+
+  return (
+    <aside
+      aria-label="Browser"
+      style={{
+        ...panel,
+        top: chrome.phone ? 'var(--gcad-toolbar-bottom, 110px)' : chrome.browserTop,
+        left: 8 + drawerBump,
+        transition: 'left 160ms ease, top 160ms ease',
+      }}
+    >
+      <div
+        className="gcad-chrome-scroll"
+        data-chrome-scroll="browser"
+        style={{
+          ...browserScroll,
+          // 100dvh is a definite length, so the cap holds even though the panel's height is the list.
+          maxHeight: chrome.phone
+            ? `calc(100dvh - var(--gcad-toolbar-bottom, 110px) - ${TIMELINE_HEIGHT_PX + 8}px - env(safe-area-inset-bottom, 0px))`
+            : `calc(100dvh - ${chrome.browserTop + TIMELINE_HEIGHT_PX + 8}px - env(safe-area-inset-bottom, 0px))`,
+        }}
+      >
+      {sketches.length > 0 && (
+        <section style={group}>
+          <div style={headerRow}>
+            <button type="button" style={header} aria-expanded={open.sketches} onClick={() => setOpen((s) => ({ ...s, sketches: !s.sketches }))}>
+              {open.sketches ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+              Sketches
+            </button>
+            <GroupEye
+              label="sketches"
+              hidden={sketches.every((sketch) => sketch.visible === false)}
+              onClick={() =>
+                setFeaturesVisible(
+                  sketches.map((sketch) => sketch.id),
+                  sketches.every((sketch) => sketch.visible === false),
+                )
+              }
+            />
+          </div>
+          {open.sketches &&
+            sketches.map((sketch) => {
+              const feat = features.find((f) => f.id === sketch.id);
+              const skRec = feat ? readSketch(feat) : null;
+              const fullyConstrained = Boolean(solverReady && skRec && sketchIsFullyConstrained(skRec));
+              const texts = skRec?.texts ?? [];
+              const svgs = skRec?.svgs ?? [];
+              const canvases = skRec?.canvases ?? [];
+              const patterns = (skRec?.patterns ?? []).filter((pattern) => pattern.sourceIds.length > 0);
+              const cornerRelations = skRec?.cornerRelations ?? [];
+              const mirrors = skRec?.mirrors ?? [];
+              const offsets = skRec?.offsets ?? [];
+              const hasAssets =
+                texts.length > 0 ||
+                svgs.length > 0 ||
+                canvases.length > 0 ||
+                patterns.length > 0 ||
+                cornerRelations.length > 0 ||
+                mirrors.length > 0 ||
+                offsets.length > 0;
+              const isExpanded = expandedSketches[sketch.id] ?? true;
+
+              return (
+                <div key={sketch.id} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <div
+                    style={chip(selectedId === sketch.id, sketch.visible === false)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      select(sketch.id);
+                      setMenu({ kind: 'sketch', id: sketch.id, name: sketch.name, x: e.clientX, y: e.clientY });
+                    }}
+                  >
+                    {hasAssets ? (
+                      <button
+                        type="button"
+                        aria-label={isExpanded ? `Collapse ${sketch.name}` : `Expand ${sketch.name}`}
+                        title={isExpanded ? 'Collapse placed assets' : 'Expand placed assets'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setExpandedSketches((prev) => ({ ...prev, [sketch.id]: !isExpanded }));
+                        }}
+                        style={{ ...eye, width: 16 }}
+                      >
+                        {isExpanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      aria-label={sketch.visible === false ? `Show ${sketch.name}` : `Hide ${sketch.name}`}
+                      title={sketch.visible === false ? 'Show' : 'Hide'}
+                      onClick={() => setFeatureVisible(sketch.id, sketch.visible === false)}
+                      style={eye}
+                    >
+                      {sketch.visible === false ? <EyeOff size={12} /> : <Eye size={12} />}
+                    </button>
+                    {renamingSketchId === sketch.id ? (
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, paddingRight: 4 }}>
+                        <SketchMark size={13} />
+                        <input
+                          ref={renameInputRef}
+                          type="text"
+                          aria-label={`Rename ${sketch.name}`}
+                          value={renameDraft}
+                          onChange={(e) => setRenameDraft(e.target.value)}
+                          onClick={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onKeyDown={(e) => {
+                            e.stopPropagation();
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              commitSketchRename();
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              cancelSketchRename();
+                            }
+                          }}
+                          onBlur={() => commitSketchRename()}
+                          style={renameInputStyle}
+                        />
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={fullyConstrained ? `${sketch.name}, fully constrained` : sketch.name}
+                        title={fullyConstrained ? `${sketch.name} — fully constrained` : sketch.name}
+                        data-fully-constrained={fullyConstrained ? 'true' : 'false'}
+                        onClick={() => select(sketch.id)}
+                        onDoubleClick={() => {
+                          if (!kernelAcceptsModelEdits()) return;
+                          select(sketch.id);
+                          openSketch(sketch.id, true);
+                        }}
+                        onMouseEnter={() => hover(sketch.id)}
+                        onMouseLeave={() => hover(null)}
+                        style={nameBtn(selectedId === sketch.id)}
+                      >
+                        <SketchMark size={13} />
+                        <span style={label}>{sketch.name}</span>
+                        {fullyConstrained ? (
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              width: 16,
+                              height: 16,
+                              borderRadius: 4,
+                              background: cssVar('accent-soft'),
+                              border: `1px solid ${cssVar('accent-border')}`,
+                              color: cssVar('accent'),
+                              flex: 'none',
+                            }}
+                            title="Fully constrained"
+                            aria-label="Fully constrained"
+                            data-testid="sketch-fully-constrained"
+                          >
+                            <Lock size={10} strokeWidth={2.2} aria-hidden="true" />
+                          </span>
+                        ) : null}
+                      </button>
+                    )}
+                  </div>
+
+                  {hasAssets && isExpanded ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      {texts.map((textItem) => {
+                        const displayText = textItem.content.replace(/\s+/g, ' ').trim() || 'Text';
+                        const textSelected = curvesOf(selectionItems).some(
+                          (item) => item.kind === 'line' && item.sketchId === sketch.id && item.lineId === textItem.id,
+                        );
+                        return (
+                          <div
+                            key={textItem.id}
+                            style={{
+                              ...chip(textSelected, sketch.visible === false),
+                              marginLeft: 26,
+                              maxWidth: 168,
+                            }}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              useSelectionStore
+                                .getState()
+                                .clickCurve({ kind: 'line', sketchId: sketch.id, lineId: textItem.id }, false);
+                              setMenu({
+                                kind: 'sketchText',
+                                sketchId: sketch.id,
+                                text: textItem,
+                                x: e.clientX,
+                                y: e.clientY,
+                              });
+                            }}
+                          >
+                            <button
+                              type="button"
+                              aria-label={`Text: ${displayText}`}
+                              title={`"${displayText}" — double-click to edit`}
+                              onClick={() => {
+                                useSelectionStore
+                                  .getState()
+                                  .clickCurve({ kind: 'line', sketchId: sketch.id, lineId: textItem.id }, false);
+                              }}
+                              onDoubleClick={() => {
+                                if (!kernelAcceptsModelEdits()) return;
+                                openSketch(sketch.id, true);
+                                useTextSession.getState().selectText(sketch.id, textItem);
+                              }}
+                              onMouseEnter={() => {
+                                useSelectionStore
+                                  .getState()
+                                  .hoverCurve({ kind: 'line', sketchId: sketch.id, lineId: textItem.id });
+                              }}
+                              onMouseLeave={() => {
+                                useSelectionStore.getState().hoverCurve(null);
+                              }}
+                              style={{ ...nameBtn(textSelected), paddingLeft: 6, maxWidth: 164, overflow: 'hidden' }}
+                            >
+                              <Type size={12} color={cssVar('accent')} style={{ flex: 'none' }} />
+                              <span
+                                style={{
+                                  ...label,
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                  maxWidth: 132,
+                                }}
+                              >
+                                {displayText}
+                              </span>
+                            </button>
+                          </div>
+                        );
+                      })}
+                      {svgs.map((svgGroup) => (
+                        <div
+                          key={svgGroup.id}
+                          style={{
+                            ...chip(false, sketch.visible === false),
+                            marginLeft: 26,
+                          }}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            select(sketch.id);
+                            setMenu({
+                              kind: 'svgGroup',
+                              sketchId: sketch.id,
+                              group: svgGroup,
+                              x: e.clientX,
+                              y: e.clientY,
+                            });
+                          }}
+                        >
+                          <button
+                            type="button"
+                            aria-label={svgGroup.name}
+                            title={`${svgGroup.name} (SVG · ${svgGroup.lineIds.length} lines — double-click to edit placement)`}
+                            onClick={() => select(sketch.id)}
+                            onDoubleClick={() => {
+                              if (!kernelAcceptsModelEdits()) return;
+                              select(sketch.id);
+                              useAssetPlaceStore.getState().editExistingSvgGroup(sketch.id, svgGroup);
+                            }}
+                            onMouseEnter={() => hover(sketch.id)}
+                            onMouseLeave={() => hover(null)}
+                            style={{ ...nameBtn(false), paddingLeft: 6 }}
+                          >
+                            <FileCode2 size={12} color={cssVar('accent')} style={{ flex: 'none' }} />
+                            <span style={label}>{svgGroup.name}</span>
+                          </button>
+                        </div>
+                      ))}
+                      {patterns.map((pattern) => {
+                        const title = patternDisplayTitle(
+                          pattern.kind,
+                          patternKindIndex(patterns, pattern.id),
+                        );
+                        const members = skRec ? patternMemberIds(skRec, pattern) : [];
+                        const selectedCurves = curvesOf(selectionItems).flatMap((item) =>
+                          item.kind === 'line' && item.sketchId === sketch.id ? [item.lineId] : [],
+                        );
+                        const patternSelected =
+                          members.length > 0 &&
+                          selectedCurves.length === members.length &&
+                          members.every((id) => selectedCurves.includes(id));
+                        return (
+                        <PatternBrowserRow
+                          key={pattern.id}
+                          title={title}
+                          kind={pattern.kind}
+                          selected={patternSelected}
+                          hidden={sketch.visible === false}
+                          onSelect={() => {
+                            if (skRec) selectPatternGeometry(skRec, pattern);
+                          }}
+                          onEdit={() => {
+                            if (!kernelAcceptsModelEdits()) return;
+                            useSketchStore.getState().editPattern(sketch.id, pattern.id);
+                          }}
+                          onMenu={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            select(sketch.id);
+                            setMenu({
+                              kind: 'pattern',
+                              sketchId: sketch.id,
+                              pattern,
+                              title,
+                              x: e.clientX,
+                              y: e.clientY,
+                            });
+                          }}
+                        />
+                        );
+                      })}
+                      {cornerRelations.map((relation) => {
+                        const title = cornerDisplayTitle(
+                          relation.kind,
+                          cornerKindIndex(cornerRelations, relation.id),
+                        );
+                        const members = skRec ? cornerMemberIds(skRec, relation) : [];
+                        const selectedCurves = curvesOf(selectionItems).flatMap((item) =>
+                          item.kind === 'line' && item.sketchId === sketch.id ? [item.lineId] : [],
+                        );
+                        const cornerSelected =
+                          members.length > 0 &&
+                          selectedCurves.length === members.length &&
+                          members.every((id) => selectedCurves.includes(id));
+                        return (
+                          <PatternBrowserRow
+                            key={relation.id}
+                            title={title}
+                            kind={relation.kind}
+                            selected={cornerSelected}
+                            hidden={sketch.visible === false}
+                            onSelect={() => {
+                              if (skRec) selectCornerGeometry(skRec, relation);
+                            }}
+                            onEdit={() => {
+                              if (!kernelAcceptsModelEdits()) return;
+                              useSketchStore.getState().editCorner(sketch.id, relation.id);
+                            }}
+                            onMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              select(sketch.id);
+                              setMenu({
+                                kind: 'corner',
+                                sketchId: sketch.id,
+                                relation,
+                                title,
+                                x: e.clientX,
+                                y: e.clientY,
+                              });
+                            }}
+                          />
+                        );
+                      })}
+                      {mirrors.map((relation) => {
+                        const title = mirrorDisplayTitle(mirrorIndex(mirrors, relation.id));
+                        const members = skRec ? mirrorMemberIds(skRec, relation) : [];
+                        const selectedCurves = curvesOf(selectionItems).flatMap((item) =>
+                          item.kind === 'line' && item.sketchId === sketch.id ? [item.lineId] : [],
+                        );
+                        const mirrorSelected =
+                          members.length > 0 &&
+                          selectedCurves.length === members.length &&
+                          members.every((id) => selectedCurves.includes(id));
+                        return (
+                          <PatternBrowserRow
+                            key={relation.id}
+                            title={title}
+                            kind="mirror"
+                            selected={mirrorSelected}
+                            hidden={sketch.visible === false}
+                            onSelect={() => {
+                              if (skRec) selectMirrorGeometry(skRec, relation);
+                            }}
+                            onEdit={() => {
+                              if (!kernelAcceptsModelEdits()) return;
+                              useSketchStore.getState().editMirror(sketch.id, relation.id);
+                            }}
+                            onMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              select(sketch.id);
+                              setMenu({
+                                kind: 'mirror',
+                                sketchId: sketch.id,
+                                relation,
+                                title,
+                                x: e.clientX,
+                                y: e.clientY,
+                              });
+                            }}
+                          />
+                        );
+                      })}
+                      {offsets.map((relation, index) => {
+                        const title = offsetDisplayTitle(index);
+                        const members = skRec ? offsetMemberIds(skRec, relation) : [];
+                        const selectedCurves = curvesOf(selectionItems).flatMap((item) =>
+                          item.kind === 'line' && item.sketchId === sketch.id ? [item.lineId] : [],
+                        );
+                        const offsetSelected =
+                          members.length > 0 &&
+                          selectedCurves.length === members.length &&
+                          members.every((id) => selectedCurves.includes(id));
+                        return (
+                          <PatternBrowserRow
+                            key={relation.id}
+                            title={title}
+                            kind="offset"
+                            selected={offsetSelected}
+                            hidden={sketch.visible === false}
+                            onSelect={() => {
+                              if (skRec) selectOffsetGeometry(skRec, relation);
+                            }}
+                            onEdit={() => {
+                              if (!kernelAcceptsModelEdits()) return;
+                              useSketchStore.getState().editOffset(sketch.id, relation.id);
+                            }}
+                            onHover={() => useSketchStore.getState().setHoveredOffsetId(relation.id)}
+                            onLeave={() => {
+                              if (useSketchStore.getState().hoveredOffsetId === relation.id) {
+                                useSketchStore.getState().setHoveredOffsetId(null);
+                              }
+                            }}
+                            onMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              select(sketch.id);
+                              setMenu({
+                                kind: 'offset',
+                                sketchId: sketch.id,
+                                relation,
+                                title,
+                                x: e.clientX,
+                                y: e.clientY,
+                              });
+                            }}
+                          />
+                        );
+                      })}
+                      {canvases.map((canvas) => (
+                        <div
+                          key={canvas.id}
+                          style={{
+                            ...chip(false, sketch.visible === false),
+                            marginLeft: 26,
+                          }}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            select(sketch.id);
+                            setMenu({
+                              kind: 'canvas',
+                              sketchId: sketch.id,
+                              canvas,
+                              x: e.clientX,
+                              y: e.clientY,
+                            });
+                          }}
+                        >
+                          <button
+                            type="button"
+                            aria-label={canvas.name}
+                            title={`${canvas.name} (Image — double-click to edit placement)`}
+                            onClick={() => select(sketch.id)}
+                            onDoubleClick={() => {
+                              if (!kernelAcceptsModelEdits()) return;
+                              select(sketch.id);
+                              useAssetPlaceStore.getState().editExistingCanvas(sketch.id, canvas);
+                            }}
+                            onMouseEnter={() => hover(sketch.id)}
+                            onMouseLeave={() => hover(null)}
+                            style={{ ...nameBtn(false), paddingLeft: 6 }}
+                          >
+                            <ImageIcon size={12} color={cssVar('accent')} style={{ flex: 'none' }} />
+                            <span style={label}>{canvas.name}</span>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+        </section>
+      )}
+      {bodyList.length > 0 && (
+        <section style={group}>
+          <div style={headerRow}>
+            <button type="button" style={header} aria-expanded={open.bodies} onClick={() => setOpen((s) => ({ ...s, bodies: !s.bodies }))}>
+              {open.bodies ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+              Bodies
+            </button>
+            <GroupEye
+              label="bodies"
+              hidden={bodyList.every((body) => !body.visible)}
+              onClick={() =>
+                setBodiesVisible(
+                  bodyList.map((body) => body.id),
+                  bodyList.every((body) => !body.visible),
+                )
+              }
+            />
+          </div>
+          {open.bodies &&
+            bodyList.map((body) => {
+              const isCombineTarget = combineActive && combineTargets.includes(body.id);
+              const isCombineTool = combineActive && combineTools.includes(body.id);
+              const isSplitTarget = splitBodyActive && splitBodyTargets.includes(body.id);
+              const isMirrorBody = mirrorActive && mirrorType === 'bodies' && mirrorBodyIds.includes(body.id);
+              const isPatternBody =
+                (patRectActive && patRectType === 'bodies' && patRectBodyIds.includes(body.id)) ||
+                (patCircActive && patCircType === 'bodies' && patCircBodyIds.includes(body.id));
+              const isPicked = combineActive
+                ? (isCombineTarget || isCombineTool)
+                : splitBodyActive
+                  ? isSplitTarget
+                  : mirrorActive && mirrorType === 'bodies'
+                    ? isMirrorBody
+                    : (patRectActive && patRectType === 'bodies') || (patCircActive && patCircType === 'bodies')
+                      ? isPatternBody
+                      : selectedBodyIds.includes(body.id) ||
+                        pickedFaceBodyId === body.id ||
+                        (moveActive && moveTarget === 'body' && moveBodyIds.includes(body.id));
+              const isWorkspaceBodyHovered =
+                !isPicked &&
+                (hoveredFaceBodyId === body.id ||
+                  (combineActive && combineHoveredBodyId === body.id) ||
+                  (splitBodyActive &&
+                    (splitBodyHoveredBodyId === body.id || splitBodyHoveredFace?.bodyId === body.id)) ||
+                  (mirrorActive &&
+                    (mirrorHoveredBodyId === body.id || mirrorHoveredFace?.bodyId === body.id)) ||
+                  (patRectActive &&
+                    (patRectHoveredBodyId === body.id || patRectHoveredFace?.bodyId === body.id)) ||
+                  (patCircActive &&
+                    (patCircHoveredBodyId === body.id || patCircHoveredFace?.bodyId === body.id)) ||
+                  (sectionActive && sectionHoveredFace?.bodyId === body.id) ||
+                  (constructionActive && constructionHoveredFace?.bodyId === body.id));
+              const isRenaming = renamingBodyId === body.id;
+              const bodyAppearances = appearanceAssignments.filter((a) =>
+                a.targetMode === 'body'
+                  ? a.bodyIds.includes(body.id)
+                  : a.faces.some((f) => f.bodyId === body.id),
+              );
+              const bodyTexts = solidTextFeatures.filter(
+                (f) => String(f.params.bodyId ?? '') === body.id,
+              );
+              const hasBodyChildren = bodyAppearances.length > 0 || bodyTexts.length > 0;
+              const isBodyExpanded = expandedBodies[body.id] ?? true;
+              return (
+              <div key={body.id} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <div
+                style={{
+                  ...chip(isPicked || isRenaming, !body.visible),
+                  ...(isWorkspaceBodyHovered
+                    ? {
+                        background: cssVar('hover-fill'),
+                        boxShadow: `inset 0 0 0 1px ${cssVar('accent-border')}`,
+                      }
+                    : {}),
+                  ...(isCombineTool ? { background: 'rgba(125, 211, 252, 0.16)', color: cssVar('palette-sketch') } : {}),
+                }}
+                onContextMenu={(e) => {
+                  if (isRenaming) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  select(body.id);
+                  setMenu({
+                    kind: 'body',
+                    id: body.id,
+                    name: body.name,
+                    visible: body.visible,
+                    deletable: body.deletable,
+                    x: e.clientX,
+                    y: e.clientY,
+                  });
+                }}
+              >
+                {hasBodyChildren ? (
+                  <button
+                    type="button"
+                    aria-label={isBodyExpanded ? `Collapse ${body.name}` : `Expand ${body.name}`}
+                    title={isBodyExpanded ? 'Collapse' : 'Expand'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setExpandedBodies((prev) => ({ ...prev, [body.id]: !isBodyExpanded }));
+                    }}
+                    style={{ ...eye, width: 16 }}
+                  >
+                    {isBodyExpanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  aria-label={body.visible ? `Hide ${body.name}` : `Show ${body.name}`}
+                  title={body.visible ? 'Hide' : 'Show'}
+                  onClick={() => setBodyVisible(body.id, !body.visible)}
+                  style={eye}
+                >
+                  {body.visible ? <Eye size={12} /> : <EyeOff size={12} />}
+                </button>
+                {isRenaming ? (
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, paddingRight: 4 }}>
+                    <Box size={13} style={{ flex: 'none' }} />
+                    <input
+                      ref={renameInputRef}
+                      type="text"
+                      aria-label={`Rename ${body.name}`}
+                      value={renameDraft}
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onClick={(e) => e.stopPropagation()}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => {
+                        e.stopPropagation();
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          commitBodyRename();
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          cancelBodyRename();
+                        }
+                      }}
+                      onBlur={() => commitBodyRename()}
+                      style={renameInputStyle}
+                    />
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    aria-label={body.name}
+                    title={
+                      combineActive || splitBodyActive || (mirrorActive && mirrorType === 'bodies')
+                        ? body.name
+                        : `${body.name} (double-click to rename)`
+                    }
+                    onClick={(event) => {
+                      const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+                      if (combineActive) combineToggleBodyPick(body.id);
+                      else if (splitBodyActive) {
+                        if (splitBodyPick === 'bodies') splitBodyToggleBodyPick(body.id);
+                      } else if (mirrorActive && mirrorType === 'bodies') mirrorToggleBodyPick(body.id);
+                      else if (patRectActive && patRectType === 'bodies') patRectToggleBodyPick(body.id);
+                      else if (patCircActive && patCircType === 'bodies') patCircToggleBodyPick(body.id);
+                      else if (moveActive && moveTarget === 'body') {
+                        const already = moveBodyIds.includes(body.id);
+                        // Before a move starts, each new body joins the set.
+                        toggleMoveBody(body.id, additive || (moveBodyIds.length > 0 && !already));
+                      } else clickBody(body.id, additive);
+                    }}
+                    onDoubleClick={() => {
+                      if (
+                        combineActive ||
+                        splitBodyActive ||
+                        (mirrorActive && mirrorType === 'bodies') ||
+                        (patRectActive && patRectType === 'bodies') ||
+                        (patCircActive && patCircType === 'bodies')
+                      ) {
+                        return;
+                      }
+                      startBodyRename(body.id, body.name);
+                    }}
+                    onMouseEnter={() => {
+                      if (combineActive) combineSetHoveredBody(body.id);
+                      else if (splitBodyActive) {
+                        if (splitBodyPick === 'bodies') splitBodySetHoveredBody(body.id);
+                      } else if (mirrorActive && mirrorType === 'bodies') mirrorSetHoveredBody(body.id);
+                      else if (patRectActive && patRectType === 'bodies') patRectSetHoveredBody(body.id);
+                      else if (patCircActive && patCircType === 'bodies') patCircSetHoveredBody(body.id);
+                      else hover(body.id);
+                    }}
+                    onMouseLeave={() => {
+                      if (combineActive) combineSetHoveredBody(null);
+                      else if (splitBodyActive) splitBodySetHoveredBody(null);
+                      else if (mirrorActive && mirrorType === 'bodies') mirrorSetHoveredBody(null);
+                      else if (patRectActive && patRectType === 'bodies') patRectSetHoveredBody(null);
+                      else if (patCircActive && patCircType === 'bodies') patCircSetHoveredBody(null);
+                      else hover(null);
+                    }}
+                    style={{
+                      ...nameBtn(isPicked),
+                      ...(isCombineTool ? { color: cssVar('palette-sketch') } : {}),
+                    }}
+                  >
+                    <Box size={13} />
+                    <span style={label}>{body.name}</span>
+                    {isCombineTarget ? (
+                      <span style={roleBadgeStyle}>Target</span>
+                    ) : isCombineTool ? (
+                      <span style={roleBadgeStyle}>Tool</span>
+                    ) : isSplitTarget ? (
+                      <span style={roleBadgeStyle}>Split</span>
+                    ) : isMirrorBody ? (
+                      <span style={roleBadgeStyle}>Mirror</span>
+                    ) : isPatternBody ? (
+                      <span style={roleBadgeStyle}>Pattern</span>
+                    ) : null}
+                  </button>
+                )}
+              </div>
+              {isBodyExpanded ? (
+                <>
+                  {bodyTexts.map((feat) => {
+                    const rawContent = String(
+                      (feat.params.text as { content?: unknown } | undefined)?.content ?? '',
+                    )
+                      .replace(/\s+/g, ' ')
+                      .trim();
+                    const textLabel = rawContent
+                      ? rawContent.length > 22
+                        ? `${rawContent.slice(0, 22)}…`
+                        : rawContent
+                      : feat.name;
+                    const isLit = editingSolidTextId === feat.id || selectedId === feat.id;
+                    return (
+                      <div
+                        key={feat.id}
+                        onMouseEnter={() => hover(feat.id)}
+                        onMouseLeave={() => hover(null)}
+                        style={{
+                          ...chip(isLit, false),
+                          marginLeft: 18,
+                          height: 22,
+                          padding: '0 7px',
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          select(feat.id);
+                          setMenu({
+                            kind: 'solidText',
+                            feature: feat,
+                            label: textLabel,
+                            x: e.clientX,
+                            y: e.clientY,
+                          });
+                        }}
+                      >
+                        <button
+                          type="button"
+                          title={`${rawContent || feat.name} (click to select, double-click to edit)`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            select(feat.id);
+                          }}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            useTextSession.getState().editSolidFeature(feat);
+                          }}
+                          style={{
+                            ...nameBtn(isLit),
+                            fontSize: 11,
+                            padding: 0,
+                            gap: 6,
+                          }}
+                        >
+                          <Type size={11} style={{ flex: 'none', color: cssVar('accent') }} />
+                          <span style={label}>{textLabel}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {bodyAppearances.map((appItem) => {
+                    const appLabel = formatAppearanceAssignmentLabel(appItem, body.id);
+                    const isEditingApp = appearanceActive && appearanceEditingGroupId === appItem.id;
+                    const isBrowserSelected =
+                      !appearanceActive && appearanceBrowserSelectedGroupId === appItem.id;
+                    const isAppHovered = appearanceHoveredGroupId === appItem.id;
+                    const isLit = isEditingApp || isBrowserSelected;
+                    return (
+                      <div
+                        key={`${body.id}_${appItem.id}`}
+                        onMouseEnter={() => setAppearanceHoveredGroupId(appItem.id)}
+                        onMouseLeave={() => setAppearanceHoveredGroupId(null)}
+                        style={{
+                          ...chip(isLit, false),
+                          marginLeft: 18,
+                          height: 22,
+                          padding: '0 7px',
+                          ...(isAppHovered && !isLit
+                            ? {
+                                background: cssVar('hover-fill'),
+                                boxShadow: `inset 0 0 0 1px ${cssVar('accent-border')}`,
+                              }
+                            : {}),
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setMenu({
+                            kind: 'appearance',
+                            id: appItem.id,
+                            label: appLabel,
+                            x: e.clientX,
+                            y: e.clientY,
+                          });
+                        }}
+                      >
+                        <button
+                          type="button"
+                          title={`${appLabel} (click to highlight, double-click to edit)`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (appearanceActive) {
+                              setAppearanceHoveredGroupId(null);
+                              useAppearanceStore.getState().editGroup(appItem.id);
+                            } else {
+                              setAppearanceBrowserSelectedGroupId(
+                                isBrowserSelected ? null : appItem.id,
+                              );
+                            }
+                          }}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            useAppearanceStore.getState().editGroup(appItem.id);
+                          }}
+                          style={{
+                            ...nameBtn(isLit),
+                            fontSize: 11,
+                            padding: 0,
+                            gap: 6,
+                          }}
+                        >
+                          <span
+                            style={{
+                              width: 10,
+                              height: 10,
+                              borderRadius: 3,
+                              flex: 'none',
+                              background: appItem.appearance.color,
+                              border: `1px solid ${cssVar('border-strong')}`,
+                            }}
+                          />
+                          <span style={label}>{appLabel}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </>
+              ) : null}
+              </div>
+              );
+            })}
+        </section>
+      )}
+      {constructionPlanes.length > 0 && (
+        <section style={group}>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <button
+              type="button"
+              style={header}
+              aria-expanded={open.construction}
+              onClick={() => setOpen((s) => ({ ...s, construction: !s.construction }))}
+            >
+              {open.construction ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+              Construction
+            </button>
+            <GroupEye
+              label="construction"
+              hidden={constructionPlanes.every((plane) => plane.visible === false)}
+              onClick={() =>
+                setFeaturesVisible(
+                  constructionPlanes.map((plane) => plane.id),
+                  constructionPlanes.every((plane) => plane.visible === false),
+                )
+              }
+            />
+          </div>
+          {open.construction &&
+            constructionPlanes.map((plane) => {
+              const isEditing = constructionActive && constructionEditingId === plane.id;
+              const isSelected = selectedId === plane.id || isEditing;
+              const hidden = plane.visible === false;
+              return (
+                <div
+                  key={plane.id}
+                  style={chip(isSelected, hidden)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    select(plane.id);
+                    setMenu({ kind: 'construction', feature: plane, x: e.clientX, y: e.clientY });
+                  }}
+                >
+                  <button
+                    type="button"
+                    aria-label={hidden ? `Show ${plane.name}` : `Hide ${plane.name}`}
+                    title={hidden ? 'Show' : 'Hide'}
+                    onClick={() => setFeatureVisible(plane.id, hidden)}
+                    style={eye}
+                  >
+                    {hidden ? <EyeOff size={12} /> : <Eye size={12} />}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={plane.name}
+                    title={`${plane.name} (double-click or right-click to edit)`}
+                    onClick={() => {
+                      if (splitBodyActive && splitBodyPick === 'tool') {
+                        const datum = useDocumentStore.getState().document.datums[plane.id];
+                        useSplitBodyStore.getState().setTool({
+                          kind: 'constructionPlane',
+                          id: plane.id,
+                          ...(datum ? { origin: datum.origin, normal: datum.direction } : {}),
+                        });
+                      } else if (mirrorActive && mirrorPick === 'plane') {
+                        useMirrorStore.getState().setPlane({ kind: 'construction', planeId: plane.id });
+                      } else if (sectionActive) {
+                        const datum = useDocumentStore.getState().document.datums[plane.id];
+                        if (datum) useSectionAnalysisStore.getState().setPlane(datum.origin, datum.direction);
+                      } else {
+                        select(plane.id);
+                      }
+                    }}
+                    onDoubleClick={() => {
+                      if (!kernelAcceptsModelEdits()) return;
+                      select(plane.id);
+                      useConstructionPlaneStore.getState().edit(plane);
+                    }}
+                    onMouseEnter={() => hover(plane.id)}
+                    onMouseLeave={() => hover(null)}
+                    style={nameBtn(isSelected)}
+                  >
+                    <ConstructionPlaneMark size={13} />
+                    <span style={label}>{plane.name}</span>
+                  </button>
+                </div>
+              );
+            })}
+        </section>
+      )}
+      {analyses.length > 0 && (
+        <section style={group}>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <button
+              type="button"
+              style={header}
+              aria-expanded={open.analysis}
+              onClick={() => setOpen((s) => ({ ...s, analysis: !s.analysis }))}
+            >
+              {open.analysis ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+              Analysis
+            </button>
+          </div>
+          {open.analysis &&
+            analyses.map((item) => {
+              const isEditing = sectionActive && sectionEditingId === item.id;
+              return (
+                <div
+                  key={item.id}
+                  style={chip(isEditing, !item.visible)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setMenu({ kind: 'analysis', item, x: e.clientX, y: e.clientY });
+                  }}
+                >
+                  <button
+                    type="button"
+                    aria-label={item.visible ? `Hide ${item.name}` : `Show ${item.name}`}
+                    title={item.visible ? 'Hide' : 'Show'}
+                    onClick={() => setAnalysisVisible(item.id, !item.visible)}
+                    style={eye}
+                  >
+                    {item.visible ? <Eye size={12} /> : <EyeOff size={12} />}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={item.name}
+                    title={`${item.name} (double-click or right-click to edit)`}
+                    onDoubleClick={() => {
+                      if (!kernelAcceptsModelEdits()) return;
+                      useSectionAnalysisStore.getState().edit(item);
+                    }}
+                    style={nameBtn(isEditing)}
+                  >
+                    <SectionBadgeMark size={13} />
+                    <span style={label}>{item.name}</span>
+                  </button>
+                </div>
+              );
+            })}
+        </section>
+      )}
+      </div>
+      {menu && (
+        <div
+          ref={menuRef}
+          role="menu"
+          aria-label={
+            menu.kind === 'appearance' || menu.kind === 'solidText'
+              ? menu.label
+              : menu.kind === 'analysis'
+                ? menu.item.name
+                : menu.kind === 'construction'
+                  ? menu.feature.name
+                  : menu.kind === 'sketchText'
+                    ? menu.text.content || 'Text'
+                  : menu.kind === 'svgGroup'
+                    ? menu.group.name
+                    : menu.kind === 'canvas'
+                      ? menu.canvas.name
+                      : menu.kind === 'pattern' || menu.kind === 'corner' || menu.kind === 'mirror' || menu.kind === 'offset'
+                        ? menu.title
+                        : menu.name
+          }
+          onPointerDown={(e) => e.stopPropagation()}
+          onPointerUp={(e) => e.stopPropagation()}
+          style={{
+            ...menuPanelStyle,
+            position: 'fixed',
+            left: Math.max(8, Math.min(menu.x, window.innerWidth - 190)),
+            top: Math.max(
+              8,
+              Math.min(
+                menu.y,
+                window.innerHeight -
+                  (menu.kind === 'body'
+                    ? 265
+                    : menu.kind === 'svgGroup'
+                      ? 170
+                      : menu.kind === 'analysis' || menu.kind === 'canvas'
+                        ? 150
+                        : menu.kind === 'pattern' || menu.kind === 'mirror' || menu.kind === 'offset'
+                          ? 210
+                          : menu.kind === 'corner'
+                            ? 170
+                          : menu.kind === 'construction' || menu.kind === 'sketch' || menu.kind === 'solidText'
+                            ? 130
+                            : 100),
+              ),
+            ),
+            zIndex: 90,
+          }}
+        >
+          {menu.kind === 'solidText' ? (
+            <>
+              <MenuItem
+                onClick={() => {
+                  const feat = menu.feature;
+                  setMenu(null);
+                  useTextSession.getState().editSolidFeature(feat);
+                }}
+              >
+                Edit Text
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  const id = menu.feature.id;
+                  setMenu(null);
+                  const copy = duplicateSolidText(id);
+                  if (copy) select(copy.id);
+                }}
+              >
+                Duplicate
+              </MenuItem>
+              <div style={menuDividerStyle} />
+              <MenuItem
+                danger
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  const id = menu.feature.id;
+                  setMenu(null);
+                  const textSess = useTextSession.getState();
+                  if (textSess.active && textSess.editingFeatureId === id) {
+                    textSess.close();
+                  }
+                  useDocumentStore.getState().dispatch({
+                    type: 'feature.delete',
+                    version: 1,
+                    params: { id },
+                    meta: { source: 'ui', label: 'Delete Text' },
+                  });
+                  if (featureIdOf(useSelectionStore.getState().items) === id) {
+                    useSelectionStore.getState().clearFeature();
+                  }
+                }}
+              >
+                Delete
+              </MenuItem>
+            </>
+          ) : menu.kind === 'appearance' ? (
+            <>
+              <MenuItem
+                onClick={() => {
+                  const id = menu.id;
+                  setMenu(null);
+                  useAppearanceStore.getState().editGroup(id);
+                }}
+              >
+                Edit Appearance
+              </MenuItem>
+              <div style={menuDividerStyle} />
+              <MenuItem
+                danger
+                onClick={() => {
+                  const id = menu.id;
+                  setMenu(null);
+                  useAppearanceStore.getState().deleteGroup(id);
+                }}
+              >
+                Delete Appearance
+              </MenuItem>
+            </>
+          ) : menu.kind === 'offset' ? (
+            <>
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  useSketchStore.getState().editOffset(menu.sketchId, menu.relation.id);
+                  setMenu(null);
+                }}
+              >
+                Edit
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  const session = useSketchStore.getState();
+                  if (session.editingOffsetId === menu.relation.id) session.cancel();
+                  try {
+                    useDocumentStore.getState().dispatch({
+                      type: 'sketch.unhookOffset',
+                      version: 1,
+                      params: { sketch: menu.sketchId, offsetId: menu.relation.id },
+                      meta: { source: 'ui', label: `Unhook ${menu.title}` },
+                    });
+                  } catch (err) {
+                    toast(err instanceof Error ? err.message : `Could not unhook ${menu.title}.`, { kind: 'error' });
+                  }
+                  setMenu(null);
+                }}
+              >
+                Unhook
+              </MenuItem>
+              <MenuItem
+                danger
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  const session = useSketchStore.getState();
+                  if (session.editingOffsetId === menu.relation.id) session.cancel();
+                  try {
+                    useDocumentStore.getState().dispatch({
+                      type: 'sketch.deleteOffset',
+                      version: 1,
+                      params: { sketch: menu.sketchId, offsetId: menu.relation.id },
+                      meta: { source: 'ui', label: `Delete ${menu.title}` },
+                    });
+                  } catch (err) {
+                    toast(err instanceof Error ? err.message : `Could not delete ${menu.title}.`, { kind: 'error' });
+                  }
+                  setMenu(null);
+                }}
+              >
+                Delete
+              </MenuItem>
+            </>
+          ) : menu.kind === 'mirror' ? (
+            <>
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  useSketchStore.getState().editMirror(menu.sketchId, menu.relation.id);
+                  setMenu(null);
+                }}
+              >
+                Edit
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  const session = useSketchStore.getState();
+                  if (session.editingMirrorId === menu.relation.id) session.cancel();
+                  try {
+                    useDocumentStore.getState().dispatch({
+                      type: 'sketch.unhookMirror',
+                      version: 1,
+                      params: { sketch: menu.sketchId, mirrorId: menu.relation.id },
+                      meta: { source: 'ui', label: `Unhook ${menu.title}` },
+                    });
+                  } catch (err) {
+                    toast(err instanceof Error ? err.message : `Could not unhook ${menu.title}.`, { kind: 'error' });
+                  }
+                  setMenu(null);
+                }}
+              >
+                Unhook
+              </MenuItem>
+              <MenuItem
+                danger
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  try {
+                    useDocumentStore.getState().dispatch({
+                      type: 'sketch.deleteMirror',
+                      version: 1,
+                      params: { sketch: menu.sketchId, mirrorId: menu.relation.id },
+                      meta: { source: 'ui', label: `Delete ${menu.title}` },
+                    });
+                  } catch (err) {
+                    toast(err instanceof Error ? err.message : `Could not delete ${menu.title}.`, { kind: 'error' });
+                  }
+                  setMenu(null);
+                }}
+              >
+                Delete
+              </MenuItem>
+            </>
+          ) : menu.kind === 'corner' ? (
+            <>
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  useSketchStore.getState().editCorner(menu.sketchId, menu.relation.id);
+                  setMenu(null);
+                }}
+              >
+                Edit
+              </MenuItem>
+              <MenuItem
+                danger
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  try {
+                    useDocumentStore.getState().dispatch({
+                      type: 'sketch.deleteCorner',
+                      version: 1,
+                      params: { sketch: menu.sketchId, cornerId: menu.relation.id },
+                    meta: { source: 'ui', label: `Delete ${menu.title}` },
+                  });
+                  } catch (err) {
+                    toast(err instanceof Error ? err.message : `Could not delete ${menu.title}.`, { kind: 'error' });
+                  }
+                  setMenu(null);
+                }}
+              >
+                Delete
+              </MenuItem>
+            </>
+          ) : menu.kind === 'pattern' ? (
+            <>
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  useSketchStore.getState().editPattern(menu.sketchId, menu.pattern.id);
+                  setMenu(null);
+                }}
+              >
+                Edit
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  const session = useSketchStore.getState();
+                  if (session.editingPatternId === menu.pattern.id) session.cancel();
+                  try {
+                    useDocumentStore.getState().dispatch({
+                      type: 'sketch.unhookPattern',
+                      version: 1,
+                      params: { sketch: menu.sketchId, patternId: menu.pattern.id },
+                      meta: { source: 'ui', label: `Unhook ${menu.title}` },
+                    });
+                  } catch (err) {
+                    toast(err instanceof Error ? err.message : `Could not unhook ${menu.title}.`, { kind: 'error' });
+                  }
+                  setMenu(null);
+                }}
+              >
+                Unhook
+              </MenuItem>
+              <MenuItem
+                danger
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  try {
+                    useDocumentStore.getState().dispatch({
+                      type: 'sketch.deletePattern',
+                      version: 1,
+                      params: { sketch: menu.sketchId, patternId: menu.pattern.id },
+                      meta: { source: 'ui', label: 'Delete pattern' },
+                    });
+                  } catch (err) {
+                    toast(err instanceof Error ? err.message : 'Could not delete that pattern.', { kind: 'error' });
+                  }
+                  setMenu(null);
+                }}
+              >
+                Delete
+              </MenuItem>
+            </>
+          ) : menu.kind === 'sketch' ? (
+            <>
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  select(menu.id);
+                  openSketch(menu.id, true);
+                  setMenu(null);
+                }}
+              >
+                Edit Sketch
+              </MenuItem>
+              <MenuItem onClick={() => startSketchRename(menu.id, menu.name)}>Rename</MenuItem>
+              <div style={menuDividerStyle} />
+              <MenuItem danger onClick={() => deleteSketch(menu.id)}>
+                Delete Sketch
+              </MenuItem>
+            </>
+          ) : menu.kind === 'sketchText' ? (
+            <>
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  openSketch(menu.sketchId, true);
+                  useTextSession.getState().selectText(menu.sketchId, menu.text);
+                  setMenu(null);
+                }}
+              >
+                Edit
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  const copy = duplicateSketchText(menu.sketchId, menu.text.id);
+                  if (copy) {
+                    useSelectionStore
+                      .getState()
+                      .clickCurve({ kind: 'line', sketchId: menu.sketchId, lineId: copy.id }, false);
+                  }
+                  setMenu(null);
+                }}
+              >
+                Duplicate
+              </MenuItem>
+              <MenuItem
+                danger
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  useDocumentStore.getState().dispatch({
+                    type: 'sketch.deleteText',
+                    version: 1,
+                    params: { sketch: menu.sketchId, textId: menu.text.id },
+                    meta: { source: 'ui', label: 'Delete Sketch Text' },
+                  });
+                  setMenu(null);
+                }}
+              >
+                Delete
+              </MenuItem>
+            </>
+          ) : menu.kind === 'svgGroup' ? (
+            <>
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  select(menu.sketchId);
+                  useAssetPlaceStore.getState().editExistingSvgGroup(menu.sketchId, menu.group);
+                  setMenu(null);
+                }}
+              >
+                Edit Placement
+              </MenuItem>
+              {(menu.group.initialPolylines && menu.group.initialPolylines.length > 0) ||
+              menu.group.assetId ? (
+                <MenuItem
+                  onClick={() => {
+                    if (!kernelAcceptsModelEdits()) return;
+                    const { sketchId, group } = menu;
+                    setMenu(null);
+                    void resetSvgGroupFromAsset(sketchId, group);
+                  }}
+                >
+                  Reset to Original Asset
+                </MenuItem>
+              ) : null}
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  useDocumentStore.getState().dispatch({
+                    type: 'sketch.unlinkSvgGroup',
+                    version: 1,
+                    params: { sketch: menu.sketchId, groupId: menu.group.id },
+                    meta: { source: 'ui', label: `Convert ${menu.group.name} to lines` },
+                  });
+                  setMenu(null);
+                }}
+              >
+                Convert to Plain Lines
+              </MenuItem>
+              <div style={menuDividerStyle} />
+              <MenuItem
+                danger
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  useDocumentStore.getState().dispatch({
+                    type: 'sketch.deleteSvgGroup',
+                    version: 1,
+                    params: { sketch: menu.sketchId, groupId: menu.group.id },
+                    meta: { source: 'ui', label: `Delete SVG ${menu.group.name}` },
+                  });
+                  setMenu(null);
+                }}
+              >
+                Delete SVG
+              </MenuItem>
+            </>
+          ) : menu.kind === 'canvas' ? (
+            <>
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  select(menu.sketchId);
+                  useAssetPlaceStore.getState().editExistingCanvas(menu.sketchId, menu.canvas);
+                  setMenu(null);
+                }}
+              >
+                Edit Placement
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  const pw = menu.canvas.pixelWidth > 0 ? menu.canvas.pixelWidth : menu.canvas.widthMm;
+                  const ph = menu.canvas.pixelHeight > 0 ? menu.canvas.pixelHeight : menu.canvas.heightMm;
+                  const naturalH = Math.max(0.5, menu.canvas.widthMm * (ph / Math.max(pw, 1e-6)));
+                  useDocumentStore.getState().dispatch({
+                    type: 'sketch.updateCanvas',
+                    version: 1,
+                    params: {
+                      sketch: menu.sketchId,
+                      canvasId: menu.canvas.id,
+                      patch: { heightMm: naturalH },
+                    },
+                    meta: { source: 'ui', label: `Reset aspect ${menu.canvas.name}` },
+                  });
+                  setMenu(null);
+                }}
+              >
+                Reset Aspect Ratio
+              </MenuItem>
+              <div style={menuDividerStyle} />
+              <MenuItem
+                danger
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  useDocumentStore.getState().dispatch({
+                    type: 'sketch.deleteCanvas',
+                    version: 1,
+                    params: { sketch: menu.sketchId, canvasId: menu.canvas.id },
+                    meta: { source: 'ui', label: `Delete Image ${menu.canvas.name}` },
+                  });
+                  setMenu(null);
+                }}
+              >
+                Delete Image
+              </MenuItem>
+            </>
+          ) : menu.kind === 'analysis' ? (
+            <>
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  useSectionAnalysisStore.getState().edit(menu.item);
+                  setMenu(null);
+                }}
+              >
+                Edit Section
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  useDocumentStore.getState().dispatch({
+                    type: 'analysis.section.update',
+                    version: 1,
+                    params: { id: menu.item.id, flipped: !menu.item.flipped },
+                    meta: { source: 'ui', label: 'Flip Section' },
+                  });
+                  setMenu(null);
+                }}
+              >
+                Flip Side
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  setAnalysisVisible(menu.item.id, !menu.item.visible);
+                  setMenu(null);
+                }}
+              >
+                {menu.item.visible ? 'Hide Section' : 'Show Section'}
+              </MenuItem>
+              <div style={menuDividerStyle} />
+              <MenuItem danger onClick={() => deleteAnalysis(menu.item.id)}>
+                Delete Section
+              </MenuItem>
+            </>
+          ) : menu.kind === 'construction' ? (
+            <>
+              <MenuItem
+                onClick={() => {
+                  if (!kernelAcceptsModelEdits()) return;
+                  useConstructionPlaneStore.getState().edit(menu.feature);
+                  setMenu(null);
+                }}
+              >
+                Edit Plane
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  setFeatureVisible(menu.feature.id, menu.feature.visible === false);
+                  setMenu(null);
+                }}
+              >
+                {menu.feature.visible === false ? 'Show Plane' : 'Hide Plane'}
+              </MenuItem>
+              <div style={menuDividerStyle} />
+              <MenuItem danger onClick={() => deleteConstruction(menu.feature.id)}>
+                Delete Plane
+              </MenuItem>
+            </>
+          ) : (
+            <>
+              <MenuItem
+                onClick={() => {
+                  window.dispatchEvent(new CustomEvent('gcad:center-orbit', { detail: { bodyId: menu.id } }));
+                  setMenu(null);
+                }}
+              >
+                <Orbit size={14} style={{ flex: 'none', opacity: 0.9 }} />
+                <span>Center Orbit</span>
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  window.dispatchEvent(new CustomEvent('gcad:reset-orbit'));
+                  setMenu(null);
+                }}
+              >
+                <Focus size={14} style={{ flex: 'none', opacity: 0.9 }} />
+                <span>Reset Orbit</span>
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  const id = menu.id;
+                  setMenu(null);
+                  usePrintStore.getState().open({ onlyBodyId: id });
+                }}
+              >
+                <Printer size={14} style={{ flex: 'none', opacity: 0.9 }} />
+                <span>3D Print…</span>
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  useSettingsStore.getState().openSettings('import-export', 'export', menu.id);
+                  setMenu(null);
+                }}
+              >
+                <Download size={14} style={{ flex: 'none', opacity: 0.9 }} />
+                <span>Export…</span>
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  const { id, name } = menu;
+                  setMenu(null);
+                  void newDesignFromBody(id, name).catch((err) => {
+                    toast(err instanceof Error ? err.message : `Could not open ${name} in a new design.`, {
+                      kind: 'error',
+                    });
+                  });
+                }}
+              >
+                <FilePlus2 size={14} style={{ flex: 'none', opacity: 0.9 }} />
+                <span>New Design with Part</span>
+              </MenuItem>
+              <div style={menuDividerStyle} />
+              <MenuItem onClick={() => startBodyRename(menu.id, menu.name)}>
+                Rename
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  setBodyVisible(menu.id, !menu.visible);
+                  setMenu(null);
+                }}
+              >
+                {menu.visible ? 'Hide Body' : 'Show Body'}
+              </MenuItem>
+              {menu.deletable && (
+                <MenuItem danger onClick={() => deleteBody(menu.id)}>
+                  Delete Body
+                </MenuItem>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </aside>
+  );
+}
+
+const panel: CSSProperties = {
+  position: 'absolute',
+  top: 44,
+  left: 12,
+  zIndex: 60,
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'flex-start',
+  minHeight: 0,
+  pointerEvents: 'none',
+  color: cssVar('text'),
+  userSelect: 'none',
+};
+
+const browserScroll: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'flex-start',
+  gap: 8,
+  flex: '0 0 auto',
+  minHeight: 0,
+  overflowX: 'hidden',
+  overflowY: 'auto',
+  overscrollBehavior: 'contain',
+  pointerEvents: 'auto',
+  touchAction: 'pan-y',
+};
+
+const group: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'flex-start',
+  gap: 2,
+  pointerEvents: 'auto',
+};
+
+const headerRow: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 2,
+};
+
+function GroupEye({ label, hidden, onClick }: { label: string; hidden: boolean; onClick: () => void }) {
+  const text = hidden ? `Show all ${label}` : `Hide all ${label}`;
+  return (
+    <button type="button" aria-label={text} title={text} onClick={onClick} style={eye}>
+      {hidden ? <EyeOff size={12} /> : <Eye size={12} />}
+    </button>
+  );
+}
+
+const header: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 4,
+  height: 22,
+  padding: '0 8px 0 4px',
+  border: 'none',
+  borderRadius: 5,
+  background: cssVar('chrome-inset'),
+  color: cssVar('text-muted'),
+  fontSize: 12,
+  fontWeight: 600,
+  cursor: 'pointer',
+  width: 'max-content',
+};
+
+function chip(on: boolean, hidden: boolean): CSSProperties {
+  return {
+    display: 'inline-flex',
+    alignItems: 'center',
+    marginLeft: 12,
+    height: 22,
+    paddingRight: 2,
+    borderRadius: 5,
+    background: on ? cssVar('accent-soft') : cssVar('chrome-inset'),
+    color: on ? cssVar('accent') : cssVar('text'),
+    opacity: hidden ? 0.45 : 1,
+    width: 'max-content',
+    maxWidth: 220,
+  };
+}
+
+const eye: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  width: 20,
+  height: 22,
+  padding: 0,
+  border: 'none',
+  background: 'transparent',
+  color: 'inherit',
+  cursor: 'pointer',
+  flex: 'none',
+};
+
+function nameBtn(on: boolean): CSSProperties {
+  return {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 5,
+    height: 22,
+    padding: '0 6px 0 0',
+    border: 'none',
+    background: 'transparent',
+    color: on ? cssVar('accent') : 'inherit',
+    cursor: 'pointer',
+    minWidth: 0,
+  };
+}
+
+const label: CSSProperties = {
+  fontSize: 12,
+  fontWeight: 500,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+};
+
+const renameInputStyle: CSSProperties = {
+  width: 112,
+  height: 18,
+  padding: '0 4px',
+  border: `1px solid ${cssVar('accent-border')}`,
+  borderRadius: 3,
+  background: cssVar('chrome'),
+  color: cssVar('text'),
+  fontSize: 12,
+  fontWeight: 500,
+  fontFamily: 'inherit',
+  outline: 'none',
+};
+
+const roleBadgeStyle: CSSProperties = {
+  fontSize: 10,
+  fontWeight: 600,
+  opacity: 0.85,
+  marginLeft: 2,
+};
+
+function ConstructionPlaneMark({ size = 13 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true" style={{ flex: 'none' }}>
+      <path
+        d="M2.5 9.5 8 12.5l5.5-3-5.5-3Z"
+        fill="currentColor"
+        fillOpacity="0.22"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M8 6.5V3"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function SectionBadgeMark({ size = 13 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true" style={{ flex: 'none' }}>
+      <path
+        d="M3 5.3 8 2.6l5 2.7v5.4L8 13.4l-5-2.7Z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeOpacity="0.45"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M5.2 3.9 10.8 6.9v5.6L5.2 9.5Z"
+        fill="currentColor"
+        fillOpacity="0.22"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}

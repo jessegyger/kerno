@@ -1,0 +1,136 @@
+import { describe, expect, it } from 'vitest';
+import { Circle, Plane } from '@classcad/smlibwasm';
+import { clickableEdges, indexPart, SMLibKernelAdapter } from '../kernel/adapter';
+import { curveSilhouette, edgeDisplayPolylines, OutlineFace } from './curveOutline';
+
+const HOME = [1, -1, 1] as const;
+/** Looks at the front fillet from the front-right and slightly below, so the blend turns away along its length. */
+const ALONG = [1, -1, -0.5] as const;
+
+function span(line: number[], axis: number) {
+  let min = Infinity;
+  let max = -Infinity;
+  for (let i = axis; i < line.length; i += 3) {
+    min = Math.min(min, line[i]);
+    max = Math.max(max, line[i]);
+  }
+  return max - min;
+}
+
+function lengthOf(line: number[]) {
+  let total = 0;
+  for (let i = 3; i + 2 < line.length; i += 3) {
+    total += Math.hypot(line[i] - line[i - 3], line[i + 1] - line[i - 2], line[i + 2] - line[i - 1]);
+  }
+  return total;
+}
+
+function average(line: number[], axis: number) {
+  let sum = 0;
+  let count = 0;
+  for (let i = axis; i < line.length; i += 3) {
+    sum += line[i];
+    count += 1;
+  }
+  return sum / count;
+}
+
+/** Quarter-cylinder blend, 40 long, split into short pieces along its length. */
+function blendMesh(): OutlineFace {
+  const radius = 12;
+  const along = 8;
+  const around = 6;
+  const positions: number[] = [];
+  const indices: number[] = [];
+  for (let i = 0; i <= along; i += 1) {
+    const x = -20 + (40 * i) / along;
+    for (let j = 0; j <= around; j += 1) {
+      const t = (Math.PI / 2) * (j / around);
+      positions.push(x, -3 - Math.sin(t) * radius, -2 + Math.cos(t) * radius);
+    }
+  }
+  const cols = around + 1;
+  for (let i = 0; i < along; i += 1) {
+    for (let j = 0; j < around; j += 1) {
+      const a = i * cols + j;
+      const b = a + 1;
+      const c = a + cols;
+      const d = c + 1;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+  return { geomType: 'cylinder', positions, indices };
+}
+
+describe('curve outline edges', () => {
+  it('draws the blend along its whole length, not a short line at one end', () => {
+    const lines = curveSilhouette(blendMesh(), ALONG);
+    const along = lines.filter((line) => span(line, 0) > 35);
+    expect(along.length).toBeGreaterThan(0);
+    expect(Math.max(...lines.map((line) => span(line, 0)))).toBeGreaterThan(35);
+  });
+
+  it('draws a filleted edge, its meeting lines, and the curve between them', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const made = adapter.createBox('box', 40, 30, 20);
+    const edge = clickableEdges(made.part).find(({ edge: item }) => {
+      const center = item.center();
+      return Math.abs(center.z - 10) < 1e-3 && Math.abs(center.y + 15) < 1e-3 && Math.abs(item.length - 40) < 1e-3;
+    });
+    expect(edge).toBeTruthy();
+    const filleted = adapter.filletNamedEdges(made.part, 12, [edge!.edgeName], 'fil');
+    const solid = adapter.tessellateSolid('body', filleted.part, filleted.nameTable);
+    const lines = edgeDisplayPolylines(solid, ALONG);
+
+    const ends = lines.filter((line) => span(line, 0) < 1 && lengthOf(line) > 15);
+    expect(ends.length).toBeGreaterThanOrEqual(2);
+
+    const meeting = lines.filter((line) => span(line, 0) > 35 && (Math.abs(average(line, 2) - 10) < 0.6 || Math.abs(average(line, 1) + 15) < 0.6));
+    expect(meeting.length).toBeGreaterThanOrEqual(2);
+
+    const along = lines.filter((line) => {
+      if (span(line, 0) < 30) return false;
+      const onTop = Math.abs(average(line, 2) - 10) < 0.6;
+      const onFront = Math.abs(average(line, 1) + 15) < 0.6;
+      return !onTop && !onFront;
+    });
+    expect(along.length).toBeGreaterThan(0);
+  });
+
+  it('draws a circle wall along the curve, not only the rims', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const part = Circle(15).on(Plane.XY).extrude(24);
+    const solid = adapter.tessellateSolid('cyl', part, indexPart(part));
+    const lines = edgeDisplayPolylines(solid, HOME);
+    const rims = lines.filter((line) => lengthOf(line) > 80 && span(line, 2) < 1);
+    expect(rims.length).toBeGreaterThanOrEqual(2);
+    const walls = lines.filter((line) => span(line, 2) > 20);
+    expect(walls.length).toBeGreaterThanOrEqual(1);
+    for (const wall of walls) {
+      for (let i = 0; i + 2 < wall.length; i += 3) {
+        const radial = Math.hypot(wall[i], wall[i + 1]);
+        expect(radial).toBeGreaterThan(14);
+        expect(radial).toBeLessThan(16);
+      }
+    }
+  });
+
+  it('draws the outline of a chamfer where it meets the flat faces', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const made = adapter.createBox('box', 40, 30, 20);
+    const edge = clickableEdges(made.part).find(({ edge: item }) => {
+      const center = item.center();
+      return Math.abs(center.z - 10) < 1e-3 && Math.abs(center.y + 15) < 1e-3 && Math.abs(item.length - 40) < 1e-3;
+    });
+    const chamfered = made.part.chamfer([edge!.edge], 6);
+    const solid = adapter.tessellateSolid('body', chamfered, indexPart(chamfered));
+    const lines = edgeDisplayPolylines(solid, HOME);
+    const top = lines.filter((line) => span(line, 0) > 35 && Math.abs(average(line, 2) - 10) < 0.6 && average(line, 1) > -14.5 && average(line, 1) < -8);
+    const front = lines.filter((line) => span(line, 0) > 35 && Math.abs(average(line, 1) + 15) < 0.6 && average(line, 2) < 9 && average(line, 2) > 2);
+    expect(top.length).toBeGreaterThan(0);
+    expect(front.length).toBeGreaterThan(0);
+  });
+});

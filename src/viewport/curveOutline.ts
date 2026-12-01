@@ -1,0 +1,269 @@
+/**
+ * Outlines of curved faces on the edge display path.
+ * A sharp edge is already a line. A fillet, chamfer, circle, or other curve
+ * also draws where it meets the flat faces, and along the curve where the
+ * surface turns away from the viewer.
+ */
+import * as THREE from 'three';
+import { Line2 } from 'three/examples/jsm/lines/Line2.js';
+import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { drawnModelEdge } from '../kernel/adapter';
+import { themeColor } from '../ui/theme';
+import { MODEL_EDGE_DEPTH_BIAS } from './faceStyle';
+
+export interface OutlineFace {
+  geomType: string;
+  positions: ArrayLike<number>;
+  indices: ArrayLike<number>;
+}
+
+export interface OutlineEdge {
+  points: ArrayLike<number>;
+  isSeam?: boolean;
+  isSmooth?: boolean;
+  isFilletTangent?: boolean;
+  boundsCurve?: boolean;
+}
+
+interface CachedSilhouetteTopo {
+  triCount: number;
+  normals: Float32Array;
+  /** Packed [vertA, vertB, tri0, tri1] for every interior mesh edge shared by 2 triangles. */
+  interiorEdges: Int32Array;
+}
+
+const silhouetteTopoCache = new WeakMap<ArrayLike<number>, CachedSilhouetteTopo>();
+
+function getSilhouetteTopo(face: OutlineFace): CachedSilhouetteTopo | null {
+  const cached = silhouetteTopoCache.get(face.indices);
+  const triCount = Math.floor(face.indices.length / 3);
+  if (cached && cached.triCount === triCount) return cached;
+  if (triCount < 1 || face.positions.length < 9) return null;
+
+  const normals = new Float32Array(triCount * 3);
+  const edgeMap = new Map<string, number>();
+  const rawEdges: number[] = [];
+
+  for (let tri = 0; tri < triCount; tri += 1) {
+    const i0 = face.indices[tri * 3]!;
+    const i1 = face.indices[tri * 3 + 1]!;
+    const i2 = face.indices[tri * 3 + 2]!;
+    const ax = face.positions[i0 * 3]!;
+    const ay = face.positions[i0 * 3 + 1]!;
+    const az = face.positions[i0 * 3 + 2]!;
+    const bx = face.positions[i1 * 3]!;
+    const by = face.positions[i1 * 3 + 1]!;
+    const bz = face.positions[i1 * 3 + 2]!;
+    const cx = face.positions[i2 * 3]!;
+    const cy = face.positions[i2 * 3 + 1]!;
+    const cz = face.positions[i2 * 3 + 2]!;
+    const nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
+    const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+    const nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    const nLen = Math.hypot(nx, ny, nz);
+    if (nLen > 1e-12) {
+      normals[tri * 3] = nx / nLen;
+      normals[tri * 3 + 1] = ny / nLen;
+      normals[tri * 3 + 2] = nz / nLen;
+    }
+
+    const pairs: [number, number][] = [
+      [i0, i1],
+      [i1, i2],
+      [i2, i0],
+    ];
+    for (const [a, b] of pairs) {
+      const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+      const existing = edgeMap.get(key);
+      if (existing === undefined) {
+        edgeMap.set(key, rawEdges.length);
+        rawEdges.push(a, b, tri, -1);
+      } else if (rawEdges[existing + 3] === -1) {
+        rawEdges[existing + 3] = tri;
+      } else {
+        rawEdges[existing + 3] = -2; // >2 faces share edge; ignore
+      }
+    }
+  }
+
+  const interior: number[] = [];
+  for (let i = 0; i < rawEdges.length; i += 4) {
+    if (rawEdges[i + 3]! >= 0) {
+      interior.push(rawEdges[i]!, rawEdges[i + 1]!, rawEdges[i + 2]!, rawEdges[i + 3]!);
+    }
+  }
+  const built: CachedSilhouetteTopo = {
+    triCount,
+    normals,
+    interiorEdges: new Int32Array(interior),
+  };
+  silhouetteTopoCache.set(face.indices, built);
+  return built;
+}
+
+/** Connected lines where a curved face turns away from the viewer. Planes have none. */
+export function curveSilhouette(
+  face: OutlineFace,
+  towardViewer: readonly [number, number, number],
+): number[][] {
+  if (face.geomType === 'plane') return [];
+  const topo = getSilhouetteTopo(face);
+  if (!topo || topo.interiorEdges.length === 0) return [];
+  const viewLen = Math.hypot(towardViewer[0], towardViewer[1], towardViewer[2]) || 1;
+  const dx = towardViewer[0] / viewLen;
+  const dy = towardViewer[1] / viewLen;
+  const dz = towardViewer[2] / viewLen;
+
+  const front = new Uint8Array(topo.triCount);
+  const n = topo.normals;
+  for (let tri = 0; tri < topo.triCount; tri += 1) {
+    const nx = n[tri * 3]!;
+    const ny = n[tri * 3 + 1]!;
+    const nz = n[tri * 3 + 2]!;
+    front[tri] = (nx === 0 && ny === 0 && nz === 0) || nx * dx + ny * dy + nz * dz >= 0 ? 1 : 0;
+  }
+
+  const segments: [number, number][] = [];
+  const edges = topo.interiorEdges;
+  for (let i = 0; i < edges.length; i += 4) {
+    if (front[edges[i + 2]!] !== front[edges[i + 3]!]) {
+      segments.push([edges[i]!, edges[i + 1]!]);
+    }
+  }
+  if (segments.length === 0) return [];
+  return chainSegments(segments, face.positions);
+}
+
+/** Model edges that are drawn, plus the silhouette along each curved face. */
+export function edgeDisplayPolylines(
+  solid: { edges: OutlineEdge[]; faces: OutlineFace[] },
+  towardViewer: readonly [number, number, number],
+): number[][] {
+  const lines: number[][] = [];
+  for (const edge of solid.edges) {
+    if (edge.points.length < 6 || !drawnModelEdge(edge)) continue;
+    lines.push(Array.from(edge.points));
+  }
+  for (const face of solid.faces) {
+    for (const line of curveSilhouette(face, towardViewer)) lines.push(line);
+  }
+  return lines;
+}
+
+export function syncCurveOutlines(
+  group: THREE.Group,
+  solids: { bodyId: string; faces: OutlineFace[] }[],
+  towardViewer: readonly [number, number, number],
+  resolution: THREE.Vector2,
+  hidden: (bodyId: string) => boolean,
+  clipLine?: (bodyId: string, points: number[]) => number[][],
+) {
+  while (group.children.length) {
+    const child = group.children[0] as Line2;
+    group.remove(child);
+    child.geometry.dispose();
+    (child.material as LineMaterial).dispose();
+  }
+  for (const solid of solids) {
+    if (hidden(solid.bodyId)) continue;
+    for (let fi = 0; fi < solid.faces.length; fi += 1) {
+      const face = solid.faces[fi];
+      for (const line of curveSilhouette(face, towardViewer)) {
+        const clipped = clipLine ? clipLine(solid.bodyId, line) : [line];
+        for (const seg of clipped) {
+          addOutline(group, seg, resolution, solid.bodyId, fi);
+        }
+      }
+    }
+  }
+}
+
+function addOutline(
+  group: THREE.Group,
+  points: number[],
+  resolution: THREE.Vector2,
+  bodyId: string,
+  faceIndex: number,
+) {
+  if (points.length < 6) return;
+  const geo = new LineGeometry();
+  geo.setPositions(points);
+  const mat = new LineMaterial({
+    color: themeColor('solid-edge') || '#4a463e',
+    linewidth: 2.25,
+    depthTest: true,
+    depthWrite: false,
+    transparent: false,
+    toneMapped: false,
+    resolution,
+    polygonOffset: true,
+    ...MODEL_EDGE_DEPTH_BIAS,
+  });
+  const line = new Line2(geo, mat);
+  line.userData = { bodyId, faceIndex };
+  line.frustumCulled = false;
+  line.renderOrder = 5;
+  line.computeLineDistances();
+  group.add(line);
+}
+
+function chainSegments(segments: [number, number][], positions: ArrayLike<number>): number[][] {
+  const idOf = new Map<string, number>();
+  const xyz: [number, number, number][] = [];
+  const node = (index: number) => {
+    const x = positions[index * 3];
+    const y = positions[index * 3 + 1];
+    const z = positions[index * 3 + 2];
+    const key = `${Math.round(x * 1e4)}:${Math.round(y * 1e4)}:${Math.round(z * 1e4)}`;
+    const existing = idOf.get(key);
+    if (existing != null) return existing;
+    const id = xyz.length;
+    idOf.set(key, id);
+    xyz.push([x, y, z]);
+    return id;
+  };
+  const adj = new Map<number, number[]>();
+  const link = (a: number, b: number) => {
+    if (a === b) return;
+    const list = adj.get(a) ?? [];
+    if (!list.includes(b)) list.push(b);
+    adj.set(a, list);
+  };
+  for (const [ia, ib] of segments) {
+    const a = node(ia);
+    const b = node(ib);
+    link(a, b);
+    link(b, a);
+  }
+  const used = new Set<string>();
+  const edgeKey = (a: number, b: number) => (a < b ? `${a}:${b}` : `${b}:${a}`);
+  const polylines: number[][] = [];
+  const endpoints = [...adj.keys()].filter((id) => (adj.get(id)?.length ?? 0) !== 2);
+  const seeds = endpoints.length > 0 ? endpoints : [...adj.keys()];
+  for (const seed of seeds) {
+    for (const first of adj.get(seed) ?? []) {
+      if (used.has(edgeKey(seed, first))) continue;
+      const seq = [seed, first];
+      used.add(edgeKey(seed, first));
+      let cur = first;
+      while (cur !== seed) {
+        const next = (adj.get(cur) ?? []).find((item) => !used.has(edgeKey(cur, item)));
+        if (next == null) break;
+        used.add(edgeKey(cur, next));
+        seq.push(next);
+        cur = next;
+      }
+      if (seq.length < 2) continue;
+      const flat: number[] = [];
+      for (const id of seq) flat.push(xyz[id][0], xyz[id][1], xyz[id][2]);
+      let length = 0;
+      for (let i = 3; i + 2 < flat.length; i += 3) {
+        length += Math.hypot(flat[i] - flat[i - 3], flat[i + 1] - flat[i - 2], flat[i + 2] - flat[i - 1]);
+      }
+      if (length < 0.4) continue;
+      polylines.push(flat);
+    }
+  }
+  return polylines;
+}

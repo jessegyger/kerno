@@ -1,0 +1,401 @@
+import { describe, expect, it } from 'vitest';
+import { globalCommandRegistry } from '../core/commands/registry';
+import { createNewDocument } from '../core/document/types';
+import { angleDeg, parameterContext } from '../core/expressions/parameters';
+import { toolForFeature } from '../sketch/registry';
+import './move';
+import './moveTool';
+import { movePreviewDocument } from './movePreview';
+import { bodyCenterOf } from './moveSession';
+import type { TessellatedSolid } from '../kernel/adapter';
+
+describe('solid.move', () => {
+  it('registers solid.move in globalCommandRegistry and executes', () => {
+    const cmd = globalCommandRegistry.get('solid.move');
+    expect(cmd).toBeDefined();
+
+    const doc = createNewDocument();
+    const next = cmd!.execute(doc, {
+      body: 'body_1',
+      tx: '10mm',
+      ty: '0mm',
+      tz: '-5mm',
+      rx: '0',
+      ry: '45',
+      rz: '0',
+      pivot: [0, 0, 0],
+    });
+
+    expect(next.features).toHaveLength(1);
+    expect(next.features[0].type).toBe('solid.move');
+    expect(next.features[0].params.body).toBe('body_1');
+    expect(next.features[0].params.tx).toEqual({ expr: '10mm', unit: 'length' });
+    expect(next.features[0].params.ry).toEqual({ expr: '45', unit: 'angle' });
+  });
+
+  it('keeps every copied body when several are selected', () => {
+    const cmd = globalCommandRegistry.get('solid.move')!;
+    const next = cmd.execute(createNewDocument(), {
+      bodies: ['body_a', 'body_b'],
+      copy: true,
+      copyBodies: ['copy_a', 'copy_b'],
+      copyBody: 'copy_a',
+      tx: '10mm',
+    });
+    const feat = next.features.at(-1)!;
+    expect(feat.params.bodies).toEqual(['body_a', 'body_b']);
+    expect(feat.params.copyBodies).toEqual(['copy_a', 'copy_b']);
+    expect(feat.outputs?.bodies).toEqual(['copy_a', 'copy_b']);
+  });
+
+  it('registers move tool with edit and body highlight', () => {
+    const tool = toolForFeature('solid.move');
+    expect(tool).toBeDefined();
+    expect(tool!.id).toBe('move');
+    expect(tool!.shortcut).toBe('M');
+    expect(tool!.edit).toBeTypeOf('function');
+    expect(tool!.highlight).toBeTypeOf('function');
+
+    const doc = globalCommandRegistry.get('solid.move')!.execute(createNewDocument(), {
+      body: 'body_a',
+      tx: '5mm',
+    });
+    const lit = tool!.highlight!(doc.features[0], [
+      {
+        bodyId: 'body_a',
+        faces: [{ faceName: 'f1' }],
+        edges: [{ edgeName: 'e1' }],
+      },
+      {
+        bodyId: 'body_b',
+        faces: [{ faceName: 'f2' }],
+        edges: [{ edgeName: 'e2' }],
+      },
+    ]);
+    expect(lit).toEqual({ faces: ['f1'], edges: ['e1'] });
+  });
+
+  it('evaluates angleDeg in degrees for numbers and angle expressions', () => {
+    const ctx = parameterContext(createNewDocument());
+    expect(angleDeg('45', ctx)).toBeCloseTo(45);
+    expect(angleDeg('-90', ctx)).toBeCloseTo(-90);
+    expect(angleDeg('45 deg', ctx)).toBeCloseTo(45);
+    expect(angleDeg('90 deg', ctx)).toBeCloseTo(90);
+  });
+
+  it('computes bodyCenterOf from solid vertex positions', () => {
+    const solid = {
+      bodyId: 'b1',
+      faces: [
+        {
+          faceName: 'f1',
+          geomType: 'plane',
+          positions: new Float32Array([0, 0, 0, 10, 20, 30]),
+          normals: new Float32Array([0, 0, 1, 0, 0, 1]),
+          indices: new Uint32Array([0, 1, 0]),
+        },
+      ],
+      edges: [],
+      volume: 0,
+    } as unknown as TessellatedSolid;
+    expect(bodyCenterOf(solid)).toEqual([5, 10, 15]);
+  });
+
+  it('builds a preview document with a temporary solid.move feature', () => {
+    const doc = createNewDocument();
+    const preview = movePreviewDocument(doc, 'body_1', {
+      tx: '12',
+      ty: '0',
+      tz: '0',
+      rx: '0',
+      ry: '90',
+      rz: '0',
+      pivot: [1, 2, 3],
+    });
+    expect(preview.features).toHaveLength(1);
+    expect(preview.features[0].type).toBe('solid.move');
+    expect(preview.features[0].params.body).toBe('body_1');
+    expect(preview.features[0].params.pivot).toEqual([1, 2, 3]);
+  });
+
+  it('translates and rotates a real kernel solid via regenerateDocument', async () => {
+    const { SMLibKernelAdapter } = await import('../kernel/adapter');
+    const { regenerateDocument } = await import('../kernel/regen');
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    const doc = createNewDocument('MoveTest');
+    doc.features = [
+      {
+        id: 'sk',
+        type: 'sketch',
+        typeVersion: 1,
+        name: 'Sketch1',
+        suppressed: false,
+        params: {
+          plane: 'xy',
+          lines: [
+            { id: 'a', start: [0, 0], length: '10', angle: '0 deg' },
+            { id: 'b', start: [10, 0], length: '10', angle: '90 deg' },
+            { id: 'c', start: [10, 10], length: '10', angle: '180 deg' },
+            { id: 'd', start: [0, 10], length: '10', angle: '270 deg' },
+          ],
+        },
+        refs: {},
+      },
+      {
+        id: 'box',
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'Extrude1',
+        suppressed: false,
+        params: {
+          profiles: [{ sketch: 'sk', lines: ['a', 'b', 'c', 'd'] }],
+          distance: '10',
+          distance2: '0',
+          span: 'one',
+          operation: 'new',
+          reversed: false,
+        },
+        refs: {},
+      },
+    ];
+
+    const base = regenerateDocument(doc, adapter);
+    expect(base.solids).toHaveLength(1);
+    const bodyId = base.solids[0].bodyId;
+    const baseCenter = bodyCenterOf(base.solids[0]);
+    expect(baseCenter[0]).toBeCloseTo(5, 2);
+    expect(baseCenter[1]).toBeCloseTo(5, 2);
+    expect(baseCenter[2]).toBeCloseTo(5, 2);
+
+    const movedDoc = movePreviewDocument(doc, bodyId, {
+      tx: '20',
+      ty: '0',
+      tz: '0',
+      rx: '0',
+      ry: '0',
+      rz: '90',
+      pivot: [0, 0, 0],
+    });
+    const moved = regenerateDocument(movedDoc, adapter);
+    expect(moved.features.at(-1)?.status).toBe('ok');
+    const movedCenter = bodyCenterOf(moved.solids[0]);
+    // Rotating [5,5,5] by +90 deg around Z at [0,0,0] -> [-5,5,5], then +20 in X -> [15,5,5]
+    expect(movedCenter[0]).toBeCloseTo(15, 2);
+    expect(movedCenter[1]).toBeCloseTo(5, 2);
+    expect(movedCenter[2]).toBeCloseTo(5, 2);
+
+    const copyCmd = globalCommandRegistry.get('solid.move')!;
+    const copiedDoc = copyCmd.execute(doc, {
+      body: bodyId,
+      tx: '20',
+      ty: '0',
+      tz: '0',
+      rx: '0',
+      ry: '0',
+      rz: '90',
+      pivot: [0, 0, 0],
+      copy: true,
+    });
+    const copyFeat = copiedDoc.features.at(-1)!;
+    expect(copyFeat.params.copy).toBe(true);
+    expect(typeof copyFeat.params.copyBody).toBe('string');
+    const copyBodyId = copyFeat.params.copyBody as string;
+    expect(copyFeat.outputs?.bodies).toEqual([copyBodyId]);
+    expect(copiedDoc.bodies[copyBodyId]).toBeDefined();
+
+    const copyRegen = regenerateDocument(copiedDoc, adapter);
+    expect(copyRegen.features.at(-1)?.status).toBe('ok');
+    expect(copyRegen.solids).toHaveLength(2);
+    const origAfter = copyRegen.solids.find((s) => s.bodyId === bodyId)!;
+    const cloneAfter = copyRegen.solids.find((s) => s.bodyId === copyBodyId)!;
+    expect(bodyCenterOf(origAfter)[0]).toBeCloseTo(5, 2);
+    expect(bodyCenterOf(cloneAfter)[0]).toBeCloseTo(15, 2);
+
+    const tool = toolForFeature('solid.move')!;
+    const lit = tool.highlight!(copyFeat, copyRegen.solids);
+    expect(lit.faces).toEqual(cloneAfter.faces.map((f) => f.faceName));
+  });
+
+  it('moves a planar box face via kernel Part.moveFaces', async () => {
+    const { SMLibKernelAdapter } = await import('../kernel/adapter');
+    const { regenerateDocument } = await import('../kernel/regen');
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    const doc = createNewDocument('MovePlaneFaceTest');
+    doc.features = [
+      {
+        id: 'sk',
+        type: 'sketch',
+        typeVersion: 1,
+        name: 'Sketch1',
+        suppressed: false,
+        params: {
+          plane: 'xy',
+          lines: [
+            { id: 'a', start: [0, 0], length: '10', angle: '0 deg' },
+            { id: 'b', start: [10, 0], length: '10', angle: '90 deg' },
+            { id: 'c', start: [10, 10], length: '10', angle: '180 deg' },
+            { id: 'd', start: [0, 10], length: '10', angle: '270 deg' },
+          ],
+        },
+        refs: {},
+      },
+      {
+        id: 'box',
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'Extrude1',
+        suppressed: false,
+        params: {
+          profiles: [{ sketch: 'sk', lines: ['a', 'b', 'c', 'd'] }],
+          distance: '10',
+          distance2: '0',
+          span: 'one',
+          operation: 'new',
+          reversed: false,
+        },
+        refs: {},
+      },
+    ];
+
+    const base = regenerateDocument(doc, adapter);
+    const solid = base.solids[0];
+    const posXFace = solid.faces.find((f) => Math.abs((f.signature?.centroid?.[0] ?? 0) - 10) < 0.05)!;
+    expect(posXFace).toBeDefined();
+
+    const moveCmd = globalCommandRegistry.get('solid.move')!;
+    const movedDoc = moveCmd.execute(doc, {
+      target: 'faces',
+      faces: [{ body: solid.bodyId, faceName: posXFace.faceName, at: posXFace.signature!.centroid }],
+      tx: '5',
+      ty: '0',
+      tz: '0',
+      rx: '0',
+      ry: '0',
+      rz: '0',
+      pivot: posXFace.signature!.centroid,
+    });
+
+    const res = regenerateDocument(movedDoc, adapter);
+    expect(res.features.at(-1)?.status).toBe('ok');
+    expect(res.solids[0].volume).toBeCloseTo(1500, 1);
+
+    const tool = toolForFeature('solid.move')!;
+    const lit = tool.highlight!(movedDoc.features.at(-1)!, res.solids);
+    expect(lit.faces).toEqual([posXFace.faceName]);
+  });
+
+  it('moves a cylindrical through-hole face via kernel Part.moveFaces', async () => {
+    const { SMLibKernelAdapter } = await import('../kernel/adapter');
+    const { regenerateDocument } = await import('../kernel/regen');
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    const doc = createNewDocument('MoveHoleTest');
+    doc.features = [
+      {
+        id: 'sk',
+        type: 'sketch',
+        typeVersion: 1,
+        name: 'Sketch1',
+        suppressed: false,
+        params: {
+          plane: 'xy',
+          lines: [
+            { id: 'a', start: [0, 0], length: '20', angle: '0 deg' },
+            { id: 'b', start: [20, 0], length: '20', angle: '90 deg' },
+            { id: 'c', start: [20, 20], length: '20', angle: '180 deg' },
+            { id: 'd', start: [0, 20], length: '20', angle: '270 deg' },
+          ],
+          circles: [{ id: 'hole', center: [10, 10], radius: '2' }],
+        },
+        refs: {},
+      },
+      {
+        id: 'box',
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'Extrude1',
+        suppressed: false,
+        params: {
+          profiles: [{ sketch: 'sk', lines: ['a', 'b', 'c', 'd'] }],
+          distance: '10',
+          distance2: '0',
+          span: 'one',
+          operation: 'new',
+          reversed: false,
+        },
+        refs: {},
+      },
+    ];
+
+    const base = regenerateDocument(doc, adapter);
+    const solid = base.solids[0];
+    const cylFace = solid.faces.find((f) => f.geomType === 'cylinder')!;
+    expect(cylFace).toBeDefined();
+
+    const moveCmd = globalCommandRegistry.get('solid.move')!;
+    const movedDoc = moveCmd.execute(doc, {
+      target: 'faces',
+      faces: [{ body: solid.bodyId, faceName: cylFace.faceName, at: cylFace.signature!.centroid }],
+      tx: '3',
+      ty: '-2',
+      tz: '0',
+      rx: '0',
+      ry: '0',
+      rz: '0',
+      pivot: cylFace.signature!.centroid,
+    });
+
+    const res = regenerateDocument(movedDoc, adapter);
+    expect(res.features.at(-1)?.status).toBe('ok');
+    const movedCyl = res.solids[0].faces.find((f) => f.geomType === 'cylinder')!;
+    expect(movedCyl.signature!.centroid[0]).toBeCloseTo(cylFace.signature!.centroid[0] + 3, 1);
+    expect(movedCyl.signature!.centroid[1]).toBeCloseTo(cylFace.signature!.centroid[1] - 2, 1);
+  });
+
+  it('skips kernel preview while typing face offsets and keeps faces holdingTransform across commit', async () => {
+    const { vi } = await import('vitest');
+    const { useDocumentStore } = await import('../core/commands/store');
+    const { useKernelStore } = await import('../kernel/client');
+    const { useMoveStore } = await import('./moveSession');
+
+    useDocumentStore.getState().reset();
+    const regenSpy = vi.fn();
+    const origRegenPreview = useKernelStore.getState().regeneratePreview;
+    useKernelStore.setState({ regeneratePreview: regenSpy });
+    try {
+      useMoveStore.getState().open();
+      useMoveStore.getState().setTarget('faces');
+      const face = {
+        bodyId: 'body_1',
+        faceName: 'box/xy.cap.end',
+        pickToken: 'session:body_1:0',
+        at: [5, 5, 10] as [number, number, number],
+        normal: [0, 0, 1] as [number, number, number],
+      };
+      useMoveStore.getState().toggleFacePick(face);
+      useMoveStore.getState().setActiveEdit({ kind: 'translate', axis: 2, value: 0, dragging: false });
+      useMoveStore.getState().setEditText('12');
+
+      expect(regenSpy).not.toHaveBeenCalled();
+      expect(useMoveStore.getState().tz).toBe('12');
+
+      useMoveStore.getState().commit();
+      expect(regenSpy).not.toHaveBeenCalled();
+      expect(useMoveStore.getState().active).toBe(false);
+      expect(useMoveStore.getState().holdingTransform).toMatchObject({
+        target: 'faces',
+        bodyIds: ['body_1'],
+        faces: [face],
+        tz: '12',
+      });
+    } finally {
+      useKernelStore.setState({ regeneratePreview: origRegenPreview });
+      useMoveStore.getState().close();
+    }
+  });
+});

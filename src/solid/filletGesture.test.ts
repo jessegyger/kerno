@@ -1,0 +1,130 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import { useDocumentStore } from '../core/commands/store';
+import { runToolPointer } from '../sketch/gesture';
+import { toolForFeature } from '../sketch/registry';
+import { bindDraggedInput, type SelectableField } from '../ui/dragInput';
+import { ExtrudeArrow } from '../viewport/loopFill';
+import { extrudeGesture } from './extrudeGesture';
+import './extrudeTool';
+import { filletGesture } from './filletGesture';
+import './filletTool';
+import { useFilletStore } from './filletSession';
+import { useExtrudeStore } from './session';
+
+function field(): SelectableField & { calls: string[] } {
+  const calls: string[] = [];
+  return {
+    calls,
+    focus() {
+      calls.push('focus');
+    },
+    select() {
+      calls.push('select');
+    },
+  };
+}
+
+function arrow(): ExtrudeArrow {
+  return {
+    side: 1,
+    plane: 'xy',
+    origin: new THREE.Vector3(0, 0, 0),
+    normal: new THREE.Vector3(0, 0, 1),
+    direction: new THREE.Vector3(0, 0, 1),
+    travel: 0,
+    a: new THREE.Vector3(0, 0, 0),
+    b: new THREE.Vector3(0, 0, 80),
+    root: new THREE.Group(),
+  };
+}
+
+function cameraAt(z: number) {
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 1000);
+  camera.position.set(0, -200, z);
+  camera.up.set(0, 0, 1);
+  camera.lookAt(0, 0, z);
+  camera.updateMatrixWorld();
+  return camera;
+}
+
+function rayThrough(z: number) {
+  const raycaster = new THREE.Raycaster();
+  raycaster.set(new THREE.Vector3(0, -200, z), new THREE.Vector3(0, 1, 0));
+  return raycaster;
+}
+
+function host(raycaster: THREE.Raycaster, camera: THREE.Camera, fillet: ExtrudeArrow | null = null) {
+  return {
+    raycaster,
+    camera,
+    pickHeight: 800,
+    viewWidth: 800,
+    viewHeight: 800,
+    arrows: [] as ExtrudeArrow[],
+    markArrow: () => {},
+    setCursor: () => {},
+    cursor: () => '',
+    loops: [],
+    selectedLoopKeys: [],
+    solids: [],
+    solidGroup: new THREE.Group(),
+    rememberFace: () => {},
+    filletArrow: fillet,
+  };
+}
+
+const down = { clientX: 0, clientY: 0, shiftKey: false, ctrlKey: false, metaKey: false };
+
+describe('fillet gesture on the tool', () => {
+  beforeEach(() => {
+    useDocumentStore.getState().reset();
+    useExtrudeStore.setState({ active: false, face: null, distance: '' });
+    useFilletStore.setState({
+      active: false,
+      editingId: null,
+      radius: '0',
+      radiusTyped: false,
+      edges: [],
+      anchor: null,
+      anchorEdge: null,
+      error: null,
+    });
+    filletGesture.pointerUp?.(down, host(new THREE.Raycaster(), cameraAt(0)));
+  });
+
+  it('is the gesture the fillet tool registers, and a closed fillet leaves the pointer alone', () => {
+    expect(toolForFeature('solid.fillet')?.gesture).toBe(filletGesture);
+    const picture = host(rayThrough(20), cameraAt(20), arrow());
+    expect(filletGesture.claimPointerDown?.(down, picture)).toBe(false);
+    expect(filletGesture.fallbackPointerDown?.(down, picture)).toBe(false);
+    expect(runToolPointer('pointerDown', down, picture)).toBe(false);
+  });
+
+  it('drags the radius arrow and leaves the radius when the pointer lifts', () => {
+    useFilletStore.setState({ active: true, radius: '0' });
+    const radius = field();
+    const release = bindDraggedInput('fillet-radius', () => radius);
+    const pulled = arrow();
+    const picture = host(rayThrough(20), cameraAt(20), pulled);
+    expect(runToolPointer('pointerDown', down, picture)).toBe(true);
+    expect(radius.calls).toEqual(['focus', 'select']);
+
+    runToolPointer('pointerMove', { ...down, clientY: 12 }, host(rayThrough(45), cameraAt(45), pulled));
+    expect(useFilletStore.getState().radius).toBe('25');
+
+    runToolPointer('pointerUp', down, host(rayThrough(45), cameraAt(45), pulled));
+    runToolPointer('pointerMove', { ...down, clientY: 40 }, host(rayThrough(70), cameraAt(70), pulled));
+    expect(useFilletStore.getState().radius).toBe('25');
+    release();
+  });
+
+  it('lets an open extrude take a click that missed the fillet arrow', () => {
+    useFilletStore.setState({ active: true, radius: '0' });
+    useExtrudeStore.setState({ active: true, distance: '4', operationLocked: true });
+    const missed = host(rayThrough(200), cameraAt(200), arrow());
+    expect(extrudeGesture.pointerDown?.(down, { ...missed, arrows: [arrow()] })).toBe(true);
+    expect(runToolPointer('pointerDown', down, { ...missed, arrows: [arrow()] })).toBe(true);
+    expect(useFilletStore.getState().edges).toEqual([]);
+  });
+});
