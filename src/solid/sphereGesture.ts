@@ -41,7 +41,7 @@ function orthonormalAxes(normal: THREE.Vector3): { x: THREE.Vector3; y: THREE.Ve
   return { x, y, n };
 }
 
-function screenAlong(arrow: ExtrudeArrow, host: ToolGestureHost) {
+export function screenAlong(arrow: ExtrudeArrow, host: ToolGestureHost) {
   const head = arrow.origin.clone().project(host.camera);
   const tip = arrow.origin.clone().add(arrow.direction).project(host.camera);
   let screenX = ((tip.x - head.x) * host.viewWidth) / 2;
@@ -135,7 +135,7 @@ function pickOriginPlane(host: ToolGestureHost): { plane: PlaneId; distance: num
   return null;
 }
 
-function pickBestPlaneUnderPointer(host: ToolGestureHost): {
+export function pickBestPlaneUnderPointer(host: ToolGestureHost): {
   plane: PrimitivePlane;
   faceRef: TopoRef | null;
   hover:
@@ -205,7 +205,7 @@ function pickBestPlaneUnderPointer(host: ToolGestureHost): {
   return null;
 }
 
-function rayPointOnPlane(
+export function rayPointOnPlane(
   host: ToolGestureHost,
   plane: PrimitivePlane,
 ): { point: Vec3; uv: [number, number]; snappedOrigin: boolean } | null {

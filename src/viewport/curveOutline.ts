@@ -11,6 +11,7 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { drawnModelEdge } from '../kernel/adapter';
 import { themeColor } from '../ui/theme';
 import { MODEL_EDGE_DEPTH_BIAS } from './faceStyle';
+import { injectSphereCutLineMask } from './cutMask';
 
 export interface OutlineFace {
   geomType: string;
@@ -200,6 +201,10 @@ function addOutline(
     polygonOffset: true,
     ...MODEL_EDGE_DEPTH_BIAS,
   });
+  mat.customProgramCacheKey = () => 'gcad-edge-sphere-cut';
+  mat.onBeforeCompile = (shader) => {
+    injectSphereCutLineMask(shader);
+  };
   const line = new Line2(geo, mat);
   line.userData = { bodyId, faceIndex };
   line.frustumCulled = false;

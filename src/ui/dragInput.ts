@@ -27,6 +27,8 @@ export type DragInputId =
   | 'fillet-radius'
   | 'shell-thickness'
   | 'sphere-diameter'
+  | 'cylinder-diameter'
+  | 'cylinder-height'
   | 'hole-depth'
   | 'hole-diameter'
   | 'chamfer-d1'
@@ -145,6 +147,8 @@ export function grabDragArrow(
     | 'fillet'
     | 'shell-thickness'
     | 'sphere-diameter'
+  | 'cylinder-diameter'
+  | 'cylinder-height'
     | 'hole-depth'
     | 'hole-diameter'
     | 'chamfer-d1'
@@ -198,6 +202,10 @@ export function grabDragArrow(
   if (tool === 'sphere-diameter') {
     useSphereStore.getState().armDiameter();
     requestDragFocus('sphere-diameter');
+    return;
+  }
+  if (tool === 'cylinder-diameter' || tool === 'cylinder-height') {
+    requestDragFocus(tool);
     return;
   }
   if (tool === 'hole-depth') {

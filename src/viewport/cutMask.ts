@@ -83,6 +83,12 @@ interface CutUniforms {
   uSphereCutCenter: { value: THREE.Vector3 };
   uSphereCutRadius: { value: number };
   uSphereRimColor: { value: THREE.Color };
+  uCylCutMode: { value: number };
+  uCylCutOrigin: { value: THREE.Vector3 };
+  uCylCutAxis: { value: THREE.Vector3 };
+  uCylCutRadius: { value: number };
+  uCylCutLo: { value: number };
+  uCylCutHi: { value: number };
 }
 
 let fallback: THREE.DataTexture | null = null;
@@ -96,24 +102,38 @@ function fallbackTexture(): THREE.DataTexture {
   return fallback;
 }
 
+// Persist the uniform object across Vite HMR reloads so already-compiled Three.js
+// materials keep reading live updates without requiring a full page refresh.
+const GLOBAL_CUT_UNIFORMS_KEY = '__kernoCutMaskUniforms';
+const existingUniforms = (globalThis as Record<string, unknown>)[GLOBAL_CUT_UNIFORMS_KEY] as
+  | Partial<CutUniforms>
+  | undefined;
+
 const uniforms: CutUniforms = {
-  uCutActive: { value: 0 },
-  uCutOrigin: { value: new THREE.Vector3() },
-  uCutU: { value: new THREE.Vector3(1, 0, 0) },
-  uCutV: { value: new THREE.Vector3(0, 1, 0) },
-  uCutDir: { value: new THREE.Vector3(0, 0, 1) },
-  uCutDist: { value: 0 },
-  uCutLo: { value: 0 },
-  uCutHi: { value: 0 },
-  uCutSideRange: { value: new THREE.Vector2(0, 0) },
-  uCutTexel: { value: 1 / 512 },
-  uCutBounds: { value: new THREE.Vector4(0, 0, 1, 1) },
-  uCutMask: { value: fallbackTexture() },
-  uSphereCutMode: { value: 0 },
-  uSphereCutCenter: { value: new THREE.Vector3() },
-  uSphereCutRadius: { value: 0 },
-  uSphereRimColor: { value: new THREE.Color('#2b2c30') },
+  uCutActive: existingUniforms?.uCutActive ?? { value: 0 },
+  uCutOrigin: existingUniforms?.uCutOrigin ?? { value: new THREE.Vector3() },
+  uCutU: existingUniforms?.uCutU ?? { value: new THREE.Vector3(1, 0, 0) },
+  uCutV: existingUniforms?.uCutV ?? { value: new THREE.Vector3(0, 1, 0) },
+  uCutDir: existingUniforms?.uCutDir ?? { value: new THREE.Vector3(0, 0, 1) },
+  uCutDist: existingUniforms?.uCutDist ?? { value: 0 },
+  uCutLo: existingUniforms?.uCutLo ?? { value: 0 },
+  uCutHi: existingUniforms?.uCutHi ?? { value: 0 },
+  uCutSideRange: existingUniforms?.uCutSideRange ?? { value: new THREE.Vector2(0, 0) },
+  uCutTexel: existingUniforms?.uCutTexel ?? { value: 1 / 512 },
+  uCutBounds: existingUniforms?.uCutBounds ?? { value: new THREE.Vector4(0, 0, 1, 1) },
+  uCutMask: existingUniforms?.uCutMask ?? { value: fallbackTexture() },
+  uSphereCutMode: existingUniforms?.uSphereCutMode ?? { value: 0 },
+  uSphereCutCenter: existingUniforms?.uSphereCutCenter ?? { value: new THREE.Vector3() },
+  uSphereCutRadius: existingUniforms?.uSphereCutRadius ?? { value: 0 },
+  uSphereRimColor: existingUniforms?.uSphereRimColor ?? { value: new THREE.Color('#2b2c30') },
+  uCylCutMode: existingUniforms?.uCylCutMode ?? { value: 0 },
+  uCylCutOrigin: existingUniforms?.uCylCutOrigin ?? { value: new THREE.Vector3() },
+  uCylCutAxis: existingUniforms?.uCylCutAxis ?? { value: new THREE.Vector3(0, 0, 1) },
+  uCylCutRadius: existingUniforms?.uCylCutRadius ?? { value: 0 },
+  uCylCutLo: existingUniforms?.uCylCutLo ?? { value: 0 },
+  uCylCutHi: existingUniforms?.uCylCutHi ?? { value: 0 },
 };
+(globalThis as Record<string, unknown>)[GLOBAL_CUT_UNIFORMS_KEY] = uniforms;
 
 let maskTexture: THREE.CanvasTexture | null = null;
 
@@ -207,6 +227,35 @@ export function showFaceCutMask(input: {
   showCutMask({ ...input, polygons });
 }
 
+export function clearCylinderCutMask() {
+  uniforms.uCylCutMode.value = 0;
+  uniforms.uCylCutRadius.value = 0;
+}
+
+export function showCylinderCutMask(
+  origin: [number, number, number],
+  axis: [number, number, number],
+  radius: number,
+  height: number,
+  mode: 'cut' | 'intersect',
+  rimColorHex?: string,
+) {
+  if (!(radius > 0) || !(Math.abs(height) > 0)) {
+    clearCylinderCutMask();
+    return;
+  }
+  uniforms.uCylCutOrigin.value.set(origin[0], origin[1], origin[2]);
+  uniforms.uCylCutAxis.value.set(axis[0], axis[1], axis[2]).normalize();
+  uniforms.uCylCutRadius.value = radius;
+  const axialPad = mode === 'cut' ? 0.1 : 0;
+  uniforms.uCylCutLo.value = Math.min(0, height) - axialPad;
+  uniforms.uCylCutHi.value = Math.max(0, height) + axialPad;
+  uniforms.uCylCutMode.value = mode === 'cut' ? 1 : 2;
+  if (rimColorHex) {
+    uniforms.uSphereRimColor.value.set(rimColorHex);
+  }
+}
+
 export function injectSphereCutLineMask(shader: {
   uniforms: Record<string, { value: unknown }>;
   vertexShader: string;
@@ -216,6 +265,12 @@ export function injectSphereCutLineMask(shader: {
   shader.uniforms.uSphereCutMode = uniforms.uSphereCutMode;
   shader.uniforms.uSphereCutCenter = uniforms.uSphereCutCenter;
   shader.uniforms.uSphereCutRadius = uniforms.uSphereCutRadius;
+  shader.uniforms.uCylCutMode = uniforms.uCylCutMode;
+  shader.uniforms.uCylCutOrigin = uniforms.uCylCutOrigin;
+  shader.uniforms.uCylCutAxis = uniforms.uCylCutAxis;
+  shader.uniforms.uCylCutRadius = uniforms.uCylCutRadius;
+  shader.uniforms.uCylCutLo = uniforms.uCylCutLo;
+  shader.uniforms.uCylCutHi = uniforms.uCylCutHi;
 
   if (shader.vertexShader.includes('attribute vec3 instanceStart;')) {
     shader.vertexShader =
@@ -239,6 +294,12 @@ export function injectSphereCutLineMask(shader: {
     `uniform float uSphereCutMode;\n` +
     `uniform vec3 uSphereCutCenter;\n` +
     `uniform float uSphereCutRadius;\n` +
+    `uniform float uCylCutMode;\n` +
+    `uniform vec3 uCylCutOrigin;\n` +
+    `uniform vec3 uCylCutAxis;\n` +
+    `uniform float uCylCutRadius;\n` +
+    `uniform float uCylCutLo;\n` +
+    `uniform float uCylCutHi;\n` +
     `varying vec3 vSphereCutLinePos;\n` +
     shader.fragmentShader.replace(
       '#include <clipping_planes_fragment>',
@@ -249,6 +310,17 @@ export function injectSphereCutLineMask(shader: {
           if (sCutLineDist < uSphereCutRadius) discard;
         } else {
           if (sCutLineDist > uSphereCutRadius) discard;
+        }
+      }
+      if (uCylCutMode > 0.5 && uCylCutRadius > 0.0) {
+        vec3 cRelL = vSphereCutLinePos - uCylCutOrigin;
+        float cHL = dot(cRelL, uCylCutAxis);
+        float cRL = length(cRelL - uCylCutAxis * cHL);
+        float cSdfL = max(cRL - uCylCutRadius, max(uCylCutLo - cHL, cHL - uCylCutHi));
+        if (uCylCutMode < 1.5) {
+          if (cSdfL < 0.0) discard;
+        } else {
+          if (cSdfL > 0.0) discard;
         }
       }`,
     );
@@ -281,6 +353,12 @@ export function injectCutMask(shader: { uniforms: Record<string, { value: unknow
     `uniform vec3 uSphereCutCenter;\n` +
     `uniform float uSphereCutRadius;\n` +
     `uniform vec3 uSphereRimColor;\n` +
+    `uniform float uCylCutMode;\n` +
+    `uniform vec3 uCylCutOrigin;\n` +
+    `uniform vec3 uCylCutAxis;\n` +
+    `uniform float uCylCutRadius;\n` +
+    `uniform float uCylCutLo;\n` +
+    `uniform float uCylCutHi;\n` +
     `varying vec3 vCutWorldPos;\n` +
     `varying vec3 vCutWorldNormal;\n` +
     shader.fragmentShader.replace(
@@ -292,6 +370,17 @@ export function injectCutMask(shader: { uniforms: Record<string, { value: unknow
           if (sCutDist < uSphereCutRadius) discard;
         } else {
           if (sCutDist > uSphereCutRadius) discard;
+        }
+      }
+      if (uCylCutMode > 0.5 && uCylCutRadius > 0.0) {
+        vec3 cRel = vCutWorldPos - uCylCutOrigin;
+        float cH = dot(cRel, uCylCutAxis);
+        float cR = length(cRel - uCylCutAxis * cH);
+        float cSdf = max(cR - uCylCutRadius, max(uCylCutLo - cH, cH - uCylCutHi));
+        if (uCylCutMode < 1.5) {
+          if (cSdf < 0.0) discard;
+        } else {
+          if (cSdf > 0.0) discard;
         }
       }
       if (uCutActive > 0.5 && uCutDist > 0.0) {
@@ -331,6 +420,18 @@ export function injectCutMask(shader: { uniforms: Record<string, { value: unknow
         if (sRimDelta < sRimWidth) {
           float rimMix = 1.0 - smoothstep(sRimWidth * 0.45, sRimWidth, sRimDelta);
           gl_FragColor.rgb = mix(gl_FragColor.rgb, uSphereRimColor, rimMix * 0.9);
+        }
+      }
+      if (uCylCutMode > 0.5 && uCylCutRadius > 0.0) {
+        vec3 cRimRel = vCutWorldPos - uCylCutOrigin;
+        float cRimH = dot(cRimRel, uCylCutAxis);
+        float cRimR = length(cRimRel - uCylCutAxis * cRimH);
+        float cRimSdf = max(cRimR - uCylCutRadius, max(uCylCutLo - cRimH, cRimH - uCylCutHi));
+        float cRimDelta = abs(cRimSdf);
+        float cRimWidth = max(fwidth(cRimSdf) * 1.6, 0.02);
+        if (cRimDelta < cRimWidth) {
+          float cRimMix = 1.0 - smoothstep(cRimWidth * 0.45, cRimWidth, cRimDelta);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, uSphereRimColor, cRimMix * 0.9);
         }
       }
       #include <dithering_fragment>`,

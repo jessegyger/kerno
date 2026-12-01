@@ -1797,6 +1797,63 @@ export class SMLibKernelAdapter {
   }
 
   /**
+   * Create a cylinder starting at `baseCenter` extending `height` mm along `axisDir`
+   * (negative height extends along `-axisDir`) with `radius` mm, stamping its faces stably.
+   */
+  public createCylinder(
+    featureId: string,
+    baseCenter: [number, number, number],
+    axisDir: [number, number, number],
+    radius: number,
+    height: number,
+  ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    if (!(radius > 0)) throw new Error('Cylinder radius must be greater than zero.');
+    const absH = Math.abs(height);
+    if (!(absH > 0)) throw new Error('Cylinder height must be non-zero.');
+
+    const len = Math.hypot(axisDir[0], axisDir[1], axisDir[2]) || 1;
+    const sign = height >= 0 ? 1 : -1;
+    const dir: [number, number, number] = [
+      (axisDir[0] / len) * sign,
+      (axisDir[1] / len) * sign,
+      (axisDir[2] / len) * sign,
+    ];
+
+    let part = this.smlib.Cylinder(radius, absH, { align: ['center', 'center', 'min'] });
+    const dot = dir[2];
+    if (dot < 0.999999) {
+      const rotAxis: [number, number, number] =
+        dot < -0.999999 ? [1, 0, 0] : [-dir[1], dir[0], 0];
+      const angle =
+        dot < -0.999999 ? 180 : (Math.acos(Math.max(-1, Math.min(1, dot))) * 180) / Math.PI;
+      part = part.rotate(new this.smlib.Axis([0, 0, 0], rotAxis), angle);
+    }
+    if (baseCenter[0] !== 0 || baseCenter[1] !== 0 || baseCenter[2] !== 0) {
+      part = part.translate(baseCenter[0], baseCenter[1], baseCenter[2]);
+    }
+
+    const faces = [...part.faces()];
+    let capIdx = 0;
+    let wallIdx = 0;
+    faces.forEach((face) => {
+      const role =
+        face.geomType === 'cylinder'
+          ? wallIdx++ === 0
+            ? 'cylinder'
+            : `cylinder.${wallIdx - 1}`
+          : capIdx++ === 0
+            ? 'cap.start'
+            : capIdx === 2
+              ? 'cap.end'
+              : `cap.${capIdx - 1}`;
+      part = part.named(makeFaceName(featureId, role), { faces: [face] });
+    });
+
+    return { part, shape: asShape(part), nameTable: indexPart(part) };
+  }
+
+  /**
    * Hollow a solid. Walls grow inward. No openings leaves a closed hollow.
    * Sharp corners keep a constant wall; if the kernel refuses that, the default corners are used.
    */

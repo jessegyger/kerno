@@ -46,6 +46,7 @@ import '../solid/filletTool';
 import '../solid/chamferTool';
 import '../solid/shellTool';
 import '../solid/sphereTool';
+import '../solid/cylinderTool';
 import '../solid/holeTool';
 import '../solid/combineTool';
 import '../solid/splitBodyTool';

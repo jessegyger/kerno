@@ -125,6 +125,11 @@ import { useFilletStore } from '../solid/filletSession';
 import { useChamferStore } from '../solid/chamferSession';
 import { useShellStore } from '../solid/shellSession';
 import { parseSphereDiameterMm, useSphereStore } from '../solid/sphereSession';
+import {
+  parseCylinderDiameterMm,
+  parseCylinderHeightMm,
+  useCylinderStore,
+} from '../solid/cylinderSession';
 import { holeFaceAxes, useHoleStore } from '../solid/holeSession';
 import { drillPointAngleOf, holePreset, holeToolSpec } from '../solid/holePresets';
 import { useCombineStore } from '../solid/combineSession';
@@ -202,8 +207,17 @@ import { ExtrudeArrow, FacePull, poseExtrudeArrows, pulseBusyArrows, setExtrudeA
 import { syncHoleCutPreview } from './holeCutPreview';
 import { syncHoleSizeGrabber } from './holeSizeGrabber';
 import { syncSpherePreview } from './spherePreview';
+import { syncCylinderPreview } from './cylinderPreview';
 import { nextPreviewHold } from './previewHold';
-import { clearSphereCutMask, injectCutMask, injectSphereCutLineMask, opposingGaps, showSphereCutMask } from './cutMask';
+import {
+  clearCylinderCutMask,
+  clearSphereCutMask,
+  injectCutMask,
+  injectSphereCutLineMask,
+  opposingGaps,
+  showCylinderCutMask,
+  showSphereCutMask,
+} from './cutMask';
 import { buildFilletPreview, clearFilletMask, clipPolylineAgainstConvex, filletMeshSafeRadius, injectFilletMask, showFilletMask, type FilletConvexSegment } from './filletMesh';
 import { usePerfLogStore } from '../session/perfLogStore';
 import { buildChamferPreview, type ChamferSwapBadgeAnchor } from './chamferMesh';
@@ -283,6 +297,7 @@ function offsetHitIfIdle(x: number, y: number): { sketchId: string; constraintId
     useMeasureStore.getState().active ||
     useShellStore.getState().active ||
     useSphereStore.getState().active ||
+    useCylinderStore.getState().active ||
     useHoleStore.getState().active
   ) {
     return null;
@@ -464,6 +479,16 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const sphereDiameter = useSphereStore((s) => s.diameter);
   const sphereOperation = useSphereStore((s) => s.operation);
   const sphereShowOriginPicker = useSphereStore((s) => s.showOriginPicker);
+  const cylinderActive = useCylinderStore((s) => s.active);
+  const cylinderStep = useCylinderStore((s) => s.step);
+  const cylinderPlane = useCylinderStore((s) => s.plane);
+  const cylinderCenter = useCylinderStore((s) => s.center);
+  const cylinderHoverPlane = useCylinderStore((s) => s.hoverPlane);
+  const cylinderHoverCenter = useCylinderStore((s) => s.hoverCenter);
+  const cylinderDiameter = useCylinderStore((s) => s.diameter);
+  const cylinderHeight = useCylinderStore((s) => s.height);
+  const cylinderOperation = useCylinderStore((s) => s.operation);
+  const cylinderShowOriginPicker = useCylinderStore((s) => s.showOriginPicker);
   const holeActive = useHoleStore((s) => s.active);
   const holeArrow = useHoleStore((s) => s.arrow);
   const holeDiameterArrow = useHoleStore((s) => s.diameterArrow);
@@ -853,6 +878,9 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const spherePreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
   const sphereArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
   const sphereArrowsRef = useRef<ExtrudeArrow[]>([]);
+  const cylinderPreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const cylinderArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const cylinderArrowsRef = useRef<ExtrudeArrow[]>([]);
   const holeArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
   const holeArrowsRef = useRef<ExtrudeArrow[]>([]);
   const holeDiameterArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
@@ -1741,6 +1769,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     scene.add(shellArrowGroupRef.current);
     scene.add(spherePreviewGroupRef.current);
     scene.add(sphereArrowGroupRef.current);
+    scene.add(cylinderPreviewGroupRef.current);
+    scene.add(cylinderArrowGroupRef.current);
     scene.add(holeArrowGroupRef.current);
     scene.add(holeDiameterArrowGroupRef.current);
     scene.add(holeCutPreviewGroupRef.current);
@@ -2099,6 +2129,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       if (sectionArrowsRef.current.length) poseExtrudeArrows(sectionArrowsRef.current, camera, container.clientHeight);
       if (shellArrowsRef.current.length) poseExtrudeArrows(shellArrowsRef.current, camera, container.clientHeight);
       if (sphereArrowsRef.current.length) poseExtrudeArrows(sphereArrowsRef.current, camera, container.clientHeight);
+      if (cylinderArrowsRef.current.length) poseExtrudeArrows(cylinderArrowsRef.current, camera, container.clientHeight);
       if (holeArrowsRef.current.length) poseExtrudeArrows(holeArrowsRef.current, camera, container.clientHeight);
       if (holeDiameterArrowsRef.current.length) poseExtrudeArrows(holeDiameterArrowsRef.current, camera, container.clientHeight);
       if (holeMoveGizmoRef.current) holeMoveGizmoRef.current.pose(camera, container.clientHeight);
@@ -2226,6 +2257,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       shellArrowGroupRef.current,
       spherePreviewGroupRef.current,
       sphereArrowGroupRef.current,
+      cylinderPreviewGroupRef.current,
+      cylinderArrowGroupRef.current,
       holeArrowGroupRef.current,
       holeDiameterArrowGroupRef.current,
       holeMoveGroupRef.current,
@@ -3731,9 +3764,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       hoverOriginPlane(origin, sphereHoverPlane?.kind === 'datum' ? sphereHoverPlane.datum : null);
       return;
     }
+    if (cylinderActive && cylinderShowOriginPicker) {
+      origin.visible = true;
+      hoverOriginPlane(origin, cylinderHoverPlane?.kind === 'datum' ? cylinderHoverPlane.datum : null);
+      return;
+    }
     const sk = useSketchStore.getState();
     origin.visible = sk.mode === 'pick-plane' && sk.showOrigin;
-  }, [splitBodyActive, constructionActive, constructionTool, constructionAngleRefPicking, constructionHoveredDatum, constructionShowOriginPicker, patCircActive, patCircShowOriginAxes, assetPlaceActive, assetPlaceStep, assetPlaceShowOrigin, sphereActive, sphereShowOriginPicker, sphereHoverPlane]);
+  }, [splitBodyActive, constructionActive, constructionTool, constructionAngleRefPicking, constructionHoveredDatum, constructionShowOriginPicker, patCircActive, patCircShowOriginAxes, assetPlaceActive, assetPlaceStep, assetPlaceShowOrigin, sphereActive, sphereShowOriginPicker, sphereHoverPlane, cylinderActive, cylinderShowOriginPicker, cylinderHoverPlane]);
 
   useEffect(() => {
     if (!cameraController) return;
@@ -8223,6 +8261,145 @@ function disposeThreeObject(obj: THREE.Object3D): void {
   ]);
 
   useEffect(() => {
+    const previewGroup = cylinderPreviewGroupRef.current;
+    const arrowGroup = cylinderArrowGroupRef.current;
+
+    if (!cylinderActive || !cylinderPlane) {
+      clearCylinderCutMask();
+      syncCylinderPreview(previewGroup, null);
+      cylinderArrowsRef.current = syncMultiArrows(arrowGroup, []);
+      return;
+    }
+
+    if (cylinderStep === 'pick-center') {
+      clearCylinderCutMask();
+      syncCylinderPreview(
+        previewGroup,
+        cylinderHoverCenter
+          ? {
+              mode: 'pick-center',
+              plane: cylinderPlane,
+              center: cylinderHoverCenter.point,
+              snappedOrigin: cylinderHoverCenter.snappedOrigin,
+            }
+          : null,
+      );
+      cylinderArrowsRef.current = syncMultiArrows(arrowGroup, []);
+      return;
+    }
+
+    if (cylinderStep === 'pick-diameter' && cylinderCenter) {
+      clearCylinderCutMask();
+      const diameterMm = parseCylinderDiameterMm(cylinderDiameter) ?? 0;
+      const radius = diameterMm > 0 ? diameterMm / 2 : 0;
+      syncCylinderPreview(
+        previewGroup,
+        radius > 0
+          ? {
+              mode: 'pick-diameter',
+              plane: cylinderPlane,
+              center: cylinderCenter,
+              radius,
+            }
+          : null,
+      );
+      cylinderArrowsRef.current = syncMultiArrows(arrowGroup, []);
+      return;
+    }
+
+    if (cylinderStep === 'size' && cylinderCenter) {
+      const diameterMm = parseCylinderDiameterMm(cylinderDiameter) ?? 0;
+      const radius = diameterMm > 0 ? diameterMm / 2 : 0;
+      const heightMm = parseCylinderHeightMm(cylinderHeight) ?? 0;
+      const useGpuMask =
+        radius > 0 &&
+        Math.abs(heightMm) > 1e-4 &&
+        (cylinderOperation === 'cut' || cylinderOperation === 'intersect');
+      if (useGpuMask) {
+        showCylinderCutMask(
+          cylinderCenter,
+          cylinderPlane.normal,
+          radius,
+          heightMm,
+          cylinderOperation,
+          themeColor('solid-edge') || '#d0cbc2',
+        );
+      } else {
+        clearCylinderCutMask();
+      }
+      syncCylinderPreview(
+        previewGroup,
+        radius > 0 && Math.abs(heightMm) > 1e-4
+          ? {
+              mode: 'size',
+              plane: cylinderPlane,
+              center: cylinderCenter,
+              radius,
+              height: heightMm,
+              operation: cylinderOperation,
+              solidMeshes:
+                cylinderOperation === 'cut'
+                  ? Array.from(solidFaceMeshMapRef.current.values())
+                  : undefined,
+            }
+          : null,
+      );
+
+      const centerVec = new THREE.Vector3(...cylinderCenter);
+      const normalDir = new THREE.Vector3(...cylinderPlane.normal).normalize();
+      const xDir = new THREE.Vector3(...cylinderPlane.x).normalize();
+      const midPoint = centerVec.clone().addScaledVector(normalDir, heightMm * 0.5);
+      const arrowSpecs = [
+        {
+          id: 1 as const,
+          origin: centerVec,
+          direction: normalDir,
+          normal: xDir,
+          travel: heightMm,
+          convex: false,
+        },
+        {
+          id: 2 as const,
+          origin: midPoint,
+          direction: xDir,
+          normal: normalDir,
+          travel: Math.max(radius, 1),
+          convex: false,
+        },
+      ];
+      cylinderArrowsRef.current = syncMultiArrows(arrowGroup, arrowSpecs);
+      if (cameraController && rendererRef.current && cylinderArrowsRef.current.length) {
+        poseExtrudeArrows(
+          cylinderArrowsRef.current,
+          cameraController.camera,
+          rendererRef.current.domElement.clientHeight,
+        );
+      }
+      return () => {
+        clearCylinderCutMask();
+        syncCylinderPreview(previewGroup, null);
+        cylinderArrowsRef.current = syncMultiArrows(arrowGroup, []);
+      };
+    }
+
+    clearCylinderCutMask();
+    syncCylinderPreview(previewGroup, null);
+    cylinderArrowsRef.current = syncMultiArrows(arrowGroup, []);
+  }, [
+    cylinderActive,
+    cylinderStep,
+    cylinderPlane,
+    cylinderCenter,
+    cylinderHoverCenter,
+    cylinderDiameter,
+    cylinderHeight,
+    cylinderOperation,
+    cameraController,
+    themeMode,
+    themeOverrides,
+  ]);
+
+  useEffect(() => {
     const group = holeCutPreviewGroupRef.current;
     if (!holePreviewDrag || !holePlacement) {
       syncHoleCutPreview(group, null);
@@ -8387,6 +8564,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         activeEdge !== null ||
         constructionHoveredId === cp.id ||
         (sphereHoverPlane?.kind === 'construction' && sphereHoverPlane.id === cp.id) ||
+        (cylinderHoverPlane?.kind === 'construction' && cylinderHoverPlane.id === cp.id) ||
         mirrorHoveredConstructionId === cp.id ||
         splitBodyHoveredConstructionId === cp.id ||
         sectionHoveredConstructionId === cp.id ||
@@ -8470,6 +8648,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     constructionEditingId,
     constructionHoveredId,
     sphereHoverPlane,
+    cylinderHoverPlane,
     mirrorActive,
     mirrorPlane,
     mirrorHoveredConstructionId,
@@ -9518,6 +9697,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       sectionArrows: sectionArrowsRef.current,
       shellArrows: shellArrowsRef.current,
       sphereArrows: sphereArrowsRef.current,
+      cylinderArrows: cylinderArrowsRef.current,
       holeArrows: holeArrowsRef.current,
       holeDiameterArrows: holeDiameterArrowsRef.current,
       holeMoveGizmo: holeMoveGizmoRef.current,
@@ -9926,6 +10106,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     useAssetPlaceStore.getState().active ||
     useShellStore.getState().active ||
     useSphereStore.getState().active ||
+    useCylinderStore.getState().active ||
     useHoleStore.getState().active;
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -10050,6 +10231,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       useMeasureStore.getState().active ||
       useShellStore.getState().active ||
       useSphereStore.getState().active ||
+    useCylinderStore.getState().active ||
       useHoleStore.getState().active
     ) {
       e.preventDefault();
@@ -10084,6 +10266,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           constructionArrowsRef.current,
           shellArrowsRef.current,
           sphereArrowsRef.current,
+          cylinderArrowsRef.current,
           holeArrowsRef.current,
         ];
         if (filletArrowRef.current) arrowSets.push([filletArrowRef.current.arrow]);
