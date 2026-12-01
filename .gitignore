@@ -35,5 +35,6 @@ fusion/FusionGcadBridge_broken/
 
 # Local LAN dev server config
 .kerno-network.json
+.kerno-lan-cert.json
 
 

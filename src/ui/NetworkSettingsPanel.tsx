@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
-import { Check, Copy, RefreshCw, Wifi, WifiOff } from 'lucide-react';
+import { Check, Copy, Lock, RefreshCw, ShieldAlert, Wifi, WifiOff } from 'lucide-react';
 import { cssVar } from './theme';
 
 interface LanEntry {
@@ -10,6 +10,8 @@ interface LanEntry {
 interface NetworkStatus {
   available: true;
   lanEnabled: boolean;
+  httpsEnabled: boolean;
+  protocol: 'http' | 'https';
   port: number;
   activePort: number;
   localUrl: string;
@@ -23,6 +25,7 @@ export function NetworkSettingsPanel() {
   const [unavailable, setUnavailable] = useState(false);
 
   const [lanEnabled, setLanEnabled] = useState(true);
+  const [httpsEnabled, setHttpsEnabled] = useState(false);
   const [portText, setPortText] = useState('5173');
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -53,6 +56,8 @@ export function NetworkSettingsPanel() {
       const next: NetworkStatus = {
         available: true,
         lanEnabled: Boolean(data.lanEnabled),
+        httpsEnabled: Boolean(data.httpsEnabled),
+        protocol: data.httpsEnabled ? 'https' : 'http',
         port: typeof data.port === 'number' ? data.port : 5173,
         activePort: typeof data.activePort === 'number' ? data.activePort : 5173,
         localUrl: typeof data.localUrl === 'string' ? data.localUrl : 'http://localhost:5173',
@@ -62,6 +67,7 @@ export function NetworkSettingsPanel() {
       setStatus(next);
       setUnavailable(false);
       setLanEnabled(next.lanEnabled);
+      setHttpsEnabled(next.httpsEnabled);
       setPortText(String(next.port));
     } catch {
       setUnavailable(true);
@@ -77,7 +83,9 @@ export function NetworkSettingsPanel() {
 
   const parsedPort = Number(portText.trim());
   const portValid = Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535;
-  const dirty = status !== null && (lanEnabled !== status.lanEnabled || parsedPort !== status.port);
+  const dirty =
+    status !== null &&
+    (lanEnabled !== status.lanEnabled || httpsEnabled !== status.httpsEnabled || parsedPort !== status.port);
 
   const applyAndRestart = async () => {
     if (!status) return;
@@ -92,7 +100,7 @@ export function NetworkSettingsPanel() {
       const res = await fetch('/__kerno_network', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ lanEnabled, port: parsedPort }),
+        body: JSON.stringify({ lanEnabled, httpsEnabled, port: parsedPort }),
       });
       const data = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok || !data.ok) {
@@ -103,11 +111,24 @@ export function NetworkSettingsPanel() {
       }
 
       const targetPort = parsedPort;
+      const targetProtocol = httpsEnabled ? 'https:' : 'http:';
       const host = window.location.hostname || 'localhost';
-      const sameOrigin = Number(window.location.port || '80') === targetPort;
-      const targetOrigin = `${window.location.protocol}//${host}:${targetPort}`;
+      const currentPort = Number(window.location.port || (window.location.protocol === 'https:' ? '443' : '80'));
+      const sameProtocol = window.location.protocol === targetProtocol;
+      const sameOrigin = sameProtocol && currentPort === targetPort;
+      const targetOrigin = `${targetProtocol}//${host}:${targetPort}`;
+      const targetUrl = `${targetOrigin}${window.location.pathname}${window.location.search}${window.location.hash}`;
 
-      // Wait briefly for Vite server.restart() to rebind, then reconnect/reload.
+      // When switching HTTP <-> HTTPS, navigate directly after Vite restarts so the browser
+      // can prompt for the local self-signed certificate (fetch() would fail before approval).
+      if (!sameProtocol) {
+        setMessage(`Switching to ${targetOrigin}…`);
+        window.setTimeout(() => {
+          window.location.href = targetUrl;
+        }, 1200);
+        return;
+      }
+
       const startedAt = Date.now();
       const poll = async () => {
         if (Date.now() - startedAt > 12_000) {
@@ -128,7 +149,7 @@ export function NetworkSettingsPanel() {
             }
           } else {
             await fetch(`${targetOrigin}/__kerno_network`, { mode: 'no-cors', cache: 'no-store' });
-            window.location.href = `${targetOrigin}${window.location.pathname}${window.location.search}${window.location.hash}`;
+            window.location.href = targetUrl;
             return;
           }
         } catch {
@@ -185,8 +206,8 @@ export function NetworkSettingsPanel() {
           <div style={{ fontSize: 14, fontWeight: 600, color: cssVar('text') }}>Local Network Sharing</div>
         </div>
         <div style={{ fontSize: 13, color: cssVar('text-muted'), lineHeight: 1.5 }}>
-          You&apos;re currently using the hosted web app. LAN broadcasting and port controls are available when
-          running locally with <code style={codeStyle}>pnpm dev</code>.
+          You&apos;re currently using the hosted web app. LAN broadcasting, HTTPS, and port controls are available
+          when running locally with <code style={codeStyle}>pnpm dev</code>.
         </div>
       </div>
     );
@@ -214,37 +235,46 @@ export function NetworkSettingsPanel() {
             </div>
           </div>
 
-          <button
-            type="button"
-            role="switch"
-            aria-checked={lanEnabled}
-            aria-label="Broadcast on local network"
+          <ToggleSwitch
+            checked={lanEnabled}
             disabled={saving}
-            onClick={() => setLanEnabled((v) => !v)}
-            style={{
-              width: 44,
-              height: 24,
-              borderRadius: 999,
-              border: `1px solid ${lanEnabled ? cssVar('accent-border') : cssVar('border-strong')}`,
-              background: lanEnabled ? cssVar('accent') : cssVar('input-bg'),
-              padding: 2,
-              cursor: saving ? 'wait' : 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: lanEnabled ? 'flex-end' : 'flex-start',
-              transition: 'background 140ms ease',
-              flexShrink: 0,
-            }}
-          >
-            <span
-              style={{
-                width: 18,
-                height: 18,
-                borderRadius: '50%',
-                background: lanEnabled ? cssVar('accent-text') : cssVar('text-faint'),
-              }}
+            label="Broadcast on local network"
+            onChange={() => setLanEnabled((v) => !v)}
+          />
+        </div>
+
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            marginTop: 16,
+            paddingTop: 14,
+            borderTop: `1px solid ${cssVar('divider')}`,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <Lock
+              size={16}
+              style={{ color: httpsEnabled ? '#34d399' : cssVar('text-muted'), flexShrink: 0 }}
             />
-          </button>
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 600, color: cssVar('text') }}>
+                Enable HTTPS (local self-signed cert)
+              </div>
+              <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 2 }}>
+                Required by browsers so laptops &amp; tablets on your LAN can save designs and thumbnails locally.
+              </div>
+            </div>
+          </div>
+
+          <ToggleSwitch
+            checked={httpsEnabled}
+            disabled={saving}
+            label="Enable HTTPS"
+            onChange={() => setHttpsEnabled((v) => !v)}
+          />
         </div>
 
         <div
@@ -424,9 +454,86 @@ export function NetworkSettingsPanel() {
               No active LAN IPv4 address detected.
             </div>
           )}
+
+          {status.httpsEnabled ? (
+            <div style={{ marginTop: 10, fontSize: 11.5, color: cssVar('text-muted'), lineHeight: 1.45 }}>
+              First visit on a new device will show a browser warning for the local self-signed certificate — click{' '}
+              <strong style={{ color: cssVar('text') }}>Advanced → Proceed</strong> once to enable full local storage
+              and thumbnails.
+            </div>
+          ) : (
+            <div
+              style={{
+                marginTop: 10,
+                padding: '8px 10px',
+                borderRadius: 7,
+                background: cssVar('accent-soft'),
+                border: `1px solid ${cssVar('accent-border')}`,
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 8,
+                fontSize: 11.5,
+                color: cssVar('text'),
+                lineHeight: 1.45,
+              }}
+            >
+              <ShieldAlert size={14} style={{ color: cssVar('accent'), flexShrink: 0, marginTop: 1 }} />
+              <span>
+                Browsers disable local storage (OPFS) &amp; thumbnails on plain <code style={codeStyle}>http://</code>{' '}
+                LAN addresses. Turn on <strong>Enable HTTPS</strong> above and click <strong>Apply &amp; Restart</strong>{' '}
+                for full saving on other devices.
+              </span>
+            </div>
+          )}
         </div>
       ) : null}
     </div>
+  );
+}
+
+function ToggleSwitch({
+  checked,
+  disabled,
+  label,
+  onChange,
+}: {
+  checked: boolean;
+  disabled: boolean;
+  label: string;
+  onChange: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onChange}
+      style={{
+        width: 44,
+        height: 24,
+        borderRadius: 999,
+        border: `1px solid ${checked ? cssVar('accent-border') : cssVar('border-strong')}`,
+        background: checked ? cssVar('accent') : cssVar('input-bg'),
+        padding: 2,
+        cursor: disabled ? 'wait' : 'pointer',
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: checked ? 'flex-end' : 'flex-start',
+        transition: 'background 140ms ease',
+        flexShrink: 0,
+      }}
+    >
+      <span
+        style={{
+          width: 18,
+          height: 18,
+          borderRadius: '50%',
+          background: checked ? cssVar('accent-text') : cssVar('text-faint'),
+        }}
+      />
+    </button>
   );
 }
 

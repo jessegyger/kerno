@@ -4,7 +4,7 @@ import wasm from 'vite-plugin-wasm';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { lanNetworkPlugin, readNetworkConfig } from './viteNetworkPlugin';
+import { ensureLocalHttpsCert, lanNetworkPlugin, readNetworkConfig } from './viteNetworkPlugin';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const netCfg = readNetworkConfig(__dirname);
@@ -67,6 +67,7 @@ export default defineConfig({
   server: {
     port: netCfg.port,
     host: netCfg.lanEnabled ? true : '127.0.0.1',
+    ...(netCfg.httpsEnabled ? { https: ensureLocalHttpsCert(__dirname) } : {}),
     headers: {
       'Cross-Origin-Opener-Policy': 'same-origin',
       'Cross-Origin-Embedder-Policy': 'credentialless',
@@ -76,7 +77,7 @@ export default defineConfig({
        * OneDrive locks the temp folder an editor or tool uses to write a file atomically.
        * Watching inside it throws EBUSY and takes the whole dev server down.
        */
-      ignored: ['**/*.tmpdir/**', '**/*.tmp', '**/.~lock.*', '**/.kerno-network.json'],
+      ignored: ['**/*.tmpdir/**', '**/*.tmp', '**/.~lock.*', '**/.kerno-network.json', '**/.kerno-lan-cert.json'],
     },
   },
 });
