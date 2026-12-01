@@ -16,45 +16,18 @@ import { formatSketchMm } from '../sketch/snaps';
 import { requestDragFocus } from '../ui/dragInput';
 import './sphere';
 import type { PrimitiveOperation, PrimitivePlane, Vec3 } from './sphere';
-import { spherePreviewDocument } from './spherePreview';
 
-function syncSphereKernelPreview(state: {
-  active: boolean;
-  step: SphereStep;
-  center: Vec3 | null;
-  centerUv: [number, number] | null;
-  plane: PrimitivePlane | null;
-  faceRef: TopoRef | null;
-  diameter: string;
-  operation: PrimitiveOperation;
-  bodyId: string | null;
-}): void {
-  const ks = useKernelStore.getState();
-  if (
-    !state.active ||
-    state.step !== 'size' ||
-    !state.center ||
-    (state.operation !== 'cut' && state.operation !== 'intersect')
-  ) {
-    if (ks.previewSolids || ks.previewError) ks.clearPreview();
-    return;
-  }
-  const mm = parseSphereDiameterMm(state.diameter);
-  if (!mm || mm <= 0) {
-    if (ks.previewSolids || ks.previewError) ks.clearPreview();
-    return;
-  }
-  ks.regeneratePreview(
-    spherePreviewDocument(useDocumentStore.getState().document, {
-      diameter: state.diameter.trim() || formatSketchMm(mm),
-      center: state.center,
-      centerUv: state.centerUv,
-      plane: state.plane,
-      faceRef: state.faceRef,
-      operation: state.operation,
-      body: state.bodyId,
-    }),
-  );
+// Sphere Cut/Intersect preview runs 100% on the GPU (cutMask.ts + spherePreview.ts)
+// so dragging stays locked at 120 FPS with zero B-Rep boolean calls until Commit.
+function cancelSpherePreviewSettle(): void {
+  // No-op: kept for clean lifecycle symmetry.
+}
+
+function syncSphereKernelPreview(
+  _state: unknown,
+  _options?: { debounceMs?: number },
+): void {
+  // Intentionally no B-Rep preview during Sphere sizing.
 }
 
 export type SphereStep = 'pick-plane' | 'pick-center' | 'size';
@@ -374,6 +347,7 @@ export const useSphereStore = create<SphereState>((set, get) => ({
   },
 
   close: () => {
+    cancelSpherePreviewSettle();
     const wasActive = get().active;
     if (get().editingId) resumeFeatureTip();
     const ks = useKernelStore.getState();
@@ -503,7 +477,7 @@ export const useSphereStore = create<SphereState>((set, get) => ({
       operation: nextOp,
       error: null,
     });
-    syncSphereKernelPreview(get());
+    syncSphereKernelPreview(get(), { debounceMs: source === 'drag' ? 220 : 0 });
   },
 
   armDiameter: () => set({ diameterArmed: true }),

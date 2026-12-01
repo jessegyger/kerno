@@ -5,7 +5,7 @@ import { STAMP_BOTTOM } from './chromeLayout';
 declare const __BUILD_TIME__: number | undefined;
 declare const __KERNEL_VERSION__: string | undefined;
 
-const BUILD_MS = typeof __BUILD_TIME__ === 'number' ? __BUILD_TIME__ : Date.now();
+const INITIAL_BUILD_MS = typeof __BUILD_TIME__ === 'number' ? __BUILD_TIME__ : Date.now();
 export const KERNEL_VERSION = typeof __KERNEL_VERSION__ === 'string' && __KERNEL_VERSION__.length > 0
   ? __KERNEL_VERSION__.replace(/\.(tgz|tar\.gz)$/i, '')
   : 'Kernos';
@@ -22,13 +22,40 @@ function formatRelative(ms: number): string {
 }
 
 export const BuildStamp: React.FC = () => {
+  const [buildMs, setBuildMs] = useState(INITIAL_BUILD_MS);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
-    const intervalMs = now - BUILD_MS < 60_000 ? 1000 : 15_000;
+    if (!import.meta.hot) return;
+    let cancelled = false;
+    void fetch('/__kerno_build_time', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { buildMs?: number } | null) => {
+        if (!cancelled && typeof data?.buildMs === 'number') {
+          setBuildMs(data.buildMs);
+          setNow(Date.now());
+        }
+      })
+      .catch(() => {});
+
+    const onBuildTime = (ts: unknown) => {
+      const next = typeof ts === 'number' ? ts : Date.now();
+      setBuildMs(next);
+      setNow(Date.now());
+    };
+    import.meta.hot.on('kerno:build-time', onBuildTime);
+    import.meta.hot.on('vite:afterUpdate', () => onBuildTime(Date.now()));
+    return () => {
+      cancelled = true;
+      import.meta.hot?.off('kerno:build-time', onBuildTime);
+    };
+  }, []);
+
+  useEffect(() => {
+    const intervalMs = now - buildMs < 60_000 ? 1000 : 15_000;
     const id = window.setInterval(() => setNow(Date.now()), intervalMs);
     return () => window.clearInterval(id);
-  }, [now - BUILD_MS < 60_000]);
+  }, [now - buildMs < 60_000]);
 
   return (
     <div
@@ -46,7 +73,7 @@ export const BuildStamp: React.FC = () => {
         fontFamily: 'system-ui, -apple-system, sans-serif',
       }}
     >
-      {KERNEL_VERSION} · {formatRelative(now - BUILD_MS)}
+      {KERNEL_VERSION} · {formatRelative(now - buildMs)}
     </div>
   );
 };

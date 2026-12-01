@@ -79,6 +79,10 @@ interface CutUniforms {
   uCutTexel: { value: number };
   uCutBounds: { value: THREE.Vector4 };
   uCutMask: { value: THREE.Texture };
+  uSphereCutMode: { value: number };
+  uSphereCutCenter: { value: THREE.Vector3 };
+  uSphereCutRadius: { value: number };
+  uSphereRimColor: { value: THREE.Color };
 }
 
 let fallback: THREE.DataTexture | null = null;
@@ -105,12 +109,39 @@ const uniforms: CutUniforms = {
   uCutTexel: { value: 1 / 512 },
   uCutBounds: { value: new THREE.Vector4(0, 0, 1, 1) },
   uCutMask: { value: fallbackTexture() },
+  uSphereCutMode: { value: 0 },
+  uSphereCutCenter: { value: new THREE.Vector3() },
+  uSphereCutRadius: { value: 0 },
+  uSphereRimColor: { value: new THREE.Color('#2b2c30') },
 };
 
 let maskTexture: THREE.CanvasTexture | null = null;
 
 export function clearCutMask() {
   uniforms.uCutActive.value = 0;
+}
+
+export function clearSphereCutMask() {
+  uniforms.uSphereCutMode.value = 0;
+  uniforms.uSphereCutRadius.value = 0;
+}
+
+export function showSphereCutMask(
+  center: [number, number, number],
+  radius: number,
+  mode: 'cut' | 'intersect',
+  rimColorHex?: string,
+) {
+  if (!(radius > 0)) {
+    clearSphereCutMask();
+    return;
+  }
+  uniforms.uSphereCutCenter.value.set(center[0], center[1], center[2]);
+  uniforms.uSphereCutRadius.value = radius;
+  uniforms.uSphereCutMode.value = mode === 'cut' ? 1 : 2;
+  if (rimColorHex) {
+    uniforms.uSphereRimColor.value.set(rimColorHex);
+  }
 }
 
 export function showCutMask(input: {
@@ -176,6 +207,53 @@ export function showFaceCutMask(input: {
   showCutMask({ ...input, polygons });
 }
 
+export function injectSphereCutLineMask(shader: {
+  uniforms: Record<string, { value: unknown }>;
+  vertexShader: string;
+  fragmentShader: string;
+}) {
+  if (!shader.fragmentShader.includes('#include <clipping_planes_fragment>')) return;
+  shader.uniforms.uSphereCutMode = uniforms.uSphereCutMode;
+  shader.uniforms.uSphereCutCenter = uniforms.uSphereCutCenter;
+  shader.uniforms.uSphereCutRadius = uniforms.uSphereCutRadius;
+
+  if (shader.vertexShader.includes('attribute vec3 instanceStart;')) {
+    shader.vertexShader =
+      `varying vec3 vSphereCutLinePos;\n` +
+      shader.vertexShader.replace(
+        'gl_Position = clip;',
+        `vSphereCutLinePos = (modelMatrix * vec4(position.y < 0.5 ? instanceStart : instanceEnd, 1.0)).xyz;\n\tgl_Position = clip;`,
+      );
+  } else if (shader.vertexShader.includes('#include <project_vertex>')) {
+    shader.vertexShader =
+      `varying vec3 vSphereCutLinePos;\n` +
+      shader.vertexShader.replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>\nvSphereCutLinePos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
+      );
+  } else {
+    return;
+  }
+
+  shader.fragmentShader =
+    `uniform float uSphereCutMode;\n` +
+    `uniform vec3 uSphereCutCenter;\n` +
+    `uniform float uSphereCutRadius;\n` +
+    `varying vec3 vSphereCutLinePos;\n` +
+    shader.fragmentShader.replace(
+      '#include <clipping_planes_fragment>',
+      `#include <clipping_planes_fragment>
+      if (uSphereCutMode > 0.5 && uSphereCutRadius > 0.0) {
+        float sCutLineDist = distance(vSphereCutLinePos, uSphereCutCenter);
+        if (uSphereCutMode < 1.5) {
+          if (sCutLineDist < uSphereCutRadius) discard;
+        } else {
+          if (sCutLineDist > uSphereCutRadius) discard;
+        }
+      }`,
+    );
+}
+
 export function injectCutMask(shader: { uniforms: Record<string, { value: unknown }>; vertexShader: string; fragmentShader: string }) {
   if (!shader.vertexShader.includes('#include <worldpos_vertex>')) return;
   if (!shader.fragmentShader.includes('#include <clipping_planes_fragment>')) return;
@@ -199,11 +277,23 @@ export function injectCutMask(shader: { uniforms: Record<string, { value: unknow
     `uniform float uCutTexel;\n` +
     `uniform vec4 uCutBounds;\n` +
     `uniform sampler2D uCutMask;\n` +
+    `uniform float uSphereCutMode;\n` +
+    `uniform vec3 uSphereCutCenter;\n` +
+    `uniform float uSphereCutRadius;\n` +
+    `uniform vec3 uSphereRimColor;\n` +
     `varying vec3 vCutWorldPos;\n` +
     `varying vec3 vCutWorldNormal;\n` +
     shader.fragmentShader.replace(
       '#include <clipping_planes_fragment>',
       `#include <clipping_planes_fragment>
+      if (uSphereCutMode > 0.5 && uSphereCutRadius > 0.0) {
+        float sCutDist = distance(vCutWorldPos, uSphereCutCenter);
+        if (uSphereCutMode < 1.5) {
+          if (sCutDist < uSphereCutRadius) discard;
+        } else {
+          if (sCutDist > uSphereCutRadius) discard;
+        }
+      }
       if (uCutActive > 0.5 && uCutDist > 0.0) {
         vec3 dCut = vCutWorldPos - uCutOrigin;
         float tCut = dot(dCut, uCutDir);
@@ -231,6 +321,19 @@ export function injectCutMask(shader: { uniforms: Record<string, { value: unknow
           }
         }
       }`,
+    )
+    .replace(
+      '#include <dithering_fragment>',
+      `if (uSphereCutMode > 0.5 && uSphereCutRadius > 0.0) {
+        float sRimDist = distance(vCutWorldPos, uSphereCutCenter);
+        float sRimDelta = abs(sRimDist - uSphereCutRadius);
+        float sRimWidth = max(fwidth(sRimDist) * 1.6, 0.02);
+        if (sRimDelta < sRimWidth) {
+          float rimMix = 1.0 - smoothstep(sRimWidth * 0.45, sRimWidth, sRimDelta);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, uSphereRimColor, rimMix * 0.9);
+        }
+      }
+      #include <dithering_fragment>`,
     );
 }
 

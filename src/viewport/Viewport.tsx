@@ -203,7 +203,7 @@ import { syncHoleCutPreview } from './holeCutPreview';
 import { syncHoleSizeGrabber } from './holeSizeGrabber';
 import { syncSpherePreview } from './spherePreview';
 import { nextPreviewHold } from './previewHold';
-import { injectCutMask, opposingGaps } from './cutMask';
+import { clearSphereCutMask, injectCutMask, injectSphereCutLineMask, opposingGaps, showSphereCutMask } from './cutMask';
 import { buildFilletPreview, clearFilletMask, clipPolylineAgainstConvex, filletMeshSafeRadius, injectFilletMask, showFilletMask, type FilletConvexSegment } from './filletMesh';
 import { usePerfLogStore } from '../session/perfLogStore';
 import { buildChamferPreview, type ChamferSwapBadgeAnchor } from './chamferMesh';
@@ -1662,7 +1662,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       useSettingsStore.getState().projection === 'perspective' ? perspCam : orthoCam;
 
     // Renderer with multi-pass HUD support
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, stencil: true });
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = true;
@@ -5504,6 +5504,10 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           polygonOffset: true,
           ...MODEL_EDGE_DEPTH_BIAS,
         });
+        mat.customProgramCacheKey = () => 'gcad-edge-sphere-cut';
+        mat.onBeforeCompile = (shader) => {
+          injectSphereCutLineMask(shader);
+        };
         const line = new Line2(geo, mat);
         guardModelRaycast(line);
         line.userData = { bodyId: solid.bodyId, edgeName: edge.edgeName, points: edge.points };
@@ -8126,12 +8130,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     const arrowGroup = sphereArrowGroupRef.current;
 
     if (!sphereActive || !spherePlane) {
+      clearSphereCutMask();
       syncSpherePreview(previewGroup, null);
       sphereArrowsRef.current = syncMultiArrows(arrowGroup, []);
       return;
     }
 
     if (sphereStep === 'pick-center') {
+      clearSphereCutMask();
       syncSpherePreview(
         previewGroup,
         sphereHoverCenter
@@ -8150,7 +8156,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     if (sphereStep === 'size' && sphereCenter) {
       const diameterMm = parseSphereDiameterMm(sphereDiameter) ?? 0;
       const radius = diameterMm > 0 ? diameterMm / 2 : 0;
-      const hasKernelPreview = !!(previewSolids && previewSolids.length > 0 && !previewError);
+      const useGpuMask =
+        radius > 0 && (sphereOperation === 'cut' || sphereOperation === 'intersect');
+      if (useGpuMask) {
+        showSphereCutMask(sphereCenter, radius, sphereOperation, themeColor('solid-edge') || '#d0cbc2');
+      } else {
+        clearSphereCutMask();
+      }
       syncSpherePreview(
         previewGroup,
         radius > 0
@@ -8160,7 +8172,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               center: sphereCenter,
               radius,
               operation: sphereOperation,
-              hasKernelPreview,
+              hasKernelPreview: useGpuMask,
+              solidMeshes:
+                sphereOperation === 'cut'
+                  ? Array.from(solidFaceMeshMapRef.current.values())
+                  : undefined,
             }
           : null,
       );
@@ -8184,11 +8200,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         );
       }
       return () => {
+        clearSphereCutMask();
         syncSpherePreview(previewGroup, null);
         sphereArrowsRef.current = syncMultiArrows(arrowGroup, []);
       };
     }
 
+    clearSphereCutMask();
     syncSpherePreview(previewGroup, null);
     sphereArrowsRef.current = syncMultiArrows(arrowGroup, []);
   }, [
@@ -8199,8 +8217,6 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     sphereHoverCenter,
     sphereDiameter,
     sphereOperation,
-    previewSolids,
-    previewError,
     cameraController,
     themeMode,
     themeOverrides,
