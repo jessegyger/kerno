@@ -178,4 +178,73 @@ describe('Topological Naming & Resolver', () => {
     expect(res.status).toBe('ok');
     expect(res.entities[0].name).toBe(name);
   });
+
+  it('resolves legacy numeric corner side refs to curve-ID sides even when circle becomes bspline or shifts', () => {
+    const table = createEmptyNameTable();
+    table.faces.set('feat_ext/xy.cap.end', {
+      name: 'feat_ext/xy.cap.end',
+      signature: { entity: 'face', geomType: 'plane', frame: [0, 0, 2.72], centroid: [0, 0, 2.72], size: 4000, bbox: [-45, -27, 2.72, 45, 27, 2.72], neighborNames: [] },
+    });
+    const addEdge = (name: string, geomType: GeomSignature['geomType'], centroid: [number, number, number], size: number) => {
+      table.edges.set(name, {
+        name,
+        signature: {
+          entity: 'edge',
+          geomType,
+          frame: centroid,
+          centroid,
+          size,
+          bbox: [centroid[0] - 2, centroid[1] - 2, centroid[2], centroid[0] + 2, centroid[1] + 2, centroid[2]],
+          neighborNames: ['feat_ext/xy.cap.end'],
+        },
+      });
+    };
+    addEdge('E{feat_ext/xy.cap.end | feat_ext/xy.side.arc_br}', 'bspline', [39.07, -23.77, 2.72], 15.71);
+    addEdge('E{feat_ext/xy.cap.end | feat_ext/xy.side.arc_bl}', 'bspline', [-39.07, -23.77, 2.72], 15.71);
+    addEdge('E{feat_ext/xy.cap.end | feat_ext/xy.side.arc_tr}', 'bspline', [39.07, 23.77, 2.72], 15.71);
+    addEdge('E{feat_ext/xy.cap.end | feat_ext/xy.side.arc_tl}', 'bspline', [-39.07, 23.77, 2.72], 15.71);
+    // An unrelated much larger hole chamfer edge on the same cap must not steal or block the corner match
+    addEdge('E{feat_ext/xy.cap.end | feat_ch1/blend.2(round)}', 'circle', [36.38, -10.45, 2.72], 84.04);
+
+    const storedCorner: GeomSignature = {
+      entity: 'edge',
+      geomType: 'circle',
+      frame: [39.66, -24.36, 2.72],
+      centroid: [39.66, -24.36, 2.72],
+      size: 12.57,
+      bbox: [34, -26.7, 2.72, 42, -18.7, 2.72],
+      neighborNames: ['feat_ext/xy.cap.end', 'feat_ext/xy.side.3'],
+    };
+
+    const res = resolveTopoRef('E{feat_ext/xy.cap.end | feat_ext/xy.side.3}', storedCorner, 'best', table);
+    expect(res.status).toBe('warning');
+    expect(res.entities[0].name).toBe('E{feat_ext/xy.cap.end | feat_ext/xy.side.arc_br}');
+  });
+
+  it('does not silently rebind a deleted stable curve-ID edge to a different curve on the same cap', () => {
+    const table = createEmptyNameTable();
+    table.edges.set('E{feat_ext/xy.cap.end | feat_ext/xy.side.cir_other}', {
+      name: 'E{feat_ext/xy.cap.end | feat_ext/xy.side.cir_other}',
+      signature: {
+        entity: 'edge',
+        geomType: 'circle',
+        frame: [30, 20, 2.72],
+        centroid: [30, 20, 2.72],
+        size: 31.4,
+        bbox: [25, 15, 2.72, 35, 25, 2.72],
+        neighborNames: ['feat_ext/xy.cap.end', 'feat_ext/xy.side.cir_other'],
+      },
+    });
+    const deletedHole: GeomSignature = {
+      entity: 'edge',
+      geomType: 'circle',
+      frame: [-30, -20, 2.72],
+      centroid: [-30, -20, 2.72],
+      size: 31.4,
+      bbox: [-35, -25, 2.72, -25, -15, 2.72],
+      neighborNames: ['feat_ext/xy.cap.end', 'feat_ext/xy.side.cir_deleted'],
+    };
+    const res = resolveTopoRef('E{feat_ext/xy.cap.end | feat_ext/xy.side.cir_deleted}', deletedHole, 'best', table);
+    expect(res.status).toBe('error');
+  });
 });

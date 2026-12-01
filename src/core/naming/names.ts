@@ -79,6 +79,21 @@ export interface ResolutionResult {
   repairedByFallback?: boolean;
 }
 
+const CURVED_EDGE_TYPES = new Set(['circle', 'ellipse', 'bspline']);
+const CURVED_FACE_TYPES = new Set(['cylinder', 'cone', 'sphere', 'torus', 'nurbs']);
+
+/**
+ * In NURBS B-Rep kernels (SMLib), a circular/elliptical arc edge can change representation
+ * between 'circle' and 'bspline' across parameter edits or booleans, and analytic curved faces
+ * can convert to 'nurbs'. Straight lines and planes remain strictly distinct from curved geometry.
+ */
+function compatibleGeomType(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (CURVED_EDGE_TYPES.has(a) && CURVED_EDGE_TYPES.has(b)) return true;
+  if (CURVED_FACE_TYPES.has(a) && CURVED_FACE_TYPES.has(b)) return true;
+  return false;
+}
+
 /**
  * Score geometric signature match between reference signature and candidate signature.
  * Returns score between 0.0 and 1.0.
@@ -88,7 +103,7 @@ export function scoreSignatureMatch(
   candidate: GeomSignature,
   table?: NameTable,
 ): number {
-  if (ref.geomType !== candidate.geomType) return 0.0;
+  if (!compatibleGeomType(ref.geomType, candidate.geomType)) return 0.0;
   if (ref.entity !== candidate.entity) return 0.0;
 
   let score = 0.40; // Base score for matching entity & geometry type
@@ -101,9 +116,13 @@ export function scoreSignatureMatch(
 
   // SMLib circle edge centroids sit on the circle seam (cx - r, cy, z), so changing radius r
   // shifts the seam centroid by |Δr| even when the circle center has not moved.
+  // Only apply when sizes are comparable so a much larger unrelated hole cannot pull its score up.
   if (ref.geomType === 'circle' && candidate.geomType === 'circle' && ref.size > 0 && candidate.size > 0) {
-    const deltaRadius = Math.abs(candidate.size - ref.size) / (2 * Math.PI);
-    dist = Math.max(0, dist - deltaRadius);
+    const sizeRatio = Math.min(ref.size, candidate.size) / Math.max(ref.size, candidate.size);
+    if (sizeRatio >= 0.5) {
+      const deltaRadius = Math.abs(candidate.size - ref.size) / (2 * Math.PI);
+      dist = Math.max(0, dist - deltaRadius);
+    }
   }
 
   const distScore = 1 / (1 + (dist / 6.0) ** 2);
@@ -146,16 +165,28 @@ function centroidDistance(a: [number, number, number], b: [number, number, numbe
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 }
 
-function normalizeFaceRoleName(faceName: string): string {
+function normalizeFaceRoleName(faceName: string, collapseCurveIdSide = false): string {
   // Strip trailing numeric sub-face indices like `/face.rev.3` -> `/face.rev` or `.2` on side/blend roles
-  return faceName.trim().replace(/\.\d+(?=$|\()/, '');
+  let normalized = faceName.trim().replace(/\.\d+(?=$|\()/, '');
+  if (collapseCurveIdSide) {
+    // Legacy files stored numeric side roles (`/xy.side.3` or `/xy.side.negX.3`) before
+    // sketch curve-ID side naming (`/xy.side.arc_...`, `/xy.side.cir_...`).
+    normalized = normalized
+      .replace(/\.side\.(?:arc_|cir_|spl_|ell_|ln_)[^/()]+(?=$|\()/, '.side')
+      .replace(/\.side\.(?:pos|neg)[XYZ](?=$|\()/, '.side');
+  }
+  return normalized;
 }
 
-function normalizedEdgeFacePair(edgeName: string): string | null {
+function hasLegacyIndexedSideRole(edgeName: string): boolean {
+  return /\.side\.(?:\d+|(?:pos|neg)[XYZ]\.\d+)(?=[}|~(]|$)/.test(edgeName);
+}
+
+function normalizedEdgeFacePair(edgeName: string, collapseCurveIdSide = false): string | null {
   const m = edgeName.match(/^E\{([^|}]+)\|([^}]+)\}/);
   if (!m) return null;
-  const a = normalizeFaceRoleName(m[1]);
-  const b = normalizeFaceRoleName(m[2].split('~')[0]);
+  const a = normalizeFaceRoleName(m[1], collapseCurveIdSide);
+  const b = normalizeFaceRoleName(m[2].split('~')[0], collapseCurveIdSide);
   if (!a || !b) return null;
   return a <= b ? `${a}|${b}` : `${b}|${a}`;
 }
@@ -168,7 +199,7 @@ function signatureIsPlaced(signature: GeomSignature): boolean {
 
 function samePlace(reference: GeomSignature, candidate: GeomSignature): boolean {
   if (!signatureIsPlaced(reference)) return true;
-  if (reference.entity !== candidate.entity || reference.geomType !== candidate.geomType) return false;
+  if (reference.entity !== candidate.entity || !compatibleGeomType(reference.geomType, candidate.geomType)) return false;
   return centroidDistance(reference.centroid, candidate.centroid) <= SAME_PLACE_MM;
 }
 
@@ -186,7 +217,7 @@ function entityAtSignature(
   let secondDistance = Infinity;
   for (const entity of collection.values()) {
     if (entity.signature.entity !== targetSignature.entity) continue;
-    if (entity.signature.geomType !== targetSignature.geomType) continue;
+    if (!compatibleGeomType(entity.signature.geomType, targetSignature.geomType)) continue;
     const distance = centroidDistance(targetSignature.centroid, entity.signature.centroid);
     if (distance < nearestDistance) {
       secondDistance = nearestDistance;
@@ -364,15 +395,17 @@ export function resolveTopoRef(
   }
 
   // 4b. For edges E{faceA | faceB}, when an upstream feature edit (e.g. changing Revolve angle)
-  // re-indexes one of the adjacent faces (face.rev.3 -> face.rev.1) and moves the edge beyond
-  // the strict 1mm centroid check, match the edge sharing the same normalized feature-role pair.
+  // re-indexes one of the adjacent faces (face.rev.3 -> face.rev.1) or a legacy file saved numeric
+  // side indices (xy.side.3 -> xy.side.arc_...) and moves the edge beyond the strict 1mm centroid
+  // check, match the edge sharing the same normalized feature-role pair.
   if (targetSignature.entity === 'edge') {
-    const targetPair = normalizedEdgeFacePair(targetName);
+    const legacySide = hasLegacyIndexedSideRole(targetName);
+    const targetPair = normalizedEdgeFacePair(targetName, legacySide);
     if (targetPair) {
       const roleMatches: NamedEntity[] = [];
       for (const entity of collection.values()) {
-        if (entity.signature.geomType !== targetSignature.geomType) continue;
-        const candPair = normalizedEdgeFacePair(entity.name);
+        if (!compatibleGeomType(entity.signature.geomType, targetSignature.geomType)) continue;
+        const candPair = normalizedEdgeFacePair(entity.name, legacySide);
         if (candPair && candPair === targetPair) {
           roleMatches.push(entity);
         }
