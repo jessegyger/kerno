@@ -17,6 +17,7 @@ import {
   ChevronDown,
   ChevronRight,
   Cloud,
+  Copy,
   Crosshair,
   Database,
   Download,
@@ -335,7 +336,21 @@ export function FusionLibraryPage() {
   const selectionAnchorKeyRef = useRef<string | null>(null);
 
   const [showConnPanel, setShowConnPanel] = useState(false);
+  const [copiedFolderPath, setCopiedFolderPath] = useState(false);
   const [savingShot, setSavingShot] = useState(false);
+  const isWindowsHost =
+    typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent || '');
+  const localLibraryFolderPath =
+    library.libraryDir || (isWindowsHost ? '%LOCALAPPDATA%\\gcad-fusion-library' : '~/gcad-fusion-library');
+  const copyLibraryFolderPath = () => {
+    try {
+      void navigator.clipboard?.writeText(localLibraryFolderPath);
+      setCopiedFolderPath(true);
+      window.setTimeout(() => setCopiedFolderPath(false), 1800);
+    } catch {
+      // Ignore clipboard failure.
+    }
+  };
   const [maximized, setMaximized] = useState(false);
   const [winRect, setWinRect] = useState<WindowRect>(() => defaultWindowRect());
   const [browserView, setBrowserView] = useState<'list' | 'grid'>(() => {
@@ -1586,21 +1601,19 @@ export function FusionLibraryPage() {
                       Export All…
                     </button>
 
-                    {connected && (
-                      <button
-                        type="button"
-                        style={{ ...btnStyle(false), padding: '4px 9px', fontSize: 11.5 }}
-                        onClick={() => void openLibraryFolder()}
-                        title={
-                          library.libraryDir
-                            ? `Open folder in file manager: ${library.libraryDir}`
-                            : 'Open local Fusion library folder in Explorer / Finder'
-                        }
-                      >
-                        <ExternalLink size={13} />
-                        Open Folder
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      style={{ ...btnStyle(false), padding: '4px 9px', fontSize: 11.5 }}
+                      onClick={() => void openLibraryFolder()}
+                      title={
+                        connected
+                          ? `Open local library folder in Explorer / Finder (${localLibraryFolderPath})`
+                          : `Copy & show local library folder path (${localLibraryFolderPath}) — connect Fusion Bridge to open it automatically`
+                      }
+                    >
+                      <ExternalLink size={13} />
+                      Open Folder
+                    </button>
 
                     <button
                       type="button"
@@ -1797,9 +1810,27 @@ export function FusionLibraryPage() {
               <ExternalLink size={12} />
               Open Folder
             </button>
-            <span style={{ color: cssVar('text-muted'), fontSize: 11.5 }}>
-              Folder: {library.libraryDir || '%LOCALAPPDATA%\\gcad-fusion-library (Win) · ~/gcad-fusion-library (Mac/Linux)'}
-            </span>
+            <button
+              type="button"
+              style={btnStyle(false)}
+              onClick={copyLibraryFolderPath}
+              title={`Copy folder path: ${localLibraryFolderPath}`}
+            >
+              {copiedFolderPath ? <Check size={12} /> : <Copy size={12} />}
+              {copiedFolderPath ? 'Copied Path' : 'Copy Path'}
+            </button>
+            <code
+              style={{
+                color: cssVar('text-muted'),
+                fontSize: 11,
+                background: cssVar('bg-elevated'),
+                padding: '2px 6px',
+                borderRadius: 4,
+                border: `1px solid ${cssVar('border-muted')}`,
+              }}
+            >
+              {localLibraryFolderPath}
+            </code>
             {bridgeBuild && (
               <span style={{ color: cssVar('text-muted') }}>Build: {bridgeBuild}</span>
             )}
@@ -2637,38 +2668,28 @@ export function FusionLibraryPage() {
                         Retry Cloud
                       </button>
                     </>
-                  ) : cloudAvailable && !cloudUser && allKeys.length === 0 ? (
-                    <>
-                      <div>Sign in to view your synced Fusion designs from Cloud, or load a local folder on desktop.</div>
-                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
-                        <button
-                          type="button"
-                          style={btnStyle(true)}
-                          onClick={() => openAuthModal()}
-                        >
-                          <Cloud size={13} />
-                          Sign In
-                        </button>
-                        <button
-                          type="button"
-                          style={btnStyle(false)}
-                          onClick={() => folderInputRef.current?.click()}
-                        >
-                          <FolderOpen size={13} />
-                          Load Local Folder…
-                        </button>
-                      </div>
-                    </>
                   ) : allKeys.length === 0 ? (
                     <>
                       <div>
-                        {!cloudAvailable
-                          ? 'No Fusion designs loaded yet. Scan with Fusion 360 open, or load a local folder.'
-                          : cloudUser && !isProCloud
-                            ? 'Cloud Fusion Library requires Pro, or scan from Fusion 360 / load a local folder on desktop.'
-                            : 'No Fusion designs loaded yet. Upload designs from your desktop library to Pro Cloud, scan with Fusion 360 open, or load a local folder.'}
+                        {cloudAvailable && !cloudUser
+                          ? 'Sign in to view your synced Fusion designs from Cloud, or load a local folder on desktop.'
+                          : !cloudAvailable
+                            ? 'No Fusion designs loaded yet. Scan with Fusion 360 open, or load a local folder.'
+                            : cloudUser && !isProCloud
+                              ? 'Cloud Fusion Library requires Pro, or scan from Fusion 360 / load a local folder on desktop.'
+                              : 'No Fusion designs loaded yet. Upload designs from your desktop library to Pro Cloud, scan with Fusion 360 open, or load a local folder.'}
                       </div>
-                      {!cloudAvailable && (
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+                        {cloudAvailable && !cloudUser && (
+                          <button
+                            type="button"
+                            style={btnStyle(true)}
+                            onClick={() => openAuthModal()}
+                          >
+                            <Cloud size={13} />
+                            Sign In
+                          </button>
+                        )}
                         <button
                           type="button"
                           style={btnStyle(false)}
@@ -2677,7 +2698,69 @@ export function FusionLibraryPage() {
                           <FolderOpen size={13} />
                           Load Local Folder…
                         </button>
-                      )}
+                        <button
+                          type="button"
+                          style={btnStyle(false)}
+                          onClick={() => void openLibraryFolder()}
+                          title={
+                            connected
+                              ? `Open ${localLibraryFolderPath} in File Explorer / Finder`
+                              : `Copy ${localLibraryFolderPath} to clipboard (connect Fusion Bridge to open automatically)`
+                          }
+                        >
+                          <ExternalLink size={13} />
+                          Open Folder
+                        </button>
+                      </div>
+                      <div
+                        style={{
+                          marginTop: 6,
+                          padding: '10px 12px',
+                          borderRadius: 8,
+                          border: `1px solid ${cssVar('border-muted')}`,
+                          background: cssVar('bg-elevated'),
+                          fontSize: 11.5,
+                          lineHeight: 1.5,
+                          maxWidth: 380,
+                          textAlign: 'left',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 6,
+                        }}
+                      >
+                        <div style={{ fontWeight: 600, color: cssVar('text') }}>
+                          Where is the Fusion Library folder?
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <code
+                            style={{
+                              fontSize: 11,
+                              color: cssVar('text'),
+                              background: cssVar('input-bg'),
+                              padding: '2px 6px',
+                              borderRadius: 4,
+                              border: `1px solid ${cssVar('border')}`,
+                              wordBreak: 'break-all',
+                            }}
+                          >
+                            {localLibraryFolderPath}
+                          </code>
+                          <button
+                            type="button"
+                            style={{ ...btnStyle(false), padding: '2px 7px', fontSize: 11 }}
+                            onClick={copyLibraryFolderPath}
+                          >
+                            {copiedFolderPath ? <Check size={11} /> : <Copy size={11} />}
+                            {copiedFolderPath ? 'Copied' : 'Copy'}
+                          </button>
+                        </div>
+                        <div style={{ color: cssVar('text-muted') }}>
+                          Fusion Bridge saves exported designs there automatically. Moving designs from{' '}
+                          <strong style={{ color: cssVar('text') }}>mycad.space</strong> to local Kerno? Click{' '}
+                          <strong style={{ color: cssVar('text') }}>Export All…</strong> in the top bar there to save a folder, then click{' '}
+                          <strong style={{ color: cssVar('text') }}>Load Local Folder…</strong> here.
+                        </div>
+                      </div>
                     </>
                   ) : (
                     <>

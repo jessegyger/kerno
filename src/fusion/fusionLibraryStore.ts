@@ -2511,9 +2511,23 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
           });
           return;
         }
-        const knownDir = get().library.libraryDir || '%LOCALAPPDATA%\\gcad-fusion-library (Windows) or ~/gcad-fusion-library (macOS/Linux)';
+        const isWindows =
+          typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent || '');
+        const defaultDir = isWindows ? '%LOCALAPPDATA%\\gcad-fusion-library' : '~/gcad-fusion-library';
+        const knownDir = get().library.libraryDir || defaultDir;
+        let copied = false;
+        try {
+          if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(knownDir);
+            copied = true;
+          }
+        } catch {
+          // Clipboard may be unavailable without user gesture / insecure context.
+        }
         set({
-          statusMessage: `Bridge offline — your Fusion Library folder is at: ${knownDir}. Connect Fusion Bridge to open it automatically, or use Export All… to save your browser/cloud library to any folder.`,
+          statusMessage: copied
+            ? `Copied folder path (${knownDir}) — paste into File Explorer / Finder, or connect Fusion Bridge to open it automatically.`
+            : `Local Fusion Library folder: ${knownDir} (connect Fusion Bridge to open it automatically).`,
         });
       } catch (err) {
         set({ errorMessage: err instanceof Error ? err.message : String(err) });

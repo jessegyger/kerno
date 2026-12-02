@@ -13,7 +13,7 @@ export const FUSION_BRIDGE_STEPS = [
   'Replace FusionGcadBridge.py with the script below, and FusionGcadBridge.manifest with the manifest below.',
   'Leave both files in the folder Fusion just created: %APPDATA%\\Autodesk\\Autodesk Fusion 360\\API\\AddIns\\FusionGcadBridge on Windows, or ~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/AddIns/FusionGcadBridge on Mac.',
   'Restart Fusion. On the Add-Ins tab, select GCAD Bridge and click Run. Leave Run on Startup ticked.',
-  'In Kerno, open File → Fusion Import… and press Connect. Fusion\'s Text Commands panel prints that GCAD Bridge is serving on 127.0.0.1. Paste the token from token.txt (in that same folder) when connecting locally.',
+  'In Kerno, open File → Fusion Import… (or My Fusion Library) and press Connect. Fusion\'s Text Commands panel prints that GCAD Bridge is serving on 127.0.0.1. Localhost, LAN, and mycad.space connect automatically with no token needed (token.txt is only required for third-party web origins).',
 ] as const;
 
 const FILES: { name: string; where: string; text: string }[] = [
