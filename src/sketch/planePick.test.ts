@@ -12,7 +12,7 @@ import { createOriginPlanes } from '../viewport/planes';
 import { useSelectionStore } from '../session/selection';
 import { assetPlaceGesture } from './assetPlaceGesture';
 import { useAssetPlaceStore } from './assetPlaceSession';
-import { sketchPointerDown, sketchPointerMove } from './drawGesture';
+import { inferOriginPlaneForView, sketchPointerDown, sketchPointerMove } from './drawGesture';
 import type { ToolGestureHost, ToolPointer } from './gesture';
 import { sketchPlaneBeatsFace, sketchPlaneUnderRay } from './planePick';
 import { useSketchStore } from './store';
@@ -307,3 +307,86 @@ describe('closed sketch plane in the first plane pick', () => {
     expect(useAssetPlaceStore.getState().placement).toBeNull();
   });
 });
+
+describe('Fusion-style pick-plane grid preview and straight-on click', () => {
+  beforeEach(() => {
+    useConstructionPlaneStore.getState().close();
+    useSketchStore.getState().cancel();
+    useSelectionStore.getState().clear();
+    useDocumentStore.getState().reset(createNewDocument());
+  });
+
+  function cameraLookingFrom(pos: [number, number, number], up: [number, number, number] = [0, 0, 1]) {
+    const cam = new THREE.PerspectiveCamera(40, 1, 0.1, 2000);
+    cam.up.set(...up);
+    cam.position.set(...pos);
+    cam.lookAt(0, 0, 0);
+    cam.updateMatrixWorld(true);
+    return cam;
+  }
+
+  it('infers straight-on origin planes for axis-aligned views and angled planes for 3D views', () => {
+    expect(inferOriginPlaneForView(cameraLookingFrom([0, 0, 100], [0, 1, 0]))).toEqual({ plane: 'xy', straightOn: true });
+    expect(inferOriginPlaneForView(cameraLookingFrom([0, 0, -100], [0, 1, 0]))).toEqual({ plane: 'xy', straightOn: true });
+    expect(inferOriginPlaneForView(cameraLookingFrom([0, -100, 0]))).toEqual({ plane: 'xz', straightOn: true });
+    expect(inferOriginPlaneForView(cameraLookingFrom([0, 100, 0]))).toEqual({ plane: 'xz', straightOn: true });
+    expect(inferOriginPlaneForView(cameraLookingFrom([100, 0, 0]))).toEqual({ plane: 'yz', straightOn: true });
+    expect(inferOriginPlaneForView(cameraLookingFrom([-100, 0, 0]))).toEqual({ plane: 'yz', straightOn: true });
+
+    const isoCam = cameraLookingFrom([100, -100, 100]);
+    const belowOriginRay = ray([100, -100, 100], [-0.95, 0.95, -1.3]);
+    const belowRes = inferOriginPlaneForView(isoCam, belowOriginRay);
+    expect(belowRes.straightOn).toBe(false);
+    expect(belowRes.plane).toBe('xy');
+
+    const upperLeftRay = ray([100, -100, 100], [-0.95, 1.35, -0.75]);
+    const upperLeftRes = inferOriginPlaneForView(isoCam, upperLeftRay);
+    expect(upperLeftRes.straightOn).toBe(false);
+    expect(upperLeftRes.plane).toBe('xz');
+  });
+
+  it('previews the sketch grid on origin planes, planar solid faces, and empty space', () => {
+    useSketchStore.setState({ mode: 'pick-plane', showOrigin: true, plane: null, placement: null, tool: 'line' });
+    const origin = createOriginPlanes();
+    origin.visible = true;
+    origin.updateMatrixWorld(true);
+
+    const lastGrid: { current: { plane: string; placement?: { origin: number[] } | null } | null } = { current: null };
+    const previewPlaneGrid: ToolGestureHost['previewPlaneGrid'] = (target) => {
+      lastGrid.current = target;
+    };
+
+    // Hovering an origin plane previews that origin plane's grid.
+    sketchPointerMove(pointer, host(ray([0.5, 40, 0.5], [0, -1, 0]), { originGroup: origin, previewPlaneGrid }));
+    expect(lastGrid.current).toEqual({ plane: 'xz', placement: null });
+
+    // Hovering a planar solid face previews the grid on that face.
+    sketchPointerMove(
+      pointer,
+      host(ray([15, 20, 80], [0, 0, -1]), { originGroup: origin, solidGroup: faceMesh(20), previewPlaneGrid }),
+    );
+    expect(lastGrid.current?.placement?.origin[2]).toBeCloseTo(20, 4);
+
+    // Hovering empty space while looking straight at Front (xz) previews xz.
+    const frontCam = cameraLookingFrom([0, -100, 0]);
+    sketchPointerMove(
+      pointer,
+      host(ray([80, -100, 80], [0, 1, 0]), { camera: frontCam, originGroup: origin, previewPlaneGrid }),
+    );
+    expect(lastGrid.current).toEqual({ plane: 'xz', placement: null });
+  });
+
+  it('starts a sketch on empty-space click when looking straight on, but not in a 3D angled view', () => {
+    useSketchStore.setState({ mode: 'pick-plane', showOrigin: true, plane: null, placement: null, tool: 'line' });
+    const isoCam = cameraLookingFrom([100, -100, 100]);
+    sketchPointerDown(pointer, host(ray([100, -100, 100], [-0.5, 0.5, -1]), { camera: isoCam }));
+    expect(useSketchStore.getState().mode).toBe('pick-plane');
+
+    const frontCam = cameraLookingFrom([0, -100, 0]);
+    sketchPointerDown(pointer, host(ray([80, -100, 80], [0, 1, 0]), { camera: frontCam }));
+    expect(useSketchStore.getState().mode).toBe('draw');
+    expect(useSketchStore.getState().plane).toBe('xz');
+    expect(useSketchStore.getState().placement).toBeNull();
+  });
+});
+

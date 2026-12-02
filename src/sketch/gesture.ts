@@ -3,7 +3,7 @@ import type { NameTable } from '../core/naming/names';
 import type { CurveRef, PickedFace } from '../session/selection';
 import type { ExtrudeArrow } from '../viewport/loopFill';
 import type { SketchLoop } from './loops';
-import type { PlaneId } from './placement';
+import type { PlaneId, SketchPlacement } from './placement';
 import type { Seg, SnapKind } from './snaps';
 import type { AngleGizmoHandle } from '../construction/angleGizmo';
 import type { MoveGizmoHandle } from '../solid/moveGizmo';
@@ -125,6 +125,8 @@ export interface ToolGestureHost {
   } | null;
   /** Origin planes while choosing where a sketch starts. */
   originGroup?: THREE.Group | null;
+  /** Preview the sketch grid on the currently hovered plane/face during pick-plane. */
+  previewPlaneGrid?: (target: { plane: PlaneId; placement?: SketchPlacement | null } | null) => void;
   /** Point the camera at a datum after the user picks it. */
   alignView?: (normal: THREE.Vector3, up: THREE.Vector3) => void;
   /** Snap a point onto the sketch plane. The viewport still owns the snap geometry. */

@@ -4970,12 +4970,9 @@ function armDraw(
     });
     return;
   }
-  const hasBody =
-    Object.keys(useDocumentStore.getState().document.bodies).length > 0 ||
-    useKernelStore.getState().solids.length > 0;
   set({
     mode: 'pick-plane',
-    showOrigin: !hasBody,
+    showOrigin: true,
     placement: null,
     draft: [],
     draftSnaps: [],

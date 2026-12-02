@@ -30,7 +30,7 @@ import { buildFaceKeyMap, expandFaceSelection } from '../core/appearance/faceSel
 import { useAppearanceStore } from '../ui/appearanceSession';
 import { computeDocumentRecipeHash } from '../session/meshCache';
 import { useDocumentStore } from '../core/commands/store';
-import { handleLineContextMenu } from '../sketch/drawGesture';
+import { handleLineContextMenu, inferOriginPlaneForView } from '../sketch/drawGesture';
 import { useSketchStore } from '../sketch/store';
 import { readSketch, sketchById, sketchInk } from '../sketch/model';
 import { featureReached, sketchShownAtPlayhead } from '../sketch/visibility';
@@ -64,7 +64,7 @@ import {
 } from '../sketch/patternRelation';
 import { parseSketchLength, previewActiveCornerTool } from '../sketch/cornerToolShared';
 import { ORIGIN_POINT_ID } from '../sketch/constraints';
-import { datumForNormal, placementOnFace } from '../sketch/placement';
+import { placementOnFace } from '../sketch/placement';
 import { applySketchDoubleClick } from '../sketch/loopSelect';
 import { documentLoopsForEdit, loopCentroid, pointInRegion, SketchLoop } from '../sketch/loops';
 import { toolForFeature } from '../sketch/registry';
@@ -922,6 +922,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const xrayGroupRef = useRef<THREE.Group>(new THREE.Group());
   const faceMeshesMap = useRef<Map<string, THREE.Mesh>>(new Map());
   const originRef = useRef<THREE.Group | null>(null);
+  const pickPlanePreviewIsDatumRef = useRef(true);
   const viewCubeHudRef = useRef<ViewCubeHUD | null>(null);
   const gridRef = useRef<SketchGrid | null>(null);
   const inkRef = useRef<THREE.Group>(new THREE.Group());
@@ -2034,12 +2035,6 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     // ViewCube HUD (Authentic 3D Chamfered ViewCube in Upper Right)
     const viewCubeHUD = new ViewCubeHUD(controller, container, width, height);
     viewCubeHudRef.current = viewCubeHUD;
-    viewCubeHUD.onSketchPlane = (normal) => {
-      if (useSketchStore.getState().mode !== 'pick-plane') return false;
-      useSketchStore.getState().pickPlane(datumForNormal(normal));
-      controller.alignCamera(normal.clone());
-      return true;
-    };
 
     // Demand-driven render loop: sleeps at 0% CPU/GPU whenever scene, camera, and HUD animations are settled.
     let animId = 0;
@@ -2192,6 +2187,16 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
         const span = Math.max(25, Math.min(140, dist * 0.16));
         originRef.current.scale.setScalar(span);
       }
+      const sketchNow = useSketchStore.getState();
+      if (camMoved && sketchNow.mode === 'pick-plane' && sketchNow.showOrigin && originRef.current?.visible && gridRef.current) {
+        const inferred = inferOriginPlaneForView(camera);
+        if (pickPlanePreviewIsDatumRef.current || inferred.straightOn) {
+          pickPlanePreviewIsDatumRef.current = true;
+          gridRef.current.setPlane(inferred.plane, null);
+          gridRef.current.group.visible = true;
+          hoverOriginPlane(originRef.current, inferred.plane);
+        }
+      }
       if (constructionAxisGroupRef.current.visible) {
         const dist = Math.max(camera.position.distanceTo(controller.target), 1);
         const span = Math.max(30, Math.min(160, dist * 0.22));
@@ -2200,7 +2205,6 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       if (gridRef.current?.group.visible) {
         gridRef.current.update(camera, controller.target, container.clientHeight);
       }
-      const sketchNow = useSketchStore.getState();
       const size = new THREE.Vector2();
       renderer.getSize(size);
       eye.copy(camera.position).sub(controller.target);
@@ -3657,16 +3661,27 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         resetOriginView();
       }
     };
-    const showPicker = () => {
+    const showPicker = (whipCamera: boolean) => {
       const origin = originRef.current;
       const grid = gridRef.current;
       if (!origin || !grid) return;
       origin.visible = true;
-      grid.group.visible = false;
-      resetOriginView();
+      pickPlanePreviewIsDatumRef.current = true;
+      if (whipCamera) resetOriginView();
+      const inferred = inferOriginPlaneForView(cameraController.camera);
+      grid.setPlane(inferred.plane, null);
+      grid.group.visible = true;
+      hoverOriginPlane(origin, inferred.plane);
+      markSceneDirtyRef.current();
+    };
+    const isEmptyFirstSketch = () => {
+      const doc = useDocumentStore.getState().document;
+      return doc.features.length === 0 && Object.keys(doc.bodies).length === 0;
     };
     window.addEventListener('gcad:reset-view', resetHomeView);
-    if (useSketchStore.getState().mode === 'pick-plane' && useSketchStore.getState().showOrigin) showPicker();
+    if (useSketchStore.getState().mode === 'pick-plane' && useSketchStore.getState().showOrigin) {
+      showPicker(isEmptyFirstSketch());
+    }
     const unsub = useSketchStore.subscribe((state, prev) => {
       const origin = originRef.current;
       const grid = gridRef.current;
@@ -3677,20 +3692,23 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         return;
       }
       if (state.mode === 'pick-plane' && prev.mode !== 'pick-plane') {
-        if (state.showOrigin) showPicker();
+        if (state.showOrigin) showPicker(isEmptyFirstSketch());
         else origin.visible = false;
-        viewCubeHudRef.current?.flashTwice();
         return;
       }
       if (state.focusPlane !== prev.focusPlane && (state.mode === 'sketch' || state.mode === 'draw') && state.plane) {
         origin.visible = false;
         grid.group.visible = true;
         grid.setPlane(state.plane, state.placement);
-        // A face sketch keeps the orbit the user already set. A datum plane still turns face-on.
+        // A face sketch keeps the orbit the user already set. A datum plane turns face-on
+        // unless the camera is already looking straight at it (e.g. after rotating via ViewCube).
         if (!state.placement) {
           const frame = frameVectors(state.plane, state.placement);
-          cameraController.target.copy(frame.origin);
-          cameraController.alignCamera(frame.normal.clone(), frame.up.clone());
+          const viewDir = new THREE.Vector3(0, 0, -1).applyQuaternion(cameraController.camera.quaternion).normalize();
+          if (Math.abs(viewDir.dot(frame.normal)) < 0.96) {
+            cameraController.target.copy(frame.origin);
+            cameraController.alignCamera(frame.normal.clone(), frame.up.clone());
+          }
         }
         return;
       }
@@ -10853,6 +10871,18 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         return { kind: 'onSketch' as const, sketchId, lineId, t };
       },
       originGroup: originRef.current,
+      previewPlaneGrid: (target) => {
+        const grid = gridRef.current;
+        if (!grid) return;
+        if (!target) {
+          grid.group.visible = false;
+        } else {
+          pickPlanePreviewIsDatumRef.current = !target.placement;
+          grid.setPlane(target.plane, target.placement ?? null);
+          grid.group.visible = true;
+        }
+        markSceneDirtyRef.current?.();
+      },
       alignView: (normal, up) => {
         if (!cameraController) return;
         cameraController.target.set(0, 0, 0);
