@@ -20,7 +20,7 @@ import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
 
 /**
- * Extrude bar, from tellme3d.
+ * Extrude HUD bar.
  * Join, Cut, or New body. 1 Side, Symmetric, or 2 Sides.
  * The distance is signed: negative goes opposite the plane normal.
  */

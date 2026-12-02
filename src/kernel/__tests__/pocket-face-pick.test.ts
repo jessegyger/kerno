@@ -129,7 +129,7 @@ describe('pocket floor vs top face', () => {
     const adapter = new SMLibKernelAdapter();
     await adapter.init();
 
-    // Plate with holes + raised boss + rectangular pocket — like Jesse's imported part.
+    // Plate with holes + raised boss + rectangular pocket — typical imported part.
     const holes: [number, number][][] = [];
     for (const [cx, cy] of [
       [15, 15],

@@ -81,7 +81,7 @@ const px = (worldPerPixel: number, n: number) => Math.max(worldPerPixel * n, 1e-
 /**
  * Typed length holds the distance while the mouse sets the angle.
  * Typed angle holds the direction while the mouse sets the length.
- * tellme3d resolveDraftTarget for a line.
+ * Resolve the draft target point for a line segment.
  */
 export function applyLineLock(
   from: Uv,
@@ -99,7 +99,7 @@ export function applyLineLock(
   return [from[0] + Math.cos(angle) * length, from[1] + Math.sin(angle) * length];
 }
 
-/** 0.01 mm, trailing zeros dropped. tellme3d formatSketchMm. */
+/** 0.01 mm, trailing zeros dropped. */
 export function formatSketchMm(n: number): string {
   const rounded = Math.round(n * 1e4) / 1e4;
   if (!Number.isFinite(rounded)) return '0';
@@ -275,7 +275,7 @@ export function snapChains<T>(strokes: T[][], draft: T[]): T[][] {
 }
 
 /**
- * Line snaps from tellme3d: origin, both axes, endpoints, midpoints,
+ * Line snaps: origin, both axes, endpoints, midpoints,
  * on-line, horizontal/vertical, perpendicular, and armed inference.
  * A stroke that already starts on a line can also lock 90° off that line.
  * A real endpoint or the origin wins over sticking to a line.

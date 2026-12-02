@@ -1,5 +1,5 @@
 /**
- * Exact CAD FreeOrbit Camera Controller from Workbench (Tellme3D FreeOrbit)
+ * CAD FreeOrbit Camera Controller (Z-up)
  * Quaternion-based orbiting, worldUnitsPerPixel panning, raycast plane zoom-to-cursor,
  * and slerp alignment animation.
  */

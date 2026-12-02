@@ -383,7 +383,7 @@ export function syncExtrudePreview(
 
 /**
  * Flat arrow. Local +Y is the extrude axis. The face twists around that axis
- * so the black border stays toward the camera, the same as tellme3d.
+ * so the black border stays toward the camera.
  *
  * One screen size, always. The tail rides the end of the pull or push and the
  * arrow keeps the direction it was given (out of the solid for a face).
@@ -796,7 +796,7 @@ function flatArrow(
   const root = new THREE.Group();
   root.quaternion.setFromUnitVectors(UP, dir);
   const twist = new THREE.Group();
-  // Sit the glyph just off the face, the same offset tellme3d uses.
+  // Sit the glyph just off the face.
   twist.position.set(0, 0.28, 0);
   root.add(twist);
   const { fill, stroke } = arrowGeometries();

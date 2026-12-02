@@ -4,7 +4,7 @@
  */
 import { themeColor } from '../ui/theme';
 
-/** Committed sketch curves. tellme3d curve color and width. */
+/** Committed sketch curves: curve color and width. */
 export const SKETCH_CURVE_WIDTH = 2.5;
 export function sketchCurveColor(): string {
   return themeColor('sketch-curve');

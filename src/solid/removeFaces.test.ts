@@ -694,11 +694,10 @@ describe('solid.removeFaces (delete hole)', () => {
     const { buildDocumentBodies } = await import('../kernel/regen');
     const { createEmptyNameTable } = await import('../core/naming/names');
 
-    // Load the saved Jewelry Holder STEP body when available (local regression check for base body index 4)
+    // Load an optional local STEP regression fixture when KERNO_JEWELRY_FIXTURE is set
     const fs = await import('node:fs');
-    const path = await import('node:path');
-    const stepFile = path.join('C:/Users/jesse/OneDrive/Desktop', 'Jewelry_Holder_copy_.gcad');
-    if (fs.existsSync(stepFile)) {
+    const stepFile = process.env.KERNO_JEWELRY_FIXTURE ?? '';
+    if (stepFile && fs.existsSync(stepFile)) {
       const doc = JSON.parse(fs.readFileSync(stepFile, 'utf8'));
       const imp = doc.features.find((f: { type: string }) => f.type === 'solid.import');
       const bodies = adapter.importBodiesFromBase64(imp.params.dataBase64, 'Jewelry.step', 'jh');

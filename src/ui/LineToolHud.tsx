@@ -84,7 +84,7 @@ function heldCount(value: string): number | null {
 }
 
 /**
- * Line bar from tellme3d.
+ * Line tool HUD bar.
  * The number you see while dragging is the field's text, and it stays selected
  * when the mouse stops. A typed length or angle replaces that text and holds.
  */

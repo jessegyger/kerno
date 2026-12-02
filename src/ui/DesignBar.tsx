@@ -677,7 +677,7 @@ function TabStatusIcon({ id }: { id: string }) {
       <span
         role="status"
         aria-label="Syncing to cloud"
-        title="Uploading latest changes to Cloudflare cloud vault…"
+        title="Uploading latest changes to cloud vault…"
         style={{ ...tabIconBtnStyle, color: cssVar('accent'), cursor: 'default' }}
       >
         <RefreshCw size={11} />

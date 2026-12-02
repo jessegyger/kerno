@@ -228,7 +228,7 @@ describe('extrude arrow', () => {
   });
 
   it('opens the mouth on an inward pocket and keeps an opaque floor', () => {
-    // Jesse's case: cut into the body (negative distance). The sketch end must open;
+    // Regression case: cut into the body (negative distance). The sketch end must open;
     // the deep end stays as the floor. Old dropCap removed z=0 (the floor) and left a mouth cap.
     const group = new THREE.Group();
     syncExtrudePreview(group, [square], 'one', -8, 0, 'cut', -1, null);

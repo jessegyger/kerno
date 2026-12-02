@@ -346,7 +346,7 @@ export class ViewCubeHUD {
       // Negate sense vs older gcad mapping — left/right felt inverted.
       if (dir === 'right') this.cameraController.alignCamera(snapAxis(camRight.clone().negate()), snapAxis(camUp));
       else if (dir === 'left') this.cameraController.alignCamera(snapAxis(camRight), snapAxis(camUp));
-      // Pitch: new screen-up is the face you left (matches tellme3d) — avoids upside-down landings.
+      // Pitch: new screen-up is the face you left — avoids upside-down landings.
       else if (dir === 'up') this.cameraController.alignCamera(snapAxis(camUp.clone()), snapAxis(camOut.clone().negate()));
       else if (dir === 'down') this.cameraController.alignCamera(snapAxis(camUp.clone().negate()), snapAxis(camOut));
     };
