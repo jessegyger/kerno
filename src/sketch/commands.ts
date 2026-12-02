@@ -2114,10 +2114,13 @@ globalCommandRegistry.register({
     const nextPoints = target.points.slice();
     nextPoints.splice(idx, 0, [params.point[0], params.point[1]]);
     curPtIds.splice(idx, 0, newPtId);
+    const nextHandles = target.handles ? target.handles.slice() : undefined;
+    if (nextHandles) nextHandles.splice(idx, 0, null);
     const updatedSpline: SketchSpline = {
       ...target,
       points: nextPoints,
       ptIds: curPtIds,
+      ...(nextHandles ? { handles: nextHandles } : {}),
     };
     const nextSplines = found.sketch.splines.map((s) => (s.id === target.id ? updatedSpline : s));
     const ctx = parameterContext(doc);
@@ -2176,11 +2179,14 @@ globalCommandRegistry.register({
     if (idx < 0) return doc;
     const nextPoints = target.points.filter((_, i) => i !== idx);
     const nextPtIds = curPtIds.filter((_, i) => i !== idx);
+    const nextHandles = target.handles ? target.handles.filter((_, i) => i !== idx) : undefined;
     const updatedSpline: SketchSpline = {
       ...target,
       points: nextPoints,
       ptIds: nextPtIds,
+      ...(nextHandles && nextHandles.some((h) => h !== null) ? { handles: nextHandles } : { handles: undefined }),
     };
+    if (!updatedSpline.handles) delete updatedSpline.handles;
     const nextSplines = found.sketch.splines.map((s) => (s.id === target.id ? updatedSpline : s));
     const ctx = parameterContext(doc);
     const hydrated = hydrateSketchGeometry(
@@ -2204,6 +2210,57 @@ globalCommandRegistry.register({
       constraints: hydrated.constraints,
       dimensions: hydrated.dimensions,
       solved: hydrated.solved,
+      ...(found.sketch.placement ? { placement: found.sketch.placement } : {}),
+      ...(found.sketch.outline.length ? { outline: found.sketch.outline } : {}),
+    };
+    return updateSketchFeatureWithSolve(doc, found.feature, rawParams);
+  },
+});
+
+const SetSplineHandleSchema = z.object({
+  sketch: z.string(),
+  splineId: z.string(),
+  index: z.number().int().min(0),
+  tangent: z.tuple([z.number(), z.number()]).nullable(),
+});
+
+globalCommandRegistry.register({
+  type: 'sketch.setSplineHandle',
+  version: 1,
+  description: 'Sets or resets the tangent handle vector at a spline fit point.',
+  schema: SetSplineHandleSchema,
+  execute: (doc, params) => {
+    const found = findSketch(doc, params.sketch);
+    if (!found) throw new Error(`No sketch named '${params.sketch}'.`);
+    const target = found.sketch.splines.find((s) => s.id === params.splineId);
+    if (!target) throw new Error(`No spline named '${params.splineId}'.`);
+    if (params.index < 0 || params.index >= target.points.length) {
+      throw new Error(`Spline fit point index ${params.index} out of range.`);
+    }
+    const nextHandles: ([number, number] | null)[] = target.handles
+      ? target.handles.slice()
+      : target.points.map(() => null);
+    while (nextHandles.length < target.points.length) nextHandles.push(null);
+    nextHandles[params.index] = params.tangent
+      ? [Number(params.tangent[0].toFixed(6)), Number(params.tangent[1].toFixed(6))]
+      : null;
+    const hasAny = nextHandles.some((h) => h !== null);
+    const updatedSpline: SketchSpline = {
+      ...target,
+      ...(hasAny ? { handles: nextHandles } : {}),
+    };
+    if (!hasAny) delete updatedSpline.handles;
+    const nextSplines = found.sketch.splines.map((s) => (s.id === target.id ? updatedSpline : s));
+    const rawParams: SketchParams = {
+      plane: found.sketch.plane,
+      lines: found.sketch.lines,
+      circles: found.sketch.circles,
+      arcs: found.sketch.arcs,
+      splines: nextSplines,
+      entities: found.sketch.entities,
+      constraints: found.sketch.constraints,
+      dimensions: found.sketch.dimensions,
+      solved: found.sketch.solved,
       ...(found.sketch.placement ? { placement: found.sketch.placement } : {}),
       ...(found.sketch.outline.length ? { outline: found.sketch.outline } : {}),
     };

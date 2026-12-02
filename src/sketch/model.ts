@@ -13,7 +13,7 @@ import * as THREE from 'three';
 import { arcPolygonFromSolved, arcPolygonPoints, arcRadiusHandleUv, fitArc } from './arc';
 import { circlePolygonPoints } from './circle';
 import { ellipsePolygonPoints } from './ellipse';
-import { sampleSplinePoints } from './spline';
+import { sampleSplinePoints, type SplineHandle } from './spline';
 import {
   CONSTRAINT_KINDS,
   DIMENSION_KINDS,
@@ -80,6 +80,7 @@ export interface SketchSpline {
   points: [number, number][];
   closed?: boolean;
   construction?: boolean;
+  handles?: SplineHandle[];
   ptIds?: string[];
 }
 
@@ -1604,11 +1605,24 @@ function readSplines(value: unknown): SketchSpline[] {
     }
     const minPts = s.closed ? 3 : 2;
     if (pts.length < minPts) continue;
+    let handles: SplineHandle[] | undefined;
+    if (Array.isArray(s.handles) && s.handles.length === pts.length) {
+      const parsed: SplineHandle[] = s.handles.map((h) => {
+        if (Array.isArray(h) && h.length >= 2) {
+          const hx = Number(h[0]);
+          const hy = Number(h[1]);
+          if (Number.isFinite(hx) && Number.isFinite(hy)) return [hx, hy];
+        }
+        return null;
+      });
+      if (parsed.some((h) => h !== null)) handles = parsed;
+    }
     out.push({
       id: s.id,
       points: pts,
       ...(s.closed ? { closed: true } : {}),
       ...(s.construction ? { construction: true } : {}),
+      ...(handles ? { handles } : {}),
       ...(Array.isArray(s.ptIds) && s.ptIds.length === pts.length && s.ptIds.every((id) => typeof id === 'string')
         ? { ptIds: s.ptIds }
         : {}),
@@ -1837,7 +1851,7 @@ export function sketchInk(doc: DocumentModel, plane?: PlaneId, shown?: ReadonlyS
     }
     for (const spline of sketch.splines) {
       try {
-        const poly = sampleSplinePoints(spline.points, Boolean(spline.closed), 16);
+        const poly = sampleSplinePoints(spline.points, Boolean(spline.closed), 16, spline.handles);
         const world: Pt[] = poly.map((uv) => {
           const p = fromPlaneUv(uv, sketch.plane, sketch.placement);
           return [p.x, p.y, p.z] as Pt;

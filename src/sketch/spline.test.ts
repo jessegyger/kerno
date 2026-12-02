@@ -610,5 +610,57 @@ describe('sketch spline tool & geometry', () => {
       expect(result.solids[0].volume).toBeGreaterThan(0);
       expect(result.solids[0].volume).toBeCloseTo(area2D * 20, -2);
     });
+
+    it('supports tangent handles to change spline angle and length, and resets on null', async () => {
+      const { splineHandleEnds } = await import('./spline');
+      const store = useSketchStore.getState();
+      store.pickPlane('xy');
+      store.startSpline();
+      store.addPoint([0, 0, 0]);
+      store.addPoint([20, 0, 0]);
+      store.addPoint([40, 0, 0]);
+      store.finishSpline();
+
+      const sk0 = activeSketch()!;
+      const sp0 = sk0.splines[0];
+      const basePoly = sampleSplinePoints(sp0.points, false, 16, sp0.handles);
+      // Collinear points without handles stay on y = 0.
+      expect(basePoly.every((p) => Math.abs(p[1]) < 1e-6)).toBe(true);
+
+      // Default handle ends are symmetric around the middle fit point.
+      const defaultEnds = splineHandleEnds(sp0.points, 1, false, sp0.handles);
+      expect(defaultEnds.active).toBe(false);
+      expect(defaultEnds.center).toEqual([20, 0]);
+      expect(defaultEnds.plus[0] - 20).toBeCloseTo(20 - defaultEnds.minus[0], 6);
+
+      // Rotate & lengthen the middle tangent handle upward (+Y).
+      useDocumentStore.getState().dispatch({
+        type: 'sketch.setSplineHandle',
+        version: 1,
+        params: { sketch: sk0.id, splineId: sp0.id, index: 1, tangent: [0, 30] },
+      });
+      const sk1 = activeSketch()!;
+      const sp1 = sk1.splines[0];
+      expect(sp1.handles?.[1]).toEqual([0, 30]);
+      const activeEnds = splineHandleEnds(sp1.points, 1, false, sp1.handles);
+      expect(activeEnds.active).toBe(true);
+      expect(activeEnds.plus).toEqual([20, 10]);
+      expect(activeEnds.minus).toEqual([20, -10]);
+
+      // Curve now bends strongly off y = 0 (S-curve through (20, 0)).
+      const bentPoly = sampleSplinePoints(sp1.points, false, 16, sp1.handles);
+      const maxAbsY = Math.max(...bentPoly.map((p) => Math.abs(p[1])));
+      expect(maxAbsY).toBeGreaterThan(2);
+
+      // Resetting the handle back to null returns to auto Catmull-Rom.
+      useDocumentStore.getState().dispatch({
+        type: 'sketch.setSplineHandle',
+        version: 1,
+        params: { sketch: sk0.id, splineId: sp0.id, index: 1, tangent: null },
+      });
+      const sk2 = activeSketch()!;
+      expect(sk2.splines[0].handles).toBeUndefined();
+    });
   });
 });
+

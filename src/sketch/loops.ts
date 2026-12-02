@@ -280,7 +280,7 @@ export function documentLoops(doc: DocumentModel, includeHidden = false): Sketch
       if (spline.construction || sketch.entities[spline.id]?.construction) continue;
       if (spline.points.length < (spline.closed ? 3 : 2)) continue;
       try {
-        const poly = sampleSplinePoints(spline.points, Boolean(spline.closed), 16);
+        const poly = sampleSplinePoints(spline.points, Boolean(spline.closed), 16, spline.handles);
         for (let point = 0; point < poly.length - 1; point += 1) {
           const a = into(poly[point]);
           const b = into(poly[point + 1]);

@@ -198,7 +198,7 @@ function collectCrossPlaneSketchSnaps(
         const w = toW(pt);
         if (Math.abs(signedDist(w)) <= TOL) ends.push(asPt(w));
       }
-      const sampled = sampleSplinePoints(sp.points, Boolean(sp.closed), 16).map(toW);
+      const sampled = sampleSplinePoints(sp.points, Boolean(sp.closed), 16, sp.handles).map(toW);
       const count = sp.closed ? sampled.length : sampled.length - 1;
       for (let i = 0; i < count; i += 1) {
         checkSegment(sampled[i], sampled[(i + 1) % sampled.length], false);
@@ -452,7 +452,7 @@ export function placeOnPlaneForDrag(
         }
       }
       if (!anyExcluded && uvs.length >= 2) {
-        const poly = sampleSplinePoints(uvs, Boolean(spline.closed), 16);
+        const poly = sampleSplinePoints(uvs, Boolean(spline.closed), 16, spline.handles);
         const worldPoly = poly.map(ptWorld);
         for (let i = 1; i < worldPoly.length; i++) {
           segments.push({ a: worldPoly[i - 1], b: worldPoly[i], noGuide: true, poly: worldPoly });

@@ -64,7 +64,7 @@ import {
 } from '../sketch/patternRelation';
 import { parseSketchLength, previewActiveCornerTool } from '../sketch/cornerToolShared';
 import { ORIGIN_POINT_ID } from '../sketch/constraints';
-import { placementOnFace } from '../sketch/placement';
+import { placementOnFace, type PlaneId, type SketchPlacement } from '../sketch/placement';
 import { applySketchDoubleClick } from '../sketch/loopSelect';
 import { documentLoopsForEdit, loopCentroid, pointInRegion, SketchLoop } from '../sketch/loops';
 import { toolForFeature } from '../sketch/registry';
@@ -96,7 +96,7 @@ import { ellipseMinorAt, ellipsePolygonPoints } from '../sketch/ellipse';
 import { xrayFaceKeys } from './xrayFaces';
 import { keepOnlyChild } from './narrowFaces';
 import { faceSideLabel, stackFaces, stackRowAt, type StackFace } from './faceStack';
-import { sampleSplinePoints, splineCloseTolerance } from '../sketch/spline';
+import { sampleSplinePoints, splineCloseTolerance, splineHandleEnds } from '../sketch/spline';
 import { polygonVertices } from '../sketch/polygon';
 import { duplicateSketchText, duplicateSolidText, useTextSession } from '../sketch/textSession';
 import { useAssetPlaceStore } from '../sketch/assetPlaceSession';
@@ -923,6 +923,24 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const faceMeshesMap = useRef<Map<string, THREE.Mesh>>(new Map());
   const originRef = useRef<THREE.Group | null>(null);
   const pickPlanePreviewIsDatumRef = useRef(true);
+  const [hoveredSplineHandle, setHoveredSplineHandle] = useState<{
+    sketchId: string;
+    splineId: string;
+    index: number;
+    end: 'plus' | 'minus';
+  } | null>(null);
+  const splineHandleDragRef = useRef<{
+    sketchId: string;
+    splineId: string;
+    index: number;
+    end: 'plus' | 'minus';
+    plane: PlaneId;
+    placement: SketchPlacement | null;
+    centerUv: [number, number];
+    baseDocument: DocumentModel;
+    hasMoved: boolean;
+    lastTangent: [number, number] | null;
+  } | null>(null);
   const viewCubeHudRef = useRef<ViewCubeHUD | null>(null);
   const gridRef = useRef<SketchGrid | null>(null);
   const inkRef = useRef<THREE.Group>(new THREE.Group());
@@ -5562,7 +5580,80 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     };
 
     let hoveredPointWorld: THREE.Vector3 | null = null;
-    if (patternCircCenterHover && sketchPlane) {
+
+    // Tangent handle bars + two end grab points for currently selected splines.
+    if (sketchMode !== 'draw' && sketchMode !== 'pick-plane') {
+      const selectedSplineKeys = new Set<string>();
+      for (const c of curveSelected) {
+        if (c.kind === 'line') selectedSplineKeys.add(`${c.sketchId}|${c.lineId}`);
+      }
+      if (selectedSplinePoint) {
+        selectedSplineKeys.add(`${selectedSplinePoint.sketchId}|${selectedSplinePoint.splineId}`);
+      }
+      if (splineHandleDragRef.current) {
+        selectedSplineKeys.add(`${splineHandleDragRef.current.sketchId}|${splineHandleDragRef.current.splineId}`);
+      }
+      if (selectedSplineKeys.size > 0) {
+        const seenIds = new Set<string>();
+        for (const key of selectedSplineKeys) {
+          const sep = key.indexOf('|');
+          if (sep <= 0) continue;
+          const skId = key.slice(0, sep);
+          const spId = key.slice(sep + 1);
+          if (seenIds.has(key)) continue;
+          seenIds.add(key);
+          const sk = sketchById(document, skId);
+          const spline = sk?.splines.find((s) => s.id === spId);
+          if (!sk || !spline || spline.points.length < 2) continue;
+          const spEnt = sk.entities[spline.id];
+          const ptIds =
+            spEnt?.kind === 'spline'
+              ? spEnt.ptIds
+              : spline.ptIds ?? spline.points.map((_, i) => `${spline.id}_pt_${i}`);
+          const solvedPts: [number, number][] = spline.points.map((pt, i) => {
+            const pid = ptIds[i];
+            const s = pid ? sk.solved[pid] : undefined;
+            return s && s.length >= 2 ? [s[0], s[1]] : [pt[0], pt[1]];
+          });
+          for (let i = 0; i < solvedPts.length; i += 1) {
+            const ends = splineHandleEnds(solvedPts, i, Boolean(spline.closed), spline.handles);
+            const minusW = fromPlaneUv(ends.minus, sk.plane, sk.placement);
+            const plusW = fromPlaneUv(ends.plus, sk.plane, sk.placement);
+            const isDragged =
+              splineHandleDragRef.current?.sketchId === sk.id &&
+              splineHandleDragRef.current?.splineId === spline.id &&
+              splineHandleDragRef.current?.index === i;
+            const isHovered =
+              hoveredSplineHandle?.sketchId === sk.id &&
+              hoveredSplineHandle?.splineId === spline.id &&
+              hoveredSplineHandle?.index === i;
+            const isHot = isDragged || isHovered;
+            const barColor = isHot ? '#34d399' : ends.active ? '#22c55e' : '#86efac';
+            const barWidth = isHot ? 2.4 : ends.active ? 1.8 : 1.3;
+            addLine(
+              [
+                [minusW.x, minusW.y, minusW.z],
+                [plusW.x, plusW.y, plusW.z],
+              ],
+              barColor,
+              barWidth,
+              !ends.active && !isHot,
+              true,
+            );
+            extraVertices.push(minusW, plusW);
+            if (isHovered && hoveredSplineHandle) {
+              hoveredPointWorld = hoveredSplineHandle.end === 'plus' ? plusW : minusW;
+            } else if (isDragged && splineHandleDragRef.current) {
+              hoveredPointWorld = splineHandleDragRef.current.end === 'plus' ? plusW : minusW;
+            }
+          }
+        }
+      }
+    }
+
+    if (hoveredPointWorld) {
+      // Keep hovered spline tangent handle highlighted.
+    } else if (patternCircCenterHover && sketchPlane) {
       hoveredPointWorld = fromPlaneUv(patternCircCenterHover, sketchPlane, sketchPlacement);
     } else if (hoveredPoint) {
       const hSk = sketchById(document, hoveredPoint.sketchId);
@@ -5589,7 +5680,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         ? uniquePoints([...committedVerticesRef.current, ...extraVertices])
         : committedVerticesRef.current;
     nodesRef.current?.sync(displayVertices, hoveredPointWorld, selectedPointWorld);
-  }, [inkLines, curveHover, curveSelected, draft, cursor, snapKind, guides, snapTargets, moveActive, moveSnapIndicator, trimExtendPreview, coverSolid, sketchMode, drawTool, lineMode, rectMode, circleMode, polygonMode, polygonSides, sketchPlane, sketchPlacement, activeSketchId, mirrorObjectIds, mirrorAxisLineId, offsetTarget, offsetHovered, offsetMode, offsetDistance, offsetDistance2, sketchMoveIds, sketchMovePivot, sketchMoveTx, sketchMoveTy, sketchMoveAngle, patternActive, patternObjectIds, patternMode, patternAxisSwap, patternEditDirs, patternStepType, patternPick, patternCount1, patternDist1, patternCount2, patternDist2, patternAxis1Start, patternAxis1End, patternAxis2Start, patternAxis2End, patternCircActive, patternCircObjectIds, patternCircCenter, patternCircCount, patternCircType, patternCircAngle, patternCircFlip, patternCircPick, patternCircCenterHover, editingPatternId, cornerToolActive, cornerPreview, cornerHoverPreview, cornerHover, extrudeActive, revolveActive, filletPreviewUp, chamferPreviewUp, hoveredPoint, selectedSplinePoint, document, themeMode, themeOverrides, fullyConstrainedSketches]);
+  }, [inkLines, curveHover, curveSelected, draft, cursor, snapKind, guides, snapTargets, moveActive, moveSnapIndicator, trimExtendPreview, coverSolid, sketchMode, drawTool, lineMode, rectMode, circleMode, polygonMode, polygonSides, sketchPlane, sketchPlacement, activeSketchId, mirrorObjectIds, mirrorAxisLineId, offsetTarget, offsetHovered, offsetMode, offsetDistance, offsetDistance2, sketchMoveIds, sketchMovePivot, sketchMoveTx, sketchMoveTy, sketchMoveAngle, patternActive, patternObjectIds, patternMode, patternAxisSwap, patternEditDirs, patternStepType, patternPick, patternCount1, patternDist1, patternCount2, patternDist2, patternAxis1Start, patternAxis1End, patternAxis2Start, patternAxis2End, patternCircActive, patternCircObjectIds, patternCircCenter, patternCircCount, patternCircType, patternCircAngle, patternCircFlip, patternCircPick, patternCircCenterHover, editingPatternId, cornerToolActive, cornerPreview, cornerHoverPreview, cornerHover, extrudeActive, revolveActive, filletPreviewUp, chamferPreviewUp, hoveredPoint, hoveredSplineHandle, selectedSplinePoint, document, themeMode, themeOverrides, fullyConstrainedSketches]);
 
   useEffect(() => {
     const hideActiveCutMouth =
@@ -11064,6 +11155,93 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     return best;
   };
 
+  const hitSplineHandle = (
+    localX: number,
+    localY: number,
+  ): {
+    sketchId: string;
+    splineId: string;
+    index: number;
+    end: 'plus' | 'minus';
+    plane: PlaneId;
+    placement: SketchPlacement | null;
+    centerUv: [number, number];
+    dist: number;
+  } | null => {
+    if (!cameraController || !rendererRef.current) return null;
+    const sketchNow = useSketchStore.getState();
+    if (sketchNow.mode === 'draw' || sketchNow.mode === 'pick-plane' || sketchNow.constraintTool) return null;
+    const sel = useSelectionStore.getState();
+    const selectedSplineKeys = new Set<string>();
+    for (const c of curvesOf(sel.items)) {
+      if (c.kind === 'line') selectedSplineKeys.add(`${c.sketchId}|${c.lineId}`);
+    }
+    if (sketchNow.selectedSplinePoint) {
+      selectedSplineKeys.add(`${sketchNow.selectedSplinePoint.sketchId}|${sketchNow.selectedSplinePoint.splineId}`);
+    }
+    if (selectedSplineKeys.size === 0) return null;
+
+    const rect = rendererRef.current.domElement.getBoundingClientRect();
+    const camera = cameraController.camera;
+    const liveDoc = useDocumentStore.getState().document;
+    let best: {
+      sketchId: string;
+      splineId: string;
+      index: number;
+      end: 'plus' | 'minus';
+      plane: PlaneId;
+      placement: SketchPlacement | null;
+      centerUv: [number, number];
+      dist: number;
+    } | null = null;
+
+    for (let index = 0; index < liveDoc.features.length; index += 1) {
+      const feature = liveDoc.features[index];
+      if (feature.type !== 'sketch.create') continue;
+      const force = feature.id === sketchNow.sketchId || shownSketches.has(feature.id);
+      if (!sketchShownAtPlayhead(liveDoc, index, force)) continue;
+      const sk = readSketch(feature);
+      if (!sk || sk.splines.length === 0) continue;
+
+      for (const spline of sk.splines) {
+        if (!selectedSplineKeys.has(`${sk.id}|${spline.id}`)) continue;
+        const spEnt = sk.entities[spline.id];
+        const ptIds =
+          spEnt?.kind === 'spline'
+            ? spEnt.ptIds
+            : spline.ptIds ?? spline.points.map((_, i) => `${spline.id}_pt_${i}`);
+        const solvedPts: [number, number][] = spline.points.map((pt, i) => {
+          const pid = ptIds[i];
+          const s = pid ? sk.solved[pid] : undefined;
+          return s && s.length >= 2 ? [s[0], s[1]] : [pt[0], pt[1]];
+        });
+        for (let i = 0; i < solvedPts.length; i += 1) {
+          const ends = splineHandleEnds(solvedPts, i, Boolean(spline.closed), spline.handles);
+          for (const end of ['plus', 'minus'] as const) {
+            const uv = end === 'plus' ? ends.plus : ends.minus;
+            const world = fromPlaneUv(uv, sk.plane, sk.placement);
+            const scr = toScreen(world, camera, rect.width, rect.height);
+            if (scr.behind) continue;
+            const dist = Math.hypot(localX - scr.x, localY - scr.y);
+            if (dist <= 13 && (!best || dist < best.dist)) {
+              best = {
+                sketchId: sk.id,
+                splineId: spline.id,
+                index: i,
+                end,
+                plane: sk.plane,
+                placement: sk.placement,
+                centerUv: ends.center,
+                dist,
+              };
+            }
+          }
+        }
+      }
+    }
+    return best;
+  };
+
   const constraintStrokeAt = (
     x: number,
     y: number,
@@ -11499,6 +11677,24 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           };
           if (e.pointerType !== 'touch') e.currentTarget.setPointerCapture(e.pointerId);
         };
+        const splineHandleHit = hitSplineHandle(localX, localY);
+        if (splineHandleHit) {
+          entityPress();
+          splineHandleDragRef.current = {
+            sketchId: splineHandleHit.sketchId,
+            splineId: splineHandleHit.splineId,
+            index: splineHandleHit.index,
+            end: splineHandleHit.end,
+            plane: splineHandleHit.plane,
+            placement: splineHandleHit.placement,
+            centerUv: splineHandleHit.centerUv,
+            baseDocument: useDocumentStore.getState().document,
+            hasMoved: false,
+            lastTangent: null,
+          };
+          e.currentTarget.style.cursor = 'grabbing';
+          return;
+        }
         // A mark or its link is the offset constraint, not the line underneath it.
         const offsetHit = offsetHitIfIdle(localX, localY);
         if (offsetHit) {
@@ -12225,6 +12421,31 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         useTextSession.setState({ liveText: null, sketchId: null });
       }
     }
+    const splineHandleDrag = splineHandleDragRef.current;
+    if (splineHandleDrag) {
+      splineHandleDragRef.current = null;
+      pressRef.current = null;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      if (e.currentTarget.style.cursor === 'grabbing' || e.currentTarget.style.cursor === 'grab') {
+        e.currentTarget.style.cursor = '';
+      }
+      if (splineHandleDrag.hasMoved && splineHandleDrag.lastTangent) {
+        useDocumentStore.setState({ document: splineHandleDrag.baseDocument });
+        useDocumentStore.getState().dispatch({
+          type: 'sketch.setSplineHandle',
+          version: 1,
+          params: {
+            sketch: splineHandleDrag.sketchId,
+            splineId: splineHandleDrag.splineId,
+            index: splineHandleDrag.index,
+            tangent: splineHandleDrag.lastTangent,
+          },
+        });
+      }
+      return;
+    }
     const dragSession = useSketchStore.getState().dragSession;
     if (dragSession) {
       if (dragSession.hasMoved) {
@@ -12557,6 +12778,46 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       return;
     }
 
+    const splineHandleDrag = splineHandleDragRef.current;
+    if (splineHandleDrag) {
+      const worldPt = rayPointOnPlane(raycaster, splineHandleDrag.plane, splineHandleDrag.placement);
+      if (worldPt) {
+        const uv = toPlaneUv(worldPt, splineHandleDrag.plane, splineHandleDrag.placement);
+        const dx = uv[0] - splineHandleDrag.centerUv[0];
+        const dy = uv[1] - splineHandleDrag.centerUv[1];
+        const tangent: [number, number] =
+          splineHandleDrag.end === 'plus' ? [dx * 3, dy * 3] : [-dx * 3, -dy * 3];
+        splineHandleDrag.hasMoved = true;
+        splineHandleDrag.lastTangent = tangent;
+        const nextFeatures = splineHandleDrag.baseDocument.features.map((f) => {
+          if (f.id !== splineHandleDrag.sketchId || f.type !== 'sketch.create') return f;
+          const sk = readSketch(f);
+          if (!sk) return f;
+          const nextSplines = sk.splines.map((sp) => {
+            if (sp.id !== splineHandleDrag.splineId) return sp;
+            const nextHandles: ([number, number] | null)[] = sp.handles
+              ? sp.handles.slice()
+              : sp.points.map(() => null);
+            while (nextHandles.length < sp.points.length) nextHandles.push(null);
+            nextHandles[splineHandleDrag.index] = tangent;
+            return { ...sp, handles: nextHandles };
+          });
+          return {
+            ...f,
+            params: {
+              ...f.params,
+              splines: nextSplines,
+            },
+          };
+        });
+        useDocumentStore.setState({
+          document: { ...splineHandleDrag.baseDocument, features: nextFeatures },
+        });
+        e.currentTarget.style.cursor = 'grabbing';
+      }
+      return;
+    }
+
     const dragSession = useSketchStore.getState().dragSession;
     if (dragSession) {
       const press = pressRef.current;
@@ -12777,10 +13038,43 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     let hoveredPt = false;
     if (allowStroke && rendererRef.current) {
       const rect = rendererRef.current.domElement.getBoundingClientRect();
-      const ptHit = hitSketchPoint(e.clientX - rect.left, e.clientY - rect.top);
+      const lx = e.clientX - rect.left;
+      const ly = e.clientY - rect.top;
+      const handleHit = hitSplineHandle(lx, ly);
+      setHoveredSplineHandle((cur) => {
+        if (!handleHit) return cur ? null : cur;
+        if (
+          cur &&
+          cur.sketchId === handleHit.sketchId &&
+          cur.splineId === handleHit.splineId &&
+          cur.index === handleHit.index &&
+          cur.end === handleHit.end
+        ) {
+          return cur;
+        }
+        return {
+          sketchId: handleHit.sketchId,
+          splineId: handleHit.splineId,
+          index: handleHit.index,
+          end: handleHit.end,
+        };
+      });
+      if (handleHit) {
+        sketch.setHoveredPoint(null);
+        useSelectionStore.getState().hoverCurve(null);
+        useSelectionStore.getState().hoverRegion(null);
+        setHoveredFace(null);
+        useSelectionStore.getState().hoverFaceBody(null);
+        e.currentTarget.style.cursor = 'grab';
+        return;
+      }
+      if (e.currentTarget.style.cursor === 'grab') e.currentTarget.style.cursor = '';
+      const ptHit = hitSketchPoint(lx, ly);
       hoveredPt = !!ptHit;
       sketch.setHoveredPoint(ptHit ? { sketchId: ptHit.sketchId, pointId: ptHit.pointId } : null);
     } else {
+      setHoveredSplineHandle((cur) => (cur ? null : cur));
+      if (e.currentTarget.style.cursor === 'grab') e.currentTarget.style.cursor = '';
       sketch.setHoveredPoint(null);
     }
     const strokeRect = rendererRef.current?.domElement.getBoundingClientRect();
@@ -12855,6 +13149,28 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         sketchNow.finishSpline();
       }
       return;
+    }
+    if (
+      rendererRef.current &&
+      sketchNow.mode !== 'draw' &&
+      sketchNow.mode !== 'pick-plane' &&
+      !sketchNow.constraintTool
+    ) {
+      const rect = rendererRef.current.domElement.getBoundingClientRect();
+      const handleHit = hitSplineHandle(e.clientX - rect.left, e.clientY - rect.top);
+      if (handleHit) {
+        useDocumentStore.getState().dispatch({
+          type: 'sketch.setSplineHandle',
+          version: 1,
+          params: {
+            sketch: handleHit.sketchId,
+            splineId: handleHit.splineId,
+            index: handleHit.index,
+            tangent: null,
+          },
+        });
+        return;
+      }
     }
     if (
       !useExtrudeStore.getState().active &&
