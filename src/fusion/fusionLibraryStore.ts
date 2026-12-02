@@ -31,9 +31,11 @@ import {
   type LibraryJob,
 } from './bridge';
 import {
+  clearOpfsLibraryCache,
   deleteOpfsLibraryDesign,
   emptyLibraryIndex,
   importLibraryFolderFiles,
+  isDirectoryLinkSupported,
   pickLinkedLibraryDir,
   readOpfsLibraryFile,
   readOpfsLibraryIndex,
@@ -289,6 +291,7 @@ export interface FusionLibraryState {
   linkLocalLibraryFolder: () => Promise<void>;
   reconnectLocalLibraryFolder: () => Promise<void>;
   unlinkLocalLibraryFolder: () => Promise<void>;
+  clearBrowserLibraryCache: () => Promise<void>;
   changeBridgeLibraryDir: (manualPath?: string) => Promise<void>;
   openLibraryFolder: () => Promise<void>;
   exportAllDesignsToFolder: () => Promise<void>;
@@ -2527,6 +2530,14 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
     linkLocalLibraryFolder: async () => {
       try {
         set({ errorMessage: null });
+        if (!isDirectoryLinkSupported()) {
+          const origin = typeof window !== 'undefined' ? window.location.origin : '';
+          set({
+            errorMessage:
+              `Direct zero-copy folder linking is disabled by this browser on ${origin || 'this page'}. Open Kerno on http://localhost (or https://mycad.space) in Chrome/Edge so it can read your folder in place without duplicating files into browser cache.`,
+          });
+          return;
+        }
         const picked = await pickLinkedLibraryDir();
         if (!picked) return;
         set({
@@ -2613,6 +2624,31 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
           statusMessage: 'Unlinked local folder (using browser cache).',
         });
         hydrateAllMissingThumbsSorted();
+      } catch (err) {
+        set({ errorMessage: err instanceof Error ? err.message : String(err) });
+      }
+    },
+
+    clearBrowserLibraryCache: async () => {
+      try {
+        set({ errorMessage: null });
+        await clearOpfsLibraryCache();
+        if (!get().linkedFolderActive && !get().connected) {
+          set({
+            library: emptyLibraryIndex(),
+            thumbs: {},
+            activeKey: null,
+            activeMeta: null,
+            activeSolids: null,
+            statusMessage:
+              'Cleared duplicate browser cache (OPFS). Your real folder on disk was NOT touched.',
+          });
+        } else {
+          set({
+            statusMessage:
+              'Cleared duplicate browser cache (OPFS). Your real folder on disk and linked folder were NOT touched.',
+          });
+        }
       } catch (err) {
         set({ errorMessage: err instanceof Error ? err.message : String(err) });
       }

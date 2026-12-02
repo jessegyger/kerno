@@ -296,6 +296,7 @@ export function FusionLibraryPage() {
   const linkLocalLibraryFolder = useFusionLibraryStore((s) => s.linkLocalLibraryFolder);
   const reconnectLocalLibraryFolder = useFusionLibraryStore((s) => s.reconnectLocalLibraryFolder);
   const unlinkLocalLibraryFolder = useFusionLibraryStore((s) => s.unlinkLocalLibraryFolder);
+  const clearBrowserLibraryCache = useFusionLibraryStore((s) => s.clearBrowserLibraryCache);
   const changeBridgeLibraryDir = useFusionLibraryStore((s) => s.changeBridgeLibraryDir);
   const openLibraryFolder = useFusionLibraryStore((s) => s.openLibraryFolder);
   const exportAllDesignsToFolder = useFusionLibraryStore((s) => s.exportAllDesignsToFolder);
@@ -348,11 +349,7 @@ export function FusionLibraryPage() {
   const [savingShot, setSavingShot] = useState(false);
   const canLinkFolder = isDirectoryLinkSupported();
   const handlePickLocalFolder = () => {
-    if (canLinkFolder) {
-      void linkLocalLibraryFolder();
-      return;
-    }
-    folderInputRef.current?.click();
+    void linkLocalLibraryFolder();
   };
   const isWindowsHost =
     typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent || '');
@@ -1889,6 +1886,15 @@ export function FusionLibraryPage() {
                 </button>
               </span>
             )}
+            <button
+              type="button"
+              style={btnStyle(false)}
+              onClick={() => void clearBrowserLibraryCache()}
+              title="Delete only the browser's hidden OPFS cache copy (never deletes your real kerno-fusion-library / gcad-fusion-library folder on disk)"
+            >
+              <Trash2 size={12} />
+              Clear Browser Cache
+            </button>
             {bridgeBuild && (
               <span style={{ color: cssVar('text-muted') }}>Build: {bridgeBuild}</span>
             )}
@@ -5085,7 +5091,7 @@ export function FusionLibraryPage() {
                   />
                 </div>
               )}
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <span style={{ whiteSpace: 'normal', lineHeight: 1.4, wordBreak: 'break-word' }}>
                 {errorMessage ||
                   (thumbBatchProgress
                     ? `Generating screenshots ${thumbBatchProgress.done}/${thumbBatchProgress.total}: ${thumbBatchProgress.currentName ?? ''}`

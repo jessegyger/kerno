@@ -461,6 +461,20 @@ export async function deleteOpfsLibraryDesign(key: string): Promise<void> {
   }
 }
 
+/**
+ * Deletes ONLY Chrome/browser's internal OPFS cache (`fusion-library/`).
+ * Never touches real folders on disk or any linked local directory handle.
+ */
+export async function clearOpfsLibraryCache(): Promise<void> {
+  if (!opfsAvailable()) return;
+  try {
+    const root = await navigator.storage.getDirectory();
+    await root.removeEntry(FUSION_LIBRARY_DIR, { recursive: true });
+  } catch {
+    // Already empty or not present.
+  }
+}
+
 export function sanitizeFolderKey(raw: string): string {
   return raw.replace(/[^A-Za-z0-9._-]+/g, '_');
 }
