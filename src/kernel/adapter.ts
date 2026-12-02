@@ -2749,6 +2749,74 @@ export class SMLibKernelAdapter {
       return new this.smlib!.Plane(origin, [xx / l, xy / l, xz / l], axis);
     };
 
+    const tryInwardPlanarSplitFallback = (
+      targetPart: SmlibPart,
+      targetFaces: Face[],
+      deg: number,
+      origin: [number, number, number],
+      axis: [number, number, number],
+    ): SmlibPart | null => {
+      if (targetFaces.length === 0) return null;
+      const cutPlanes: ReturnType<typeof makePlane>[] = [];
+      for (const f of targetFaces) {
+        if (!f.isPlanar) return null;
+        const c = f.center();
+        const n = f.normalAt();
+        const nLen = Math.hypot(n.x, n.y, n.z);
+        if (nLen < 1e-8) return null;
+        const nx = n.x / nLen;
+        const ny = n.y / nLen;
+        const nz = n.z / nLen;
+        const nDotD = nx * axis[0] + ny * axis[1] + nz * axis[2];
+        const rx = nx - nDotD * axis[0];
+        const ry = ny - nDotD * axis[1];
+        const rz = nz - nDotD * axis[2];
+        const rLen = Math.hypot(rx, ry, rz);
+        if (rLen < 1e-4) return null;
+        const ux = rx / rLen;
+        const uy = ry / rLen;
+        const uz = rz / rLen;
+        const curRad = Math.atan2(nDotD, rLen);
+        const targetRad =
+          spec.draftType === 'fixedPlane' && spec.angleMode === 'absolute'
+            ? (deg * Math.PI) / 180
+            : curRad + (deg * Math.PI) / 180;
+        const deltaRad = targetRad - curRad;
+        if (Math.abs(deltaRad) < 1e-5) continue;
+        if (Math.abs(targetRad) >= (88 * Math.PI) / 180) return null;
+        const hC = (c.x - origin[0]) * axis[0] + (c.y - origin[1]) * axis[1] + (c.z - origin[2]) * axis[2];
+        // Only valid as a half-space cut when tilting inward on the face's side of the neutral plane.
+        if (hC * deltaRad <= 1e-6) return null;
+        const s = hC * Math.tan(curRad);
+        const hingeOrigin: [number, number, number] = [
+          c.x - hC * axis[0] + s * ux,
+          c.y - hC * axis[1] + s * uy,
+          c.z - hC * axis[2] + s * uz,
+        ];
+        const cosT = Math.cos(targetRad);
+        const sinT = Math.sin(targetRad);
+        const tiltedNormal: [number, number, number] = [
+          ux * cosT + axis[0] * sinT,
+          uy * cosT + axis[1] * sinT,
+          uz * cosT + axis[2] * sinT,
+        ];
+        cutPlanes.push(makePlane(hingeOrigin, tiltedNormal));
+      }
+      if (cutPlanes.length === 0) return targetPart;
+      try {
+        let cur = targetPart;
+        for (const cp of cutPlanes) {
+          cur = cur.split(cp, 'below');
+        }
+        if (cur.volume > 1e-4 && cur.volume < targetPart.volume - 1e-4) {
+          return cur;
+        }
+      } catch {
+        return null;
+      }
+      return null;
+    };
+
     const applyDraftPass = (
       targetPart: SmlibPart,
       targetFaces: Face[],
@@ -2758,32 +2826,38 @@ export class SMLibKernelAdapter {
     ): SmlibPart => {
       if (targetFaces.length === 0) return targetPart;
       const plane = makePlane(origin, axis);
-      if (spec.draftType === 'fixedPlane' && spec.angleMode === 'absolute') {
-        // Group faces by required delta angle so absolute angle works on already-tapered faces.
-        let currentPart = targetPart;
-        const groups = new Map<string, { delta: number; names: string[] }>();
-        for (const f of targetFaces) {
-          const fname = f.name;
-          if (!fname) continue;
-          const curDeg = faceCurrentAngleDeg(f, axis);
-          const delta = deg - curDeg;
-          if (Math.abs(delta) < 1e-3) continue;
-          const key = delta.toFixed(3);
-          const g = groups.get(key);
-          if (g) g.names.push(fname);
-          else groups.set(key, { delta, names: [fname] });
+      try {
+        if (spec.draftType === 'fixedPlane' && spec.angleMode === 'absolute') {
+          // Group faces by required delta angle so absolute angle works on already-tapered faces.
+          let currentPart = targetPart;
+          const groups = new Map<string, { delta: number; names: string[] }>();
+          for (const f of targetFaces) {
+            const fname = f.name;
+            if (!fname) continue;
+            const curDeg = faceCurrentAngleDeg(f, axis);
+            const delta = deg - curDeg;
+            if (Math.abs(delta) < 1e-3) continue;
+            const key = delta.toFixed(3);
+            const g = groups.get(key);
+            if (g) g.names.push(fname);
+            else groups.set(key, { delta, names: [fname] });
+          }
+          for (const { delta, names } of groups.values()) {
+            const liveFaces = [...currentPart.faces()].filter((f) => f.name != null && names.includes(f.name));
+            if (liveFaces.length === 0) continue;
+            const like: FacesLike = liveFaces.length === 1 ? liveFaces[0] : (liveFaces as unknown as FacesLike);
+            currentPart = currentPart.draft(like, delta, plane);
+          }
+          return currentPart;
         }
-        for (const { delta, names } of groups.values()) {
-          const liveFaces = [...currentPart.faces()].filter((f) => f.name != null && names.includes(f.name));
-          if (liveFaces.length === 0) continue;
-          const like: FacesLike = liveFaces.length === 1 ? liveFaces[0] : (liveFaces as unknown as FacesLike);
-          currentPart = currentPart.draft(like, delta, plane);
-        }
-        return currentPart;
+        if (Math.abs(deg) < 1e-4) return targetPart;
+        const like: FacesLike = targetFaces.length === 1 ? targetFaces[0] : (targetFaces as unknown as FacesLike);
+        return targetPart.draft(like, deg, plane);
+      } catch (draftErr) {
+        const fallback = tryInwardPlanarSplitFallback(targetPart, targetFaces, deg, origin, axis);
+        if (fallback) return fallback;
+        throw draftErr;
       }
-      if (Math.abs(deg) < 1e-4) return targetPart;
-      const like: FacesLike = targetFaces.length === 1 ? targetFaces[0] : (targetFaces as unknown as FacesLike);
-      return targetPart.draft(like, deg, plane);
     };
 
     // Check whether any selected face crosses the neutral plane.

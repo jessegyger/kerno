@@ -257,5 +257,119 @@ describe('Solid Draft tool (Fixed Plane + Parting Line)', () => {
     expect(regen.solids).toHaveLength(1);
     expect(Math.abs(regen.solids[0]!.volume - solid.volume)).toBeGreaterThan(100);
   });
+
+  it('clips internal holes and edges cleanly in preview and succeeds in B-Rep when inward draft slices through a hole', async () => {
+    const { buildDraftPreviewMesh } = await import('../viewport/draftPreviewMesh');
+    const { solid: baseBox } = makeBox(40, 40, 30);
+
+    // Cut a vertical cylindrical-like through-hole near the +X face (center x=10, y=0, radius=6)
+    const nSeg = 24;
+    const holeLoop: [number, number][] = [];
+    for (let i = 0; i < nSeg; i += 1) {
+      const a = (i / nSeg) * Math.PI * 2;
+      holeLoop.push([10 + Math.cos(a) * 6, Math.sin(a) * 6]);
+    }
+    useDocumentStore.getState().dispatch({
+      type: 'sketch.create',
+      version: 1,
+      params: {
+        id: 'sk_hole',
+        plane: 'xy',
+        outline: [holeLoop],
+      },
+    });
+    useDocumentStore.getState().dispatch({
+      type: 'solid.extrude',
+      version: 1,
+      params: {
+        id: 'ext_hole',
+        profiles: [{ sketch: 'sk_hole' }],
+        distance: '30 mm',
+        span: 'one',
+        operation: 'cut',
+      },
+    });
+
+    const holeRegen = regenerateDocument(useDocumentStore.getState().document, adapter);
+    expect(holeRegen.features.find((f) => f.status === 'error')).toBeUndefined();
+    expect(holeRegen.solids).toHaveLength(1);
+    const holedSolid = holeRegen.solids[0]!;
+    expect(holedSolid.volume).toBeLessThan(baseBox.volume - 1000);
+
+    // Pick the +X side face (normal ~ [1, 0, 0])
+    const posXFace = holedSolid.faces.find((f) => {
+      const fr = f.signature?.frame;
+      return fr && fr.length >= 6 && fr[3] > 0.95 && Math.abs(fr[4]) < 0.05 && Math.abs(fr[5]) < 0.05;
+    });
+    expect(posXFace).toBeTruthy();
+
+    // Draft +X face inward by 35 deg around Z=0 -> at Z=30 it moves inward by 30*tan(35 deg) ~= 21 mm,
+    // slicing completely through the through-hole at x in [4, 16]!
+    const angleDeg = 35;
+    const rad = (angleDeg * Math.PI) / 180;
+    const tiltedNormal: [number, number, number] = [Math.cos(rad), 0, Math.sin(rad)];
+    const hingeOrigin: [number, number, number] = [20, 0, 0];
+
+    const preview = buildDraftPreviewMesh(holedSolid, {
+      faceNames: [posXFace!.faceName],
+      neutralOrigin: [0, 0, 0],
+      pullDirection: [0, 0, 1],
+      angleDeg,
+      angle2Deg: angleDeg,
+      direction: 'oneSide',
+      angleMode: 'relative',
+      tangentChain: false,
+    });
+    expect(preview).not.toBeNull();
+    const posAttr = preview!.geometry.getAttribute('position');
+    expect(posAttr.count).toBeGreaterThan(0);
+
+    // Every triangle vertex in the preview must lie on or inside the tilted plane (no protruding hole cylinder!).
+    let maxVertDist = -Infinity;
+    let onPlaneVerts = 0;
+    for (let i = 0; i < posAttr.count; i += 1) {
+      const d =
+        (posAttr.getX(i) - hingeOrigin[0]) * tiltedNormal[0] +
+        (posAttr.getY(i) - hingeOrigin[1]) * tiltedNormal[1] +
+        (posAttr.getZ(i) - hingeOrigin[2]) * tiltedNormal[2];
+      if (d > maxVertDist) maxVertDist = d;
+      if (Math.abs(d) < 0.05) onPlaneVerts += 1;
+    }
+    expect(maxVertDist).toBeLessThanOrEqual(0.05);
+    expect(onPlaneVerts).toBeGreaterThan(6); // Watertight cap triangles exist on the tilted plane
+
+    // Every edge line endpoint must also be clipped cleanly to the tilted plane (no hanging edge lines!).
+    let maxEdgeDist = -Infinity;
+    for (let i = 0; i < preview!.linePositions.length; i += 3) {
+      const d =
+        (preview!.linePositions[i] - hingeOrigin[0]) * tiltedNormal[0] +
+        (preview!.linePositions[i + 1] - hingeOrigin[1]) * tiltedNormal[1] +
+        (preview!.linePositions[i + 2] - hingeOrigin[2]) * tiltedNormal[2];
+      if (d > maxEdgeDist) maxEdgeDist = d;
+    }
+    expect(maxEdgeDist).toBeLessThanOrEqual(0.05);
+
+    // B-Rep solid.draft commit must also succeed cleanly via the inward planar split fallback!
+    useDocumentStore.getState().dispatch({
+      type: 'solid.draft',
+      version: 1,
+      params: {
+        draftType: 'fixedPlane',
+        body: holedSolid.bodyId,
+        pullPlane: { kind: 'plane', origin: [0, 0, 0], normal: [0, 0, 1] },
+        faces: [topoFaceRef(holedSolid.bodyId, posXFace!.faceName, posXFace!.signature!)],
+        direction: 'oneSide',
+        angleMode: 'relative',
+        angle: `${angleDeg} deg`,
+        tangentChain: false,
+      },
+    });
+    const draftRegen = regenerateDocument(useDocumentStore.getState().document, adapter);
+    expect(draftRegen.features.find((f) => f.status === 'error')).toBeUndefined();
+    expect(draftRegen.solids).toHaveLength(1);
+    expect(draftRegen.solids[0]!.volume).toBeLessThan(holedSolid.volume - 1000);
+    expect(draftRegen.solids[0]!.volume).toBeGreaterThan(1000);
+  });
 });
+
 
