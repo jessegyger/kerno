@@ -226,6 +226,9 @@ export function FusionRibbon() {
   const dropdownRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const suppressClickUntilRef = useRef<number>(0);
+  const suppressContextUntilRef = useRef<number>(0);
+  const isBarDraggingRef = useRef<boolean>(false);
+  const isItemDraggingRef = useRef<boolean>(false);
   const prevInSketchRef = useRef(inSketch);
 
   useEffect(() => {
@@ -571,12 +574,14 @@ export function FusionRibbon() {
       })
     : null;
 
-  const resolvedLeft = chrome.phone
+  const usePhoneTopPin = chrome.phone && pos.dock === 'top' && pos.centered && !dragCoords;
+
+  const resolvedLeft = usePhoneTopPin
     ? 6
     : topPlaced
       ? Math.round(Math.min(maxLeft, Math.max(6, topPlaced.left)))
       : idealTopLeft;
-  const resolvedTop = chrome.phone
+  const resolvedTop = usePhoneTopPin
     ? topFloor
     : topPlaced
       ? Math.round(Math.min(maxTop, Math.max(topFloor, topPlaced.top)))
@@ -585,8 +590,13 @@ export function FusionRibbon() {
   const left = dragCoords ? dragCoords.left : resolvedLeft;
   const top = dragCoords ? dragCoords.top : resolvedTop;
 
+  const isContextSuppressed = () =>
+    isBarDraggingRef.current ||
+    isItemDraggingRef.current ||
+    performance.now() < suppressContextUntilRef.current;
+
   const beginDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if ((event.button !== 0 && event.pointerType === 'mouse') || chrome.phone) return;
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
     // Don't start ribbon drag when clicking a button inside the header
     if ((event.target as HTMLElement).closest('button')) return;
     event.preventDefault();
@@ -598,11 +608,16 @@ export function FusionRibbon() {
     } catch {
       // ignore
     }
+    isBarDraggingRef.current = true;
+    suppressContextUntilRef.current = performance.now() + 800;
     setOpenDropdown(null);
     setContextMenu(null);
 
     const el = wrapRef.current;
-    if (!el) return;
+    if (!el) {
+      isBarDraggingRef.current = false;
+      return;
+    }
     const rect = el.getBoundingClientRect();
     const offsetX = event.clientX - rect.left;
     const offsetY = event.clientY - rect.top;
@@ -645,6 +660,8 @@ export function FusionRibbon() {
 
     const onUp = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
+      isBarDraggingRef.current = false;
+      suppressContextUntilRef.current = performance.now() + 500;
       try {
         if (captureEl.hasPointerCapture(pointerId)) captureEl.releasePointerCapture(pointerId);
       } catch {
@@ -726,9 +743,12 @@ export function FusionRibbon() {
     return null;
   };
 
-  // Global press-and-drag with hold delay + 180ms slide-in settle confirmation
+  // Global press-and-drag with pointer capture and contextmenu suppression on pen/touch
   const beginRibbonItemDrag = (source: RibbonDragSource, event: ReactPointerEvent) => {
-    if (event.button !== 0 || chrome.phone) return;
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    const pointerId = event.pointerId;
+    const isMouse = event.pointerType === 'mouse';
+    const captureEl = event.currentTarget as HTMLElement;
     const startX = event.clientX;
     const startY = event.clientY;
     let lastX = startX;
@@ -752,7 +772,7 @@ export function FusionRibbon() {
           settleTimer = null;
           dropReady = true;
           setItemDrag({ source, x: lastX, y: lastY, dropTarget: currentDrop, dropReady: true });
-        }, 180);
+        }, 120);
       }
       setItemDrag({ source, x, y, dropTarget: d, dropReady });
     };
@@ -760,22 +780,33 @@ export function FusionRibbon() {
     const activate = (x: number, y: number) => {
       if (started) return;
       started = true;
-      suppressClickUntilRef.current = performance.now() + 300;
+      isItemDraggingRef.current = true;
+      suppressClickUntilRef.current = performance.now() + 400;
+      suppressContextUntilRef.current = performance.now() + 1000;
+      setContextMenu(null);
+      try {
+        captureEl.setPointerCapture(pointerId);
+      } catch {
+        // ignore
+      }
       if (source.kind === 'catalog') setOpenDropdown(null);
       currentDrop = computeRibbonDropTarget(x, y);
       scheduleSettle(currentDrop, x, y);
     };
 
-    holdTimer = window.setTimeout(() => {
-      holdTimer = null;
-      activate(lastX, lastY);
-    }, 240);
+    if (isMouse) {
+      holdTimer = window.setTimeout(() => {
+        holdTimer = null;
+        activate(lastX, lastY);
+      }, 240);
+    }
 
     const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
       lastX = ev.clientX;
       lastY = ev.clientY;
       if (!started) {
-        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 12) return;
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < (isMouse ? 10 : 8)) return;
         if (holdTimer !== null) {
           window.clearTimeout(holdTimer);
           holdTimer = null;
@@ -783,18 +814,27 @@ export function FusionRibbon() {
         activate(ev.clientX, ev.clientY);
         return;
       }
+      suppressContextUntilRef.current = performance.now() + 800;
       currentDrop = computeRibbonDropTarget(ev.clientX, ev.clientY);
       scheduleSettle(currentDrop, ev.clientX, ev.clientY);
     };
 
-    const onUp = () => {
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
       if (holdTimer !== null) window.clearTimeout(holdTimer);
       if (settleTimer !== null) window.clearTimeout(settleTimer);
+      try {
+        if (captureEl.hasPointerCapture(pointerId)) captureEl.releasePointerCapture(pointerId);
+      } catch {
+        // ignore
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
       if (!started) return;
-      suppressClickUntilRef.current = performance.now() + 250;
+      isItemDraggingRef.current = false;
+      suppressClickUntilRef.current = performance.now() + 300;
+      suppressContextUntilRef.current = performance.now() + 500;
       setItemDrag(null);
       if (!dropReady) return;
 
@@ -940,6 +980,7 @@ export function FusionRibbon() {
           onContextMenu={(e) => {
             e.preventDefault();
             e.stopPropagation();
+            if (isContextSuppressed()) return;
             openContextMenuAt(e.clientX, e.clientY, [
               {
                 label: 'Reset Ribbon Layout & Tools',
@@ -954,27 +995,26 @@ export function FusionRibbon() {
             gap: 1,
             padding: '2px 4px 0 3px',
             borderBottom: `1px solid ${cssVar('border')}`,
-            cursor: chrome.phone ? 'default' : dragCoords ? 'grabbing' : 'grab',
-            touchAction: chrome.phone ? undefined : 'none',
+            cursor: dragCoords ? 'grabbing' : 'grab',
+            touchAction: 'none',
           }}
         >
-          {!chrome.phone ? (
-            <div
-              aria-hidden="true"
-              title="Drag header to move ribbon (double-click to snap top-center)"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                width: 14,
-                height: 20,
-                color: cssVar('text-faint'),
-                marginRight: 1,
-              }}
-            >
-              <GripVertical size={12} />
-            </div>
-          ) : null}
+          <div
+            aria-hidden="true"
+            title="Drag header to move ribbon (double-click to snap top-center)"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 20,
+              height: 22,
+              color: cssVar('text-faint'),
+              marginRight: 1,
+              touchAction: 'none',
+            }}
+          >
+            <GripVertical size={13} />
+          </div>
 
           {([
             ['solid', 'SOLID'],
@@ -1206,6 +1246,7 @@ export function FusionRibbon() {
                           onContextMenu={(ev) => {
                             ev.preventDefault();
                             ev.stopPropagation();
+                            if (isContextSuppressed()) return;
                             openContextMenuAt(ev.clientX, ev.clientY, [
                               {
                                 label: `Remove "${tool.label}" from Ribbon`,
@@ -1231,6 +1272,7 @@ export function FusionRibbon() {
                             padding: chrome.phone ? '2px 3px' : '3px 5px',
                             borderRadius: 7,
                             cursor: 'pointer',
+                            touchAction: 'none',
                             border: `1px solid ${active ? cssVar('accent-border') : 'transparent'}`,
                             background: active ? cssVar('accent-soft') : 'transparent',
                             color: active ? cssVar('accent') : cssVar('text'),

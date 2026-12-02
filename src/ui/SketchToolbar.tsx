@@ -177,6 +177,9 @@ export function SketchToolbar() {
   const menuPanelRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const suppressClickUntilRef = useRef<number>(0);
+  const suppressContextUntilRef = useRef<number>(0);
+  const isBarDraggingRef = useRef<boolean>(false);
+  const isItemDraggingRef = useRef<boolean>(false);
 
   const openSettings = useSettingsStore((s) => s.openSettings);
   const chrome = useChromeInsets();
@@ -359,9 +362,14 @@ export function SketchToolbar() {
     tool.start();
   };
 
-  // Start dragging a toolbar by its grip handle (always available)
+  const isContextSuppressed = () =>
+    isBarDraggingRef.current ||
+    isItemDraggingRef.current ||
+    performance.now() < suppressContextUntilRef.current;
+
+  // Start dragging a toolbar by its grip handle or empty background (always available)
   const beginBarDrag = (bar: ToolbarInstance, event: ReactPointerEvent<HTMLDivElement>) => {
-    if ((event.button !== 0 && event.pointerType === 'mouse') || chrome.phone) return;
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
     event.preventDefault();
     event.stopPropagation();
     const captureEl = event.currentTarget;
@@ -371,11 +379,16 @@ export function SketchToolbar() {
     } catch {
       // Synthetic or unsupported pointer capture
     }
+    isBarDraggingRef.current = true;
+    suppressContextUntilRef.current = performance.now() + 800;
     setOpenMenu(null);
     setContextMenu(null);
 
     const el = barElsRef.current.get(bar.id);
-    if (!el) return;
+    if (!el) {
+      isBarDraggingRef.current = false;
+      return;
+    }
     const startRect = el.getBoundingClientRect();
     let offsetX = event.clientX - startRect.left;
     let offsetY = event.clientY - startRect.top;
@@ -453,6 +466,8 @@ export function SketchToolbar() {
 
     const onUp = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
+      isBarDraggingRef.current = false;
+      suppressContextUntilRef.current = performance.now() + 500;
       try {
         if (captureEl.hasPointerCapture(pointerId)) captureEl.releasePointerCapture(pointerId);
       } catch {
@@ -503,10 +518,13 @@ export function SketchToolbar() {
   };
 
   // Global drag-to-reorganize and tear-off on all toolbars (works without Customize Mode!).
-  // Uses a short hold/move threshold so normal clicks never misfire, plus a 180ms dwell
-  // before the target slot slides open to confirm release will take effect.
+  // On pen/touch, dragging > 8px starts tear-off/reorder immediately and suppresses the
+  // right-click context menu, while holding still without moving opens the context menu.
   const beginItemDrag = (source: ItemDragSource, event: ReactPointerEvent) => {
-    if (event.button !== 0 || chrome.phone) return;
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    const pointerId = event.pointerId;
+    const isMouse = event.pointerType === 'mouse';
+    const captureEl = event.currentTarget as HTMLElement;
     const startX = event.clientX;
     const startY = event.clientY;
     let lastX = startX;
@@ -531,7 +549,7 @@ export function SketchToolbar() {
           settleTimer = null;
           dropReady = true;
           setItemDrag({ source, x: lastX, y: lastY, dropTarget: currentDrop, dropReady: true });
-        }, customizing ? 80 : 180);
+        }, customizing ? 60 : 120);
       }
       setItemDrag({ source, x, y, dropTarget: drop, dropReady });
     };
@@ -539,13 +557,23 @@ export function SketchToolbar() {
     const activateDrag = (x: number, y: number) => {
       if (started) return;
       started = true;
-      suppressClickUntilRef.current = performance.now() + 300;
+      isItemDraggingRef.current = true;
+      suppressClickUntilRef.current = performance.now() + 400;
+      suppressContextUntilRef.current = performance.now() + 1000;
+      setContextMenu(null);
+      try {
+        captureEl.setPointerCapture(pointerId);
+      } catch {
+        // ignore
+      }
       if (source.kind === 'catalog-tool') setOpenMenu(null);
       currentDrop = computeDropTarget(x, y);
       scheduleSettle(currentDrop, x, y);
     };
 
-    if (!customizing) {
+    // Only use stationary hold-to-drag on mouse; on pen/touch, stationary hold opens the
+    // right-click context menu while press-and-drag immediately starts reordering / tear-off.
+    if (isMouse && !customizing) {
       holdTimer = window.setTimeout(() => {
         holdTimer = null;
         activateDrag(lastX, lastY);
@@ -553,13 +581,14 @@ export function SketchToolbar() {
     }
 
     const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
       lastX = ev.clientX;
       lastY = ev.clientY;
       const dx = ev.clientX - startX;
       const dy = ev.clientY - startY;
       const dist = Math.hypot(dx, dy);
       if (!started) {
-        const threshold = customizing ? 6 : 12;
+        const threshold = customizing ? 6 : isMouse ? 10 : 8;
         if (dist < threshold) return;
         if (holdTimer !== null) {
           window.clearTimeout(holdTimer);
@@ -568,18 +597,27 @@ export function SketchToolbar() {
         activateDrag(ev.clientX, ev.clientY);
         return;
       }
+      suppressContextUntilRef.current = performance.now() + 800;
       currentDrop = computeDropTarget(ev.clientX, ev.clientY);
       scheduleSettle(currentDrop, ev.clientX, ev.clientY);
     };
 
     const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
       if (holdTimer !== null) window.clearTimeout(holdTimer);
       if (settleTimer !== null) window.clearTimeout(settleTimer);
+      try {
+        if (captureEl.hasPointerCapture(pointerId)) captureEl.releasePointerCapture(pointerId);
+      } catch {
+        // ignore
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
       if (!started) return;
-      suppressClickUntilRef.current = performance.now() + 250;
+      isItemDraggingRef.current = false;
+      suppressClickUntilRef.current = performance.now() + 300;
+      suppressContextUntilRef.current = performance.now() + 500;
       setItemDrag(null);
 
       // Require the slide-in settle confirmation outside Customize Mode so brief brushes cancel safely
@@ -762,7 +800,9 @@ export function SketchToolbar() {
         const top = isDraggingThis ? barDrag.top : resolved.top;
         const showSketchFinish = inSketch && bar.id === primaryBarId;
 
-        const containerStyle: CSSProperties = chrome.phone
+        const usePhoneFullWidth = chrome.phone && bar.dock === 'top' && bar.centered && !isDraggingThis;
+
+        const containerStyle: CSSProperties = usePhoneFullWidth
           ? {
               position: 'fixed',
               top: chrome.toolbarTop,
@@ -795,6 +835,7 @@ export function SketchToolbar() {
             onContextMenu={(event) => {
               event.preventDefault();
               event.stopPropagation();
+              if (isContextSuppressed()) return;
               const menuItems: ContextMenuState['items'] = [
                 {
                   label: customizing ? 'Finish Customizing' : 'Customize Toolbars…',
@@ -833,48 +874,53 @@ export function SketchToolbar() {
             <div
               role="toolbar"
               aria-label={bar.id === 'main' ? 'CAD tools' : 'Custom CAD toolbar'}
+              onPointerDown={(event) => {
+                if ((event.target as HTMLElement).closest('button, [data-tb-item-idx], [data-toolbar-grip]')) {
+                  return;
+                }
+                beginBarDrag(bar, event);
+              }}
               style={{
                 display: 'inline-flex',
                 flexDirection: isVertical ? 'column' : 'row',
                 alignItems: 'center',
-                flexWrap: chrome.phone ? 'wrap' : 'nowrap',
+                flexWrap: usePhoneFullWidth ? 'wrap' : 'nowrap',
                 justifyContent: 'center',
                 gap: chrome.phone ? 3 : Math.max(4, Math.round(6 * iconScale)),
                 padding: chrome.phone ? 3 : 4,
-                maxWidth: chrome.phone ? '100%' : undefined,
+                maxWidth: usePhoneFullWidth ? '100%' : 'calc(100vw - 12px)',
                 pointerEvents: 'auto',
+                touchAction: 'none',
                 borderRadius: 10,
                 border: `1px solid ${customizing || isDraggingThis ? cssVar('accent-border') : cssVar('border-strong')}`,
                 background: cssVar('chrome'),
                 boxShadow: isDraggingThis ? '0 10px 28px rgba(0,0,0,0.35)' : cssVar('shadow'),
               }}
             >
-              {/* Subtle grip handle — always draggable to move / dock / magnetically snap */}
-              {!chrome.phone ? (
-                <div
-                  role="button"
-                  tabIndex={-1}
-                  aria-label="Move toolbar"
-                  title="Drag to move or dock toolbar"
-                  data-toolbar-grip={bar.id}
-                  onPointerDown={(event) => beginBarDrag(bar, event)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    width: isVertical ? buttonSize - 6 : 14,
-                    height: isVertical ? 14 : buttonSize - 6,
-                    color: cssVar('text-faint'),
-                    cursor: isDraggingThis ? 'grabbing' : 'grab',
-                    touchAction: 'none',
-                    borderRadius: 5,
-                    flexShrink: 0,
-                    opacity: customizing || isDraggingThis ? 0.95 : 0.55,
-                  }}
-                >
-                  {isVertical ? <GripHorizontal size={13} /> : <GripVertical size={13} />}
-                </div>
-              ) : null}
+              {/* Always-draggable grip handle to move / dock / magnetically snap */}
+              <div
+                role="button"
+                tabIndex={-1}
+                aria-label="Move toolbar"
+                title="Drag to move or dock toolbar"
+                data-toolbar-grip={bar.id}
+                onPointerDown={(event) => beginBarDrag(bar, event)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: isVertical ? buttonSize - 4 : 20,
+                  height: isVertical ? 20 : buttonSize - 4,
+                  color: cssVar('text-faint'),
+                  cursor: isDraggingThis ? 'grabbing' : 'grab',
+                  touchAction: 'none',
+                  borderRadius: 5,
+                  flexShrink: 0,
+                  opacity: customizing || isDraggingThis ? 0.95 : 0.7,
+                }}
+              >
+                {isVertical ? <GripHorizontal size={14} /> : <GripVertical size={14} />}
+              </div>
 
               {bar.items.map((item, idx) => {
                 const isDropBefore =
@@ -937,6 +983,7 @@ export function SketchToolbar() {
                       onContextMenu={(ev) => {
                         ev.preventDefault();
                         ev.stopPropagation();
+                        if (isContextSuppressed()) return;
                         openContextMenuAt(ev.clientX, ev.clientY, [
                           {
                             label: 'Remove Divider',
@@ -958,6 +1005,7 @@ export function SketchToolbar() {
                         justifyContent: 'center',
                         padding: customizing ? (isVertical ? '5px 0' : '0 5px') : isVertical ? '3px 0' : '0 3px',
                         cursor: customizing ? 'grab' : 'default',
+                        touchAction: 'none',
                       }}
                     >
                       {dropSlotBar}
@@ -1041,6 +1089,7 @@ export function SketchToolbar() {
                         onContextMenu={(ev) => {
                           ev.preventDefault();
                           ev.stopPropagation();
+                          if (isContextSuppressed()) return;
                           const menuItems: ContextMenuState['items'] = [];
                           if (item.menuId !== 'file') {
                             const grp = groups[item.menuId];
@@ -1089,6 +1138,7 @@ export function SketchToolbar() {
                           padding: `0 ${menuPadX}px`,
                           borderRadius: 7,
                           cursor: customizing ? 'grab' : 'pointer',
+                          touchAction: 'none',
                           color: meta.active
                             ? cssVar('accent')
                             : meta.tint
@@ -1228,6 +1278,7 @@ export function SketchToolbar() {
                       onContextMenu={(ev) => {
                         ev.preventDefault();
                         ev.stopPropagation();
+                        if (isContextSuppressed()) return;
                         const menuItems: ContextMenuState['items'] = [];
                         if (bar.items.length > 1) {
                           menuItems.push({
@@ -1263,6 +1314,7 @@ export function SketchToolbar() {
                         padding: 0,
                         borderRadius: 7,
                         cursor: customizing ? 'grab' : 'pointer',
+                        touchAction: 'none',
                         color: active ? cssVar('accent') : mutedCategoryColor(color),
                         background: active ? cssVar('accent-soft') : 'transparent',
                         border: `1px solid ${active ? cssVar('accent-border') : cssVar('border')}`,

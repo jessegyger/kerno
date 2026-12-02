@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyNumpadEdit } from './TouchKeysBar';
+import { applyNumpadEdit, defaultTouchKeyItems, reorderTouchKeyItems } from './TouchKeysBar';
 
 function makeInput(initial: string) {
   const events: string[] = [];
@@ -45,3 +45,24 @@ describe('TouchKeysBar floating numpad input editing', () => {
     expect(applyNumpadEdit(input, { kind: 'clear' }, false)).toBe('');
   });
 });
+
+describe('TouchKeysBar item reordering', () => {
+  it('moves keys forward and backward without losing items', () => {
+    const items = defaultTouchKeyItems();
+    const ids = (arr: typeof items) => arr.map((it) => (it.kind === 'key' ? it.id : it.kind));
+    expect(ids(items)).toEqual(['esc', 'x', 'del', 'divider', 'numpad', 'enter', 's']);
+
+    // Move Enter (index 5) to the top (before index 0)
+    const enterTop = reorderTouchKeyItems(items, 5, 0);
+    expect(ids(enterTop)).toEqual(['enter', 'esc', 'x', 'del', 'divider', 'numpad', 's']);
+
+    // Move Esc (index 0) to the bottom (slot 7)
+    const escBottom = reorderTouchKeyItems(items, 0, items.length);
+    expect(ids(escBottom)).toEqual(['x', 'del', 'divider', 'numpad', 'enter', 's', 'esc']);
+
+    // No-op when dropped on itself or immediately after itself
+    expect(ids(reorderTouchKeyItems(items, 2, 2))).toEqual(ids(items));
+    expect(ids(reorderTouchKeyItems(items, 2, 3))).toEqual(ids(items));
+  });
+});
+
