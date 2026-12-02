@@ -415,13 +415,14 @@ describe('line tool session', () => {
     const store = useSketchStore.getState();
     store.pickPlane('xz');
     const id = useSketchStore.getState().sketchId!;
+    const focusBefore = useSketchStore.getState().focusPlane;
     store.cancel();
     useSketchStore.getState().openSketch(id);
     const next = useSketchStore.getState();
     expect(next.mode).toBe('sketch');
     expect(next.plane).toBe('xz');
     expect(next.sketchId).toBe(id);
-    expect(next.focusPlane).toBe(1);
+    expect(next.focusPlane).toBe(focusBefore + 1);
     expect(useDocumentStore.getState().document.features).toHaveLength(1);
   });
 
@@ -501,7 +502,7 @@ describe('line tool session', () => {
     expect(next.sketchId).not.toBe('cp_offset_1');
   });
 
-  it('shows the origin picker only when the part has no bodies or solids', () => {
+  it('always shows the origin picker in pick-plane mode even when bodies or solids exist', () => {
     useSketchStore.getState().startLine();
     expect(useSketchStore.getState().mode).toBe('pick-plane');
     expect(useSketchStore.getState().showOrigin).toBe(true);
@@ -516,9 +517,9 @@ describe('line tool session', () => {
     }));
     useSketchStore.getState().startLine();
     expect(useSketchStore.getState().mode).toBe('pick-plane');
-    expect(useSketchStore.getState().showOrigin).toBe(false);
+    expect(useSketchStore.getState().showOrigin).toBe(true);
 
-    // Also suppress origin picker if kernel solids exist even without document.bodies entries
+    // Also keep origin picker visible when kernel solids exist without document.bodies entries
     useSketchStore.getState().cancel();
     useDocumentStore.getState().reset();
     useKernelStore.setState({
@@ -535,7 +536,7 @@ describe('line tool session', () => {
     });
     useSketchStore.getState().startLine();
     expect(useSketchStore.getState().mode).toBe('pick-plane');
-    expect(useSketchStore.getState().showOrigin).toBe(false);
+    expect(useSketchStore.getState().showOrigin).toBe(true);
   });
 
   it('starts a sketch on the selected face instead of the origin', () => {
