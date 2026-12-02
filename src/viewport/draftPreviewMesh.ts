@@ -535,46 +535,66 @@ export function buildDraftPreviewMesh(
     }
   }
 
-  // Gather drafted face descriptors and check if all drafted faces are inward-cutting planes.
+  // Gather drafted face descriptors and check if all drafted faces are planar.
   const draftedFaces = solid.faces.filter((f) => draftedFaceSet.has(f.faceName));
   if (draftedFaces.length === 0) return null;
 
   let crossesPlane = false;
-  let allPlanarInward = true;
-  const planarDescriptors: { faceName: string; pt: Vec3; normal: Vec3 }[] = [];
+  let allPlanar = true;
+  let globalMinH = Infinity;
+  let globalMaxH = -Infinity;
+  interface PlanarDesc {
+    faceName: string;
+    pt: Vec3;
+    normal: Vec3;
+    r: Vec3;
+    curRad: number;
+    min: Vec3;
+    max: Vec3;
+  }
+  const planarDescriptors: PlanarDesc[] = [];
 
   for (const face of draftedFaces) {
     const isPlane = !face.geomType || face.geomType === 'plane';
     if (!isPlane) {
-      allPlanarInward = false;
+      allPlanar = false;
     }
     let minH = Infinity;
     let maxH = -Infinity;
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
     const pos = face.positions;
     for (let i = 0; i < pos.length; i += 3) {
-      const h = (pos[i] - origin[0]) * d[0] + (pos[i + 1] - origin[1]) * d[1] + (pos[i + 2] - origin[2]) * d[2];
+      const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      const h = (x - origin[0]) * d[0] + (y - origin[1]) * d[1] + (z - origin[2]) * d[2];
       if (h < minH) minH = h;
       if (h > maxH) maxH = h;
     }
+    if (minH < globalMinH) globalMinH = minH;
+    if (maxH > globalMaxH) globalMaxH = maxH;
     if (minH < -1e-2 && maxH > 1e-2) crossesPlane = true;
 
     if (isPlane && pos.length >= 3 && face.normals.length >= 3) {
       const pt: Vec3 = [pos[0], pos[1], pos[2]];
       const fn = unit3([face.normals[0], face.normals[1], face.normals[2]], [1, 0, 0]);
-      planarDescriptors.push({ faceName: face.faceName, pt, normal: fn });
-      // Check if tilted plane cuts INTO the solid on the active side.
-      const deg1 = spec.angleDeg;
-      const deg2 = spec.direction === 'symmetric' ? spec.angleDeg : spec.angle2Deg;
-      if (crossesPlane) {
-        if (deg1 < -1e-4 || (spec.direction !== 'oneSide' && deg2 < -1e-4)) {
-          allPlanarInward = false;
-        }
-      } else {
-        // Non-crossing face: cuts inward iff (maxH > 0 and deg1 > 0) or (minH < 0 and deg1 < 0).
-        const avgH = (minH + maxH) * 0.5;
-        if (avgH * deg1 < -1e-4) {
-          allPlanarInward = false;
-        }
+      const nd = dot3(fn, d);
+      const rRaw: Vec3 = [fn[0] - d[0] * nd, fn[1] - d[1] * nd, fn[2] - d[2] * nd];
+      const rLen = Math.hypot(rRaw[0], rRaw[1], rRaw[2]);
+      if (rLen >= 1e-4) {
+        const r: Vec3 = [rRaw[0] / rLen, rRaw[1] / rLen, rRaw[2] / rLen];
+        const curRad = Math.asin(Math.max(-1, Math.min(1, nd)));
+        planarDescriptors.push({
+          faceName: face.faceName,
+          pt,
+          normal: fn,
+          r,
+          curRad,
+          min: [minX - 0.5, minY - 0.5, minZ - 0.5],
+          max: [maxX + 0.5, maxY + 0.5, maxZ + 0.5],
+        });
       }
     }
   }
@@ -610,46 +630,136 @@ export function buildDraftPreviewMesh(
     }
   }
 
-  // Path 1: Exact Half-Space Clip + Cap for inward-cutting planar draft faces.
-  if (allPlanarInward && planarDescriptors.length > 0) {
+  /**
+   * Purely position-based outward displacement for a closed half-mesh (all vertices h >= 0 along halfAxis).
+   * Because displacement depends ONLY on vertex coordinates (never on triangle index/side), shared
+   * vertices always move identically across all adjacent faces — guaranteeing zero cracks or torn triangles.
+   */
+  const displaceHalfOutward = (
+    half: { tris: MeshTri[]; edges: EdgeSeg[] },
+    halfAxis: Vec3,
+    deg: number,
+  ): { tris: MeshTri[]; edges: EdgeSeg[] } => {
+    const rad = (deg * Math.PI) / 180;
+    const axisSign = dot3(halfAxis, d) >= 0 ? 1 : -1;
+    const movePt = (p: Vec3): Vec3 => {
+      const h = (p[0] - origin[0]) * halfAxis[0] + (p[1] - origin[1]) * halfAxis[1] + (p[2] - origin[2]) * halfAxis[2];
+      if (Math.abs(h) < 1e-5) return p;
+      const matches: { r: Vec3; delta: number }[] = [];
+      for (const desc of planarDescriptors) {
+        if (
+          p[0] < desc.min[0] || p[0] > desc.max[0] ||
+          p[1] < desc.min[1] || p[1] > desc.max[1] ||
+          p[2] < desc.min[2] || p[2] > desc.max[2]
+        ) {
+          continue;
+        }
+        const pDist = Math.abs(
+          (p[0] - desc.pt[0]) * desc.normal[0] +
+          (p[1] - desc.pt[1]) * desc.normal[1] +
+          (p[2] - desc.pt[2]) * desc.normal[2],
+        );
+        if (pDist > 0.05) continue;
+        const curRadEff = desc.curRad * axisSign;
+        const deltaRad = spec.angleMode === 'absolute' ? rad - curRadEff : rad;
+        if (!matches.some((m) => dot3(m.r, desc.r) > 0.995)) {
+          matches.push({ r: desc.r, delta: -h * Math.tan(deltaRad) });
+        }
+      }
+      if (matches.length === 0) return p;
+      if (matches.length === 1) {
+        const m = matches[0];
+        return [p[0] + m.r[0] * m.delta, p[1] + m.r[1] * m.delta, p[2] + m.r[2] * m.delta];
+      }
+      const r1 = matches[0].r;
+      const r2 = matches[1].r;
+      const d1 = matches[0].delta;
+      const d2 = matches[1].delta;
+      const c = dot3(r1, r2);
+      const det = 1 - c * c;
+      if (det > 1e-4) {
+        const a = (d1 - c * d2) / det;
+        const b = (d2 - c * d1) / det;
+        return [p[0] + r1[0] * a + r2[0] * b, p[1] + r1[1] * a + r2[1] * b, p[2] + r1[2] * a + r2[2] * b];
+      }
+      return [p[0] + r1[0] * d1, p[1] + r1[1] * d1, p[2] + r1[2] * d1];
+    };
+
+    const tris: MeshTri[] = half.tris.map((t) => {
+      const p0 = movePt(t.v0);
+      const p1 = movePt(t.v1);
+      const p2 = movePt(t.v2);
+      const moved = p0 !== t.v0 || p1 !== t.v1 || p2 !== t.v2;
+      if (!moved) return t;
+      const e1: Vec3 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+      const e2: Vec3 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+      const fn = unit3(cross3(e1, e2), t.n0);
+      return { v0: p0, v1: p1, v2: p2, n0: fn, n1: fn, n2: fn };
+    });
+    const edges: EdgeSeg[] = half.edges.map((e) => ({ a: movePt(e.a), b: movePt(e.b) }));
+    return { tris, edges };
+  };
+
+  const applyPlanarToHalf = (
+    half: { tris: MeshTri[]; edges: EdgeSeg[] },
+    halfAxis: Vec3,
+    deg: number,
+  ): { tris: MeshTri[]; edges: EdgeSeg[] } => {
+    if (Math.abs(deg) < 1e-4 && spec.angleMode !== 'absolute') return half;
+    if (deg > 1e-4) {
+      let cur = half;
+      for (const desc of planarDescriptors) {
+        const tilted = computeTiltedDraftPlane(desc.pt, desc.normal, origin, halfAxis, deg, spec.angleMode);
+        if (tilted) {
+          cur = clipMeshByHalfSpace(cur.tris, cur.edges, tilted.origin, tilted.normal, true);
+        }
+      }
+      return cur;
+    }
+    return displaceHalfOutward(half, halfAxis, deg);
+  };
+
+  // Path 1: Unified Airtight Planar Draft (handles inward cuts, outward flares, AND rigid pivoting across neutral plane).
+  if (allPlanar && planarDescriptors.length > 0) {
     const deg1 = spec.angleDeg;
     const deg2 = spec.direction === 'symmetric' ? spec.angleDeg : spec.angle2Deg;
     let finalTris: MeshTri[] = [];
     let finalEdges: EdgeSeg[] = [];
 
     if (crossesPlane) {
-      // Split body along neutral plane into +d half and -d half (no interior cap between halves).
-      let posHalf = clipMeshByHalfSpace(baseTris, baseEdges, origin, negD, false);
-      let negHalf = clipMeshByHalfSpace(baseTris, baseEdges, origin, d, false);
+      // Split into TWO 100% closed, watertight halves at the neutral plane so each half's
+      // tilted cap loop is guaranteed to close along the hinge line!
+      let posHalf = clipMeshByHalfSpace(baseTris, baseEdges, origin, negD, true);
+      let negHalf = clipMeshByHalfSpace(baseTris, baseEdges, origin, d, true);
 
-      if (Math.abs(deg1) >= 1e-4 || spec.angleMode === 'absolute') {
-        for (const desc of planarDescriptors) {
-          const tilted = computeTiltedDraftPlane(desc.pt, desc.normal, origin, d, deg1, spec.angleMode);
-          if (tilted) {
-            posHalf = clipMeshByHalfSpace(posHalf.tris, posHalf.edges, tilted.origin, tilted.normal, true);
-          }
-        }
-      }
-      if (spec.direction !== 'oneSide' && (Math.abs(deg2) >= 1e-4 || spec.angleMode === 'absolute')) {
-        for (const desc of planarDescriptors) {
-          const tilted = computeTiltedDraftPlane(desc.pt, desc.normal, origin, negD, deg2, spec.angleMode);
-          if (tilted) {
-            negHalf = clipMeshByHalfSpace(negHalf.tris, negHalf.edges, tilted.origin, tilted.normal, true);
-          }
-        }
-      }
+      // In Fixed Plane One Side, the face pivots rigidly around the pull plane:
+      // angling IN on one side and JUTTING OUT on the opposite side (negDeg = -deg1).
+      const posDeg = deg1;
+      const negDeg = spec.direction === 'oneSide' ? -deg1 : deg2;
+
+      posHalf = applyPlanarToHalf(posHalf, d, posDeg);
+      negHalf = applyPlanarToHalf(negHalf, negD, negDeg);
+
       finalTris = [...posHalf.tris, ...negHalf.tris];
       finalEdges = [...posHalf.edges, ...negHalf.edges];
     } else {
-      let cur = { tris: baseTris, edges: baseEdges };
-      for (const desc of planarDescriptors) {
-        const tilted = computeTiltedDraftPlane(desc.pt, desc.normal, origin, d, deg1, spec.angleMode);
-        if (tilted) {
-          cur = clipMeshByHalfSpace(cur.tris, cur.edges, tilted.origin, tilted.normal, true);
+      const avgH = (globalMinH + globalMaxH) * 0.5;
+      const isInward = avgH * deg1 > 1e-4;
+      if (isInward) {
+        let cur = { tris: baseTris, edges: baseEdges };
+        for (const desc of planarDescriptors) {
+          const tilted = computeTiltedDraftPlane(desc.pt, desc.normal, origin, d, deg1, spec.angleMode);
+          if (tilted) {
+            cur = clipMeshByHalfSpace(cur.tris, cur.edges, tilted.origin, tilted.normal, true);
+          }
         }
+        finalTris = cur.tris;
+        finalEdges = cur.edges;
+      } else {
+        const res = displaceHalfOutward({ tris: baseTris, edges: baseEdges }, d, deg1);
+        finalTris = res.tris;
+        finalEdges = res.edges;
       }
-      finalTris = cur.tris;
-      finalEdges = cur.edges;
     }
 
     const outPos = new Float32Array(finalTris.length * 9);
@@ -679,7 +789,7 @@ export function buildDraftPreviewMesh(
     return { geometry, linePositions, bodyId: solid.bodyId };
   }
 
-  // Path 2: Exact vertex displacement for outward-flaring faces and curved faces (e.g. cylinders).
+  // Path 2: Curved faces (e.g. cylinders) — purely position-based displacement (zero cracks).
   const rad1 = (spec.angleDeg * Math.PI) / 180;
   const rad2 = ((spec.direction === 'symmetric' ? spec.angleDeg : spec.angle2Deg) * Math.PI) / 180;
   const vertConstraints = new Map<string, { r: Vec3; rad1Eff: number; rad2Eff: number }[]>();
@@ -710,15 +820,14 @@ export function buildDraftPreviewMesh(
     }
   }
 
-  const displace = (p: Vec3, side: 1 | -1): Vec3 => {
+  const displace = (p: Vec3): Vec3 => {
     const h = (p[0] - origin[0]) * d[0] + (p[1] - origin[1]) * d[1] + (p[2] - origin[2]) * d[2];
     if (Math.abs(h) < 1e-5) return p;
-    if (crossesPlane && spec.direction === 'oneSide' && side < 0) return p;
     const list = vertConstraints.get(posKey(p[0], p[1], p[2]));
     if (!list || list.length === 0) return p;
     const deltaFor = (item: { rad1Eff: number; rad2Eff: number }) =>
       crossesPlane && spec.direction !== 'oneSide'
-        ? side >= 0
+        ? h >= 0
           ? -h * Math.tan(item.rad1Eff)
           : h * Math.tan(item.rad2Eff)
         : -h * Math.tan(item.rad1Eff);
@@ -760,17 +869,16 @@ export function buildDraftPreviewMesh(
       const n0 = unit3([norm[i0], norm[i0 + 1], norm[i0 + 2]], [0, 0, 1]);
       const n1 = unit3([norm[i1], norm[i1 + 1], norm[i1 + 2]], [0, 0, 1]);
       const n2 = unit3([norm[i2], norm[i2 + 1], norm[i2 + 2]], [0, 0, 1]);
-      const hAvg =
-        ((v0[0] + v1[0] + v2[0]) / 3 - origin[0]) * d[0] +
-        ((v0[1] + v1[1] + v2[1]) / 3 - origin[1]) * d[1] +
-        ((v0[2] + v1[2] + v2[2]) / 3 - origin[2]) * d[2];
-      const side: 1 | -1 = hAvg >= 0 ? 1 : -1;
-      const p0 = displace(v0, side);
-      const p1 = displace(v1, side);
-      const p2 = displace(v2, side);
+      const p0 = displace(v0);
+      const p1 = displace(v1);
+      const p2 = displace(v2);
       outPos.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2]);
       if (isCurved && isDrafted) {
-        const effRad = crossesPlane && spec.direction !== 'oneSide' ? (side >= 0 ? rad1 : -rad2) : rad1;
+        const hAvg =
+          ((v0[0] + v1[0] + v2[0]) / 3 - origin[0]) * d[0] +
+          ((v0[1] + v1[1] + v2[1]) / 3 - origin[1]) * d[1] +
+          ((v0[2] + v1[2] + v2[2]) / 3 - origin[2]) * d[2];
+        const effRad = crossesPlane && spec.direction !== 'oneSide' ? (hAvg >= 0 ? rad1 : -rad2) : rad1;
         const c = Math.cos(effRad);
         const s = Math.sin(effRad);
         const tilt = (n: Vec3): Vec3 => unit3([n[0] * c + d[0] * s, n[1] * c + d[1] * s, n[2] * c + d[2] * s], n);
@@ -787,11 +895,8 @@ export function buildDraftPreviewMesh(
     }
   }
   for (const seg of baseEdges) {
-    const ha = (seg.a[0] - origin[0]) * d[0] + (seg.a[1] - origin[1]) * d[1] + (seg.a[2] - origin[2]) * d[2];
-    const hb = (seg.b[0] - origin[0]) * d[0] + (seg.b[1] - origin[1]) * d[1] + (seg.b[2] - origin[2]) * d[2];
-    const side: 1 | -1 = ha + hb >= 0 ? 1 : -1;
-    const da = displace(seg.a, side);
-    const db = displace(seg.b, side);
+    const da = displace(seg.a);
+    const db = displace(seg.b);
     outLines.push(da[0], da[1], da[2], db[0], db[1], db[2]);
   }
 

@@ -2928,11 +2928,9 @@ export class SMLibKernelAdapter {
       selectedCrossesPlane &&
       (spec.direction === 'symmetric' ||
         spec.direction === 'twoSides' ||
-        spec.draftType === 'partingLine' ||
-        spec.direction === 'oneSide');
+        spec.draftType === 'partingLine');
 
-    let drafted: SmlibPart;
-    if (wantsSplit) {
+    const runSplitAndFuse = (belowAngle: number, applyBelow: boolean): SmlibPart | null => {
       const cutPlane = makePlane(neutralOrigin, d);
       let splitHalves: [SmlibPart, SmlibPart] | null = null;
       try {
@@ -2943,24 +2941,39 @@ export class SMLibKernelAdapter {
       } catch {
         splitHalves = null;
       }
+      if (!splitHalves) return null;
+      const [aboveHalf, belowHalf] = splitHalves;
+      const aboveFaces = matchFacesOnHalf(aboveHalf);
+      const belowFaces = matchFacesOnHalf(belowHalf);
+      const draftedAbove =
+        aboveFaces.length > 0 && (Math.abs(deg1) >= 1e-4 || spec.angleMode === 'absolute')
+          ? applyDraftPass(aboveHalf, aboveFaces, deg1, neutralOrigin, d)
+          : aboveHalf;
+      const draftedBelow =
+        applyBelow &&
+        belowFaces.length > 0 &&
+        (Math.abs(belowAngle) >= 1e-4 || spec.angleMode === 'absolute')
+          ? applyDraftPass(belowHalf, belowFaces, belowAngle, neutralOrigin, negD)
+          : belowHalf;
+      return draftedAbove.fuse(draftedBelow);
+    };
 
-      if (splitHalves) {
-        const [aboveHalf, belowHalf] = splitHalves;
-        const aboveFaces = matchFacesOnHalf(aboveHalf);
-        const belowFaces = matchFacesOnHalf(belowHalf);
-        const draftedAbove =
-          aboveFaces.length > 0 && (Math.abs(deg1) >= 1e-4 || spec.angleMode === 'absolute')
-            ? applyDraftPass(aboveHalf, aboveFaces, deg1, neutralOrigin, d)
-            : aboveHalf;
-        const draftedBelow =
-          spec.direction !== 'oneSide' &&
-          belowFaces.length > 0 &&
-          (Math.abs(deg2) >= 1e-4 || spec.angleMode === 'absolute')
-            ? applyDraftPass(belowHalf, belowFaces, deg2, neutralOrigin, negD)
-            : belowHalf;
-        drafted = draftedAbove.fuse(draftedBelow);
-      } else {
+    let drafted: SmlibPart;
+    if (wantsSplit) {
+      const fused = runSplitAndFuse(deg2, spec.direction !== 'oneSide');
+      drafted = fused ?? applyDraftPass(part, selectedFaces, deg1, neutralOrigin, d);
+    } else if (selectedCrossesPlane) {
+      // Fixed Plane One Side: pivot the entire face rigidly around the pull plane
+      // (angles in on one side and juts out on the opposite side).
+      try {
         drafted = applyDraftPass(part, selectedFaces, deg1, neutralOrigin, d);
+      } catch (pivotErr) {
+        const fused = runSplitAndFuse(-deg1, true);
+        if (fused) {
+          drafted = fused;
+        } else {
+          throw pivotErr;
+        }
       }
     } else {
       drafted = applyDraftPass(part, selectedFaces, deg1, neutralOrigin, d);

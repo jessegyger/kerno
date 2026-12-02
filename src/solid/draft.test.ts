@@ -406,6 +406,167 @@ describe('Solid Draft tool (Fixed Plane + Parting Line)', () => {
     expect(draftRegen.solids[0]!.volume).toBeLessThan(holedSolid.volume - 1000);
     expect(draftRegen.solids[0]!.volume).toBeGreaterThan(1000);
   });
+
+  it('pivots rigidly across a step pull plane in Fixed Plane One Side (angles in on top, juts out at bottom) with closed cap', async () => {
+    const { buildDraftPreviewMesh } = await import('../viewport/draftPreviewMesh');
+    // Build T-beam: bottom flange z=[0,10], y=[-30,30], x=[-20,20] + vertical web z=[10,40], y=[-12,12], x=[-20,20]
+    useDocumentStore.getState().dispatch({
+      type: 'sketch.create',
+      version: 1,
+      params: {
+        id: 'sk_flange',
+        plane: 'xy',
+        outline: [
+          [
+            [-20, -30],
+            [20, -30],
+            [20, 30],
+            [-20, 30],
+          ],
+        ],
+      },
+    });
+    useDocumentStore.getState().dispatch({
+      type: 'solid.extrude',
+      version: 1,
+      params: {
+        id: 'ext_flange',
+        profiles: [{ sketch: 'sk_flange' }],
+        distance: '10 mm',
+        span: 'one',
+        operation: 'new',
+      },
+    });
+    useDocumentStore.getState().dispatch({
+      type: 'sketch.create',
+      version: 1,
+      params: {
+        id: 'sk_web',
+        plane: 'xy',
+        outline: [
+          [
+            [-20, -12],
+            [20, -12],
+            [20, 12],
+            [-20, 12],
+          ],
+        ],
+      },
+    });
+    useDocumentStore.getState().dispatch({
+      type: 'solid.extrude',
+      version: 1,
+      params: {
+        id: 'ext_web',
+        profiles: [{ sketch: 'sk_web' }],
+        distance: '40 mm',
+        span: 'one',
+        operation: 'join',
+      },
+    });
+
+    const regen0 = regenerateDocument(useDocumentStore.getState().document, adapter);
+    expect(regen0.features.find((f) => f.status === 'error')).toBeUndefined();
+    expect(regen0.solids).toHaveLength(1);
+    const tBeam = regen0.solids[0]!;
+
+    // Find the +X end face(s)
+    const endFaces = tBeam.faces.filter((f) => {
+      const fr = f.signature?.frame;
+      return fr && fr.length >= 6 && fr[3] > 0.95 && Math.abs(fr[4]) < 0.05 && Math.abs(fr[5]) < 0.05;
+    });
+    expect(endFaces.length).toBeGreaterThan(0);
+
+    // +25 deg pivoting about step plane Z=10:
+    // Top web (Z in [10,40]) angles INWARD (closed cap!), bottom flange (Z in [0,10]) JUTS OUTWARD (x > 20 + 10*tan(25°)).
+    const angleDeg = 25;
+    const rad = (angleDeg * Math.PI) / 180;
+    const tiltedNormal: [number, number, number] = [Math.cos(rad), 0, Math.sin(rad)];
+    const hingeOrigin: [number, number, number] = [20, 0, 10];
+
+    const previewPos = buildDraftPreviewMesh(tBeam, {
+      faceNames: endFaces.map((f) => f.faceName),
+      neutralOrigin: [0, 20, 10],
+      pullDirection: [0, 0, 1],
+      angleDeg,
+      angle2Deg: angleDeg,
+      direction: 'oneSide',
+      angleMode: 'relative',
+      tangentChain: true,
+    });
+    expect(previewPos).not.toBeNull();
+    const posA = previewPos!.geometry.getAttribute('position');
+    const normA = previewPos!.geometry.getAttribute('normal');
+    let capTrisPos = 0;
+    let capAreaPos = 0;
+    let maxBottomX = -Infinity;
+    for (let i = 0; i < posA.count; i += 3) {
+      const p0: [number, number, number] = [posA.getX(i), posA.getY(i), posA.getZ(i)];
+      const p1: [number, number, number] = [posA.getX(i + 1), posA.getY(i + 1), posA.getZ(i + 1)];
+      const p2: [number, number, number] = [posA.getX(i + 2), posA.getY(i + 2), posA.getZ(i + 2)];
+      for (const p of [p0, p1, p2]) {
+        if (p[2] < 1.0 && p[0] > maxBottomX) maxBottomX = p[0];
+      }
+      const d0 = (p0[0] - hingeOrigin[0]) * tiltedNormal[0] + (p0[2] - hingeOrigin[2]) * tiltedNormal[2];
+      const d1 = (p1[0] - hingeOrigin[0]) * tiltedNormal[0] + (p1[2] - hingeOrigin[2]) * tiltedNormal[2];
+      const d2 = (p2[0] - hingeOrigin[0]) * tiltedNormal[0] + (p2[2] - hingeOrigin[2]) * tiltedNormal[2];
+      if (Math.abs(d0) < 0.05 && Math.abs(d1) < 0.05 && Math.abs(d2) < 0.05) {
+        const nDot = normA.getX(i) * tiltedNormal[0] + normA.getZ(i) * tiltedNormal[2];
+        if (nDot > 0.99) {
+          capTrisPos += 1;
+          const ax = p1[0] - p0[0], ay = p1[1] - p0[1], az = p1[2] - p0[2];
+          const bx = p2[0] - p0[0], by = p2[1] - p0[1], bz = p2[2] - p0[2];
+          capAreaPos += 0.5 * Math.hypot(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx);
+        }
+      }
+    }
+    // Upper web tilted wall must be 100% closed (24 * 30 / cos(25 deg) ~= 794 mm^2)
+    expect(capTrisPos).toBeGreaterThanOrEqual(2);
+    expect(capAreaPos).toBeGreaterThan(600);
+    // Bottom flange must jut OUTWARD by 10 * tan(25 deg) ~= 4.66 mm
+    expect(maxBottomX).toBeGreaterThan(20 + 10 * Math.tan(rad) - 0.15);
+
+    // -25 deg pivoting about step plane Z=10:
+    // Top web JUTS OUTWARD (x > 20 + 30*tan(25°)), bottom flange angles INWARD with closed cap!
+    const previewNeg = buildDraftPreviewMesh(tBeam, {
+      faceNames: endFaces.map((f) => f.faceName),
+      neutralOrigin: [0, 20, 10],
+      pullDirection: [0, 0, 1],
+      angleDeg: -angleDeg,
+      angle2Deg: -angleDeg,
+      direction: 'oneSide',
+      angleMode: 'relative',
+      tangentChain: true,
+    });
+    expect(previewNeg).not.toBeNull();
+    const posB = previewNeg!.geometry.getAttribute('position');
+    let maxTopX = -Infinity;
+    for (let i = 0; i < posB.count; i += 1) {
+      if (posB.getZ(i) > 39 && posB.getX(i) > maxTopX) maxTopX = posB.getX(i);
+    }
+    expect(maxTopX).toBeGreaterThan(20 + 30 * Math.tan(rad) - 0.15);
+
+    // B-Rep solid.draft commit on the T-beam pivoting across Z=10 must also succeed!
+    useDocumentStore.getState().dispatch({
+      type: 'solid.draft',
+      version: 1,
+      params: {
+        draftType: 'fixedPlane',
+        body: tBeam.bodyId,
+        pullPlane: { kind: 'plane', origin: [0, 20, 10], normal: [0, 0, 1] },
+        faces: endFaces.map((f) => topoFaceRef(tBeam.bodyId, f.faceName, f.signature!)),
+        direction: 'oneSide',
+        angleMode: 'relative',
+        angle: '25 deg',
+        tangentChain: true,
+      },
+    });
+    const draftRegen = regenerateDocument(useDocumentStore.getState().document, adapter);
+    expect(draftRegen.features.find((f) => f.status === 'error')).toBeUndefined();
+    expect(draftRegen.solids).toHaveLength(1);
+    expect(draftRegen.solids[0]!.volume).toBeGreaterThan(1000);
+  });
 });
+
 
 
