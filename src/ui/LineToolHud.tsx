@@ -374,8 +374,10 @@ export function LineToolHud() {
     autoFocusSelect(chamferD1Ref.current);
   }, [mode, tool, cornerPicks.length, chamferDist1, chamferDistTyped]);
 
+  const hasFirstPoint = draft.length > 0;
+
   useLayoutEffect(() => {
-    if (mode !== 'draw' || noNumericHud || editingLength.current || lockLength != null) return;
+    if (mode !== 'draw' || noNumericHud || !hasFirstPoint || editingLength.current || lockLength != null) return;
     if (length !== liveLength) {
       setLength(liveLength);
       return;
@@ -384,10 +386,10 @@ export function LineToolHud() {
     if (!field || !shouldAutoFocusInput() || document.activeElement === angleRef.current) return;
     if (document.activeElement !== field) field.focus();
     if (field.selectionStart === field.selectionEnd) field.select();
-  }, [mode, noNumericHud, lockLength, length, liveLength]);
+  }, [mode, noNumericHud, hasFirstPoint, lockLength, length, liveLength]);
 
   useLayoutEffect(() => {
-    if (mode !== 'draw' || noNumericHud || editingAngle.current || lockAngle != null) return;
+    if (mode !== 'draw' || noNumericHud || !hasFirstPoint || editingAngle.current || lockAngle != null) return;
     if (angle !== liveAngle) {
       setAngle(liveAngle);
       return;
@@ -395,7 +397,7 @@ export function LineToolHud() {
     const field = angleRef.current;
     if (!field || !shouldAutoFocusInput() || document.activeElement !== field) return;
     if (field.selectionStart === field.selectionEnd) field.select();
-  }, [mode, noNumericHud, lockAngle, angle, liveAngle]);
+  }, [mode, noNumericHud, hasFirstPoint, lockAngle, angle, liveAngle]);
 
   useEffect(() => {
     if (mode !== 'draw' || !editingLength.current) return;
@@ -1678,6 +1680,18 @@ export function LineToolHud() {
 
   const secondaryFieldLabel = polygon ? 'Sides' : rectangle ? 'Height' : 'Angle';
 
+  const firstPointPrompt = circle
+    ? circleMode === 'center'
+      ? 'Click center'
+      : 'Click first point'
+    : polygon
+      ? 'Click center'
+      : rectangle
+        ? rectMode === 'center'
+          ? 'Click center'
+          : 'Click first corner'
+        : 'Click start point';
+
   return (
     <ToolHudShell
       category="sketch"
@@ -1710,43 +1724,49 @@ export function LineToolHud() {
         </div>
       ) : null}
 
-      <HudField label={primaryFieldLabel} hideLabelInHorizontal>
-        <SketchBoxLabel hot={focused === 'length'}>
-          <SketchOfferInput
-            ref={lengthRef}
-            horizontalWidth={66}
-            value={length}
-            aria-label={primaryFieldLabel}
-            inputMode="decimal"
-            autoComplete="off"
-            spellCheck={false}
-            onFocus={() => setFocused('length')}
-            onChange={(event) => {
-              const value = event.target.value;
-              editingLength.current = true;
-              setLength(value);
-              setTypedLengthExpr(isParametricExpr(value) ? value.trim() : null);
-              setLockLength(heldLength(value));
-            }}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                commit();
-                return;
-              }
-              if (event.key === 'Tab' && !event.shiftKey && !circle && !((arc || ellipse) && draft.length >= 2)) {
-                event.preventDefault();
-                angleRef.current?.focus();
-                angleRef.current?.select();
-                return;
-              }
-            }}
-          />
-          <span style={unitStyle}>{circle || polygon ? 'mm Ø' : 'mm'}</span>
-        </SketchBoxLabel>
-      </HudField>
+      {!hasFirstPoint ? (
+        <span style={{ fontSize: 12, color: cssVar('text-muted'), padding: '0 4px', whiteSpace: 'nowrap' }}>
+          {firstPointPrompt}
+        </span>
+      ) : (
+        <HudField label={primaryFieldLabel} hideLabelInHorizontal>
+          <SketchBoxLabel hot={focused === 'length'}>
+            <SketchOfferInput
+              ref={lengthRef}
+              horizontalWidth={66}
+              value={length}
+              aria-label={primaryFieldLabel}
+              inputMode="decimal"
+              autoComplete="off"
+              spellCheck={false}
+              onFocus={() => setFocused('length')}
+              onChange={(event) => {
+                const value = event.target.value;
+                editingLength.current = true;
+                setLength(value);
+                setTypedLengthExpr(isParametricExpr(value) ? value.trim() : null);
+                setLockLength(heldLength(value));
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  commit();
+                  return;
+                }
+                if (event.key === 'Tab' && !event.shiftKey && !circle && !((arc || ellipse) && draft.length >= 2)) {
+                  event.preventDefault();
+                  angleRef.current?.focus();
+                  angleRef.current?.select();
+                  return;
+                }
+              }}
+            />
+            <span style={unitStyle}>{circle || polygon ? 'mm Ø' : 'mm'}</span>
+          </SketchBoxLabel>
+        </HudField>
+      )}
 
-      {!circle && !((arc || ellipse) && draft.length >= 2) ? (
+      {(hasFirstPoint || polygon) && !circle && !((arc || ellipse) && draft.length >= 2) ? (
         <HudField label={secondaryFieldLabel} hideLabelInHorizontal>
           <SketchBoxLabel hot={focused === 'angle'}>
             <SketchOfferInput
@@ -1783,7 +1803,7 @@ export function LineToolHud() {
                   commit();
                   return;
                 }
-                if (event.key === 'Tab') {
+                if (event.key === 'Tab' && hasFirstPoint) {
                   event.preventDefault();
                   lengthRef.current?.focus();
                   lengthRef.current?.select();
