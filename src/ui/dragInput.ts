@@ -7,6 +7,7 @@ import { useExtrudeStore } from '../solid/session';
 import { useFilletStore } from '../solid/filletSession';
 import { useHoleStore } from '../solid/holeSession';
 import { useShellStore } from '../solid/shellSession';
+import { useDraftStore } from '../solid/draftSession';
 import { useSphereStore } from '../solid/sphereSession';
 import { useChamferStore } from '../solid/chamferSession';
 import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
@@ -26,6 +27,8 @@ export type MoveDragInputId =
 export type DragInputId =
   | 'fillet-radius'
   | 'shell-thickness'
+  | 'draft-angle'
+  | 'draft-angle2'
   | 'sphere-diameter'
   | 'cylinder-diameter'
   | 'cylinder-height'
@@ -159,6 +162,8 @@ export function grabDragArrow(
   tool:
     | 'fillet'
     | 'shell-thickness'
+    | 'draft-angle'
+    | 'draft-angle2'
     | 'sphere-diameter'
   | 'cylinder-diameter'
   | 'cylinder-height'
@@ -228,6 +233,16 @@ export function grabDragArrow(
   if (tool === 'shell-thickness') {
     useShellStore.getState().armThickness();
     requestDragFocus('shell-thickness');
+    return;
+  }
+  if (tool === 'draft-angle') {
+    useDraftStore.getState().armAngle();
+    requestDragFocus('draft-angle');
+    return;
+  }
+  if (tool === 'draft-angle2') {
+    useDraftStore.getState().armAngle2();
+    requestDragFocus('draft-angle2');
     return;
   }
   if (tool === 'sphere-diameter') {

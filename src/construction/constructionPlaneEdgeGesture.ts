@@ -19,6 +19,7 @@ import { useMoveStore } from '../solid/moveSession';
 import { useRevolveStore } from '../solid/revolveSession';
 import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
 import { useShellStore } from '../solid/shellSession';
+import { useDraftStore } from '../solid/draftSession';
 import { useSplitBodyStore } from '../solid/splitBodySession';
 import type { ConstructionPlaneBounds } from './planes';
 import { useConstructionPlaneStore } from './constructionPlaneSession';
@@ -95,6 +96,7 @@ function planeEdgeAllowed(): boolean {
     useSectionAnalysisStore.getState().active ||
     useMeasureStore.getState().active ||
     useShellStore.getState().active ||
+    useDraftStore.getState().active ||
     useHoleStore.getState().active
   ) {
     return false;

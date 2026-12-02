@@ -2597,6 +2597,294 @@ export class SMLibKernelAdapter {
     return { shape: asShape(named), nameTable: indexPart(named) };
   }
 
+  public draftSolid(
+    shape: ShapeHandle,
+    spec: {
+      draftType: 'fixedPlane' | 'partingLine';
+      faceNames: string[];
+      neutralOrigin: [number, number, number];
+      pullDirection: [number, number, number];
+      angleDeg: number;
+      angle2Deg?: number;
+      direction: 'oneSide' | 'twoSides' | 'symmetric';
+      angleMode: 'relative' | 'absolute';
+      tangentChain: boolean;
+      partingLineType?: 'move' | 'fixed';
+      fixedEdgeNames?: string[];
+      featureId?: string;
+    },
+  ): { shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    const part = asPart(shape);
+    const dLen = Math.hypot(spec.pullDirection[0], spec.pullDirection[1], spec.pullDirection[2]);
+    if (dLen < 1e-8) throw new Error('Draft pull direction cannot be zero.');
+    const d: [number, number, number] = [
+      spec.pullDirection[0] / dLen,
+      spec.pullDirection[1] / dLen,
+      spec.pullDirection[2] / dLen,
+    ];
+    const negD: [number, number, number] = [-d[0], -d[1], -d[2]];
+
+    const allFaces = [...part.faces()];
+    const seedFaces: Face[] = [];
+    for (const name of spec.faceNames) {
+      const face = allFaces.find((item) => item.name === name);
+      if (!face) throw new Error(`Draft could not find face '${name}'.`);
+      if (!seedFaces.includes(face)) seedFaces.push(face);
+    }
+    if (seedFaces.length === 0) throw new Error('Select at least one face to draft.');
+
+    // Expand G1-tangent adjacent faces when Tangent Chain is enabled.
+    const selectedFaces: Face[] = seedFaces.slice();
+    if (spec.tangentChain && allFaces.length > selectedFaces.length) {
+      const edgeKey = (e: Edge) => {
+        const c = e.center();
+        return `${c.x.toFixed(2)},${c.y.toFixed(2)},${c.z.toFixed(2)}|${e.length.toFixed(2)}`;
+      };
+      const edgeToFaces = new Map<string, { face: Face; mid: [number, number, number] }[]>();
+      for (const f of allFaces) {
+        for (const e of f.edges()) {
+          const k = edgeKey(e);
+          const c = e.center();
+          let list = edgeToFaces.get(k);
+          if (!list) {
+            list = [];
+            edgeToFaces.set(k, list);
+          }
+          list.push({ face: f, mid: [c.x, c.y, c.z] });
+        }
+      }
+      const faceNormAt = (f: Face, pt?: [number, number, number]): [number, number, number] | null => {
+        try {
+          const n = pt ? f.normalAt(pt) : f.normalAt();
+          const l = Math.hypot(n.x, n.y, n.z);
+          return l > 1e-8 ? [n.x / l, n.y / l, n.z / l] : null;
+        } catch {
+          try {
+            const n = f.normalAt();
+            const l = Math.hypot(n.x, n.y, n.z);
+            return l > 1e-8 ? [n.x / l, n.y / l, n.z / l] : null;
+          } catch {
+            return null;
+          }
+        }
+      };
+      const queue = seedFaces.slice();
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        for (const e of cur.edges()) {
+          const peers = edgeToFaces.get(edgeKey(e));
+          if (!peers) continue;
+          for (const peer of peers) {
+            if (peer.face === cur || selectedFaces.includes(peer.face)) continue;
+            const n1 = faceNormAt(cur, peer.mid);
+            const n2 = faceNormAt(peer.face, peer.mid);
+            if (!n1 || !n2) continue;
+            const dot = n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2];
+            const pullDot = Math.abs(n2[0] * d[0] + n2[1] * d[1] + n2[2] * d[2]);
+            if (dot > 0.994 && pullDot < 0.96) {
+              selectedFaces.push(peer.face);
+              queue.push(peer.face);
+            }
+          }
+        }
+      }
+    }
+
+    // Determine effective neutral plane origin (anchored on fixed edges when provided).
+    let neutralOrigin: [number, number, number] = [
+      spec.neutralOrigin[0],
+      spec.neutralOrigin[1],
+      spec.neutralOrigin[2],
+    ];
+    if (spec.draftType === 'partingLine' && spec.fixedEdgeNames && spec.fixedEdgeNames.length > 0) {
+      const partNames = indexPart(part);
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      let count = 0;
+      for (const eName of spec.fixedEdgeNames) {
+        const entry = partNames.edges.get(eName);
+        if (entry?.signature?.centroid) {
+          sx += entry.signature.centroid[0];
+          sy += entry.signature.centroid[1];
+          sz += entry.signature.centroid[2];
+          count += 1;
+        }
+      }
+      if (count > 0) {
+        neutralOrigin = [sx / count, sy / count, sz / count];
+      }
+    }
+
+    const faceCurrentAngleDeg = (f: Face, pullAxis: [number, number, number]): number => {
+      try {
+        const n = f.normalAt();
+        const l = Math.hypot(n.x, n.y, n.z);
+        if (l < 1e-8) return 0;
+        const dot = Math.max(-1, Math.min(1, (n.x * pullAxis[0] + n.y * pullAxis[1] + n.z * pullAxis[2]) / l));
+        return (Math.asin(dot) * 180) / Math.PI;
+      } catch {
+        return 0;
+      }
+    };
+
+    const makePlane = (origin: [number, number, number], axis: [number, number, number]) => {
+      const ref: [number, number, number] = Math.abs(axis[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+      const xx = ref[1] * axis[2] - ref[2] * axis[1];
+      const xy = ref[2] * axis[0] - ref[0] * axis[2];
+      const xz = ref[0] * axis[1] - ref[1] * axis[0];
+      const l = Math.hypot(xx, xy, xz) || 1;
+      return new this.smlib!.Plane(origin, [xx / l, xy / l, xz / l], axis);
+    };
+
+    const applyDraftPass = (
+      targetPart: SmlibPart,
+      targetFaces: Face[],
+      deg: number,
+      origin: [number, number, number],
+      axis: [number, number, number],
+    ): SmlibPart => {
+      if (targetFaces.length === 0) return targetPart;
+      const plane = makePlane(origin, axis);
+      if (spec.draftType === 'fixedPlane' && spec.angleMode === 'absolute') {
+        // Group faces by required delta angle so absolute angle works on already-tapered faces.
+        let currentPart = targetPart;
+        const groups = new Map<string, { delta: number; names: string[] }>();
+        for (const f of targetFaces) {
+          const fname = f.name;
+          if (!fname) continue;
+          const curDeg = faceCurrentAngleDeg(f, axis);
+          const delta = deg - curDeg;
+          if (Math.abs(delta) < 1e-3) continue;
+          const key = delta.toFixed(3);
+          const g = groups.get(key);
+          if (g) g.names.push(fname);
+          else groups.set(key, { delta, names: [fname] });
+        }
+        for (const { delta, names } of groups.values()) {
+          const liveFaces = [...currentPart.faces()].filter((f) => f.name != null && names.includes(f.name));
+          if (liveFaces.length === 0) continue;
+          const like: FacesLike = liveFaces.length === 1 ? liveFaces[0] : (liveFaces as unknown as FacesLike);
+          currentPart = currentPart.draft(like, delta, plane);
+        }
+        return currentPart;
+      }
+      if (Math.abs(deg) < 1e-4) return targetPart;
+      const like: FacesLike = targetFaces.length === 1 ? targetFaces[0] : (targetFaces as unknown as FacesLike);
+      return targetPart.draft(like, deg, plane);
+    };
+
+    // Check whether any selected face crosses the neutral plane.
+    const selectedCrossesPlane = selectedFaces.some((f) => {
+      const bb = f.bbox();
+      let minH = Infinity;
+      let maxH = -Infinity;
+      for (const x of [bb.min.x, bb.max.x]) {
+        for (const y of [bb.min.y, bb.max.y]) {
+          for (const z of [bb.min.z, bb.max.z]) {
+            const h = (x - neutralOrigin[0]) * d[0] + (y - neutralOrigin[1]) * d[1] + (z - neutralOrigin[2]) * d[2];
+            if (h < minH) minH = h;
+            if (h > maxH) maxH = h;
+          }
+        }
+      }
+      return minH < -1e-2 && maxH > 1e-2;
+    });
+
+    // Signature helper to re-find corresponding faces on split halves.
+    const origFaceSigs = selectedFaces.map((f) => {
+      const c = f.center();
+      const n = f.normalAt();
+      const l = Math.hypot(n.x, n.y, n.z) || 1;
+      return {
+        name: f.name,
+        center: [c.x, c.y, c.z] as [number, number, number],
+        normal: [n.x / l, n.y / l, n.z / l] as [number, number, number],
+      };
+    });
+
+    const matchFacesOnHalf = (half: SmlibPart): Face[] => {
+      const halfFaces = [...half.faces()];
+      const matched: Face[] = [];
+      for (const hf of halfFaces) {
+        if (origFaceSigs.some((s) => s.name && s.name === hf.name)) {
+          matched.push(hf);
+          continue;
+        }
+        const hc = hf.center();
+        const hn = hf.normalAt();
+        const hl = Math.hypot(hn.x, hn.y, hn.z) || 1;
+        const hnx = hn.x / hl;
+        const hny = hn.y / hl;
+        const hnz = hn.z / hl;
+        // Skip the newly created split cap face (its normal is parallel to pullDirection).
+        if (Math.abs(hnx * d[0] + hny * d[1] + hnz * d[2]) > 0.995) continue;
+        for (const sig of origFaceSigs) {
+          const dot = hnx * sig.normal[0] + hny * sig.normal[1] + hnz * sig.normal[2];
+          if (dot < 0.995) continue;
+          const planeDist = Math.abs(
+            (hc.x - sig.center[0]) * sig.normal[0] +
+            (hc.y - sig.center[1]) * sig.normal[1] +
+            (hc.z - sig.center[2]) * sig.normal[2],
+          );
+          if (planeDist < 0.05) {
+            matched.push(hf);
+            break;
+          }
+        }
+      }
+      return matched;
+    };
+
+    const deg1 = spec.angleDeg;
+    const deg2 = spec.direction === 'symmetric' ? spec.angleDeg : (spec.angle2Deg ?? spec.angleDeg);
+    const wantsSplit =
+      selectedCrossesPlane &&
+      (spec.direction === 'symmetric' ||
+        spec.direction === 'twoSides' ||
+        spec.draftType === 'partingLine' ||
+        spec.direction === 'oneSide');
+
+    let drafted: SmlibPart;
+    if (wantsSplit) {
+      const cutPlane = makePlane(neutralOrigin, d);
+      let splitHalves: [SmlibPart, SmlibPart] | null = null;
+      try {
+        const pair = part.split(cutPlane, 'both');
+        if (Array.isArray(pair) && pair.length === 2 && pair[0] && pair[1]) {
+          splitHalves = [pair[0], pair[1]];
+        }
+      } catch {
+        splitHalves = null;
+      }
+
+      if (splitHalves) {
+        const [aboveHalf, belowHalf] = splitHalves;
+        const aboveFaces = matchFacesOnHalf(aboveHalf);
+        const belowFaces = matchFacesOnHalf(belowHalf);
+        const draftedAbove =
+          aboveFaces.length > 0 && (Math.abs(deg1) >= 1e-4 || spec.angleMode === 'absolute')
+            ? applyDraftPass(aboveHalf, aboveFaces, deg1, neutralOrigin, d)
+            : aboveHalf;
+        const draftedBelow =
+          spec.direction !== 'oneSide' &&
+          belowFaces.length > 0 &&
+          (Math.abs(deg2) >= 1e-4 || spec.angleMode === 'absolute')
+            ? applyDraftPass(belowHalf, belowFaces, deg2, neutralOrigin, negD)
+            : belowHalf;
+        drafted = draftedAbove.fuse(draftedBelow);
+      } else {
+        drafted = applyDraftPass(part, selectedFaces, deg1, neutralOrigin, d);
+      }
+    } else {
+      drafted = applyDraftPass(part, selectedFaces, deg1, neutralOrigin, d);
+    }
+
+    const named = spec.featureId ? nameOwnedFaces(drafted, spec.featureId, 'draft') : drafted;
+    return { shape: asShape(named), nameTable: indexPart(named) };
+  }
+
   /** Center and outward normal of a named face, or null when the name is gone. */
   public faceFrame(shape: ShapeHandle, faceName: string): {
     center: [number, number, number];

@@ -28,6 +28,7 @@ import { LoftHud } from './ui/LoftHud';
 import { FilletHud } from './ui/FilletHud';
 import { ChamferHud } from './ui/ChamferHud';
 import { ShellHud } from './ui/ShellHud';
+import { DraftHud } from './ui/DraftHud';
 import { SphereHud } from './ui/SphereHud';
 import { CylinderHud } from './ui/CylinderHud';
 import { TorusHud } from './ui/TorusHud';
@@ -100,6 +101,7 @@ import './solid/loftTool';
 import './solid/filletTool';
 import './solid/chamferTool';
 import './solid/shellTool';
+import './solid/draftTool';
 import './solid/sphereTool';
 import './solid/holeTool';
 import './solid/combineTool';
@@ -412,6 +414,7 @@ export const App: React.FC = () => {
       <FilletHud />
       <ChamferHud />
       <ShellHud />
+      <DraftHud />
       <SphereHud />
       <CylinderHud />
       <TorusHud />

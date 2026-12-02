@@ -124,6 +124,7 @@ import { ExtrudeSpan } from '../solid/span';
 import { useFilletStore } from '../solid/filletSession';
 import { useChamferStore } from '../solid/chamferSession';
 import { useShellStore } from '../solid/shellSession';
+import { useDraftStore } from '../solid/draftSession';
 import { parseSphereDiameterMm, useSphereStore } from '../solid/sphereSession';
 import {
   parseCylinderDiameterMm,
@@ -420,6 +421,7 @@ function offsetHitIfIdle(x: number, y: number): { sketchId: string; constraintId
     useMoveStore.getState().active ||
     useMeasureStore.getState().active ||
     useShellStore.getState().active ||
+    useDraftStore.getState().active ||
     useSphereStore.getState().active ||
     useCylinderStore.getState().active ||
     useTorusStore.getState().active ||
@@ -597,6 +599,10 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const shellOpenings = useShellStore((s) => s.openings);
   const shellHoveredBodyId = useShellStore((s) => s.hoveredBodyId);
   const shellAnchor = useShellStore((s) => s.anchor);
+  const draftActive = useDraftStore((s) => s.active);
+  const draftPickStep = useDraftStore((s) => s.pickStep);
+  const draftFaces = useDraftStore((s) => s.faces);
+  const draftAnchor = useDraftStore((s) => s.anchor);
   const sphereActive = useSphereStore((s) => s.active);
   const sphereStep = useSphereStore((s) => s.step);
   const spherePlane = useSphereStore((s) => s.plane);
@@ -1079,6 +1085,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const sectionArrowsRef = useRef<ExtrudeArrow[]>([]);
   const shellArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
   const shellArrowsRef = useRef<ExtrudeArrow[]>([]);
+  const draftArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const draftArrowsRef = useRef<ExtrudeArrow[]>([]);
   const spherePreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
   const sphereArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
   const sphereArrowsRef = useRef<ExtrudeArrow[]>([]);
@@ -1989,6 +1997,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     scene.add(sectionOverlayGroupRef.current);
     scene.add(sectionArrowGroupRef.current);
     scene.add(shellArrowGroupRef.current);
+    scene.add(draftArrowGroupRef.current);
     scene.add(spherePreviewGroupRef.current);
     scene.add(sphereArrowGroupRef.current);
     scene.add(cylinderPreviewGroupRef.current);
@@ -2383,6 +2392,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       if (sketchToolArrowsRef.current.length) poseExtrudeArrows(sketchToolArrowsRef.current, camera, container.clientHeight);
       if (sectionArrowsRef.current.length) poseExtrudeArrows(sectionArrowsRef.current, camera, container.clientHeight);
       if (shellArrowsRef.current.length) poseExtrudeArrows(shellArrowsRef.current, camera, container.clientHeight);
+      if (draftArrowsRef.current.length) poseExtrudeArrows(draftArrowsRef.current, camera, container.clientHeight);
       if (sphereArrowsRef.current.length) poseExtrudeArrows(sphereArrowsRef.current, camera, container.clientHeight);
       if (cylinderArrowsRef.current.length) poseExtrudeArrows(cylinderArrowsRef.current, camera, container.clientHeight);
       if (torusArrowsRef.current.length) poseExtrudeArrows(torusArrowsRef.current, camera, container.clientHeight);
@@ -2538,6 +2548,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       sectionOverlayGroupRef.current,
       sectionArrowGroupRef.current,
       shellArrowGroupRef.current,
+      draftArrowGroupRef.current,
       spherePreviewGroupRef.current,
       sphereArrowGroupRef.current,
       cylinderPreviewGroupRef.current,
@@ -3229,10 +3240,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           (shellTarget === 'body'
             ? shellBodyId === solid.bodyId
             : shellOpenings.some((opening) => opening.bodyId === solid.bodyId && opening.faceName === face.faceName));
+        const draftFacePicked =
+          draftActive &&
+          draftFaces.some((f) => f.bodyId === solid.bodyId && f.faceName === face.faceName);
         const holeFace =
           holeActive && holeFaceName.length > 0 && holeBodyId === solid.bodyId && holeFaceName === face.faceName;
         const isSelected =
           shellOpening ||
+          draftFacePicked ||
           holeFace ||
           moveFacePicked ||
           pickedHere ||
@@ -3667,7 +3682,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       });
     }
     applyPullHideRef.current();
-  }, [displaySolids, bodyVisibilityKey, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, document.bodies, document.faceAppearances, document.appearanceAssignments, appearanceActive, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceHideAll, appearanceHiddenGroupIds, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, shellActive, shellTarget, shellBodyId, shellOpenings, shellHoveredBodyId, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceEnabled, clearancePreview.pocketFaceKeys, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, splitBodyActive, splitBodyPick, splitBodyTargets, splitBodyTool, splitBodyHoveredBodyId, splitBodyHoveredFace, mirrorActive, mirrorType, mirrorBodyIds, mirrorFaces, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, sectionActive, sectionHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
+  }, [displaySolids, bodyVisibilityKey, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, document.bodies, document.faceAppearances, document.appearanceAssignments, appearanceActive, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceHideAll, appearanceHiddenGroupIds, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, shellActive, shellTarget, shellBodyId, shellOpenings, shellHoveredBodyId, draftActive, draftFaces, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceEnabled, clearancePreview.pocketFaceKeys, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, splitBodyActive, splitBodyPick, splitBodyTargets, splitBodyTool, splitBodyHoveredBodyId, splitBodyHoveredFace, mirrorActive, mirrorType, mirrorBodyIds, mirrorFaces, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, sectionActive, sectionHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
 
   /**
    * Faces picked on a solid, kept on screen through the body.
@@ -8567,6 +8582,27 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         }]
       : [];
     shellArrowsRef.current = syncMultiArrows(shellGroup, shellSpec);
+    const draftGroup = draftArrowGroupRef.current;
+    const draftSpec = draftActive && draftAnchor
+      ? [{
+          id: 1 as const,
+          origin: new THREE.Vector3(...draftAnchor.origin),
+          direction: new THREE.Vector3(...draftAnchor.direction),
+          normal: new THREE.Vector3(...draftAnchor.direction),
+          travel: draftAnchor.angleDeg * 0.5,
+          convex: false,
+        }]
+      : [];
+    draftArrowsRef.current = syncMultiArrows(draftGroup, draftSpec);
+    if (originRef.current) {
+      if (draftActive && (draftPickStep === 'pull' || draftPickStep === 'partingTool')) {
+        originRef.current.visible = true;
+        markSceneDirtyRef.current?.();
+      } else if (draftActive && useSketchStore.getState().mode !== 'pick-plane') {
+        originRef.current.visible = false;
+        markSceneDirtyRef.current?.();
+      }
+    }
     holeArrowsRef.current = syncMultiArrows(holeGroup, holeSpec);
     const diameterGroup = holeDiameterArrowGroupRef.current;
     holeDiameterArrowsRef.current = syncHoleSizeGrabber(
@@ -8582,15 +8618,21 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     if (cameraController && rendererRef.current) {
       const height = rendererRef.current.domElement.clientHeight;
       if (shellArrowsRef.current.length) poseExtrudeArrows(shellArrowsRef.current, cameraController.camera, height);
+      if (draftArrowsRef.current.length) poseExtrudeArrows(draftArrowsRef.current, cameraController.camera, height);
       if (holeArrowsRef.current.length) poseExtrudeArrows(holeArrowsRef.current, cameraController.camera, height);
       if (holeDiameterArrowsRef.current.length) poseExtrudeArrows(holeDiameterArrowsRef.current, cameraController.camera, height);
     }
     return () => {
       shellArrowsRef.current = syncMultiArrows(shellGroup, []);
+      draftArrowsRef.current = syncMultiArrows(draftGroup, []);
       holeArrowsRef.current = syncMultiArrows(holeGroup, []);
       holeDiameterArrowsRef.current = syncHoleSizeGrabber(diameterGroup, null);
+      if (draftActive && originRef.current && useSketchStore.getState().mode !== 'pick-plane') {
+        originRef.current.visible = false;
+        markSceneDirtyRef.current?.();
+      }
     };
-  }, [shellActive, shellAnchor, holeActive, holeArrow, holeDiameterArrow, cameraController]);
+  }, [shellActive, shellAnchor, draftActive, draftAnchor, draftPickStep, holeActive, holeArrow, holeDiameterArrow, cameraController]);
 
   useEffect(() => {
     const previewGroup = spherePreviewGroupRef.current;
@@ -10938,6 +10980,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       sketchEditArrows: sketchToolArrowsRef.current,
       sectionArrows: sectionArrowsRef.current,
       shellArrows: shellArrowsRef.current,
+      draftArrows: draftArrowsRef.current,
       sphereArrows: sphereArrowsRef.current,
       cylinderArrows: cylinderArrowsRef.current,
       torusArrows: torusArrowsRef.current,
@@ -11452,6 +11495,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     useTextSession.getState().active ||
     useAssetPlaceStore.getState().active ||
     useShellStore.getState().active ||
+    useDraftStore.getState().active ||
     useSphereStore.getState().active ||
     useCylinderStore.getState().active ||
     useTorusStore.getState().active ||
@@ -11586,6 +11630,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       useSectionAnalysisStore.getState().active ||
       useMeasureStore.getState().active ||
       useShellStore.getState().active ||
+      useDraftStore.getState().active ||
       useSphereStore.getState().active ||
     useCylinderStore.getState().active ||
     useTorusStore.getState().active ||
@@ -11624,6 +11669,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           sectionArrowsRef.current,
           constructionArrowsRef.current,
           shellArrowsRef.current,
+          draftArrowsRef.current,
           sphereArrowsRef.current,
           cylinderArrowsRef.current,
           torusArrowsRef.current,

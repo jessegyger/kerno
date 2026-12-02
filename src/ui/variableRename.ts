@@ -10,6 +10,7 @@ import { useExtrudeStore } from '../solid/session';
 import { useFilletStore } from '../solid/filletSession';
 import { useHoleStore } from '../solid/holeSession';
 import { useShellStore } from '../solid/shellSession';
+import { useDraftStore } from '../solid/draftSession';
 import { useMoveStore } from '../solid/moveSession';
 import { useRevolveStore } from '../solid/revolveSession';
 import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
@@ -47,6 +48,11 @@ export function retargetOpenInputs(from: string, to: string): void {
   if (useShellStore.getState().active) {
     const shell = patch(useShellStore.getState(), ['thickness'], from, to);
     if (shell?.thickness) useShellStore.getState().setThickness(shell.thickness, 'type');
+  }
+  if (useDraftStore.getState().active) {
+    const draft = patch(useDraftStore.getState(), ['angle', 'angle2'], from, to);
+    if (draft?.angle) useDraftStore.getState().setAngle(draft.angle, 'type');
+    if (draft?.angle2) useDraftStore.getState().setAngle2(draft.angle2, 'type');
   }
   if (useHoleStore.getState().active) {
     const hole = patch(useHoleStore.getState(), ['depth', 'diameter'], from, to);
