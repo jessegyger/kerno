@@ -1077,6 +1077,13 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const previewHold = useRef<number | null>(null);
   const facePullSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const facePullSettleKeyRef = useRef<string | null>(null);
+  const facePullSettledRef = useRef<{
+    bodyId: string;
+    faceName: string;
+    operation: string;
+    distance: number;
+    solid: (typeof solids)[number];
+  } | null>(null);
   const extrudeWasActive = useRef(false);
   const recipeWhileExtruding = useRef('');
   const filletPreviewRef = useRef<THREE.Group>(new THREE.Group());
@@ -3745,15 +3752,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
 
   const xrayKeys = useMemo(() => {
     // Move translates the body with a matrix that the overlay's world-space geometry
-    // cannot follow, and Push/Pull moves the face smoothly with a mesh preview before
-    // B-Rep settles, so suppress the x-ray overlay once moved so the selection never jumps.
-    const facePullMoved =
-      extrudeActive &&
-      extrudeFace != null &&
-      extrudeDistance.trim().length > 0 &&
-      extrudeDistance.trim() !== '0' &&
-      extrudeDistance.trim() !== '-0';
-    const keys = moveActive || facePullMoved
+    // cannot follow, so during Move the overlay carries the stack preview only.
+    const keys = moveActive
       ? new Set<string>()
       : xrayFaceKeys(selectionItems, {
           bodyId: selectedBody,
@@ -3763,7 +3763,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     const preview = faceStack?.faces[faceStack.index];
     if (preview) keys.add(preview.key);
     return keys;
-  }, [selectionItems, selectedBody, selectedFace, selectedToken, faceStack, moveActive, extrudeActive, extrudeFace, extrudeDistance]);
+  }, [selectionItems, selectedBody, selectedFace, selectedToken, faceStack, moveActive]);
 
   useEffect(() => {
     const group = xrayGroupRef.current;
@@ -3771,12 +3771,47 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       const child = group.children[0];
       group.remove(child);
       const mesh = child as THREE.Mesh;
+      if (mesh.userData?.ownedGeometry && mesh.geometry) {
+        mesh.geometry.dispose();
+      }
       const mat = mesh.material as THREE.Material | THREE.Material[];
       if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
       else mat?.dispose();
     }
     if (xrayKeys.size === 0) return;
     const color = themeColor('solid-face-selected');
+
+    // During Push / Pull, always draw the starting face highlight from the original `solids`
+    // so it stays locked in place shining through the extruding solid even when a B-Rep preview settles.
+    if (extrudeActive && extrudeFace) {
+      for (const s of solids) {
+        for (const face of s.faces) {
+          const namedKey = face.faceName ? `${s.bodyId}|${face.faceName}` : '';
+          const tokenKey = face.pickToken ? `${s.bodyId}|${face.pickToken}` : '';
+          if ((!namedKey || !xrayKeys.has(namedKey)) && (!tokenKey || !xrayKeys.has(tokenKey))) continue;
+          const geom = new THREE.BufferGeometry();
+          geom.setAttribute('position', new THREE.BufferAttribute(face.positions, 3));
+          geom.setAttribute('normal', new THREE.BufferAttribute(face.normals, 3));
+          geom.setIndex(new THREE.BufferAttribute(face.indices, 1));
+          const overlay = new THREE.Mesh(
+            geom,
+            new THREE.MeshBasicMaterial({
+              color,
+              transparent: true,
+              opacity: 0.42,
+              depthTest: false,
+              depthWrite: false,
+              side: THREE.DoubleSide,
+            }),
+          );
+          overlay.userData = { xray: true, ownedGeometry: true };
+          overlay.renderOrder = 12;
+          group.add(overlay);
+        }
+      }
+      return;
+    }
+
     const source = solidGroupRef.current;
     for (const child of source.children) {
       const mesh = child as THREE.Mesh;
@@ -3803,7 +3838,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       overlay.renderOrder = 12;
       group.add(overlay);
     }
-  }, [xrayKeys, displaySolids, themeMode, themeOverrides, moveActive]);
+  }, [xrayKeys, displaySolids, solids, extrudeActive, extrudeFace, themeMode, themeOverrides, moveActive]);
 
   useEffect(() => {
     if (!cameraController) return;
@@ -6086,6 +6121,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         facePullSettleTimerRef.current = null;
       }
       facePullSettleKeyRef.current = null;
+      facePullSettledRef.current = null;
       const kernelState = useKernelStore.getState();
       const holdingBrepPreview = Boolean(kernelState.previewCommitHeld && kernelState.previewSolids);
       if (!decision.clear && !holdingBrepPreview) {
@@ -6380,21 +6416,32 @@ function disposeThreeObject(obj: THREE.Object3D): void {
 
             if (Math.abs(distance) > 1e-4 && useExtrudeStore.getState().active) {
               const settleKey = `${solid.bodyId}|${extrudeFace.faceName}|${distance.toFixed(4)}|${operationNow}`;
+              const settledPreviewSolid =
+                previewSolids && previewSolids.length > 0 && !previewError
+                  ? (previewSolids.find((s) => s.bodyId === solid.bodyId) ?? previewSolids[0] ?? null)
+                  : null;
               const hasSettledBrep = Boolean(
-                previewSolids &&
-                  previewSolids.length > 0 &&
-                  !previewError &&
-                  facePullSettleKeyRef.current === settleKey,
+                settledPreviewSolid && facePullSettleKeyRef.current === settleKey,
               );
               const meshSafe =
                 !hasDownstreamShapeFeature &&
                 canUseCleanMeshFacePull(solid, pickedIndices, normalVec, distance);
 
-              if (hasSettledBrep) {
-                // Exact B-Rep preview has arrived for this paused distance: show it cleanly and hide the mesh ghost.
+              if (hasSettledBrep && settledPreviewSolid) {
+                // Exact B-Rep preview has arrived for this paused distance: remember it as the new
+                // high-accuracy base for any subsequent incremental drag.
+                facePullSettledRef.current = {
+                  bodyId: solid.bodyId,
+                  faceName: extrudeFace.faceName,
+                  operation: operationNow,
+                  distance,
+                  solid: settledPreviewSolid,
+                };
                 pull = { origin: originVec, normal: normalVec };
                 pullHideRef.current = null;
-              } else if (meshSafe) {
+              } else if (meshSafe && extrudeFaceBinding?.kind !== 'sketch-curve') {
+                // Clean planar/fillet face pull: 0.2ms mesh preview is already 100% exact.
+                // Do NOT trigger redundant background B-Rep reloads on stop, eliminating scene teardown stutter!
                 const blendT0 = performance.now();
                 const blended = buildBlendedFacePullMesh(solid, extrudeFace, distance, {
                   allowSharpStretch: allowSharp,
@@ -6403,27 +6450,18 @@ function disposeThreeObject(obj: THREE.Object3D): void {
                   usePerfLogStore
                     .getState()
                     .recordThrottled('mesh-face-pull', 'mesh', 'Face Pull', performance.now() - blendT0);
-                  // Only cancel/reschedule settle when the user actually moved to a new distance.
                   if (facePullSettleKeyRef.current !== settleKey) {
                     if (facePullSettleTimerRef.current !== null) {
                       clearTimeout(facePullSettleTimerRef.current);
                       facePullSettleTimerRef.current = null;
                     }
                     facePullSettleKeyRef.current = settleKey;
-                    const ks = useKernelStore.getState();
-                    if ((ks.previewSolids || ks.previewError || ks.previewBusy) && !ks.previewCommitHeld) {
-                      ks.clearPreview();
-                    }
-                    // On heavy solids (>80 faces), the clean mesh pull preview is already exact;
-                    // skip firing a background B-Rep settle preview that would block the worker
-                    // when the user hits Enter right after dragging.
-                    if (solid.faces.length <= 80 && !kernelCommitProbing) {
-                      facePullSettleTimerRef.current = setTimeout(() => {
-                        facePullSettleTimerRef.current = null;
-                        if (facePullSettleKeyRef.current !== settleKey) return;
-                        if (useKernelStore.getState().commitProbing) return;
-                        triggerExactBrepPreview();
-                      }, 220);
+                    if (facePullSettledRef.current) {
+                      facePullSettledRef.current = null;
+                      const ks = useKernelStore.getState();
+                      if ((ks.previewSolids || ks.previewError || ks.previewBusy) && !ks.previewCommitHeld) {
+                        ks.clearPreview();
+                      }
                     }
                   }
                   pull = {
@@ -6449,19 +6487,106 @@ function disposeThreeObject(obj: THREE.Object3D): void {
                       facePullSettleTimerRef.current = null;
                     }
                     facePullSettleKeyRef.current = settleKey;
-                    triggerExactBrepPreview();
+                    facePullSettleTimerRef.current = setTimeout(() => {
+                      facePullSettleTimerRef.current = null;
+                      if (facePullSettleKeyRef.current !== settleKey) return;
+                      if (useKernelStore.getState().commitProbing) return;
+                      triggerExactBrepPreview();
+                    }, 160);
                   }
                 }
               } else {
-                pull = { origin: originVec, normal: normalVec };
-                pullHideRef.current = null;
+                // Complex topology or sketch-bound pull: if we already have a settled B-Rep preview solid,
+                // keep it mounted (zero scene teardown on drag start!) and pull a fast 0.2ms incremental mesh
+                // directly off the processed B-Rep solid while debouncing the next B-Rep refresh!
+                const settled = facePullSettledRef.current;
+                const canPullOffSettled =
+                  settled &&
+                  settledPreviewSolid &&
+                  settled.bodyId === solid.bodyId &&
+                  settled.faceName === extrudeFace.faceName &&
+                  settled.operation === operationNow;
+
+                let incrementalBlended: ReturnType<typeof buildBlendedFacePullMesh> = null;
+                if (canPullOffSettled && settled) {
+                  const delta = distance - settled.distance;
+                  if (Math.abs(delta) > 1e-4) {
+                    const movedOrigin: [number, number, number] = [
+                      extrudeFace.origin[0] + normalVec.x * settled.distance,
+                      extrudeFace.origin[1] + normalVec.y * settled.distance,
+                      extrudeFace.origin[2] + normalVec.z * settled.distance,
+                    ];
+                    const settledPicked = {
+                      ...extrudeFace,
+                      faceName: '',
+                      pickToken: undefined,
+                      origin: movedOrigin,
+                    };
+                    incrementalBlended = buildBlendedFacePullMesh(settled.solid, settledPicked, delta, {
+                      allowSharpStretch: true,
+                    });
+                  }
+                }
+
+                if (incrementalBlended && settled) {
+                  pull = {
+                    origin: originVec,
+                    normal: normalVec,
+                    blendedGeometry: incrementalBlended.geometry,
+                    blendedEdges: incrementalBlended.edgePositions,
+                  };
+                  pullHideRef.current = {
+                    mode: 'faces',
+                    bodyId: settled.solid.bodyId,
+                    faceIndices: incrementalBlended.hiddenFaceIndices,
+                    movedEdgeKeys: incrementalBlended.movedEdgeKeys,
+                    hideTouchingEdges: distance - settled.distance < 0,
+                    hiddenEdgeNames: incrementalBlended.hiddenEdgeNames,
+                  };
+                } else if (meshSafe) {
+                  // Sketch-curve bound pull before first B-Rep settle: show instant 0.2ms mesh pull
+                  const blended = buildBlendedFacePullMesh(solid, extrudeFace, distance, {
+                    allowSharpStretch: allowSharp,
+                  });
+                  if (blended) {
+                    pull = {
+                      origin: originVec,
+                      normal: normalVec,
+                      blendedGeometry: blended.geometry,
+                      blendedEdges: blended.edgePositions,
+                    };
+                    pullHideRef.current = {
+                      mode: 'faces',
+                      bodyId: solid.bodyId,
+                      faceIndices: blended.hiddenFaceIndices,
+                      movedEdgeKeys: blended.movedEdgeKeys,
+                      hideTouchingEdges: distance < 0,
+                      hiddenEdgeNames: blended.hiddenEdgeNames,
+                    };
+                  } else {
+                    pull = { origin: originVec, normal: normalVec };
+                    pullHideRef.current = null;
+                  }
+                } else {
+                  pull = { origin: originVec, normal: normalVec };
+                  pullHideRef.current = null;
+                }
+
                 if (facePullSettleKeyRef.current !== settleKey) {
                   if (facePullSettleTimerRef.current !== null) {
                     clearTimeout(facePullSettleTimerRef.current);
                     facePullSettleTimerRef.current = null;
                   }
                   facePullSettleKeyRef.current = settleKey;
-                  triggerExactBrepPreview();
+                  if (!kernelCommitProbing) {
+                    const delayMs = incrementalBlended || meshSafe ? 220 : 120;
+                    facePullSettleTimerRef.current = setTimeout(() => {
+                      facePullSettleTimerRef.current = null;
+                      if (facePullSettleKeyRef.current !== settleKey) return;
+                      if (useKernelStore.getState().commitProbing) return;
+                      triggerExactBrepPreview();
+                    }, delayMs);
+                  }
                 }
               }
             } else {
@@ -6470,6 +6595,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
                 facePullSettleTimerRef.current = null;
               }
               facePullSettleKeyRef.current = null;
+              facePullSettledRef.current = null;
               pull = { origin: originVec, normal: normalVec };
               pullHideRef.current = null;
               const ks = useKernelStore.getState();

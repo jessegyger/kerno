@@ -105,15 +105,40 @@ export function findPickedFaceIndices(solid: TessellatedSolid, picked: PickedFac
         : null;
     const sigGeom = picked.ref?.signature?.geomType;
     solid.faces.forEach((f, idx) => {
+      let cx = 0;
+      let cy = 0;
+      let cz = 0;
       const c = f.signature?.centroid;
-      if (!c) return;
-      const d = Math.hypot(c[0] - picked.origin[0], c[1] - picked.origin[1], c[2] - picked.origin[2]);
+      if (c) {
+        cx = c[0];
+        cy = c[1];
+        cz = c[2];
+      } else {
+        const pos = f.positions;
+        const count = Math.floor(pos.length / 3);
+        if (count === 0) return;
+        for (let i = 0; i < pos.length; i += 3) {
+          cx += pos[i];
+          cy += pos[i + 1];
+          cz += pos[i + 2];
+        }
+        cx /= count;
+        cy /= count;
+        cz /= count;
+      }
+      const d = Math.hypot(cx - picked.origin[0], cy - picked.origin[1], cz - picked.origin[2]);
       let penalty = 0;
       if (sigGeom && f.geomType && f.geomType !== sigGeom) penalty += 500;
       if (pNormal) {
         const avgN = averageFaceNormal(f);
-        const align = Math.abs(avgN.dot(pNormal));
-        if (align < 0.85) penalty += (1 - align) * 200;
+        const align = avgN.dot(pNormal);
+        if (align < 0.85) penalty += (1 - align) * 400;
+        const planeDist = Math.abs(
+          (cx - picked.origin[0]) * pNormal.x +
+          (cy - picked.origin[1]) * pNormal.y +
+          (cz - picked.origin[2]) * pNormal.z,
+        );
+        penalty += planeDist * 25;
       }
       const score = d + penalty;
       if (score < bestScore) {
