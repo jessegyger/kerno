@@ -288,6 +288,8 @@ export function FusionLibraryPage() {
   const insertBodyIntoWorkspace = useFusionLibraryStore((s) => s.insertBodyIntoWorkspace);
   const deleteDesigns = useFusionLibraryStore((s) => s.deleteDesigns);
   const importLocalFolder = useFusionLibraryStore((s) => s.importLocalFolder);
+  const openLibraryFolder = useFusionLibraryStore((s) => s.openLibraryFolder);
+  const exportAllDesignsToFolder = useFusionLibraryStore((s) => s.exportAllDesignsToFolder);
   const clearMessages = useFusionLibraryStore((s) => s.clearMessages);
   const cloudPanelOpen = useFusionLibraryStore((s) => s.cloudPanelOpen);
   const cloudLoading = useFusionLibraryStore((s) => s.cloudLoading);
@@ -1563,11 +1565,42 @@ export function FusionLibraryPage() {
                       type="button"
                       style={{ ...btnStyle(false), padding: '4px 9px', fontSize: 11.5 }}
                       onClick={() => folderInputRef.current?.click()}
-                      title="Load %LOCALAPPDATA%\gcad-fusion-library from disk for offline browsing"
+                      title={
+                        library.libraryDir
+                          ? `Load Fusion library folder from disk (${library.libraryDir})`
+                          : 'Load gcad-fusion-library folder (%LOCALAPPDATA%\\gcad-fusion-library on Windows, ~/gcad-fusion-library on macOS/Linux)'
+                      }
                     >
                       <FolderOpen size={13} />
                       Load Folder…
                     </button>
+
+                    <button
+                      type="button"
+                      style={{ ...btnStyle(false), padding: '4px 9px', fontSize: 11.5 }}
+                      disabled={allKeys.length === 0}
+                      onClick={() => void exportAllDesignsToFolder()}
+                      title="Save all designs (library.json + STEP/thumbnails/meshes) to a local folder or .zip so you can load them offline in another browser or local Kerno"
+                    >
+                      <Download size={13} />
+                      Export All…
+                    </button>
+
+                    {connected && (
+                      <button
+                        type="button"
+                        style={{ ...btnStyle(false), padding: '4px 9px', fontSize: 11.5 }}
+                        onClick={() => void openLibraryFolder()}
+                        title={
+                          library.libraryDir
+                            ? `Open folder in file manager: ${library.libraryDir}`
+                            : 'Open local Fusion library folder in Explorer / Finder'
+                        }
+                      >
+                        <ExternalLink size={13} />
+                        Open Folder
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -1597,7 +1630,7 @@ export function FusionLibraryPage() {
                       aria-expanded={mobileActionsOpen}
                       onClick={() => setMobileActionsOpen((v) => !v)}
                       style={{ ...winIconBtnStyle, width: 28, height: 28 }}
-                      title="Load Local Folder / Render Missing Thumbnails"
+                      title="Load / Export / Open Folder / Render Thumbnails"
                     >
                       <MoreHorizontal size={15} />
                     </button>
@@ -1627,10 +1660,35 @@ export function FusionLibraryPage() {
                             setMobileActionsOpen(false);
                             folderInputRef.current?.click();
                           }}
-                          title="Load %LOCALAPPDATA%\gcad-fusion-library from disk for offline browsing"
+                          title="Load gcad-fusion-library folder from disk for offline browsing"
                         >
                           <FolderOpen size={13} />
                           Load Local Folder…
+                        </button>
+                        <button
+                          type="button"
+                          style={{ ...btnStyle(false), width: '100%', justifyContent: 'flex-start' }}
+                          disabled={allKeys.length === 0}
+                          onClick={() => {
+                            setMobileActionsOpen(false);
+                            void exportAllDesignsToFolder();
+                          }}
+                          title="Save all designs to a local folder or .zip"
+                        >
+                          <Download size={13} />
+                          Export All to Folder…
+                        </button>
+                        <button
+                          type="button"
+                          style={{ ...btnStyle(false), width: '100%', justifyContent: 'flex-start' }}
+                          onClick={() => {
+                            setMobileActionsOpen(false);
+                            void openLibraryFolder();
+                          }}
+                          title={library.libraryDir ? `Open ${library.libraryDir}` : 'Open or show local Fusion library folder path'}
+                        >
+                          <ExternalLink size={13} />
+                          Open Library Folder
                         </button>
                         <button
                           type="button"
@@ -1735,6 +1793,13 @@ export function FusionLibraryPage() {
             <button type="button" style={btnStyle(true)} onClick={() => void connect()}>
               Connect Now
             </button>
+            <button type="button" style={btnStyle(false)} onClick={() => void openLibraryFolder()}>
+              <ExternalLink size={12} />
+              Open Folder
+            </button>
+            <span style={{ color: cssVar('text-muted'), fontSize: 11.5 }}>
+              Folder: {library.libraryDir || '%LOCALAPPDATA%\\gcad-fusion-library (Win) · ~/gcad-fusion-library (Mac/Linux)'}
+            </span>
             {bridgeBuild && (
               <span style={{ color: cssVar('text-muted') }}>Build: {bridgeBuild}</span>
             )}
@@ -1888,7 +1953,7 @@ export function FusionLibraryPage() {
                     onClick={() => openAuthModal('pro')}
                   >
                     <Cloud size={13} />
-                    {cloudUser ? 'Upgrade to Pro ($4.99/mo · 2 GB Vault)' : 'Sign In & Upgrade to Pro'}
+                    {cloudUser ? 'Upgrade to Pro' : 'Sign In & Upgrade to Pro'}
                   </button>
                 )}
 
@@ -2512,7 +2577,7 @@ export function FusionLibraryPage() {
                     title={
                       isProCloud
                         ? 'Upload checked designs to your private Pro cloud vault'
-                        : 'Cloud sync requires Pro ($4.99/mo)'
+                        : 'Cloud sync requires Pro'
                     }
                   >
                     <Cloud size={11} />

@@ -542,3 +542,18 @@ export async function bridgeLibraryOpenInFusion(
     ...(typeof data.alreadyOpen === 'boolean' ? { alreadyOpen: data.alreadyOpen } : {}),
   };
 }
+
+export async function bridgeLibraryOpenFolder(
+  base: string,
+): Promise<{ ok: boolean; libraryDir?: string }> {
+  const data = asRecord(
+    await request(base, '/library/open-folder', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  );
+  return {
+    ok: data.ok !== false,
+    ...(typeof data.libraryDir === 'string' ? { libraryDir: data.libraryDir } : {}),
+  };
+}

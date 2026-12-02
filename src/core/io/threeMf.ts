@@ -63,7 +63,7 @@ function crc32(bytes: Uint8Array): number {
 }
 
 /** A zip of stored entries: local headers, central directory, end record. */
-function zipStore(files: { name: string; data: Uint8Array }[]): Uint8Array {
+export function zipStore(files: { name: string; data: Uint8Array }[]): Uint8Array {
   const encoder = new TextEncoder();
   const entries = files.map((file) => ({ name: encoder.encode(file.name), data: file.data }));
   let total = 22;

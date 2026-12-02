@@ -14,6 +14,7 @@ import {
   bridgeLibraryExport,
   bridgeLibraryFile,
   bridgeLibraryJob,
+  bridgeLibraryOpenFolder,
   bridgeLibraryOpenInFusion,
   bridgeLibrarySavePreviewMesh,
   bridgeLibrarySaveThumbnail,
@@ -275,6 +276,8 @@ export interface FusionLibraryState {
   insertBodyIntoWorkspace: (key: string, bodyIndex: number, bodyName: string) => Promise<void>;
   deleteDesigns: (keys: string[]) => Promise<void>;
   importLocalFolder: (files: FileList | File[]) => Promise<void>;
+  openLibraryFolder: () => Promise<void>;
+  exportAllDesignsToFolder: () => Promise<void>;
   clearMessages: () => void;
 }
 
@@ -2492,6 +2495,135 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
         if (!get().activeKey && firstKey) {
           void get().selectDesign(firstKey);
         }
+      } catch (err) {
+        set({ errorMessage: err instanceof Error ? err.message : String(err) });
+      }
+    },
+
+    openLibraryFolder: async () => {
+      try {
+        set({ errorMessage: null });
+        if (get().connected) {
+          const res = await bridgeLibraryOpenFolder(get().bridgeUrl);
+          const dir = res.libraryDir || get().library.libraryDir;
+          set({
+            statusMessage: dir ? `Opened local library folder: ${dir}` : 'Opened local library folder.',
+          });
+          return;
+        }
+        const knownDir = get().library.libraryDir || '%LOCALAPPDATA%\\gcad-fusion-library (Windows) or ~/gcad-fusion-library (macOS/Linux)';
+        set({
+          statusMessage: `Bridge offline — your Fusion Library folder is at: ${knownDir}. Connect Fusion Bridge to open it automatically, or use Export All… to save your browser/cloud library to any folder.`,
+        });
+      } catch (err) {
+        set({ errorMessage: err instanceof Error ? err.message : String(err) });
+      }
+    },
+
+    exportAllDesignsToFolder: async () => {
+      try {
+        set({ errorMessage: null });
+        const merged = buildMergedFusionDesigns(get().library.designs, get().cloudDesigns);
+        const entries = Object.values(merged).filter((d) => Object.keys(d.files ?? {}).length > 0);
+        if (entries.length === 0) {
+          set({ errorMessage: 'No exported designs available to save yet.' });
+          return;
+        }
+
+        const mergedIndex: LibraryIndex = {
+          ...get().library,
+          designs: merged,
+          designCount: Object.keys(merged).length,
+          exportedCount: entries.length,
+        };
+        const indexBytes = new TextEncoder().encode(JSON.stringify(mergedIndex, null, 2));
+
+        type DirHandle = {
+          getDirectoryHandle: (name: string, opts?: { create?: boolean }) => Promise<DirHandle>;
+          getFileHandle: (name: string, opts?: { create?: boolean }) => Promise<{
+            createWritable: () => Promise<{ write: (data: Uint8Array) => Promise<void>; close: () => Promise<void> }>;
+          }>;
+        };
+        const picker = (window as unknown as { showDirectoryPicker?: (opts?: { mode?: string }) => Promise<DirHandle> })
+          .showDirectoryPicker;
+
+        if (typeof picker === 'function') {
+          let rootDir: DirHandle;
+          try {
+            rootDir = await picker({ mode: 'readwrite' });
+          } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') return;
+            throw err;
+          }
+          set({ statusMessage: `Exporting 0/${entries.length} designs to folder…` });
+          const idxFh = await rootDir.getFileHandle('library.json', { create: true });
+          const idxW = await idxFh.createWritable();
+          await idxW.write(indexBytes);
+          await idxW.close();
+
+          const designsDir = await rootDir.getDirectoryHandle('designs', { create: true });
+          let exportedDesigns = 0;
+          let exportedFiles = 0;
+          for (let i = 0; i < entries.length; i += 1) {
+            const entry = entries[i]!;
+            set({ statusMessage: `Exporting ${i + 1}/${entries.length}: ${entry.name}…` });
+            const keyDir = await designsDir.getDirectoryHandle(entry.key, { create: true });
+            const filenames = Object.keys(entry.files ?? {});
+            let wroteAny = false;
+            for (const filename of filenames) {
+              try {
+                const bytes = await get().loadFileBytes(entry.key, filename);
+                const fh = await keyDir.getFileHandle(filename, { create: true });
+                const w = await fh.createWritable();
+                await w.write(bytes);
+                await w.close();
+                exportedFiles += 1;
+                wroteAny = true;
+              } catch {
+                // Skip unavailable optional file and continue exporting the rest.
+              }
+            }
+            if (wroteAny) exportedDesigns += 1;
+          }
+          set({
+            statusMessage: `Exported ${exportedDesigns} design(s) (${exportedFiles} files) to folder. Use "Load Folder…" on any local Kerno instance to import them offline.`,
+          });
+          return;
+        }
+
+        // Fallback for browsers without showDirectoryPicker (Safari/Firefox): build a single .zip archive.
+        const { zipStore } = await import('../core/io/threeMf');
+        const zipFiles: { name: string; data: Uint8Array }[] = [
+          { name: 'gcad-fusion-library/library.json', data: indexBytes },
+        ];
+        let exportedDesigns = 0;
+        for (let i = 0; i < entries.length; i += 1) {
+          const entry = entries[i]!;
+          set({ statusMessage: `Packing ${i + 1}/${entries.length}: ${entry.name}…` });
+          const filenames = Object.keys(entry.files ?? {});
+          let wroteAny = false;
+          for (const filename of filenames) {
+            try {
+              const bytes = await get().loadFileBytes(entry.key, filename);
+              zipFiles.push({ name: `gcad-fusion-library/designs/${entry.key}/${filename}`, data: bytes });
+              wroteAny = true;
+            } catch {
+              // Skip unavailable file.
+            }
+          }
+          if (wroteAny) exportedDesigns += 1;
+        }
+        const zipBytes = zipStore(zipFiles);
+        const blob = new Blob([zipBytes.buffer as ArrayBuffer], { type: 'application/zip' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'gcad-fusion-library.zip';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 10_000);
+        set({
+          statusMessage: `Downloaded gcad-fusion-library.zip (${exportedDesigns} design(s)). Unzip it and pick the folder with "Load Folder…" on local Kerno.`,
+        });
       } catch (err) {
         set({ errorMessage: err instanceof Error ? err.message : String(err) });
       }

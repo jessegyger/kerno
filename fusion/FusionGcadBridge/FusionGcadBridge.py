@@ -18,6 +18,8 @@ import json
 import os
 import re
 import shutil
+import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -34,7 +36,7 @@ except Exception:  # pragma: no cover - Fusion ships a normal CPython
     ThreadingHTTPServer = object
 
 BRIDGE_NAME = 'GCAD Bridge'
-BRIDGE_BUILD = '2026-12-02.2 local-lan-origins'
+BRIDGE_BUILD = '2026-12-02.3 open-folder'
 PUMP_EVENT = 'GcadBridgePump'
 DEFAULT_PORT = 8765
 # The deployed app. A page from anywhere else needs the token as well.
@@ -3660,6 +3662,20 @@ class Bridge:
                         )
                     except Exception as error:
                         self._send({'error': str(error)}, 400)
+                    return
+                if path == '/library/open-folder':
+                    try:
+                        folder = _library_dir()
+                        os.makedirs(folder, exist_ok=True)
+                        if sys.platform == 'win32':
+                            os.startfile(folder)
+                        elif sys.platform == 'darwin':
+                            subprocess.Popen(['open', folder])
+                        else:
+                            subprocess.Popen(['xdg-open', folder])
+                        self._send({'ok': True, 'libraryDir': folder})
+                    except Exception as error:
+                        self._send({'error': str(error)}, 500)
                     return
                 self._send({'error': 'Unknown path %s.' % path}, 404)
 
