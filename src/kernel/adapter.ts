@@ -2757,7 +2757,14 @@ export class SMLibKernelAdapter {
       axis: [number, number, number],
     ): SmlibPart | null => {
       if (targetFaces.length === 0) return null;
-      const cutPlanes: ReturnType<typeof makePlane>[] = [];
+      const cutSpecs: {
+        cutPlane: ReturnType<typeof makePlane>;
+        faceOrigin: [number, number, number];
+        faceNormal: [number, number, number];
+        uAxis: [number, number, number];
+        uMin: number;
+        uMax: number;
+      }[] = [];
       let sumHC = 0;
       for (const f of targetFaces) {
         if (!f.isPlanar) return null;
@@ -2802,9 +2809,116 @@ export class SMLibKernelAdapter {
           uy * cosT + axis[1] * sinT,
           uz * cosT + axis[2] * sinT,
         ];
-        cutPlanes.push(makePlane(hingeOrigin, tiltedNormal));
+        // Lateral axis perpendicular to pull axis & face radial direction.
+        const lx = axis[1] * uz - axis[2] * uy;
+        const ly = axis[2] * ux - axis[0] * uz;
+        const lz = axis[0] * uy - axis[1] * ux;
+        const lLen = Math.hypot(lx, ly, lz) || 1;
+        const uAxis: [number, number, number] = [lx / lLen, ly / lLen, lz / lLen];
+        const fbb = f.bbox();
+        let uMin = Infinity;
+        let uMax = -Infinity;
+        for (const x of [fbb.min.x, fbb.max.x]) {
+          for (const y of [fbb.min.y, fbb.max.y]) {
+            for (const z of [fbb.min.z, fbb.max.z]) {
+              const u = (x - c.x) * uAxis[0] + (y - c.y) * uAxis[1] + (z - c.z) * uAxis[2];
+              if (u < uMin) uMin = u;
+              if (u > uMax) uMax = u;
+            }
+          }
+        }
+        cutSpecs.push({
+          cutPlane: makePlane(hingeOrigin, tiltedNormal),
+          faceOrigin: [c.x, c.y, c.z],
+          faceNormal: [nx, ny, nz],
+          uAxis,
+          uMin,
+          uMax,
+        });
       }
-      if (cutPlanes.length === 0) return targetPart;
+      if (cutSpecs.length === 0) return targetPart;
+
+      const applyBoundedCut = (partIn: SmlibPart, cs: (typeof cutSpecs)[number]): SmlibPart => {
+        const untouched: SmlibPart[] = [];
+        let active = partIn;
+        const pbb = active.bbox();
+        let maxFd = -Infinity;
+        for (const x of [pbb.min.x, pbb.max.x]) {
+          for (const y of [pbb.min.y, pbb.max.y]) {
+            for (const z of [pbb.min.z, pbb.max.z]) {
+              const fd =
+                (x - cs.faceOrigin[0]) * cs.faceNormal[0] +
+                (y - cs.faceOrigin[1]) * cs.faceNormal[1] +
+                (z - cs.faceOrigin[2]) * cs.faceNormal[2];
+              if (fd > maxFd) maxFd = fd;
+            }
+          }
+        }
+        if (maxFd > 0.1) {
+          try {
+            const pair = active.split(makePlane(cs.faceOrigin, cs.faceNormal), 'both');
+            if (Array.isArray(pair) && pair.length === 2 && pair[0] && pair[1]) {
+              untouched.push(pair[0]);
+              active = pair[1];
+            }
+          } catch {
+            // Fall through if plane doesn't split active cleanly.
+          }
+        }
+        const abb = active.bbox();
+        let minU = Infinity;
+        let maxU = -Infinity;
+        for (const x of [abb.min.x, abb.max.x]) {
+          for (const y of [abb.min.y, abb.max.y]) {
+            for (const z of [abb.min.z, abb.max.z]) {
+              const u =
+                (x - cs.faceOrigin[0]) * cs.uAxis[0] +
+                (y - cs.faceOrigin[1]) * cs.uAxis[1] +
+                (z - cs.faceOrigin[2]) * cs.uAxis[2];
+              if (u < minU) minU = u;
+              if (u > maxU) maxU = u;
+            }
+          }
+        }
+        if (minU < cs.uMin - 0.1) {
+          try {
+            const leftOrg: [number, number, number] = [
+              cs.faceOrigin[0] + cs.uAxis[0] * cs.uMin,
+              cs.faceOrigin[1] + cs.uAxis[1] * cs.uMin,
+              cs.faceOrigin[2] + cs.uAxis[2] * cs.uMin,
+            ];
+            const pair = active.split(makePlane(leftOrg, cs.uAxis), 'both');
+            if (Array.isArray(pair) && pair.length === 2 && pair[0] && pair[1]) {
+              active = pair[0];
+              untouched.push(pair[1]);
+            }
+          } catch {
+            // Ignore if lateral plane misses.
+          }
+        }
+        if (maxU > cs.uMax + 0.1) {
+          try {
+            const rightOrg: [number, number, number] = [
+              cs.faceOrigin[0] + cs.uAxis[0] * cs.uMax,
+              cs.faceOrigin[1] + cs.uAxis[1] * cs.uMax,
+              cs.faceOrigin[2] + cs.uAxis[2] * cs.uMax,
+            ];
+            const pair = active.split(makePlane(rightOrg, cs.uAxis), 'both');
+            if (Array.isArray(pair) && pair.length === 2 && pair[0] && pair[1]) {
+              untouched.push(pair[0]);
+              active = pair[1];
+            }
+          } catch {
+            // Ignore if lateral plane misses.
+          }
+        }
+        active = active.split(cs.cutPlane, 'below');
+        for (const uPart of untouched) {
+          active = active.fuse(uPart);
+        }
+        return active;
+      };
+
       try {
         // Check whether targetPart extends past the neutral plane on the opposite side of the drafted faces
         // (e.g. a bottom step/flange below the pull plane when drafting an upper wall).
@@ -2829,20 +2943,20 @@ export class SMLibKernelAdapter {
           if (Array.isArray(pair) && pair.length === 2 && pair[0] && pair[1]) {
             let activeHalf = activeOnPos ? pair[0] : pair[1];
             const untouchedHalf = activeOnPos ? pair[1] : pair[0];
-            for (const cp of cutPlanes) {
-              activeHalf = activeHalf.split(cp, 'below');
+            for (const cs of cutSpecs) {
+              activeHalf = applyBoundedCut(activeHalf, cs);
             }
             cur = activeHalf.fuse(untouchedHalf);
           } else {
             cur = targetPart;
-            for (const cp of cutPlanes) {
-              cur = cur.split(cp, 'below');
+            for (const cs of cutSpecs) {
+              cur = applyBoundedCut(cur, cs);
             }
           }
         } else {
           cur = targetPart;
-          for (const cp of cutPlanes) {
-            cur = cur.split(cp, 'below');
+          for (const cs of cutSpecs) {
+            cur = applyBoundedCut(cur, cs);
           }
         }
         if (cur.volume > 1e-4 && cur.volume < targetPart.volume - 1e-4) {
