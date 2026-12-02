@@ -78,8 +78,8 @@ Open **[mycad.space](https://mycad.space)** — no download, no install, and no 
 Requires **Node.js 22+** and **pnpm** (`corepack enable`).
 
 ```bash
-git clone https://github.com/jessegyger/Kerno.git
-cd Kerno
+git clone https://github.com/jessegyger/kerno.git
+cd kerno
 pnpm install
 pnpm start
 ```
