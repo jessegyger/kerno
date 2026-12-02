@@ -1,0 +1,12 @@
+# Kerno CAD — Architecture & Refactoring TODO
+
+Items identified during the architecture audit against [ARCHITECTURE.md](./ARCHITECTURE.md):
+
+- [ ] **Break up `src/viewport/Viewport.tsx` (13,980 lines)** — introduce a Viewport Tool Plugin / Layer hook so tools register their own pointer, hover, preview, and gizmo handlers instead of wiring 37 tool sessions directly into `Viewport.tsx`.
+- [ ] **Finish splitting `src/kernel/adapter.ts` (8,952 lines)** — continue extracting remaining solid operations into focused modules alongside `combine.ts`, `loft.ts`, `mirror.ts`, `pattern.ts`, and `splitBody.ts`.
+- [ ] **Remove remaining direct `useDocumentStore.setState` calls** — replace the transient spline-handle drag `setState` calls in `src/viewport/Viewport.tsx` and sketch drag calls in `src/sketch/store.ts` with clean preview state.
+- [ ] **Modularize large UI & store files** — split `src/sketch/store.ts` (6,063 lines), `src/ui/FusionLibraryPage.tsx` (5,027 lines), `src/ui/PrintDialog.tsx` (4,649 lines), and `src/ui/AssetsPage.tsx` (3,122 lines) into smaller focused modules.
+- [ ] **Unify HUD pattern** — decide whether to converge the 28 hand-written `*Hud.tsx` files onto a declarative schema-driven Tool Runner or standardize on `ToolHudShell` and update `ARCHITECTURE.md` accordingly.
+- [ ] **Expand AI / MCP programmatic gateway** — expose read-only queries, observations, `dryRun: true` previews, and semantic selectors across all commands.
+- [ ] **Add automated test & perf guardrails** — add `fast-check` property-based fuzzing, Playwright desktop + touch regression tests, and CI performance budget tracking.
+- [ ] **Sync `ARCHITECTURE.md` with current reality** — update `.gcad` → `.krno`, Tailwind → `cssVar()` theming, check off completed roadmap phases, and document Appearances & Selection Sets, 3D Print / 3MF, Fusion 360 Bridge, Asset Library, 2D/3D Wrapped Text, Customizable Toolbars, Performance Monitor, and Network Broadcasting.

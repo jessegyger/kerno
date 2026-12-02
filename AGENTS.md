@@ -1,11 +1,7 @@
-# Agent notes
+# Contributor & Agent Guidelines
 
-Do not record the screen or save a walkthrough video unless the user asks for one. They test the app themselves.
-
-When you change the site, push to GitHub, monitor the Cloudflare build, and tell Jesse when it finishes so he can test.
-
-Dragging the arrow focuses and selects the input that arrow changes, for every tool that has a drag arrow, so typing replaces the value.
-
-A tool registers how to edit its feature and which geometry the timeline highlights, in the same place it registers its command. The timeline uses that registration. It does not grow a special case per tool.
-
-Hovering a body in the browser highlights that body. That is separate from timeline feature hover.
+- Keep all `@classcad/smlibwasm` imports inside `src/kernel/`. UI, sketch, and viewport code must never import the kernel directly.
+- Route all document mutations through the command pipeline (`useDocumentStore.getState().dispatch(...)`) so undo/redo and validation stay consistent.
+- Tools register how to edit their feature and which geometry the timeline highlights in the same place they register their command; `Timeline.tsx` uses that registration rather than per-tool special cases.
+- Dragging a 3D arrow handle focuses and selects its numeric input so typing immediately replaces the value.
+- Run `pnpm test` and `npx tsc --noEmit` before committing changes.
