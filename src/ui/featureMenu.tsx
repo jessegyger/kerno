@@ -4,7 +4,7 @@
  */
 import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { Crosshair, Download, Focus, Orbit } from 'lucide-react';
+import { Crosshair, Download, Focus, Layers, Orbit } from 'lucide-react';
 import '../core/commands/coreCommands';
 import type { FeatureNode } from '../core/document/types';
 import { useDocumentStore } from '../core/commands/store';
@@ -64,6 +64,7 @@ export function FeatureMenu({
   x,
   y,
   onClose,
+  onSelectThrough,
   onCenterOrbit,
   onCenterHere,
   onResetOrbit,
@@ -76,6 +77,7 @@ export function FeatureMenu({
   x: number;
   y: number;
   onClose: () => void;
+  onSelectThrough?: () => void;
   onCenterOrbit?: () => void;
   onCenterHere?: () => void;
   onResetOrbit?: () => void;
@@ -105,10 +107,13 @@ export function FeatureMenu({
   }, [onClose]);
 
   const actions = feature ? featureActions(feature) : [];
-  const hasTopItems = Boolean(onGenerateOutlines || onCenterOrbit || onCenterHere || onResetOrbit || onExport);
+  const hasTopItems = Boolean(
+    onSelectThrough || onGenerateOutlines || onCenterOrbit || onCenterHere || onResetOrbit || onExport,
+  );
   if (!hasTopItems && actions.length === 0) return null;
 
   const topCount =
+    (onSelectThrough ? 1 : 0) +
     (onGenerateOutlines ? 1 : 0) +
     (onCenterOrbit ? 1 : 0) +
     (onCenterHere ? 1 : 0) +
@@ -136,6 +141,17 @@ export function FeatureMenu({
         zIndex: 90,
       }}
     >
+      {onSelectThrough && (
+        <MenuItem
+          onClick={() => {
+            onSelectThrough();
+            onClose();
+          }}
+        >
+          <Layers size={14} style={{ flex: 'none', opacity: 0.9 }} />
+          <span>Select Faces…</span>
+        </MenuItem>
+      )}
       {onCenterHere && (
         <MenuItem
           onClick={() => {

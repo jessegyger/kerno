@@ -13828,6 +13828,18 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           x={solidMenu.x}
           y={solidMenu.y}
           placement="down"
+          onSelectThrough={
+            solidMenu.bodyId
+              ? () =>
+                  openFaceStack({
+                    clientX: solidMenu.x,
+                    clientY: solidMenu.y,
+                    shiftKey: false,
+                    ctrlKey: false,
+                    metaKey: false,
+                  })
+              : undefined
+          }
           onCenterOrbit={
             solidMenu.bodyId ? () => centerOrbitOnBody(solidMenu.bodyId!) : undefined
           }
