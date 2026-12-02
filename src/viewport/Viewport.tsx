@@ -1304,7 +1304,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       const ud = obj.userData as { bodyId?: string; faceIndex?: number };
       const hiddenSketch = sketchHidden(ud.bodyId);
       const hiddenFace = faceHidden(ud.bodyId, ud.faceIndex);
-      obj.visible = !(hiddenSketch || hiddenFace);
+      const hiddenDraft = !!ud.bodyId && draftPreviewBodyIdRef.current === ud.bodyId;
+      obj.visible = !(hiddenSketch || hiddenFace || hiddenDraft);
     }
   };
   const moveGroupRef = useRef<THREE.Group>(new THREE.Group());

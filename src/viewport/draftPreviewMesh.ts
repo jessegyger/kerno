@@ -36,7 +36,7 @@ function posKey(x: number, y: number, z: number): string {
 }
 
 function posKey2(x: number, y: number): string {
-  return `${Math.round(x * 200)},${Math.round(y * 200)}`;
+  return `${Math.round(x * 1000)},${Math.round(y * 1000)}`;
 }
 
 interface MeshTri {
@@ -84,7 +84,7 @@ function pointInPoly2D(pt: THREE.Vector2, poly: THREE.Vector2[]): boolean {
 }
 
 /**
- * Stitch directed 2D cut segments into closed loops, classify outer contours vs holes,
+ * Stitch 2D cut segments into closed loops, classify outer contours vs holes via containment parity,
  * triangulate with THREE.ShapeUtils.triangulateShape, and emit watertight cap triangles + boundary edges.
  */
 function buildCapFromCutSegments(
@@ -106,7 +106,6 @@ function buildCapFromCutSegments(
     planeOrigin[2] + u[2] * x + v[2] * y,
   ];
 
-  // Build adjacency map from start-vertex key -> outgoing segment indices.
   interface Seg2D {
     a: [number, number];
     b: [number, number];
@@ -116,116 +115,173 @@ function buildCapFromCutSegments(
   }
   const segs: Seg2D[] = [];
   const byStart = new Map<string, number[]>();
+  const byEnd = new Map<string, number[]>();
+  const addToMap = (map: Map<string, number[]>, key: string, idx: number) => {
+    let list = map.get(key);
+    if (!list) {
+      list = [];
+      map.set(key, list);
+    }
+    list.push(idx);
+  };
+
   for (const [pa, pb] of cutSegs) {
     const a = to2D(pa);
     const b = to2D(pb);
-    if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 1e-4) continue;
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 1e-5) continue;
     const ka = posKey2(a[0], a[1]);
     const kb = posKey2(b[0], b[1]);
     if (ka === kb) continue;
     const idx = segs.length;
     segs.push({ a, b, ka, kb, used: false });
-    let list = byStart.get(ka);
-    if (!list) {
-      list = [];
-      byStart.set(ka, list);
-    }
-    list.push(idx);
+    addToMap(byStart, ka, idx);
+    addToMap(byEnd, kb, idx);
   }
 
-  // Chain segments into closed loops.
+  // Chain segments into closed loops (prefers directed a->b, falls back to undirected b->a or nearest endpoint).
   const loops: THREE.Vector2[][] = [];
   for (let i = 0; i < segs.length; i += 1) {
     if (segs[i].used) continue;
-    const loop: THREE.Vector2[] = [];
-    let curIdx = i;
+    segs[i].used = true;
+    const loop: THREE.Vector2[] = [new THREE.Vector2(segs[i].a[0], segs[i].a[1])];
+    const startPt = segs[i].a;
     const startKey = segs[i].ka;
+    let curEnd = segs[i].b;
+    let curEndKey = segs[i].kb;
     let guard = 0;
-    while (curIdx >= 0 && !segs[curIdx].used && guard < segs.length + 2) {
+    let closed = false;
+
+    while (guard < segs.length + 2) {
       guard += 1;
-      const seg = segs[curIdx];
-      seg.used = true;
-      loop.push(new THREE.Vector2(seg.a[0], seg.a[1]));
-      if (seg.kb === startKey) {
-        if (loop.length >= 3) loops.push(loop);
+      if (curEndKey === startKey || (loop.length >= 3 && Math.hypot(curEnd[0] - startPt[0], curEnd[1] - startPt[1]) < 1e-3)) {
+        closed = true;
         break;
       }
-      const nextList = byStart.get(seg.kb);
+
       let nextIdx = -1;
+      let reversed = false;
+
+      // 1. Exact directed match: curEnd -> next.a
+      const nextList = byStart.get(curEndKey);
       if (nextList) {
         for (const cand of nextList) {
           if (!segs[cand].used) {
             nextIdx = cand;
+            reversed = false;
             break;
           }
         }
       }
+      // 2. Exact undirected fallback: curEnd -> next.b (in case a face had inverted winding)
       if (nextIdx < 0) {
-        // Fallback: nearest unused segment start within tolerance.
-        let bestDist = 0.25;
-        for (let j = 0; j < segs.length; j += 1) {
-          if (segs[j].used) continue;
-          const dist = Math.hypot(segs[j].a[0] - seg.b[0], segs[j].a[1] - seg.b[1]);
-          if (dist < bestDist) {
-            bestDist = dist;
-            nextIdx = j;
+        const revList = byEnd.get(curEndKey);
+        if (revList) {
+          for (const cand of revList) {
+            if (!segs[cand].used) {
+              nextIdx = cand;
+              reversed = true;
+              break;
+            }
           }
         }
       }
+      // 3. Nearest unused segment endpoint within tolerance
       if (nextIdx < 0) {
-        // Check if end is close enough to start to close loop.
-        if (loop.length >= 3 && Math.hypot(seg.b[0] - loop[0].x, seg.b[1] - loop[0].y) < 0.25) {
-          loops.push(loop);
+        let bestDist = 0.5;
+        for (let j = 0; j < segs.length; j += 1) {
+          if (segs[j].used) continue;
+          const da = Math.hypot(segs[j].a[0] - curEnd[0], segs[j].a[1] - curEnd[1]);
+          if (da < bestDist) {
+            bestDist = da;
+            nextIdx = j;
+            reversed = false;
+          }
+          const db = Math.hypot(segs[j].b[0] - curEnd[0], segs[j].b[1] - curEnd[1]);
+          if (db < bestDist) {
+            bestDist = db;
+            nextIdx = j;
+            reversed = true;
+          }
+        }
+      }
+
+      if (nextIdx < 0) {
+        if (loop.length >= 3 && Math.hypot(curEnd[0] - startPt[0], curEnd[1] - startPt[1]) < 0.5) {
+          closed = true;
         }
         break;
       }
-      curIdx = nextIdx;
+
+      const nextSeg = segs[nextIdx];
+      nextSeg.used = true;
+      const entryPt = reversed ? nextSeg.b : nextSeg.a;
+      const exitPt = reversed ? nextSeg.a : nextSeg.b;
+      const exitKey = reversed ? nextSeg.ka : nextSeg.kb;
+      const prev = loop[loop.length - 1];
+      if (Math.hypot(entryPt[0] - prev.x, entryPt[1] - prev.y) > 1e-4) {
+        loop.push(new THREE.Vector2(entryPt[0], entryPt[1]));
+      }
+      curEnd = exitPt;
+      curEndKey = exitKey;
+    }
+
+    if (closed && loop.length >= 3) {
+      // Remove duplicate closing point if present.
+      const last = loop[loop.length - 1];
+      if (Math.hypot(last.x - loop[0].x, last.y - loop[0].y) < 1e-4) {
+        loop.pop();
+      }
+      if (loop.length >= 3) {
+        loops.push(loop);
+      }
     }
   }
 
   if (loops.length === 0) return { tris: [], edges: [] };
 
-  // Classify outer contours (positive area) vs holes (negative area).
-  // Note: depending on cut segment orientation, outer contours may all have negative area;
-  // use largest |area| loop's sign as outer sign so orientation is always right!
-  const withArea = loops.map((pts) => ({ pts, area: signedArea2D(pts) })).filter((l) => Math.abs(l.area) > 1e-4);
-  if (withArea.length === 0) return { tris: [], edges: [] };
-  withArea.sort((a, b) => Math.abs(b.area) - Math.abs(a.area));
-  const outerSign = withArea[0].area >= 0 ? 1 : -1;
+  // Filter degenerate loops and sort largest |area| first.
+  const validLoops = loops
+    .map((pts) => ({ pts, area: signedArea2D(pts) }))
+    .filter((l) => Math.abs(l.area) > 1e-4)
+    .sort((a, b) => Math.abs(b.area) - Math.abs(a.area));
+  if (validLoops.length === 0) return { tris: [], edges: [] };
 
-  const outers: { pts: THREE.Vector2[]; holes: THREE.Vector2[][] }[] = [];
-  const holes: THREE.Vector2[][] = [];
-  for (const item of withArea) {
-    const isOuter = item.area * outerSign > 0;
-    if (isOuter) {
-      const ccw = item.area >= 0 ? item.pts : item.pts.slice().reverse();
-      outers.push({ pts: ccw, holes: [] });
-    } else {
-      const cw = item.area <= 0 ? item.pts : item.pts.slice().reverse();
-      holes.push(cw);
-    }
-  }
-
-  for (const hole of holes) {
-    const testPt = hole[0];
-    let assigned = false;
-    // Assign hole to smallest enclosing outer contour.
-    for (let i = outers.length - 1; i >= 0; i -= 1) {
-      if (pointInPoly2D(testPt, outers[i].pts)) {
-        outers[i].holes.push(hole);
-        assigned = true;
-        break;
+  // Classify outer contours vs holes by containment parity (robust regardless of winding!).
+  // Even depth (0, 2, ...) = outer contour; odd depth (1, 3, ...) = hole inside nearest enclosing outer.
+  const depths: number[] = new Array(validLoops.length).fill(0);
+  const parentIdx: number[] = new Array(validLoops.length).fill(-1);
+  for (let i = 0; i < validLoops.length; i += 1) {
+    const testPt = validLoops[i].pts[0];
+    let depth = 0;
+    let smallestParent = -1;
+    for (let j = 0; j < i; j += 1) {
+      if (pointInPoly2D(testPt, validLoops[j].pts)) {
+        depth += 1;
+        smallestParent = j; // Since sorted largest -> smallest, later j is tighter enclosing loop.
       }
     }
-    if (!assigned && outers.length > 0) {
-      outers[0].holes.push(hole);
+    depths[i] = depth;
+    parentIdx[i] = smallestParent;
+  }
+
+  const outerMap = new Map<number, { pts: THREE.Vector2[]; holes: THREE.Vector2[][] }>();
+  for (let i = 0; i < validLoops.length; i += 1) {
+    const item = validLoops[i];
+    if (depths[i] % 2 === 0) {
+      const ccw = item.area >= 0 ? item.pts : item.pts.slice().reverse();
+      outerMap.set(i, { pts: ccw, holes: [] });
+    } else {
+      const cw = item.area <= 0 ? item.pts : item.pts.slice().reverse();
+      const parent = outerMap.get(parentIdx[i]);
+      if (parent) {
+        parent.holes.push(cw);
+      }
     }
   }
 
   const tris: MeshTri[] = [];
   const edges: EdgeSeg[] = [];
-  for (const outer of outers) {
-    // Emit crisp boundary edges for outer loop and all hole loops.
+  for (const outer of outerMap.values()) {
     const emitLoopEdges = (pts: THREE.Vector2[]) => {
       for (let i = 0; i < pts.length; i += 1) {
         const a = pts[i];
@@ -260,6 +316,10 @@ function buildCapFromCutSegments(
 /**
  * Exact half-space clip + watertight cap of a mesh and edge list against plane (origin, normal),
  * keeping everything on the <= 0 side (inside the solid) and capping the cut with exact holes.
+ *
+ * When `addCap` is true, shifts the cut plane inward by a tiny 2e-4 mm (0.2 micron) and uses
+ * symbolic perturbation so edges lying right on the draft hinge line are cleanly sliced instead
+ * of being coplanar, guaranteeing a 100% closed outer cap loop on every solid.
  */
 function clipMeshByHalfSpace(
   tris: MeshTri[],
@@ -269,21 +329,32 @@ function clipMeshByHalfSpace(
   addCap = true,
 ): { tris: MeshTri[]; edges: EdgeSeg[] } {
   const n = unit3(normal, [0, 0, 1]);
+  const shift = addCap ? 2e-4 : 0;
+  const effOrigin: Vec3 = [
+    origin[0] - n[0] * shift,
+    origin[1] - n[1] * shift,
+    origin[2] - n[2] * shift,
+  ];
   const outTris: MeshTri[] = [];
   const cutSegs: Array<[Vec3, Vec3]> = [];
-  const EPS = 1e-4;
 
-  const sdist = (p: Vec3) => (p[0] - origin[0]) * n[0] + (p[1] - origin[1]) * n[1] + (p[2] - origin[2]) * n[2];
+  const sdistRaw = (p: Vec3) =>
+    (p[0] - effOrigin[0]) * n[0] + (p[1] - effOrigin[1]) * n[1] + (p[2] - effOrigin[2]) * n[2];
+  // Symbolic perturbation: never let a vertex sit identically at 0.
+  const sdist = (p: Vec3) => {
+    const s = sdistRaw(p);
+    return Math.abs(s) < 1e-8 ? -1e-8 : s;
+  };
 
   for (const tri of tris) {
     const s0 = sdist(tri.v0);
     const s1 = sdist(tri.v1);
     const s2 = sdist(tri.v2);
-    if (s0 <= EPS && s1 <= EPS && s2 <= EPS) {
+    if (s0 < 0 && s1 < 0 && s2 < 0) {
       outTris.push(tri);
       continue;
     }
-    if (s0 >= -EPS && s1 >= -EPS && s2 >= -EPS) {
+    if (s0 > 0 && s1 > 0 && s2 > 0) {
       continue;
     }
 
@@ -299,8 +370,8 @@ function clipMeshByHalfSpace(
     for (let i = 0; i < 3; i += 1) {
       const a = verts[i];
       const b = verts[(i + 1) % 3];
-      const aIn = a.s <= 0;
-      const bIn = b.s <= 0;
+      const aIn = a.s < 0;
+      const bIn = b.s < 0;
       if (aIn) kept.push({ v: a.v, n: a.n });
       if (aIn !== bIn) {
         const t = a.s / (a.s - b.s);
@@ -330,10 +401,11 @@ function clipMeshByHalfSpace(
   }
 
   // Clip all edge segments to <= 0 side.
+  const EPS = 1e-4;
   const outEdges: EdgeSeg[] = [];
   for (const seg of edges) {
-    const sa = sdist(seg.a);
-    const sb = sdist(seg.b);
+    const sa = sdistRaw(seg.a);
+    const sb = sdistRaw(seg.b);
     if (sa <= EPS && sb <= EPS) {
       outEdges.push(seg);
     } else if (sa >= -EPS && sb >= -EPS) {
@@ -347,7 +419,7 @@ function clipMeshByHalfSpace(
   }
 
   if (addCap && cutSegs.length >= 3) {
-    const cap = buildCapFromCutSegments(cutSegs, origin, n);
+    const cap = buildCapFromCutSegments(cutSegs, effOrigin, n);
     for (const ct of cap.tris) outTris.push(ct);
     for (const ce of cap.edges) outEdges.push(ce);
   }

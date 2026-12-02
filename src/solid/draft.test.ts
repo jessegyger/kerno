@@ -326,17 +326,53 @@ describe('Solid Draft tool (Fixed Plane + Parting Line)', () => {
 
     // Every triangle vertex in the preview must lie on or inside the tilted plane (no protruding hole cylinder!).
     let maxVertDist = -Infinity;
-    let onPlaneVerts = 0;
-    for (let i = 0; i < posAttr.count; i += 1) {
-      const d =
-        (posAttr.getX(i) - hingeOrigin[0]) * tiltedNormal[0] +
-        (posAttr.getY(i) - hingeOrigin[1]) * tiltedNormal[1] +
-        (posAttr.getZ(i) - hingeOrigin[2]) * tiltedNormal[2];
-      if (d > maxVertDist) maxVertDist = d;
-      if (Math.abs(d) < 0.05) onPlaneVerts += 1;
+    let capTriCount = 0;
+    let capArea = 0;
+    const normAttr = preview!.geometry.getAttribute('normal');
+    for (let i = 0; i < posAttr.count; i += 3) {
+      const p0: [number, number, number] = [posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i)];
+      const p1: [number, number, number] = [posAttr.getX(i + 1), posAttr.getY(i + 1), posAttr.getZ(i + 1)];
+      const p2: [number, number, number] = [posAttr.getX(i + 2), posAttr.getY(i + 2), posAttr.getZ(i + 2)];
+      const d0 =
+        (p0[0] - hingeOrigin[0]) * tiltedNormal[0] +
+        (p0[1] - hingeOrigin[1]) * tiltedNormal[1] +
+        (p0[2] - hingeOrigin[2]) * tiltedNormal[2];
+      const d1 =
+        (p1[0] - hingeOrigin[0]) * tiltedNormal[0] +
+        (p1[1] - hingeOrigin[1]) * tiltedNormal[1] +
+        (p1[2] - hingeOrigin[2]) * tiltedNormal[2];
+      const d2 =
+        (p2[0] - hingeOrigin[0]) * tiltedNormal[0] +
+        (p2[1] - hingeOrigin[1]) * tiltedNormal[1] +
+        (p2[2] - hingeOrigin[2]) * tiltedNormal[2];
+      if (d0 > maxVertDist) maxVertDist = d0;
+      if (d1 > maxVertDist) maxVertDist = d1;
+      if (d2 > maxVertDist) maxVertDist = d2;
+
+      if (Math.abs(d0) < 0.05 && Math.abs(d1) < 0.05 && Math.abs(d2) < 0.05) {
+        const nDot =
+          normAttr.getX(i) * tiltedNormal[0] +
+          normAttr.getY(i) * tiltedNormal[1] +
+          normAttr.getZ(i) * tiltedNormal[2];
+        if (nDot > 0.99) {
+          capTriCount += 1;
+          const ax = p1[0] - p0[0];
+          const ay = p1[1] - p0[1];
+          const az = p1[2] - p0[2];
+          const bx = p2[0] - p0[0];
+          const by = p2[1] - p0[1];
+          const bz = p2[2] - p0[2];
+          const cx = ay * bz - az * by;
+          const cy = az * bx - ax * bz;
+          const cz = ax * by - ay * bx;
+          capArea += 0.5 * Math.hypot(cx, cy, cz);
+        }
+      }
     }
     expect(maxVertDist).toBeLessThanOrEqual(0.05);
-    expect(onPlaneVerts).toBeGreaterThan(6); // Watertight cap triangles exist on the tilted plane
+    // Watertight cap face must be closed and cover the full tilted wall (~40 * 30/cos(35 deg) - hole cutout > 1100 mm^2)
+    expect(capTriCount).toBeGreaterThan(10);
+    expect(capArea).toBeGreaterThan(1000);
 
     // Every edge line endpoint must also be clipped cleanly to the tilted plane (no hanging edge lines!).
     let maxEdgeDist = -Infinity;
