@@ -1,10 +1,20 @@
-# Kerno CAD
+<p align="center">
+  <a href="https://mycad.space">
+    <img src="./public/brand/kerno-wordmark-1600.png" alt="Kerno CAD" width="460" />
+  </a>
+</p>
 
-**Fast, browser-first parametric 3D CAD built for Fusion 360 muscle memory.**
+<p align="center">
+  <strong>Fast, browser-first parametric 3D CAD built for Fusion 360 muscle memory.</strong>
+</p>
 
-Powered by **Kernos** (SMLib WebAssembly), **PlaneGCS** 2D constraint solving, and **Three.js** — running 100% locally in your browser with no install and no account required.
+<p align="center">
+  Powered by <strong>Kernos</strong> (SMLib WebAssembly), <strong>PlaneGCS</strong> 2D constraint solving, and <strong>Three.js</strong> — running 100% locally in your browser with no install and no account required.
+</p>
 
-**Try it live:** [mycad.space](https://mycad.space)
+<p align="center">
+  <a href="https://mycad.space"><strong>Try it live at mycad.space →</strong></a>
+</p>
 
 ---
 
@@ -98,3 +108,9 @@ pnpm test       # Run the Vitest suite
 ## License
 
 Apache-2.0 — see [LICENSE](./LICENSE).
+
+<p align="center">
+  <a href="https://mycad.space">
+    <img src="./public/brand/kerno-icon-128.png" alt="Kerno CAD Icon" width="44" />
+  </a>
+</p>
