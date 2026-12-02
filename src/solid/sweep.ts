@@ -6,12 +6,22 @@
 import { z } from 'zod';
 import { globalCommandRegistry } from '../core/commands/registry';
 import { insertFeature, mintId, nextDisplayName } from '../core/document/edit';
-import type { FeatureNode, Ref } from '../core/document/types';
+import type { DocumentModel, FeatureNode, Ref } from '../core/document/types';
 import { TopoRefSchema, type TopoRef } from '../core/naming/topoRef';
 import { PipePathSpecSchema, type PipePathSpec } from './pipe';
-import type { PrimitiveOperation } from './sphere';
+import type { PrimitiveOperation, Vec3 } from './sphere';
 
 const UvSchema = z.tuple([z.number(), z.number()]);
+const Vec3Schema = z.tuple([z.number(), z.number(), z.number()]);
+
+export const SweepProfileFrameSchema = z.object({
+  origin: Vec3Schema,
+  x: Vec3Schema,
+  y: Vec3Schema,
+  normal: Vec3Schema,
+});
+
+export type SweepProfileFrame = z.infer<typeof SweepProfileFrameSchema>;
 
 export const SweepProfileSpecSchema = z.object({
   kind: z.enum(['sketch', 'face']),
@@ -20,12 +30,86 @@ export const SweepProfileSpecSchema = z.object({
   bodyId: z.string().optional(),
   faceName: z.string().optional(),
   faceRef: TopoRefSchema.optional(),
+  frame: SweepProfileFrameSchema.optional(),
   uv: z.array(UvSchema),
   holes: z.array(z.array(UvSchema)).optional(),
   label: z.string().optional(),
 });
 
 export type SweepProfileSpec = z.infer<typeof SweepProfileSpecSchema>;
+
+export function datumSweepFrame(plane: 'xy' | 'xz' | 'yz'): SweepProfileFrame {
+  if (plane === 'xz') {
+    return { origin: [0, 0, 0], x: [1, 0, 0], y: [0, 0, 1], normal: [0, -1, 0] };
+  }
+  if (plane === 'yz') {
+    return { origin: [0, 0, 0], x: [0, 1, 0], y: [0, 0, 1], normal: [1, 0, 0] };
+  }
+  return { origin: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], normal: [0, 0, 1] };
+}
+
+function normalize3(v: Vec3): Vec3 {
+  const len = Math.hypot(v[0], v[1], v[2]);
+  if (len < 1e-12) return [0, 0, 1];
+  return [v[0] / len, v[1] / len, v[2] / len];
+}
+
+function cross3(a: Vec3, b: Vec3): Vec3 {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+}
+
+/**
+ * Resolves the 3D plane frame for a sweep profile, falling back to the sketch's
+ * placement or datum in the document for designs saved before `profile.frame` existed.
+ */
+export function resolveSweepProfileFrame(
+  doc: DocumentModel,
+  profile: SweepProfileSpec,
+): SweepProfileFrame | undefined {
+  if (profile.frame) return profile.frame;
+  if (profile.kind === 'sketch' && profile.sketchId) {
+    const sketch = doc.features.find((f) => f.id === profile.sketchId);
+    if (sketch) {
+      const placement = sketch.params?.placement as SweepProfileFrame | undefined;
+      if (
+        placement &&
+        Array.isArray(placement.origin) &&
+        Array.isArray(placement.x) &&
+        Array.isArray(placement.y) &&
+        Array.isArray(placement.normal)
+      ) {
+        return placement;
+      }
+      const planeRef = sketch.refs?.plane;
+      if (planeRef && !Array.isArray(planeRef) && planeRef.kind === 'datum') {
+        const datum = doc.datums[planeRef.id];
+        if (datum && datum.kind === 'plane') {
+          if (planeRef.id === 'dat_plane_xy') return datumSweepFrame('xy');
+          if (planeRef.id === 'dat_plane_xz') return datumSweepFrame('xz');
+          if (planeRef.id === 'dat_plane_yz') return datumSweepFrame('yz');
+          const n = normalize3(datum.direction);
+          const rawUp: Vec3 = datum.up
+            ? normalize3(datum.up)
+            : Math.abs(n[2]) > 0.92
+              ? [0, n[2] >= 0 ? 1 : -1, 0]
+              : [0, 0, 1];
+          const dot = rawUp[0] * n[0] + rawUp[1] * n[1] + rawUp[2] * n[2];
+          const up = normalize3([rawUp[0] - n[0] * dot, rawUp[1] - n[1] * dot, rawUp[2] - n[2] * dot]);
+          const x = normalize3(cross3(up, n));
+          const y = normalize3(cross3(n, x));
+          return { origin: [...datum.origin] as Vec3, x, y, normal: n };
+        }
+      }
+      const p = sketch.params?.plane;
+      if (p === 'xy' || p === 'xz' || p === 'yz') return datumSweepFrame(p);
+    }
+  }
+  return undefined;
+}
 
 const SweepSchema = z.object({
   id: z.string().optional(),

@@ -2,10 +2,10 @@ import type { DocumentModel, FeatureNode } from '../core/document/types';
 import { registerFeatureEvaluator, type BuiltBody } from '../kernel/featureEval';
 import type { PipePathSpec } from './pipe';
 import type { PrimitiveOperation } from './sphere';
-import type { SweepProfileSpec } from './sweep';
+import { resolveSweepProfileFrame, type SweepProfileSpec } from './sweep';
 import './sweep';
 
-registerFeatureEvaluator('solid.sweep', (adapter, _doc: DocumentModel, feature: FeatureNode, bodies: BuiltBody[]) => {
+registerFeatureEvaluator('solid.sweep', (adapter, doc: DocumentModel, feature: FeatureNode, bodies: BuiltBody[]) => {
   const profile = feature.params.profile as SweepProfileSpec | undefined;
   const path = feature.params.path as PipePathSpec | undefined;
   if (!profile || !Array.isArray(profile.uv) || profile.uv.length < 3) {
@@ -22,6 +22,7 @@ registerFeatureEvaluator('solid.sweep', (adapter, _doc: DocumentModel, feature: 
   const rawTaper = Number(feature.params.taperAngle ?? 0);
   const taperDeg = Number.isFinite(rawTaper) ? Math.max(-60, Math.min(60, rawTaper)) : 0;
   const operation = (feature.params.operation as PrimitiveOperation | undefined) ?? 'new_body';
+  const profileFrame = resolveSweepProfileFrame(doc, profile);
 
   const built = adapter.createSweep(
     feature.id,
@@ -31,6 +32,7 @@ registerFeatureEvaluator('solid.sweep', (adapter, _doc: DocumentModel, feature: 
     distance,
     twistDeg,
     taperDeg,
+    profileFrame,
   );
   const sweepTool = built.shape;
 

@@ -1,7 +1,9 @@
 import * as THREE from 'three';
+import { useDocumentStore } from '../core/commands/store';
 import type { TopoRef } from '../core/naming/topoRef';
 import { useSelectionStore } from '../session/selection';
 import { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
+import { placementOnFace } from '../sketch/placement';
 import { grabDragArrow, requestDragFocus } from '../ui/dragInput';
 import { isPlanarFace } from '../viewport/facePullMesh';
 import { arrowUnderPointer, faceFromHit, outlineOnFace, solidFaceUserData } from '../viewport/pointerMath';
@@ -9,6 +11,8 @@ import { loopUnderPointer } from '../viewport/regionPointer';
 import { intersectUnclipped } from '../viewport/sectionMesh';
 import { pickPipePathUnderPointer } from './pipeGesture';
 import type { Vec3 } from './sphere';
+import { datumSweepFrame, resolveSweepProfileFrame } from './sweep';
+import { alignSweepPolylinePoints } from './sweepAlign';
 import { useSweepStore } from './sweepSession';
 
 let draggingDistance = false;
@@ -91,7 +95,12 @@ export const sweepGesture: ToolGesture = {
     if (!draggingDistance) return false;
     const s = useSweepStore.getState();
     if (!s.path) return true;
-    const ratio = closestRatioOnPath(host.raycaster.ray, s.path.points, Boolean(s.path.closed));
+    const frame = s.profile ? resolveSweepProfileFrame(useDocumentStore.getState().document, s.profile) : undefined;
+    const aligned =
+      frame && s.profile
+        ? alignSweepPolylinePoints(s.path.points, Boolean(s.path.closed), s.profile.uv, frame)
+        : { points: s.path.points, closed: Boolean(s.path.closed) };
+    const ratio = closestRatioOnPath(host.raycaster.ray, aligned.points, aligned.closed);
     if (ratio !== null) {
       const rounded = Math.max(0.05, Math.min(1, Math.round(ratio * 1000) / 1000));
       s.setDistance(String(rounded), 'drag');
@@ -173,10 +182,19 @@ export const sweepGesture: ToolGesture = {
       host.hoverFace?.(null);
       useSelectionStore.getState().hoverRegion(null);
       useSelectionStore.getState().clickRegion(region.loop.key, false);
+      const frame = region.loop.placement
+        ? {
+            origin: [...region.loop.placement.origin] as Vec3,
+            x: [...region.loop.placement.x] as Vec3,
+            y: [...region.loop.placement.y] as Vec3,
+            normal: [...region.loop.placement.normal] as Vec3,
+          }
+        : datumSweepFrame(region.loop.plane);
       s.setProfile({
         kind: 'sketch',
         sketchId: region.loop.sketchId,
         loopKey: region.loop.key,
+        frame,
         uv: region.loop.uv,
         holes: region.loop.holes,
         label: 'Sketch Profile',
@@ -192,12 +210,19 @@ export const sweepGesture: ToolGesture = {
         const outline = outlineOnFace(faceHit, picked.origin, picked.normal);
         if (outline && outline.length > 0 && outline[0].length >= 3) {
           const ref = faceTopoRef(host, picked.bodyId, picked.faceName);
+          const built = placementOnFace(picked.origin, picked.normal).placement;
           host.hoverFace?.(null);
           s.setProfile({
             kind: 'face',
             bodyId: picked.bodyId,
             faceName: picked.faceName,
             ...(ref ? { faceRef: ref } : {}),
+            frame: {
+              origin: [...built.origin] as Vec3,
+              x: [...built.x] as Vec3,
+              y: [...built.y] as Vec3,
+              normal: [...built.normal] as Vec3,
+            },
             uv: outline[0],
             holes: outline.slice(1),
             label: 'Planar Face',

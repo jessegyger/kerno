@@ -155,6 +155,8 @@ import {
   parseSweepTwistDeg,
   useSweepStore,
 } from '../solid/sweepSession';
+import { resolveSweepProfileFrame } from '../solid/sweep';
+import { alignSweepPolylinePoints } from '../solid/sweepAlign';
 import { isPrimitivePreviewHeld } from '../solid/primitivePreviewHold';
 import { holeFaceAxes, useHoleStore } from '../solid/holeSession';
 import { drillPointAngleOf, holePreset, holeToolSpec } from '../solid/holePresets';
@@ -9308,9 +9310,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       const distRatio = parseSweepDistance(sweepDistance);
       const twistDeg = parseSweepTwistDeg(sweepTwist);
       const taperDeg = parseSweepTaperDeg(sweepTaperAngle);
+      const profileFrame = resolveSweepProfileFrame(useDocumentStore.getState().document, sweepProfile);
       syncSweepPreview(previewGroup, {
         mode: 'preview',
         profileUv: sweepProfile.uv,
+        profileFrame,
         points: sweepPath.points,
         closed: sweepPath.closed,
         distance: distRatio,
@@ -9320,11 +9324,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         resolution: res,
       });
 
-      const totalLen = totalPathLength(sweepPath.points, Boolean(sweepPath.closed));
+      const alignedForArrow = profileFrame
+        ? alignSweepPolylinePoints(sweepPath.points, Boolean(sweepPath.closed), sweepProfile.uv, profileFrame)
+        : { points: sweepPath.points, closed: Boolean(sweepPath.closed) };
+      const totalLen = totalPathLength(alignedForArrow.points, alignedForArrow.closed);
       const trimmed =
         distRatio < 0.999 && totalLen > 1e-4
-          ? trimPolylineByLength(sweepPath.points, Boolean(sweepPath.closed), distRatio * totalLen)
-          : { points: sweepPath.points, closed: Boolean(sweepPath.closed) };
+          ? trimPolylineByLength(alignedForArrow.points, alignedForArrow.closed, distRatio * totalLen)
+          : { points: alignedForArrow.points, closed: alignedForArrow.closed };
       const end = pipeEndFrame(trimmed.points);
       const arrowSpecs = end
         ? [

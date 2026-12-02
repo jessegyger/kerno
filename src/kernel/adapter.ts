@@ -15,6 +15,8 @@ import { GeomSignature, type DocumentModel } from '../core/document/types';
 import type { CheckpointBodyData, CheckpointSnapshotData } from '../core/io/brepCheckpoint';
 import { landOnMeetingPlane, MEET_PLANE_MM, MEET_SNAP_MM } from '../solid/meet';
 import type { HoleToolSpec } from '../solid/holePresets';
+import type { SweepProfileFrame } from '../solid/sweep';
+import { alignSweepPathSegments, splitClosedCornerStart } from '../solid/sweepAlign';
 import {
   type CombineOperation,
   cutParts,
@@ -2348,6 +2350,7 @@ export class SMLibKernelAdapter {
     distanceRatio = 1,
     twistDeg = 0,
     taperDeg = 0,
+    profileFrame?: SweepProfileFrame,
   ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
     if (!this.smlib) throw new Error('Kernel not initialized');
     if (profileUv.length < 3) throw new Error('Sweep requires a closed profile.');
@@ -2362,10 +2365,24 @@ export class SMLibKernelAdapter {
       a[2] + (b[2] - a[2]) * t,
     ];
 
+    // Align the path to the profile's actual 3D plane and position when available.
+    // For full closed planar paths that start at a sharp corner, split the first straight
+    // edge at its midpoint so SMLib's mitered planar_path_sweep closes cleanly around every corner.
+    let anchorPt: [number, number, number] | undefined;
+    let effectiveSegments = pathSegments;
+    if (profileFrame) {
+      const aligned = alignSweepPathSegments(pathSegments, profileUv, profileFrame);
+      anchorPt = aligned.anchor;
+      effectiveSegments =
+        ratio >= 0.999 && aligned.closed
+          ? splitClosedCornerStart(aligned.segments, true)
+          : aligned.segments;
+    }
+
     // Measure total path length if ratio < 1
     let totalLen = 0;
     if (ratio < 0.999) {
-      for (const seg of pathSegments) {
+      for (const seg of effectiveSegments) {
         if (seg.kind === 'line') totalLen += dist3(seg.a, seg.b);
         else if (seg.kind === 'arc') totalLen += Number(this.smlib.ThreePointArc(seg.a, seg.mid, seg.b).length) || dist3(seg.a, seg.b);
         else if (seg.kind === 'circle') totalLen += 2 * Math.PI * seg.radius;
@@ -2382,7 +2399,7 @@ export class SMLibKernelAdapter {
     const edges: ReturnType<NonNullable<typeof this.smlib>['Line']>[] = [];
     let wireOverride: ReturnType<NonNullable<typeof this.smlib>['Polyline']> | null = null;
 
-    for (const seg of pathSegments) {
+    for (const seg of effectiveSegments) {
       if (remaining <= 1e-4) break;
       if (seg.kind === 'line') {
         const len = dist3(seg.a, seg.b);
@@ -2460,7 +2477,7 @@ export class SMLibKernelAdapter {
         if (seg.points.length >= 2) {
           if (seg.points.length === 2) {
             edges.push(this.smlib.Line(seg.points[0], seg.points[1]));
-          } else if (pathSegments.length === 1) {
+          } else if (effectiveSegments.length === 1) {
             wireOverride = this.smlib.Polyline(...seg.points, { close: Boolean(seg.closed) });
           } else {
             for (let i = 1; i < seg.points.length; i += 1) {
@@ -2474,7 +2491,6 @@ export class SMLibKernelAdapter {
     const pathObj = wireOverride ?? (edges.length === 1 ? edges[0] : new this.smlib.Wire(edges));
     if (!pathObj) throw new Error('Sweep path has no valid geometry.');
 
-    // Center profile on its bounding-box center so off-origin sketches sweep cleanly along the path
     let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
     for (const [u, v] of profileUv) {
       if (u < minU) minU = u;
@@ -2482,14 +2498,23 @@ export class SMLibKernelAdapter {
       if (v < minV) minV = v;
       if (v > maxV) maxV = v;
     }
-    const cu = Number.isFinite(minU) ? (minU + maxU) * 0.5 : 0;
-    const cv = Number.isFinite(minV) ? (minV + maxV) * 0.5 : 0;
-    const centeredUv: [number, number][] = profileUv.map(([u, v]) => [u - cu, v - cv]);
-    const centeredHoles: [number, number][][] = profileHoles.map((hole) =>
-      hole.map(([u, v]) => [u - cu, v - cv]),
-    );
 
-    const profileSketch = buildRegionWithHoles(this.smlib, this.smlib.Plane.XY, centeredUv, centeredHoles);
+    // Build the profile on its actual 3D plane when known so it keeps its exact position
+    // and orientation relative to the path; fall back to centered XY for legacy callers without a frame.
+    let profileSketch: ReturnType<typeof buildRegionWithHoles>;
+    if (profileFrame) {
+      const hostPlane = new this.smlib.Plane(profileFrame.origin, profileFrame.x, profileFrame.normal);
+      profileSketch = buildRegionWithHoles(this.smlib, hostPlane, profileUv, profileHoles);
+    } else {
+      const cu = Number.isFinite(minU) ? (minU + maxU) * 0.5 : 0;
+      const cv = Number.isFinite(minV) ? (minV + maxV) * 0.5 : 0;
+      const centeredUv: [number, number][] = profileUv.map(([u, v]) => [u - cu, v - cv]);
+      const centeredHoles: [number, number][][] = profileHoles.map((hole) =>
+        hole.map(([u, v]) => [u - cu, v - cv]),
+      );
+      profileSketch = buildRegionWithHoles(this.smlib, this.smlib.Plane.XY, centeredUv, centeredHoles);
+    }
+
     const twist = Number.isFinite(twistDeg) ? twistDeg : 0;
     const taper = Number.isFinite(taperDeg) ? Math.max(-60, Math.min(60, taperDeg)) : 0;
     const profR = Math.max(0.5, Math.max(maxU - minU, maxV - minV) * 0.5);
@@ -2498,7 +2523,8 @@ export class SMLibKernelAdapter {
       Math.abs(taper) > 1e-4
         ? Math.max(0.05, 1 + (sweptLen * Math.tan((taper * Math.PI) / 180)) / profR)
         : 1;
-    const sweepOpts: { twist?: number; scale?: [number, number] } = {};
+    const sweepOpts: { twist?: number; scale?: [number, number]; anchor?: [number, number, number] } = {};
+    if (anchorPt) sweepOpts.anchor = anchorPt;
     if (Math.abs(twist) > 1e-4) sweepOpts.twist = twist;
     if (Math.abs(endScale - 1) > 1e-4) sweepOpts.scale = [1, endScale];
     const hasOpts = Object.keys(sweepOpts).length > 0;
