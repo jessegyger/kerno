@@ -584,12 +584,12 @@ export const useDraftStore = create<DraftSession>((set, get) => ({
       set({ error: err instanceof Error ? err.message : 'Invalid angle expression.' });
       return;
     }
-    if (!Number.isFinite(deg1) || Math.abs(deg1) >= 89) {
-      set({ error: 'Draft angle must be between -89° and 89°.' });
+    if (!Number.isFinite(deg1) || Math.abs(deg1) >= 89.9) {
+      set({ error: 'Draft angle must be between -89.9° and 89.9°.' });
       return;
     }
-    if (s.direction === 'twoSides' && (!Number.isFinite(deg2) || Math.abs(deg2) >= 89)) {
-      set({ error: 'Side 2 draft angle must be between -89° and 89°.' });
+    if (s.direction === 'twoSides' && (!Number.isFinite(deg2) || Math.abs(deg2) >= 89.9)) {
+      set({ error: 'Side 2 draft angle must be between -89.9° and 89.9°.' });
       return;
     }
 

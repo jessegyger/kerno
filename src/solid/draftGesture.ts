@@ -148,8 +148,8 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
       angleDrag.side === 2
         ? angleDrag.startAngleDeg - deltaDeg
         : angleDrag.startAngleDeg + deltaDeg;
-    const clamped = Math.max(-60, Math.min(60, raw));
-    const snapped = Math.max(-60, Math.min(60, snapRotationAngle(clamped, !event.altKey).angleDeg));
+    const clamped = Math.max(-89, Math.min(89, raw));
+    const snapped = Math.max(-89, Math.min(89, snapRotationAngle(clamped, !event.altKey).angleDeg));
     const rounded = Math.round(snapped * 10) / 10;
 
     if (angleDrag.side === 2) {

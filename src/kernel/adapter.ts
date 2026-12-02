@@ -2783,7 +2783,7 @@ export class SMLibKernelAdapter {
             : curRad + (deg * Math.PI) / 180;
         const deltaRad = targetRad - curRad;
         if (Math.abs(deltaRad) < 1e-5) continue;
-        if (Math.abs(targetRad) >= (88 * Math.PI) / 180) return null;
+        if (Math.abs(targetRad) >= (89.9 * Math.PI) / 180) return null;
         const hC = (c.x - origin[0]) * axis[0] + (c.y - origin[1]) * axis[1] + (c.z - origin[2]) * axis[2];
         // Only valid as a half-space cut when tilting inward on the face's side of the neutral plane.
         if (hC * deltaRad <= 1e-6) return null;
