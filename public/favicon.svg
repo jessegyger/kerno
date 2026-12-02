@@ -1,55 +1,37 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Kerno CAD logo">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Kerno">
+  <!--
+    Kerno mark. The K is one closed profile on a 45° grid: stem 8 wide, arms
+    8 thick, the arms meeting at the notch vertex (30,32) at exactly 90°.
+    The stem's top-left corner carries a 3-unit chamfer. The profile is
+    extruded 2 units toward the lower right; only the side faces that face
+    the viewer are drawn. The amber arc is the angle dimension between the arms.
+  -->
   <defs>
-    <linearGradient id="bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#252932"/>
-      <stop offset="100%" stop-color="#13151a"/>
+    <linearGradient id="kerno-tile" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1c1e23"/>
+      <stop offset="1" stop-color="#101114"/>
     </linearGradient>
-    <linearGradient id="stem" x1="14" y1="13" x2="24" y2="51" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#f8fafc"/>
-      <stop offset="55%" stop-color="#dce3ec"/>
-      <stop offset="100%" stop-color="#a8b4c4"/>
-    </linearGradient>
-    <linearGradient id="stemSide" x1="24" y1="13" x2="28" y2="51" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#5c6678"/>
-      <stop offset="100%" stop-color="#313744"/>
-    </linearGradient>
-    <linearGradient id="armTop" x1="25" y1="32" x2="50" y2="13" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#93d5ff"/>
-      <stop offset="50%" stop-color="#4ea8f0"/>
-      <stop offset="100%" stop-color="#2e7fd6"/>
-    </linearGradient>
-    <linearGradient id="armBot" x1="26" y1="32" x2="50" y2="51" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#357ce0"/>
-      <stop offset="100%" stop-color="#193e7a"/>
+    <linearGradient id="kerno-face" x1="15" y1="12" x2="50" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f7f3ed"/>
+      <stop offset="1" stop-color="#dcd5ca"/>
     </linearGradient>
   </defs>
 
-  <!-- Dark machined slate tile -->
-  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
-  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="13.25" stroke="#ffffff" stroke-opacity="0.13" stroke-width="1.5"/>
+  <!-- Tile -->
+  <rect width="64" height="64" rx="14" fill="url(#kerno-tile)"/>
+  <rect x="0.5" y="0.5" width="63" height="63" rx="13.5" stroke="#ffffff" stroke-opacity="0.08"/>
 
-  <!-- 3D depth wall behind vertical stem -->
-  <path d="M24 13L27.5 16.5V47.5L24 51V13Z" fill="url(#stemSide)"/>
+  <!-- Extrusion: back face, then the visible side faces -->
+  <path transform="translate(2 2)" fill="#3d3a35" d="M15 15L18 12H23V28L39 12H50L30 32L50 52H39L23 36V52H15Z"/>
+  <path fill="#8c857a" d="M23 12V28L25 30V14ZM23 36V52L25 54V38Z"/>
+  <path fill="#6b665e" d="M50 12L30 32L32 34L52 14Z"/>
+  <path fill="#47433d" d="M50 52H39L41 54H52ZM23 52H15L17 54H25Z"/>
 
-  <!-- Lower angled 3D leg (shaded away from key light) -->
-  <path d="M24 32H34.5L51 51H40L24 32Z" fill="url(#armBot)"/>
-  <!-- Subtle shadow facet on lower leg outer edge -->
-  <path d="M34.5 32L37.5 30.2L51 45.8V51L34.5 32Z" fill="#122d59" fill-opacity="0.7"/>
+  <!-- K profile (front face) -->
+  <path fill="url(#kerno-face)" d="M15 15L18 12H23V28L39 12H50L30 32L50 52H39L23 36V52H15Z"/>
 
-  <!-- Upper angled 3D arm (catching key light) -->
-  <path d="M24 32L40 13H51L34.5 32H24Z" fill="url(#armTop)"/>
-  <!-- Machined underside bevel of upper arm -->
-  <path d="M34.5 32L51 13V18.2L37.4 33.8L34.5 32Z" fill="#1d55ad"/>
-
-  <!-- Vertical silver stem (front plane) -->
-  <path d="M14 13H24V51H14V13Z" fill="url(#stem)"/>
-
-  <!-- Crisp CAD specular edges & miter crease -->
-  <path d="M24.4 31.6L40.2 13.5H50.4" stroke="#e0f2fe" stroke-opacity="0.85" stroke-width="1.15" stroke-linejoin="round"/>
-  <path d="M24 32H34.5" stroke="#bae6fd" stroke-width="1.4" stroke-linecap="round"/>
-  <path d="M14.5 13.5H23.5" stroke="#ffffff" stroke-opacity="0.9" stroke-width="1.1"/>
-  <path d="M24 13.5V50.5" stroke="#ffffff" stroke-opacity="0.4" stroke-width="0.9"/>
-
-  <!-- Precision vertex glint at the K's 3-way miter -->
-  <circle cx="24" cy="32" r="2.1" fill="#ffffff" stroke="#3b98eb" stroke-width="1.1"/>
+  <!-- Angle dimension between the arms: 90° arc about the notch vertex, arrows on the arm edges -->
+  <path d="M40.5 24.2A13 13 0 0 1 40.5 39.8" stroke="#f3dca2" stroke-width="1.3" stroke-linecap="round"/>
+  <path fill="#f3dca2" d="M39.19 22.81L42.11 23.43L40.41 25.13ZM39.19 41.19L42.11 40.57L40.41 38.87Z"/>
+  <circle cx="30" cy="32" r="1.3" fill="#f3dca2"/>
 </svg>
