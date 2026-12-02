@@ -747,7 +747,7 @@ function GeneralSection() {
         }}
       >
         <img
-          src="/favicon.svg"
+          src="/favicon.svg?v=3"
           alt="Kerno CAD"
           width={40}
           height={40}
