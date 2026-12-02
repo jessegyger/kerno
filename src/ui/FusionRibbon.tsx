@@ -586,11 +586,18 @@ export function FusionRibbon() {
   const top = dragCoords ? dragCoords.top : resolvedTop;
 
   const beginDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || chrome.phone) return;
+    if ((event.button !== 0 && event.pointerType === 'mouse') || chrome.phone) return;
     // Don't start ribbon drag when clicking a button inside the header
     if ((event.target as HTMLElement).closest('button')) return;
     event.preventDefault();
     event.stopPropagation();
+    const captureEl = event.currentTarget;
+    const pointerId = event.pointerId;
+    try {
+      captureEl.setPointerCapture(pointerId);
+    } catch {
+      // ignore
+    }
     setOpenDropdown(null);
     setContextMenu(null);
 
@@ -603,6 +610,7 @@ export function FusionRibbon() {
     let nextPos: RibbonPos = pos;
 
     const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
       const vw = window.innerWidth;
       const vh = window.innerHeight;
       const floor = Math.max(8, chrome.toolbarTop);
@@ -635,7 +643,13 @@ export function FusionRibbon() {
       setDragCoords({ left: clampedLeft, top: clampedTop });
     };
 
-    const onUp = () => {
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      try {
+        if (captureEl.hasPointerCapture(pointerId)) captureEl.releasePointerCapture(pointerId);
+      } catch {
+        // ignore
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -941,6 +955,7 @@ export function FusionRibbon() {
             padding: '2px 4px 0 3px',
             borderBottom: `1px solid ${cssVar('border')}`,
             cursor: chrome.phone ? 'default' : dragCoords ? 'grabbing' : 'grab',
+            touchAction: chrome.phone ? undefined : 'none',
           }}
         >
           {!chrome.phone ? (

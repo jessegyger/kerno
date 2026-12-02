@@ -106,6 +106,29 @@ export function defaultToolDockSpecForTool(
       layoutHint: 'vertical',
     };
   }
+  if (toolId === 'appearance') {
+    const chrome = chromeInsets(vw);
+    if (vw > PHONE_LAYOUT_MAX_PX) {
+      const defaultTop =
+        vh < 540
+          ? Math.max(8, Math.min(104, chrome.toolbarTop + TOOLBAR_BLOCK_PX + 12))
+          : Math.max(132, chrome.viewCubeMarginY + 50);
+      return {
+        anchorX: 'right',
+        offsetX: 12,
+        anchorY: 'top',
+        offsetY: defaultTop,
+        layoutHint: 'vertical',
+      };
+    }
+    return {
+      anchorX: 'center',
+      offsetX: 0,
+      anchorY: 'bottom',
+      offsetY: TIMELINE_HEIGHT_PX + 12,
+      layoutHint: 'vertical',
+    };
+  }
   return null;
 }
 

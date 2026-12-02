@@ -3518,12 +3518,10 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               ));
         const isAppearanceBodyHover =
           isAppearanceBodyMode &&
-          !isAppearanceTargetSelected &&
           hoveredFace != null &&
           solid.faces.some((f) => f.pickToken === hoveredFace || (f.faceName.length > 0 && f.faceName === hoveredFace));
         const isAppearanceFaceHover =
           isAppearanceFaceMode &&
-          !isAppearanceTargetSelected &&
           appearanceHoverKeySet !== null &&
           appearanceHoverKeySet.has(appFaceKey);
         const isHovered = isShellBodyHover || isAppearanceBodyMode || isAppearanceFaceMode || isAppearanceTargetSelected
@@ -3680,6 +3678,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             ? undefined
             : useAppearanceStore.getState().currentSpec()
           : resolvedStoredAppearance;
+        const isAppearancePaintHover = isAppearanceFaceHover || isAppearanceBodyHover;
         const hoverHighlightOnAppearance = facePointer || (lit && !solidTextOnFace);
         const useAppearance = !faceSelected && faceStyle === baseStyle && !shellGhost;
         if (useAppearance && faceAppearance) {
@@ -3692,8 +3691,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             faceStyle.opacity,
           );
           if (hoverHighlightOnAppearance) {
-            mat.emissive.set(isAppearanceGroupHighlight ? '#93c5fd' : '#ffffff');
-            mat.emissiveIntensity = isAppearanceGroupHighlight ? 0.28 : 0.14;
+            mat.emissive.set(
+              isAppearancePaintHover || isAppearanceGroupHighlight ? '#60a5fa' : '#ffffff',
+            );
+            mat.emissiveIntensity = isAppearancePaintHover
+              ? 0.42
+              : isAppearanceGroupHighlight
+                ? 0.28
+                : 0.14;
           } else {
             mat.emissive.set('#000000');
             mat.emissiveIntensity = 0;
@@ -3703,13 +3708,18 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           applyAppearanceToMaterial(
             mat,
             undefined,
-            faceStyle.color,
+            isAppearancePaintHover ? '#7cc4fa' : faceStyle.color,
             0.34,
             0.12,
             shellGhost ? SHELL_GHOST_NEAR_OPACITY : faceStyle.opacity,
           );
-          mat.emissive.set('#000000');
-          mat.emissiveIntensity = 0;
+          if (isAppearancePaintHover) {
+            mat.emissive.set('#3b82f6');
+            mat.emissiveIntensity = 0.28;
+          } else {
+            mat.emissive.set('#000000');
+            mat.emissiveIntensity = 0;
+          }
           mat.transparent = shellGhost || faceStyle.transparent;
           mat.depthWrite = !(shellGhost || faceStyle.transparent);
         }
@@ -12961,108 +12971,111 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         x1: e.clientX - rect.left,
         y1: e.clientY - rect.top,
       };
-      const hits = screenStrokes().filter((stroke) => strokeInMarquee(stroke.points, box)).map((stroke) => stroke.item);
-      // A marquee over a solid selects the solid itself, not only its edges.
-      const bodyHits: string[] = [];
-      const camera = cameraController?.camera ?? null;
-      const boxMinX = Math.min(box.x0, box.x1);
-      const boxMaxX = Math.max(box.x0, box.x1);
-      const boxMinY = Math.min(box.y0, box.y1);
-      const boxMaxY = Math.max(box.y0, box.y1);
-      const acceptModel = kernelAcceptsModelEdits();
-      if (acceptModel && camera) {
-        for (const solid of displaySolidsRef.current) {
-          if (document.bodies[solid.bodyId]?.visible === false) continue;
-          const bounds = boundsOfSolids([solid]);
-          if (!bounds) continue;
-          let minX = Infinity;
-          let minY = Infinity;
-          let maxX = -Infinity;
-          let maxY = -Infinity;
-          for (const x of [bounds.min[0], bounds.max[0]]) {
-            for (const y of [bounds.min[1], bounds.max[1]]) {
-              for (const z of [bounds.min[2], bounds.max[2]]) {
-                const screen = toScreen(new THREE.Vector3(x, y, z), camera, rect.width, rect.height);
-                if (screen.behind) continue;
-                minX = Math.min(minX, screen.x);
-                maxX = Math.max(maxX, screen.x);
-                minY = Math.min(minY, screen.y);
-                maxY = Math.max(maxY, screen.y);
+      const pressSnap = { ...press };
+      window.requestAnimationFrame(() => {
+        const hits = screenStrokes().filter((stroke) => strokeInMarquee(stroke.points, box)).map((stroke) => stroke.item);
+        // A marquee over a solid selects the solid itself, not only its edges.
+        const bodyHits: string[] = [];
+        const camera = cameraController?.camera ?? null;
+        const boxMinX = Math.min(box.x0, box.x1);
+        const boxMaxX = Math.max(box.x0, box.x1);
+        const boxMinY = Math.min(box.y0, box.y1);
+        const boxMaxY = Math.max(box.y0, box.y1);
+        const acceptModel = kernelAcceptsModelEdits();
+        if (acceptModel && camera) {
+          for (const solid of displaySolidsRef.current) {
+            if (document.bodies[solid.bodyId]?.visible === false) continue;
+            const bounds = boundsOfSolids([solid]);
+            if (!bounds) continue;
+            let minX = Infinity;
+            let minY = Infinity;
+            let maxX = -Infinity;
+            let maxY = -Infinity;
+            for (const x of [bounds.min[0], bounds.max[0]]) {
+              for (const y of [bounds.min[1], bounds.max[1]]) {
+                for (const z of [bounds.min[2], bounds.max[2]]) {
+                  const screen = toScreen(new THREE.Vector3(x, y, z), camera, rect.width, rect.height);
+                  if (screen.behind) continue;
+                  minX = Math.min(minX, screen.x);
+                  maxX = Math.max(maxX, screen.x);
+                  minY = Math.min(minY, screen.y);
+                  maxY = Math.max(maxY, screen.y);
+                }
               }
             }
+            if (!Number.isFinite(minX)) continue;
+            if (maxX >= boxMinX && minX <= boxMaxX && maxY >= boxMinY && minY <= boxMaxY) {
+              bodyHits.push(solid.bodyId);
+            }
           }
-          if (!Number.isFinite(minX)) continue;
-          if (maxX >= boxMinX && minX <= boxMaxX && maxY >= boxMinY && minY <= boxMaxY) {
-            bodyHits.push(solid.bodyId);
+        }
+        const bodyAdditive = pressSnap.ctrl || pressSnap.meta || pressSnap.shift;
+        const sketchNow = useSketchStore.getState();
+        if (sketchNow.mode === 'draw' && sketchNow.tool === 'sketchMove' && sketchNow.sketchId) {
+          const ids = hits.flatMap((item) =>
+            item.kind === 'line' && item.sketchId === sketchNow.sketchId ? [item.lineId] : [],
+          );
+          sketchNow.setSketchMoveIds(ids, pressSnap.ctrl || pressSnap.meta);
+          return;
+        }
+        if (sketchNow.mode === 'draw' && sketchNow.tool === 'patternRect' && sketchNow.sketchId) {
+          if (sketchNow.patternMode === 'distance' || sketchNow.patternPick === 'objects') {
+            const ids = hits.flatMap((item) =>
+              item.kind === 'line' && item.sketchId === sketchNow.sketchId ? [item.lineId] : [],
+            );
+            sketchNow.setPatternObjectIds(ids, pressSnap.ctrl || pressSnap.meta);
           }
+          return;
         }
-      }
-      const bodyAdditive = press.ctrl || press.meta || press.shift;
-      const sketchNow = useSketchStore.getState();
-      if (sketchNow.mode === 'draw' && sketchNow.tool === 'sketchMove' && sketchNow.sketchId) {
-        const ids = hits.flatMap((item) =>
-          item.kind === 'line' && item.sketchId === sketchNow.sketchId ? [item.lineId] : [],
+        if (sketchNow.mode === 'draw' && sketchNow.tool === 'patternCirc' && sketchNow.sketchId) {
+          if (sketchNow.patternCircPick === 'objects') {
+            const ids = hits.flatMap((item) =>
+              item.kind === 'line' && item.sketchId === sketchNow.sketchId ? [item.lineId] : [],
+            );
+            // Marquee/multi-select only updates the object set. Advance to center pick
+            // via the bottom toolbox "Center Point" control, not on selection complete.
+            applyPatternCircMarquee(ids, pressSnap.ctrl || pressSnap.meta);
+          }
+          return;
+        }
+        if (sketchNow.mode === 'draw' && sketchNow.tool === 'mirror' && sketchNow.sketchId) {
+          if (sketchNow.mirrorPick === 'objects') {
+            const ids = hits.flatMap((item) =>
+              item.kind === 'line' && item.sketchId === sketchNow.sketchId ? [item.lineId] : [],
+            );
+            sketchNow.setMirrorObjectIds(ids, pressSnap.ctrl || pressSnap.meta || pressSnap.shift);
+          }
+          return;
+        }
+        if (acceptModel && bodyHits.length > 0) {
+          useSelectionStore.getState().setBodies(bodyHits, bodyAdditive);
+        } else if (acceptModel && !bodyAdditive) {
+          useSelectionStore.getState().clearBodies();
+        }
+        const pickedHits = acceptModel ? hits : hits.filter((item) => item.kind !== 'edge');
+        const ai = useAiStore.getState();
+        const aiPicking = ai.open && ai.settings.picking;
+        const curveAdditive = marqueeAdds(aiPicking, pressSnap.shift, pressSnap.ctrl, pressSnap.meta);
+        useSelectionStore.getState().boxCurves(pickedHits, curveAdditive, (item) =>
+          item.kind === 'edge' ? edgeSignature(item.bodyId, item.edgeName) : undefined,
         );
-        sketchNow.setSketchMoveIds(ids, press.ctrl || press.meta);
-        return;
-      }
-      if (sketchNow.mode === 'draw' && sketchNow.tool === 'patternRect' && sketchNow.sketchId) {
-        if (sketchNow.patternMode === 'distance' || sketchNow.patternPick === 'objects') {
-          const ids = hits.flatMap((item) =>
-            item.kind === 'line' && item.sketchId === sketchNow.sketchId ? [item.lineId] : [],
+        if (!aiPicking || !curveAdditive) useSelectionStore.getState().setFace(null);
+        if (aiPicking && cameraController && rendererRef.current) {
+          const viewRect = rendererRef.current.domElement.getBoundingClientRect();
+          const faces = facesInMarquee(
+            box,
+            cameraController.camera,
+            viewRect.width,
+            viewRect.height,
+            solidGroupRef.current.children,
+            clipPlanesRef.current,
           );
-          sketchNow.setPatternObjectIds(ids, press.ctrl || press.meta);
+          for (const face of faces) useSelectionStore.getState().clickFace(face, true);
         }
-        return;
-      }
-      if (sketchNow.mode === 'draw' && sketchNow.tool === 'patternCirc' && sketchNow.sketchId) {
-        if (sketchNow.patternCircPick === 'objects') {
-          const ids = hits.flatMap((item) =>
-            item.kind === 'line' && item.sketchId === sketchNow.sketchId ? [item.lineId] : [],
-          );
-          // Marquee/multi-select only updates the object set. Advance to center pick
-          // via the bottom toolbox "Center Point" control, not on selection complete.
-          applyPatternCircMarquee(ids, press.ctrl || press.meta);
-        }
-        return;
-      }
-      if (sketchNow.mode === 'draw' && sketchNow.tool === 'mirror' && sketchNow.sketchId) {
-        if (sketchNow.mirrorPick === 'objects') {
-          const ids = hits.flatMap((item) =>
-            item.kind === 'line' && item.sketchId === sketchNow.sketchId ? [item.lineId] : [],
-          );
-          sketchNow.setMirrorObjectIds(ids, press.ctrl || press.meta || press.shift);
-        }
-        return;
-      }
-      if (acceptModel && bodyHits.length > 0) {
-        useSelectionStore.getState().setBodies(bodyHits, bodyAdditive);
-      } else if (acceptModel && !bodyAdditive) {
-        useSelectionStore.getState().clearBodies();
-      }
-      const pickedHits = acceptModel ? hits : hits.filter((item) => item.kind !== 'edge');
-      const ai = useAiStore.getState();
-      const aiPicking = ai.open && ai.settings.picking;
-      const curveAdditive = marqueeAdds(aiPicking, press.shift, press.ctrl, press.meta);
-      useSelectionStore.getState().boxCurves(pickedHits, curveAdditive, (item) =>
-        item.kind === 'edge' ? edgeSignature(item.bodyId, item.edgeName) : undefined,
-      );
-      if (!aiPicking || !curveAdditive) useSelectionStore.getState().setFace(null);
-      if (aiPicking && cameraController && rendererRef.current) {
-        const viewRect = rendererRef.current.domElement.getBoundingClientRect();
-        const faces = facesInMarquee(
-          box,
-          cameraController.camera,
-          viewRect.width,
-          viewRect.height,
-          solidGroupRef.current.children,
-          clipPlanesRef.current,
-        );
-        for (const face of faces) useSelectionStore.getState().clickFace(face, true);
-      }
-      if (onSelectFace) onSelectFace(null);
-      useSelectionStore.getState().clearRegions();
-      useSelectionStore.getState().selectFeature(null);
+        if (onSelectFace) onSelectFace(null);
+        useSelectionStore.getState().clearRegions();
+        useSelectionStore.getState().selectFeature(null);
+      });
       return;
     }
     const sketchNow = useSketchStore.getState();
@@ -13399,32 +13412,37 @@ function disposeThreeObject(obj: THREE.Object3D): void {
 
     const press = pressRef.current;
     if (press && rendererRef.current) {
-      const dx = e.clientX - press.x;
-      const dy = e.clientY - press.y;
-      const modifier = e.shiftKey || e.ctrlKey || e.metaKey || press.shift || press.ctrl || press.meta;
-      // Shift and Ctrl clicks add a face. A few pixels of jitter is still that click.
-      const slop = modifier ? MODIFIER_CLICK_SLOP_PX : 8;
-      if (Math.hypot(dx, dy) > slop) {
-        const mirrorMarquee =
-          useSketchStore.getState().mode === 'draw' &&
-          useSketchStore.getState().tool === 'mirror' &&
-          useSketchStore.getState().mirrorPick === 'objects';
-        if ((e.shiftKey || press.shift) && !mirrorMarquee) press.orbit = true;
-        else if (!press.sketchEntity) {
-          // A press that began on a line or a node never becomes a marquee.
-          press.moved = true;
-          const rect = rendererRef.current.domElement.getBoundingClientRect();
-          setMarquee({
-            x0: press.x - rect.left,
-            y0: press.y - rect.top,
-            x1: e.clientX - rect.left,
-            y1: e.clientY - rect.top,
-          });
+      if ((e.buttons & 1) === 0) {
+        pressRef.current = null;
+        setMarquee(null);
+      } else {
+        const dx = e.clientX - press.x;
+        const dy = e.clientY - press.y;
+        const modifier = e.shiftKey || e.ctrlKey || e.metaKey || press.shift || press.ctrl || press.meta;
+        // Shift and Ctrl clicks add a face. A few pixels of jitter is still that click.
+        const slop = modifier ? MODIFIER_CLICK_SLOP_PX : 8;
+        if (Math.hypot(dx, dy) > slop) {
+          const mirrorMarquee =
+            useSketchStore.getState().mode === 'draw' &&
+            useSketchStore.getState().tool === 'mirror' &&
+            useSketchStore.getState().mirrorPick === 'objects';
+          if ((e.shiftKey || press.shift) && !mirrorMarquee) press.orbit = true;
+          else if (!press.sketchEntity) {
+            // A press that began on a line or a node never becomes a marquee.
+            press.moved = true;
+            const rect = rendererRef.current.domElement.getBoundingClientRect();
+            setMarquee({
+              x0: press.x - rect.left,
+              y0: press.y - rect.top,
+              x1: e.clientX - rect.left,
+              y1: e.clientY - rect.top,
+            });
+          }
         }
-      }
-      if (press.moved || press.orbit) {
-        useSelectionStore.getState().hoverCurve(null);
-        return;
+        if (press.moved || press.orbit) {
+          useSelectionStore.getState().hoverCurve(null);
+          return;
+        }
       }
     }
 

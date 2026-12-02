@@ -70,6 +70,8 @@ export interface ToolHudShellProps {
   zIndex?: number;
   /** When true (e.g. PerfLogWindow), keeps its own position separate from shared tool boxes. */
   independentPosition?: boolean;
+  /** When true (e.g. AppearanceHud), always renders with top header + vertical body rather than horizontal strip. */
+  forceVertical?: boolean;
   children: React.ReactNode;
 }
 
@@ -161,6 +163,7 @@ export function ToolHudShell({
   minHeight,
   zIndex = 70,
   independentPosition = false,
+  forceVertical = false,
   children,
 }: ToolHudShellProps) {
   const layoutKey = toolId ?? title.toLowerCase();
@@ -179,7 +182,7 @@ export function ToolHudShell({
     ? (savedToolSpec ??
       defaultToolDockSpecForTool(layoutKey, vw, vh, deviceKind) ??
       defaultToolDockSpec(vw, vh, deviceKind))
-    : (savedGlobalSpec ?? defaultToolDockSpec(vw, vh, deviceKind));
+    : (savedGlobalSpec ?? defaultToolDockSpecForTool(layoutKey, vw, vh, deviceKind) ?? defaultToolDockSpec(vw, vh, deviceKind));
 
   const panelRef = useRef<HTMLElement | null>(null);
   const [measuredSize, setMeasuredSize] = useState<DockSize>({
@@ -212,7 +215,13 @@ export function ToolHudShell({
   }, [vw, vh, bucket, drag?.layout]);
 
   const placed = computeDockPlacement(activeSpec, measuredSize, vw, vh);
-  const effectiveLayout: HudLayoutMode = drag ? drag.layout : resize ? resize.layout : placed.layout;
+  const effectiveLayout: HudLayoutMode = forceVertical
+    ? 'vertical'
+    : drag
+      ? drag.layout
+      : resize
+        ? resize.layout
+        : placed.layout;
 
   useEffect(() => {
     if (!drag) return;
@@ -224,12 +233,14 @@ export function ToolHudShell({
 
       const tentativeLeft = e.clientX - drag.grabOffsetX;
       const tentativeTop = e.clientY - drag.grabOffsetY;
-      const nextLayout = inferHudLayoutFromCenter(
-        tentativeLeft + curW / 2,
-        tentativeTop + curH / 2,
-        vw,
-        vh,
-      );
+      const nextLayout = forceVertical
+        ? 'vertical'
+        : inferHudLayoutFromCenter(
+            tentativeLeft + curW / 2,
+            tentativeTop + curH / 2,
+            vw,
+            vh,
+          );
 
       let nextGrabOffsetX = drag.grabOffsetX;
       let nextW = curW;

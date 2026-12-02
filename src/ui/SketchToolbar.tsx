@@ -361,9 +361,16 @@ export function SketchToolbar() {
 
   // Start dragging a toolbar by its grip handle (always available)
   const beginBarDrag = (bar: ToolbarInstance, event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || chrome.phone) return;
+    if ((event.button !== 0 && event.pointerType === 'mouse') || chrome.phone) return;
     event.preventDefault();
     event.stopPropagation();
+    const captureEl = event.currentTarget;
+    const pointerId = event.pointerId;
+    try {
+      captureEl.setPointerCapture(pointerId);
+    } catch {
+      // Synthetic or unsupported pointer capture
+    }
     setOpenMenu(null);
     setContextMenu(null);
 
@@ -403,6 +410,7 @@ export function SketchToolbar() {
     );
 
     const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
       const curSize = activeOrientation === bar.orientation ? initialSize : swappedSize;
       const flippedSize = activeOrientation === bar.orientation ? swappedSize : initialSize;
       const rawLeft = ev.clientX - offsetX;
@@ -443,7 +451,13 @@ export function SketchToolbar() {
       });
     };
 
-    const onUp = () => {
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      try {
+        if (captureEl.hasPointerCapture(pointerId)) captureEl.releasePointerCapture(pointerId);
+      } catch {
+        // ignore
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -852,6 +866,7 @@ export function SketchToolbar() {
                     height: isVertical ? 14 : buttonSize - 6,
                     color: cssVar('text-faint'),
                     cursor: isDraggingThis ? 'grabbing' : 'grab',
+                    touchAction: 'none',
                     borderRadius: 5,
                     flexShrink: 0,
                     opacity: customizing || isDraggingThis ? 0.95 : 0.55,

@@ -94,6 +94,8 @@ export function AppearanceHud() {
       title="Appearance"
       icon={<Palette size={14} />}
       onClose={close}
+      forceVertical
+      independentPosition
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 9, width: 260, fontFamily: 'system-ui, -apple-system, sans-serif' }}>
         {/* Applied Appearances List (scrollable) + Hide All + New button */}

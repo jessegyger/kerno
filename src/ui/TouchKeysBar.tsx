@@ -265,6 +265,21 @@ export function TouchKeysBar({
     vh: typeof window !== 'undefined' ? window.innerHeight : 768,
   }));
   const [numpadOpen, setNumpadOpen] = useState(false);
+  const [numpadCustomPos, setNumpadCustomPos] = useState<{ left: number; top: number } | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = window.localStorage.getItem('gcad:touchKeysNumpadPos:v1');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { left?: unknown; top?: unknown };
+      if (typeof parsed.left === 'number' && typeof parsed.top === 'number') {
+        return { left: parsed.left, top: parsed.top };
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  });
+  const [numpadDragging, setNumpadDragging] = useState(false);
   const [toolPickerOpen, setToolPickerOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
 
@@ -387,6 +402,13 @@ export function TouchKeysBar({
     if (event.button !== 0 && event.pointerType === 'mouse') return;
     event.preventDefault();
     event.stopPropagation();
+    const captureEl = event.currentTarget;
+    const pointerId = event.pointerId;
+    try {
+      captureEl.setPointerCapture(pointerId);
+    } catch {
+      // ignore
+    }
     setContextMenu(null);
     setToolPickerOpen(false);
 
@@ -430,6 +452,7 @@ export function TouchKeysBar({
     );
 
     const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
       const curSize = activeOrientation === orientation ? initialSize : swappedSize;
       const flippedSize = activeOrientation === orientation ? swappedSize : initialSize;
       const nextSnapped = snapToolbarDrag(
@@ -462,7 +485,13 @@ export function TouchKeysBar({
       });
     };
 
-    const onUp = () => {
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      try {
+        if (captureEl.hasPointerCapture(pointerId)) captureEl.releasePointerCapture(pointerId);
+      } catch {
+        // ignore
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -613,8 +642,67 @@ export function TouchKeysBar({
     };
   };
 
-  const numpadPos = numpadOpen ? computePopoverPos(196, 224) : null;
+  const defaultNumpadPos = numpadOpen ? computePopoverPos(196, 224) : null;
+  const numpadPos = numpadOpen
+    ? numpadCustomPos
+      ? {
+          left: Math.max(8, Math.min(viewport.vw - 196 - 8, numpadCustomPos.left)),
+          top: Math.max(8, Math.min(viewport.vh - 224 - 42, numpadCustomPos.top)),
+        }
+      : defaultNumpadPos
+    : null;
   const pickerPos = toolPickerOpen ? computePopoverPos(240, 300) : null;
+
+  const beginNumpadDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    if ((event.target as HTMLElement).closest('button')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const captureEl = event.currentTarget;
+    const pointerId = event.pointerId;
+    try {
+      captureEl.setPointerCapture(pointerId);
+    } catch {
+      // ignore
+    }
+    const el = numpadRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const offsetX = event.clientX - rect.left;
+    const offsetY = event.clientY - rect.top;
+    let lastPos = { left: Math.round(rect.left), top: Math.round(rect.top) };
+    setNumpadDragging(true);
+
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      const nextLeft = Math.round(Math.max(8, Math.min(window.innerWidth - rect.width - 8, ev.clientX - offsetX)));
+      const nextTop = Math.round(Math.max(8, Math.min(window.innerHeight - rect.height - 42, ev.clientY - offsetY)));
+      lastPos = { left: nextLeft, top: nextTop };
+      setNumpadCustomPos(lastPos);
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      try {
+        if (captureEl.hasPointerCapture(pointerId)) captureEl.releasePointerCapture(pointerId);
+      } catch {
+        // ignore
+      }
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setNumpadDragging(false);
+      try {
+        window.localStorage.setItem('gcad:touchKeysNumpadPos:v1', JSON.stringify(lastPos));
+      } catch {
+        // ignore
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
 
   return (
     <>
@@ -828,17 +916,40 @@ export function TouchKeysBar({
             padding: 8,
             borderRadius: 11,
             background: cssVar('chrome'),
-            border: `1px solid ${cssVar('border-strong')}`,
-            boxShadow: cssVar('shadow'),
+            border: `1px solid ${numpadDragging ? cssVar('accent-border') : cssVar('border-strong')}`,
+            boxShadow: numpadDragging ? '0 10px 28px rgba(0,0,0,0.35)' : cssVar('shadow'),
             userSelect: 'none',
             display: 'flex',
             flexDirection: 'column',
             gap: 6,
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 2px' }}>
+          <div
+            onPointerDown={beginNumpadDrag}
+            onDoubleClick={() => {
+              setNumpadCustomPos(null);
+              try {
+                window.localStorage.removeItem('gcad:touchKeysNumpadPos:v1');
+              } catch {
+                // ignore
+              }
+            }}
+            title="Drag to move numpad (double-click to reset)"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '2px 2px 4px',
+              borderBottom: `1px solid ${cssVar('border')}`,
+              cursor: numpadDragging ? 'grabbing' : 'grab',
+              touchAction: 'none',
+            }}
+          >
             <span
               style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
                 fontSize: 10,
                 fontWeight: 700,
                 letterSpacing: '0.07em',
@@ -846,6 +957,7 @@ export function TouchKeysBar({
                 color: cssVar('text-muted'),
               }}
             >
+              <GripHorizontal size={12} style={{ opacity: 0.7 }} />
               Numpad
             </span>
             <button
