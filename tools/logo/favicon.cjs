@@ -20,9 +20,12 @@ const pt = (p) => `${f(p[0])} ${f(p[1])}`;
 // the 64 grid. Upper arm edges at slope 1.5 (56.3°), leg edges at slope 0.946
 // (43.4°), so the notch at V opens about 100°. Listed clockwise on screen.
 const SKETCH = { x0: 181, y0: 138, height: 439 };   // the K's top-left and height in the sketch
-const S = 38 / SKETCH.height;                        // K 38 tall: y 13..51
-const X0 = 32 - (641 - 181) * S / 2;                 // centred: the sketch K spans x 181..641
-const tx = ([x, y]) => [X0 + (x - SKETCH.x0) * S, 13 + (y - SKETCH.y0) * S];
+const KH_ = 44, EXT = 2;                             // K height, and its extrusion depth
+const S = KH_ / SKETCH.height;                       // K 44 tall
+const Z = KH_ / 38;                                  // scale of sizes set for the old 38-tall K
+const X0 = 32 - ((641 - 181) * S + EXT) / 2;         // K with its extrusion centred (sketch K spans x 181..641)
+const Y0 = 32 - (KH_ + EXT) / 2;
+const tx = ([x, y]) => [X0 + (x - SKETCH.x0) * S, Y0 + (y - SKETCH.y0) * S];
 const ARM = 1.5, LEG = 195 / 206;                    // slopes of the upper arm and the leg
 const stemX = 328;
 const armOuterTop = 441, armInnerTop = 596, legInnerBot = 641, legOuterBot = 441;
@@ -95,7 +98,7 @@ const edges = segs.flatMap((s) => flat(s));
 const normal = ([a, b]) => { const e = unit(sub(b, a)); return [e[1], -e[0]]; };
 
 // ---------------------------------------------------------------- extrusion
-const DEPTH = [2, 2];
+const DEPTH = [EXT, EXT];
 const lerp = (c0, c1, t) => '#' + c0.map((v, i) => Math.round(v + (c1[i] - v) * t).toString(16).padStart(2, '0')).join('');
 const DARK = [0x1c, 0x32, 0x52], LIGHT = [0x9c, 0xbb, 0xdf];
 const sideLight = unit([0.8, -0.6]);
@@ -112,7 +115,7 @@ const sides = edges
 
 // ---------------------------------------------------------------- dimension
 // The angle dimension of the notch: an arc about the notch vertex.
-const C = V, R = 11;
+const C = V, R = f(11 * Z);
 const P = (deg) => [C[0] + R * Math.cos(deg * Math.PI / 180), C[1] + R * Math.sin(deg * Math.PI / 180)];
 const ang = (p) => Math.atan2(p[1] - C[1], p[0] - C[0]) * 180 / Math.PI;
 function hit(a, d, pick) {
@@ -124,7 +127,7 @@ function hit(a, d, pick) {
 const openings = [
   [ang(hit(V, [1, -ARM], (p) => p[0] > V[0])), ang(hit(V, [1, LEG], (p) => p[0] > V[0]))],
 ];
-const ARROW = 3.6, HALF = 0.8;
+const ARROW = 3.6 * Z, HALF = 0.8 * Z;
 function arrow(tipDeg, towardDeg) {
   const baseDeg = tipDeg + Math.sign(towardDeg - tipDeg) * (ARROW / R) * 180 / Math.PI;
   const t = P(tipDeg), b = P(baseDeg);
@@ -152,10 +155,7 @@ const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="n
     notch vertex dimensions the notch's angle.
   -->
   <defs>
-    <linearGradient id="kerno-tile" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#1d2128"/>
-      <stop offset="1" stop-color="#0e1014"/>
-    </linearGradient>
+
     <linearGradient id="kerno-face" x1="13" y1="12" x2="48" y2="54" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#f4f8fc"/>
       <stop offset="0.45" stop-color="#c9d6e4"/>
@@ -177,8 +177,8 @@ const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="n
     </linearGradient>
   </defs>
 
-  <!-- Tile -->
-  <rect width="64" height="64" rx="14" fill="url(#kerno-tile)"/>
+  <!-- Tile: black -->
+  <rect width="64" height="64" rx="14" fill="#000000"/>
   <rect x="0.5" y="0.5" width="63" height="63" rx="13.5" stroke="#ffffff" stroke-opacity="0.08"/>
 
   <!-- Extrusion: back face, then each side face that faces the viewer, shaded by its normal -->

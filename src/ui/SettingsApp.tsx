@@ -742,22 +742,20 @@ function GeneralSection() {
           background: cssVar('section-bg'),
           border: `1px solid ${cssVar('border')}`,
           display: 'flex',
-          alignItems: 'center',
-          gap: 14,
+          flexDirection: 'column',
+          alignItems: 'flex-start',
+          gap: 10,
         }}
       >
         <img
-          src="/favicon.svg?v=3"
-          alt="Kerno CAD"
-          width={40}
-          height={40}
-          style={{ borderRadius: 9, flexShrink: 0, display: 'block' }}
+          src="/brand/kerno-wordmark.svg?v=1"
+          alt="Kerno"
+          width={204}
+          height={64}
+          style={{ display: 'block', maxWidth: '100%', height: 'auto' }}
         />
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-          <div style={{ fontSize: 14, fontWeight: 650, color: cssVar('text') }}>Kerno CAD</div>
-          <div style={{ fontSize: 12, color: cssVar('text-muted'), lineHeight: 1.45 }}>
-            Open-source, browser-first parametric CAD. Native format: <code>.krno</code> (also opens <code>.gcad</code>).
-          </div>
+        <div style={{ fontSize: 12, color: cssVar('text-muted'), lineHeight: 1.45 }}>
+          Open-source, browser-first parametric CAD. Native format: <code>.krno</code> (also opens <code>.gcad</code>).
         </div>
       </div>
     </div>
