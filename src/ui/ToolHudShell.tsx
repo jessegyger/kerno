@@ -445,7 +445,7 @@ export function ToolHudShell({
     alignItems: isVertical ? 'stretch' : 'center',
     justifyContent: isVertical ? 'flex-start' : 'center',
     gap: isVertical ? 8 : 6,
-    width: explicitWidth ? Math.min(explicitWidth, vw - 16) : isVertical ? 'max-content' : undefined,
+    width: explicitWidth ? Math.min(explicitWidth, vw - 16) : 'max-content',
     height: explicitHeight ? Math.min(explicitHeight, vh - 56) : undefined,
     minWidth: minWidth ?? (isVertical ? 168 : undefined),
     minHeight: minHeight,
