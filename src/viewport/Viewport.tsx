@@ -9,7 +9,7 @@ import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
-import { CadCameraController, HOME_VIEW_DIRECTION, HOME_VIEW_DISTANCE, HOME_VIEW_UP, MODIFIER_CLICK_SLOP_PX, notifyCameraFrame } from './camera';
+import { CadCameraController, HOME_VIEW_DIRECTION, HOME_VIEW_DISTANCE, HOME_VIEW_UP, MODIFIER_CLICK_SLOP_PX, notifyCameraFrame, subscribeCameraFrame } from './camera';
 import {
   FINGER_LONG_PRESS_MS,
   FINGER_PAN_SLOP_PX,
@@ -311,6 +311,88 @@ import { useSettingsStore, type ProjectionMode } from '../ui/settingsStore';
 import { useAiStore } from '../ui/ai/aiStore';
 import { marqueeAdds } from '../ui/ai/picker';
 import { facesInMarquee } from './aiMarqueeFaces';
+
+function SplineFinishCheckmark({
+  anchor,
+  cameraController,
+  rendererRef,
+}: {
+  anchor: [number, number, number];
+  cameraController: CadCameraController;
+  rendererRef: React.MutableRefObject<THREE.WebGLRenderer | null>;
+}) {
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const [hovered, setHovered] = useState(false);
+
+  useLayoutEffect(() => {
+    const sync = () => {
+      const btn = btnRef.current;
+      const renderer = rendererRef.current;
+      if (!btn || !renderer) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      const scr = toScreen(new THREE.Vector3(anchor[0], anchor[1], anchor[2]), cameraController.camera, rect.width, rect.height);
+      if (scr.behind) {
+        btn.style.display = 'none';
+        return;
+      }
+      btn.style.display = 'grid';
+      btn.style.transform = `translate3d(${Math.round(scr.x + 18)}px, ${Math.round(scr.y - 24)}px, 0)`;
+    };
+    sync();
+    return subscribeCameraFrame(sync);
+  }, [anchor[0], anchor[1], anchor[2], cameraController, rendererRef]);
+
+  return (
+    <button
+      ref={btnRef}
+      type="button"
+      data-spline-finish-btn="true"
+      title="Finish Spline (Enter)"
+      aria-label="Finish Spline"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onPointerDown={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+      onClick={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        useSketchStore.getState().finishSpline();
+      }}
+      style={{
+        position: 'absolute',
+        left: 0,
+        top: 0,
+        width: 24,
+        height: 24,
+        borderRadius: '50%',
+        border: '2px solid rgba(255, 255, 255, 0.92)',
+        background: hovered ? '#16a34a' : '#22c55e',
+        color: '#ffffff',
+        display: 'grid',
+        placeItems: 'center',
+        padding: 0,
+        cursor: 'pointer',
+        zIndex: 24,
+        boxShadow: '0 2px 8px rgba(0, 0, 0, 0.35)',
+        transition: 'background 0.1s ease',
+        willChange: 'transform',
+      }}
+    >
+      <svg width="13" height="13" viewBox="0 0 14 14" aria-hidden="true">
+        <path
+          d="M2.5 7.2 L5.6 10.3 L11.5 3.7"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </button>
+  );
+}
 
 /**
  * Offset marks win over a line drag and over the loop face, but only while the
@@ -5680,6 +5762,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         ? uniquePoints([...committedVerticesRef.current, ...extraVertices])
         : committedVerticesRef.current;
     nodesRef.current?.sync(displayVertices, hoveredPointWorld, selectedPointWorld);
+    markSceneDirtyRef.current?.();
   }, [inkLines, curveHover, curveSelected, draft, cursor, snapKind, guides, snapTargets, moveActive, moveSnapIndicator, trimExtendPreview, coverSolid, sketchMode, drawTool, lineMode, rectMode, circleMode, polygonMode, polygonSides, sketchPlane, sketchPlacement, activeSketchId, mirrorObjectIds, mirrorAxisLineId, offsetTarget, offsetHovered, offsetMode, offsetDistance, offsetDistance2, sketchMoveIds, sketchMovePivot, sketchMoveTx, sketchMoveTy, sketchMoveAngle, patternActive, patternObjectIds, patternMode, patternAxisSwap, patternEditDirs, patternStepType, patternPick, patternCount1, patternDist1, patternCount2, patternDist2, patternAxis1Start, patternAxis1End, patternAxis2Start, patternAxis2End, patternCircActive, patternCircObjectIds, patternCircCenter, patternCircCount, patternCircType, patternCircAngle, patternCircFlip, patternCircPick, patternCircCenterHover, editingPatternId, cornerToolActive, cornerPreview, cornerHoverPreview, cornerHover, extrudeActive, revolveActive, filletPreviewUp, chamferPreviewUp, hoveredPoint, hoveredSplineHandle, selectedSplinePoint, document, themeMode, themeOverrides, fullyConstrainedSketches]);
 
   useEffect(() => {
@@ -11197,7 +11280,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
 
     for (let index = 0; index < liveDoc.features.length; index += 1) {
       const feature = liveDoc.features[index];
-      if (feature.type !== 'sketch.create') continue;
+      if (feature.type !== 'sketch') continue;
       const force = feature.id === sketchNow.sketchId || shownSketches.has(feature.id);
       if (!sketchShownAtPlayhead(liveDoc, index, force)) continue;
       const sk = readSketch(feature);
@@ -11372,7 +11455,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     // ViewCube turn/roll buttons and context menus live in this container; do not capture their pointers.
     const el = e.target as Element | null;
-    if (el?.closest?.('#viewcube-nav-overlay') || el?.closest?.('[role="menu"]')) return;
+    if (
+      el?.closest?.('#viewcube-nav-overlay') ||
+      el?.closest?.('[role="menu"]') ||
+      el?.closest?.('[data-spline-finish-btn]')
+    ) {
+      return;
+    }
     if (e.pointerType === 'pen') {
       penPointersRef.current.add(e.pointerId);
       // The pen takes the view. A finger that was already down stops navigating.
@@ -12790,7 +12879,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         splineHandleDrag.hasMoved = true;
         splineHandleDrag.lastTangent = tangent;
         const nextFeatures = splineHandleDrag.baseDocument.features.map((f) => {
-          if (f.id !== splineHandleDrag.sketchId || f.type !== 'sketch.create') return f;
+          if (f.id !== splineHandleDrag.sketchId || f.type !== 'sketch') return f;
           const sk = readSketch(f);
           if (!sk) return f;
           const nextSplines = sk.splines.map((sp) => {
@@ -13490,6 +13579,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             <span>{kernelStatus === 'loading_worker' ? 'Starting geometry kernel…' : 'Loading model…'}</span>
           </div>
         </div>
+      ) : null}
+
+      {sketchMode === 'draw' && drawTool === 'spline' && draft.length >= 2 && cameraController ? (
+        <SplineFinishCheckmark
+          anchor={draft[draft.length - 1]!}
+          cameraController={cameraController}
+          rendererRef={rendererRef}
+        />
       ) : null}
     </div>
   );
