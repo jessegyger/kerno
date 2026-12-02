@@ -29,11 +29,15 @@ export function ExtrudeHud() {
   const distance = useExtrudeStore((s) => s.distance);
   const distanceTyped = useExtrudeStore((s) => s.distanceTyped);
   const distance2 = useExtrudeStore((s) => s.distance2);
+  const taper = useExtrudeStore((s) => s.taper);
+  const taper2 = useExtrudeStore((s) => s.taper2);
   const span = useExtrudeStore((s) => s.span);
   const operation = useExtrudeStore((s) => s.operation);
   const error = useExtrudeStore((s) => s.error);
   const setDistance = useExtrudeStore((s) => s.setDistance);
   const setDistance2 = useExtrudeStore((s) => s.setDistance2);
+  const setTaper = useExtrudeStore((s) => s.setTaper);
+  const setTaper2 = useExtrudeStore((s) => s.setTaper2);
   const setSpan = useExtrudeStore((s) => s.setSpan);
   const setOperation = useExtrudeStore((s) => s.setOperation);
   const flip = useExtrudeStore((s) => s.flip);
@@ -41,10 +45,13 @@ export function ExtrudeHud() {
   const close = useExtrudeStore((s) => s.close);
   const selected = useSelectionStore((s) => regionKeysOf(s.items).length);
   const face = useExtrudeStore((s) => s.face);
+  const isFacePull = Boolean(face) && selected === 0;
   const distanceRef = useRef<HTMLInputElement>(null);
   const distance2Ref = useRef<HTMLInputElement>(null);
   const [distanceHot, setDistanceHot] = useState(false);
   const [distance2Hot, setDistance2Hot] = useState(false);
+  const [taperHot, setTaperHot] = useState(false);
+  const [taper2Hot, setTaper2Hot] = useState(false);
   const pendingFocus = useExtrudeStore((s) => s.pendingFocus);
   const hasBody = useDocumentStore((s) =>
     s.document.features.some(
@@ -85,23 +92,32 @@ export function ExtrudeHud() {
     <ToolHudShell
       category="solid"
       toolId="extrude"
-      title="Extrude"
+      title={isFacePull ? 'Push / Pull' : 'Extrude'}
       onSubmit={commit}
       onClose={close}
-      closeLabel="Cancel extrude"
+      closeLabel={isFacePull ? 'Cancel push / pull' : 'Cancel extrude'}
       error={error}
     >
       <ExtrudeHudBody
+        isFacePull={isFacePull}
         distance={distance}
         distance2={distance2}
+        taper={taper}
+        taper2={taper2}
         distanceHot={distanceHot}
         distance2Hot={distance2Hot}
+        taperHot={taperHot}
+        taper2Hot={taper2Hot}
         distanceRef={distanceRef}
         distance2Ref={distance2Ref}
         setDistanceHot={setDistanceHot}
         setDistance2Hot={setDistance2Hot}
+        setTaperHot={setTaperHot}
+        setTaper2Hot={setTaper2Hot}
         setDistance={setDistance}
         setDistance2={setDistance2}
+        setTaper={setTaper}
+        setTaper2={setTaper2}
         flip={flip}
         operation={operation}
         setOperation={setOperation}
@@ -115,16 +131,25 @@ export function ExtrudeHud() {
 }
 
 function ExtrudeHudBody({
+  isFacePull,
   distance,
   distance2,
+  taper,
+  taper2,
   distanceHot,
   distance2Hot,
+  taperHot,
+  taper2Hot,
   distanceRef,
   distance2Ref,
   setDistanceHot,
   setDistance2Hot,
+  setTaperHot,
+  setTaper2Hot,
   setDistance,
   setDistance2,
+  setTaper,
+  setTaper2,
   flip,
   operation,
   setOperation,
@@ -133,16 +158,25 @@ function ExtrudeHudBody({
   hasBody,
   disabled,
 }: {
+  isFacePull: boolean;
   distance: string;
   distance2: string;
+  taper: string;
+  taper2: string;
   distanceHot: boolean;
   distance2Hot: boolean;
+  taperHot: boolean;
+  taper2Hot: boolean;
   distanceRef: React.RefObject<HTMLInputElement | null>;
   distance2Ref: React.RefObject<HTMLInputElement | null>;
   setDistanceHot: (hot: boolean) => void;
   setDistance2Hot: (hot: boolean) => void;
+  setTaperHot: (hot: boolean) => void;
+  setTaper2Hot: (hot: boolean) => void;
   setDistance: (value: string, source: 'type' | 'drag') => void;
   setDistance2: (value: string) => void;
+  setTaper: (value: string) => void;
+  setTaper2: (value: string) => void;
   flip: () => void;
   operation: ExtrudeOperation;
   setOperation: (op: ExtrudeOperation) => void;
@@ -152,6 +186,17 @@ function ExtrudeHudBody({
   disabled: boolean;
 }) {
   const layout = useHudLayout();
+  const opChoices = isFacePull
+    ? ([
+        ['join', 'Join'],
+        ['cut', 'Cut'],
+      ] as const)
+    : ([
+        ['join', 'Join'],
+        ['cut', 'Cut'],
+        ['new', 'New body'],
+      ] as const);
+
   return (
     <>
       <HudField label="Distance" hideLabelInHorizontal>
@@ -184,33 +229,68 @@ function ExtrudeHudBody({
         </HudPair>
       </HudField>
 
-      {span === 'two' ? (
-        <HudField label="Dist 2" hideLabelInHorizontal>
-          <label style={adaptiveFieldBoxStyle('solid', distance2Hot, layout)}>
+      {!isFacePull ? (
+        <HudField label="Taper" hideLabelInHorizontal>
+          <label style={adaptiveFieldBoxStyle('solid', taperHot, layout)}>
             <VariableOfferInput
-              ref={distance2Ref}
-              value={distance2}
-              aria-label="Opposite side extrude distance in millimeters"
+              value={taper}
+              placeholder="0"
+              aria-label="Extrude taper angle in degrees"
               inputMode="decimal"
               autoComplete="off"
               spellCheck={false}
-              onFocus={() => setDistance2Hot(true)}
-              onBlur={() => setDistance2Hot(false)}
-              onChange={(event) => setDistance2(event.target.value)}
-              style={adaptiveInputStyle(layout, 56, distance2)}
+              onFocus={() => setTaperHot(true)}
+              onBlur={() => setTaperHot(false)}
+              onChange={(event) => setTaper(event.target.value)}
+              style={adaptiveInputStyle(layout, 56, taper)}
             />
-            <span style={unitStyle}>mm</span>
+            <span style={unitStyle}>°</span>
           </label>
         </HudField>
       ) : null}
 
+      {!isFacePull && span === 'two' ? (
+        <>
+          <HudField label="Dist 2" hideLabelInHorizontal>
+            <label style={adaptiveFieldBoxStyle('solid', distance2Hot, layout)}>
+              <VariableOfferInput
+                ref={distance2Ref}
+                value={distance2}
+                aria-label="Opposite side extrude distance in millimeters"
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
+                onFocus={() => setDistance2Hot(true)}
+                onBlur={() => setDistance2Hot(false)}
+                onChange={(event) => setDistance2(event.target.value)}
+                style={adaptiveInputStyle(layout, 56, distance2)}
+              />
+              <span style={unitStyle}>mm</span>
+            </label>
+          </HudField>
+          <HudField label="Taper 2" hideLabelInHorizontal>
+            <label style={adaptiveFieldBoxStyle('solid', taper2Hot, layout)}>
+              <VariableOfferInput
+                value={taper2}
+                placeholder="0"
+                aria-label="Opposite side extrude taper angle in degrees"
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
+                onFocus={() => setTaper2Hot(true)}
+                onBlur={() => setTaper2Hot(false)}
+                onChange={(event) => setTaper2(event.target.value)}
+                style={adaptiveInputStyle(layout, 56, taper2)}
+              />
+              <span style={unitStyle}>°</span>
+            </label>
+          </HudField>
+        </>
+      ) : null}
+
       <HudSection title="Operation" divided={false}>
         <HudSegmented ariaLabel="Extrude mode">
-          {([
-            ['join', 'Join'],
-            ['cut', 'Cut'],
-            ['new', 'New body'],
-          ] as const).map(([id, label]) => (
+          {opChoices.map(([id, label]) => (
             <button
               key={id}
               type="button"
@@ -226,30 +306,32 @@ function ExtrudeHudBody({
         </HudSegmented>
       </HudSection>
 
-      <HudSection title="Direction" divided={false}>
-        <HudSegmented ariaLabel="Extrude direction">
-          {([
-            ['one', '1 Side'],
-            ['symmetric', 'Symmetric'],
-            ['two', '2 Sides'],
-          ] as const).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              aria-pressed={span === id}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setSpan(id as ExtrudeSpan)}
-              style={adaptiveModeBtnStyle('solid', span === id, layout)}
-            >
-              {label}
-            </button>
-          ))}
-        </HudSegmented>
-      </HudSection>
+      {!isFacePull ? (
+        <HudSection title="Direction" divided={false}>
+          <HudSegmented ariaLabel="Extrude direction">
+            {([
+              ['one', '1 Side'],
+              ['symmetric', 'Symmetric'],
+              ['two', '2 Sides'],
+            ] as const).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={span === id}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setSpan(id as ExtrudeSpan)}
+                style={adaptiveModeBtnStyle('solid', span === id, layout)}
+              >
+                {label}
+              </button>
+            ))}
+          </HudSegmented>
+        </HudSection>
+      ) : null}
 
       <HudActions>
         <button type="submit" style={commitBtn} disabled={disabled}>
-          Extrude
+          {isFacePull ? 'Apply' : 'Extrude'}
         </button>
       </HudActions>
     </>

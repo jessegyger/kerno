@@ -1358,6 +1358,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     [extrudeEditingId, kernelCommitProbing, kernelPreviewCommitHeld, kernelStatus, kernelDisplayRecipeHash, document],
   );
   const extrudeDistance2 = useExtrudeStore((s) => s.distance2);
+  const extrudeTaper = useExtrudeStore((s) => s.taper);
+  const extrudeTaper2 = useExtrudeStore((s) => s.taper2);
   const extrudeSpan = useExtrudeStore((s) => s.span);
   const extrudeOperation = useExtrudeStore((s) => s.operation);
   const extrudeReversed = useExtrudeStore((s) => s.reversed);
@@ -6514,6 +6516,24 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         profileFaces,
       );
     }
+    let taperDegVal = 0;
+    let taper2DegVal = 0;
+    if (profiles.length > 0) {
+      const ctx = parameterContext(document);
+      const parseDeg = (raw: string) => {
+        const trimmed = raw.trim();
+        if (!trimmed) return 0;
+        const expr = /[a-z]/i.test(trimmed) ? trimmed : `${trimmed} deg`;
+        try {
+          const v = angleDeg(expr, ctx);
+          return Number.isFinite(v) ? Math.max(-85, Math.min(85, v)) : 0;
+        } catch {
+          return 0;
+        }
+      };
+      taperDegVal = parseDeg(extrudeTaper);
+      taper2DegVal = extrudeSpan === 'two' ? parseDeg(extrudeTaper2) : taperDegVal;
+    }
     const extrudeMeshT0 = profiles.length > 0 && Math.abs(distance) > 1e-4 ? performance.now() : 0;
     arrowsRef.current = syncExtrudePreview(
       previewRef.current,
@@ -6525,6 +6545,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       sign,
       pull,
       exitGaps,
+      taperDegVal,
+      taper2DegVal,
     );
     if (operationNow !== 'cut') {
       const pullBodyId = extrudeFace?.bodyId ?? extrudeFaces[0]?.bodyId;
@@ -6559,7 +6581,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       setExtrudePreviewBusy(previewRef.current, arrowsRef.current, true);
     }
     applyPullHideRef.current();
-  }, [extrudeActive, extrudeEditingId, editingSolidsPending, kernelCommitProbing, loops, loopSelected, extrudeDistance, extrudeDistance2, extrudeSpan, extrudeOperation, extrudeReversed, extrudeFace, extrudeFaces, extrudeFaceBinding, solids, previewSolids, previewError, document, kernelStatus, kernelGeneration]);
+  }, [extrudeActive, extrudeEditingId, editingSolidsPending, kernelCommitProbing, loops, loopSelected, extrudeDistance, extrudeDistance2, extrudeTaper, extrudeTaper2, extrudeSpan, extrudeOperation, extrudeReversed, extrudeFace, extrudeFaces, extrudeFaceBinding, solids, previewSolids, previewError, document, kernelStatus, kernelGeneration]);
 
   useEffect(() => {
     if (!extrudeActive || !extrudeFace || extrudeFaces.length > 1 || editingSolidsPending) return;

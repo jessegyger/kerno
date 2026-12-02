@@ -413,4 +413,85 @@ describe('extrude command', () => {
     expect(matched).toHaveLength(1);
     expect(matched[0].uv).toHaveLength(4);
   });
+
+  it('extrudes sketch profiles with taper angle (negative narrows inward, positive flares outward, symmetric)', async () => {
+    const { SMLibKernelAdapter } = await import('../kernel/adapter');
+    const { regenerateDocument } = await import('../kernel/regen');
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    const makeSquare = () => {
+      useDocumentStore.getState().reset();
+      useDocumentStore.getState().dispatch({
+        type: 'sketch.create',
+        version: 1,
+        params: {
+          id: 'sk_taper',
+          plane: 'xy',
+          outline: [[[-10, -10], [10, -10], [10, 10], [-10, 10]]],
+        },
+        meta: { source: 'test' },
+      });
+    };
+
+    // Negative taper (-10 deg) narrows inward: volume < 20*20*20 = 8000
+    makeSquare();
+    useDocumentStore.getState().dispatch({
+      type: 'solid.extrude',
+      version: 1,
+      params: {
+        profiles: [{ sketch: 'sk_taper' }],
+        distance: '20 mm',
+        taper: '-10 deg',
+        span: 'one',
+        operation: 'new',
+      },
+      meta: { source: 'test' },
+    });
+    const negRes = regenerateDocument(useDocumentStore.getState().document, adapter);
+    expect(negRes.features.find((f) => f.status === 'error')).toBeUndefined();
+    expect(negRes.solids).toHaveLength(1);
+    expect(negRes.solids[0]!.volume).toBeLessThan(7500);
+    expect(negRes.solids[0]!.volume).toBeGreaterThan(3000);
+
+    // Positive taper (+10 deg) flares outward: volume > 8000
+    makeSquare();
+    useDocumentStore.getState().dispatch({
+      type: 'solid.extrude',
+      version: 1,
+      params: {
+        profiles: [{ sketch: 'sk_taper' }],
+        distance: '20 mm',
+        taper: '10 deg',
+        span: 'one',
+        operation: 'new',
+      },
+      meta: { source: 'test' },
+    });
+    const posRes = regenerateDocument(useDocumentStore.getState().document, adapter);
+    expect(posRes.features.find((f) => f.status === 'error')).toBeUndefined();
+    expect(posRes.solids).toHaveLength(1);
+    expect(posRes.solids[0]!.volume).toBeGreaterThan(8500);
+
+    // Symmetric tapered extrude (-10 deg)
+    makeSquare();
+    useDocumentStore.getState().dispatch({
+      type: 'solid.extrude',
+      version: 1,
+      params: {
+        profiles: [{ sketch: 'sk_taper' }],
+        distance: '20 mm',
+        taper: '-10 deg',
+        span: 'symmetric',
+        operation: 'new',
+      },
+      meta: { source: 'test' },
+    });
+    const symRes = regenerateDocument(useDocumentStore.getState().document, adapter);
+    expect(symRes.features.find((f) => f.status === 'error')).toBeUndefined();
+    expect(symRes.solids).toHaveLength(1);
+    expect(symRes.solids[0]!.volume).toBeLessThan(15500);
+    expect(symRes.solids[0]!.volume).toBeGreaterThan(8000);
+  });
 });
+

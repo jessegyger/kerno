@@ -99,6 +99,79 @@ export function syncLoopFills(
   });
 }
 
+function buildMiterMap(outerUv: [number, number][], holesUv: [number, number][][]): Map<string, [number, number]> {
+  const map = new Map<string, [number, number]>();
+  const addPoly = (pts: [number, number][], wantCcw: boolean) => {
+    if (pts.length < 3) return;
+    let area = 0;
+    for (let i = 0; i < pts.length; i += 1) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      area += a[0] * b[1] - b[0] * a[1];
+    }
+    const ordered = (area >= 0) === wantCcw ? pts : pts.slice().reverse();
+    const n = ordered.length;
+    const edgeNorms: [number, number][] = [];
+    for (let i = 0; i < n; i += 1) {
+      const a = ordered[i];
+      const b = ordered[(i + 1) % n];
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const l = Math.hypot(dx, dy) || 1;
+      edgeNorms.push([dy / l, -dx / l]);
+    }
+    for (let i = 0; i < n; i += 1) {
+      const p = ordered[i];
+      const nPrev = edgeNorms[(i - 1 + n) % n];
+      const nNext = edgeNorms[i];
+      const denom = 1 + nPrev[0] * nNext[0] + nPrev[1] * nNext[1];
+      let mx = nPrev[0] + nNext[0];
+      let my = nPrev[1] + nNext[1];
+      if (denom > 0.15) {
+        mx /= denom;
+        my /= denom;
+      } else {
+        const ml = Math.hypot(mx, my) || 1;
+        mx = (mx / ml) * 2.5;
+        my = (my / ml) * 2.5;
+      }
+      const mLen = Math.hypot(mx, my);
+      if (mLen > 4) {
+        mx = (mx / mLen) * 4;
+        my = (my / mLen) * 4;
+      }
+      map.set(`${Math.round(p[0] * 500)},${Math.round(p[1] * 500)}`, [mx, my]);
+    }
+  };
+  addPoly(outerUv, true);
+  for (const hole of holesUv) addPoly(hole, false);
+  return map;
+}
+
+function applyTaperToExtrudeGeometry(
+  geom: THREE.BufferGeometry,
+  miterMap: Map<string, [number, number]>,
+  rangeStart: number,
+  taperDeg: number,
+): void {
+  if (Math.abs(taperDeg) <= 1e-4) return;
+  const tanT = Math.tan((taperDeg * Math.PI) / 180);
+  const pos = geom.getAttribute('position');
+  for (let i = 0; i < pos.count; i += 1) {
+    const vz = pos.getZ(i);
+    const h = rangeStart + vz;
+    if (Math.abs(h) < 1e-4) continue;
+    const vx = pos.getX(i);
+    const vy = pos.getY(i);
+    const miter = miterMap.get(`${Math.round(vx * 500)},${Math.round(vy * 500)}`);
+    if (!miter) continue;
+    const delta = Math.abs(h) * tanT;
+    pos.setXY(i, vx + miter[0] * delta, vy + miter[1] * delta);
+  }
+  pos.needsUpdate = true;
+  geom.computeVertexNormals();
+}
+
 function extrudeLoopsIntoGroup(
   group: THREE.Group,
   loops: SketchLoop[],
@@ -108,40 +181,63 @@ function extrudeLoopsIntoGroup(
   operation: ExtrudeOperation,
   exits: boolean,
   offsetCap: boolean,
+  taperDeg = 0,
+  taper2Deg = 0,
 ) {
   const cut = operation === 'cut';
   const range = extrudeSpanRange(span, distance, distance2);
   const depth = range.end - range.start;
   if (depth <= 1e-4) return;
+  const effTaper2 = span === 'two' ? taper2Deg : taperDeg;
+  const hasTaper = Math.abs(taperDeg) > 1e-4 || Math.abs(effTaper2) > 1e-4;
+  // When tapered on both sides of the sketch plane (symmetric or 2 sides), build two halves
+  // anchored at z=0 so the sketch plane stays fixed and each side tapers cleanly.
+  const segments: { start: number; end: number; taper: number }[] =
+    hasTaper && range.start < -1e-4 && range.end > 1e-4
+      ? [
+          { start: 0, end: range.end, taper: taperDeg },
+          { start: range.start, end: 0, taper: effTaper2 },
+        ]
+      : [{ start: range.start, end: range.end, taper: taperDeg }];
+
   for (const item of loops) {
     try {
       const shape = shapeFrom(item.uv, item.holes);
       if (!shape) continue;
-      const geom = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false });
-      if (cut) {
-        // Local z=0 is at range.start; the sketch (mouth) sits at local z = -range.start.
-        // Always open the mouth. Keep the far floor unless the cut goes through.
-        const mouthLocalZ = -range.start;
-        const farLocalZ = Math.abs(mouthLocalZ) <= 1e-3 ? depth : 0;
-        dropCap(geom, mouthLocalZ, exits ? farLocalZ : undefined);
-      } else if (offsetCap) liftCap(geom);
+      const miterMap = hasTaper ? buildMiterMap(item.uv, item.holes ?? []) : null;
       const arcs = [...findArcsInLoop(item.uv), ...(item.holes ?? []).flatMap((h) => findArcsInLoop(h))];
-      if (arcs.length > 0) {
-        smoothExtrudeNormals(geom, arcs);
-      }
       const itemFrame = frameVectors(item.plane, item.placement);
-      const placed = new THREE.Matrix4().makeBasis(itemFrame.x, itemFrame.y, itemFrame.normal);
-      placed.setPosition(itemFrame.origin.clone().addScaledVector(itemFrame.normal, range.start));
-      geom.applyMatrix4(placed);
       const sharesFace = offsetCap && item.lineIds.some((id) => id.startsWith('face:'));
-      group.add(
-        ghostMesh(
-          geom,
-          operation,
-          sharesFace && !exits ? { origin: itemFrame.origin, normal: itemFrame.normal } : null,
-          arcs.length > 0,
-        ),
-      );
+
+      for (const seg of segments) {
+        const segDepth = seg.end - seg.start;
+        if (segDepth <= 1e-4) continue;
+        const geom = new THREE.ExtrudeGeometry(shape, { depth: segDepth, bevelEnabled: false });
+        if (miterMap && Math.abs(seg.taper) > 1e-4) {
+          applyTaperToExtrudeGeometry(geom, miterMap, seg.start, seg.taper);
+        }
+        if (cut) {
+          const mouthLocalZ = -seg.start;
+          const farLocalZ = Math.abs(mouthLocalZ) <= 1e-3 ? segDepth : 0;
+          dropCap(geom, mouthLocalZ, exits ? farLocalZ : undefined);
+        } else if (offsetCap) {
+          liftCap(geom);
+        }
+        if (arcs.length > 0 && Math.abs(seg.taper) <= 1e-4) {
+          smoothExtrudeNormals(geom, arcs);
+        }
+        const placed = new THREE.Matrix4().makeBasis(itemFrame.x, itemFrame.y, itemFrame.normal);
+        placed.setPosition(itemFrame.origin.clone().addScaledVector(itemFrame.normal, seg.start));
+        geom.applyMatrix4(placed);
+        group.add(
+          ghostMesh(
+            geom,
+            operation,
+            sharesFace && !exits ? { origin: itemFrame.origin, normal: itemFrame.normal } : null,
+            arcs.length > 0,
+          ),
+        );
+      }
     } catch {
       // One bad region must not wipe the preview.
     }
@@ -236,6 +332,8 @@ export function syncExtrudePreview(
   directionSign: 1 | -1,
   face: FacePull | null,
   exitGaps: number[] = [],
+  taperDeg = 0,
+  taper2Deg = 0,
 ): ExtrudeArrow[] {
   clearGroup(group);
   clearCutMask();
@@ -249,7 +347,7 @@ export function syncExtrudePreview(
     const frame = frameVectors(loop.plane, loop.placement);
     const exits = cut && cutExits(range.start, range.end, exitGaps);
     if (depth > 1e-4) {
-      extrudeLoopsIntoGroup(group, loops, span, distance, distance2, operation, exits, true);
+      extrudeLoopsIntoGroup(group, loops, span, distance, distance2, operation, exits, true, taperDeg, taper2Deg);
       if (cut) {
         const dir = frame.normal.clone();
         if (dir.dot(dir) > 1e-8) {

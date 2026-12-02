@@ -95,6 +95,10 @@ export interface ExtrudeRange {
   start: number;
   end: number;
   both: boolean;
+  /** Fusion-convention taper angle in degrees: negative narrows inward, positive flares outward. */
+  taperDeg?: number;
+  /** Opposite-side taper angle for Two Sides extrude. */
+  taper2Deg?: number;
 }
 
 function asPart(shape: ShapeHandle | SmlibPart): SmlibPart {
@@ -3900,10 +3904,26 @@ export class SMLibKernelAdapter {
 
     const depth = range.end - range.start;
     if (depth < 1e-9) throw new Error('Extrude distance must not be zero.');
-    let part = range.both ? region.extrude(depth / 2, { both: true }) : region.extrude(depth);
-    if (!range.both && Math.abs(range.start) > 1e-9) {
-      const n = host.normal;
-      part = part.translate(n.x * range.start, n.y * range.start, n.z * range.start);
+    const t1 = range.taperDeg ?? 0;
+    const t2 = range.taper2Deg ?? t1;
+    const hasTaper = Math.abs(t1) > 1e-4 || Math.abs(t2) > 1e-4;
+    let part: SmlibPart;
+    if (range.both) {
+      part = region.extrude(depth / 2, hasTaper ? { both: true, taper: -t1 } : { both: true });
+    } else if (hasTaper && range.start < -1e-9 && range.end > 1e-9) {
+      // Two-sides tapered extrude: extrude each side from the sketch plane and fuse.
+      const p1 = region.extrude(range.end, Math.abs(t1) > 1e-4 ? { taper: -t1 } : undefined);
+      const p2 = region.extrude(range.start, Math.abs(t2) > 1e-4 ? { taper: -t2 } : undefined);
+      part = p1.fuse(p2);
+    } else if (hasTaper && Math.abs(range.end) < 1e-9 && range.start < -1e-9) {
+      // Negative one-side tapered extrude: extrude directly in -normal so taper narrows away from sketch.
+      part = region.extrude(range.start, { taper: -t1 });
+    } else {
+      part = region.extrude(depth, hasTaper ? { taper: -t1 } : undefined);
+      if (Math.abs(range.start) > 1e-9) {
+        const n = host.normal;
+        part = part.translate(n.x * range.start, n.y * range.start, n.z * range.start);
+      }
     }
     if (naming) {
       const n = host.normal;
@@ -5437,6 +5457,13 @@ export class SMLibKernelAdapter {
           isSeam = !!edge.isSeam;
         } catch {}
         if (isSeam) continue;
+        let adjFaces: Face[] = [];
+        try {
+          adjFaces = [...edge.faces()];
+        } catch {
+          adjFaces = [];
+        }
+        if (splitsCoplanarFromFaces(adjFaces)) continue;
         let pts: Float32Array | undefined;
         if (prevEdgePoints && prevEdgePoints.size > 0) {
           const efp = edgeCurveFingerprint(edge);

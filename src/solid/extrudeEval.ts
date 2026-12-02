@@ -1,5 +1,5 @@
 import type { DocumentModel, FeatureNode } from '../core/document/types';
-import { lengthMm, type ExpressionInput } from '../core/expressions/parameters';
+import { angleDeg, lengthMm, type ExpressionInput } from '../core/expressions/parameters';
 import { resolveTopoRef } from '../core/naming/names';
 import type { TopoRef } from '../core/naming/topoRef';
 import type { ExtrudeRange, ProfileFrame, ShapeHandle, SMLibKernelAdapter } from '../kernel/adapter';
@@ -119,6 +119,11 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
 
   const fallbackDistance = lengthMm((feature.params.distance as ExpressionInput | undefined) ?? '0', ctx);
   const distance2 = lengthMm((feature.params.distance2 as ExpressionInput | undefined) ?? '0', ctx);
+  const taperRaw = feature.params.taper as ExpressionInput | undefined;
+  const taper2Raw = feature.params.taper2 as ExpressionInput | undefined;
+  const taperDeg = taperRaw !== undefined ? angleDeg(taperRaw, ctx) : 0;
+  const taper2Deg = taper2Raw !== undefined ? angleDeg(taper2Raw, ctx) : taperDeg;
+  const hasTaper = Math.abs(taperDeg) > 1e-4 || Math.abs(taper2Deg) > 1e-4;
   const span = (feature.params.span as ExtrudeSpan) || 'one';
   const operation = (feature.params.operation as ExtrudeOperation) || 'new';
   const rawLoops = profileLoops(doc, feature);
@@ -192,7 +197,7 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
   const touched: string[] = [];
   let hostHandled = false;
   let hostCut = false;
-  if ((operation === 'join' || operation === 'cut') && hostIndex >= 0 && span === 'one' && byPlane.size === 1) {
+  if (!hasTaper && (operation === 'join' || operation === 'cut') && hostIndex >= 0 && span === 'one' && byPlane.size === 1) {
     const group = [...byPlane.values()][0];
     const frame = profileFrame(group.plane, group.placement);
     const depth =
@@ -226,13 +231,16 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
   if (hostHandled && (!cutThroughOthers || targeted)) return { kind: 'solid', bodies: next, touched };
   if (hostHandled && cutThroughOthers && next.length === 1) return { kind: 'solid', bodies: next, touched };
 
+  const withTaper = (r: ExtrudeRange): ExtrudeRange =>
+    hasTaper ? { ...r, taperDeg, taper2Deg: span === 'two' ? taper2Deg : taperDeg } : r;
+
   const buildTool = (depth: number, nameFaces: boolean): ShapeHandle => {
     let prism: ShapeHandle | null = null;
     for (const group of byPlane.values()) {
       const piece = adapter.extrudeProfiles(
         profileFrame(group.plane, group.placement),
         group.profiles,
-        prismRange(span, depth, distance2),
+        withTaper(prismRange(span, depth, distance2)),
         nameFaces ? { featureId: feature.id, planeTag: group.plane, curveHints: group.curveHints } : undefined,
       );
       prism = prism ? adapter.fuse(prism, piece) : piece;
@@ -264,7 +272,7 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
           ? extendThroughCut(distance, extentAlong(adapter.bbox(bodies[i].shape), frame.origin, frame.normal))
           : distance;
       let cutter: ShapeHandle;
-      if (operation === 'cut' && span === 'one' && frame && singleGroup) {
+      if (!hasTaper && operation === 'cut' && span === 'one' && frame && singleGroup) {
         const prepped = adapter.prepareCutExtrusion(
           bodies[i].shape,
           frame,

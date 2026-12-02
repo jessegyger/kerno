@@ -3,7 +3,7 @@ import { useDocumentStore } from '../core/commands/store';
 import { mintId } from '../core/document/edit';
 import { DocumentModel, FeatureNode } from '../core/document/types';
 import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
-import { asExprString, type ExpressionInput, lengthMm, parameterContext, toExpression } from '../core/expressions/parameters';
+import { angleDeg, asExprString, type ExpressionInput, lengthMm, parameterContext, toExpression } from '../core/expressions/parameters';
 import { useKernelStore } from '../kernel/client';
 import { runAcceptedCommand } from '../kernel/commitGate';
 import { documentLoops, documentLoopsForEdit, interiorPoint, loopLineKey, pointInRegion } from '../sketch/loops';
@@ -27,6 +27,8 @@ interface ExtrudeSession {
   editSketchIds: string[];
   distance: string;
   distance2: string;
+  taper: string;
+  taper2: string;
   span: ExtrudeSpan;
   operation: ExtrudeOperation;
   /** True after a Join / Cut / New click. Dragging no longer changes the mode. */
@@ -52,6 +54,8 @@ interface ExtrudeSession {
   armDistance: () => void;
   setDistance: (value: string, source?: 'drag' | 'type' | 'snap', snapTarget?: PickedFace | null) => void;
   setDistance2: (value: string) => void;
+  setTaper: (value: string) => void;
+  setTaper2: (value: string) => void;
   setSpan: (span: ExtrudeSpan) => void;
   setOperation: (operation: ExtrudeOperation) => void;
   nudgeOperation: (signed: number, cutsMaterial?: boolean) => void;
@@ -70,6 +74,8 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
   editSketchIds: [],
   distance: '',
   distance2: '',
+  taper: '0',
+  taper2: '0',
   span: 'one',
   operation: 'new',
   operationLocked: false,
@@ -122,6 +128,8 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       editSketchIds: [],
       distance: '',
       distance2: '',
+      taper: '0',
+      taper2: '0',
       span: 'one',
       operation: lastSolidBodyId(doc) ? 'join' : 'new',
       operationLocked: false,
@@ -206,6 +214,11 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       editSketchIds: sketchIds,
       distance,
       distance2: span === 'two' ? asExprString((feature.params.distance2 as ExpressionInput | undefined) ?? '0') : '',
+      taper: feature.params.taper !== undefined ? asExprString(feature.params.taper as ExpressionInput) : '0',
+      taper2:
+        span === 'two' && feature.params.taper2 !== undefined
+          ? asExprString(feature.params.taper2 as ExpressionInput)
+          : '0',
       span,
       operation: op,
       // Face pull/push edits unlock Join/Cut flipping when dragged across 0, except positive cuts into another body.
@@ -232,6 +245,14 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
   setDistance2: (distance2) => {
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     set({ distance2, error: null });
+  },
+  setTaper: (taper) => {
+    if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
+    set({ taper, error: null });
+  },
+  setTaper2: (taper2) => {
+    if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
+    set({ taper2, error: null });
   },
   setOperation: (operation) => {
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
@@ -306,17 +327,30 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
     }
     let distance = 0;
     let distance2 = 0;
+    let taperVal = 0;
+    let taper2Val = 0;
     const written = state.distance.trim();
     if (!written) {
       set({ error: 'Drag the arrow or type a distance.' });
       return;
     }
+    const taperText = state.taper.trim() || '0';
+    const taper2Text = state.span === 'two' ? state.taper2.trim() || '0' : '0';
+    const angleExpr = (raw: string) => (/[a-z]/i.test(raw) ? raw : `${raw} deg`);
     try {
       const ctx = parameterContext(doc);
       distance = lengthMm(written, ctx);
       distance2 = state.span === 'two' ? lengthMm(state.distance2 || '0', ctx) : 0;
+      if (profiles.length > 0) {
+        taperVal = angleDeg(angleExpr(taperText), ctx);
+        taper2Val = state.span === 'two' ? angleDeg(angleExpr(taper2Text), ctx) : taperVal;
+      }
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+    if (profiles.length > 0 && (Math.abs(taperVal) >= 89 || Math.abs(taper2Val) >= 89)) {
+      set({ error: 'Taper angle must be between -89° and 89°.' });
       return;
     }
     const reach = state.span === 'two' ? Math.abs(distance) + Math.abs(distance2) : Math.abs(distance);
@@ -395,6 +429,15 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       const params: Record<string, unknown> = {
         distance: toExpression(written, 'length'),
         distance2: toExpression(state.span === 'two' ? state.distance2 || '0' : '0', 'length'),
+        ...(profiles.length > 0
+          ? {
+              taper: Math.abs(taperVal) > 1e-4 ? toExpression(angleExpr(taperText), 'angle') : undefined,
+              taper2:
+                state.span === 'two' && Math.abs(taper2Val) > 1e-4
+                  ? toExpression(angleExpr(taper2Text), 'angle')
+                  : undefined,
+            }
+          : {}),
         span: state.span,
         operation: state.operation,
         toFace: toFaceActive ? { body: toFaceActive.bodyId, face: toFaceActive.faceName } : undefined,
@@ -469,10 +512,12 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
                 : {}),
               distance: written,
               distance2: state.span === 'two' ? state.distance2 || '0' : '0',
+              ...(Math.abs(taperVal) > 1e-4 ? { taper: angleExpr(taperText) } : {}),
+              ...(state.span === 'two' && Math.abs(taper2Val) > 1e-4 ? { taper2: angleExpr(taper2Text) } : {}),
               span: state.span,
               operation: state.operation,
             },
-      meta: { source: 'ui' as const, label: 'Extrude' },
+      meta: { source: 'ui' as const, label: face ? 'Push / Pull' : 'Extrude' },
     };
     runAcceptedCommand(cmd, () => {
       try {

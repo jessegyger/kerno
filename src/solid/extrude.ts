@@ -60,6 +60,10 @@ const ExtrudeSchema = z
     toFaceRef: TopoRefSchema.optional(),
     distance: ExprInputSchema,
     distance2: ExprInputSchema.optional(),
+    /** Optional taper angle in degrees (negative narrows inward, positive flares outward). */
+    taper: ExprInputSchema.optional(),
+    /** Optional opposite-side taper angle for Two Sides extrude. */
+    taper2: ExprInputSchema.optional(),
     span: z.enum(['one', 'symmetric', 'two']),
     operation: z.enum(['join', 'cut', 'new']),
     body: z.string().optional(),
@@ -407,6 +411,8 @@ globalCommandRegistry.register({
         ...(toFace && span === 'one' ? { toFace: { body: toFace.body, face: toFace.face, ...(toFace.at ? { at: toFace.at } : {}) } } : {}),
         distance: toExpression(params.distance, 'length'),
         distance2: toExpression(params.distance2 || '0', 'length'),
+        ...(params.taper !== undefined ? { taper: toExpression(params.taper, 'angle') } : {}),
+        ...(params.taper2 !== undefined ? { taper2: toExpression(params.taper2, 'angle') } : {}),
         span,
         operation,
         body,
