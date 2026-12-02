@@ -10,42 +10,49 @@ Powered by **Kernos** (SMLib WebAssembly), **PlaneGCS** 2D constraint solving, a
 
 ## Why Kerno?
 
-Kerno was built by a longtime Fusion 360 user who wanted to model parts **just as fast — or faster — in the browser**, without giving up exact B-Rep solid modeling or re-learning years of CAD muscle memory. Every click, drag arrow, timeline edit, and keystroke combination is designed to feel immediately natural if you've spent years in Fusion 360 — and even quicker where it counts.
+Kerno was built by a longtime Fusion 360 user who wanted to model parts **just as fast — or faster — in the browser**, without giving up exact B-Rep solid modeling or re-learning years of CAD muscle memory. Every click, drag arrow, timeline edit, navigation gesture, and keystroke combination is designed to feel immediately natural if you've spent years in Fusion 360 — and even quicker where it counts.
 
 ---
 
 ## Flagship Workflows
 
-### 1. Fusion 360 Workflow & Muscle Memory
+### 1. Fusion 360 Workflow, Controls & Muscle Memory
 - **The `S` Menu Search** — press `S` anywhere to fuzzy-search every sketch tool, solid feature, primitive, constraint, construction plane, and inspection command, then hit `Enter` to launch it without touching the toolbar.
 - **Familiar Shortcuts Out of the Box** — `L` Line, `R` Rectangle, `C` Circle, `A` Arc, `D` Dimension, `X` Construction toggle, `T` Trim, `O` Offset, `E` / `Q` Extrude & Press-Pull, `F` Fillet, `H` Hole, `M` Move, `I` Measure — plus full custom keybinding overrides.
-- **Drag-to-Type Precision** — dragging any 3D arrow handle automatically focuses and selects its numeric input, so you can drag for direction and immediately type the exact millimeter value.
-- **Parametric Feature Timeline & Browser** — roll back, inspect, hover-highlight, and double-click any feature or sketch on the timeline to edit it in place with live 3D preview.
+- **Fusion-Native Viewport Navigation** — `Shift + Middle-Click` mouse orbit and **MacBook trackpad `Shift + 2-finger scroll` orbit** right out of the box.
+- **Click-and-Hold Select Through** — click and hold anywhere on the model to pick faces and geometry buried underneath other faces.
+- **Extrude Snap to Surfaces & Drag-to-Type** — snap extrusions directly to target faces/surfaces, and drag any 3D arrow handle to automatically focus and select its numeric input so typing immediately replaces the value.
+- **Sketch Extension Guides** — live inference and extension guides while sketching for fast, clean alignment.
+- **Fully Customizable Toolbars** — choose between a **Fusion-style toolbar** laid out like Fusion 360 or a **Compact toolbar** tuned for keyboard-shortcut and `S`-menu workflows, and customize which tools appear where.
 - **Exact B-Rep Modeling** — constraint-driven 2D sketching (PlaneGCS), extrude/press-pull, revolve, loft, sweep, fillet, chamfer, shell, holes, rectangular/circular patterns, mirror, combine, split body, draft, offset/angled/midplane construction planes, primitives (box, cylinder, sphere, torus, coil), and section analysis.
 
-### 2. Fusion 360 Bridge & My Fusion Library
+### 2. Everything Editable Right from the Browser & Timeline
+- **Unified Browser Tree** — reference **images**, imported **SVGs**, and **rectangular/circular sketch patterns** are stored directly inside their sketch in the browser tree for instant re-editing. **Appearances** and **solid 3D text** also live right in the browser alongside your bodies and sketches.
+- **Advanced Parametric Sketch Patterns** — edit rectangular and circular sketch patterns anytime straight from the sketch in the browser. Rectangular patterns support **extent between two points**, **distance to the first copy (spacing)**, and standard offset modes.
+- **Editable 2D Text & 3D Wrapped Text** — add parametric sketch text or wrap solid 3D text onto planar and curved surfaces (such as cylinders), and jump back in anytime from the browser or timeline to update the wording, font, size, or depth.
+- **Built-In Asset Library** — import reference images or SVGs once and they stay packaged with your design, easy to place, scale, reposition, or re-edit later.
+- **Variables & Math Inside Any Input** — define named parametric variables and type live math expressions directly into any dimension or feature input (e.g. `width / 2 + 1.5`, `360 / 6`).
+
+### 3. Appearances, Selection Sets & 3D Printing (3MF)
+Go from parametric CAD straight to a multi-color print plate without fighting your slicer.
+- **Appearance Selection Sets** — select faces or bodies (for example, raised letters on a 3D-printed nameplate) and save them as a dedicated **Appearance group / selection set**, so you can recolor, swap materials, hover-highlight, or toggle visibility of that set independently of every other color in one click.
+- **Per-Body & Per-Face Materials** — apply colors and realistic procedural materials (3D Printed PLA, PLA Silk, Matte/Satin/Glossy Paint, Brushed Metal, Chrome Mirror, Clear Glass, Wood Grain, Concrete, Woven Fabric) with crease-angle face selection, 20 filament swatches, and custom saved colors.
+- **Dedicated 3D Print Workspace** — arrange bodies across one or more virtual build plates with preset bed sizes, lay-on-face orientation, 90° rotation, move/duplicate/mirror controls, and selectable mesh tessellation quality.
+- **Native Multi-Color 3MF & STL Export** — colors and appearance groups map automatically to printable filament slots and export as ready-to-slice multi-color **3MF** files (with Bambu Studio / OrcaSlicer / PrusaSlicer `paint_color` extruder slot encoding) or binary **STL**.
+
+### 4. Fusion 360 Bridge & My Fusion Library
 Bring your existing Fusion 360 history with you instead of starting from scratch.
 - **Local Fusion 360 Add-In** (`fusion/FusionGcadBridge/`) — connects securely over `127.0.0.1` with a local token to scan all of your Fusion hubs, projects, and folders.
 - **Batch Archive & Multi-Format Export** — export designs in **STEP, F3D, STL, IGES, SAT, and SMT** locally (cached on disk and mirrored to browser OPFS for instant offline browsing).
 - **Parametric Timeline Replay** — walk a Fusion design's timeline step-by-step directly into Kerno features, or insert individual bodies from any archived STEP right into your active design.
 - **Rich Library Browser** — list & thumbnail grid views, interactive 3D preview with per-body visibility toggles, search/project filters, **Date Created** on every design (plus your earliest design & Fusion tenure at a glance), and one-click sorting by creation date, size, or body count.
 
-### 3. 3D Printing & Multi-Color 3MF Workflow
-Go from parametric CAD straight to a multi-color print plate without fighting your slicer.
-- **Dedicated 3D Print Workspace** — arrange bodies across one or more virtual build plates with preset bed sizes, lay-on-face orientation, 90° rotation, move/duplicate/mirror controls, and selectable mesh tessellation quality.
-- **Built-In Multi-Color Surface Painting** — paint directly on your print meshes with **Flood Fill** (crease-angle aware), **Planar Fill**, **Whole Body**, **Freehand Brush** (with automatic triangle refinement), **Erase**, and **Eyedropper** tools.
-- **Native Multi-Color 3MF Export** — exports ready-to-slice **3MF** files with Bambu Studio / OrcaSlicer / PrusaSlicer `paint_color` extruder slot encoding (as well as single-body binary **STL**).
-- **Automatic Appearance-to-Filament Mapping** — colors and materials applied in CAD automatically map to the closest printable filament slots when you enter 3D Print mode.
-
-### 4. Appearances & Materials
-- **Per-Body & Per-Face Styling** — apply colors and realistic procedural materials to whole bodies or individual faces (including crease-angle face selection for fast multi-face grabs).
-- **Material Presets** — 3D Printed (PLA), 3D Printed (Silk), Matte / Satin / Glossy Paint, Brushed Metal, Chrome Mirror, Clear Glass, Wood Grain, Concrete, and Woven Fabric, plus 20 common PLA/PETG/Silk filament swatches and custom saved colors.
-- **Non-Destructive Appearance Groups** — edit, hover-highlight, or toggle visibility of individual appearance groups (or hide all appearances at once) without touching your geometry.
-
-### 5. Local-First Architecture, Rich I/O & Optional AI
-- **100% Local-First in the Browser** — designs, thumbnails, and cached B-Rep checkpoints live in browser OPFS with zero server dependency.
-- **Native `.krno` File Format** — clean, diff-friendly canonical JSON preserving your full parametric feature timeline, sketches, appearances, and expressions (also opens legacy `.gcad` files).
+### 5. Local-First Architecture, Diagnostics, Network & AI
+- **100% Local-First in the Browser** — designs, assets, thumbnails, and cached B-Rep checkpoints live in browser OPFS with zero server dependency.
+- **Native `.krno` File Format** — clean, diff-friendly canonical JSON preserving your full parametric feature timeline, sketches, assets, appearances, variables, and expressions (also opens legacy `.gcad` files).
 - **Broad CAD Import & Export** — STEP, IGES, BREP, SMB, STL, 3MF, OBJ, glTF/GLB, USD, DXF, and SVG.
+- **Performance Monitoring** — built-in performance monitor for inspecting rebuild times, tessellation, and kernel timings.
+- **Network Broadcasting** — local network broadcasting options for sharing and syncing across devices.
 - **BYOK AI Modeling Assistant** — optionally connect your own OpenAI, Anthropic, Google, DeepSeek, or xAI API key directly from the browser.
 
 ---
