@@ -331,7 +331,7 @@ function ExtrudeHudBody({
 
       <HudActions>
         <button type="submit" style={commitBtn} disabled={disabled}>
-          {isFacePull ? 'Apply' : 'Extrude'}
+          OK
         </button>
       </HudActions>
     </>

@@ -44,6 +44,12 @@ describe('toolDockStore layout and placement', () => {
     expect(expanded.right).toBe(12);
     expect(expanded.left).toBeLessThan(narrow.left);
 
+    const phonePortrait = defaultToolDockSpec(390, 844, 'phone');
+    expect(phonePortrait.anchorX).toBe('center');
+    expect(phonePortrait.anchorY).toBe('bottom');
+    const phonePortraitPlaced = computeDockPlacement(phonePortrait, { width: 220, height: 140 }, 390, 844);
+    expect(phonePortraitPlaced.layout).toBe('vertical');
+
     const phoneLandscape = defaultToolDockSpec(568, 320, 'phone');
     expect(phoneLandscape.anchorX).toBe('center');
     const phonePlaced = computeDockPlacement(phoneLandscape, { width: 420, height: 56 }, 568, 320);

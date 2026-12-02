@@ -435,25 +435,30 @@ export function ToolHudShell({
   const explicitWidth = resize?.width ?? savedSize?.width ?? (isVertical ? verticalWidth : undefined);
   const explicitHeight = resize?.height ?? savedSize?.height ?? (isVertical ? defaultHeight : undefined);
 
+  const isPhoneVertical = isVertical && vw < 540;
   const containerStyle: React.CSSProperties = {
     position: 'fixed',
     ...positionStyle,
     zIndex,
     display: 'flex',
     flexDirection: isVertical ? 'column' : 'row',
-    flexWrap: isVertical ? 'nowrap' : 'wrap',
+    flexWrap: 'nowrap',
     alignItems: isVertical ? 'stretch' : 'center',
-    justifyContent: isVertical ? 'flex-start' : 'center',
-    gap: isVertical ? 8 : 6,
+    justifyContent: isVertical ? 'flex-start' : 'space-between',
+    gap: isVertical ? (isPhoneVertical ? 6 : 8) : 8,
     width: explicitWidth ? Math.min(explicitWidth, vw - 16) : 'max-content',
     height: explicitHeight ? Math.min(explicitHeight, vh - 56) : undefined,
-    minWidth: minWidth ?? (isVertical ? 168 : undefined),
+    minWidth: minWidth ?? (isVertical ? 176 : undefined),
     minHeight: minHeight,
-    maxWidth: explicitWidth ? 'calc(100vw - 16px)' : isVertical ? 'min(320px, calc(100vw - 16px))' : 'calc(100vw - 16px)',
+    maxWidth: explicitWidth
+      ? 'calc(100vw - 16px)'
+      : isVertical
+        ? 'min(296px, calc(100vw - 16px))'
+        : 'calc(100vw - 16px)',
     maxHeight: 'calc(100vh - 56px)',
     overflowX: 'hidden',
     overflowY: isVertical && !explicitHeight && needsYScroll ? 'auto' : 'hidden',
-    padding: isVertical ? '0 0 10px 0' : '6px 8px 6px 10px',
+    padding: isVertical ? (isPhoneVertical ? '0 0 8px 0' : '0 0 10px 0') : '6px 8px 6px 10px',
     background: cssVar('chrome-inset'),
     border: `1px solid ${cssVar('border')}`,
     borderRadius: 10,
@@ -469,7 +474,7 @@ export function ToolHudShell({
         alignItems: 'center',
         justifyContent: 'space-between',
         gap: 10,
-        padding: '8px 8px 7px 10px',
+        padding: isPhoneVertical ? '6px 7px 5px 9px' : '8px 8px 7px 10px',
         borderBottom: `1px solid ${cssVar('border')}`,
         cursor: drag ? 'grabbing' : 'grab',
         userSelect: 'none',
@@ -492,12 +497,18 @@ export function ToolHudShell({
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'stretch',
-        gap: 9,
-        padding: '2px 9px 0 9px',
+        gap: isPhoneVertical ? 6 : 9,
+        padding: isPhoneVertical ? '2px 8px 0 8px' : '2px 9px 0 9px',
         ...(explicitHeight ? { flex: 1, minHeight: 0, overflowY: 'auto' } : {}),
       }
     : {
-        display: 'contents',
+        display: 'flex',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        justifyContent: 'flex-start',
+        gap: 6,
+        minWidth: 0,
+        flex: '1 1 auto',
       };
 
   const content = (

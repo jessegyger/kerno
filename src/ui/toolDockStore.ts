@@ -111,9 +111,11 @@ export function defaultToolDockSpecForTool(
 
 /**
  * Zone-based morphing rule:
- * - Narrow viewports (< 540px wide) always stay horizontal so they don't crowd the canvas.
- * - Center-top or center-bottom zone (middle 44% horizontally, top/bottom 28% vertically)
- *   morphs to a wide horizontal bar.
+ * - Short landscape screens (vh < 340) stay horizontal so they don't cover the canvas vertically.
+ * - Portrait phones (vw < 540) use the clean, compact vertical card layout (header + X on top right,
+ *   one labeled row per input, OK at the bottom) instead of a jumbled wrapping horizontal strip.
+ * - Center-top or center-bottom zone on wider screens (middle 44% horizontally, top/bottom 28% vertically)
+ *   morphs to a horizontal bar.
  * - Left/right sides and corners morph to a compact vertical rectangular palette.
  */
 export function inferHudLayoutFromCenter(
@@ -122,7 +124,8 @@ export function inferHudLayoutFromCenter(
   vw: number,
   vh: number,
 ): HudLayoutMode {
-  if (vw < 540 || vh < 340) return 'horizontal';
+  if (vh < 340) return 'horizontal';
+  if (vw < 540) return 'vertical';
   const nx = centerX / Math.max(1, vw);
   const ny = centerY / Math.max(1, vh);
   const inCenterBandX = nx >= 0.28 && nx <= 0.72;
@@ -137,7 +140,8 @@ export function inferHudLayoutFromSpec(
   vh: number,
   estimatedSize?: Partial<DockSize>,
 ): HudLayoutMode {
-  if (vw < 540 || vh < 340) return 'horizontal';
+  if (vh < 340) return 'horizontal';
+  if (vw < 540) return 'vertical';
   if (spec.layoutHint) return spec.layoutHint;
   if (spec.anchorX === 'center') return 'horizontal';
   const estW = estimatedSize?.width ?? VERTICAL_DEFAULT_WIDTH;
