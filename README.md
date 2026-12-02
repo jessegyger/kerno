@@ -37,7 +37,7 @@ Kerno was built by a longtime Fusion 360 user who wanted to model parts **just a
 Go from parametric CAD straight to a multi-color print plate without fighting your slicer.
 - **Appearance Selection Sets** — select faces or bodies (for example, raised letters on a 3D-printed nameplate) and save them as a dedicated **Appearance group / selection set**, so you can recolor, swap materials, hover-highlight, or toggle visibility of that set independently of every other color in one click.
 - **Per-Body & Per-Face Materials** — apply colors and realistic procedural materials (3D Printed PLA, PLA Silk, Matte/Satin/Glossy Paint, Brushed Metal, Chrome Mirror, Clear Glass, Wood Grain, Concrete, Woven Fabric) with crease-angle face selection, 20 filament swatches, and custom saved colors.
-- **Dedicated 3D Print Workspace** — arrange bodies across one or more virtual build plates with preset bed sizes, lay-on-face orientation, 90° rotation, move/duplicate/mirror controls, and selectable mesh tessellation quality.
+- **Dedicated 3D Print Workspace** — arrange bodies across one or more virtual build plates with preset bed sizes, lay-on-face orientation, 90° rotation, move/duplicate/mirror controls, selectable mesh tessellation quality, and a one-click **Color in Appearance** shortcut to tweak colors right from the build plate.
 - **Native Multi-Color 3MF & STL Export** — colors and appearance groups map automatically to printable filament slots and export as ready-to-slice multi-color **3MF** files (with Bambu Studio / OrcaSlicer / PrusaSlicer `paint_color` extruder slot encoding) or binary **STL**.
 
 ### 4. Fusion 360 Bridge & My Fusion Library

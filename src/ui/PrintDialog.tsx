@@ -2,7 +2,7 @@
  * 3D Print dialog.
  *
  * A session tool: bodies go on a build plate, each can be laid on a face or
- * turned in 90° steps, the plate and mesh quality are adjustable, and the plate
+ * turned in 90Â° steps, the plate and mesh quality are adjustable, and the plate
  * exports as STL (one body) or 3MF (every body in one file). The preview is its
  * own Three.js scene, so the design viewport is untouched.
  */
@@ -10,18 +10,15 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import * as THREE from 'three';
 import {
-  Box,
   Check,
   ChevronDown,
   ChevronsLeft,
   ChevronsRight,
   ClipboardPaste,
   Copy,
-  CopyCheck,
   CopyPlus,
   Crosshair,
   Download,
-  Eraser,
   Focus,
   Layers,
   LayoutGrid,
@@ -31,10 +28,7 @@ import {
   MirrorRectangular,
   Move3d,
   Orbit,
-  PaintBucket,
-  Paintbrush,
   Palette,
-  Pipette,
   Plus,
   Redo2,
   RotateCcw,
@@ -64,12 +58,12 @@ import {
   findSamePlaneTriangles,
   floodFillTriangles,
   floodFillTrianglesOnPlane,
-  normalizeHexColor,
   pickBrushTriangles,
   syncPaintDisplayColors,
   trianglePlaneSpec,
   type PlaneSpec,
 } from '../print/printPaint';
+import { useAppearanceStore } from './appearanceSession';
 import {
   DEFAULT_PLATE_ID,
   usePrintStore,
@@ -289,36 +283,14 @@ function PrintPreview({
   const mirrorFace = usePrintStore((s) => s.mirrorFace);
   const moveMode = usePrintStore((s) => s.moveMode);
   const paintTool = usePrintStore((s) => s.paintTool);
-  const paintBrushSize = usePrintStore((s) => s.paintBrushSize);
-  const paintBrushMode = usePrintStore((s) => s.paintBrushMode);
-  const paintPlaneMode = usePrintStore((s) => s.paintPlaneMode);
-  const paintEdgeAngle = usePrintStore((s) => s.paintEdgeAngle);
-  const paintFloodExpand = usePrintStore((s) => s.paintFloodExpand);
   const paintColors = usePrintStore((s) => s.paintColors);
-  const activePaintColorId = usePrintStore((s) => s.activePaintColorId);
-  const pendingPaintColor = usePrintStore((s) => s.pendingPaintColor);
   const paintSlots = usePrintStore((s) => s.paintSlots);
   const paintRev = usePrintStore((s) => s.paintRev);
   const loading = usePrintStore((s) => s.loading);
   const selectPlate = usePrintStore((s) => s.selectPlate);
   const renamePlate = usePrintStore((s) => s.renamePlate);
   const removePlate = usePrintStore((s) => s.removePlate);
-  const setPaintTool = usePrintStore((s) => s.setPaintTool);
-  const setPaintBrushSize = usePrintStore((s) => s.setPaintBrushSize);
-  const setPaintBrushMode = usePrintStore((s) => s.setPaintBrushMode);
-  const setPaintPlaneMode = usePrintStore((s) => s.setPaintPlaneMode);
-  const setPaintEdgeAngle = usePrintStore((s) => s.setPaintEdgeAngle);
-  const setPaintFloodExpand = usePrintStore((s) => s.setPaintFloodExpand);
-  const setPendingPaintColor = usePrintStore((s) => s.setPendingPaintColor);
-  const selectSavedPaintColor = usePrintStore((s) => s.selectSavedPaintColor);
-  const addSavedPaintColor = usePrintStore((s) => s.addSavedPaintColor);
-  const updateSavedPaintColor = usePrintStore((s) => s.updateSavedPaintColor);
-  const removeSavedPaintColor = usePrintStore((s) => s.removeSavedPaintColor);
-  const fillPlateBodies = usePrintStore((s) => s.fillPlateBodies);
-  const clearBodyPaint = usePrintStore((s) => s.clearBodyPaint);
   const [readout, setReadout] = useState<string | null>(null);
-  const [eraseSubMode, setEraseSubMode] = useState<'fill' | 'plane' | 'brush' | 'body'>('fill');
-  const [paletteOpen, setPaletteOpen] = useState(false);
   const [plateEdit, setPlateEdit] = useState<{
     plateId: string;
     value: string;
@@ -326,17 +298,8 @@ function PrintPreview({
     x?: number;
     y?: number;
   } | null>(null);
-  const eraseSubModeRef = useRef<'fill' | 'plane' | 'brush' | 'body'>(eraseSubMode);
-  eraseSubModeRef.current = eraseSubMode;
+  const eraseSubModeRef = useRef<'fill' | 'plane' | 'brush' | 'body'>('fill');
   const lastDrawToolRef = useRef<'fill' | 'plane' | 'body' | 'brush'>('fill');
-  if (
-    paintTool === 'fill' ||
-    paintTool === 'plane' ||
-    paintTool === 'body' ||
-    paintTool === 'brush'
-  ) {
-    lastDrawToolRef.current = paintTool;
-  }
   const setReadoutRef = useRef<(text: string | null) => void>(() => {});
   const onOpenMenuRef = useRef(onOpenMenu);
   const onRegisterActionsRef = useRef(onRegisterActions);
@@ -1321,7 +1284,7 @@ function PrintPreview({
           gizmoDrag.startAngle;
         while (delta > Math.PI) delta -= Math.PI * 2;
         while (delta < -Math.PI) delta += Math.PI * 2;
-        // 45° steps are easy to hit; anywhere else still rotates freely.
+        // 45Â° steps are easy to hit; anywhere else still rotates freely.
         const step = Math.PI / 4;
         const snapped = Math.round(delta / step) * step;
         const finalDelta =
@@ -1353,7 +1316,7 @@ function PrintPreview({
         }
         const degrees = (finalDelta * 180) / Math.PI;
         world.gizmo.setRingAngleDeg(gizmoDrag.axis, gizmoDrag.startRingDeg + degrees);
-        showReadout(`${'XYZ'[gizmoDrag.axis]} ${degrees.toFixed(0)}°`);
+        showReadout(`${'XYZ'[gizmoDrag.axis]} ${degrees.toFixed(0)}Â°`);
         return;
       }
       if (freeDrag) {
@@ -1388,7 +1351,7 @@ function PrintPreview({
           freeDrag.startOrigin.z,
         ]);
         showReadout(
-          `X ${dx >= 0 ? '+' : ''}${dx.toFixed(1)} · Y ${dy >= 0 ? '+' : ''}${dy.toFixed(1)} mm`,
+          `X ${dx >= 0 ? '+' : ''}${dx.toFixed(1)} Â· Y ${dy >= 0 ? '+' : ''}${dy.toFixed(1)} mm`,
         );
         return;
       }
@@ -2079,12 +2042,6 @@ function PrintPreview({
     setPlateEdit(null);
   };
 
-  const activeSavedColor = activePaintColorId
-    ? paintColors.find((c) => c.id === activePaintColorId) ?? null
-    : null;
-  const activePaintHex = activeSavedColor?.color ?? pendingPaintColor;
-  const colorPanelExpanded = paletteOpen || paintTool !== null;
-
   return (
     <div
       ref={hostRef}
@@ -2168,7 +2125,7 @@ function PrintPreview({
                   e.stopPropagation();
                   setPlateEdit({ plateId: p.id, value: p.name, source: 'pill' });
                 }}
-                title="Click to switch plate · Double-click to rename"
+                title="Click to switch plate Â· Double-click to rename"
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -2263,7 +2220,7 @@ function PrintPreview({
         </div>
         </div>
 
-        {/* Upper-right Color Painting toolbar & palette (to the left of the right pane) */}
+        {/* Upper-right Appearance shortcut (color parts in CAD Appearance; auto-maps to 3MF filaments) */}
         <div
           style={{
             flex: '0 0 auto',
@@ -2275,640 +2232,35 @@ function PrintPreview({
             maxWidth: '100%',
           }}
         >
-          <div
+          <button
+            type="button"
+            title="Edit part & face colors in Appearance (colors automatically export to multi-color 3MF)"
+            onClick={() => {
+              usePrintStore.getState().close();
+              useAppearanceStore.getState().open();
+            }}
             style={{
               pointerEvents: 'auto',
+              height: 36,
+              padding: '0 12px',
+              borderRadius: 10,
+              border: `1px solid ${cssVar('border')}`,
+              background: cssVar('chrome-inset'),
+              color: cssVar('text'),
+              boxShadow: cssVar('shadow'),
+              fontSize: 12,
+              fontWeight: 600,
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 4,
-              padding: 5,
-              borderRadius: 12,
-              background: cssVar('chrome-inset'),
-              border: `1px solid ${colorPanelExpanded ? cssVar('accent-border-strong') : cssVar('border')}`,
-              boxShadow: cssVar('shadow'),
+              gap: 7,
+              cursor: 'pointer',
             }}
           >
-            <button
-              type="button"
-              title="Toggle Color Painting panel"
-              aria-pressed={colorPanelExpanded}
-              onClick={() => {
-                if (paintTool !== null) {
-                  setPaintTool(null);
-                  setPaletteOpen(false);
-                } else {
-                  setPaletteOpen((v) => !v);
-                }
-              }}
-              style={{
-                height: 34,
-                padding: '0 10px',
-                borderRadius: 8,
-                border: `1px solid ${colorPanelExpanded ? cssVar('accent-border-strong') : 'transparent'}`,
-                background: colorPanelExpanded ? cssVar('accent-soft') : 'transparent',
-                color: colorPanelExpanded ? cssVar('accent') : cssVar('text'),
-                fontSize: 12,
-                fontWeight: 700,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                cursor: 'pointer',
-              }}
-            >
-              <Palette size={16} />
-              <span>Color</span>
-              <span
-                style={{
-                  width: 14,
-                  height: 14,
-                  borderRadius: '50%',
-                  background: activePaintHex,
-                  border: `1px solid ${cssVar('border')}`,
-                }}
-              />
-            </button>
-            <button
-              type="button"
-              title="Flood Fill (click a face to fill within sharp edges)"
-              aria-label="Flood Fill"
-              aria-pressed={paintTool === 'fill'}
-              onClick={() => setPaintTool(paintTool === 'fill' ? null : 'fill')}
-              style={{
-                height: 34,
-                padding: '0 9px',
-                borderRadius: 8,
-                border: `1px solid ${paintTool === 'fill' ? cssVar('accent-border-strong') : 'transparent'}`,
-                background: paintTool === 'fill' ? cssVar('accent-soft') : 'transparent',
-                color: paintTool === 'fill' ? cssVar('accent') : cssVar('text-muted'),
-                fontSize: 11,
-                fontWeight: 600,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                cursor: 'pointer',
-              }}
-            >
-              <PaintBucket size={16} />
-              <span>Fill</span>
-            </button>
-            <button
-              type="button"
-              title="Plane Fill (color faces on the same geometric plane across the part)"
-              aria-label="Plane Fill"
-              aria-pressed={paintTool === 'plane'}
-              onClick={() => setPaintTool(paintTool === 'plane' ? null : 'plane')}
-              style={{
-                height: 34,
-                padding: '0 9px',
-                borderRadius: 8,
-                border: `1px solid ${paintTool === 'plane' ? cssVar('accent-border-strong') : 'transparent'}`,
-                background: paintTool === 'plane' ? cssVar('accent-soft') : 'transparent',
-                color: paintTool === 'plane' ? cssVar('accent') : cssVar('text-muted'),
-                fontSize: 11,
-                fontWeight: 600,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                cursor: 'pointer',
-              }}
-            >
-              <CopyCheck size={16} />
-              <span>Plane</span>
-            </button>
-            <button
-              type="button"
-              title="Fill Body (click any part to color the entire body)"
-              aria-label="Fill Body"
-              aria-pressed={paintTool === 'body'}
-              onClick={() => setPaintTool(paintTool === 'body' ? null : 'body')}
-              style={{
-                height: 34,
-                padding: '0 9px',
-                borderRadius: 8,
-                border: `1px solid ${paintTool === 'body' ? cssVar('accent-border-strong') : 'transparent'}`,
-                background: paintTool === 'body' ? cssVar('accent-soft') : 'transparent',
-                color: paintTool === 'body' ? cssVar('accent') : cssVar('text-muted'),
-                fontSize: 11,
-                fontWeight: 600,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                cursor: 'pointer',
-              }}
-            >
-              <Box size={16} />
-              <span>Body</span>
-            </button>
-            <button
-              type="button"
-              title="Brush Paint (freehand sphere brush)"
-              aria-label="Brush Paint"
-              aria-pressed={paintTool === 'brush'}
-              onClick={() => setPaintTool(paintTool === 'brush' ? null : 'brush')}
-              style={{
-                height: 34,
-                padding: '0 9px',
-                borderRadius: 8,
-                border: `1px solid ${paintTool === 'brush' ? cssVar('accent-border-strong') : 'transparent'}`,
-                background: paintTool === 'brush' ? cssVar('accent-soft') : 'transparent',
-                color: paintTool === 'brush' ? cssVar('accent') : cssVar('text-muted'),
-                fontSize: 11,
-                fontWeight: 600,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                cursor: 'pointer',
-              }}
-            >
-              <Paintbrush size={16} />
-              <span>Brush</span>
-            </button>
-            <button
-              type="button"
-              title="Erase Paint"
-              aria-label="Erase Paint"
-              aria-pressed={paintTool === 'erase'}
-              onClick={() => setPaintTool(paintTool === 'erase' ? null : 'erase')}
-              style={{
-                width: 34,
-                height: 34,
-                borderRadius: 8,
-                border: `1px solid ${paintTool === 'erase' ? cssVar('accent-border-strong') : 'transparent'}`,
-                background: paintTool === 'erase' ? cssVar('accent-soft') : 'transparent',
-                color: paintTool === 'erase' ? cssVar('accent') : cssVar('text-muted'),
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-              }}
-            >
-              <Eraser size={16} />
-            </button>
-            <button
-              type="button"
-              title="Pick color from part"
-              aria-label="Color Eyedropper"
-              aria-pressed={paintTool === 'eyedropper'}
-              onClick={() => setPaintTool(paintTool === 'eyedropper' ? null : 'eyedropper')}
-              style={{
-                width: 34,
-                height: 34,
-                borderRadius: 8,
-                border: `1px solid ${paintTool === 'eyedropper' ? cssVar('accent-border-strong') : 'transparent'}`,
-                background: paintTool === 'eyedropper' ? cssVar('accent-soft') : 'transparent',
-                color: paintTool === 'eyedropper' ? cssVar('accent') : cssVar('text-muted'),
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-              }}
-            >
-              <Pipette size={16} />
-            </button>
-          </div>
-
-          {colorPanelExpanded ? (
-            <div
-              onPointerDown={(e) => e.stopPropagation()}
-              style={{
-                pointerEvents: 'auto',
-                width: 320,
-                padding: 13,
-                borderRadius: 12,
-                background: cssVar('chrome-inset'),
-                border: `1px solid ${cssVar('border')}`,
-                boxShadow: cssVar('shadow'),
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 12,
-                color: cssVar('text'),
-                fontSize: 12,
-              }}
-            >
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.07em', color: cssVar('text-faint'), textTransform: 'uppercase' }}>
-                  Colors
-                </span>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <label
-                    title="Choose a paint color"
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 10,
-                      height: 40,
-                      padding: '0 10px',
-                      borderRadius: 9,
-                      background: cssVar('section-bg'),
-                      border: `1px solid ${cssVar('border')}`,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
-                      <span
-                        style={{
-                          width: 28,
-                          height: 24,
-                          borderRadius: 6,
-                          background: activePaintHex,
-                          border: `1px solid ${cssVar('border')}`,
-                          flex: 'none',
-                        }}
-                      />
-                      <span style={{ fontSize: 12, fontWeight: 600, color: cssVar('text') }}>
-                        Pick Color
-                      </span>
-                    </div>
-                    <span
-                      style={{
-                        fontSize: 11,
-                        fontWeight: 600,
-                        color: cssVar('text-muted'),
-                        fontFamily: 'ui-monospace, monospace',
-                      }}
-                    >
-                      {activePaintHex.toUpperCase()}
-                    </span>
-                    <input
-                      type="color"
-                      aria-label="Pick paint color"
-                      value={activePaintHex}
-                      onChange={(e) => {
-                        setPendingPaintColor(e.target.value);
-                        if (!paintTool) setPaintTool('fill');
-                      }}
-                      style={{
-                        position: 'absolute',
-                        opacity: 0,
-                        width: 1,
-                        height: 1,
-                        pointerEvents: 'none',
-                      }}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    title="Save picked color to Saved Project Colors"
-                    onClick={() => addSavedPaintColor(activePaintHex)}
-                    style={{
-                      ...tinyBtn,
-                      height: 40,
-                      padding: '0 14px',
-                      borderRadius: 9,
-                      fontSize: 12,
-                      fontWeight: 700,
-                      color: cssVar('accent'),
-                      background: cssVar('accent-soft'),
-                      borderColor: cssVar('accent-border-strong'),
-                    }}
-                  >
-                    Save
-                  </button>
-                </div>
-              </div>
-
-              {paintColors.length > 0 ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.07em', color: cssVar('text-faint'), textTransform: 'uppercase' }}>
-                    Saved Project Colors
-                  </span>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, paddingTop: 2 }}>
-                    {paintColors.map((entry) => {
-                      const isCurrent = entry.id === activePaintColorId && paintTool !== 'erase';
-                      return (
-                        <div
-                          key={entry.id}
-                          style={{
-                            position: 'relative',
-                            width: 44,
-                            height: 44,
-                          }}
-                        >
-                          <label
-                            title={`${entry.color.toUpperCase()} · Click to select & edit color`}
-                            aria-label={`Edit saved color ${entry.color}`}
-                            onClick={() => {
-                              selectSavedPaintColor(entry.id);
-                              if (!paintTool) setPaintTool('fill');
-                            }}
-                            style={{
-                              position: 'relative',
-                              display: 'block',
-                              width: '100%',
-                              height: '100%',
-                              borderRadius: 9,
-                              border: isCurrent
-                                ? `3px solid ${cssVar('accent')}`
-                                : `1px solid ${cssVar('border')}`,
-                              background: entry.color,
-                              cursor: 'pointer',
-                              boxShadow: isCurrent ? `0 0 0 1px ${cssVar('chrome-inset')}` : 'none',
-                              overflow: 'hidden',
-                            }}
-                          >
-                            <input
-                              type="color"
-                              aria-label={`Color picker for ${entry.name}`}
-                              value={normalizeHexColor(entry.color)}
-                              onChange={(e) => updateSavedPaintColor(entry.id, e.target.value)}
-                              style={{
-                                position: 'absolute',
-                                inset: 0,
-                                width: '100%',
-                                height: '100%',
-                                opacity: 0,
-                                cursor: 'pointer',
-                              }}
-                            />
-                          </label>
-                          <button
-                            type="button"
-                            title="Delete saved color"
-                            aria-label={`Delete ${entry.name}`}
-                            onClick={(e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              removeSavedPaintColor(entry.id);
-                            }}
-                            style={{
-                              position: 'absolute',
-                              top: -6,
-                              right: -6,
-                              width: 18,
-                              height: 18,
-                              borderRadius: '50%',
-                              border: `1px solid ${cssVar('border')}`,
-                              background: cssVar('chrome-inset'),
-                              color: cssVar('text'),
-                              padding: 0,
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              cursor: 'pointer',
-                              boxShadow: cssVar('shadow'),
-                            }}
-                          >
-                            <X size={10} />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : null}
-
-              {paintTool === 'erase' ? (
-                <div style={{ display: 'flex', gap: 4 }}>
-                  <button
-                    type="button"
-                    onClick={() => setEraseSubMode('fill')}
-                    style={{
-                      ...segStyle(eraseSubMode === 'fill'),
-                      height: 28,
-                      fontSize: 11,
-                    }}
-                  >
-                    Face
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEraseSubMode('plane')}
-                    style={{
-                      ...segStyle(eraseSubMode === 'plane'),
-                      height: 28,
-                      fontSize: 11,
-                    }}
-                  >
-                    Plane
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEraseSubMode('body')}
-                    style={{
-                      ...segStyle(eraseSubMode === 'body'),
-                      height: 28,
-                      fontSize: 11,
-                    }}
-                  >
-                    Body
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEraseSubMode('brush')}
-                    style={{
-                      ...segStyle(eraseSubMode === 'brush'),
-                      height: 28,
-                      fontSize: 11,
-                    }}
-                  >
-                    Brush
-                  </button>
-                </div>
-              ) : null}
-
-              {paintTool === 'plane' || (paintTool === 'erase' && eraseSubMode === 'plane') ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <div style={{ display: 'flex', gap: 4 }}>
-                    <button
-                      type="button"
-                      onClick={() => setPaintPlaneMode('all')}
-                      style={{
-                        ...segStyle(paintPlaneMode === 'all'),
-                        height: 28,
-                        fontSize: 11,
-                      }}
-                    >
-                      All on Plane
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPaintPlaneMode('drag')}
-                      style={{
-                        ...segStyle(paintPlaneMode === 'drag'),
-                        height: 28,
-                        fontSize: 11,
-                      }}
-                    >
-                      Drag on Plane
-                    </button>
-                  </div>
-                  <div style={{ fontSize: 10, color: cssVar('text-faint') }}>
-                    {paintPlaneMode === 'all'
-                      ? 'One click colors every surface lying on that same plane.'
-                      : 'Click to lock onto a plane, then drag across surfaces to color them one by one.'}
-                  </div>
-                </div>
-              ) : null}
-
-              {paintTool === 'fill' || (paintTool === 'erase' && eraseSubMode === 'fill') ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: cssVar('text-muted') }}>
-                      <span>Edge angle</span>
-                      <strong style={{ color: cssVar('text'), fontVariantNumeric: 'tabular-nums' }}>
-                        {Math.round(paintEdgeAngle)}°
-                      </strong>
-                    </div>
-                    <input
-                      type="range"
-                      min={5}
-                      max={85}
-                      step={1}
-                      aria-label="Flood fill edge angle"
-                      value={paintEdgeAngle}
-                      onChange={(e) => setPaintEdgeAngle(Number(e.target.value))}
-                      style={{ width: '100%', accentColor: cssVar('accent'), margin: 0 }}
-                    />
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: cssVar('text-muted') }}>
-                      <span>Adjacent faces</span>
-                      <strong style={{ color: cssVar('text'), fontVariantNumeric: 'tabular-nums' }}>
-                        {paintFloodExpand === 0 ? 'Off' : `+${paintFloodExpand}`}
-                      </strong>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={5}
-                      step={1}
-                      aria-label="Flood fill adjacent faces"
-                      value={paintFloodExpand}
-                      onChange={(e) => setPaintFloodExpand(Number(e.target.value))}
-                      style={{ width: '100%', accentColor: cssVar('accent'), margin: 0 }}
-                    />
-                  </div>
-                </div>
-              ) : null}
-
-              {paintTool === 'body' || (paintTool === 'erase' && eraseSubMode === 'body') ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <div style={{ fontSize: 11, color: cssVar('text-muted') }}>
-                    {paintTool === 'erase'
-                      ? 'Click any part to clear all paint from that body.'
-                      : 'Click any part on any plate to fill the whole body.'}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => fillPlateBodies(paintTool === 'erase')}
-                    style={{
-                      ...segStyle(false),
-                      flex: 'none',
-                      height: 32,
-                      padding: '0 10px',
-                      fontSize: 11,
-                      fontWeight: 600,
-                      color: paintTool === 'erase' ? cssVar('danger') : cssVar('accent'),
-                      borderColor: paintTool === 'erase' ? cssVar('border') : cssVar('accent-border-strong'),
-                      background: paintTool === 'erase' ? cssVar('section-bg') : cssVar('accent-soft'),
-                    }}
-                  >
-                    {paintTool === 'erase'
-                      ? `Erase All Bodies on ${plates.find((p) => p.id === activePlateId)?.name ?? 'Plate'}`
-                      : `Color All Bodies on ${plates.find((p) => p.id === activePlateId)?.name ?? 'Plate'}`}
-                  </button>
-                </div>
-              ) : null}
-
-              {paintTool === 'brush' || (paintTool === 'erase' && eraseSubMode === 'brush') ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <div style={{ display: 'flex', gap: 4 }}>
-                    <button
-                      type="button"
-                      onClick={() => setPaintBrushMode('draw')}
-                      style={{
-                        ...segStyle(paintBrushMode === 'draw'),
-                        height: 28,
-                        fontSize: 11,
-                      }}
-                    >
-                      Draw
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPaintBrushMode('triangles')}
-                      style={{
-                        ...segStyle(paintBrushMode === 'triangles'),
-                        height: 28,
-                        fontSize: 11,
-                      }}
-                    >
-                      Triangles
-                    </button>
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: cssVar('text-muted') }}>
-                      <span>Brush size</span>
-                      <strong style={{ color: cssVar('text'), fontVariantNumeric: 'tabular-nums' }}>
-                        {paintBrushSize.toFixed(1)} mm
-                      </strong>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.5}
-                      max={25}
-                      step={0.5}
-                      aria-label="Brush size in mm"
-                      value={paintBrushSize}
-                      onChange={(e) => setPaintBrushSize(Number(e.target.value))}
-                      style={{ width: '100%', accentColor: cssVar('accent'), margin: 0 }}
-                    />
-                  </div>
-                </div>
-              ) : null}
-
-              {paintTool === 'eyedropper' ? (
-                <div style={{ fontSize: 11, color: cssVar('text-muted') }}>
-                  Click any face to pick its color.
-                </div>
-              ) : null}
-
-              <div style={{ display: 'flex', gap: 6, paddingTop: 2 }}>
-                <button
-                  type="button"
-                  disabled={Object.keys(paintSlots).length === 0}
-                  title="Clear all painting on every part"
-                  onClick={() => clearBodyPaint()}
-                  style={{
-                    ...tinyBtn,
-                    flex: 1,
-                    height: 30,
-                    fontSize: 11,
-                    fontWeight: 600,
-                    color: Object.keys(paintSlots).length > 0 ? cssVar('danger') : cssVar('text-faint'),
-                    opacity: Object.keys(paintSlots).length > 0 ? 1 : 0.45,
-                  }}
-                >
-                  Clear All Painting
-                </button>
-                <button
-                  type="button"
-                  title="Close Paint tools (Esc)"
-                  onClick={() => {
-                    setPaintTool(null);
-                    setPaletteOpen(false);
-                  }}
-                  style={{
-                    ...tinyBtn,
-                    height: 30,
-                    padding: '0 12px',
-                    fontSize: 11,
-                    fontWeight: 600,
-                    color: cssVar('accent'),
-                    borderColor: cssVar('accent-border-strong'),
-                  }}
-                >
-                  Done
-                </button>
-              </div>
-            </div>
-          ) : null}
+            <Palette size={15} style={{ color: cssVar('accent') }} />
+            <span>Color in Appearance</span>
+          </button>
         </div>
       </div>
-
       {/* Inline rename popup directly over the 3D plate badge when double-clicked on the bed */}
       {plateEdit?.source === 'badge' ? (
         <input
@@ -2975,7 +2327,7 @@ function PrintPreview({
             }}
           />
           <span style={{ fontSize: 11, color: cssVar('text'), opacity: 0.9 }}>
-            Preparing meshes…
+            Preparing meshesâ€¦
           </span>
         </div>
       ) : null}
@@ -3534,7 +2886,7 @@ function PrintContextMenu({
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                   <RotateCw size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                  <span>Rotate 90°</span>
+                  <span>Rotate 90Â°</span>
                 </span>
                 <span style={{ display: 'inline-flex', gap: 3 }}>
                   {(['x', 'y', 'z'] as const).map((axis) => (
@@ -4179,10 +3531,10 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
             <div>
               <div style={{ fontSize: 15, fontWeight: 600 }}>3D Print</div>
               <div style={{ fontSize: 11, color: cssVar('text-muted'), marginTop: 2 }}>
-                {plates.length > 1 ? `${activePlate?.name ?? 'Plate'} · ` : ''}
+                {plates.length > 1 ? `${activePlate?.name ?? 'Plate'} Â· ` : ''}
                 {onActivePlate.length} of {bodies.length} {bodies.length === 1 ? 'body' : 'bodies'} on{' '}
                 {plates.length > 1 ? 'this plate' : 'the plate'}
-                {triangles > 0 ? ` · ${triangles.toLocaleString()} triangles` : ''}
+                {triangles > 0 ? ` Â· ${triangles.toLocaleString()} triangles` : ''}
               </div>
             </div>
             <button
@@ -4586,7 +3938,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                           ) : (
                             <span>Off plate</span>
                           )}
-                          {body.visible === false ? <span>· hidden</span> : null}
+                          {body.visible === false ? <span>Â· hidden</span> : null}
                         </span>
                       </div>
                     </div>
@@ -4665,7 +4017,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
               maxHeight: narrow ? '42vh' : undefined,
             }}
           >
-            <Section title={plates.length > 1 ? `Build plate · ${activePlate?.name ?? ''}` : 'Build plate'}>
+            <Section title={plates.length > 1 ? `Build plate Â· ${activePlate?.name ?? ''}` : 'Build plate'}>
               <select
                 aria-label="Plate preset"
                 value={presetId ?? 'custom'}
@@ -4793,9 +4145,9 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                           fontFamily: 'ui-monospace, monospace',
                         }}
                       >
-                        {selected.width.toFixed(1)} × {selected.depth.toFixed(1)} mm
+                        {selected.width.toFixed(1)} Ã— {selected.depth.toFixed(1)} mm
                         {selected.triangles
-                          ? ` · ${selected.triangles.toLocaleString()} tris`
+                          ? ` Â· ${selected.triangles.toLocaleString()} tris`
                           : ''}
                       </div>
                       {!selected.selected ? (
@@ -4824,7 +4176,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                           <ValueField
                             label="X"
                             value={rotation[0]}
-                            suffix="°"
+                            suffix="Â°"
                             disabled={!selected.selected}
                             onChange={(rx) =>
                               setBodyEuler(selected.bodyId, rx, rotation[1], rotation[2])
@@ -4833,7 +4185,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                           <ValueField
                             label="Y"
                             value={rotation[1]}
-                            suffix="°"
+                            suffix="Â°"
                             disabled={!selected.selected}
                             onChange={(ry) =>
                               setBodyEuler(selected.bodyId, rotation[0], ry, rotation[2])
@@ -4842,7 +4194,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                           <ValueField
                             label="Z"
                             value={rotation[2]}
-                            suffix="°"
+                            suffix="Â°"
                             disabled={!selected.selected}
                             onChange={(rz) =>
                               setBodyEuler(selected.bodyId, rotation[0], rotation[1], rz)
@@ -4880,7 +4232,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
               </div>
               <div style={{ fontSize: 10, color: cssVar('text-faint') }}>
                 {PRINT_QUALITIES[quality].detail}
-                {loading ? ' · building…' : ''}
+                {loading ? ' Â· buildingâ€¦' : ''}
               </div>
             </Section>
 
@@ -4939,11 +4291,11 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
             ) : note ? (
               <span style={{ color: cssVar('danger') }}>{note}</span>
             ) : loading ? (
-              <span style={{ color: cssVar('text-muted') }}>Building plate meshes…</span>
+              <span style={{ color: cssVar('text-muted') }}>Building plate meshesâ€¦</span>
             ) : (
               <span style={{ color: cssVar('text-muted') }}>
-                Left-drag empty space orbits · drag a part to move it · right-click part for options ·
-                Ctrl+C / Ctrl+V copy &amp; paste · Ctrl+Z undo · Esc cancels · rings snap at 45° / 90°.
+                Left-drag empty space orbits Â· drag a part to move it Â· right-click part for options Â·
+                Ctrl+C / Ctrl+V copy &amp; paste Â· Ctrl+Z undo Â· Esc cancels Â· rings snap at 45Â° / 90Â°.
               </span>
             )}
           </div>
@@ -4971,8 +4323,8 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
               >
                 <Download size={14} />
                 {isExportAll
-                  ? 'Export All Plates · 3MF'
-                  : `Export ${exportTargetPlate?.name ? `${exportTargetPlate.name} · ` : ''}${format === '3mf' ? '3MF' : 'STL'}`}
+                  ? 'Export All Plates Â· 3MF'
+                  : `Export ${exportTargetPlate?.name ? `${exportTargetPlate.name} Â· ` : ''}${format === '3mf' ? '3MF' : 'STL'}`}
               </button>
               <button
                 type="button"
