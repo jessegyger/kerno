@@ -2758,6 +2758,7 @@ export class SMLibKernelAdapter {
     ): SmlibPart | null => {
       if (targetFaces.length === 0) return null;
       const cutPlanes: ReturnType<typeof makePlane>[] = [];
+      let sumHC = 0;
       for (const f of targetFaces) {
         if (!f.isPlanar) return null;
         const c = f.center();
@@ -2787,6 +2788,7 @@ export class SMLibKernelAdapter {
         const hC = (c.x - origin[0]) * axis[0] + (c.y - origin[1]) * axis[1] + (c.z - origin[2]) * axis[2];
         // Only valid as a half-space cut when tilting inward on the face's side of the neutral plane.
         if (hC * deltaRad <= 1e-6) return null;
+        sumHC += hC;
         const s = hC * Math.tan(curRad);
         const hingeOrigin: [number, number, number] = [
           c.x - hC * axis[0] + s * ux,
@@ -2804,9 +2806,44 @@ export class SMLibKernelAdapter {
       }
       if (cutPlanes.length === 0) return targetPart;
       try {
-        let cur = targetPart;
-        for (const cp of cutPlanes) {
-          cur = cur.split(cp, 'below');
+        // Check whether targetPart extends past the neutral plane on the opposite side of the drafted faces
+        // (e.g. a bottom step/flange below the pull plane when drafting an upper wall).
+        const bb = targetPart.bbox();
+        let partMinH = Infinity;
+        let partMaxH = -Infinity;
+        for (const x of [bb.min.x, bb.max.x]) {
+          for (const y of [bb.min.y, bb.max.y]) {
+            for (const z of [bb.min.z, bb.max.z]) {
+              const h = (x - origin[0]) * axis[0] + (y - origin[1]) * axis[1] + (z - origin[2]) * axis[2];
+              if (h < partMinH) partMinH = h;
+              if (h > partMaxH) partMaxH = h;
+            }
+          }
+        }
+        const activeOnPos = sumHC >= 0;
+        const hasOppositeSolid = activeOnPos ? partMinH < -1e-2 : partMaxH > 1e-2;
+        let cur: SmlibPart;
+        if (hasOppositeSolid) {
+          const neutralPlane = makePlane(origin, axis);
+          const pair = targetPart.split(neutralPlane, 'both');
+          if (Array.isArray(pair) && pair.length === 2 && pair[0] && pair[1]) {
+            let activeHalf = activeOnPos ? pair[0] : pair[1];
+            const untouchedHalf = activeOnPos ? pair[1] : pair[0];
+            for (const cp of cutPlanes) {
+              activeHalf = activeHalf.split(cp, 'below');
+            }
+            cur = activeHalf.fuse(untouchedHalf);
+          } else {
+            cur = targetPart;
+            for (const cp of cutPlanes) {
+              cur = cur.split(cp, 'below');
+            }
+          }
+        } else {
+          cur = targetPart;
+          for (const cp of cutPlanes) {
+            cur = cur.split(cp, 'below');
+          }
         }
         if (cur.volume > 1e-4 && cur.volume < targetPart.volume - 1e-4) {
           return cur;

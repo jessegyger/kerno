@@ -566,7 +566,87 @@ describe('Solid Draft tool (Fixed Plane + Parting Line)', () => {
     expect(draftRegen.solids).toHaveLength(1);
     expect(draftRegen.solids[0]!.volume).toBeGreaterThan(1000);
   });
+
+  it('preserves protruding lower step/flange when drafting an upper step wall inward (matches Fusion 360)', async () => {
+    const { buildDraftPreviewMesh } = await import('../viewport/draftPreviewMesh');
+    // Bottom flange z=[0,10], y=[-30,30], x=[-20,20]; upper web z=[10,40], y=[-12,12], x=[-20,20]
+    useDocumentStore.getState().dispatch({
+      type: 'sketch.create',
+      version: 1,
+      params: {
+        id: 'sk_flange2',
+        plane: 'xy',
+        outline: [[[-20, -30], [20, -30], [20, 30], [-20, 30]]],
+      },
+    });
+    useDocumentStore.getState().dispatch({
+      type: 'solid.extrude',
+      version: 1,
+      params: {
+        id: 'ext_flange2',
+        profiles: [{ sketch: 'sk_flange2' }],
+        distance: '10 mm',
+        span: 'one',
+        operation: 'new',
+      },
+    });
+    useDocumentStore.getState().dispatch({
+      type: 'sketch.create',
+      version: 1,
+      params: {
+        id: 'sk_web2',
+        plane: 'xy',
+        outline: [[[-20, -12], [20, -12], [20, 12], [-20, 12]]],
+      },
+    });
+    useDocumentStore.getState().dispatch({
+      type: 'solid.extrude',
+      version: 1,
+      params: {
+        id: 'ext_web2',
+        profiles: [{ sketch: 'sk_web2' }],
+        distance: '40 mm',
+        span: 'one',
+        operation: 'join',
+      },
+    });
+
+    const regen0 = regenerateDocument(useDocumentStore.getState().document, adapter);
+    const tBeam = regen0.solids[0]!;
+    // Pick the upper web +Y face (normal ~ [0, 1, 0], centroid y ~ 12, z ~ 25)
+    const upperWall = tBeam.faces.find((f) => {
+      const fr = f.signature?.frame;
+      return fr && fr.length >= 6 && fr[4] > 0.95 && fr[2] > 15;
+    });
+    expect(upperWall).toBeTruthy();
+
+    const preview = buildDraftPreviewMesh(tBeam, {
+      faceNames: [upperWall!.faceName],
+      neutralOrigin: [0, 20, 10],
+      pullDirection: [0, 0, 1],
+      angleDeg: 35,
+      angle2Deg: 35,
+      direction: 'oneSide',
+      angleMode: 'relative',
+      tangentChain: false,
+    });
+    expect(preview).not.toBeNull();
+    const pos = preview!.geometry.getAttribute('position');
+    let maxFlangeY = -Infinity;
+    let maxTopWebY = -Infinity;
+    for (let i = 0; i < pos.count; i += 1) {
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      if (z < 9.5 && y > maxFlangeY) maxFlangeY = y;
+      if (z > 39 && y > maxTopWebY) maxTopWebY = y;
+    }
+    // Lower step/flange at y=30 must NOT be chopped off!
+    expect(maxFlangeY).toBeGreaterThan(29.8);
+    // Upper web at z=40 must tilt back cleanly (12 - 30*tan(35°) ~= -9.0)
+    expect(maxTopWebY).toBeLessThan(12 - 30 * Math.tan((35 * Math.PI) / 180) + 0.5);
+  });
 });
+
 
 
 

@@ -746,15 +746,50 @@ export function buildDraftPreviewMesh(
       const avgH = (globalMinH + globalMaxH) * 0.5;
       const isInward = avgH * deg1 > 1e-4;
       if (isInward) {
-        let cur = { tris: baseTris, edges: baseEdges };
-        for (const desc of planarDescriptors) {
-          const tilted = computeTiltedDraftPlane(desc.pt, desc.normal, origin, d, deg1, spec.angleMode);
-          if (tilted) {
-            cur = clipMeshByHalfSpace(cur.tris, cur.edges, tilted.origin, tilted.normal, true);
+        // Check if the solid itself extends to the opposite side of the neutral plane
+        // (e.g. a bottom step/flange below the pull plane when drafting a wall above the step).
+        let solidMinH = Infinity;
+        let solidMaxH = -Infinity;
+        for (const tri of baseTris) {
+          for (const v of [tri.v0, tri.v1, tri.v2]) {
+            const h = (v[0] - origin[0]) * d[0] + (v[1] - origin[1]) * d[1] + (v[2] - origin[2]) * d[2];
+            if (h < solidMinH) solidMinH = h;
+            if (h > solidMaxH) solidMaxH = h;
           }
         }
-        finalTris = cur.tris;
-        finalEdges = cur.edges;
+        const activeOnPos = avgH >= 0;
+        const hasOppositeSolid = activeOnPos ? solidMinH < -1e-2 : solidMaxH > 1e-2;
+        if (hasOppositeSolid) {
+          let posHalf = clipMeshByHalfSpace(baseTris, baseEdges, origin, negD, true);
+          let negHalf = clipMeshByHalfSpace(baseTris, baseEdges, origin, d, true);
+          if (activeOnPos) {
+            for (const desc of planarDescriptors) {
+              const tilted = computeTiltedDraftPlane(desc.pt, desc.normal, origin, d, deg1, spec.angleMode);
+              if (tilted) {
+                posHalf = clipMeshByHalfSpace(posHalf.tris, posHalf.edges, tilted.origin, tilted.normal, true);
+              }
+            }
+          } else {
+            for (const desc of planarDescriptors) {
+              const tilted = computeTiltedDraftPlane(desc.pt, desc.normal, origin, d, deg1, spec.angleMode);
+              if (tilted) {
+                negHalf = clipMeshByHalfSpace(negHalf.tris, negHalf.edges, tilted.origin, tilted.normal, true);
+              }
+            }
+          }
+          finalTris = [...posHalf.tris, ...negHalf.tris];
+          finalEdges = [...posHalf.edges, ...negHalf.edges];
+        } else {
+          let cur = { tris: baseTris, edges: baseEdges };
+          for (const desc of planarDescriptors) {
+            const tilted = computeTiltedDraftPlane(desc.pt, desc.normal, origin, d, deg1, spec.angleMode);
+            if (tilted) {
+              cur = clipMeshByHalfSpace(cur.tris, cur.edges, tilted.origin, tilted.normal, true);
+            }
+          }
+          finalTris = cur.tris;
+          finalEdges = cur.edges;
+        }
       } else {
         const res = displaceHalfOutward({ tris: baseTris, edges: baseEdges }, d, deg1);
         finalTris = res.tris;
