@@ -2501,29 +2501,46 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
     },
 
     openLibraryFolder: async () => {
-      try {
-        set({ errorMessage: null });
-        if (get().connected) {
-          const res = await bridgeLibraryOpenFolder(get().bridgeUrl);
-          const dir = res.libraryDir || get().library.libraryDir;
-          set({
-            statusMessage: dir ? `Opened local library folder: ${dir}` : 'Opened local library folder.',
-          });
-          return;
-        }
-        const isWindows =
-          typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent || '');
-        const defaultDir = isWindows ? '%LOCALAPPDATA%\\gcad-fusion-library' : '~/gcad-fusion-library';
-        const knownDir = get().library.libraryDir || defaultDir;
-        let copied = false;
+      const isWindows =
+        typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent || '');
+      const defaultDir = isWindows ? '%LOCALAPPDATA%\\gcad-fusion-library' : '~/gcad-fusion-library';
+      const knownDir = get().library.libraryDir || defaultDir;
+      const copyPath = async (): Promise<boolean> => {
         try {
           if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
             await navigator.clipboard.writeText(knownDir);
-            copied = true;
+            return true;
           }
         } catch {
           // Clipboard may be unavailable without user gesture / insecure context.
         }
+        return false;
+      };
+      try {
+        set({ errorMessage: null });
+        if (get().connected) {
+          try {
+            const res = await bridgeLibraryOpenFolder(get().bridgeUrl);
+            const dir = res.libraryDir || knownDir;
+            set({
+              statusMessage: dir ? `Opened local library folder: ${dir}` : 'Opened local library folder.',
+            });
+            return;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (/Unknown path|404/i.test(msg)) {
+              const copied = await copyPath();
+              set({
+                statusMessage: copied
+                  ? `Copied your local designs folder (${knownDir}) — paste into File Explorer / Finder. Update FusionGcadBridge.py (Settings → Fusion bridge) and restart the add-in to open it in one click.`
+                  : `Your local designs folder is ${knownDir}. Update FusionGcadBridge.py (Settings → Fusion bridge) and restart the add-in to open it in one click.`,
+              });
+              return;
+            }
+            throw err;
+          }
+        }
+        const copied = await copyPath();
         set({
           statusMessage: copied
             ? `Copied folder path (${knownDir}) — paste into File Explorer / Finder, or connect Fusion Bridge to open it automatically.`
