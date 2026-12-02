@@ -303,6 +303,7 @@ function insertPartIntoWorkspace(filename: string, dataBase64: string, nameHint?
       ...(nameHint ? { name: `Import ${nameHint}` } : {}),
     },
   });
+  void import('./designStore').then(({ useDesignStore }) => useDesignStore.getState().forceSave());
 }
 
 async function insertGcadPartIntoWorkspace(jsonText: string, filename: string, nameHint: string): Promise<void> {

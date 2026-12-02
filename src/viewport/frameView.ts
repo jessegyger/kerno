@@ -2,6 +2,7 @@
  * When a solid import opens or replaces the document, fit the camera to it.
  * The B-rep stays where the file put it. The orbit target moves to the part.
  */
+import * as THREE from 'three';
 import type { TessellatedSolid } from '../kernel/adapter';
 import { bodyOwnsSolid } from '../ui/bodyHighlight';
 
@@ -119,4 +120,54 @@ export function boundsOfImportFrame(
   bodies?: Record<string, { visible?: boolean } | undefined>,
 ): ViewBounds | null {
   return boundsOfSolids(solidsForImportFrame(bodyIds, solids, bodies));
+}
+
+/**
+ * Returns true only when `bounds` is comfortably framed in the current camera view:
+ * all 8 corners lie inside the viewport, the part is neither tiny (way zoomed out)
+ * nor overflowing (way zoomed in), and its projected center is not pushed off to the side.
+ */
+export function isBoundsWellFramed(camera: THREE.Camera, bounds: ViewBounds): boolean {
+  camera.updateMatrixWorld(true);
+  const [x0, y0, z0] = bounds.min;
+  const [x1, y1, z1] = bounds.max;
+  if (![x0, y0, z0, x1, y1, z1].every((v) => Number.isFinite(v))) return false;
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  const pt = new THREE.Vector3();
+
+  for (const x of [x0, x1]) {
+    for (const y of [y0, y1]) {
+      for (const z of [z0, z1]) {
+        pt.set(x, y, z).project(camera);
+        if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y) || !Number.isFinite(pt.z)) {
+          return false;
+        }
+        if (pt.z < -1 || pt.z > 1) return false;
+        if (pt.x < minX) minX = pt.x;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.y > maxY) maxY = pt.y;
+      }
+    }
+  }
+
+  // Must not be clipped off any edge of the screen.
+  if (minX < -1.02 || maxX > 1.02 || minY < -1.02 || maxY > 1.02) return false;
+
+  const spanX = maxX - minX;
+  const spanY = maxY - minY;
+  // Must not be way zoomed out (tiny dot) or way zoomed in (filling/overflowing everything).
+  if (Math.max(spanX, spanY) < 0.28) return false;
+  if (spanX > 1.95 || spanY > 1.95) return false;
+
+  // Must not be pushed way off to the side.
+  const centerX = (minX + maxX) * 0.5;
+  const centerY = (minY + maxY) * 0.5;
+  if (Math.abs(centerX) > 0.55 || Math.abs(centerY) > 0.55) return false;
+
+  return true;
 }

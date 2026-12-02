@@ -237,9 +237,13 @@ export const useDesignStore = create<DesignState>((set, get) => ({
       statusMessage: loadError,
     });
 
-    useDocumentStore.getState().reset(doc, restoredHistory);
     const picture = await loadDisplayPicture(doc);
-    if (picture) useKernelStore.getState().showDisplayPicture(picture.solids, picture.hash);
+    useDocumentStore.getState().reset(doc, restoredHistory);
+    if (picture) {
+      useKernelStore.getState().showDisplayPicture(picture.solids, picture.hash);
+    } else {
+      useKernelStore.getState().clearForDocumentSwitch();
+    }
     setDocumentPersister((changed, opts) => queueWrite(changed, opts));
     window.addEventListener('gcad:model-ready', () => {
       const state = useDesignStore.getState();
@@ -639,7 +643,9 @@ export const useDesignStore = create<DesignState>((set, get) => ({
       const index: LibraryIndex = { ...withDesign(get().index, summaryOf(doc, false, true)), activeId: doc.id, openTabIds };
       pending = null;
       pendingHistoryOnly = null;
-      set({ index, activeId: doc.id, openTabIds, status: 'clean', statusMessage: null });
+      pendingThumbnailId = doc.id;
+      set({ index, activeId: doc.id, openTabIds, status: 'saved', statusMessage: null });
+      scheduleClean();
       await persistIndex(index);
       await writeDesignJson(doc.id, serializeGcad(doc)).catch((error) => reportError(error));
       useKernelStore.getState().clearForDocumentSwitch();

@@ -790,6 +790,7 @@ export class CadCameraController {
       camera.updateProjectionMatrix();
     }
     camera.updateMatrixWorld(true);
+    notifyCameraFrame();
     return true;
   }
 

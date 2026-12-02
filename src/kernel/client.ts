@@ -114,7 +114,15 @@ let inFlightRegenActive = false;
 let inFlightRegenDocId: string | null = null;
 let inFlightRegenFeatureCount = 0;
 let inFlightRegenStartedAt = 0;
+let docSwitchWatchdog: ReturnType<typeof setTimeout> | null = null;
 let pendingResolvedSyncRecipeKey: string | null = null;
+
+function clearDocSwitchWatchdog(): void {
+  if (docSwitchWatchdog !== null) {
+    clearTimeout(docSwitchWatchdog);
+    docSwitchWatchdog = null;
+  }
+}
 
 export function consumeResolvedSyncRecipe(recipeKey: string): boolean {
   if (pendingResolvedSyncRecipeKey !== null && pendingResolvedSyncRecipeKey === recipeKey) {
@@ -127,6 +135,7 @@ const regenDocsByGen = new Map<number, DocumentModel>();
 const regenPreviewGenAtDispatch = new Map<number, number>();
 
 function terminateActiveWorker(): void {
+  clearDocSwitchWatchdog();
   currentGeneration++;
   inFlightRegenActive = false;
   regenDocsByGen.clear();
@@ -340,6 +349,10 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
   },
 
   showDisplayPicture: (solids: TessellatedSolid[], recipeHash: string) => {
+    const current = get();
+    if (current.status === 'ready' && !current.hydratedFromCache && current.displayRecipeHash === recipeHash) {
+      return;
+    }
     set({
       solids,
       features: [],
@@ -444,6 +457,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       }
       if (data.type === 'REGEN_PROGRESS') {
         if (!data.preview && data.generation === currentGeneration) {
+          clearDocSwitchWatchdog();
           set({ progress: data.progress, progressDetail: data.detail ?? null });
         }
         return;
@@ -551,6 +565,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
           // Discard stale generation
           return;
         }
+        clearDocSwitchWatchdog();
         inFlightRegenActive = false;
 
         hasLoadedOnce = true;
@@ -731,18 +746,25 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
         displayRecipeHash: null,
       });
     }
-    // If the single WASM worker has been busy > 1.2s on another document OR the user just deleted/undid
+    // If the single WASM worker is busy on another document OR the user just deleted/undid
     // features to rescue a slow/bricked import, terminate the wedged worker so the new rebuild runs immediately.
+    clearDocSwitchWatchdog();
+    const switchingBehindInFlight = Boolean(
+      workerInstance && inFlightRegenActive && inFlightRegenDocId !== doc.id,
+    );
+    const inFlightElapsed = Date.now() - inFlightRegenStartedAt;
     if (
       workerInstance &&
       inFlightRegenActive &&
-      Date.now() - inFlightRegenStartedAt > 1200 &&
-      (inFlightRegenDocId !== doc.id ||
-        doc.features.length < inFlightRegenFeatureCount ||
-        doc.rollbackIndex !== null)
+      ((switchingBehindInFlight && inFlightElapsed > 350) ||
+        (inFlightElapsed > 1200 &&
+          (doc.features.length < inFlightRegenFeatureCount || doc.rollbackIndex !== null)))
     ) {
       terminateActiveWorker();
     }
+    const deferredDocSwitch = Boolean(
+      workerInstance && inFlightRegenActive && inFlightRegenDocId !== doc.id,
+    );
     if (!workerInstance) {
       get().initWorker();
     }
@@ -764,6 +786,18 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     inFlightRegenDocId = doc.id;
     inFlightRegenFeatureCount = doc.features.length;
     inFlightRegenStartedAt = Date.now();
+
+    if (deferredDocSwitch) {
+      // If the previous document's rebuild is still occupying the worker after 800ms
+      // with zero progress on the new document, terminate and restart cleanly.
+      docSwitchWatchdog = setTimeout(() => {
+        docSwitchWatchdog = null;
+        if (inFlightRegenActive && currentGeneration === gen) {
+          terminateActiveWorker();
+          get().regenerate(doc);
+        }
+      }, 800);
+    }
 
     set({
       status: hasLoadedOnce ? 'regenerating' : 'loading_model',

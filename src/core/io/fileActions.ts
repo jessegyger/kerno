@@ -173,4 +173,5 @@ export async function newDesignFromBody(bodyId: string, bodyName: string): Promi
     },
     meta: { source: 'ui', label: `Import ${label}` },
   });
+  await useDesignStore.getState().forceSave();
 }

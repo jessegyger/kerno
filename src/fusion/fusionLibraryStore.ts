@@ -2313,6 +2313,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
             .getState()
             .showDisplayPicture([...prevSolids, ...instantPreviewSolids], nextHash);
         }
+        void useDesignStore.getState().forceSave();
       } catch (err) {
         set({ errorMessage: err instanceof Error ? err.message : String(err) });
       }
@@ -2342,6 +2343,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
           const nextHash = computeDocumentRecipeHash(nextDoc);
           useKernelStore.getState().showDisplayPicture(instantPreviewSolids, nextHash);
         }
+        void useDesignStore.getState().forceSave();
       } catch (err) {
         set({ errorMessage: err instanceof Error ? err.message : String(err) });
       }
@@ -2379,6 +2381,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
             name: bodyName || bodyStem,
           },
         });
+        void useDesignStore.getState().forceSave();
       } catch (err) {
         set({ errorMessage: err instanceof Error ? err.message : String(err) });
       }

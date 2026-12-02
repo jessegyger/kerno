@@ -131,6 +131,8 @@ export type DocumentStoreAction = 'dispatch' | 'undo' | 'redo' | 'reset';
 export interface DocumentState {
   document: DocumentModel;
   lastAction: DocumentStoreAction;
+  /** Incremented on every `reset()` so document opens/reloads always trigger a fresh kernel regen and view fit check. */
+  resetNonce: number;
   canUndo: boolean;
   canRedo: boolean;
   undoStack: UndoRedoStep[];
@@ -169,6 +171,7 @@ export interface DocumentState {
 export const useDocumentStore = create<DocumentState>((set, get) => ({
   document: createNewDocument('Kerno Part'),
   lastAction: 'reset',
+  resetNonce: 0,
   canUndo: false,
   canRedo: false,
   undoStack: [],
@@ -469,13 +472,14 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     const nextDoc = doc || createNewDocument('Kerno Part');
     const undoStack = history?.undoStack ? [...history.undoStack] : [];
     const redoStack = history?.redoStack ? [...history.redoStack] : [];
-    set({
+    set((state) => ({
       document: nextDoc,
       lastAction: 'reset',
+      resetNonce: state.resetNonce + 1,
       undoStack,
       redoStack,
       canUndo: undoStack.length > 0,
       canRedo: redoStack.length > 0,
-    });
+    }));
   },
 }));

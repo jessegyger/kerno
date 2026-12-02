@@ -118,7 +118,7 @@ registerFeatureEvaluator('solid.box', (adapter, doc, feature, bodies, ctx) => {
     const w = lengthMm((feature.params.width as ExpressionInput | undefined) ?? '40mm', ctx);
     const h = lengthMm((feature.params.height as ExpressionInput | undefined) ?? '40mm', ctx);
     const d = lengthMm((feature.params.depth as ExpressionInput | undefined) ?? '40mm', ctx);
-    const built = adapter.createBox(feature.id, w, h, d);
+    const built = adapter.createBox(feature.id, w, d, h);
     const next = bodies.filter((b) => b.bodyId !== 'body_main');
     next.push({ bodyId: 'body_main', shape: built.shape, nameTable: built.nameTable });
     return { kind: 'solid', bodies: next, touched: ['body_main'] };

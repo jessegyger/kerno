@@ -6,7 +6,7 @@ import { SMLibKernelAdapter } from '../kernel/adapter';
 import { regenerateDocument } from '../kernel/regen';
 import '../solid/import';
 import { CadCameraController, HOME_VIEW_DIRECTION, HOME_VIEW_DISTANCE, HOME_VIEW_UP } from './camera';
-import { boundsOfImportFrame, boundsOfSolids, nextImportFrame, solidsForImportFrame, type ImportFitDocument } from './frameView';
+import { boundsOfImportFrame, boundsOfSolids, isBoundsWellFramed, nextImportFrame, solidsForImportFrame, type ImportFitDocument } from './frameView';
 
 function fakeElement(): HTMLElement {
   return {
@@ -174,6 +174,32 @@ describe('imported solid far from the origin', () => {
 
     controller.orbit(30, -18);
     expect(controller.target.distanceTo(center)).toBeLessThan(1e-3);
+    controller.dispose();
+  });
+});
+
+describe('isBoundsWellFramed', () => {
+  const partBounds = { min: [-20, -15, 0] as [number, number, number], max: [20, 15, 30] as [number, number, number] };
+
+  it('returns true right after frameToBounds and false when zoomed way out, zoomed way in, or off to the side', () => {
+    const { camera, controller } = homeCamera();
+    expect(controller.frameToBounds(partBounds, 1.18)).toBe(true);
+    expect(isBoundsWellFramed(camera, partBounds)).toBe(true);
+
+    // Way zoomed out (tiny dot in viewport)
+    camera.zoom = 0.05;
+    camera.updateProjectionMatrix();
+    expect(isBoundsWellFramed(camera, partBounds)).toBe(false);
+
+    // Way zoomed in (overflows viewport)
+    camera.zoom = 12;
+    camera.updateProjectionMatrix();
+    expect(isBoundsWellFramed(camera, partBounds)).toBe(false);
+
+    // Off to the side
+    expect(controller.frameToBounds(partBounds, 1.18)).toBe(true);
+    const farSide = { min: [250, -15, 0] as [number, number, number], max: [290, 15, 30] as [number, number, number] };
+    expect(isBoundsWellFramed(camera, farSide)).toBe(false);
     controller.dispose();
   });
 });

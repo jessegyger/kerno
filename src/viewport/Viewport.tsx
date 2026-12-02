@@ -18,7 +18,7 @@ import {
   stepFinger,
   type FingerGesture,
 } from './fingerGesture';
-import { boundsOfImportFrame, boundsOfSolids, nextImportFrame, type ImportFitWatch } from './frameView';
+import { boundsOfImportFrame, boundsOfSolids, isBoundsWellFramed, nextImportFrame, type ImportFitWatch } from './frameView';
 import { ViewCubeHUD } from './ViewCubeHUD';
 import { drawnModelEdge, type RefinedRegionPatch } from '../kernel/adapter';
 import { expandCutPocketInSolids } from './clearanceMesh';
@@ -1188,6 +1188,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const arcCenterGlyphRef = useRef<SnapGlyph | null>(null);
   const nodesRef = useRef<EndpointNodes | null>(null);
   const document = useDocumentStore((s) => s.document);
+  const resetNonce = useDocumentStore((s) => s.resetNonce);
   const bodiesRef = useRef(document.bodies);
   bodiesRef.current = document.bodies;
   const editSketchIds = useExtrudeStore((s) => s.editSketchIds);
@@ -2009,7 +2010,15 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     applyProjectionRef.current = setProjectionNow;
 
     const persistCameraNow = () => {
-      saveCameraFor(useDocumentStore.getState().document.id, {
+      const liveDoc = useDocumentStore.getState().document;
+      const hasSolidFeatures = liveDoc.features.some(
+        (f) => Boolean(f) && !f.suppressed && f.type !== 'sketch',
+      );
+      if (hasSolidFeatures && useKernelStore.getState().solids.length === 0) {
+        // Never overwrite a design's saved camera with the temporary empty/default camera while solids are still loading.
+        return;
+      }
+      saveCameraFor(liveDoc.id, {
         pos: [camera.position.x, camera.position.y, camera.position.z],
         quat: [camera.quaternion.x, camera.quaternion.y, camera.quaternion.z, camera.quaternion.w],
         target: [controller.target.x, controller.target.y, controller.target.z],
@@ -3634,9 +3643,16 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     const resetHomeView = () => {
       const bounds =
         displaySolidsRef.current.length > 0 ? boundsOfSolids(displaySolidsRef.current) : null;
-      resetOriginView();
       if (bounds) {
-        cameraController.frameToBounds(bounds);
+        const cam = cameraController.camera;
+        cam.up.copy(HOME_VIEW_UP);
+        cameraController.target.set(0, 0, 0);
+        cam.position.copy(HOME_VIEW_DIRECTION).multiplyScalar(HOME_VIEW_DISTANCE);
+        cam.lookAt(0, 0, 0);
+        cameraController.frameToBounds(bounds, 1.18);
+        markSceneDirtyRef.current();
+      } else {
+        resetOriginView();
       }
     };
     const showPicker = () => {
@@ -3867,39 +3883,37 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       return;
     }
     setImportFit(null);
-    cameraController.frameToBounds(bounds);
-  }, [importFit, cameraController, kernelGeneration, kernelStatus, kernelHydratedFromCache, solids, document.id, document.bodies]);
+    lastAutoFramedDocIdRef.current = `${document.id}:${resetNonce}`;
+    cameraController.frameToBounds(bounds, 1.18);
+    markSceneDirtyRef.current();
+  }, [importFit, cameraController, kernelGeneration, kernelStatus, kernelHydratedFromCache, solids, document.id, document.bodies, resetNonce]);
 
   // Safety guarantee when opening any design: if no saved camera exists or the saved camera
-  // misses the model completely (e.g. an imported part off-origin or empty [0,0,0] snapshot),
-  // automatically center the view on the rendered solids.
+  // does not comfortably frame the loaded part (way zoomed in, way zoomed out, or off to the side),
+  // automatically fit and center the view on the rendered solids.
   useLayoutEffect(() => {
-    if (!cameraController || lastAutoFramedDocIdRef.current === document.id) return;
+    const frameKey = `${document.id}:${resetNonce}`;
+    if (!cameraController || lastAutoFramedDocIdRef.current === frameKey) return;
     if (solids.length === 0) return;
     if (kernelStatus !== 'ready' && !kernelHydratedFromCache) return;
-    lastAutoFramedDocIdRef.current = document.id;
-    const bounds = boundsOfSolids(solids);
+    lastAutoFramedDocIdRef.current = frameKey;
+    const visible = solids.filter((s) => document.bodies[s.bodyId]?.visible !== false);
+    const bounds = boundsOfSolids(visible.length > 0 ? visible : solids);
     if (!bounds) return;
 
     const savedCam = loadCameraFor(document.id);
-    let inView = false;
-    if (savedCam) {
-      cameraController.camera.updateMatrixWorld(true);
-      const projScreen = new THREE.Matrix4().multiplyMatrices(
-        cameraController.camera.projectionMatrix,
-        cameraController.camera.matrixWorldInverse,
-      );
-      const frustum = new THREE.Frustum().setFromProjectionMatrix(projScreen);
-      const box = new THREE.Box3(
-        new THREE.Vector3(bounds.min[0], bounds.min[1], bounds.min[2]),
-        new THREE.Vector3(bounds.max[0], bounds.max[1], bounds.max[2]),
-      );
-      inView = frustum.intersectsBox(box);
+    const wellFramed = Boolean(savedCam) && isBoundsWellFramed(cameraController.camera, bounds);
+    if (!wellFramed) {
+      if (!savedCam) {
+        cameraController.camera.up.copy(HOME_VIEW_UP);
+        cameraController.target.set(0, 0, 0);
+        cameraController.camera.position.copy(HOME_VIEW_DIRECTION).multiplyScalar(HOME_VIEW_DISTANCE);
+        cameraController.camera.lookAt(0, 0, 0);
+      }
+      cameraController.frameToBounds(bounds, 1.18);
+      markSceneDirtyRef.current();
     }
-    if (!savedCam || !inView) {
-      cameraController.frameToBounds(bounds);
-    }
-  }, [document.id, solids, kernelStatus, kernelHydratedFromCache, cameraController]);
+  }, [document.id, document.bodies, resetNonce, solids, kernelStatus, kernelHydratedFromCache, cameraController]);
 
   useEffect(() => {
     const origin = originRef.current;

@@ -125,7 +125,7 @@ import { stepTextUndo, useTextSession } from './sketch/textSession';
 import { spaceAction, targetOwnsSpace } from './ui/spaceRepeat';
 
 export const App: React.FC = () => {
-  const { document, undo, redo, canUndo, canRedo } = useDocumentStore();
+  const { document, resetNonce, undo, redo, canUndo, canRedo } = useDocumentStore();
   const { initWorker, regenerate } = useKernelStore();
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const closeSettings = useSettingsStore((s) => s.closeSettings);
@@ -139,10 +139,19 @@ export const App: React.FC = () => {
   const dragActive = useSketchStore((s) => s.dragSession !== null);
   const deferSolidTextBrepPreview = useTextSession(deferSolidTextBrep);
   const lastRegenRecipeRef = useRef<string | null>(null);
+  const lastResetNonceRef = useRef<number>(resetNonce);
   const skippedSolidTextRecipeRef = useRef<string | null>(null);
   const recipe = documentRecipeKey(document);
-  const docRecipe = `${document.id}:${recipe}`;
+  const docRecipe = `${document.id}:${resetNonce}:${recipe}`;
   useEffect(() => {
+    const isFreshReset = lastResetNonceRef.current !== resetNonce;
+    if (isFreshReset) {
+      lastResetNonceRef.current = resetNonce;
+      skippedSolidTextRecipeRef.current = null;
+      lastRegenRecipeRef.current = docRecipe;
+      regenerate(useDocumentStore.getState().document);
+      return;
+    }
     if (dragActive) return;
     if (takeAcceptedSolidRecipe(recipe)) {
       lastRegenRecipeRef.current = docRecipe;
@@ -166,7 +175,7 @@ export const App: React.FC = () => {
     skippedSolidTextRecipeRef.current = null;
     lastRegenRecipeRef.current = docRecipe;
     regenerate(useDocumentStore.getState().document);
-  }, [docRecipe, recipe, dragActive, regenerate, deferSolidTextBrepPreview]);
+  }, [docRecipe, recipe, resetNonce, dragActive, regenerate, deferSolidTextBrepPreview]);
 
   // Global Keyboard Shortcuts (Undo, Redo, Command Palette)
   useEffect(() => {

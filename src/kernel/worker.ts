@@ -31,6 +31,22 @@ import { resolveFilletEdges } from '../solid/filletEval';
 
 const adapter = new SMLibKernelAdapter();
 let isInitialized = false;
+let initPromise: Promise<void> | null = null;
+
+async function ensureWorkerInitialized(): Promise<void> {
+  if (isInitialized) return;
+  if (!initPromise) {
+    initPromise = Promise.all([adapter.init(), ensureSketchSolver()])
+      .then(() => {
+        isInitialized = true;
+      })
+      .catch((err) => {
+        initPromise = null;
+        throw err;
+      });
+  }
+  await initPromise;
+}
 
 export interface WorkerRegenRequest {
   type: 'REGEN_DOCUMENT';
@@ -291,8 +307,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
             detail: 'kernel',
           } satisfies WorkerRegenProgress);
         }
-        await Promise.all([adapter.init(), ensureSketchSolver()]);
-        isInitialized = true;
+        await ensureWorkerInitialized();
         if (!data.preview) {
           self.postMessage({
             type: 'REGEN_PROGRESS',
@@ -403,8 +418,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   if (data.type === 'PROBE_DOCUMENT') {
     try {
       if (!isInitialized) {
-        await Promise.all([adapter.init(), ensureSketchSolver()]);
-        isInitialized = true;
+        await ensureWorkerInitialized();
       }
       await hydrateCheckpointsForDoc(data.document);
       const { features } = buildDocumentBodies(data.document, adapter);
@@ -428,8 +442,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   if (data.type === 'FIND_MAX_FILLET') {
     try {
       if (!isInitialized) {
-        await Promise.all([adapter.init(), ensureSketchSolver()]);
-        isInitialized = true;
+        await ensureWorkerInitialized();
       }
       await hydrateCheckpointsForDoc(data.document);
       const { bodies } = buildDocumentBodies(data.document, adapter);
@@ -475,8 +488,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   if (data.type === 'EXPORT_FILE') {
     try {
       if (!isInitialized) {
-        await Promise.all([adapter.init(), ensureSketchSolver()]);
-        isInitialized = true;
+        await ensureWorkerInitialized();
       }
       await hydrateCheckpointsForDoc(data.document);
       const exported = adapter.withScope(() => {
@@ -503,8 +515,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   if (data.type === 'PRINT_MESHES') {
     try {
       if (!isInitialized) {
-        await Promise.all([adapter.init(), ensureSketchSolver()]);
-        isInitialized = true;
+        await ensureWorkerInitialized();
       }
       await hydrateCheckpointsForDoc(data.document);
       const meshes = adapter.withScope(() => {
@@ -539,8 +550,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   if (data.type === 'PREVIEW_IMPORT_FILE') {
     try {
       if (!isInitialized) {
-        await Promise.all([adapter.init(), ensureSketchSolver()]);
-        isInitialized = true;
+        await ensureWorkerInitialized();
       }
       // Run outside withScope so importCache retains the parsed B-rep handles for workspace insertion.
       const imported = adapter.importBodiesFromBase64(data.dataBase64, data.filename, 'asset_preview');
@@ -571,8 +581,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   if (data.type === 'EXPORT_IMPORTED_BODY') {
     try {
       if (!isInitialized) {
-        await Promise.all([adapter.init(), ensureSketchSolver()]);
-        isInitialized = true;
+        await ensureWorkerInitialized();
       }
       const imported = adapter.importBodiesFromBase64(
         data.dataBase64,
@@ -679,8 +688,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   if (data.type === 'TESSELLATE_DOCUMENT') {
     try {
       if (!isInitialized) {
-        await Promise.all([adapter.init(), ensureSketchSolver()]);
-        isInitialized = true;
+        await ensureWorkerInitialized();
       }
       await hydrateCheckpointsForDoc(data.document);
       const solids = adapter.withScope(() => {
@@ -713,8 +721,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   if (data.type === 'REFINE_REGION') {
     try {
       if (!isInitialized) {
-        await Promise.all([adapter.init(), ensureSketchSolver()]);
-        isInitialized = true;
+        await ensureWorkerInitialized();
       }
       await hydrateCheckpointsForDoc(data.document);
       const patches = adapter.withScope(() => {
@@ -754,8 +761,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     const started = performance.now();
     try {
       if (!isInitialized) {
-        await Promise.all([adapter.init(), ensureSketchSolver()]);
-        isInitialized = true;
+        await ensureWorkerInitialized();
       }
       await hydrateCheckpointsForDoc(data.document);
       const { bodies } = buildDocumentBodies(data.document, adapter);
