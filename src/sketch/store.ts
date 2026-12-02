@@ -2293,6 +2293,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       constraintTool: null,
       constraintSketchId: null,
       constraintPicks: [],
+      focusPlane: get().focusPlane + 1,
     });
   },
 

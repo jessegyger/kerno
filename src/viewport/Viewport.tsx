@@ -3811,9 +3811,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         origin.visible = false;
         grid.group.visible = true;
         grid.setPlane(state.plane, state.placement);
-        // A face sketch keeps the orbit the user already set. A datum plane turns face-on
-        // unless the camera is already looking straight at it (e.g. after rotating via ViewCube).
-        if (!state.placement) {
+        const autoLook = useSettingsStore.getState().autoLookAtSketch;
+        const doc = useDocumentStore.getState().document;
+        const isFirstEmptySketch =
+          Object.keys(doc.bodies).length === 0 &&
+          (doc.features.length === 0 || (doc.features.length === 1 && doc.features[0].id === state.sketchId));
+        if (autoLook || isFirstEmptySketch) {
           const frame = frameVectors(state.plane, state.placement);
           const viewDir = new THREE.Vector3(0, 0, -1).applyQuaternion(cameraController.camera.quaternion).normalize();
           if (Math.abs(viewDir.dot(frame.normal)) < 0.96) {

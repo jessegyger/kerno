@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { useDocumentStore } from '../core/commands/store';
 import { isPlanarFace } from '../viewport/facePullMesh';
 import { faceFromHit, outlineOnFace, solidFaceUserData } from '../viewport/pointerMath';
-import { fromPlaneUv, hoverOriginPlane, PLANE_FRAME, rayPointOnPlane, toPlaneUv } from '../viewport/planes';
+import { fromPlaneUv, hoverOriginPlane, rayPointOnPlane, toPlaneUv } from '../viewport/planes';
 import { intersectUnclipped } from '../viewport/sectionMesh';
 import type { ToolGestureHost, ToolPointer } from './gesture';
 import { sketchById } from './model';
@@ -98,8 +98,6 @@ function takeSketchPlane(host: ToolGestureHost, target: SketchPlaneTarget): void
   useSelectionStore.getState().hoverRegion(null);
   const choice = target.choice;
   if (choice.kind === 'origin') {
-    const frame = PLANE_FRAME[choice.plane];
-    host.alignView?.(frame.normal.clone(), frame.up.clone());
     sketch.pickPlane(choice.plane);
     return;
   }
@@ -219,13 +217,8 @@ function pickPlaneDown(host: ToolGestureHost): boolean {
   if (sketch.showOrigin && host.originGroup) {
     const origin = hitOriginPlane(host);
     if (origin && !sketchPlaneBeatsFace(sketchHit?.dist ?? null, origin.distance)) {
-      const frame = PLANE_FRAME[origin.plane];
       host.hoverFace?.(null);
       host.setCursor('');
-      const viewDir = new THREE.Vector3(0, 0, -1).applyQuaternion(host.camera.quaternion).normalize();
-      if (Math.abs(viewDir.dot(frame.normal)) < 0.96) {
-        host.alignView?.(frame.normal.clone(), frame.up.clone());
-      }
       sketch.pickPlane(origin.plane);
       return true;
     }
@@ -246,10 +239,6 @@ function pickPlaneDown(host: ToolGestureHost): boolean {
     const fallback = inferOriginPlaneForView(host.camera, host.raycaster);
     host.hoverFace?.(null);
     host.setCursor('');
-    if (!fallback.straightOn) {
-      const frame = PLANE_FRAME[fallback.plane];
-      host.alignView?.(frame.normal.clone(), frame.up.clone());
-    }
     sketch.pickPlane(fallback.plane);
     return true;
   }

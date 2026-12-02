@@ -786,12 +786,12 @@ function emitEdgeChamfer(
     railPtsB.push(pB);
   }
 
-  for (let i = 0; i < stations.length - 1; i += 1) {
+  const segCount = stations.length - 1;
+  const segNormals: THREE.Vector3[] = new Array(segCount);
+  for (let i = 0; i < segCount; i += 1) {
     const a0 = railPtsA[i];
     const b0 = railPtsB[i];
     const a1 = railPtsA[i + 1];
-    const b1 = railPtsB[i + 1];
-
     const outHint = stations[i].nA.clone().add(stations[i].nB).normalize();
     const e1 = b0.clone().sub(a0);
     const e2 = a1.clone().sub(a0);
@@ -802,6 +802,40 @@ function emitEdgeChamfer(
       n.normalize();
       if (n.dot(outHint) < 0) n.negate();
     }
+    segNormals[i] = n;
+  }
+
+  // Smoothly interpolate vertex normals across curved segments (e.g. cylindrical/circular chamfers)
+  // while keeping sharp corners (>= ~45 deg) crisp, with zero extra triangles.
+  const SMOOTH_DOT = 0.7;
+  const stationNormalFor = (segIdx: number, stationIdx: number): THREE.Vector3 => {
+    const cur = segNormals[segIdx];
+    let neighborIdx = -1;
+    if (stationIdx === segIdx) {
+      if (segIdx > 0) neighborIdx = segIdx - 1;
+      else if (closed && segCount > 1) neighborIdx = segCount - 1;
+    } else {
+      if (segIdx + 1 < segCount) neighborIdx = segIdx + 1;
+      else if (closed && segCount > 1) neighborIdx = 0;
+    }
+    if (neighborIdx >= 0) {
+      const other = segNormals[neighborIdx];
+      if (cur.dot(other) > SMOOTH_DOT) {
+        const avg = cur.clone().add(other);
+        if (avg.lengthSq() > 1e-10) return avg.normalize();
+      }
+    }
+    return cur;
+  };
+
+  for (let i = 0; i < segCount; i += 1) {
+    const a0 = railPtsA[i];
+    const b0 = railPtsB[i];
+    const a1 = railPtsA[i + 1];
+    const b1 = railPtsB[i + 1];
+
+    const n0 = stationNormalFor(i, i);
+    const n1 = stationNormalFor(i, i + 1);
 
     const base = outPos.length / 3;
     outPos.push(
@@ -810,9 +844,12 @@ function emitEdgeChamfer(
       b1.x, b1.y, b1.z,
       a1.x, a1.y, a1.z,
     );
-    for (let k = 0; k < 4; k += 1) {
-      outNorm.push(n.x, n.y, n.z);
-    }
+    outNorm.push(
+      n0.x, n0.y, n0.z,
+      n0.x, n0.y, n0.z,
+      n1.x, n1.y, n1.z,
+      n1.x, n1.y, n1.z,
+    );
     pushOrientedTri(outPos, outNorm, outIdx, base, base + 1, base + 2);
     pushOrientedTri(outPos, outNorm, outIdx, base, base + 2, base + 3);
   }

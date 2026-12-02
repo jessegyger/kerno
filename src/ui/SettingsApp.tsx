@@ -651,6 +651,8 @@ function GeneralSection() {
   const setTouchKeys = useSettingsStore((s) => s.setTouchKeys);
   const showPerfLog = useSettingsStore((s) => s.showPerfLog);
   const setShowPerfLog = useSettingsStore((s) => s.setShowPerfLog);
+  const autoLookAtSketch = useSettingsStore((s) => s.autoLookAtSketch);
+  const setAutoLookAtSketch = useSettingsStore((s) => s.setAutoLookAtSketch);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -699,6 +701,16 @@ function GeneralSection() {
           active={touchKeys === 'off'}
           onClick={() => setTouchKeys('off')}
         />
+      </PlaceholderCard>
+
+      <PlaceholderCard
+        title="Auto look at sketch"
+        body="Automatically rotates the camera face-on whenever you create or edit a sketch. When off, only the first sketch in an empty document rotates face-on."
+      >
+        <SwitchRow label="Auto look at sketch" checked={autoLookAtSketch} onChange={setAutoLookAtSketch} />
+        <span style={{ fontSize: 12, fontWeight: 600, color: autoLookAtSketch ? cssVar('accent') : cssVar('text-faint') }}>
+          {autoLookAtSketch ? 'On' : 'Off'}
+        </span>
       </PlaceholderCard>
 
       <PlaceholderCard

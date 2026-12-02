@@ -11,6 +11,25 @@ export type TouchKeysSetting = 'auto' | 'on' | 'off';
 const PROJECTION_KEY = 'gcad:projection:v1';
 const TOUCH_KEYS_KEY = 'gcad:touchKeys:v1';
 const PERF_LOG_KEY = 'gcad:showPerfLog:v1';
+const AUTO_LOOK_AT_SKETCH_KEY = 'gcad:autoLookAtSketch:v1';
+
+function loadAutoLookAtSketch(): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    return window.localStorage.getItem(AUTO_LOOK_AT_SKETCH_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function saveAutoLookAtSketch(enabled: boolean): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(AUTO_LOOK_AT_SKETCH_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
 
 function loadShowPerfLog(): boolean {
   if (typeof window === 'undefined' || !window.localStorage) return false;
@@ -75,6 +94,7 @@ interface SettingsState {
   projection: ProjectionMode;
   touchKeys: TouchKeysSetting;
   showPerfLog: boolean;
+  autoLookAtSketch: boolean;
   openSettings: (section?: SettingsSection, ioMode?: SettingsIoMode, exportBodyId?: string | null) => void;
   closeSettings: () => void;
   setSection: (section: SettingsSection) => void;
@@ -84,6 +104,7 @@ interface SettingsState {
   applyProjection: (projection: ProjectionMode) => void;
   setTouchKeys: (mode: TouchKeysSetting) => void;
   setShowPerfLog: (show: boolean) => void;
+  setAutoLookAtSketch: (enabled: boolean) => void;
 }
 
 export const useSettingsStore = create<SettingsState>((set) => ({
@@ -94,6 +115,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   projection: loadProjection(),
   touchKeys: loadTouchKeys(),
   showPerfLog: loadShowPerfLog(),
+  autoLookAtSketch: loadAutoLookAtSketch(),
   openSettings: (section = 'general', ioMode, exportBodyId) =>
     set((state) => ({
       open: true,
@@ -122,5 +144,9 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   setShowPerfLog: (showPerfLog) => {
     saveShowPerfLog(showPerfLog);
     set({ showPerfLog });
+  },
+  setAutoLookAtSketch: (autoLookAtSketch) => {
+    saveAutoLookAtSketch(autoLookAtSketch);
+    set({ autoLookAtSketch });
   },
 }));
