@@ -16,9 +16,11 @@ import {
   bridgeLibraryJob,
   bridgeLibraryOpenFolder,
   bridgeLibraryOpenInFusion,
+  bridgeLibraryPickDir,
   bridgeLibrarySavePreviewMesh,
   bridgeLibrarySaveThumbnail,
   bridgeLibraryScan,
+  bridgeLibrarySetDir,
   DEFAULT_BRIDGE_URL,
   LIBRARY_FORMAT_META,
   setBridgeToken,
@@ -32,9 +34,13 @@ import {
   deleteOpfsLibraryDesign,
   emptyLibraryIndex,
   importLibraryFolderFiles,
+  pickLinkedLibraryDir,
   readOpfsLibraryFile,
   readOpfsLibraryIndex,
+  reconnectLinkedLibraryDir,
   recomputeLibraryIndex,
+  tryAutoActivateLinkedLibraryDir,
+  unlinkLibraryDir,
   writeOpfsLibraryFile,
   writeOpfsLibraryIndex,
 } from './fusionLibraryStorage';
@@ -214,6 +220,10 @@ export interface FusionLibraryState {
   cloudSyncJob: FusionCloudSyncJob | null;
   autoCloudSync: boolean;
 
+  linkedFolderName: string | null;
+  linkedFolderActive: boolean;
+  linkedFolderNeedsPermission: boolean;
+
   openPage: () => Promise<void>;
   closePage: () => void;
   setCloudPanelOpen: (open: boolean) => void;
@@ -276,6 +286,10 @@ export interface FusionLibraryState {
   insertBodyIntoWorkspace: (key: string, bodyIndex: number, bodyName: string) => Promise<void>;
   deleteDesigns: (keys: string[]) => Promise<void>;
   importLocalFolder: (files: FileList | File[]) => Promise<void>;
+  linkLocalLibraryFolder: () => Promise<void>;
+  reconnectLocalLibraryFolder: () => Promise<void>;
+  unlinkLocalLibraryFolder: () => Promise<void>;
+  changeBridgeLibraryDir: (manualPath?: string) => Promise<void>;
   openLibraryFolder: () => Promise<void>;
   exportAllDesignsToFolder: () => Promise<void>;
   clearMessages: () => void;
@@ -992,6 +1006,10 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
     cloudSyncJob: null,
     autoCloudSync: readStored(AUTO_CLOUD_SYNC_KEY, '0') === '1',
 
+    linkedFolderName: null,
+    linkedFolderActive: false,
+    linkedFolderNeedsPermission: false,
+
     setCloudPanelOpen: (cloudPanelOpen) => set({ cloudPanelOpen }),
 
     setAutoCloudSync: (enabled) => {
@@ -1006,7 +1024,13 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
     openPage: async () => {
       closeAllTools();
       set({ open: true, errorMessage: null });
-      if (!get().ready) {
+      const linked = await tryAutoActivateLinkedLibraryDir();
+      set({
+        linkedFolderName: linked.name,
+        linkedFolderActive: linked.active,
+        linkedFolderNeedsPermission: linked.needsPermission,
+      });
+      if (!get().ready || linked.active) {
         const cached = await readOpfsLibraryIndex();
         if (cached) {
           set({ library: cached, ready: true });
@@ -2500,10 +2524,142 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
       }
     },
 
+    linkLocalLibraryFolder: async () => {
+      try {
+        set({ errorMessage: null });
+        const picked = await pickLinkedLibraryDir();
+        if (!picked) return;
+        set({
+          linkedFolderName: picked.name,
+          linkedFolderActive: true,
+          linkedFolderNeedsPermission: false,
+          statusMessage: `Linking "${picked.name}" directly on disk (no copying or uploading)…`,
+        });
+        const idx = await readOpfsLibraryIndex();
+        const nextLib = idx ?? emptyLibraryIndex();
+        const count = Object.keys(nextLib.designs).length;
+        set({
+          library: nextLib,
+          thumbs: {},
+          activeKey: null,
+          activeMeta: null,
+          activeSolids: null,
+          statusMessage:
+            count > 0
+              ? `Linked "${picked.name}" directly on disk (${count} design(s) — zero copy, no upload). Link this same folder in both mycad.space and local Kerno to share one library.`
+              : `Linked folder "${picked.name}" directly on disk. Point Fusion Bridge here (or export designs into it) to share one library across mycad.space and local Kerno.`,
+        });
+        hydrateAllMissingThumbsSorted();
+        const firstKey = Object.keys(nextLib.designs)[0] ?? null;
+        if (firstKey) {
+          void get().selectDesign(firstKey);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/system files|not allowed|SecurityError/i.test(msg)) {
+          set({
+            errorMessage:
+              'Chrome blocks linking directly inside AppData / system folders. Move or point your library to a normal folder like Documents\\kerno-fusion-library (or D:\\kerno-fusion-library), then link it here.',
+          });
+          return;
+        }
+        set({ errorMessage: msg });
+      }
+    },
+
+    reconnectLocalLibraryFolder: async () => {
+      try {
+        set({ errorMessage: null });
+        const res = await reconnectLinkedLibraryDir();
+        if (!res.granted) {
+          set({
+            linkedFolderActive: false,
+            linkedFolderNeedsPermission: true,
+            statusMessage: 'Folder permission was not granted. Click Reconnect Folder or pick another folder.',
+          });
+          return;
+        }
+        const idx = await readOpfsLibraryIndex();
+        const nextLib = idx ?? emptyLibraryIndex();
+        const count = Object.keys(nextLib.designs).length;
+        set({
+          linkedFolderName: res.name,
+          linkedFolderActive: true,
+          linkedFolderNeedsPermission: false,
+          library: nextLib,
+          thumbs: {},
+          statusMessage: `Reconnected "${res.name}" directly on disk (${count} design(s) — zero copy).`,
+        });
+        hydrateAllMissingThumbsSorted();
+        const firstKey = Object.keys(nextLib.designs)[0] ?? null;
+        if (!get().activeKey && firstKey) {
+          void get().selectDesign(firstKey);
+        }
+      } catch (err) {
+        set({ errorMessage: err instanceof Error ? err.message : String(err) });
+      }
+    },
+
+    unlinkLocalLibraryFolder: async () => {
+      try {
+        await unlinkLibraryDir();
+        const cached = await readOpfsLibraryIndex();
+        set({
+          linkedFolderName: null,
+          linkedFolderActive: false,
+          linkedFolderNeedsPermission: false,
+          library: cached ?? emptyLibraryIndex(),
+          thumbs: {},
+          statusMessage: 'Unlinked local folder (using browser cache).',
+        });
+        hydrateAllMissingThumbsSorted();
+      } catch (err) {
+        set({ errorMessage: err instanceof Error ? err.message : String(err) });
+      }
+    },
+
+    changeBridgeLibraryDir: async (manualPath?: string) => {
+      try {
+        set({ errorMessage: null });
+        if (!get().connected) {
+          set({ errorMessage: 'Connect Fusion Bridge first to change where Fusion exports designs.' });
+          return;
+        }
+        const res =
+          typeof manualPath === 'string'
+            ? await bridgeLibrarySetDir(get().bridgeUrl, manualPath)
+            : await bridgeLibraryPickDir(get().bridgeUrl);
+        if ('cancelled' in res && res.cancelled) return;
+        const nextLib = res.library
+          ? recomputeLibraryIndex({ ...emptyLibraryIndex(), ...res.library })
+          : get().library;
+        if (res.libraryDir) nextLib.libraryDir = res.libraryDir;
+        set({
+          library: nextLib,
+          thumbs: {},
+          statusMessage: res.libraryDir
+            ? `Fusion Bridge now saves & reads designs in: ${res.libraryDir}`
+            : 'Updated Fusion Bridge library folder.',
+        });
+        await writeOpfsLibraryIndex(nextLib);
+        hydrateAllMissingThumbsSorted();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/Unknown path|404/i.test(msg)) {
+          set({
+            errorMessage:
+              'Update FusionGcadBridge.py from Settings → Fusion bridge and restart the add-in in Fusion 360 to pick a custom Bridge folder.',
+          });
+          return;
+        }
+        set({ errorMessage: msg });
+      }
+    },
+
     openLibraryFolder: async () => {
       const isWindows =
         typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent || '');
-      const defaultDir = isWindows ? '%LOCALAPPDATA%\\gcad-fusion-library' : '~/gcad-fusion-library';
+      const defaultDir = isWindows ? '%USERPROFILE%\\kerno-fusion-library' : '~/kerno-fusion-library';
       const knownDir = get().library.libraryDir || defaultDir;
       const copyPath = async (): Promise<boolean> => {
         try {
@@ -2617,7 +2773,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
             if (wroteAny) exportedDesigns += 1;
           }
           set({
-            statusMessage: `Exported ${exportedDesigns} design(s) (${exportedFiles} files) to folder. Use "Load Folder…" on any local Kerno instance to import them offline.`,
+            statusMessage: `Exported ${exportedDesigns} design(s) (${exportedFiles} files) to folder. Click "Use Folder…" on any local Kerno instance to read it directly with zero copying.`,
           });
           return;
         }
@@ -2625,7 +2781,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
         // Fallback for browsers without showDirectoryPicker (Safari/Firefox): build a single .zip archive.
         const { zipStore } = await import('../core/io/threeMf');
         const zipFiles: { name: string; data: Uint8Array }[] = [
-          { name: 'gcad-fusion-library/library.json', data: indexBytes },
+          { name: 'kerno-fusion-library/library.json', data: indexBytes },
         ];
         let exportedDesigns = 0;
         for (let i = 0; i < entries.length; i += 1) {
@@ -2636,7 +2792,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
           for (const filename of filenames) {
             try {
               const bytes = await get().loadFileBytes(entry.key, filename);
-              zipFiles.push({ name: `gcad-fusion-library/designs/${entry.key}/${filename}`, data: bytes });
+              zipFiles.push({ name: `kerno-fusion-library/designs/${entry.key}/${filename}`, data: bytes });
               wroteAny = true;
             } catch {
               // Skip unavailable file.
@@ -2649,11 +2805,11 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = 'gcad-fusion-library.zip';
+        a.download = 'kerno-fusion-library.zip';
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 10_000);
         set({
-          statusMessage: `Downloaded gcad-fusion-library.zip (${exportedDesigns} design(s)). Unzip it and pick the folder with "Load Folder…" on local Kerno.`,
+          statusMessage: `Downloaded kerno-fusion-library.zip (${exportedDesigns} design(s)). Unzip it and pick the folder with "Use Folder…" on local Kerno.`,
         });
       } catch (err) {
         set({ errorMessage: err instanceof Error ? err.message : String(err) });

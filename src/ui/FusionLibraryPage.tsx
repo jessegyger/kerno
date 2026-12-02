@@ -63,6 +63,7 @@ import {
   type LibraryFilter,
   type LibrarySort,
 } from '../fusion/fusionLibraryStore';
+import { isDirectoryLinkSupported } from '../fusion/fusionLibraryStorage';
 import { sanitizeFileName } from '../core/io/fileActions';
 import {
   computeSolidBounds,
@@ -289,6 +290,13 @@ export function FusionLibraryPage() {
   const insertBodyIntoWorkspace = useFusionLibraryStore((s) => s.insertBodyIntoWorkspace);
   const deleteDesigns = useFusionLibraryStore((s) => s.deleteDesigns);
   const importLocalFolder = useFusionLibraryStore((s) => s.importLocalFolder);
+  const linkedFolderName = useFusionLibraryStore((s) => s.linkedFolderName);
+  const linkedFolderActive = useFusionLibraryStore((s) => s.linkedFolderActive);
+  const linkedFolderNeedsPermission = useFusionLibraryStore((s) => s.linkedFolderNeedsPermission);
+  const linkLocalLibraryFolder = useFusionLibraryStore((s) => s.linkLocalLibraryFolder);
+  const reconnectLocalLibraryFolder = useFusionLibraryStore((s) => s.reconnectLocalLibraryFolder);
+  const unlinkLocalLibraryFolder = useFusionLibraryStore((s) => s.unlinkLocalLibraryFolder);
+  const changeBridgeLibraryDir = useFusionLibraryStore((s) => s.changeBridgeLibraryDir);
   const openLibraryFolder = useFusionLibraryStore((s) => s.openLibraryFolder);
   const exportAllDesignsToFolder = useFusionLibraryStore((s) => s.exportAllDesignsToFolder);
   const clearMessages = useFusionLibraryStore((s) => s.clearMessages);
@@ -338,10 +346,18 @@ export function FusionLibraryPage() {
   const [showConnPanel, setShowConnPanel] = useState(false);
   const [copiedFolderPath, setCopiedFolderPath] = useState(false);
   const [savingShot, setSavingShot] = useState(false);
+  const canLinkFolder = isDirectoryLinkSupported();
+  const handlePickLocalFolder = () => {
+    if (canLinkFolder) {
+      void linkLocalLibraryFolder();
+      return;
+    }
+    folderInputRef.current?.click();
+  };
   const isWindowsHost =
     typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent || '');
   const localLibraryFolderPath =
-    library.libraryDir || (isWindowsHost ? '%LOCALAPPDATA%\\gcad-fusion-library' : '~/gcad-fusion-library');
+    library.libraryDir || (isWindowsHost ? '%USERPROFILE%\\kerno-fusion-library' : '~/kerno-fusion-library');
   const copyLibraryFolderPath = () => {
     try {
       void navigator.clipboard?.writeText(localLibraryFolderPath);
@@ -1269,11 +1285,15 @@ export function FusionLibraryPage() {
                         style={{ ...btnStyle(false), width: '100%', justifyContent: 'flex-start', height: 36 }}
                         onClick={() => {
                           setMobileActionsOpen(false);
-                          folderInputRef.current?.click();
+                          handlePickLocalFolder();
                         }}
                       >
                         <FolderOpen size={14} />
-                        Load Local Folder…
+                        {canLinkFolder
+                          ? linkedFolderActive && linkedFolderName
+                            ? `Folder: ${linkedFolderName}`
+                            : 'Use Local Folder…'
+                          : 'Load Local Folder…'}
                       </button>
                       <button
                         type="button"
@@ -1578,16 +1598,27 @@ export function FusionLibraryPage() {
                   <>
                     <button
                       type="button"
-                      style={{ ...btnStyle(false), padding: '4px 9px', fontSize: 11.5 }}
-                      onClick={() => folderInputRef.current?.click()}
+                      style={{
+                        ...btnStyle(false),
+                        padding: '4px 9px',
+                        fontSize: 11.5,
+                        ...(linkedFolderActive ? { borderColor: cssVar('success') } : {}),
+                      }}
+                      onClick={handlePickLocalFolder}
                       title={
-                        library.libraryDir
-                          ? `Load Fusion library folder from disk (${library.libraryDir})`
-                          : 'Load gcad-fusion-library folder (%LOCALAPPDATA%\\gcad-fusion-library on Windows, ~/gcad-fusion-library on macOS/Linux)'
+                        canLinkFolder
+                          ? linkedFolderActive && linkedFolderName
+                            ? `Linked directly on disk to "${linkedFolderName}" (zero upload, zero copy). Click to pick a different folder.`
+                            : 'Use a folder directly on disk (zero upload, zero copy) — pick the same folder on mycad.space and local Kerno to share one library'
+                          : `Load Fusion library folder from disk (${localLibraryFolderPath})`
                       }
                     >
                       <FolderOpen size={13} />
-                      Load Folder…
+                      {canLinkFolder
+                        ? linkedFolderActive && linkedFolderName
+                          ? `Folder: ${linkedFolderName}`
+                          : 'Use Folder…'
+                        : 'Load Folder…'}
                     </button>
 
                     <button
@@ -1595,7 +1626,7 @@ export function FusionLibraryPage() {
                       style={{ ...btnStyle(false), padding: '4px 9px', fontSize: 11.5 }}
                       disabled={allKeys.length === 0}
                       onClick={() => void exportAllDesignsToFolder()}
-                      title="Save all designs (library.json + STEP/thumbnails/meshes) to a local folder or .zip so you can load them offline in another browser or local Kerno"
+                      title="Save a copy of all designs (library.json + STEP/thumbnails/meshes) to a local folder or .zip"
                     >
                       <Download size={13} />
                       Export All…
@@ -1643,7 +1674,7 @@ export function FusionLibraryPage() {
                       aria-expanded={mobileActionsOpen}
                       onClick={() => setMobileActionsOpen((v) => !v)}
                       style={{ ...winIconBtnStyle, width: 28, height: 28 }}
-                      title="Load / Export / Open Folder / Render Thumbnails"
+                      title="Use Folder / Export / Open Folder / Render Thumbnails"
                     >
                       <MoreHorizontal size={15} />
                     </button>
@@ -1671,12 +1702,16 @@ export function FusionLibraryPage() {
                           style={{ ...btnStyle(false), width: '100%', justifyContent: 'flex-start' }}
                           onClick={() => {
                             setMobileActionsOpen(false);
-                            folderInputRef.current?.click();
+                            handlePickLocalFolder();
                           }}
-                          title="Load gcad-fusion-library folder from disk for offline browsing"
+                          title="Use a local folder directly on disk with zero copying or uploading"
                         >
                           <FolderOpen size={13} />
-                          Load Local Folder…
+                          {canLinkFolder
+                            ? linkedFolderActive && linkedFolderName
+                              ? `Folder: ${linkedFolderName}`
+                              : 'Use Local Folder…'
+                            : 'Load Local Folder…'}
                         </button>
                         <button
                           type="button"
@@ -1810,6 +1845,17 @@ export function FusionLibraryPage() {
               <ExternalLink size={12} />
               Open Folder
             </button>
+            {connected && (
+              <button
+                type="button"
+                style={btnStyle(false)}
+                onClick={() => void changeBridgeLibraryDir()}
+                title="Pick a custom folder where Fusion 360 Bridge saves & reads exported designs (e.g. Documents/kerno-fusion-library)"
+              >
+                <FolderOpen size={12} />
+                Change Bridge Folder…
+              </button>
+            )}
             <button
               type="button"
               style={btnStyle(false)}
@@ -1831,9 +1877,59 @@ export function FusionLibraryPage() {
             >
               {localLibraryFolderPath}
             </code>
+            {linkedFolderActive && linkedFolderName && (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: cssVar('success'), fontSize: 11.5 }}>
+                Linked: <strong>{linkedFolderName}</strong>
+                <button
+                  type="button"
+                  style={{ ...btnStyle(false), padding: '2px 7px', fontSize: 11 }}
+                  onClick={() => void unlinkLocalLibraryFolder()}
+                >
+                  Unlink
+                </button>
+              </span>
+            )}
             {bridgeBuild && (
               <span style={{ color: cssVar('text-muted') }}>Build: {bridgeBuild}</span>
             )}
+          </div>
+        )}
+
+        {/* One-click reconnect bar when a previously linked disk folder needs browser permission after reload */}
+        {linkedFolderNeedsPermission && linkedFolderName && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              padding: '7px 16px',
+              background: cssVar('accent-soft'),
+              borderBottom: `1px solid ${cssVar('border')}`,
+              fontSize: 12,
+              flexWrap: 'wrap',
+            }}
+          >
+            <span>
+              Shared local folder <strong>{linkedFolderName}</strong> is saved — click to reconnect directly on disk (zero copying).
+            </span>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <button
+                type="button"
+                style={{ ...btnStyle(true), padding: '4px 10px', fontSize: 11.5 }}
+                onClick={() => void reconnectLocalLibraryFolder()}
+              >
+                <FolderOpen size={13} />
+                Reconnect Folder
+              </button>
+              <button
+                type="button"
+                style={{ ...btnStyle(false), padding: '4px 8px', fontSize: 11.5 }}
+                onClick={() => void unlinkLocalLibraryFolder()}
+              >
+                Unlink
+              </button>
+            </div>
           </div>
         )}
 
@@ -2690,13 +2786,23 @@ export function FusionLibraryPage() {
                             Sign In
                           </button>
                         )}
+                        {linkedFolderNeedsPermission && linkedFolderName && (
+                          <button
+                            type="button"
+                            style={btnStyle(true)}
+                            onClick={() => void reconnectLocalLibraryFolder()}
+                          >
+                            <FolderOpen size={13} />
+                            Reconnect “{linkedFolderName}”
+                          </button>
+                        )}
                         <button
                           type="button"
-                          style={btnStyle(false)}
-                          onClick={() => folderInputRef.current?.click()}
+                          style={btnStyle(!linkedFolderNeedsPermission && (!cloudAvailable || Boolean(cloudUser)))}
+                          onClick={handlePickLocalFolder}
                         >
                           <FolderOpen size={13} />
-                          Load Local Folder…
+                          {canLinkFolder ? 'Use Local Folder…' : 'Load Local Folder…'}
                         </button>
                         <button
                           type="button"
@@ -2721,7 +2827,7 @@ export function FusionLibraryPage() {
                           background: cssVar('bg-elevated'),
                           fontSize: 11.5,
                           lineHeight: 1.5,
-                          maxWidth: 380,
+                          maxWidth: 400,
                           textAlign: 'left',
                           display: 'flex',
                           flexDirection: 'column',
@@ -2729,7 +2835,7 @@ export function FusionLibraryPage() {
                         }}
                       >
                         <div style={{ fontWeight: 600, color: cssVar('text') }}>
-                          Where is the Fusion Library folder?
+                          Share one local library folder (zero copying / no upload)
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                           <code
@@ -2755,10 +2861,11 @@ export function FusionLibraryPage() {
                           </button>
                         </div>
                         <div style={{ color: cssVar('text-muted') }}>
-                          Fusion Bridge saves exported designs there automatically. Moving designs from{' '}
-                          <strong style={{ color: cssVar('text') }}>mycad.space</strong> to local Kerno? Click{' '}
-                          <strong style={{ color: cssVar('text') }}>Export All…</strong> in the top bar there to save a folder, then click{' '}
-                          <strong style={{ color: cssVar('text') }}>Load Local Folder…</strong> here.
+                          Click <strong style={{ color: cssVar('text') }}>Use Local Folder…</strong> to read &amp; write your{' '}
+                          <code style={{ fontSize: 10.5 }}>kerno-fusion-library</code> folder directly on disk — nothing is uploaded or duplicated. Pick the{' '}
+                          <strong style={{ color: cssVar('text') }}>same folder</strong> in both{' '}
+                          <strong style={{ color: cssVar('text') }}>mycad.space</strong> and local Kerno (and in{' '}
+                          <strong style={{ color: cssVar('text') }}>Bridge Settings → Change Bridge Folder…</strong>) to share one library.
                         </div>
                       </div>
                     </>
@@ -3838,10 +3945,10 @@ export function FusionLibraryPage() {
                             <button
                               type="button"
                               style={btnStyle(false)}
-                              onClick={() => folderInputRef.current?.click()}
+                              onClick={handlePickLocalFolder}
                             >
                               <FolderOpen size={14} />
-                              Load Local Folder…
+                              {canLinkFolder ? 'Use Local Folder…' : 'Load Local Folder…'}
                             </button>
                             <button
                               type="button"

@@ -557,3 +557,42 @@ export async function bridgeLibraryOpenFolder(
     ...(typeof data.libraryDir === 'string' ? { libraryDir: data.libraryDir } : {}),
   };
 }
+
+export async function bridgeLibraryPickDir(
+  base: string,
+): Promise<{ ok: boolean; cancelled: boolean; libraryDir?: string; library?: LibraryIndex }> {
+  const data = asRecord(
+    await request(
+      base,
+      '/library/pick-dir',
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+      180_000,
+    ),
+  );
+  return {
+    ok: data.ok !== false,
+    cancelled: Boolean(data.cancelled),
+    ...(typeof data.libraryDir === 'string' ? { libraryDir: data.libraryDir } : {}),
+    ...(data.library && typeof data.library === 'object' ? { library: data.library as LibraryIndex } : {}),
+  };
+}
+
+export async function bridgeLibrarySetDir(
+  base: string,
+  libraryDir: string,
+): Promise<{ ok: boolean; libraryDir?: string; library?: LibraryIndex }> {
+  const data = asRecord(
+    await request(base, '/library/set-dir', {
+      method: 'POST',
+      body: JSON.stringify({ libraryDir }),
+    }),
+  );
+  return {
+    ok: data.ok !== false,
+    ...(typeof data.libraryDir === 'string' ? { libraryDir: data.libraryDir } : {}),
+    ...(data.library && typeof data.library === 'object' ? { library: data.library as LibraryIndex } : {}),
+  };
+}

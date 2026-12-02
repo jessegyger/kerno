@@ -36,7 +36,7 @@ except Exception:  # pragma: no cover - Fusion ships a normal CPython
     ThreadingHTTPServer = object
 
 BRIDGE_NAME = 'GCAD Bridge'
-BRIDGE_BUILD = '2026-12-02.3 open-folder'
+BRIDGE_BUILD = '2026-12-02.4 custom-library-dir'
 PUMP_EVENT = 'GcadBridgePump'
 DEFAULT_PORT = 8765
 # The deployed app. A page from anywhere else needs the token as well.
@@ -1746,13 +1746,47 @@ def _find_data_file(data_file_id, max_folders=5000, max_depth=20):
     return None
 
 
-# --- local Fusion library (%LOCALAPPDATA%/gcad-fusion-library) --------------
+# --- local Fusion library (%LOCALAPPDATA%/gcad-fusion-library or custom folder) ---
+def _bridge_config_path():
+    return os.path.join(_here(), 'config.json')
+
+
+def _load_bridge_config():
+    try:
+        with open(_bridge_config_path(), 'r', encoding='utf-8') as handle:
+            data = json.load(handle)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    return {}
+
+
+def _save_bridge_config(data):
+    path = _bridge_config_path()
+    tmp = '%s.tmp.%s' % (path, uuid.uuid4().hex[:8])
+    with open(tmp, 'w', encoding='utf-8') as handle:
+        json.dump(data, handle, indent=2)
+    os.replace(tmp, path)
+
+
 def _library_dir():
-    override = os.environ.get('GCAD_FUSION_LIBRARY_DIR')
+    override = os.environ.get('KERNO_FUSION_LIBRARY_DIR') or os.environ.get('GCAD_FUSION_LIBRARY_DIR')
     if override:
         return os.path.abspath(override)
-    base = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
-    return os.path.join(base, 'gcad-fusion-library')
+    cfg_dir = (_load_bridge_config().get('libraryDir') or '').strip()
+    if cfg_dir:
+        return os.path.abspath(os.path.expanduser(cfg_dir))
+    home = os.path.expanduser('~')
+    preferred = os.path.join(home, 'kerno-fusion-library')
+    if os.path.isdir(preferred):
+        return preferred
+    # Keep existing legacy gcad-fusion-library folder so users don't lose prior exports.
+    legacy_base = os.environ.get('LOCALAPPDATA') or home
+    legacy = os.path.join(legacy_base, 'gcad-fusion-library')
+    if os.path.isdir(legacy):
+        return legacy
+    return preferred
 
 
 def _library_index_path():
@@ -3674,6 +3708,52 @@ class Bridge:
                         else:
                             subprocess.Popen(['xdg-open', folder])
                         self._send({'ok': True, 'libraryDir': folder})
+                    except Exception as error:
+                        self._send({'error': str(error)}, 500)
+                    return
+                if path == '/library/set-dir':
+                    try:
+                        new_dir = (payload.get('libraryDir') or '').strip()
+                        cfg = _load_bridge_config()
+                        if new_dir:
+                            resolved = os.path.abspath(os.path.expanduser(new_dir))
+                            os.makedirs(resolved, exist_ok=True)
+                            cfg['libraryDir'] = resolved
+                        else:
+                            cfg.pop('libraryDir', None)
+                        _save_bridge_config(cfg)
+                        folder = _library_dir()
+                        os.makedirs(folder, exist_ok=True)
+                        lib = _load_library_index()
+                        self._send({'ok': True, 'libraryDir': folder, 'library': lib})
+                    except Exception as error:
+                        self._send({'error': str(error)}, 400)
+                    return
+                if path == '/library/pick-dir':
+                    try:
+                        def _pick_dir_on_main():
+                            app = adsk.core.Application.get()
+                            ui = app.userInterface
+                            dlg = ui.createFolderDialog()
+                            dlg.title = 'Choose Fusion Library Folder'
+                            current = _library_dir()
+                            if os.path.isdir(current):
+                                dlg.initialDirectory = current
+                            if dlg.showDialog() != adsk.core.DialogResults.DialogOK:
+                                return None
+                            return dlg.folder
+
+                        chosen = bridge.call(_pick_dir_on_main, timeout=180)
+                        if not chosen:
+                            self._send({'ok': True, 'cancelled': True, 'libraryDir': _library_dir()})
+                            return
+                        resolved = os.path.abspath(os.path.expanduser(chosen))
+                        os.makedirs(resolved, exist_ok=True)
+                        cfg = _load_bridge_config()
+                        cfg['libraryDir'] = resolved
+                        _save_bridge_config(cfg)
+                        lib = _load_library_index()
+                        self._send({'ok': True, 'cancelled': False, 'libraryDir': resolved, 'library': lib})
                     except Exception as error:
                         self._send({'error': str(error)}, 500)
                     return
