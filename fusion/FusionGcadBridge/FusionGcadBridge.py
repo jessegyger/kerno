@@ -13,6 +13,7 @@
 
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -21,7 +22,7 @@ import threading
 import time
 import traceback
 import uuid
-from urllib.parse import parse_qs, unquote
+from urllib.parse import parse_qs, unquote, urlparse
 
 import adsk.core
 import adsk.fusion
@@ -33,7 +34,7 @@ except Exception:  # pragma: no cover - Fusion ships a normal CPython
     ThreadingHTTPServer = object
 
 BRIDGE_NAME = 'GCAD Bridge'
-BRIDGE_BUILD = '2026-12-02.1 created-dates-everywhere'
+BRIDGE_BUILD = '2026-12-02.2 local-lan-origins'
 PUMP_EVENT = 'GcadBridgePump'
 DEFAULT_PORT = 8765
 # The deployed app. A page from anywhere else needs the token as well.
@@ -3427,14 +3428,36 @@ class Bridge:
                     pass
 
             def _origin_allowed(self):
-                """The app itself needs no token. Anything else does."""
-                origin = self.headers.get('Origin') or ''
-                if not origin:
-                    # No Origin header: curl or a local tool, not a web page.
+                """Local dev/LAN apps and mycad.space need no token. Third-party web pages do."""
+                origin = (self.headers.get('Origin') or '').strip()
+                if not origin or origin == 'null':
+                    # No Origin header (curl/local tool) or file:// local page.
                     return True
-                if origin == ALLOWED_ORIGIN:
+                if origin == ALLOWED_ORIGIN or origin == 'https://www.mycad.space':
                     return True
-                return origin.startswith('http://localhost:') or origin.startswith('http://127.0.0.1:')
+                try:
+                    parsed = urlparse(origin)
+                except Exception:
+                    return False
+                scheme = (parsed.scheme or '').lower()
+                if scheme in ('file', 'tauri', 'app', 'capacitor'):
+                    return True
+                if scheme not in ('http', 'https'):
+                    return False
+                host = (parsed.hostname or '').lower()
+                if not host:
+                    return False
+                if host in ('localhost', '127.0.0.1', '::1', '0.0.0.0') or host.endswith('.localhost') or host.endswith('.local'):
+                    return True
+                if scheme == 'https' and (host == 'mycad.space' or host.endswith('.mycad.space') or host.endswith('.mycad-space.pages.dev')):
+                    return True
+                try:
+                    ip = ipaddress.ip_address(host)
+                    if ip.is_loopback or ip.is_private or ip.is_link_local:
+                        return True
+                except ValueError:
+                    pass
+                return False
 
             def _authorised(self):
                 if self.command == 'OPTIONS':

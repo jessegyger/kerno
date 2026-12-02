@@ -45,7 +45,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { formatBytes } from '../cloud/plans';
+import { CLOUD_SYNC_BUILD_ENABLED, formatBytes } from '../cloud/plans';
 import { useCloudStore } from '../cloud/cloudStore';
 import { designById } from '../core/io/designLibrary';
 import { useDesignStore } from '../session/designStore';
@@ -306,9 +306,11 @@ export function FusionLibraryPage() {
   const cancelCloudSync = useFusionLibraryStore((s) => s.cancelCloudSync);
 
   const cloudUser = useCloudStore((s) => s.user);
+  const cloudConfigured = useCloudStore((s) => s.configured);
   const cloudAllowance = useCloudStore((s) => s.allowance);
   const openAuthModal = useCloudStore((s) => s.openAuthModal);
-  const isProCloud = Boolean(cloudUser && cloudAllowance.fusionLibraryEnabled);
+  const cloudAvailable = CLOUD_SYNC_BUILD_ENABLED && (cloudConfigured || Boolean(cloudUser));
+  const isProCloud = Boolean(cloudAvailable && cloudUser && cloudAllowance.fusionLibraryEnabled);
 
   const device = useDeviceKind();
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>(() => ({
@@ -1159,32 +1161,34 @@ export function FusionLibraryPage() {
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
-                <button
-                  type="button"
-                  style={{
-                    ...chipStyle(Boolean(cloudPanelOpen || cloudSyncJob?.active || isProCloud)),
-                    height: 36,
-                    padding: '0 10px',
-                    fontSize: 12,
-                    ...(cloudError
-                      ? {
-                          border: `1px solid ${cssVar('danger-border')}`,
-                          color: cssVar('danger'),
-                        }
-                      : {}),
-                  }}
-                  onClick={() => setCloudPanelOpen(!cloudPanelOpen)}
-                  title="Cloud Vault & sync"
-                >
-                  <Cloud size={14} />
-                  <span>
-                    {cloudSyncJob?.active
-                      ? `${cloudSyncJob.done}/${cloudSyncJob.total}`
-                      : isProCloud
-                        ? `${cloudSyncedCount}`
-                        : 'Cloud'}
-                  </span>
-                </button>
+                {cloudAvailable && (
+                  <button
+                    type="button"
+                    style={{
+                      ...chipStyle(Boolean(cloudPanelOpen || cloudSyncJob?.active || isProCloud)),
+                      height: 36,
+                      padding: '0 10px',
+                      fontSize: 12,
+                      ...(cloudError
+                        ? {
+                            border: `1px solid ${cssVar('danger-border')}`,
+                            color: cssVar('danger'),
+                          }
+                        : {}),
+                    }}
+                    onClick={() => setCloudPanelOpen(!cloudPanelOpen)}
+                    title="Cloud Vault & sync"
+                  >
+                    <Cloud size={14} />
+                    <span>
+                      {cloudSyncJob?.active
+                        ? `${cloudSyncJob.done}/${cloudSyncJob.total}`
+                        : isProCloud
+                          ? `${cloudSyncedCount}`
+                          : 'Cloud'}
+                    </span>
+                  </button>
+                )}
 
                 <div style={{ position: 'relative' }} onPointerDown={(e) => e.stopPropagation()}>
                   <button
@@ -1216,32 +1220,33 @@ export function FusionLibraryPage() {
                         gap: 4,
                       }}
                     >
-                      {isProCloud ? (
-                        <button
-                          type="button"
-                          style={{ ...btnStyle(false), width: '100%', justifyContent: 'flex-start', height: 36 }}
-                          disabled={cloudLoading}
-                          onClick={() => {
-                            setMobileActionsOpen(false);
-                            void refreshCloudLibrary();
-                          }}
-                        >
-                          <RefreshCw size={14} />
-                          {cloudLoading ? 'Refreshing Cloud…' : 'Refresh Cloud Library'}
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          style={{ ...btnStyle(true), width: '100%', justifyContent: 'flex-start', height: 36 }}
-                          onClick={() => {
-                            setMobileActionsOpen(false);
-                            openAuthModal('pro');
-                          }}
-                        >
-                          <Cloud size={14} />
-                          {cloudUser ? 'Upgrade to Pro' : 'Sign In for Cloud Sync'}
-                        </button>
-                      )}
+                      {cloudAvailable &&
+                        (isProCloud ? (
+                          <button
+                            type="button"
+                            style={{ ...btnStyle(false), width: '100%', justifyContent: 'flex-start', height: 36 }}
+                            disabled={cloudLoading}
+                            onClick={() => {
+                              setMobileActionsOpen(false);
+                              void refreshCloudLibrary();
+                            }}
+                          >
+                            <RefreshCw size={14} />
+                            {cloudLoading ? 'Refreshing Cloud…' : 'Refresh Cloud Library'}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            style={{ ...btnStyle(true), width: '100%', justifyContent: 'flex-start', height: 36 }}
+                            onClick={() => {
+                              setMobileActionsOpen(false);
+                              openAuthModal('pro');
+                            }}
+                          >
+                            <Cloud size={14} />
+                            {cloudUser ? 'Upgrade to Pro' : 'Sign In for Cloud Sync'}
+                          </button>
+                        ))}
                       <button
                         type="button"
                         style={{ ...btnStyle(false), width: '100%', justifyContent: 'flex-start', height: 36 }}
@@ -1506,38 +1511,40 @@ export function FusionLibraryPage() {
                   {connecting ? 'Connecting…' : connected ? 'Bridge Connected' : 'Bridge Offline'}
                 </button>
 
-                <button
-                  type="button"
-                  style={{
-                    ...chipStyle(Boolean(cloudPanelOpen || cloudSyncJob?.active || isProCloud)),
-                    padding: '4px 8px',
-                    fontSize: 11.5,
-                    ...(cloudSyncJob?.active
-                      ? {
-                          border: `1px solid ${cssVar('accent-border-strong')}`,
-                          background: cssVar('accent-soft'),
-                          color: cssVar('accent'),
-                        }
-                      : {}),
-                  }}
-                  onClick={() => setCloudPanelOpen(!cloudPanelOpen)}
-                  title={
-                    cloudSyncJob?.active
-                      ? 'Cloud sync in progress — click to view or hide progress'
+                {cloudAvailable && (
+                  <button
+                    type="button"
+                    style={{
+                      ...chipStyle(Boolean(cloudPanelOpen || cloudSyncJob?.active || isProCloud)),
+                      padding: '4px 8px',
+                      fontSize: 11.5,
+                      ...(cloudSyncJob?.active
+                        ? {
+                            border: `1px solid ${cssVar('accent-border-strong')}`,
+                            background: cssVar('accent-soft'),
+                            color: cssVar('accent'),
+                          }
+                        : {}),
+                    }}
+                    onClick={() => setCloudPanelOpen(!cloudPanelOpen)}
+                    title={
+                      cloudSyncJob?.active
+                        ? 'Cloud sync in progress — click to view or hide progress'
+                        : isProCloud
+                          ? 'Opt-in Fusion Library Cloud Sync (click to open Cloud Vault & progress)'
+                          : 'Opt-in Fusion Library Cloud Sync (Pro plan)'
+                    }
+                  >
+                    <Cloud size={12} />
+                    {cloudSyncJob?.active
+                      ? `${cloudSyncJob.mode === 'download' ? 'Pulling' : 'Syncing'} ${cloudSyncJob.done}/${cloudSyncJob.total} (${Math.round(
+                          (cloudSyncJob.done / Math.max(1, cloudSyncJob.total)) * 100,
+                        )}%)`
                       : isProCloud
-                        ? 'Opt-in Fusion Library Cloud Sync (click to open Cloud Vault & progress)'
-                        : 'Opt-in Fusion Library Cloud Sync (Pro plan)'
-                  }
-                >
-                  <Cloud size={12} />
-                  {cloudSyncJob?.active
-                    ? `${cloudSyncJob.mode === 'download' ? 'Pulling' : 'Syncing'} ${cloudSyncJob.done}/${cloudSyncJob.total} (${Math.round(
-                        (cloudSyncJob.done / Math.max(1, cloudSyncJob.total)) * 100,
-                      )}%)`
-                    : isProCloud
-                      ? `Cloud: ${cloudSyncedCount} · ${formatBytes(cloudUsage?.totalBytes ?? 0)}${autoCloudSync ? ' · Auto' : ''}`
-                      : 'Cloud (Pro)'}
-                </button>
+                        ? `Cloud: ${cloudSyncedCount} · ${formatBytes(cloudUsage?.totalBytes ?? 0)}${autoCloudSync ? ' · Auto' : ''}`
+                        : 'Cloud (Pro)'}
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -1735,7 +1742,7 @@ export function FusionLibraryPage() {
         )}
 
         {/* Closable / Re-openable Opt-In Cloud Sync Panel & Progress Tracker */}
-        {cloudPanelOpen && (
+        {cloudAvailable && cloudPanelOpen && (
           <div
             style={{
               display: 'flex',
@@ -2491,25 +2498,27 @@ export function FusionLibraryPage() {
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 'none' }}>
-                <button
-                  type="button"
-                  style={{
-                    ...btnStyle(false),
-                    padding: compactMode ? '4px 9px' : '2px 6px',
-                    fontSize: compactMode ? 11.5 : 10.5,
-                    gap: 4,
-                  }}
-                  disabled={Boolean(cloudSyncJob?.active) || selectedKeys.length === 0}
-                  onClick={() => void syncKeysToCloud(selectedKeys)}
-                  title={
-                    isProCloud
-                      ? 'Upload checked designs to your private Pro cloud vault'
-                      : 'Cloud sync requires Pro ($4.99/mo)'
-                  }
-                >
-                  <Cloud size={11} />
-                  Cloud{selectedKeys.length > 0 ? ` (${selectedKeys.length})` : ''}
-                </button>
+                {cloudAvailable && (
+                  <button
+                    type="button"
+                    style={{
+                      ...btnStyle(false),
+                      padding: compactMode ? '4px 9px' : '2px 6px',
+                      fontSize: compactMode ? 11.5 : 10.5,
+                      gap: 4,
+                    }}
+                    disabled={Boolean(cloudSyncJob?.active) || selectedKeys.length === 0}
+                    onClick={() => void syncKeysToCloud(selectedKeys)}
+                    title={
+                      isProCloud
+                        ? 'Upload checked designs to your private Pro cloud vault'
+                        : 'Cloud sync requires Pro ($4.99/mo)'
+                    }
+                  >
+                    <Cloud size={11} />
+                    Cloud{selectedKeys.length > 0 ? ` (${selectedKeys.length})` : ''}
+                  </button>
+                )}
                 <button
                   type="button"
                   style={{
@@ -2520,7 +2529,7 @@ export function FusionLibraryPage() {
                   }}
                   disabled={selectedKeys.length === 0}
                   onClick={() => void deleteDesigns(selectedKeys)}
-                  title="Delete selected designs from PC & Cloud"
+                  title={cloudAvailable ? 'Delete selected designs from PC & Cloud' : 'Delete selected designs'}
                 >
                   <Trash2 size={11} />
                   Del
@@ -2543,12 +2552,12 @@ export function FusionLibraryPage() {
                     gap: 10,
                   }}
                 >
-                  {cloudLoading && allKeys.length === 0 ? (
+                  {cloudAvailable && cloudLoading && allKeys.length === 0 ? (
                     <>
                       <RefreshCw size={22} style={{ color: cssVar('accent') }} />
                       <div>Loading your Pro cloud Fusion library…</div>
                     </>
-                  ) : cloudError && allKeys.length === 0 ? (
+                  ) : cloudAvailable && cloudError && allKeys.length === 0 ? (
                     <>
                       <div style={{ color: cssVar('danger'), fontWeight: 600 }}>
                         Could not load Cloud Fusion Library
@@ -2563,7 +2572,7 @@ export function FusionLibraryPage() {
                         Retry Cloud
                       </button>
                     </>
-                  ) : !cloudUser && allKeys.length === 0 ? (
+                  ) : cloudAvailable && !cloudUser && allKeys.length === 0 ? (
                     <>
                       <div>Sign in to view your synced Fusion designs from Cloud, or load a local folder on desktop.</div>
                       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
@@ -2586,11 +2595,25 @@ export function FusionLibraryPage() {
                       </div>
                     </>
                   ) : allKeys.length === 0 ? (
-                    <div>
-                      {cloudUser && !isProCloud
-                        ? 'Cloud Fusion Library requires Pro, or scan from Fusion 360 / load a local folder on desktop.'
-                        : 'No Fusion designs loaded yet. Upload designs from your desktop library to Pro Cloud, scan with Fusion 360 open, or load a local folder.'}
-                    </div>
+                    <>
+                      <div>
+                        {!cloudAvailable
+                          ? 'No Fusion designs loaded yet. Scan with Fusion 360 open, or load a local folder.'
+                          : cloudUser && !isProCloud
+                            ? 'Cloud Fusion Library requires Pro, or scan from Fusion 360 / load a local folder on desktop.'
+                            : 'No Fusion designs loaded yet. Upload designs from your desktop library to Pro Cloud, scan with Fusion 360 open, or load a local folder.'}
+                      </div>
+                      {!cloudAvailable && (
+                        <button
+                          type="button"
+                          style={btnStyle(false)}
+                          onClick={() => folderInputRef.current?.click()}
+                        >
+                          <FolderOpen size={13} />
+                          Load Local Folder…
+                        </button>
+                      )}
+                    </>
                   ) : (
                     <>
                       <div>No designs match your current search or filter.</div>
