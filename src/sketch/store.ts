@@ -251,6 +251,9 @@ interface SketchState {
   selectedSplinePoint: { sketchId: string; splineId: string; pointId: string } | null;
   /** Active live drag session for moving sketch geometry under constraints. */
   dragSession: SketchDragSession | null;
+  /** True while dragging a spline tangent handle (defers 3D kernel regen until release). */
+  splineHandleDragging: boolean;
+  setSplineHandleDragging: (active: boolean) => void;
   /** The one constraint that stopped a drag. Cleared when a later drag actually moves. */
   constraintFlash: ConstraintFlash | null;
   /** PlaneGCS is loaded. Fully-constrained checks wait for this. */
@@ -664,6 +667,8 @@ export const useSketchStore = create<SketchState>((set, get) => ({
   hoveredPoint: null,
   selectedSplinePoint: null,
   dragSession: null,
+  splineHandleDragging: false,
+  setSplineHandleDragging: (active) => set({ splineHandleDragging: active }),
   constraintFlash: null,
   solverReady: false,
   editingDimension: null,

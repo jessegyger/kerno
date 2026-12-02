@@ -110,20 +110,13 @@ function takeSketchPlane(host: ToolGestureHost, target: SketchPlaneTarget): void
   sketch.pickFace(choice.origin, choice.normal, [], choice.faceRef);
 }
 
-const ORIGIN_NORMALS: ReadonlyArray<{ plane: PlaneId; normal: [number, number, number] }> = [
-  { plane: 'xy', normal: [0, 0, 1] },
-  { plane: 'xz', normal: [0, 1, 0] },
-  { plane: 'yz', normal: [1, 0, 0] },
-];
-
 /**
  * Fusion-style fallback origin plane when hovering empty space in `pick-plane` mode:
  * - If looking straight at one of the 3 origin planes (|view · normal| >= 0.96, e.g. after clicking
- *   a ViewCube face), returns that plane with `straightOn: true` so clicking anywhere on empty
- *   space starts sketching on it.
- * - Otherwise (3D angled view), picks the origin plane whose ray intersection is closest to the
- *   origin (weighted by how face-on it is), so hovering below the origin previews XY and hovering
- *   above-left / above-right previews the vertical planes naturally.
+ *   a ViewCube face), returns that plane with `straightOn: true`.
+ * - Otherwise (3D angled view), extends the 3 drawn origin squares (+X/-Y for XY, +X/+Z for XZ,
+ *   -Y/+Z for YZ) infinitely along their axis edges and picks whichever infinite quadrant the
+ *   pointer ray hits first (falling back to the camera's own octant when orbiting from behind).
  */
 export function inferOriginPlaneForView(
   camera: THREE.Camera,
@@ -142,26 +135,53 @@ export function inferOriginPlaneForView(
   if (raycaster) {
     const o = raycaster.ray.origin;
     const d = raycaster.ray.direction;
-    let bestPlane: PlaneId | null = null;
-    let bestScore = Infinity;
-    for (const { plane, normal } of ORIGIN_NORMALS) {
-      const denom = d.x * normal[0] + d.y * normal[1] + d.z * normal[2];
-      const absDenom = Math.abs(denom);
-      if (absDenom < 0.18) continue;
-      const t = -(o.x * normal[0] + o.y * normal[1] + o.z * normal[2]) / denom;
-      if (t <= 0) continue;
-      const hx = o.x + d.x * t;
-      const hy = o.y + d.y * t;
-      const hz = o.z + d.z * t;
-      const distFromOrigin = Math.hypot(hx, hy, hz);
-      const score = distFromOrigin / Math.max(0.25, absDenom);
-      if (score < bestScore) {
-        bestScore = score;
-        bestPlane = plane;
+    const hitInOctant = (sx: number, sy: number, sz: number): PlaneId | null => {
+      let bestPlane: PlaneId | null = null;
+      let bestT = Infinity;
+      if (Math.abs(d.z) > 1e-5) {
+        const t = -o.z / d.z;
+        if (t > 0 && t < bestT) {
+          const hx = o.x + d.x * t;
+          const hy = o.y + d.y * t;
+          if (hx * sx >= -1e-6 && hy * sy >= -1e-6) {
+            bestT = t;
+            bestPlane = 'xy';
+          }
+        }
       }
+      if (Math.abs(d.y) > 1e-5) {
+        const t = -o.y / d.y;
+        if (t > 0 && t < bestT) {
+          const hx = o.x + d.x * t;
+          const hz = o.z + d.z * t;
+          if (hx * sx >= -1e-6 && hz * sz >= -1e-6) {
+            bestT = t;
+            bestPlane = 'xz';
+          }
+        }
+      }
+      if (Math.abs(d.x) > 1e-5) {
+        const t = -o.x / d.x;
+        if (t > 0 && t < bestT) {
+          const hy = o.y + d.y * t;
+          const hz = o.z + d.z * t;
+          if (hy * sy >= -1e-6 && hz * sz >= -1e-6) {
+            bestT = t;
+            bestPlane = 'yz';
+          }
+        }
+      }
+      return bestPlane;
+    };
+
+    const drawn = hitInOctant(1, -1, 1);
+    if (drawn) {
+      return { plane: drawn, straightOn: false };
     }
-    if (bestPlane) {
-      return { plane: bestPlane, straightOn: false };
+    const camPos = camera.position;
+    const camHit = hitInOctant(camPos.x >= 0 ? 1 : -1, camPos.y >= 0 ? 1 : -1, camPos.z >= 0 ? 1 : -1);
+    if (camHit) {
+      return { plane: camHit, straightOn: false };
     }
   }
 
@@ -224,12 +244,14 @@ function pickPlaneDown(host: ToolGestureHost): boolean {
   }
   if (sketch.showOrigin) {
     const fallback = inferOriginPlaneForView(host.camera, host.raycaster);
-    if (fallback.straightOn) {
-      host.hoverFace?.(null);
-      host.setCursor('');
-      sketch.pickPlane(fallback.plane);
-      return true;
+    host.hoverFace?.(null);
+    host.setCursor('');
+    if (!fallback.straightOn) {
+      const frame = PLANE_FRAME[fallback.plane];
+      host.alignView?.(frame.normal.clone(), frame.up.clone());
     }
+    sketch.pickPlane(fallback.plane);
+    return true;
   }
   return true;
 }
@@ -564,7 +586,7 @@ function pickPlaneMove(host: ToolGestureHost): boolean {
     const fallback = inferOriginPlaneForView(host.camera, host.raycaster);
     if (host.originGroup) hoverOriginPlane(host.originGroup, fallback.plane);
     host.previewPlaneGrid?.({ plane: fallback.plane, placement: null });
-    host.setCursor(fallback.straightOn ? 'pointer' : '');
+    host.setCursor('pointer');
     return true;
   }
 

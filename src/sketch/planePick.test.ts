@@ -334,15 +334,17 @@ describe('Fusion-style pick-plane grid preview and straight-on click', () => {
     expect(inferOriginPlaneForView(cameraLookingFrom([-100, 0, 0]))).toEqual({ plane: 'yz', straightOn: true });
 
     const isoCam = cameraLookingFrom([100, -100, 100]);
-    const belowOriginRay = ray([100, -100, 100], [-0.95, 0.95, -1.3]);
-    const belowRes = inferOriginPlaneForView(isoCam, belowOriginRay);
-    expect(belowRes.straightOn).toBe(false);
-    expect(belowRes.plane).toBe('xy');
+    // Bottom wedge: ray hits Z=0 at (60, -70, 0) -> XY (+X, -Y)
+    const bottomRay = ray([100, -100, 100], [60 - 100, -70 - -100, 0 - 100]);
+    expect(inferOriginPlaneForView(isoCam, bottomRay)).toEqual({ plane: 'xy', straightOn: false });
 
-    const upperLeftRay = ray([100, -100, 100], [-0.95, 1.35, -0.75]);
-    const upperLeftRes = inferOriginPlaneForView(isoCam, upperLeftRay);
-    expect(upperLeftRes.straightOn).toBe(false);
-    expect(upperLeftRes.plane).toBe('xz');
+    // Upper-right wedge: ray hits Y=0 at (60, 0, 70) -> XZ (+X, +Z)
+    const upperRightRay = ray([100, -100, 100], [60 - 100, 0 - -100, 70 - 100]);
+    expect(inferOriginPlaneForView(isoCam, upperRightRay)).toEqual({ plane: 'xz', straightOn: false });
+
+    // Upper-left wedge: ray hits X=0 at (0, -60, 70) -> YZ (-Y, +Z)
+    const upperLeftRay = ray([100, -100, 100], [0 - 100, -60 - -100, 70 - 100]);
+    expect(inferOriginPlaneForView(isoCam, upperLeftRay)).toEqual({ plane: 'yz', straightOn: false });
   });
 
   it('previews the sketch grid on origin planes, planar solid faces, and empty space', () => {
@@ -378,12 +380,15 @@ describe('Fusion-style pick-plane grid preview and straight-on click', () => {
     expect(lastGrid.current).toEqual({ plane: 'xz', placement: null });
   });
 
-  it('starts a sketch on empty-space click when looking straight on, but not in a 3D angled view', () => {
+  it('starts a sketch on empty-space click in both 3D extended wedges and straight-on views', () => {
     useSketchStore.setState({ mode: 'pick-plane', showOrigin: true, plane: null, placement: null, tool: 'line' });
     const isoCam = cameraLookingFrom([100, -100, 100]);
-    sketchPointerDown(pointer, host(ray([100, -100, 100], [-0.5, 0.5, -1]), { camera: isoCam }));
-    expect(useSketchStore.getState().mode).toBe('pick-plane');
+    sketchPointerDown(pointer, host(ray([100, -100, 100], [60 - 100, -70 - -100, 0 - 100]), { camera: isoCam }));
+    expect(useSketchStore.getState().mode).toBe('draw');
+    expect(useSketchStore.getState().plane).toBe('xy');
+    expect(useSketchStore.getState().placement).toBeNull();
 
+    useSketchStore.setState({ mode: 'pick-plane', showOrigin: true, plane: null, placement: null, tool: 'line' });
     const frontCam = cameraLookingFrom([0, -100, 0]);
     sketchPointerDown(pointer, host(ray([80, -100, 80], [0, 1, 0]), { camera: frontCam }));
     expect(useSketchStore.getState().mode).toBe('draw');

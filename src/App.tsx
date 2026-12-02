@@ -136,7 +136,7 @@ export const App: React.FC = () => {
     void useCloudStore.getState().init();
   }, [initWorker]);
 
-  const dragActive = useSketchStore((s) => s.dragSession !== null);
+  const dragActive = useSketchStore((s) => s.dragSession !== null || s.splineHandleDragging);
   const deferSolidTextBrepPreview = useTextSession(deferSolidTextBrep);
   const lastRegenRecipeRef = useRef<string | null>(null);
   const lastResetNonceRef = useRef<number>(resetNonce);

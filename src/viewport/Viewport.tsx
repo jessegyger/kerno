@@ -11769,6 +11769,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         const splineHandleHit = hitSplineHandle(localX, localY);
         if (splineHandleHit) {
           entityPress();
+          useSketchStore.getState().setSplineHandleDragging(true);
           splineHandleDragRef.current = {
             sketchId: splineHandleHit.sketchId,
             splineId: splineHandleHit.splineId,
@@ -12533,6 +12534,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           },
         });
       }
+      useSketchStore.getState().setSplineHandleDragging(false);
       return;
     }
     const dragSession = useSketchStore.getState().dragSession;
