@@ -25,7 +25,6 @@ import type {
   DraftTopoRef,
   DraftType,
 } from './draft';
-import { draftPreviewDocument } from './draftPreview';
 
 type Vec3 = [number, number, number];
 
@@ -55,9 +54,12 @@ export interface DraftPickedEdge {
 
 export interface DraftAnchor {
   origin: Vec3;
-  direction: Vec3;
+  u: Vec3;
+  v: Vec3;
+  normal: Vec3;
   pullDirection: Vec3;
   angleDeg: number;
+  angle2Deg: number | null;
 }
 
 interface DraftSession {
@@ -204,7 +206,9 @@ function computeAnchor(state: {
   pullPlane: DraftPickedPlane | null;
   faces: DraftPickedFace[];
   flipPullDirection: boolean;
+  direction: DraftDirectionMode;
   angle: string;
+  angle2: string;
 }): DraftAnchor | null {
   if (!state.active || !state.pullPlane || state.faces.length === 0) return null;
   const basePull = unitOr(state.pullPlane.normal, [0, 0, 1]);
@@ -212,26 +216,46 @@ function computeAnchor(state: {
     ? [-basePull[0], -basePull[1], -basePull[2]]
     : basePull;
   const lead = state.faces[0];
-  // Drag direction lies perpendicular to the pull axis along the face's outward normal (inward/outward taper).
   const fn = unitOr(lead.normal, [1, 0, 0]);
   const dot = fn[0] * pullDirection[0] + fn[1] * pullDirection[1] + fn[2] * pullDirection[2];
   const radial: Vec3 = unitOr(
     [fn[0] - pullDirection[0] * dot, fn[1] - pullDirection[1] * dot, fn[2] - pullDirection[2] * dot],
     [1, 0, 0],
   );
-  // Positive draft angle moves the face inward (opposite outward normal).
-  const dragDir: Vec3 = [-radial[0], -radial[1], -radial[2]];
+  // Ring plane spanned by u = pullDirection (0 deg) and v = -radial (+deg tilts inward).
+  const u: Vec3 = pullDirection;
+  const v: Vec3 = [-radial[0], -radial[1], -radial[2]];
+  const normal: Vec3 = unitOr(
+    [
+      u[1] * v[2] - u[2] * v[1],
+      u[2] * v[0] - u[0] * v[2],
+      u[0] * v[1] - u[1] * v[0],
+    ],
+    [0, 1, 0],
+  );
+  const ctx = parameterContext(useDocumentStore.getState().document);
   let deg = 0;
+  let deg2: number | null = null;
   try {
-    deg = angleDeg(angleText(state.angle), parameterContext(useDocumentStore.getState().document));
+    deg = angleDeg(angleText(state.angle), ctx);
   } catch {
     deg = 0;
   }
+  if (state.direction === 'twoSides') {
+    try {
+      deg2 = angleDeg(angleText(state.angle2), ctx);
+    } catch {
+      deg2 = 0;
+    }
+  }
   return {
     origin: [lead.origin[0], lead.origin[1], lead.origin[2]],
-    direction: dragDir,
+    u,
+    v,
+    normal,
     pullDirection,
     angleDeg: deg,
+    angle2Deg: deg2,
   };
 }
 
@@ -413,9 +437,16 @@ export const useDraftStore = create<DraftSession>((set, get) => ({
   toggleFace: (picked) => {
     const s = get();
     const item = faceFromPicked(picked);
+    if (s.pullPlane) {
+      const pn = unitOr(s.pullPlane.normal, [0, 0, 1]);
+      const fn = unitOr(item.normal, [0, 0, 1]);
+      if (Math.abs(pn[0] * fn[0] + pn[1] * fn[1] + pn[2] * fn[2]) > 0.985) {
+        set({ error: 'Cannot draft a face parallel to the pull plane — pick a side face.' });
+        return;
+      }
+    }
     const sameBody = s.bodyId && s.faces.length > 0 ? s.bodyId : item.bodyId;
     if (item.bodyId !== sameBody) {
-      // Switching to a face on another body replaces selection to keep one target body.
       const next = { ...s, bodyId: item.bodyId, faces: [item], fixedEdges: [], error: null };
       set({ bodyId: item.bodyId, faces: [item], fixedEdges: [], anchor: computeAnchor(next), error: null });
       get().syncPreview();
@@ -471,7 +502,9 @@ export const useDraftStore = create<DraftSession>((set, get) => ({
   },
 
   setDirection: (direction) => {
-    set({ direction, error: null });
+    const s = get();
+    const next = { ...s, direction };
+    set({ direction, anchor: computeAnchor(next), error: null });
     get().syncPreview();
   },
 
@@ -494,9 +527,16 @@ export const useDraftStore = create<DraftSession>((set, get) => ({
 
   setAngle2: (angle2, source = 'type') => {
     const s = get();
-    set({
+    const next = {
+      ...s,
       angle2,
       angle2Typed: source === 'type' ? true : s.angle2Typed,
+      error: null,
+    };
+    set({
+      angle2,
+      angle2Typed: next.angle2Typed,
+      anchor: computeAnchor(next),
       error: null,
     });
     get().syncPreview();
@@ -513,53 +553,10 @@ export const useDraftStore = create<DraftSession>((set, get) => ({
       clearTimeout(previewTimer);
       previewTimer = null;
     }
-    const s = get();
-    if (!s.active || !s.bodyId || !s.pullPlane || s.faces.length === 0) {
+    // Live 3D preview is rendered synchronously at 60fps by buildDraftPreviewMesh in Viewport.tsx.
+    if (!useKernelStore.getState().previewCommitHeld) {
       useKernelStore.getState().clearPreview();
-      return;
     }
-    if (s.draftType === 'partingLine' && !s.partingTool && s.fixedEdges.length === 0) {
-      useKernelStore.getState().clearPreview();
-      return;
-    }
-    const ctx = parameterContext(useDocumentStore.getState().document);
-    let deg1 = 0;
-    let deg2 = 0;
-    try {
-      deg1 = angleDeg(angleText(s.angle), ctx);
-      deg2 = s.direction === 'twoSides' ? angleDeg(angleText(s.angle2), ctx) : deg1;
-    } catch {
-      return;
-    }
-    if (!Number.isFinite(deg1) || !Number.isFinite(deg2)) return;
-    if (Math.abs(deg1) < 1e-4 && Math.abs(deg2) < 1e-4 && s.angleMode !== 'absolute') {
-      useKernelStore.getState().clearPreview();
-      return;
-    }
-
-    previewTimer = setTimeout(() => {
-      previewTimer = null;
-      const live = get();
-      if (!live.active || !live.bodyId || !live.pullPlane || live.faces.length === 0) return;
-      const previewDoc = draftPreviewDocument(useDocumentStore.getState().document, {
-        draftType: live.draftType,
-        body: live.bodyId,
-        pullPlane: live.pullPlane.source,
-        pullFace: live.pullPlane.faceRef ?? null,
-        partingTool: live.partingTool?.source ?? null,
-        partingFace: live.partingTool?.faceRef ?? null,
-        faces: live.faces.map((f) => f.ref),
-        fixedEdges: live.fixedEdges.map((e) => e.ref),
-        flipPullDirection: live.flipPullDirection,
-        angleMode: live.angleMode,
-        direction: live.direction,
-        angle: angleText(live.angle),
-        angle2: angleText(live.angle2),
-        tangentChain: live.tangentChain,
-        partingLineType: live.partingLineType,
-      });
-      useKernelStore.getState().regeneratePreview(previewDoc);
-    }, 60);
   },
 
   commit: () => {

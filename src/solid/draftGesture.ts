@@ -2,44 +2,47 @@ import * as THREE from 'three';
 import { useDocumentStore } from '../core/commands/store';
 import { angleDeg, parameterContext } from '../core/expressions/parameters';
 import { signatureFromOrigin } from '../core/naming/topoRef';
+import type { AngleGizmoHandle } from '../construction/angleGizmo';
+import { snapRotationAngle } from './moveSnap';
 import { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
 import { grabDragArrow, requestDragFocus } from '../ui/dragInput';
-import type { ExtrudeArrow } from '../viewport/loopFill';
-import { hoverOriginPlane, PLANE_FRAME, worldUnitsPerPixel } from '../viewport/planes';
-import { arrowUnderPointer, dragDistance, faceFromHit, solidFaceUserData } from '../viewport/pointerMath';
+import { hoverOriginPlane, PLANE_FRAME } from '../viewport/planes';
+import { faceFromHit, solidFaceUserData } from '../viewport/pointerMath';
 import { intersectUnclipped } from '../viewport/sectionMesh';
 import { useDraftStore, type DraftPickedPlane } from './draftSession';
 
-interface DraftDrag {
-  arrow: ExtrudeArrow;
-  origin: THREE.Vector3;
-  direction: THREE.Vector3;
-  x: number;
-  y: number;
-  startAngle: number;
-  grabAlong: number | null;
-  screenX: number;
-  screenY: number;
-  wpp: number;
+interface DraftAngleDrag {
+  side: 1 | 2;
+  gizmo: AngleGizmoHandle;
+  startAngleDeg: number;
+  lastPointerRad: number | null;
+  accumRad: number;
+  startX: number;
 }
 
-let drag: DraftDrag | null = null;
+let angleDrag: DraftAngleDrag | null = null;
 
-function screenAlong(arrow: ExtrudeArrow, host: ToolGestureHost) {
-  const head = arrow.origin.clone().project(host.camera);
-  const tip = arrow.origin.clone().add(arrow.direction).project(host.camera);
-  let screenX = ((tip.x - head.x) * host.viewWidth) / 2;
-  let screenY = (-(tip.y - head.y) * host.viewHeight) / 2;
-  const screenLength = Math.hypot(screenX, screenY);
-  if (screenLength > 6) {
-    screenX /= screenLength;
-    screenY /= screenLength;
-  } else {
-    screenX = 0;
-    screenY = -1;
+function parseAngleVal(text: string, fallback: number): number {
+  const trimmed = text.trim();
+  if (!trimmed) return fallback;
+  const expr = /[a-z]/i.test(trimmed) ? trimmed : `${trimmed} deg`;
+  try {
+    const deg = angleDeg(expr, parameterContext(useDocumentStore.getState().document));
+    return Number.isFinite(deg) ? deg : fallback;
+  } catch {
+    return fallback;
   }
-  const wpp = worldUnitsPerPixel(host.camera, host.viewHeight, Math.max(host.camera.position.distanceTo(arrow.origin), 1));
-  return { screenX, screenY, wpp };
+}
+
+function pointerAngleOnRingPlane(ray: THREE.Ray, gizmo: AngleGizmoHandle): number | null {
+  const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(gizmo.normal, gizmo.origin);
+  const hit = new THREE.Vector3();
+  if (!ray.intersectPlane(plane, hit)) return null;
+  const rel = hit.sub(gizmo.origin);
+  const x = rel.dot(gizmo.u);
+  const y = rel.dot(gizmo.v);
+  if (x * x + y * y < 1e-8) return null;
+  return Math.atan2(y, x);
 }
 
 function hitFace(host: ToolGestureHost): THREE.Intersection | null {
@@ -99,56 +102,83 @@ function hitModelEdge(event: ToolPointer, host: ToolGestureHost): { body: string
 function claimPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
   const store = useDraftStore.getState();
   if (!store.active || event.shiftKey) return false;
-  const live = host.draftArrows ?? [];
-  if (live.length === 0) return false;
-  const arrow = arrowUnderPointer(host.raycaster, live, host.camera, host.pickHeight);
-  if (!arrow) return false;
-  grabDragArrow('draft-angle');
-  let startAngle = 0;
-  try {
-    const raw = store.angle.trim();
-    const expr = /[a-z]/i.test(raw) ? raw : `${raw || '0'} deg`;
-    startAngle = angleDeg(expr, parameterContext(useDocumentStore.getState().document));
-  } catch {
-    startAngle = 0;
-  }
-  const screen = screenAlong(arrow, host);
-  drag = {
-    arrow,
-    origin: arrow.origin,
-    direction: arrow.direction,
-    x: event.clientX,
-    y: event.clientY,
-    startAngle,
-    grabAlong: dragDistance(host.raycaster.ray, arrow.origin, arrow.direction, host.camera),
-    screenX: screen.screenX,
-    screenY: screen.screenY,
-    wpp: screen.wpp,
+  const gizmo = host.draftAngleGizmo;
+  if (!gizmo || !host.dom) return false;
+
+  const hitPart = gizmo.hitTestBall(event.clientX, event.clientY, host.camera, host.dom);
+  if (!hitPart) return false;
+
+  const side: 1 | 2 = store.direction === 'twoSides' && hitPart === 'ball2' ? 2 : 1;
+  grabDragArrow(side === 2 ? 'draft-angle2' : 'draft-angle');
+  const startAngleDeg =
+    side === 2 ? parseAngleVal(store.angle2, 5) : parseAngleVal(store.angle, 5);
+  const ptrRad = pointerAngleOnRingPlane(host.raycaster.ray, gizmo);
+  angleDrag = {
+    side,
+    gizmo,
+    startAngleDeg,
+    lastPointerRad: ptrRad,
+    accumRad: 0,
+    startX: event.clientX,
   };
+  gizmo.setHotBall(side === 2 ? 'ball2' : 'ball1');
+  host.setCursor('grabbing');
   return true;
 }
 
 function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
-  if (drag) {
-    const along = dragDistance(host.raycaster.ray, drag.origin, drag.direction, host.camera);
-    const travel =
-      along != null && drag.grabAlong != null
-        ? along - drag.grabAlong
-        : ((event.clientX - drag.x) * drag.screenX + (event.clientY - drag.y) * drag.screenY) * drag.wpp;
-    // 1 mm drag ~ 0.5 deg, clamped to [-60, 60] deg for intuitive interactive drafting.
-    const nextAngle = Math.max(-60, Math.min(60, Math.round((drag.startAngle + travel * 0.5) * 2) / 2));
-    requestDragFocus('draft-angle');
-    drag.arrow.travel = nextAngle * 0.5;
-    host.poseArrow?.(drag.arrow);
-    useDraftStore.getState().setAngle(String(nextAngle), 'drag');
+  const store = useDraftStore.getState();
+  if (angleDrag) {
+    const liveGizmo = host.draftAngleGizmo ?? angleDrag.gizmo;
+    angleDrag.gizmo = liveGizmo;
+    const rad = pointerAngleOnRingPlane(host.raycaster.ray, liveGizmo);
+    let deltaDeg: number;
+    if (rad !== null && angleDrag.lastPointerRad !== null) {
+      let step = rad - angleDrag.lastPointerRad;
+      while (step > Math.PI) step -= Math.PI * 2;
+      while (step < -Math.PI) step += Math.PI * 2;
+      angleDrag.accumRad += step;
+      angleDrag.lastPointerRad = rad;
+      deltaDeg = (angleDrag.accumRad * 180) / Math.PI;
+    } else {
+      deltaDeg = (event.clientX - angleDrag.startX) * 0.4;
+    }
+
+    const raw =
+      angleDrag.side === 2
+        ? angleDrag.startAngleDeg - deltaDeg
+        : angleDrag.startAngleDeg + deltaDeg;
+    const clamped = Math.max(-60, Math.min(60, raw));
+    const snapped = Math.max(-60, Math.min(60, snapRotationAngle(clamped, !event.altKey).angleDeg));
+    const rounded = Math.round(snapped * 10) / 10;
+
+    if (angleDrag.side === 2) {
+      requestDragFocus('draft-angle2');
+      liveGizmo.setSecondAngleDeg(-rounded);
+      liveGizmo.setHotBall('ball2');
+      store.setAngle2(String(rounded), 'drag');
+    } else {
+      requestDragFocus('draft-angle');
+      liveGizmo.setAngleDeg(rounded);
+      liveGizmo.setHotBall('ball1');
+      store.setAngle(String(rounded), 'drag');
+    }
+    host.setCursor('grabbing');
     return true;
   }
-  if (!useDraftStore.getState().active) return false;
-  const live = host.draftArrows ?? [];
-  const arrow = live.length > 0 ? arrowUnderPointer(host.raycaster, live, host.camera, host.pickHeight) : null;
-  host.markArrow(live, arrow);
-  host.setCursor(arrow ? 'grab' : '');
-  return arrow != null;
+
+  if (!store.active) return false;
+  const gizmo = host.draftAngleGizmo;
+  if (gizmo && host.dom) {
+    const hitPart = gizmo.hitTestBall(event.clientX, event.clientY, host.camera, host.dom);
+    if (hitPart) {
+      gizmo.setHotBall(hitPart);
+      host.setCursor('grab');
+      return true;
+    }
+    gizmo.setHotBall(null);
+  }
+  return false;
 }
 
 function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
@@ -216,7 +246,6 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
     return true;
   }
 
-  // pickStep === 'faces'
   const hit = hitFace(host);
   if (hit) {
     const face = faceFromHit(hit);
@@ -280,7 +309,11 @@ export const draftGesture: ToolGesture = {
   claimPointerMove,
   fallbackPointerDown,
   pointerMove,
-  pointerUp() {
-    drag = null;
+  pointerUp(_event, host) {
+    if (angleDrag) {
+      angleDrag = null;
+      host.draftAngleGizmo?.setHotBall(null);
+      host.setCursor('');
+    }
   },
 };

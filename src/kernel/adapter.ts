@@ -2630,9 +2630,20 @@ export class SMLibKernelAdapter {
     for (const name of spec.faceNames) {
       const face = allFaces.find((item) => item.name === name);
       if (!face) throw new Error(`Draft could not find face '${name}'.`);
+      try {
+        const fn = face.normalAt();
+        const fl = Math.hypot(fn.x, fn.y, fn.z);
+        if (fl > 1e-8 && Math.abs((fn.x * d[0] + fn.y * d[1] + fn.z * d[2]) / fl) > 0.985) {
+          continue;
+        }
+      } catch {
+        // Non-planar or degenerate normal check — let kernel decide.
+      }
       if (!seedFaces.includes(face)) seedFaces.push(face);
     }
-    if (seedFaces.length === 0) throw new Error('Select at least one face to draft.');
+    if (seedFaces.length === 0) {
+      throw new Error('Select side faces that are not parallel to the pull plane.');
+    }
 
     // Expand G1-tangent adjacent faces when Tangent Chain is enabled.
     const selectedFaces: Face[] = seedFaces.slice();

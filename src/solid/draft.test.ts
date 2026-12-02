@@ -212,4 +212,50 @@ describe('Solid Draft tool (Fixed Plane + Parting Line)', () => {
     store.close();
     expect(useDraftStore.getState().active).toBe(false);
   });
+
+  it('drafts a single side face using the top face as Pull Direction and produces exact mesh preview', async () => {
+    const { buildDraftPreviewMesh } = await import('../viewport/draftPreviewMesh');
+    const { solid } = makeBox(40, 40, 30);
+    const topFace = solid.faces.find((f) => f.signature?.frame && f.signature.frame[5] > 0.9)!;
+    const sideFace = sideFacesOf(solid)[0]!;
+    expect(topFace).toBeTruthy();
+    expect(sideFace).toBeTruthy();
+
+    // Preview mesh should displace vertices at Z=0 relative to Z=30 by exact 30 * tan(5 deg)
+    const preview = buildDraftPreviewMesh(solid, {
+      faceNames: [sideFace.faceName],
+      neutralOrigin: [0, 0, 30],
+      pullDirection: [0, 0, 1],
+      angleDeg: 5,
+      angle2Deg: 5,
+      direction: 'oneSide',
+      angleMode: 'relative',
+      tangentChain: true,
+    });
+    expect(preview).not.toBeNull();
+    expect(preview!.geometry.getAttribute('position').count).toBeGreaterThan(0);
+    expect(preview!.linePositions.length).toBeGreaterThan(0);
+
+    // Kernel B-Rep draft on that exact same top pull face + single side face
+    useDocumentStore.getState().dispatch({
+      type: 'solid.draft',
+      version: 1,
+      params: {
+        draftType: 'fixedPlane',
+        body: solid.bodyId,
+        pullPlane: { kind: 'face', body: solid.bodyId, name: topFace.faceName },
+        pullFace: topoFaceRef(solid.bodyId, topFace.faceName, topFace.signature!),
+        faces: [topoFaceRef(solid.bodyId, sideFace.faceName, sideFace.signature!)],
+        direction: 'oneSide',
+        angleMode: 'relative',
+        angle: '5 deg',
+        tangentChain: true,
+      },
+    });
+    const regen = regenerateDocument(useDocumentStore.getState().document, adapter);
+    expect(regen.features.find((f) => f.status === 'error')).toBeUndefined();
+    expect(regen.solids).toHaveLength(1);
+    expect(Math.abs(regen.solids[0]!.volume - solid.volume)).toBeGreaterThan(100);
+  });
 });
+

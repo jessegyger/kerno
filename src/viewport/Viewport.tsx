@@ -125,6 +125,7 @@ import { useFilletStore } from '../solid/filletSession';
 import { useChamferStore } from '../solid/chamferSession';
 import { useShellStore } from '../solid/shellSession';
 import { useDraftStore } from '../solid/draftSession';
+import { buildDraftPreviewMesh } from './draftPreviewMesh';
 import { parseSphereDiameterMm, useSphereStore } from '../solid/sphereSession';
 import {
   parseCylinderDiameterMm,
@@ -600,8 +601,19 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const shellHoveredBodyId = useShellStore((s) => s.hoveredBodyId);
   const shellAnchor = useShellStore((s) => s.anchor);
   const draftActive = useDraftStore((s) => s.active);
+  const draftType = useDraftStore((s) => s.draftType);
   const draftPickStep = useDraftStore((s) => s.pickStep);
+  const draftBodyId = useDraftStore((s) => s.bodyId);
+  const draftPullPlane = useDraftStore((s) => s.pullPlane);
+  const draftPartingTool = useDraftStore((s) => s.partingTool);
   const draftFaces = useDraftStore((s) => s.faces);
+  const draftFixedEdges = useDraftStore((s) => s.fixedEdges);
+  const draftFlipPull = useDraftStore((s) => s.flipPullDirection);
+  const draftAngleMode = useDraftStore((s) => s.angleMode);
+  const draftDirection = useDraftStore((s) => s.direction);
+  const draftAngle = useDraftStore((s) => s.angle);
+  const draftAngle2 = useDraftStore((s) => s.angle2);
+  const draftTangentChain = useDraftStore((s) => s.tangentChain);
   const draftAnchor = useDraftStore((s) => s.anchor);
   const sphereActive = useSphereStore((s) => s.active);
   const sphereStep = useSphereStore((s) => s.step);
@@ -1085,8 +1097,10 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const sectionArrowsRef = useRef<ExtrudeArrow[]>([]);
   const shellArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
   const shellArrowsRef = useRef<ExtrudeArrow[]>([]);
-  const draftArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
-  const draftArrowsRef = useRef<ExtrudeArrow[]>([]);
+  const draftAngleGizmoGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const draftAngleGizmoRef = useRef<AngleGizmoHandle | null>(null);
+  const draftPreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const draftPreviewBodyIdRef = useRef<string | null>(null);
   const spherePreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
   const sphereArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
   const sphereArrowsRef = useRef<ExtrudeArrow[]>([]);
@@ -1202,12 +1216,22 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
         origTransparent?: boolean;
       };
       const mat = mesh.material as THREE.MeshStandardMaterial | undefined;
+      const draftHidden = !!ud.bodyId && draftPreviewBodyIdRef.current === ud.bodyId;
       if (faceHidden(ud.bodyId, ud.faceIndex)) {
         mesh.visible = false;
+      } else if (draftHidden) {
+        mesh.visible = true;
+        if (mat) {
+          const changed = mat.colorWrite !== false || mat.depthWrite !== false;
+          mat.colorWrite = false;
+          mat.depthWrite = false;
+          if (changed) mat.needsUpdate = true;
+        }
       } else if (sketchHidden(ud.bodyId)) {
         mesh.visible = true;
         if (mat) {
-          const changed = !mat.transparent || mat.opacity !== 0.18 || mat.depthWrite !== false;
+          const changed = !mat.transparent || mat.opacity !== 0.18 || mat.depthWrite !== false || mat.colorWrite !== true;
+          mat.colorWrite = true;
           mat.transparent = true;
           mat.opacity = 0.18;
           mat.depthWrite = false;
@@ -1220,9 +1244,11 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
           const targetTransparent = ud.origTransparent ?? false;
           const targetDepthWrite = !targetTransparent;
           const changed =
+            mat.colorWrite !== true ||
             mat.transparent !== targetTransparent ||
             mat.opacity !== targetOpacity ||
             mat.depthWrite !== targetDepthWrite;
+          mat.colorWrite = true;
           mat.transparent = targetTransparent;
           mat.opacity = targetOpacity;
           mat.depthWrite = targetDepthWrite;
@@ -1234,7 +1260,10 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     for (const obj of edgeRef.current.children) {
       const ud = obj.userData as { bodyId?: string; edgeName?: string; points?: Float32Array };
       let visible = true;
-      if (ud.bodyId && ud.edgeName && filletHidden.get(ud.bodyId)?.has(ud.edgeName)) {
+      if (ud.bodyId && draftPreviewBodyIdRef.current === ud.bodyId) {
+        visible = false;
+      }
+      if (visible && ud.bodyId && ud.edgeName && filletHidden.get(ud.bodyId)?.has(ud.edgeName)) {
         visible = false;
       }
       if (visible && sketchHidden(ud.bodyId)) {
@@ -1997,7 +2026,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     scene.add(sectionOverlayGroupRef.current);
     scene.add(sectionArrowGroupRef.current);
     scene.add(shellArrowGroupRef.current);
-    scene.add(draftArrowGroupRef.current);
+    scene.add(draftAngleGizmoGroupRef.current);
+    scene.add(draftPreviewGroupRef.current);
     scene.add(spherePreviewGroupRef.current);
     scene.add(sphereArrowGroupRef.current);
     scene.add(cylinderPreviewGroupRef.current);
@@ -2392,7 +2422,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       if (sketchToolArrowsRef.current.length) poseExtrudeArrows(sketchToolArrowsRef.current, camera, container.clientHeight);
       if (sectionArrowsRef.current.length) poseExtrudeArrows(sectionArrowsRef.current, camera, container.clientHeight);
       if (shellArrowsRef.current.length) poseExtrudeArrows(shellArrowsRef.current, camera, container.clientHeight);
-      if (draftArrowsRef.current.length) poseExtrudeArrows(draftArrowsRef.current, camera, container.clientHeight);
+      if (draftAngleGizmoRef.current) draftAngleGizmoRef.current.pose(camera, container.clientHeight);
       if (sphereArrowsRef.current.length) poseExtrudeArrows(sphereArrowsRef.current, camera, container.clientHeight);
       if (cylinderArrowsRef.current.length) poseExtrudeArrows(cylinderArrowsRef.current, camera, container.clientHeight);
       if (torusArrowsRef.current.length) poseExtrudeArrows(torusArrowsRef.current, camera, container.clientHeight);
@@ -2548,7 +2578,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       sectionOverlayGroupRef.current,
       sectionArrowGroupRef.current,
       shellArrowGroupRef.current,
-      draftArrowGroupRef.current,
+      draftAngleGizmoGroupRef.current,
+      draftPreviewGroupRef.current,
       spherePreviewGroupRef.current,
       sphereArrowGroupRef.current,
       cylinderPreviewGroupRef.current,
@@ -8582,18 +8613,25 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         }]
       : [];
     shellArrowsRef.current = syncMultiArrows(shellGroup, shellSpec);
-    const draftGroup = draftArrowGroupRef.current;
-    const draftSpec = draftActive && draftAnchor
-      ? [{
-          id: 1 as const,
-          origin: new THREE.Vector3(...draftAnchor.origin),
-          direction: new THREE.Vector3(...draftAnchor.direction),
-          normal: new THREE.Vector3(...draftAnchor.direction),
-          travel: draftAnchor.angleDeg * 0.5,
-          convex: false,
-        }]
-      : [];
-    draftArrowsRef.current = syncMultiArrows(draftGroup, draftSpec);
+    const draftGizmoGroup = draftAngleGizmoGroupRef.current;
+    if (draftActive && draftAnchor) {
+      let gizmo = draftAngleGizmoRef.current;
+      if (!gizmo) {
+        gizmo = createAngleGizmo();
+        draftGizmoGroup.add(gizmo.group);
+        draftAngleGizmoRef.current = gizmo;
+      }
+      gizmo.setFrame(draftAnchor.origin, draftAnchor.u, draftAnchor.v, draftAnchor.normal);
+      gizmo.setAngleDeg(draftAnchor.angleDeg);
+      gizmo.setSecondAngleDeg(draftAnchor.angle2Deg !== null ? -draftAnchor.angle2Deg : null);
+      if (cameraController && rendererRef.current) {
+        gizmo.pose(cameraController.camera, rendererRef.current.domElement.clientHeight);
+      }
+    } else if (draftAngleGizmoRef.current) {
+      draftGizmoGroup.remove(draftAngleGizmoRef.current.group);
+      draftAngleGizmoRef.current.dispose();
+      draftAngleGizmoRef.current = null;
+    }
     if (originRef.current) {
       if (draftActive && (draftPickStep === 'pull' || draftPickStep === 'partingTool')) {
         originRef.current.visible = true;
@@ -8618,13 +8656,17 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     if (cameraController && rendererRef.current) {
       const height = rendererRef.current.domElement.clientHeight;
       if (shellArrowsRef.current.length) poseExtrudeArrows(shellArrowsRef.current, cameraController.camera, height);
-      if (draftArrowsRef.current.length) poseExtrudeArrows(draftArrowsRef.current, cameraController.camera, height);
       if (holeArrowsRef.current.length) poseExtrudeArrows(holeArrowsRef.current, cameraController.camera, height);
       if (holeDiameterArrowsRef.current.length) poseExtrudeArrows(holeDiameterArrowsRef.current, cameraController.camera, height);
     }
+    markSceneDirtyRef.current?.();
     return () => {
       shellArrowsRef.current = syncMultiArrows(shellGroup, []);
-      draftArrowsRef.current = syncMultiArrows(draftGroup, []);
+      if (draftAngleGizmoRef.current) {
+        draftGizmoGroup.remove(draftAngleGizmoRef.current.group);
+        draftAngleGizmoRef.current.dispose();
+        draftAngleGizmoRef.current = null;
+      }
       holeArrowsRef.current = syncMultiArrows(holeGroup, []);
       holeDiameterArrowsRef.current = syncHoleSizeGrabber(diameterGroup, null);
       if (draftActive && originRef.current && useSketchStore.getState().mode !== 'pick-plane') {
@@ -8633,6 +8675,181 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       }
     };
   }, [shellActive, shellAnchor, draftActive, draftAnchor, draftPickStep, holeActive, holeArrow, holeDiameterArrow, cameraController]);
+
+  // Synchronous 60fps 3D mesh preview for Solid Draft (Fixed Plane & Parting Line).
+  useEffect(() => {
+    const group = draftPreviewGroupRef.current;
+    const clearGroup = () => {
+      while (group.children.length > 0) {
+        const child = group.children[0] as THREE.Mesh;
+        group.remove(child);
+        if (child.geometry) child.geometry.dispose();
+        const mat = child.material as THREE.Material | THREE.Material[] | undefined;
+        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+        else if (mat) mat.dispose();
+      }
+    };
+    clearGroup();
+
+    if (!draftActive || !draftBodyId || !draftPullPlane || draftFaces.length === 0) {
+      if (draftPreviewBodyIdRef.current !== null) {
+        draftPreviewBodyIdRef.current = null;
+        applyPullHideRef.current();
+      }
+      markSceneDirtyRef.current?.();
+      return;
+    }
+
+    const solid = solids.find((s) => s.bodyId === draftBodyId);
+    if (!solid) {
+      if (draftPreviewBodyIdRef.current !== null) {
+        draftPreviewBodyIdRef.current = null;
+        applyPullHideRef.current();
+      }
+      return;
+    }
+
+    const ctx = parameterContext(document);
+    const parseDeg = (raw: string) => {
+      const trimmed = raw.trim();
+      if (!trimmed) return 0;
+      const expr = /[a-z]/i.test(trimmed) ? trimmed : `${trimmed} deg`;
+      try {
+        const v = angleDeg(expr, ctx);
+        return Number.isFinite(v) ? v : 0;
+      } catch {
+        return 0;
+      }
+    };
+    const deg1 = parseDeg(draftAngle);
+    const deg2 = draftDirection === 'twoSides' ? parseDeg(draftAngle2) : deg1;
+
+    if (Math.abs(deg1) < 1e-3 && Math.abs(deg2) < 1e-3 && draftAngleMode !== 'absolute') {
+      if (draftPreviewBodyIdRef.current !== null) {
+        draftPreviewBodyIdRef.current = null;
+        applyPullHideRef.current();
+      }
+      markSceneDirtyRef.current?.();
+      return;
+    }
+
+    let neutralOrigin: [number, number, number] =
+      draftType === 'partingLine' && draftPartingTool
+        ? draftPartingTool.origin
+        : draftPullPlane.origin;
+    if (draftType === 'partingLine' && draftFixedEdges.length > 0) {
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      let n = 0;
+      for (const fe of draftFixedEdges) {
+        const c = fe.ref.signature?.centroid;
+        if (c) {
+          sx += c[0];
+          sy += c[1];
+          sz += c[2];
+          n += 1;
+        }
+      }
+      if (n > 0) neutralOrigin = [sx / n, sy / n, sz / n];
+    }
+
+    const pullDir: [number, number, number] = draftFlipPull
+      ? [-draftPullPlane.normal[0], -draftPullPlane.normal[1], -draftPullPlane.normal[2]]
+      : [draftPullPlane.normal[0], draftPullPlane.normal[1], draftPullPlane.normal[2]];
+
+    const built = buildDraftPreviewMesh(solid, {
+      faceNames: draftFaces.map((f) => f.faceName),
+      neutralOrigin,
+      pullDirection: pullDir,
+      angleDeg: deg1,
+      angle2Deg: deg2,
+      direction: draftDirection,
+      angleMode: draftAngleMode,
+      tangentChain: draftTangentChain,
+    });
+
+    if (!built) {
+      if (draftPreviewBodyIdRef.current !== null) {
+        draftPreviewBodyIdRef.current = null;
+        applyPullHideRef.current();
+      }
+      return;
+    }
+
+    const bodyApp = document.bodies[draftBodyId]?.appearance;
+    ensureBoxProjectedUvs(built.geometry);
+    const mat = new THREE.MeshStandardMaterial({
+      color: themeColor('solid-face'),
+      roughness: 0.34,
+      metalness: 0.12,
+      envMapIntensity: 0.22,
+      side: THREE.DoubleSide,
+    });
+    if (bodyApp) {
+      applyAppearanceToMaterial(mat, bodyApp, themeColor('solid-face'), 0.34, 0.12, 1);
+    }
+    const mesh = new THREE.Mesh(built.geometry, mat);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 3;
+    mesh.raycast = () => null;
+    group.add(mesh);
+
+    if (built.linePositions.length >= 6) {
+      const resolution = new THREE.Vector2();
+      rendererRef.current?.getSize(resolution);
+      if (resolution.x < 1) resolution.set(window.innerWidth, window.innerHeight);
+      const lineGeo = new LineSegmentsGeometry();
+      lineGeo.setPositions(Array.from(built.linePositions));
+      const lineMat = new LineMaterial({
+        color: themeColor('solid-edge'),
+        linewidth: 1.9,
+        depthTest: true,
+        depthWrite: false,
+        transparent: true,
+        toneMapped: false,
+        resolution,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
+      });
+      const lines = new LineSegments2(lineGeo, lineMat);
+      lines.frustumCulled = false;
+      lines.renderOrder = 4;
+      lines.raycast = () => null;
+      group.add(lines);
+    }
+
+    draftPreviewBodyIdRef.current = draftBodyId;
+    applyPullHideRef.current();
+    markSceneDirtyRef.current?.();
+
+    return () => {
+      clearGroup();
+      if (draftPreviewBodyIdRef.current !== null) {
+        draftPreviewBodyIdRef.current = null;
+        applyPullHideRef.current();
+      }
+    };
+  }, [
+    draftActive,
+    draftType,
+    draftBodyId,
+    draftPullPlane,
+    draftPartingTool,
+    draftFaces,
+    draftFixedEdges,
+    draftFlipPull,
+    draftAngleMode,
+    draftDirection,
+    draftAngle,
+    draftAngle2,
+    draftTangentChain,
+    solids,
+    document,
+    themeMode,
+    themeOverrides,
+  ]);
 
   useEffect(() => {
     const previewGroup = spherePreviewGroupRef.current;
@@ -10980,7 +11197,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       sketchEditArrows: sketchToolArrowsRef.current,
       sectionArrows: sectionArrowsRef.current,
       shellArrows: shellArrowsRef.current,
-      draftArrows: draftArrowsRef.current,
+      draftAngleGizmo: draftAngleGizmoRef.current,
       sphereArrows: sphereArrowsRef.current,
       cylinderArrows: cylinderArrowsRef.current,
       torusArrows: torusArrowsRef.current,
@@ -11669,7 +11886,6 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           sectionArrowsRef.current,
           constructionArrowsRef.current,
           shellArrowsRef.current,
-          draftArrowsRef.current,
           sphereArrowsRef.current,
           cylinderArrowsRef.current,
           torusArrowsRef.current,
@@ -11685,7 +11901,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           (set) => set.length > 0 && Boolean(arrowUnderPointer(raycaster, set, cameraController.camera, height)),
         );
         const gizmo: unknown = moveGizmoRef.current;
-        const onGizmo =
+        const onMoveGizmo =
           typeof (gizmo as { hitTest?: unknown } | null)?.hitTest === 'function' &&
           Boolean(
             (gizmo as { hitTest: (x: number, y: number, c: THREE.Camera, d: HTMLElement) => unknown }).hitTest(
@@ -11695,6 +11911,15 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               rendererRef.current.domElement,
             ),
           );
+        const onDraftGizmo = Boolean(
+          draftAngleGizmoRef.current?.hitTestBall(
+            e.clientX,
+            e.clientY,
+            cameraController.camera,
+            rendererRef.current.domElement,
+          ),
+        );
+        const onGizmo = onMoveGizmo || onDraftGizmo;
         const onFace = Boolean(
           raycaster
             .intersectObjects(solidGroupRef.current.children, true)
