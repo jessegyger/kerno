@@ -26,6 +26,8 @@ export interface PenBarrelInput {
 export interface PenBarrelState {
   /** Tip is on the glass, so a primary bit is drawing, not the side button. */
   contact: boolean;
+  /** The most recent pen gesture had tip pressure on the glass (used to ignore post-pointerup/cancel long-press contextmenu). */
+  hadTipContact: boolean;
   /** Primary bit was down on the previous pen sample. */
   primary: boolean;
   /** This hold already asked to open the menu. */
@@ -42,6 +44,7 @@ export interface PenBarrelStep {
 
 export const initialPenBarrelState: PenBarrelState = {
   contact: false,
+  hadTipContact: false,
   primary: false,
   fired: false,
 };
@@ -54,11 +57,33 @@ export function stepPenBarrel(state: PenBarrelState, event: PenBarrelInput): Pen
   if (event.pointerType !== 'pen') return { state, open: false, consume: false };
 
   if (event.type === 'pointerup' || event.type === 'pointercancel') {
-    return { state: initialPenBarrelState, open: false, consume: false };
+    return {
+      state: {
+        ...initialPenBarrelState,
+        hadTipContact: state.contact || state.hadTipContact,
+      },
+      open: false,
+      consume: false,
+    };
   }
 
-  // Contact path. Chrome delivers this after pointerup, so it is its own press.
+  // Barrel-button contextmenu/auxclick path.
+  // A pen click-and-hold (long-press with tip on the glass) fires `contextmenu`
+  // while `state.contact` is true, or right after pointerup/pointercancel with
+  // `hadTipContact`, or with `button === 0`. Never hijack those — let them open
+  // the app's real right-click context menu.
   if (event.type === 'contextmenu' || event.type === 'auxclick') {
+    const isBarrelButton =
+      event.button === 2 ||
+      event.button === ERASER_BUTTON ||
+      ((event.buttons ?? 0) & ERASER_BIT) !== 0;
+    if (state.contact || state.hadTipContact || !isBarrelButton) {
+      return {
+        state: state.contact ? state : initialPenBarrelState,
+        open: false,
+        consume: false,
+      };
+    }
     return {
       state: { ...state, fired: true },
       open: !state.fired,
@@ -75,7 +100,7 @@ export function stepPenBarrel(state: PenBarrelState, event: PenBarrelInput): Pen
     const changed = event.type === 'pointerdown' || event.button === ERASER_BUTTON;
     if (!changed && state.fired) return { state, open: false, consume: false };
     return {
-      state: { ...state, fired: true },
+      state: { ...state, hadTipContact: false, fired: true },
       open: !state.fired,
       consume: true,
     };
@@ -87,7 +112,7 @@ export function stepPenBarrel(state: PenBarrelState, event: PenBarrelInput): Pen
 
   if (pressure > 0 && (primary || event.type === 'pointerdown')) {
     return {
-      state: { contact: true, primary, fired: false },
+      state: { contact: true, hadTipContact: true, primary, fired: false },
       open: false,
       consume: false,
     };
@@ -97,7 +122,7 @@ export function stepPenBarrel(state: PenBarrelState, event: PenBarrelInput): Pen
   // The next sample of the same hold is still primary, so it does not open again.
   if (primary && pressure === 0 && !state.contact && !state.primary && !state.fired) {
     return {
-      state: { contact: false, primary: true, fired: true },
+      state: { contact: false, hadTipContact: false, primary: true, fired: true },
       open: true,
       consume: true,
     };

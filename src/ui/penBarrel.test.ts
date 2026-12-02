@@ -134,4 +134,33 @@ describe('S Pen barrel button', () => {
     expect(twice.opens).toBe(2);
     expect(twice.consumed).toBe(2);
   });
+
+  it('lets pen tip click-and-hold open the right-click context menu instead of the S menu', () => {
+    // Android Chrome: pen tip held down, contextmenu arrives while still in contact
+    const androidHold = run([
+      { type: 'pointerdown', pointerType: 'pen', button: 0, buttons: 1, pressure: 0.4 },
+      { type: 'contextmenu', pointerType: 'pen', button: 0, buttons: 1 },
+      { type: 'pointercancel', pointerType: 'pen', button: 0, buttons: 0, pressure: 0 },
+    ]);
+    expect(androidHold.opens).toBe(0);
+    expect(androidHold.consumed).toBe(0);
+
+    // Android Chrome: pointercancel fires just before contextmenu
+    const cancelFirst = run([
+      { type: 'pointerdown', pointerType: 'pen', button: 0, buttons: 1, pressure: 0.35 },
+      { type: 'pointercancel', pointerType: 'pen', button: 0, buttons: 0, pressure: 0 },
+      { type: 'contextmenu', pointerType: 'pen', button: 0, buttons: 0 },
+    ]);
+    expect(cancelFirst.opens).toBe(0);
+    expect(cancelFirst.consumed).toBe(0);
+
+    // Windows/tablet press-and-hold: pointerup then contextmenu with button: 2
+    const windowsHold = run([
+      { type: 'pointerdown', pointerType: 'pen', button: 0, buttons: 1, pressure: 0.5 },
+      { type: 'pointerup', pointerType: 'pen', button: 0, buttons: 0, pressure: 0 },
+      { type: 'contextmenu', pointerType: 'pen', button: 2, buttons: 0 },
+    ]);
+    expect(windowsHold.opens).toBe(0);
+    expect(windowsHold.consumed).toBe(0);
+  });
 });
