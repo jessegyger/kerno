@@ -327,6 +327,7 @@ function clipMeshByHalfSpace(
   origin: Vec3,
   normal: Vec3,
   addCap = true,
+  emitCapEdges = true,
 ): { tris: MeshTri[]; edges: EdgeSeg[] } {
   const n = unit3(normal, [0, 0, 1]);
   const shift = addCap ? 2e-4 : 0;
@@ -421,7 +422,9 @@ function clipMeshByHalfSpace(
   if (addCap && cutSegs.length >= 3) {
     const cap = buildCapFromCutSegments(cutSegs, effOrigin, n);
     for (const ct of cap.tris) outTris.push(ct);
-    for (const ce of cap.edges) outEdges.push(ce);
+    if (emitCapEdges) {
+      for (const ce of cap.edges) outEdges.push(ce);
+    }
   }
 
   return { tris: outTris, edges: outEdges };
@@ -740,8 +743,8 @@ export function buildDraftPreviewMesh(
     }
     if (maxFaceDist > 0.1) {
       const negFn: Vec3 = [-desc.normal[0], -desc.normal[1], -desc.normal[2]];
-      untouched.push(clipMeshByHalfSpace(active.tris, active.edges, desc.pt, negFn, true));
-      active = clipMeshByHalfSpace(active.tris, active.edges, desc.pt, desc.normal, true);
+      untouched.push(clipMeshByHalfSpace(active.tris, active.edges, desc.pt, negFn, true, false));
+      active = clipMeshByHalfSpace(active.tris, active.edges, desc.pt, desc.normal, true, false);
     }
 
     // 2. Protect any solid geometry strictly outside the drafted face's lateral span [uMin, uMax].
@@ -764,8 +767,8 @@ export function buildDraftPreviewMesh(
         desc.pt[1] + desc.uAxis[1] * desc.uMin,
         desc.pt[2] + desc.uAxis[2] * desc.uMin,
       ];
-      untouched.push(clipMeshByHalfSpace(active.tris, active.edges, leftOrigin, desc.uAxis, true));
-      active = clipMeshByHalfSpace(active.tris, active.edges, leftOrigin, negU, true);
+      untouched.push(clipMeshByHalfSpace(active.tris, active.edges, leftOrigin, desc.uAxis, true, false));
+      active = clipMeshByHalfSpace(active.tris, active.edges, leftOrigin, negU, true, false);
     }
     if (maxU > desc.uMax + 0.1) {
       const rightOrigin: Vec3 = [
@@ -773,12 +776,12 @@ export function buildDraftPreviewMesh(
         desc.pt[1] + desc.uAxis[1] * desc.uMax,
         desc.pt[2] + desc.uAxis[2] * desc.uMax,
       ];
-      untouched.push(clipMeshByHalfSpace(active.tris, active.edges, rightOrigin, negU, true));
-      active = clipMeshByHalfSpace(active.tris, active.edges, rightOrigin, desc.uAxis, true);
+      untouched.push(clipMeshByHalfSpace(active.tris, active.edges, rightOrigin, negU, true, false));
+      active = clipMeshByHalfSpace(active.tris, active.edges, rightOrigin, desc.uAxis, true, false);
     }
 
     // 3. Clip ONLY the active region behind the drafted face by the tilted plane.
-    active = clipMeshByHalfSpace(active.tris, active.edges, tilted.origin, tilted.normal, true);
+    active = clipMeshByHalfSpace(active.tris, active.edges, tilted.origin, tilted.normal, true, true);
 
     if (untouched.length === 0) return active;
     const tris = active.tris.slice();
@@ -819,8 +822,8 @@ export function buildDraftPreviewMesh(
     if (crossesPlane) {
       // Split into TWO 100% closed, watertight halves at the neutral plane so each half's
       // tilted cap loop is guaranteed to close along the hinge line!
-      let posHalf = clipMeshByHalfSpace(baseTris, baseEdges, origin, negD, true);
-      let negHalf = clipMeshByHalfSpace(baseTris, baseEdges, origin, d, true);
+      let posHalf = clipMeshByHalfSpace(baseTris, baseEdges, origin, negD, true, false);
+      let negHalf = clipMeshByHalfSpace(baseTris, baseEdges, origin, d, true, false);
 
       // In Fixed Plane One Side, the face pivots rigidly around the pull plane:
       // angling IN on one side and JUTTING OUT on the opposite side (negDeg = -deg1).
@@ -850,8 +853,8 @@ export function buildDraftPreviewMesh(
         const activeOnPos = avgH >= 0;
         const hasOppositeSolid = activeOnPos ? solidMinH < -1e-2 : solidMaxH > 1e-2;
         if (hasOppositeSolid) {
-          let posHalf = clipMeshByHalfSpace(baseTris, baseEdges, origin, negD, true);
-          let negHalf = clipMeshByHalfSpace(baseTris, baseEdges, origin, d, true);
+          let posHalf = clipMeshByHalfSpace(baseTris, baseEdges, origin, negD, true, false);
+          let negHalf = clipMeshByHalfSpace(baseTris, baseEdges, origin, d, true, false);
           if (activeOnPos) {
             for (const desc of planarDescriptors) {
               const tilted = computeTiltedDraftPlane(desc.pt, desc.normal, origin, d, deg1, spec.angleMode);

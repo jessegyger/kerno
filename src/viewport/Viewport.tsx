@@ -1101,6 +1101,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const draftAngleGizmoRef = useRef<AngleGizmoHandle | null>(null);
   const draftPreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
   const draftPreviewBodyIdRef = useRef<string | null>(null);
+  const draftPreviewHoldSolidsRef = useRef<readonly unknown[] | null>(null);
   const spherePreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
   const sphereArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
   const sphereArrowsRef = useRef<ExtrudeArrow[]>([]);
@@ -8690,9 +8691,20 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         else if (mat) mat.dispose();
       }
     };
+
+    const holdingCommit =
+      !draftActive &&
+      draftPreviewBodyIdRef.current !== null &&
+      draftPreviewHoldSolidsRef.current === solids &&
+      (kernelPreviewCommitHeld || useKernelStore.getState().previewCommitHeld);
+    if (holdingCommit) {
+      return;
+    }
+
     clearGroup();
 
     if (!draftActive || !draftBodyId || !draftPullPlane || draftFaces.length === 0) {
+      draftPreviewHoldSolidsRef.current = null;
       if (draftPreviewBodyIdRef.current !== null) {
         draftPreviewBodyIdRef.current = null;
         applyPullHideRef.current();
@@ -8703,6 +8715,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
 
     const solid = solids.find((s) => s.bodyId === draftBodyId);
     if (!solid) {
+      draftPreviewHoldSolidsRef.current = null;
       if (draftPreviewBodyIdRef.current !== null) {
         draftPreviewBodyIdRef.current = null;
         applyPullHideRef.current();
@@ -8726,6 +8739,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     const deg2 = draftDirection === 'twoSides' ? parseDeg(draftAngle2) : deg1;
 
     if (Math.abs(deg1) < 1e-3 && Math.abs(deg2) < 1e-3 && draftAngleMode !== 'absolute') {
+      draftPreviewHoldSolidsRef.current = null;
       if (draftPreviewBodyIdRef.current !== null) {
         draftPreviewBodyIdRef.current = null;
         applyPullHideRef.current();
@@ -8771,6 +8785,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     });
 
     if (!built) {
+      draftPreviewHoldSolidsRef.current = null;
       if (draftPreviewBodyIdRef.current !== null) {
         draftPreviewBodyIdRef.current = null;
         applyPullHideRef.current();
@@ -8822,11 +8837,16 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     }
 
     draftPreviewBodyIdRef.current = draftBodyId;
+    draftPreviewHoldSolidsRef.current = solids;
     applyPullHideRef.current();
     markSceneDirtyRef.current?.();
 
     return () => {
+      if (useKernelStore.getState().previewCommitHeld && draftPreviewBodyIdRef.current !== null) {
+        return;
+      }
       clearGroup();
+      draftPreviewHoldSolidsRef.current = null;
       if (draftPreviewBodyIdRef.current !== null) {
         draftPreviewBodyIdRef.current = null;
         applyPullHideRef.current();
@@ -8846,6 +8866,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     draftAngle,
     draftAngle2,
     draftTangentChain,
+    kernelPreviewCommitHeld,
     solids,
     document,
     themeMode,
