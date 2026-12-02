@@ -36,7 +36,9 @@ describe('Fusion bridge inside Settings', () => {
     expect(html).toContain('Copy FusionGcadBridge.py');
     expect(html).toContain('Copy FusionGcadBridge.manifest');
     expect(html).toContain('# GCAD Bridge for Fusion 360');
-    expect(html).toContain('patient-heavy-exports');
+    const buildMatch = onDiskScript.match(/BRIDGE_BUILD\s*=\s*'([^']+)'/);
+    expect(buildMatch?.[1]).toBeTruthy();
+    expect(html).toContain(buildMatch![1]);
     expect(html).toContain('com.gcad.fusionbridge');
     expect(html).not.toContain('position:fixed');
     expect(html).not.toContain('download=');
