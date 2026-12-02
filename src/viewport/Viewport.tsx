@@ -3819,9 +3819,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         if (autoLook || isFirstEmptySketch) {
           const frame = frameVectors(state.plane, state.placement);
           const viewDir = new THREE.Vector3(0, 0, -1).applyQuaternion(cameraController.camera.quaternion).normalize();
-          if (Math.abs(viewDir.dot(frame.normal)) < 0.96) {
-            cameraController.target.copy(frame.origin);
-            cameraController.alignCamera(frame.normal.clone(), frame.up.clone());
+          const dot = viewDir.dot(frame.normal);
+          if (Math.abs(dot) < 0.96) {
+            // Rotate from whichever side the user is already viewing so the camera takes the
+            // shortest smooth path without jumping the orbit target back to the origin.
+            const alignDir = dot > 0 ? frame.normal.clone().negate() : frame.normal.clone();
+            cameraController.alignCamera(alignDir, null);
+            markSceneDirtyRef.current();
           }
         }
         return;

@@ -685,7 +685,7 @@ export class CadCameraController {
 
   public updateAnimation(): void {
     if (!this.anim.active) return;
-    this.anim.t += this.anim.snapTargetOnInterrupt ? 0.09 : 0.055;
+    this.anim.t += this.anim.snapTargetOnInterrupt ? 0.09 : 0.036;
     const ease = 1 - Math.pow(1 - Math.min(this.anim.t, 1), 3);
     const curQ = this.anim.q1.clone().slerp(this.anim.q2, ease);
 
