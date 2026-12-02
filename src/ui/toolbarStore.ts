@@ -13,11 +13,13 @@ import {
 } from './chromeLayout';
 
 export type ToolbarMenuId = 'sketch' | 'constraints' | 'solid' | 'primitives' | 'construction' | 'file';
+export type TouchKeyId = 'esc' | 'x' | 'del' | 'numpad' | 'enter' | 's';
 
 export type ToolbarItem =
   | { kind: 'menu'; menuId: ToolbarMenuId }
   | { kind: 'tool'; toolId: string }
-  | { kind: 'divider'; id: string };
+  | { kind: 'divider'; id: string }
+  | { kind: 'key'; keyId: TouchKeyId };
 
 export type ToolbarDockEdge = 'top' | 'bottom' | 'left' | 'right' | 'float';
 export type ToolbarOrientation = 'horizontal' | 'vertical';
@@ -88,6 +90,7 @@ const MAGNET_SNAP_PX = 16;
 const VIEWPORT_PAD = 6;
 
 const VALID_MENU_IDS = new Set<ToolbarMenuId>(['sketch', 'solid', 'primitives', 'constraints', 'construction', 'file']);
+const VALID_TOUCH_KEY_IDS = new Set<TouchKeyId>(['esc', 'x', 'del', 'numpad', 'enter', 's']);
 const VALID_DOCKS = new Set<ToolbarDockEdge>(['top', 'bottom', 'left', 'right', 'float']);
 
 let idCounter = 1;
@@ -139,6 +142,9 @@ export function sanitizeToolbarItem(raw: unknown): ToolbarItem | null {
   }
   if (obj.kind === 'tool' && typeof obj.toolId === 'string' && obj.toolId.trim()) {
     return { kind: 'tool', toolId: obj.toolId.trim().slice(0, 80) };
+  }
+  if (obj.kind === 'key' && typeof obj.keyId === 'string' && VALID_TOUCH_KEY_IDS.has(obj.keyId as TouchKeyId)) {
+    return { kind: 'key', keyId: obj.keyId as TouchKeyId };
   }
   if (obj.kind === 'divider') {
     const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim().slice(0, 80) : nextId('div');
@@ -528,6 +534,7 @@ interface ToolbarStoreState {
   rotateToolbar: (id: string) => void;
   pinToolToMain: (toolId: string) => void;
   popOutTool: (toolId: string, pos?: { x: number; y: number }) => string;
+  popOutItem: (item: ToolbarItem, pos?: { x: number; y: number }) => string;
   tearOffMenu: (menuId: ToolbarMenuId, toolIds: string[], pos?: { x: number; y: number }) => string | null;
   addDivider: (toolbarId: string, index?: number) => void;
   insertItem: (toolbarId: string, item: ToolbarItem, index?: number) => void;
@@ -685,12 +692,16 @@ export const useToolbarStore = create<ToolbarStoreState>((set, get) => ({
   },
 
   popOutTool: (toolId, pos) => {
+    return get().popOutItem({ kind: 'tool', toolId }, pos);
+  },
+
+  popOutItem: (item, pos) => {
     const current = get().toolbars;
     const coords = pos ?? cascadePosition(current);
     const id = nextId('bar');
     const nextBar: ToolbarInstance = {
       id,
-      items: [{ kind: 'tool', toolId }],
+      items: [item],
       dock: 'float',
       x: Math.round(coords.x),
       y: Math.round(coords.y),

@@ -36,6 +36,7 @@ import {
   useDesignBarBounds,
 } from './chromeLayout';
 import { useToolbarStore } from './toolbarStore';
+import { useTouchKeysStore } from './touchKeysStore';
 
 type RibbonTab = 'solid' | 'sketch';
 
@@ -715,29 +716,48 @@ export function FusionRibbon() {
     window.addEventListener('pointercancel', onUp);
   };
 
-  // Hit-test which ribbon group & slot index the pointer is over during item drag
+  // Hit-test which ribbon group (or TouchKeysBar) & slot index the pointer is over during item drag
   const computeRibbonDropTarget = (x: number, y: number): { groupId: string; index: number } | null => {
     const el = wrapRef.current;
-    if (!el) return null;
-    const wrapRect = el.getBoundingClientRect();
-    if (x < wrapRect.left - 12 || x > wrapRect.right + 12 || y < wrapRect.top - 12 || y > wrapRect.bottom + 12) {
-      return null;
+    if (el) {
+      const wrapRect = el.getBoundingClientRect();
+      if (x >= wrapRect.left - 12 && x <= wrapRect.right + 12 && y >= wrapRect.top - 12 && y <= wrapRect.bottom + 12) {
+        const groupNodes = Array.from(el.querySelectorAll<HTMLElement>('[data-ribbon-group]'));
+        for (const gNode of groupNodes) {
+          const gRect = gNode.getBoundingClientRect();
+          if (x >= gRect.left - 6 && x <= gRect.right + 6) {
+            const groupId = gNode.dataset.ribbonGroup!;
+            const btnNodes = Array.from(gNode.querySelectorAll<HTMLElement>('[data-ribbon-item-idx]'));
+            let index = btnNodes.length;
+            for (let i = 0; i < btnNodes.length; i += 1) {
+              const r = btnNodes[i].getBoundingClientRect();
+              if (x < r.left + r.width / 2) {
+                index = i;
+                break;
+              }
+            }
+            return { groupId, index };
+          }
+        }
+      }
     }
-    const groupNodes = Array.from(el.querySelectorAll<HTMLElement>('[data-ribbon-group]'));
-    for (const gNode of groupNodes) {
-      const gRect = gNode.getBoundingClientRect();
-      if (x >= gRect.left - 6 && x <= gRect.right + 6) {
-        const groupId = gNode.dataset.ribbonGroup!;
-        const btnNodes = Array.from(gNode.querySelectorAll<HTMLElement>('[data-ribbon-item-idx]'));
-        let index = btnNodes.length;
-        for (let i = 0; i < btnNodes.length; i += 1) {
-          const r = btnNodes[i].getBoundingClientRect();
-          if (x < r.left + r.width / 2) {
+    const touchBar = document.querySelector<HTMLElement>('[data-toolbar-id="touch-keys"]');
+    if (touchBar) {
+      const rect = touchBar.getBoundingClientRect();
+      const pad = 14;
+      if (x >= rect.left - pad && x <= rect.right + pad && y >= rect.top - pad && y <= rect.bottom + pad) {
+        const vertical = touchBar.dataset.toolbarOrientation === 'vertical';
+        const nodes = Array.from(touchBar.querySelectorAll<HTMLElement>('[data-touchkey-idx]'));
+        let index = nodes.length;
+        for (let i = 0; i < nodes.length; i += 1) {
+          const r = nodes[i]!.getBoundingClientRect();
+          const mid = vertical ? r.top + r.height / 2 : r.left + r.width / 2;
+          if ((vertical ? y : x) < mid) {
             index = i;
             break;
           }
         }
-        return { groupId, index };
+        return { groupId: 'touch-keys', index };
       }
     }
     return null;
@@ -763,6 +783,7 @@ export function FusionRibbon() {
     const keyFor = (d: { groupId: string; index: number } | null) => (d ? `${d.groupId}:${d.index}` : 'remove');
 
     const scheduleSettle = (d: { groupId: string; index: number } | null, x: number, y: number) => {
+      useTouchKeysStore.getState().setExternalDropIndex(d?.groupId === 'touch-keys' ? d.index : null);
       const k = keyFor(d);
       if (k !== lastKey) {
         lastKey = k;
@@ -831,12 +852,18 @@ export function FusionRibbon() {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      useTouchKeysStore.getState().setExternalDropIndex(null);
       if (!started) return;
       isItemDraggingRef.current = false;
       suppressClickUntilRef.current = performance.now() + 300;
       suppressContextUntilRef.current = performance.now() + 500;
       setItemDrag(null);
       if (!dropReady) return;
+
+      if (currentDrop?.groupId === 'touch-keys') {
+        useTouchKeysStore.getState().insertItem({ kind: 'tool', toolId: source.tool.id }, currentDrop.index);
+        return;
+      }
 
       if (source.kind === 'catalog') {
         if (currentDrop) {

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyNumpadEdit, defaultTouchKeyItems, reorderTouchKeyItems } from './TouchKeysBar';
+import { sanitizeToolbarItem, useToolbarStore } from './toolbarStore';
+import { useTouchKeysStore } from './touchKeysStore';
 
 function makeInput(initial: string) {
   const events: string[] = [];
@@ -46,7 +48,7 @@ describe('TouchKeysBar floating numpad input editing', () => {
   });
 });
 
-describe('TouchKeysBar item reordering', () => {
+describe('TouchKeysBar item reordering and cross-toolbar interchangeability', () => {
   it('moves keys forward and backward without losing items', () => {
     const items = defaultTouchKeyItems();
     const ids = (arr: typeof items) => arr.map((it) => (it.kind === 'key' ? it.id : it.kind));
@@ -64,5 +66,33 @@ describe('TouchKeysBar item reordering', () => {
     expect(ids(reorderTouchKeyItems(items, 2, 2))).toEqual(ids(items));
     expect(ids(reorderTouchKeyItems(items, 2, 3))).toEqual(ids(items));
   });
+
+  it('supports moving CAD tools onto TouchKeysBar and shortcut keys onto SketchToolbar bars', () => {
+    expect(sanitizeToolbarItem({ kind: 'key', keyId: 'esc' })).toEqual({ kind: 'key', keyId: 'esc' });
+    expect(sanitizeToolbarItem({ kind: 'key', keyId: 'invalid' })).toBeNull();
+
+    useTouchKeysStore.getState().resetLayout();
+    useToolbarStore.getState().resetToolbars();
+
+    // Drag a CAD tool (line) onto TouchKeysBar at index 1
+    useTouchKeysStore.getState().insertItem({ kind: 'tool', toolId: 'line' }, 1);
+    expect(useTouchKeysStore.getState().layout.items[1]).toEqual({ kind: 'tool', toolId: 'line' });
+
+    // Drag a shortcut key (esc) onto main CAD toolbar and remove it from TouchKeysBar
+    useToolbarStore.getState().insertItem('main', { kind: 'key', keyId: 'esc' }, 0);
+    useTouchKeysStore.getState().removeItem(0);
+    expect(useToolbarStore.getState().toolbars[0]?.items[0]).toEqual({ kind: 'key', keyId: 'esc' });
+    expect(useTouchKeysStore.getState().layout.items.some((i) => i.kind === 'key' && i.id === 'esc')).toBe(false);
+
+    // Pop out a shortcut key as its own floating toolbar
+    const poppedId = useToolbarStore.getState().popOutItem({ kind: 'key', keyId: 'enter' }, { x: 120, y: 140 });
+    const popped = useToolbarStore.getState().toolbars.find((b) => b.id === poppedId);
+    expect(popped?.items).toEqual([{ kind: 'key', keyId: 'enter' }]);
+
+    // Clean up stores
+    useTouchKeysStore.getState().resetLayout();
+    useToolbarStore.getState().resetToolbars();
+  });
 });
+
 

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import {
+  Calculator,
   Check,
+  CornerDownLeft,
   Database,
   Download,
   Eye,
@@ -22,6 +24,7 @@ import {
   Variable,
   X,
 } from 'lucide-react';
+import { TOUCH_KEY_SPECS, triggerTouchKeyAction, useTouchKeysStore } from './touchKeysStore';
 import { useAssetStore } from '../session/assetStore';
 import '../sketch/lineTool';
 import '../sketch/rectTool';
@@ -195,6 +198,8 @@ export function SketchToolbar() {
   const drawing = mode === 'draw' || mode === 'pick-plane' || mode === 'pick-sketch';
   const activeToolId = useToolCoordinator((s) => s.activeToolId);
   const activeSection = useToolCoordinator((s) => s.activeSection);
+  const externalToolbarDrop = useTouchKeysStore((s) => s.externalToolbarDrop);
+  const numpadOpen = useTouchKeysStore((s) => s.numpadOpen);
 
   // Track window viewport dimensions
   useEffect(() => {
@@ -491,7 +496,7 @@ export function SketchToolbar() {
     window.addEventListener('pointercancel', onUp);
   };
 
-  // Hit-test which toolbar & slot index the pointer is over during Customize Mode item dragging
+  // Hit-test which toolbar (including TouchKeysBar) & slot index the pointer is over during item dragging
   const computeDropTarget = (x: number, y: number): { toolbarId: string; index: number } | null => {
     for (const bar of toolbars) {
       const el = barElsRef.current.get(bar.id);
@@ -513,6 +518,26 @@ export function SketchToolbar() {
         }
       }
       return { toolbarId: bar.id, index };
+    }
+    // Also hit-test TouchKeysBar so any tool/key/divider can be dropped onto it seamlessly
+    const touchBar = document.querySelector<HTMLElement>('[data-toolbar-id="touch-keys"]');
+    if (touchBar) {
+      const rect = touchBar.getBoundingClientRect();
+      const pad = 14;
+      if (x >= rect.left - pad && x <= rect.right + pad && y >= rect.top - pad && y <= rect.bottom + pad) {
+        const vertical = touchBar.dataset.toolbarOrientation === 'vertical';
+        const nodes = Array.from(touchBar.querySelectorAll<HTMLElement>('[data-touchkey-idx]'));
+        let index = nodes.length;
+        for (let i = 0; i < nodes.length; i += 1) {
+          const r = nodes[i]!.getBoundingClientRect();
+          const mid = vertical ? r.top + r.height / 2 : r.left + r.width / 2;
+          if ((vertical ? y : x) < mid) {
+            index = i;
+            break;
+          }
+        }
+        return { toolbarId: 'touch-keys', index };
+      }
     }
     return null;
   };
@@ -539,7 +564,20 @@ export function SketchToolbar() {
     const targetKeyFor = (drop: { toolbarId: string; index: number } | null) =>
       drop ? `${drop.toolbarId}:${drop.index}` : 'canvas';
 
+    const syncTouchKeysDrop = (drop: { toolbarId: string; index: number } | null) => {
+      const canDropOnTouchKeys =
+        source.kind === 'catalog-tool' ||
+        source.kind === 'catalog-divider' ||
+        (source.kind === 'toolbar-item' && source.item.kind !== 'menu');
+      useTouchKeysStore
+        .getState()
+        .setExternalDropIndex(
+          canDropOnTouchKeys && drop?.toolbarId === 'touch-keys' ? drop.index : null,
+        );
+    };
+
     const scheduleSettle = (drop: { toolbarId: string; index: number } | null, x: number, y: number) => {
+      syncTouchKeysDrop(drop);
       const key = targetKeyFor(drop);
       if (key !== lastTargetKey) {
         lastTargetKey = key;
@@ -614,6 +652,7 @@ export function SketchToolbar() {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      useTouchKeysStore.getState().setExternalDropIndex(null);
       if (!started) return;
       isItemDraggingRef.current = false;
       suppressClickUntilRef.current = performance.now() + 300;
@@ -625,20 +664,35 @@ export function SketchToolbar() {
 
       const drop = currentDrop;
       if (source.kind === 'catalog-tool') {
-        if (drop) {
+        if (drop?.toolbarId === 'touch-keys') {
+          useTouchKeysStore.getState().insertItem({ kind: 'tool', toolId: source.toolId }, drop.index);
+        } else if (drop) {
           insertItem(drop.toolbarId, { kind: 'tool', toolId: source.toolId }, drop.index);
         } else {
           popOutTool(source.toolId, { x: ev.clientX - buttonSize / 2, y: ev.clientY - buttonSize / 2 });
         }
       } else if (source.kind === 'catalog-divider') {
-        if (drop) {
+        if (drop?.toolbarId === 'touch-keys') {
+          useTouchKeysStore
+            .getState()
+            .insertItem({ kind: 'divider', id: `div_${Date.now().toString(36)}` }, drop.index);
+        } else if (drop) {
           addDivider(drop.toolbarId, drop.index);
         } else {
           const firstId = toolbars[0]?.id;
           if (firstId) addDivider(firstId);
         }
       } else if (source.kind === 'toolbar-item') {
-        if (drop) {
+        if (drop?.toolbarId === 'touch-keys' && source.item.kind !== 'menu') {
+          if (source.item.kind === 'tool') {
+            useTouchKeysStore.getState().insertItem({ kind: 'tool', toolId: source.item.toolId }, drop.index);
+          } else if (source.item.kind === 'key') {
+            useTouchKeysStore.getState().insertItem({ kind: 'key', id: source.item.keyId }, drop.index);
+          } else if (source.item.kind === 'divider') {
+            useTouchKeysStore.getState().insertItem({ kind: 'divider', id: source.item.id }, drop.index);
+          }
+          removeItem(source.toolbarId, source.index);
+        } else if (drop && drop.toolbarId !== 'touch-keys') {
           moveItem(source.toolbarId, source.index, drop.toolbarId, drop.index);
         } else if (source.item.kind === 'menu' && source.item.menuId !== 'file') {
           const grp = groups[source.item.menuId];
@@ -923,14 +977,20 @@ export function SketchToolbar() {
               </div>
 
               {bar.items.map((item, idx) => {
-                const isDropBefore =
+                const isInternalDrop =
                   itemDrag?.dropTarget?.toolbarId === bar.id && itemDrag.dropTarget.index === idx;
+                const isExternalDrop =
+                  externalToolbarDrop?.toolbarId === bar.id && externalToolbarDrop.index === idx;
+                const isDropBefore = isInternalDrop || isExternalDrop;
+                const isDropReady = isExternalDrop || Boolean(itemDrag?.dropReady);
                 const itemKey =
                   item.kind === 'menu'
                     ? `menu:${item.menuId}:${idx}`
                     : item.kind === 'tool'
                       ? `tool:${item.toolId}:${idx}`
-                      : `div:${item.id}`;
+                      : item.kind === 'key'
+                        ? `key:${item.keyId}:${idx}`
+                        : `div:${item.id}`;
                 const custKey = `${bar.id}:${idx}`;
                 const showRemoveBadge = customizing && hoveredCustomizeKey === custKey;
 
@@ -941,10 +1001,10 @@ export function SketchToolbar() {
                       display: 'inline-flex',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      width: isVertical ? buttonSize - 4 : itemDrag?.dropReady ? 14 : 4,
-                      height: isVertical ? (itemDrag?.dropReady ? 14 : 4) : buttonSize - 4,
+                      width: isVertical ? buttonSize - 4 : isDropReady ? 14 : 4,
+                      height: isVertical ? (isDropReady ? 14 : 4) : buttonSize - 4,
                       transition: 'width 140ms ease, height 140ms ease, opacity 140ms ease',
-                      opacity: itemDrag?.dropReady ? 1 : 0.45,
+                      opacity: isDropReady ? 1 : 0.45,
                       flexShrink: 0,
                     }}
                   >
@@ -954,7 +1014,7 @@ export function SketchToolbar() {
                         height: isVertical ? 3 : buttonSize - 6,
                         borderRadius: 2,
                         background: cssVar('accent'),
-                        boxShadow: itemDrag?.dropReady ? `0 0 8px ${cssVar('accent')}` : undefined,
+                        boxShadow: isDropReady ? `0 0 8px ${cssVar('accent')}` : undefined,
                       }}
                     />
                   </div>
@@ -1232,6 +1292,154 @@ export function SketchToolbar() {
                   );
                 }
 
+                if (item.kind === 'key') {
+                  const spec = TOUCH_KEY_SPECS[item.keyId];
+                  const active =
+                    spec.kind === 'numpad'
+                      ? numpadOpen
+                      : Boolean(
+                          spec.toolId &&
+                            ((drawing && spec.toolId === drawTool) ||
+                              activeToolId === spec.toolId ||
+                              constraintTool === spec.toolId),
+                        );
+                  const isEsc = spec.kind === 'esc';
+                  const isEnter = spec.kind === 'enter';
+                  const isPalette = spec.kind === 'palette';
+                  const keyIcon =
+                    spec.kind === 'numpad' ? (
+                      <Calculator size={iconSize} strokeWidth={2} />
+                    ) : isEnter ? (
+                      <CornerDownLeft size={iconSize} strokeWidth={2.4} />
+                    ) : (
+                      <span
+                        style={{
+                          fontSize: Math.max(10, Math.round(11.5 * iconScale)),
+                          fontWeight: 700,
+                          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                          lineHeight: 1,
+                        }}
+                      >
+                        {spec.label}
+                      </span>
+                    );
+                  return (
+                    <div
+                      key={itemKey}
+                      data-tb-item-idx={idx}
+                      style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}
+                      onMouseEnter={() => customizing && setHoveredCustomizeKey(custKey)}
+                      onMouseLeave={() => customizing && setHoveredCustomizeKey(null)}
+                    >
+                      {dropSlotBar}
+                      <button
+                        type="button"
+                        aria-label={spec.title}
+                        aria-pressed={spec.kind === 'tool' || spec.kind === 'numpad' ? active : undefined}
+                        title={spec.title}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onPointerDown={(ev) =>
+                          beginItemDrag(
+                            {
+                              kind: 'toolbar-item',
+                              toolbarId: bar.id,
+                              index: idx,
+                              item,
+                              label: spec.label,
+                              icon: keyIcon,
+                            },
+                            ev,
+                          )
+                        }
+                        onClick={() => {
+                          if (performance.now() < suppressClickUntilRef.current) return;
+                          if (!customizing) triggerTouchKeyAction(spec.id);
+                        }}
+                        onContextMenu={(ev) => {
+                          ev.preventDefault();
+                          ev.stopPropagation();
+                          if (isContextSuppressed()) return;
+                          const menuItems: ContextMenuState['items'] = [];
+                          if (bar.items.length > 1) {
+                            menuItems.push({
+                              label: 'Pop Out as New Toolbar',
+                              icon: <SquareArrowOutUpRight size={14} />,
+                              onClick: () => tearOffItem(bar.id, idx, { x: ev.clientX, y: ev.clientY + 12 }),
+                            });
+                          }
+                          menuItems.push({
+                            label: 'Add Divider After',
+                            icon: <Plus size={14} />,
+                            onClick: () => addDivider(bar.id, idx + 1),
+                          });
+                          menuItems.push({
+                            label: 'Remove from Toolbar',
+                            icon: <Trash2 size={14} />,
+                            danger: true,
+                            onClick: () => removeItem(bar.id, idx),
+                          });
+                          menuItems.push({
+                            label: customizing ? 'Finish Customizing' : 'Customize Toolbars…',
+                            icon: <SlidersHorizontal size={14} />,
+                            onClick: () => setCustomizing(!customizing),
+                          });
+                          openContextMenuAt(ev.clientX, ev.clientY, menuItems);
+                        }}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          minWidth: isEnter && !isVertical ? Math.round(buttonSize * 1.35) : buttonSize,
+                          height: isEnter && isVertical ? Math.round(buttonSize * 1.35) : buttonSize,
+                          padding: '0 4px',
+                          borderRadius: 7,
+                          cursor: customizing ? 'grab' : 'pointer',
+                          touchAction: 'none',
+                          color: active
+                            ? cssVar('accent')
+                            : isEnter || isPalette
+                              ? cssVar('accent')
+                              : isEsc
+                                ? cssVar('danger')
+                                : cssVar('text'),
+                          background: active
+                            ? cssVar('accent-soft')
+                            : isEnter
+                              ? `color-mix(in srgb, ${cssVar('accent')} 18%, ${cssVar('section-bg')})`
+                              : isPalette
+                                ? `color-mix(in srgb, ${cssVar('accent')} 10%, transparent)`
+                                : 'transparent',
+                          border: `1px solid ${
+                            active || isEnter
+                              ? cssVar('accent-border-strong')
+                              : isPalette
+                                ? cssVar('accent-border')
+                                : isEsc
+                                  ? cssVar('danger-border')
+                                  : cssVar('border')
+                          }`,
+                        }}
+                      >
+                        {keyIcon}
+                      </button>
+                      {showRemoveBadge ? (
+                        <button
+                          type="button"
+                          aria-label={`Remove ${spec.label}`}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removeItem(bar.id, idx);
+                          }}
+                          style={removeBadgeStyle}
+                        >
+                          <X size={9} />
+                        </button>
+                      ) : null}
+                    </div>
+                  );
+                }
+
                 // Pinned icon-only CAD tool button
                 const entry = toolsById.get(item.toolId);
                 if (!entry) return null;
@@ -1351,14 +1559,16 @@ export function SketchToolbar() {
               })}
 
               {/* End-of-toolbar drop slot indicator */}
-              {itemDrag?.dropTarget?.toolbarId === bar.id && itemDrag.dropTarget.index >= bar.items.length ? (
+              {(itemDrag?.dropTarget?.toolbarId === bar.id && itemDrag.dropTarget.index >= bar.items.length) ||
+              (externalToolbarDrop?.toolbarId === bar.id && externalToolbarDrop.index >= bar.items.length) ? (
                 <div
                   aria-hidden="true"
                   style={{
-                    width: isVertical ? buttonSize - 4 : 2.5,
-                    height: isVertical ? 2.5 : buttonSize - 4,
+                    width: isVertical ? buttonSize - 4 : 3,
+                    height: isVertical ? 3 : buttonSize - 4,
                     borderRadius: 2,
                     background: cssVar('accent'),
+                    boxShadow: `0 0 8px ${cssVar('accent')}`,
                     flexShrink: 0,
                   }}
                 />

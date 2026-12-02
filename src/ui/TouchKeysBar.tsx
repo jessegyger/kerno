@@ -26,7 +26,7 @@ import {
 import { usePrintStore } from '../print/printStore';
 import { useAssetStore } from '../session/assetStore';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
-import { sketchSections, sketchToolForKey, type SketchToolDef } from '../sketch/registry';
+import { sketchSections, type SketchToolDef } from '../sketch/registry';
 import { useSketchStore } from '../sketch/store';
 import { useToolCoordinator } from '../session/toolCoordinator';
 import { useChromeInsets } from './chromeLayout';
@@ -43,157 +43,23 @@ import {
   type ToolbarRect,
 } from './toolbarStore';
 
-export type CoreKeyId = 'esc' | 'x' | 'del' | 'numpad' | 'enter' | 's';
+import {
+  defaultTouchKeyItems,
+  reorderTouchKeyItems,
+  TOUCH_KEY_SPECS,
+  triggerTouchKeyAction,
+  useTouchKeysStore,
+  type TouchKeyBarItem,
+  type TouchKeySpec,
+} from './touchKeysStore';
+import type { ToolbarItem } from './toolbarStore';
 
-interface KeySpec {
-  id: CoreKeyId;
-  label: string;
-  title: string;
-  keyChar?: string;
-  kind: 'esc' | 'tool' | 'del' | 'numpad' | 'enter' | 'palette';
-  toolId?: string;
-}
+export { defaultTouchKeyItems, reorderTouchKeyItems, type TouchKeyBarItem };
 
-export type TouchKeyBarItem =
-  | { kind: 'key'; id: CoreKeyId }
-  | { kind: 'tool'; toolId: string }
-  | { kind: 'divider'; id: string };
-
-const CORE_KEYS_BY_ID: Record<CoreKeyId, KeySpec> = {
-  esc: { id: 'esc', label: 'Esc', title: 'Escape / Cancel current tool', kind: 'esc' },
-  x: { id: 'x', label: 'X', title: 'Toggle Construction (X)', keyChar: 'x', kind: 'tool', toolId: 'sketch.construction' },
-  del: { id: 'del', label: 'Del', title: 'Delete selected item', kind: 'del' },
-  numpad: { id: 'numpad', label: '123', title: 'Toggle floating numpad (enter numbers without OS keyboard)', kind: 'numpad' },
-  enter: { id: 'enter', label: '↵', title: 'Confirm / Apply (Enter)', kind: 'enter' },
-  s: { id: 's', label: 'S', title: 'Command Search (S)', kind: 'palette' },
-};
-
-const CORE_KEY_IDS: readonly CoreKeyId[] = ['esc', 'x', 'del', 'numpad', 'enter', 's'];
-
-function isCoreKeyId(v: unknown): v is CoreKeyId {
-  return typeof v === 'string' && (CORE_KEY_IDS as readonly string[]).includes(v);
-}
-
-export function defaultTouchKeyItems(): TouchKeyBarItem[] {
-  return [
-    { kind: 'key', id: 'esc' },
-    { kind: 'key', id: 'x' },
-    { kind: 'key', id: 'del' },
-    { kind: 'divider', id: 'div-core' },
-    { kind: 'key', id: 'numpad' },
-    { kind: 'key', id: 'enter' },
-    { kind: 'key', id: 's' },
-  ];
-}
-
-/** Reorder an item from `fromIndex` to insertion slot `toIndex` (0..items.length). */
-export function reorderTouchKeyItems<T>(items: readonly T[], fromIndex: number, toIndex: number): T[] {
-  if (fromIndex < 0 || fromIndex >= items.length) return [...items];
-  const clampedTo = Math.max(0, Math.min(items.length, toIndex));
-  if (clampedTo === fromIndex || clampedTo === fromIndex + 1) return [...items];
-  const next = [...items];
-  const [moved] = next.splice(fromIndex, 1);
-  const insertAt = clampedTo > fromIndex ? clampedTo - 1 : clampedTo;
-  next.splice(insertAt, 0, moved!);
-  return next;
-}
-
-interface TouchKeysLayout {
-  dock: ToolbarDockEdge;
-  x: number;
-  y: number;
-  centered: boolean;
-  orientation: ToolbarOrientation;
-  items: TouchKeyBarItem[];
-}
-
-const STORAGE_KEY = 'gcad:touchKeysBar:v1';
-
-function defaultTouchKeysLayout(): TouchKeysLayout {
-  return {
-    dock: 'right',
-    x: 0,
-    y: 0,
-    centered: true,
-    orientation: 'vertical',
-    items: defaultTouchKeyItems(),
-  };
-}
-
-function parseSavedItems(parsed: Partial<TouchKeysLayout> & { pinnedToolIds?: unknown }): TouchKeyBarItem[] {
-  if (Array.isArray(parsed.items) && parsed.items.length > 0) {
-    const valid: TouchKeyBarItem[] = [];
-    const seenKeys = new Set<CoreKeyId>();
-    for (const raw of parsed.items) {
-      if (!raw || typeof raw !== 'object') continue;
-      if (raw.kind === 'key' && isCoreKeyId(raw.id) && !seenKeys.has(raw.id)) {
-        seenKeys.add(raw.id);
-        valid.push({ kind: 'key', id: raw.id });
-      } else if (raw.kind === 'tool' && typeof raw.toolId === 'string') {
-        valid.push({ kind: 'tool', toolId: raw.toolId });
-      } else if (raw.kind === 'divider' && typeof raw.id === 'string') {
-        valid.push({ kind: 'divider', id: raw.id });
-      }
-    }
-    // Ensure all core keys remain present if a new core key is ever added
-    for (const id of CORE_KEY_IDS) {
-      if (!seenKeys.has(id)) valid.push({ kind: 'key', id });
-    }
-    if (valid.length > 0) return valid;
-  }
-  const base = defaultTouchKeyItems();
-  const legacyPinned = Array.isArray(parsed.pinnedToolIds)
-    ? parsed.pinnedToolIds.filter((id): id is string => typeof id === 'string')
-    : [];
-  if (legacyPinned.length > 0) {
-    base.push({ kind: 'divider', id: 'div-pinned' });
-    for (const toolId of legacyPinned) {
-      base.push({ kind: 'tool', toolId });
-    }
-  }
-  return base;
-}
-
-function loadTouchKeysLayout(): TouchKeysLayout {
-  if (typeof window === 'undefined') return defaultTouchKeysLayout();
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return defaultTouchKeysLayout();
-    const parsed = JSON.parse(raw) as Partial<TouchKeysLayout> & { pinnedToolIds?: unknown };
-    const validDock: ToolbarDockEdge =
-      parsed.dock === 'left' ||
-      parsed.dock === 'right' ||
-      parsed.dock === 'top' ||
-      parsed.dock === 'bottom' ||
-      parsed.dock === 'float'
-        ? parsed.dock
-        : 'right';
-    const validOrient: ToolbarOrientation =
-      parsed.orientation === 'horizontal' || parsed.orientation === 'vertical'
-        ? parsed.orientation
-        : validDock === 'top' || validDock === 'bottom'
-          ? 'horizontal'
-          : 'vertical';
-    return {
-      dock: validDock,
-      x: typeof parsed.x === 'number' && Number.isFinite(parsed.x) ? parsed.x : 0,
-      y: typeof parsed.y === 'number' && Number.isFinite(parsed.y) ? parsed.y : 0,
-      centered: typeof parsed.centered === 'boolean' ? parsed.centered : true,
-      orientation: validOrient,
-      items: parseSavedItems(parsed),
-    };
-  } catch {
-    return defaultTouchKeysLayout();
-  }
-}
-
-function saveTouchKeysLayout(layout: TouchKeysLayout): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(layout));
-  } catch {
-    // Ignore storage quota errors.
-  }
+function toToolbarItem(entry: TouchKeyBarItem): ToolbarItem {
+  if (entry.kind === 'key') return { kind: 'key', keyId: entry.id };
+  if (entry.kind === 'tool') return { kind: 'tool', toolId: entry.toolId };
+  return { kind: 'divider', id: entry.id };
 }
 
 /** Find all visible, editable text/number inputs inside active tool HUD forms. */
@@ -320,7 +186,19 @@ export function TouchKeysBar({
   const constraintTool = useSketchStore((s) => s.constraintTool);
   const activeToolId = useToolCoordinator((s) => s.activeToolId);
 
-  const [layout, setLayout] = useState<TouchKeysLayout>(() => loadTouchKeysLayout());
+  const layout = useTouchKeysStore((s) => s.layout);
+  const updateLayout = useTouchKeysStore((s) => s.setLayout);
+  const removeTouchKeyItem = useTouchKeysStore((s) => s.removeItem);
+  const reorderTouchKeyItem = useTouchKeysStore((s) => s.reorderItem);
+  const togglePinTool = useTouchKeysStore((s) => s.togglePinTool);
+  const resetTouchKeysLayout = useTouchKeysStore((s) => s.resetLayout);
+  const numpadOpen = useTouchKeysStore((s) => s.numpadOpen);
+  const setNumpadOpen = useTouchKeysStore((s) => s.setNumpadOpen);
+  const externalDropIndex = useTouchKeysStore((s) => s.externalDropIndex);
+  const setExternalToolbarDrop = useTouchKeysStore((s) => s.setExternalToolbarDrop);
+  const insertToolbarItem = useToolbarStore((s) => s.insertItem);
+  const popOutToolbarItem = useToolbarStore((s) => s.popOutItem);
+
   const [dragState, setDragState] = useState<{
     left: number;
     top: number;
@@ -331,7 +209,6 @@ export function TouchKeysBar({
     vw: typeof window !== 'undefined' ? window.innerWidth : 1024,
     vh: typeof window !== 'undefined' ? window.innerHeight : 768,
   }));
-  const [numpadOpen, setNumpadOpen] = useState(false);
   const [numpadCustomPos, setNumpadCustomPos] = useState<{ left: number; top: number } | null>(() => {
     if (typeof window === 'undefined') return null;
     try {
@@ -347,7 +224,14 @@ export function TouchKeysBar({
     return null;
   });
   const [numpadDragging, setNumpadDragging] = useState(false);
-  const [itemReorder, setItemReorder] = useState<{ fromIndex: number; dropIndex: number } | null>(null);
+  const [itemReorder, setItemReorder] = useState<{
+    fromIndex: number;
+    dropIndex: number | null;
+    targetToolbarId: string | null;
+    x: number;
+    y: number;
+    tornOff: boolean;
+  } | null>(null);
   const [toolPickerOpen, setToolPickerOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
 
@@ -379,6 +263,13 @@ export function TouchKeysBar({
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  // Allow any toolbar hosting an `S` key button to open the Command Palette
+  useEffect(() => {
+    const onToggle = () => onTogglePalette();
+    window.addEventListener('gcad:toggle-palette', onToggle);
+    return () => window.removeEventListener('gcad:toggle-palette', onToggle);
+  }, [onTogglePalette]);
 
   // Remember the last focused HUD input so numpad taps target it cleanly.
   useEffect(() => {
@@ -440,19 +331,14 @@ export function TouchKeysBar({
     };
   }, [contextMenu, toolPickerOpen]);
 
-  const visible =
+  const barVisible =
     (touchKeys === 'on' || (touchKeys === 'auto' && device !== 'desktop')) &&
     !settingsOpen &&
     !assetsOpen &&
     !fusionLibraryOpen &&
     !printActive;
 
-  if (!visible) return null;
-
-  const updateLayout = (next: TouchKeysLayout) => {
-    setLayout(next);
-    saveTouchKeysLayout(next);
-  };
+  if (!barVisible && !numpadOpen) return null;
 
   const pseudoBar: ToolbarInstance = {
     id: 'touch-keys',
@@ -596,26 +482,69 @@ export function TouchKeysBar({
     window.addEventListener('pointercancel', onUp);
   };
 
-  // Drag any shortcut key, divider, or pinned tool along the bar to reorder it.
+  // Drag any shortcut key, divider, or pinned tool to reorder within this bar,
+  // move it onto ANY other CAD toolbar, or tear it off onto the canvas.
   const beginItemReorder = (fromIndex: number, event: ReactPointerEvent) => {
     if (event.button !== 0 && event.pointerType === 'mouse') return;
     const pointerId = event.pointerId;
     const captureEl = event.currentTarget as HTMLElement;
     const startX = event.clientX;
     const startY = event.clientY;
-    let started = false;
-    let dropIndex = fromIndex;
+    const sourceEntry = layout.items[fromIndex];
+    if (!sourceEntry) return;
 
-    const computeDropIndex = (x: number, y: number): number => {
-      const el = barRef.current;
-      if (!el) return fromIndex;
-      const nodes = Array.from(el.querySelectorAll<HTMLElement>('[data-touchkey-idx]'));
-      for (let i = 0; i < nodes.length; i += 1) {
-        const r = nodes[i]!.getBoundingClientRect();
-        const mid = isVertical ? r.top + r.height / 2 : r.left + r.width / 2;
-        if ((isVertical ? y : x) < mid) return i;
+    let started = false;
+    let targetToolbarId: string | null = 'touch-keys';
+    let dropIndex: number | null = fromIndex;
+    let tornOff = false;
+
+    const hitTestAllToolbars = (
+      x: number,
+      y: number,
+    ): { toolbarId: string; index: number } | null => {
+      // Check TouchKeysBar itself first
+      const selfEl = barRef.current;
+      if (selfEl) {
+        const rect = selfEl.getBoundingClientRect();
+        const pad = 16;
+        if (x >= rect.left - pad && x <= rect.right + pad && y >= rect.top - pad && y <= rect.bottom + pad) {
+          const nodes = Array.from(selfEl.querySelectorAll<HTMLElement>('[data-touchkey-idx]'));
+          let index = nodes.length;
+          for (let i = 0; i < nodes.length; i += 1) {
+            const r = nodes[i]!.getBoundingClientRect();
+            const mid = isVertical ? r.top + r.height / 2 : r.left + r.width / 2;
+            if ((isVertical ? y : x) < mid) {
+              index = i;
+              break;
+            }
+          }
+          return { toolbarId: 'touch-keys', index };
+        }
       }
-      return nodes.length;
+      // Check all SketchToolbar toolbars
+      const allBars = Array.from(document.querySelectorAll<HTMLElement>('[data-toolbar-id]'));
+      for (const barEl of allBars) {
+        const id = barEl.dataset.toolbarId;
+        if (!id || id === 'touch-keys') continue;
+        const rect = barEl.getBoundingClientRect();
+        const pad = 12;
+        if (x < rect.left - pad || x > rect.right + pad || y < rect.top - pad || y > rect.bottom + pad) {
+          continue;
+        }
+        const vertical = barEl.dataset.toolbarOrientation === 'vertical';
+        const nodes = Array.from(barEl.querySelectorAll<HTMLElement>('[data-tb-item-idx]'));
+        let index = nodes.length;
+        for (let i = 0; i < nodes.length; i += 1) {
+          const r = nodes[i]!.getBoundingClientRect();
+          const mid = vertical ? r.top + r.height / 2 : r.left + r.width / 2;
+          if ((vertical ? y : x) < mid) {
+            index = i;
+            break;
+          }
+        }
+        return { toolbarId: id, index };
+      }
+      return null;
     };
 
     const onMove = (ev: PointerEvent) => {
@@ -635,8 +564,26 @@ export function TouchKeysBar({
         }
       }
       suppressContextUntilRef.current = performance.now() + 800;
-      dropIndex = computeDropIndex(ev.clientX, ev.clientY);
-      setItemReorder({ fromIndex, dropIndex });
+      const hit = hitTestAllToolbars(ev.clientX, ev.clientY);
+      if (hit) {
+        targetToolbarId = hit.toolbarId;
+        dropIndex = hit.index;
+        tornOff = false;
+        setExternalToolbarDrop(hit.toolbarId === 'touch-keys' ? null : { toolbarId: hit.toolbarId, index: hit.index });
+      } else {
+        targetToolbarId = null;
+        dropIndex = null;
+        tornOff = sourceEntry.kind !== 'divider';
+        setExternalToolbarDrop(null);
+      }
+      setItemReorder({
+        fromIndex,
+        dropIndex,
+        targetToolbarId,
+        x: ev.clientX,
+        y: ev.clientY,
+        tornOff,
+      });
     };
 
     const onUp = (ev: PointerEvent) => {
@@ -654,9 +601,20 @@ export function TouchKeysBar({
       suppressClickUntilRef.current = performance.now() + 300;
       suppressContextUntilRef.current = performance.now() + 500;
       setItemReorder(null);
-      const nextItems = reorderTouchKeyItems(layout.items, fromIndex, dropIndex);
-      if (nextItems !== layout.items) {
-        updateLayout({ ...layout, items: nextItems });
+      setExternalToolbarDrop(null);
+
+      if (targetToolbarId === 'touch-keys' && dropIndex !== null) {
+        reorderTouchKeyItem(fromIndex, dropIndex);
+      } else if (targetToolbarId && dropIndex !== null) {
+        insertToolbarItem(targetToolbarId, toToolbarItem(sourceEntry), dropIndex);
+        if (layout.items.length > 1) {
+          removeTouchKeyItem(fromIndex);
+        }
+      } else if (tornOff && sourceEntry.kind !== 'divider') {
+        popOutToolbarItem(toToolbarItem(sourceEntry), { x: ev.clientX - 20, y: ev.clientY - 20 });
+        if (layout.items.length > 1) {
+          removeTouchKeyItem(fromIndex);
+        }
       }
     };
 
@@ -687,43 +645,19 @@ export function TouchKeysBar({
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
   };
 
-  const triggerKey = (spec: KeySpec) => {
-    if (spec.kind === 'esc') {
-      if (numpadOpen) {
-        setNumpadOpen(false);
-        return;
-      }
-      blurNonFormInput();
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-      return;
-    }
-    if (spec.kind === 'numpad') {
-      const target = resolveTargetInput(lastFocusedInputRef.current);
-      if (target) {
-        lastFocusedInputRef.current = target;
-        freshTargetInputRef.current = target;
-      }
-      setNumpadOpen((v) => !v);
-      return;
-    }
-    if (spec.kind === 'palette') {
-      blurNonFormInput();
-      onTogglePalette();
-      return;
-    }
-    if (spec.kind === 'del') {
-      blurNonFormInput();
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
-      return;
-    }
-    if (spec.kind === 'enter') {
-      triggerEnter();
-      return;
-    }
-    if (spec.kind === 'tool' && spec.keyChar) {
-      blurNonFormInput();
-      sketchToolForKey(spec.keyChar)?.start();
-    }
+  const triggerKey = (spec: TouchKeySpec) => {
+    triggerTouchKeyAction(spec.id, {
+      onEnter: triggerEnter,
+      onPalette: onTogglePalette,
+      onNumpad: () => {
+        const target = resolveTargetInput(lastFocusedInputRef.current);
+        if (target) {
+          lastFocusedInputRef.current = target;
+          freshTargetInputRef.current = target;
+        }
+        setNumpadOpen(!numpadOpen);
+      },
+    });
   };
 
   const handleNumpadAction = (
@@ -768,14 +702,6 @@ export function TouchKeysBar({
 
   const isToolPinned = (toolId: string): boolean =>
     layout.items.some((item) => item.kind === 'tool' && item.toolId === toolId);
-
-  const togglePinTool = (toolId: string) => {
-    const exists = isToolPinned(toolId);
-    const nextItems: TouchKeyBarItem[] = exists
-      ? layout.items.filter((item) => !(item.kind === 'tool' && item.toolId === toolId))
-      : [...layout.items, { kind: 'tool', toolId }];
-    updateLayout({ ...layout, items: nextItems });
-  };
 
   // Compute smart popover position beside the bar, clamped inside viewport.
   const computePopoverPos = (popW: number, popH: number): { left: number; top: number } => {
@@ -861,8 +787,11 @@ export function TouchKeysBar({
     window.addEventListener('pointercancel', onUp);
   };
 
+  const draggedEntry = itemReorder ? layout.items[itemReorder.fromIndex] ?? null : null;
+
   return (
     <>
+      {barVisible ? (
       <div
         ref={barRef}
         role="toolbar"
@@ -899,7 +828,7 @@ export function TouchKeysBar({
           scrollbarWidth: 'none',
           borderRadius: 11,
           background: cssVar('chrome'),
-          border: `1px solid ${dragState || itemReorder || customizing ? cssVar('accent-border') : cssVar('border-strong')}`,
+          border: `1px solid ${dragState || itemReorder || externalDropIndex !== null || customizing ? cssVar('accent-border') : cssVar('border-strong')}`,
           boxShadow: dragState ? '0 10px 28px rgba(0,0,0,0.35)' : cssVar('shadow'),
           userSelect: 'none',
           touchAction: 'none',
@@ -933,11 +862,14 @@ export function TouchKeysBar({
 
         {layout.items.map((entry, idx) => {
           const isBeingDragged = itemReorder?.fromIndex === idx;
-          const showDropBefore =
+          const showInternalDrop =
             itemReorder !== null &&
+            itemReorder.targetToolbarId === 'touch-keys' &&
             itemReorder.dropIndex === idx &&
             itemReorder.fromIndex !== idx &&
             itemReorder.fromIndex + 1 !== idx;
+          const showExternalDrop = externalDropIndex === idx;
+          const showDropBefore = showInternalDrop || showExternalDrop;
 
           const dropBar = showDropBefore ? (
             <div
@@ -997,7 +929,7 @@ export function TouchKeysBar({
           }
 
           if (entry.kind === 'key') {
-            const spec = CORE_KEYS_BY_ID[entry.id];
+            const spec = TOUCH_KEY_SPECS[entry.id];
             const active =
               spec.kind === 'numpad' ? numpadOpen : isToolIdActive(spec.toolId);
             const isEsc = spec.kind === 'esc';
@@ -1021,7 +953,7 @@ export function TouchKeysBar({
                   type="button"
                   aria-label={spec.title}
                   aria-pressed={spec.kind === 'tool' || spec.kind === 'numpad' ? active : undefined}
-                  title={`${spec.title} (drag to reorder)`}
+                  title={`${spec.title} (drag to reorder or move to any toolbar)`}
                   onMouseDown={(e) => e.preventDefault()}
                   onPointerDown={(e) => beginItemReorder(idx, e)}
                   onClick={() => {
@@ -1067,7 +999,7 @@ export function TouchKeysBar({
                 type="button"
                 aria-label={tool.label}
                 aria-pressed={active}
-                title={tool.shortcut ? `${tool.label} (${tool.shortcut}) — drag to reorder` : `${tool.label} — drag to reorder`}
+                title={tool.shortcut ? `${tool.label} (${tool.shortcut}) — drag to reorder or move` : `${tool.label} — drag to reorder or move`}
                 onMouseDown={(e) => e.preventDefault()}
                 onPointerDown={(e) => beginItemReorder(idx, e)}
                 onClick={() => {
@@ -1116,9 +1048,12 @@ export function TouchKeysBar({
         })}
 
         {/* End-of-bar drop slot indicator */}
-        {itemReorder !== null &&
-        itemReorder.dropIndex >= layout.items.length &&
-        itemReorder.fromIndex !== layout.items.length - 1 ? (
+        {(itemReorder !== null &&
+          itemReorder.targetToolbarId === 'touch-keys' &&
+          itemReorder.dropIndex !== null &&
+          itemReorder.dropIndex >= layout.items.length &&
+          itemReorder.fromIndex !== layout.items.length - 1) ||
+        (externalDropIndex !== null && externalDropIndex >= layout.items.length) ? (
           <div
             aria-hidden
             style={
@@ -1159,6 +1094,43 @@ export function TouchKeysBar({
           </button>
         ) : null}
       </div>
+      ) : null}
+
+      {/* Floating ghost preview while dragging an item out of TouchKeysBar onto another toolbar or canvas */}
+      {itemReorder && itemReorder.targetToolbarId !== 'touch-keys' && draggedEntry ? (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'fixed',
+            left: itemReorder.x + 12,
+            top: itemReorder.y + 12,
+            zIndex: 140,
+            pointerEvents: 'none',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '5px 10px',
+            borderRadius: 8,
+            border: `1px solid ${cssVar('accent-border')}`,
+            background: cssVar('chrome'),
+            color: cssVar('text'),
+            boxShadow: '0 8px 24px rgba(0,0,0,0.35)',
+            fontSize: 12,
+            fontWeight: 600,
+          }}
+        >
+          <span>
+            {draggedEntry.kind === 'key'
+              ? TOUCH_KEY_SPECS[draggedEntry.id].label
+              : draggedEntry.kind === 'tool'
+                ? allToolsById.get(draggedEntry.toolId)?.label ?? draggedEntry.toolId
+                : 'Divider'}
+          </span>
+          <span style={{ fontSize: 10, color: cssVar('text-muted') }}>
+            {itemReorder.targetToolbarId ? 'Drop to move' : 'Pop out'}
+          </span>
+        </div>
+      ) : null}
 
       {/* Compact Floating Numpad Popover */}
       {numpadOpen && numpadPos ? (
@@ -1476,7 +1448,7 @@ export function TouchKeysBar({
             role="menuitem"
             onClick={() => {
               setContextMenu(null);
-              updateLayout(defaultTouchKeysLayout());
+              resetTouchKeysLayout();
             }}
             style={ctxItemStyle}
           >
