@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { TessellatedSolid } from '../kernel/adapter';
+import { drawnModelEdge, type TessellatedSolid } from '../kernel/adapter';
 import type { DraftAngleMode, DraftDirectionMode } from '../solid/draft';
 
 type Vec3 = [number, number, number];
@@ -401,12 +401,15 @@ function clipMeshByHalfSpace(
     }
   }
 
-  // Clip all edge segments to <= 0 side.
-  const EPS = 1e-4;
+  // Clip all edge segments to <= 0 side using the UNSHIFTED plane origin so original edges
+  // lying right on the neutral/step plane (s = 0) are preserved rather than discarded.
+  const sdistEdge = (p: Vec3) =>
+    (p[0] - origin[0]) * n[0] + (p[1] - origin[1]) * n[1] + (p[2] - origin[2]) * n[2];
+  const EPS = 1e-3;
   const outEdges: EdgeSeg[] = [];
   for (const seg of edges) {
-    const sa = sdistRaw(seg.a);
-    const sb = sdistRaw(seg.b);
+    const sa = sdistEdge(seg.a);
+    const sb = sdistEdge(seg.b);
     if (sa <= EPS && sb <= EPS) {
       outEdges.push(seg);
     } else if (sa >= -EPS && sb >= -EPS) {
@@ -638,6 +641,7 @@ export function buildDraftPreviewMesh(
   }
   const baseEdges: EdgeSeg[] = [];
   for (const edge of solid.edges) {
+    if (edge.points.length < 6 || edge.splitsCoplanar || !drawnModelEdge(edge)) continue;
     const pts = edge.points;
     for (let i = 0; i + 5 < pts.length; i += 3) {
       baseEdges.push({
