@@ -6,6 +6,7 @@
   "packageManager": "pnpm@12.18.0",
   "type": "module",
   "scripts": {
+    "start": "vite --open",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",

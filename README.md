@@ -9,11 +9,12 @@
 </p>
 
 <p align="center">
-  Powered by <strong>Kernos</strong> (SMLib WebAssembly), <strong>PlaneGCS</strong> 2D constraint solving, and <strong>Three.js</strong> — running 100% locally in your browser with no install and no account required.
+  Powered by <strong>Kernos</strong> (SMLib WebAssembly), <strong>PlaneGCS</strong> 2D constraint solving, and <strong>Three.js</strong> — running 100% locally in your browser.
 </p>
 
 <p align="center">
-  <a href="https://mycad.space"><strong>Try it live at mycad.space →</strong></a>
+  <a href="https://mycad.space"><strong>Launch instantly at mycad.space →</strong></a><br />
+  <sub>No install and no account required on mycad.space — or clone this repo to self-host locally.</sub>
 </p>
 
 ---
@@ -67,7 +68,12 @@ Bring your existing Fusion 360 history with you instead of starting from scratch
 
 ---
 
-## Quick Start
+## Getting Started
+
+### Option 1: Use in Your Browser (No Install)
+Open **[mycad.space](https://mycad.space)** — no download, no install, and no account required. Your designs stay in your browser's local storage.
+
+### Option 2: Run Locally / Self-Host from Source
 
 Requires **Node.js 22+** and **pnpm** (`corepack enable`).
 
@@ -75,17 +81,19 @@ Requires **Node.js 22+** and **pnpm** (`corepack enable`).
 git clone https://github.com/jessegyger/Kerno.git
 cd Kerno
 pnpm install
-pnpm dev
+pnpm start
 ```
 
-Open the local URL printed by Vite (usually `http://localhost:5173`).
+`pnpm start` launches Kerno locally and opens it in your browser automatically.
 
-### Build & Test
+### For Contributors (Build & Test)
+
+You don't need these to use Kerno — they're only for building a production bundle or running the automated test suite while developing:
 
 ```bash
 pnpm build      # TypeScript check + production bundle in dist/
-pnpm preview    # Preview the production build locally
-pnpm test       # Run the Vitest suite
+pnpm preview    # Preview the production bundle locally
+pnpm test       # Run the Vitest test suite
 ```
 
 ### Installing the Fusion 360 Bridge (Optional)
