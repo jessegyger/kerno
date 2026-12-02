@@ -360,11 +360,13 @@ describe('Fusion-style pick-plane grid preview and straight-on click', () => {
     sketchPointerMove(pointer, host(ray([0.5, 40, 0.5], [0, -1, 0]), { originGroup: origin, previewPlaneGrid }));
     expect(lastGrid.current).toEqual({ plane: 'xz', placement: null });
 
-    // Hovering a planar solid face previews the grid on that face.
+    // Hovering a planar solid face previews the grid on that face anchored to projected world origin.
     sketchPointerMove(
       pointer,
       host(ray([15, 20, 80], [0, 0, -1]), { originGroup: origin, solidGroup: faceMesh(20), previewPlaneGrid }),
     );
+    expect(lastGrid.current?.placement?.origin[0]).toBeCloseTo(0, 4);
+    expect(lastGrid.current?.placement?.origin[1]).toBeCloseTo(0, 4);
     expect(lastGrid.current?.placement?.origin[2]).toBeCloseTo(20, 4);
 
     // Hovering empty space while looking straight at Front (xz) previews xz.

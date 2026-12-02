@@ -7,7 +7,7 @@ import { intersectUnclipped } from '../viewport/sectionMesh';
 import type { ToolGestureHost, ToolPointer } from './gesture';
 import { sketchById } from './model';
 import { sketchPlaneBeatsFace, sketchPlaneUnderRay, type SketchPlaneTarget } from './planePick';
-import { placementOnFace, type SketchPlacement } from './placement';
+import { placementOnFace, projectWorldOriginToPlane, type SketchPlacement } from './placement';
 import { useSelectionStore } from '../session/selection';
 import {
   buildInferenceGuides,
@@ -218,7 +218,8 @@ function pickPlaneDown(host: ToolGestureHost): boolean {
   if (picked && faceHit) {
     host.hoverFace?.(null);
     host.setCursor('');
-    sketch.pickFace(picked.origin, picked.normal, outlineOnFace(faceHit, picked.origin, picked.normal), picked.ref);
+    const planeOrigin = projectWorldOriginToPlane(picked.origin, picked.normal);
+    sketch.pickFace(planeOrigin, picked.normal, outlineOnFace(faceHit, planeOrigin, picked.normal), picked.ref);
     return true;
   }
   if (sketch.showOrigin) {
@@ -550,7 +551,8 @@ function pickPlaneMove(host: ToolGestureHost): boolean {
     if (sketch.showOrigin && host.originGroup) hoverOriginPlane(host.originGroup, null);
     const picked = faceFromHit(faceHit);
     if (picked) {
-      const built = placementOnFace(picked.origin, picked.normal);
+      const planeOrigin = projectWorldOriginToPlane(picked.origin, picked.normal);
+      const built = placementOnFace(planeOrigin, picked.normal);
       host.previewPlaneGrid?.({ plane: built.plane, placement: built.placement });
     }
     host.setCursor(faceKey ? 'pointer' : '');

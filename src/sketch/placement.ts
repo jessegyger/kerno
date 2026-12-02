@@ -32,6 +32,24 @@ export function datumForNormal(normal: { x: number; y: number; z: number }): Dat
 }
 
 /**
+ * Project the world origin (0, 0, 0) orthogonally onto the plane passing through
+ * `pointOnPlane` with normal `normal`. Used so sketches placed on a solid face
+ * keep the world origin (projected onto that face) instead of the click point.
+ */
+export function projectWorldOriginToPlane(
+  pointOnPlane: [number, number, number],
+  normal: [number, number, number],
+): [number, number, number] {
+  const len = Math.hypot(normal[0], normal[1], normal[2]);
+  if (len < 1e-12) return [pointOnPlane[0], pointOnPlane[1], pointOnPlane[2]];
+  const nx = normal[0] / len;
+  const ny = normal[1] / len;
+  const nz = normal[2] / len;
+  const d = pointOnPlane[0] * nx + pointOnPlane[1] * ny + pointOnPlane[2] * nz;
+  return [nx * d, ny * d, nz * d];
+}
+
+/**
  * Sketch frame on a solid face.
  * Only a face that is already on a world axis (under about half a degree) snaps to that axis,
  * so a top face stays a true XY plane. A drafted or angled face keeps its own normal.

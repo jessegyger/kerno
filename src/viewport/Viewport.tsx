@@ -2183,9 +2183,20 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       updateViewLights();
       notifyCameraFrame();
       if (originRef.current?.visible) {
-        const dist = Math.max(camera.position.distanceTo(controller.target), 1);
-        const span = Math.max(25, Math.min(140, dist * 0.16));
-        originRef.current.scale.setScalar(span);
+        const viewH = Math.max(container.clientHeight, 1);
+        const targetPx = Math.min(150, Math.max(96, viewH * 0.18));
+        const isOrtho = (camera as THREE.OrthographicCamera).isOrthographicCamera === true;
+        let wpp: number;
+        if (isOrtho) {
+          const ortho = camera as THREE.OrthographicCamera;
+          wpp = (ortho.top - ortho.bottom) / (Math.max(ortho.zoom, 1e-6) * viewH);
+        } else {
+          const persp = camera as THREE.PerspectiveCamera;
+          const depth = Math.max(camera.position.length(), 1e-4);
+          const fovRad = ((persp.fov ?? 45) * Math.PI) / 180;
+          wpp = (2 * Math.tan(fovRad / 2) * depth) / (Math.max(persp.zoom, 1e-6) * viewH);
+        }
+        originRef.current.scale.setScalar(Math.max(wpp * targetPx, 1e-4));
       }
       const sketchNow = useSketchStore.getState();
       if (camMoved && sketchNow.mode === 'pick-plane' && sketchNow.showOrigin && originRef.current?.visible && gridRef.current) {

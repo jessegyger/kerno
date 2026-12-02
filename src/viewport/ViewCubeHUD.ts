@@ -406,6 +406,23 @@ export class ViewCubeHUD {
     return hits.length > 0 ? hits[0] : null;
   }
 
+  private dragState: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    normal: THREE.Vector3;
+    dragging: boolean;
+  } | null = null;
+  private static readonly DRAG_SLOP_PX = 5;
+
+  private resetHighlights(): void {
+    this.faceMaterials.forEach((m) => m.color.set('#ffffff'));
+    this.edgeChamferMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.set('#ded8ce'));
+    this.cornerChamferMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.set('#ded8ce'));
+  }
+
   private onPointerDown = (e: PointerEvent): void => {
     // Nav arrows sit near cube corners; don't let cube raycast steal their hits.
     if (this.isNavEvent(e)) return;
@@ -413,25 +430,75 @@ export class ViewCubeHUD {
     if (hit && e.button === 0) {
       const obj = hit.object as THREE.Mesh;
       if (obj.userData.normal) {
+        e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
-        const normal = obj.userData.normal as THREE.Vector3;
-        if (this.onSketchPlane?.(normal)) {
-          this.onDirty?.();
-          return;
-        }
-        this.cameraController.alignCamera(normal);
-        this.onDirty?.();
+        this.dragState = {
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          lastX: e.clientX,
+          lastY: e.clientY,
+          normal: (obj.userData.normal as THREE.Vector3).clone(),
+          dragging: false,
+        };
       }
     }
   };
 
+  private onWindowPointerMove = (e: PointerEvent): void => {
+    const state = this.dragState;
+    if (!state || e.pointerId !== state.pointerId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+
+    if (!state.dragging) {
+      if (Math.hypot(e.clientX - state.startX, e.clientY - state.startY) < ViewCubeHUD.DRAG_SLOP_PX) {
+        return;
+      }
+      state.dragging = true;
+      this.cameraController.anim.active = false;
+      this.resetHighlights();
+      this.container.style.cursor = 'grabbing';
+    }
+
+    const dx = e.clientX - state.lastX;
+    const dy = e.clientY - state.lastY;
+    state.lastX = e.clientX;
+    state.lastY = e.clientY;
+    if (dx !== 0 || dy !== 0) {
+      this.cameraController.orbit(dx * 1.5, dy * 1.5);
+      this.onDirty?.();
+    }
+  };
+
+  private onWindowPointerUp = (e: PointerEvent): void => {
+    const state = this.dragState;
+    if (!state || e.pointerId !== state.pointerId) return;
+    this.dragState = null;
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    this.container.style.cursor = 'default';
+
+    if (!state.dragging && e.type === 'pointerup') {
+      if (this.onSketchPlane?.(state.normal)) {
+        this.onDirty?.();
+        return;
+      }
+      this.cameraController.alignCamera(state.normal);
+      this.onDirty?.();
+      return;
+    }
+
+    this.onDirty?.();
+  };
+
   private onPointerMove = (e: PointerEvent): void => {
+    if (this.dragState) return;
     if (this.isNavEvent(e)) return;
     const hit = this.checkIntersection(e.clientX, e.clientY);
-    this.faceMaterials.forEach((m) => m.color.set('#ffffff'));
-    this.edgeChamferMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.set('#ded8ce'));
-    this.cornerChamferMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.set('#ded8ce'));
+    this.resetHighlights();
 
     if (hit) {
       this.container.style.cursor = 'pointer';
@@ -453,6 +520,9 @@ export class ViewCubeHUD {
   private bindEvents(): void {
     this.container.addEventListener('pointerdown', this.onPointerDown, { capture: true });
     this.container.addEventListener('pointermove', this.onPointerMove, { capture: true });
+    window.addEventListener('pointermove', this.onWindowPointerMove, { capture: true });
+    window.addEventListener('pointerup', this.onWindowPointerUp, { capture: true });
+    window.addEventListener('pointercancel', this.onWindowPointerUp, { capture: true });
   }
 
   public update(renderer: THREE.WebGLRenderer): void {
@@ -499,6 +569,9 @@ export class ViewCubeHUD {
   public dispose(): void {
     this.container.removeEventListener('pointerdown', this.onPointerDown, { capture: true });
     this.container.removeEventListener('pointermove', this.onPointerMove, { capture: true });
+    window.removeEventListener('pointermove', this.onWindowPointerMove, { capture: true });
+    window.removeEventListener('pointerup', this.onWindowPointerUp, { capture: true });
+    window.removeEventListener('pointercancel', this.onWindowPointerUp, { capture: true });
     if (this.navOverlay && this.container.contains(this.navOverlay)) {
       this.container.removeChild(this.navOverlay);
     }
