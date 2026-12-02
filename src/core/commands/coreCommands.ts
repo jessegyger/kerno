@@ -343,7 +343,7 @@ globalCommandRegistry.register({
     const used = new Set<string>();
     for (const body of Object.values(doc.bodies)) {
       if (body.id === id) continue;
-      if (body.id.includes('#') && body.name === body.id) continue;
+      if (!body.name || body.name === body.id) continue;
       used.add(body.name);
     }
     for (const taken of takenNames ?? []) {

@@ -7,6 +7,10 @@ export interface BrowserBodyRow {
   deletable: boolean;
 }
 
+function isPlaceholderBodyName(id: string, name: string | undefined): boolean {
+  return !name || name === id;
+}
+
 /**
  * Builds the Browser body list by combining document body metadata with the
  * actual solid bodies/lumps produced by the kernel (`body_1`, `body_1#2`, etc.).
@@ -19,9 +23,20 @@ export function browserBodyRows(
   kernelGeneration: number,
 ): BrowserBodyRow[] {
   if (solids.length === 0 && kernelGeneration === 0) {
+    const used = new Set<string>();
+    for (const body of Object.values(bodies)) {
+      if (!isPlaceholderBodyName(body.id, body.name)) used.add(body.name);
+    }
+    const nextFallbackName = () => {
+      let n = 1;
+      while (used.has(`Body${n}`)) n += 1;
+      const name = `Body${n}`;
+      used.add(name);
+      return name;
+    };
     return Object.values(bodies).map((body) => ({
       id: body.id,
-      name: body.name,
+      name: isPlaceholderBodyName(body.id, body.name) ? nextFallbackName() : body.name,
       visible: body.visible,
       deletable: true,
     }));
@@ -30,7 +45,7 @@ export function browserBodyRows(
   const usedNames = new Set<string>();
   for (const solid of solids) {
     const meta = bodies[solid.bodyId];
-    if (meta && (!solid.bodyId.includes('#') || meta.name !== solid.bodyId)) {
+    if (meta && !isPlaceholderBodyName(solid.bodyId, meta.name)) {
       usedNames.add(meta.name);
     }
   }
@@ -44,8 +59,7 @@ export function browserBodyRows(
 
   return solids.map((solid) => {
     const meta = bodies[solid.bodyId];
-    const isLump = solid.bodyId.includes('#');
-    const name = meta && (!isLump || meta.name !== solid.bodyId) ? meta.name : nextBodyName();
+    const name = meta && !isPlaceholderBodyName(solid.bodyId, meta.name) ? meta.name : nextBodyName();
     return {
       id: solid.bodyId,
       name,

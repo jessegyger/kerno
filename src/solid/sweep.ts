@@ -169,8 +169,10 @@ globalCommandRegistry.register({
           : Number.parseFloat(String(params.taperAngle));
     const taperAngle = Number.isFinite(rawTaper) ? Math.max(-60, Math.min(60, rawTaper)) : 0;
 
+    const operation = params.operation ?? 'new_body';
+    const featId = params.id || mintId('feat_');
     const feat: FeatureNode = {
-      id: params.id || mintId('feat_'),
+      id: featId,
       type: 'solid.sweep',
       typeVersion: 1,
       name: params.name || nextDisplayName(doc, 'solid.sweep', 'Sweep '),
@@ -181,12 +183,29 @@ globalCommandRegistry.register({
         distance,
         twist,
         taperAngle,
-        operation: params.operation ?? 'new_body',
+        operation,
         ...(params.body ? { body: params.body } : {}),
       },
       refs,
       status: 'ok',
     };
-    return insertFeature(doc, feat);
+    const bodyId = operation === 'new_body' || !params.body ? `body_${featId}` : null;
+    const nextDoc =
+      bodyId && !doc.bodies[bodyId]
+        ? {
+            ...doc,
+            bodies: {
+              ...doc.bodies,
+              [bodyId]: {
+                id: bodyId,
+                name: nextDisplayName(doc, 'body', 'Body'),
+                color: '#ded8ce',
+                visible: true,
+                opacity: 1,
+              },
+            },
+          }
+        : doc;
+    return insertFeature(nextDoc, feat);
   },
 });

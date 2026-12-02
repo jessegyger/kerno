@@ -322,4 +322,26 @@ describe('browserBodies & multi-body registration', () => {
     useDocumentStore.getState().setFeaturesVisible(['sk_1', 'sk_2'], true);
     expect(useDocumentStore.getState().document.features.every((feature) => feature.visible !== false)).toBe(true);
   });
+
+  it('replaces placeholder UUID body names (e.g. from hiding a Sweep body) with BodyN', () => {
+    const doc = createNewDocument();
+    const id1 = 'body_feat_174f717c-260f-43e3-b97c-5aaf5a048f1a';
+    const id2 = 'body_feat_3afb105a-4b4d-419d-8581-52fde58c2ba4';
+    doc.bodies[id1] = {
+      id: id1,
+      name: id1,
+      color: '#ded8ce',
+      visible: false,
+      opacity: 1,
+    };
+
+    const beforeKernel = browserBodyRows(doc.bodies, [], 0);
+    expect(beforeKernel).toEqual([{ id: id1, name: 'Body1', visible: false, deletable: true }]);
+
+    const afterKernel = browserBodyRows(doc.bodies, [{ bodyId: id1 }, { bodyId: id2 }], 1);
+    expect(afterKernel).toEqual([
+      { id: id1, name: 'Body1', visible: false, deletable: true },
+      { id: id2, name: 'Body2', visible: true, deletable: true },
+    ]);
+  });
 });
