@@ -53,7 +53,6 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: path.resolve(__dirname, 'index.html'),
-        workbench: path.resolve(__dirname, 'workbench/index.html'),
       },
       output: {
         manualChunks(id) {
