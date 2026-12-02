@@ -435,17 +435,18 @@ export function ToolHudShell({
   const explicitWidth = resize?.width ?? savedSize?.width ?? (isVertical ? verticalWidth : undefined);
   const explicitHeight = resize?.height ?? savedSize?.height ?? (isVertical ? defaultHeight : undefined);
 
-  const isPhoneVertical = isVertical && vw < 540;
+  const isPhoneHorizontal = !isVertical && vw < 540;
+  const hasTopHeaderBar = isVertical || isPhoneHorizontal;
   const containerStyle: React.CSSProperties = {
     position: 'fixed',
     ...positionStyle,
     zIndex,
     display: 'flex',
-    flexDirection: isVertical ? 'column' : 'row',
+    flexDirection: hasTopHeaderBar ? 'column' : 'row',
     flexWrap: 'nowrap',
-    alignItems: isVertical ? 'stretch' : 'center',
-    justifyContent: isVertical ? 'flex-start' : 'space-between',
-    gap: isVertical ? (isPhoneVertical ? 6 : 8) : 8,
+    alignItems: hasTopHeaderBar ? 'stretch' : 'center',
+    justifyContent: hasTopHeaderBar ? 'flex-start' : 'space-between',
+    gap: isVertical ? 8 : isPhoneHorizontal ? 5 : 8,
     width: explicitWidth ? Math.min(explicitWidth, vw - 16) : 'max-content',
     height: explicitHeight ? Math.min(explicitHeight, vh - 56) : undefined,
     minWidth: minWidth ?? (isVertical ? 176 : undefined),
@@ -458,7 +459,7 @@ export function ToolHudShell({
     maxHeight: 'calc(100vh - 56px)',
     overflowX: 'hidden',
     overflowY: isVertical && !explicitHeight && needsYScroll ? 'auto' : 'hidden',
-    padding: isVertical ? (isPhoneVertical ? '0 0 8px 0' : '0 0 10px 0') : '6px 8px 6px 10px',
+    padding: isVertical ? '0 0 10px 0' : isPhoneHorizontal ? '0 0 6px 0' : '6px 8px 6px 10px',
     background: cssVar('chrome-inset'),
     border: `1px solid ${cssVar('border')}`,
     borderRadius: 10,
@@ -468,13 +469,13 @@ export function ToolHudShell({
     boxSizing: 'border-box',
   };
 
-  const headerStyle: React.CSSProperties = isVertical
+  const headerStyle: React.CSSProperties = hasTopHeaderBar
     ? {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
         gap: 10,
-        padding: isPhoneVertical ? '6px 7px 5px 9px' : '8px 8px 7px 10px',
+        padding: isPhoneHorizontal ? '4px 6px 4px 8px' : '8px 8px 7px 10px',
         borderBottom: `1px solid ${cssVar('border')}`,
         cursor: drag ? 'grabbing' : 'grab',
         userSelect: 'none',
@@ -497,8 +498,8 @@ export function ToolHudShell({
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'stretch',
-        gap: isPhoneVertical ? 6 : 9,
-        padding: isPhoneVertical ? '2px 8px 0 8px' : '2px 9px 0 9px',
+        gap: 9,
+        padding: '2px 9px 0 9px',
         ...(explicitHeight ? { flex: 1, minHeight: 0, overflowY: 'auto' } : {}),
       }
     : {
@@ -506,7 +507,8 @@ export function ToolHudShell({
         flexWrap: 'wrap',
         alignItems: 'center',
         justifyContent: 'flex-start',
-        gap: 6,
+        gap: isPhoneHorizontal ? '5px 6px' : 6,
+        padding: isPhoneHorizontal ? '0 7px' : 0,
         minWidth: 0,
         flex: '1 1 auto',
       };
@@ -556,7 +558,7 @@ export function ToolHudShell({
             {title}
           </strong>
         </span>
-        {isVertical && onClose ? (
+        {hasTopHeaderBar && onClose ? (
           <HudCloseButton onClick={onClose} title={closeTitle} ariaLabel={closeLabel} />
         ) : null}
       </div>
@@ -584,7 +586,7 @@ export function ToolHudShell({
         ) : null}
       </div>
 
-      {!isVertical && onClose ? (
+      {!hasTopHeaderBar && onClose ? (
         <HudCloseButton onClick={onClose} title={closeTitle} ariaLabel={closeLabel} />
       ) : null}
 
@@ -924,7 +926,7 @@ export function HudActions({ children }: { children: React.ReactNode }) {
     );
   }
   return (
-    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0, marginLeft: 'auto' }}>
       {children}
     </div>
   );
