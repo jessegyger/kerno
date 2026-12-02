@@ -33,7 +33,7 @@ except Exception:  # pragma: no cover - Fusion ships a normal CPython
     ThreadingHTTPServer = object
 
 BRIDGE_NAME = 'GCAD Bridge'
-BRIDGE_BUILD = '2026-11-24.4 patient-heavy-exports'
+BRIDGE_BUILD = '2026-12-02.1 created-dates-everywhere'
 PUMP_EVENT = 'GcadBridgePump'
 DEFAULT_PORT = 8765
 # The deployed app. A page from anywhere else needs the token as well.
@@ -1598,6 +1598,7 @@ def list_cloud_designs(budget=HUB_BUDGET_SECONDS, max_folders=HUB_MAX_FOLDERS, m
                                 'folder': getattr(folder, 'name', '') or '',
                                 'version': ver,
                                 'updated': _data_file_timestamp(data_file),
+                                'created': _data_file_created_timestamp(data_file),
                             }
                         )
                     except Exception:
@@ -3156,6 +3157,7 @@ class Bridge:
                         'warnings': [],
                         **prev,
                         **item,
+                        'created': item.get('created') or prev.get('created') or '',
                         'key': key,
                     }
                     exp_ver = str(merged.get('exportedVersion') or '')

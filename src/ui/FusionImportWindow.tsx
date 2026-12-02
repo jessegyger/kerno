@@ -157,6 +157,17 @@ function Button({
   );
 }
 
+function formatShortDate(raw?: string | null): string {
+  if (!raw) return '';
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return raw;
+  return parsed.toLocaleDateString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
 function DesignRow({
   design,
   selected,
@@ -168,12 +179,17 @@ function DesignRow({
   onSelect: () => void;
   onOpen: () => void;
 }) {
+  const createdLabel = formatShortDate(design.created);
   return (
     <button
       type="button"
       onClick={onSelect}
       onDoubleClick={onOpen}
-      title="Click to select, double-click to import"
+      title={
+        createdLabel
+          ? `Click to select, double-click to import · Created ${createdLabel}`
+          : 'Click to select, double-click to import'
+      }
       style={{
         display: 'flex',
         alignItems: 'center',
@@ -205,6 +221,14 @@ function DesignRow({
           }}
         >
           open
+        </span>
+      ) : null}
+      {createdLabel ? (
+        <span
+          style={{ fontSize: 10, color: cssVar('text-muted'), flex: 'none' }}
+          title={`Created ${design.created}`}
+        >
+          Created {createdLabel}
         </span>
       ) : null}
       {design.project ? (

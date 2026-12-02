@@ -201,6 +201,15 @@ function formatShortDate(raw?: string | null): string {
   });
 }
 
+function formatYearsSince(ms: number): string {
+  const years = Math.max(0, (Date.now() - ms) / (365.2425 * 24 * 60 * 60 * 1000));
+  if (years < 1) {
+    const months = Math.max(1, Math.round(years * 12));
+    return `${months} mo`;
+  }
+  return `${years.toFixed(1)} yrs`;
+}
+
 function readStoredWidth(key: string, fallback: number, min: number, max: number): number {
   try {
     const raw = window.localStorage.getItem(key);
@@ -514,6 +523,17 @@ export function FusionLibraryPage() {
     () => buildMergedFusionDesigns(library.designs, cloudDesigns),
     [library.designs, cloudDesigns],
   );
+
+  const oldestCreatedDesign = useMemo(() => {
+    let oldest: { entry: LibraryDesignEntry; ms: number } | null = null;
+    for (const d of Object.values(mergedDesigns)) {
+      if (!d.created) continue;
+      const ms = Date.parse(d.created);
+      if (Number.isNaN(ms) || ms <= 0) continue;
+      if (!oldest || ms < oldest.ms) oldest = { entry: d, ms };
+    }
+    return oldest;
+  }, [mergedDesigns]);
 
   const projects = useMemo(() => {
     const set = new Set<string>();
@@ -1447,6 +1467,30 @@ export function FusionLibraryPage() {
                 <HardDrive size={12} />
                 {formatBytes(library.totalBytes || 0)}
               </span>
+              {oldestCreatedDesign && (
+                <button
+                  type="button"
+                  onClick={() => void selectDesign(oldestCreatedDesign.entry.key)}
+                  title={`First design: "${oldestCreatedDesign.entry.name}" — created ${formatShortDate(oldestCreatedDesign.entry.created)} (${formatYearsSince(oldestCreatedDesign.ms)} ago). Click to view.`}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    padding: 0,
+                    cursor: 'pointer',
+                    color: cssVar('text-muted'),
+                    fontSize: 'inherit',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                  }}
+                >
+                  <span>First:</span>
+                  <strong style={{ color: cssVar('text') }}>
+                    {formatShortDate(oldestCreatedDesign.entry.created)}
+                  </strong>
+                  <span>({formatYearsSince(oldestCreatedDesign.ms)})</span>
+                </button>
+              )}
             </div>
 
             {/* Top Toolbar + Always-Pinned Upper-Right Window Controls */}
@@ -2723,6 +2767,22 @@ export function FusionLibraryPage() {
                         </div>
                         <div
                           style={{
+                            fontSize: 10,
+                            color: entry.created ? cssVar('text-muted') : cssVar('text-faint'),
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                          title={
+                            entry.created
+                              ? `Created ${new Date(entry.created).toLocaleString()}`
+                              : 'Re-scan from Fusion to fetch date created'
+                          }
+                        >
+                          Created {entry.created ? formatShortDate(entry.created) : '—'}
+                        </div>
+                        <div
+                          style={{
                             display: 'flex',
                             justifyContent: 'space-between',
                             gap: 4,
@@ -2886,11 +2946,16 @@ export function FusionLibraryPage() {
                           {entry.hasManifest && (
                             <span style={{ color: cssVar('text') }}>· Timeline</span>
                           )}
-                          {entry.created && (
-                            <span style={{ color: cssVar('text-faint') }}>
-                              · {formatShortDate(entry.created)}
-                            </span>
-                          )}
+                          <span
+                            style={{ color: entry.created ? cssVar('text-muted') : cssVar('text-faint') }}
+                            title={
+                              entry.created
+                                ? `Created ${new Date(entry.created).toLocaleString()}`
+                                : 'Re-scan from Fusion to fetch date created'
+                            }
+                          >
+                            · Created {entry.created ? formatShortDate(entry.created) : '—'}
+                          </span>
                           {entry.needsUpdate && (
                             <span style={{ color: cssVar('accent'), fontWeight: 600 }}>
                               · Updated in Fusion (v{entry.version})

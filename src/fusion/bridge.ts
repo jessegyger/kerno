@@ -26,6 +26,7 @@ export interface FusionDesignSummary {
   project?: string;
   folder?: string;
   updated?: string;
+  created?: string;
   /** Already open in Fusion. Its timeline can be read without opening it again. */
   open?: boolean;
   version?: string;
