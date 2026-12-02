@@ -43,6 +43,7 @@ export class ViewCubeHUD {
   private wasFaceAligned = false;
 
   private navOverlay: HTMLElement | null = null;
+  private cubeScale = 54;
   private flashStart = 0;
   private static readonly FLASH_DURATION_MS = 560;
 
@@ -246,9 +247,13 @@ export class ViewCubeHUD {
     this.hudCamera.updateProjectionMatrix();
 
     const chrome = chromeInsets(width);
-    const marginX = chrome.viewCubeMarginX;
+    this.cubeScale = chrome.phone ? 44 : 54;
+    if (this.flashStart === 0) {
+      this.viewCubeRoot.scale.setScalar(this.cubeScale);
+    }
+    const marginX = chrome.phone ? 58 : chrome.viewCubeMarginX;
     const marginY = chrome.phone
-      ? Math.max(chrome.viewCubeMarginY, toolbarClearance(chrome.viewCubeMarginY) + 36)
+      ? Math.max(chrome.viewCubeMarginY, toolbarClearance(chrome.viewCubeMarginY) + 48)
       : chrome.viewCubeMarginY;
     this.viewCubeRoot.position.set(width / 2 - marginX, height / 2 - marginY, 0);
 
@@ -549,7 +554,7 @@ export class ViewCubeHUD {
       if (elapsed >= ViewCubeHUD.FLASH_DURATION_MS) {
         this.flashStart = 0;
         for (const mat of this.faceMaterials) mat.color.setHex(0xffffff);
-        this.viewCubeRoot.scale.setScalar(54);
+        this.viewCubeRoot.scale.setScalar(this.cubeScale);
       } else {
         const t = elapsed / ViewCubeHUD.FLASH_DURATION_MS;
         const pulse = Math.max(0, Math.sin(t * Math.PI * 4));
@@ -557,7 +562,7 @@ export class ViewCubeHUD {
         const g = 1 - pulse * 0.36;
         const b = 1;
         for (const mat of this.faceMaterials) mat.color.setRGB(r, g, b);
-        this.viewCubeRoot.scale.setScalar(54 * (1 + 0.08 * pulse));
+        this.viewCubeRoot.scale.setScalar(this.cubeScale * (1 + 0.08 * pulse));
       }
     }
 

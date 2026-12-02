@@ -292,11 +292,13 @@ export function FusionRibbon() {
     publish();
     const obs = new ResizeObserver(publish);
     obs.observe(el);
+    window.addEventListener('resize', publish);
     return () => {
       obs.disconnect();
+      window.removeEventListener('resize', publish);
       publishToolbarBottom(null);
     };
-  }, [chrome.phone, tab, inSketch, buttonSize]);
+  }, [chrome.phone, chrome.toolbarTop, tab, inSketch, buttonSize, viewport.vw]);
 
   const { solidGroups, sketchGroups, allToolsById } = useMemo(() => {
     const sections = sketchSections();
@@ -495,17 +497,18 @@ export function FusionRibbon() {
   };
 
   // Top sits right at chrome.toolbarTop (12px on desktop — up where it belongs!)
-  const scale = buttonSize / 38;
-  const btnMinW = Math.round(48 * scale);
-  const btnH = Math.round(42 * scale);
-  const finishPanelWidth = inSketch ? Math.round(160 * scale) : 0;
+  const scale = chrome.phone ? 0.85 : buttonSize / 38;
+  const btnMinW = chrome.phone ? 30 : Math.round(48 * scale);
+  const btnH = chrome.phone ? 28 : Math.round(42 * scale);
+  const finishPanelWidth = inSketch && !chrome.phone ? Math.round(160 * scale) : 0;
 
   const designBarBounds = useDesignBarBounds();
   const topFloor = Math.max(6, chrome.toolbarTop);
   const bottomLimit = Math.max(topFloor + ribbonSize.height, viewport.vh - TIMELINE_HEIGHT_PX - 6);
-  const effectiveWidth = resizeWidth ?? pos.width;
-  const outerWidth =
-    effectiveWidth !== null
+  const effectiveWidth = chrome.phone ? null : (resizeWidth ?? pos.width);
+  const outerWidth = chrome.phone
+    ? Math.max(200, viewport.vw - 12)
+    : effectiveWidth !== null
       ? Math.min(viewport.vw - 12, effectiveWidth + finishPanelWidth)
       : undefined;
   const measuredW = outerWidth ?? ribbonSize.width;
@@ -554,6 +557,7 @@ export function FusionRibbon() {
         ? maxTop
         : Math.round(Math.min(maxTop, Math.max(topFloor, pos.y)));
   const needsTabAvoid =
+    !chrome.phone &&
     designBarBounds &&
     (pos.dock === 'top' ||
       (pos.dock === 'float' && rawTop < designBarBounds.bottom + 4 && idealTopLeft < designBarBounds.right + 6));
@@ -567,12 +571,16 @@ export function FusionRibbon() {
       })
     : null;
 
-  const resolvedLeft = topPlaced
-    ? Math.round(Math.min(maxLeft, Math.max(6, topPlaced.left)))
-    : idealTopLeft;
-  const resolvedTop = topPlaced
-    ? Math.round(Math.min(maxTop, Math.max(topFloor, topPlaced.top)))
-    : rawTop;
+  const resolvedLeft = chrome.phone
+    ? 6
+    : topPlaced
+      ? Math.round(Math.min(maxLeft, Math.max(6, topPlaced.left)))
+      : idealTopLeft;
+  const resolvedTop = chrome.phone
+    ? topFloor
+    : topPlaced
+      ? Math.round(Math.min(maxTop, Math.max(topFloor, topPlaced.top)))
+      : rawTop;
 
   const left = dragCoords ? dragCoords.left : resolvedLeft;
   const top = dragCoords ? dragCoords.top : resolvedTop;
@@ -987,7 +995,59 @@ export function FusionRibbon() {
           })}
 
           {/* Open draggable middle spacer */}
-          <div style={{ flex: 1, minWidth: 28, height: 22 }} title="Drag to move ribbon" />
+          <div style={{ flex: 1, minWidth: chrome.phone ? 4 : 28, height: 22 }} title="Drag to move ribbon" />
+
+          {chrome.phone && inSketch ? (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, marginRight: 2 }}>
+              <button
+                type="button"
+                aria-label="Look at sketch"
+                title="Look at sketch straight on"
+                onClick={() => window.dispatchEvent(new CustomEvent('gcad:look-at-sketch'))}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: 24,
+                  height: 22,
+                  padding: 0,
+                  borderRadius: 5,
+                  cursor: 'pointer',
+                  border: `1px solid ${cssVar('border')}`,
+                  background: 'transparent',
+                  color: cssVar('text'),
+                }}
+              >
+                <Eye size={13} />
+              </button>
+              <button
+                type="button"
+                aria-label="Finish Sketch"
+                onClick={finishSketch}
+                title="Finish Sketch"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 3,
+                  height: 22,
+                  padding: '0 8px',
+                  borderRadius: 5,
+                  cursor: 'pointer',
+                  border: '1px solid #22c55e',
+                  background: '#16a34a',
+                  color: '#ffffff',
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  letterSpacing: '0.03em',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                <Check size={12} strokeWidth={2.8} />
+                <span>FINISH</span>
+              </button>
+            </div>
+          ) : null}
 
           <button
             type="button"
@@ -996,12 +1056,12 @@ export function FusionRibbon() {
             onClick={(e) => toggleGroupDropdown('insert', e.currentTarget)}
             style={{
               height: 22,
-              padding: '0 8px',
+              padding: chrome.phone ? '0 5px' : '0 8px',
               border: 'none',
               background: openDropdown?.groupId === 'insert' ? cssVar('accent-soft') : 'transparent',
               color: openDropdown?.groupId === 'insert' ? cssVar('accent') : cssVar('text-muted'),
               borderRadius: 5,
-              fontSize: 10.5,
+              fontSize: chrome.phone ? 9.5 : 10.5,
               fontWeight: 700,
               letterSpacing: '0.06em',
               cursor: 'pointer',
@@ -1017,12 +1077,12 @@ export function FusionRibbon() {
             onClick={(e) => toggleGroupDropdown('file', e.currentTarget)}
             style={{
               height: 22,
-              padding: '0 8px',
+              padding: chrome.phone ? '0 5px' : '0 8px',
               border: 'none',
               background: openDropdown?.groupId === 'file' ? cssVar('accent-soft') : 'transparent',
               color: openDropdown?.groupId === 'file' ? cssVar('accent') : cssVar('text-muted'),
               borderRadius: 5,
-              fontSize: 10.5,
+              fontSize: chrome.phone ? 9.5 : 10.5,
               fontWeight: 700,
               letterSpacing: '0.06em',
               cursor: 'pointer',
@@ -1049,9 +1109,12 @@ export function FusionRibbon() {
               alignItems: 'stretch',
               flex: 1,
               minWidth: 0,
+              flexWrap: chrome.phone ? 'wrap' : 'nowrap',
+              justifyContent: chrome.phone ? 'center' : 'flex-start',
+              rowGap: chrome.phone ? 2 : 0,
               gap: 0,
               padding: '2px 2px 2px',
-              overflowX: 'auto',
+              overflowX: chrome.phone ? 'visible' : 'auto',
               scrollbarWidth: 'thin',
             }}
           >
@@ -1147,10 +1210,10 @@ export function FusionRibbon() {
                             flexDirection: 'column',
                             alignItems: 'center',
                             justifyContent: 'center',
-                            gap: 3,
+                            gap: chrome.phone ? 0 : 3,
                             minWidth: btnMinW,
                             height: btnH,
-                            padding: '3px 5px',
+                            padding: chrome.phone ? '2px 3px' : '3px 5px',
                             borderRadius: 7,
                             cursor: 'pointer',
                             border: `1px solid ${active ? cssVar('accent-border') : 'transparent'}`,
@@ -1169,17 +1232,19 @@ export function FusionRibbon() {
                           >
                             {tool.icon}
                           </span>
-                          <span
-                            style={{
-                              fontSize: Math.max(9.5, Math.round(10 * scale)),
-                              fontWeight: 500,
-                              lineHeight: 1.1,
-                              whiteSpace: 'nowrap',
-                              color: active ? cssVar('accent') : cssVar('text-muted'),
-                            }}
-                          >
-                            {shortLabel(tool.label)}
-                          </span>
+                          {!chrome.phone ? (
+                            <span
+                              style={{
+                                fontSize: Math.max(9.5, Math.round(10 * scale)),
+                                fontWeight: 500,
+                                lineHeight: 1.1,
+                                whiteSpace: 'nowrap',
+                                color: active ? cssVar('accent') : cssVar('text-muted'),
+                              }}
+                            >
+                              {shortLabel(tool.label)}
+                            </span>
+                          ) : null}
                         </button>
                       </div>
                     );
@@ -1218,13 +1283,13 @@ export function FusionRibbon() {
                   aria-label={`${group.title} menu`}
                   onClick={(e) => toggleGroupDropdown(group.id, e.currentTarget)}
                   style={{
-                    marginTop: 2,
-                    padding: '1px 6px',
+                    marginTop: chrome.phone ? 1 : 2,
+                    padding: chrome.phone ? '0 4px' : '1px 6px',
                     borderRadius: 4,
                     border: 'none',
                     background: isOpen ? cssVar('accent-soft') : 'transparent',
                     color: isOpen ? cssVar('accent') : cssVar('text-faint'),
-                    fontSize: 9,
+                    fontSize: chrome.phone ? 8.5 : 9,
                     fontWeight: 700,
                     letterSpacing: '0.07em',
                     lineHeight: 1.3,
@@ -1239,7 +1304,7 @@ export function FusionRibbon() {
           })}
           </div>
 
-          {inSketch ? (
+          {inSketch && !chrome.phone ? (
             <div
               style={{
                 display: 'flex',

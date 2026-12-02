@@ -144,7 +144,7 @@ interface ItemDragState {
  */
 export function SketchToolbar() {
   const toolbars = useToolbarStore((s) => s.toolbars);
-  const buttonSize = useToolbarStore((s) => s.buttonSize);
+  const storedButtonSize = useToolbarStore((s) => s.buttonSize);
   const workflowPreset = useToolbarStore((s) => s.workflowPreset);
   const customizing = useToolbarStore((s) => s.customizing);
   const setCustomizing = useToolbarStore((s) => s.setCustomizing);
@@ -180,6 +180,7 @@ export function SketchToolbar() {
 
   const openSettings = useSettingsStore((s) => s.openSettings);
   const chrome = useChromeInsets();
+  const buttonSize = chrome.phone ? Math.min(storedButtonSize, 32) : storedButtonSize;
   const designBarBounds = useDesignBarBounds();
   const settingsOpen = useSettingsStore((s) => s.open);
   const settingsSection = useSettingsStore((s) => s.section);
@@ -751,11 +752,12 @@ export function SketchToolbar() {
           ? {
               position: 'fixed',
               top: chrome.toolbarTop,
-              left: 8,
-              right: 72,
+              left: 6,
+              right: 6,
               display: 'flex',
               justifyContent: 'center',
               zIndex: 80,
+              pointerEvents: 'none',
             }
           : {
               position: 'fixed',
@@ -821,13 +823,12 @@ export function SketchToolbar() {
                 display: 'inline-flex',
                 flexDirection: isVertical ? 'column' : 'row',
                 alignItems: 'center',
-                flexWrap: 'nowrap',
+                flexWrap: chrome.phone ? 'wrap' : 'nowrap',
                 justifyContent: 'center',
-                gap: Math.max(4, Math.round(6 * iconScale)),
-                padding: 4,
+                gap: chrome.phone ? 3 : Math.max(4, Math.round(6 * iconScale)),
+                padding: chrome.phone ? 3 : 4,
                 maxWidth: chrome.phone ? '100%' : undefined,
-                overflowX: chrome.phone ? 'auto' : undefined,
-                touchAction: chrome.phone ? 'pan-x' : undefined,
+                pointerEvents: 'auto',
                 borderRadius: 10,
                 border: `1px solid ${customizing || isDraggingThis ? cssVar('accent-border') : cssVar('border-strong')}`,
                 background: cssVar('chrome'),
@@ -1113,16 +1114,35 @@ export function SketchToolbar() {
                             display: 'inline-flex',
                             flexDirection: isVertical ? 'column' : 'row',
                             alignItems: 'center',
-                            gap: 4,
+                            gap: chrome.phone ? 3 : 4,
                           }}
                         >
                           <button
                             type="button"
                             onClick={finishSketch}
                             title="Finish sketch"
-                            style={{ ...finishBtn, height: buttonSize }}
+                            aria-label="Finish Sketch"
+                            style={{
+                              ...finishBtn,
+                              height: buttonSize,
+                              padding: chrome.phone ? '0 8px' : finishBtn.padding,
+                              fontSize: chrome.phone ? 11.5 : finishBtn.fontSize,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              whiteSpace: 'nowrap',
+                            }}
                           >
-                            {isVertical ? <Check size={iconSize} /> : 'Finish Sketch'}
+                            {isVertical ? (
+                              <Check size={iconSize} />
+                            ) : chrome.phone ? (
+                              <>
+                                <Check size={13} strokeWidth={2.6} />
+                                <span>Finish</span>
+                              </>
+                            ) : (
+                              'Finish Sketch'
+                            )}
                           </button>
                           <button
                             type="button"
