@@ -3528,9 +3528,15 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         const moveBodyPicked =
           moveActive && moveTarget === 'body' && moveBodyIds.includes(solid.bodyId);
         const bodyPicked = selectedBodySet.has(solid.bodyId) || moveBodyPicked;
+        const suppressFacePullSelection =
+          extrudeActive &&
+          extrudeFace != null &&
+          extrudeDistance.trim().length > 0 &&
+          extrudeDistance.trim() !== '0' &&
+          extrudeDistance.trim() !== '-0';
         const faceSelected = appearanceActive || solidTextOnFace
           ? false
-          : (isSelected ||
+          : ((isSelected && !suppressFacePullSelection) ||
               bodyPicked ||
               isRevolveSelectedFace ||
               isCombineTarget ||
@@ -3717,7 +3723,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       });
     }
     applyPullHideRef.current();
-  }, [displaySolids, bodyVisibilityKey, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, document.bodies, document.faceAppearances, document.appearanceAssignments, appearanceActive, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceHideAll, appearanceHiddenGroupIds, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, shellActive, shellTarget, shellBodyId, shellOpenings, shellHoveredBodyId, draftActive, draftFaces, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceEnabled, clearancePreview.pocketFaceKeys, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, splitBodyActive, splitBodyPick, splitBodyTargets, splitBodyTool, splitBodyHoveredBodyId, splitBodyHoveredFace, mirrorActive, mirrorType, mirrorBodyIds, mirrorFaces, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, sectionActive, sectionHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
+  }, [displaySolids, bodyVisibilityKey, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, extrudeActive, extrudeFace, extrudeDistance, document.bodies, document.faceAppearances, document.appearanceAssignments, appearanceActive, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceHideAll, appearanceHiddenGroupIds, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, shellActive, shellTarget, shellBodyId, shellOpenings, shellHoveredBodyId, draftActive, draftFaces, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceEnabled, clearancePreview.pocketFaceKeys, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, splitBodyActive, splitBodyPick, splitBodyTargets, splitBodyTool, splitBodyHoveredBodyId, splitBodyHoveredFace, mirrorActive, mirrorType, mirrorBodyIds, mirrorFaces, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, sectionActive, sectionHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
 
   /**
    * Faces picked on a solid, kept on screen through the body.
@@ -3739,9 +3745,15 @@ function disposeThreeObject(obj: THREE.Object3D): void {
 
   const xrayKeys = useMemo(() => {
     // Move translates the body with a matrix that the overlay's world-space geometry
-    // cannot follow, so during Move the overlay carries the stack preview only. The
-    // previewed face belongs to another body, so it stays where it is.
-    const keys = moveActive
+    // cannot follow, and Push/Pull moves the face smoothly with a mesh preview before
+    // B-Rep settles, so suppress the x-ray overlay once moved so the selection never jumps.
+    const facePullMoved =
+      extrudeActive &&
+      extrudeFace != null &&
+      extrudeDistance.trim().length > 0 &&
+      extrudeDistance.trim() !== '0' &&
+      extrudeDistance.trim() !== '-0';
+    const keys = moveActive || facePullMoved
       ? new Set<string>()
       : xrayFaceKeys(selectionItems, {
           bodyId: selectedBody,
@@ -3751,7 +3763,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     const preview = faceStack?.faces[faceStack.index];
     if (preview) keys.add(preview.key);
     return keys;
-  }, [selectionItems, selectedBody, selectedFace, selectedToken, faceStack, moveActive]);
+  }, [selectionItems, selectedBody, selectedFace, selectedToken, faceStack, moveActive, extrudeActive, extrudeFace, extrudeDistance]);
 
   useEffect(() => {
     const group = xrayGroupRef.current;
