@@ -21,7 +21,12 @@ export type MirrorPlaneRef =
       normal?: [number, number, number];
       signature?: GeomSignature;
     }
-  | { kind: 'construction'; planeId: string };
+  | {
+      kind: 'construction';
+      planeId: string;
+      origin?: [number, number, number];
+      normal?: [number, number, number];
+    };
 
 export interface MirrorFaceTarget {
   body: string;
@@ -64,6 +69,8 @@ const MirrorPlaneSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('construction'),
     planeId: z.string().min(1),
+    origin: z.tuple([z.number(), z.number(), z.number()]).optional(),
+    normal: z.tuple([z.number(), z.number(), z.number()]).optional(),
   }),
 ]);
 

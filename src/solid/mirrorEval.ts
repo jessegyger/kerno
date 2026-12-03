@@ -62,28 +62,38 @@ function resolvePlaneSpec(
   }
   if (raw.kind === 'construction') {
     const datum = doc.datums[raw.planeId];
-    if (!datum || datum.kind !== 'plane') {
-      throw new Error(`Construction plane '${raw.planeId}' was not found.`);
+    if (datum && datum.kind === 'plane') {
+      let xDir: [number, number, number] | undefined;
+      if (datum.up) {
+        const [ux, uy, uz] = datum.up;
+        const [nx, ny, nz] = datum.direction;
+        const cx = uy * nz - uz * ny;
+        const cy = uz * nx - ux * nz;
+        const cz = ux * ny - uy * nx;
+        const cLen = Math.hypot(cx, cy, cz);
+        if (cLen > 1e-6) xDir = [cx / cLen, cy / cLen, cz / cLen];
+      }
+      return {
+        plane: {
+          kind: 'construction',
+          id: raw.planeId,
+          origin: datum.origin,
+          normal: datum.direction,
+          ...(xDir ? { xDir } : {}),
+        },
+      };
     }
-    let xDir: [number, number, number] | undefined;
-    if (datum.up) {
-      const [ux, uy, uz] = datum.up;
-      const [nx, ny, nz] = datum.direction;
-      const cx = uy * nz - uz * ny;
-      const cy = uz * nx - ux * nz;
-      const cz = ux * ny - uy * nx;
-      const cLen = Math.hypot(cx, cy, cz);
-      if (cLen > 1e-6) xDir = [cx / cLen, cy / cLen, cz / cLen];
+    if (raw.origin && raw.normal) {
+      return {
+        plane: {
+          kind: 'construction',
+          id: raw.planeId,
+          origin: raw.origin,
+          normal: raw.normal,
+        },
+      };
     }
-    return {
-      plane: {
-        kind: 'construction',
-        id: raw.planeId,
-        origin: datum.origin,
-        normal: datum.direction,
-        ...(xDir ? { xDir } : {}),
-      },
-    };
+    throw new Error(`Construction plane '${raw.planeId}' was not found.`);
   }
   if (raw.kind === 'face') {
     return {

@@ -709,21 +709,32 @@ function splitCommand(step: FusionSplitStep, plan: PlannedStep, ctx: ApplyContex
   };
 }
 
-/** Mirror bodies across a planar face. */
+/** Mirror bodies across a planar face or construction/origin plane. */
 function mirrorCommand(step: FusionMirrorStep, plan: PlannedStep, ctx: ApplyContext): Command {
   const bodies = [...new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name)))];
-  const hit = faceForTarget(
-    ctx.solids,
-    { at: step.plane.at, normal: step.plane.normal, ...(step.plane.body ? { body: step.plane.body } : {}) },
-    step.name,
-  );
+  const plane =
+    step.plane.kind === 'plane'
+      ? {
+          kind: 'construction' as const,
+          planeId: step.plane.name || `fus_plane_${plan.index}`,
+          origin: step.plane.at,
+          normal: step.plane.normal,
+        }
+      : (() => {
+          const hit = faceForTarget(
+            ctx.solids,
+            { at: step.plane.at, normal: step.plane.normal, ...(step.plane.body ? { body: step.plane.body } : {}) },
+            step.name,
+          );
+          return { kind: 'face' as const, body: hit.body, faceName: hit.name, at: hit.at };
+        })();
   return {
     type: 'solid.mirror',
     version: 1,
     params: {
       type: 'bodies',
       bodies,
-      plane: { kind: 'face', body: hit.body, faceName: hit.name, at: hit.at },
+      plane,
       operation: 'join',
       id: featureGcadId(plan.index),
       name: step.name,
