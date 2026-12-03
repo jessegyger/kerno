@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { useDocumentStore } from '../core/commands/store';
-import { lengthMm, parameterContext } from '../core/expressions/parameters';
+import { parameterContext, userLengthMm } from '../core/expressions/parameters';
+import { formatUserLength } from '../core/expressions/units';
 import { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
-import { formatSketchMm } from '../sketch/snaps';
 import { grabDragArrow, requestDragFocus } from '../ui/dragInput';
 import type { ExtrudeArrow } from '../viewport/loopFill';
 import { worldUnitsPerPixel } from '../viewport/planes';
@@ -57,7 +57,7 @@ function claimPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
   grabDragArrow('shell-thickness');
   let value = 0;
   try {
-    value = lengthMm(store.thickness || '0', parameterContext(useDocumentStore.getState().document));
+    value = userLengthMm(store.thickness || '0', parameterContext(useDocumentStore.getState().document));
   } catch {
     value = 0;
   }
@@ -88,7 +88,7 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
     requestDragFocus('shell-thickness');
     drag.arrow.travel = nextVal;
     host.poseArrow?.(drag.arrow);
-    useShellStore.getState().setThickness(formatSketchMm(nextVal), 'drag');
+    useShellStore.getState().setThickness(formatUserLength(nextVal), 'drag');
     return true;
   }
   if (!useShellStore.getState().active) return false;

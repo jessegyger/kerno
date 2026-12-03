@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { TopoRef } from '../core/naming/topoRef';
 import { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
 import type { PlaneId } from '../sketch/placement';
-import { formatSketchMm } from '../sketch/snaps';
+import { formatUserLength } from '../core/expressions/units';
 import { grabDragArrow, requestDragFocus } from '../ui/dragInput';
 import { isPlanarFace } from '../viewport/facePullMesh';
 import type { ExtrudeArrow } from '../viewport/loopFill';
@@ -264,7 +264,7 @@ export const sphereGesture: ToolGesture = {
     }
     const nextRadius = Math.max(0.5, Math.round((radiusDrag.startRadius + delta) * 2) / 2);
     const nextDiameter = nextRadius * 2;
-    useSphereStore.getState().setDiameter(formatSketchMm(nextDiameter), 'drag');
+    useSphereStore.getState().setDiameter(formatUserLength(nextDiameter), 'drag');
     return true;
   },
 

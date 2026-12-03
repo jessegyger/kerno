@@ -101,6 +101,19 @@ export function formatLengthNumber(
   return Object.is(rounded, -0) ? '0' : String(rounded);
 }
 
+/**
+ * Formats a millimeter distance for live drag/HUD text inputs in the active display unit.
+ * Preserves 4-decimal mm precision in `mm` mode and 3-decimal precision in `cm` / `in` modes.
+ */
+export function formatUserLength(mm: number, unit: DisplayLengthUnit = activeLengthUnit): string {
+  if (!Number.isFinite(mm)) return '0';
+  const converted = mmToDisplayUnit(mm, unit);
+  const scale = unit === 'mm' ? 1e4 : 1e3;
+  const rounded = Math.round(converted * scale) / scale;
+  if (!Number.isFinite(rounded)) return '0';
+  return Object.is(rounded, -0) ? '0' : String(rounded);
+}
+
 export function formatLength(
   mm: number,
   unit: DisplayLengthUnit = activeLengthUnit,

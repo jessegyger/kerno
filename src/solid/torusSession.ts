@@ -11,7 +11,7 @@ import {
 import type { TopoRef } from '../core/naming/topoRef';
 import { useKernelStore } from '../kernel/client';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
-import { formatSketchMm } from '../sketch/snaps';
+import { formatUserLength } from '../core/expressions/units';
 import { requestDragFocus } from '../ui/dragInput';
 import type { SphereHoverCenter, SphereHoverPlane } from './sphereSession';
 import './torus';
@@ -296,7 +296,7 @@ export const useTorusStore = create<TorusState>((set, get) => ({
     const rawDiam = params.diameter;
     const diameter =
       typeof rawDiam === 'number'
-        ? formatSketchMm(rawDiam)
+        ? formatUserLength(rawDiam)
         : typeof rawDiam === 'string'
           ? rawDiam
           : rawDiam && typeof rawDiam === 'object' && 'expr' in rawDiam
@@ -307,7 +307,7 @@ export const useTorusStore = create<TorusState>((set, get) => ({
     const rawThick = params.thickness;
     const thickness =
       typeof rawThick === 'number'
-        ? formatSketchMm(rawThick)
+        ? formatUserLength(rawThick)
         : typeof rawThick === 'string'
           ? rawThick
           : rawThick && typeof rawThick === 'object' && 'expr' in rawThick
@@ -422,12 +422,12 @@ export const useTorusStore = create<TorusState>((set, get) => ({
     if (!(mm > 0)) return;
     const s = get();
     if (s.step !== 'pick-diameter' || s.diameterTyped) return;
-    set({ diameter: formatSketchMm(mm), error: null });
+    set({ diameter: formatUserLength(mm), error: null });
   },
 
   confirmDiameter: (mm) => {
     const s = get();
-    const nextDiam = mm && mm > 0 ? formatSketchMm(mm) : s.diameter;
+    const nextDiam = mm && mm > 0 ? formatUserLength(mm) : s.diameter;
     const diamVal = parseTorusLengthMm(nextDiam);
     if (!diamVal || diamVal <= 0) {
       set({ error: 'Enter or click a diameter greater than 0.' });
@@ -437,7 +437,7 @@ export const useTorusStore = create<TorusState>((set, get) => ({
     const curThick = parseTorusLengthMm(s.thickness) ?? 10;
     const safeThick =
       curThick >= diamVal
-        ? formatSketchMm(Math.max(1, Math.round(diamVal * 0.25 * 2) / 2))
+        ? formatUserLength(Math.max(1, Math.round(diamVal * 0.25 * 2) / 2))
         : s.thickness;
     const nextOp = autoTorusOperation(
       s.center,
@@ -554,8 +554,8 @@ export const useTorusStore = create<TorusState>((set, get) => ({
 
     const docStore = useDocumentStore.getState();
     const ctx = parameterContext(docStore.document);
-    const diamExpr = toLengthExpression(s.diameter.trim() || formatSketchMm(diamMm), ctx);
-    const thickExpr = toLengthExpression(s.thickness.trim() || formatSketchMm(thickMm), ctx);
+    const diamExpr = toLengthExpression(s.diameter.trim() || formatUserLength(diamMm), ctx);
+    const thickExpr = toLengthExpression(s.thickness.trim() || formatUserLength(thickMm), ctx);
 
     if (s.editingId) {
       const featureId = s.editingId;

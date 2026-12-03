@@ -6,6 +6,7 @@ import {
   formatLength,
   formatLengthNumber,
   formatQuantity,
+  formatUserLength,
   formatVolumeValue,
   getActiveLengthUnit,
   setActiveLengthUnit,
@@ -130,5 +131,21 @@ describe('Display unit switch (mm / cm / in) without resizing existing models', 
     expect(formatArea(25.4 * 25.4)).toBe('1 in²');
     expect(formatVolumeValue(25.4 ** 3)).toBe('1 in³');
     expect(formatQuantity(50.8, { length: 1, angle: 0 })).toBe('2 in');
+  });
+
+  it('round-trips dragged millimeter distances cleanly in mm, cm, and in modes without 25.4x blowup', () => {
+    setActiveLengthUnit('in');
+    const draggedIn = formatUserLength(25.4);
+    expect(draggedIn).toBe('1');
+    expect(userLengthMm(draggedIn, emptyCtx)).toBeCloseTo(25.4, 6);
+
+    const draggedHalfIn = formatUserLength(12.7);
+    expect(draggedHalfIn).toBe('0.5');
+    expect(userLengthMm(draggedHalfIn, emptyCtx)).toBeCloseTo(12.7, 6);
+
+    setActiveLengthUnit('cm');
+    const draggedCm = formatUserLength(25.4);
+    expect(draggedCm).toBe('2.54');
+    expect(userLengthMm(draggedCm, emptyCtx)).toBeCloseTo(25.4, 6);
   });
 });

@@ -16,6 +16,7 @@ import {
   shouldAutoFocusInput,
 } from './dragInput';
 import { VariableOfferInput } from './VariableOfferInput';
+import { formatUserLength } from '../core/expressions/units';
 import { formatSketchMm } from '../sketch/snaps';
 import { rectangleSize, RectMode } from '../sketch/rectangle';
 import { circleLiveDiameter, CircleMode } from '../sketch/circle';
@@ -246,38 +247,38 @@ export function LineToolHud() {
       if (draft.length >= 2) {
         const uvs = draft.map((p) => toPlaneUv(new THREE.Vector3(...p), plane, placement));
         const h = Math.abs(arcLiveHeight(uvs[0], uvs[1], b));
-        liveLength = formatSketchMm(h);
+        liveLength = formatUserLength(h);
       } else {
         const du = b[0] - a[0];
         const dv = b[1] - a[1];
-        liveLength = formatSketchMm(Math.hypot(du, dv));
+        liveLength = formatUserLength(Math.hypot(du, dv));
         liveAngle = ((Math.atan2(dv, du) * 180) / Math.PI).toFixed(1);
       }
     } else if (ellipse) {
       if (draft.length >= 2) {
         const uvs = draft.map((p) => toPlaneUv(new THREE.Vector3(...p), plane, placement));
-        liveLength = formatSketchMm(ellipseMinorAt(uvs[0], uvs[1], b));
+        liveLength = formatUserLength(ellipseMinorAt(uvs[0], uvs[1], b));
       } else {
         const du = b[0] - a[0];
         const dv = b[1] - a[1];
-        liveLength = formatSketchMm(Math.hypot(du, dv));
+        liveLength = formatUserLength(Math.hypot(du, dv));
         liveAngle = ((Math.atan2(dv, du) * 180) / Math.PI).toFixed(1);
       }
     } else if (circle) {
       const uvs = draft.map((p) => toPlaneUv(new THREE.Vector3(...p), plane, placement));
       const dia = circleLiveDiameter(circleMode, uvs, b);
-      liveLength = formatSketchMm(dia);
+      liveLength = formatUserLength(dia);
     } else if (polygon) {
-      liveLength = formatSketchMm(polygonLiveDiameter([a[0], a[1]], [b[0], b[1]]));
+      liveLength = formatUserLength(polygonLiveDiameter([a[0], a[1]], [b[0], b[1]]));
     } else if (rectangle) {
       const size = rectangleSize(rectMode, a, b);
-      liveLength = formatSketchMm(size.width);
-      liveAngle = formatSketchMm(size.height);
+      liveLength = formatUserLength(size.width);
+      liveAngle = formatUserLength(size.height);
     } else {
       const du = b[0] - a[0];
       const dv = b[1] - a[1];
       const dist = Math.hypot(du, dv);
-      liveLength = formatSketchMm(lineMode === 'symmetric' ? dist * 2 : dist);
+      liveLength = formatUserLength(lineMode === 'symmetric' ? dist * 2 : dist);
       liveAngle = ((Math.atan2(dv, du) * 180) / Math.PI).toFixed(1);
     }
   }

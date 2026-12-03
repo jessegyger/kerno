@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { useDocumentStore } from '../core/commands/store';
 import { parameterContext, userLengthMm } from '../core/expressions/parameters';
+import { formatUserLength } from '../core/expressions/units';
 import { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
 import { loopCentroid, SketchLoop } from '../sketch/loops';
-import { formatSketchMm } from '../sketch/snaps';
 import { grabDragArrow, requestDragFocus } from '../ui/dragInput';
 import { useSelectionStore } from '../session/selection';
 import { frameVectors, fromPlaneUv, worldUnitsPerPixel } from '../viewport/planes';
@@ -199,7 +199,7 @@ function clickExtrude(event: ToolPointer, host: ToolGestureHost) {
         tool.span === 'one' &&
         !!picked?.ref &&
         Math.abs(snap - signed) < 0.05;
-      tool.setDistance(formatSketchMm(landed), 'snap', landedOnPicked ? picked : null);
+      tool.setDistance(formatUserLength(landed), 'snap', landedOnPicked ? picked : null);
       const chosenLoops = host.loops.filter((loop) => host.selectedLoopKeys.includes(loop.key));
       if (tool.span === 'symmetric') {
         const reach = Math.abs(landed);
@@ -242,23 +242,23 @@ export const extrudeGesture: ToolGesture = {
       requestDragFocus(drag.side === 2 ? 'extrude-distance-2' : 'extrude-distance');
       const tool = useExtrudeStore.getState();
       if (drag.side === 2) {
-        tool.setDistance2(formatSketchMm(Math.max(0, drag.value - travel)));
+        tool.setDistance2(formatUserLength(Math.max(0, drag.value - travel)));
         return true;
       }
       if (tool.face && tool.faceBinding?.kind === 'sketch-curve') {
         const signed = drag.value + travel;
-        tool.setDistance(formatSketchMm(signed));
+        tool.setDistance(formatUserLength(signed));
         return true;
       }
       const signed = drag.value + travel;
       if (tool.span === 'symmetric') {
-        tool.setDistance(formatSketchMm(Math.abs(signed)));
+        tool.setDistance(formatUserLength(Math.abs(signed)));
         const chosen = host.loops.filter((loop) => host.selectedLoopKeys.includes(loop.key));
         const reach = Math.abs(signed);
         tool.nudgeOperation(reach, profilesCut(chosen, reach, host) || profilesCut(chosen, -reach, host));
       } else {
         const pullFaces = tool.faces.length > 0 ? tool.faces : tool.face ? [tool.face] : [];
-        tool.setDistance(formatSketchMm(signed));
+        tool.setDistance(formatUserLength(signed));
         const chosen = host.loops.filter((loop) => host.selectedLoopKeys.includes(loop.key));
         tool.nudgeOperation(signed, faceSweepHitsOther(host.solids, pullFaces, signed) || (!tool.face && profilesCut(chosen, signed, host)));
       }

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
-import { formatSketchMm } from '../sketch/snaps';
+import { formatUserLength } from '../core/expressions/units';
 import { grabDragArrow, requestDragFocus } from '../ui/dragInput';
 import type { ExtrudeArrow } from '../viewport/loopFill';
 import { arrowUnderPointer, dragDistance } from '../viewport/pointerMath';
@@ -87,12 +87,12 @@ export const torusGesture: ToolGesture = {
       const thickMm = parseTorusLengthMm(s.thickness) ?? 10;
       const minRadius = Math.max(1, thickMm / 2 + 0.5);
       const nextRadius = Math.max(minRadius, snapHalfMm(activeDrag.startRadius + delta));
-      s.setDiameter(formatSketchMm(nextRadius * 2), 'drag');
+      s.setDiameter(formatUserLength(nextRadius * 2), 'drag');
     } else {
       const diamMm = parseTorusLengthMm(s.diameter) ?? 40;
       const maxRadius = Math.max(0.5, diamMm / 2 - 0.5);
       const nextRadius = Math.min(maxRadius, Math.max(0.5, snapHalfMm(activeDrag.startRadius + delta)));
-      s.setThickness(formatSketchMm(nextRadius * 2), 'drag');
+      s.setThickness(formatUserLength(nextRadius * 2), 'drag');
     }
     return true;
   },

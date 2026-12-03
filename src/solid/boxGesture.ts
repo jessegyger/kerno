@@ -1,6 +1,6 @@
 import * as THREE from 'three';
+import { formatUserLength } from '../core/expressions/units';
 import { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
-import { formatSketchMm } from '../sketch/snaps';
 import { grabDragArrow, requestDragFocus } from '../ui/dragInput';
 import type { ExtrudeArrow } from '../viewport/loopFill';
 import { arrowUnderPointer, dragDistance } from '../viewport/pointerMath';
@@ -97,11 +97,11 @@ export const boxGesture: ToolGesture = {
     const next = nonZeroHalfMm(activeDrag.startValue + delta);
     const store = useBoxStore.getState();
     if (activeDrag.kind === 'height') {
-      store.setHeight(formatSketchMm(next), 'drag');
+      store.setHeight(formatUserLength(next), 'drag');
     } else if (activeDrag.kind === 'length') {
-      store.setLength(formatSketchMm(next), 'drag');
+      store.setLength(formatUserLength(next), 'drag');
     } else {
-      store.setWidth(formatSketchMm(next), 'drag');
+      store.setWidth(formatUserLength(next), 'drag');
     }
     return true;
   },

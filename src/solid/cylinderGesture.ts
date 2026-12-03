@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
-import { formatSketchMm } from '../sketch/snaps';
+import { formatUserLength } from '../core/expressions/units';
 import { grabDragArrow, requestDragFocus } from '../ui/dragInput';
 import type { ExtrudeArrow } from '../viewport/loopFill';
 import { arrowUnderPointer, dragDistance } from '../viewport/pointerMath';
@@ -91,10 +91,10 @@ export const cylinderGesture: ToolGesture = {
       if (Math.abs(nextHeight) < 0.5) {
         nextHeight = nextHeight >= 0 ? 0.5 : -0.5;
       }
-      useCylinderStore.getState().setHeight(formatSketchMm(nextHeight), 'drag');
+      useCylinderStore.getState().setHeight(formatUserLength(nextHeight), 'drag');
     } else {
       const nextRadius = Math.max(0.5, snapHalfMm(activeDrag.startValue + delta));
-      useCylinderStore.getState().setDiameter(formatSketchMm(nextRadius * 2), 'drag');
+      useCylinderStore.getState().setDiameter(formatUserLength(nextRadius * 2), 'drag');
     }
     return true;
   },

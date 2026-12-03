@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { useDocumentStore } from '../core/commands/store';
-import { lengthMm, parameterContext } from '../core/expressions/parameters';
+import { parameterContext, userLengthMm } from '../core/expressions/parameters';
+import { formatUserLength } from '../core/expressions/units';
 import { filletFaceRadius, type TessellatedSolid } from '../kernel/adapter';
 import { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
-import { formatSketchMm } from '../sketch/snaps';
 import { grabDragArrow, requestDragFocus, snapFilletRadius } from '../ui/dragInput';
 import type { ExtrudeArrow } from '../viewport/loopFill';
 import { worldUnitsPerPixel } from '../viewport/planes';
@@ -52,7 +52,7 @@ function claimPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
   useFilletStore.getState().beginDrag();
   let value = 0;
   try {
-    value = lengthMm(useFilletStore.getState().radius || '0', parameterContext(useDocumentStore.getState().document));
+    value = userLengthMm(useFilletStore.getState().radius || '0', parameterContext(useDocumentStore.getState().document));
   } catch {
     value = 0;
   }
@@ -103,7 +103,7 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
       arrow.travel = nextR;
       host.poseArrow?.(arrow);
     }
-    useFilletStore.getState().setRadius(formatSketchMm(nextR), 'drag');
+    useFilletStore.getState().setRadius(formatUserLength(nextR), 'drag');
     return true;
   }
   if (!useFilletStore.getState().active) return false;

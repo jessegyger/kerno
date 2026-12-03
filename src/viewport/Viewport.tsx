@@ -828,7 +828,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     }
     let clearanceMm = 0;
     try {
-      clearanceMm = lengthMm(combineClearance || '0', parameterContext(useDocumentStore.getState().document));
+      clearanceMm = userLengthMm(combineClearance || '0', parameterContext(useDocumentStore.getState().document));
     } catch {
       const n = Number.parseFloat(combineClearance);
       clearanceMm = Number.isFinite(n) ? n : 0;
@@ -1712,7 +1712,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     if (previewSolids && previewSolids.length > 0 && !previewError) return true;
     if (!filletActive || filletEdges.length === 0 || filletPreviewSuppressed || !!previewError) return false;
     try {
-      return lengthMm(filletRadius || '0', parameterContext(document)) > 0;
+      return userLengthMm(filletRadius || '0', parameterContext(document)) > 0;
     } catch {
       return false;
     }
@@ -1722,8 +1722,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     if (!chamferActive || chamferEdges.length === 0) return false;
     try {
       const ctx = parameterContext(document);
-      const d1 = lengthMm(chamferDistance1 || '0', ctx);
-      const d2 = solidChamferMode === 'twoDistance' ? lengthMm(chamferDistance2 || '0', ctx) : d1;
+      const d1 = userLengthMm(chamferDistance1 || '0', ctx);
+      const d2 = solidChamferMode === 'twoDistance' ? userLengthMm(chamferDistance2 || '0', ctx) : d1;
       return d1 > 0 && d2 > 0;
     } catch {
       return false;
@@ -6789,7 +6789,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     clearFilletGroup();
     let radiusMm = 0;
     try {
-      radiusMm = lengthMm(filletRadius || '0', parameterContext(document));
+      radiusMm = userLengthMm(filletRadius || '0', parameterContext(document));
     } catch {
       radiusMm = 0;
     }
@@ -6921,7 +6921,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
 
     let travelMm = 0;
     try {
-      travelMm = lengthMm(filletRadius || '0', parameterContext(document));
+      travelMm = userLengthMm(filletRadius || '0', parameterContext(document));
     } catch {}
     const arrow = syncFilletArrow(group, frame.origin, frame.direction, frame.air, frame.convex, travelMm);
     filletArrowRef.current = { arrow, frame };
@@ -6980,8 +6980,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     let d2Mm = 0;
     try {
       const ctx = parameterContext(document);
-      d1Mm = lengthMm(chamferDistance1 || '0', ctx);
-      d2Mm = solidChamferMode === 'twoDistance' ? lengthMm(chamferDistance2 || '0', ctx) : d1Mm;
+      d1Mm = userLengthMm(chamferDistance1 || '0', ctx);
+      d2Mm = solidChamferMode === 'twoDistance' ? userLengthMm(chamferDistance2 || '0', ctx) : d1Mm;
     } catch {
       d1Mm = 0;
       d2Mm = 0;
@@ -7099,8 +7099,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     let d2Mm = 0;
     try {
       const ctx = parameterContext(document);
-      d1Mm = lengthMm(chamferDistance1 || '0', ctx);
-      d2Mm = solidChamferMode === 'twoDistance' ? lengthMm(chamferDistance2 || '0', ctx) : d1Mm;
+      d1Mm = userLengthMm(chamferDistance1 || '0', ctx);
+      d2Mm = solidChamferMode === 'twoDistance' ? userLengthMm(chamferDistance2 || '0', ctx) : d1Mm;
     } catch {}
 
     if (solidChamferMode === 'twoDistance') {

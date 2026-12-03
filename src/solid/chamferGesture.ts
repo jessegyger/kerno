@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { useDocumentStore } from '../core/commands/store';
-import { lengthMm, parameterContext } from '../core/expressions/parameters';
+import { parameterContext, userLengthMm } from '../core/expressions/parameters';
+import { formatUserLength } from '../core/expressions/units';
 import type { TessellatedSolid } from '../kernel/adapter';
 import { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
-import { formatSketchMm } from '../sketch/snaps';
 import { grabDragArrow, requestDragFocus } from '../ui/dragInput';
 import type { ExtrudeArrow } from '../viewport/loopFill';
 import { worldUnitsPerPixel } from '../viewport/planes';
@@ -58,7 +58,7 @@ function claimPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
   let value = 0;
   try {
     const raw = side === 2 ? store.distance2 : store.distance1;
-    value = lengthMm(raw || '0', parameterContext(useDocumentStore.getState().document));
+    value = userLengthMm(raw || '0', parameterContext(useDocumentStore.getState().document));
   } catch {
     value = 0;
   }
@@ -91,7 +91,7 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
     requestDragFocus(drag.side === 2 ? 'chamfer-d2' : 'chamfer-d1');
     drag.arrow.travel = nextVal;
     host.poseArrow?.(drag.arrow);
-    const formatted = formatSketchMm(nextVal);
+    const formatted = formatUserLength(nextVal);
     if (drag.side === 2) {
       useChamferStore.getState().setDistance2(formatted, 'drag');
     } else {

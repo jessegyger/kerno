@@ -11,7 +11,7 @@ import {
 import type { TopoRef } from '../core/naming/topoRef';
 import { useKernelStore } from '../kernel/client';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
-import { formatSketchMm } from '../sketch/snaps';
+import { formatUserLength } from '../core/expressions/units';
 import { requestDragFocus } from '../ui/dragInput';
 import type { SphereHoverCenter, SphereHoverPlane } from './sphereSession';
 import { boxWorldCenter } from './box';
@@ -308,7 +308,7 @@ export const useBoxStore = create<BoxState>((set, get) => ({
         : null;
     const readExpr = (raw: ExpressionInput | undefined, fallback: string) =>
       typeof raw === 'number'
-        ? formatSketchMm(raw)
+        ? formatUserLength(raw)
         : typeof raw === 'string'
           ? raw
           : raw && typeof raw === 'object' && 'expr' in raw
@@ -429,8 +429,8 @@ export const useBoxStore = create<BoxState>((set, get) => ({
     if (s.step !== 'pick-corner2') return;
     if (Math.abs(lengthMmVal) < 0.5 || Math.abs(widthMmVal) < 0.5) return;
     set({
-      ...(s.lengthTyped ? {} : { length: formatSketchMm(lengthMmVal) }),
-      ...(s.widthTyped ? {} : { width: formatSketchMm(widthMmVal) }),
+      ...(s.lengthTyped ? {} : { length: formatUserLength(lengthMmVal) }),
+      ...(s.widthTyped ? {} : { width: formatUserLength(widthMmVal) }),
       error: null,
     });
   },
@@ -439,11 +439,11 @@ export const useBoxStore = create<BoxState>((set, get) => ({
     const s = get();
     const nextL =
       lengthMmVal !== undefined && Math.abs(lengthMmVal) >= 0.5
-        ? formatSketchMm(lengthMmVal)
+        ? formatUserLength(lengthMmVal)
         : s.length;
     const nextW =
       widthMmVal !== undefined && Math.abs(widthMmVal) >= 0.5
-        ? formatSketchMm(widthMmVal)
+        ? formatUserLength(widthMmVal)
         : s.width;
     if (!parseBoxDimMm(nextL) || !parseBoxDimMm(nextW)) {
       set({ error: 'Enter or click a non-zero length and width.' });
@@ -558,9 +558,9 @@ export const useBoxStore = create<BoxState>((set, get) => ({
 
     const docStore = useDocumentStore.getState();
     const ctx = parameterContext(docStore.document);
-    const lExpr = toLengthExpression(s.length.trim() || formatSketchMm(l), ctx);
-    const wExpr = toLengthExpression(s.width.trim() || formatSketchMm(w), ctx);
-    const hExpr = toLengthExpression(s.height.trim() || formatSketchMm(h), ctx);
+    const lExpr = toLengthExpression(s.length.trim() || formatUserLength(l), ctx);
+    const wExpr = toLengthExpression(s.width.trim() || formatUserLength(w), ctx);
+    const hExpr = toLengthExpression(s.height.trim() || formatUserLength(h), ctx);
 
     if (s.editingId) {
       const featureId = s.editingId;
