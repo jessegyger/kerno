@@ -55,11 +55,40 @@ export function AboutSettingsPanel() {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14, maxWidth: 680 }}>
       {/* About Kerno */}
       <div style={cardStyle}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-          <div>
-            <div style={{ fontSize: 15, fontWeight: 700, color: cssVar('text') }}>Kerno CAD</div>
-            <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 2 }}>
-              Version {version} · {KERNEL_VERSION}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 16,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 16, minWidth: 0 }}>
+            <img
+              src="/favicon.svg"
+              alt="Kerno K logo"
+              width={76}
+              height={76}
+              style={{
+                display: 'block',
+                width: 76,
+                height: 76,
+                flexShrink: 0,
+                borderRadius: 14,
+              }}
+            />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+              <img
+                src="/brand/kerno-wordmark.svg?v=1"
+                alt="Kerno"
+                width={172}
+                height={54}
+                style={{ display: 'block', maxWidth: '100%', height: 'auto' }}
+              />
+              <div style={{ fontSize: 12, color: cssVar('text-muted') }}>
+                Version {version} · {KERNEL_VERSION}
+              </div>
             </div>
           </div>
           {localAvailable && currentCommit ? (
@@ -72,6 +101,7 @@ export function AboutSettingsPanel() {
                 background: cssVar('bg-elevated'),
                 border: `1px solid ${cssVar('border')}`,
                 color: cssVar('text-muted'),
+                alignSelf: 'flex-start',
               }}
             >
               {branch || 'main'}@{currentCommit}
@@ -79,8 +109,8 @@ export function AboutSettingsPanel() {
           ) : null}
         </div>
         <div style={{ fontSize: 12, color: cssVar('text-muted'), lineHeight: 1.5 }}>
-          Open-source parametric 3D NURBS solid modeling CAD running locally in your browser with the Kernos
-          WebAssembly kernel.
+          Open-source, browser-first parametric 3D CAD powered by the Kernos WebAssembly kernel. Native format:{' '}
+          <code>.krno</code> (also opens <code>.gcad</code>).
         </div>
       </div>
 

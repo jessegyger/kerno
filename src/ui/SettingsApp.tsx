@@ -742,30 +742,6 @@ function GeneralSection() {
       >
         <OptionChip active label="On (local)" />
       </PlaceholderCard>
-
-      <div
-        style={{
-          padding: '14px 16px',
-          borderRadius: 10,
-          background: cssVar('section-bg'),
-          border: `1px solid ${cssVar('border')}`,
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'flex-start',
-          gap: 10,
-        }}
-      >
-        <img
-          src="/brand/kerno-wordmark.svg?v=1"
-          alt="Kerno"
-          width={204}
-          height={64}
-          style={{ display: 'block', maxWidth: '100%', height: 'auto' }}
-        />
-        <div style={{ fontSize: 12, color: cssVar('text-muted'), lineHeight: 1.45 }}>
-          Open-source, browser-first parametric CAD. Native format: <code>.krno</code> (also opens <code>.gcad</code>).
-        </div>
-      </div>
     </div>
   );
 }
