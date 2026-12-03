@@ -231,6 +231,8 @@ export interface FusionManifest {
   parameters: FusionParameter[];
   steps: FusionStep[];
   warnings: string[];
+  /** Optional per-step resulting body names & bounds extracted from dump.json v2 timeline. */
+  bodyHints?: Record<string, FusionMoveTarget[]>;
 }
 
 /** Words a person can act on, not a stack trace. */
@@ -616,7 +618,49 @@ export function readManifest(value: unknown): FusionManifest {
     }),
     steps: value.steps.map(readStep),
     warnings,
+    ...(isObject(value.bodyHints) ? { bodyHints: value.bodyHints as Record<string, FusionMoveTarget[]> } : {}),
   };
+}
+
+/** Accepts either a v1 manifest.json or a v2 dump.json (extracting replayManifest + body name hints). */
+export function readExportManifest(raw: unknown): FusionManifest {
+  if (isObject(raw) && raw.kind === 'kerno-fusion-dump') {
+    if (!raw.replayManifest) {
+      throw new Error('dump.json does not contain a replayManifest yet.');
+    }
+    const manifest = readManifest(raw.replayManifest);
+    const bodyHints: Record<string, FusionMoveTarget[]> = { ...(manifest.bodyHints ?? {}) };
+    const timeline = Array.isArray(raw.timeline) ? raw.timeline : [];
+    for (const entry of timeline) {
+      if (!isObject(entry)) continue;
+      const stepName = typeof entry.name === 'string' ? entry.name : '';
+      const resultBodies = Array.isArray(entry.resultBodies) ? entry.resultBodies : [];
+      if (!stepName || resultBodies.length === 0) continue;
+      const targets: FusionMoveTarget[] = [];
+      for (const b of resultBodies) {
+        if (!isObject(b)) continue;
+        const name = typeof b.name === 'string' ? b.name.trim() : '';
+        const centroid =
+          Array.isArray(b.centroid) && b.centroid.length === 3
+            ? (b.centroid as [number, number, number])
+            : null;
+        const bbox =
+          Array.isArray(b.bbox) && b.bbox.length === 6
+            ? (b.bbox as [number, number, number, number, number, number])
+            : undefined;
+        if (!name || !centroid) continue;
+        targets.push({ name, centroid, ...(bbox ? { bbox } : {}) });
+      }
+      if (targets.length > 0) {
+        bodyHints[stepName] = targets;
+      }
+    }
+    if (Object.keys(bodyHints).length > 0) {
+      manifest.bodyHints = bodyHints;
+    }
+    return manifest;
+  }
+  return readManifest(raw);
 }
 
 /** Unit kind for a Fusion unit string, for `param.set`. */

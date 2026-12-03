@@ -27,7 +27,7 @@ import '../solid/revolve';
 import '../solid/shell';
 import '../solid/sphere';
 import '../solid/splitBody';
-import { readManifest, type FusionManifest, type FusionStep } from './manifest';
+import { readExportManifest, type FusionManifest, type FusionStep } from './manifest';
 import {
   asOffsetFacesStep,
   commandsFor,
@@ -88,19 +88,15 @@ export interface WalkerRunReport {
   steps: WalkerStepResult[];
 }
 
-/** Accepts either a v1 manifest.json or a v2 dump.json (extracting its replayManifest). */
+/** Accepts either a v1 manifest.json or a v2 dump.json (extracting its replayManifest + body name hints). */
 export function extractManifestFromExport(raw: unknown): {
   manifest: FusionManifest;
   dump: Record<string, unknown> | null;
 } {
   if (raw && typeof raw === 'object' && (raw as Record<string, unknown>).kind === 'kerno-fusion-dump') {
-    const dumpObj = raw as Record<string, unknown>;
-    if (!dumpObj.replayManifest) {
-      throw new Error('dump.json does not contain a replayManifest yet.');
-    }
-    return { manifest: readManifest(dumpObj.replayManifest), dump: dumpObj };
+    return { manifest: readExportManifest(raw), dump: raw as Record<string, unknown> };
   }
-  return { manifest: readManifest(raw), dump: null };
+  return { manifest: readExportManifest(raw), dump: null };
 }
 
 export function summarizeSolids(solids: TessellatedSolid[]): WalkerSolidSummary[] {

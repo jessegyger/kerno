@@ -21,13 +21,14 @@ import {
   type ExportJob,
   type FusionDesignSummary,
 } from './bridge';
-import { readManifest, type FusionManifest } from './manifest';
+import { readExportManifest, readManifest, type FusionManifest, type FusionMoveTarget } from './manifest';
 import { forgetImport, loadImport, rememberSkips, saveImport } from './importStore';
 import {
   asOffsetFacesStep,
   offsetShrinkNudge,
   commandsFor,
   featureGcadId,
+  matchBodyIdForTarget,
   parameterCommands,
   planManifest,
   sketchGcadId,
@@ -200,7 +201,60 @@ function parseManifestText(text: string): FusionManifest {
   } catch {
     throw new Error('That file is not JSON. Export the design again from the Fusion Import window.');
   }
-  return readManifest(value);
+  return readExportManifest(value);
+}
+
+function isDefaultBodyName(bodyId: string, name?: string): boolean {
+  if (!name) return true;
+  const trimmed = name.trim();
+  if (!trimmed || trimmed === bodyId) return true;
+  return /^Body\s*\d+$/i.test(trimmed);
+}
+
+/** Match Fusion body names from dump resultBodies / step targets onto live Kerno solids. */
+function applyFusionBodyNames(step: ImportStep, manifest: FusionManifest): void {
+  const source = manifest.steps[step.index];
+  const hints: FusionMoveTarget[] = [];
+  const fromDump = manifest.bodyHints?.[step.label] ?? manifest.bodyHints?.[step.stepId];
+  if (fromDump?.length) hints.push(...fromDump);
+  if (source && source.kind === 'feature') {
+    if ('targets' in source && Array.isArray(source.targets)) {
+      hints.push(...source.targets);
+    }
+    if ('target' in source && source.target) {
+      hints.push(source.target);
+    }
+  }
+  const namedHints = hints.filter((h) => typeof h.name === 'string' && h.name.trim().length > 0);
+  if (namedHints.length === 0) return;
+
+  const solids = useKernelStore.getState().solids;
+  if (solids.length === 0) return;
+
+  const renamed = new Set<string>();
+  for (const hint of namedHints) {
+    const desiredName = hint.name!.trim();
+    const bodyId = matchBodyIdForTarget(solids, hint, 'newest');
+    if (!bodyId || renamed.has(bodyId)) continue;
+    const doc = useDocumentStore.getState().document;
+    const currentName = doc.bodies[bodyId]?.name;
+    if (currentName === desiredName) {
+      renamed.add(bodyId);
+      continue;
+    }
+    if (!isDefaultBodyName(bodyId, currentName)) continue;
+    try {
+      useDocumentStore.getState().dispatch({
+        type: 'body.rename',
+        version: 1,
+        params: { id: bodyId, name: desiredName },
+        meta: { source: 'ui', label: `Import: name ${desiredName}` },
+      });
+      renamed.add(bodyId);
+    } catch {
+      // Ignore if body isn't registered in doc yet.
+    }
+  }
 }
 
 const TOKEN_KEY = 'gcad.fusion.token';
@@ -695,13 +749,16 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
       }
       if (report.status === 'warning') {
         const message = report.statusMessage || 'Built with a warning.';
+        applyFusionBodyNames(step, manifest);
         set({ steps: withStep(get().steps, cursor, { status: 'warning', message }) });
         get().addLog('warn', `${step.label} built with a warning`, message);
       } else if (step.note) {
         // Built, but the step itself knows something is missing (a dropped curve, say).
+        applyFusionBodyNames(step, manifest);
         set({ steps: withStep(get().steps, cursor, { status: 'warning', message: step.note }) });
         get().addLog('warn', `${step.label} came across with a gap`, step.note);
       } else {
+        applyFusionBodyNames(step, manifest);
         set({ steps: withStep(get().steps, cursor, { status: 'applied', message: undefined }) });
       }
     } catch (error) {

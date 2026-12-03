@@ -579,6 +579,19 @@ function centerOf(box: [number, number, number, number, number, number]): [numbe
  * which one it means: a copy acts on the body that is already there (oldest), and a
  * move or remove acts on the newest, which is the copy.
  */
+/** Best-effort geometry match of a Fusion body target to a live Kerno solid, or null if none is close. */
+export function matchBodyIdForTarget(
+  solids: TessellatedSolid[],
+  target: FusionMoveTarget,
+  prefer: 'newest' | 'oldest' = 'newest',
+): string | null {
+  try {
+    return bodyForTarget(solids, target, target.name ?? 'body', prefer);
+  } catch {
+    return null;
+  }
+}
+
 function bodyForTarget(
   solids: TessellatedSolid[],
   target: FusionMoveTarget,
