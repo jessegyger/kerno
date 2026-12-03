@@ -551,11 +551,17 @@ describe('plane picker view', () => {
     expect(camera.position.distanceTo(controller.target)).toBeCloseTo(distBefore, 4);
     expect(controller.target.distanceTo(targetBefore)).toBeCloseTo(0, 4);
 
-    // A vertical-only sample, including a mouse-wheel-sized notch with Shift, still orbits.
+    // 1D mouse-wheel ticks with Shift (both vertical and OS-remapped horizontal) must zoom, never orbit.
     const dirAfterTrackpad = viewDir();
+    const distBeforeShiftWheel = camera.position.distanceTo(controller.target);
     wheel({ deltaX: 0, deltaY: 120, shiftKey: true });
-    expect(viewDir().distanceTo(dirAfterTrackpad)).toBeGreaterThan(0.01);
-    expect(camera.position.distanceTo(controller.target)).toBeCloseTo(distBefore, 4);
+    expect(viewDir().distanceTo(dirAfterTrackpad)).toBeCloseTo(0, 6);
+    expect(camera.position.distanceTo(controller.target)).not.toBeCloseTo(distBeforeShiftWheel, 2);
+
+    const distBeforeHorizShiftWheel = camera.position.distanceTo(controller.target);
+    wheel({ deltaX: 120, deltaY: 0, shiftKey: true });
+    expect(viewDir().distanceTo(dirAfterTrackpad)).toBeCloseTo(0, 6);
+    expect(camera.position.distanceTo(controller.target)).not.toBeCloseTo(distBeforeHorizShiftWheel, 2);
 
     // Plain two-finger pan, pinch, and an unshifted mouse wheel do not orbit.
     const dirBeforePlain = viewDir();

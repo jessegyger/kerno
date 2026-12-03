@@ -506,10 +506,23 @@ export class CadCameraController {
       this.zoomByScaleAt(Math.exp(e.deltaY * 0.015), x, y);
       return;
     }
-    // Mac trackpad two-finger drag arrives as a wheel event. Shift+two-finger orbits.
-    // A mouse wheel notch with Shift uses the same path.
+    // Mac trackpad two-finger drag arrives as a 2D pixel wheel event (both axes active).
+    // Never orbit on 1D mouse scroll-wheel ticks with Shift held (including OS-remapped
+    // horizontal Shift+wheel ticks where deltaY === 0) — zoom normally instead.
     if (e.shiftKey) {
-      this.orbit(-e.deltaX * 0.8, -e.deltaY * 0.8);
+      const is2dTrackpad =
+        (e.deltaMode ?? 0) === 0 &&
+        e.deltaX !== 0 &&
+        e.deltaY !== 0 &&
+        Math.abs(e.deltaX) < 40 &&
+        Math.abs(e.deltaY) < 40;
+      if (is2dTrackpad) {
+        this.orbit(-e.deltaX * 0.8, -e.deltaY * 0.8);
+        return;
+      }
+      const rawDelta = e.deltaY !== 0 ? e.deltaY : e.deltaX;
+      const steps = Math.max(-4, Math.min(4, rawDelta / 100));
+      this.zoomByScaleAt(Math.pow(0.90, steps), x, y);
       return;
     }
     if (e.altKey || e.metaKey) {
