@@ -3798,6 +3798,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     // so it stays locked in place shining through the extruding solid even when a B-Rep preview settles.
     if (extrudeActive && extrudeFace) {
       for (const s of solids) {
+        if (document.bodies[s.bodyId]?.visible === false) continue;
         for (const face of s.faces) {
           const namedKey = face.faceName ? `${s.bodyId}|${face.faceName}` : '';
           const tokenKey = face.pickToken ? `${s.bodyId}|${face.pickToken}` : '';
@@ -3832,6 +3833,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       const faceName = mesh.userData?.faceName as string | undefined;
       const pickToken = mesh.userData?.pickToken as string | undefined;
       if (!bodyId || !mesh.geometry) continue;
+      if (document.bodies[bodyId]?.visible === false) continue;
       const namedKey = faceName ? `${bodyId}|${faceName}` : '';
       const tokenKey = pickToken ? `${bodyId}|${pickToken}` : '';
       if ((!namedKey || !xrayKeys.has(namedKey)) && (!tokenKey || !xrayKeys.has(tokenKey))) continue;
@@ -3851,7 +3853,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       overlay.renderOrder = 12;
       group.add(overlay);
     }
-  }, [xrayKeys, displaySolids, solids, extrudeActive, extrudeFace, themeMode, themeOverrides, moveActive]);
+  }, [xrayKeys, displaySolids, solids, bodyVisibilityKey, document.bodies, extrudeActive, extrudeFace, themeMode, themeOverrides, moveActive]);
 
   useEffect(() => {
     if (!cameraController) return;
