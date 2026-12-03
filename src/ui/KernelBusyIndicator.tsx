@@ -61,10 +61,10 @@ export const KernelBusyIndicator: React.FC = () => {
       aria-live="polite"
       aria-label={label}
       style={{
-        position: 'absolute',
+        position: 'fixed',
         right: 12,
         bottom: BUSY_BOTTOM,
-        zIndex: 48,
+        zIndex: 340,
         pointerEvents: 'none',
         userSelect: 'none',
         display: 'flex',
