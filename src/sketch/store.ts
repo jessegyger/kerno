@@ -129,7 +129,14 @@ export interface SketchDragSession {
   startUv: [number, number];
   baseDocument: DocumentModel;
   baseParams: SketchParams;
-  targets: Array<{ pointId: string; startX: number; startY: number; slideCurve?: SlideCurve | null }>;
+  targets: Array<{
+    pointId: string;
+    startX: number;
+    startY: number;
+    slideCurve?: SlideCurve | null;
+    /** Per-unit-normal-offset displacement vector along a direction-constrained adjacent line. */
+    normalSlideVec?: [number, number] | null;
+  }>;
   isPointDrag: boolean;
   lineNormal?: [number, number] | null;
   pinnedArcEnds?: Array<{ pointId: string; x: number; y: number }>;
@@ -3188,7 +3195,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     const sketch = readSketch(feature);
     if (!sketch) return false;
 
-    const targets: Array<{ pointId: string; startX: number; startY: number; slideCurve?: SlideCurve | null }> = [];
+    const targets: SketchDragSession['targets'] = [];
     const seenTargetIds = new Set<string>();
     const addPointTarget = (pointId: string) => {
       if (seenTargetIds.has(pointId)) return;
@@ -3418,10 +3425,6 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       const p1 = sketch.solved[ent.p1];
       const p2 = sketch.solved[ent.p2];
       if (!p1 || !p2) return false;
-      targets.push(
-        { pointId: ent.p1, startX: p1[0], startY: p1[1], slideCurve: slideCurveForPoint(ent.p1) },
-        { pointId: ent.p2, startX: p2[0], startY: p2[1], slideCurve: slideCurveForPoint(ent.p2) },
-      );
       const isConnected = Object.values(sketch.constraints).some(
         (c) =>
           (c.kind === 'coincident' || c.kind === 'midpoint' || c.kind === 'pointOnCurve') &&
@@ -3436,6 +3439,93 @@ export const useSketchStore = create<SketchState>((set, get) => ({
           lineNormal = [-ldy / len, ldx / len];
         }
       }
+
+      // When a connected line (e.g. a diagonal edge) is dragged perpendicular to itself,
+      // an endpoint coincident with a direction-constrained adjacent line (vertical, horizontal,
+      // collinear, parallel, perpendicular, or angled) should slide along that adjacent line to
+      // intersect the shifted line instead of rigidly translating off it and fighting the solver.
+      const normalSlideVecForEndpoint = (endpointId: string): [number, number] | null => {
+        if (!lineNormal) return null;
+        const [nx, ny] = lineNormal;
+        const coincPts = new Set<string>([endpointId]);
+        let changed = true;
+        while (changed) {
+          changed = false;
+          for (const c of Object.values(sketch.constraints)) {
+            if (c.kind !== 'coincident' || c.refs.length < 2) continue;
+            if (c.refs.some((r) => coincPts.has(r))) {
+              for (const r of c.refs) {
+                if (!coincPts.has(r)) {
+                  coincPts.add(r);
+                  changed = true;
+                }
+              }
+            }
+          }
+        }
+        const isDirConstrainedLine = (lineId: string): boolean => {
+          for (const c of Object.values(sketch.constraints)) {
+            if (
+              (c.kind === 'horizontal' ||
+                c.kind === 'vertical' ||
+                c.kind === 'collinear' ||
+                c.kind === 'parallel' ||
+                c.kind === 'perpendicular') &&
+              c.refs.includes(lineId)
+            ) {
+              return true;
+            }
+          }
+          for (const d of Object.values(sketch.dimensions)) {
+            if (d.driving !== false && d.kind === 'angle' && d.refs.includes(lineId)) {
+              return true;
+            }
+          }
+          return false;
+        };
+        let uniqueDir: [number, number] | null = null;
+        for (const other of Object.values(sketch.entities)) {
+          if (other.kind !== 'line' || other.id === ent.id) continue;
+          if (!coincPts.has(other.p1) && !coincPts.has(other.p2)) continue;
+          if (!isDirConstrainedLine(other.id)) continue;
+          const a = sketch.solved[other.p1];
+          const b = sketch.solved[other.p2];
+          if (!a || !b) continue;
+          const ux = b[0] - a[0];
+          const uy = b[1] - a[1];
+          const uLen = Math.hypot(ux, uy);
+          if (uLen < 1e-6) continue;
+          const dir: [number, number] = [ux / uLen, uy / uLen];
+          if (!uniqueDir) {
+            uniqueDir = dir;
+          } else {
+            // If two non-collinear constrained lines meet at this corner, do not guess
+            const cross = Math.abs(uniqueDir[0] * dir[1] - uniqueDir[1] * dir[0]);
+            if (cross > 0.05) return null;
+          }
+        }
+        if (!uniqueDir) return null;
+        const denom = uniqueDir[0] * nx + uniqueDir[1] * ny;
+        if (Math.abs(denom) <= 0.15) return null;
+        return [uniqueDir[0] / denom, uniqueDir[1] / denom];
+      };
+
+      targets.push(
+        {
+          pointId: ent.p1,
+          startX: p1[0],
+          startY: p1[1],
+          slideCurve: slideCurveForPoint(ent.p1),
+          normalSlideVec: normalSlideVecForEndpoint(ent.p1),
+        },
+        {
+          pointId: ent.p2,
+          startX: p2[0],
+          startY: p2[1],
+          slideCurve: slideCurveForPoint(ent.p2),
+          normalSlideVec: normalSlideVecForEndpoint(ent.p2),
+        },
+      );
     } else if (ent?.kind === 'circle' || ent?.kind === 'arc') {
       targets.push({ pointId: ent.id, startX: startUv[0], startY: startUv[1] });
     } else if (ent?.kind === 'spline') {
@@ -3509,11 +3599,12 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     } else {
       let effectiveDu = du;
       let effectiveDv = dv;
+      let normalProj = 0;
       if (session.lineNormal) {
         const [nx, ny] = session.lineNormal;
-        const proj = du * nx + dv * ny;
-        effectiveDu = proj * nx;
-        effectiveDv = proj * ny;
+        normalProj = du * nx + dv * ny;
+        effectiveDu = normalProj * nx;
+        effectiveDv = normalProj * ny;
       }
 
       const projectOntoSlideCurve = (uv: [number, number], curve?: SlideCurve | null): [number, number] => {
@@ -3558,7 +3649,15 @@ export const useSketchStore = create<SketchState>((set, get) => ({
             ];
           })()
         : session.targets.map((t) => {
-            const pt = projectOntoSlideCurve([t.startX + effectiveDu, t.startY + effectiveDv], t.slideCurve);
+            const rawX =
+              session.lineNormal && t.normalSlideVec
+                ? t.startX + normalProj * t.normalSlideVec[0]
+                : t.startX + effectiveDu;
+            const rawY =
+              session.lineNormal && t.normalSlideVec
+                ? t.startY + normalProj * t.normalSlideVec[1]
+                : t.startY + effectiveDv;
+            const pt = projectOntoSlideCurve([rawX, rawY], t.slideCurve);
             return {
               pointId: t.pointId,
               x: pt[0],
