@@ -472,17 +472,33 @@ function edgeRefs(targets: FusionEdgeTarget[], solids: TessellatedSolid[], stepN
   return refs;
 }
 
-function filletCommand(step: FusionFilletStep, plan: PlannedStep, ctx: ApplyContext): Command {
-  return {
+function groupEdgeRefsByBody(refs: ReturnType<typeof edgeRefs>): ReturnType<typeof edgeRefs>[] {
+  const byBody = new Map<string, ReturnType<typeof edgeRefs>>();
+  for (const ref of refs) {
+    const body = ref.kind === 'topo' ? ref.body : '';
+    let group = byBody.get(body);
+    if (!group) {
+      group = [];
+      byBody.set(body, group);
+    }
+    group.push(ref);
+  }
+  return Array.from(byBody.values());
+}
+
+function filletCommands(step: FusionFilletStep, plan: PlannedStep, ctx: ApplyContext): Command[] {
+  const groups = groupEdgeRefsByBody(edgeRefs(step.edges, ctx.solids, step.name));
+  const baseId = featureGcadId(plan.index);
+  return groups.map((edges, idx) => ({
     type: 'solid.fillet',
     version: 1,
     params: {
       radius: step.radius,
-      edges: edgeRefs(step.edges, ctx.solids, step.name),
-      id: featureGcadId(plan.index),
-      name: step.name,
+      edges,
+      id: idx === 0 ? baseId : `${baseId}_b${idx}`,
+      name: groups.length > 1 ? `${step.name} (${idx + 1})` : step.name,
     },
-  };
+  }));
 }
 
 /**
@@ -516,19 +532,21 @@ export function asOffsetFacesStep(
   return step.type === 'offsetfaces' ? (step as FusionFacesStep & { type: 'offsetfaces' }) : null;
 }
 
-function chamferCommand(step: FusionChamferStep, plan: PlannedStep, ctx: ApplyContext): Command {
-  return {
+function chamferCommands(step: FusionChamferStep, plan: PlannedStep, ctx: ApplyContext): Command[] {
+  const groups = groupEdgeRefsByBody(edgeRefs(step.edges, ctx.solids, step.name));
+  const baseId = featureGcadId(plan.index);
+  return groups.map((edges, idx) => ({
     type: 'solid.chamfer',
     version: 1,
     params: {
       mode: step.mode,
       distance1: step.distance1,
       ...(step.mode === 'twoDistance' && step.distance2 !== undefined ? { distance2: step.distance2 } : {}),
-      edges: edgeRefs(step.edges, ctx.solids, step.name),
-      id: featureGcadId(plan.index),
-      name: step.name,
+      edges,
+      id: idx === 0 ? baseId : `${baseId}_b${idx}`,
+      name: groups.length > 1 ? `${step.name} (${idx + 1})` : step.name,
     },
-  };
+  }));
 }
 
 function solidBounds(solid: TessellatedSolid): { min: [number, number, number]; max: [number, number, number] } | null {
@@ -882,7 +900,7 @@ export function commandsFor(
     if (step.kind === 'sketch') throw new Error(`${step.name}: a sketch needs no resolve.`);
     if (isUnsupportedStep(step)) throw new Error(step.reason);
     if (step.type === 'extrude') return [extrudeCommand(step, planned, manifest, ctx)];
-    if (step.type === 'fillet') return [filletCommand(step, planned, ctx)];
+    if (step.type === 'fillet') return filletCommands(step, planned, ctx);
     if (step.type === 'move') return [moveCommand(step, planned, ctx)];
     if (step.type === 'copypastebody') return [copyBodyCommand(step, planned, ctx)];
     if (step.type === 'remove') return removeBodyCommands(step, planned, ctx);
@@ -891,7 +909,7 @@ export function commandsFor(
     if (step.type === 'combine') return [combineCommand(step, planned, ctx)];
   if (step.type === 'splitBody') return [splitCommand(step, planned, ctx)];
   if (step.type === 'mirror') return [mirrorCommand(step, planned, ctx)];
-    if (step.type === 'chamfer') return [chamferCommand(step, planned, ctx)];
+    if (step.type === 'chamfer') return chamferCommands(step, planned, ctx);
     throw new Error(`${step.name}: ${step.type} has no Kerno equivalent yet.`);
   })();
 

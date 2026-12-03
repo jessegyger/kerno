@@ -178,14 +178,14 @@ export interface FusionSplitStep {
   extendTool: boolean;
 }
 
-/** Mirror bodies across a planar face. */
+/** Mirror bodies across a planar face or construction/origin plane. */
 export interface FusionMirrorStep {
   kind: 'feature';
   type: 'mirror';
   id: string;
   name: string;
   targets: FusionMoveTarget[];
-  plane: { kind: 'face'; at: Vec3; normal: Vec3; body?: FusionMoveTarget };
+  plane: { kind: 'face' | 'plane'; at: Vec3; normal: Vec3; name?: string; body?: FusionMoveTarget };
 }
 
 /** A timeline step gcad cannot perform yet. It is reported, never faked. */
@@ -472,9 +472,10 @@ function readStep(value: unknown, index: number): FusionStep {
       name,
       targets: readBodyTargets(value.targets, `${where}.targets`),
       plane: {
-        kind: 'face',
+        kind: value.plane.kind === 'plane' ? 'plane' : 'face',
         at: readVec3(value.plane.at, `${where}.plane.at`),
         normal: readVec3(value.plane.normal, `${where}.plane.normal`),
+        ...(typeof value.plane.name === 'string' && value.plane.name ? { name: value.plane.name } : {}),
         ...(isObject(value.plane.body) ? { body: readBodyTargets([value.plane.body], `${where}.plane.body`)[0] } : {}),
       },
     };

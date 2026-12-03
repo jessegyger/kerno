@@ -232,8 +232,17 @@ export class FusionWalkerSession {
 
     let commands: Command[] = [];
     const solidsNow = this.lastRegen ? this.lastRegen.solids : regenerateDocument(this.doc, this.adapter).solids;
+    const docNow = this.doc;
     const applyCtx = {
-      loops: documentLoops(this.doc, true),
+      loops: documentLoops(docNow, true),
+      loopsForSketch: (sketchId: string) =>
+        documentLoops(
+          {
+            ...docNow,
+            features: docNow.features.filter((f) => f.type !== 'sketch' || f.id === sketchId),
+          },
+          true,
+        ),
       solids: solidsNow,
     };
     try {

@@ -227,13 +227,58 @@ function splitSinglePart(
   let planeMatch: { origin: [number, number, number]; normal: [number, number, number] } | undefined;
 
   if (tool.kind === 'plane') {
-    const pl = planeFromFrame(smlib, tool.origin, tool.normal, tool.xDir);
-    planeMatch = { origin: tool.origin, normal: normalizeVec(tool.normal) };
-    try {
-      rawPieces = part.split(pl, 'both');
-    } catch {
-      return { pieces: [part], wasSplit: false };
+    const n = normalizeVec(tool.normal);
+    const tryPlane = (origin: [number, number, number]): Part[] | null => {
+      const pl = planeFromFrame(smlib, origin, n, tool.xDir);
+      try {
+        const res = part.split(pl, 'both');
+        const valid = expandValidLumps(res);
+        if (valid.length < 2) return null;
+        const total = valid.reduce((sum, p) => sum + p.volume, 0);
+        if (Math.abs(total - wholeVol) > Math.max(1e-2, wholeVol * 1e-3)) return null;
+        return res;
+      } catch {
+        return null;
+      }
+    };
+    planeMatch = { origin: tool.origin, normal: n };
+    rawPieces = tryPlane(tool.origin);
+    // Coplanar shoulder-face fallback: when splitting a stepped body right along one of
+    // its own planar faces, SMLib can refuse the exact coplanar plane. If the plane lies
+    // strictly inside the body's span along `normal`, retry with a 1-micron offset.
+    if (!rawPieces) {
+      try {
+        const bb = part.bbox();
+        const corners: [number, number, number][] = [
+          [bb.min.x, bb.min.y, bb.min.z], [bb.max.x, bb.min.y, bb.min.z],
+          [bb.min.x, bb.max.y, bb.min.z], [bb.max.x, bb.max.y, bb.min.z],
+          [bb.min.x, bb.min.y, bb.max.z], [bb.max.x, bb.min.y, bb.max.z],
+          [bb.min.x, bb.max.y, bb.max.z], [bb.max.x, bb.max.y, bb.max.z],
+        ];
+        const projs = corners.map((c) => c[0] * n[0] + c[1] * n[1] + c[2] * n[2]);
+        const minP = Math.min(...projs);
+        const maxP = Math.max(...projs);
+        const planeP = tool.origin[0] * n[0] + tool.origin[1] * n[1] + tool.origin[2] * n[2];
+        if (planeP > minP + 1e-2 && planeP < maxP - 1e-2) {
+          for (const eps of [1e-3, -1e-3]) {
+            const nudgedOrigin: [number, number, number] = [
+              tool.origin[0] + n[0] * eps,
+              tool.origin[1] + n[1] * eps,
+              tool.origin[2] + n[2] * eps,
+            ];
+            const attempt = tryPlane(nudgedOrigin);
+            if (attempt) {
+              rawPieces = attempt;
+              planeMatch = { origin: nudgedOrigin, normal: n };
+              break;
+            }
+          }
+        }
+      } catch {
+        // Ignore bbox probe error
+      }
     }
+    if (!rawPieces) return { pieces: [part], wasSplit: false };
   } else if (tool.kind === 'face') {
     const fn = tool.face.normalAt();
     const fc = tool.face.center();

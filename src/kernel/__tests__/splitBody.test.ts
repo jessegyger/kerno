@@ -423,4 +423,37 @@ describe('SMLib solid.splitBody kernel evaluation', () => {
     expect(previewRes.features.at(-1)?.status).toBe('ok');
     expect(previewRes.solids.map((s) => s.bodyId)).toEqual(['body_1', 'body_1#2']);
   });
+
+  it('splits a stepped body along its own coplanar shoulder face when extendTool is enabled', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    // Stepped body: 20x20x10 base (Z=0..10) + 10x10x10 boss joined on top (Z=10..20).
+    // Splitting at Z=10 (coplanar with the shoulder face) must cleanly separate base and boss.
+    const boss = boxFeatures('sk_boss', 'ex_boss', 'body_stepped', -5, -5, 10, 10, 10, 10);
+    boss[1] = {
+      ...boss[1],
+      params: { ...boss[1].params, operation: 'join' },
+    };
+    const doc: DocumentModel = {
+      ...createNewDocument('SteppedShoulderSplit'),
+      features: [
+        ...boxFeatures('sk_base', 'ex_base', 'body_stepped', -10, -10, 20, 20, 10),
+        ...boss,
+        splitFeature(
+          'feat_split_shoulder',
+          ['body_stepped'],
+          { kind: 'constructionPlane', id: 'cp_shoulder', origin: [0, 0, 10], normal: [0, 0, 1] },
+          true,
+        ),
+      ],
+    };
+
+    const res = regenerateDocument(doc, adapter);
+    expect(res.features.at(-1)?.status).toBe('ok');
+    expect(res.solids.map((s) => s.bodyId)).toEqual(['body_stepped', 'body_stepped#2']);
+    const vols = res.solids.map((s) => s.volume).sort((a, b) => a - b);
+    expect(vols[0]).toBeCloseTo(1000, 0);
+    expect(vols[1]).toBeCloseTo(4000, 0);
+  });
 });

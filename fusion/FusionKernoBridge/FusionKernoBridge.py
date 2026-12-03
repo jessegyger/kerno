@@ -35,7 +35,7 @@ except Exception:  # pragma: no cover - Fusion ships a normal CPython
     ThreadingHTTPServer = object
 
 BRIDGE_NAME = 'Kerno Bridge'
-BRIDGE_BUILD = '2026-12-03.3 dump-v2-all-sketches'
+BRIDGE_BUILD = '2026-12-03.4 dump-v2-mirror-split'
 PUMP_EVENT = 'KernoBridgePump'
 DEFAULT_PORT = 8765
 # The deployed app. A page from anywhere else needs the token as well.
@@ -1111,7 +1111,7 @@ def serialize_split(feature, index):
 
 
 def serialize_mirror(feature, index):
-    """Mirror bodies across a planar face."""
+    """Mirror bodies across a planar face or construction/origin plane."""
     targets = []
     try:
         for body in _unwrap_bodies(feature.bodies):
@@ -1120,23 +1120,48 @@ def serialize_mirror(feature, index):
                 targets.append(described)
     except Exception:
         targets = []
+    if not targets:
+        try:
+            ents = getattr(feature, 'inputEntities', None)
+            if ents is not None:
+                for i in range(int(ents.count)):
+                    item = ents.item(i)
+                    described = _describe_body(item)
+                    if described:
+                        targets.append(described)
+        except Exception:
+            pass
     plane = None
     try:
         mirror_plane = feature.mirrorPlane
         entry = {}
+        is_face = False
         try:
             entry['at'] = point_mm(mirror_plane.centroid)
+            is_face = True
         except Exception:
             pass
+        if not entry.get('at'):
+            try:
+                geom = getattr(mirror_plane, 'geometry', None)
+                if geom is not None and getattr(geom, 'origin', None) is not None:
+                    entry['at'] = point_mm(geom.origin)
+            except Exception:
+                pass
         try:
             entry['normal'] = vec_mm(mirror_plane.geometry.normal, 1.0)
         except Exception:
             pass
         if entry.get('at') and entry.get('normal'):
-            plane = {'kind': 'face', **entry}
-            described = _describe_body(getattr(mirror_plane, 'body', None))
-            if described:
-                plane['body'] = described
+            plane = {'kind': 'face' if is_face else 'plane', **entry}
+            if is_face:
+                described = _describe_body(getattr(mirror_plane, 'body', None))
+                if described:
+                    plane['body'] = described
+            else:
+                pname = _safe_str(mirror_plane, 'name')
+                if pname:
+                    plane['name'] = pname
     except Exception:
         plane = None
     if not targets or plane is None:
@@ -2325,9 +2350,61 @@ def _dump_feature_detail(feature, short_kind):
             mp = getattr(feature, 'mirrorPlane', None)
             if mp is not None:
                 detail['mirrorPlane'] = _dump_plane_ref(mp)
+            detail['isCombine'] = _safe_bool(feature, 'isCombine', False)
+            ents = getattr(feature, 'inputEntities', None)
+            if ents is not None:
+                in_list = []
+                try:
+                    for i in range(int(ents.count)):
+                        item = ents.item(i)
+                        if item is None:
+                            continue
+                        ot = _safe_str(item, 'objectType')
+                        short_ot = ot.split('::')[-1] if '::' in ot else ot
+                        rec = {'name': _safe_str(item, 'name'), 'entityType': short_ot}
+                        described = _describe_body(item)
+                        if described:
+                            rec['kind'] = 'body'
+                            rec['body'] = described
+                        elif 'Feature' in short_ot:
+                            rec['kind'] = 'feature'
+                        elif 'Face' in short_ot:
+                            rec['kind'] = 'face'
+                        else:
+                            rec['kind'] = 'entity'
+                        in_list.append(rec)
+                except Exception:
+                    pass
+                if in_list:
+                    detail['inputEntities'] = in_list
+        elif short_kind == 'splitBody':
+            detail['isSplittingToolExtended'] = _safe_bool(feature, 'isSplittingToolExtended', True)
+            st = getattr(feature, 'splittingTool', None)
+            if st is not None:
+                detail['splittingTool'] = _dump_plane_ref(st)
+            bts = getattr(feature, 'bodyToSplit', None)
+            if bts is not None:
+                described = _describe_body(bts)
+                if described:
+                    detail['bodyToSplit'] = described
         elif short_kind == 'combine':
             detail['operation'] = _safe_str(feature, 'operation')
             detail['isKeepToolBodies'] = _safe_bool(feature, 'isKeepToolBodies', False)
+            tb = _describe_body(getattr(feature, 'targetBody', None))
+            if tb:
+                detail['targetBody'] = tb
+            tools = getattr(feature, 'toolBodies', None)
+            if tools is not None:
+                tlist = []
+                try:
+                    for i in range(int(tools.count)):
+                        d = _describe_body(tools.item(i))
+                        if d:
+                            tlist.append(d)
+                except Exception:
+                    pass
+                if tlist:
+                    detail['toolBodies'] = tlist
         elif short_kind == 'draft':
             detail['isSymmetric'] = _safe_bool(feature, 'isSymmetric', False)
             detail['isTangentChain'] = _safe_bool(feature, 'isTangentChain', True)
@@ -2337,6 +2414,18 @@ def _dump_feature_detail(feature, short_kind):
                 m = _dump_matrix_mm(mat)
                 if m:
                     detail['transform'] = m
+            ents = getattr(feature, 'inputEntities', None)
+            if ents is not None:
+                mlist = []
+                try:
+                    for i in range(int(ents.count)):
+                        d = _describe_body(ents.item(i))
+                        if d:
+                            mlist.append(d)
+                except Exception:
+                    pass
+                if mlist:
+                    detail['inputEntities'] = mlist
         elif short_kind == 'loft':
             detail['isClosed'] = _safe_bool(feature, 'isClosed', False)
             detail['isSolid'] = _safe_bool(feature, 'isSolid', True)
