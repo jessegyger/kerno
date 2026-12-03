@@ -1,13 +1,17 @@
 import React, { useEffect, useState, type CSSProperties } from 'react';
 import {
+  AlertTriangle,
   Camera,
+  Check,
   Cloud,
   Download,
   ExternalLink,
   FolderOpen,
   HardDrive,
+  Loader2,
   Plug,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
 import { isDirectoryLinkSupported, isLocalDiskLibraryAvailable } from '../fusion/fusionLibraryStorage';
@@ -54,6 +58,9 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
   const [manualDir, setManualDir] = useState(library.libraryDir ?? '');
   const [localDiskAvailable, setLocalDiskAvailable] = useState(false);
   const [pickingFolder, setPickingFolder] = useState(false);
+  const [confirmWipeOpen, setConfirmWipeOpen] = useState(false);
+  const [wipingCloud, setWipingCloud] = useState(false);
+  const [wipeDoneMsg, setWipeDoneMsg] = useState<string | null>(null);
   const canLinkFolder = isDirectoryLinkSupported();
   const designCount = Object.keys(library.designs).length;
   const cloudDesignCount = Object.keys(cloudDesigns).length;
@@ -234,26 +241,25 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={cloudDesignCount === 0}
+                  disabled={cloudDesignCount === 0 || wipingCloud}
                   onClick={() => {
-                    if (
-                      window.confirm(
-                        `Clear all ${cloudDesignCount} Fusion Library design(s) from mycad.space Cloud?\n\nThis ONLY wipes your Fusion 360 Library in the cloud so you can re-sync cleanly. Your regular saved Kerno designs and your local disk folder are NOT touched.`,
-                      )
-                    ) {
-                      void wipeCloudLibrary();
-                    }
+                    setWipeDoneMsg(null);
+                    setConfirmWipeOpen(true);
                   }}
                   style={{
                     ...secondaryBtnStyle,
-                    color: cloudDesignCount > 0 ? cssVar('danger') : cssVar('text-muted'),
-                    opacity: cloudDesignCount === 0 ? 0.5 : 1,
-                    cursor: cloudDesignCount === 0 ? 'default' : 'pointer',
+                    color: cloudDesignCount > 0 && !wipingCloud ? cssVar('danger') : cssVar('text-muted'),
+                    opacity: cloudDesignCount === 0 || wipingCloud ? 0.5 : 1,
+                    cursor: cloudDesignCount === 0 || wipingCloud ? 'default' : 'pointer',
                   }}
                   title="Wipes only your Fusion Library in the cloud. Regular saved Kerno designs and your local folder are untouched."
                 >
-                  <Trash2 size={14} />
-                  Clear Cloud Fusion Library ({cloudDesignCount})
+                  {wipingCloud ? (
+                    <Loader2 size={14} style={{ animation: 'gcad-spin 1s linear infinite' }} />
+                  ) : (
+                    <Trash2 size={14} />
+                  )}
+                  {wipingCloud ? 'Clearing Cloud Library…' : `Clear Cloud Fusion Library (${cloudDesignCount})`}
                 </button>
               </>
             )}
@@ -268,6 +274,64 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
               Clear Browser Cache
             </button>
           </div>
+
+          {wipingCloud && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '9px 12px',
+                borderRadius: 8,
+                background: cssVar('chrome'),
+                border: `1px solid ${cssVar('border-strong')}`,
+                fontSize: 12,
+                color: cssVar('text'),
+              }}
+            >
+              <Loader2 size={14} style={{ animation: 'gcad-spin 1s linear infinite', color: cssVar('accent'), flex: 'none' }} />
+              <span>
+                Clearing your Fusion 360 Library from mycad.space Cloud… This can take a minute for large libraries.
+              </span>
+            </div>
+          )}
+
+          {!wipingCloud && wipeDoneMsg && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                padding: '9px 12px',
+                borderRadius: 8,
+                background: 'rgba(34, 197, 94, 0.1)',
+                border: '1px solid rgba(34, 197, 94, 0.35)',
+                fontSize: 12,
+                color: cssVar('text'),
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                <Check size={14} style={{ color: '#22c55e', flex: 'none' }} />
+                {wipeDoneMsg}
+              </span>
+              <button
+                type="button"
+                aria-label="Dismiss"
+                onClick={() => setWipeDoneMsg(null)}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  color: cssVar('text-muted'),
+                  cursor: 'pointer',
+                  padding: 2,
+                  display: 'inline-flex',
+                }}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          )}
         </section>
 
         {/* 4. Add-In Installation & Updates (1-Click Update always visible; manual instructions collapsible) */}
@@ -275,6 +339,122 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
           <FusionBridgeSetupSection collapsibleInstructions />
         </section>
       </div>
+
+      {confirmWipeOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Clear Cloud Fusion Library"
+          onClick={() => !wipingCloud && setConfirmWipeOpen(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 200,
+            background: 'rgba(0, 0, 0, 0.55)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: 420,
+              borderRadius: 12,
+              background: cssVar('surface-solid'),
+              border: `1px solid ${cssVar('border-strong')}`,
+              boxShadow: cssVar('shadow'),
+              padding: 18,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+              color: cssVar('text'),
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <AlertTriangle size={18} style={{ color: cssVar('danger'), flex: 'none' }} />
+              <div style={{ fontSize: 14, fontWeight: 600, flex: 1 }}>
+                Clear Cloud Fusion Library?
+              </div>
+              <button
+                type="button"
+                aria-label="Cancel"
+                onClick={() => setConfirmWipeOpen(false)}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  color: cssVar('text-muted'),
+                  cursor: 'pointer',
+                  padding: 2,
+                  display: 'inline-flex',
+                }}
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <div style={{ fontSize: 12.5, lineHeight: 1.5, color: cssVar('text-muted') }}>
+              This will remove all <strong style={{ color: cssVar('text') }}>{cloudDesignCount}</strong> Fusion 360 Library
+              design{cloudDesignCount === 1 ? '' : 's'} from <strong style={{ color: cssVar('text') }}>mycad.space Cloud</strong> so
+              you can re-sync cleanly.
+            </div>
+            <div
+              style={{
+                fontSize: 12,
+                lineHeight: 1.45,
+                padding: '8px 10px',
+                borderRadius: 7,
+                background: cssVar('section-bg'),
+                border: `1px solid ${cssVar('border')}`,
+                color: cssVar('text-muted'),
+              }}
+            >
+              Your regular saved Kerno cloud designs and your local library folder on disk are <strong>not</strong> touched.
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+              <button
+                type="button"
+                onClick={() => setConfirmWipeOpen(false)}
+                style={secondaryBtnStyle}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const countBefore = cloudDesignCount;
+                  setConfirmWipeOpen(false);
+                  setWipingCloud(true);
+                  setWipeDoneMsg(null);
+                  void wipeCloudLibrary()
+                    .then(() => {
+                      const err = useFusionLibraryStore.getState().errorMessage;
+                      if (!err) {
+                        setWipeDoneMsg(
+                          `Cleared ${countBefore} Fusion Library design${countBefore === 1 ? '' : 's'} from Cloud. Your saved Kerno designs and local folder are untouched.`,
+                        );
+                      }
+                    })
+                    .finally(() => setWipingCloud(false));
+                }}
+                style={{
+                  ...secondaryBtnStyle,
+                  background: cssVar('danger'),
+                  borderColor: cssVar('danger'),
+                  color: '#fff',
+                  fontWeight: 600,
+                }}
+              >
+                <Trash2 size={13} />
+                Clear Cloud Library
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
