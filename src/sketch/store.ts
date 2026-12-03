@@ -3440,6 +3440,27 @@ export const useSketchStore = create<SketchState>((set, get) => ({
         }
       }
 
+      const isDirConstrainedLine = (lineId: string): boolean => {
+        for (const c of Object.values(sketch.constraints)) {
+          if (
+            (c.kind === 'horizontal' ||
+              c.kind === 'vertical' ||
+              c.kind === 'collinear' ||
+              c.kind === 'parallel' ||
+              c.kind === 'perpendicular') &&
+            c.refs.includes(lineId)
+          ) {
+            return true;
+          }
+        }
+        for (const d of Object.values(sketch.dimensions)) {
+          if (d.driving !== false && d.kind === 'angle' && d.refs.includes(lineId)) {
+            return true;
+          }
+        }
+        return false;
+      };
+
       // When a connected line (e.g. a diagonal edge) is dragged perpendicular to itself,
       // an endpoint coincident with a direction-constrained adjacent line (vertical, horizontal,
       // collinear, parallel, perpendicular, or angled) should slide along that adjacent line to
@@ -3463,26 +3484,6 @@ export const useSketchStore = create<SketchState>((set, get) => ({
             }
           }
         }
-        const isDirConstrainedLine = (lineId: string): boolean => {
-          for (const c of Object.values(sketch.constraints)) {
-            if (
-              (c.kind === 'horizontal' ||
-                c.kind === 'vertical' ||
-                c.kind === 'collinear' ||
-                c.kind === 'parallel' ||
-                c.kind === 'perpendicular') &&
-              c.refs.includes(lineId)
-            ) {
-              return true;
-            }
-          }
-          for (const d of Object.values(sketch.dimensions)) {
-            if (d.driving !== false && d.kind === 'angle' && d.refs.includes(lineId)) {
-              return true;
-            }
-          }
-          return false;
-        };
         let uniqueDir: [number, number] | null = null;
         for (const other of Object.values(sketch.entities)) {
           if (other.kind !== 'line' || other.id === ent.id) continue;
@@ -3510,22 +3511,68 @@ export const useSketchStore = create<SketchState>((set, get) => ({
         return [uniqueDir[0] / denom, uniqueDir[1] / denom];
       };
 
-      targets.push(
-        {
-          pointId: ent.p1,
-          startX: p1[0],
-          startY: p1[1],
-          slideCurve: slideCurveForPoint(ent.p1),
-          normalSlideVec: normalSlideVecForEndpoint(ent.p1),
-        },
-        {
-          pointId: ent.p2,
-          startX: p2[0],
-          startY: p2[1],
-          slideCurve: slideCurveForPoint(ent.p2),
-          normalSlideVec: normalSlideVecForEndpoint(ent.p2),
-        },
-      );
+      const p1SlideVec = normalSlideVecForEndpoint(ent.p1);
+      const p2SlideVec = normalSlideVecForEndpoint(ent.p2);
+      const isLineDirConstrained = isDirConstrainedLine(ent.id);
+
+      const isEndpointFixed = (epId: string): boolean => {
+        const epEnt = sketch.entities[epId];
+        if (epEnt?.kind === 'point' && epEnt.fixed) return true;
+        return Object.values(sketch.constraints).some(
+          (c) =>
+            c.kind === 'coincident' &&
+            c.refs.includes(epId) &&
+            c.refs.some((r) => r === ORIGIN_POINT_ID || (sketch.entities[r]?.kind === 'point' && sketch.entities[r]?.fixed)),
+        );
+      };
+
+      const p1Target = {
+        pointId: ent.p1,
+        startX: p1[0],
+        startY: p1[1],
+        slideCurve: slideCurveForPoint(ent.p1),
+        normalSlideVec: p1SlideVec,
+      };
+      const p2Target = {
+        pointId: ent.p2,
+        startX: p2[0],
+        startY: p2[1],
+        slideCurve: slideCurveForPoint(ent.p2),
+        normalSlideVec: p2SlideVec,
+      };
+
+      // A direction-constrained line at a non-orthogonal junction (e.g. a diagonal chamfer or
+      // angled leg meeting a vertical/horizontal/angled wall) has only 1 translational DOF
+      // perpendicular to itself. Locking BOTH endpoints over-constrains the solver with
+      // redundant equations and causes frame-to-frame vibration; driving a single free endpoint
+      // along its adjacent slide line moves the whole line 1:1 smoothly, identical to dragging
+      // its node. Orthogonal H/V rectangles keep both targets so symmetric center-rectangles
+      // continue expanding symmetrically around their center.
+      const isNonOrthogonalSlide = (sv: [number, number] | null): boolean => {
+        if (!sv || !lineNormal) return false;
+        const dx = sv[0] - lineNormal[0];
+        const dy = sv[1] - lineNormal[1];
+        return Math.hypot(dx, dy) > 0.05;
+      };
+      if (isLineDirConstrained && (isNonOrthogonalSlide(p1SlideVec) || isNonOrthogonalSlide(p2SlideVec))) {
+        const p1Free = !isEndpointFixed(ent.p1);
+        const p2Free = !isEndpointFixed(ent.p2);
+        const p1Candidate = p1Free && p1SlideVec ? p1Target : null;
+        const p2Candidate = p2Free && p2SlideVec ? p2Target : null;
+        if (p1Candidate && p2Candidate) {
+          const d1 = Math.hypot(startUv[0] - p1[0], startUv[1] - p1[1]);
+          const d2 = Math.hypot(startUv[0] - p2[0], startUv[1] - p2[1]);
+          targets.push(d1 <= d2 ? p1Candidate : p2Candidate);
+        } else if (p1Candidate) {
+          targets.push(p1Candidate);
+        } else if (p2Candidate) {
+          targets.push(p2Candidate);
+        } else {
+          targets.push(p1Target, p2Target);
+        }
+      } else {
+        targets.push(p1Target, p2Target);
+      }
     } else if (ent?.kind === 'circle' || ent?.kind === 'arc') {
       targets.push({ pointId: ent.id, startX: startUv[0], startY: startUv[1] });
     } else if (ent?.kind === 'spline') {
