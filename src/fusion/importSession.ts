@@ -110,6 +110,8 @@ interface FusionImportState {
   runAuto: () => Promise<void>;
   stopAuto: () => void;
   prev: () => Promise<void>;
+  /** Jump to any step: rewinds if earlier (in one batch) or runs forward up to targetIndex inclusive. */
+  jumpTo: (targetIndex: number) => Promise<void>;
   skip: () => Promise<void>;
   clearManifest: () => void;
   addLog: (level: LogLevel, title: string, detail?: string) => void;
@@ -772,6 +774,69 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
   },
 
   stopAuto: () => set({ autoRunning: false }),
+
+  jumpTo: async (targetIndex: number) => {
+    const state = get();
+    if (state.busy || state.autoRunning || !state.manifest || !state.started) return;
+    const clamped = Math.max(0, Math.min(targetIndex, state.steps.length - 1));
+    const desiredCursor = clamped + 1;
+    if (desiredCursor === state.cursor) return;
+
+    if (desiredCursor < state.cursor) {
+      // Rewind: delete all features after `clamped` in reverse order in one transaction.
+      set({ busy: true, error: null });
+      try {
+        const existingIds = new Set(useDocumentStore.getState().document.features.map((f) => f.id));
+        const deleteCommands = [];
+        for (let i = state.cursor - 1; i >= desiredCursor; i -= 1) {
+          const step = state.steps[i];
+          if (!step) continue;
+          const fid = featureIdForStep(step);
+          if (existingIds.has(fid)) {
+            deleteCommands.push({
+              type: 'feature.delete' as const,
+              version: 1 as const,
+              params: { id: fid },
+            });
+          }
+        }
+        if (deleteCommands.length > 0) {
+          useDocumentStore.getState().dispatchTransaction({
+            label: `Import: jump back to ${state.steps[clamped]?.label ?? `step ${clamped + 1}`}`,
+            commands: deleteCommands,
+          });
+          await waitForRebuild();
+        }
+        const nextSteps = get().steps.map((s, idx) =>
+          idx >= desiredCursor ? { ...s, status: 'planned' as const, message: undefined, written: false } : s,
+        );
+        set({ steps: nextSteps, cursor: desiredCursor, error: null });
+        rememberSkips(
+          useDesignStore.getState().activeId,
+          nextSteps.filter((s) => s.status === 'skipped' || s.status === 'unsupported').map((s) => s.index),
+        );
+      } finally {
+        set({ busy: false });
+      }
+      return;
+    }
+
+    // Jump forward: run steps until we reach `desiredCursor` or hit an error.
+    set({ autoRunning: true, error: null });
+    try {
+      while (get().autoRunning && get().cursor < desiredCursor) {
+        const cur = get();
+        const step = cur.steps[cur.cursor];
+        if (!step) break;
+        await cur.next();
+        const after = get();
+        const done = after.steps[step.index] ?? after.steps[after.cursor - 1];
+        if (!done || done.status === 'error' || after.cursor === cur.cursor) break;
+      }
+    } finally {
+      set({ autoRunning: false });
+    }
+  },
 
   skip: async () => {
     const { steps, cursor, busy } = get();

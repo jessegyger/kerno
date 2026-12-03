@@ -4,11 +4,11 @@ import { STAMP_BOTTOM } from './chromeLayout';
 import { cssVar } from './theme';
 import { useUpdateStore } from './updateStore';
 
-const AUTO_CHECK_INTERVAL_MS = 30 * 60 * 1000;
 const INITIAL_CHECK_DELAY_MS = 4_000;
 
 export function UpdateBanner() {
   const autoCheckUpdates = useUpdateStore((s) => s.autoCheckUpdates);
+  const autoCheckIntervalMinutes = useUpdateStore((s) => s.autoCheckIntervalMinutes);
   const localAvailable = useUpdateStore((s) => s.localAvailable);
   const canUpdate = useUpdateStore((s) => s.canUpdate);
   const updateAvailable = useUpdateStore((s) => s.updateAvailable);
@@ -34,20 +34,21 @@ export function UpdateBanner() {
     void fetchStatus();
   }, [fetchStatus]);
 
-  // Automatic background update check on startup + every 30 minutes when enabled
+  // Automatic background update check on startup + configured interval when enabled
   useEffect(() => {
     if (!localAvailable || !canUpdate || !autoCheckUpdates) return;
+    const intervalMs = Math.max(1, autoCheckIntervalMinutes) * 60 * 1000;
     const initialTimer = window.setTimeout(() => {
       void checkForUpdates();
     }, INITIAL_CHECK_DELAY_MS);
     const interval = window.setInterval(() => {
       void checkForUpdates();
-    }, AUTO_CHECK_INTERVAL_MS);
+    }, intervalMs);
     return () => {
       window.clearTimeout(initialTimer);
       window.clearInterval(interval);
     };
-  }, [localAvailable, canUpdate, autoCheckUpdates, checkForUpdates]);
+  }, [localAvailable, canUpdate, autoCheckUpdates, autoCheckIntervalMinutes, checkForUpdates]);
 
   // Re-show restart prompt whenever a fresh update finishes installing
   useEffect(() => {

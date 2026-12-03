@@ -1,6 +1,40 @@
 import { create } from 'zustand';
 
 const AUTO_CHECK_KEY = 'gcad:autoCheckUpdates:v1';
+const AUTO_CHECK_INTERVAL_KEY = 'gcad:autoCheckIntervalMin:v1';
+
+export const AUTO_CHECK_INTERVAL_OPTIONS = [
+  { minutes: 1, label: '1 minute' },
+  { minutes: 5, label: '5 minutes' },
+  { minutes: 10, label: '10 minutes' },
+  { minutes: 20, label: '20 minutes' },
+  { minutes: 30, label: '30 minutes' },
+  { minutes: 45, label: '45 minutes' },
+  { minutes: 60, label: '1 hour' },
+  { minutes: 360, label: '6 hours' },
+  { minutes: 720, label: '12 hours' },
+  { minutes: 1440, label: '24 hours' },
+] as const;
+
+export function loadAutoCheckIntervalMinutes(): number {
+  if (typeof window === 'undefined' || !window.localStorage) return 30;
+  try {
+    const raw = Number(window.localStorage.getItem(AUTO_CHECK_INTERVAL_KEY));
+    if (Number.isFinite(raw) && raw >= 1) return raw;
+    return 30;
+  } catch {
+    return 30;
+  }
+}
+
+export function saveAutoCheckIntervalMinutes(minutes: number): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(AUTO_CHECK_INTERVAL_KEY, String(minutes));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export function loadAutoCheckUpdates(): boolean {
   if (typeof window === 'undefined' || !window.localStorage) return true;
@@ -23,6 +57,7 @@ export function saveAutoCheckUpdates(enabled: boolean): void {
 
 export interface UpdateState {
   autoCheckUpdates: boolean;
+  autoCheckIntervalMinutes: number;
   localAvailable: boolean;
   statusLoaded: boolean;
   canUpdate: boolean;
@@ -49,6 +84,7 @@ export interface UpdateState {
   dismissedCommit: string | null;
 
   setAutoCheckUpdates: (enabled: boolean) => void;
+  setAutoCheckIntervalMinutes: (minutes: number) => void;
   dismissBanner: () => void;
   fetchStatus: () => Promise<boolean>;
   checkForUpdates: () => Promise<void>;
@@ -59,6 +95,7 @@ export interface UpdateState {
 
 export const useUpdateStore = create<UpdateState>((set, get) => ({
   autoCheckUpdates: loadAutoCheckUpdates(),
+  autoCheckIntervalMinutes: loadAutoCheckIntervalMinutes(),
   localAvailable: false,
   statusLoaded: false,
   canUpdate: false,
@@ -87,6 +124,12 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   setAutoCheckUpdates: (enabled) => {
     saveAutoCheckUpdates(enabled);
     set({ autoCheckUpdates: enabled });
+  },
+
+  setAutoCheckIntervalMinutes: (minutes) => {
+    const safe = Math.max(1, Math.round(minutes));
+    saveAutoCheckIntervalMinutes(safe);
+    set({ autoCheckIntervalMinutes: safe });
   },
 
   dismissBanner: () => {

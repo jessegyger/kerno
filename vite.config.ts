@@ -19,7 +19,11 @@ function devBuildTimePlugin(): Plugin {
     configureServer(server) {
       const bump = () => {
         lastBuildMs = Date.now();
-        server.ws.send({ type: 'custom', event: 'kerno:build-time', data: lastBuildMs });
+        server.ws.send({
+          type: 'custom',
+          event: 'kerno:build-time',
+          data: { buildMs: lastBuildMs, kernelVersion: readKernelVersion() },
+        });
       };
       server.watcher.on('change', (file) => {
         if (file.includes('node_modules') && !file.includes('@classcad')) return;
@@ -35,7 +39,7 @@ function devBuildTimePlugin(): Plugin {
           res.statusCode = 200;
           res.setHeader('Content-Type', 'application/json');
           res.setHeader('Cache-Control', 'no-store');
-          res.end(JSON.stringify({ buildMs: lastBuildMs }));
+          res.end(JSON.stringify({ buildMs: lastBuildMs, kernelVersion: readKernelVersion() }));
           return;
         }
         if (url.includes('@classcad/smlibwasm') || url.includes('smlibwasm')) {

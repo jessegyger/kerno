@@ -2,7 +2,7 @@ import { useEffect, type CSSProperties } from 'react';
 import { CheckCircle2, Download, Power, RefreshCw, RotateCw } from 'lucide-react';
 import { KERNEL_VERSION } from './BuildStamp';
 import { cssVar } from './theme';
-import { useUpdateStore } from './updateStore';
+import { AUTO_CHECK_INTERVAL_OPTIONS, useUpdateStore } from './updateStore';
 
 function formatTimestamp(ms: number | null): string {
   if (!ms) return 'Never';
@@ -23,6 +23,8 @@ export function AboutSettingsPanel() {
   const dirty = useUpdateStore((s) => s.dirty);
   const autoCheckUpdates = useUpdateStore((s) => s.autoCheckUpdates);
   const setAutoCheckUpdates = useUpdateStore((s) => s.setAutoCheckUpdates);
+  const autoCheckIntervalMinutes = useUpdateStore((s) => s.autoCheckIntervalMinutes);
+  const setAutoCheckIntervalMinutes = useUpdateStore((s) => s.setAutoCheckIntervalMinutes);
 
   const checking = useUpdateStore((s) => s.checking);
   const applying = useUpdateStore((s) => s.applying);
@@ -127,25 +129,57 @@ export function AboutSettingsPanel() {
           </div>
         ) : (
           <>
-            <label
+            <div
               style={{
                 display: 'flex',
                 alignItems: 'center',
-                gap: 9,
+                flexWrap: 'wrap',
+                gap: 8,
                 fontSize: 12.5,
                 color: cssVar('text'),
-                cursor: 'pointer',
-                userSelect: 'none',
               }}
             >
-              <input
-                type="checkbox"
-                checked={autoCheckUpdates}
-                onChange={(e) => setAutoCheckUpdates(e.target.checked)}
-                style={{ width: 15, height: 15, accentColor: cssVar('accent'), cursor: 'pointer' }}
-              />
-              <span>Automatically check for updates in the background (every 30 minutes)</span>
-            </label>
+              <label
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 9,
+                  cursor: 'pointer',
+                  userSelect: 'none',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={autoCheckUpdates}
+                  onChange={(e) => setAutoCheckUpdates(e.target.checked)}
+                  style={{ width: 15, height: 15, accentColor: cssVar('accent'), cursor: 'pointer' }}
+                />
+                <span>Automatically check for updates every</span>
+              </label>
+              <select
+                aria-label="Automatic update check interval"
+                value={autoCheckIntervalMinutes}
+                disabled={!autoCheckUpdates}
+                onChange={(e) => setAutoCheckIntervalMinutes(Number(e.target.value))}
+                style={{
+                  height: 28,
+                  padding: '0 8px',
+                  borderRadius: 6,
+                  border: `1px solid ${cssVar('border-strong')}`,
+                  background: cssVar('input-bg'),
+                  color: cssVar('text'),
+                  fontSize: 12,
+                  cursor: autoCheckUpdates ? 'pointer' : 'not-allowed',
+                  opacity: autoCheckUpdates ? 1 : 0.55,
+                }}
+              >
+                {AUTO_CHECK_INTERVAL_OPTIONS.map((opt) => (
+                  <option key={opt.minutes} value={opt.minutes}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
 
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
               <button
@@ -251,10 +285,19 @@ export function AboutSettingsPanel() {
             <strong>Install Kerno</strong> and <strong>Uninstall Kerno</strong> scripts are included in the same
             folder.
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
             <button
               type="button"
-              disabled={stopping || stopped}
+              disabled={restarting || stopping || stopped}
+              onClick={() => void restartApp()}
+              style={secondaryBtnStyle}
+            >
+              <RotateCw size={13} />
+              <span>{restarting ? 'Restarting…' : 'Restart Local Server'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={stopping || stopped || restarting}
               onClick={() => void stopServer()}
               style={dangerBtnStyle}
             >

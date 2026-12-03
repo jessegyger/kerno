@@ -13,6 +13,7 @@ import {
   Check,
   ChevronLeft,
   Copy,
+  CornerDownLeft,
   Layers,
   Play,
   SkipForward,
@@ -148,11 +149,17 @@ function ToolbarButton({
 function StepRow({
   step,
   active,
+  canJump,
+  isCurrentTip,
+  onJump,
   copied,
   copy,
 }: {
   step: ImportStep;
   active: boolean;
+  canJump: boolean;
+  isCurrentTip: boolean;
+  onJump: () => void;
   copied: string | null;
   copy: (key: string, text: string) => void;
 }) {
@@ -210,6 +217,31 @@ function StepRow({
         ) : null}
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingTop: 1 }}>
+        {canJump && !isCurrentTip ? (
+          <button
+            type="button"
+            onClick={onJump}
+            title={`Jump timeline to ${step.label} (step ${step.index + 1})`}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 3,
+              height: 20,
+              padding: '0 6px',
+              borderRadius: 4,
+              border: `1px solid ${cssVar('border')}`,
+              background: cssVar('surface-raised'),
+              color: cssVar('text-muted'),
+              fontSize: 10,
+              fontWeight: 600,
+              cursor: 'pointer',
+              flex: 'none',
+            }}
+          >
+            <CornerDownLeft size={10} />
+            Jump
+          </button>
+        ) : null}
         {bad && step.message ? (
           <CopyButton
             id={`step-${step.index}`}
@@ -258,6 +290,7 @@ export function FusionImportWindow() {
   const startImport = useFusionImportStore((s) => s.startImport);
   const next = useFusionImportStore((s) => s.next);
   const prev = useFusionImportStore((s) => s.prev);
+  const jumpTo = useFusionImportStore((s) => s.jumpTo);
   const skip = useFusionImportStore((s) => s.skip);
   const runAuto = useFusionImportStore((s) => s.runAuto);
   const stopAuto = useFusionImportStore((s) => s.stopAuto);
@@ -417,7 +450,15 @@ export function FusionImportWindow() {
             >
               {steps.map((step, index) => (
                 <div key={`${step.stepId}-${index}`} data-step={index}>
-                  <StepRow step={step} active={index === cursor} copied={copied} copy={copy} />
+                  <StepRow
+                    step={step}
+                    active={index === cursor}
+                    canJump={started && !busy && !autoRunning}
+                    isCurrentTip={index === cursor - 1}
+                    onJump={() => void jumpTo(index)}
+                    copied={copied}
+                    copy={copy}
+                  />
                 </div>
               ))}
               {steps.length === 0 ? (

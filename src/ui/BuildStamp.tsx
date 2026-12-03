@@ -23,6 +23,7 @@ function formatRelative(ms: number): string {
 
 export const BuildStamp: React.FC = () => {
   const [buildMs, setBuildMs] = useState(INITIAL_BUILD_MS);
+  const [kernelVersion, setKernelVersion] = useState(KERNEL_VERSION);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -30,17 +31,30 @@ export const BuildStamp: React.FC = () => {
     let cancelled = false;
     void fetch('/__kerno_build_time', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { buildMs?: number } | null) => {
-        if (!cancelled && typeof data?.buildMs === 'number') {
+      .then((data: { buildMs?: number; kernelVersion?: string } | null) => {
+        if (cancelled) return;
+        if (typeof data?.buildMs === 'number') {
           setBuildMs(data.buildMs);
           setNow(Date.now());
+        }
+        if (typeof data?.kernelVersion === 'string' && data.kernelVersion.length > 0) {
+          setKernelVersion(data.kernelVersion);
         }
       })
       .catch(() => {});
 
-    const onBuildTime = (ts: unknown) => {
-      const next = typeof ts === 'number' ? ts : Date.now();
-      setBuildMs(next);
+    const onBuildTime = (payload: unknown) => {
+      if (typeof payload === 'number') {
+        setBuildMs(payload);
+      } else if (payload && typeof payload === 'object') {
+        const obj = payload as { buildMs?: number; kernelVersion?: string };
+        setBuildMs(typeof obj.buildMs === 'number' ? obj.buildMs : Date.now());
+        if (typeof obj.kernelVersion === 'string' && obj.kernelVersion.length > 0) {
+          setKernelVersion(obj.kernelVersion);
+        }
+      } else {
+        setBuildMs(Date.now());
+      }
       setNow(Date.now());
     };
     import.meta.hot.on('kerno:build-time', onBuildTime);
@@ -73,7 +87,7 @@ export const BuildStamp: React.FC = () => {
         fontFamily: 'system-ui, -apple-system, sans-serif',
       }}
     >
-      {KERNEL_VERSION} · {formatRelative(now - buildMs)}
+      {kernelVersion} · {formatRelative(now - buildMs)}
     </div>
   );
 };
