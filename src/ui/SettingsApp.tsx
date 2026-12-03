@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { ArrowLeftRight, Cable, Cloud, Keyboard, LayoutGrid, Palette, RotateCcw, Search, Settings2, Sparkles, Wifi, X } from 'lucide-react';
+import { ArrowLeftRight, Cable, Cloud, Info, Keyboard, LayoutGrid, Palette, RotateCcw, Search, Settings2, Sparkles, Wifi, X } from 'lucide-react';
 import { CLOUD_SYNC_BUILD_ENABLED, formatBytes } from '../cloud/plans';
 import { useCloudStore } from '../cloud/cloudStore';
 import { ExportDialog, ImportDialog } from './FileDialogs';
@@ -16,6 +16,7 @@ import {
 } from './theme';
 import { useThemeStore } from './themeStore';
 import { AiSettingsPanel } from './ai/AiSettingsPanel';
+import { AboutSettingsPanel } from './AboutSettingsPanel';
 import { FusionBridgeSetupSection } from './FusionBridgeSetupPage';
 import { NetworkSettingsPanel } from './NetworkSettingsPanel';
 import { ToolbarsSettingsPanel } from './ToolbarsSettingsPanel';
@@ -83,6 +84,12 @@ const SECTIONS: { id: SettingsSection; label: string; icon: ReactNode; blurb: st
     label: 'Fusion bridge',
     icon: <Cable size={15} />,
     blurb: 'Paste the Fusion add-in and run it',
+  },
+  {
+    id: 'about',
+    label: 'About & Updates',
+    icon: <Info size={15} />,
+    blurb: 'Version info, automatic updates, and local server control',
   },
 ];
 
@@ -303,6 +310,7 @@ export function SettingsSectionPane({
         {section === 'network' && <NetworkSettingsPanel />}
         {section === 'ai' && <AiSettingsPanel />}
         {section === 'fusion-bridge' && <FusionBridgeSetupSection />}
+        {section === 'about' && <AboutSettingsPanel />}
       </div>
     </div>
   );

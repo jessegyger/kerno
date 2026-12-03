@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureLocalHttpsCert, lanNetworkPlugin, readNetworkConfig } from './viteNetworkPlugin';
+import { localUpdatePlugin } from './viteUpdatePlugin';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const netCfg = readNetworkConfig(__dirname);
@@ -32,6 +33,7 @@ export default defineConfig({
   },
   plugins: [
     lanNetworkPlugin(__dirname),
+    localUpdatePlugin(__dirname),
     react(),
     wasm(),
   ],
@@ -76,7 +78,7 @@ export default defineConfig({
        * OneDrive locks the temp folder an editor or tool uses to write a file atomically.
        * Watching inside it throws EBUSY and takes the whole dev server down.
        */
-      ignored: ['**/*.tmpdir/**', '**/*.tmp', '**/.~lock.*', '**/.kerno-network.json', '**/.kerno-lan-cert.json'],
+      ignored: ['**/*.tmpdir/**', '**/*.tmp', '**/.~lock.*', '**/.kerno-network.json', '**/.kerno-lan-cert.json', '**/.kerno.pid'],
     },
   },
 });
