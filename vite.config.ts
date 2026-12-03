@@ -25,11 +25,29 @@ function devBuildTimePlugin(): Plugin {
           data: { buildMs: lastBuildMs, kernelVersion: readKernelVersion() },
         });
       };
+      let restartTimer: ReturnType<typeof setTimeout> | null = null;
+      const scheduleKernelRestart = () => {
+        if (restartTimer) clearTimeout(restartTimer);
+        restartTimer = setTimeout(() => {
+          restartTimer = null;
+          // Vite caches transformed node_modules/@classcad/smlibwasm files in RAM even when
+          // replaced on disk; a clean server restart flushes the module graph and updates defines.
+          void server.restart();
+        }, 250);
+      };
       server.watcher.on('change', (file) => {
+        if (file.endsWith('package.json') || file.includes(`${path.sep}vendor${path.sep}`)) {
+          scheduleKernelRestart();
+          return;
+        }
         if (file.includes('node_modules') && !file.includes('@classcad')) return;
         bump();
       });
       server.watcher.on('add', (file) => {
+        if (file.includes(`${path.sep}vendor${path.sep}`)) {
+          scheduleKernelRestart();
+          return;
+        }
         if (file.includes('node_modules') && !file.includes('@classcad')) return;
         bump();
       });

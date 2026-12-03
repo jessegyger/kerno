@@ -123,7 +123,7 @@ describe('feature edit and the two hovers', () => {
     const fillets = tip.features.filter((item) => item.type === 'solid.fillet');
     expect(fillets).toHaveLength(1);
     expect(fillets[0].id).toBe('feat_f');
-    expect(fillets[0].params.radius).toEqual({ expr: '9mm', unit: 'length' });
+    expect(fillets[0].params.radius).toEqual({ expr: '9', unit: 'length' });
     expect(tip.features.map((item) => item.id)).toEqual(['sk_base', 'feat_f', 'sk_later']);
   });
 

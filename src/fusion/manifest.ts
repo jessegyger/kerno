@@ -658,6 +658,195 @@ export function readExportManifest(raw: unknown): FusionManifest {
     if (Object.keys(bodyHints).length > 0) {
       manifest.bodyHints = bodyHints;
     }
+
+    // Clean up Fusion's auto-projected face-boundary reference curves (`isReference: true`):
+    // 1. Mark any `isReference` curve not used by any extrude profile as construction so
+    //    sketches don't clutter the viewport with the entire host body outline.
+    // 2. When a sketch's non-reference curves alone form a clean closed polygon whose area
+    //    matches the sum of an extrude's split sub-profiles (e.g. Sketch24's rectangle split
+    //    by a projected face edge), collapse those split profiles into the clean user loop and
+    //    demote the projected reference curves to construction.
+    const dumpSketches = Array.isArray(raw.sketches) ? raw.sketches : [];
+    const dumpSketchByName = new Map<string, Record<string, unknown>>();
+    for (const sk of dumpSketches) {
+      if (isObject(sk) && typeof sk.name === 'string') {
+        dumpSketchByName.set(sk.name, sk);
+      }
+    }
+    const usedCurveIndicesBySketch = new Map<string, Set<number>>();
+    for (const step of manifest.steps) {
+      if (step.kind === 'feature' && step.type === 'extrude' && 'sketchStepId' in step) {
+        let set = usedCurveIndicesBySketch.get(step.sketchStepId);
+        if (!set) {
+          set = new Set<number>();
+          usedCurveIndicesBySketch.set(step.sketchStepId, set);
+        }
+        for (const p of step.profiles) {
+          for (const ci of p.curves) set.add(ci);
+        }
+      }
+    }
+    for (const step of manifest.steps) {
+      if (step.kind !== 'sketch') continue;
+      const dsk = dumpSketchByName.get(step.name);
+      const dcurves = dsk && Array.isArray(dsk.curves) ? dsk.curves : null;
+      if (!dcurves || dcurves.length !== step.curves.length) continue;
+
+      const refIndices = new Set<number>();
+      // Note: dump.sketches[].curves and replayManifest.steps[].curves can be in different orders
+      // (replayManifest emits lines before arcs). Match `isReference: true` curves by geometry.
+      const ptKey = (p: unknown): string | null => {
+        if (!Array.isArray(p) || p.length < 2) return null;
+        return `${Math.round(Number(p[0]) * 10)},${Math.round(Number(p[1]) * 10)}`;
+      };
+      const curveGeomKey = (kind: string, start: unknown, end: unknown): string | null => {
+        const a = ptKey(start);
+        const b = ptKey(end);
+        if (!a || !b) return null;
+        return a <= b ? `${kind}:${a}|${b}` : `${kind}:${b}|${a}`;
+      };
+      const refGeomCounts = new Map<string, number>();
+      for (const dc of dcurves) {
+        if (!isObject(dc) || dc.isReference !== true) continue;
+        const k = curveGeomKey(String(dc.kind ?? ''), dc.start, dc.end);
+        if (k) refGeomCounts.set(k, (refGeomCounts.get(k) ?? 0) + 1);
+      }
+      for (let i = 0; i < step.curves.length; i++) {
+        const sc = step.curves[i];
+        if (sc.kind !== 'line' && sc.kind !== 'arc') continue;
+        const k = curveGeomKey(sc.kind, sc.start, sc.end);
+        if (k && (refGeomCounts.get(k) ?? 0) > 0) {
+          refIndices.add(i);
+          refGeomCounts.set(k, (refGeomCounts.get(k) ?? 1) - 1);
+        }
+      }
+      if (refIndices.size === 0) continue;
+
+      // Check if non-reference, non-construction lines form a single closed polygon loop
+      // that matches the total area of a multi-profile extrude on this sketch.
+      const nonRefLines: Array<{ idx: number; start: [number, number]; end: [number, number] }> = [];
+      let hasNonRefNonLine = false;
+      for (let i = 0; i < step.curves.length; i++) {
+        if (refIndices.has(i)) continue;
+        const c = step.curves[i];
+        if (c.construction) continue;
+        if (c.kind === 'line') {
+          nonRefLines.push({ idx: i, start: c.start, end: c.end });
+        } else {
+          hasNonRefNonLine = true;
+        }
+      }
+      let cleanLoopIndices: number[] | null = null;
+      let cleanLoopArea = 0;
+      if (!hasNonRefNonLine && nonRefLines.length >= 3) {
+        // Iteratively prune open-ended dangling segments (like an unmarked centerline) to find the closed cycle.
+        const keyOf = (pt: [number, number]) => `${Math.round(pt[0] * 100)},${Math.round(pt[1] * 100)}`;
+        let active = nonRefLines.slice();
+        let changed = true;
+        while (changed && active.length >= 3) {
+          changed = false;
+          const deg = new Map<string, number>();
+          for (const seg of active) {
+            const ks = keyOf(seg.start);
+            const ke = keyOf(seg.end);
+            deg.set(ks, (deg.get(ks) ?? 0) + 1);
+            deg.set(ke, (deg.get(ke) ?? 0) + 1);
+          }
+          const next = active.filter((seg) => (deg.get(keyOf(seg.start)) ?? 0) >= 2 && (deg.get(keyOf(seg.end)) ?? 0) >= 2);
+          if (next.length !== active.length) {
+            active = next;
+            changed = true;
+          }
+        }
+        if (active.length >= 3) {
+          // Walk the closed polygon to compute its area.
+          const remaining = new Set(active);
+          const first = active[0];
+          remaining.delete(first);
+          const pts: [number, number][] = [first.start, first.end];
+          let cur = first.end;
+          let closed = false;
+          while (remaining.size > 0) {
+            const curKey = keyOf(cur);
+            let foundSeg: (typeof active)[number] | null = null;
+            let nextPt: [number, number] | null = null;
+            for (const seg of remaining) {
+              if (keyOf(seg.start) === curKey) {
+                foundSeg = seg;
+                nextPt = seg.end;
+                break;
+              }
+              if (keyOf(seg.end) === curKey) {
+                foundSeg = seg;
+                nextPt = seg.start;
+                break;
+              }
+            }
+            if (!foundSeg || !nextPt) break;
+            remaining.delete(foundSeg);
+            if (keyOf(nextPt) === keyOf(first.start)) {
+              closed = remaining.size === 0;
+              break;
+            }
+            pts.push(nextPt);
+            cur = nextPt;
+          }
+          if (closed && pts.length >= 3) {
+            let area2 = 0;
+            for (let i = 0; i < pts.length; i++) {
+              const a = pts[i];
+              const b = pts[(i + 1) % pts.length];
+              area2 += a[0] * b[1] - b[0] * a[1];
+            }
+            cleanLoopArea = Math.abs(area2) * 0.5;
+            cleanLoopIndices = active.map((s) => s.idx);
+          }
+        }
+      }
+
+      let collapsedAllRefs = false;
+      if (cleanLoopIndices && cleanLoopArea > 1e-3) {
+        const extrudesOnSketch = manifest.steps.filter(
+          (s): s is FusionExtrudeStep =>
+            s.kind === 'feature' && s.type === 'extrude' && 'sketchStepId' in s && s.sketchStepId === step.id,
+        );
+        if (extrudesOnSketch.length === 1 && extrudesOnSketch[0].profiles.length >= 2) {
+          const ex = extrudesOnSketch[0];
+          const sumArea = ex.profiles.reduce((acc, p) => acc + (p.area ?? 0), 0);
+          if (sumArea > 0 && Math.abs(cleanLoopArea - sumArea) / sumArea <= 0.03) {
+            ex.profiles = [{ curves: cleanLoopIndices, area: cleanLoopArea }];
+            collapsedAllRefs = true;
+          }
+        }
+      }
+
+      const usedByExtrude = usedCurveIndicesBySketch.get(step.id) ?? new Set<number>();
+      const dropIndices = new Set<number>();
+      for (const idx of refIndices) {
+        if (collapsedAllRefs || !usedByExtrude.has(idx)) {
+          dropIndices.add(idx);
+        }
+      }
+      if (dropIndices.size > 0) {
+        const indexMap = new Map<number, number>();
+        const keptCurves: FusionCurve[] = [];
+        for (let i = 0; i < step.curves.length; i++) {
+          if (dropIndices.has(i)) continue;
+          indexMap.set(i, keptCurves.length);
+          keptCurves.push(step.curves[i]);
+        }
+        step.curves = keptCurves;
+        for (const s of manifest.steps) {
+          if (s.kind === 'feature' && s.type === 'extrude' && 'sketchStepId' in s && s.sketchStepId === step.id) {
+            for (const p of s.profiles) {
+              p.curves = p.curves
+                .map((ci) => indexMap.get(ci))
+                .filter((ci): ci is number => ci !== undefined);
+            }
+          }
+        }
+      }
+    }
     return manifest;
   }
   return readManifest(raw);

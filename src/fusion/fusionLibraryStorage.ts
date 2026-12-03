@@ -513,6 +513,7 @@ async function scanDirectoryHandleDesigns(
         totalBytes: Object.values(fileRecords).reduce((a, f) => a + f.size, 0),
         hasStep: Boolean(fileRecords['model.step']),
         hasManifest: Boolean(fileRecords['manifest.json']),
+        hasDump: Boolean(fileRecords['dump.json']),
         hasThumb: Boolean(fileRecords['thumb.png']),
         lastError: meta?.lastError ?? prev?.lastError ?? null,
         warnings: meta?.warnings ?? prev?.warnings ?? [],

@@ -605,12 +605,25 @@ export class CadCameraController {
       ortho.zoom = nextZoom;
       ortho.updateProjectionMatrix();
     } else {
+      const persp = this.camera as THREE.PerspectiveCamera;
       this.zoomDollyOffset.subVectors(this.camera.position, this.target);
       let dist = this.zoomDollyOffset.length() * scale;
       dist = Math.max(0.005, Math.min(50000, dist));
       this.zoomDollyOffset.setLength(dist);
       this.camera.position.copy(this.target).add(this.zoomDollyOffset);
       this.camera.lookAt(this.target);
+      // Keep the perspective near/far ratio tight across macro-to-wide zoom levels so
+      // thin walls and chamfered rims never z-fight when zoomed out.
+      const nextNear = Math.max(0.01, Math.min(dist * 0.005, 50));
+      const nextFar = Math.max(dist * 20, 10000);
+      if (
+        Math.abs(persp.near - nextNear) > persp.near * 0.1 ||
+        Math.abs(persp.far - nextFar) > persp.far * 0.1
+      ) {
+        persp.near = nextNear;
+        persp.far = nextFar;
+        persp.updateProjectionMatrix();
+      }
     }
     this.camera.updateMatrixWorld(true);
 

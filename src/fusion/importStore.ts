@@ -12,6 +12,12 @@ const PREFIX = 'gcad.fusion.import.';
 /** Newest first. Each record is a manifest; a big design is about half a megabyte. */
 const KEEP = 3;
 
+export interface SavedStepNote {
+  index: number;
+  status: 'warning' | 'unsupported' | 'skipped' | 'error';
+  message?: string;
+}
+
 export interface SavedImport {
   version: 1;
   gcadDesignId: string;
@@ -20,6 +26,8 @@ export interface SavedImport {
   savedAt: string;
   /** Steps left out by hand, so a reload does not offer them again. */
   skips: number[];
+  /** Preserved warnings, unsupported reasons, and skip messages across reloads. */
+  notes?: SavedStepNote[];
   manifest: FusionManifest;
 }
 
@@ -87,10 +95,14 @@ export function loadImport(gcadDesignId: string | null): SavedImport | null {
   }
 }
 
-export function rememberSkips(gcadDesignId: string | null, skips: number[]): void {
+export function rememberSkips(
+  gcadDesignId: string | null,
+  skips: number[],
+  notes?: SavedStepNote[],
+): void {
   const saved = loadImport(gcadDesignId);
   if (!saved || !gcadDesignId) return;
-  saveImport({ ...saved, skips });
+  saveImport({ ...saved, skips, ...(notes !== undefined ? { notes } : {}) });
 }
 
 export function forgetImport(gcadDesignId: string | null): void {

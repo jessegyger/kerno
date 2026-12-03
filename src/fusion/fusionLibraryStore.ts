@@ -2314,17 +2314,13 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
           }
         }
         let bytes: Uint8Array;
-        if (entry?.hasDump) {
-          try {
-            bytes = await get().loadFileBytes(key, 'dump.json');
-          } catch {
-            bytes = await get().loadFileBytes(key, 'manifest.json');
-          }
-        } else {
+        try {
+          bytes = await get().loadFileBytes(key, 'dump.json');
+        } catch {
           bytes = await get().loadFileBytes(key, 'manifest.json');
         }
         const text = new TextDecoder().decode(bytes);
-        useFusionImportStore.getState().loadManifestText(text);
+        useFusionImportStore.getState().loadManifestText(text, key);
         const importError = useFusionImportStore.getState().error;
         if (importError) {
           throw new Error(importError);

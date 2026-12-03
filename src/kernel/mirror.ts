@@ -265,8 +265,30 @@ export function mirrorBodiesParts(
           break;
         }
       } catch {
-        // Continue checking other candidates if this pair failed to fuse.
+        // Fall through to mirror-plane micro-overlap fuse below.
       }
+      // Coplanar tangent features (e.g. fillets meeting the mirror plane) can make an exact-touch
+      // fuse fail; a 5-micron overlap normal to the mirror plane lets SMLib merge the two halves cleanly.
+      const pn = mirrorPlane.normal;
+      const nLen = Math.hypot(pn.x, pn.y, pn.z) || 1;
+      const nx = pn.x / nLen;
+      const ny = pn.y / nLen;
+      const nz = pn.z / nLen;
+      for (const eps of [0.005, -0.005, 0.02, -0.02]) {
+        try {
+          const shifted = mirrored.moved(new smlib.Location([nx * eps, ny * eps, nz * eps]));
+          const fused = candidate.part.fuse(shifted);
+          if ([...fused.solids()].length === 1 && fused.isValid() && fused.volume > 1e-6) {
+            working[cIdx] = { id: candidate.id, part: fused };
+            if (!touched.includes(candidate.id)) touched.push(candidate.id);
+            connected = true;
+            break;
+          }
+        } catch {
+          // Try next direction/distance.
+        }
+      }
+      if (connected) break;
     }
 
     if (!connected) {

@@ -244,9 +244,24 @@ function regionArea(loop: SketchLoop): number {
   return Math.abs(area);
 }
 
-function loopForProfile(loops: SketchLoop[], sketchId: string, want: string[], area?: number): SketchLoop | null {
+function loopForProfile(
+  loops: SketchLoop[],
+  sketchId: string,
+  want: string[],
+  area?: number,
+  usedLoops?: Set<SketchLoop>,
+): SketchLoop | null {
   const wanted = [...uniqueIds(want)].sort(byIndexOrder).join(',');
   const wantSet = new Set(want);
+  const overlapScore = (loop: SketchLoop): number => {
+    let hits = 0;
+    for (const id of uniqueIds(loopIdSet(loop))) {
+      if (wantSet.has(id)) hits += 1;
+    }
+    return hits;
+  };
+  const isUnused = (loop: SketchLoop): boolean => !usedLoops || !usedLoops.has(loop);
+
   // gcad builds one arrangement from every sketch on the same plane, so a region made
   // of this sketch's curves can be attributed to a different sketch. Accept a region
   // that names this sketch, or one whose curves are all the profile's (or contain all
@@ -263,19 +278,31 @@ function loopForProfile(loops: SketchLoop[], sketchId: string, want: string[], a
   // Exact: every curve the profile named is in this region, counting its holes. A curve
   // that Fusion kept whole but gcad split shows up more than once in the walk, so this
   // compares the curves themselves, not how many pieces each became.
-  const exact = candidates.find(
-    (loop) => [...uniqueIds(loopIdSet(loop))].sort(byIndexOrder).join(',') === wanted,
-  );
+  const exact =
+    candidates.find(
+      (loop) => isUnused(loop) && [...uniqueIds(loopIdSet(loop))].sort(byIndexOrder).join(',') === wanted,
+    ) ??
+    candidates.find(
+      (loop) => [...uniqueIds(loopIdSet(loop))].sort(byIndexOrder).join(',') === wanted,
+    );
   if (exact) return exact;
 
   // Curve lists cannot describe a region when two of the sketch's curves lie on top of
   // each other: Fusion's profile uses one and gcad's region uses the other. The area
-  // can, and it does not care how the boundary was chopped up.
+  // can, and it does not care how the boundary was chopped up. When multiple regions
+  // share the same area (e.g. twin symmetric slots), prefer unused regions and higher
+  // curve-ID overlap with the profile's requested curves.
   if (typeof area === 'number' && area > 0) {
     const scored = candidates
-      .map((loop) => ({ loop, delta: Math.abs(regionArea(loop) - area) / area }))
-      .sort((a, b) => a.delta - b.delta);
-    if (scored[0] && scored[0].delta <= 0.02) return scored[0].loop;
+      .map((loop) => ({
+        loop,
+        unused: isUnused(loop) ? 1 : 0,
+        overlap: overlapScore(loop),
+        delta: Math.abs(regionArea(loop) - area) / area,
+      }))
+      .filter((entry) => entry.delta <= 0.02)
+      .sort((a, b) => b.unused - a.unused || b.overlap - a.overlap || a.delta - b.delta);
+    if (scored[0]) return scored[0].loop;
   }
 
   // A profile with a hole names two boundaries: the outer region and the loop that is
@@ -319,21 +346,40 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
     throw new Error(`${step.name}: the sketch it extrudes ("${step.sketchName}") is not in the timeline.`);
   }
   const sketchId = sketchGcadId(sketchIndex);
+  const usedLoops = new Set<SketchLoop>();
   const profiles = step.profiles.map((profile, at) => {
     const want = profile.curves.map((curve) => curveGcadId(sketchIndex, curve));
+    const wantSet = new Set(want);
     const isolated = ctx.loopsForSketch ? ctx.loopsForSketch(sketchId) : [];
     const wanted = [...uniqueIds(want)].sort(byIndexOrder).join(',');
-    const ownExact = isolated.find(
-      (item) => [...uniqueIds(loopIdSet(item))].sort(byIndexOrder).join(',') === wanted,
-    );
+    const overlapCount = (item: SketchLoop): number => {
+      let hits = 0;
+      for (const id of uniqueIds(loopIdSet(item))) {
+        if (wantSet.has(id)) hits += 1;
+      }
+      return hits;
+    };
+    const ownExact =
+      isolated.find(
+        (item) => !usedLoops.has(item) && [...uniqueIds(loopIdSet(item))].sort(byIndexOrder).join(',') === wanted,
+      ) ??
+      isolated.find(
+        (item) => [...uniqueIds(loopIdSet(item))].sort(byIndexOrder).join(',') === wanted,
+      );
     const ownByArea =
       !ownExact && typeof profile.area === 'number' && profile.area > 0
         ? isolated
-            .map((item) => ({ item, delta: Math.abs(regionArea(item) - profile.area!) / profile.area! }))
-            .sort((a, b) => a.delta - b.delta)
-            .find((entry) => entry.delta <= 0.02)?.item
+            .map((item) => ({
+              item,
+              unused: usedLoops.has(item) ? 0 : 1,
+              overlap: overlapCount(item),
+              delta: Math.abs(regionArea(item) - profile.area!) / profile.area!,
+            }))
+            .filter((entry) => entry.delta <= 0.02)
+            .sort((a, b) => b.unused - a.unused || b.overlap - a.overlap || a.delta - b.delta)[0]?.item
         : undefined;
-    const loop = ownExact ?? ownByArea ?? loopForProfile(ctx.loops, sketchId, want, profile.area);
+    const loop = ownExact ?? ownByArea ?? loopForProfile(ctx.loops, sketchId, want, profile.area, usedLoops);
+    if (loop) usedLoops.add(loop);
     if (!loop) {
       const regions = ctx.loops.filter((item) => item.sketchId === sketchId);
       const shapes = regions
@@ -373,11 +419,18 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
   const distance =
     step.span === 'symmetric' ? `(${step.distance}) / 2` : step.distance;
 
-  // A join or cut belongs to the body Fusion put it in, not to whichever body gcad
-  // happened to make last.
+  // A join or cut belongs to the body (or bodies) Fusion put it in, not to whichever body
+  // gcad happened to make last. Multi-body cuts pass all target body IDs so every target is cut.
   let body: string | undefined;
+  let bodies: string[] | undefined;
   if (step.operation !== 'new' && step.targets && step.targets.length > 0) {
-    body = bodyForTarget(ctx.solids, step.targets[0], step.name, 'oldest');
+    const resolved = Array.from(
+      new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name, 'oldest'))),
+    );
+    body = resolved[0];
+    if (step.operation === 'cut' && resolved.length > 1) {
+      bodies = resolved;
+    }
   }
 
   return {
@@ -389,7 +442,7 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
       ...(step.span === 'two' && step.distance2 ? { distance2: step.distance2 } : {}),
       span: step.span,
       operation: step.operation,
-      ...(body ? { body, onlyBody: true } : {}),
+      ...(bodies ? { body, bodies } : body ? { body, onlyBody: true } : {}),
       id: featureGcadId(plan.index),
       name: step.name,
     },

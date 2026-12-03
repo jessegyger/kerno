@@ -67,6 +67,8 @@ const ExtrudeSchema = z
     span: z.enum(['one', 'symmetric', 'two']),
     operation: z.enum(['join', 'cut', 'new']),
     body: z.string().optional(),
+    /** Cut only these named bodies when multiple targets are explicitly specified (e.g. Fusion Objects to Cut). */
+    bodies: z.array(z.string()).optional(),
     /** Cut only this body. Fusion imports cut the body they name, nothing else. */
     onlyBody: z.boolean().optional(),
     id: z.string().optional(),
@@ -416,6 +418,7 @@ globalCommandRegistry.register({
         span,
         operation,
         body,
+        ...(params.bodies && params.bodies.length > 0 ? { bodies: params.bodies } : {}),
         ...(params.onlyBody ? { onlyBody: true } : {}),
       },
       refs,

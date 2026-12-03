@@ -66,31 +66,16 @@ export function AboutSettingsPanel() {
             flexWrap: 'wrap',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 16, minWidth: 0 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
             <img
-              src="/favicon.svg"
-              alt="Kerno K logo"
-              width={76}
-              height={76}
-              style={{
-                display: 'block',
-                width: 76,
-                height: 76,
-                flexShrink: 0,
-                borderRadius: 14,
-              }}
+              src="/brand/kerno-wordmark.svg?v=1"
+              alt="Kerno"
+              width={172}
+              height={54}
+              style={{ display: 'block', maxWidth: '100%', height: 'auto' }}
             />
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
-              <img
-                src="/brand/kerno-wordmark.svg?v=1"
-                alt="Kerno"
-                width={172}
-                height={54}
-                style={{ display: 'block', maxWidth: '100%', height: 'auto' }}
-              />
-              <div style={{ fontSize: 12, color: cssVar('text-muted') }}>
-                Version {version} · {KERNEL_VERSION}
-              </div>
+            <div style={{ fontSize: 12, color: cssVar('text-muted') }}>
+              Version {version} · {KERNEL_VERSION}
             </div>
           </div>
           {localAvailable && currentCommit ? (

@@ -9,12 +9,18 @@
 import { useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import {
+  AlertTriangle,
   Boxes,
   Check,
+  CheckCircle2,
+  ChevronDown,
   ChevronLeft,
+  ChevronRight,
   Copy,
   CornerDownLeft,
   Layers,
+  Maximize2,
+  Minus,
   Play,
   SkipForward,
   Square,
@@ -164,6 +170,7 @@ function StepRow({
   copy: (key: string, text: string) => void;
 }) {
   const bad = step.status === 'error' || step.status === 'warning' || step.status === 'unsupported';
+  const copyable = bad || step.status === 'skipped';
   return (
     <div
       style={{
@@ -242,7 +249,7 @@ function StepRow({
             Jump
           </button>
         ) : null}
-        {bad && step.message ? (
+        {copyable && step.message ? (
           <CopyButton
             id={`step-${step.index}`}
             text={stepReport(useFusionImportStore.getState(), step.index)}
@@ -278,6 +285,7 @@ export function FusionImportWindow() {
   const docId = useDocumentStore((s) => s.document.id);
 
   const open = useFusionImportStore((s) => s.open);
+  const minimized = useFusionImportStore((s) => s.minimized);
   const manifest = useFusionImportStore((s) => s.manifest);
   const steps = useFusionImportStore((s) => s.steps);
   const cursor = useFusionImportStore((s) => s.cursor);
@@ -286,7 +294,10 @@ export function FusionImportWindow() {
   const error = useFusionImportStore((s) => s.error);
   const log = useFusionImportStore((s) => s.log);
 
+  const openWindow = useFusionImportStore((s) => s.openWindow);
   const closeWindow = useFusionImportStore((s) => s.closeWindow);
+  const minimizeWindow = useFusionImportStore((s) => s.minimizeWindow);
+  const restoreWindow = useFusionImportStore((s) => s.restoreWindow);
   const startImport = useFusionImportStore((s) => s.startImport);
   const next = useFusionImportStore((s) => s.next);
   const prev = useFusionImportStore((s) => s.prev);
@@ -299,6 +310,7 @@ export function FusionImportWindow() {
   const syncWithDesign = useFusionImportStore((s) => s.syncWithDesign);
 
   const [copied, copy] = useCopy();
+  const [issuesOpen, setIssuesOpen] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
 
   // Keep Sketch Walker bound to the active design: restore on return/refresh,
@@ -317,15 +329,78 @@ export function FusionImportWindow() {
     row?.scrollIntoView({ block: 'nearest' });
   }, [cursor, open]);
 
-  if (!open) return null;
+  const currentStep = steps[cursor];
+  const finished = Boolean(manifest && started && steps.length > 0 && cursor >= steps.length);
+  const appliedCount = steps.filter((s) => s.status === 'applied' || s.status === 'warning').length;
+  const retry = currentStep?.status === 'error';
+  const issueSteps = steps.filter(
+    (s) => s.status === 'error' || s.status === 'warning' || s.status === 'unsupported' || s.status === 'skipped',
+  );
+  const title = manifest ? `Sketch Walker · ${manifest.source.designName}` : 'Sketch Walker';
+
+  // When minimized (or closed while this design still has an active walk), show a compact 1-line
+  // pill so you can always see status and reopen Sketch Walker in one click without restarting.
+  if (!open || minimized) {
+    if (!manifest) return null;
+    return (
+      <div
+        style={{
+          position: 'fixed',
+          left: 12,
+          bottom: 44,
+          zIndex: 80,
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 8,
+          padding: '5px 10px',
+          borderRadius: 8,
+          background: cssVar('chrome'),
+          border: `1px solid ${finished ? 'rgba(34, 197, 94, 0.5)' : cssVar('border-strong')}`,
+          boxShadow: cssVar('shadow'),
+          fontSize: 11.5,
+          color: cssVar('text'),
+          fontFamily: 'system-ui, -apple-system, sans-serif',
+        }}
+      >
+        <Layers size={13} style={{ color: finished ? '#22c55e' : cssVar('palette-analysis'), flex: 'none' }} />
+        <span style={{ fontWeight: 600 }}>{manifest.source.designName}</span>
+        <span style={{ color: cssVar('text-muted'), fontVariantNumeric: 'tabular-nums' }}>
+          {finished
+            ? `Finished · ${appliedCount}/${steps.length}`
+            : currentStep
+              ? `Step ${cursor + 1}/${steps.length} · ${currentStep.label}`
+              : `${cursor}/${steps.length}`}
+        </span>
+        {finished ? <CheckCircle2 size={13} style={{ color: '#22c55e', flex: 'none' }} /> : null}
+        <button
+          type="button"
+          onClick={() => (open ? restoreWindow() : openWindow())}
+          title="Expand Sketch Walker"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            height: 22,
+            padding: '0 7px',
+            borderRadius: 5,
+            border: `1px solid ${cssVar('border')}`,
+            background: cssVar('surface-raised'),
+            color: cssVar('text'),
+            fontSize: 11,
+            fontWeight: 600,
+            cursor: 'pointer',
+          }}
+        >
+          <Maximize2 size={11} />
+          Open
+        </button>
+      </div>
+    );
+  }
 
   const openLibrary = () => {
     void useFusionLibraryStore.getState().openPage();
   };
-
-  const currentStep = steps[cursor];
-  const retry = currentStep?.status === 'error';
-  const title = manifest ? `Sketch Walker · ${manifest.source.designName}` : 'Sketch Walker';
 
   return (
     <ToolHudShell
@@ -432,7 +507,77 @@ export function FusionImportWindow() {
               <ToolbarButton onClick={openLibrary} title="Open My Fusion Library to pick another design">
                 <Boxes size={11} /> Library
               </ToolbarButton>
+              <ToolbarButton onClick={minimizeWindow} title="Minimize Sketch Walker to a 1-line bar">
+                <Minus size={11} />
+              </ToolbarButton>
             </div>
+
+            {/* Collapsible Warnings / Skipped / Errors summary so issues stay easy to inspect & copy */}
+            {issueSteps.length > 0 ? (
+              <div
+                style={{
+                  border: `1px solid ${cssVar('border')}`,
+                  borderRadius: 7,
+                  background: cssVar('section-bg'),
+                  flex: 'none',
+                  overflow: 'hidden',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setIssuesOpen((v) => !v)}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    width: '100%',
+                    padding: '4px 8px',
+                    border: 'none',
+                    background: 'transparent',
+                    color: cssVar('palette-construction'),
+                    fontSize: 11,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  {issuesOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                  <AlertTriangle size={11} />
+                  <span>
+                    Warnings / Skipped ({issueSteps.length})
+                  </span>
+                  <span style={{ flex: 1 }} />
+                  <span style={{ fontSize: 10, color: cssVar('text-muted'), fontWeight: 500 }}>
+                    {issuesOpen ? 'Hide' : 'Expand to inspect & copy'}
+                  </span>
+                </button>
+                {issuesOpen ? (
+                  <div
+                    className="gcad-tool-hud-scroll"
+                    style={{
+                      maxHeight: 150,
+                      overflowY: 'auto',
+                      borderTop: `1px solid ${cssVar('border')}`,
+                      background: cssVar('input-bg'),
+                      padding: 4,
+                    }}
+                  >
+                    {issueSteps.map((step) => (
+                      <StepRow
+                        key={`issue-${step.stepId}-${step.index}`}
+                        step={step}
+                        active={step.index === cursor}
+                        canJump={started && !busy && !autoRunning}
+                        isCurrentTip={step.index === cursor - 1}
+                        onJump={() => void jumpTo(step.index)}
+                        copied={copied}
+                        copy={copy}
+                      />
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
 
             {/* Steps */}
             <div
@@ -535,7 +680,29 @@ export function FusionImportWindow() {
           </div>
         ) : null}
 
-        {log.length > 0 ? (
+        {finished ? (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '4px 8px',
+              borderRadius: 6,
+              background: 'rgba(34, 197, 94, 0.12)',
+              border: '1px solid rgba(34, 197, 94, 0.45)',
+              color: '#22c55e',
+              fontSize: 11,
+              fontWeight: 600,
+              flex: 'none',
+            }}
+          >
+            <CheckCircle2 size={13} style={{ flex: 'none' }} />
+            <span>
+              Finished · {appliedCount} / {steps.length} steps built
+              {issueSteps.length > 0 ? ` (${issueSteps.length} warning${issueSteps.length === 1 ? '' : 's'} / skipped)` : ''}
+            </span>
+          </div>
+        ) : log.length > 0 ? (
           <div
             style={{
               display: 'flex',

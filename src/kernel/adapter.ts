@@ -162,7 +162,8 @@ function isFlushRefusal(error: unknown): boolean {
     /lies on a face of the part/i.test(message) ||
     /touches a face of the part tangentially/i.test(message) ||
     /runs beside a parallel hole or boss/i.test(message) ||
-    /touch only along an edge/i.test(message)
+    /touch only along an edge/i.test(message) ||
+    /SmApiFaceInternalPoint failed/i.test(message)
   );
 }
 
@@ -3529,8 +3530,18 @@ export class SMLibKernelAdapter {
         chamfered = prepared.work.chamfer(selected, distance1, { propagate: false });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (/runs on tangentially into an edge that is not selected/i.test(msg)) {
-          chamfered = prepared.work.chamfer(selected, distance1, { propagate: true });
+        // Try exact planar chamfer prism cutter FIRST before tangent-propagation,
+        // because propagate:true can pull in an entire closed perimeter loop and crash SMLib.
+        let recovered = tryConvexPlanarChamfer(this.smlib, prepared.work, selected, distance1);
+        if (!recovered && /runs on tangentially into an edge that is not selected/i.test(msg)) {
+          try {
+            recovered = prepared.work.chamfer(selected, distance1, { propagate: true });
+          } catch {
+            recovered = null;
+          }
+        }
+        if (recovered) {
+          chamfered = recovered;
         } else {
           throw err;
         }
@@ -4461,6 +4472,232 @@ export class SMLibKernelAdapter {
       Math.abs(this.volume(asShape(solid)) - this.volume(asShape(moved))) < 1e-6;
     if (same) throw new Error('The pull changed nothing: the face it found was left where it was.');
     return { part: moved, shape: asShape(moved), nameTable: indexPart(moved) };
+  }
+
+  /**
+   * Offset multiple faces on one body simultaneously (e.g. Fusion multi-face OffsetFaces)
+   * so adjacent/meeting faces move their shared corners together cleanly without carving holes
+   * or zero-thickness slivers. Falls back to sequential per-face offsets if the simultaneous
+   * kernel call fails.
+   */
+  public offsetNamedFaces(
+    part: SmlibPart | ShapeHandle,
+    targets: { name: string; at?: [number, number, number] }[],
+    distance: number,
+  ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    if (targets.length === 1) {
+      return this.offsetNamedFace(part, targets[0].name, distance, targets[0].at);
+    }
+    const solid = asPart(part);
+    const allFaces = [...solid.faces()];
+    const resolved: Face[] = [];
+    const seen = new Set<Face>();
+    for (const target of targets) {
+      const pool = target.name
+        ? allFaces.filter((item) => item.name === target.name)
+        : target.at
+          ? allFaces
+          : allFaces.filter((item) => !item.name);
+      if (pool.length === 0) continue;
+      let face = pool[0];
+      if (target.at && pool.length > 1) {
+        let best = Infinity;
+        for (const candidate of pool) {
+          const center = candidate.center();
+          const d = Math.hypot(center.x - target.at[0], center.y - target.at[1], center.z - target.at[2]);
+          if (d < best) {
+            best = d;
+            face = candidate;
+          }
+        }
+      }
+      if (!seen.has(face)) {
+        seen.add(face);
+        resolved.push(face);
+      }
+    }
+    if (resolved.length === targets.length && resolved.length > 1) {
+      try {
+        const moved = solid.offsetFaces(resolved, distance);
+        if (moved.isValid({ strict: true }) && Math.abs(solid.volume - moved.volume) > 1e-6) {
+          const healed = mergeSmoothSplits(moved);
+          return { part: healed, shape: asShape(healed), nameTable: indexPart(healed) };
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        // If offsetting these faces together shrinks an adjacent concave fillet cylinder to radius 0,
+        // offset all faces simultaneously up to `minRadius - 0.02` first (keeping the corner clean
+        // with zero holes or slivers), then finish the small remaining distance.
+        if (distance > 0 && /would shrink to nothing|radius reaches 0/i.test(msg)) {
+          try {
+            const resolvedCenters = resolved.map((f) => f.center());
+            const isResolved = (cand: Face): boolean => {
+              const cc = cand.center();
+              return resolvedCenters.some(
+                (rc) => Math.hypot(cc.x - rc.x, cc.y - rc.y, cc.z - rc.z) < 1e-4,
+              );
+            };
+            let minR = Infinity;
+            for (const f of allFaces) {
+              if (isResolved(f)) continue;
+              if (f.geomType !== 'cylinder') continue;
+              const nbs = [...f.neighbors()];
+              if (!nbs.some((nb) => isResolved(nb))) continue;
+              const rad = (f as unknown as { radius?: number }).radius;
+              if (typeof rad === 'number' && rad > 0.03 && rad < distance + 0.05) {
+                minR = Math.min(minR, rad);
+              }
+            }
+            if (Number.isFinite(minR) && minR > 0.03) {
+              const stage1Dist = Math.max(0.01, minR - 0.02);
+              const remDist = distance - stage1Dist;
+              const stage1 = solid.offsetFaces(resolved, stage1Dist);
+              if (stage1.isValid({ strict: true }) && remDist > 1e-6) {
+                let current = asShape(stage1);
+                const stage1Faces = [...stage1.faces()];
+                const matchedStage1: Face[] = [];
+                for (const target of targets) {
+                  // stage1's offset faces may be renamed/unnamed; match by centroid when name is absent.
+                  const hasName = target.name && stage1Faces.some((f) => f.name === target.name);
+                  const pool = hasName ? stage1Faces.filter((f) => f.name === target.name) : stage1Faces;
+                  let best = pool[0];
+                  if (target.at && pool.length > 1) {
+                    let bd = Infinity;
+                    for (const cand of pool) {
+                      const c = cand.center();
+                      const d = Math.hypot(c.x - target.at[0], c.y - target.at[1], c.z - target.at[2]);
+                      if (d < bd) {
+                        bd = d;
+                        best = cand;
+                      }
+                    }
+                  }
+                  if (best) matchedStage1.push(best);
+                  const tool = this.extrudeNamedFace(
+                    asPart(current),
+                    hasName ? target.name : '',
+                    remDist,
+                    target.at,
+                  );
+                  current = this.fuseFlush(current, tool, true);
+                }
+                // Fill the corner wedge between each pair of meeting planar offset faces so no
+                // pie-slice / D-shaped hole remains where the concave fillet collapsed.
+                const collapsedCorners: [number, number, number][] = [];
+                for (let i = 0; i < matchedStage1.length; i++) {
+                  for (let j = i + 1; j < matchedStage1.length; j++) {
+                    const f1 = matchedStage1[i];
+                    const f2 = matchedStage1[j];
+                    if (!f1.isPlanar || !f2.isPlanar) continue;
+                    const p1 = f1.center();
+                    const p2 = f2.center();
+                    const n1 = f1.normalAt(p1).normalized();
+                    const n2 = f2.normalAt(p2).normalized();
+                    const axis = n1.cross(n2);
+                    const axisLen = axis.length;
+                    if (axisLen < 1e-4) continue;
+                    const ax = axis.div(axisLen);
+                    const u = n1;
+                    const v = ax.cross(u).normalized();
+                    const n2u = n2.dot(u);
+                    const n2v = n2.dot(v);
+                    if (Math.abs(n2v) < 1e-5) continue;
+                    const d1 = p1.dot(n1);
+                    const d2 = p2.dot(n2);
+                    const solve2D = (rhs1: number, rhs2: number): [number, number] => {
+                      const uu = rhs1;
+                      const vv = (rhs2 - n2u * uu) / n2v;
+                      return [uu, vv];
+                    };
+                    const [c1u, c1v] = solve2D(d1 + remDist, d2);
+                    const [bu, bv] = solve2D(d1 + remDist, d2 + remDist);
+                    const [c2u, c2v] = solve2D(d1, d2 + remDist);
+                    // Nudge A slightly into the solid to swallow the tiny 0.02 mm residual arc.
+                    const inset = 0.08;
+                    const [ainU, ainV] = solve2D(d1 - inset, d2 - inset);
+                    // Span along ax from the overlapping axial bbox of f1 and f2.
+                    const b1 = f1.bbox();
+                    const b2 = f2.bbox();
+                    const corners1 = [
+                      [b1.min.x, b1.min.y, b1.min.z],
+                      [b1.max.x, b1.max.y, b1.max.z],
+                    ];
+                    const corners2 = [
+                      [b2.min.x, b2.min.y, b2.min.z],
+                      [b2.max.x, b2.max.y, b2.max.z],
+                    ];
+                    const proj = (pt: number[]) => pt[0] * ax.x + pt[1] * ax.y + pt[2] * ax.z;
+                    const lo1 = Math.min(proj(corners1[0]), proj(corners1[1]));
+                    const hi1 = Math.max(proj(corners1[0]), proj(corners1[1]));
+                    const lo2 = Math.min(proj(corners2[0]), proj(corners2[1]));
+                    const hi2 = Math.max(proj(corners2[0]), proj(corners2[1]));
+                    const lo = Math.max(lo1, lo2);
+                    const hi = Math.min(hi1, hi2);
+                    if (hi - lo < 1e-3) continue;
+                    try {
+                      const plane = new this.smlib.Plane(
+                        [ax.x * lo, ax.y * lo, ax.z * lo],
+                        [u.x, u.y, u.z],
+                        [ax.x, ax.y, ax.z],
+                      );
+                      const wedge = this.smlib
+                        .Polygon([ainU, ainV], [c1u, c1v], [bu, bv], [c2u, c2v])
+                        .on(plane)
+                        .extrude(hi - lo);
+                      current = this.fuseFlush(current, asShape(wedge as SmlibPart), true);
+                      const midAx = 0.5 * (lo + hi);
+                      collapsedCorners.push([
+                        ax.x * midAx + u.x * bu + v.x * bv,
+                        ax.y * midAx + u.y * bu + v.y * bv,
+                        ax.z * midAx + u.z * bu + v.z * bv,
+                      ]);
+                    } catch {
+                      // Ignore if wedge doesn't apply cleanly.
+                    }
+                  }
+                }
+                let finalPart = asPart(current);
+                if (finalPart.isValid({ strict: true }) && Math.abs(solid.volume - finalPart.volume) > 1e-6) {
+                  // Preserve the original concave fillet radius on the newly-closed corner edge
+                  // (matching CAD Press/Pull behavior where offsetting past a concave blend keeps the blend).
+                  if (collapsedCorners.length > 0 && minR > 0.05) {
+                    let rounded = finalPart;
+                    for (const cm of collapsedCorners) {
+                      const cornerEdge = [...rounded.edges()]
+                        .filter((e) => e.geomType === 'line')
+                        .sort((a, b) => a.center().distanceTo(cm) - b.center().distanceTo(cm))[0];
+                      if (cornerEdge && cornerEdge.center().distanceTo(cm) < 0.25) {
+                        try {
+                          const nextR = filletWithOverlapRetry(this.smlib, rounded, [cornerEdge], minR);
+                          if (nextR.isValid({ strict: true })) rounded = nextR;
+                        } catch {
+                          // Keep sharp corner if re-filleting is refused.
+                        }
+                      }
+                    }
+                    finalPart = rounded;
+                  }
+                  const healed = mergeSmoothSplits(finalPart);
+                  return { part: healed, shape: asShape(healed), nameTable: indexPart(healed) };
+                }
+              }
+            }
+          } catch {
+            // Fall through to sequential per-face pullFaceWithBlends below.
+          }
+        }
+        // Fall through to sequential per-face pullFaceWithBlends below.
+      }
+    }
+    let current = asShape(solid);
+    let nameTable = indexPart(solid);
+    for (const target of targets) {
+      const step = this.offsetNamedFace(current, target.name, distance, target.at);
+      current = step.shape;
+      nameTable = step.nameTable;
+    }
+    return { part: asPart(current), shape: current, nameTable };
   }
 
   /**
@@ -6783,6 +7020,7 @@ export function loopToEdges(
 
   let startOffset = 0;
   for (let k = 0; k < N; k++) {
+    const pPrev = uv[(k - 1 + N) % N];
     const p0 = uv[k];
     const p1 = uv[(k + 1) % N];
     const p2 = uv[(k + 2) % N];
@@ -6790,7 +7028,14 @@ export function loopToEdges(
     const c1 = circumcircle(p0, p1, p2);
     const c2 = circumcircle(p1, p2, p3);
     if (!c1 || !c2 || Math.abs(c1.r - c2.r) > 0.05 * c1.r || Math.hypot(c1.center[0] - c2.center[0], c1.center[1] - c2.center[1]) > 0.05 * c1.r) {
-      startOffset = (k + 1) % N;
+      // If pPrev..p2 are still on the same arc and p3 broke off, start at corner p2 (not p1)
+      // so we don't strand the final chord of the arc at ordered[0].
+      const cPrev = circumcircle(pPrev, p0, p1);
+      const prevOnC1 =
+        cPrev && c1 &&
+        Math.abs(cPrev.r - c1.r) <= 0.05 * c1.r &&
+        Math.hypot(cPrev.center[0] - c1.center[0], cPrev.center[1] - c1.center[1]) <= 0.05 * c1.r;
+      startOffset = prevOnC1 ? (k + 2) % N : (k + 1) % N;
       break;
     }
   }
@@ -6838,11 +7083,42 @@ export function loopToEdges(
           count++;
         }
         if (count >= 4) {
-          const endIndex = i + count - 1;
-          const midIndex = i + Math.floor(count / 2);
-          const pStart: [number, number, number] = [ordered[i][0], ordered[i][1], 0];
-          const pMid: [number, number, number] = [ordered[midIndex][0], ordered[midIndex][1], 0];
-          const pEnd: [number, number, number] = [ordered[endIndex][0], ordered[endIndex][1], 0];
+          let startIdx = i;
+          let endIndex = i + count - 1;
+          const clipTol = Math.min(0.05, 0.02 * circle.r);
+          // Absorb up to 2 leading clipped chords (e.g. arc split mid-chord by a crossing line).
+          for (let step = 0; step < 2 && startIdx > 0 && edges.length > 0; step += 1) {
+            const prevPt = ordered[startIdx - 1];
+            const firstPt = ordered[startIdx];
+            const leadSeg = Math.hypot(firstPt[0] - prevPt[0], firstPt[1] - prevPt[1]);
+            const leadDist = Math.abs(
+              Math.hypot(prevPt[0] - circle.center[0], prevPt[1] - circle.center[1]) - circle.r,
+            );
+            if (leadSeg > 1e-4 && leadSeg <= 0.45 * circle.r && leadDist <= clipTol) {
+              edges.pop();
+              startIdx -= 1;
+            } else {
+              break;
+            }
+          }
+          // Absorb up to 2 trailing clipped chords (including wrap-around to ordered[0]).
+          for (let step = 0; step < 2 && endIndex < N; step += 1) {
+            const lastPt = ordered[endIndex];
+            const nextPt = ordered[(endIndex + 1) % N];
+            const trailSeg = Math.hypot(nextPt[0] - lastPt[0], nextPt[1] - lastPt[1]);
+            const trailDist = Math.abs(
+              Math.hypot(nextPt[0] - circle.center[0], nextPt[1] - circle.center[1]) - circle.r,
+            );
+            if (trailSeg > 1e-4 && trailSeg <= 0.45 * circle.r && trailDist <= clipTol) {
+              endIndex += 1;
+            } else {
+              break;
+            }
+          }
+          const midIndex = Math.floor((startIdx + endIndex) / 2);
+          const pStart: [number, number, number] = [ordered[startIdx][0], ordered[startIdx][1], 0];
+          const pMid: [number, number, number] = [ordered[midIndex % N][0], ordered[midIndex % N][1], 0];
+          const pEnd: [number, number, number] = [ordered[endIndex % N][0], ordered[endIndex % N][1], 0];
           try {
             edges.push(ThreePointArc(pStart, pMid, pEnd));
             hasArcs = true;
@@ -8497,27 +8773,58 @@ function filletWithOverlapRetry(
     return work.fillet(selected, radius);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    if (!OVERLAP_FILLET_ERR_RE.test(msg)) throw err;
-    // smlibwasm's JS _checkRoundSizes heuristic checks every edge on a shared face,
-    // which can false-positive on unrelated side edges of T- or U-shaped planar faces.
-    // Retry once with nearLimit=true so the C++ kernel + strict gap/volume/validity checks decide.
-    const proto = Object.getPrototypeOf(work) as { _checkRoundSizes?: unknown } | null;
-    if (proto && typeof proto._checkRoundSizes === 'function') {
-      const orig = proto._checkRoundSizes;
-      proto._checkRoundSizes = () => 1;
-      try {
-        const retried = work.fillet(selected, radius);
-        if (retried.isValid() && retried.check().length === 0) return retried;
-      } catch {
-        // Fall through to concave cylinder-plane fallback or original error.
-      } finally {
-        proto._checkRoundSizes = orig;
+    const isOverlap = OVERLAP_FILLET_ERR_RE.test(msg);
+    const isCornerOrKernelFail = /fillet failed \(SM_ERR\)|could not build the corner|could not build the round/i.test(msg);
+    if (!isOverlap && !isCornerOrKernelFail) throw err;
+    if (isOverlap) {
+      // smlibwasm's JS _checkRoundSizes heuristic checks every edge on a shared face,
+      // which can false-positive on unrelated side edges of T- or U-shaped planar faces.
+      // Retry once with nearLimit=true so the C++ kernel + strict gap/volume/validity checks decide.
+      const proto = Object.getPrototypeOf(work) as { _checkRoundSizes?: unknown } | null;
+      if (proto && typeof proto._checkRoundSizes === 'function') {
+        const orig = proto._checkRoundSizes;
+        proto._checkRoundSizes = () => ({ fill: 1, overlapError: null });
+        try {
+          const retried = work.fillet(selected, radius);
+          if (retried.isValid() && retried.check().length === 0) return retried;
+        } catch {
+          // Fall through to concave Boolean fillet fallback or original error.
+        } finally {
+          proto._checkRoundSizes = orig;
+        }
       }
     }
-    const fallback = tryConcaveCylinderPlaneFillet(smlib, work, selected, radius);
+    const fallback = tryConcaveLinearFillet(smlib, work, selected, radius);
     if (fallback) return fallback;
     throw err;
   }
+}
+
+function tryConcaveLinearFillet(
+  smlib: typeof import('@classcad/smlibwasm'),
+  solid: SmlibPart,
+  selected: Edge[],
+  radius: number,
+): SmlibPart | null {
+  if (selected.length === 0 || !(radius > 1e-4)) return null;
+  let current = solid;
+  for (let idx = 0; idx < selected.length; idx += 1) {
+    const edge = idx === 0
+      ? selected[0]
+      : [...current.edges()].find(
+          (cand) =>
+            cand.center().distanceTo(selected[idx].center()) < 1e-2 &&
+            Math.abs(cand.length - selected[idx].length) < 1e-2,
+        );
+    if (!edge) return null;
+    const next =
+      tryConcaveCylinderPlaneFillet(smlib, current, [edge], radius) ??
+      tryConcaveCylinderCylinderFillet(smlib, current, [edge], radius) ??
+      tryConcavePlanePlaneFillet(smlib, current, [edge], radius);
+    if (!next) return null;
+    current = next;
+  }
+  return current;
 }
 
 function tryConcaveCylinderPlaneFillet(
@@ -8574,7 +8881,11 @@ function tryConcaveCylinderPlaneFillet(
       y: ipC.y - axO.y - ((ipC.x - axO.x) * axD.x + (ipC.y - axO.y) * axD.y + (ipC.z - axO.z) * axD.z) * axD.y,
       z: ipC.z - axO.z - ((ipC.x - axO.x) * axD.x + (ipC.y - axO.y) * axD.y + (ipC.z - axO.z) * axD.z) * axD.z,
     };
-    if (dpInt.x * nCInt.x + dpInt.y * nCInt.y + dpInt.z * nCInt.z <= 0) return null; // Must be convex outer cylinder
+    const dpDotN = dpInt.x * nCInt.x + dpInt.y * nCInt.y + dpInt.z * nCInt.z;
+    if (Math.abs(dpDotN) < 1e-6) return null;
+    const cylSign = dpDotN > 0 ? 1 : -1; // +1 = convex outer cylinder, -1 = concave inner cylinder
+    const targetR = rCyl + cylSign * radius;
+    if (!(targetR > 1e-3)) return null;
 
     const nP = faceP.normalAt(mid);
     const ux0 = eDir.y * nP.z - eDir.z * nP.y;
@@ -8608,19 +8919,23 @@ function tryConcaveCylinderPlaneFillet(
     };
     const a = l0.x * l0.x + l0.y * l0.y + l0.z * l0.z;
     const b = q0.x * l0.x + q0.y * l0.y + q0.z * l0.z;
-    const targetR = rCyl + radius;
     const cCoef = q0.x * q0.x + q0.y * q0.y + q0.z * q0.z - targetR * targetR;
     const disc = b * b - a * cCoef;
     if (!(a > 1e-8) || disc < 0) return null;
 
     const sqrtD = Math.sqrt(disc);
-    const s = Math.max((-b - sqrtD) / a, (-b + sqrtD) / a);
-    if (!(s > 1e-4)) return null;
-
-    let C = { x: Q.x + uDir.x * s, y: Q.y + uDir.y * s, z: Q.z + uDir.z * s };
-    if (current.contains([C.x + eDir.x * (len * 0.5), C.y + eDir.y * (len * 0.5), C.z + eDir.z * (len * 0.5)])) {
-      return null;
+    const sCandidates = [(-b - sqrtD) / a, (-b + sqrtD) / a].filter((v) => v > 1e-4).sort((x, y) => x - y);
+    let C: { x: number; y: number; z: number } | null = null;
+    let s = 0;
+    for (const sc of sCandidates) {
+      const candC = { x: Q.x + uDir.x * sc, y: Q.y + uDir.y * sc, z: Q.z + uDir.z * sc };
+      if (!current.contains([candC.x + eDir.x * (len * 0.5), candC.y + eDir.y * (len * 0.5), candC.z + eDir.z * (len * 0.5)])) {
+        C = candC;
+        s = sc;
+        break;
+      }
     }
+    if (!C) return null;
 
     let tp: [number, number, number] = [C.x - nP.x * radius, C.y - nP.y * radius, C.z - nP.z * radius];
     let pinnedToEdge = false;
@@ -8686,9 +9001,9 @@ function tryConcaveCylinderPlaneFillet(
     if (radLen < 1e-8) return null;
     const rUnit = { x: radVec.x / radLen, y: radVec.y / radLen, z: radVec.z / radLen };
     const tc: [number, number, number] = [
-      C.x - rUnit.x * radius,
-      C.y - rUnit.y * radius,
-      C.z - rUnit.z * radius,
+      C.x - cylSign * rUnit.x * radius,
+      C.y - cylSign * rUnit.y * radius,
+      C.z - cylSign * rUnit.z * radius,
     ];
     if (
       faceC.distanceTo([
@@ -8735,9 +9050,9 @@ function tryConcaveCylinderPlaneFillet(
     };
     const erl = Math.hypot(edgeRad.x, edgeRad.y, edgeRad.z) || 1;
     const innerPt: [number, number, number] = [
-      pStart.x - nP.x * sink - (edgeRad.x / erl) * sink,
-      pStart.y - nP.y * sink - (edgeRad.y / erl) * sink,
-      pStart.z - nP.z * sink - (edgeRad.z / erl) * sink,
+      pStart.x - nP.x * sink - cylSign * (edgeRad.x / erl) * sink,
+      pStart.y - nP.y * sink - cylSign * (edgeRad.y / erl) * sink,
+      pStart.z - nP.z * sink - cylSign * (edgeRad.z / erl) * sink,
     ];
     if (!current.contains([innerPt[0] + eDir.x * (len * 0.5), innerPt[1] + eDir.y * (len * 0.5), innerPt[2] + eDir.z * (len * 0.5)])) {
       return null;
@@ -8759,6 +9074,416 @@ function tryConcaveCylinderPlaneFillet(
       const fused = mergeSmoothSplits(current.fuse(wedge), focus);
       if (!fused.isValid() || !(fused.volume > current.volume)) return null;
       current = fused;
+    } catch {
+      return null;
+    }
+  }
+  return current;
+}
+
+function tryConcaveCylinderCylinderFillet(
+  smlib: typeof import('@classcad/smlibwasm'),
+  solid: SmlibPart,
+  selected: Edge[],
+  radius: number,
+): SmlibPart | null {
+  if (selected.length === 0 || !(radius > 1e-4)) return null;
+  let current = solid;
+  for (let idx = 0; idx < selected.length; idx += 1) {
+    const edge = idx === 0
+      ? selected[0]
+      : [...current.edges()].find(
+          (cand) =>
+            cand.center().distanceTo(selected[idx].center()) < 1e-2 &&
+            Math.abs(cand.length - selected[idx].length) < 1e-2,
+        );
+    if (!edge || edge.geomType !== 'line' || !(edge.length > 1e-4)) return null;
+    const faces = [...edge.faces()];
+    if (faces.length !== 2 || faces[0].geomType !== 'cylinder' || faces[1].geomType !== 'cylinder') return null;
+
+    const verts = edge.vertices();
+    if (verts.length < 2) return null;
+    const pStart = verts[0];
+    const pEnd = verts[verts.length - 1];
+    const len = Math.hypot(pEnd.x - pStart.x, pEnd.y - pStart.y, pEnd.z - pStart.z);
+    if (!(len > 1e-4)) return null;
+    const eDir = {
+      x: (pEnd.x - pStart.x) / len,
+      y: (pEnd.y - pStart.y) / len,
+      z: (pEnd.z - pStart.z) / len,
+    };
+
+    const readCyl = (fc: Face) => {
+      try {
+        const r = fc.radius;
+        const ax = fc.axis;
+        const alen = Math.hypot(ax.direction.x, ax.direction.y, ax.direction.z);
+        if (!(r > 1e-5) || alen < 1e-9) return null;
+        const axD = { x: ax.direction.x / alen, y: ax.direction.y / alen, z: ax.direction.z / alen };
+        if (Math.abs(eDir.x * axD.x + eDir.y * axD.y + eDir.z * axD.z) < 0.999) return null;
+        const ip = fc.interiorPoint();
+        const nInt = fc.normalAt(ip);
+        const proj = (ip.x - ax.origin.x) * eDir.x + (ip.y - ax.origin.y) * eDir.y + (ip.z - ax.origin.z) * eDir.z;
+        const rad = {
+          x: ip.x - ax.origin.x - proj * eDir.x,
+          y: ip.y - ax.origin.y - proj * eDir.y,
+          z: ip.z - ax.origin.z - proj * eDir.z,
+        };
+        const dot = rad.x * nInt.x + rad.y * nInt.y + rad.z * nInt.z;
+        if (Math.abs(dot) < 1e-6) return null;
+        const sign = dot > 0 ? 1 : -1;
+        // Project cylinder axis onto the cross-section plane through pStart.
+        const pProj = (pStart.x - ax.origin.x) * eDir.x + (pStart.y - ax.origin.y) * eDir.y + (pStart.z - ax.origin.z) * eDir.z;
+        const A = {
+          x: ax.origin.x + pProj * eDir.x,
+          y: ax.origin.y + pProj * eDir.y,
+          z: ax.origin.z + pProj * eDir.z,
+        };
+        const targetR = r + sign * radius;
+        if (!(targetR > 1e-3)) return null;
+        return { fc, r, sign, A, targetR };
+      } catch {
+        return null;
+      }
+    };
+
+    const c1 = readCyl(faces[0]);
+    const c2 = readCyl(faces[1]);
+    if (!c1 || !c2) return null;
+
+    const dx = c2.A.x - c1.A.x;
+    const dy = c2.A.y - c1.A.y;
+    const dz = c2.A.z - c1.A.z;
+    const D = Math.hypot(dx, dy, dz);
+    if (!(D > 1e-5)) return null;
+    const u = { x: dx / D, y: dy / D, z: dz / D };
+    const v = {
+      x: eDir.y * u.z - eDir.z * u.y,
+      y: eDir.z * u.x - eDir.x * u.z,
+      z: eDir.x * u.y - eDir.y * u.x,
+    };
+    const a = (c1.targetR * c1.targetR - c2.targetR * c2.targetR + D * D) / (2 * D);
+    const hSq = c1.targetR * c1.targetR - a * a;
+    if (!(hSq > 1e-8)) return null;
+    const h = Math.sqrt(hSq);
+
+    const candA = { x: c1.A.x + a * u.x + h * v.x, y: c1.A.y + a * u.y + h * v.y, z: c1.A.z + a * u.z + h * v.z };
+    const candB = { x: c1.A.x + a * u.x - h * v.x, y: c1.A.y + a * u.y - h * v.y, z: c1.A.z + a * u.z - h * v.z };
+    const cands = [candA, candB].sort(
+      (p, q) =>
+        Math.hypot(p.x - pStart.x, p.y - pStart.y, p.z - pStart.z) -
+        Math.hypot(q.x - pStart.x, q.y - pStart.y, q.z - pStart.z),
+    );
+    const C = cands.find(
+      (cand) =>
+        !current.contains([cand.x + eDir.x * (len * 0.5), cand.y + eDir.y * (len * 0.5), cand.z + eDir.z * (len * 0.5)]),
+    );
+    if (!C) return null;
+
+    const unitFrom = (from: { x: number; y: number; z: number }, to: { x: number; y: number; z: number }) => {
+      const vx = to.x - from.x;
+      const vy = to.y - from.y;
+      const vz = to.z - from.z;
+      const l = Math.hypot(vx, vy, vz) || 1;
+      return { x: vx / l, y: vy / l, z: vz / l };
+    };
+    const r1U = unitFrom(c1.A, C);
+    const r2U = unitFrom(c2.A, C);
+    const t1: [number, number, number] = [
+      C.x - c1.sign * r1U.x * radius,
+      C.y - c1.sign * r1U.y * radius,
+      C.z - c1.sign * r1U.z * radius,
+    ];
+    const t2: [number, number, number] = [
+      C.x - c2.sign * r2U.x * radius,
+      C.y - c2.sign * r2U.y * radius,
+      C.z - c2.sign * r2U.z * radius,
+    ];
+    if (
+      c1.fc.distanceTo([t1[0] + eDir.x * (len * 0.5), t1[1] + eDir.y * (len * 0.5), t1[2] + eDir.z * (len * 0.5)]) > 0.05 ||
+      c2.fc.distanceTo([t2[0] + eDir.x * (len * 0.5), t2[1] + eDir.y * (len * 0.5), t2[2] + eDir.z * (len * 0.5)]) > 0.05
+    ) {
+      return null;
+    }
+
+    const v1 = { x: (t1[0] - C.x) / radius, y: (t1[1] - C.y) / radius, z: (t1[2] - C.z) / radius };
+    const v2 = { x: (t2[0] - C.x) / radius, y: (t2[1] - C.y) / radius, z: (t2[2] - C.z) / radius };
+    const mRaw = { x: v1.x + v2.x, y: v1.y + v2.y, z: v1.z + v2.z };
+    const mLen = Math.hypot(mRaw.x, mRaw.y, mRaw.z);
+    if (mLen < 1e-6) return null;
+    const mf: [number, number, number] = [
+      C.x + (mRaw.x / mLen) * radius,
+      C.y + (mRaw.y / mLen) * radius,
+      C.z + (mRaw.z / mLen) * radius,
+    ];
+
+    const sink = Math.min(0.35, c1.r * 0.15, c2.r * 0.15, radius * 0.15);
+    const e1U = unitFrom(c1.A, pStart);
+    const e2U = unitFrom(c2.A, pStart);
+    const innerPt: [number, number, number] = [
+      pStart.x - (c1.sign * e1U.x + c2.sign * e2U.x) * sink,
+      pStart.y - (c1.sign * e1U.y + c2.sign * e2U.y) * sink,
+      pStart.z - (c1.sign * e1U.z + c2.sign * e2U.z) * sink,
+    ];
+    if (
+      !current.contains([
+        innerPt[0] + eDir.x * (len * 0.5),
+        innerPt[1] + eDir.y * (len * 0.5),
+        innerPt[2] + eDir.z * (len * 0.5),
+      ])
+    ) {
+      return null;
+    }
+
+    try {
+      const wire = new smlib.Wire([
+        smlib.Line(innerPt, t1),
+        smlib.ThreePointArc(t1, mf, t2),
+        smlib.Line(t2, innerPt),
+      ]);
+      const wedge = wire.toSketch().extrude(len, { direction: [eDir.x, eDir.y, eDir.z] });
+      const wb = wedge.bbox();
+      const focus = expandFocusBox(
+        { min: [wb.min.x, wb.min.y, wb.min.z], max: [wb.max.x, wb.max.y, wb.max.z] },
+        1,
+      );
+      const fused = mergeSmoothSplits(current.fuse(wedge), focus);
+      if (!fused.isValid() || !(fused.volume > current.volume)) return null;
+      current = fused;
+    } catch {
+      return null;
+    }
+  }
+  return current;
+}
+
+function inwardFaceTangent(
+  face: Face,
+  mid: { x: number; y: number; z: number },
+  eDir: { x: number; y: number; z: number },
+  normal: { x: number; y: number; z: number },
+  probeDist: number,
+): { x: number; y: number; z: number } | null {
+  const ux0 = eDir.y * normal.z - eDir.z * normal.y;
+  const uy0 = eDir.z * normal.x - eDir.x * normal.z;
+  const uz0 = eDir.x * normal.y - eDir.y * normal.x;
+  const ul0 = Math.hypot(ux0, uy0, uz0);
+  if (ul0 < 1e-6) return null;
+  const cand = { x: ux0 / ul0, y: uy0 / ul0, z: uz0 / ul0 };
+  const dPos = face.distanceTo([mid.x + cand.x * probeDist, mid.y + cand.y * probeDist, mid.z + cand.z * probeDist]);
+  const dNeg = face.distanceTo([mid.x - cand.x * probeDist, mid.y - cand.y * probeDist, mid.z - cand.z * probeDist]);
+  const sign = dPos <= dNeg ? 1 : -1;
+  return { x: cand.x * sign, y: cand.y * sign, z: cand.z * sign };
+}
+
+function tryConcavePlanePlaneFillet(
+  smlib: typeof import('@classcad/smlibwasm'),
+  solid: SmlibPart,
+  selected: Edge[],
+  radius: number,
+): SmlibPart | null {
+  if (selected.length === 0 || !(radius > 1e-4)) return null;
+  let current = solid;
+  for (let idx = 0; idx < selected.length; idx += 1) {
+    const edge = idx === 0
+      ? selected[0]
+      : [...current.edges()].find(
+          (cand) =>
+            cand.center().distanceTo(selected[idx].center()) < 1e-2 &&
+            Math.abs(cand.length - selected[idx].length) < 1e-2,
+        );
+    if (!edge || edge.geomType !== 'line' || !(edge.length > 1e-4)) return null;
+    const faces = [...edge.faces()];
+    if (faces.length !== 2 || !faces[0].isPlanar || !faces[1].isPlanar) return null;
+    const [f1, f2] = faces;
+
+    const verts = edge.vertices();
+    if (verts.length < 2) return null;
+    const pStart = verts[0];
+    const pEnd = verts[verts.length - 1];
+    const len = Math.hypot(pEnd.x - pStart.x, pEnd.y - pStart.y, pEnd.z - pStart.z);
+    if (!(len > 1e-4)) return null;
+    const eDir = {
+      x: (pEnd.x - pStart.x) / len,
+      y: (pEnd.y - pStart.y) / len,
+      z: (pEnd.z - pStart.z) / len,
+    };
+    const mid = edge.center();
+    const n1 = f1.normalAt(mid);
+    const n2 = f2.normalAt(mid);
+    const probeDist = Math.min(0.25, radius * 0.1);
+    const u1 = inwardFaceTangent(f1, mid, eDir, n1, probeDist);
+    const u2 = inwardFaceTangent(f2, mid, eDir, n2, probeDist);
+    if (!u1 || !u2) return null;
+
+    // Must be a concave corner: each face lies on the outward-normal side of the other.
+    if (!(u1.x * n2.x + u1.y * n2.y + u1.z * n2.z > 1e-3 && u2.x * n1.x + u2.y * n1.y + u2.z * n1.z > 1e-3)) {
+      return null;
+    }
+
+    const bisRaw = { x: u1.x + u2.x, y: u1.y + u2.y, z: u1.z + u2.z };
+    const bisLen = Math.hypot(bisRaw.x, bisRaw.y, bisRaw.z);
+    if (bisLen < 1e-6) return null;
+    const bis = { x: bisRaw.x / bisLen, y: bisRaw.y / bisLen, z: bisRaw.z / bisLen };
+    const cosTheta = Math.max(-0.9999, Math.min(0.9999, u1.x * u2.x + u1.y * u2.y + u1.z * u2.z));
+    const sinHalf = Math.sqrt(Math.max(1e-8, (1 - cosTheta) * 0.5));
+    const cosHalf = Math.sqrt(Math.max(1e-8, (1 + cosTheta) * 0.5));
+    const t = (radius * cosHalf) / sinHalf;
+    if (!(t > 1e-4)) return null;
+
+    const cDist = radius / sinHalf;
+    const C = { x: pStart.x + bis.x * cDist, y: pStart.y + bis.y * cDist, z: pStart.z + bis.z * cDist };
+    if (current.contains([C.x + eDir.x * (len * 0.5), C.y + eDir.y * (len * 0.5), C.z + eDir.z * (len * 0.5)])) {
+      return null;
+    }
+    const t1: [number, number, number] = [pStart.x + u1.x * t, pStart.y + u1.y * t, pStart.z + u1.z * t];
+    const t2: [number, number, number] = [pStart.x + u2.x * t, pStart.y + u2.y * t, pStart.z + u2.z * t];
+    if (
+      f1.distanceTo([t1[0] + eDir.x * (len * 0.5), t1[1] + eDir.y * (len * 0.5), t1[2] + eDir.z * (len * 0.5)]) > 0.05 ||
+      f2.distanceTo([t2[0] + eDir.x * (len * 0.5), t2[1] + eDir.y * (len * 0.5), t2[2] + eDir.z * (len * 0.5)]) > 0.05
+    ) {
+      return null;
+    }
+    const mf: [number, number, number] = [C.x - bis.x * radius, C.y - bis.y * radius, C.z - bis.z * radius];
+
+    const sink = Math.min(0.35, radius * 0.15, t * 0.25);
+    const t1Base: [number, number, number] = [t1[0] - n1.x * sink, t1[1] - n1.y * sink, t1[2] - n1.z * sink];
+    const t2Base: [number, number, number] = [t2[0] - n2.x * sink, t2[1] - n2.y * sink, t2[2] - n2.z * sink];
+    const innerPt: [number, number, number] = [
+      pStart.x - (n1.x + n2.x) * sink,
+      pStart.y - (n1.y + n2.y) * sink,
+      pStart.z - (n1.z + n2.z) * sink,
+    ];
+    if (
+      !current.contains([
+        innerPt[0] + eDir.x * (len * 0.5),
+        innerPt[1] + eDir.y * (len * 0.5),
+        innerPt[2] + eDir.z * (len * 0.5),
+      ])
+    ) {
+      return null;
+    }
+
+    try {
+      const wire = new smlib.Wire([
+        smlib.Line(innerPt, t1Base),
+        smlib.Line(t1Base, t1),
+        smlib.ThreePointArc(t1, mf, t2),
+        smlib.Line(t2, t2Base),
+        smlib.Line(t2Base, innerPt),
+      ]);
+      const wedge = wire.toSketch().extrude(len, { direction: [eDir.x, eDir.y, eDir.z] });
+      const wb = wedge.bbox();
+      const focus = expandFocusBox(
+        { min: [wb.min.x, wb.min.y, wb.min.z], max: [wb.max.x, wb.max.y, wb.max.z] },
+        1,
+      );
+      const fused = mergeSmoothSplits(current.fuse(wedge), focus);
+      if (!fused.isValid() || !(fused.volume > current.volume)) return null;
+      current = fused;
+    } catch {
+      return null;
+    }
+  }
+  return current;
+}
+
+function tryConvexPlanarChamfer(
+  smlib: typeof import('@classcad/smlibwasm'),
+  solid: SmlibPart,
+  selected: Edge[],
+  distance: number,
+): SmlibPart | null {
+  if (selected.length === 0 || !(distance > 1e-4)) return null;
+  let current = solid;
+  for (let idx = 0; idx < selected.length; idx += 1) {
+    const edge = idx === 0
+      ? selected[0]
+      : [...current.edges()].find(
+          (cand) =>
+            cand.center().distanceTo(selected[idx].center()) < 1e-2 &&
+            Math.abs(cand.length - selected[idx].length) < 1e-2,
+        );
+    if (!edge || edge.geomType !== 'line' || !(edge.length > 1e-4)) return null;
+    const faces = [...edge.faces()];
+    if (faces.length !== 2 || !faces[0].isPlanar || !faces[1].isPlanar) return null;
+    const [f1, f2] = faces;
+
+    const verts = edge.vertices();
+    if (verts.length < 2) return null;
+    const pStart = verts[0];
+    const pEnd = verts[verts.length - 1];
+    const len = Math.hypot(pEnd.x - pStart.x, pEnd.y - pStart.y, pEnd.z - pStart.z);
+    if (!(len > 1e-4)) return null;
+    const eDir = {
+      x: (pEnd.x - pStart.x) / len,
+      y: (pEnd.y - pStart.y) / len,
+      z: (pEnd.z - pStart.z) / len,
+    };
+    const mid = edge.center();
+    const n1 = f1.normalAt(mid);
+    const n2 = f2.normalAt(mid);
+    const probeDist = Math.min(0.25, distance * 0.2);
+    const u1 = inwardFaceTangent(f1, mid, eDir, n1, probeDist);
+    const u2 = inwardFaceTangent(f2, mid, eDir, n2, probeDist);
+    if (!u1 || !u2) return null;
+
+    // Must be a convex corner: each face goes into the interior side of the other.
+    if (!(u1.x * n2.x + u1.y * n2.y + u1.z * n2.z < -1e-3 && u2.x * n1.x + u2.y * n1.y + u2.z * n1.z < -1e-3)) {
+      return null;
+    }
+
+    const t1: [number, number, number] = [pStart.x + u1.x * distance, pStart.y + u1.y * distance, pStart.z + u1.z * distance];
+    const t2: [number, number, number] = [pStart.x + u2.x * distance, pStart.y + u2.y * distance, pStart.z + u2.z * distance];
+    if (
+      f1.distanceTo([t1[0] + eDir.x * (len * 0.5), t1[1] + eDir.y * (len * 0.5), t1[2] + eDir.z * (len * 0.5)]) > 0.05 ||
+      f2.distanceTo([t2[0] + eDir.x * (len * 0.5), t2[1] + eDir.y * (len * 0.5), t2[2] + eDir.z * (len * 0.5)]) > 0.05
+    ) {
+      return null;
+    }
+
+    const pad = Math.min(0.5, distance * 0.5);
+    const o1: [number, number, number] = [t1[0] + n1.x * pad, t1[1] + n1.y * pad, t1[2] + n1.z * pad];
+    const o2: [number, number, number] = [t2[0] + n2.x * pad, t2[1] + n2.y * pad, t2[2] + n2.z * pad];
+    const o0: [number, number, number] = [
+      pStart.x + (n1.x + n2.x) * pad,
+      pStart.y + (n1.y + n2.y) * pad,
+      pStart.z + (n1.z + n2.z) * pad,
+    ];
+
+    const bisInRaw = { x: u1.x + u2.x, y: u1.y + u2.y, z: u1.z + u2.z };
+    const bisInLen = Math.hypot(bisInRaw.x, bisInRaw.y, bisInRaw.z) || 1;
+    const bisIn = { x: bisInRaw.x / bisInLen, y: bisInRaw.y / bisInLen, z: bisInRaw.z / bisInLen };
+    const startOpen = !current.contains([
+      pStart.x - eDir.x * 0.05 + bisIn.x * 0.05,
+      pStart.y - eDir.y * 0.05 + bisIn.y * 0.05,
+      pStart.z - eDir.z * 0.05 + bisIn.z * 0.05,
+    ]);
+    const endOpen = !current.contains([
+      pEnd.x + eDir.x * 0.05 + bisIn.x * 0.05,
+      pEnd.y + eDir.y * 0.05 + bisIn.y * 0.05,
+      pEnd.z + eDir.z * 0.05 + bisIn.z * 0.05,
+    ]);
+    const startPad = startOpen ? 0.05 : 0;
+    const endPad = endOpen ? 0.05 : 0;
+    const shift = (pt: [number, number, number]): [number, number, number] => [
+      pt[0] - eDir.x * startPad,
+      pt[1] - eDir.y * startPad,
+      pt[2] - eDir.z * startPad,
+    ];
+
+    try {
+      const wire = new smlib.Wire([
+        smlib.Line(shift(t1), shift(t2)),
+        smlib.Line(shift(t2), shift(o2)),
+        smlib.Line(shift(o2), shift(o0)),
+        smlib.Line(shift(o0), shift(o1)),
+        smlib.Line(shift(o1), shift(t1)),
+      ]);
+      const cutter = wire.toSketch().extrude(len + startPad + endPad, { direction: [eDir.x, eDir.y, eDir.z] });
+      const next = current.cut(cutter);
+      if (!next.isValid() || !(next.volume < current.volume)) return null;
+      current = next;
     } catch {
       return null;
     }

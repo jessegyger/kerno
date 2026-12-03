@@ -22,7 +22,8 @@ import {
   type FusionDesignSummary,
 } from './bridge';
 import { readExportManifest, readManifest, type FusionManifest, type FusionMoveTarget } from './manifest';
-import { forgetImport, loadImport, rememberSkips, saveImport } from './importStore';
+import { readLocalDiskLibraryFile, readLocalDiskLibraryIndex } from './fusionLibraryStorage';
+import { forgetImport, loadImport, rememberSkips, saveImport, type SavedStepNote } from './importStore';
 import {
   asOffsetFacesStep,
   offsetShrinkNudge,
@@ -74,6 +75,8 @@ interface FusionImportState {
   job: ExportJob | null;
 
   manifest: FusionManifest | null;
+  /** Library folder key (when opened from My Fusion Library), so Start over can reload fresh dump.json. */
+  sourceLibraryKey: string | null;
   /** The Kerno design id this active walk is bound to, once started or restored. */
   boundDesignId: string | null;
   steps: ImportStep[];
@@ -101,7 +104,7 @@ interface FusionImportState {
   loadDesigns: (options?: { hub?: boolean; refresh?: boolean }) => Promise<void>;
   selectDesign: (id: string) => void;
   exportSelected: () => Promise<void>;
-  loadManifestText: (text: string) => void;
+  loadManifestText: (text: string, sourceLibraryKey?: string | null) => void;
 
   startImport: () => Promise<void>;
   /** Throw the import away and start again in a fresh design. */
@@ -204,37 +207,64 @@ function parseManifestText(text: string): FusionManifest {
   return readExportManifest(value);
 }
 
+function persistStepNotes(steps: ImportStep[]): void {
+  const skips = steps
+    .filter((s) => s.status === 'skipped' || s.status === 'unsupported')
+    .map((s) => s.index);
+  const notes: SavedStepNote[] = steps
+    .filter(
+      (s): s is ImportStep & { status: SavedStepNote['status'] } =>
+        s.status === 'warning' ||
+        s.status === 'unsupported' ||
+        s.status === 'skipped' ||
+        s.status === 'error',
+    )
+    .map((s) => ({
+      index: s.index,
+      status: s.status,
+      ...(s.message ? { message: s.message } : {}),
+    }));
+  rememberSkips(useDesignStore.getState().activeId, skips, notes);
+}
+
 function isDefaultBodyName(bodyId: string, name?: string): boolean {
   if (!name) return true;
   const trimmed = name.trim();
   if (!trimmed || trimmed === bodyId) return true;
-  return /^Body\s*\d+$/i.test(trimmed);
+  if (/^Body\s*\d+$/i.test(trimmed)) return true;
+  // Auto-disambiguated copies/splits like "Paracord Round Cleat Head (1)" should take Fusion's real name.
+  if (/\(\d+\)$/.test(trimmed)) return true;
+  return false;
 }
 
 /** Match Fusion body names from dump resultBodies / step targets onto live Kerno solids. */
 function applyFusionBodyNames(step: ImportStep, manifest: FusionManifest): void {
   const source = manifest.steps[step.index];
-  const hints: FusionMoveTarget[] = [];
-  const fromDump = manifest.bodyHints?.[step.label] ?? manifest.bodyHints?.[step.stepId];
-  if (fromDump?.length) hints.push(...fromDump);
+  const fromDump = manifest.bodyHints?.[step.label] ?? manifest.bodyHints?.[step.stepId] ?? [];
+  const hints: Array<{ target: FusionMoveTarget; authoritative: boolean }> = fromDump.map((target) => ({
+    target,
+    authoritative: true,
+  }));
   if (source && source.kind === 'feature') {
     if ('targets' in source && Array.isArray(source.targets)) {
-      hints.push(...source.targets);
+      for (const target of source.targets) hints.push({ target, authoritative: false });
     }
     if ('target' in source && source.target) {
-      hints.push(source.target);
+      hints.push({ target: source.target, authoritative: false });
     }
   }
-  const namedHints = hints.filter((h) => typeof h.name === 'string' && h.name.trim().length > 0);
+  const namedHints = hints.filter(
+    (h) => typeof h.target.name === 'string' && h.target.name.trim().length > 0,
+  );
   if (namedHints.length === 0) return;
 
   const solids = useKernelStore.getState().solids;
   if (solids.length === 0) return;
 
   const renamed = new Set<string>();
-  for (const hint of namedHints) {
-    const desiredName = hint.name!.trim();
-    const bodyId = matchBodyIdForTarget(solids, hint, 'newest');
+  for (const { target, authoritative } of namedHints) {
+    const desiredName = target.name!.trim();
+    const bodyId = matchBodyIdForTarget(solids, target, 'newest');
     if (!bodyId || renamed.has(bodyId)) continue;
     const doc = useDocumentStore.getState().document;
     const currentName = doc.bodies[bodyId]?.name;
@@ -242,7 +272,7 @@ function applyFusionBodyNames(step: ImportStep, manifest: FusionManifest): void 
       renamed.add(bodyId);
       continue;
     }
-    if (!isDefaultBodyName(bodyId, currentName)) continue;
+    if (!authoritative && !isDefaultBodyName(bodyId, currentName)) continue;
     try {
       useDocumentStore.getState().dispatch({
         type: 'body.rename',
@@ -295,6 +325,7 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
   job: null,
 
   manifest: null,
+  sourceLibraryKey: null,
   boundDesignId: null,
   steps: [],
   cursor: 0,
@@ -331,9 +362,19 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
       const planned = planManifest(manifest);
       const present = new Set(useDocumentStore.getState().document.features.map((feature) => feature.id));
       const skips = new Set(saved.skips ?? []);
+      const notesByIndex = new Map((saved.notes ?? []).map((n) => [n.index, n]));
       const steps: ImportStep[] = planned.map((step) => {
         const id = step.type === 'sketch' ? sketchGcadId(step.index) : featureGcadId(step.index);
-        if (present.has(id)) return { ...step, status: 'applied', written: true };
+        const savedNote = notesByIndex.get(step.index);
+        if (present.has(id)) {
+          if (savedNote?.status === 'warning') {
+            return { ...step, status: 'warning', message: savedNote.message, written: true };
+          }
+          return { ...step, status: 'applied', written: true };
+        }
+        if (savedNote && (savedNote.status === 'unsupported' || savedNote.status === 'skipped')) {
+          return { ...step, status: savedNote.status, message: savedNote.message };
+        }
         if (skips.has(step.index)) {
           if (step.build.kind === 'unsupported') {
             return { ...step, status: 'unsupported', message: step.build.reason };
@@ -506,12 +547,13 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
     }
   },
 
-  loadManifestText: (text) => {
+  loadManifestText: (text, sourceLibraryKey = null) => {
     try {
       const manifest = parseManifestText(text);
       const steps = planManifest(manifest).map((step): ImportStep => ({ ...step, status: 'planned' }));
       set({
         manifest,
+        sourceLibraryKey,
         boundDesignId: null,
         steps,
         cursor: 0,
@@ -590,10 +632,7 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
     if (step.build.kind === 'unsupported') {
       const nextSteps = withStep(steps, cursor, { status: 'unsupported', message: step.build.reason });
       set({ steps: nextSteps, cursor: cursor + 1 });
-      rememberSkips(
-        useDesignStore.getState().activeId,
-        nextSteps.filter((s) => s.status === 'skipped' || s.status === 'unsupported').map((s) => s.index),
-      );
+      persistStepNotes(nextSteps);
       get().addLog('warn', `${step.label} skipped`, step.build.reason);
       return;
     }
@@ -668,7 +707,10 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
             );
             useDocumentStore.getState().dispatchTransaction({
               label: `Import: ${step.label} pulled half way`,
-              commands: partial,
+              commands: [
+                { type: 'feature.delete', version: 1, params: { id: featureId } },
+                ...partial,
+              ],
             });
             const halfIdle = await waitForRebuild();
             const halfReport = useKernelStore.getState().features.find((item) => item.id === featureId);
@@ -691,24 +733,12 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
           /could not find the face Fusion used/i,
           /offset faces do not close the part again/i,
         ].some((pattern) => pattern.test(failure)) || ((source && 'type' in source && (source.type === 'offsetfaces' || source.type === 'deleteface')) && (/^(fuse|cut):/i.test(failure) || /could not close the gap/i.test(failure)));
-        // A round or chamfer the kernel will not take even at the setback it reports is
-        // left out with the reason, so the rest of the timeline still builds.
         const roundStep = Boolean(source && 'type' in source && (source.type === 'chamfer' || source.type === 'fillet'));
-        if (leftOut || (roundStep && /largest possible setback|too large/i.test(failure))) {
-          const nextSteps = withStep(get().steps, cursor, { status: 'unsupported', message: failure });
-          set({ steps: nextSteps });
-          rememberSkips(
-            useDesignStore.getState().activeId,
-            nextSteps.filter((s) => s.status === 'skipped' || s.status === 'unsupported').map((s) => s.index),
-          );
-          get().addLog('warn', `${step.label} left out`, failure);
-          return;
-        }
         // A round or a chamfer bigger than the material beside it is clamped to the value
         // the kernel itself reports as possible, and the row says it was clamped.
         const room = /largest possible setback here: ([\d.]+)/i.exec(failure);
-        if (room && Boolean(source && 'type' in source && (source.type === 'chamfer' || source.type === 'fillet'))) {
-          const limit = `${Number(room[1]).toFixed(3)} mm`;
+        if (room && roundStep) {
+          const limit = `${Math.max(0.05, Number(room[1]) * 0.98).toFixed(3)} mm`;
           try {
             const current = useDocumentStore.getState().document;
             const commands = commandsFor(
@@ -719,19 +749,42 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
             );
             useDocumentStore.getState().dispatchTransaction({
               label: `Import: ${step.label} clamped`,
-              commands,
+              commands: [
+                { type: 'feature.delete', version: 1, params: { id: featureId } },
+                ...commands,
+              ],
             });
             const settled = await waitForRebuild();
             const again = useKernelStore.getState().features.find((item) => item.id === featureId);
             if (settled.ok && again && again.status !== 'error') {
               const note = `${step.label}: ${limit} is the most the edges allow, so the step was clamped to it.`;
-              set({ steps: withStep(get().steps, cursor, { status: 'warning', message: note }) });
+              const nextSteps = withStep(get().steps, cursor, { status: 'warning', message: note });
+              set({ steps: nextSteps });
+              persistStepNotes(nextSteps);
               get().addLog('warn', `${step.label} clamped to ${limit}`, note);
               return;
             }
           } catch {
-            // Fall through to the original failure.
+            // Fall through to unsupported / original failure.
           }
+        }
+        // A round or chamfer the kernel will not take even at the setback it reports is
+        // left out with the reason, so the rest of the timeline still builds.
+        if (leftOut || (roundStep && /largest possible setback|too large/i.test(failure))) {
+          if (useDocumentStore.getState().document.features.some((f) => f.id === featureId)) {
+            useDocumentStore.getState().dispatch({
+              type: 'feature.delete',
+              version: 1,
+              params: { id: featureId },
+              meta: { source: 'ui', label: `Import: leave out ${step.label}` },
+            });
+            await waitForRebuild();
+          }
+          const nextSteps = withStep(get().steps, cursor, { status: 'unsupported', message: failure });
+          set({ steps: nextSteps });
+          persistStepNotes(nextSteps);
+          get().addLog('warn', `${step.label} left out`, failure);
+          return;
         }
         set({ steps: withStep(get().steps, cursor, { status: 'error', message: failure }) });
         get().addLog('error', `${step.label} failed`, failure);
@@ -739,23 +792,27 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
       }
 
       if (!report) {
-        set({
-          steps: withStep(get().steps, cursor, {
-            status: 'warning',
-            message: 'Kerno rebuilt, but reported no status for this step.',
-          }),
+        const nextSteps = withStep(get().steps, cursor, {
+          status: 'warning',
+          message: 'Kerno rebuilt, but reported no status for this step.',
         });
+        set({ steps: nextSteps });
+        persistStepNotes(nextSteps);
         return;
       }
       if (report.status === 'warning') {
         const message = report.statusMessage || 'Built with a warning.';
         applyFusionBodyNames(step, manifest);
-        set({ steps: withStep(get().steps, cursor, { status: 'warning', message }) });
+        const nextSteps = withStep(get().steps, cursor, { status: 'warning', message });
+        set({ steps: nextSteps });
+        persistStepNotes(nextSteps);
         get().addLog('warn', `${step.label} built with a warning`, message);
       } else if (step.note) {
         // Built, but the step itself knows something is missing (a dropped curve, say).
         applyFusionBodyNames(step, manifest);
-        set({ steps: withStep(get().steps, cursor, { status: 'warning', message: step.note }) });
+        const nextSteps = withStep(get().steps, cursor, { status: 'warning', message: step.note });
+        set({ steps: nextSteps });
+        persistStepNotes(nextSteps);
         get().addLog('warn', `${step.label} came across with a gap`, step.note);
       } else {
         applyFusionBodyNames(step, manifest);
@@ -790,6 +847,25 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
           params: { id: featureId },
           meta: { source: 'ui', label: `Import: step back over ${step.label}` },
         });
+        // If we just stepped back over an extrude (or landed back on a sketch), turn the sketch back on.
+        const revealSketchIds = new Set<string>();
+        const prevStep = steps[index - 1];
+        if (prevStep?.type === 'sketch') revealSketchIds.add(sketchGcadId(prevStep.index));
+        const source = get().manifest?.steps[step.index];
+        if (source && source.kind === 'feature' && source.type === 'extrude' && 'sketchStepId' in source) {
+          const skIdx = get().manifest?.steps.findIndex((s) => s.id === source.sketchStepId) ?? -1;
+          if (skIdx >= 0) revealSketchIds.add(sketchGcadId(skIdx));
+        }
+        for (const sid of revealSketchIds) {
+          if (useDocumentStore.getState().document.features.some((f) => f.id === sid && f.visible === false)) {
+            useDocumentStore.getState().dispatch({
+              type: 'sketch.reveal',
+              version: 1,
+              params: { id: sid },
+              meta: { source: 'ui', label: 'Import: reveal sketch' },
+            });
+          }
+        }
         await waitForRebuild();
       }
       set({
@@ -804,6 +880,48 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
 
   startOver: async () => {
     if (get().busy) return;
+    // Reload fresh dump.json (or manifest.json) from the local Fusion library when available,
+    // so Start over always picks up the latest translator / sketch cleanup instead of reusing
+    // a stale manifest persisted in localStorage from an earlier run.
+    const current = get().manifest;
+    let key = get().sourceLibraryKey;
+    if (!key && current) {
+      try {
+        const index = await readLocalDiskLibraryIndex();
+        if (index?.designs) {
+          const entries = Object.values(index.designs);
+          const byId = current.source.designId
+            ? entries.find((d) => d.designId === current.source.designId)
+            : undefined;
+          const byName = !byId && current.source.designName
+            ? entries.find((d) => d.name === current.source.designName)
+            : undefined;
+          key = byId?.key ?? byName?.key ?? null;
+        }
+      } catch {
+        // Offline or no local disk library; reuse in-memory manifest.
+      }
+    }
+    if (key) {
+      try {
+        const freshBytes =
+          (await readLocalDiskLibraryFile(key, 'dump.json')) ??
+          (await readLocalDiskLibraryFile(key, 'manifest.json'));
+        if (freshBytes) {
+          const text = new TextDecoder().decode(freshBytes);
+          const freshManifest = parseManifestText(text);
+          set({
+            manifest: freshManifest,
+            sourceLibraryKey: key,
+            steps: planManifest(freshManifest).map((step): ImportStep => ({ ...step, status: 'planned' })),
+            cursor: 0,
+            error: null,
+          });
+        }
+      } catch {
+        // Fall back to existing in-memory manifest if reload fails.
+      }
+    }
     await get().startImport();
   },
 
@@ -858,9 +976,21 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
           }
         }
         if (deleteCommands.length > 0) {
+          const tipStep = state.steps[clamped];
+          const revealCommands =
+            tipStep?.type === 'sketch' &&
+            existingIds.has(sketchGcadId(tipStep.index))
+              ? [
+                  {
+                    type: 'sketch.reveal' as const,
+                    version: 1 as const,
+                    params: { id: sketchGcadId(tipStep.index) },
+                  },
+                ]
+              : [];
           useDocumentStore.getState().dispatchTransaction({
             label: `Import: jump back to ${state.steps[clamped]?.label ?? `step ${clamped + 1}`}`,
-            commands: deleteCommands,
+            commands: [...deleteCommands, ...revealCommands],
           });
           await waitForRebuild();
         }
@@ -868,10 +998,7 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
           idx >= desiredCursor ? { ...s, status: 'planned' as const, message: undefined, written: false } : s,
         );
         set({ steps: nextSteps, cursor: desiredCursor, error: null });
-        rememberSkips(
-          useDesignStore.getState().activeId,
-          nextSteps.filter((s) => s.status === 'skipped' || s.status === 'unsupported').map((s) => s.index),
-        );
+        persistStepNotes(nextSteps);
       } finally {
         set({ busy: false });
       }
@@ -903,10 +1030,7 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
       message: steps[cursor].status === 'error' ? steps[cursor].message : 'Skipped by hand.',
     });
     set({ steps: nextSteps, cursor: cursor + 1 });
-    rememberSkips(
-      useDesignStore.getState().activeId,
-      nextSteps.filter((step) => step.status === 'skipped' || step.status === 'unsupported').map((step) => step.index),
-    );
+    persistStepNotes(nextSteps);
   },
 
   clearManifest: () => set({ manifest: null, boundDesignId: null, steps: [], cursor: 0, started: false, autoRunning: false, job: null, error: null }),

@@ -42,14 +42,12 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
     for (const [bodyId, group] of byBody) {
       const index = next.findIndex((body) => body.bodyId === bodyId);
       if (index < 0) throw new Error('Face needs a body.');
-      let shape = next[index].shape;
-      let nameTable = next[index].nameTable;
-      for (const item of group) {
-        const moved = adapter.offsetNamedFace(shape, item.name, distance, item.at);
-        shape = moved.shape;
-        nameTable = moved.nameTable;
-      }
-      next[index] = { bodyId, shape, nameTable };
+      const moved = adapter.offsetNamedFaces(
+        next[index].shape,
+        group.map((item) => ({ name: item.name, at: item.at })),
+        distance,
+      );
+      next[index] = { bodyId, shape: moved.shape, nameTable: moved.nameTable };
     }
     return { kind: 'solid', bodies: next, touched, ...note };
   }
@@ -226,9 +224,17 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
     }
   }
 
-  const targeted = operation === 'cut' && hostIndex >= 0 && feature.params.onlyBody === true;
+  const explicitBodies =
+    Array.isArray(feature.params.bodies) && feature.params.bodies.length > 0
+      ? new Set(feature.params.bodies.filter((id): id is string => typeof id === 'string' && id.length > 0))
+      : null;
+  const targeted =
+    operation === 'cut' &&
+    (Boolean(explicitBodies) || (hostIndex >= 0 && feature.params.onlyBody === true));
   const cutThroughOthers = operation === 'cut' || hostCut;
-  if (hostHandled && (!cutThroughOthers || targeted)) return { kind: 'solid', bodies: next, touched };
+  if (hostHandled && (!cutThroughOthers || (targeted && (!explicitBodies || explicitBodies.size <= 1)))) {
+    return { kind: 'solid', bodies: next, touched };
+  }
   if (hostHandled && cutThroughOthers && next.length === 1) return { kind: 'solid', bodies: next, touched };
 
   const withTaper = (r: ExtrudeRange): ExtrudeRange =>
@@ -263,10 +269,12 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
     const frame = byPlane.size === 1 ? profileFrame([...byPlane.values()][0].plane, [...byPlane.values()][0].placement) : null;
     const singleGroup = byPlane.size === 1 ? [...byPlane.values()][0] : null;
     const singleCandidateBody =
-      bodies.length === 1 && !hostHandled && (!targeted || bodies[0].bodyId === requested);
+      bodies.length === 1 &&
+      !hostHandled &&
+      (!targeted || (explicitBodies ? explicitBodies.has(bodies[0].bodyId) : bodies[0].bodyId === requested));
     for (let i = 0; i < bodies.length; i += 1) {
       if (hostHandled && bodies[i].bodyId === requested) continue;
-      if (targeted && bodies[i].bodyId !== requested) continue;
+      if (explicitBodies ? !explicitBodies.has(bodies[i].bodyId) : targeted && bodies[i].bodyId !== requested) continue;
       const depth =
         frame && (operation === 'cut' || hostCut)
           ? extendThroughCut(distance, extentAlong(adapter.bbox(bodies[i].shape), frame.origin, frame.normal))
