@@ -35,7 +35,7 @@ except Exception:  # pragma: no cover - Fusion ships a normal CPython
     ThreadingHTTPServer = object
 
 BRIDGE_NAME = 'Kerno Bridge'
-BRIDGE_BUILD = '2026-12-03.4 dump-v2-mirror-split'
+BRIDGE_BUILD = '2026-12-03.5 dump-v2-arc-midpoint-fix'
 PUMP_EVENT = 'KernoBridgePump'
 DEFAULT_PORT = 8765
 # The deployed app. A page from anywhere else needs the token as well.
@@ -172,16 +172,20 @@ def _arc_points(arc):
     parameter. This is the only path that knows which side of the chord the arc is on.
     """
     evaluator = arc.geometry.evaluator
-    ok, start_param, end_param = evaluator.getParameterExtents()
+    extents = evaluator.getParameterExtents()
+    ok, start_param, end_param = extents[0], extents[1], extents[2]
     if not ok:
         raise RuntimeError('the arc has no parameter range')
-    ok, start_point, _ = evaluator.getPointAtParameter(start_param)
+    res_start = evaluator.getPointAtParameter(start_param)
+    ok, start_point = res_start[0], res_start[1]
     if not ok:
         raise RuntimeError('the arc start would not evaluate')
-    ok, mid_point, _ = evaluator.getPointAtParameter(start_param + (end_param - start_param) * 0.5)
+    res_mid = evaluator.getPointAtParameter(start_param + (end_param - start_param) * 0.5)
+    ok, mid_point = res_mid[0], res_mid[1]
     if not ok:
         raise RuntimeError('the arc middle would not evaluate')
-    ok, end_point, _ = evaluator.getPointAtParameter(end_param)
+    res_end = evaluator.getPointAtParameter(end_param)
+    ok, end_point = res_end[0], res_end[1]
     if not ok:
         raise RuntimeError('the arc end would not evaluate')
     return start_point, mid_point, end_point
