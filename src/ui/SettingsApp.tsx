@@ -207,9 +207,24 @@ export function SettingsApp() {
               startDrag('move', event);
             }}
           >
-            <div>
-              <div style={{ fontSize: 15, fontWeight: 600, color: cssVar('text') }}>Settings</div>
-              <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 2 }}>{active.blurb}</div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0 }}>
+              <img
+                src="/favicon.svg"
+                alt="Kerno"
+                width={32}
+                height={32}
+                style={{
+                  display: 'block',
+                  width: 32,
+                  height: 32,
+                  borderRadius: 7,
+                  flexShrink: 0,
+                }}
+              />
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 15, fontWeight: 600, color: cssVar('text') }}>Kerno Settings</div>
+                <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 2 }}>{active.blurb}</div>
+              </div>
             </div>
             <button type="button" aria-label="Close settings" onClick={closeSettings} style={closeBtnStyle}>
               <X size={16} />
