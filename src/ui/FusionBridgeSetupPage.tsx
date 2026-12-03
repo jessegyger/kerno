@@ -99,6 +99,9 @@ export function FusionBridgeSetupSection({
       }
       setStatus(data as AddInStatus);
       setResultMsg(data.message || 'Installed FusionKernoBridge.');
+      window.setTimeout(() => {
+        void useFusionLibraryStore.getState().connect();
+      }, 2500);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -206,14 +209,14 @@ export function FusionBridgeSetupSection({
       {status?.supported && (() => {
         const needsUpdate = status.installed && !status.upToDate;
         const borderColor = status.upToDate
-          ? cssVar('success')
+          ? 'rgba(34, 197, 94, 0.5)'
           : needsUpdate
             ? cssVar('palette-construction')
             : cssVar('accent-border-strong');
         const bgColor = needsUpdate
           ? `color-mix(in srgb, ${cssVar('palette-construction')} 14%, ${cssVar('section-bg')})`
           : status.upToDate
-            ? `color-mix(in srgb, ${cssVar('success')} 8%, ${cssVar('section-bg')})`
+            ? 'rgba(34, 197, 94, 0.1)'
             : cssVar('section-bg');
         return (
           <div
@@ -254,10 +257,11 @@ export function FusionBridgeSetupSection({
                       style={{
                         fontSize: 11.5,
                         fontWeight: 600,
-                        color: cssVar('success'),
+                        color: '#22c55e',
+                        background: 'rgba(34, 197, 94, 0.12)',
                         padding: '4px 10px',
                         borderRadius: 99,
-                        border: `1px solid ${cssVar('success')}`,
+                        border: '1px solid rgba(34, 197, 94, 0.5)',
                       }}
                     >
                       Up to Date
@@ -324,7 +328,7 @@ export function FusionBridgeSetupSection({
             )}
 
             {resultMsg && (
-              <div style={{ fontSize: 12, color: cssVar('success'), lineHeight: 1.45 }}>
+              <div style={{ fontSize: 12, color: '#22c55e', lineHeight: 1.45 }}>
                 {resultMsg}
               </div>
             )}
