@@ -75,7 +75,21 @@ Open **[mycad.space](https://mycad.space)** — no download, no install, and no 
 
 ### Option 2: Run Locally / Self-Host from Source
 
-Requires **Node.js 22+** and **pnpm** (`corepack enable`).
+Requires **Node.js 22+** (install from [nodejs.org](https://nodejs.org)).
+
+#### Double-Click Launchers (macOS & Windows)
+After cloning or downloading the repo, you can manage Kerno without typing commands:
+
+| Action | macOS (Finder) | Windows (Explorer) | What it does |
+|---|---|---|---|
+| **Install** | `Install Kerno.command` | `Install Kerno.bat` | Checks Node.js, enables `pnpm`, and installs dependencies |
+| **Start** | `Start Kerno.command` | `Start Kerno.bat` | Starts Kerno locally and opens it in your browser |
+| **Stop** | `Stop Kerno.command` | `Stop Kerno.bat` | Cleanly stops the local Kerno server |
+| **Uninstall** | `Uninstall Kerno.command` | `Uninstall Kerno.bat` | Stops Kerno and removes `node_modules` and local caches (leaves your CAD files untouched) |
+
+- **Automatic Updates:** Open **Settings → About & Updates** to check for updates, pull the latest commits, and restart Kerno in one click. Background update checking is enabled by default and pops up an **Update Available** button whenever a new update is ready.
+
+#### Or Run from the Terminal
 
 ```bash
 git clone https://github.com/jessegyger/kerno.git
