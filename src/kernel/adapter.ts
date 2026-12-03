@@ -4770,13 +4770,7 @@ export class SMLibKernelAdapter {
     const nextProfiles = profiles.map((p) => {
       const edgeIds = p.edgeIds;
       const nPts = p.uv.length;
-      if (
-        !edgeIds ||
-        edgeIds.length !== nPts ||
-        nPts < 3 ||
-        hasArcsOrCircle(p.uv) ||
-        !edgeIds.some((id) => id.startsWith('face:'))
-      ) {
+      if (nPts < 3 || hasArcsOrCircle(p.uv)) {
         return strip(p);
       }
       let area2 = 0;
@@ -4803,19 +4797,36 @@ export class SMLibKernelAdapter {
         const nx = (ccw * dy) / len;
         const ny = (-ccw * dx) / len;
         let off = 0;
-        if (edgeIds[i]?.startsWith('face:')) {
-          const probeUv: [number, number] = [(a[0] + b[0]) * 0.5 + nx * 0.025, (a[1] + b[1]) * 0.5 + ny * 0.025];
-          const pAbove = toWorldAt(probeUv, entrySign * 0.05);
-          const pShallow = toWorldAt(probeUv, cutSign * Math.min(0.1, cutSpan * 0.25));
-          const pMid = toWorldAt(probeUv, cutSign * cutSpan * 0.5);
-          try {
-            if (!part.contains(pAbove) && !part.contains(pShallow) && !part.contains(pMid)) {
+        const isFaceEdge = Boolean(edgeIds && edgeIds.length === nPts && edgeIds[i]?.startsWith('face:'));
+        const midX = (a[0] + b[0]) * 0.5;
+        const midY = (a[1] + b[1]) * 0.5;
+        try {
+          const isOpenAirAt = (dist: number) => {
+            const probeUv: [number, number] = [midX + nx * dist, midY + ny * dist];
+            const pAbove = toWorldAt(probeUv, entrySign * 0.05);
+            const pShallow = toWorldAt(probeUv, cutSign * Math.min(0.1, cutSpan * 0.25));
+            const pMid = toWorldAt(probeUv, cutSign * cutSpan * 0.5);
+            if (part.contains(pAbove) || part.contains(pShallow) || part.contains(pMid)) return false;
+            if (!isFaceEdge) {
+              const pDeep = toWorldAt(probeUv, cutSign * Math.max(cutSpan - 0.1, cutSpan * 0.9));
+              if (part.contains(pDeep)) return false;
+            }
+            return true;
+          };
+          if (isFaceEdge) {
+            if (isOpenAirAt(0.025)) {
               off = 0.01;
               anyShifted = true;
             }
-          } catch {
-            // Leave edge unshifted if containment query fails
+          } else if (isOpenAirAt(0.025) && isOpenAirAt(0.08)) {
+            // Sketched boundary flush with open air (including tessellated circle chords whose sagitta
+            // sits slightly inside a curved cylinder wall): nudge into verified open air so boolean cut
+            // never leaves paper-thin non-manifold slivers.
+            off = 0.04;
+            anyShifted = true;
           }
+        } catch {
+          // Leave edge unshifted if containment query fails
         }
         edgeLines.push({
           a: [a[0] + nx * off, a[1] + ny * off],

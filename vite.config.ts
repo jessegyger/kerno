@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import wasm from 'vite-plugin-wasm';
 import fs from 'node:fs';
@@ -10,6 +10,42 @@ import { localFusionLibraryPlugin } from './viteFusionLibraryPlugin';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const netCfg = readNetworkConfig(__dirname);
+
+/** Tracks live file/git changes in dev so BuildStamp always shows the real last-update time and never serves stale kernel files. */
+function devBuildTimePlugin(): Plugin {
+  let lastBuildMs = Date.now();
+  return {
+    name: 'kerno-dev-build-time',
+    configureServer(server) {
+      const bump = () => {
+        lastBuildMs = Date.now();
+        server.ws.send({ type: 'custom', event: 'kerno:build-time', data: lastBuildMs });
+      };
+      server.watcher.on('change', (file) => {
+        if (file.includes('node_modules') && !file.includes('@classcad')) return;
+        bump();
+      });
+      server.watcher.on('add', (file) => {
+        if (file.includes('node_modules') && !file.includes('@classcad')) return;
+        bump();
+      });
+      server.middlewares.use((req, res, next) => {
+        const url = (req.url ?? '').split('?')[0];
+        if (url === '/__kerno_build_time') {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify({ buildMs: lastBuildMs }));
+          return;
+        }
+        if (url.includes('@classcad/smlibwasm') || url.includes('smlibwasm')) {
+          res.setHeader('Cache-Control', 'no-store');
+        }
+        next();
+      });
+    },
+  };
+}
 
 function readKernelVersion(): string {
   try {
@@ -33,6 +69,7 @@ export default defineConfig({
     __KERNEL_VERSION__: JSON.stringify(readKernelVersion()),
   },
   plugins: [
+    devBuildTimePlugin(),
     lanNetworkPlugin(__dirname),
     localUpdatePlugin(__dirname),
     localFusionLibraryPlugin(),
