@@ -3,6 +3,8 @@ import { flushSync } from 'react-dom';
 import * as THREE from 'three';
 import { useDocumentStore } from '../core/commands/store';
 import { lengthMm, parameterContext } from '../core/expressions/parameters';
+import { formatLength, formatLengthNumber } from '../core/expressions/units';
+import { useDisplayLengthUnit } from '../ui/UnitLabel';
 import {
   constraintsOf,
   sameConstraint,
@@ -1509,6 +1511,7 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
   }, [document, hidden]);
 
   const paramCtx = useMemo(() => parameterContext(document), [document]);
+  const displayUnit = useDisplayLengthUnit();
 
   const { glyphs, dimensions, offsetMarks } = useMemo(() => {
     void camStamp;
@@ -1869,10 +1872,10 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
             const deg = Math.round(((rad * 180) / Math.PI) * 100) / 100;
             return `${deg}°`;
           }
-          const mm = Math.round(lengthMm({ expr: exprStr, unit: 'length' }, ctx) * 100) / 100;
-          if (kind === 'radius') return `R ${mm}`;
-          if (kind === 'diameter') return `⌀ ${mm}`;
-          return `${mm} mm`;
+          const rawMm = lengthMm({ expr: exprStr, unit: 'length' }, ctx);
+          if (kind === 'radius') return `R ${formatLengthNumber(rawMm, displayUnit)}`;
+          if (kind === 'diameter') return `⌀ ${formatLengthNumber(rawMm, displayUnit)}`;
+          return formatLength(rawMm, displayUnit);
         } catch {
           return exprStr;
         }
@@ -1892,10 +1895,10 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
             const deg = Math.round(((rad * 180) / Math.PI) * 100) / 100;
             valueLabel = `${deg}°`;
           } else {
-            const mm = Math.round(lengthMm(effectiveExpr, ctx) * 100) / 100;
-            if (dim.kind === 'radius') valueLabel = `R ${mm}`;
-            else if (dim.kind === 'diameter') valueLabel = `⌀ ${mm}`;
-            else valueLabel = `${mm} mm`;
+            const rawMm = lengthMm(effectiveExpr, ctx);
+            if (dim.kind === 'radius') valueLabel = `R ${formatLengthNumber(rawMm, displayUnit)}`;
+            else if (dim.kind === 'diameter') valueLabel = `⌀ ${formatLengthNumber(rawMm, displayUnit)}`;
+            else valueLabel = formatLength(rawMm, displayUnit);
           }
         } catch {
           valueLabel = measuredExpr;
@@ -1906,8 +1909,7 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
             dim.id === editingRelation?.dimension2Id && offsetMode === 'twoSides'
               ? parseLive(offsetDistance2)
               : parseLive(offsetDistance);
-          const mm = Math.round(Math.abs(signed) * 100) / 100;
-          valueLabel = `${mm} mm`;
+          valueLabel = formatLength(Math.abs(signed), displayUnit);
         } else if (!isDriving) {
           valueLabel = `(${valueLabel})`;
         }
@@ -2005,6 +2007,7 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
     hoveredPoint,
     hoveredConstraint,
     selectedConstraints,
+    displayUnit,
   ]);
 
   useLayoutEffect(() => {

@@ -16,6 +16,7 @@ import {
 import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
+import { LengthUnitLabel } from './UnitLabel';
 
 /** Shell uses the unified draggable ToolHudShell layout. */
 export function ShellHud() {
@@ -164,7 +165,7 @@ function ShellHudBody({
             onChange={(event) => setThickness(event.target.value, 'type')}
             style={adaptiveInputStyle(layout, 52, thickness.replace(/mm$/i, ''))}
           />
-          <span style={hudUnitStyle}>mm</span>
+          <LengthUnitLabel style={hudUnitStyle} />
         </label>
       </HudField>
 

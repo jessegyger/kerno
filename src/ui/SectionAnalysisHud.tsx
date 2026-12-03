@@ -15,6 +15,7 @@ import {
 import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
+import { LengthUnitLabel } from './UnitLabel';
 
 export function SectionAnalysisHud() {
   const active = useSectionAnalysisStore((s) => s.active);
@@ -147,7 +148,7 @@ function SectionAnalysisHudBody({
                 onChange={(event) => setOffset(event.target.value, 'type')}
                 style={adaptiveInputStyle(layout, 58, offset.replace(/mm$/i, ''))}
               />
-              <span style={unitStyle}>mm</span>
+              <LengthUnitLabel style={unitStyle} />
             </label>
 
             <button

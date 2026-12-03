@@ -3,9 +3,9 @@ import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdi
 import { useDocumentStore } from '../core/commands/store';
 import type { FeatureNode } from '../core/document/types';
 import {
-  lengthMm,
   parameterContext,
-  toExpression,
+  toLengthExpression,
+  userLengthMm,
   type ExpressionInput,
 } from '../core/expressions/parameters';
 import type { TopoRef } from '../core/naming/topoRef';
@@ -68,7 +68,7 @@ export function parseTorusLengthMm(text: string): number | null {
   if (!trimmed) return null;
   try {
     const doc = useDocumentStore.getState().document;
-    const mm = lengthMm(trimmed, parameterContext(doc));
+    const mm = userLengthMm(trimmed, parameterContext(doc));
     return Number.isFinite(mm) && mm > 0 ? mm : null;
   } catch {
     return null;
@@ -553,8 +553,9 @@ export const useTorusStore = create<TorusState>((set, get) => ({
     }
 
     const docStore = useDocumentStore.getState();
-    const diamExpr = toExpression(s.diameter.trim() || formatSketchMm(diamMm), 'length');
-    const thickExpr = toExpression(s.thickness.trim() || formatSketchMm(thickMm), 'length');
+    const ctx = parameterContext(docStore.document);
+    const diamExpr = toLengthExpression(s.diameter.trim() || formatSketchMm(diamMm), ctx);
+    const thickExpr = toLengthExpression(s.thickness.trim() || formatSketchMm(thickMm), ctx);
 
     if (s.editingId) {
       const featureId = s.editingId;

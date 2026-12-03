@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { useDocumentStore } from '../core/commands/store';
-import { lengthMm, parameterContext } from '../core/expressions/parameters';
+import { parameterContext, userLengthMm } from '../core/expressions/parameters';
 import { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
 import { loopCentroid, SketchLoop } from '../sketch/loops';
 import { formatSketchMm } from '../sketch/snaps';
@@ -52,7 +52,7 @@ function grabArrow(event: ToolPointer, host: ToolGestureHost): boolean {
   let value = 0;
   try {
     const ctx = parameterContext(useDocumentStore.getState().document);
-    value = lengthMm((arrow.side === 2 ? tool.distance2 : tool.distance) || '0', ctx);
+    value = userLengthMm((arrow.side === 2 ? tool.distance2 : tool.distance) || '0', ctx);
   } catch {
     value = 0;
   }
@@ -118,7 +118,7 @@ function hasNonZeroLength(expr: string): boolean {
   if (!trimmed) return false;
   try {
     const ctx = parameterContext(useDocumentStore.getState().document);
-    return Math.abs(lengthMm(trimmed, ctx)) > 1e-6;
+    return Math.abs(userLengthMm(trimmed, ctx)) > 1e-6;
   } catch {
     return true;
   }

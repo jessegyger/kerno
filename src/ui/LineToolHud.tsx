@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useDocumentStore } from '../core/commands/store';
-import { angleDeg, lengthMm, parameterContext } from '../core/expressions/parameters';
+import { angleDeg, parameterContext, userLengthMm } from '../core/expressions/parameters';
 import { evaluateExpression } from '../core/expressions/evaluator';
 import { parseSketchLength, previewActiveCornerTool } from '../sketch/cornerToolShared';
 import { isParametricExpr, sketchById } from '../sketch/model';
@@ -48,12 +48,12 @@ import {
   useHudLayout,
 } from './ToolHudShell';
 import { cssVar } from './theme';
+import { LengthUnitLabel } from './UnitLabel';
 
 function heldLength(value: string): number | null {
-  const typed = Number(value);
-  if (value.trim() !== '' && Number.isFinite(typed) && typed > 0) return typed;
+  if (!value.trim()) return null;
   try {
-    const mm = lengthMm(value, parameterContext(useDocumentStore.getState().document));
+    const mm = userLengthMm(value, parameterContext(useDocumentStore.getState().document));
     return Number.isFinite(mm) && mm > 0 ? mm : null;
   } catch {
     return null;
@@ -625,7 +625,7 @@ export function LineToolHud() {
                     onBlur={() => setPatternHot(null)}
                     onChange={(event) => setPatternDist1(event.target.value, 'type')}
                   />
-                  <span style={{ paddingRight: 7, color: cssVar('text-muted'), fontSize: 11 }}>mm</span>
+                  <LengthUnitLabel style={{ paddingRight: 7, color: cssVar('text-muted'), fontSize: 11 }} />
                 </SketchBoxLabel>
               </AdaptiveRectAxisRow>
 
@@ -651,7 +651,7 @@ export function LineToolHud() {
                     onBlur={() => setPatternHot(null)}
                     onChange={(event) => setPatternDist2(event.target.value, 'type')}
                   />
-                  <span style={{ paddingRight: 7, color: cssVar('text-muted'), fontSize: 11 }}>mm</span>
+                  <LengthUnitLabel style={{ paddingRight: 7, color: cssVar('text-muted'), fontSize: 11 }} />
                 </SketchBoxLabel>
               </AdaptiveRectAxisRow>
             </AdaptiveRectAxes>
@@ -727,7 +727,7 @@ export function LineToolHud() {
                     opacity: patternAxis1Start && patternAxis1End ? 1 : 0.45,
                   }}
                 />
-                <span style={{ paddingRight: 7, color: cssVar('text-muted'), fontSize: 11 }}>mm</span>
+                <LengthUnitLabel style={{ paddingRight: 7, color: cssVar('text-muted'), fontSize: 11 }} />
               </SketchBoxLabel>
             </AdaptiveRectAxisRow>
 
@@ -783,7 +783,7 @@ export function LineToolHud() {
                     opacity: patternAxis2Start && patternAxis2End ? 1 : 0.45,
                   }}
                 />
-                <span style={{ paddingRight: 7, color: cssVar('text-muted'), fontSize: 11 }}>mm</span>
+                <LengthUnitLabel style={{ paddingRight: 7, color: cssVar('text-muted'), fontSize: 11 }} />
               </SketchBoxLabel>
             </AdaptiveRectAxisRow>
           </AdaptiveRectAxes>
@@ -1287,7 +1287,7 @@ export function LineToolHud() {
                   }
                 }}
               />
-              <span style={{ paddingRight: 8, color: cssVar('text-muted'), fontSize: 11 }}>mm</span>
+              <LengthUnitLabel style={{ paddingRight: 8, color: cssVar('text-muted'), fontSize: 11 }} />
             </SketchBoxLabel>
             {offsetMode === 'oneSide' ? (
               <button
@@ -1332,7 +1332,7 @@ export function LineToolHud() {
                   }
                 }}
               />
-              <span style={{ paddingRight: 8, color: cssVar('text-muted'), fontSize: 11 }}>mm</span>
+              <LengthUnitLabel style={{ paddingRight: 8, color: cssVar('text-muted'), fontSize: 11 }} />
             </SketchBoxLabel>
           </HudField>
         ) : null}
@@ -1512,7 +1512,7 @@ export function LineToolHud() {
                 onBlur={() => setChamferHot(null)}
                 onChange={(event) => setChamferDist1(event.target.value, 'type')}
               />
-              <span style={{ paddingRight: 8, color: cssVar('text-muted'), fontSize: 11 }}>mm</span>
+              <LengthUnitLabel style={{ paddingRight: 8, color: cssVar('text-muted'), fontSize: 11 }} />
             </SketchBoxLabel>
 
             {chamferMode === 'twoDistance' ? (
@@ -1573,7 +1573,7 @@ export function LineToolHud() {
                 onBlur={() => setChamferHot(null)}
                 onChange={(event) => setChamferDist2(event.target.value, 'type')}
               />
-              <span style={{ paddingRight: 8, color: cssVar('text-muted'), fontSize: 11 }}>mm</span>
+              <LengthUnitLabel style={{ paddingRight: 8, color: cssVar('text-muted'), fontSize: 11 }} />
             </SketchBoxLabel>
           </HudField>
         ) : null}

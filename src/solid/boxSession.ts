@@ -3,9 +3,9 @@ import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdi
 import { useDocumentStore } from '../core/commands/store';
 import type { FeatureNode } from '../core/document/types';
 import {
-  lengthMm,
   parameterContext,
-  toExpression,
+  toLengthExpression,
+  userLengthMm,
   type ExpressionInput,
 } from '../core/expressions/parameters';
 import type { TopoRef } from '../core/naming/topoRef';
@@ -72,7 +72,7 @@ export function parseBoxDimMm(text: string): number | null {
   if (!trimmed) return null;
   try {
     const doc = useDocumentStore.getState().document;
-    const mm = lengthMm(trimmed, parameterContext(doc));
+    const mm = userLengthMm(trimmed, parameterContext(doc));
     return Number.isFinite(mm) && Math.abs(mm) > 1e-4 ? mm : null;
   } catch {
     return null;
@@ -557,9 +557,10 @@ export const useBoxStore = create<BoxState>((set, get) => ({
     }
 
     const docStore = useDocumentStore.getState();
-    const lExpr = toExpression(s.length.trim() || formatSketchMm(l), 'length');
-    const wExpr = toExpression(s.width.trim() || formatSketchMm(w), 'length');
-    const hExpr = toExpression(s.height.trim() || formatSketchMm(h), 'length');
+    const ctx = parameterContext(docStore.document);
+    const lExpr = toLengthExpression(s.length.trim() || formatSketchMm(l), ctx);
+    const wExpr = toLengthExpression(s.width.trim() || formatSketchMm(w), ctx);
+    const hExpr = toLengthExpression(s.height.trim() || formatSketchMm(h), ctx);
 
     if (s.editingId) {
       const featureId = s.editingId;

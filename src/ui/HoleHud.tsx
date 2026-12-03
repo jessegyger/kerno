@@ -31,6 +31,7 @@ import {
 import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
+import { LengthUnitLabel } from './UnitLabel';
 
 /** Hole uses the unified draggable ToolHudShell layout. */
 export function HoleHud() {
@@ -310,7 +311,7 @@ function HoleHudBody({
             onChange={(event) => setDiameter(event.target.value, 'type')}
             style={adaptiveInputStyle(layout, 52, diameter.replace(/mm$/i, ''))}
           />
-          <span style={hudUnitStyle}>mm</span>
+          <LengthUnitLabel style={hudUnitStyle} />
         </label>
       </HudField>
 
@@ -354,7 +355,7 @@ function HoleHudBody({
                 onChange={(event) => setDepth(event.target.value, 'type')}
                 style={adaptiveInputStyle(layout, 52, depth.replace(/mm$/i, ''))}
               />
-              <span style={hudUnitStyle}>mm</span>
+              <LengthUnitLabel style={hudUnitStyle} />
             </label>
 
             <button
@@ -515,7 +516,7 @@ function HoleHudBody({
               onChange={(event) => setOffset(event.target.value, 'type')}
               style={adaptiveInputStyle(layout, 52, offset.replace(/mm$/i, ''))}
             />
-            <span style={hudUnitStyle}>mm</span>
+            <LengthUnitLabel style={hudUnitStyle} />
           </label>
         </HudField>
       ) : null}

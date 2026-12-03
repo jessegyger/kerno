@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { useMeasureStore } from '../measure/measureSession';
+import { useDisplayLengthUnit } from './UnitLabel';
 import {
   HudActions,
   HudSection,
@@ -19,8 +20,14 @@ export function MeasureHud() {
   const copiedHint = useMeasureStore((s) => s.copiedHint);
   const removeSelection = useMeasureStore((s) => s.removeSelection);
   const clearSelections = useMeasureStore((s) => s.clearSelections);
+  const refreshResult = useMeasureStore((s) => s.refreshResult);
   const copyValue = useMeasureStore((s) => s.copyValue);
   const close = useMeasureStore((s) => s.close);
+  const displayUnit = useDisplayLengthUnit();
+
+  useEffect(() => {
+    if (active) refreshResult();
+  }, [active, displayUnit, refreshResult]);
 
   if (!active) return null;
 

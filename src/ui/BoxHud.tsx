@@ -18,6 +18,7 @@ import {
   useHudLayout,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
+import { LengthUnitLabel } from './UnitLabel';
 
 const OPERATIONS: { value: PrimitiveOperation; label: string }[] = [
   { value: 'new_body', label: 'New' },
@@ -225,7 +226,7 @@ function BoxHudBody({
                 placeholder="40"
                 style={adaptiveInputStyle(layout, 52, length.replace(/mm$/i, ''))}
               />
-              <span style={hudUnitStyle}>mm</span>
+              <LengthUnitLabel style={hudUnitStyle} />
             </label>
           </HudField>
           <HudField label="Width">
@@ -243,7 +244,7 @@ function BoxHudBody({
                 placeholder="40"
                 style={adaptiveInputStyle(layout, 52, width.replace(/mm$/i, ''))}
               />
-              <span style={hudUnitStyle}>mm</span>
+              <LengthUnitLabel style={hudUnitStyle} />
             </label>
           </HudField>
           {step === 'size' ? (
@@ -262,7 +263,7 @@ function BoxHudBody({
                   placeholder="40"
                   style={adaptiveInputStyle(layout, 52, height.replace(/mm$/i, ''))}
                 />
-                <span style={hudUnitStyle}>mm</span>
+                <LengthUnitLabel style={hudUnitStyle} />
               </label>
             </HudField>
           ) : null}

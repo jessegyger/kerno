@@ -28,6 +28,7 @@ interface MeasureSession {
   removeSelection: (index: 0 | 1) => void;
   clearSelections: () => void;
   setHovered: (entity: MeasureEntity | null) => void;
+  refreshResult: () => void;
   copyValue: (value: string, label?: string) => void;
 }
 
@@ -157,6 +158,12 @@ export const useMeasureStore = create<MeasureSession>((set, get) => ({
     const prev = get().hovered;
     if (prev?.id === hovered?.id) return;
     set({ hovered });
+  },
+
+  refreshResult: () => {
+    const selections = get().selections;
+    if (selections.length === 0) return;
+    set({ result: computeResult(selections) });
   },
 
   copyValue: (value, label) => {

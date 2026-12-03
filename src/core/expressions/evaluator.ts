@@ -316,6 +316,60 @@ class Parser {
   }
 }
 
+const UNIT_TOKEN_RE = '(?:"|\'|mm|cm|m|in|ft|yd|um|µm|mil|thou)';
+
+/**
+ * Rewrites Fusion 360-style imperial and fractional length notations into standard
+ * arithmetic expressions before tokenization:
+ * - Smart quotes (′, ’, ″, ”) -> ASCII ' / "
+ * - Compound feet & inches: 5'5", 5' 5", 5' 5.5", 5' 5 1/2", 5' 1/2", 5' 6
+ * - Mixed fractions: 1 1/2", 2 3/8 in, 1 1/4', 1 1/2
+ * - Simple fractions with trailing unit: 3/4", 1/2 in, 1/2 cm
+ */
+export function preprocessLengthSyntax(input: string): string {
+  let s = input
+    .replace(/[\u2032\u2019]/g, "'")
+    .replace(/[\u2033\u201D]/g, '"');
+
+  // 1. Feet + mixed-fraction inches: e.g. 5' 5 1/2" or 5'5 1/2 in
+  s = s.replace(
+    /(\d+(?:\.\d+)?)\s*'\s*(\d+)\s+(\d+)\s*\/\s*(\d+)\s*(?:"|in\b)?/gi,
+    '((($1 ft) + (($2 + $3 / $4) * 1 in)))',
+  );
+
+  // 2. Feet + simple-fraction inches: e.g. 5' 1/2" or 5'1/2"
+  s = s.replace(
+    /(\d+(?:\.\d+)?)\s*'\s*(\d+)\s*\/\s*(\d+)\s*(?:"|in\b)?/gi,
+    '((($1 ft) + (($2 / $3) * 1 in)))',
+  );
+
+  // 3. Feet + decimal/integer inches: e.g. 5'5", 5' 5.5", 5' 6
+  s = s.replace(
+    /(\d+(?:\.\d+)?)\s*'\s*(\d+(?:\.\d+)?)\s*(?:"|in\b)?/gi,
+    '(($1 ft) + ($2 in))',
+  );
+
+  // 4. Mixed fraction with trailing unit: e.g. 1 1/2", 2 3/8 in, 1 1/4'
+  s = s.replace(
+    new RegExp(`(?<![a-zA-Z0-9_.])(\\d+)\\s+(\\d+)\\s*\\/\\s*(\\d+)\\s*(${UNIT_TOKEN_RE})(?![a-zA-Z0-9_])`, 'gi'),
+    '(($1 + $2 / $3) * 1 $4)',
+  );
+
+  // 5. Simple fraction with trailing unit: e.g. 3/4", 1/2 in, 1/2 cm
+  s = s.replace(
+    new RegExp(`(?<![a-zA-Z0-9_.])(\\d+)\\s*\\/\\s*(\\d+)\\s*(${UNIT_TOKEN_RE})(?![a-zA-Z0-9_])`, 'gi'),
+    '(($1 / $2) * 1 $3)',
+  );
+
+  // 6. Bare mixed fraction without unit: e.g. 1 1/2
+  s = s.replace(
+    /(?<![a-zA-Z0-9_.])(\d+)\s+(\d+)\s*\/\s*(\d+)(?![a-zA-Z0-9_.])/g,
+    '($1 + $2 / $3)',
+  );
+
+  return s;
+}
+
 /**
  * Evaluate an expression string with variable context and unit handling.
  */
@@ -324,7 +378,8 @@ export function evaluateExpression(exprStr: string, ctx: EvalContext = { variabl
   if (!trimmed) {
     return { value: 0, dim: DIM_SCALAR };
   }
-  const tokens = tokenize(trimmed);
+  const normalized = preprocessLengthSyntax(trimmed);
+  const tokens = tokenize(normalized);
   const parser = new Parser(tokens, ctx);
   return parser.parse();
 }

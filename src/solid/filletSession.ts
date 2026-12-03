@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { useDocumentStore } from '../core/commands/store';
-import { type ExpressionInput, asExprString, lengthMm, parameterContext, toExpression } from '../core/expressions/parameters';
+import { type ExpressionInput, asExprString, parameterContext, toLengthExpression, userLengthMm } from '../core/expressions/parameters';
 import { curvesOf, edgePickOf, useSelectionStore } from '../session/selection';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
 import { findMaxFilletRadius, useKernelStore } from '../kernel/client';
@@ -38,7 +38,7 @@ function sameEdge(a: FilletEdgeRef, b: FilletEdgeRef): boolean {
 
 function parseRadiusMm(radius: string): number {
   try {
-    const val = lengthMm(radius || '0', parameterContext(useDocumentStore.getState().document));
+    const val = userLengthMm(radius || '0', parameterContext(useDocumentStore.getState().document));
     return Number.isFinite(val) && val > 0 ? val : 0;
   } catch {
     return 0;
@@ -581,7 +581,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     const ctx = parameterContext(doc);
     let radiusMm = 0;
     try {
-      radiusMm = lengthMm(state.radius || '0', ctx);
+      radiusMm = userLengthMm(state.radius || '0', ctx);
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
       return;
@@ -591,14 +591,15 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       return;
     }
 
-    const radius = state.radius.trim().endsWith('mm') ? state.radius.trim() : `${state.radius.trim()}mm`;
+    const radiusExpr = toLengthExpression(state.radius, ctx);
+    const radius = radiusExpr.expr;
     const edges = state.edges;
     const editingId = state.editingId;
     const cmd = editingId
       ? {
           type: 'feature.update' as const,
           version: 1,
-          params: { id: editingId, params: { radius: toExpression(radius, 'length') }, refs: { edges } },
+          params: { id: editingId, params: { radius: radiusExpr }, refs: { edges } },
           meta: { source: 'ui' as const, label: 'Edit Fillet' },
         }
       : {

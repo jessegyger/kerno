@@ -5,7 +5,12 @@
 import { z } from 'zod';
 import { DocumentModel, Expression, UnitKind } from '../document/types';
 import { EvalContext, evaluateExpression } from './evaluator';
-import { Quantity } from './units';
+import {
+  type DisplayLengthUnit,
+  getActiveLengthUnit,
+  lengthUnitFactor,
+  Quantity,
+} from './units';
 
 export type ExpressionInput = string | number | Expression;
 
@@ -65,6 +70,57 @@ export function lengthMm(expr: ExpressionInput, ctx: EvalContext): number {
     throw new Error(`Length '${text}' is not a finite number`);
   }
   return quantity.value;
+}
+
+/**
+ * Evaluates a user-typed length input in millimeters using the active display unit
+ * for bare unitless numbers (e.g. typing `2` while in Inches returns 50.8 mm).
+ * Explicit units (`10 mm`, `2.5 cm`, `1"`, `5'5"`, `3/4"`) and length variables
+ * always evaluate in their own unit.
+ */
+export function userLengthMm(
+  expr: ExpressionInput,
+  ctx: EvalContext,
+  unit: DisplayLengthUnit = getActiveLengthUnit(),
+): number {
+  const text = asExprString(expr);
+  const quantity = evaluateExpression(text, ctx);
+  const isLength = quantity.dim.length === 1 && quantity.dim.angle === 0;
+  const isScalar = quantity.dim.length === 0 && quantity.dim.angle === 0;
+  if (!isLength && !isScalar) {
+    throw new Error(`Expected a length, got '${text}'`);
+  }
+  if (!Number.isFinite(quantity.value)) {
+    throw new Error(`Length '${text}' is not a finite number`);
+  }
+  return isScalar ? quantity.value * lengthUnitFactor(unit) : quantity.value;
+}
+
+/**
+ * Converts a user-typed length string into a self-describing Expression so stored
+ * `.krno` features keep their exact physical size even if display units change later.
+ */
+export function toLengthExpression(
+  value: ExpressionInput,
+  ctx: EvalContext = { variables: {} },
+  unit: DisplayLengthUnit = getActiveLengthUnit(),
+): Expression {
+  if (typeof value !== 'string') return toExpression(value, 'length');
+  const trimmed = value.trim();
+  if (!trimmed || unit === 'mm') return { expr: trimmed || '0', unit: 'length' };
+  try {
+    const q = evaluateExpression(trimmed, ctx);
+    if (q.dim.length === 0 && q.dim.angle === 0) {
+      const needsParens = /[+\-*/%^()]/.test(trimmed.replace(/^[+-]/, ''));
+      return {
+        expr: needsParens ? `(${trimmed}) * 1 ${unit}` : `${trimmed} ${unit}`,
+        unit: 'length',
+      };
+    }
+  } catch {
+    // Keep raw text if invalid so validation reports the original input
+  }
+  return { expr: trimmed, unit: 'length' };
 }
 
 /** An angle expression, in degrees. A unitless number is degrees. */

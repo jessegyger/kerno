@@ -3,7 +3,7 @@ import { useDocumentStore } from '../core/commands/store';
 import { mintId } from '../core/document/edit';
 import { DocumentModel, FeatureNode } from '../core/document/types';
 import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
-import { angleDeg, asExprString, type ExpressionInput, lengthMm, parameterContext, toExpression } from '../core/expressions/parameters';
+import { angleDeg, asExprString, type ExpressionInput, lengthMm, parameterContext, toExpression, toLengthExpression, userLengthMm } from '../core/expressions/parameters';
 import { useKernelStore } from '../kernel/client';
 import { runAcceptedCommand } from '../kernel/commitGate';
 import { documentLoops, documentLoopsForEdit, interiorPoint, loopLineKey, pointInRegion } from '../sketch/loops';
@@ -337,10 +337,12 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
     const taperText = state.taper.trim() || '0';
     const taper2Text = state.span === 'two' ? state.taper2.trim() || '0' : '0';
     const angleExpr = (raw: string) => (/[a-z]/i.test(raw) ? raw : `${raw} deg`);
+    const ctx = parameterContext(doc);
+    const writtenExpr = toLengthExpression(written, ctx);
+    const written2Expr = toLengthExpression(state.span === 'two' ? state.distance2 || '0' : '0', ctx);
     try {
-      const ctx = parameterContext(doc);
-      distance = lengthMm(written, ctx);
-      distance2 = state.span === 'two' ? lengthMm(state.distance2 || '0', ctx) : 0;
+      distance = userLengthMm(written, ctx);
+      distance2 = state.span === 'two' ? userLengthMm(state.distance2 || '0', ctx) : 0;
       if (profiles.length > 0) {
         taperVal = angleDeg(angleExpr(taperText), ctx);
         taper2Val = state.span === 'two' ? angleDeg(angleExpr(taper2Text), ctx) : taperVal;
@@ -427,8 +429,8 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       }
       const toFaceActive = state.span === 'one' && profiles.length > 0 && state.toFace?.ref ? state.toFace : null;
       const params: Record<string, unknown> = {
-        distance: toExpression(written, 'length'),
-        distance2: toExpression(state.span === 'two' ? state.distance2 || '0' : '0', 'length'),
+        distance: writtenExpr,
+        distance2: written2Expr,
         ...(profiles.length > 0
           ? {
               taper: Math.abs(taperVal) > 1e-4 ? toExpression(angleExpr(taperText), 'angle') : undefined,
@@ -486,7 +488,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
               at: [item.origin[0], item.origin[1], item.origin[2]] as [number, number, number],
             })),
             ...(faces.every((item) => item.ref) ? { faceRefs: faces.map((item) => item.ref!) } : {}),
-            distance: written,
+            distance: writtenExpr.expr,
             distance2: '0',
             span: 'one' as const,
             operation: state.operation === 'cut' ? 'cut' : 'join',
@@ -496,7 +498,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
           ? {
               face: { body: face.bodyId, face: face.faceName },
               ...(face.ref ? { faceRef: face.ref } : {}),
-              distance: written,
+              distance: writtenExpr.expr,
               distance2: '0',
               span: 'one' as const,
               operation: state.operation === 'cut' ? 'cut' : 'join',
@@ -510,8 +512,8 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
                     toFaceRef: toFaceActive.ref,
                   }
                 : {}),
-              distance: written,
-              distance2: state.span === 'two' ? state.distance2 || '0' : '0',
+              distance: writtenExpr.expr,
+              distance2: written2Expr.expr,
               ...(Math.abs(taperVal) > 1e-4 ? { taper: angleExpr(taperText) } : {}),
               ...(state.span === 'two' && Math.abs(taper2Val) > 1e-4 ? { taper2: angleExpr(taper2Text) } : {}),
               span: state.span,

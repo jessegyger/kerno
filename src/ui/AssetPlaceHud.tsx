@@ -16,6 +16,7 @@ import {
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
+import { LengthUnitLabel } from './UnitLabel';
 
 export function AssetPlaceHud() {
   const active = useAssetPlaceStore((s) => s.active);
@@ -390,7 +391,7 @@ function AssetPlaceAdjustBody({
             onChange={(e) => applyBurstChange(() => setWidthText(e.target.value))}
             style={adaptiveInputStyle(layout, 50, widthText)}
           />
-          <span style={hudUnitStyle}>mm</span>
+          <LengthUnitLabel style={hudUnitStyle} />
         </label>
       </HudField>
 
@@ -407,7 +408,7 @@ function AssetPlaceAdjustBody({
             onChange={(e) => applyBurstChange(() => setHeightText(e.target.value))}
             style={adaptiveInputStyle(layout, 50, heightText)}
           />
-          <span style={hudUnitStyle}>mm</span>
+          <LengthUnitLabel style={hudUnitStyle} />
         </label>
       </HudField>
 
@@ -424,7 +425,7 @@ function AssetPlaceAdjustBody({
             onChange={(e) => applyBurstChange(() => setXText(e.target.value))}
             style={adaptiveInputStyle(layout, 46, xText)}
           />
-          <span style={hudUnitStyle}>mm</span>
+          <LengthUnitLabel style={hudUnitStyle} />
         </label>
       </HudField>
 
@@ -441,7 +442,7 @@ function AssetPlaceAdjustBody({
             onChange={(e) => applyBurstChange(() => setYText(e.target.value))}
             style={adaptiveInputStyle(layout, 46, yText)}
           />
-          <span style={hudUnitStyle}>mm</span>
+          <LengthUnitLabel style={hudUnitStyle} />
         </label>
       </HudField>
 

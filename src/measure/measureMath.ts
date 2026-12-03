@@ -1,3 +1,4 @@
+import { formatAreaValue, formatLength, formatLengthNumber, getActiveLengthUnit } from '../core/expressions/units';
 import { formatSketchMm } from '../sketch/snaps';
 import type { TessellatedEdgeWire, TessellatedFaceMesh } from '../kernel/adapter';
 import type { GeomSignature } from '../core/document/types';
@@ -194,21 +195,22 @@ export function formatDeg(deg: number): string {
 
 export function formatMm(mm: number): string {
   const clean = Math.abs(mm) < 1e-4 ? 0 : mm;
-  return `${formatSketchMm(clean)} mm`;
+  return formatLength(clean);
 }
 
 export function formatArea(mm2: number): string {
   const clean = Math.abs(mm2) < 1e-4 ? 0 : mm2;
-  return `${formatSketchMm(clean)} mm²`;
+  return formatAreaValue(clean);
 }
 
 export function formatPoint(p: Vec3): string {
-  return `(${formatSketchMm(p[0])}, ${formatSketchMm(p[1])}, ${formatSketchMm(p[2])}) mm`;
+  const u = getActiveLengthUnit();
+  return `(${formatLengthNumber(p[0], u)}, ${formatLengthNumber(p[1], u)}, ${formatLengthNumber(p[2], u)}) ${u}`;
 }
 
 function copyNum(n: number): string {
   const clean = Math.abs(n) < 1e-4 ? 0 : n;
-  return formatSketchMm(clean);
+  return formatLengthNumber(clean);
 }
 
 // ---------------------------------------------------------------------------

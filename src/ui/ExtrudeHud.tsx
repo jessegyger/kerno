@@ -18,6 +18,7 @@ import {
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
+import { LengthUnitLabel } from './UnitLabel';
 
 /**
  * Extrude HUD bar.
@@ -215,7 +216,7 @@ function ExtrudeHudBody({
               onChange={(event) => setDistance(event.target.value, 'type')}
               style={adaptiveInputStyle(layout, 56, distance)}
             />
-            <span style={unitStyle}>mm</span>
+            <LengthUnitLabel style={unitStyle} />
           </label>
           <button
             type="button"
@@ -265,7 +266,7 @@ function ExtrudeHudBody({
                 onChange={(event) => setDistance2(event.target.value)}
                 style={adaptiveInputStyle(layout, 56, distance2)}
               />
-              <span style={unitStyle}>mm</span>
+              <LengthUnitLabel style={unitStyle} />
             </label>
           </HudField>
           <HudField label="Taper 2" hideLabelInHorizontal>

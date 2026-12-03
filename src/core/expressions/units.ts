@@ -60,10 +60,83 @@ export function sameDimension(a: Dimension, b: Dimension): boolean {
   return a.length === b.length && a.angle === b.angle;
 }
 
+export type DisplayLengthUnit = 'mm' | 'cm' | 'in';
+
+let activeLengthUnit: DisplayLengthUnit = 'mm';
+
+export function getActiveLengthUnit(): DisplayLengthUnit {
+  return activeLengthUnit;
+}
+
+export function setActiveLengthUnit(unit: DisplayLengthUnit): void {
+  activeLengthUnit = unit === 'cm' || unit === 'in' ? unit : 'mm';
+}
+
+export function lengthUnitFactor(unit: DisplayLengthUnit = activeLengthUnit): number {
+  return LENGTH_CONVERSIONS[unit] ?? 1.0;
+}
+
+export function mmToDisplayUnit(mm: number, unit: DisplayLengthUnit = activeLengthUnit): number {
+  return mm / lengthUnitFactor(unit);
+}
+
+export function displayUnitToMm(val: number, unit: DisplayLengthUnit = activeLengthUnit): number {
+  return val * lengthUnitFactor(unit);
+}
+
+export function defaultPrecisionForUnit(unit: DisplayLengthUnit = activeLengthUnit): number {
+  if (unit === 'in') return 4;
+  if (unit === 'cm') return 3;
+  return 2;
+}
+
+export function formatLengthNumber(
+  mm: number,
+  unit: DisplayLengthUnit = activeLengthUnit,
+  precision?: number,
+): string {
+  const converted = mmToDisplayUnit(mm, unit);
+  const prec = precision ?? defaultPrecisionForUnit(unit);
+  const rounded = Number(converted.toFixed(prec));
+  return Object.is(rounded, -0) ? '0' : String(rounded);
+}
+
+export function formatLength(
+  mm: number,
+  unit: DisplayLengthUnit = activeLengthUnit,
+  precision?: number,
+): string {
+  return `${formatLengthNumber(mm, unit, precision)} ${unit}`;
+}
+
+export function formatAreaValue(
+  mm2: number,
+  unit: DisplayLengthUnit = activeLengthUnit,
+  precision = 2,
+): string {
+  const f = lengthUnitFactor(unit);
+  const converted = mm2 / (f * f);
+  const prec = unit === 'in' ? Math.max(precision, 3) : precision;
+  const rounded = Number(converted.toFixed(prec));
+  return `${Object.is(rounded, -0) ? '0' : rounded} ${unit}²`;
+}
+
+export function formatVolumeValue(
+  mm3: number,
+  unit: DisplayLengthUnit = activeLengthUnit,
+  precision = 2,
+): string {
+  const f = lengthUnitFactor(unit);
+  const converted = mm3 / (f * f * f);
+  const prec = unit === 'in' ? Math.max(precision, 3) : precision;
+  const rounded = Number(converted.toFixed(prec));
+  return `${Object.is(rounded, -0) ? '0' : rounded} ${unit}³`;
+}
+
 export function formatQuantity(
   val: number,
   dim: Dimension,
-  prefLength: UnitLength = 'mm',
+  prefLength: UnitLength = activeLengthUnit,
   prefAngle: UnitAngle = 'deg',
   precision = 3
 ): string {

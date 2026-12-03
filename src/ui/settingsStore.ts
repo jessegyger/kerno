@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { useCloudStore } from '../cloud/cloudStore';
+import { setActiveLengthUnit, type DisplayLengthUnit } from '../core/expressions/units';
 
 export type SettingsSection = 'general' | 'appearance' | 'toolbars' | 'keybindings' | 'import-export' | 'account' | 'network' | 'ai' | 'fusion-bridge' | 'about';
 export type SettingsIoMode = 'import' | 'export';
@@ -12,6 +13,29 @@ const PROJECTION_KEY = 'gcad:projection:v1';
 const TOUCH_KEYS_KEY = 'gcad:touchKeys:v1';
 const PERF_LOG_KEY = 'gcad:showPerfLog:v1';
 const AUTO_LOOK_AT_SKETCH_KEY = 'gcad:autoLookAtSketch:v1';
+const DISPLAY_UNIT_KEY = 'gcad:displayUnit:v1';
+
+function loadDisplayUnit(): DisplayLengthUnit {
+  if (typeof window === 'undefined' || !window.localStorage) return 'mm';
+  try {
+    const raw = window.localStorage.getItem(DISPLAY_UNIT_KEY);
+    const unit: DisplayLengthUnit = raw === 'cm' || raw === 'in' ? raw : 'mm';
+    setActiveLengthUnit(unit);
+    return unit;
+  } catch {
+    return 'mm';
+  }
+}
+
+function saveDisplayUnit(unit: DisplayLengthUnit): void {
+  setActiveLengthUnit(unit);
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(DISPLAY_UNIT_KEY, unit);
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
 
 function loadAutoLookAtSketch(): boolean {
   if (typeof window === 'undefined' || !window.localStorage) return false;
@@ -95,6 +119,7 @@ interface SettingsState {
   touchKeys: TouchKeysSetting;
   showPerfLog: boolean;
   autoLookAtSketch: boolean;
+  displayUnit: DisplayLengthUnit;
   openSettings: (section?: SettingsSection, ioMode?: SettingsIoMode, exportBodyId?: string | null) => void;
   closeSettings: () => void;
   setSection: (section: SettingsSection) => void;
@@ -105,6 +130,7 @@ interface SettingsState {
   setTouchKeys: (mode: TouchKeysSetting) => void;
   setShowPerfLog: (show: boolean) => void;
   setAutoLookAtSketch: (enabled: boolean) => void;
+  setDisplayUnit: (unit: DisplayLengthUnit) => void;
 }
 
 export const useSettingsStore = create<SettingsState>((set) => ({
@@ -116,6 +142,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   touchKeys: loadTouchKeys(),
   showPerfLog: loadShowPerfLog(),
   autoLookAtSketch: loadAutoLookAtSketch(),
+  displayUnit: loadDisplayUnit(),
   openSettings: (section = 'general', ioMode, exportBodyId) =>
     set((state) => ({
       open: true,
@@ -148,5 +175,9 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   setAutoLookAtSketch: (autoLookAtSketch) => {
     saveAutoLookAtSketch(autoLookAtSketch);
     set({ autoLookAtSketch });
+  },
+  setDisplayUnit: (displayUnit) => {
+    saveDisplayUnit(displayUnit);
+    set({ displayUnit });
   },
 }));

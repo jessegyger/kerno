@@ -22,6 +22,7 @@ import {
 import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudStepHitBtnStyle, hudStepSegmentStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
+import { LengthUnitLabel } from './UnitLabel';
 
 export function combineTargetChipLabel(targetId: string | null, targetName?: string): string {
   if (!targetId) return 'Target (0/1)';
@@ -321,7 +322,7 @@ function CombineHudBody({
                     onChange={(event) => setClearance(event.target.value)}
                     style={adaptiveInputStyle(layout, 50, clearance.replace(/\s*mm$/i, ''))}
                   />
-                  <span style={clearanceUnitStyle}>mm</span>
+                  <LengthUnitLabel style={clearanceUnitStyle} />
                   <span style={stepperColStyle}>
                     <button
                       type="button"

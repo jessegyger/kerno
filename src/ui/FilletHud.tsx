@@ -14,6 +14,8 @@ import {
 import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
+import { formatLength } from '../core/expressions/units';
+import { useDisplayLengthUnit } from './UnitLabel';
 
 export function FilletHud() {
   const active = useFilletStore((s) => s.active);
@@ -93,6 +95,7 @@ function FilletHudBody({
   setRadius: (value: string, source: 'type' | 'drag') => void;
 }) {
   const layout = useHudLayout();
+  const displayUnit = useDisplayLengthUnit();
   return (
     <>
       <HudStatusPill filled={edgesCount > 0} active={edgesCount === 0}>
@@ -106,7 +109,7 @@ function FilletHudBody({
           {edgesCount === 0
             ? 'Click edges to select'
             : atMaxLimit && maxRadiusMm && maxRadiusMm > 0
-              ? `Max ${maxRadiusMm} mm`
+              ? `Max ${formatLength(maxRadiusMm, displayUnit)}`
               : `${edgesCount} edge${edgesCount === 1 ? '' : 's'} selected`}
         </span>
       </HudStatusPill>
@@ -117,7 +120,7 @@ function FilletHudBody({
             ref={radiusRef}
             value={radius.replace(/mm$/i, '')}
             placeholder="0"
-            aria-label="Fillet radius in millimeters"
+            aria-label="Fillet radius"
             inputMode="decimal"
             autoComplete="off"
             spellCheck={false}
@@ -126,7 +129,7 @@ function FilletHudBody({
             onChange={(event) => setRadius(event.target.value, 'type')}
             style={adaptiveInputStyle(layout, 52, radius.replace(/mm$/i, ''))}
           />
-          <span style={unitStyle}>mm R</span>
+          <span style={unitStyle}>{displayUnit} R</span>
         </label>
       </HudField>
 

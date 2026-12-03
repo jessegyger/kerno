@@ -24,6 +24,7 @@ import {
 } from './hudStyles';
 import { OriginPickerMark } from './marks';
 import { cssVar } from './theme';
+import { LengthUnitLabel } from './UnitLabel';
 
 function describeOffsetBase(base: OffsetPlaneBaseRef | null, docDatums: Record<string, { name: string }>): string {
   if (!base) return 'Click a planar face, closed sketch, or plane';
@@ -442,7 +443,7 @@ function ConstructionPlaneHudBody({
                 onChange={(event) => setOffsetDistance(event.target.value, 'type')}
                 style={adaptiveInputStyle(layout, 58, offsetDistance.replace(/mm$/i, ''))}
               />
-              <span style={unitStyle}>mm</span>
+              <LengthUnitLabel style={unitStyle} />
             </label>
 
             <button

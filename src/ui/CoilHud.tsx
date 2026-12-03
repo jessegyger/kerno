@@ -25,6 +25,7 @@ import {
   useHudLayout,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
+import { LengthUnitLabel } from './UnitLabel';
 
 const OPERATIONS: { value: PrimitiveOperation; label: string }[] = [
   { value: 'new_body', label: 'New' },
@@ -281,7 +282,7 @@ function CoilHudBody({
                 placeholder="40"
                 style={adaptiveInputStyle(layout, 48, diameter.replace(/mm$/i, ''))}
               />
-              <span style={hudUnitStyle}>mm</span>
+              <LengthUnitLabel style={hudUnitStyle} />
             </label>
           </HudField>
           {step === 'size' ? (
@@ -301,7 +302,7 @@ function CoilHudBody({
                     placeholder="40"
                     style={adaptiveInputStyle(layout, 48, height.replace(/mm$/i, ''))}
                   />
-                  <span style={hudUnitStyle}>mm</span>
+                  <LengthUnitLabel style={hudUnitStyle} />
                 </label>
               </HudField>
               <HudField label="Turns">
@@ -357,7 +358,7 @@ function CoilHudBody({
                     placeholder="5"
                     style={adaptiveInputStyle(layout, 42, sectionSize.replace(/mm$/i, ''))}
                   />
-                  <span style={hudUnitStyle}>mm</span>
+                  <LengthUnitLabel style={hudUnitStyle} />
                 </label>
               </HudField>
               <HudField label="Angle">

@@ -22,6 +22,7 @@ import {
   useHudLayout,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
+import { LengthUnitLabel } from './UnitLabel';
 
 const OPERATIONS: { value: PrimitiveOperation; label: string }[] = [
   { value: 'new_body', label: 'New' },
@@ -214,7 +215,7 @@ function CylinderHudBody({
                 placeholder="40"
                 style={adaptiveInputStyle(layout, 56, diameter.replace(/mm$/i, ''))}
               />
-              <span style={hudUnitStyle}>mm</span>
+              <LengthUnitLabel style={hudUnitStyle} />
             </label>
           </HudField>
           {step === 'size' ? (
@@ -233,7 +234,7 @@ function CylinderHudBody({
                   placeholder="40"
                   style={adaptiveInputStyle(layout, 56, height.replace(/mm$/i, ''))}
                 />
-                <span style={hudUnitStyle}>mm</span>
+                <LengthUnitLabel style={hudUnitStyle} />
               </label>
             </HudField>
           ) : null}

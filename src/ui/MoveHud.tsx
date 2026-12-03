@@ -14,6 +14,7 @@ import {
 import { VariableOfferInput } from './VariableOfferInput';
 import { hudAccent, hudCommitBtnStyle, hudStepHitBtnStyle, hudStepSegmentStyle } from './hudStyles';
 import { cssVar } from './theme';
+import { useDisplayLengthUnit } from './UnitLabel';
 
 const ALL_INPUT_IDS: readonly MoveDragInputId[] = [
   'move-active',
@@ -129,6 +130,7 @@ function MoveHudBody({
   setEditText: (text: string) => void;
 }) {
   const layout = useHudLayout();
+  const displayUnit = useDisplayLengthUnit();
   const isVertical = layout === 'vertical';
 
   return (
@@ -202,7 +204,7 @@ function MoveHudBody({
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
-                aria-label={activeEdit.kind === 'translate' ? 'Move distance millimeters' : 'Move rotation degrees'}
+                aria-label={activeEdit.kind === 'translate' ? 'Move distance' : 'Move rotation degrees'}
                 onFocus={() => setFieldHot(true)}
                 onBlur={() => setFieldHot(false)}
                 onChange={(event) => setEditText(event.target.value)}
@@ -211,7 +213,7 @@ function MoveHudBody({
                   width: Math.min(132, Math.max(72, editText.length > 10 ? 72 + (editText.length - 10) * 7 : 72)),
                 }}
               />
-              <em style={unitStyle}>{activeEdit.kind === 'translate' ? 'mm' : '°'}</em>
+              <em style={unitStyle}>{activeEdit.kind === 'translate' ? displayUnit : '°'}</em>
             </HudPair>
           </HudField>
         ) : (
@@ -230,13 +232,13 @@ function MoveHudBody({
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
-                aria-label={activeEdit.kind === 'translate' ? 'Move distance millimeters' : 'Move rotation degrees'}
+                aria-label={activeEdit.kind === 'translate' ? 'Move distance' : 'Move rotation degrees'}
                 onFocus={() => setFieldHot(true)}
                 onBlur={() => setFieldHot(false)}
                 onChange={(event) => setEditText(event.target.value)}
                 style={inputStyle(fieldHot)}
               />
-              <em style={unitStyle}>{activeEdit.kind === 'translate' ? 'mm' : '°'}</em>
+              <em style={unitStyle}>{activeEdit.kind === 'translate' ? displayUnit : '°'}</em>
             </div>
           )}
         </div>

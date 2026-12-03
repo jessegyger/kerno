@@ -29,6 +29,7 @@ import {
 } from './variableWindow';
 import { retargetOpenInputs } from './variableRename';
 import { useVariablesWindow } from './variablesStore';
+import { useDisplayLengthUnit } from './UnitLabel';
 
 const UNITS: UnitKind[] = ['length', 'angle', 'count', 'scalar'];
 
@@ -63,7 +64,9 @@ export function VariablesWindow() {
   const focusNonce = useVariablesWindow((s) => s.focusNonce);
   const close = useVariablesWindow((s) => s.close);
   const parameters = useDocumentStore((s) => s.document.parameters);
-  const units = useDocumentStore((s) => s.document.units);
+  const docUnits = useDocumentStore((s) => s.document.units);
+  const displayUnit = useDisplayLengthUnit();
+  const units = useMemo(() => ({ ...docUnits, length: displayUnit }), [docUnits, displayUnit]);
   const rows = useMemo(() => orderedParameters(parameters), [parameters]);
   const ctx = useMemo(() => contextForParameters(parameters), [parameters]);
   const [box, setBox] = useState(initialBox);

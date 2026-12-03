@@ -16,6 +16,7 @@ import {
 import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
+import { LengthUnitLabel } from './UnitLabel';
 
 export function ChamferHud() {
   const active = useChamferStore((s) => s.active);
@@ -208,7 +209,7 @@ function ChamferHudBody({
               onChange={(event) => setDistance1(event.target.value, 'type')}
               style={adaptiveInputStyle(layout, 52, distance1.replace(/mm$/i, ''))}
             />
-            <span style={unitStyle}>mm</span>
+            <LengthUnitLabel style={unitStyle} />
           </label>
           {mode === 'twoDistance' ? swapButton : null}
         </HudPair>
@@ -230,7 +231,7 @@ function ChamferHudBody({
               onChange={(event) => setDistance2(event.target.value, 'type')}
               style={adaptiveInputStyle(layout, 52, distance2.replace(/mm$/i, ''))}
             />
-            <span style={unitStyle}>mm</span>
+            <LengthUnitLabel style={unitStyle} />
           </label>
         </HudField>
       ) : null}

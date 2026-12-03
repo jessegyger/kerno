@@ -3,7 +3,7 @@ import '../core/commands/coreCommands';
 import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import { useDocumentStore } from '../core/commands/store';
 import { FeatureNode, Ref } from '../core/document/types';
-import { lengthMm, parameterContext } from '../core/expressions/parameters';
+import { parameterContext, toLengthExpression, userLengthMm } from '../core/expressions/parameters';
 import { useKernelStore } from '../kernel/client';
 import { runAcceptedCommand } from '../kernel/commitGate';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
@@ -38,7 +38,7 @@ function readClearanceFaces(raw: unknown): CombineClearanceFaceRef[] {
 
 function evalClearanceMm(expr: string, doc: ReturnType<typeof useDocumentStore.getState>['document']): number {
   try {
-    return lengthMm(expr || '0', parameterContext(doc));
+    return userLengthMm(expr || '0', parameterContext(doc));
   } catch {
     const n = Number.parseFloat(expr);
     return Number.isFinite(n) ? n : 0;
@@ -415,6 +415,8 @@ export const useCombineStore = create<CombineSession>((set, get) => ({
       editingId,
     } = state;
     const useClearance = operation === 'cut' && clearanceEnabled;
+    const doc = useDocumentStore.getState().document;
+    const clearanceExpr = useClearance ? toLengthExpression(clearance.trim() || '0', parameterContext(doc)).expr : undefined;
     const params: Record<string, unknown> = {
       operation,
       targetBodies,
@@ -422,7 +424,7 @@ export const useCombineStore = create<CombineSession>((set, get) => ({
       keepTools,
       ...(useClearance
         ? {
-            clearance: clearance.trim() || '0 mm',
+            clearance: clearanceExpr || '0 mm',
             clearanceScope,
           }
         : {}),

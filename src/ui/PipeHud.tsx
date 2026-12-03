@@ -18,6 +18,7 @@ import {
   useHudLayout,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
+import { LengthUnitLabel } from './UnitLabel';
 
 const OPERATIONS: { value: PrimitiveOperation; label: string }[] = [
   { value: 'new_body', label: 'New' },
@@ -215,7 +216,7 @@ function PipeHudBody({
                   placeholder="10"
                   style={adaptiveInputStyle(layout, 48, sectionSize.replace(/mm$/i, ''))}
                 />
-                <span style={hudUnitStyle}>mm</span>
+                <LengthUnitLabel style={hudUnitStyle} />
               </label>
             </HudField>
 
@@ -290,7 +291,7 @@ function PipeHudBody({
                     placeholder="2"
                     style={adaptiveInputStyle(layout, 44, wallThickness.replace(/mm$/i, ''))}
                   />
-                  <span style={hudUnitStyle}>mm</span>
+                  <LengthUnitLabel style={hudUnitStyle} />
                 </label>
               </HudField>
             ) : null}

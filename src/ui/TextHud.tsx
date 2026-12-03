@@ -32,6 +32,7 @@ import {
   handleSelectAllMouseDown,
   handleSelectAllMouseUp,
 } from './dragInput';
+import { LengthUnitLabel } from './UnitLabel';
 
 const CATEGORY_ORDER: { key: FontCategory; label: string }[] = [
   { key: 'handwriting', label: 'Cursive & Handwriting' },
@@ -436,7 +437,7 @@ function TextHudBody({
                 }}
                 style={adaptiveInputStyle(layout, 68, sizeMmText)}
               />
-              <span style={hudUnitStyle}>mm</span>
+              <LengthUnitLabel style={hudUnitStyle} />
               <span style={nudgeColStyle}>
                 <button
                   type="button"
@@ -482,7 +483,7 @@ function TextHudBody({
                   }}
                   style={adaptiveInputStyle(layout, 68, depthText)}
                 />
-                <span style={hudUnitStyle}>mm</span>
+                <LengthUnitLabel style={hudUnitStyle} />
                 <span style={nudgeColStyle}>
                   <button
                     type="button"
@@ -538,7 +539,7 @@ function TextHudBody({
                 }}
                 style={adaptiveInputStyle(layout, 46, String(tracking))}
               />
-              <span style={hudUnitStyle}>mm</span>
+              <LengthUnitLabel style={hudUnitStyle} />
               <span style={nudgeColStyle}>
                 <button
                   type="button"

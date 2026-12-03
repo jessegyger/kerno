@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import '../core/commands/coreCommands';
 import { useDocumentStore } from '../core/commands/store';
-import { type ExpressionInput, asExprString, lengthMm, parameterContext, toExpression } from '../core/expressions/parameters';
+import { type ExpressionInput, asExprString, parameterContext, toLengthExpression, userLengthMm } from '../core/expressions/parameters';
 import { curvesOf, edgePickOf, useSelectionStore } from '../session/selection';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
 import { useKernelStore } from '../kernel/client';
@@ -295,8 +295,8 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     let d1Mm = 0;
     let d2Mm = 0;
     try {
-      d1Mm = lengthMm(state.distance1 || '0', ctx);
-      d2Mm = state.mode === 'twoDistance' ? lengthMm(state.distance2 || '0', ctx) : d1Mm;
+      d1Mm = userLengthMm(state.distance1 || '0', ctx);
+      d2Mm = state.mode === 'twoDistance' ? userLengthMm(state.distance2 || '0', ctx) : d1Mm;
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
       return;
@@ -306,18 +306,22 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       return;
     }
 
-    const distance1 = state.distance1.trim().endsWith('mm') ? state.distance1.trim() : `${state.distance1.trim()}mm`;
-    const distance2 = state.distance2.trim().endsWith('mm') ? state.distance2.trim() : `${state.distance2.trim()}mm`;
+    const d1Raw = toLengthExpression(state.distance1, ctx).expr;
+    const d2Raw = toLengthExpression(state.distance2, ctx).expr;
+    const distance1 = /^[+-]?\d+(?:\.\d+)?$/.test(d1Raw) ? `${d1Raw}mm` : d1Raw;
+    const distance2 = /^[+-]?\d+(?:\.\d+)?$/.test(d2Raw) ? `${d2Raw}mm` : d2Raw;
+    const distance1Expr = { expr: distance1, unit: 'length' as const };
+    const distance2Expr = { expr: distance2, unit: 'length' as const };
     const mode = state.mode;
     const edges = state.edges;
     const swapped = state.swapped;
     const editingId = state.editingId;
     const nextParams: Record<string, unknown> = {
       mode,
-      distance1: toExpression(distance1, 'length'),
+      distance1: distance1Expr,
     };
     if (mode === 'twoDistance') {
-      nextParams.distance2 = toExpression(distance2, 'length');
+      nextParams.distance2 = distance2Expr;
       nextParams.swapped = swapped.some(Boolean) ? edges.map((_, i) => Boolean(swapped[i])) : undefined;
     } else {
       nextParams.distance2 = undefined;

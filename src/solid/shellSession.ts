@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import '../core/commands/coreCommands';
 import { useDocumentStore } from '../core/commands/store';
-import { type ExpressionInput, asExprString, lengthMm, parameterContext, toExpression } from '../core/expressions/parameters';
+import { type ExpressionInput, asExprString, parameterContext, toLengthExpression, userLengthMm } from '../core/expressions/parameters';
 import { FeatureNode, type Ref } from '../core/document/types';
 import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import { useKernelStore } from '../kernel/client';
@@ -99,12 +99,6 @@ function openingsOf(feature: FeatureNode): ShellOpening[] {
   return list.filter((ref): ref is TopoRef => !!ref && ref.kind === 'topo').map(openingFromRef);
 }
 
-function lengthText(text: string): string {
-  const trimmed = text.trim();
-  if (!trimmed) return '0mm';
-  if (/[a-z]/i.test(trimmed)) return trimmed;
-  return `${trimmed}mm`;
-}
 
 function unitOr(v: Vec3, fallback: Vec3): Vec3 {
   const len = Math.hypot(v[0], v[1], v[2]);
@@ -135,7 +129,7 @@ function computeAnchor(state: { active: boolean; bodyId: string | null; openings
   }
   let travel = 0;
   try {
-    travel = lengthMm(state.thickness || '0', parameterContext(useDocumentStore.getState().document));
+    travel = userLengthMm(state.thickness || '0', parameterContext(useDocumentStore.getState().document));
   } catch {
     travel = 0;
   }
@@ -283,9 +277,11 @@ export const useShellStore = create<ShellSession>((set, get) => ({
       if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
       return;
     }
+    const doc = useDocumentStore.getState().document;
+    const ctx = parameterContext(doc);
     let mm = 0;
     try {
-      mm = lengthMm(thickness || '0', parameterContext(useDocumentStore.getState().document));
+      mm = userLengthMm(thickness || '0', ctx);
     } catch {
       mm = 0;
     }
@@ -294,8 +290,8 @@ export const useShellStore = create<ShellSession>((set, get) => ({
       return;
     }
     useKernelStore.getState().regeneratePreview(
-      shellPreviewDocument(useDocumentStore.getState().document, {
-        thickness: lengthText(thickness),
+      shellPreviewDocument(doc, {
+        thickness: toLengthExpression(thickness, ctx).expr,
         body: bodyId,
         openings: openings.map((opening) => opening.ref),
       }),
@@ -309,8 +305,9 @@ export const useShellStore = create<ShellSession>((set, get) => ({
       return;
     }
     const doc = useDocumentStore.getState().document;
+    const ctx = parameterContext(doc);
     try {
-      const mm = lengthMm(state.thickness || '0', parameterContext(doc));
+      const mm = userLengthMm(state.thickness || '0', ctx);
       if (!(mm > 0)) {
         set({ error: 'Shell thickness must be greater than zero.' });
         return;
@@ -319,7 +316,8 @@ export const useShellStore = create<ShellSession>((set, get) => ({
       set({ error: err instanceof Error ? err.message : String(err) });
       return;
     }
-    const thickness = lengthText(state.thickness);
+    const thicknessExpr = toLengthExpression(state.thickness, ctx);
+    const thickness = thicknessExpr.expr;
     const body = state.bodyId;
     const openings = state.openings.map((opening) => opening.ref);
     const editingId = state.editingId;
@@ -329,7 +327,7 @@ export const useShellStore = create<ShellSession>((set, get) => ({
           version: 1,
           params: {
             id: editingId,
-            params: { thickness: toExpression(thickness, 'length'), body },
+            params: { thickness: thicknessExpr, body },
             refs: { openings } as Record<string, Ref | Ref[]>,
           },
           meta: { source: 'ui' as const, label: 'Edit Shell' },

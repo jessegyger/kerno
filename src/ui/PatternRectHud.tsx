@@ -26,6 +26,7 @@ import {
   hudUnitStyle,
 } from './hudStyles';
 import { cssVar } from './theme';
+import { LengthUnitLabel } from './UnitLabel';
 
 function QtyStepper({
   value,
@@ -388,7 +389,7 @@ function PatternRectHudBody(props: {
                   onChange={(e) => props.setDistance1(e.target.value)}
                   style={adaptiveInputStyle(layout, 64)}
                 />
-                <span style={hudUnitStyle}>mm</span>
+                <LengthUnitLabel style={hudUnitStyle} />
               </label>
             </div>
           </HudSection>
@@ -424,7 +425,7 @@ function PatternRectHudBody(props: {
                   onChange={(e) => props.setDistance2(e.target.value)}
                   style={adaptiveInputStyle(layout, 64)}
                 />
-                <span style={hudUnitStyle}>mm</span>
+                <LengthUnitLabel style={hudUnitStyle} />
               </label>
             </div>
           </HudSection>
@@ -524,7 +525,7 @@ function PatternRectHudBody(props: {
                     onChange={(e) => props.setDistance1(e.target.value)}
                     style={adaptiveInputStyle(layout, 60)}
                   />
-                  <span style={hudUnitStyle}>mm</span>
+                  <LengthUnitLabel style={hudUnitStyle} />
                 </label>
               )}
             </div>
@@ -603,7 +604,7 @@ function PatternRectHudBody(props: {
                     onChange={(e) => props.setDistance2(e.target.value)}
                     style={adaptiveInputStyle(layout, 60)}
                   />
-                  <span style={hudUnitStyle}>mm</span>
+                  <LengthUnitLabel style={hudUnitStyle} />
                 </label>
               )}
             </div>

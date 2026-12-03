@@ -3,9 +3,9 @@ import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdi
 import { useDocumentStore } from '../core/commands/store';
 import type { FeatureNode } from '../core/document/types';
 import {
-  lengthMm,
   parameterContext,
-  toExpression,
+  toLengthExpression,
+  userLengthMm,
   type ExpressionInput,
 } from '../core/expressions/parameters';
 import type { TopoRef } from '../core/naming/topoRef';
@@ -68,7 +68,7 @@ export function parseCylinderDiameterMm(text: string): number | null {
   if (!trimmed) return null;
   try {
     const doc = useDocumentStore.getState().document;
-    const mm = lengthMm(trimmed, parameterContext(doc));
+    const mm = userLengthMm(trimmed, parameterContext(doc));
     return Number.isFinite(mm) && mm > 0 ? mm : null;
   } catch {
     return null;
@@ -80,7 +80,7 @@ export function parseCylinderHeightMm(text: string): number | null {
   if (!trimmed) return null;
   try {
     const doc = useDocumentStore.getState().document;
-    const mm = lengthMm(trimmed, parameterContext(doc));
+    const mm = userLengthMm(trimmed, parameterContext(doc));
     return Number.isFinite(mm) && Math.abs(mm) > 1e-4 ? mm : null;
   } catch {
     return null;
@@ -575,8 +575,9 @@ export const useCylinderStore = create<CylinderState>((set, get) => ({
     }
 
     const docStore = useDocumentStore.getState();
-    const diamExpr = toExpression(s.diameter.trim() || formatSketchMm(diamMm), 'length');
-    const heightExpr = toExpression(s.height.trim() || formatSketchMm(heightMm), 'length');
+    const ctx = parameterContext(docStore.document);
+    const diamExpr = toLengthExpression(s.diameter.trim() || formatSketchMm(diamMm), ctx);
+    const heightExpr = toLengthExpression(s.height.trim() || formatSketchMm(heightMm), ctx);
 
     if (s.editingId) {
       const featureId = s.editingId;

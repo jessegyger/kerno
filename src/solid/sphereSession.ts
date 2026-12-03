@@ -3,9 +3,10 @@ import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdi
 import { useDocumentStore } from '../core/commands/store';
 import type { FeatureNode } from '../core/document/types';
 import {
-  lengthMm,
   parameterContext,
   toExpression,
+  toLengthExpression,
+  userLengthMm,
   type ExpressionInput,
 } from '../core/expressions/parameters';
 import type { TopoRef } from '../core/naming/topoRef';
@@ -85,7 +86,7 @@ export function parseSphereDiameterMm(text: string): number | null {
   if (!trimmed) return null;
   try {
     const doc = useDocumentStore.getState().document;
-    const mm = lengthMm(trimmed, parameterContext(doc));
+    const mm = userLengthMm(trimmed, parameterContext(doc));
     return Number.isFinite(mm) && mm > 0 ? mm : null;
   } catch {
     return null;
@@ -505,7 +506,7 @@ export const useSphereStore = create<SphereState>((set, get) => ({
       return false;
     }
     const docStore = useDocumentStore.getState();
-    const expr = toExpression(s.diameter.trim() || formatSketchMm(mm), 'length');
+    const expr = toLengthExpression(s.diameter.trim() || formatSketchMm(mm), parameterContext(docStore.document));
     const ks = useKernelStore.getState();
     if (ks.previewSolids && ks.previewSolids.length > 0 && !ks.previewError) {
       ks.holdPreview();

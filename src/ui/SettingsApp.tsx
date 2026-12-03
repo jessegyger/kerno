@@ -676,6 +676,8 @@ function GeneralSection() {
   const setShowPerfLog = useSettingsStore((s) => s.setShowPerfLog);
   const autoLookAtSketch = useSettingsStore((s) => s.autoLookAtSketch);
   const setAutoLookAtSketch = useSettingsStore((s) => s.setAutoLookAtSketch);
+  const displayUnit = useSettingsStore((s) => s.displayUnit);
+  const setDisplayUnit = useSettingsStore((s) => s.setDisplayUnit);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -746,9 +748,25 @@ function GeneralSection() {
         </span>
       </PlaceholderCard>
 
-      <PlaceholderCard title="Default units" body="Expression evaluator already prefers millimeters.">
-        <OptionChip active label="Millimeters" />
-        <OptionChip label="Inches (soon)" disabled />
+      <PlaceholderCard
+        title="Display units"
+        body='Controls display readouts and default unit for bare numbers. Explicit units always work in any input (e.g. 10 mm, 2.5 cm, 1", 3/4", 1 1/2", 5&apos;5"). Switching units never resizes existing models.'
+      >
+        <ModeChip
+          label="Millimeters (mm)"
+          active={displayUnit === 'mm'}
+          onClick={() => setDisplayUnit('mm')}
+        />
+        <ModeChip
+          label="Centimeters (cm)"
+          active={displayUnit === 'cm'}
+          onClick={() => setDisplayUnit('cm')}
+        />
+        <ModeChip
+          label="Inches (in)"
+          active={displayUnit === 'in'}
+          onClick={() => setDisplayUnit('in')}
+        />
       </PlaceholderCard>
 
       <PlaceholderCard

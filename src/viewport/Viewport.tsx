@@ -221,7 +221,7 @@ import { screenSolids, sketchFacePreviewDocument } from '../solid/filletPreview'
 import { kernelSolidsWhileSolidText, withoutSolidTextFaces } from '../sketch/solidTextPreview';
 import { solveSketchForFaceDrag } from '../solid/sketchFaceLink';
 import { multiFacePullPreview } from './multiFacePreview';
-import { angleDeg, type ExpressionInput, lengthMm, parameterContext } from '../core/expressions/parameters';
+import { angleDeg, type ExpressionInput, lengthMm, parameterContext, userLengthMm } from '../core/expressions/parameters';
 import {
   applyOriginPlanesTheme,
   createOriginPlanes,
@@ -1747,8 +1747,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     const written = extrudeDistance.trim();
     if (!written) return false;
     try {
-      const distance = lengthMm(written, parameterContext(document));
-      const distance2 = extrudeSpan === 'two' ? lengthMm(extrudeDistance2 || '0', parameterContext(document)) : 0;
+      const distance = userLengthMm(written, parameterContext(document));
+      const distance2 = extrudeSpan === 'two' ? userLengthMm(extrudeDistance2 || '0', parameterContext(document)) : 0;
       if (Math.abs(distance) < 1e-4 && Math.abs(distance2) < 1e-4) return false;
     } catch {
       return false;
@@ -6161,8 +6161,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     if (extrudeDistance.trim()) {
       try {
         const ctx = parameterContext(document);
-        distance = lengthMm(extrudeDistance, ctx);
-        distance2 = lengthMm(extrudeDistance2 || '0', ctx);
+        distance = userLengthMm(extrudeDistance, ctx);
+        distance2 = userLengthMm(extrudeDistance2 || '0', ctx);
       } catch {
         distance = 0;
         distance2 = 0;
