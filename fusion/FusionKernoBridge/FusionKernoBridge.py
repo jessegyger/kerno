@@ -35,7 +35,7 @@ except Exception:  # pragma: no cover - Fusion ships a normal CPython
     ThreadingHTTPServer = object
 
 BRIDGE_NAME = 'Kerno Bridge'
-BRIDGE_BUILD = '2026-12-03.5 dump-v2-arc-midpoint-fix'
+BRIDGE_BUILD = '2026-12-03.6 library-delete-keep-scan'
 PUMP_EVENT = 'KernoBridgePump'
 DEFAULT_PORT = 8765
 # The deployed app. A page from anywhere else needs the token as well.
@@ -4852,19 +4852,41 @@ class Bridge:
 
         return self.call(_open_and_activate, timeout=900.0)
 
-    def delete_library_designs(self, keys):
+    def delete_library_designs(self, keys, keep_in_catalog=False):
         removed = []
         with self.library_lock:
             lib = _load_library_index()
             for key in (keys or []):
-                if not _is_safe_library_key(str(key)):
+                k = str(key)
+                if not _is_safe_library_key(k):
                     continue
-                folder = os.path.join(_library_designs_dir(), str(key))
+                folder = os.path.join(_library_designs_dir(), k)
                 if os.path.isdir(folder):
                     shutil.rmtree(folder, ignore_errors=True)
-                if str(key) in lib['designs']:
-                    lib['designs'].pop(str(key), None)
-                    removed.append(str(key))
+                if k in lib['designs']:
+                    existing = lib['designs'][k]
+                    if keep_in_catalog and isinstance(existing, dict) and existing.get('designId'):
+                        existing['files'] = {}
+                        existing['stepBytes'] = 0
+                        existing['metaBytes'] = 0
+                        existing['totalBytes'] = 0
+                        existing['hasStep'] = False
+                        existing['hasManifest'] = False
+                        existing['hasDump'] = False
+                        existing['hasThumb'] = False
+                        existing['hasPreviewMesh'] = False
+                        existing['exportedAt'] = None
+                        existing['manifestAt'] = None
+                        existing['dumpAt'] = None
+                        existing['dumpVersion'] = None
+                        existing['exportedVersion'] = None
+                        existing['exportedUpdated'] = None
+                        existing['needsUpdate'] = False
+                        existing['lastError'] = None
+                        existing['warnings'] = []
+                    else:
+                        lib['designs'].pop(k, None)
+                    removed.append(k)
             saved = _save_library_index(lib)
             return {'ok': True, 'removed': removed, 'library': saved}
 
@@ -5132,7 +5154,12 @@ class Bridge:
                     return
                 if path == '/library/delete':
                     try:
-                        self._send(bridge.delete_library_designs(payload.get('keys') or []))
+                        self._send(
+                            bridge.delete_library_designs(
+                                payload.get('keys') or [],
+                                keep_in_catalog=bool(payload.get('keepInCatalog')),
+                            )
+                        )
                     except Exception as error:
                         self._send({'error': str(error)}, 400)
                     return

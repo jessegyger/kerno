@@ -104,7 +104,51 @@ const BRIDGE_URL_KEY = 'gcad.fusion.libraryBridgeUrl';
 const BRIDGE_TOKEN_KEY = 'gcad.fusion.token';
 const AUTO_CLOUD_SYNC_KEY = 'gcad.fusionLib.autoCloudSync';
 const WALK_TIMELINE_KEY = 'gcad.fusionLib.walkTimeline';
+const HIDDEN_SCAN_KEYS_KEY = 'gcad.fusionLib.hiddenScanKeys';
 const DEFAULT_LIBRARY_BRIDGE_URL = 'http://127.0.0.1:8766';
+
+function readStoredKeyList(key: string): string[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string' && v.length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredKeyList(key: string, values: string[]): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(Array.from(new Set(values))));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function clearExportedFields(entry: LibraryDesignEntry): LibraryDesignEntry {
+  return {
+    ...entry,
+    files: {},
+    stepBytes: 0,
+    metaBytes: 0,
+    totalBytes: 0,
+    hasStep: false,
+    hasManifest: false,
+    hasDump: false,
+    hasThumb: false,
+    hasPreviewMesh: false,
+    exportedAt: null,
+    manifestAt: null,
+    dumpAt: null,
+    dumpVersion: null,
+    exportedVersion: undefined,
+    exportedUpdated: undefined,
+    needsUpdate: false,
+    lastError: null,
+    warnings: [],
+  };
+}
 
 function readStoredLibraryUrl(): string {
   try {
@@ -202,6 +246,7 @@ export interface FusionLibraryState {
   projectFilter: string;
 
   selectedKeys: string[];
+  hiddenFromScanKeys: string[];
   activeKey: string | null;
   activeMeta: LibraryDesignMeta | null;
   loadingDetail: boolean;
@@ -294,6 +339,7 @@ export interface FusionLibraryState {
   createNewDesignWithVisible: (key: string, visibleSolidIndices?: number[]) => Promise<void>;
   insertBodyIntoWorkspace: (key: string, bodyIndex: number, bodyName: string) => Promise<void>;
   deleteDesigns: (keys: string[]) => Promise<void>;
+  removeFromScanList: (keys: string[]) => Promise<void>;
   importLocalFolder: (files: FileList | File[]) => Promise<void>;
   linkLocalLibraryFolder: () => Promise<void>;
   reconnectLocalLibraryFolder: () => Promise<void>;
@@ -990,6 +1036,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
     projectFilter: 'all',
 
     selectedKeys: [],
+    hiddenFromScanKeys: readStoredKeyList(HIDDEN_SCAN_KEYS_KEY),
     activeKey: null,
     activeMeta: null,
     loadingDetail: false,
@@ -2442,14 +2489,24 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
       }
 
       const hadCloudKeys = uniqueKeys.filter((k) => Boolean(get().cloudDesigns[k]));
+      const preservedCatalogStubs: Record<string, LibraryDesignEntry> = {};
 
       // Update UI immediately so deleting a single item (even during a background sync) feels instant.
+      // Keep scanned Fusion catalog entries (with a designId) as Not Imported so the Import from Fusion
+      // scan list stays independent from Library deletions.
       set((s) => {
         const localCopy = { ...s.library.designs };
         const cloudCopy = { ...s.cloudDesigns };
         const thumbsCopy = { ...s.thumbs };
         for (const k of uniqueKeys) {
-          delete localCopy[k];
+          const existing = localCopy[k];
+          if (existing?.designId) {
+            const stub = clearExportedFields(existing);
+            localCopy[k] = stub;
+            preservedCatalogStubs[k] = stub;
+          } else {
+            delete localCopy[k];
+          }
           delete cloudCopy[k];
           delete thumbsCopy[k];
         }
@@ -2469,7 +2526,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
                 previewProgress: null,
               }
             : {}),
-          statusMessage: `Removing ${uniqueKeys.length} design(s)…`,
+          statusMessage: `Removing ${uniqueKeys.length} design(s) from library…`,
         };
       });
 
@@ -2480,8 +2537,15 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
         let nextLibrary = get().library;
         if (get().connected) {
           try {
-            const res = await bridgeLibraryDelete(get().bridgeUrl, uniqueKeys);
-            nextLibrary = recomputeLibraryIndex(res.library);
+            const res = await bridgeLibraryDelete(get().bridgeUrl, uniqueKeys, { keepInCatalog: true });
+            const mergedDesigns = { ...res.library.designs };
+            // If an older Bridge removed the scanned catalog entry on disk, keep the Not Imported stub locally.
+            for (const [k, stub] of Object.entries(preservedCatalogStubs)) {
+              if (!mergedDesigns[k]) {
+                mergedDesigns[k] = stub;
+              }
+            }
+            nextLibrary = recomputeLibraryIndex({ ...res.library, designs: mergedDesigns });
           } catch {
             // Keep local deletion even if Bridge went offline.
           }
@@ -2507,8 +2571,8 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
           library: nextLibrary,
           statusMessage:
             removedFromCloud > 0
-              ? `Deleted ${uniqueKeys.length} design(s) from PC & Cloud.`
-              : `Removed ${uniqueKeys.length} design(s) from library.`,
+              ? `Deleted ${uniqueKeys.length} design(s) from Library & Cloud.`
+              : `Removed ${uniqueKeys.length} design(s) from Library.`,
         });
       } catch (err) {
         set({ errorMessage: err instanceof Error ? err.message : String(err) });
@@ -2516,6 +2580,72 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
         setTimeout(() => {
           for (const k of uniqueKeys) pendingDeletedKeys.delete(k);
         }, 5000);
+      }
+    },
+
+    removeFromScanList: async (keys) => {
+      const uniqueKeys = Array.from(new Set(keys)).filter(Boolean);
+      if (uniqueKeys.length === 0) return;
+      const keySet = new Set(uniqueKeys);
+      const state = get();
+
+      const unexportedKeys: string[] = [];
+      const exportedKeys: string[] = [];
+      for (const k of uniqueKeys) {
+        const entry = state.library.designs[k];
+        const isExported = Boolean(
+          entry?.hasStep ||
+            entry?.hasDump ||
+            entry?.hasManifest ||
+            entry?.hasPreviewMesh ||
+            state.cloudDesigns[k],
+        );
+        if (isExported) {
+          exportedKeys.push(k);
+        } else {
+          unexportedKeys.push(k);
+        }
+      }
+
+      const nextHidden =
+        exportedKeys.length > 0
+          ? Array.from(new Set([...state.hiddenFromScanKeys, ...exportedKeys]))
+          : state.hiddenFromScanKeys;
+      if (exportedKeys.length > 0) {
+        writeStoredKeyList(HIDDEN_SCAN_KEYS_KEY, nextHidden);
+      }
+
+      set((s) => {
+        const localCopy = { ...s.library.designs };
+        for (const k of unexportedKeys) {
+          delete localCopy[k];
+        }
+        return {
+          library: recomputeLibraryIndex({ ...s.library, designs: localCopy }),
+          hiddenFromScanKeys: nextHidden,
+          selectedKeys: s.selectedKeys.filter((k) => !keySet.has(k)),
+          statusMessage: `Removed ${uniqueKeys.length} design(s) from Fusion scan list.`,
+        };
+      });
+
+      if (unexportedKeys.length > 0) {
+        try {
+          let nextLibrary = get().library;
+          if (get().connected) {
+            try {
+              const res = await bridgeLibraryDelete(get().bridgeUrl, unexportedKeys, {
+                keepInCatalog: false,
+              });
+              nextLibrary = recomputeLibraryIndex(res.library);
+            } catch {
+              // Keep local removal even if Bridge went offline.
+            }
+          }
+          await writeOpfsLibraryIndex(nextLibrary).catch(() => {});
+          set({ library: nextLibrary });
+        } catch (err) {
+          set({ errorMessage: err instanceof Error ? err.message : String(err) });
+        }
       }
     },
 

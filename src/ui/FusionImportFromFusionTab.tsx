@@ -1,15 +1,17 @@
-import React, { useMemo, useRef, useState, type CSSProperties } from 'react';
+import React, { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
   ChevronDown,
   Download,
+  ExternalLink,
   Plug,
   RefreshCw,
   Search,
   Settings,
   Square,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -37,12 +39,14 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
     job,
     errorMessage,
     selectedKeys,
+    hiddenFromScanKeys,
     formats,
     walkTimeline,
     overwrite,
     connect,
     scanAllDesigns,
     exportKeys,
+    removeFromScanList,
     cancelActiveJob,
     toggleSelectKey,
     selectKeys,
@@ -56,10 +60,35 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
   const [projectFilter, setProjectFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'open' | 'missing' | 'outdated' | 'exported'>('all');
   const [showMoreFormats, setShowMoreFormats] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    entry: LibraryDesignEntry;
+  } | null>(null);
   const lastAnchorKeyRef = useRef<string | null>(null);
 
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', close);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', close);
+    };
+  }, [contextMenu]);
+
   const isJobRunning = Boolean(job && (job.state === 'queued' || job.state === 'running'));
-  const allEntries = useMemo(() => Object.values(library.designs), [library.designs]);
+  const hiddenSet = useMemo(() => new Set(hiddenFromScanKeys), [hiddenFromScanKeys]);
+  const allEntries = useMemo(
+    () => Object.values(library.designs).filter((d) => !hiddenSet.has(d.key)),
+    [library.designs, hiddenSet],
+  );
 
   const projects = useMemo(() => {
     const set = new Set<string>();
@@ -206,7 +235,7 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
             {counts.exported > 0 ? (
               <>
                 {' · '}
-                <strong style={{ color: cssVar('success') }}>{counts.exported}</strong> in library
+                <strong style={{ color: '#22c55e' }}>{counts.exported}</strong> in library
               </>
             ) : null}
             {counts.outdated > 0 ? (
@@ -477,7 +506,13 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
       </div>
 
       {/* Design Checklist */}
-      <div className="gcad-scroll" style={{ flex: 1, overflowY: 'auto', padding: '8px 16px 16px' }}>
+      <div
+        className="gcad-scroll"
+        style={{ flex: 1, overflowY: 'auto', padding: '8px 16px 16px' }}
+        onScroll={() => {
+          if (contextMenu) setContextMenu(null);
+        }}
+      >
         {filtered.length === 0 ? (
           <div style={{ padding: 48, textAlign: 'center', color: cssVar('text-muted'), fontSize: 13 }}>
             {allEntries.length === 0
@@ -493,11 +528,116 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
                 checked={selectedSet.has(entry.key)}
                 onToggle={(shiftKey) => handleRowToggle(entry.key, shiftKey)}
                 onOpen={() => onOpenInLibrary(entry.key)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const menuW = 220;
+                  const menuH = 140;
+                  const x = Math.min(e.clientX, Math.max(8, window.innerWidth - menuW - 8));
+                  const y = Math.min(e.clientY, Math.max(8, window.innerHeight - menuH - 8));
+                  setContextMenu({ x, y, entry });
+                }}
               />
             ))}
           </div>
         )}
       </div>
+
+      {/* Right-click context menu for Import from Fusion rows */}
+      {contextMenu && (() => {
+        const { entry } = contextMenu;
+        const isMultiTarget = selectedSet.has(entry.key) && selectedKeys.length > 1;
+        const targetKeys = isMultiTarget ? selectedKeys : [entry.key];
+        const isExported = Boolean(entry.hasStep || entry.hasDump || entry.hasManifest);
+        return (
+          <div
+            role="menu"
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+            style={{
+              position: 'fixed',
+              left: contextMenu.x,
+              top: contextMenu.y,
+              zIndex: 1200,
+              minWidth: 210,
+              padding: 4,
+              borderRadius: 8,
+              border: `1px solid ${cssVar('border-strong')}`,
+              background: cssVar('surface-solid'),
+              boxShadow: cssVar('shadow'),
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 2,
+            }}
+          >
+            <div
+              style={{
+                padding: '5px 9px 4px',
+                fontSize: 11,
+                fontWeight: 600,
+                color: cssVar('text-muted'),
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                maxWidth: 240,
+              }}
+            >
+              {isMultiTarget ? `${targetKeys.length} designs selected` : entry.name}
+            </div>
+            {connected && !isJobRunning && (
+              <button
+                type="button"
+                role="menuitem"
+                style={contextMenuItemStyle}
+                onClick={() => {
+                  setContextMenu(null);
+                  void exportKeys(targetKeys, {
+                    formats,
+                    walkTimeline,
+                    overwrite: overwrite || isExported || isMultiTarget,
+                  });
+                }}
+              >
+                <Download size={13} />
+                {isMultiTarget
+                  ? `Import / Update ${targetKeys.length} Selected`
+                  : isExported
+                    ? 'Update in Library'
+                    : 'Import to Library'}
+              </button>
+            )}
+            {!isMultiTarget && isExported && (
+              <button
+                type="button"
+                role="menuitem"
+                style={contextMenuItemStyle}
+                onClick={() => {
+                  setContextMenu(null);
+                  onOpenInLibrary(entry.key);
+                }}
+              >
+                <ExternalLink size={13} />
+                View in Library
+              </button>
+            )}
+            <div style={{ height: 1, background: cssVar('border'), margin: '3px 4px' }} />
+            <button
+              type="button"
+              role="menuitem"
+              style={{ ...contextMenuItemStyle, color: cssVar('danger') }}
+              onClick={() => {
+                setContextMenu(null);
+                void removeFromScanList(targetKeys);
+              }}
+            >
+              <Trash2 size={13} />
+              {isMultiTarget
+                ? `Remove ${targetKeys.length} from Scan List`
+                : 'Remove from Scan List'}
+            </button>
+          </div>
+        );
+      })()}
     </div>
   );
 };
@@ -507,11 +647,13 @@ const ImportRow: React.FC<{
   checked: boolean;
   onToggle: (shiftKey: boolean) => void;
   onOpen: () => void;
-}> = ({ entry, checked, onToggle, onOpen }) => {
+  onContextMenu: (e: React.MouseEvent<HTMLDivElement>) => void;
+}> = ({ entry, checked, onToggle, onOpen, onContextMenu }) => {
   const isExported = Boolean(entry.hasStep || entry.hasDump || entry.hasManifest);
   const isCleanExported = isExported && !entry.needsUpdate && !entry.lastError;
   return (
     <div
+      onContextMenu={onContextMenu}
       style={{
         display: 'flex',
         alignItems: 'center',
@@ -715,6 +857,22 @@ const selectStyle: CSSProperties = {
   background: cssVar('input-bg'),
   color: cssVar('text'),
   fontSize: 12,
+  cursor: 'pointer',
+};
+
+const contextMenuItemStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 8,
+  width: '100%',
+  padding: '7px 9px',
+  border: 'none',
+  borderRadius: 6,
+  background: 'transparent',
+  color: cssVar('text'),
+  fontSize: 12.5,
+  fontWeight: 500,
+  textAlign: 'left',
   cursor: 'pointer',
 };
 

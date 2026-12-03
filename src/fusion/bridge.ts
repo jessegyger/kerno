@@ -539,11 +539,15 @@ export async function bridgeLibrarySavePreviewMesh(
 export async function bridgeLibraryDelete(
   base: string,
   keys: string[],
+  opts?: { keepInCatalog?: boolean },
 ): Promise<{ ok: boolean; removed: string[]; library: LibraryIndex }> {
   const data = asRecord(
     await request(base, '/library/delete', {
       method: 'POST',
-      body: JSON.stringify({ keys }),
+      body: JSON.stringify({
+        keys,
+        ...(opts?.keepInCatalog ? { keepInCatalog: true } : {}),
+      }),
     }),
   );
   return data as unknown as { ok: boolean; removed: string[]; library: LibraryIndex };
