@@ -1,4 +1,4 @@
-import React, { useMemo, useState, type CSSProperties } from 'react';
+import React, { useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -56,6 +56,7 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
   const [projectFilter, setProjectFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'open' | 'missing' | 'outdated' | 'exported'>('all');
   const [showMoreFormats, setShowMoreFormats] = useState(false);
+  const lastAnchorKeyRef = useRef<string | null>(null);
 
   const isJobRunning = Boolean(job && (job.state === 'queued' || job.state === 'running'));
   const allEntries = useMemo(() => Object.values(library.designs), [library.designs]);
@@ -106,6 +107,23 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
 
   const selectedSet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
   const extraFormatCount = formats.filter((f) => EXTRA_FORMATS.includes(f)).length;
+
+  const handleRowToggle = (key: string, shiftKey: boolean) => {
+    if (shiftKey && lastAnchorKeyRef.current) {
+      const a = filtered.findIndex((d) => d.key === lastAnchorKeyRef.current);
+      const b = filtered.findIndex((d) => d.key === key);
+      if (a >= 0 && b >= 0) {
+        const [start, end] = a <= b ? [a, b] : [b, a];
+        const rangeKeys = filtered.slice(start, end + 1).map((d) => d.key);
+        const merged = Array.from(new Set([...selectedKeys, ...rangeKeys]));
+        selectKeys(merged);
+        lastAnchorKeyRef.current = key;
+        return;
+      }
+    }
+    toggleSelectKey(key);
+    lastAnchorKeyRef.current = key;
+  };
 
   const selectMissing = () => {
     selectKeys(filtered.filter((d) => !d.hasStep || !d.hasDump).map((d) => d.key));
@@ -473,7 +491,7 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
                 key={entry.key}
                 entry={entry}
                 checked={selectedSet.has(entry.key)}
-                onToggle={() => toggleSelectKey(entry.key)}
+                onToggle={(shiftKey) => handleRowToggle(entry.key, shiftKey)}
                 onOpen={() => onOpenInLibrary(entry.key)}
               />
             ))}
@@ -487,7 +505,7 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
 const ImportRow: React.FC<{
   entry: LibraryDesignEntry;
   checked: boolean;
-  onToggle: () => void;
+  onToggle: (shiftKey: boolean) => void;
   onOpen: () => void;
 }> = ({ entry, checked, onToggle, onOpen }) => {
   const isExported = Boolean(entry.hasStep || entry.hasDump || entry.hasManifest);
@@ -500,27 +518,32 @@ const ImportRow: React.FC<{
         gap: 12,
         padding: '8px 12px',
         borderRadius: 8,
+        userSelect: 'none',
         border: `1px solid ${
           checked
             ? cssVar('accent-border-strong')
             : isCleanExported
-              ? `color-mix(in srgb, ${cssVar('success')} 38%, ${cssVar('border')})`
+              ? 'rgba(34, 197, 94, 0.42)'
               : cssVar('border')
         }`,
         background: checked
           ? cssVar('accent-soft')
           : isCleanExported
-            ? `color-mix(in srgb, ${cssVar('success')} 10%, ${cssVar('section-bg')})`
+            ? 'rgba(34, 197, 94, 0.13)'
             : cssVar('section-bg'),
       }}
     >
       <input
         type="checkbox"
         checked={checked}
-        onChange={onToggle}
+        onChange={() => {}}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggle(e.shiftKey);
+        }}
         style={{ width: 16, height: 16, cursor: 'pointer', flex: 'none' }}
       />
-      <div style={{ flex: 1, minWidth: 0, cursor: 'pointer' }} onClick={onToggle}>
+      <div style={{ flex: 1, minWidth: 0, cursor: 'pointer' }} onClick={(e) => onToggle(e.shiftKey)}>
         <div
           style={{
             fontSize: 13,
@@ -605,8 +628,9 @@ const ImportRow: React.FC<{
               gap: 4,
               fontSize: 11,
               fontWeight: 600,
-              color: cssVar('success'),
-              border: `1px solid ${cssVar('success')}`,
+              color: '#22c55e',
+              background: 'rgba(34, 197, 94, 0.12)',
+              border: '1px solid rgba(34, 197, 94, 0.45)',
               padding: '2px 8px',
               borderRadius: 99,
             }}
