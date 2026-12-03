@@ -6,7 +6,21 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import bridgeManifest from '../../fusion/FusionKernoBridge/FusionKernoBridge.manifest?raw';
 import bridgeScript from '../../fusion/FusionKernoBridge/FusionKernoBridge.py?raw';
+import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
 import { cssVar } from './theme';
+
+const BUNDLED_BRIDGE_BUILD =
+  bridgeScript.match(/^BRIDGE_BUILD\s*=\s*['"]([^'"]+)['"]/m)?.[1] ?? '';
+
+function downloadTextFile(name: string, text: string): void {
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 export const FUSION_BRIDGE_STEPS = [
   'Install the add-in: use "Install in Fusion 360" above (local Kerno), or download/copy FusionKernoBridge.py and FusionKernoBridge.manifest into %APPDATA%\\Autodesk\\Autodesk Fusion 360\\API\\AddIns\\FusionKernoBridge (Windows) or ~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/AddIns/FusionKernoBridge (Mac).',
@@ -44,6 +58,8 @@ export function FusionBridgeSetupSection({
 }: {
   collapsibleInstructions?: boolean;
 } = {}) {
+  const connected = useFusionLibraryStore((s) => s.connected);
+  const liveBridgeBuild = useFusionLibraryStore((s) => s.bridgeBuild);
   const [status, setStatus] = useState<AddInStatus | null>(null);
   const [removeLegacy, setRemoveLegacy] = useState(true);
   const [installing, setInstalling] = useState(false);
@@ -96,6 +112,95 @@ export function FusionBridgeSetupSection({
       <div style={{ fontSize: 12, color: cssVar('text-muted'), lineHeight: 1.45, marginTop: -8 }}>
         Install Kerno Bridge into Fusion 360 once. Changing your library folder in Settings never requires editing or reinstalling this script.
       </div>
+
+      {/* Hosted / Remote Bridge Version Status (shown on mycad.space where local Vite installer isn't present) */}
+      {!status?.supported && (() => {
+        const isUpToDate = Boolean(connected && BUNDLED_BRIDGE_BUILD && liveBridgeBuild === BUNDLED_BRIDGE_BUILD);
+        const needsUpdate = Boolean(connected && BUNDLED_BRIDGE_BUILD && liveBridgeBuild && liveBridgeBuild !== BUNDLED_BRIDGE_BUILD);
+        const borderColor = isUpToDate
+          ? '#22c55e'
+          : needsUpdate
+            ? cssVar('palette-construction')
+            : cssVar('border');
+        const bgColor = needsUpdate
+          ? `color-mix(in srgb, ${cssVar('palette-construction')} 14%, ${cssVar('section-bg')})`
+          : isUpToDate
+            ? 'rgba(34, 197, 94, 0.08)'
+            : cssVar('section-bg');
+        return (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              flexWrap: 'wrap',
+              padding: 13,
+              borderRadius: 9,
+              border: `1px solid ${borderColor}`,
+              background: bgColor,
+            }}
+          >
+            <div style={{ minWidth: 0 }}>
+              <div
+                style={{
+                  fontSize: 13,
+                  fontWeight: 600,
+                  color: needsUpdate ? cssVar('palette-construction') : cssVar('text'),
+                }}
+              >
+                {isUpToDate
+                  ? 'Kerno Bridge is up to date ✓'
+                  : needsUpdate
+                    ? 'Kerno Bridge update available'
+                    : connected
+                      ? 'Kerno Bridge connected'
+                      : 'Kerno Bridge not connected'}
+              </div>
+              <div style={{ fontSize: 11.5, color: cssVar('text-muted'), marginTop: 2 }}>
+                {isUpToDate
+                  ? `Running ${liveBridgeBuild}`
+                  : needsUpdate
+                    ? `Running ${liveBridgeBuild} · Latest is ${BUNDLED_BRIDGE_BUILD}`
+                    : connected
+                      ? 'Connected to Fusion 360.'
+                      : 'Start Fusion 360 with Kerno Bridge running, or expand setup instructions below to install it.'}
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 'none' }}>
+              {isUpToDate ? (
+                <span
+                  style={{
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    color: '#22c55e',
+                    padding: '4px 10px',
+                    borderRadius: 99,
+                    border: '1px solid rgba(34, 197, 94, 0.5)',
+                  }}
+                >
+                  Up to Date
+                </span>
+              ) : needsUpdate ? (
+                <button
+                  type="button"
+                  onClick={() => downloadTextFile('FusionKernoBridge.py', bridgeScript)}
+                  style={{
+                    ...copyBtnStyle,
+                    height: 30,
+                    padding: '0 12px',
+                    border: `1px solid ${cssVar('palette-construction')}`,
+                    background: `color-mix(in srgb, ${cssVar('palette-construction')} 22%, transparent)`,
+                    color: cssVar('palette-construction'),
+                  }}
+                >
+                  Download Updated .py
+                </button>
+              ) : null}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 1-Click Local Installer (shown when running Kerno locally) */}
       {status?.supported && (() => {

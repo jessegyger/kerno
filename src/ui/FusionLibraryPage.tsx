@@ -1564,6 +1564,7 @@ export function FusionLibraryPage() {
                     {tab.id === 'settings' && <Settings size={13} />}
                     {tab.id === 'import' && (
                       <span
+                        title={connected ? 'Fusion Bridge connected' : 'Fusion Bridge not connected'}
                         style={{
                           width: 7,
                           height: 7,
@@ -1571,8 +1572,8 @@ export function FusionLibraryPage() {
                           background: isJobRunning
                             ? cssVar('accent')
                             : connected
-                              ? cssVar('success')
-                              : cssVar('text-disabled'),
+                              ? '#22c55e'
+                              : '#ef4444',
                         }}
                       />
                     )}
@@ -1582,8 +1583,245 @@ export function FusionLibraryPage() {
               })}
             </div>
 
-            {/* Minimal Right Window Controls */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 5, justifySelf: 'end' }}>
+            {/* Minimal Right Window Controls + Compact Cloud Status Dropdown */}
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              style={{ display: 'flex', alignItems: 'center', gap: 6, justifySelf: 'end', position: 'relative' }}
+            >
+              {cloudAvailable && (() => {
+                const isSyncing = Boolean(cloudSyncJob?.active);
+                const allSynced = isProCloud && unsyncedExportedKeys.length === 0 && cloudSyncedCount > 0;
+                const hasUnsynced = isProCloud && unsyncedExportedKeys.length > 0;
+                const pillColor = cloudError
+                  ? cssVar('danger')
+                  : isSyncing
+                    ? cssVar('accent')
+                    : allSynced
+                      ? '#22c55e'
+                      : hasUnsynced
+                        ? cssVar('palette-construction')
+                        : cssVar('text-muted');
+                const pillBg = cloudError
+                  ? cssVar('danger-soft')
+                  : isSyncing
+                    ? cssVar('accent-soft')
+                    : allSynced
+                      ? 'rgba(34, 197, 94, 0.1)'
+                      : hasUnsynced
+                        ? `color-mix(in srgb, ${cssVar('palette-construction')} 12%, transparent)`
+                        : cssVar('section-bg');
+                const pillBorder = cloudError
+                  ? cssVar('danger-border')
+                  : isSyncing
+                    ? cssVar('accent-border-strong')
+                    : allSynced
+                      ? 'rgba(34, 197, 94, 0.4)'
+                      : hasUnsynced
+                        ? `color-mix(in srgb, ${cssVar('palette-construction')} 45%, transparent)`
+                        : cssVar('border');
+                const pillLabel = isSyncing
+                  ? `Syncing ${cloudSyncJob!.done}/${cloudSyncJob!.total}`
+                  : cloudError
+                    ? 'Cloud error'
+                    : !isProCloud
+                      ? 'Cloud'
+                      : allSynced
+                        ? `All synced (${cloudSyncedCount})`
+                        : hasUnsynced
+                          ? `${unsyncedExportedKeys.length} unsynced`
+                          : `Cloud (${cloudSyncedCount})`;
+
+                return (
+                  <div style={{ position: 'relative' }}>
+                    <button
+                      type="button"
+                      onClick={() => setCloudPanelOpen(!cloudPanelOpen)}
+                      title="Cloud sync status & options"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        height: 28,
+                        padding: '0 9px',
+                        borderRadius: 7,
+                        border: `1px solid ${pillBorder}`,
+                        background: pillBg,
+                        color: pillColor,
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {allSynced ? <Check size={12} /> : <Cloud size={12} />}
+                      <span>{pillLabel}</span>
+                      <ChevronDown size={11} style={{ opacity: 0.75 }} />
+                    </button>
+
+                    {cloudPanelOpen && (
+                      <div
+                        style={{
+                          position: 'absolute',
+                          top: 'calc(100% + 6px)',
+                          right: 0,
+                          width: 285,
+                          zIndex: 90,
+                          borderRadius: 10,
+                          background: cssVar('surface-solid'),
+                          border: `1px solid ${cssVar('border-strong')}`,
+                          boxShadow: cssVar('shadow'),
+                          padding: 12,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 10,
+                          color: cssVar('text'),
+                          fontSize: 12,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <span style={{ fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                            <Cloud size={14} style={{ color: pillColor }} />
+                            Cloud Sync
+                          </span>
+                          {isProCloud && cloudUsage && (
+                            <span style={{ fontSize: 11, color: cssVar('text-muted') }}>
+                              {formatBytes(cloudUsage.totalBytes)} / {formatBytes(cloudUsage.maxBytes)}
+                            </span>
+                          )}
+                        </div>
+
+                        {isProCloud ? (
+                          <>
+                            <label
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 8,
+                                padding: '7px 9px',
+                                borderRadius: 7,
+                                border: `1px solid ${autoCloudSync ? cssVar('accent-border-strong') : cssVar('border')}`,
+                                background: autoCloudSync ? cssVar('accent-soft') : cssVar('section-bg'),
+                                cursor: 'pointer',
+                                fontSize: 12,
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={autoCloudSync}
+                                onChange={(e) => setAutoCloudSync(e.target.checked)}
+                              />
+                              <div style={{ minWidth: 0 }}>
+                                <div style={{ fontWeight: 600, fontSize: 12 }}>Auto-sync new exports</div>
+                                <div style={{ fontSize: 10.5, color: cssVar('text-muted') }}>
+                                  {autoCloudSync ? 'New imports upload automatically' : 'Stay local until you sync manually'}
+                                </div>
+                              </div>
+                            </label>
+
+                            {isSyncing && cloudSyncJob ? (
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  gap: 5,
+                                  padding: '7px 9px',
+                                  borderRadius: 7,
+                                  background: cssVar('section-bg'),
+                                  border: `1px solid ${cssVar('border')}`,
+                                  fontSize: 11,
+                                }}
+                              >
+                                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {cloudSyncJob.currentName || 'Syncing…'}
+                                  </span>
+                                  <span style={{ color: cssVar('text-muted'), flex: 'none' }}>
+                                    {cloudSyncJob.done}/{cloudSyncJob.total}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={cancelCloudSync}
+                                  style={{ ...btnStyle(false), height: 24, fontSize: 11, alignSelf: 'flex-end' }}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                {unsyncedExportedKeys.length > 0 ? (
+                                  <button
+                                    type="button"
+                                    style={{ ...btnStyle(true), width: '100%', justifyContent: 'center' }}
+                                    onClick={() => void syncKeysToCloud(unsyncedExportedKeys)}
+                                  >
+                                    <Upload size={13} />
+                                    Sync All Unsynced ({unsyncedExportedKeys.length})
+                                  </button>
+                                ) : (
+                                  <div
+                                    style={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      gap: 6,
+                                      fontSize: 11.5,
+                                      color: '#22c55e',
+                                      padding: '4px 6px',
+                                    }}
+                                  >
+                                    <Check size={13} />
+                                    All exported designs are synced ({cloudSyncedCount})
+                                  </div>
+                                )}
+
+                                {activeEntry && library.designs[activeEntry.key] && (
+                                  <button
+                                    type="button"
+                                    style={{ ...btnStyle(false), width: '100%', justifyContent: 'center' }}
+                                    onClick={() =>
+                                      void (cloudDesigns[activeEntry.key]
+                                        ? deleteKeysFromCloud([activeEntry.key])
+                                        : syncKeysToCloud([activeEntry.key]))
+                                    }
+                                  >
+                                    {cloudDesigns[activeEntry.key] ? (
+                                      <>
+                                        <Trash2 size={12} />
+                                        Remove “{activeEntry.name}” from Cloud
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Upload size={12} />
+                                        Sync “{activeEntry.name}” Only
+                                      </>
+                                    )}
+                                  </button>
+                                )}
+
+                                {missingLocalCloudKeys.length > 0 && (
+                                  <button
+                                    type="button"
+                                    style={{ ...btnStyle(false), width: '100%', justifyContent: 'center' }}
+                                    onClick={() => void downloadKeysFromCloud(missingLocalCloudKeys)}
+                                  >
+                                    <Download size={12} />
+                                    Pull Missing from Cloud ({missingLocalCloudKeys.length})
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <div style={{ fontSize: 11.5, color: cssVar('text-muted'), lineHeight: 1.45 }}>
+                            Pro plan includes 2 GB cloud sync for your Fusion 360 Library across devices.
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               <button
                 type="button"
                 aria-label={maximized ? 'Restore window size' : 'Maximize window'}
@@ -1758,8 +1996,8 @@ export function FusionLibraryPage() {
           </div>
         )}
 
-        {/* Closable / Re-openable Opt-In Cloud Sync Panel & Progress Tracker */}
-        {cloudAvailable && cloudPanelOpen && (
+        {/* Closable / Re-openable Opt-In Cloud Sync Panel & Progress Tracker (mobile/compact view; desktop uses header dropdown) */}
+        {compactMode && cloudAvailable && cloudPanelOpen && (
           <div
             style={{
               display: 'flex',

@@ -160,10 +160,39 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
         {/* 2. Fusion 360 Bridge Connection */}
         <section style={cardStyle}>
           <div style={cardHeaderStyle}>
-            <Plug size={16} style={{ color: connected ? cssVar('success') : cssVar('accent') }} />
-            <div>
-              <div style={cardTitleStyle}>
-                Fusion 360 Bridge {connected ? `· Connected${bridgeBuild ? ` (${bridgeBuild})` : ''}` : '· Offline'}
+            <Plug size={16} style={{ color: connected ? '#22c55e' : '#ef4444' }} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ ...cardTitleStyle, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span>Fusion 360 Bridge</span>
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    fontSize: 11,
+                    fontWeight: 600,
+                    padding: '2px 8px',
+                    borderRadius: 99,
+                    color: connected ? '#22c55e' : '#ef4444',
+                    background: connected ? 'rgba(34, 197, 94, 0.12)' : 'rgba(239, 68, 68, 0.12)',
+                    border: `1px solid ${connected ? 'rgba(34, 197, 94, 0.4)' : 'rgba(239, 68, 68, 0.4)'}`,
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: '50%',
+                      background: connected ? '#22c55e' : '#ef4444',
+                    }}
+                  />
+                  {connected ? 'Connected' : 'Not Connected'}
+                </span>
+                {connected && bridgeBuild && (
+                  <span style={{ fontSize: 11, fontWeight: 400, color: cssVar('text-muted') }}>
+                    {bridgeBuild}
+                  </span>
+                )}
               </div>
               <div style={cardSubStyle}>
                 Local add-in running inside Fusion 360 on 127.0.0.1. Localhost, LAN, and mycad.space connect automatically with no token needed.
