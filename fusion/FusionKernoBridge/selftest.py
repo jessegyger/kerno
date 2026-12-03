@@ -1,7 +1,7 @@
 """Prove the bridge works without Fusion.
 
 Runs the real add-in module against a fake `adsk` API, starts the real HTTP server,
-and exercises /health, /designs, /export and /job the way gcad does.
+and exercises /health, /designs, /export and /job the way Kerno does.
 
     python selftest.py
 
@@ -90,6 +90,33 @@ class _Arc:
         self.endSketchPoint = types.SimpleNamespace(geometry=_Point(0.0, 20.0))
         self.radius = 20.0
         self.geometry = types.SimpleNamespace(evaluator=_ArcEvaluator())
+
+
+class _FailingArcEvaluator:
+    """An evaluator that cannot answer, so the export must fall back to centre/radius."""
+
+    def getParameterExtents(self):
+        raise RuntimeError('no parameter range')
+
+
+class _HalfCircleArc:
+    """Half a circle of 12.75 mm radius about the origin, like EV Mic Clip's clip-back.
+
+    The fallback used to apply the radius twice on this case: mid came out at
+    -R * R / 10 (-16.25625 mm) instead of -R (-12.75 mm), which widened every body
+    built on the arc by 3.5 mm and made the cut on it miss its target.
+    """
+
+    isConstruction = False
+    objectType = 'adsk::fusion::SketchArc'
+
+    def __init__(self):
+        self.centerSketchPoint = types.SimpleNamespace(geometry=_Point(0.0, 0.0))
+        self.startSketchPoint = types.SimpleNamespace(geometry=_Point(0.0, 1.275))
+        self.endSketchPoint = types.SimpleNamespace(geometry=_Point(0.0, -1.275))
+        self.radius = 1.275
+        self.geometry = types.SimpleNamespace(evaluator=_FailingArcEvaluator())
+
 
 
 class _SketchCurves:
@@ -460,7 +487,7 @@ def _post(path, payload, token=None, origin=None):
         'http://127.0.0.1:%d%s' % (PORT, path), data=body, headers={'Content-Type': 'application/json'}
     )
     if token:
-        request.add_header('X-GCAD-Token', token)
+        request.add_header('X-Kerno-Token', token)
     if origin:
         request.add_header('Origin', origin)
     with urllib.request.urlopen(request, timeout=10) as response:
@@ -472,21 +499,38 @@ def main():
     import shutil
     import tempfile
 
-    lib_tmp = tempfile.mkdtemp(prefix='gcad-lib-selftest-')
-    os.environ['GCAD_FUSION_LIBRARY_DIR'] = lib_tmp
+    lib_tmp = tempfile.mkdtemp(prefix='kerno-lib-selftest-')
+    os.environ['KERNO_FUSION_LIBRARY_DIR'] = lib_tmp
     try:
         return _run_selftest(base64)
     finally:
         shutil.rmtree(lib_tmp, ignore_errors=True)
 
 
+def _check_half_circle_arc(module):
+    """The centre/radius fallback must put a half circle's mid at -R, not at -R*R."""
+    curve = module.entity_geometry(_HalfCircleArc())
+    if not curve or curve.get('kind') != 'arc':
+        print('FAIL: a half-circle arc did not export: %r' % (curve,))
+        return False
+    mid = curve.get('mid') or []
+    if abs(mid[0] + 12.75) > 1e-6 or abs(mid[1]) > 1e-6:
+        print('FAIL: half-circle arc mid is %s, expected [-12.75, 0] (radius applied twice?)' % (mid,))
+        return False
+    print('arc fallback  half-circle mid=%s' % (mid,))
+    return True
+
+
 def _run_selftest(base64):
     _install_fake_adsk()
-    os.environ['GCAD_BRIDGE_PORT'] = str(PORT)
+    os.environ['KERNO_BRIDGE_PORT'] = str(PORT)
 
-    spec = importlib.util.spec_from_file_location('FusionGcadBridge', os.path.join(HERE, 'FusionGcadBridge.py'))
+    spec = importlib.util.spec_from_file_location('FusionKernoBridge', os.path.join(HERE, 'FusionKernoBridge.py'))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+
+    if not _check_half_circle_arc(module):
+        return 1
 
     module.run(None)
     for _ in range(50):
@@ -619,11 +663,26 @@ def _run_selftest(base64):
         print('FAIL: library export failed: %s' % exp_job)
         return 1
 
-    with urllib.request.urlopen('http://127.0.0.1:%d/library/file?key=%s&file=model.step' % (PORT, key), timeout=10) as resp:
+    from urllib.parse import quote
+    with urllib.request.urlopen('http://127.0.0.1:%d/library/file?key=%s&file=model.step' % (PORT, quote(key)), timeout=10) as resp:
         step_bytes = resp.read()
     if step_bytes != b'FAKE-STEP-DATA':
         print('FAIL: unexpected model.step content: %r' % step_bytes)
         return 1
+
+    with urllib.request.urlopen('http://127.0.0.1:%d/library/file?key=%s&file=dump.json' % (PORT, quote(key)), timeout=10) as resp:
+        dump_data = json.loads(resp.read().decode('utf-8'))
+    if dump_data.get('version') != 2 or dump_data.get('kind') != 'kerno-fusion-dump':
+        print('FAIL: unexpected dump.json header: %r' % dump_data.get('version'))
+        return 1
+    if not dump_data.get('sketches') or not dump_data.get('components'):
+        print('FAIL: dump.json missing sketches or components')
+        return 1
+    print('lib dump v2   sketches=%d components=%d timeline=%d' % (
+        len(dump_data.get('sketches') or []),
+        len(dump_data.get('components') or []),
+        len(dump_data.get('timeline') or []),
+    ))
 
     thumb_b64 = base64.b64encode(b'\x89PNG\r\n\x1a\nFAKEPNG').decode('ascii')
     thumb_res = _post('/library/thumbnail', {'key': key, 'dataBase64': thumb_b64}, token)
@@ -636,7 +695,7 @@ def _run_selftest(base64):
     print('lib export    step=%d total=%d totalLib=%d bodies=%d allExported=%s' % (
         entry_after['stepBytes'], entry_after['totalBytes'], lib_after['totalBytes'], entry_after['bodyCount'], entry_after.get('allBodiesExported')
     ))
-    if not entry_after['hasStep'] or not entry_after['hasManifest'] or entry_after['bodyCount'] != 2 or not entry_after.get('allBodiesExported'):
+    if not entry_after['hasStep'] or not entry_after['hasManifest'] or not entry_after.get('hasDump') or entry_after['bodyCount'] != 2 or not entry_after.get('allBodiesExported'):
         print('FAIL: exported library entry incomplete: %s' % entry_after)
         return 1
     if _APP.design.rootComponent.hiddenBody.isLightBulbOn is not False:

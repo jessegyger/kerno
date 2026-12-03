@@ -26,12 +26,9 @@ __pycache__/
 
 
 # Fusion bridge runtime files
-fusion/FusionGcadBridge/token.txt
-fusion/FusionGcadBridge/gcad-bridge.log
-
-
-# Fusion add-in test scratch
-fusion/FusionGcadBridge_broken/
+fusion/FusionKernoBridge/token.txt
+fusion/FusionKernoBridge/kerno-bridge.log
+fusion/FusionKernoBridge/bridge-config.json
 
 # Local LAN dev server config & runtime PID
 .kerno-network.json

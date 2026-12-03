@@ -146,6 +146,7 @@ export function AiChat() {
     field.style.overflowY = field.scrollHeight > limit ? 'auto' : 'hidden';
   }, [draft, open, frame.h]);
 
+  const aiEnabled = settings.enabled;
   const designId = useDesignStore((s) => s.activeId);
   const drawerOpen = useDesignStore((s) => s.drawerOpen);
   const drawerWidth = useDesignStore((s) => s.drawerWidth);
@@ -159,6 +160,16 @@ export function AiChat() {
   const block = open ? frame : spark;
 
   useEffect(() => {
+    const root = document.documentElement;
+    if (!aiEnabled) {
+      const bottom = Math.max(8, chrome.height - chrome.timelineTop + 8);
+      root.style.setProperty('--gcad-ai-error-left', `${Math.round(10 + drawerBump)}px`);
+      root.style.setProperty('--gcad-ai-error-bottom', `${Math.round(bottom)}px`);
+      return () => {
+        root.style.removeProperty('--gcad-ai-error-left');
+        root.style.removeProperty('--gcad-ai-error-bottom');
+      };
+    }
     const error = placeAiError(
       block,
       chrome.width,
@@ -166,14 +177,13 @@ export function AiChat() {
       chrome.timelineTop,
       !open && closed?.line && reply ? closed.line : null,
     );
-    const root = document.documentElement;
     root.style.setProperty('--gcad-ai-error-left', `${Math.round(error.left)}px`);
     root.style.setProperty('--gcad-ai-error-bottom', `${Math.round(error.bottom)}px`);
     return () => {
       root.style.removeProperty('--gcad-ai-error-left');
       root.style.removeProperty('--gcad-ai-error-bottom');
     };
-  }, [block.x, block.y, block.w, block.h, chrome.width, chrome.height, chrome.timelineTop, open, reply, closed?.line?.x, closed?.line?.y, closed?.line?.w]);
+  }, [aiEnabled, drawerBump, block.x, block.y, block.w, block.h, chrome.width, chrome.height, chrome.timelineTop, open, reply, closed?.line?.x, closed?.line?.y, closed?.line?.w]);
 
   useEffect(() => {
     useAiStore.getState().bindChat(designId, sketchId);
@@ -229,6 +239,8 @@ export function AiChat() {
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
   };
+
+  if (!aiEnabled) return null;
 
   return (
     <>

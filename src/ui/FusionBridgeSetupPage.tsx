@@ -1,58 +1,286 @@
 /**
- * Fusion bridge setup, shown inside Settings.
- * The script and manifest are the files in fusion/FusionGcadBridge. Copy is the only way to take them.
+ * Fusion bridge setup, shown inside Kerno Settings and My Fusion Library → Settings.
+ * The script and manifest are imported directly from fusion/FusionKernoBridge so
+ * 1-Click Install, Download, and Copy can never drift out of sync with the repo.
  */
-import { useRef, useState, type CSSProperties } from 'react';
-import bridgeManifest from '../../fusion/FusionGcadBridge/FusionGcadBridge.manifest?raw';
-import bridgeScript from '../../fusion/FusionGcadBridge/FusionGcadBridge.py?raw';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import bridgeManifest from '../../fusion/FusionKernoBridge/FusionKernoBridge.manifest?raw';
+import bridgeScript from '../../fusion/FusionKernoBridge/FusionKernoBridge.py?raw';
 import { cssVar } from './theme';
 
 export const FUSION_BRIDGE_STEPS = [
-  'In Fusion, open Utilities → Add-Ins → Scripts and Add-Ins.',
-  'On the Add-Ins tab, click Create. Choose Add-in, Python, and the name FusionGcadBridge.',
-  'Replace FusionGcadBridge.py with the script below, and FusionGcadBridge.manifest with the manifest below.',
-  'Leave both files in the folder Fusion just created: %APPDATA%\\Autodesk\\Autodesk Fusion 360\\API\\AddIns\\FusionGcadBridge on Windows, or ~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/AddIns/FusionGcadBridge on Mac.',
-  'Restart Fusion. On the Add-Ins tab, select GCAD Bridge and click Run. Leave Run on Startup ticked.',
-  'In Kerno, open File → Fusion Import… (or My Fusion Library) and press Connect. Fusion\'s Text Commands panel prints that GCAD Bridge is serving on 127.0.0.1. Localhost, LAN, and mycad.space connect automatically with no token needed (token.txt is only required for third-party web origins).',
+  'Install the add-in: use "Install in Fusion 360" above (local Kerno), or download/copy FusionKernoBridge.py and FusionKernoBridge.manifest into %APPDATA%\\Autodesk\\Autodesk Fusion 360\\API\\AddIns\\FusionKernoBridge (Windows) or ~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/AddIns/FusionKernoBridge (Mac).',
+  'If you previously had the older GCAD Bridge (FusionGcadBridge) installed, stop or remove it so both add-ins do not fight over port 8765.',
+  'Restart Fusion 360 once so it discovers the new FusionKernoBridge folder.',
+  'In Fusion 360, open Utilities → Add-Ins → Scripts and Add-Ins → Add-Ins tab, select Kerno Bridge, click Run, and tick Run on Startup.',
+  'In Kerno, open My Fusion Library → Import from Fusion and click Connect. Localhost, LAN, and mycad.space connect automatically with no token needed.',
+  'Future updates require no Fusion restart: click "Update in Fusion 360" (or overwrite FusionKernoBridge.py) and the built-in watcher reloads automatically in ~2 seconds.',
 ] as const;
 
 const FILES: { name: string; where: string; text: string }[] = [
   {
-    name: 'FusionGcadBridge.py',
-    where: 'This is the add-in script. Paste it over the .py file Fusion created.',
+    name: 'FusionKernoBridge.py',
+    where: 'The add-in script. Put this in the FusionKernoBridge AddIns folder.',
     text: bridgeScript,
   },
   {
-    name: 'FusionGcadBridge.manifest',
-    where: 'This tells Fusion the folder is the GCAD Bridge add-in. Paste it over the .manifest file in the same folder.',
+    name: 'FusionKernoBridge.manifest',
+    where: 'Tells Fusion 360 the folder is the Kerno Bridge add-in. Put this beside the .py file.',
     text: bridgeManifest,
   },
 ];
 
-export function FusionBridgeSetupSection() {
+interface AddInStatus {
+  available: boolean;
+  supported: boolean;
+  installed: boolean;
+  upToDate: boolean;
+  legacyInstalled: boolean;
+  targetDir: string;
+}
+
+export function FusionBridgeSetupSection({
+  collapsibleInstructions = false,
+}: {
+  collapsibleInstructions?: boolean;
+} = {}) {
+  const [status, setStatus] = useState<AddInStatus | null>(null);
+  const [removeLegacy, setRemoveLegacy] = useState(true);
+  const [installing, setInstalling] = useState(false);
+  const [resultMsg, setResultMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showInstructions, setShowInstructions] = useState(!collapsibleInstructions);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof fetch !== 'function') return;
+    let cancelled = false;
+    void fetch('/__kerno_fusion_lib/addin-status', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data && data.ok && data.available) {
+          setStatus(data as AddInStatus);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleInstall = async () => {
+    setInstalling(true);
+    setErrorMsg(null);
+    setResultMsg(null);
+    try {
+      const resp = await fetch('/__kerno_fusion_lib/install-addin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ removeLegacy }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || 'Install failed.');
+      }
+      setStatus(data as AddInStatus);
+      setResultMsg(data.message || 'Installed FusionKernoBridge.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setInstalling(false);
+    }
+  };
+
   return (
     <div aria-label="Fusion bridge setup" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div style={{ fontSize: 13.5, fontWeight: 600, color: cssVar('text') }}>Fusion bridge setup</div>
       <div style={{ fontSize: 12, color: cssVar('text-muted'), lineHeight: 1.45, marginTop: -8 }}>
-        Paste the two files below into the add-in Fusion creates, then run GCAD Bridge.
+        Install Kerno Bridge into Fusion 360 once. Changing your library folder in Settings never requires editing or reinstalling this script.
       </div>
-      <ol style={stepsStyle}>
-        {FUSION_BRIDGE_STEPS.map((step) => (
-          <li key={step} style={{ margin: '0 0 8px', lineHeight: 1.45 }}>
-            {step}
-          </li>
-        ))}
-      </ol>
-      {FILES.map((file) => (
-        <CopyBlock key={file.name} name={file.name} where={file.where} text={file.text} />
-      ))}
+
+      {/* 1-Click Local Installer (shown when running Kerno locally) */}
+      {status?.supported && (() => {
+        const needsUpdate = status.installed && !status.upToDate;
+        const borderColor = status.upToDate
+          ? cssVar('success')
+          : needsUpdate
+            ? cssVar('palette-construction')
+            : cssVar('accent-border-strong');
+        const bgColor = needsUpdate
+          ? `color-mix(in srgb, ${cssVar('palette-construction')} 14%, ${cssVar('section-bg')})`
+          : status.upToDate
+            ? `color-mix(in srgb, ${cssVar('success')} 8%, ${cssVar('section-bg')})`
+            : cssVar('section-bg');
+        return (
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              padding: 14,
+              borderRadius: 9,
+              border: `1px solid ${borderColor}`,
+              background: bgColor,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+              <div style={{ minWidth: 0 }}>
+                <div
+                  style={{
+                    fontSize: 13,
+                    fontWeight: 600,
+                    color: needsUpdate ? cssVar('palette-construction') : cssVar('text'),
+                  }}
+                >
+                  {status.upToDate
+                    ? 'Kerno Bridge is up to date ✓'
+                    : needsUpdate
+                      ? 'Kerno Bridge update available'
+                      : '1-Click Install into Fusion 360'}
+                </div>
+                <div style={{ fontSize: 11.5, color: cssVar('text-muted'), marginTop: 2, wordBreak: 'break-all' }}>
+                  {status.targetDir}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 'none' }}>
+                {status.upToDate ? (
+                  <>
+                    <span
+                      style={{
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        color: cssVar('success'),
+                        padding: '4px 10px',
+                        borderRadius: 99,
+                        border: `1px solid ${cssVar('success')}`,
+                      }}
+                    >
+                      Up to Date
+                    </span>
+                    <button
+                      type="button"
+                      disabled={installing}
+                      onClick={() => void handleInstall()}
+                      style={{ ...secondaryBtnStyle, fontSize: 11.5, opacity: installing ? 0.6 : 0.8 }}
+                      title="Overwrite the installed add-in files again if needed"
+                    >
+                      {installing ? 'Updating…' : 'Reinstall'}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={installing}
+                    onClick={() => void handleInstall()}
+                    style={{
+                      ...copyBtnStyle,
+                      height: 32,
+                      padding: '0 14px',
+                      opacity: installing ? 0.6 : 1,
+                      ...(needsUpdate
+                        ? {
+                            border: `1px solid ${cssVar('palette-construction')}`,
+                            background: `color-mix(in srgb, ${cssVar('palette-construction')} 22%, transparent)`,
+                            color: cssVar('palette-construction'),
+                          }
+                        : {}),
+                    }}
+                  >
+                    {installing
+                      ? 'Updating…'
+                      : needsUpdate
+                        ? 'Update in Fusion 360'
+                        : 'Install in Fusion 360'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {status.legacyInstalled && (
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  fontSize: 12,
+                  color: cssVar('palette-construction'),
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={removeLegacy}
+                  onChange={(e) => setRemoveLegacy(e.target.checked)}
+                />
+                <span>
+                  Older <strong>FusionGcadBridge</strong> add-in detected — remove it during install so it does not conflict on port 8765 (your old gcad-fusion-library backup is untouched).
+                </span>
+              </label>
+            )}
+
+            {resultMsg && (
+              <div style={{ fontSize: 12, color: cssVar('success'), lineHeight: 1.45 }}>
+                {resultMsg}
+              </div>
+            )}
+            {errorMsg && (
+              <div style={{ fontSize: 12, color: cssVar('danger'), lineHeight: 1.45 }}>
+                {errorMsg}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+        <div style={{ fontSize: 12.5, fontWeight: 600, color: cssVar('text') }}>
+          How to get it going &amp; manual files
+        </div>
+        {collapsibleInstructions && (
+          <button
+            type="button"
+            onClick={() => setShowInstructions((v) => !v)}
+            style={secondaryBtnStyle}
+          >
+            {showInstructions ? 'Hide Instructions' : 'Show Instructions & Files'}
+          </button>
+        )}
+      </div>
+
+      {showInstructions && (
+        <>
+          <ol style={stepsStyle}>
+            {FUSION_BRIDGE_STEPS.map((step) => (
+              <li key={step} style={{ margin: '0 0 8px', lineHeight: 1.45 }}>
+                {step}
+              </li>
+            ))}
+          </ol>
+
+          {FILES.map((file) => (
+            <FileBlock key={file.name} name={file.name} where={file.where} text={file.text} />
+          ))}
+        </>
+      )}
     </div>
   );
 }
 
-function CopyBlock({ name, where, text }: { name: string; where: string; text: string }) {
+function FileBlock({ name, where, text }: { name: string; where: string; text: string }) {
   const [note, setNote] = useState<'idle' | 'copied' | 'selected'>('idle');
   const areaRef = useRef<HTMLTextAreaElement>(null);
+
+  const handleDownload = () => {
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   return (
     <section style={blockStyle}>
@@ -61,19 +289,29 @@ function CopyBlock({ name, where, text }: { name: string; where: string; text: s
           <div style={{ fontSize: 13, fontWeight: 600, color: cssVar('text') }}>{name}</div>
           <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 2, lineHeight: 1.4 }}>{where}</div>
         </div>
-        <button
-          type="button"
-          aria-label={`Copy ${name}`}
-          onClick={() => {
-            void copyText(text, areaRef.current).then((result) => {
-              setNote(result);
-              window.setTimeout(() => setNote('idle'), 1600);
-            });
-          }}
-          style={copyBtnStyle}
-        >
-          {note === 'copied' ? 'Copied' : note === 'selected' ? 'Selected' : 'Copy'}
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
+          <button
+            type="button"
+            aria-label={`Download ${name}`}
+            onClick={handleDownload}
+            style={secondaryBtnStyle}
+          >
+            Download
+          </button>
+          <button
+            type="button"
+            aria-label={`Copy ${name}`}
+            onClick={() => {
+              void copyText(text, areaRef.current).then((result) => {
+                setNote(result);
+                window.setTimeout(() => setNote('idle'), 1600);
+              });
+            }}
+            style={copyBtnStyle}
+          >
+            {note === 'copied' ? 'Copied' : note === 'selected' ? 'Selected' : 'Copy'}
+          </button>
+        </div>
       </div>
       <textarea ref={areaRef} readOnly value={text} aria-label={name} spellCheck={false} style={scriptStyle} />
     </section>
@@ -96,7 +334,7 @@ async function copyText(text: string, area: HTMLTextAreaElement | null): Promise
 const stepsStyle: CSSProperties = {
   margin: 0,
   paddingLeft: 20,
-  fontSize: 13,
+  fontSize: 12.5,
   color: cssVar('text'),
 };
 
@@ -127,9 +365,22 @@ const copyBtnStyle: CSSProperties = {
   flex: 'none',
 };
 
+const secondaryBtnStyle: CSSProperties = {
+  height: 28,
+  padding: '0 11px',
+  borderRadius: 7,
+  border: `1px solid ${cssVar('border')}`,
+  background: cssVar('chrome'),
+  color: cssVar('text'),
+  fontSize: 12,
+  fontWeight: 500,
+  cursor: 'pointer',
+  flex: 'none',
+};
+
 const scriptStyle: CSSProperties = {
   width: '100%',
-  height: 220,
+  height: 200,
   resize: 'vertical',
   boxSizing: 'border-box',
   margin: 0,

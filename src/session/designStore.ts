@@ -1118,6 +1118,7 @@ function leaveTransientState(): void {
   if (sketch.sketchId || sketch.mode !== 'idle') sketch.finishSketch();
   useSelectionStore.getState().clearCurves();
   useSelectionStore.getState().clearFeature();
+  useKernelStore.setState({ commitError: null, previewError: null });
 }
 
 /* ------------------------------------------------------------------ helpers */

@@ -14,6 +14,7 @@ export function AiSettingsPanel() {
   const listed = useAiStore((s) => s.listed);
   const listNote = useAiStore((s) => s.listNote);
   const setProvider = useAiStore((s) => s.setProvider);
+  const setEnabled = useAiStore((s) => s.setEnabled);
   const setModel = useAiStore((s) => s.setModel);
   const setKey = useAiStore((s) => s.setKey);
   const setThinking = useAiStore((s) => s.setThinking);
@@ -30,8 +31,16 @@ export function AiSettingsPanel() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.45, color: cssVar('text-muted') }}>
-        Keys stay on this device until you turn on cloud sync.
+      <label style={row}>
+        <input
+          type="checkbox"
+          checked={settings.enabled}
+          onChange={(event) => setEnabled(event.target.checked)}
+        />
+        Show AI chat button
+      </label>
+      <p style={{ margin: '-8px 0 0 0', fontSize: 12, lineHeight: 1.45, color: cssVar('text-muted') }}>
+        Shows the AI sparkle button in the lower-left corner. Keys stay on this device until you turn on cloud sync.
       </p>
       <label style={row}>
         <input

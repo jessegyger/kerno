@@ -1,7 +1,7 @@
 /**
  * Zustand store for My Fusion Library:
- * - Connects to FusionGcadBridge (127.0.0.1:8765) for full hub scanning & multi-format exports
- * - Persists files & metadata locally on disk (bridge -> %LOCALAPPDATA%\gcad-fusion-library\)
+ * - Connects to FusionKernoBridge (127.0.0.1:8765) for full hub scanning & multi-format exports
+ * - Persists files & metadata locally on disk (bridge -> ~/kerno-fusion-library/)
  *   AND mirrors into browser OPFS (`fusion-library/`) for completely offline browsing & import.
  */
 
@@ -37,10 +37,15 @@ import {
   importLibraryFolderFiles,
   isDirectoryLinkSupported,
   pickLinkedLibraryDir,
+  isLocalDiskLibraryAvailable,
+  openLocalDiskLibraryDir,
+  pickLocalDiskLibraryDir,
+  readLocalDiskLibraryIndex,
   readOpfsLibraryFile,
   readOpfsLibraryIndex,
   reconnectLinkedLibraryDir,
   recomputeLibraryIndex,
+  setLocalDiskLibraryDir,
   tryAutoActivateLinkedLibraryDir,
   unlinkLibraryDir,
   writeOpfsLibraryFile,
@@ -56,6 +61,7 @@ import {
   putCloudFusionFile,
   putCloudFusionMeta,
   sha256Bytes,
+  wipeCloudFusionLibrary,
 } from '../cloud/fusionLibraryCloud';
 import {
   type CloudFusionDesignSummary,
@@ -234,6 +240,7 @@ export interface FusionLibraryState {
   syncKeysToCloud: (keys: string[]) => Promise<void>;
   downloadKeysFromCloud: (keys: string[]) => Promise<void>;
   deleteKeysFromCloud: (keys: string[]) => Promise<void>;
+  wipeCloudLibrary: () => Promise<void>;
   cancelCloudSync: () => void;
   setBridgeUrl: (url: string) => void;
   setToken: (token: string) => void;
@@ -1052,8 +1059,11 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
       await Promise.allSettled([get().connect({ silent: true }), cloudPromise]);
       const activeKey = get().activeKey;
       if (!activeKey) {
+        const firstExported = Object.values(get().library.designs).find(
+          (d) => d.hasStep || d.hasDump || d.hasManifest || d.hasPreviewMesh,
+        );
         const firstKey =
-          Object.keys(get().library.designs)[0] ??
+          firstExported?.key ??
           Object.keys(get().cloudDesigns)[0] ??
           null;
         if (firstKey) {
@@ -1153,7 +1163,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
             bridgeBuild: health.build ?? null,
             errorMessage: null,
             ...(!opts?.silent
-              ? { statusMessage: `Connected to GCAD Bridge (${base} · ${health.build ?? health.version}).` }
+              ? { statusMessage: `Connected to Kerno Bridge (${base} · ${health.build ?? health.version}).` }
               : {}),
           });
           await get().refreshFromBridge();
@@ -1643,7 +1653,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
         const hasCloudMeta = Boolean(
           get().cloudDesigns[key]?.files?.some((f) => f.filename === 'meta.json'),
         );
-        if (entry?.files?.['meta.json'] || get().connected || hasCloudMeta) {
+        if (entry?.files?.['meta.json'] || hasCloudMeta) {
           const metaBytes = await get().loadFileBytes(key, 'meta.json');
           const parsed = JSON.parse(new TextDecoder().decode(metaBytes)) as LibraryDesignMeta;
           resolvedMeta = parsed;
@@ -2657,6 +2667,22 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
     changeBridgeLibraryDir: async (manualPath?: string) => {
       try {
         set({ errorMessage: null });
+        if (await isLocalDiskLibraryAvailable()) {
+          const res =
+            typeof manualPath === 'string'
+              ? await setLocalDiskLibraryDir(manualPath)
+              : await pickLocalDiskLibraryDir();
+          if (!res || ('cancelled' in res && res.cancelled)) return;
+          const nextLib = (await readLocalDiskLibraryIndex()) ?? emptyLibraryIndex();
+          nextLib.libraryDir = res.libraryDir;
+          set({
+            library: nextLib,
+            thumbs: {},
+            statusMessage: `Fusion Library folder set to: ${res.libraryDir}`,
+          });
+          hydrateAllMissingThumbsSorted();
+          return;
+        }
         if (!get().connected) {
           set({ errorMessage: 'Connect Fusion Bridge first to change where Fusion exports designs.' });
           return;
@@ -2684,7 +2710,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
         if (/Unknown path|404/i.test(msg)) {
           set({
             errorMessage:
-              'Update FusionGcadBridge.py from Settings → Fusion bridge and restart the add-in in Fusion 360 to pick a custom Bridge folder.',
+              'Update FusionKernoBridge.py from Settings → Fusion bridge and restart the add-in in Fusion 360 to pick a custom Bridge folder.',
           });
           return;
         }
@@ -2710,6 +2736,12 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
       };
       try {
         set({ errorMessage: null });
+        if (await isLocalDiskLibraryAvailable()) {
+          if (await openLocalDiskLibraryDir()) {
+            set({ statusMessage: `Opened local library folder: ${knownDir}` });
+            return;
+          }
+        }
         if (get().connected) {
           try {
             const res = await bridgeLibraryOpenFolder(get().bridgeUrl);
@@ -2724,8 +2756,8 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
               const copied = await copyPath();
               set({
                 statusMessage: copied
-                  ? `Copied your local designs folder (${knownDir}) — paste into File Explorer / Finder. Update FusionGcadBridge.py (Settings → Fusion bridge) and restart the add-in to open it in one click.`
-                  : `Your local designs folder is ${knownDir}. Update FusionGcadBridge.py (Settings → Fusion bridge) and restart the add-in to open it in one click.`,
+                  ? `Copied your local designs folder (${knownDir}) — paste into File Explorer / Finder. Update FusionKernoBridge.py (Settings → Fusion bridge) and restart the add-in to open it in one click.`
+                  : `Your local designs folder is ${knownDir}. Update FusionKernoBridge.py (Settings → Fusion bridge) and restart the add-in to open it in one click.`,
               });
               return;
             }
@@ -3300,6 +3332,27 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
         set({
           cloudDesigns: nextCloud,
           statusMessage: `Removed ${uniqueKeys.length} design(s) from Cloud storage (local copies untouched).`,
+        });
+        await get().refreshCloudLibrary({ silent: true });
+      } catch (err) {
+        set({ errorMessage: err instanceof Error ? err.message : String(err) });
+      }
+    },
+
+    wipeCloudLibrary: async () => {
+      if (!useCloudStore.getState().allowance.fusionLibraryEnabled) {
+        useCloudStore.getState().openAuthModal('pro');
+        return;
+      }
+      try {
+        const res = await wipeCloudFusionLibrary();
+        set({
+          cloudDesigns: {},
+          cloudUsage: get().cloudUsage
+            ? { ...get().cloudUsage!, designCount: 0, totalBytes: 0 }
+            : null,
+          statusMessage: `Cleared ${res.deletedDesigns} Fusion Library design(s) from Cloud storage. Your saved Kerno designs and local folder are untouched.`,
+          errorMessage: null,
         });
         await get().refreshCloudLibrary({ silent: true });
       } catch (err) {

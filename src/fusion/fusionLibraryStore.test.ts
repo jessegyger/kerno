@@ -249,7 +249,7 @@ describe('fusionLibraryStorage & sortAndFilterLibraryDesigns', () => {
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.endsWith('/health')) {
-        return new Response(JSON.stringify({ ok: true, product: 'GCAD Bridge', version: '1.0' }), { status: 200 });
+        return new Response(JSON.stringify({ ok: true, product: 'Kerno Bridge', version: '1.0' }), { status: 200 });
       }
       if (url.endsWith('/library/export')) {
         const body = JSON.parse(String(init?.body ?? '{}')) as { designIds?: string[] };

@@ -5,13 +5,16 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { enablePatches, enableMapSet } from 'immer';
 import { App } from './App';
-import { AppErrorBoundary } from './ui/AppErrorBoundary';import { installGcadBridge } from './core/commands/bridge';
+import { AppErrorBoundary } from './ui/AppErrorBoundary';
+import { installGcadBridge } from './core/commands/bridge';
+import { installFusionWalkerApi } from './fusion/walkerApi';
 import { useDesignStore } from './session/designStore';
 import { initTheme } from './ui/themeStore';
 
 enablePatches();
 enableMapSet();
 installGcadBridge();
+installFusionWalkerApi();
 initTheme();
 
 /**

@@ -73,6 +73,8 @@ interface FusionImportState {
   job: ExportJob | null;
 
   manifest: FusionManifest | null;
+  /** The Kerno design id this active walk is bound to, once started or restored. */
+  boundDesignId: string | null;
   steps: ImportStep[];
   cursor: number;
   /** The new design exists and the parameters are in. */
@@ -88,6 +90,8 @@ interface FusionImportState {
   restoreWindow: () => void;
   /** Pick up the import this design was already partway through. */
   restore: () => void;
+  /** Follow active design switches/closes: restore if the design has a walk, otherwise close. */
+  syncWithDesign: (designId: string | null) => void;
   forget: () => void;
 
   setBridgeUrl: (url: string) => void;
@@ -235,6 +239,7 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
   job: null,
 
   manifest: null,
+  boundDesignId: null,
   steps: [],
   cursor: 0,
   started: false,
@@ -264,7 +269,7 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
     const saved = loadImport(designId);
     if (!saved || !designId) return;
     const current = get().manifest;
-    if (current && current.source.designId === saved.manifest.source.designId) return;
+    if (current && get().boundDesignId === designId && current.source.designId === saved.manifest.source.designId) return;
     try {
       const manifest = readManifest(saved.manifest);
       const planned = planManifest(manifest);
@@ -273,15 +278,23 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
       const steps: ImportStep[] = planned.map((step) => {
         const id = step.type === 'sketch' ? sketchGcadId(step.index) : featureGcadId(step.index);
         if (present.has(id)) return { ...step, status: 'applied', written: true };
-        if (skips.has(step.index)) return { ...step, status: 'skipped', message: 'Skipped before the reload.' };
+        if (skips.has(step.index)) {
+          if (step.build.kind === 'unsupported') {
+            return { ...step, status: 'unsupported', message: step.build.reason };
+          }
+          return { ...step, status: 'skipped', message: 'Skipped before the reload.' };
+        }
         return { ...step, status: 'planned' };
       });
-      const cursor = Math.max(0, steps.findIndex((step) => step.status === 'planned'));
+      const nextPlanned = steps.findIndex((step) => step.status === 'planned');
+      const cursor = nextPlanned === -1 ? steps.length : nextPlanned;
       set({
         manifest,
+        boundDesignId: designId,
         steps,
-        cursor: cursor === -1 ? steps.length : cursor,
+        cursor,
         started: true,
+        autoRunning: false,
         job: null,
         error: null,
       });
@@ -297,9 +310,54 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
     }
   },
 
+  syncWithDesign: (designId) => {
+    const state = get();
+    // Do not interrupt startImport while it is creating the new design.
+    if (state.busy) return;
+    if (!designId) {
+      if (state.started || state.boundDesignId) {
+        set({
+          open: false,
+          minimized: false,
+          manifest: null,
+          boundDesignId: null,
+          steps: [],
+          cursor: 0,
+          started: false,
+          autoRunning: false,
+          job: null,
+          error: null,
+        });
+      }
+      return;
+    }
+    if (state.boundDesignId === designId && state.manifest) return;
+    const saved = loadImport(designId);
+    if (saved) {
+      get().restore();
+      set({ open: true, minimized: false });
+      return;
+    }
+    // Switched to (or fell back to after closing) a design that has no saved walk.
+    if (state.started || state.boundDesignId) {
+      set({
+        open: false,
+        minimized: false,
+        manifest: null,
+        boundDesignId: null,
+        steps: [],
+        cursor: 0,
+        started: false,
+        autoRunning: false,
+        job: null,
+        error: null,
+      });
+    }
+  },
+
   forget: () => {
     forgetImport(useDesignStore.getState().activeId);
-    set({ manifest: null, steps: [], cursor: 0, started: false, job: null, error: null });
+    set({ manifest: null, boundDesignId: null, steps: [], cursor: 0, started: false, autoRunning: false, job: null, error: null });
     get().addLog('info', 'Forgot the saved import for this design', undefined);
   },
 
@@ -398,9 +456,11 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
       const steps = planManifest(manifest).map((step): ImportStep => ({ ...step, status: 'planned' }));
       set({
         manifest,
+        boundDesignId: null,
         steps,
         cursor: 0,
         started: false,
+        autoRunning: false,
         error: null,
         job: null,
       });
@@ -438,7 +498,9 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
         if (!settled.ok) throw new Error(settled.error ?? 'The parameters did not rebuild.');
       }
 
+      const designId = useDesignStore.getState().activeId;
       set({
+        boundDesignId: designId,
         steps: planManifest(manifest).map((step): ImportStep => ({ ...step, status: 'planned' })),
         cursor: 0,
         started: true,
@@ -446,7 +508,6 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
         error: null,
       });
       // The manifest is tied to this design, so reopening it resumes here.
-      const designId = useDesignStore.getState().activeId;
       if (designId) {
         saveImport({
           gcadDesignId: designId,
@@ -471,7 +532,12 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
     if (!step) return;
 
     if (step.build.kind === 'unsupported') {
-      set({ steps: withStep(steps, cursor, { status: 'unsupported', message: step.build.reason }), cursor: cursor + 1 });
+      const nextSteps = withStep(steps, cursor, { status: 'unsupported', message: step.build.reason });
+      set({ steps: nextSteps, cursor: cursor + 1 });
+      rememberSkips(
+        useDesignStore.getState().activeId,
+        nextSteps.filter((s) => s.status === 'skipped' || s.status === 'unsupported').map((s) => s.index),
+      );
       get().addLog('warn', `${step.label} skipped`, step.build.reason);
       return;
     }
@@ -523,7 +589,7 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
       const failure = !idle.ok
         ? idle.error ?? 'The rebuild failed.'
         : report?.status === 'error'
-          ? report.statusMessage || 'gcad could not build this step.'
+          ? report.statusMessage || 'Kerno could not build this step.'
           : null;
       if (failure) {
         const source = manifest.steps[step.index];
@@ -565,7 +631,7 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
         // A step gcad cannot express yet is a gap, not a reason to stop the whole
         // timeline: report it and carry on, so the rest of the design still builds.
         const leftOut = [
-          /has no name in gcad yet/i,
+          /has no name in (?:Kerno|gcad) yet/i,
           /could not find the face Fusion used/i,
           /offset faces do not close the part again/i,
         ].some((pattern) => pattern.test(failure)) || ((source && 'type' in source && (source.type === 'offsetfaces' || source.type === 'deleteface')) && (/^(fuse|cut):/i.test(failure) || /could not close the gap/i.test(failure)));
@@ -573,7 +639,12 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
         // left out with the reason, so the rest of the timeline still builds.
         const roundStep = Boolean(source && 'type' in source && (source.type === 'chamfer' || source.type === 'fillet'));
         if (leftOut || (roundStep && /largest possible setback|too large/i.test(failure))) {
-          set({ steps: withStep(get().steps, cursor, { status: 'unsupported', message: failure }) });
+          const nextSteps = withStep(get().steps, cursor, { status: 'unsupported', message: failure });
+          set({ steps: nextSteps });
+          rememberSkips(
+            useDesignStore.getState().activeId,
+            nextSteps.filter((s) => s.status === 'skipped' || s.status === 'unsupported').map((s) => s.index),
+          );
           get().addLog('warn', `${step.label} left out`, failure);
           return;
         }
@@ -615,7 +686,7 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
         set({
           steps: withStep(get().steps, cursor, {
             status: 'warning',
-            message: 'gcad rebuilt, but reported no status for this step.',
+            message: 'Kerno rebuilt, but reported no status for this step.',
           }),
         });
         return;
@@ -712,11 +783,11 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
     set({ steps: nextSteps, cursor: cursor + 1 });
     rememberSkips(
       useDesignStore.getState().activeId,
-      nextSteps.filter((step) => step.status === 'skipped').map((step) => step.index),
+      nextSteps.filter((step) => step.status === 'skipped' || step.status === 'unsupported').map((step) => step.index),
     );
   },
 
-  clearManifest: () => set({ manifest: null, steps: [], cursor: 0, started: false, job: null, error: null }),
+  clearManifest: () => set({ manifest: null, boundDesignId: null, steps: [], cursor: 0, started: false, autoRunning: false, job: null, error: null }),
 
   saveManifestFile: () => {
     const manifest = get().manifest;
@@ -725,7 +796,7 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = `${manifest.source.designName.replace(/[^\w.-]+/g, '-') || 'fusion'}.gcad-fusion.json`;
+    anchor.download = `${manifest.source.designName.replace(/[^\w.-]+/g, '-') || 'fusion'}.kerno-fusion.json`;
     anchor.click();
     URL.revokeObjectURL(url);
   },

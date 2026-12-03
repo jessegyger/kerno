@@ -7,6 +7,7 @@ import type { AiPreferenceSync } from '../../cloud/plans';
 import { AI_PROVIDER_IDS, type AiProviderId, isAiProviderId } from '../../cloud/aiRelay';
 
 export interface AiSettings {
+  enabled: boolean;
   provider: AiProviderId;
   models: Record<AiProviderId, string>;
   keys: Record<AiProviderId, string>;
@@ -27,6 +28,7 @@ export function defaultAiSettings(): AiSettings {
   const models = {} as Record<AiProviderId, string>;
   for (const id of AI_PROVIDER_IDS) models[id] = '';
   return {
+    enabled: false,
     provider: 'claude',
     models,
     keys: emptyKeys(),
@@ -87,6 +89,7 @@ export function parseAiSettings(raw: string | null): AiSettings {
   if (!raw) return base;
   try {
     const parsed = JSON.parse(raw) as Partial<AiSettings> & { models?: Record<string, unknown>; keys?: Record<string, unknown> };
+    if (typeof parsed.enabled === 'boolean') base.enabled = parsed.enabled;
     if (typeof parsed.provider === 'string' && isAiProviderId(parsed.provider)) base.provider = parsed.provider;
     if (typeof parsed.thinking === 'boolean') base.thinking = parsed.thinking;
     if (typeof parsed.syncApiKeys === 'boolean') base.syncApiKeys = parsed.syncApiKeys;

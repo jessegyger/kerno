@@ -1,0 +1,12 @@
+{
+  "autodeskProduct": "Fusion360",
+  "type": "addin",
+  "id": "com.kerno.fusionbridge",
+  "name": "Kerno Bridge",
+  "author": "Kerno",
+  "description": "Serves your Fusion designs to Kerno on 127.0.0.1 so designs can be archived and replayed step by step.",
+  "version": "1.0.0",
+  "supportedOS": "windows|mac",
+  "editEnabled": true,
+  "runOnStartup": true
+}

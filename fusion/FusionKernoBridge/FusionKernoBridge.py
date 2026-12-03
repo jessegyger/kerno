@@ -1,15 +1,14 @@
-# GCAD Bridge for Fusion 360
+# Kerno Bridge for Fusion 360
 #
-# Serves the designs you have in Fusion to gcad on 127.0.0.1, and walks a design's
-# timeline into a manifest that gcad can replay step by step.
+# Serves the designs you have in Fusion to Kerno on 127.0.0.1, exports your local
+# Fusion library, and walks a design's timeline so Kerno can replay it step by step.
 #
 # Install: copy this folder to
-#   %APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns\FusionGcadBridge
-# then restart Fusion, and start it from Scripts and Add-Ins -> Add-Ins -> GCAD Bridge -> Run.
+#   %APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns\FusionKernoBridge
+# then restart Fusion, and start it from Scripts and Add-Ins -> Add-Ins -> Kerno Bridge -> Run.
 #
-# The first run writes token.txt next to this file. Paste that token into the gcad
-# Fusion Import window (it is remembered). Any other page in your browser would need
-# the same token to reach Fusion.
+# The first run writes token.txt next to this file. Localhost, LAN, and mycad.space
+# connect automatically; any third-party page needs the token from token.txt.
 
 import base64
 import hashlib
@@ -35,9 +34,9 @@ except Exception:  # pragma: no cover - Fusion ships a normal CPython
     BaseHTTPRequestHandler = object
     ThreadingHTTPServer = object
 
-BRIDGE_NAME = 'GCAD Bridge'
-BRIDGE_BUILD = '2026-12-02.4 custom-library-dir'
-PUMP_EVENT = 'GcadBridgePump'
+BRIDGE_NAME = 'Kerno Bridge'
+BRIDGE_BUILD = '2026-12-03.3 dump-v2-all-sketches'
+PUMP_EVENT = 'KernoBridgePump'
 DEFAULT_PORT = 8765
 # The deployed app. A page from anywhere else needs the token as well.
 ALLOWED_ORIGIN = 'https://mycad.space'
@@ -60,6 +59,7 @@ LIBRARY_ALLOWED_FILES = {
     'model.smt': 'application/octet-stream',
     'meta.json': 'application/json',
     'manifest.json': 'application/json',
+    'dump.json': 'application/json',
     'thumb.png': 'image/png',
     'preview.gmesh': 'application/octet-stream',
 }
@@ -74,7 +74,7 @@ def _here():
 def _log_line(message):
     """A file beside the add-in. Fusion's Text Commands is easy to miss, and this survives."""
     try:
-        with open(os.path.join(_here(), 'gcad-bridge.log'), 'a', encoding='utf-8') as handle:
+        with open(os.path.join(_here(), 'kerno-bridge.log'), 'a', encoding='utf-8') as handle:
             handle.write('%s  %s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), message))
     except Exception:
         pass
@@ -199,8 +199,14 @@ def _arc_from_centre(arc):
     ex, ey = end.x - centre.x, end.y - centre.y
     length = math.hypot(sx + ex, sy + ey)
     if length < 1e-9:
-        # Half a circle: step off the chord to one side.
-        mx, my = -sy, sx
+        # Half a circle: step off the chord to one side. The step is the radius
+        # turned a quarter, so it must be normalised to one: unnormalised it
+        # multiplies by the radius a second time and lands at R * R from the
+        # centre, which is 3.5 mm wide of the arc on a 12.75 mm radius.
+        span = math.hypot(sx, sy)
+        if span < 1e-9:
+            raise RuntimeError('the arc has no radius')
+        mx, my = -sy / span, sx / span
     else:
         mx, my = (sx + ex) / length, (sy + ey) / length
 
@@ -217,7 +223,7 @@ def _arc_from_centre(arc):
 
 
 def entity_geometry(entity):
-    """One sketch curve in sketch-space mm, or None for a curve gcad cannot take yet."""
+    """One sketch curve in sketch-space mm, or None for a curve Kerno cannot take yet."""
     line = _cast(adsk.fusion.SketchLine, entity, 'SketchLine')
     if line is not None:
         try:
@@ -401,7 +407,7 @@ def unsupported(feature, index, reason=None):
         'id': feature_id(feature, index),
         'name': feature.name or kind,
         'reason': reason
-        or ('%s has no gcad equivalent yet. The importer rebuilds sketches, extrudes, fillets, chamfers, moves, body copies, and body removes.'
+        or ('%s has no Kerno equivalent yet. The importer rebuilds sketches, extrudes, fillets, chamfers, moves, body copies, and body removes.'
             % kind),
     }
 
@@ -582,7 +588,7 @@ def serialize_extrude(feature, index, curves_for_sketch):
         return unsupported(
             feature,
             index,
-            'Extrude %s: gcad could not read the profiles it was built from. [%s]'
+            'Extrude %s: Kerno could not read the profiles it was built from. [%s]'
             % (feature.name or '', _profile_report(feature.profile, curves_for_sketch)),
         )
     if not sketch_name or sketch_name not in curves_for_sketch:
@@ -600,11 +606,11 @@ def serialize_extrude(feature, index, curves_for_sketch):
             return unsupported(
                 feature,
                 index,
-                'Extrude %s: gcad could not match one of its profiles to the sketch curves it came from. [%s]'
+                'Extrude %s: Kerno could not match one of its profiles to the sketch curves it came from. [%s]'
                 % (feature.name or '', _profile_report(item, curves_for_sketch)),
             )
         entry = {'curves': indexes}
-        # The area tells gcad which region Fusion meant even when the sketch has two
+        # The area tells Kerno which region Fusion meant even when the sketch has two
         # curves lying on top of each other, which no curve list can express.
         try:
             area = float(item.areaProperties().area)
@@ -623,7 +629,7 @@ def serialize_extrude(feature, index, curves_for_sketch):
         elif extent == adsk.fusion.FeatureExtentTypes.SymmetricFeatureExtentType:
             span = 'symmetric'
         elif extent == adsk.fusion.FeatureExtentTypes.AllFeatureExtentType:
-            return unsupported(feature, index, 'Extrude %s is a "through all". gcad extrudes a distance, so give it one.' % (feature.name or ''))
+            return unsupported(feature, index, 'Extrude %s is a "through all". Kerno extrudes a distance, so give it one.' % (feature.name or ''))
         else:
             extent_type = str(extent)
     except Exception:
@@ -642,7 +648,7 @@ def serialize_extrude(feature, index, curves_for_sketch):
     if distance is None:
         distance = parameter_expression(feature, ['distance', 'distanceone', 'extent'])
     if distance is None:
-        return unsupported(feature, index, 'Extrude %s has a distance gcad could not read.' % (feature.name or ''))
+        return unsupported(feature, index, 'Extrude %s has a distance Kerno could not read.' % (feature.name or ''))
     if span == 'two':
         try:
             distance2 = expression_of(feature.extentTwo.distance)
@@ -665,7 +671,7 @@ def serialize_extrude(feature, index, curves_for_sketch):
         elif fusion_operation == adsk.fusion.FeatureOperations.CutFeatureOperation:
             operation = 'cut'
         elif fusion_operation == adsk.fusion.FeatureOperations.IntersectFeatureOperation:
-            return unsupported(feature, index, 'Extrude %s is an Intersect. gcad extrudes join, cut, or new only.' % (feature.name or ''))
+            return unsupported(feature, index, 'Extrude %s is an Intersect. Kerno extrudes join, cut, or new only.' % (feature.name or ''))
     except Exception:
         pass
 
@@ -686,7 +692,7 @@ def serialize_extrude(feature, index, curves_for_sketch):
         base['distance2'] = distance2
     if span == 'symmetric':
         base['note'] = 'Fusion symmetric extrudes are measured across the whole width.'
-    # A join or cut lands in a particular body. gcad would otherwise pick whichever body
+    # A join or cut lands in a particular body. Kerno would otherwise pick whichever body
     # it made last, which is how a join ended up cutting into nothing.
     if operation in ('join', 'cut'):
         participants = _bodies_of(feature)
@@ -780,7 +786,7 @@ def serialize_edges_feature(feature, index, kind):
     if value is None:
         value = parameter_expression(feature, ['radius', 'distance', 'distanceone'])
     if value is None:
-        return unsupported(feature, index, '%s %s has a size gcad could not read.' % (kind.capitalize(), feature.name or ''))
+        return unsupported(feature, index, '%s %s has a size Kerno could not read.' % (kind.capitalize(), feature.name or ''))
     base = {
         'kind': 'feature',
         'type': kind,
@@ -805,7 +811,7 @@ def serialize_edges_feature(feature, index, kind):
 
 
 def _describe_body(body):
-    """Where a body is, in the terms that find it again in gcad."""
+    """Where a body is, in the terms that find it again in Kerno."""
     entry = {'name': getattr(body, 'name', '') or ''}
     try:
         entry['centroid'] = point_mm(body.physicalProperties.centroid)
@@ -850,7 +856,7 @@ def _unwrap_bodies(source):
 
 
 def _bodies_of(feature):
-    """The bodies a feature grabbed, with the box that finds them again in gcad."""
+    """The bodies a feature grabbed, with the box that finds them again in Kerno."""
     try:
         bodies = feature.bodies
     except Exception:
@@ -881,7 +887,7 @@ def serialize_bodies_feature(feature, index, kind):
         return unsupported(
             feature,
             index,
-            '%s %s: gcad could not read the bodies it uses.'
+            '%s %s: Kerno could not read the bodies it uses.'
             % (kind.capitalize(), feature.name or ''),
         )
     return {
@@ -923,7 +929,7 @@ def _unwrap_faces(source):
 def _faces_of(feature):
     """The faces a feature grabbed, by where they are and which body they belong to.
 
-    gcad can find a face from its centroid alone, so the face's name does not matter.
+    Kerno can find a face from its centroid alone, so the face's name does not matter.
     OffsetFacesFeature keeps the faces it offsets in inputFaces, not in faces, the same
     way CopyPasteBody keeps its source separately.
     """
@@ -961,7 +967,7 @@ def serialize_faces_feature(feature, index, kind):
         return unsupported(
             feature,
             index,
-            '%s %s: gcad could not read the faces it uses.'
+            '%s %s: Kerno could not read the faces it uses.'
             % (kind.capitalize(), feature.name or ''),
         )
     base = {
@@ -977,7 +983,7 @@ def serialize_faces_feature(feature, index, kind):
     if distance is None:
         distance = parameter_expression(feature, ['distance', 'offset'])
     if distance is None:
-        return unsupported(feature, index, 'Offset faces %s has a distance gcad could not read.' % (feature.name or ''))
+        return unsupported(feature, index, 'Offset faces %s has a distance Kerno could not read.' % (feature.name or ''))
     base['distance'] = distance
     return base
 
@@ -1014,7 +1020,7 @@ def serialize_combine(feature, index):
         return unsupported(
             feature,
             index,
-            'Combine %s: gcad could not read its target and tool bodies.' % (feature.name or ''),
+            'Combine %s: Kerno could not read its target and tool bodies.' % (feature.name or ''),
         )
 
     operation = 'join'
@@ -1092,7 +1098,7 @@ def serialize_split(feature, index):
     except Exception:
         tool = None
     if not targets or tool is None:
-        return unsupported(feature, index, 'Split %s: gcad could not read the bodies and the tool it uses.' % (feature.name or ''))
+        return unsupported(feature, index, 'Split %s: Kerno could not read the bodies and the tool it uses.' % (feature.name or ''))
     return {
         'kind': 'feature',
         'type': 'splitBody',
@@ -1134,7 +1140,7 @@ def serialize_mirror(feature, index):
     except Exception:
         plane = None
     if not targets or plane is None:
-        return unsupported(feature, index, 'Mirror %s: gcad could not read the bodies and the plane it uses.' % (feature.name or ''))
+        return unsupported(feature, index, 'Mirror %s: Kerno could not read the bodies and the plane it uses.' % (feature.name or ''))
     return {
         'kind': 'feature',
         'type': 'mirror',
@@ -1146,13 +1152,13 @@ def serialize_mirror(feature, index):
 
 
 def serialize_move(feature, index):
-    """Move bodies by Fusion's own matrix, as gcad's translate plus XYZ rotation."""
+    """Move bodies by Fusion's own matrix, as Kerno's translate plus XYZ rotation."""
     import math
 
     targets = _bodies_of(feature)
 
     if not targets:
-        return unsupported(feature, index, 'Move %s: gcad could not read the bodies it moves.' % (feature.name or ''))
+        return unsupported(feature, index, 'Move %s: Kerno could not read the bodies it moves.' % (feature.name or ''))
 
     values = []
     try:
@@ -1160,14 +1166,14 @@ def serialize_move(feature, index):
     except Exception:
         values = []
     if len(values) < 12:
-        return unsupported(feature, index, 'Move %s has a transform gcad could not read.' % (feature.name or ''))
+        return unsupported(feature, index, 'Move %s has a transform Kerno could not read.' % (feature.name or ''))
 
     tx, ty, tz = mm(values[3]), mm(values[7]), mm(values[11])
     r00, r01, r02 = values[0], values[1], values[2]
     r10, r11, r12 = values[4], values[5], values[6]
     r20, r21, r22 = values[8], values[9], values[10]
 
-    # gcad rotates about X, then Y, then Z, so this is R = Rz * Ry * Rx.
+    # Kerno rotates about X, then Y, then Z, so this is R = Rz * Ry * Rx.
     sy = max(-1.0, min(1.0, -r20))
     ry = math.asin(sy)
     if abs(sy) < 0.999999:
@@ -1372,6 +1378,1282 @@ def _roll_to(design, feature):
             timeline.markerPosition = index
     except Exception:
         pass
+
+
+# --- complete v2 design dump ("export once, never go back") ------------------
+DUMP_VERSION = 2
+
+
+def _safe_str(obj, attr, default=''):
+    try:
+        val = getattr(obj, attr, None)
+        return str(val) if val is not None else default
+    except Exception:
+        return default
+
+
+def _safe_bool(obj, attr, default=False):
+    try:
+        val = getattr(obj, attr, None)
+        return bool(val) if val is not None else default
+    except Exception:
+        return default
+
+
+def _safe_float(obj, attr, default=None):
+    try:
+        val = getattr(obj, attr, None)
+        return float(val) if val is not None else default
+    except Exception:
+        return default
+
+
+def _safe_param_dict(param):
+    if param is None:
+        return None
+    out = {}
+    name = _safe_str(param, 'name')
+    if name:
+        out['name'] = name
+    expr = _safe_str(param, 'expression')
+    if expr:
+        out['expression'] = expr
+    unit = _safe_str(param, 'unit')
+    if unit:
+        out['unit'] = unit
+    val = _safe_float(param, 'value')
+    if val is not None:
+        # Fusion internal length is cm; store raw value + converted mm/deg hint where unambiguous.
+        out['value'] = round(val, 8)
+        if unit in ('mm', 'cm', 'm', 'in', 'ft'):
+            out['valueMm'] = mm(val)
+        elif unit in ('deg', 'rad'):
+            out['valueDeg'] = round(math.degrees(val), 6)
+    comment = _safe_str(param, 'comment')
+    if comment:
+        out['comment'] = comment
+    role = _safe_str(param, 'role')
+    if role:
+        out['role'] = role
+    try:
+        cb = getattr(param, 'createdBy', None)
+        cb_name = _safe_str(cb, 'name')
+        if cb_name:
+            out['createdBy'] = cb_name
+    except Exception:
+        pass
+    if hasattr(param, 'isFavorite'):
+        out['isFavorite'] = _safe_bool(param, 'isFavorite')
+    return out
+
+
+def _dump_model_params_of(obj):
+    out = []
+    try:
+        params = getattr(obj, 'modelParameters', None)
+        if params is None:
+            return out
+        for i in range(int(params.count)):
+            try:
+                d = _safe_param_dict(params.item(i))
+                if d:
+                    out.append(d)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return out
+
+
+def _dump_matrix_mm(mat):
+    """4x4 transform matrix with translation column converted from cm to mm."""
+    try:
+        vals = [float(v) for v in list(mat.asArray())]
+        if len(vals) != 16:
+            return None
+        vals[3] = mm(vals[3])
+        vals[7] = mm(vals[7])
+        vals[11] = mm(vals[11])
+        return [round(v, 6) for v in vals]
+    except Exception:
+        return None
+
+
+def _dump_bbox_mm(bb):
+    if bb is None:
+        return None
+    try:
+        mn = bb.minPoint
+        mx = bb.maxPoint
+        return [mm(mn.x), mm(mn.y), mm(mn.z), mm(mx.x), mm(mx.y), mm(mx.z)]
+    except Exception:
+        return None
+
+
+def _dump_body_summary(body):
+    out = {'name': _safe_str(body, 'name', 'Body')}
+    out['isSolid'] = _safe_bool(body, 'isSolid', True)
+    out['isVisible'] = _safe_bool(body, 'isVisible', True)
+    try:
+        bb = _dump_bbox_mm(body.boundingBox)
+        if bb:
+            out['bbox'] = bb
+            out['centroid'] = [
+                round((bb[0] + bb[3]) * 0.5, 6),
+                round((bb[1] + bb[4]) * 0.5, 6),
+                round((bb[2] + bb[5]) * 0.5, 6),
+            ]
+    except Exception:
+        pass
+    try:
+        props = body.physicalProperties
+        if props is not None:
+            out['volumeMm3'] = round(float(props.volume) * 1000.0, 4)
+            out['areaMm2'] = round(float(props.area) * 100.0, 4)
+            com = getattr(props, 'centerOfMass', None)
+            if com is not None:
+                out['centerOfMass'] = point_mm(com)
+    except Exception:
+        pass
+    try:
+        out['faceCount'] = int(body.faces.count)
+    except Exception:
+        pass
+    try:
+        out['edgeCount'] = int(body.edges.count)
+    except Exception:
+        pass
+    try:
+        app_obj = getattr(body, 'appearance', None)
+        if app_obj is not None:
+            out['appearance'] = _safe_str(app_obj, 'name')
+    except Exception:
+        pass
+    try:
+        mat_obj = getattr(body, 'material', None)
+        if mat_obj is not None:
+            out['material'] = _safe_str(mat_obj, 'name')
+    except Exception:
+        pass
+    return out
+
+
+def _dump_edge_target(edge):
+    out = {}
+    try:
+        ev = edge.geometry.evaluator
+        ok, sp, ep = ev.getParameterExtents()
+        if ok:
+            ok_s, p_s = ev.getPointAtParameter(sp)
+            ok_m, p_m = ev.getPointAtParameter((sp + ep) * 0.5)
+            ok_e, p_e = ev.getPointAtParameter(ep)
+            if ok_m and p_m is not None:
+                out['midpoint'] = point_mm(p_m)
+            if ok_s and p_s is not None:
+                out['start'] = point_mm(p_s)
+            if ok_e and p_e is not None:
+                out['end'] = point_mm(p_e)
+            ok_l, length_cm = ev.getLengthAtParameter(sp, ep)
+            if ok_l:
+                out['length'] = mm(length_cm)
+    except Exception:
+        try:
+            pt = edge.pointOnEdge
+            if pt is not None:
+                out['midpoint'] = point_mm(pt)
+        except Exception:
+            pass
+    try:
+        out['curveType'] = str(getattr(edge.geometry, 'objectType', '')).rsplit('::', 1)[-1]
+    except Exception:
+        pass
+    try:
+        b = getattr(edge, 'body', None)
+        if b is not None:
+            out['bodyName'] = _safe_str(b, 'name')
+    except Exception:
+        pass
+    return out if out else None
+
+
+def _dump_face_target(face):
+    out = {}
+    try:
+        pt = face.pointOnFace
+        if pt is not None:
+            out['at'] = point_mm(pt)
+            try:
+                ok, normal = face.evaluator.getNormalAtPoint(pt)
+                if ok and normal is not None:
+                    out['normal'] = vec_mm(normal)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    try:
+        out['surfaceType'] = str(getattr(face.geometry, 'objectType', '')).rsplit('::', 1)[-1]
+    except Exception:
+        pass
+    try:
+        out['areaMm2'] = round(float(face.area) * 100.0, 4)
+    except Exception:
+        pass
+    try:
+        b = getattr(face, 'body', None)
+        if b is not None:
+            out['bodyName'] = _safe_str(b, 'name')
+    except Exception:
+        pass
+    return out if out else None
+
+
+def _dump_plane_ref(plane_obj):
+    if plane_obj is None:
+        return None
+    otype = str(getattr(plane_obj, 'objectType', '')).rsplit('::', 1)[-1]
+    name = _safe_str(plane_obj, 'name')
+    if 'ConstructionPlane' in otype:
+        out = {'kind': 'constructionPlane', 'name': name}
+        try:
+            geom = plane_obj.geometry
+            out['origin'] = point_mm(geom.origin)
+            out['normal'] = vec_mm(geom.normal)
+        except Exception:
+            pass
+        return out
+    if 'BRepFace' in otype:
+        ft = _dump_face_target(plane_obj) or {}
+        ft['kind'] = 'face'
+        return ft
+    return {'kind': 'origin' if name in ('XY', 'XZ', 'YZ') else 'unknown', 'name': name, 'objectType': otype}
+
+
+def _sample_curve_2d(curve, steps=16):
+    pts = []
+    try:
+        ev = curve.geometry.evaluator
+        ok, sp, ep = ev.getParameterExtents()
+        if not ok:
+            return pts
+        for i in range(steps + 1):
+            t = sp + (ep - sp) * (float(i) / float(steps))
+            res = ev.getPointAtParameter(t)
+            if isinstance(res, tuple) and res[0] and res[1] is not None:
+                pts.append(_point2(res[1]))
+    except Exception:
+        pass
+    return pts
+
+
+def _dump_nurbs_2d(geom):
+    out = {}
+    try:
+        out['degree'] = int(geom.degree)
+        out['isClosed'] = bool(getattr(geom, 'isClosed', False))
+        out['isPeriodic'] = bool(getattr(geom, 'isPeriodic', False))
+        cps = []
+        raw_cps = getattr(geom, 'controlPoints', None) or []
+        for cp in raw_cps:
+            cps.append(_point2(cp))
+        out['controlPoints'] = cps
+        knots = getattr(geom, 'knots', None)
+        if knots is not None:
+            out['knots'] = [round(float(k), 6) for k in list(knots)]
+        weights = getattr(geom, 'weights', None)
+        if weights is not None:
+            out['weights'] = [round(float(w), 6) for w in list(weights)]
+    except Exception:
+        pass
+    return out
+
+
+def _dump_sketch_curve(entity, index):
+    """Extract ANY Fusion sketch curve type with complete geometric fidelity."""
+    otype = str(getattr(entity, 'objectType', '')).rsplit('::', 1)[-1]
+    base = {
+        'index': index,
+        'objectType': otype,
+        'construction': _safe_bool(entity, 'isConstruction', False),
+        'isReference': _safe_bool(entity, 'isReference', False),
+        'isFixed': _safe_bool(entity, 'isFixed', False),
+        'isVisible': _safe_bool(entity, 'isVisible', True),
+    }
+    tok = _safe_str(entity, 'entityToken')
+    if tok:
+        base['entityToken'] = tok
+
+    # Standard line / arc / circle reuse our tested geometry extractor + extra fields.
+    if otype.endswith('SketchLine') or _is_type(entity, 'SketchLine'):
+        g = entity_geometry(entity)
+        if g:
+            return {**base, **g}
+    if otype.endswith('SketchArc') or _is_type(entity, 'SketchArc'):
+        g = entity_geometry(entity)
+        if g:
+            try:
+                geom = entity.geometry
+                g['center'] = _point2(geom.center)
+                g['radius'] = mm(geom.radius)
+                g['startAngleDeg'] = round(math.degrees(float(geom.startAngle)), 6)
+                g['endAngleDeg'] = round(math.degrees(float(geom.endAngle)), 6)
+            except Exception:
+                pass
+            return {**base, **g}
+    if otype.endswith('SketchCircle') or _is_type(entity, 'SketchCircle'):
+        g = entity_geometry(entity)
+        if g:
+            return {**base, **g}
+
+    # Ellipse
+    if 'SketchEllipse' in otype:
+        try:
+            geom = entity.geometry
+            return {
+                **base,
+                'kind': 'ellipse',
+                'center': _point2(geom.center),
+                'majorAxis': [round(float(geom.majorAxis.x), 6), round(float(geom.majorAxis.y), 6)],
+                'majorRadius': mm(geom.majorRadius),
+                'minorRadius': mm(geom.minorRadius),
+            }
+        except Exception:
+            pass
+
+    # Elliptical arc
+    if 'SketchEllipticalArc' in otype:
+        try:
+            geom = entity.geometry
+            ev = geom.evaluator
+            ok, sp, ep = ev.getParameterExtents()
+            pts = {}
+            if ok:
+                for label, p in (('start', sp), ('mid', (sp + ep) * 0.5), ('end', ep)):
+                    res = ev.getPointAtParameter(p)
+                    if isinstance(res, tuple) and res[0] and res[1] is not None:
+                        pts[label] = _point2(res[1])
+            return {
+                **base,
+                'kind': 'ellipticalArc',
+                'center': _point2(geom.center),
+                'majorAxis': [round(float(geom.majorAxis.x), 6), round(float(geom.majorAxis.y), 6)],
+                'majorRadius': mm(geom.majorRadius),
+                'minorRadius': mm(geom.minorRadius),
+                'startAngleDeg': round(math.degrees(float(geom.startAngle)), 6),
+                'endAngleDeg': round(math.degrees(float(geom.endAngle)), 6),
+                **pts,
+            }
+        except Exception:
+            pass
+
+    # Fitted spline
+    if 'SketchFittedSpline' in otype:
+        fit_pts = []
+        try:
+            fp = entity.fitPoints
+            for i in range(int(fp.count)):
+                fit_pts.append(_point2(fp.item(i).geometry))
+        except Exception:
+            pass
+        return {
+            **base,
+            'kind': 'fittedSpline',
+            'fitPoints': fit_pts,
+            'isClosed': _safe_bool(entity, 'isClosed', False),
+            'nurbs': _dump_nurbs_2d(getattr(entity, 'geometry', None)),
+            'samplePoints': _sample_curve_2d(entity, 24),
+        }
+
+    # Control point spline
+    if 'SketchControlPointSpline' in otype:
+        return {
+            **base,
+            'kind': 'controlPointSpline',
+            'isClosed': _safe_bool(entity, 'isClosed', False),
+            'nurbs': _dump_nurbs_2d(getattr(entity, 'geometry', None)),
+            'samplePoints': _sample_curve_2d(entity, 24),
+        }
+
+    # Conic curve
+    if 'SketchConicCurve' in otype:
+        try:
+            return {
+                **base,
+                'kind': 'conicCurve',
+                'start': _point2(entity.startSketchPoint.geometry),
+                'end': _point2(entity.endSketchPoint.geometry),
+                'apex': _point2(entity.apexPoint.geometry),
+                'rho': round(float(entity.rhoValue), 6),
+                'samplePoints': _sample_curve_2d(entity, 16),
+            }
+        except Exception:
+            pass
+
+    # Fixed spline or unknown curve fallback: preserve NURBS + sampled points.
+    return {
+        **base,
+        'kind': 'fixedSpline' if 'Spline' in otype else 'other',
+        'nurbs': _dump_nurbs_2d(getattr(entity, 'geometry', None)),
+        'samplePoints': _sample_curve_2d(entity, 24),
+    }
+
+
+def _dump_sketch_complete(sketch, component_name, design=None):
+    curves = []
+    curve_by_token = {}
+    curve_entities = []
+    try:
+        coll = sketch.sketchCurves
+        count = int(coll.count)
+        for i in range(count):
+            try:
+                ent = coll.item(i)
+                rec = _dump_sketch_curve(ent, len(curves))
+                if rec:
+                    idx = len(curves)
+                    curves.append(rec)
+                    curve_entities.append((idx, ent))
+                    tok = rec.get('entityToken')
+                    if tok:
+                        curve_by_token[tok] = idx
+            except Exception:
+                continue
+    except Exception:
+        # Fallback to separate sub-collections if sketchCurves.count isn't iterable on a mock/older API.
+        try:
+            coll = sketch.sketchCurves
+            for attr in ('sketchLines', 'sketchArcs', 'sketchCircles', 'sketchEllipses', 'sketchEllipticalArcs', 'sketchFittedSplines', 'sketchControlPointSplines', 'sketchConicCurves', 'sketchFixedSplines'):
+                sub = getattr(coll, attr, None)
+                if sub is None:
+                    continue
+                for i in range(int(sub.count)):
+                    try:
+                        ent = sub.item(i)
+                        rec = _dump_sketch_curve(ent, len(curves))
+                        if rec:
+                            idx = len(curves)
+                            curves.append(rec)
+                            curve_entities.append((idx, ent))
+                            tok = rec.get('entityToken')
+                            if tok:
+                                curve_by_token[tok] = idx
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+
+    points = []
+    try:
+        pts_coll = getattr(sketch, 'sketchPoints', None)
+        if pts_coll is not None:
+            for i in range(int(pts_coll.count)):
+                try:
+                    pt = pts_coll.item(i)
+                    rec = {
+                        'index': i,
+                        'coords': _point2(pt.geometry),
+                        'isFixed': _safe_bool(pt, 'isFixed', False),
+                        'isReference': _safe_bool(pt, 'isReference', False),
+                    }
+                    tok = _safe_str(pt, 'entityToken')
+                    if tok:
+                        rec['entityToken'] = tok
+                    points.append(rec)
+                except Exception:
+                    continue
+    except Exception:
+        pass
+
+    texts = []
+    try:
+        txts = getattr(sketch, 'sketchTexts', None)
+        if txts is not None:
+            for i in range(int(txts.count)):
+                try:
+                    t = txts.item(i)
+                    rec = {
+                        'text': _safe_str(t, 'text'),
+                        'fontName': _safe_str(t, 'fontName'),
+                        'height': mm(getattr(t, 'height', 0.0)),
+                        'angleDeg': round(math.degrees(float(getattr(t, 'angle', 0.0))), 6),
+                        'isHorizontalFlip': _safe_bool(t, 'isHorizontalFlip', False),
+                        'isVerticalFlip': _safe_bool(t, 'isVerticalFlip', False),
+                    }
+                    try:
+                        pos = getattr(t, 'position', None)
+                        if pos is not None:
+                            rec['position'] = _point2(pos)
+                    except Exception:
+                        pass
+                    try:
+                        bb = _dump_bbox_mm(t.boundingBox)
+                        if bb:
+                            rec['bbox'] = bb
+                    except Exception:
+                        pass
+                    texts.append(rec)
+                except Exception:
+                    continue
+    except Exception:
+        pass
+
+    def _ref_entity(ent):
+        if ent is None:
+            return None
+        tok = _safe_str(ent, 'entityToken')
+        if tok and tok in curve_by_token:
+            return {'curveIndex': curve_by_token[tok], 'entityToken': tok}
+        otype = str(getattr(ent, 'objectType', '')).rsplit('::', 1)[-1]
+        if 'SketchPoint' in otype:
+            try:
+                return {'kind': 'point', 'coords': _point2(ent.geometry), **({'entityToken': tok} if tok else {})}
+            except Exception:
+                pass
+        return {'objectType': otype, **({'entityToken': tok} if tok else {})}
+
+    constraints = []
+    try:
+        cons = getattr(sketch, 'geometricConstraints', None)
+        if cons is not None:
+            for i in range(int(cons.count)):
+                try:
+                    c = cons.item(i)
+                    kind = str(getattr(c, 'objectType', '')).rsplit('::', 1)[-1]
+                    rec = {'kind': kind, 'isDeletable': _safe_bool(c, 'isDeletable', True)}
+                    refs = {}
+                    for attr in ('entity', 'entityOne', 'entityTwo', 'line', 'lineOne', 'lineTwo', 'point', 'pointOne', 'pointTwo', 'symmetryLine', 'curveOne', 'curveTwo'):
+                        val = getattr(c, attr, None)
+                        if val is not None:
+                            r = _ref_entity(val)
+                            if r:
+                                refs[attr] = r
+                    if refs:
+                        rec['refs'] = refs
+                    constraints.append(rec)
+                except Exception:
+                    continue
+    except Exception:
+        pass
+
+    dimensions = []
+    try:
+        dims = getattr(sketch, 'sketchDimensions', None)
+        if dims is not None:
+            for i in range(int(dims.count)):
+                try:
+                    d = dims.item(i)
+                    kind = str(getattr(d, 'objectType', '')).rsplit('::', 1)[-1]
+                    rec = {
+                        'kind': kind,
+                        'isDriving': _safe_bool(d, 'isDriving', True),
+                    }
+                    p = _safe_param_dict(getattr(d, 'parameter', None))
+                    if p:
+                        rec['parameter'] = p
+                    try:
+                        tp = getattr(d, 'textPosition', None)
+                        if tp is not None:
+                            rec['textPosition'] = _point2(tp)
+                    except Exception:
+                        pass
+                    refs = {}
+                    for attr in ('entity', 'entityOne', 'entityTwo', 'line', 'lineOne', 'lineTwo', 'point', 'pointOne', 'pointTwo'):
+                        val = getattr(d, attr, None)
+                        if val is not None:
+                            r = _ref_entity(val)
+                            if r:
+                                refs[attr] = r
+                    if refs:
+                        rec['refs'] = refs
+                    dimensions.append(rec)
+                except Exception:
+                    continue
+    except Exception:
+        pass
+
+    profiles = []
+    try:
+        profs = getattr(sketch, 'profiles', None)
+        if profs is not None:
+            for i in range(int(profs.count)):
+                try:
+                    prof = profs.item(i)
+                    prec = {'index': i}
+                    try:
+                        ap = prof.areaProperties()
+                        if ap is not None:
+                            prec['areaMm2'] = round(float(ap.area) * 100.0, 4)
+                            if getattr(ap, 'centroid', None) is not None:
+                                prec['centroid'] = point_mm(ap.centroid)
+                    except Exception:
+                        pass
+                    loops_out = []
+                    try:
+                        loops = prof.profileLoops
+                        for li in range(int(loops.count)):
+                            loop = loops.item(li)
+                            lcurves = []
+                            pcurves = loop.profileCurves
+                            for ci in range(int(pcurves.count)):
+                                pc = pcurves.item(ci)
+                                sk_ent = getattr(pc, 'sketchEntity', None)
+                                tok = _safe_str(sk_ent, 'entityToken')
+                                if tok and tok in curve_by_token:
+                                    lcurves.append(curve_by_token[tok])
+                                else:
+                                    geom = entity_geometry(sk_ent) if sk_ent is not None else None
+                                    if geom is not None:
+                                        matched = curve_index_for(geom, curves)
+                                        if matched is not None:
+                                            lcurves.append(matched)
+                            loops_out.append({
+                                'isOuter': _safe_bool(loop, 'isOuter', li == 0),
+                                'curves': lcurves,
+                            })
+                    except Exception:
+                        pass
+                    prec['loops'] = loops_out
+                    profiles.append(prec)
+                except Exception:
+                    continue
+    except Exception:
+        pass
+
+    ref_plane = None
+    try:
+        rp = getattr(sketch, 'referencePlane', None)
+        ref_plane = _dump_plane_ref(rp)
+    except Exception:
+        # Fusion requires rolling the timeline just before a face-hosted sketch to read its referencePlane.
+        if design is not None:
+            saved_pos = None
+            try:
+                tl = getattr(design, 'timeline', None)
+                if tl is not None:
+                    saved_pos = tl.markerPosition
+            except Exception:
+                saved_pos = None
+            try:
+                _roll_to(design, sketch)
+                rp = getattr(sketch, 'referencePlane', None)
+                ref_plane = _dump_plane_ref(rp)
+            except Exception:
+                ref_plane = None
+            finally:
+                if saved_pos is not None:
+                    try:
+                        design.timeline.markerPosition = saved_pos
+                    except Exception:
+                        pass
+
+    return {
+        'id': 'sketch:%s:%s' % (component_name, _safe_str(sketch, 'name', 'Sketch')),
+        'name': _safe_str(sketch, 'name', 'Sketch'),
+        'component': component_name,
+        'timelineIndex': _timeline_index(sketch, -1),
+        'isSuppressed': _safe_bool(sketch, 'isSuppressed', False),
+        'isVisible': _safe_bool(sketch, 'isVisible', True),
+        'frame': _frame_of(sketch),
+        'referencePlane': ref_plane,
+        'curves': curves,
+        'points': points,
+        'texts': texts,
+        'constraints': constraints,
+        'dimensions': dimensions,
+        'profiles': profiles,
+    }
+
+
+def _dump_construction_for_component(comp, comp_name):
+    planes = []
+    axes = []
+    points = []
+    try:
+        cplanes = getattr(comp, 'constructionPlanes', None)
+        if cplanes is not None:
+            for i in range(int(cplanes.count)):
+                try:
+                    cp = cplanes.item(i)
+                    rec = {
+                        'name': _safe_str(cp, 'name', 'Plane'),
+                        'component': comp_name,
+                        'timelineIndex': _timeline_index(cp, -1),
+                        'isSuppressed': _safe_bool(cp, 'isSuppressed', False),
+                        'isVisible': _safe_bool(cp, 'isVisible', True),
+                    }
+                    try:
+                        geom = cp.geometry
+                        rec['origin'] = point_mm(geom.origin)
+                        rec['xAxis'] = vec_mm(geom.uDirection)
+                        rec['yAxis'] = vec_mm(geom.vDirection)
+                        rec['normal'] = vec_mm(geom.normal)
+                    except Exception:
+                        pass
+                    defn = getattr(cp, 'definition', None)
+                    if defn is not None:
+                        rec['definitionType'] = str(getattr(defn, 'objectType', '')).rsplit('::', 1)[-1]
+                        dinfo = {}
+                        for p_attr in ('offset', 'angle', 'distance'):
+                            p_val = getattr(defn, p_attr, None)
+                            if p_val is not None:
+                                pd = _safe_param_dict(p_val)
+                                if pd:
+                                    dinfo[p_attr] = pd
+                        for r_attr in ('planarEntity', 'planarEntityOne', 'planarEntityTwo'):
+                            r_val = getattr(defn, r_attr, None)
+                            if r_val is not None:
+                                pr = _dump_plane_ref(r_val)
+                                if pr:
+                                    dinfo[r_attr] = pr
+                        if dinfo:
+                            rec['definition'] = dinfo
+                    planes.append(rec)
+                except Exception:
+                    continue
+    except Exception:
+        pass
+
+    try:
+        caxes = getattr(comp, 'constructionAxes', None)
+        if caxes is not None:
+            for i in range(int(caxes.count)):
+                try:
+                    ca = caxes.item(i)
+                    rec = {
+                        'name': _safe_str(ca, 'name', 'Axis'),
+                        'component': comp_name,
+                        'timelineIndex': _timeline_index(ca, -1),
+                        'isSuppressed': _safe_bool(ca, 'isSuppressed', False),
+                        'isVisible': _safe_bool(ca, 'isVisible', True),
+                    }
+                    try:
+                        geom = ca.geometry
+                        rec['origin'] = point_mm(geom.origin)
+                        rec['direction'] = vec_mm(geom.direction)
+                    except Exception:
+                        pass
+                    defn = getattr(ca, 'definition', None)
+                    if defn is not None:
+                        rec['definitionType'] = str(getattr(defn, 'objectType', '')).rsplit('::', 1)[-1]
+                    axes.append(rec)
+                except Exception:
+                    continue
+    except Exception:
+        pass
+
+    try:
+        cpts = getattr(comp, 'constructionPoints', None)
+        if cpts is not None:
+            for i in range(int(cpts.count)):
+                try:
+                    cpt = cpts.item(i)
+                    rec = {
+                        'name': _safe_str(cpt, 'name', 'Point'),
+                        'component': comp_name,
+                        'timelineIndex': _timeline_index(cpt, -1),
+                        'isSuppressed': _safe_bool(cpt, 'isSuppressed', False),
+                        'isVisible': _safe_bool(cpt, 'isVisible', True),
+                    }
+                    try:
+                        rec['position'] = point_mm(cpt.geometry)
+                    except Exception:
+                        pass
+                    defn = getattr(cpt, 'definition', None)
+                    if defn is not None:
+                        rec['definitionType'] = str(getattr(defn, 'objectType', '')).rsplit('::', 1)[-1]
+                    points.append(rec)
+                except Exception:
+                    continue
+    except Exception:
+        pass
+
+    return planes, axes, points
+
+
+def _dump_feature_detail(feature, short_kind):
+    """Rich typed detail extractor for Fusion features (complements modelParameters)."""
+    detail = {}
+    try:
+        if short_kind == 'extrude':
+            detail['operation'] = _safe_str(feature, 'operation')
+            try:
+                detail['isThin'] = _safe_bool(feature, 'isThinExtrude', False)
+            except Exception:
+                pass
+            for attr in ('extentOne', 'extentTwo', 'startExtent'):
+                ext = getattr(feature, attr, None)
+                if ext is not None:
+                    einfo = {'type': str(getattr(ext, 'objectType', '')).rsplit('::', 1)[-1]}
+                    for p_attr in ('distance', 'taperAngle', 'offset'):
+                        pv = getattr(ext, p_attr, None)
+                        if pv is not None:
+                            pd = _safe_param_dict(pv)
+                            if pd:
+                                einfo[p_attr] = pd
+                    ent = getattr(ext, 'entity', None) or getattr(ext, 'profilePlane', None)
+                    if ent is not None:
+                        pr = _dump_plane_ref(ent)
+                        if pr:
+                            einfo['entity'] = pr
+                    detail[attr] = einfo
+            taper1 = _safe_param_dict(getattr(feature, 'taperAngleOne', None))
+            taper2 = _safe_param_dict(getattr(feature, 'taperAngleTwo', None))
+            if taper1:
+                detail['taperAngleOne'] = taper1
+            if taper2:
+                detail['taperAngleTwo'] = taper2
+        elif short_kind == 'revolve':
+            detail['operation'] = _safe_str(feature, 'operation')
+            axis = getattr(feature, 'axis', None)
+            if axis is not None:
+                try:
+                    g = axis.geometry
+                    detail['axis'] = {
+                        'origin': point_mm(getattr(g, 'origin', getattr(g, 'startPoint', None))),
+                        'direction': vec_mm(g.direction) if hasattr(g, 'direction') else None,
+                    }
+                except Exception:
+                    pass
+            ext = getattr(feature, 'extentDefinition', None)
+            if ext is not None:
+                detail['extentType'] = str(getattr(ext, 'objectType', '')).rsplit('::', 1)[-1]
+                for p_attr in ('angle', 'angleOne', 'angleTwo'):
+                    pv = getattr(ext, p_attr, None)
+                    if pv is not None:
+                        pd = _safe_param_dict(pv)
+                        if pd:
+                            detail[p_attr] = pd
+        elif short_kind == 'fillet':
+            sets_out = []
+            esets = getattr(feature, 'edgeSets', None)
+            if esets is not None:
+                for i in range(int(esets.count)):
+                    es = esets.item(i)
+                    srec = {
+                        'type': str(getattr(es, 'objectType', '')).rsplit('::', 1)[-1],
+                        'isTangentChain': _safe_bool(es, 'isTangentChain', True),
+                    }
+                    for p_attr in ('radius', 'startRadius', 'endRadius', 'chordLength'):
+                        pv = getattr(es, p_attr, None)
+                        if pv is not None:
+                            pd = _safe_param_dict(pv)
+                            if pd:
+                                srec[p_attr] = pd
+                    edges_out = []
+                    edges = getattr(es, 'edges', None)
+                    if edges is not None:
+                        for ei in range(int(edges.count)):
+                            et = _dump_edge_target(edges.item(ei))
+                            if et:
+                                edges_out.append(et)
+                    srec['edges'] = edges_out
+                    sets_out.append(srec)
+            detail['edgeSets'] = sets_out
+        elif short_kind == 'chamfer':
+            sets_out = []
+            esets = getattr(feature, 'edgeSets', None)
+            if esets is not None:
+                for i in range(int(esets.count)):
+                    es = esets.item(i)
+                    srec = {
+                        'type': str(getattr(es, 'objectType', '')).rsplit('::', 1)[-1],
+                        'isTangentChain': _safe_bool(es, 'isTangentChain', True),
+                    }
+                    for p_attr in ('distance', 'distanceOne', 'distanceTwo', 'angle'):
+                        pv = getattr(es, p_attr, None)
+                        if pv is not None:
+                            pd = _safe_param_dict(pv)
+                            if pd:
+                                srec[p_attr] = pd
+                    edges_out = []
+                    edges = getattr(es, 'edges', None)
+                    if edges is not None:
+                        for ei in range(int(edges.count)):
+                            et = _dump_edge_target(edges.item(ei))
+                            if et:
+                                edges_out.append(et)
+                    srec['edges'] = edges_out
+                    sets_out.append(srec)
+            detail['edgeSets'] = sets_out
+        elif short_kind == 'shell':
+            for p_attr in ('insideThickness', 'outsideThickness'):
+                pv = getattr(feature, p_attr, None)
+                if pv is not None:
+                    pd = _safe_param_dict(pv)
+                    if pd:
+                        detail[p_attr] = pd
+            detail['isTangentChain'] = _safe_bool(feature, 'isTangentChain', True)
+            faces_out = []
+            faces = getattr(feature, 'inputEntities', None)
+            if faces is not None:
+                for fi in range(int(faces.count)):
+                    ft = _dump_face_target(faces.item(fi))
+                    if ft:
+                        faces_out.append(ft)
+            detail['faces'] = faces_out
+        elif short_kind == 'hole':
+            for p_attr in ('holeDiameter', 'tipAngle', 'counterboreDiameter', 'counterboreDepth', 'countersinkDiameter', 'countersinkAngle'):
+                pv = getattr(feature, p_attr, None)
+                if pv is not None:
+                    pd = _safe_param_dict(pv)
+                    if pd:
+                        detail[p_attr] = pd
+            try:
+                pos = getattr(feature, 'position', None)
+                if pos is not None:
+                    detail['position'] = point_mm(pos)
+            except Exception:
+                pass
+            try:
+                d = getattr(feature, 'direction', None)
+                if d is not None:
+                    detail['direction'] = vec_mm(d)
+            except Exception:
+                pass
+            detail['isDefaultDirection'] = _safe_bool(feature, 'isDefaultDirection', True)
+            detail['holeTapType'] = _safe_str(feature, 'holeTapType')
+        elif short_kind in ('rectangularPattern', 'circularPattern', 'pathPattern'):
+            for p_attr in ('quantityOne', 'quantityTwo', 'distanceOne', 'distanceTwo', 'quantity', 'totalAngle'):
+                pv = getattr(feature, p_attr, None)
+                if pv is not None:
+                    pd = _safe_param_dict(pv)
+                    if pd:
+                        detail[p_attr] = pd
+            detail['isSymmetric'] = _safe_bool(feature, 'isSymmetric', False)
+            detail['isSymmetricInDirectionOne'] = _safe_bool(feature, 'isSymmetricInDirectionOne', False)
+            detail['isSymmetricInDirectionTwo'] = _safe_bool(feature, 'isSymmetricInDirectionTwo', False)
+        elif short_kind == 'mirror':
+            mp = getattr(feature, 'mirrorPlane', None)
+            if mp is not None:
+                detail['mirrorPlane'] = _dump_plane_ref(mp)
+        elif short_kind == 'combine':
+            detail['operation'] = _safe_str(feature, 'operation')
+            detail['isKeepToolBodies'] = _safe_bool(feature, 'isKeepToolBodies', False)
+        elif short_kind == 'draft':
+            detail['isSymmetric'] = _safe_bool(feature, 'isSymmetric', False)
+            detail['isTangentChain'] = _safe_bool(feature, 'isTangentChain', True)
+        elif short_kind == 'move':
+            mat = getattr(feature, 'transform2', None) or getattr(feature, 'transform', None)
+            if mat is not None:
+                m = _dump_matrix_mm(mat)
+                if m:
+                    detail['transform'] = m
+        elif short_kind == 'loft':
+            detail['isClosed'] = _safe_bool(feature, 'isClosed', False)
+            detail['isSolid'] = _safe_bool(feature, 'isSolid', True)
+            detail['operation'] = _safe_str(feature, 'operation')
+        elif short_kind == 'sweep':
+            detail['operation'] = _safe_str(feature, 'operation')
+            detail['orientation'] = _safe_str(feature, 'orientation')
+            for p_attr in ('twistAngle', 'taperAngle', 'distanceOne', 'distanceTwo'):
+                pv = getattr(feature, p_attr, None)
+                if pv is not None:
+                    pd = _safe_param_dict(pv)
+                    if pd:
+                        detail[p_attr] = pd
+    except Exception:
+        pass
+    return detail
+
+
+def build_complete_dump(document, seed_entry=None, manifest=None):
+    """Complete v2 design dump: captures every component, sketch, curve, constraint,
+    dimension, construction geometry, parameter, appearance, named view, and timeline
+    feature so the user exports ONCE from Fusion 360 and never needs to return."""
+    design = adsk.fusion.Design.cast(document.products.itemByProductType('DesignProductType'))
+    if design is None:
+        raise RuntimeError('%s is not a Fusion design.' % (document.name or 'That document'))
+
+    root = design.rootComponent
+    warnings = []
+    seed = seed_entry or {}
+
+    # Units
+    default_units = 'mm'
+    try:
+        um = getattr(design, 'unitsManager', None)
+        if um is not None:
+            default_units = _safe_str(um, 'defaultLengthUnits', 'mm') or 'mm'
+    except Exception:
+        pass
+
+    # Parameters: both userParameters and modelParameters
+    user_params = []
+    try:
+        ups = getattr(design, 'userParameters', None)
+        if ups is not None:
+            for i in range(int(ups.count)):
+                pd = _safe_param_dict(ups.item(i))
+                if pd:
+                    user_params.append(pd)
+    except Exception:
+        warnings.append('Could not read userParameters.')
+
+    model_params = []
+    try:
+        all_p = getattr(design, 'allParameters', None)
+        if all_p is not None:
+            user_names = set(p.get('name') for p in user_params if p.get('name'))
+            for i in range(int(all_p.count)):
+                p = all_p.item(i)
+                if _safe_str(p, 'name') in user_names:
+                    continue
+                pd = _safe_param_dict(p)
+                if pd:
+                    model_params.append(pd)
+    except Exception:
+        pass
+
+    # Appearances
+    appearances = []
+    try:
+        apps = getattr(design, 'appearances', None)
+        if apps is not None:
+            for i in range(int(apps.count)):
+                a = apps.item(i)
+                appearances.append({'name': _safe_str(a, 'name'), 'id': _safe_str(a, 'id')})
+    except Exception:
+        pass
+
+    # Named views
+    named_views = []
+    try:
+        nvs = getattr(design, 'namedViews', None)
+        if nvs is not None:
+            for i in range(int(nvs.count)):
+                nv = nvs.item(i)
+                vrec = {'name': _safe_str(nv, 'name')}
+                cam = getattr(nv, 'camera', None)
+                if cam is not None:
+                    try:
+                        vrec['eye'] = point_mm(cam.eye)
+                        vrec['target'] = point_mm(cam.target)
+                        vrec['up'] = vec_mm(cam.upVector)
+                        vrec['viewExtents'] = mm(getattr(cam, 'viewExtents', 0.0))
+                    except Exception:
+                        pass
+                named_views.append(vrec)
+    except Exception:
+        pass
+
+    # Components, occurrences, bodies, sketches, construction geometry
+    comp_list = []
+    try:
+        ac = getattr(design, 'allComponents', None)
+        if ac is not None and int(ac.count) > 0:
+            for i in range(int(ac.count)):
+                comp_list.append(ac.item(i))
+    except Exception:
+        pass
+    if not comp_list:
+        comp_list = [root]
+
+    original_marker = None
+    try:
+        tl_init = getattr(design, 'timeline', None)
+        if tl_init is not None:
+            original_marker = tl_init.markerPosition
+    except Exception:
+        original_marker = None
+
+    components_out = []
+    all_sketches = []
+    all_planes = []
+    all_axes = []
+    all_points = []
+
+    for ci, comp in enumerate(comp_list):
+        comp_name = _safe_str(comp, 'name', 'Component%d' % ci)
+        comp_bodies = []
+        try:
+            bs = getattr(comp, 'bRepBodies', None)
+            if bs is not None:
+                for bi in range(int(bs.count)):
+                    comp_bodies.append(_dump_body_summary(bs.item(bi)))
+        except Exception:
+            pass
+        comp_meshes = []
+        try:
+            ms = getattr(comp, 'meshBodies', None)
+            if ms is not None:
+                for mi in range(int(ms.count)):
+                    mb = ms.item(mi)
+                    mrec = {
+                        'name': _safe_str(mb, 'name', 'Mesh'),
+                        'isVisible': _safe_bool(mb, 'isVisible', True),
+                    }
+                    bb = _dump_bbox_mm(getattr(mb, 'boundingBox', None))
+                    if bb:
+                        mrec['bbox'] = bb
+                    comp_meshes.append(mrec)
+        except Exception:
+            pass
+        comp_occs = []
+        try:
+            occs = getattr(comp, 'occurrences', None)
+            if occs is not None:
+                for oi in range(int(occs.count)):
+                    occ = occs.item(oi)
+                    comp_occs.append({
+                        'name': _safe_str(occ, 'name'),
+                        'fullPathName': _safe_str(occ, 'fullPathName'),
+                        'componentName': _safe_str(getattr(occ, 'component', None), 'name'),
+                        'transform': _dump_matrix_mm(getattr(occ, 'transform2', None) or getattr(occ, 'transform', None)),
+                        'isVisible': _safe_bool(occ, 'isVisible', True),
+                        'isLightBulbOn': _safe_bool(occ, 'isLightBulbOn', True),
+                        'isGrounded': _safe_bool(occ, 'isGrounded', False),
+                    })
+        except Exception:
+            pass
+
+        components_out.append({
+            'name': comp_name,
+            'id': _safe_str(comp, 'id'),
+            'partNumber': _safe_str(comp, 'partNumber'),
+            'description': _safe_str(comp, 'description'),
+            'isRoot': comp == root,
+            'bodies': comp_bodies,
+            'meshBodies': comp_meshes,
+            'occurrences': comp_occs,
+        })
+
+        # Construction geometry for this component
+        pl, ax, pt = _dump_construction_for_component(comp, comp_name)
+        all_planes.extend(pl)
+        all_axes.extend(ax)
+        all_points.extend(pt)
+
+        # Sketches for this component (snapshot list while timeline is at tip so rollbacks never shrink the collection)
+        try:
+            sks = getattr(comp, 'sketches', None)
+            if sks is not None:
+                sketch_items = [sks.item(si) for si in range(int(sks.count))]
+                for si, sk_item in enumerate(sketch_items):
+                    try:
+                        all_sketches.append(_dump_sketch_complete(sk_item, comp_name, design=design))
+                    except Exception as err:
+                        warnings.append('Sketch %d in %s: %s' % (si, comp_name, err))
+        except Exception:
+            pass
+
+    all_sketches.sort(key=lambda s: int(s.get('timelineIndex', -1)))
+
+    # Complete timeline dump (every item including suppressed & groups)
+    timeline_out = []
+    try:
+        tl = getattr(design, 'timeline', None)
+        if tl is not None:
+            if original_marker is not None:
+                try:
+                    tl.markerPosition = original_marker
+                except Exception:
+                    pass
+            tl_count = int(tl.count)
+            for ti in range(tl_count):
+                try:
+                    t_obj = tl.item(ti)
+                    ent = None
+                    try:
+                        ent = t_obj.entity
+                    except Exception:
+                        ent = None
+                    otype = str(getattr(ent, 'objectType', '')).rsplit('::', 1)[-1] if ent is not None else ''
+                    skind = short_type(ent) if ent is not None else ''
+                    comp_name = ''
+                    try:
+                        pc = getattr(ent, 'parentComponent', None)
+                        if pc is not None:
+                            comp_name = _safe_str(pc, 'name')
+                    except Exception:
+                        pass
+                    trec = {
+                        'index': int(getattr(t_obj, 'index', ti)),
+                        'name': _safe_str(t_obj, 'name') or _safe_str(ent, 'name') or ('Step %d' % ti),
+                        'entityType': otype,
+                        'shortType': skind,
+                        'component': comp_name,
+                        'isSuppressed': _safe_bool(t_obj, 'isSuppressed', False),
+                        'isGroup': _safe_bool(t_obj, 'isGroup', False),
+                        'healthState': _safe_str(t_obj, 'healthState'),
+                    }
+                    err_msg = _safe_str(t_obj, 'errorOrWarningMessage')
+                    if err_msg:
+                        trec['errorOrWarningMessage'] = err_msg
+                    if ent is not None:
+                        # Roll timeline before the feature so Fusion exposes edgeSets/faces/profiles/modelParameters.
+                        if skind and not trec['isSuppressed'] and skind != 'sketch':
+                            _roll_to(design, ent)
+                        mparams = _dump_model_params_of(ent)
+                        if mparams:
+                            trec['modelParameters'] = mparams
+                        if skind and not trec['isSuppressed']:
+                            detail = _dump_feature_detail(ent, skind)
+                            if detail:
+                                trec['detail'] = detail
+                        # Resulting bodies (roll past the feature if needed so its output bodies exist).
+                        try:
+                            if skind and not trec['isSuppressed'] and skind != 'sketch':
+                                try:
+                                    tl.markerPosition = int(getattr(t_obj, 'index', ti)) + 1
+                                except Exception:
+                                    pass
+                            fb = getattr(ent, 'bodies', None)
+                            if fb is not None and int(fb.count) > 0:
+                                trec['resultBodies'] = [_dump_body_summary(fb.item(bi)) for bi in range(int(fb.count))]
+                        except Exception:
+                            pass
+                    timeline_out.append(trec)
+                except Exception as err:
+                    warnings.append('Timeline item %d: %s' % (ti, err))
+    except Exception:
+        pass
+    finally:
+        try:
+            if original_marker is not None:
+                design.timeline.markerPosition = original_marker
+        except Exception:
+            pass
+
+    folder_segments = seed.get('folderSegments')
+    if not isinstance(folder_segments, list):
+        fp = (seed.get('folderPath') or seed.get('folder') or '').strip()
+        folder_segments = [s.strip() for s in fp.split('/') if s.strip()] if fp else []
+
+    return {
+        'version': DUMP_VERSION,
+        'kind': 'kerno-fusion-dump',
+        'source': {
+            'app': 'fusion',
+            'designId': normalize_design_id(seed.get('designId') or _design_id(document)),
+            'designName': document.name or seed.get('name') or 'Fusion design',
+            'hub': seed.get('hub') or '',
+            'project': seed.get('project') or '',
+            'folder': seed.get('folder') or '',
+            'folderPath': seed.get('folderPath') or seed.get('folder') or '',
+            'folderSegments': folder_segments,
+            'version': seed.get('version') or '',
+            'created': seed.get('created') or '',
+            'updated': seed.get('updated') or '',
+            'exportedAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+            'bridgeBuild': BRIDGE_BUILD,
+            'units': default_units,
+        },
+        'parameters': {
+            'user': user_params,
+            'model': model_params,
+        },
+        'appearances': appearances,
+        'namedViews': named_views,
+        'components': components_out,
+        'construction': {
+            'planes': all_planes,
+            'axes': all_axes,
+            'points': all_points,
+        },
+        'sketches': all_sketches,
+        'timeline': timeline_out,
+        'replayManifest': manifest,
+        'warnings': warnings,
+    }
 
 
 def _timeline_index(item, fallback):
@@ -1746,19 +3028,21 @@ def _find_data_file(data_file_id, max_folders=5000, max_depth=20):
     return None
 
 
-# --- local Fusion library (%LOCALAPPDATA%/gcad-fusion-library or custom folder) ---
+# --- local Fusion library (~/kerno-fusion-library or custom folder) ---
 def _bridge_config_path():
-    return os.path.join(_here(), 'config.json')
+    # Shared across FusionKernoBridge and Kerno's local dev server so both always read the same chosen folder.
+    return os.path.join(os.path.expanduser('~'), '.kerno-fusion-library.json')
 
 
 def _load_bridge_config():
-    try:
-        with open(_bridge_config_path(), 'r', encoding='utf-8') as handle:
-            data = json.load(handle)
-        if isinstance(data, dict):
-            return data
-    except Exception:
-        pass
+    for path in (_bridge_config_path(), os.path.join(_here(), 'config.json')):
+        try:
+            with open(path, 'r', encoding='utf-8') as handle:
+                data = json.load(handle)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            continue
     return {}
 
 
@@ -1771,22 +3055,15 @@ def _save_bridge_config(data):
 
 
 def _library_dir():
-    override = os.environ.get('KERNO_FUSION_LIBRARY_DIR') or os.environ.get('GCAD_FUSION_LIBRARY_DIR')
+    override = os.environ.get('KERNO_FUSION_LIBRARY_DIR')
     if override:
         return os.path.abspath(override)
     cfg_dir = (_load_bridge_config().get('libraryDir') or '').strip()
     if cfg_dir:
         return os.path.abspath(os.path.expanduser(cfg_dir))
     home = os.path.expanduser('~')
-    preferred = os.path.join(home, 'kerno-fusion-library')
-    if os.path.isdir(preferred):
-        return preferred
-    # Keep existing legacy gcad-fusion-library folder so users don't lose prior exports.
-    legacy_base = os.environ.get('LOCALAPPDATA') or home
-    legacy = os.path.join(legacy_base, 'gcad-fusion-library')
-    if os.path.isdir(legacy):
-        return legacy
-    return preferred
+    # Always default to ~/kerno-fusion-library so any older gcad-fusion-library backup stays untouched.
+    return os.path.join(home, 'kerno-fusion-library')
 
 
 def _library_index_path():
@@ -1797,11 +3074,49 @@ def _library_designs_dir():
     return os.path.join(_library_dir(), 'designs')
 
 
-def library_key(design_id):
-    raw = (design_id or 'design').strip()
+def _is_safe_library_key(key):
+    if not key or not isinstance(key, str):
+        return False
+    if key in ('.', '..') or '/' in key or '\\' in key or '\x00' in key or '..' in key:
+        return False
+    if len(key) > 160:
+        return False
+    return bool(re.match(r'^[^<>:"/\\|?*\x00-\x1f]+$', key))
+
+
+def _sanitize_friendly_name(name):
+    raw = (name or '').strip()
+    if not raw:
+        return ''
+    # Strip Windows/macOS illegal filename chars and collapse whitespace.
+    clean = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', ' ', raw)
+    clean = re.sub(r'\s+', ' ', clean).strip(' .')
+    # Avoid reserved Windows device names.
+    if clean.upper() in ('CON', 'PRN', 'AUX', 'NUL') or re.match(r'^(COM|LPT)[1-9]$', clean.upper()):
+        clean = '%s_' % clean
+    return clean[:64].rstrip(' .')
+
+
+def _find_existing_key(existing_designs, canonical_id):
+    if not isinstance(existing_designs, dict) or not canonical_id:
+        return None
+    for existing_key, entry in existing_designs.items():
+        if isinstance(entry, dict) and entry.get('designId') == canonical_id:
+            return existing_key
+    return None
+
+
+def library_key(design_id, name=None, existing_designs=None):
+    raw = normalize_design_id(design_id) or (design_id or 'design').strip()
+    existing = _find_existing_key(existing_designs, raw)
+    if existing and _is_safe_library_key(existing):
+        return existing
+    digest = hashlib.sha1(raw.encode('utf-8')).hexdigest()[:8]
+    friendly = _sanitize_friendly_name(name)
+    if friendly:
+        return '%s [%s]' % (friendly, digest)
     clean = re.sub(r'[^A-Za-z0-9._-]+', '_', raw).strip('._-')[:48] or 'design'
-    digest = hashlib.sha1(raw.encode('utf-8')).hexdigest()[:10]
-    return '%s__%s' % (clean, digest)
+    return '%s [%s]' % (clean, digest)
 
 
 def normalize_design_id(design_id):
@@ -1839,6 +3154,7 @@ def _recompute_library_stats(lib):
     exported_count = 0
     step_count = 0
     manifest_count = 0
+    dump_count = 0
     thumb_count = 0
     for entry in designs.values():
         entry_total = int(entry.get('totalBytes') or 0)
@@ -1848,6 +3164,8 @@ def _recompute_library_stats(lib):
             step_count += 1
         if files.get('manifest.json'):
             manifest_count += 1
+        if files.get('dump.json'):
+            dump_count += 1
         if files.get('thumb.png'):
             thumb_count += 1
         if any(k != 'meta.json' for k in files.keys()):
@@ -1857,9 +3175,10 @@ def _recompute_library_stats(lib):
     lib['exportedCount'] = exported_count
     lib['stepCount'] = step_count
     lib['manifestCount'] = manifest_count
+    lib['dumpCount'] = dump_count
     lib['thumbCount'] = thumb_count
     lib['libraryDir'] = _library_dir()
-    lib['version'] = 1
+    lib['version'] = 2
     return lib
 
 
@@ -1949,13 +3268,20 @@ def _sync_meta_and_entry(key, meta):
         )
     )
 
+    folder_segments = meta.get('folderSegments')
+    if not isinstance(folder_segments, list):
+        fp = (meta.get('folderPath') or meta.get('folder') or '').strip()
+        folder_segments = [seg.strip() for seg in fp.split('/') if seg.strip()] if fp else []
+
     return {
         'key': key,
         'designId': meta.get('designId', ''),
         'name': meta.get('name', 'Untitled'),
+        'hub': meta.get('hub', ''),
         'project': meta.get('project', ''),
         'folder': meta.get('folder', ''),
         'folderPath': meta.get('folderPath', ''),
+        'folderSegments': folder_segments,
         'version': cur_ver,
         'exportedVersion': exported_ver,
         'updated': cur_upd,
@@ -1964,6 +3290,8 @@ def _sync_meta_and_entry(key, meta):
         'isOpen': bool(meta.get('isOpen', False)),
         'exportedAt': meta.get('exportedAt'),
         'manifestAt': meta.get('manifestAt'),
+        'dumpAt': meta.get('dumpAt'),
+        'dumpVersion': meta.get('dumpVersion'),
         'allBodiesExported': bool(meta.get('allBodiesExported', False)),
         'needsUpdate': needs_update,
         'bodyCount': meta.get('bodyCount', 0),
@@ -1976,10 +3304,11 @@ def _sync_meta_and_entry(key, meta):
         'parameterCount': len(meta.get('parameters') or []),
         'files': files,
         'stepBytes': (files.get('model.step') or {}).get('size', 0),
-        'metaBytes': (files.get('meta.json') or {}).get('size', 0) + (files.get('manifest.json') or {}).get('size', 0),
+        'metaBytes': (files.get('meta.json') or {}).get('size', 0) + (files.get('manifest.json') or {}).get('size', 0) + (files.get('dump.json') or {}).get('size', 0),
         'totalBytes': total,
         'hasStep': 'model.step' in files,
         'hasManifest': 'manifest.json' in files,
+        'hasDump': 'dump.json' in files,
         'hasThumb': 'thumb.png' in files,
         'hasPreviewMesh': 'preview.gmesh' in files,
         'lastError': meta.get('lastError') or None,
@@ -2294,7 +3623,7 @@ def _library_scan_init_on_main(scan_id):
             rf_name = getattr(rf, 'name', '') or pname
         except Exception:
             rf_name = pname
-        queue.append((rf, 0, display_proj, rf_name))
+        queue.append((rf, 0, hub_name, display_proj, rf_name, [rf_name] if rf_name else []))
 
     # Also check activeFolder if not already under rootFolder
     try:
@@ -2310,7 +3639,7 @@ def _library_scan_init_on_main(scan_id):
                 except Exception:
                     af_proj = 'Active Folder'
                 af_name = getattr(active_folder, 'name', '') or af_proj
-                queue.append((active_folder, 0, af_proj, af_name))
+                queue.append((active_folder, 0, '', af_proj, af_name, [af_name] if af_name else []))
     except Exception:
         pass
 
@@ -2345,7 +3674,7 @@ def _library_scan_step_on_main(scan_id, batch_folders=8, max_depth=50, max_folde
     cur_folder = ''
 
     while queue and visited < batch_folders:
-        folder, depth, proj_name, folder_path = queue.pop(0)
+        folder, depth, hub_name, proj_name, folder_path, folder_segments = queue.pop(0)
         visited += 1
         cur_proj = proj_name
         cur_folder = folder_path
@@ -2416,9 +3745,11 @@ def _library_scan_step_on_main(scan_id, batch_folders=8, max_depth=50, max_folde
                         'designId': 'file:%s' % file_id,
                         'rawId': file_id,
                         'name': name,
+                        'hub': hub_name,
                         'project': actual_proj,
                         'folder': folder_name,
                         'folderPath': folder_path,
+                        'folderSegments': list(folder_segments),
                         'version': ver,
                         'updated': updated,
                         'created': created,
@@ -2447,7 +3778,8 @@ def _library_scan_step_on_main(scan_id, batch_folders=8, max_depth=50, max_folde
                         seen_folders.add(sub_id)
                     sub_name = getattr(sub, 'name', '') or ''
                     sub_path = '%s / %s' % (folder_path, sub_name) if folder_path else sub_name
-                    queue.append((sub, depth + 1, proj_name, sub_path))
+                    sub_segments = list(folder_segments) + ([sub_name] if sub_name else [])
+                    queue.append((sub, depth + 1, hub_name, proj_name, sub_path, sub_segments))
                 except Exception as err:
                     step_errors.append('subfolder(%d) failed in "%s": %s' % (sub_index, folder_path, err))
 
@@ -2640,7 +3972,9 @@ def _encode_fusion_preview_mesh(design, root, tag):
 def _export_single_library_item_on_main(design_id, formats, walk_timeline, overwrite, seed_entry):
     app = adsk.core.Application.get()
     canonical_id = normalize_design_id(design_id)
-    key = library_key(canonical_id)
+    seed_name = (seed_entry or {}).get('name') or canonical_id
+    seed_key = (seed_entry or {}).get('key')
+    key = seed_key if _is_safe_library_key(seed_key) else library_key(canonical_id, name=seed_name)
     folder = os.path.join(_library_designs_dir(), key)
     os.makedirs(folder, exist_ok=True)
     existing_meta = _read_json_file(os.path.join(folder, 'meta.json'), default={})
@@ -2774,28 +4108,43 @@ def _export_single_library_item_on_main(design_id, formats, walk_timeline, overw
 
         manifest_at = existing_meta.get('manifestAt')
         manifest_stats = existing_meta.get('manifestStats')
+        dump_at = existing_meta.get('dumpAt')
+        dump_version = existing_meta.get('dumpVersion')
+        built_manifest = None
         if walk_timeline:
             manifest_path = os.path.join(folder, 'manifest.json')
             if overwrite or not os.path.isfile(manifest_path):
                 try:
-                    manifest = build_manifest(document)
-                    _atomic_write_json(manifest_path, manifest)
+                    built_manifest = build_manifest(document)
+                    _atomic_write_json(manifest_path, built_manifest)
                     manifest_at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
                     manifest_stats = {
-                        'stepCount': len(manifest.get('steps') or []),
-                        'warningCount': len(manifest.get('warnings') or []),
+                        'stepCount': len(built_manifest.get('steps') or []),
+                        'warningCount': len(built_manifest.get('warnings') or []),
                     }
-                    for w in (manifest.get('warnings') or []):
+                    for w in (built_manifest.get('warnings') or []):
                         if w not in warnings:
                             warnings.append(w)
                 except Exception as mf_err:
                     warnings.append('Timeline walk skipped: %s' % (str(mf_err) or mf_err.__class__.__name__))
+
+            dump_path = os.path.join(folder, 'dump.json')
+            if overwrite or not os.path.isfile(dump_path):
+                try:
+                    complete_dump = build_complete_dump(document, seed_entry=checkpoint_meta, manifest=built_manifest)
+                    _atomic_write_json(dump_path, complete_dump)
+                    dump_at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+                    dump_version = DUMP_VERSION
+                except Exception as dump_err:
+                    warnings.append('Complete dump skipped: %s' % (str(dump_err) or dump_err.__class__.__name__))
 
         step_size = os.path.getsize(step_path) if os.path.isfile(step_path) else 0
         merged_meta = {
             **checkpoint_meta,
             'manifestAt': manifest_at,
             'manifestStats': manifest_stats,
+            'dumpAt': dump_at,
+            'dumpVersion': dump_version,
             'exportErrors': export_errors,
             'warnings': warnings,
             'lastError': ('; '.join('%s: %s' % (k.upper(), v) for k, v in export_errors.items()) if export_errors else None),
@@ -2866,8 +4215,9 @@ class Bridge:
         self.custom_event = None
         self._clients_lock = threading.Lock()
         self._client_sockets = set()
-        self.port = int(os.environ.get('GCAD_BRIDGE_PORT', str(DEFAULT_PORT)))
-        self.alt_port = 8766 if ('GCAD_BRIDGE_PORT' not in os.environ and self.port == 8765) else None
+        env_port = os.environ.get('KERNO_BRIDGE_PORT') or os.environ.get('GCAD_BRIDGE_PORT')
+        self.port = int(env_port or str(DEFAULT_PORT))
+        self.alt_port = 8766 if (not env_port and self.port == 8765) else None
         self.token = self._token()
         self.stopping = False
 
@@ -2907,19 +4257,19 @@ class Bridge:
         self.custom_event.add(_pump_handler)
         self.thread = threading.Thread(
             target=lambda: self._serve_on(self.port, 'server'),
-            name='gcad-bridge-http',
+            name='kerno-bridge-http',
             daemon=True,
         )
         self.thread.start()
         if self.alt_port is not None:
             self.alt_thread = threading.Thread(
                 target=lambda: self._serve_on(self.alt_port, 'alt_server'),
-                name='gcad-bridge-http-lib',
+                name='kerno-bridge-http-lib',
                 daemon=True,
             )
             self.alt_thread.start()
-        app.log('GCAD Bridge %s serving on http://127.0.0.1:%d' % (BRIDGE_BUILD, self.port))
-        app.log('In gcad: File -> Fusion Import -> Connect. No token needed from mycad.space.')
+        app.log('Kerno Bridge %s serving on http://127.0.0.1:%d' % (BRIDGE_BUILD, self.port))
+        app.log('In Kerno: open My Fusion Library and connect. No token needed from localhost, LAN, or mycad.space.')
 
     def stop(self):
         self.stopping = True
@@ -3022,18 +4372,18 @@ class Bridge:
             document = open_document_for(data_file_id)
             job['state'] = 'running'
             job['message'] = 'Reading the timeline.'
-            app.log('GCAD Bridge exporting %s' % (document.name or ''))
+            app.log('Kerno Bridge exporting %s' % (document.name or ''))
             manifest = build_manifest(document)
             job['manifest'] = manifest
             job['total'] = len(manifest['steps'])
             job['step'] = len(manifest['steps'])
             job['state'] = 'done'
             job['message'] = 'Exported %d step(s).' % len(manifest['steps'])
-            app.log('GCAD Bridge exported %d step(s) from %s' % (len(manifest['steps']), document.name or ''))
+            app.log('Kerno Bridge exported %d step(s) from %s' % (len(manifest['steps']), document.name or ''))
         except Exception as error:
             job['state'] = 'failed'
             job['message'] = str(error) or error.__class__.__name__
-            app.log('GCAD Bridge export failed: %s' % job['message'])
+            app.log('Kerno Bridge export failed: %s' % job['message'])
             try:
                 app.log(traceback.format_exc())
             except Exception:
@@ -3083,7 +4433,7 @@ class Bridge:
         thread = threading.Thread(
             target=self._run_library_scan_job,
             args=(job, bool(include_open), int(max_depth or 20)),
-            name='gcad-lib-scan-' + job_id,
+            name='kerno-lib-scan-' + job_id,
             daemon=True,
         )
         thread.start()
@@ -3093,20 +4443,25 @@ class Bridge:
         scan_id = job['id']
         try:
             job['state'] = 'running'
+            with self.library_lock:
+                existing_designs = dict((_load_library_index().get('designs') or {}))
             discovered = {}
             if include_open:
                 job['message'] = 'Scanning all Fusion hubs & projects…'
                 open_docs = self.call(list_open_documents, timeout=30)
                 for entry in open_docs:
                     cid = normalize_design_id(entry.get('id'))
-                    key = library_key(cid)
+                    ename = entry.get('name') or 'Untitled'
+                    key = library_key(cid, name=ename, existing_designs=existing_designs)
                     discovered[key] = {
                         'key': key,
                         'designId': cid,
-                        'name': entry.get('name') or 'Untitled',
+                        'name': ename,
+                        'hub': entry.get('hub') or '',
                         'project': entry.get('project') or '',
                         'folder': entry.get('folder') or '',
                         'folderPath': entry.get('folder') or '',
+                        'folderSegments': [s.strip() for s in (entry.get('folder') or '').split('/') if s.strip()],
                         'version': entry.get('version') or '',
                         'updated': entry.get('updated') or '',
                         'created': entry.get('created') or '',
@@ -3138,7 +4493,7 @@ class Bridge:
 
                 for item in (res.get('items') or []):
                     cid = item['designId']
-                    key = library_key(cid)
+                    key = library_key(cid, name=item.get('name'), existing_designs=existing_designs)
                     prev = discovered.get(key) or {}
                     discovered[key] = {
                         **item,
@@ -3253,7 +4608,7 @@ class Bridge:
         thread = threading.Thread(
             target=self._run_library_export_job,
             args=(job, clean_ids, clean_formats, bool(walk_timeline), bool(overwrite)),
-            name='gcad-lib-export-' + job_id,
+            name='kerno-lib-export-' + job_id,
             daemon=True,
         )
         thread.start()
@@ -3267,10 +4622,11 @@ class Bridge:
             for idx, cid in enumerate(design_ids):
                 if job['cancelled']:
                     break
-                key = library_key(cid)
                 with self.library_lock:
                     lib = _load_library_index()
-                    seed = dict((lib.get('designs') or {}).get(key) or {'key': key, 'designId': cid, 'name': cid})
+                    designs_map = lib.get('designs') or {}
+                    key = library_key(cid, existing_designs=designs_map)
+                    seed = dict(designs_map.get(key) or {'key': key, 'designId': cid, 'name': cid})
                 name = seed.get('name') or cid
                 job['step'] = idx
                 job['currentDesignId'] = cid
@@ -3342,7 +4698,7 @@ class Bridge:
         return job
 
     def save_library_thumbnail(self, key, png_bytes):
-        if not key or not re.match(r'^[A-Za-z0-9._-]+$', key):
+        if not _is_safe_library_key(key):
             raise RuntimeError('Invalid library design key.')
         with self.library_lock:
             lib = _load_library_index()
@@ -3360,7 +4716,7 @@ class Bridge:
             return {'ok': True, 'entry': lib['designs'][key], 'library': saved}
 
     def save_library_preview_mesh(self, key, mesh_bytes):
-        if not key or not re.match(r'^[A-Za-z0-9._-]+$', key):
+        if not _is_safe_library_key(key):
             raise RuntimeError('Invalid library design key.')
         with self.library_lock:
             lib = _load_library_index()
@@ -3408,7 +4764,7 @@ class Bridge:
         with self.library_lock:
             lib = _load_library_index()
             for key in (keys or []):
-                if not key or not re.match(r'^[A-Za-z0-9._-]+$', str(key)):
+                if not _is_safe_library_key(str(key)):
                     continue
                 folder = os.path.join(_library_designs_dir(), str(key))
                 if os.path.isdir(folder):
@@ -3439,7 +4795,7 @@ class Bridge:
                 self.send_header('Connection', 'close')
                 self.send_header('Access-Control-Allow-Origin', self.headers.get('Origin') or '*')
                 self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-                self.send_header('Access-Control-Allow-Headers', 'Content-Type, X-GCAD-Bridge, X-GCAD-Token')
+                self.send_header('Access-Control-Allow-Headers', 'Content-Type, X-Kerno-Bridge, X-Kerno-Token, X-GCAD-Bridge, X-GCAD-Token')
                 # Chrome asks this of a public page reaching a private address.
                 self.send_header('Access-Control-Allow-Private-Network', 'true')
                 self.send_header('Cache-Control', 'no-store')
@@ -3500,7 +4856,8 @@ class Bridge:
                     return True
                 if self._origin_allowed():
                     return True
-                return (self.headers.get('X-GCAD-Token') or '') == bridge.token
+                tok = self.headers.get('X-Kerno-Token') or self.headers.get('X-GCAD-Token') or ''
+                return tok == bridge.token
 
             def do_OPTIONS(self):
                 self._begin(204)
@@ -3508,14 +4865,14 @@ class Bridge:
 
             def do_GET(self):
                 if bridge.stopping:
-                    self._send({'error': 'GCAD Bridge is reloading — retry in a moment.'}, 503)
+                    self._send({'error': 'Kerno Bridge is reloading — retry in a moment.'}, 503)
                     return
                 path = self.path.split('?')[0]
                 if path == '/health':
                     self._send({'ok': True, 'product': BRIDGE_NAME, 'version': '1.0', 'port': bridge.port, 'build': BRIDGE_BUILD})
                     return
                 if not self._authorised():
-                    self._send({'error': 'This page may not use the bridge. gcad at mycad.space needs no token; any other page needs the token from token.txt.'}, 401)
+                    self._send({'error': 'This page may not use the bridge. Kerno at mycad.space needs no token; any other page needs the token from token.txt.'}, 401)
                     return
                 if path == '/designs':
                     include_hub = 'hub=1' in self.path
@@ -3585,7 +4942,7 @@ class Bridge:
                     key = unquote((qs.get('key') or [''])[0])
                     filename = unquote((qs.get('file') or [''])[0])
                     mime = LIBRARY_ALLOWED_FILES.get(filename)
-                    if not key or not re.match(r'^[A-Za-z0-9._-]+$', key) or not mime:
+                    if not _is_safe_library_key(key) or not mime:
                         self._send({'error': 'Invalid key or filename.'}, 400)
                         return
                     fpath = os.path.join(_library_designs_dir(), key, filename)
@@ -3603,11 +4960,11 @@ class Bridge:
 
             def do_POST(self):
                 if bridge.stopping:
-                    self._send({'error': 'GCAD Bridge is reloading — retry in a moment.'}, 503)
+                    self._send({'error': 'Kerno Bridge is reloading — retry in a moment.'}, 503)
                     return
                 path = self.path.split('?')[0]
                 if not self._authorised():
-                    self._send({'error': 'The gcad token does not match.'}, 401)
+                    self._send({'error': 'The Kerno Bridge token does not match.'}, 401)
                     return
                 length = int(self.headers.get('Content-Length') or 0)
                 payload = {}
@@ -3783,7 +5140,7 @@ class Bridge:
             server = _BridgeHTTPServer(('127.0.0.1', port), Handler)
         except OSError as error:
             app = adsk.core.Application.get()
-            app.log('GCAD Bridge could not open port %d: %s' % (port, error))
+            app.log('Kerno Bridge could not open port %d: %s' % (port, error))
             _log_line('server failed on port %d: %s' % (port, error))
             return
         setattr(self, server_attr, server)
@@ -3993,10 +5350,10 @@ def _start_watchdog():
     """Reload this add-in when its own file changes, so Stop/Run is not needed after an edit."""
     import sys
 
-    if getattr(sys, '_gcad_bridge_watch', False):
+    if getattr(sys, '_kerno_bridge_watch', False):
         return
-    sys._gcad_bridge_watch = True
-    threading.Thread(target=_watch_source, name='gcad-bridge-watch', daemon=True).start()
+    sys._kerno_bridge_watch = True
+    threading.Thread(target=_watch_source, name='kerno-bridge-watch', daemon=True).start()
 
 
 def _watch_source():
@@ -4025,7 +5382,7 @@ def _watch_source():
         # Load the new file first. A build that will not import must never take the
         # running bridge down with it: the old one stays up until the new one is ready.
         try:
-            spec = importlib.util.spec_from_file_location('gcad_bridge_reloaded', path)
+            spec = importlib.util.spec_from_file_location('kerno_bridge_reloaded', path)
             if spec is None or spec.loader is None:
                 raise RuntimeError('no loader for %s' % path)
             fresh = importlib.util.module_from_spec(spec)

@@ -73,6 +73,7 @@ export interface CloudUsage {
 
 export const FUSION_LIBRARY_ALLOWED_FILES = [
   'meta.json',
+  'dump.json',
   'model.step',
   'model.f3d',
   'preview.gmesh',

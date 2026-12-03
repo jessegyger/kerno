@@ -1,13 +1,13 @@
 # Dependencies & Licenses Policy
 
-> **Requirement:** every library, font, icon set, asset, and tool shipped with gcad must be **open source and free for commercial use**, with obligations we can satisfy automatically.
+> **Requirement:** every library, font, icon set, asset, and tool shipped with Kerno must be **open source and free for commercial use**, with obligations we can satisfy automatically.
 
 Part of [ARCHITECTURE.md](../ARCHITECTURE.md) §22. *This is an engineering policy, not legal advice; have a lawyer review it before a commercial launch.*
 
 ---
 
 ## 1. Project License
-gcad itself is licensed under **Apache-2.0** (permissive, explicit patent grant, compatible with all "Allowed" licenses below).
+Kerno itself is licensed under **Apache-2.0** (permissive, explicit patent grant, compatible with all "Allowed" licenses below).
 
 ---
 

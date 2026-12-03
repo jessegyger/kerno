@@ -340,7 +340,7 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
         .map((region) => `${region.lineIds.length} curve(s)${region.holes.length ? ` with ${region.holes.length} hole(s)` : ''}`)
         .join('; ');
       throw new Error(
-        `${step.name}: profile ${at + 1} is not a closed loop in gcad. It named ${want.length} curve(s) on ${step.sketchName}, and gcad found ${regions.length} closed region(s) there${shapes ? ` (${shapes})` : ''}.`,
+        `${step.name}: profile ${at + 1} is not a closed loop in Kerno. It named ${want.length} curve(s) on ${step.sketchName}, and Kerno found ${regions.length} closed region(s) there${shapes ? ` (${shapes})` : ''}.`,
       );
     }
     const own = [...loop.lineIds].filter((id) => want.includes(id));
@@ -454,7 +454,7 @@ function edgeRefs(targets: FusionEdgeTarget[], solids: TessellatedSolid[], stepN
   for (const target of targets) {
     const hit = nearestEdge(solids, target.midpoint);
     if (!hit || !hit.signature || hit.distance > EDGE_MATCH_MM) {
-      const near = hit ? `${hit.distance.toFixed(2)} mm from the nearest gcad edge` : 'no edge nearby';
+      const near = hit ? `${hit.distance.toFixed(2)} mm from the nearest Kerno edge` : 'no edge nearby';
       missed.push(`(${target.midpoint.map((value) => value.toFixed(2)).join(', ')}) — ${near}`);
       continue;
     }
@@ -465,7 +465,7 @@ function edgeRefs(targets: FusionEdgeTarget[], solids: TessellatedSolid[], stepN
   }
   if (missed.length > 0) {
     throw new Error(
-      `${stepName}: ${missed.length} of ${targets.length} edge(s) did not match gcad geometry. ${missed.join('; ')}.`,
+      `${stepName}: ${missed.length} of ${targets.length} edge(s) did not match Kerno geometry. ${missed.join('; ')}.`,
     );
   }
   if (refs.length === 0) throw new Error(`${stepName}: no edges to apply the step to.`);
@@ -595,8 +595,8 @@ function bodyForTarget(
   }
   if (!best || (target.bbox && best.size > 2) || best.distance > 5) {
     const near = best
-      ? `nearest gcad body is ${best.distance.toFixed(1)} mm away${target.bbox ? ` with sides off by ${best.size.toFixed(1)} mm` : ''}`
-      : 'gcad has no bodies';
+      ? `nearest Kerno body is ${best.distance.toFixed(1)} mm away${target.bbox ? ` with sides off by ${best.size.toFixed(1)} mm` : ''}`
+      : 'Kerno has no bodies';
     throw new Error(
       `${stepName}: could not find the body Fusion used (${target.name ?? 'unnamed'}). ${near}.`,
     );
@@ -654,7 +654,7 @@ function combineCommand(step: FusionCombineStep, plan: PlannedStep, ctx: ApplyCo
     (id) => id !== target,
   );
   if (tools.length === 0) {
-    throw new Error(`${step.name}: gcad found no tool body to combine with.`);
+    throw new Error(`${step.name}: Kerno found no tool body to combine with.`);
   }
   return {
     type: 'solid.combine',
@@ -764,7 +764,7 @@ function faceForTarget(
   if (!best || (best.distance > 10 && !onPlane)) {
     throw new Error(
       `${stepName}: could not find the face Fusion used at (${target.at.map((value: number) => value.toFixed(2)).join(', ')}). ${
-        best ? `nearest gcad face is ${best.distance.toFixed(1)} mm away` : 'the body has no faces with a signature'
+        best ? `nearest Kerno face is ${best.distance.toFixed(1)} mm away` : 'the body has no faces with a signature'
       }.`,
     );
   }
@@ -892,7 +892,7 @@ export function commandsFor(
   if (step.type === 'splitBody') return [splitCommand(step, planned, ctx)];
   if (step.type === 'mirror') return [mirrorCommand(step, planned, ctx)];
     if (step.type === 'chamfer') return [chamferCommand(step, planned, ctx)];
-    throw new Error(`${step.name}: ${step.type} has no gcad equivalent yet.`);
+    throw new Error(`${step.name}: ${step.type} has no Kerno equivalent yet.`);
   })();
 
   // A retry after a refused cut: same step, one distance.

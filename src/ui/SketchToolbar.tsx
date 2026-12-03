@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import {
+  Boxes,
   Calculator,
   Check,
   CornerDownLeft,
-  Database,
   Download,
   Eye,
   FilePlus2,
@@ -20,7 +20,6 @@ import {
   SlidersHorizontal,
   SquareArrowOutUpRight,
   Trash2,
-  Upload,
   Variable,
   X,
 } from 'lucide-react';
@@ -68,7 +67,6 @@ import '../construction/constructionPlaneTools';
 import '../solid/sectionAnalysisTool';
 import '../measure/measureTool';
 import { exportGcadFile, newGcadDocument } from '../core/io/fileActions';
-import { useFusionImportStore } from '../fusion/importSession';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
 import { sketchSections, type SketchToolDef } from '../sketch/registry';
 import { useSketchStore } from '../sketch/store';
@@ -1652,20 +1650,10 @@ export function SketchToolbar() {
             compact={false}
             onClick={() => {
               setOpenMenu(null);
-              useFusionImportStore.getState().openWindow();
-            }}
-          >
-            <Upload size={15} />
-            <span>Fusion Import…</span>
-          </MenuItem>
-          <MenuItem
-            compact={false}
-            onClick={() => {
-              setOpenMenu(null);
               void useFusionLibraryStore.getState().openPage();
             }}
           >
-            <Database size={15} />
+            <Boxes size={15} />
             <span>My Fusion Library…</span>
           </MenuItem>
           <MenuItem

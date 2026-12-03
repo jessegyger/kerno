@@ -201,10 +201,14 @@ describe('solid.text kernel eval', () => {
     const { parse } = await import('opentype.js');
     const { tessellateTextSync } = await import('../../sketch/text');
 
+    const winFonts = process.env.WINDIR
+      ? [`${process.env.WINDIR}\\Fonts\\segoeui.ttf`, `${process.env.WINDIR}\\Fonts\\arial.ttf`]
+      : [];
     const fontCandidates = [
       '/usr/share/fonts/truetype/roboto/unhinted/RobotoCondensed-Regular.ttf',
       '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
       '/usr/share/fonts/truetype/freefont/FreeSans.ttf',
+      ...winFonts,
     ];
     const fontPath = fontCandidates.find((p) => fs.existsSync(p));
     if (!fontPath) throw new Error(`No system TTF font found in: ${fontCandidates.join(', ')}`);

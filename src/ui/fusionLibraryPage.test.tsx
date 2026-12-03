@@ -26,6 +26,7 @@ describe('FusionLibraryPage hook stability', () => {
     expect(src).toContain('deleteDesigns([target.key])');
     expect(src).toContain('New Design Timeline Walk');
     expect(src).toContain('Open in Fusion');
-    expect(src).toContain('Export Selected ({selectedKeys.length})');
+    const importTab = readFileSync(resolve(process.cwd(), 'src/ui/FusionImportFromFusionTab.tsx'), 'utf8');
+    expect(importTab).toContain('Import Selected (${selectedKeys.length})');
   });
 });

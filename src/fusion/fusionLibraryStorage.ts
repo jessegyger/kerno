@@ -26,9 +26,19 @@ export const LIBRARY_FILENAMES = [
   'model.smt',
   'meta.json',
   'manifest.json',
+  'dump.json',
   'thumb.png',
   'preview.gmesh',
 ] as const;
+
+const HEAVY_BINARY_FILES = new Set([
+  'model.step',
+  'model.f3d',
+  'model.stl',
+  'model.igs',
+  'model.sat',
+  'model.smt',
+]);
 
 const MIME_BY_FILE: Record<string, string> = {
   'model.step': 'application/step',
@@ -39,9 +49,133 @@ const MIME_BY_FILE: Record<string, string> = {
   'model.smt': 'application/octet-stream',
   'meta.json': 'application/json',
   'manifest.json': 'application/json',
+  'dump.json': 'application/json',
   'thumb.png': 'image/png',
   'preview.gmesh': 'application/octet-stream',
 };
+
+export interface LocalDiskLibraryConfig {
+  available: boolean;
+  libraryDir: string;
+  defaultDir: string;
+  isCustom: boolean;
+  exists: boolean;
+}
+
+let cachedLocalDiskAvailable: boolean | null = null;
+
+export async function getLocalDiskLibraryConfig(): Promise<LocalDiskLibraryConfig | null> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return null;
+  try {
+    const resp = await fetch('/__kerno_fusion_lib/config', { cache: 'no-store' });
+    if (!resp.ok) {
+      cachedLocalDiskAvailable = false;
+      return null;
+    }
+    const data = (await resp.json()) as Partial<LocalDiskLibraryConfig> & { ok?: boolean };
+    if (data && data.available && typeof data.libraryDir === 'string') {
+      cachedLocalDiskAvailable = true;
+      return {
+        available: true,
+        libraryDir: data.libraryDir,
+        defaultDir: data.defaultDir ?? data.libraryDir,
+        isCustom: Boolean(data.isCustom),
+        exists: Boolean(data.exists),
+      };
+    }
+    cachedLocalDiskAvailable = false;
+    return null;
+  } catch {
+    cachedLocalDiskAvailable = false;
+    return null;
+  }
+}
+
+export async function isLocalDiskLibraryAvailable(): Promise<boolean> {
+  if (cachedLocalDiskAvailable !== null) return cachedLocalDiskAvailable;
+  const cfg = await getLocalDiskLibraryConfig();
+  return Boolean(cfg?.available);
+}
+
+export async function setLocalDiskLibraryDir(libraryDir: string): Promise<LocalDiskLibraryConfig | null> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return null;
+  const resp = await fetch('/__kerno_fusion_lib/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ libraryDir }),
+  });
+  if (!resp.ok) return null;
+  const data = (await resp.json()) as LocalDiskLibraryConfig & { ok?: boolean };
+  cachedLocalDiskAvailable = Boolean(data?.available);
+  return data?.available ? data : null;
+}
+
+export async function pickLocalDiskLibraryDir(): Promise<(LocalDiskLibraryConfig & { cancelled: boolean }) | null> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return null;
+  const resp = await fetch('/__kerno_fusion_lib/pick-dir', { method: 'POST' });
+  if (!resp.ok) return null;
+  const data = (await resp.json()) as LocalDiskLibraryConfig & { ok?: boolean; cancelled?: boolean };
+  return data?.ok ? { ...data, cancelled: Boolean(data.cancelled) } : null;
+}
+
+export async function openLocalDiskLibraryDir(): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return false;
+  try {
+    const resp = await fetch('/__kerno_fusion_lib/open-dir', { method: 'POST' });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function readLocalDiskLibraryIndex(): Promise<LibraryIndex | null> {
+  if (!(await isLocalDiskLibraryAvailable())) return null;
+  try {
+    const resp = await fetch('/__kerno_fusion_lib/index', { cache: 'no-store' });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as { ok?: boolean; library?: Partial<LibraryIndex> };
+    if (data?.ok && data.library && data.library.designs) {
+      return recomputeLibraryIndex({ ...emptyLibraryIndex(), ...data.library });
+    }
+  } catch {
+    // Fall through
+  }
+  return null;
+}
+
+export async function readLocalDiskLibraryFile(key: string, filename: string): Promise<Uint8Array | null> {
+  if (!(await isLocalDiskLibraryAvailable())) return null;
+  try {
+    const url = `/__kerno_fusion_lib/file?key=${encodeURIComponent(key)}&file=${encodeURIComponent(filename)}`;
+    const resp = await fetch(url, { cache: 'no-store' });
+    if (!resp.ok || resp.status === 204) return null;
+    return new Uint8Array(await resp.arrayBuffer());
+  } catch {
+    return null;
+  }
+}
+
+export async function writeLocalDiskLibraryFile(
+  key: string,
+  filename: string,
+  bytes: Uint8Array,
+): Promise<boolean> {
+  if (!(await isLocalDiskLibraryAvailable())) return false;
+  if (filename !== 'thumb.png' && filename !== 'preview.gmesh') return false;
+  try {
+    const url = `/__kerno_fusion_lib/file?key=${encodeURIComponent(key)}&file=${encodeURIComponent(filename)}`;
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const resp = await fetch(url, {
+      method: 'PUT',
+      headers: { 'Content-Type': MIME_BY_FILE[filename] ?? 'application/octet-stream' },
+      body: copy,
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
 
 export function emptyLibraryIndex(): LibraryIndex {
   return {
@@ -68,7 +202,9 @@ export function recomputeLibraryIndex(index: LibraryIndex): LibraryIndex {
     const files = entry.files ?? {};
     const stepBytes = files['model.step']?.size ?? entry.stepBytes ?? 0;
     const metaBytes =
-      (files['meta.json']?.size ?? 0) + (files['manifest.json']?.size ?? 0);
+      (files['meta.json']?.size ?? 0) +
+      (files['manifest.json']?.size ?? 0) +
+      (files['dump.json']?.size ?? 0);
     const sumFiles = Object.values(files).reduce((acc, f) => acc + (f?.size ?? 0), 0);
     const entryTotal = sumFiles > 0 ? sumFiles : entry.totalBytes ?? 0;
     entry.stepBytes = stepBytes;
@@ -76,6 +212,7 @@ export function recomputeLibraryIndex(index: LibraryIndex): LibraryIndex {
     entry.totalBytes = entryTotal;
     entry.hasStep = Boolean(files['model.step']);
     entry.hasManifest = Boolean(files['manifest.json']);
+    entry.hasDump = Boolean(files['dump.json']);
     entry.hasThumb = Boolean(files['thumb.png']);
     entry.hasPreviewMesh = Boolean(files['preview.gmesh']);
     entry.needsUpdate = Boolean(
@@ -388,6 +525,10 @@ async function scanDirectoryHandleDesigns(
 }
 
 export async function readOpfsLibraryIndex(): Promise<LibraryIndex | null> {
+  // Prefer direct disk access via Kerno's local server (zero OPFS duplication).
+  const diskIndex = await readLocalDiskLibraryIndex();
+  if (diskIndex) return diskIndex;
+
   const dir = (await libraryRootDir(false)) as ExtendedDirectoryHandle | null;
   if (!dir) return null;
   try {
@@ -408,6 +549,8 @@ export async function readOpfsLibraryIndex(): Promise<LibraryIndex | null> {
 }
 
 export async function writeOpfsLibraryIndex(index: LibraryIndex): Promise<void> {
+  // When reading directly from disk via local Vite server, the bridge owns library.json on disk.
+  if (await isLocalDiskLibraryAvailable()) return;
   const dir = await libraryRootDir(true);
   if (!dir) return;
   try {
@@ -424,6 +567,10 @@ export async function readOpfsLibraryFile(
   key: string,
   filename: string,
 ): Promise<Uint8Array | null> {
+  // Stream directly from the user's real library folder on disk when running locally.
+  const diskBytes = await readLocalDiskLibraryFile(key, filename);
+  if (diskBytes) return diskBytes;
+
   const dir = await libraryDesignDir(key, false);
   if (!dir) return null;
   try {
@@ -440,6 +587,16 @@ export async function writeOpfsLibraryFile(
   filename: string,
   bytes: Uint8Array,
 ): Promise<void> {
+  // On local Kerno server, write small generated previews/thumbs directly to disk and NEVER duplicate to OPFS.
+  if (await isLocalDiskLibraryAvailable()) {
+    await writeLocalDiskLibraryFile(key, filename, bytes);
+    return;
+  }
+  // Never duplicate heavy binary exports (STEP/F3D/STL/IGES/SAT/SMT) into Chrome's hidden OPFS.
+  // Only write them when a real user-linked disk directory handle is active.
+  if (HEAVY_BINARY_FILES.has(filename) && !activeLinkedDirHandle) {
+    return;
+  }
   const dir = await libraryDesignDir(key, true);
   if (!dir) return;
   const handle = await dir.getFileHandle(filename, { create: true });
@@ -476,7 +633,7 @@ export async function clearOpfsLibraryCache(): Promise<void> {
 }
 
 export function sanitizeFolderKey(raw: string): string {
-  return raw.replace(/[^A-Za-z0-9._-]+/g, '_');
+  return raw.replace(/[<>:"/\\|?*\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 /**

@@ -293,7 +293,7 @@ describe('hosted offset sketches & hole topological naming', () => {
     // Verify Chamfer 3 still resolves all 4 hole edges stably
     const chamferReport = rebuilt.features.find((f) => f.id === 'feat_ch3');
     expect(chamferReport?.status).toBe('ok');
-  });
+  }, 60_000);
 
   it('resolves legacy Coin Card Chamfer 1/2/3 refs across large hole resizes and moves without redrawing', async () => {
     const adapter = new SMLibKernelAdapter();

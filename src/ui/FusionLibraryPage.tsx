@@ -12,6 +12,7 @@ import {
   ArrowDownUp,
   ArrowLeft,
   Box,
+  Boxes,
   Camera,
   Check,
   ChevronDown,
@@ -19,14 +20,12 @@ import {
   Cloud,
   Copy,
   Crosshair,
-  Database,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
   FolderOpen,
   GitBranch,
-  HardDrive,
   Layers,
   LayoutGrid,
   List,
@@ -41,20 +40,22 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Settings,
   Square,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
+import { FusionImportFromFusionTab } from './FusionImportFromFusionTab';
+import { FusionLibrarySettingsTab } from './FusionLibrarySettingsTab';
+import { FusionSketchesCard } from './FusionSketchesCard';
 import { CLOUD_SYNC_BUILD_ENABLED, formatBytes } from '../cloud/plans';
 import { useCloudStore } from '../cloud/cloudStore';
 import { designById } from '../core/io/designLibrary';
 import { useDesignStore } from '../session/designStore';
 import {
-  LIBRARY_FORMAT_META,
   type LibraryDesignEntry,
   type LibraryDesignMeta,
-  type LibraryExportFormat,
 } from '../fusion/bridge';
 import {
   buildMergedFusionDesigns,
@@ -90,11 +91,9 @@ registerPaletteAction({
   label: 'My Fusion Library…',
   section: 'File',
   keywords: ['fusion', 'library', 'step', 'archive', 'export', 'batch', 'scan'],
-  icon: <Database size={14} />,
+  icon: <Boxes size={14} />,
   run: () => void useFusionLibraryStore.getState().openPage(),
 });
-
-const ALL_FORMATS: LibraryExportFormat[] = ['step', 'f3d', 'stl', 'iges', 'sat', 'smt'];
 
 type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 
@@ -230,7 +229,6 @@ export function FusionLibraryPage() {
   const bridgeUrl = useFusionLibraryStore((s) => s.bridgeUrl);
   const token = useFusionLibraryStore((s) => s.token);
   const connected = useFusionLibraryStore((s) => s.connected);
-  const connecting = useFusionLibraryStore((s) => s.connecting);
   const bridgeBuild = useFusionLibraryStore((s) => s.bridgeBuild);
   const statusMessage = useFusionLibraryStore((s) => s.statusMessage);
   const errorMessage = useFusionLibraryStore((s) => s.errorMessage);
@@ -252,7 +250,6 @@ export function FusionLibraryPage() {
   const thumbs = useFusionLibraryStore((s) => s.thumbs);
   const formats = useFusionLibraryStore((s) => s.formats);
   const walkTimeline = useFusionLibraryStore((s) => s.walkTimeline);
-  const overwrite = useFusionLibraryStore((s) => s.overwrite);
   const job = useFusionLibraryStore((s) => s.job);
   const thumbBatchProgress = useFusionLibraryStore((s) => s.thumbBatchProgress);
 
@@ -262,9 +259,6 @@ export function FusionLibraryPage() {
   const setFilter = useFusionLibraryStore((s) => s.setFilter);
   const setSort = useFusionLibraryStore((s) => s.setSort);
   const setProjectFilter = useFusionLibraryStore((s) => s.setProjectFilter);
-  const toggleFormat = useFusionLibraryStore((s) => s.toggleFormat);
-  const setWalkTimeline = useFusionLibraryStore((s) => s.setWalkTimeline);
-  const setOverwrite = useFusionLibraryStore((s) => s.setOverwrite);
   const toggleSelectKey = useFusionLibraryStore((s) => s.toggleSelectKey);
   const selectKeys = useFusionLibraryStore((s) => s.selectKeys);
   const clearSelection = useFusionLibraryStore((s) => s.clearSelection);
@@ -281,7 +275,6 @@ export function FusionLibraryPage() {
   const savePreviewMesh = useFusionLibraryStore((s) => s.savePreviewMesh);
   const setThumbBatchProgress = useFusionLibraryStore((s) => s.setThumbBatchProgress);
   const downloadFile = useFusionLibraryStore((s) => s.downloadFile);
-  const downloadAllDesignFiles = useFusionLibraryStore((s) => s.downloadAllDesignFiles);
   const downloadBodyFile = useFusionLibraryStore((s) => s.downloadBodyFile);
   const openInFusionImport = useFusionLibraryStore((s) => s.openInFusionImport);
   const openInFusionApp = useFusionLibraryStore((s) => s.openInFusionApp);
@@ -299,7 +292,6 @@ export function FusionLibraryPage() {
   const clearBrowserLibraryCache = useFusionLibraryStore((s) => s.clearBrowserLibraryCache);
   const changeBridgeLibraryDir = useFusionLibraryStore((s) => s.changeBridgeLibraryDir);
   const openLibraryFolder = useFusionLibraryStore((s) => s.openLibraryFolder);
-  const exportAllDesignsToFolder = useFusionLibraryStore((s) => s.exportAllDesignsToFolder);
   const clearMessages = useFusionLibraryStore((s) => s.clearMessages);
   const cloudPanelOpen = useFusionLibraryStore((s) => s.cloudPanelOpen);
   const cloudLoading = useFusionLibraryStore((s) => s.cloudLoading);
@@ -340,6 +332,9 @@ export function FusionLibraryPage() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const browserScrollRef = useRef<HTMLDivElement | null>(null);
+  const leftPaneRef = useRef<HTMLElement | null>(null);
+  const rightPaneRef = useRef<HTMLElement | null>(null);
+  const [renderLimit, setRenderLimit] = useState(60);
   const thumbCancelRef = useRef(false);
   const bodyRowRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const selectionAnchorKeyRef = useRef<string | null>(null);
@@ -407,16 +402,10 @@ export function FusionLibraryPage() {
     }
     return 'default';
   });
+  const [activeTab, setActiveTab] = useState<'library' | 'import' | 'settings'>('library');
   const [showStorageCard, setShowStorageCard] = useState(() => {
     try {
       return window.localStorage.getItem('gcad.fusionLib.showStorage') === '1';
-    } catch {
-      return false;
-    }
-  });
-  const [showStructureCard, setShowStructureCard] = useState(() => {
-    try {
-      return window.localStorage.getItem('gcad.fusionLib.showStructure') === '1';
     } catch {
       return false;
     }
@@ -588,8 +577,30 @@ export function FusionLibraryPage() {
     [mergedDesigns, cloudDesigns, search, filter, projectFilter, sortBy, sortDir],
   );
 
+  const isDesignExported = (d: LibraryDesignEntry): boolean =>
+    Boolean(d.hasStep || d.hasDump || d.hasManifest || d.hasPreviewMesh || cloudDesigns[d.key]);
+
+  const visibleExportedDesigns = useMemo(
+    () => visibleDesigns.filter((d) => isDesignExported(d)),
+    [visibleDesigns, cloudDesigns],
+  );
+
+  const matchingUnexportedDesigns = useMemo(() => {
+    if (!search.trim()) return [];
+    return visibleDesigns.filter((d) => !isDesignExported(d)).slice(0, 25);
+  }, [visibleDesigns, cloudDesigns, search]);
+
+  const displayedDesigns = useMemo(
+    () => visibleExportedDesigns.slice(0, renderLimit),
+    [visibleExportedDesigns, renderLimit],
+  );
+
+  useEffect(() => {
+    setRenderLimit(60);
+  }, [search, filter, projectFilter, browserView]);
+
   const allKeys = useMemo(() => Object.keys(mergedDesigns), [mergedDesigns]);
-  const visibleKeys = useMemo(() => visibleDesigns.map((d) => d.key), [visibleDesigns]);
+  const visibleKeys = useMemo(() => visibleExportedDesigns.map((d) => d.key), [visibleExportedDesigns]);
   const selectedKeySet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
   const cloudSyncedCount = useMemo(() => Object.keys(cloudDesigns).length, [cloudDesigns]);
   const unsyncedExportedKeys = useMemo(
@@ -818,21 +829,23 @@ export function FusionLibraryPage() {
     e.preventDefault();
     setLeftExpanded(false);
     const startX = e.clientX;
-    const startW = leftWidth;
+    const startW = leftPaneRef.current?.getBoundingClientRect().width || leftWidth;
     const maxW = Math.max(520, Math.round((maximized ? window.innerWidth : winRect.w) * 0.72));
+    let latest = startW;
     const onMove = (ev: PointerEvent) => {
-      const next = Math.max(280, Math.min(maxW, Math.round(startW + (ev.clientX - startX))));
-      setLeftWidth(next);
-      try {
-        window.localStorage.setItem('gcad.fusionLib.leftWidth', String(next));
-      } catch {
-        // ignore
-      }
+      latest = Math.max(280, Math.min(maxW, Math.round(startW + (ev.clientX - startX))));
+      if (leftPaneRef.current) leftPaneRef.current.style.width = `${latest}px`;
     };
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      setLeftWidth(latest);
+      try {
+        window.localStorage.setItem('gcad.fusionLib.leftWidth', String(latest));
+      } catch {
+        // ignore
+      }
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -842,20 +855,22 @@ export function FusionLibraryPage() {
   const startResizeRight = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     const startX = e.clientX;
-    const startW = rightWidth;
+    const startW = rightPaneRef.current?.getBoundingClientRect().width || rightWidth;
+    let latest = startW;
     const onMove = (ev: PointerEvent) => {
-      const next = Math.max(300, Math.min(680, Math.round(startW - (ev.clientX - startX))));
-      setRightWidth(next);
-      try {
-        window.localStorage.setItem('gcad.fusionLib.rightWidth', String(next));
-      } catch {
-        // ignore
-      }
+      latest = Math.max(300, Math.min(680, Math.round(startW - (ev.clientX - startX))));
+      if (rightPaneRef.current) rightPaneRef.current.style.width = `${latest}px`;
     };
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      setRightWidth(latest);
+      try {
+        window.localStorage.setItem('gcad.fusionLib.rightWidth', String(latest));
+      } catch {
+        // ignore
+      }
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -986,10 +1001,6 @@ export function FusionLibraryPage() {
     }
   };
 
-  const missingStepKeys = visibleDesigns.filter((d) => !d.hasStep).map((d) => d.key);
-  const allVisibleSelected =
-    visibleKeys.length > 0 && visibleKeys.every((k) => selectedKeySet.has(k));
-
   const handleItemSelectionClick = (
     entryKey: string,
     opts: { shiftKey: boolean; ctrlOrMeta: boolean; fromCheckbox?: boolean },
@@ -1033,20 +1044,10 @@ export function FusionLibraryPage() {
       setMobileTab('preview');
     }
   };
-  const outdatedKeys = Object.values(library.designs)
-    .filter((d) => d.needsUpdate)
-    .map((d) => d.key);
-  const errorKeys = Object.values(library.designs)
-    .filter((d) => Boolean(d.lastError))
-    .map((d) => d.key);
   const fileEntries = activeEntry
     ? Object.values(activeEntry.files ?? {}).filter((f) => f.filename !== 'preview.gmesh')
     : [];
   const f3dFileSize = activeEntry?.files?.['model.f3d']?.size ?? 0;
-  const previewCacheBytes = activeEntry?.files?.['preview.gmesh']?.size ?? 0;
-  const metaSizeBytes =
-    (activeEntry?.files?.['meta.json']?.size ?? 0) +
-    (activeEntry?.files?.['manifest.json']?.size ?? 0);
 
   const compactMode = device !== 'desktop' || viewportSize.w < 1000;
   const isTwoPaneSplit = compactMode && device === 'tablet' && viewportSize.w >= 900;
@@ -1054,7 +1055,6 @@ export function FusionLibraryPage() {
   const showBrowsePane = !singlePane || mobileTab === 'browse';
   const showPreviewPane = !compactMode || (isTwoPaneSplit ? mobileTab !== 'details' : mobileTab === 'preview');
   const showDetailsPane = !compactMode || mobileTab === 'details';
-  const narrowDesktopHeader = !compactMode && (maximized ? viewportSize.w : winRect.w) < 1460;
 
   const effectiveLeftWidth = compactMode
     ? isTwoPaneSplit
@@ -1159,7 +1159,7 @@ export function FusionLibraryPage() {
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0, flex: 1 }}>
-                <Database size={18} style={{ color: cssVar('accent'), flex: 'none' }} />
+                <Boxes size={18} style={{ color: cssVar('accent'), flex: 'none' }} />
                 <div style={{ minWidth: 0 }}>
                   <div
                     style={{
@@ -1445,9 +1445,9 @@ export function FusionLibraryPage() {
               setMaximized((v) => !v);
             }}
             style={{
-              display: 'flex',
+              display: 'grid',
+              gridTemplateColumns: '1fr auto 1fr',
               alignItems: 'center',
-              justifyContent: 'space-between',
               gap: 8,
               padding: '7px 12px',
               background: cssVar('chrome'),
@@ -1457,333 +1457,152 @@ export function FusionLibraryPage() {
             }}
           >
             <div
-              style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 'none' }}
+              style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 'none' }}
               title={library.libraryDir ? `Local folder: ${library.libraryDir}` : undefined}
             >
-              <Database size={17} style={{ color: cssVar('accent'), flex: 'none' }} />
+              <Boxes size={18} style={{ color: cssVar('accent'), flex: 'none' }} />
               <div style={{ fontSize: 14.5, fontWeight: 700, whiteSpace: 'nowrap' }}>
                 My Fusion Library
               </div>
-            </div>
-
-            {/* Compact Whole Library Stats */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 9,
-                fontSize: 11,
-                background: cssVar('section-bg'),
-                border: `1px solid ${cssVar('border')}`,
-                borderRadius: 7,
-                padding: '3px 9px',
-                flex: 'none',
-                whiteSpace: 'nowrap',
-              }}
-              title="Combined size of every saved STEP, CAD format, metadata, timeline manifest, and PNG screenshot on disk"
-            >
-              <span>
-                <strong style={{ color: cssVar('text') }}>{library.designCount}</strong>{' '}
-                <span style={{ color: cssVar('text-muted') }}>designs</span>
-              </span>
-              <span>
-                <strong style={{ color: cssVar('text') }}>{library.stepCount}</strong>{' '}
-                <span style={{ color: cssVar('text-muted') }}>STEPs</span>
-              </span>
-              <span>
-                <strong style={{ color: cssVar('text') }}>{library.manifestCount}</strong>{' '}
-                <span style={{ color: cssVar('text-muted') }}>timelines</span>
-              </span>
-              <span
+              <div
                 style={{
-                  display: 'inline-flex',
+                  display: 'flex',
                   alignItems: 'center',
-                  gap: 4,
-                  color: cssVar('accent'),
-                  fontWeight: 600,
+                  gap: 8,
+                  fontSize: 11,
+                  background: cssVar('section-bg'),
+                  border: `1px solid ${cssVar('border')}`,
+                  borderRadius: 99,
+                  padding: '2px 10px',
+                  whiteSpace: 'nowrap',
                 }}
               >
-                <HardDrive size={12} />
-                {formatBytes(library.totalBytes || 0)}
-              </span>
-              {oldestCreatedDesign && (
-                <button
-                  type="button"
-                  onClick={() => void selectDesign(oldestCreatedDesign.entry.key)}
-                  title={`First design: "${oldestCreatedDesign.entry.name}" — created ${formatShortDate(oldestCreatedDesign.entry.created)} (${formatYearsSince(oldestCreatedDesign.ms)} ago). Click to view.`}
-                  style={{
-                    border: 'none',
-                    background: 'transparent',
-                    padding: 0,
-                    cursor: 'pointer',
-                    color: cssVar('text-muted'),
-                    fontSize: 'inherit',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 3,
-                  }}
-                >
-                  <span>First:</span>
-                  <strong style={{ color: cssVar('text') }}>
-                    {formatShortDate(oldestCreatedDesign.entry.created)}
-                  </strong>
-                  <span>({formatYearsSince(oldestCreatedDesign.ms)})</span>
-                </button>
-              )}
-            </div>
-
-            {/* Top Toolbar + Always-Pinned Upper-Right Window Controls */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, justifyContent: 'flex-end', minWidth: 0 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap', justifyContent: 'flex-end' }}>
-                <button
-                  type="button"
-                  style={{ ...chipStyle(connected), padding: '4px 8px', fontSize: 11.5 }}
-                  onClick={() => setShowConnPanel((v) => !v)}
-                  title="Configure or reconnect Fusion 360 Bridge"
-                >
-                  <Plug size={12} />
-                  {connecting ? 'Connecting…' : connected ? 'Bridge Connected' : 'Bridge Offline'}
-                </button>
-
-                {cloudAvailable && (
+                <span>
+                  <strong style={{ color: cssVar('text') }}>{library.designCount}</strong>{' '}
+                  <span style={{ color: cssVar('text-muted') }}>designs</span>
+                </span>
+                {library.totalBytes > 0 && (
+                  <span style={{ color: cssVar('accent'), fontWeight: 600 }}>
+                    {formatBytes(library.totalBytes)}
+                  </span>
+                )}
+                {oldestCreatedDesign && (
                   <button
                     type="button"
-                    style={{
-                      ...chipStyle(Boolean(cloudPanelOpen || cloudSyncJob?.active || isProCloud)),
-                      padding: '4px 8px',
-                      fontSize: 11.5,
-                      ...(cloudSyncJob?.active
-                        ? {
-                            border: `1px solid ${cssVar('accent-border-strong')}`,
-                            background: cssVar('accent-soft'),
-                            color: cssVar('accent'),
-                          }
-                        : {}),
+                    onClick={() => {
+                      setActiveTab('library');
+                      void selectDesign(oldestCreatedDesign.entry.key);
                     }}
-                    onClick={() => setCloudPanelOpen(!cloudPanelOpen)}
-                    title={
-                      cloudSyncJob?.active
-                        ? 'Cloud sync in progress — click to view or hide progress'
-                        : isProCloud
-                          ? 'Opt-in Fusion Library Cloud Sync (click to open Cloud Vault & progress)'
-                          : 'Opt-in Fusion Library Cloud Sync (Pro plan)'
-                    }
+                    title={`First design: "${oldestCreatedDesign.entry.name}" — created ${formatShortDate(oldestCreatedDesign.entry.created)} (${formatYearsSince(oldestCreatedDesign.ms)} ago). Click to view.`}
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      padding: 0,
+                      cursor: 'pointer',
+                      color: cssVar('text-muted'),
+                      fontSize: 'inherit',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 3,
+                    }}
                   >
-                    <Cloud size={12} />
-                    {cloudSyncJob?.active
-                      ? `${cloudSyncJob.mode === 'download' ? 'Pulling' : 'Syncing'} ${cloudSyncJob.done}/${cloudSyncJob.total} (${Math.round(
-                          (cloudSyncJob.done / Math.max(1, cloudSyncJob.total)) * 100,
-                        )}%)`
-                      : isProCloud
-                        ? `Cloud: ${cloudSyncedCount} · ${formatBytes(cloudUsage?.totalBytes ?? 0)}${autoCloudSync ? ' · Auto' : ''}`
-                        : 'Cloud (Pro)'}
+                    <span>· First:</span>
+                    <strong style={{ color: cssVar('text') }}>
+                      {formatShortDate(oldestCreatedDesign.entry.created)}
+                    </strong>
                   </button>
                 )}
+              </div>
+            </div>
 
-                <button
-                  type="button"
-                  style={{ ...btnStyle(true), padding: '4px 9px', fontSize: 11.5 }}
-                  disabled={isJobRunning}
-                  onClick={() => void scanAllDesigns()}
-                  title="Scan all projects and folders in Fusion 360 (hub list only)"
-                >
-                  <RefreshCw size={13} />
-                  Scan Fusion
-                </button>
-
-                {!narrowDesktopHeader && (
-                  <>
-                    <button
-                      type="button"
-                      style={{
-                        ...btnStyle(false),
-                        padding: '4px 9px',
-                        fontSize: 11.5,
-                        ...(linkedFolderActive ? { borderColor: cssVar('success') } : {}),
-                      }}
-                      onClick={handlePickLocalFolder}
-                      title={
-                        canLinkFolder
-                          ? linkedFolderActive && linkedFolderName
-                            ? `Linked directly on disk to "${linkedFolderName}" (zero upload, zero copy). Click to pick a different folder.`
-                            : 'Use a folder directly on disk (zero upload, zero copy) — pick the same folder on mycad.space and local Kerno to share one library'
-                          : `Load Fusion library folder from disk (${localLibraryFolderPath})`
-                      }
-                    >
-                      <FolderOpen size={13} />
-                      {canLinkFolder
-                        ? linkedFolderActive && linkedFolderName
-                          ? `Folder: ${linkedFolderName}`
-                          : 'Use Folder…'
-                        : 'Load Folder…'}
-                    </button>
-
-                    <button
-                      type="button"
-                      style={{ ...btnStyle(false), padding: '4px 9px', fontSize: 11.5 }}
-                      disabled={allKeys.length === 0}
-                      onClick={() => void exportAllDesignsToFolder()}
-                      title="Save a copy of all designs (library.json + STEP/thumbnails/meshes) to a local folder or .zip"
-                    >
-                      <Download size={13} />
-                      Export All…
-                    </button>
-
-                    <button
-                      type="button"
-                      style={{ ...btnStyle(false), padding: '4px 9px', fontSize: 11.5 }}
-                      onClick={() => void openLibraryFolder()}
-                      title={
-                        connected
-                          ? `Open local library folder in Explorer / Finder (${localLibraryFolderPath})`
-                          : `Copy & show local library folder path (${localLibraryFolderPath}) — connect Fusion Bridge to open it automatically`
-                      }
-                    >
-                      <ExternalLink size={13} />
-                      Open Folder
-                    </button>
-
-                    <button
-                      type="button"
-                      style={{ ...btnStyle(false), padding: '4px 9px', fontSize: 11.5 }}
-                      disabled={
-                        Boolean(thumbBatchProgress) ||
-                        Object.values(library.designs).every(
-                          (d) => (!d.hasStep && !d.hasPreviewMesh) || d.hasThumb || Boolean(thumbs[d.key]),
-                        )
-                      }
-                      onClick={() => void handleBatchThumbnails()}
-                      title="Render PNG thumbnails from saved STEP files for designs missing screenshots"
-                    >
-                      <Camera size={13} />
-                      {thumbBatchProgress
-                        ? `Rendering ${thumbBatchProgress.done}/${thumbBatchProgress.total}`
-                        : 'Render Thumbs'}
-                    </button>
-                  </>
-                )}
-
-                {narrowDesktopHeader && (
-                  <div style={{ position: 'relative' }} onPointerDown={(e) => e.stopPropagation()}>
-                    <button
-                      type="button"
-                      aria-label="More library tools"
-                      aria-expanded={mobileActionsOpen}
-                      onClick={() => setMobileActionsOpen((v) => !v)}
-                      style={{ ...winIconBtnStyle, width: 28, height: 28 }}
-                      title="Use Folder / Export / Open Folder / Render Thumbnails"
-                    >
-                      <MoreHorizontal size={15} />
-                    </button>
-                    {mobileActionsOpen && (
-                      <div
-                        role="menu"
+            {/* Clean 3-Tab Navigation */}
+            <div
+              role="tablist"
+              aria-label="Fusion Library sections"
+              onPointerDown={(e) => e.stopPropagation()}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: 3,
+                borderRadius: 9,
+                background: cssVar('section-bg'),
+                border: `1px solid ${cssVar('border')}`,
+              }}
+            >
+              {(
+                [
+                  { id: 'library', label: 'Library' },
+                  { id: 'import', label: 'Import from Fusion' },
+                  { id: 'settings', label: 'Settings' },
+                ] as const
+              ).map((tab) => {
+                const isActive = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => setActiveTab(tab.id)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      height: 28,
+                      padding: '0 12px',
+                      borderRadius: 6,
+                      border: `1px solid ${isActive ? cssVar('accent-border-strong') : 'transparent'}`,
+                      background: isActive ? cssVar('accent-soft') : 'transparent',
+                      color: isActive ? cssVar('accent') : cssVar('text-muted'),
+                      fontSize: 12,
+                      fontWeight: isActive ? 600 : 500,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {tab.id === 'settings' && <Settings size={13} />}
+                    {tab.id === 'import' && (
+                      <span
                         style={{
-                          position: 'absolute',
-                          top: 'calc(100% + 6px)',
-                          right: 0,
-                          zIndex: 80,
-                          width: 230,
-                          background: cssVar('surface-solid'),
-                          border: `1px solid ${cssVar('border-strong')}`,
-                          borderRadius: 8,
-                          boxShadow: cssVar('shadow'),
-                          padding: 6,
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 4,
+                          width: 7,
+                          height: 7,
+                          borderRadius: '50%',
+                          background: isJobRunning
+                            ? cssVar('accent')
+                            : connected
+                              ? cssVar('success')
+                              : cssVar('text-disabled'),
                         }}
-                      >
-                        <button
-                          type="button"
-                          style={{ ...btnStyle(false), width: '100%', justifyContent: 'flex-start' }}
-                          onClick={() => {
-                            setMobileActionsOpen(false);
-                            handlePickLocalFolder();
-                          }}
-                          title="Use a local folder directly on disk with zero copying or uploading"
-                        >
-                          <FolderOpen size={13} />
-                          {canLinkFolder
-                            ? linkedFolderActive && linkedFolderName
-                              ? `Folder: ${linkedFolderName}`
-                              : 'Use Local Folder…'
-                            : 'Load Local Folder…'}
-                        </button>
-                        <button
-                          type="button"
-                          style={{ ...btnStyle(false), width: '100%', justifyContent: 'flex-start' }}
-                          disabled={allKeys.length === 0}
-                          onClick={() => {
-                            setMobileActionsOpen(false);
-                            void exportAllDesignsToFolder();
-                          }}
-                          title="Save all designs to a local folder or .zip"
-                        >
-                          <Download size={13} />
-                          Export All to Folder…
-                        </button>
-                        <button
-                          type="button"
-                          style={{ ...btnStyle(false), width: '100%', justifyContent: 'flex-start' }}
-                          onClick={() => {
-                            setMobileActionsOpen(false);
-                            void openLibraryFolder();
-                          }}
-                          title={library.libraryDir ? `Open ${library.libraryDir}` : 'Open or show local Fusion library folder path'}
-                        >
-                          <ExternalLink size={13} />
-                          Open Library Folder
-                        </button>
-                        <button
-                          type="button"
-                          style={{ ...btnStyle(false), width: '100%', justifyContent: 'flex-start' }}
-                          disabled={
-                            Boolean(thumbBatchProgress) ||
-                            Object.values(library.designs).every(
-                              (d) => (!d.hasStep && !d.hasPreviewMesh) || d.hasThumb || Boolean(thumbs[d.key]),
-                            )
-                          }
-                          onClick={() => {
-                            setMobileActionsOpen(false);
-                            void handleBatchThumbnails();
-                          }}
-                          title="Render PNG thumbnails from saved STEP files for designs missing screenshots"
-                        >
-                          <Camera size={13} />
-                          {thumbBatchProgress
-                            ? `Rendering ${thumbBatchProgress.done}/${thumbBatchProgress.total}`
-                            : 'Render Missing Thumbnails'}
-                        </button>
-                      </div>
+                      />
                     )}
-                  </div>
-                )}
-              </div>
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
 
-              <div style={{ width: 1, height: 20, background: cssVar('border'), margin: '0 2px', flex: 'none' }} />
+            {/* Minimal Right Window Controls */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5, justifySelf: 'end' }}>
+              <button
+                type="button"
+                aria-label={maximized ? 'Restore window size' : 'Maximize window'}
+                title={maximized ? 'Restore window size' : 'Maximize to full screen'}
+                onClick={() => setMaximized((v) => !v)}
+                style={{ ...winIconBtnStyle, width: 28, height: 28 }}
+              >
+                {maximized ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+              </button>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flex: 'none' }}>
-                <button
-                  type="button"
-                  aria-label={maximized ? 'Restore window size' : 'Maximize window'}
-                  title={maximized ? 'Restore window size' : 'Maximize to full screen'}
-                  onClick={() => setMaximized((v) => !v)}
-                  style={{ ...winIconBtnStyle, width: 28, height: 28 }}
-                >
-                  {maximized ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-                </button>
-
-                <button
-                  type="button"
-                  aria-label="Close My Fusion Library"
-                  title="Close"
-                  onClick={closePage}
-                  style={{ ...winIconBtnStyle, width: 28, height: 28 }}
-                >
-                  <X size={15} />
-                </button>
-              </div>
+              <button
+                type="button"
+                aria-label="Close My Fusion Library"
+                title="Close"
+                onClick={closePage}
+                style={{ ...winIconBtnStyle, width: 28, height: 28 }}
+              >
+                <X size={15} />
+              </button>
             </div>
           </header>
         )}
@@ -2197,17 +2016,43 @@ export function FusionLibraryPage() {
           </div>
         )}
 
-        {/* Main Resizable 3-Pane Body */}
+        {/* Tab 2: Import from Fusion 360 */}
+        {activeTab === 'import' && (
+          <FusionImportFromFusionTab
+            onOpenSettings={() => setActiveTab('settings')}
+            onOpenInLibrary={(key) => {
+              void selectDesign(key);
+              setActiveTab('library');
+            }}
+          />
+        )}
+
+        {/* Tab 3: Library & Bridge Settings */}
+        {activeTab === 'settings' && (
+          <FusionLibrarySettingsTab
+            onPickLocalFolder={handlePickLocalFolder}
+            onBatchThumbnails={() => void handleBatchThumbnails()}
+            thumbBatchProgress={thumbBatchProgress}
+            cloudAvailable={cloudAvailable}
+            onOpenCloudPanel={() => {
+              setActiveTab('library');
+              setCloudPanelOpen(true);
+            }}
+          />
+        )}
+
+        {/* Tab 1: Main Resizable 3-Pane Library Body */}
         <div
           style={{
             flex: 1,
             minHeight: 0,
-            display: 'flex',
+            display: activeTab === 'library' ? 'flex' : 'none',
             flexDirection: 'row',
           }}
         >
           {/* LEFT PANE: Expandable Search / Filter / Sort / List & Thumbnail Grid */}
           <section
+            ref={leftPaneRef}
             style={{
               width: effectiveLeftWidth,
               flex: singlePane ? 1 : 'none',
@@ -2234,24 +2079,24 @@ export function FusionLibraryPage() {
                     minWidth: 0,
                     display: 'flex',
                     alignItems: 'center',
-                    gap: 6,
-                    padding: compactMode ? '7px 10px' : '4px 8px',
-                    borderRadius: 6,
-                    border: `1px solid ${cssVar('border')}`,
+                    gap: 8,
+                    padding: compactMode ? '8px 11px' : '7px 11px',
+                    borderRadius: 8,
+                    border: `1px solid ${cssVar('border-strong')}`,
                     background: cssVar('input-bg'),
                   }}
                 >
-                  <Search size={13} style={{ color: cssVar('text-muted'), flex: 'none' }} />
+                  <Search size={15} style={{ color: cssVar('text-muted'), flex: 'none' }} />
                   <input
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Search design name, project, folder…"
+                    placeholder="Search designs, projects, folders…"
                     style={{
                       border: 'none',
                       outline: 'none',
                       background: 'transparent',
                       color: cssVar('text'),
-                      fontSize: compactMode ? 13 : 12,
+                      fontSize: 13,
                       width: '100%',
                       minWidth: 0,
                     }}
@@ -2437,307 +2282,46 @@ export function FusionLibraryPage() {
                 </button>
               </div>
 
-              {/* Batch Export Controls (hidden on compact mobile/tablet unless Bridge is connected) */}
-              {(!compactMode || connected) && (
-              <div style={{ display: 'flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  style={{ ...btnStyle(true), padding: '3px 7px', fontSize: 11, gap: 4 }}
-                  disabled={isJobRunning || selectedKeys.length === 0}
-                  onClick={() => void exportKeys(selectedKeys)}
-                  title="Export checked designs (skips existing files unless Re-export is checked in Options)"
-                >
-                  <Play size={11} />
-                  Export Selected ({selectedKeys.length})
-                </button>
-
-                <button
-                  type="button"
-                  style={{ ...btnStyle(false), padding: '3px 7px', fontSize: 11 }}
-                  disabled={isJobRunning || visibleDesigns.length === 0}
-                  onClick={() => void exportKeys(visibleKeys)}
-                  title="Export every design currently listed"
-                >
-                  Listed ({visibleDesigns.length})
-                </button>
-
-                <div
-                  style={{ position: 'relative' }}
-                  onPointerDown={(e) => e.stopPropagation()}
-                >
-                  <button
-                    type="button"
-                    style={{
-                      ...btnStyle(
-                        walkTimeline ||
-                          overwrite ||
-                          formats.length !== 2 ||
-                          formats.some((f) => f !== 'step' && f !== 'f3d'),
-                      ),
-                      padding: '3px 7px',
-                      fontSize: 11,
-                      gap: 4,
-                    }}
-                    onClick={() => setOpenExportOpts((v) => !v)}
-                    title="Choose export formats (STEP, F3D, STL, IGES, SAT, SMT), timeline walk, and overwrite"
-                  >
-                    Options
-                    <ChevronDown size={11} />
-                  </button>
-                  {openExportOpts && (
-                    <div
-                      style={{
-                        position: 'absolute',
-                        left: 0,
-                        top: 'calc(100% + 4px)',
-                        zIndex: 50,
-                        width: 255,
-                        background: cssVar('surface-solid'),
-                        border: `1px solid ${cssVar('border-strong')}`,
-                        borderRadius: 8,
-                        boxShadow: cssVar('shadow'),
-                        padding: 10,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 8,
-                        fontSize: 11.5,
-                      }}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: cssVar('text-muted'), paddingTop: 2 }}>
+                <span>
+                  {visibleExportedDesigns.length} exported design{visibleExportedDesigns.length === 1 ? '' : 's'}
+                  {matchingUnexportedDesigns.length > 0 ? ` · ${matchingUnexportedDesigns.length} in Fusion` : ''}
+                </span>
+                {selectedKeys.length > 0 && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                    <button
+                      type="button"
+                      style={{ ...btnStyle(false), padding: '2px 6px', fontSize: 10.5 }}
+                      onClick={clearSelection}
                     >
-                      <div style={{ fontSize: 10.5, fontWeight: 600, color: cssVar('text-muted') }}>
-                        EXPORT FORMATS
-                      </div>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                        {ALL_FORMATS.map((fmt) => {
-                          const active = formats.includes(fmt);
-                          return (
-                            <button
-                              key={fmt}
-                              type="button"
-                              style={chipStyle(active)}
-                              onClick={() => toggleFormat(fmt)}
-                            >
-                              {active && <Check size={11} />}
-                              {LIBRARY_FORMAT_META[fmt].label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', paddingTop: 4, borderTop: `1px solid ${cssVar('border')}` }}>
-                        <input
-                          type="checkbox"
-                          checked={walkTimeline}
-                          onChange={(e) => setWalkTimeline(e.target.checked)}
-                        />
-                        Also walk sketches &amp; timeline
-                      </label>
-                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-                        <input
-                          type="checkbox"
-                          checked={overwrite}
-                          onChange={(e) => setOverwrite(e.target.checked)}
-                        />
-                        Re-export existing files
-                      </label>
-                      {missingManifestKeys.length > 0 && (
-                        <button
-                          type="button"
-                          disabled={isJobRunning}
-                          style={{ ...btnStyle(true), justifyContent: 'center', fontSize: 11, padding: '5px 8px' }}
-                          onClick={() => {
-                            setOpenExportOpts(false);
-                            void exportKeys(missingManifestKeys, {
-                              formats: [],
-                              walkTimeline: true,
-                              overwrite: false,
-                            });
-                          }}
-                          title="Walk only the missing Fusion timelines (manifest.json) for your already-exported designs without re-exporting STEP or F3D"
-                        >
-                          <GitBranch size={12} />
-                          Grab Missing Timelines ({missingManifestKeys.length})
-                        </button>
-                      )}
-                      {selectedKeys.length > 0 && (
-                        <button
-                          type="button"
-                          disabled={isJobRunning}
-                          style={{ ...btnStyle(false), justifyContent: 'center', fontSize: 11, padding: '5px 8px' }}
-                          onClick={() => {
-                            setOpenExportOpts(false);
-                            void exportKeys(selectedKeys, {
-                              formats: [],
-                              walkTimeline: true,
-                              overwrite: false,
-                            });
-                          }}
-                          title="Pull only timeline manifests (manifest.json) for checked designs without re-exporting STEP or F3D"
-                        >
-                          <GitBranch size={12} />
-                          Grab Checked Timelines ({selectedKeys.length})
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {outdatedKeys.length > 0 && (
-                  <button
-                    type="button"
-                    style={{ ...btnStyle(false), padding: '4px 8px', fontSize: 11 }}
-                    disabled={isJobRunning}
-                    onClick={() => void exportKeys(outdatedKeys, { overwrite: true })}
-                    title="Re-export designs updated in Fusion Cloud"
-                  >
-                    <RefreshCw size={11} />
-                    Update ({outdatedKeys.length})
-                  </button>
+                      Clear ({selectedKeys.length})
+                    </button>
+                    <button
+                      type="button"
+                      style={{ ...btnStyle(false, true), padding: '2px 6px', fontSize: 10.5, gap: 3 }}
+                      onClick={() => void deleteDesigns(selectedKeys)}
+                    >
+                      <Trash2 size={11} />
+                      Delete
+                    </button>
+                  </div>
                 )}
-                {errorKeys.length > 0 && (
-                  <button
-                    type="button"
-                    style={{ ...btnStyle(false, true), padding: '4px 8px', fontSize: 11 }}
-                    disabled={isJobRunning}
-                    onClick={() => void exportKeys(errorKeys, { overwrite: true })}
-                    title="Retry failed exports"
-                  >
-                    <RotateCcw size={11} />
-                    Retry ({errorKeys.length})
-                  </button>
-                )}
-              </div>
-              )}
-            </div>
-
-            {/* Sticky Selection Strip right above item checkboxes (never shifts layout) */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                flexWrap: compactMode ? 'wrap' : 'nowrap',
-                gap: compactMode ? 6 : 4,
-                padding: compactMode ? '6px 10px' : '4px 10px',
-                background: cssVar('chrome'),
-                borderBottom: `1px solid ${cssVar('border')}`,
-                fontSize: 10.5,
-                flex: 'none',
-                minHeight: compactMode ? 36 : 28,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: compactMode ? 5 : 4, minWidth: 0, flexWrap: compactMode ? 'wrap' : 'nowrap' }}>
-                <input
-                  type="checkbox"
-                  checked={allVisibleSelected}
-                  disabled={visibleKeys.length === 0}
-                  onChange={() => {
-                    if (allVisibleSelected) clearSelection();
-                    else selectKeys(visibleKeys);
-                  }}
-                  style={compactMode ? { width: 16, height: 16 } : undefined}
-                  title={
-                    allVisibleSelected
-                      ? 'Uncheck all visible designs'
-                      : 'Check all visible designs (Tip: Shift+Click for range, Ctrl+Click to toggle)'
-                  }
-                />
-                <button
-                  type="button"
-                  style={{
-                    ...btnStyle(false),
-                    padding: compactMode ? '4px 8px' : '2px 5px',
-                    fontSize: compactMode ? 11.5 : 10.5,
-                  }}
-                  disabled={allKeys.length === 0}
-                  onClick={() => selectKeys(allKeys)}
-                  title="Select every design in the library"
-                >
-                  All ({allKeys.length})
-                </button>
-                <button
-                  type="button"
-                  style={{
-                    ...btnStyle(false),
-                    padding: compactMode ? '4px 8px' : '2px 5px',
-                    fontSize: compactMode ? 11.5 : 10.5,
-                  }}
-                  disabled={visibleKeys.length === 0}
-                  onClick={() => selectKeys(visibleKeys)}
-                  title="Select all currently filtered designs"
-                >
-                  Vis ({visibleKeys.length})
-                </button>
-                {missingStepKeys.length > 0 && (!compactMode || connected) && (
-                  <button
-                    type="button"
-                    style={{
-                      ...btnStyle(false),
-                      padding: compactMode ? '4px 8px' : '2px 5px',
-                      fontSize: compactMode ? 11.5 : 10.5,
-                    }}
-                    onClick={() => selectKeys(missingStepKeys)}
-                    title="Select designs missing STEP export"
-                  >
-                    Unexp ({missingStepKeys.length})
-                  </button>
-                )}
-                <button
-                  type="button"
-                  style={{
-                    ...btnStyle(false),
-                    padding: compactMode ? '4px 8px' : '2px 5px',
-                    fontSize: compactMode ? 11.5 : 10.5,
-                  }}
-                  disabled={selectedKeys.length === 0}
-                  onClick={clearSelection}
-                  title="Deselect all checked designs"
-                >
-                  Clear{selectedKeys.length > 0 ? ` (${selectedKeys.length})` : ''}
-                </button>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 'none' }}>
-                {cloudAvailable && (
-                  <button
-                    type="button"
-                    style={{
-                      ...btnStyle(false),
-                      padding: compactMode ? '4px 9px' : '2px 6px',
-                      fontSize: compactMode ? 11.5 : 10.5,
-                      gap: 4,
-                    }}
-                    disabled={Boolean(cloudSyncJob?.active) || selectedKeys.length === 0}
-                    onClick={() => void syncKeysToCloud(selectedKeys)}
-                    title={
-                      isProCloud
-                        ? 'Upload checked designs to your private Pro cloud vault'
-                        : 'Cloud sync requires Pro'
-                    }
-                  >
-                    <Cloud size={11} />
-                    Cloud{selectedKeys.length > 0 ? ` (${selectedKeys.length})` : ''}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  style={{
-                    ...btnStyle(false, selectedKeys.length > 0),
-                    padding: compactMode ? '4px 9px' : '2px 6px',
-                    fontSize: compactMode ? 11.5 : 10.5,
-                    gap: 4,
-                  }}
-                  disabled={selectedKeys.length === 0}
-                  onClick={() => void deleteDesigns(selectedKeys)}
-                  title={cloudAvailable ? 'Delete selected designs from PC & Cloud' : 'Delete selected designs'}
-                >
-                  <Trash2 size={11} />
-                  Del
-                </button>
               </div>
             </div>
 
             {/* Scrollable Design List or Thumbnail Grid */}
-            <div ref={browserScrollRef} className="gcad-scroll" style={{ flex: 1, overflowY: 'auto', padding: compactMode ? 10 : 8 }}>
-              {visibleDesigns.length === 0 ? (
+            <div
+              ref={browserScrollRef}
+              className="gcad-scroll"
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                if (renderLimit < visibleExportedDesigns.length && el.scrollTop + el.clientHeight >= el.scrollHeight - 240) {
+                  setRenderLimit((cur) => Math.min(visibleExportedDesigns.length, cur + 60));
+                }
+              }}
+              style={{ flex: 1, overflowY: 'auto', padding: compactMode ? 10 : 8 }}
+            >
+              {visibleExportedDesigns.length === 0 && matchingUnexportedDesigns.length === 0 ? (
                 <div
                   style={{
                     padding: 24,
@@ -2792,88 +2376,43 @@ export function FusionLibraryPage() {
                             Sign In
                           </button>
                         )}
-                        {linkedFolderNeedsPermission && linkedFolderName && (
-                          <button
-                            type="button"
-                            style={btnStyle(true)}
-                            onClick={() => void reconnectLocalLibraryFolder()}
-                          >
-                            <FolderOpen size={13} />
-                            Reconnect “{linkedFolderName}”
-                          </button>
-                        )}
                         <button
                           type="button"
-                          style={btnStyle(!linkedFolderNeedsPermission && (!cloudAvailable || Boolean(cloudUser)))}
-                          onClick={handlePickLocalFolder}
+                          style={btnStyle(true)}
+                          onClick={() => setActiveTab('import')}
                         >
-                          <FolderOpen size={13} />
-                          {canLinkFolder ? 'Use Local Folder…' : 'Load Local Folder…'}
+                          <RefreshCw size={13} />
+                          Import from Fusion
                         </button>
                         <button
                           type="button"
                           style={btnStyle(false)}
-                          onClick={() => void openLibraryFolder()}
-                          title={
-                            connected
-                              ? `Open ${localLibraryFolderPath} in File Explorer / Finder`
-                              : `Copy ${localLibraryFolderPath} to clipboard (connect Fusion Bridge to open automatically)`
-                          }
+                          onClick={() => setActiveTab('settings')}
                         >
-                          <ExternalLink size={13} />
-                          Open Folder
+                          <Settings size={13} />
+                          Library Settings
                         </button>
                       </div>
-                      <div
-                        style={{
-                          marginTop: 6,
-                          padding: '10px 12px',
-                          borderRadius: 8,
-                          border: `1px solid ${cssVar('border-muted')}`,
-                          background: cssVar('bg-elevated'),
-                          fontSize: 11.5,
-                          lineHeight: 1.5,
-                          maxWidth: 400,
-                          textAlign: 'left',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 6,
-                        }}
-                      >
-                        <div style={{ fontWeight: 600, color: cssVar('text') }}>
-                          Share one local library folder (zero copying / no upload)
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                          <code
-                            style={{
-                              fontSize: 11,
-                              color: cssVar('text'),
-                              background: cssVar('input-bg'),
-                              padding: '2px 6px',
-                              borderRadius: 4,
-                              border: `1px solid ${cssVar('border')}`,
-                              wordBreak: 'break-all',
-                            }}
-                          >
-                            {localLibraryFolderPath}
-                          </code>
-                          <button
-                            type="button"
-                            style={{ ...btnStyle(false), padding: '2px 7px', fontSize: 11 }}
-                            onClick={copyLibraryFolderPath}
-                          >
-                            {copiedFolderPath ? <Check size={11} /> : <Copy size={11} />}
-                            {copiedFolderPath ? 'Copied' : 'Copy'}
-                          </button>
-                        </div>
-                        <div style={{ color: cssVar('text-muted') }}>
-                          Click <strong style={{ color: cssVar('text') }}>Use Local Folder…</strong> to read &amp; write your{' '}
-                          <code style={{ fontSize: 10.5 }}>kerno-fusion-library</code> folder directly on disk — nothing is uploaded or duplicated. Pick the{' '}
-                          <strong style={{ color: cssVar('text') }}>same folder</strong> in both{' '}
-                          <strong style={{ color: cssVar('text') }}>mycad.space</strong> and local Kerno (and in{' '}
-                          <strong style={{ color: cssVar('text') }}>Bridge Settings → Change Bridge Folder…</strong>) to share one library.
-                        </div>
+                      <div style={{ fontSize: 11.5, color: cssVar('text-muted'), maxWidth: 340, lineHeight: 1.45 }}>
+                        Current folder: <code style={{ fontSize: 11, color: cssVar('text') }}>{localLibraryFolderPath}</code>
                       </div>
+                    </>
+                  ) : !search.trim() && filter === 'all' && projectFilter === 'all' ? (
+                    <>
+                      <div>
+                        No designs exported to your library yet ({allKeys.length} found in Fusion 360).
+                      </div>
+                      <div style={{ fontSize: 11.5, color: cssVar('text-muted'), maxWidth: 320, lineHeight: 1.45 }}>
+                        Export designs from the <strong style={{ color: cssVar('text') }}>Import from Fusion</strong> tab, or search above to find and export any Fusion design on demand.
+                      </div>
+                      <button
+                        type="button"
+                        style={btnStyle(true)}
+                        onClick={() => setActiveTab('import')}
+                      >
+                        <RefreshCw size={13} />
+                        Open Import from Fusion
+                      </button>
                     </>
                   ) : (
                     <>
@@ -2904,7 +2443,7 @@ export function FusionLibraryPage() {
                     gap: compactMode ? 10 : 8,
                   }}
                 >
-                  {visibleDesigns.map((entry) => {
+                  {displayedDesigns.map((entry) => {
                     const isActive = activeKey === entry.key;
                     const isChecked = selectedKeys.includes(entry.key);
                     const thumbUrl = thumbs[entry.key];
@@ -3013,7 +2552,7 @@ export function FusionLibraryPage() {
                               <img
                                 src={thumbUrl}
                                 alt={entry.name}
-                                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                               />
                             ) : (
                               <Box
@@ -3089,7 +2628,7 @@ export function FusionLibraryPage() {
                   })}
                 </div>
               ) : (
-                visibleDesigns.map((entry) => {
+                displayedDesigns.map((entry) => {
                   const isActive = activeKey === entry.key;
                   const isChecked = selectedKeys.includes(entry.key);
                   const thumbUrl = thumbs[entry.key];
@@ -3170,7 +2709,7 @@ export function FusionLibraryPage() {
                           <img
                             src={thumbUrl}
                             alt={entry.name}
-                            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                            style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                           />
                         ) : (
                           <Box
@@ -3302,6 +2841,88 @@ export function FusionLibraryPage() {
                   );
                 })
               )}
+
+              {renderLimit < visibleExportedDesigns.length && (
+                <div style={{ padding: '10px 0', textAlign: 'center' }}>
+                  <button
+                    type="button"
+                    style={btnStyle(false)}
+                    onClick={() => setRenderLimit((cur) => Math.min(visibleExportedDesigns.length, cur + 80))}
+                  >
+                    Show more ({visibleExportedDesigns.length - renderLimit} remaining)
+                  </button>
+                </div>
+              )}
+
+              {/* Hybrid search results: un-exported Fusion designs matching the current search */}
+              {matchingUnexportedDesigns.length > 0 && (
+                <div style={{ marginTop: 14, paddingTop: 10, borderTop: `1px solid ${cssVar('border')}` }}>
+                  <div
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 600,
+                      color: cssVar('text-muted'),
+                      marginBottom: 6,
+                      padding: '0 4px',
+                    }}
+                  >
+                    Also in Fusion 360 (not exported yet — {matchingUnexportedDesigns.length})
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    {matchingUnexportedDesigns.map((entry) => (
+                      <div
+                        key={entry.key}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          padding: '6px 9px',
+                          borderRadius: 7,
+                          border: `1px dashed ${cssVar('border')}`,
+                          background: cssVar('section-bg'),
+                        }}
+                      >
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div
+                            style={{
+                              fontSize: 12,
+                              fontWeight: 600,
+                              color: cssVar('text'),
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
+                            {entry.name}
+                          </div>
+                          <div
+                            style={{
+                              fontSize: 10.5,
+                              color: cssVar('text-muted'),
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
+                            {[entry.project, entry.folderPath || entry.folder].filter(Boolean).join(' / ') || 'Fusion 360'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!connected || isJobRunning}
+                          style={{ ...btnStyle(true), padding: '3px 8px', fontSize: 11, flex: 'none' }}
+                          onClick={() => void exportKeys([entry.key])}
+                          title={connected ? `Export "${entry.name}" from Fusion 360 now` : 'Connect Kerno Bridge to export'}
+                        >
+                          <Download size={11} />
+                          Export
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </section>
 
@@ -3333,8 +2954,8 @@ export function FusionLibraryPage() {
               display: showPreviewPane ? 'flex' : 'none',
               flexDirection: 'column',
               minHeight: 0,
-              padding: compactMode ? 10 : 14,
-              gap: compactMode ? 8 : 10,
+              padding: compactMode ? '8px 10px' : '8px 14px 12px',
+              gap: compactMode ? 8 : 8,
               background: cssVar('app-bg'),
             }}
           >
@@ -3353,7 +2974,7 @@ export function FusionLibraryPage() {
                   padding: 16,
                 }}
               >
-                <Database size={36} style={{ opacity: 0.45 }} />
+                <Boxes size={36} style={{ opacity: 0.45 }} />
                 <div>
                   Select any Fusion design{singlePane ? '' : ' on the left'} to inspect its 3D STEP, bodies, file sizes, and timeline.
                 </div>
@@ -3392,16 +3013,43 @@ export function FusionLibraryPage() {
                       </button>
                     )}
                     <div style={{ minWidth: 0 }}>
-                      <div
-                        style={{
-                          fontSize: compactMode ? 15 : 16,
-                          fontWeight: 600,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {activeEntry.name}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                        <div
+                          style={{
+                            fontSize: compactMode ? 17 : 19,
+                            fontWeight: 700,
+                            lineHeight: 1.2,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {activeEntry.name}
+                        </div>
+                        <button
+                          type="button"
+                          aria-label="Open in Fusion 360"
+                          title={connected ? `Open "${activeEntry.name}" in Fusion 360` : 'Connect Kerno Bridge to open in Fusion 360'}
+                          disabled={!connected || isJobRunning}
+                          onClick={() => void openInFusionApp(activeEntry.key)}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            width: 20,
+                            height: 20,
+                            borderRadius: 5,
+                            border: `1px solid ${cssVar('border')}`,
+                            background: cssVar('chrome'),
+                            color: cssVar('text-muted'),
+                            cursor: !connected || isJobRunning ? 'not-allowed' : 'pointer',
+                            opacity: !connected || isJobRunning ? 0.45 : 1,
+                            padding: 0,
+                            flex: 'none',
+                          }}
+                        >
+                          <ExternalLink size={11} />
+                        </button>
                       </div>
                       <div
                         style={{
@@ -3414,6 +3062,9 @@ export function FusionLibraryPage() {
                       >
                         {activeEntry.folderPath || activeEntry.project || 'Fusion Design'}
                         {activeEntry.version ? ` · v${activeEntry.version}` : ''}
+                        {activeEntry.bodyCount > 0 || activeEntry.sketchCount > 0
+                          ? ` · ${activeEntry.bodyCount}b · ${activeEntry.sketchCount}sk · ${activeEntry.featureCount}feat`
+                          : ''}
                         {activeEntry.created ? ` · Created ${formatShortDate(activeEntry.created)}` : ''}
                         {activeEntry.updated ? ` · Updated ${formatShortDate(activeEntry.updated)}` : ''}
                       </div>
@@ -3425,37 +3076,31 @@ export function FusionLibraryPage() {
                       <>
                         <button
                           type="button"
-                          style={{ ...btnStyle(true), padding: '4px 9px', fontSize: 11.5 }}
+                          style={{ ...btnStyle(true), padding: '4px 10px', fontSize: 11.5 }}
                           onClick={() =>
                             void createNewDesignWithVisible(
                               activeEntry.key,
                               visibleSolidIndicesForImport,
                             )
                           }
-                          title={`Create a new design named "${activeEntry.name}" with the visible bodies`}
+                          title={`Create a new Kerno design from the visible STEP bodies of "${activeEntry.name}"`}
                         >
                           <Plus size={13} />
-                          New Design (Visible
-                          {activeSolids &&
-                          visibleSolidIndicesForImport &&
-                          visibleSolidIndicesForImport.length < activeSolids.length
+                          New Design Visible
+                          {activeSolids && visibleSolidIndicesForImport
                             ? ` ${visibleSolidIndicesForImport.length}/${activeSolids.length}`
                             : ''}
-                          )
                         </button>
                         <button
                           type="button"
-                          style={{ ...btnStyle(false), padding: '4px 9px', fontSize: 11.5 }}
+                          style={{ ...btnStyle(false), padding: '4px 10px', fontSize: 11.5 }}
                           onClick={() =>
-                            void insertStepIntoWorkspace(
-                              activeEntry.key,
-                              visibleSolidIndicesForImport,
-                            )
+                            void createNewDesignWithVisible(activeEntry.key, undefined)
                           }
-                          title={`Insert visible bodies into "${activeWorkspaceDesignName}"`}
+                          title={`Create a new Kerno design with all STEP bodies of "${activeEntry.name}"`}
                         >
-                          <Layers size={13} />
-                          Add to Design
+                          <Plus size={13} />
+                          New Design All Bodies
                         </button>
                       </>
                     ) : (
@@ -3468,99 +3113,13 @@ export function FusionLibraryPage() {
                           title={
                             activeEntry.hasManifest
                               ? `Create a new design named "${activeEntry.name}" using timeline walk`
-                              : `Walk "${activeEntry.name}" from Fusion and open Fusion Import`
+                              : `Walk "${activeEntry.name}" from Fusion and open Sketch Walker`
                           }
                         >
                           <GitBranch size={13} />
                           Timeline Walk{activeEntry.hasManifest ? '' : ' (Walk)'}
                         </button>
                       )
-                    )}
-
-                    {activeEntry.hasStep && (
-                      <div
-                        style={{ position: 'relative' }}
-                        onPointerDown={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          style={{ ...btnStyle(false), padding: '4px 8px', fontSize: 11.5 }}
-                          onClick={() => {
-                            setOpenCenterMoreMenu(false);
-                            setOpenHeaderDlMenu((v) => !v);
-                          }}
-                        >
-                          <Download size={13} />
-                          Download
-                          <ChevronDown size={12} />
-                        </button>
-                        {openHeaderDlMenu && (
-                          <div
-                            role="menu"
-                            style={{
-                              position: 'absolute',
-                              top: 'calc(100% + 4px)',
-                              right: 0,
-                              zIndex: 45,
-                              minWidth: 195,
-                              background: cssVar('surface-solid'),
-                              border: `1px solid ${cssVar('border-strong')}`,
-                              borderRadius: 8,
-                              boxShadow: cssVar('shadow'),
-                              padding: 4,
-                              display: 'flex',
-                              flexDirection: 'column',
-                              gap: 2,
-                            }}
-                          >
-                            <button
-                              type="button"
-                              style={{ ...btnStyle(false), border: 'none', justifyContent: 'flex-start', width: '100%' }}
-                              onClick={() => {
-                                setOpenHeaderDlMenu(false);
-                                void downloadFile(activeEntry.key, 'model.step');
-                              }}
-                            >
-                              <Download size={13} />
-                              Combined STEP (.step)
-                            </button>
-                            <button
-                              type="button"
-                              style={{ ...btnStyle(false), border: 'none', justifyContent: 'flex-start', width: '100%' }}
-                              onClick={() => {
-                                setOpenHeaderDlMenu(false);
-                                void downloadAllDesignFiles(activeEntry.key);
-                              }}
-                            >
-                              <HardDrive size={13} />
-                              All Saved Files ({fileEntries.length})
-                            </button>
-                            {fileEntries
-                              .filter((f) => f.filename !== 'model.step')
-                              .map((f) => (
-                                <button
-                                  key={f.filename}
-                                  type="button"
-                                  style={{
-                                    ...btnStyle(false),
-                                    border: 'none',
-                                    justifyContent: 'space-between',
-                                    width: '100%',
-                                  }}
-                                  onClick={() => {
-                                    setOpenHeaderDlMenu(false);
-                                    void downloadFile(activeEntry.key, f.filename);
-                                  }}
-                                >
-                                  <span>{f.filename}</span>
-                                  <span style={{ color: cssVar('text-muted'), fontSize: 11 }}>
-                                    {formatBytes(f.size)}
-                                  </span>
-                                </button>
-                              ))}
-                          </div>
-                        )}
-                      </div>
                     )}
 
                     <div
@@ -3575,7 +3134,7 @@ export function FusionLibraryPage() {
                           setOpenHeaderDlMenu(false);
                           setOpenCenterMoreMenu((v) => !v);
                         }}
-                        title="More import, cloud, screenshot, and export actions"
+                        title="Add to active design, timeline walk, and more actions"
                       >
                         More
                         <ChevronDown size={12} />
@@ -3588,7 +3147,7 @@ export function FusionLibraryPage() {
                             top: 'calc(100% + 4px)',
                             right: 0,
                             zIndex: 45,
-                            minWidth: 230,
+                            minWidth: 255,
                             background: cssVar('surface-solid'),
                             border: `1px solid ${cssVar('border-strong')}`,
                             borderRadius: 8,
@@ -3599,6 +3158,38 @@ export function FusionLibraryPage() {
                             gap: 2,
                           }}
                         >
+                          {activeEntry.hasStep && (
+                            <>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                style={{ ...btnStyle(false), border: 'none', justifyContent: 'flex-start', width: '100%' }}
+                                onClick={() => {
+                                  setOpenCenterMoreMenu(false);
+                                  void insertStepIntoWorkspace(
+                                    activeEntry.key,
+                                    visibleSolidIndicesForImport,
+                                  );
+                                }}
+                              >
+                                <Layers size={13} />
+                                Add Visible to &ldquo;{activeWorkspaceDesignName}&rdquo;
+                              </button>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                style={{ ...btnStyle(false), border: 'none', justifyContent: 'flex-start', width: '100%' }}
+                                onClick={() => {
+                                  setOpenCenterMoreMenu(false);
+                                  void insertStepIntoWorkspace(activeEntry.key, undefined);
+                                }}
+                              >
+                                <Layers size={13} />
+                                Add All Bodies to &ldquo;{activeWorkspaceDesignName}&rdquo;
+                              </button>
+                              <div style={{ height: 1, background: cssVar('border'), margin: '3px 4px' }} />
+                            </>
+                          )}
                           {activeEntry.hasStep && (
                             <>
                               <button
@@ -4051,6 +3642,7 @@ export function FusionLibraryPage() {
 
           {/* RIGHT PANE: Sizes, Saved Files, Timeline Pull, Bodies & Parameters */}
           <aside
+            ref={rightPaneRef}
             className="gcad-scroll"
             style={{
               width: compactMode ? (isTwoPaneSplit ? undefined : '100%') : rightWidth,
@@ -4097,8 +3689,11 @@ export function FusionLibraryPage() {
             ) : (
               <>
                 <div style={{ ...cardStyle, padding: 10 }}>
-                  <div style={{ fontSize: 11, fontWeight: 600, color: cssVar('text-muted'), marginBottom: 6 }}>
-                    PULL &amp; IMPORT ACTIONS
+                  <div style={{ fontSize: 11, fontWeight: 600, color: cssVar('text-muted'), marginBottom: 2 }}>
+                    PARAMETRIC REBUILD
+                  </div>
+                  <div style={{ fontSize: 11, color: cssVar('text-faint'), marginBottom: 8, lineHeight: 1.35 }}>
+                    Recreate this design&apos;s sketches and timeline history step by step in Kerno.
                   </div>
                   <div style={{ display: 'flex', gap: 6, alignItems: 'center', minWidth: 0 }}>
                     <button
@@ -4115,114 +3710,13 @@ export function FusionLibraryPage() {
                       }}
                       disabled={isJobRunning && !activeEntry.hasManifest}
                       onClick={() => void openInFusionImport(activeEntry.key)}
-                      title="Open the saved timeline manifest inside Fusion Import without reconnecting Fusion"
+                      title="Open this design in the Sketch Walker to rebuild sketches and solids step by step"
                     >
-                      <Upload size={13} style={{ flex: 'none' }} />
+                      <Play size={13} style={{ flex: 'none' }} />
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {activeEntry.hasManifest ? 'Open in Fusion Import' : 'Walk & Open Import'}
+                        {activeEntry.hasManifest || activeEntry.hasDump ? 'Open in Sketch Walker' : 'Walk in Sketch Walker'}
                       </span>
                     </button>
-
-                    <div
-                      style={{ position: 'relative', flex: 'none' }}
-                      onPointerDown={(e) => e.stopPropagation()}
-                    >
-                      <button
-                        type="button"
-                        style={{ ...btnStyle(false), padding: '5px 9px', fontSize: 11.5, gap: 4 }}
-                        aria-expanded={openPullActionsMenu}
-                        onClick={() => setOpenPullActionsMenu((v) => !v)}
-                        title="Pull formats, walk timeline, or archive all formats from Fusion"
-                      >
-                        Pull
-                        <ChevronDown size={12} />
-                      </button>
-                      {openPullActionsMenu && (
-                        <div
-                          role="menu"
-                          style={{
-                            position: 'absolute',
-                            top: 'calc(100% + 4px)',
-                            right: 0,
-                            zIndex: 50,
-                            minWidth: 220,
-                            background: cssVar('surface-solid'),
-                            border: `1px solid ${cssVar('border-strong')}`,
-                            borderRadius: 8,
-                            boxShadow: cssVar('shadow'),
-                            padding: 4,
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 2,
-                          }}
-                        >
-                          <button
-                            type="button"
-                            style={{ ...btnStyle(false), border: 'none', justifyContent: 'flex-start', width: '100%' }}
-                            disabled={isJobRunning}
-                            onClick={() => {
-                              setOpenPullActionsMenu(false);
-                              void exportKeys([activeEntry.key], {
-                                formats,
-                                walkTimeline,
-                                overwrite: true,
-                              });
-                            }}
-                            title="Export the checked formats above + body/parameter info from Fusion"
-                          >
-                            <RefreshCw size={13} />
-                            Pull Selected Formats
-                          </button>
-                          <button
-                            type="button"
-                            style={{ ...btnStyle(false), border: 'none', justifyContent: 'flex-start', width: '100%' }}
-                            disabled={isJobRunning}
-                            onClick={() => {
-                              setOpenPullActionsMenu(false);
-                              void exportKeys([activeEntry.key], {
-                                formats: [],
-                                walkTimeline: true,
-                                overwrite: true,
-                              });
-                            }}
-                            title="Walk all sketches and timeline features in Fusion and save manifest.json locally"
-                          >
-                            <GitBranch size={13} />
-                            Walk Sketches &amp; Timeline
-                          </button>
-                          <button
-                            type="button"
-                            style={{ ...btnStyle(false), border: 'none', justifyContent: 'flex-start', width: '100%' }}
-                            disabled={isJobRunning}
-                            onClick={() => {
-                              setOpenPullActionsMenu(false);
-                              void exportKeys([activeEntry.key], {
-                                formats: ALL_FORMATS,
-                                walkTimeline: true,
-                                overwrite: true,
-                              });
-                            }}
-                            title="Archive every CAD format (STEP, F3D, STL, IGES, SAT, SMT) + timeline"
-                          >
-                            <HardDrive size={13} />
-                            Archive All Formats
-                          </button>
-                          {connected && (
-                            <button
-                              type="button"
-                              style={{ ...btnStyle(false), border: 'none', justifyContent: 'flex-start', width: '100%' }}
-                              onClick={() => {
-                                setOpenPullActionsMenu(false);
-                                void openInFusionApp(activeEntry.key);
-                              }}
-                            >
-                              <ExternalLink size={13} />
-                              Open in Fusion
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
                   </div>
                 </div>
 
@@ -4260,7 +3754,7 @@ export function FusionLibraryPage() {
                         }}
                       >
                         {showStorageCard ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                        <span>SAVED ON YOUR PC &amp; SIZES</span>
+                        <span>FILES</span>
                       </div>
                       <div
                         style={{
@@ -4272,17 +3766,9 @@ export function FusionLibraryPage() {
                           whiteSpace: 'nowrap',
                         }}
                       >
-                        {activeEntry.stepBytes > 0
-                          ? `STEP ${formatBytes(activeEntry.stepBytes)} · ${
-                              f3dFileSize > 0
-                                ? `F3D ${formatBytes(f3dFileSize)} ✓`
-                                : 'No F3D backup'
-                            } · ${fileEntries.length} file${fileEntries.length === 1 ? '' : 's'}${
-                              activeEntry.hasPreviewMesh ? ' · Fast 3D ✓' : ''
-                            }`
-                          : f3dFileSize > 0
-                            ? `F3D ${formatBytes(f3dFileSize)} ✓ · ${fileEntries.length} file${fileEntries.length === 1 ? '' : 's'}`
-                            : 'Auto-saved into your local Fusion library folder'}
+                        {fileEntries.length > 0
+                          ? `${fileEntries.length} file${fileEntries.length === 1 ? '' : 's'} · ${formatBytes(activeEntry.totalBytes || 0)}`
+                          : 'No files saved yet'}
                       </div>
                     </div>
                     <div style={{ display: 'flex', gap: 5, alignItems: 'center', flex: 'none' }}>
@@ -4299,185 +3785,78 @@ export function FusionLibraryPage() {
                               overwrite: false,
                             });
                           }}
-                          title="Export just the native .f3d Fusion archive backup for this design"
+                          title="Pull the native .f3d Fusion archive backup for this design"
                         >
                           <Plus size={12} />
                           Pull .f3d
                         </button>
                       )}
-                      {fileEntries.length > 0 && (
-                        <button
-                          type="button"
-                          style={{ ...btnStyle(false), padding: '4px 8px', fontSize: 11 }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void downloadAllDesignFiles(activeEntry.key);
-                          }}
-                          title="Download all saved files for this design to your browser Downloads folder"
-                        >
-                          <Download size={12} />
-                          Download All
-                        </button>
-                      )}
                     </div>
                   </div>
-                  {showStorageCard && (
-                    <>
-                      <div
-                        style={{
-                          display: 'grid',
-                          gridTemplateColumns: '1fr 1fr',
-                          gap: 8,
-                          fontSize: 12,
-                          marginBottom: 10,
-                        }}
-                      >
-                        <div>
-                          <div style={{ fontSize: 11, color: cssVar('text-muted') }}>STEP File Size</div>
-                          <div style={{ fontWeight: 600 }}>
-                            {activeEntry.stepBytes > 0 ? formatBytes(activeEntry.stepBytes) : '—'}
-                          </div>
-                        </div>
-                        <div>
-                          <div style={{ fontSize: 11, color: cssVar('text-muted') }}>F3D Fusion Backup</div>
-                          <div
-                            style={{
-                              fontWeight: 600,
-                              color: f3dFileSize > 0 ? cssVar('accent') : cssVar('text-muted'),
-                            }}
-                          >
-                            {f3dFileSize > 0 ? `${formatBytes(f3dFileSize)} ✓` : 'Not backed up'}
-                          </div>
-                        </div>
-                        <div>
-                          <div style={{ fontSize: 11, color: cssVar('text-muted') }}>Info &amp; Timeline Size</div>
-                          <div style={{ fontWeight: 600 }}>
-                            {metaSizeBytes > 0 ? formatBytes(metaSizeBytes) : '—'}
-                          </div>
-                        </div>
-                        <div>
-                          <div style={{ fontSize: 11, color: cssVar('text-muted') }}>Design Total Size</div>
-                          <div style={{ fontWeight: 600 }}>
-                            {activeEntry.totalBytes > 0 ? formatBytes(activeEntry.totalBytes) : '—'}
-                          </div>
-                        </div>
-                        <div>
-                          <div style={{ fontSize: 11, color: cssVar('text-muted') }}>Whole Library Size</div>
-                          <div style={{ fontWeight: 600, color: cssVar('accent') }}>
-                            {formatBytes(library.totalBytes || 0)}
-                          </div>
-                        </div>
-                        {previewCacheBytes > 0 && (
-                          <div>
-                            <div style={{ fontSize: 11, color: cssVar('text-muted') }}>Fast 3D Cache</div>
-                            <div style={{ fontWeight: 600 }}>{formatBytes(previewCacheBytes)}</div>
-                          </div>
-                        )}
-                      </div>
-
-                      {fileEntries.length > 0 && (
-                        <div
-                          style={{
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 4,
-                            borderTop: `1px solid ${cssVar('border')}`,
-                            paddingTop: 8,
-                          }}
-                        >
-                          {fileEntries.map((f) => (
-                            <div
-                              key={f.filename}
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                                fontSize: 11.5,
-                              }}
-                            >
-                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                                <Check size={11} style={{ color: cssVar('accent') }} />
-                                {f.filename}
-                              </span>
-                              <span style={{ color: cssVar('text-muted') }}>{formatBytes(f.size)}</span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </>
-                  )}
-                </div>
-
-                {/* Collapsible Design Summary Metrics */}
-                <div style={cardStyle}>
-                  <div
-                    onClick={() => {
-                      const next = !showStructureCard;
-                      setShowStructureCard(next);
-                      try {
-                        window.localStorage.setItem('gcad.fusionLib.showStructure', next ? '1' : '0');
-                      } catch {
-                        // ignore
-                      }
-                    }}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 8,
-                      cursor: 'pointer',
-                      userSelect: 'none',
-                      marginBottom: showStructureCard ? 8 : 0,
-                    }}
-                  >
+                  {showStorageCard && fileEntries.length > 0 && (
                     <div
                       style={{
                         display: 'flex',
-                        alignItems: 'center',
-                        gap: 5,
-                        fontSize: 11.5,
-                        fontWeight: 600,
-                        color: cssVar('text-muted'),
+                        flexDirection: 'column',
+                        gap: 4,
+                        borderTop: `1px solid ${cssVar('border')}`,
+                        paddingTop: 8,
                       }}
                     >
-                      {showStructureCard ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                      <span>DESIGN STRUCTURE</span>
-                    </div>
-                    {!showStructureCard && (
-                      <div style={{ fontSize: 11, color: cssVar('text-faint'), whiteSpace: 'nowrap' }}>
-                        {activeEntry.bodyCount}b · {activeEntry.sketchCount}sk · {activeEntry.featureCount}feat
-                      </div>
-                    )}
-                  </div>
-                  {showStructureCard && (
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, fontSize: 12 }}>
-                      <div>
-                        <div style={{ fontSize: 11, color: cssVar('text-muted') }}>Bodies</div>
-                        <strong>{activeEntry.bodyCount}</strong>
-                      </div>
-                      <div>
-                        <div style={{ fontSize: 11, color: cssVar('text-muted') }}>Sketches</div>
-                        <strong>{activeEntry.sketchCount}</strong>
-                      </div>
-                      <div>
-                        <div style={{ fontSize: 11, color: cssVar('text-muted') }}>Timeline</div>
-                        <strong>{activeEntry.timelineCount}</strong>
-                      </div>
-                      <div>
-                        <div style={{ fontSize: 11, color: cssVar('text-muted') }}>Features</div>
-                        <strong>{activeEntry.featureCount}</strong>
-                      </div>
-                      <div>
-                        <div style={{ fontSize: 11, color: cssVar('text-muted') }}>Components</div>
-                        <strong>{activeEntry.componentCount}</strong>
-                      </div>
-                      <div>
-                        <div style={{ fontSize: 11, color: cssVar('text-muted') }}>Parameters</div>
-                        <strong>{activeMeta?.parameters?.length ?? activeEntry.parameterCount ?? 0}</strong>
-                      </div>
+                      {fileEntries.map((f) => (
+                        <div
+                          key={f.filename}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                            fontSize: 11.5,
+                          }}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                            <Check size={11} style={{ color: cssVar('accent'), flex: 'none' }} />
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {f.filename}
+                            </span>
+                          </span>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flex: 'none' }}>
+                            <span style={{ color: cssVar('text-muted'), fontSize: 11 }}>{formatBytes(f.size)}</span>
+                            <button
+                              type="button"
+                              aria-label={`Download ${f.filename}`}
+                              title={`Download ${f.filename}`}
+                              onClick={() => void downloadFile(activeEntry.key, f.filename)}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                width: 22,
+                                height: 22,
+                                borderRadius: 5,
+                                border: `1px solid ${cssVar('border')}`,
+                                background: cssVar('chrome'),
+                                color: cssVar('text-muted'),
+                                cursor: 'pointer',
+                                padding: 0,
+                              }}
+                            >
+                              <Download size={11} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>
+
+                {/* Collapsible 2D Sketch Previews */}
+                <FusionSketchesCard
+                  designKey={activeEntry.key}
+                  hasDump={activeEntry.hasDump}
+                  hasManifest={activeEntry.hasManifest}
+                  cardStyle={cardStyle}
+                />
 
                 {/* Bodies Breakdown (Mini Previews, Sort, Glow-Only Click, Show/Hide, Isolate, Import, Download .STEP/.STL) */}
                 {activeMeta?.bodies && activeMeta.bodies.length > 0 && (() => {
@@ -4757,7 +4136,7 @@ export function FusionLibraryPage() {
                                   <img
                                     src={miniThumbUrl}
                                     alt={b.name}
-                                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                    style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                                   />
                                 ) : (
                                   <Box
@@ -4871,7 +4250,7 @@ export function FusionLibraryPage() {
                                           alignItems: 'center',
                                           gap: 2,
                                         }}
-                                        title={`Import just "${b.name}" into your gcad design`}
+                                        title={`Import just "${b.name}" into your Kerno design`}
                                       >
                                         <Plus size={11} />
                                       </button>
@@ -4945,7 +4324,7 @@ export function FusionLibraryPage() {
                                                 void insertBodyIntoWorkspace(activeEntry.key, matchedIdx!, b.name);
                                               }}
                                             >
-                                              Insert Body in gcad
+                                              Insert Body in Kerno
                                             </button>
                                           </div>
                                         )}

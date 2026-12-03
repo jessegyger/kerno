@@ -75,6 +75,10 @@ export async function deleteCloudFusionDesign(_key: string): Promise<void> {
   // no-op
 }
 
+export async function wipeCloudFusionLibrary(): Promise<{ ok: boolean; deletedDesigns: number; totalLibraryBytes: number }> {
+  return { ok: true, deletedDesigns: 0, totalLibraryBytes: 0 };
+}
+
 export function cloudFusionFileUrl(_key: string, _filename: FusionLibraryCloudFilename): string {
   return '';
 }

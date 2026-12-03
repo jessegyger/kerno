@@ -1,10 +1,10 @@
 /**
- * Talks to the GCAD Bridge add-in running inside Fusion 360 on this PC.
+ * Talks to the Kerno Bridge add-in running inside Fusion 360 on this PC.
  *
  * The add-in serves 127.0.0.1 only. A browser on the deployed site is a public page
  * reaching a private address, so Chrome wants the preflight answered with
  * `Access-Control-Allow-Private-Network`; the add-in sends it. Every request also
- * carries `X-GCAD-Bridge`, which forces a preflight, so a page that did not mean to
+ * carries `X-Kerno-Bridge`, which forces a preflight, so a page that did not mean to
  * talk to us cannot reach Fusion with a plain GET.
  */
 
@@ -12,7 +12,7 @@ export const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:8765';
 
 /**
  * From token.txt in the add-in folder. The add-in refuses everything else, so a page
- * that is not gcad cannot drive Fusion just because it can reach localhost.
+ * that is not Kerno cannot drive Fusion just because it can reach localhost.
  */
 let bridgeToken = '';
 
@@ -52,7 +52,7 @@ export interface ExportJob {
 
 function offline(url: string): Error {
   return new Error(
-    `Fusion is not answering at ${url}. Open Fusion 360, then check that "GCAD Bridge" is running in the Add-Ins dialog (Scripts and Add-Ins → Add-Ins → GCAD Bridge → Run). If it is running on a different port, put that port in the box.`,
+    `Fusion is not answering at ${url}. Open Fusion 360, then check that "Kerno Bridge" is running in the Add-Ins dialog (Scripts and Add-Ins → Add-Ins → Kerno Bridge → Run). If it is running on a different port, put that port in the box.`,
   );
 }
 
@@ -76,8 +76,8 @@ async function requestRaw(
         signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
-          'X-GCAD-Bridge': '1',
-          ...(bridgeToken ? { 'X-GCAD-Token': bridgeToken } : {}),
+          'X-Kerno-Bridge': '1',
+          ...(bridgeToken ? { 'X-Kerno-Token': bridgeToken } : {}),
           ...(init.headers ?? {}),
         },
       });
@@ -152,14 +152,36 @@ function asRecord(value: unknown): Record<string, unknown> {
 }
 
 export async function bridgeHealth(base: string): Promise<BridgeHealth> {
-  const body = asRecord(await request(base, '/health', {}, 10_000));
-  return {
-    ok: body.ok !== false,
-    product: typeof body.product === 'string' ? body.product : 'fusion',
-    version: typeof body.version === 'string' ? body.version : '?',
-    ...(typeof body.build === 'string' ? { build: body.build } : {}),
-    ...(typeof body.design === 'string' ? { design: body.design } : {}),
-  };
+  const url = `${base.replace(/\/+$/, '')}/health`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const response = await fetch(url, { method: 'GET', signal: controller.signal });
+    const text = await response.text();
+    const body = asRecord(text ? JSON.parse(text) : {});
+    if (!response.ok) {
+      throw new Error(typeof body.error === 'string' ? body.error : `HTTP ${response.status}`);
+    }
+    const product = typeof body.product === 'string' ? body.product : 'fusion';
+    if (product === 'GCAD Bridge') {
+      throw new Error(
+        'Older GCAD Bridge is still running in Fusion 360. Open Settings → Show Setup Files → click "Install in Fusion 360" (with "Remove older FusionGcadBridge" ticked), then restart Fusion 360 once.',
+      );
+    }
+    return {
+      ok: body.ok !== false,
+      product,
+      version: typeof body.version === 'string' ? body.version : '?',
+      ...(typeof body.build === 'string' ? { build: body.build } : {}),
+      ...(typeof body.design === 'string' ? { design: body.design } : {}),
+    };
+  } catch (error) {
+    if (controller.signal.aborted) throw timeout(url);
+    if (error instanceof TypeError) throw offline(url);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export interface DesignList {
@@ -321,9 +343,11 @@ export interface LibraryDesignEntry {
   key: string;
   designId: string;
   name: string;
+  hub?: string;
   project?: string;
   folder?: string;
   folderPath?: string;
+  folderSegments?: string[];
   version?: string;
   exportedVersion?: string;
   updated?: string;
@@ -332,6 +356,8 @@ export interface LibraryDesignEntry {
   isOpen?: boolean;
   exportedAt?: string | null;
   manifestAt?: string | null;
+  dumpAt?: string | null;
+  dumpVersion?: number | null;
   allBodiesExported?: boolean;
   needsUpdate?: boolean;
   bodyCount: number;
@@ -348,6 +374,7 @@ export interface LibraryDesignEntry {
   totalBytes: number;
   hasStep: boolean;
   hasManifest: boolean;
+  hasDump?: boolean;
   hasThumb: boolean;
   hasPreviewMesh?: boolean;
   lastError?: string | null;
@@ -371,6 +398,7 @@ export interface LibraryIndex {
   exportedCount: number;
   stepCount: number;
   manifestCount: number;
+  dumpCount?: number;
   thumbCount: number;
   designs: Record<string, LibraryDesignEntry>;
 }

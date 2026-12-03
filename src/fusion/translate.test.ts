@@ -257,7 +257,7 @@ describe('extrude', () => {
     const parsed = manifest();
     const plan = planManifest(parsed);
     expect(() => commandsFor(plan[1], parsed, { loops: [], solids: [] })).toThrow(
-      /profile 1 is not a closed loop in gcad.*found 0 closed region/,
+      /profile 1 is not a closed loop in Kerno.*found 0 closed region/,
     );
   });
 
@@ -364,7 +364,7 @@ describe('fillet', () => {
     };
     const far = readManifest(moved);
     expect(() => commandsFor(planManifest(far)[2], far, { loops: [], solids: [edgeSolid()] })).toThrow(
-      /did not match gcad geometry/,
+      /did not match Kerno geometry/,
     );
   });
 

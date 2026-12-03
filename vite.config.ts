@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensureLocalHttpsCert, lanNetworkPlugin, readNetworkConfig } from './viteNetworkPlugin';
 import { localUpdatePlugin } from './viteUpdatePlugin';
+import { localFusionLibraryPlugin } from './viteFusionLibraryPlugin';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const netCfg = readNetworkConfig(__dirname);
@@ -34,6 +35,7 @@ export default defineConfig({
   plugins: [
     lanNetworkPlugin(__dirname),
     localUpdatePlugin(__dirname),
+    localFusionLibraryPlugin(),
     react(),
     wasm(),
   ],

@@ -184,7 +184,8 @@ export async function renderSolidsToPngBlob(
   const camera = new THREE.PerspectiveCamera(35, width / height, 0.1, 100000);
   camera.up.set(0, 0, 1);
 
-  const dist = radius * 2.5;
+  // 35° vertical FOV needs dist >= radius / sin(17.5°) (~3.33x) to keep tall parts unclipped; 3.65x adds clean padding.
+  const dist = radius * 3.65;
   const azimuth = -Math.PI * 0.25;
   const elevation = Math.PI * 0.2;
   const cosE = Math.cos(elevation);
@@ -360,7 +361,8 @@ export function renderSolidThumbDataUrl(solid: TessellatedSolid): string | null 
     const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100000);
     camera.up.set(0, 0, 1);
 
-    const dist = radius * 2.35;
+    // 35° FOV needs >= 3.33x radius so tall/long bodies never clip at top or bottom.
+    const dist = radius * 3.55;
     const azimuth = -Math.PI * 0.25;
     const elevation = Math.PI * 0.2;
     const cosE = Math.cos(elevation);
@@ -764,10 +766,10 @@ export function Part3dPreview({
           overflow: 'hidden',
         }}
       />
-      <div style={{ fontSize: 11.5, color: cssVar('text-muted'), flex: 'none' }}>
-        Click body to highlight · Right-drag / Shift+drag to orbit · Middle-drag / Two-finger to pan · Scroll / Pinch to zoom ·{' '}
-        {stats.bodies} visible{stats.totalSolids > stats.bodies ? ` / ${stats.totalSolids}` : ''}{' '}
-        bod{stats.totalSolids === 1 ? 'y' : 'ies'} · {stats.faces} faces · {stats.size[0].toFixed(1)} ×{' '}
+      <div style={{ fontSize: 11, color: cssVar('text-muted'), flex: 'none' }}>
+        {stats.bodies}
+        {stats.totalSolids > stats.bodies ? ` / ${stats.totalSolids}` : ''} bod
+        {stats.totalSolids === 1 ? 'y' : 'ies'} · {stats.faces} faces · {stats.size[0].toFixed(1)} ×{' '}
         {stats.size[1].toFixed(1)} × {stats.size[2].toFixed(1)} mm
       </div>
     </div>

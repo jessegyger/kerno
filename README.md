@@ -53,7 +53,7 @@ Go from parametric CAD straight to a multi-color print plate without fighting yo
 
 ### 4. Fusion 360 Bridge & My Fusion Library
 Bring your existing Fusion 360 history with you instead of starting from scratch.
-- **Local Fusion 360 Add-In** (`fusion/FusionGcadBridge/`) — connects securely over `127.0.0.1` with a local token to scan all of your Fusion hubs, projects, and folders.
+- **Local Fusion 360 Add-In** (`fusion/FusionKernoBridge/`) — connects securely over `127.0.0.1` with a local token to scan all of your Fusion hubs, projects, and folders.
 - **Batch Archive & Multi-Format Export** — export designs in **STEP, F3D, STL, IGES, SAT, and SMT** locally (cached on disk and mirrored to browser OPFS for instant offline browsing).
 - **Parametric Timeline Replay** — walk a Fusion design's timeline step-by-step directly into Kerno features, or insert individual bodies from any archived STEP right into your active design.
 - **Rich Library Browser** — list & thumbnail grid views, interactive 3D preview with per-body visibility toggles, search/project filters, **Date Created** on every design (plus your earliest design & Fusion tenure at a glance), and one-click sorting by creation date, size, or body count.
@@ -112,10 +112,10 @@ pnpm test       # Run the Vitest test suite
 
 ### Installing the Fusion 360 Bridge (Optional)
 
-1. Copy `fusion/FusionGcadBridge/` into your Fusion 360 Add-Ins folder:
-   - **Windows:** `%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns\FusionGcadBridge`
-   - **macOS:** `~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/AddIns/FusionGcadBridge`
-2. Restart Fusion 360 and run **Scripts and Add-Ins → Add-Ins → GCAD Bridge → Run**.
+1. Copy `fusion/FusionKernoBridge/` into your Fusion 360 Add-Ins folder:
+   - **Windows:** `%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns\FusionKernoBridge`
+   - **macOS:** `~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/AddIns/FusionKernoBridge`
+2. Restart Fusion 360 and run **Scripts and Add-Ins → Add-Ins → Kerno Bridge → Run**.
 3. Open **My Fusion Library** (or press `S` → `My Fusion Library`) in Kerno and paste the generated `token.txt` value.
 
 ---

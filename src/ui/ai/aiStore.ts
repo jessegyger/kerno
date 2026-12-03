@@ -79,6 +79,7 @@ interface AiState {
   setContextPills: (pills: AiPill[]) => void;
   updateSettings: (patch: Partial<AiSettings> & { keys?: AiSettings['keys']; models?: AiSettings['models'] }, opts?: { keysChanged?: boolean }) => void;
   setProvider: (provider: AiProviderId) => void;
+  setEnabled: (enabled: boolean) => void;
   setModel: (provider: AiProviderId, model: string) => void;
   setKey: (provider: AiProviderId, key: string) => void;
   setThinking: (thinking: boolean) => void;
@@ -339,6 +340,11 @@ export const useAiStore = create<AiState>((set, get) => ({
   },
 
   setProvider: (provider) => get().updateSettings({ provider }),
+
+  setEnabled: (enabled) => {
+    get().updateSettings({ enabled });
+    if (!enabled) set({ open: false });
+  },
 
   setModel: (provider, model) => {
     const models = { ...get().settings.models, [provider]: model };

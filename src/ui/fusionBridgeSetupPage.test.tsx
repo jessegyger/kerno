@@ -2,16 +2,16 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import bridgeManifest from '../../fusion/FusionGcadBridge/FusionGcadBridge.manifest?raw';
-import bridgeScript from '../../fusion/FusionGcadBridge/FusionGcadBridge.py?raw';
+import bridgeManifest from '../../fusion/FusionKernoBridge/FusionKernoBridge.manifest?raw';
+import bridgeScript from '../../fusion/FusionKernoBridge/FusionKernoBridge.py?raw';
 import { FUSION_BRIDGE_STEPS, FusionBridgeSetupSection } from './FusionBridgeSetupPage';
 import { SettingsSectionPane } from './SettingsApp';
 
 describe('Fusion bridge inside Settings', () => {
   it('renders the real add-in in the Settings section list', () => {
-    const onDiskScript = readFileSync(resolve(process.cwd(), 'fusion/FusionGcadBridge/FusionGcadBridge.py'), 'utf8');
+    const onDiskScript = readFileSync(resolve(process.cwd(), 'fusion/FusionKernoBridge/FusionKernoBridge.py'), 'utf8');
     const onDiskManifest = readFileSync(
-      resolve(process.cwd(), 'fusion/FusionGcadBridge/FusionGcadBridge.manifest'),
+      resolve(process.cwd(), 'fusion/FusionKernoBridge/FusionKernoBridge.manifest'),
       'utf8',
     );
     expect(bridgeScript).toBe(onDiskScript);
@@ -32,19 +32,17 @@ describe('Fusion bridge inside Settings', () => {
     expect(html).toContain('Fusion bridge');
     expect(html).toContain('aria-current="page"');
     expect(html).toContain('aria-label="Fusion bridge setup"');
-    expect(html).toContain('Paste the two files');
-    expect(html).toContain('Copy FusionGcadBridge.py');
-    expect(html).toContain('Copy FusionGcadBridge.manifest');
-    expect(html).toContain('# GCAD Bridge for Fusion 360');
+    expect(html).toContain('How to get it going');
+    expect(html).toContain('Copy FusionKernoBridge.py');
+    expect(html).toContain('Copy FusionKernoBridge.manifest');
+    expect(html).toContain('Download FusionKernoBridge.py');
+    expect(html).toContain('Download FusionKernoBridge.manifest');
+    expect(html).toContain('# Kerno Bridge for Fusion 360');
     const buildMatch = onDiskScript.match(/BRIDGE_BUILD\s*=\s*'([^']+)'/);
     expect(buildMatch?.[1]).toBeTruthy();
     expect(html).toContain(buildMatch![1]);
-    expect(html).toContain('com.gcad.fusionbridge');
+    expect(html).toContain('com.kerno.fusionbridge');
     expect(html).not.toContain('position:fixed');
-    expect(html).not.toContain('download=');
-    expect(html.toLowerCase()).not.toContain('.zip');
-    expect(html).not.toContain('>Download<');
-    expect(html).not.toContain('>Save<');
 
     const visible = html.replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
     let at = 0;
@@ -62,9 +60,9 @@ describe('Fusion bridge inside Settings', () => {
     expect(settings).toContain('saveSettingsFrame');
     expect(settings).not.toContain('openPage');
     expect(settings).not.toContain('Fusion bridge setup');
-    expect(page).not.toMatch(/downloadBytes|createObjectURL|\.zip|saveAs|position:\s*'fixed'/);
+    expect(page).not.toMatch(/position:\s*'fixed'/);
     expect(app).not.toContain('FusionBridgeSetupGate');
-    expect(html).toContain('Paste it over the .py file');
-    expect(renderToStaticMarkup(<FusionBridgeSetupSection />)).toContain('Paste the two files');
+    expect(html).toContain('Put this in the FusionKernoBridge AddIns folder.');
+    expect(renderToStaticMarkup(<FusionBridgeSetupSection />)).toContain('How to get it going');
   });
 });

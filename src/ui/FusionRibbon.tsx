@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import {
+  Boxes,
   Check,
-  Database,
   Download,
   Eye,
   FilePlus2,
@@ -13,12 +13,10 @@ import {
   RotateCcw,
   Save,
   Trash2,
-  Upload,
   Variable,
 } from 'lucide-react';
 import { useAssetStore } from '../session/assetStore';
 import { exportGcadFile, newGcadDocument } from '../core/io/fileActions';
-import { useFusionImportStore } from '../fusion/importSession';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
 import { sketchSections, type SketchToolDef } from '../sketch/registry';
 import { useSketchStore } from '../sketch/store';
@@ -1564,11 +1562,8 @@ export function FusionRibbon() {
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); openSettings('import-export', 'import'); }}>
             <FolderUp size={15} /><span>Import CAD / Mesh…</span>
           </MenuItem>
-          <MenuItem compact={false} onClick={() => { setOpenDropdown(null); useFusionImportStore.getState().openWindow(); }}>
-            <Upload size={15} /><span>Fusion Import…</span>
-          </MenuItem>
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); void useFusionLibraryStore.getState().openPage(); }}>
-            <Database size={15} /><span>My Fusion Library…</span>
+            <Boxes size={15} /><span>My Fusion Library…</span>
           </MenuItem>
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); useAssetStore.getState().openPage(); }}>
             <Layers size={15} /><span>Assets…</span>

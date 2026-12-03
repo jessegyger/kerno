@@ -1,0 +1,712 @@
+import React, { useMemo, useState, type CSSProperties } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Download,
+  Plug,
+  RefreshCw,
+  Search,
+  Settings,
+  Square,
+  X,
+} from 'lucide-react';
+import {
+  LIBRARY_FORMAT_META,
+  type LibraryDesignEntry,
+  type LibraryExportFormat,
+} from '../fusion/bridge';
+import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
+import { formatBytes } from '../cloud/plans';
+import { cssVar } from './theme';
+
+const PRIMARY_FORMATS: LibraryExportFormat[] = ['step', 'f3d'];
+const EXTRA_FORMATS: LibraryExportFormat[] = ['stl', 'iges', 'sat', 'smt'];
+
+interface Props {
+  onOpenSettings: () => void;
+  onOpenInLibrary: (key: string) => void;
+}
+
+export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onOpenInLibrary }) => {
+  const {
+    connected,
+    connecting,
+    library,
+    job,
+    errorMessage,
+    selectedKeys,
+    formats,
+    walkTimeline,
+    overwrite,
+    connect,
+    scanAllDesigns,
+    exportKeys,
+    cancelActiveJob,
+    toggleSelectKey,
+    selectKeys,
+    clearSelection,
+    toggleFormat,
+    setWalkTimeline,
+    setOverwrite,
+  } = useFusionLibraryStore();
+
+  const [query, setQuery] = useState('');
+  const [projectFilter, setProjectFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'open' | 'missing' | 'outdated' | 'exported'>('all');
+  const [showMoreFormats, setShowMoreFormats] = useState(false);
+
+  const isJobRunning = Boolean(job && (job.state === 'queued' || job.state === 'running'));
+  const allEntries = useMemo(() => Object.values(library.designs), [library.designs]);
+
+  const projects = useMemo(() => {
+    const set = new Set<string>();
+    for (const d of allEntries) if (d.project) set.add(d.project);
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }, [allEntries]);
+
+  const counts = useMemo(() => {
+    let exported = 0;
+    let outdated = 0;
+    let missing = 0;
+    let openCount = 0;
+    for (const d of allEntries) {
+      if (d.hasStep || d.hasDump || d.hasManifest) exported += 1;
+      else missing += 1;
+      if (d.needsUpdate) outdated += 1;
+      if (d.isOpen) openCount += 1;
+    }
+    return { total: allEntries.length, exported, outdated, missing, openCount };
+  }, [allEntries]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return allEntries
+      .filter((d) => {
+        if (projectFilter && d.project !== projectFilter) return false;
+        const isExported = Boolean(d.hasStep || d.hasDump || d.hasManifest);
+        if (statusFilter === 'open' && !d.isOpen) return false;
+        if (statusFilter === 'missing' && isExported) return false;
+        if (statusFilter === 'exported' && !isExported) return false;
+        if (statusFilter === 'outdated' && !d.needsUpdate) return false;
+        if (q) {
+          const hay = `${d.name} ${d.project ?? ''} ${d.folderPath ?? d.folder ?? ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort(
+        (a, b) =>
+          Number(Boolean(b.isOpen)) - Number(Boolean(a.isOpen)) ||
+          (b.updated || '').localeCompare(a.updated || '') ||
+          a.name.localeCompare(b.name),
+      );
+  }, [allEntries, query, projectFilter, statusFilter]);
+
+  const selectedSet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
+  const extraFormatCount = formats.filter((f) => EXTRA_FORMATS.includes(f)).length;
+
+  const selectMissing = () => {
+    selectKeys(filtered.filter((d) => !d.hasStep || !d.hasDump).map((d) => d.key));
+  };
+
+  const selectOutdated = () => {
+    selectKeys(filtered.filter((d) => d.needsUpdate).map((d) => d.key));
+  };
+
+  const selectedExportedCount = useMemo(
+    () =>
+      selectedKeys.filter((k) => {
+        const d = library.designs[k];
+        return Boolean(d && (d.hasStep || d.hasDump || d.hasManifest));
+      }).length,
+    [selectedKeys, library.designs],
+  );
+
+  const startImport = () => {
+    const isExplicitSelection = selectedKeys.length > 0;
+    const keys = isExplicitSelection ? selectedKeys : filtered.map((d) => d.key);
+    if (keys.length === 0) return;
+    // If you explicitly selected already-imported design(s), update them cleanly without hunting for a hidden checkbox.
+    const shouldOverwrite = overwrite || (isExplicitSelection && selectedExportedCount > 0);
+    void exportKeys(keys, {
+      formats,
+      walkTimeline,
+      overwrite: shouldOverwrite,
+    });
+  };
+
+  const pct = job && job.total > 0 ? Math.min(100, Math.round((job.step / job.total) * 100)) : 0;
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+      {/* Row 1: Compact Action Bar (Scan + Count on left, Include + Import button on right) */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 10,
+          flexWrap: 'wrap',
+          padding: '10px 16px',
+          borderBottom: `1px solid ${cssVar('border')}`,
+          background: cssVar('section-bg'),
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          {!connected ? (
+            <>
+              <button
+                type="button"
+                onClick={() => void connect()}
+                disabled={connecting}
+                style={primaryBtnStyle}
+              >
+                <Plug size={14} />
+                {connecting ? 'Connecting…' : 'Connect to Fusion 360'}
+              </button>
+              <button type="button" onClick={onOpenSettings} style={secondaryBtnStyle}>
+                <Settings size={13} />
+                Setup
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void scanAllDesigns()}
+              disabled={isJobRunning}
+              style={secondaryBtnStyle}
+            >
+              <RefreshCw size={13} />
+              Scan Fusion 360
+            </button>
+          )}
+
+          <span style={{ fontSize: 12, color: cssVar('text-muted') }}>
+            <strong style={{ color: cssVar('text') }}>{counts.total}</strong> found
+            {counts.exported > 0 ? (
+              <>
+                {' · '}
+                <strong style={{ color: cssVar('success') }}>{counts.exported}</strong> in library
+              </>
+            ) : null}
+            {counts.outdated > 0 ? (
+              <>
+                {' · '}
+                <strong style={{ color: cssVar('palette-construction') }}>{counts.outdated}</strong> updated
+              </>
+            ) : null}
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          {PRIMARY_FORMATS.map((fmt) => {
+            const on = formats.includes(fmt);
+            return (
+              <button key={fmt} type="button" onClick={() => toggleFormat(fmt)} style={pillStyle(on)}>
+                {on && <Check size={11} />}
+                {LIBRARY_FORMAT_META[fmt].label}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setWalkTimeline(!walkTimeline)}
+            style={pillStyle(walkTimeline)}
+            title="Capture all sketches, constraints, dimensions, construction planes, parameters, and timeline features into dump.json"
+          >
+            {walkTimeline && <Check size={11} />}
+            Full Dump
+          </button>
+
+          {/* Optional extra formats tucked away */}
+          <div style={{ position: 'relative' }}>
+            <button
+              type="button"
+              onClick={() => setShowMoreFormats((v) => !v)}
+              style={pillStyle(showMoreFormats || extraFormatCount > 0)}
+              title="Extra CAD formats (optional — Kerno can convert STEP to STL/IGES/3MF offline anytime)"
+            >
+              More{extraFormatCount > 0 ? ` (${extraFormatCount})` : ''}
+              <ChevronDown size={11} />
+            </button>
+            {showMoreFormats && (
+              <div
+                style={{
+                  position: 'absolute',
+                  right: 0,
+                  top: 'calc(100% + 6px)',
+                  zIndex: 60,
+                  width: 230,
+                  padding: 10,
+                  borderRadius: 8,
+                  border: `1px solid ${cssVar('border-strong')}`,
+                  background: cssVar('surface-solid'),
+                  boxShadow: cssVar('shadow'),
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ fontSize: 11, color: cssVar('text-muted'), lineHeight: 1.4 }}>
+                  Optional extras (STEP already preserves exact NURBS geometry and converts to STL/3MF/IGES offline).
+                </div>
+                <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                  {EXTRA_FORMATS.map((fmt) => {
+                    const on = formats.includes(fmt);
+                    return (
+                      <button key={fmt} type="button" onClick={() => toggleFormat(fmt)} style={pillStyle(on)}>
+                        {on && <Check size={11} />}
+                        {LIBRARY_FORMAT_META[fmt].label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    fontSize: 11.5,
+                    color: cssVar('text'),
+                    paddingTop: 6,
+                    borderTop: `1px solid ${cssVar('border')}`,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={overwrite}
+                    onChange={(e) => setOverwrite(e.target.checked)}
+                  />
+                  Overwrite existing files
+                </label>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={!connected || isJobRunning || (selectedKeys.length === 0 && filtered.length === 0)}
+            onClick={startImport}
+            style={{
+              ...primaryBtnStyle,
+              marginLeft: 4,
+              opacity: !connected || isJobRunning ? 0.5 : 1,
+            }}
+          >
+            <Download size={14} />
+            {selectedKeys.length > 0
+              ? selectedExportedCount === selectedKeys.length
+                ? `Update Selected (${selectedKeys.length})`
+                : `Import Selected (${selectedKeys.length})`
+              : `Import All Shown (${filtered.length})`}
+          </button>
+        </div>
+      </div>
+
+      {/* Progress / Error bar — ONLY shown while running or on error */}
+      {(isJobRunning || errorMessage) && (
+        <div
+          style={{
+            padding: '8px 16px',
+            borderBottom: `1px solid ${cssVar('border')}`,
+            background: errorMessage ? cssVar('danger-bg') : cssVar('chrome'),
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <div style={{ fontSize: 12, color: errorMessage ? cssVar('danger') : cssVar('text'), fontWeight: 500 }}>
+              {isJobRunning ? job?.message || 'Working…' : errorMessage}
+            </div>
+            {isJobRunning && (
+              <button type="button" onClick={() => void cancelActiveJob()} style={dangerBtnStyle}>
+                <Square size={12} />
+                Stop
+              </button>
+            )}
+          </div>
+          {isJobRunning && (
+            <div style={{ height: 5, borderRadius: 3, background: cssVar('border'), overflow: 'hidden' }}>
+              <div
+                style={{
+                  width: `${pct}%`,
+                  height: '100%',
+                  background: cssVar('accent'),
+                  transition: 'width 150ms ease',
+                }}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Row 2: Prominent Search + Status Pills + Project + Quick Select */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          flexWrap: 'wrap',
+          padding: '9px 16px',
+          borderBottom: `1px solid ${cssVar('border')}`,
+        }}
+      >
+        <div style={{ position: 'relative', flex: '1 1 240px', minWidth: 180 }}>
+          <Search
+            size={15}
+            style={{
+              position: 'absolute',
+              left: 11,
+              top: '50%',
+              transform: 'translateY(-50%)',
+              color: cssVar('text-muted'),
+              pointerEvents: 'none',
+            }}
+          />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search Fusion designs, projects, or folders…"
+            style={{
+              width: '100%',
+              height: 34,
+              padding: '0 30px 0 34px',
+              borderRadius: 8,
+              border: `1px solid ${cssVar('border-strong')}`,
+              background: cssVar('input-bg'),
+              color: cssVar('text'),
+              fontSize: 13,
+              boxSizing: 'border-box',
+              outline: 'none',
+            }}
+          />
+          {query && (
+            <button
+              type="button"
+              aria-label="Clear search"
+              onClick={() => setQuery('')}
+              style={{
+                position: 'absolute',
+                right: 8,
+                top: '50%',
+                transform: 'translateY(-50%)',
+                border: 'none',
+                background: 'transparent',
+                color: cssVar('text-muted'),
+                cursor: 'pointer',
+                padding: 2,
+              }}
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          {(
+            [
+              ['all', `All (${counts.total})`],
+              ...(counts.openCount > 0 ? ([['open', `Open in Fusion (${counts.openCount})`]] as const) : []),
+              ['missing', `Not Imported (${counts.missing})`],
+              ['outdated', `Needs Update (${counts.outdated})`],
+              ['exported', `In Library (${counts.exported})`],
+            ] as const
+          ).map(([id, label]) => (
+            <button key={id} type="button" onClick={() => setStatusFilter(id)} style={pillStyle(statusFilter === id)}>
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {projects.length > 0 && (
+          <select
+            value={projectFilter}
+            onChange={(e) => setProjectFilter(e.target.value)}
+            style={selectStyle}
+          >
+            <option value="">All Projects ({projects.length})</option>
+            {projects.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+        )}
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginLeft: 'auto' }}>
+          <button type="button" onClick={selectMissing} style={secondaryBtnStyle}>
+            Select Missing
+          </button>
+          {counts.outdated > 0 && (
+            <button type="button" onClick={selectOutdated} style={secondaryBtnStyle}>
+              Select Outdated
+            </button>
+          )}
+          <button type="button" onClick={() => selectKeys(filtered.map((d) => d.key))} style={secondaryBtnStyle}>
+            Select All
+          </button>
+          {selectedKeys.length > 0 && (
+            <button type="button" onClick={clearSelection} style={secondaryBtnStyle}>
+              Clear ({selectedKeys.length})
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Design Checklist */}
+      <div className="gcad-scroll" style={{ flex: 1, overflowY: 'auto', padding: '8px 16px 16px' }}>
+        {filtered.length === 0 ? (
+          <div style={{ padding: 48, textAlign: 'center', color: cssVar('text-muted'), fontSize: 13 }}>
+            {allEntries.length === 0
+              ? 'No Fusion 360 designs scanned yet. Connect Kerno Bridge and click "Scan Fusion 360".'
+              : 'No designs match your current search or filter.'}
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            {filtered.map((entry) => (
+              <ImportRow
+                key={entry.key}
+                entry={entry}
+                checked={selectedSet.has(entry.key)}
+                onToggle={() => toggleSelectKey(entry.key)}
+                onOpen={() => onOpenInLibrary(entry.key)}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const ImportRow: React.FC<{
+  entry: LibraryDesignEntry;
+  checked: boolean;
+  onToggle: () => void;
+  onOpen: () => void;
+}> = ({ entry, checked, onToggle, onOpen }) => {
+  const isExported = Boolean(entry.hasStep || entry.hasDump || entry.hasManifest);
+  const isCleanExported = isExported && !entry.needsUpdate && !entry.lastError;
+  return (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 12,
+        padding: '8px 12px',
+        borderRadius: 8,
+        border: `1px solid ${
+          checked
+            ? cssVar('accent-border-strong')
+            : isCleanExported
+              ? `color-mix(in srgb, ${cssVar('success')} 38%, ${cssVar('border')})`
+              : cssVar('border')
+        }`,
+        background: checked
+          ? cssVar('accent-soft')
+          : isCleanExported
+            ? `color-mix(in srgb, ${cssVar('success')} 10%, ${cssVar('section-bg')})`
+            : cssVar('section-bg'),
+      }}
+    >
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={onToggle}
+        style={{ width: 16, height: 16, cursor: 'pointer', flex: 'none' }}
+      />
+      <div style={{ flex: 1, minWidth: 0, cursor: 'pointer' }} onClick={onToggle}>
+        <div
+          style={{
+            fontSize: 13,
+            fontWeight: 600,
+            color: cssVar('text'),
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}
+        >
+          {entry.name}
+        </div>
+        <div
+          style={{
+            fontSize: 11.5,
+            color: cssVar('text-muted'),
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}
+        >
+          {[entry.project, entry.folderPath || entry.folder].filter(Boolean).join(' / ') || 'Root'}
+          {entry.version ? ` · v${entry.version}` : ''}
+          {entry.totalBytes > 0 ? ` · ${formatBytes(entry.totalBytes)}` : ''}
+        </div>
+      </div>
+
+      {/* Clear status badges */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
+        {entry.isOpen && (
+          <span
+            style={{
+              fontSize: 11,
+              fontWeight: 600,
+              color: cssVar('accent'),
+              border: `1px solid ${cssVar('accent-border-strong')}`,
+              background: cssVar('accent-soft'),
+              padding: '2px 8px',
+              borderRadius: 99,
+            }}
+          >
+            Open in Fusion
+          </span>
+        )}
+        {entry.lastError && (
+          <span
+            title={entry.lastError}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              fontSize: 11,
+              fontWeight: 600,
+              color: cssVar('danger'),
+              background: cssVar('danger-bg'),
+              padding: '2px 7px',
+              borderRadius: 99,
+            }}
+          >
+            <AlertTriangle size={11} />
+            Error
+          </span>
+        )}
+        {entry.needsUpdate ? (
+          <span
+            style={{
+              fontSize: 11,
+              fontWeight: 600,
+              color: cssVar('palette-construction'),
+              border: `1px solid ${cssVar('palette-construction')}`,
+              padding: '2px 8px',
+              borderRadius: 99,
+            }}
+          >
+            Needs Update
+          </span>
+        ) : isExported ? (
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              fontSize: 11,
+              fontWeight: 600,
+              color: cssVar('success'),
+              border: `1px solid ${cssVar('success')}`,
+              padding: '2px 8px',
+              borderRadius: 99,
+            }}
+          >
+            <CheckCircle2 size={11} />
+            {entry.hasDump ? 'In Library (Full Dump)' : entry.hasStep ? 'In Library (STEP)' : 'In Library'}
+          </span>
+        ) : (
+          <span
+            style={{
+              fontSize: 11,
+              color: cssVar('text-muted'),
+              border: `1px solid ${cssVar('border')}`,
+              padding: '2px 8px',
+              borderRadius: 99,
+            }}
+          >
+            Not Imported
+          </span>
+        )}
+
+        {isExported && (
+          <button type="button" onClick={onOpen} style={secondaryBtnStyle}>
+            View
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const primaryBtnStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 6,
+  height: 32,
+  padding: '0 13px',
+  borderRadius: 7,
+  border: `1px solid ${cssVar('accent-border-strong')}`,
+  background: cssVar('accent-soft'),
+  color: cssVar('accent'),
+  fontSize: 12.5,
+  fontWeight: 600,
+  cursor: 'pointer',
+};
+
+const secondaryBtnStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 5,
+  height: 30,
+  padding: '0 10px',
+  borderRadius: 7,
+  border: `1px solid ${cssVar('border')}`,
+  background: cssVar('chrome'),
+  color: cssVar('text'),
+  fontSize: 12,
+  fontWeight: 500,
+  cursor: 'pointer',
+};
+
+const dangerBtnStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 5,
+  height: 28,
+  padding: '0 10px',
+  borderRadius: 7,
+  border: `1px solid ${cssVar('danger-border')}`,
+  background: cssVar('danger-bg'),
+  color: cssVar('danger'),
+  fontSize: 12,
+  fontWeight: 600,
+  cursor: 'pointer',
+};
+
+const selectStyle: CSSProperties = {
+  height: 34,
+  padding: '0 10px',
+  borderRadius: 8,
+  border: `1px solid ${cssVar('border-strong')}`,
+  background: cssVar('input-bg'),
+  color: cssVar('text'),
+  fontSize: 12,
+  cursor: 'pointer',
+};
+
+function pillStyle(active: boolean): CSSProperties {
+  return {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    height: 28,
+    padding: '0 10px',
+    borderRadius: 99,
+    border: `1px solid ${active ? cssVar('accent-border-strong') : cssVar('border')}`,
+    background: active ? cssVar('accent-soft') : 'transparent',
+    color: active ? cssVar('accent') : cssVar('text-muted'),
+    fontSize: 11.5,
+    fontWeight: active ? 600 : 500,
+    cursor: 'pointer',
+  };
+}

@@ -30,11 +30,15 @@ import '../solid/removeBodyEval';
 import { readManifest } from './manifest';
 import { asOffsetFacesStep, offsetShrinkNudge, commandsFor, featureGcadId, planManifest, sketchGcadId } from './translate';
 
-const FIXTURE = join(
-  process.env.LOCALAPPDATA ?? process.env.HOME ?? '',
-  'gcad-testdata',
-  'womens-wallet.manifest.json',
-);
+// Any design of the Fusion library can be replayed: point GCAD_REPLAY_FIXTURE at its
+// manifest.json (the library keeps one per design under designs/<key>/).
+const FIXTURE =
+  process.env.GCAD_REPLAY_FIXTURE?.trim() ||
+  join(
+    process.env.LOCALAPPDATA ?? process.env.HOME ?? '',
+    'gcad-testdata',
+    'womens-wallet.manifest.json',
+  );
 const enabled = process.env.GCAD_REPLAY === '1' && existsSync(FIXTURE);
 
 describe.skipIf(!enabled)('replaying a real design', () => {
@@ -96,7 +100,7 @@ describe.skipIf(!enabled)('replaying a real design', () => {
         const loops = documentLoops(doc, true);
         for (const loop of loops) {
           // eslint-disable-next-line no-console
-          console.log('   region', loop.sketchId, 'ids', loop.lineIds.length, 'holes', loop.holes.length, JSON.stringify(loop.lineIds));
+          console.log('   region', loop.sketchId, 'ids', loop.lineIds.length, 'holes', loop.holes.length, 'area', (loop as { area?: number }).area?.toFixed(3) ?? '?', JSON.stringify(loop.lineIds));
         }
         // Every body's box, so a body that drifted can be compared with Fusion's.
         for (const solid of regenerateDocument(doc, adapter).solids) {

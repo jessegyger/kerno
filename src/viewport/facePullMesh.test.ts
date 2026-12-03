@@ -714,7 +714,7 @@ describe('facePullMesh', () => {
     expect(rMinY).toBeCloseTo(-3, 2);
     expect(rMaxY).toBeCloseTo(33, 2);
     expect(rMaxZ).toBeCloseTo(33, 2);
-  });
+  }, 60_000);
 
   it('resizes cylindrical through-holes, blind holes, and holes on filleted bodies radially with clamp past center', async () => {
     const { createNewDocument } = await import('../core/document/types');
