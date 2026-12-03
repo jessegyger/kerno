@@ -192,20 +192,54 @@ function boxHolds(inner: { min: number[]; max: number[] }, outer: { min: number[
  * the exact tool. A leftover offset fails this and is thrown away.
  */
 function flushResultIsExact(shape: ShapeHandle, tool: ShapeHandle, result: ShapeHandle, operation: 'cut' | 'fuse'): boolean {
-  let overlap = 0;
+  const part = asPart(shape);
+  const toolPart = asPart(tool);
+  const resPart = asPart(result);
   try {
-    const shared = asPart(shape).intersect(asPart(tool));
-    overlap = shared.volume;
+    if (!resPart.isValid()) return false;
   } catch {
     return false;
   }
+  let overlap = 0;
+  let exactOverlap = true;
+  try {
+    const shared = part.intersect(toolPart);
+    overlap = shared.volume;
+  } catch {
+    // When shape and tool share a flush/tangent seam, intersect() often hits the exact same
+    // degeneracy that broke the direct boolean. Estimate overlap with a 1-micron probe shift.
+    exactOverlap = false;
+    let probed = false;
+    for (const [dx, dy, dz] of [
+      [1e-3, 0, 0],
+      [-1e-3, 0, 0],
+      [0, 1e-3, 0],
+      [0, -1e-3, 0],
+      [0, 0, 1e-3],
+      [0, 0, -1e-3],
+    ]) {
+      try {
+        overlap = part.intersect(toolPart.translate(dx, dy, dz)).volume;
+        if (Number.isFinite(overlap)) {
+          probed = true;
+          break;
+        }
+      } catch {
+        // try next probe axis
+      }
+    }
+    if (!probed) return false;
+  }
   if (!Number.isFinite(overlap)) return false;
-  const partVol = asPart(shape).volume;
-  const toolVol = asPart(tool).volume;
+  const partVol = part.volume;
+  const toolVol = toolPart.volume;
   const expect = operation === 'cut' ? partVol - overlap : partVol + toolVol - overlap;
-  const got = asPart(result).volume;
+  const got = resPart.volume;
   if (!Number.isFinite(expect) || !Number.isFinite(got)) return false;
-  if (Math.abs(got - expect) > Math.max(1e-2, Math.abs(expect) * 1e-5)) return false;
+  const volTol = exactOverlap
+    ? Math.max(1e-2, Math.abs(expect) * 1e-5)
+    : Math.max(0.5, Math.abs(expect) * 5e-4);
+  if (Math.abs(got - expect) > volTol) return false;
   const limit = operation === 'cut' ? shapeBox(shape) : {
     min: shapeBox(shape).min.map((value, index) => Math.min(value, shapeBox(tool).min[index])),
     max: shapeBox(shape).max.map((value, index) => Math.max(value, shapeBox(tool).max[index])),
@@ -1084,8 +1118,6 @@ export class SMLibKernelAdapter {
       2,
     );
     const beforeCount = [...part.solids()].length;
-    const direct = part.fuse(toolPart);
-    const afterCount = [...direct.solids()].length;
     const isUsable = (candidate: SmlibPart): boolean => {
       try {
         return candidate.isValid() && candidate.volume > 1e-6;
@@ -1093,7 +1125,17 @@ export class SMLibKernelAdapter {
         return false;
       }
     };
-    const directUsable = isUsable(direct);
+    let direct: SmlibPart | null = null;
+    let directError: unknown = null;
+    let directUsable = false;
+    let afterCount = beforeCount;
+    try {
+      direct = part.fuse(toolPart);
+      afterCount = [...direct.solids()].length;
+      directUsable = isUsable(direct);
+    } catch (err) {
+      directError = err;
+    }
     if ((!directUsable || afterCount > beforeCount) && this.smlib) {
       try {
         const bridged = fuseTouchingParts(this.smlib, part, toolPart);
@@ -1101,10 +1143,33 @@ export class SMLibKernelAdapter {
           return asShape(mergeSmoothSplits(bridged.part, focus));
         }
       } catch {
-        // Fall through to the direct-fuse check below.
+        // Fall through to sequential solid fuse / direct-fuse check below.
+      }
+      // If the tool is a multi-solid compound (e.g. multi-profile extrude join), fusing one
+      // solid at a time avoids simultaneous coplanar/tangent failures across separate lumps.
+      const toolSolids = [...toolPart.solids()];
+      if (toolSolids.length > 1) {
+        try {
+          let acc = part;
+          let allOk = true;
+          for (const lump of toolSolids) {
+            const res = fuseTouchingParts(this.smlib, acc, lump);
+            if (!isUsable(res.part)) {
+              allOk = false;
+              break;
+            }
+            acc = res.part;
+          }
+          if (allOk && isUsable(acc)) {
+            return asShape(mergeSmoothSplits(acc, focus));
+          }
+        } catch {
+          // Fall through to directError / direct check below.
+        }
       }
     }
-    if (!directUsable) {
+    if (directError) throw directError;
+    if (!direct || !directUsable) {
       throw new Error('fuse: the part is not a valid solid (lies on a face of the part)');
     }
     return asShape(mergeSmoothSplits(direct, focus));
@@ -1149,6 +1214,30 @@ export class SMLibKernelAdapter {
           if (flushResultIsExact(shape, tool, restored, operation)) return restored;
         } catch {
           // This offset did not come back to the caller's size. Try the next one, then keep the refusal.
+        }
+      }
+      // If outward tool-offset could not be cleanly discarded (e.g. a curved wall is tangent
+      // to an existing face while a cap is coplanar), try a sub-10-micron shift of the tool
+      // to break the exact degeneracy, accepting only a valid, volume- and box-exact result.
+      if (operation === 'fuse') {
+        const toolPart = asPart(tool);
+        for (const eps of [1e-3, 2e-3, 5e-3]) {
+          for (const [dx, dy, dz] of [
+            [0, -eps, 0],
+            [0, eps, 0],
+            [0, 0, -eps],
+            [0, 0, eps],
+            [-eps, 0, 0],
+            [eps, 0, 0],
+          ]) {
+            try {
+              const shiftedTool = asShape(toolPart.translate(dx, dy, dz));
+              const fused = smooth ? this.fuseSmooth(shape, shiftedTool) : this.fuse(shape, shiftedTool);
+              if (flushResultIsExact(shape, tool, fused, 'fuse')) return fused;
+            } catch {
+              // Try next axis/epsilon.
+            }
+          }
         }
       }
       throw error;
@@ -3435,7 +3524,17 @@ export class SMLibKernelAdapter {
     if (isEqual) {
       const selected = prepared.workEdges ?? resolved.map((r) => r.edge);
       const sources = resolved.map((r) => r.source);
-      let chamfered = prepared.work.chamfer(selected, distance1, { propagate: false });
+      let chamfered: SmlibPart;
+      try {
+        chamfered = prepared.work.chamfer(selected, distance1, { propagate: false });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/runs on tangentially into an edge that is not selected/i.test(msg)) {
+          chamfered = prepared.work.chamfer(selected, distance1, { propagate: true });
+        } else {
+          throw err;
+        }
+      }
       chamfered = restoreClosedShellVoids(chamfered, prepared.voids, 'Chamfer');
       if (featureId) chamfered = nameBlendFaces(chamfered, featureId, sources);
       return { part: chamfered, shape: asShape(chamfered), nameTable: indexPart(chamfered) };
