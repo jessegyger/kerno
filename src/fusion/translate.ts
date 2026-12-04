@@ -9,7 +9,9 @@
 import type { Command } from '../core/commands/registry';
 import type { GeomSignature, Ref } from '../core/document/types';
 import type { TessellatedSolid } from '../kernel/adapter';
-import type { SketchLoop } from '../sketch/loops';
+import { interiorPoint, type SketchLoop } from '../sketch/loops';
+import { ORIGIN_POINT_ID, type ConstraintKind, type DimensionKind } from '../sketch/constraints';
+import { fontById, fontFileUrl } from '../sketch/fonts';
 import {
   isUnsupportedStep,
   parameterUnitKind,
@@ -21,12 +23,15 @@ import {
   type FusionCombineStep,
   type FusionSplitStep,
   type FusionMirrorStep,
+  type FusionPatternRectStep,
+  type FusionSweepStep,
   type FusionFacesStep,
   type FusionFaceTarget,
   type FusionFilletStep,
   type FusionManifest,
   type FusionMoveStep,
   type FusionMoveTarget,
+  type FusionSketchRef,
   type FusionSketchStep,
   type FusionStep,
 } from './manifest';
@@ -39,6 +44,10 @@ export function sketchGcadId(stepIndex: number): string {
 /** The line, arc, or circle id for one Fusion curve. */
 export function curveGcadId(stepIndex: number, curveIndex: number): string {
   return `fus_s${stepIndex}_c${curveIndex}`;
+}
+
+export function textGcadId(stepIndex: number, textIndex: number): string {
+  return `fus_s${stepIndex}_t${textIndex}`;
 }
 
 /** The gcad feature id for a solid step, so its report can be read back. */
@@ -125,8 +134,605 @@ function curveCommand(stepIndex: number, curve: FusionCurve, curveIndex: number)
   };
 }
 
+/** Remove tiny bowtie self-intersections (common at cursive serif pinches) by keeping the larger simple loop. */
+function untangleTextContour(ring: [number, number][]): [number, number][] {
+  let pts = ring;
+  const segIntersect = (
+    a: [number, number],
+    b: [number, number],
+    c: [number, number],
+    d: [number, number],
+  ): [number, number] | null => {
+    const rx = b[0] - a[0];
+    const ry = b[1] - a[1];
+    const sx = d[0] - c[0];
+    const sy = d[1] - c[1];
+    const denom = rx * sy - ry * sx;
+    if (Math.abs(denom) < 1e-12) return null;
+    const qpx = c[0] - a[0];
+    const qpy = c[1] - a[1];
+    const t = (qpx * sy - qpy * sx) / denom;
+    const u = (qpx * ry - qpy * rx) / denom;
+    if (t > 1e-6 && t < 1 - 1e-6 && u > 1e-6 && u < 1 - 1e-6) {
+      return [a[0] + t * rx, a[1] + t * ry];
+    }
+    return null;
+  };
+  const ringArea = (r: [number, number][]) => {
+    let twice = 0;
+    for (let i = 0; i < r.length; i += 1) {
+      const a = r[i];
+      const b = r[(i + 1) % r.length];
+      twice += a[0] * b[1] - b[0] * a[1];
+    }
+    return Math.abs(twice) / 2;
+  };
+  for (let pass = 0; pass < 16; pass += 1) {
+    const n = pts.length;
+    if (n < 4) break;
+    let found = false;
+    outer: for (let i = 0; i < n; i += 1) {
+      for (let j = i + 2; j < n; j += 1) {
+        if (i === 0 && j === n - 1) continue;
+        const p = segIntersect(pts[i], pts[(i + 1) % n], pts[j], pts[(j + 1) % n]);
+        if (!p) continue;
+        const loopA: [number, number][] = [p, ...pts.slice(i + 1, j + 1)];
+        const loopB: [number, number][] = [p, ...pts.slice(j + 1), ...pts.slice(0, i + 1)];
+        pts = ringArea(loopA) >= ringArea(loopB) ? loopA : loopB;
+        found = true;
+        break outer;
+      }
+    }
+    if (!found) break;
+  }
+  return pts;
+}
+
+/** Remove micro-segments (< minStep), near-collinear points, and bowtie self-intersections from Fusion SketchText contours. */
+function cleanTextContour(ring: [number, number][], minStep = 0.05, colTol = 0.015): [number, number][] {
+  if (ring.length < 3) return ring;
+  // Pass 1: drop consecutive vertices closer than minStep
+  const spaced: [number, number][] = [];
+  for (const pt of ring) {
+    const prev = spaced[spaced.length - 1];
+    if (!prev || Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) >= minStep) {
+      spaced.push(pt);
+    }
+  }
+  while (
+    spaced.length > 3 &&
+    Math.hypot(spaced[0][0] - spaced[spaced.length - 1][0], spaced[0][1] - spaced[spaced.length - 1][1]) < minStep
+  ) {
+    spaced.pop();
+  }
+  if (spaced.length < 4) return spaced;
+  // Pass 2: drop near-collinear interior vertices (distance to prev->next chord < colTol)
+  const out: [number, number][] = [];
+  const n = spaced.length;
+  for (let i = 0; i < n; i += 1) {
+    const prev = out.length > 0 ? out[out.length - 1] : spaced[n - 1];
+    const cur = spaced[i];
+    const next = spaced[(i + 1) % n];
+    const dx = next[0] - prev[0];
+    const dy = next[1] - prev[1];
+    const len = Math.hypot(dx, dy);
+    if (len > 1e-6) {
+      const dist = Math.abs((cur[0] - prev[0]) * dy - (cur[1] - prev[1]) * dx) / len;
+      if (dist < colTol) continue;
+    }
+    out.push(cur);
+  }
+  const simplified = out.length >= 3 ? out : spaced;
+  const untangled = untangleTextContour(simplified);
+  return untangled.length >= 3 ? untangled : simplified;
+}
+
+const BUILTIN_EXPR_TOKENS = new Set([
+  'if', 'min', 'max', 'abs', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2',
+  'sqrt', 'pow', 'round', 'floor', 'ceil', 'sign', 'log', 'exp', 'pi', 'e',
+  'true', 'false', 'and', 'or', 'not',
+  'mm', 'cm', 'm', 'in', 'ft', 'deg', 'rad',
+]);
+
+function resolveSketchRef(
+  ref: FusionSketchRef | undefined,
+  stepIndex: number,
+  validCurves: Set<number>,
+): { id: string; isPoint: boolean } | null {
+  if (!ref) return null;
+  if (ref.curveIndex !== undefined) {
+    if (!validCurves.has(ref.curveIndex)) return null;
+    return { id: curveGcadId(stepIndex, ref.curveIndex), isPoint: false };
+  }
+  if (ref.kind === 'point') {
+    if (ref.isOrigin) return { id: ORIGIN_POINT_ID, isPoint: true };
+    if (ref.owners) {
+      for (const ow of ref.owners) {
+        if (validCurves.has(ow.curveIndex)) {
+          return { id: `${curveGcadId(stepIndex, ow.curveIndex)}_${ow.role}`, isPoint: true };
+        }
+      }
+    }
+    if (ref.coords && Math.hypot(ref.coords[0], ref.coords[1]) < 1e-4) {
+      return { id: ORIGIN_POINT_ID, isPoint: true };
+    }
+  }
+  return null;
+}
+
+function sanitizeDimExpr(
+  expr: string,
+  valueMm: number,
+  isAngle: boolean,
+  knownParams?: Set<string>,
+): string {
+  const trimmed = expr.trim();
+  if (!trimmed) return `${valueMm} ${isAngle ? 'deg' : 'mm'}`;
+  if (knownParams) {
+    const tokens = trimmed.match(/[a-zA-Z_][a-zA-Z0-9_]*/g) ?? [];
+    for (const tok of tokens) {
+      const lower = tok.toLowerCase();
+      if (!BUILTIN_EXPR_TOKENS.has(lower) && !knownParams.has(lower)) {
+        return `${valueMm} ${isAngle ? 'deg' : 'mm'}`;
+      }
+    }
+  }
+  return trimmed;
+}
+
+function sketchConstraintCommands(
+  step: FusionSketchStep,
+  stepIndex: number,
+  validCurves: Set<number>,
+  knownParams?: Set<string>,
+): Command[] {
+  const sketchId = sketchGcadId(stepIndex);
+  const constraints: { kind: ConstraintKind; refs: string[] }[] = [];
+  const dimensions: {
+    kind: DimensionKind;
+    refs: string[];
+    expr: string;
+    driving: boolean;
+    sense?: { rev1?: boolean; angleSense?: 1 | -1 };
+    textPos?: [number, number];
+  }[] = [];
+  const seenCon = new Set<string>();
+
+  const pushCon = (kind: ConstraintKind, refs: string[]) => {
+    if (refs.length === 0) return;
+    if (refs.length === 2 && refs[0] === refs[1]) return;
+    const key =
+      kind === 'symmetric'
+        ? `${kind}:${[refs[0], refs[1]].sort().join('|')}|${refs[2] ?? ''}`
+        : `${kind}:${[...refs].sort().join('|')}`;
+    if (seenCon.has(key)) return;
+    seenCon.add(key);
+    constraints.push({ kind, refs });
+  };
+
+  for (const con of step.constraints ?? []) {
+    const r = con.refs;
+    const get = (k: string) => resolveSketchRef(r[k], stepIndex, validCurves);
+    switch (con.kind) {
+      case 'CoincidentConstraint': {
+        const a = get('point') ?? get('pointOne') ?? get('entityOne') ?? get('entity');
+        const b = get('entity') === a ? (get('entityTwo') ?? get('pointTwo')) : (get('entity') ?? get('entityTwo') ?? get('pointTwo'));
+        if (!a || !b || a.id === b.id) break;
+        if (a.isPoint && b.isPoint) {
+          pushCon('coincident', [a.id, b.id]);
+        } else if (a.isPoint !== b.isPoint) {
+          pushCon('pointOnCurve', a.isPoint ? [a.id, b.id] : [b.id, a.id]);
+        }
+        break;
+      }
+      case 'MidPointConstraint': {
+        const pt = get('point') ?? get('entityOne');
+        const curve = get('midPointCurve') ?? get('entity') ?? get('line') ?? get('entityTwo');
+        if (pt && curve && pt.id !== curve.id) {
+          pushCon('midpoint', [pt.id, curve.id]);
+        }
+        break;
+      }
+      case 'HorizontalConstraint': {
+        const line = get('line') ?? get('entity');
+        if (line && !line.isPoint) pushCon('horizontal', [line.id]);
+        break;
+      }
+      case 'HorizontalPointsConstraint': {
+        const a = get('pointOne') ?? get('entityOne');
+        const b = get('pointTwo') ?? get('entityTwo');
+        if (a && b && a.isPoint && b.isPoint) pushCon('horizontal', [a.id, b.id]);
+        break;
+      }
+      case 'VerticalConstraint': {
+        const line = get('line') ?? get('entity');
+        if (line && !line.isPoint) pushCon('vertical', [line.id]);
+        break;
+      }
+      case 'VerticalPointsConstraint': {
+        const a = get('pointOne') ?? get('entityOne');
+        const b = get('pointTwo') ?? get('entityTwo');
+        if (a && b && a.isPoint && b.isPoint) pushCon('vertical', [a.id, b.id]);
+        break;
+      }
+      case 'ParallelConstraint': {
+        const a = get('lineOne') ?? get('entityOne');
+        const b = get('lineTwo') ?? get('entityTwo');
+        if (a && b && !a.isPoint && !b.isPoint) pushCon('parallel', [a.id, b.id]);
+        break;
+      }
+      case 'PerpendicularConstraint': {
+        const a = get('lineOne') ?? get('entityOne');
+        const b = get('lineTwo') ?? get('entityTwo');
+        if (a && b && !a.isPoint && !b.isPoint) pushCon('perpendicular', [a.id, b.id]);
+        break;
+      }
+      case 'TangentConstraint': {
+        const a = get('curveOne') ?? get('entityOne');
+        const b = get('curveTwo') ?? get('entityTwo');
+        if (a && b && !a.isPoint && !b.isPoint) pushCon('tangent', [a.id, b.id]);
+        break;
+      }
+      case 'ConcentricConstraint': {
+        const a = get('entityOne') ?? get('curveOne');
+        const b = get('entityTwo') ?? get('curveTwo');
+        if (a && b && !a.isPoint && !b.isPoint) pushCon('concentric', [a.id, b.id]);
+        break;
+      }
+      case 'CollinearConstraint': {
+        const a = get('lineOne') ?? get('entityOne');
+        const b = get('lineTwo') ?? get('entityTwo');
+        if (a && b && !a.isPoint && !b.isPoint) {
+          // Skip redundant collinear on tiny stub lines (<0.1 mm) that already share an endpoint
+          // and orientation constraints (avoids PlaneGCS over-constraint warnings).
+          const cA = step.curves[(r.lineOne ?? r.entityOne)?.curveIndex ?? -1];
+          const cB = step.curves[(r.lineTwo ?? r.entityTwo)?.curveIndex ?? -1];
+          const lenA = cA?.kind === 'line' ? Math.hypot(cA.end[0] - cA.start[0], cA.end[1] - cA.start[1]) : 1;
+          const lenB = cB?.kind === 'line' ? Math.hypot(cB.end[0] - cB.start[0], cB.end[1] - cB.start[1]) : 1;
+          if (lenA >= 0.1 && lenB >= 0.1) pushCon('collinear', [a.id, b.id]);
+        }
+        break;
+      }
+      case 'EqualConstraint': {
+        const a = get('curveOne') ?? get('entityOne');
+        const b = get('curveTwo') ?? get('entityTwo');
+        if (a && b && !a.isPoint && !b.isPoint) pushCon('equal', [a.id, b.id]);
+        break;
+      }
+      case 'SymmetryConstraint': {
+        const a = get('entityOne');
+        const b = get('entityTwo');
+        const sym = get('symmetryLine') ?? get('line');
+        if (a && b && sym && !sym.isPoint) {
+          if (a.isPoint && b.isPoint) {
+            pushCon('symmetric', [a.id, b.id, sym.id]);
+          } else if (!a.isPoint && !b.isPoint) {
+            const cA = step.curves[r.entityOne?.curveIndex ?? -1];
+            const cB = step.curves[r.entityTwo?.curveIndex ?? -1];
+            if ((cA?.kind === 'circle' || cA?.kind === 'arc') && (cB?.kind === 'circle' || cB?.kind === 'arc')) {
+              pushCon('symmetric', [`${a.id}_c`, `${b.id}_c`, sym.id]);
+              pushCon('equal', [a.id, b.id]);
+            }
+          }
+        }
+        break;
+      }
+      case 'FixConstraint': {
+        const ent = get('entity') ?? get('point') ?? get('line');
+        if (ent && ent.id !== ORIGIN_POINT_ID) pushCon('fix', [ent.id]);
+        break;
+      }
+      case 'OffsetConstraint': {
+        const parents = con.parentCurves ?? [];
+        const children = con.childCurves ?? [];
+        const rawExpr = (con.expression ?? '').trim();
+        const absVal = Math.abs(con.valueMm ?? 0);
+        const posExpr =
+          rawExpr && (con.valueMm ?? 0) < 0
+            ? rawExpr.startsWith('-')
+              ? rawExpr.slice(1).trim()
+              : `abs(${rawExpr})`
+            : rawExpr;
+        const expr = sanitizeDimExpr(posExpr, absVal, false, knownParams);
+        const usedChildren = new Set<number>();
+        const childArcs: number[] = [];
+        const childLines: number[] = [];
+        let emittedH = false;
+        let emittedV = false;
+        let emittedOther = false;
+        for (const pi of parents) {
+          if (!validCurves.has(pi)) continue;
+          const pCurve = step.curves[pi];
+          if (pCurve?.kind === 'line') {
+            const pdx = pCurve.end[0] - pCurve.start[0];
+            const pdy = pCurve.end[1] - pCurve.start[1];
+            const plen = Math.hypot(pdx, pdy);
+            if (plen < 1e-6) continue;
+            const ux = pdx / plen;
+            const uy = pdy / plen;
+            // Find the child line that is actually parallel to pCurve at distance ≈ absVal
+            let bestCi = -1;
+            let bestErr = 0.1;
+            for (const ci of children) {
+              if (usedChildren.has(ci) || !validCurves.has(ci)) continue;
+              const cCurve = step.curves[ci];
+              if (cCurve?.kind !== 'line') continue;
+              const cdx = cCurve.end[0] - cCurve.start[0];
+              const cdy = cCurve.end[1] - cCurve.start[1];
+              const clen = Math.hypot(cdx, cdy);
+              if (clen < 1e-6) continue;
+              const cross = Math.abs(ux * (cdy / clen) - uy * (cdx / clen));
+              if (cross > 0.02) continue; // not parallel
+              const perpDist = Math.abs((cCurve.start[0] - pCurve.start[0]) * -uy + (cCurve.start[1] - pCurve.start[1]) * ux);
+              const err = Math.abs(perpDist - absVal);
+              if (err < bestErr) {
+                bestErr = err;
+                bestCi = ci;
+              }
+            }
+            if (bestCi >= 0) {
+              usedChildren.add(bestCi);
+              childLines.push(bestCi);
+              const pId = curveGcadId(stepIndex, pi);
+              const cId = curveGcadId(stepIndex, bestCi);
+              const cCurve = step.curves[bestCi];
+              pushCon('parallel', [pId, cId]);
+              if (absVal > 1e-4 && cCurve?.kind === 'line') {
+                // Emit at most one horizontal and one vertical signed offset distance per loop;
+                // concentric+tangent corner arcs propagate the offset to remaining sides cleanly.
+                if (Math.abs(pdy) < 1e-3 * plen) {
+                  if (!emittedV) {
+                    emittedV = true;
+                    const dy = cCurve.start[1] - pCurve.start[1];
+                    dimensions.push({
+                      kind: 'verticalDistance',
+                      refs: [`${pId}_p1`, `${cId}_p1`],
+                      expr,
+                      driving: true,
+                      sense: { angleSense: dy >= 0 ? 1 : -1 },
+                    });
+                  }
+                } else if (Math.abs(pdx) < 1e-3 * plen) {
+                  if (!emittedH) {
+                    emittedH = true;
+                    const dx = cCurve.start[0] - pCurve.start[0];
+                    dimensions.push({
+                      kind: 'horizontalDistance',
+                      refs: [`${pId}_p1`, `${cId}_p1`],
+                      expr,
+                      driving: true,
+                      sense: { angleSense: dx >= 0 ? 1 : -1 },
+                    });
+                  }
+                } else if (!emittedOther) {
+                  emittedOther = true;
+                  dimensions.push({ kind: 'distance', refs: [pId, cId], expr, driving: true });
+                }
+              }
+            }
+          } else if (pCurve?.kind === 'arc') {
+            const arcCR = (a: { start: [number, number]; mid: [number, number]; end: [number, number] }) => {
+              const [ax, ay] = a.start;
+              const [bx, by] = a.mid;
+              const [cx, cy] = a.end;
+              const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+              if (Math.abs(d) < 1e-9) return null;
+              const a2 = ax * ax + ay * ay;
+              const b2 = bx * bx + by * by;
+              const c2 = cx * cx + cy * cy;
+              const ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d;
+              const uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
+              return { cx: ux, cy: uy, r: Math.hypot(ax - ux, ay - uy) };
+            };
+            const pCR = arcCR(pCurve);
+            if (!pCR) continue;
+            let bestCi = -1;
+            let bestErr = 0.2;
+            for (const ci of children) {
+              if (usedChildren.has(ci) || !validCurves.has(ci)) continue;
+              const cCurve = step.curves[ci];
+              if (cCurve?.kind !== 'arc') continue;
+              const cCR = arcCR(cCurve);
+              if (!cCR) continue;
+              const cDist = Math.hypot(cCR.cx - pCR.cx, cCR.cy - pCR.cy);
+              const rErr = Math.abs(Math.abs(cCR.r - pCR.r) - absVal);
+              if (cDist < 0.05 && rErr < bestErr) {
+                bestErr = rErr;
+                bestCi = ci;
+              }
+            }
+            if (bestCi >= 0) {
+              usedChildren.add(bestCi);
+              childArcs.push(bestCi);
+              const pId = curveGcadId(stepIndex, pi);
+              const cId = curveGcadId(stepIndex, bestCi);
+              pushCon('concentric', [pId, cId]);
+            }
+          }
+        }
+        // Offset arcs stay tangent to their adjacent offset lines so the single offset
+        // distance propagates cleanly around the entire loop with 0 redundant equations.
+        for (const ai of childArcs) {
+          const arc = step.curves[ai];
+          if (arc?.kind !== 'arc') continue;
+          const aPts = [arc.start, arc.end];
+          for (const li of childLines) {
+            const line = step.curves[li];
+            if (line?.kind !== 'line') continue;
+            const lPts = [line.start, line.end];
+            const touches = aPts.some((ap) => lPts.some((lp) => Math.hypot(ap[0] - lp[0], ap[1] - lp[1]) < 0.02));
+            if (touches) {
+              pushCon('tangent', [curveGcadId(stepIndex, ai), curveGcadId(stepIndex, li)]);
+            }
+          }
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  for (const dim of step.dimensions ?? []) {
+    const r = dim.refs;
+    const get = (k: string) => resolveSketchRef(r[k], stepIndex, validCurves);
+    let kind: DimensionKind | null = null;
+    let refs: string[] = [];
+    let isAngle = false;
+    let dimSense: { rev1?: boolean; angleSense?: 1 | -1 } | undefined;
+
+    switch (dim.kind) {
+      case 'SketchDiameterDimension': {
+        const ent = get('entity');
+        if (ent && !ent.isPoint) {
+          kind = 'diameter';
+          refs = [ent.id];
+        }
+        break;
+      }
+      case 'SketchRadialDimension': {
+        const ent = get('entity');
+        if (ent && !ent.isPoint) {
+          kind = 'radius';
+          refs = [ent.id];
+        }
+        break;
+      }
+      case 'SketchAngularDimension': {
+        const a = get('lineOne') ?? get('entityOne');
+        const b = get('lineTwo') ?? get('entityTwo');
+        if (a && b && !a.isPoint && !b.isPoint) {
+          kind = 'angle';
+          refs = [a.id, b.id];
+          isAngle = true;
+          const c1 = step.curves[(r.lineOne ?? r.entityOne)?.curveIndex ?? -1];
+          const c2 = step.curves[(r.lineTwo ?? r.entityTwo)?.curveIndex ?? -1];
+          if (c1?.kind === 'line' && c2?.kind === 'line') {
+            const v1x = c1.end[0] - c1.start[0];
+            const v1y = c1.end[1] - c1.start[1];
+            const v2x = c2.end[0] - c2.start[0];
+            const v2y = c2.end[1] - c2.start[1];
+            const valRad = (dim.valueMm * Math.PI) / 180;
+            let bestErr = Infinity;
+            let bestSense: { rev1?: boolean; angleSense?: 1 | -1 } = {};
+            for (const rev1 of [false, true]) {
+              const ux = rev1 ? -v1x : v1x;
+              const uy = rev1 ? -v1y : v1y;
+              const actual = Math.atan2(ux * v2y - uy * v2x, ux * v2x + uy * v2y);
+              for (const angleSense of [1, -1] as const) {
+                const diff = Math.abs(Math.atan2(Math.sin(actual - angleSense * valRad), Math.cos(actual - angleSense * valRad)));
+                if (diff < bestErr) {
+                  bestErr = diff;
+                  bestSense = { ...(rev1 ? { rev1: true } : {}), angleSense };
+                }
+              }
+            }
+            dimSense = bestSense;
+          }
+        }
+        break;
+      }
+      case 'SketchLinearDimension': {
+        const a = get('entityOne') ?? get('pointOne') ?? get('line');
+        const b = get('entityTwo') ?? get('pointTwo');
+        if (a && b && a.id !== b.id) {
+          kind =
+            dim.orientation === 'horizontal'
+              ? 'horizontalDistance'
+              : dim.orientation === 'vertical'
+                ? 'verticalDistance'
+                : 'distance';
+          refs = [a.id, b.id];
+        } else if (a && !a.isPoint) {
+          kind =
+            dim.orientation === 'horizontal'
+              ? 'horizontalDistance'
+              : dim.orientation === 'vertical'
+                ? 'verticalDistance'
+                : 'distance';
+          refs = [a.id];
+        }
+        break;
+      }
+      case 'SketchOffsetDimension': {
+        const lineRef = r.line ?? r.entityOne;
+        const otherRef = r.entityTwo ?? r.point;
+        const line = get('line') ?? get('entityOne');
+        const other = get('entityTwo') ?? get('point');
+        if (line && other && line.id !== other.id) {
+          const lCurve = lineRef?.curveIndex !== undefined ? step.curves[lineRef.curveIndex] : undefined;
+          const oCurve = otherRef?.curveIndex !== undefined ? step.curves[otherRef.curveIndex] : undefined;
+          const oCoords: [number, number] | null = other.isPoint
+            ? (otherRef?.coords ?? (other.id === ORIGIN_POINT_ID ? [0, 0] : null))
+            : oCurve?.kind === 'line'
+              ? oCurve.start
+              : null;
+          const oPtId = other.isPoint ? other.id : oCurve?.kind === 'line' ? `${other.id}_p1` : null;
+          if (lCurve?.kind === 'line' && oCoords && oPtId) {
+            const dx = lCurve.end[0] - lCurve.start[0];
+            const dy = lCurve.end[1] - lCurve.start[1];
+            const len = Math.hypot(dx, dy);
+            if (len > 1e-6 && Math.abs(dy) < 1e-3 * len) {
+              if (!other.isPoint && oCurve?.kind === 'line') {
+                pushCon('parallel', [line.id, other.id]);
+              }
+              kind = 'verticalDistance';
+              refs = [oPtId, `${line.id}_p1`];
+              dimSense = { angleSense: lCurve.start[1] - oCoords[1] >= 0 ? 1 : -1 };
+              break;
+            }
+            if (len > 1e-6 && Math.abs(dx) < 1e-3 * len) {
+              if (!other.isPoint && oCurve?.kind === 'line') {
+                pushCon('parallel', [line.id, other.id]);
+              }
+              kind = 'horizontalDistance';
+              refs = [oPtId, `${line.id}_p1`];
+              dimSense = { angleSense: lCurve.start[0] - oCoords[0] >= 0 ? 1 : -1 };
+              break;
+            }
+          }
+          kind = 'distance';
+          refs = [line.id, other.id];
+        }
+        break;
+      }
+      default:
+        break;
+    }
+
+    if (!kind || refs.length === 0) continue;
+    const expr = sanitizeDimExpr(dim.expression, dim.valueMm, isAngle, knownParams);
+    dimensions.push({
+      kind,
+      refs,
+      expr,
+      driving: dim.isDriving,
+      ...(dimSense ? { sense: dimSense } : {}),
+      ...(dim.textPosition ? { textPos: dim.textPosition } : {}),
+    });
+  }
+
+  if (constraints.length === 0 && dimensions.length === 0) return [];
+  return [
+    {
+      type: 'sketch.addConstraintsBatch',
+      version: 1,
+      params: {
+        sketch: sketchId,
+        skipSolve: true,
+        ...(constraints.length > 0 ? { constraints } : {}),
+        ...(dimensions.length > 0 ? { dimensions } : {}),
+      },
+    },
+  ];
+}
+
 /** A sketch is one create plus one command per curve, so a sketch is one undo step. */
-export function sketchCommands(step: FusionSketchStep, stepIndex: number): Command[] {
+export function sketchCommands(
+  step: FusionSketchStep,
+  stepIndex: number,
+  knownParams?: Set<string>,
+): Command[] {
   const placement = placementOf(step.frame);
   const create: Command = {
     type: 'sketch.create',
@@ -138,14 +744,44 @@ export function sketchCommands(step: FusionSketchStep, stepIndex: number): Comma
       ...(placement ? { placement } : {}),
     },
   };
-  const curves = step.curves
+  const keptCurves = step.curves
     .map((curve, curveIndex) => ({ curve, curveIndex }))
-    .filter(({ curve }) => !(curve.kind === 'line' && Math.hypot(curve.end[0] - curve.start[0], curve.end[1] - curve.start[1]) <= 1e-9))
-    .map(({ curve, curveIndex }) => curveCommand(stepIndex, curve, curveIndex));
-  return [create, ...curves];
+    .filter(({ curve }) => !(curve.kind === 'line' && Math.hypot(curve.end[0] - curve.start[0], curve.end[1] - curve.start[1]) <= 1e-9));
+  const validCurves = new Set(keptCurves.map((c) => c.curveIndex));
+  const curves = keptCurves.map(({ curve, curveIndex }) => curveCommand(stepIndex, curve, curveIndex));
+  const defaultFontUrl = fontFileUrl(fontById('inter'), false, false);
+  const texts: Command[] = (step.texts ?? []).map((t, ti) => ({
+    type: 'sketch.addText',
+    version: 1,
+    params: {
+      sketch: sketchGcadId(stepIndex),
+      text: {
+        id: textGcadId(stepIndex, t.index ?? ti),
+        origin: t.origin,
+        content: t.content,
+        fontId: 'inter',
+        fontFamily: t.fontFamily || 'Inter',
+        fontUrl: defaultFontUrl,
+        sizeMm: Math.max(0.2, t.sizeMm),
+        bold: false,
+        italic: false,
+        tracking: 0,
+        lineHeight: 1.2,
+        scaleY: 1,
+        angle: 0,
+        contours: t.contours.map((ring) => cleanTextContour(ring)).filter((ring) => ring.length >= 3),
+        bbox: t.bbox,
+      },
+    },
+  }));
+  const consAndDims = sketchConstraintCommands(step, stepIndex, validCurves, knownParams);
+  return [create, ...curves, ...texts, ...consAndDims];
 }
 
 export function planManifest(manifest: FusionManifest): PlannedStep[] {
+  const knownParams = new Set(
+    parameterCommands(manifest).map((c) => String((c.params as { name?: string }).name ?? '').toLowerCase()),
+  );
   return manifest.steps.map((step, index): PlannedStep => {
     const base = { index, stepId: step.id, label: step.name, type: step.kind === 'sketch' ? 'sketch' : step.type };
     if (isUnsupportedStep(step)) {
@@ -158,7 +794,7 @@ export function planManifest(manifest: FusionManifest): PlannedStep[] {
       ];
       return {
         ...base,
-        build: { kind: 'commands', commands: sketchCommands(step, index) },
+        build: { kind: 'commands', commands: sketchCommands(step, index, knownParams) },
         ...(notes.length ? { note: notes.join(' ') } : {}),
       };
     }
@@ -190,8 +826,77 @@ export function planManifest(manifest: FusionManifest): PlannedStep[] {
 }
 
 /** Parameters are one transaction, applied before the first step. */
+function isTextParameterExpr(expr: string, unit?: string): boolean {
+  if ((unit ?? '').trim().toLowerCase() === 'text') return true;
+  // Single-quoted string literal not preceded by a digit (to distinguish from feet like 5' 6").
+  if (/(?<![0-9])'[^']*'/.test(expr)) return true;
+  return false;
+}
+
+function identifierTokens(expr: string): string[] {
+  const matches = expr.match(/[a-zA-Z_][a-zA-Z0-9_]*/g);
+  return matches ? [...new Set(matches)] : [];
+}
+
 export function parameterCommands(manifest: FusionManifest): Command[] {
-  return manifest.parameters.map((parameter) => ({
+  const skippedNames = new Set<string>();
+  const textParamEmpty = new Map<string, boolean>();
+  const kept: typeof manifest.parameters = [];
+
+  // First pass: record explicit Text parameters (whether empty or not) and drop string-literal expressions.
+  for (const parameter of manifest.parameters) {
+    if ((parameter.unit ?? '').trim().toLowerCase() === 'text') {
+      const unquoted = parameter.expression.trim().replace(/^'|'$/g, '').trim();
+      textParamEmpty.set(parameter.name.toLowerCase(), unquoted.length === 0);
+      skippedNames.add(parameter.name.toLowerCase());
+    } else if (isTextParameterExpr(parameter.expression, parameter.unit)) {
+      const refs = identifierTokens(parameter.expression).map((id) => id.toLowerCase());
+      const textRef = refs.find((r) => textParamEmpty.has(r));
+      if (textRef && /blank|empty/i.test(parameter.name)) {
+        kept.push({ ...parameter, expression: textParamEmpty.get(textRef) ? '1' : '0' });
+      } else {
+        skippedNames.add(parameter.name.toLowerCase());
+      }
+    } else {
+      kept.push(parameter);
+    }
+  }
+  // Propagate skips to any parameter that depends on a skipped Text parameter (e.g. fnIsLabelBlank).
+  let changed = true;
+  let active = kept;
+  while (changed) {
+    changed = false;
+    const next: typeof manifest.parameters = [];
+    for (const parameter of active) {
+      const refs = identifierTokens(parameter.expression).map((id) => id.toLowerCase());
+      if (refs.some((r) => skippedNames.has(r))) {
+        skippedNames.add(parameter.name.toLowerCase());
+        changed = true;
+      } else {
+        next.push(parameter);
+      }
+    }
+    active = next;
+  }
+
+  // Topological sort so dependencies (e.g. _GridfinityWidthUnit) are set before dependents (fnBinWidth).
+  const byLower = new Map(active.map((p) => [p.name.toLowerCase(), p]));
+  const ordered: typeof manifest.parameters = [];
+  const state = new Map<string, 'visiting' | 'done'>();
+  const visit = (p: (typeof manifest.parameters)[number]) => {
+    const key = p.name.toLowerCase();
+    if (state.get(key) === 'done' || state.get(key) === 'visiting') return;
+    state.set(key, 'visiting');
+    for (const tok of identifierTokens(p.expression)) {
+      const dep = byLower.get(tok.toLowerCase());
+      if (dep && dep !== p) visit(dep);
+    }
+    state.set(key, 'done');
+    ordered.push(p);
+  };
+  for (const p of active) visit(p);
+
+  return ordered.map((parameter) => ({
     type: 'param.set',
     version: 1,
     params: {
@@ -347,7 +1052,31 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
   }
   const sketchId = sketchGcadId(sketchIndex);
   const usedLoops = new Set<SketchLoop>();
-  const profiles = step.profiles.map((profile, at) => {
+  const profiles = step.profiles.flatMap<{
+    sketch: string;
+    lines: string[];
+    sketches?: string[];
+    at?: [number, number];
+    plane: SketchLoop['plane'];
+    placement?: SketchLoop['placement'];
+  }>((profile, at) => {
+    if (profile.textIndex !== undefined) {
+      const textId = textGcadId(sketchIndex, profile.textIndex);
+      const isolated = ctx.loopsForSketch ? ctx.loopsForSketch(sketchId) : [];
+      const textLoops = (isolated.length > 0 ? isolated : ctx.loops).filter(
+        (item) => item.sketchId === sketchId && item.lineIds.includes(textId),
+      );
+      if (textLoops.length === 0) {
+        throw new Error(`${step.name}: text profile ${at + 1} on ${step.sketchName} produced no closed glyph contours.`);
+      }
+      return textLoops.map((loop) => ({
+        sketch: sketchId,
+        lines: [textId],
+        at: interiorPoint(loop),
+        plane: loop.plane,
+        ...(loop.placement ? { placement: loop.placement } : {}),
+      }));
+    }
     const want = profile.curves.map((curve) => curveGcadId(sketchIndex, curve));
     const wantSet = new Set(want);
     const isolated = ctx.loopsForSketch ? ctx.loopsForSketch(sketchId) : [];
@@ -406,13 +1135,13 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
         .filter((index): index is number => index !== null && index !== sketchIndex),
     )].map((index) => sketchGcadId(index));
 
-    return {
+    return [{
       sketch: sketchId,
       lines: foreign.length > 0 ? [...loop.lineIds] : own.length >= 3 ? own : [...loop.lineIds],
       ...(foreign.length > 0 ? { sketches: foreign } : {}),
       plane: loop.plane,
       ...(loop.placement ? { placement: loop.placement } : {}),
-    };
+    }];
   });
 
   // Fusion's symmetric distance is the total width. gcad's is the reach each way.
@@ -421,15 +1150,28 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
 
   // A join or cut belongs to the body (or bodies) Fusion put it in, not to whichever body
   // gcad happened to make last. Multi-body cuts pass all target body IDs so every target is cut.
+  // In Fusion, a Join extrude when no bodies exist yet (or with no matching body) creates a new body.
+  let effectiveOperation = step.operation;
   let body: string | undefined;
   let bodies: string[] | undefined;
-  if (step.operation !== 'new' && step.targets && step.targets.length > 0) {
-    const resolved = Array.from(
-      new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name, 'oldest'))),
-    );
-    body = resolved[0];
-    if (step.operation === 'cut' && resolved.length > 1) {
-      bodies = resolved;
+  if (effectiveOperation === 'join' && ctx.solids.length === 0) {
+    effectiveOperation = 'new';
+  }
+  if (effectiveOperation !== 'new' && step.targets && step.targets.length > 0) {
+    try {
+      const resolved = Array.from(
+        new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name, 'oldest'))),
+      );
+      body = resolved[0];
+      if (effectiveOperation === 'cut' && resolved.length > 1) {
+        bodies = resolved;
+      }
+    } catch (err) {
+      if (effectiveOperation === 'join') {
+        effectiveOperation = 'new';
+      } else {
+        throw err;
+      }
     }
   }
 
@@ -440,8 +1182,9 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
       profiles,
       distance,
       ...(step.span === 'two' && step.distance2 ? { distance2: step.distance2 } : {}),
+      ...(typeof step.startOffset === 'number' && Math.abs(step.startOffset) > 1e-4 ? { startOffset: step.startOffset } : {}),
       span: step.span,
-      operation: step.operation,
+      operation: effectiveOperation,
       ...(bodies ? { body, bodies } : body ? { body, onlyBody: true } : {}),
       id: featureGcadId(plan.index),
       name: step.name,
@@ -503,22 +1246,38 @@ function edgeRefs(targets: FusionEdgeTarget[], solids: TessellatedSolid[], stepN
   }
   const refs: Ref[] = [];
   const seen = new Set<string>();
-  const missed: string[] = [];
+  const missed: { target: FusionEdgeTarget; hit: ReturnType<typeof nearestEdge> }[] = [];
+  const matchedBodies = new Set<string>();
   for (const target of targets) {
     const hit = nearestEdge(solids, target.midpoint);
     if (!hit || !hit.signature || hit.distance > EDGE_MATCH_MM) {
-      const near = hit ? `${hit.distance.toFixed(2)} mm from the nearest Kerno edge` : 'no edge nearby';
-      missed.push(`(${target.midpoint.map((value) => value.toFixed(2)).join(', ')}) — ${near}`);
+      missed.push({ target, hit });
       continue;
     }
     const key = `${hit.body}|${hit.name}`;
+    matchedBodies.add(hit.body);
     if (seen.has(key)) continue;
     seen.add(key);
     refs.push({ kind: 'topo', body: hit.body, name: hit.name, signature: hit.signature, policy: 'all' });
   }
-  if (missed.length > 0) {
+  // If some edges matched strictly on a body, allow remaining edges on that same body
+  // within a wider tolerance (covers slight edge shifts from upstream asymmetric fillets).
+  const stillMissed: string[] = [];
+  for (const { target, hit } of missed) {
+    if (hit && hit.signature && matchedBodies.has(hit.body) && hit.distance <= Math.max(EDGE_MATCH_MM * 2, 3.0)) {
+      const key = `${hit.body}|${hit.name}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        refs.push({ kind: 'topo', body: hit.body, name: hit.name, signature: hit.signature, policy: 'all' });
+      }
+      continue;
+    }
+    const near = hit ? `${hit.distance.toFixed(2)} mm from the nearest Kerno edge` : 'no edge nearby';
+    stillMissed.push(`(${target.midpoint.map((value) => value.toFixed(2)).join(', ')}) — ${near}`);
+  }
+  if (stillMissed.length > 0) {
     throw new Error(
-      `${stepName}: ${missed.length} of ${targets.length} edge(s) did not match Kerno geometry. ${missed.join('; ')}.`,
+      `${stepName}: ${stillMissed.length} of ${targets.length} edge(s) did not match Kerno geometry. ${stillMissed.join('; ')}.`,
     );
   }
   if (refs.length === 0) throw new Error(`${stepName}: no edges to apply the step to.`);
@@ -678,6 +1437,36 @@ function bodyForTarget(
     }
   }
   if (!best || (target.bbox && best.size > 2) || best.distance > 5) {
+    // Fallback 1: exact centroid match (<= 1 mm) even when bbox sides differ because an
+    // upstream unsupported step (e.g. sweep/pattern) was skipped or Fusion emitted a post-feature bbox.
+    if (best && best.distance <= 1.0) {
+      return best.body;
+    }
+    // Fallback 2: a solid whose bbox is contained inside target.bbox (within 1.5 mm margin),
+    // which happens when Fusion recorded a body's post-feature bbox on a join/cut step.
+    if (target.bbox) {
+      const [tminX, tminY, tminZ, tmaxX, tmaxY, tmaxZ] = target.bbox;
+      let containedBest: { body: string; dist: number } | null = null;
+      for (const solid of solids) {
+        const box = solidBounds(solid);
+        if (!box) continue;
+        const margin = 1.5;
+        if (
+          box.min[0] >= tminX - margin && box.max[0] <= tmaxX + margin &&
+          box.min[1] >= tminY - margin && box.max[1] <= tmaxY + margin &&
+          box.min[2] >= tminZ - margin && box.max[2] <= tmaxZ + margin
+        ) {
+          const cx = (box.min[0] + box.max[0]) * 0.5;
+          const cy = (box.min[1] + box.max[1]) * 0.5;
+          const cz = (box.min[2] + box.max[2]) * 0.5;
+          const dist = Math.hypot(cx - target.centroid[0], cy - target.centroid[1], cz - target.centroid[2]);
+          if (!containedBest || dist < containedBest.dist) {
+            containedBest = { body: solid.bodyId, dist };
+          }
+        }
+      }
+      if (containedBest) return containedBest.body;
+    }
     const near = best
       ? `nearest Kerno body is ${best.distance.toFixed(1)} mm away${target.bbox ? ` with sides off by ${best.size.toFixed(1)} mm` : ''}`
       : 'Kerno has no bodies';
@@ -934,6 +1723,155 @@ function deleteFacesCommand(step: FusionFacesStep, plan: PlannedStep, ctx: Apply
   };
 }
 
+function sweepCommand(
+  step: FusionSweepStep,
+  plan: PlannedStep,
+  manifest: FusionManifest,
+  ctx: ApplyContext,
+): Command {
+  const sketchIndex = manifest.steps.findIndex(
+    (item) => item.kind === 'sketch' && (item.id === step.sketchStepId || item.name === step.sketchName),
+  );
+  if (sketchIndex < 0) {
+    throw new Error(`${step.name}: sketch "${step.sketchName ?? step.sketchStepId}" is not in the manifest.`);
+  }
+  const sketchStep = manifest.steps[sketchIndex] as FusionSketchStep;
+  const sketchId = sketchGcadId(sketchIndex);
+  const isolated = ctx.loopsForSketch ? ctx.loopsForSketch(sketchId) : [];
+  const allLoops = ctx.loops.filter((l) => l.sketchId === sketchId || l.sketchIds.includes(sketchId));
+  const pool = isolated.length > 0 ? isolated : allLoops;
+  const used = new Set<SketchLoop>();
+  const want = step.profiles[0]?.curves.map((ci) => curveGcadId(sketchIndex, ci)) ?? [];
+  const matched = step.profiles[0] ? loopForProfile(pool, sketchId, want, step.profiles[0].area, used) : null;
+  const loop = matched ?? pool[0];
+  if (!loop) {
+    throw new Error(`${step.name}: no closed profile loop found on sketch "${sketchStep.name}".`);
+  }
+
+  const f = sketchStep.frame ?? {
+    origin: [0, 0, 0] as [number, number, number],
+    xAxis: [1, 0, 0] as [number, number, number],
+    yAxis: [0, 1, 0] as [number, number, number],
+    normal: [0, 0, 1] as [number, number, number],
+  };
+  const frame = {
+    origin: f.origin,
+    x: f.xAxis,
+    y: f.yAxis,
+    normal: f.normal,
+  };
+
+  // Collect ordered 3D points and detect closed path.
+  const pts: [number, number, number][] = [];
+  for (const seg of step.segments) {
+    if (seg.kind === 'line') {
+      if (pts.length === 0) pts.push(seg.a);
+      pts.push(seg.b);
+    } else if (seg.kind === 'arc') {
+      if (pts.length === 0) pts.push(seg.a);
+      pts.push(seg.mid, seg.b);
+    } else if (seg.kind === 'polyline') {
+      for (const p of seg.points) pts.push(p);
+    } else if (seg.kind === 'circle') {
+      pts.push(seg.center);
+    }
+  }
+  const isCircle = step.segments.length === 1 && step.segments[0].kind === 'circle';
+  const closed =
+    isCircle ||
+    (pts.length >= 3 &&
+      Math.hypot(
+        pts[0][0] - pts[pts.length - 1][0],
+        pts[0][1] - pts[pts.length - 1][1],
+        pts[0][2] - pts[pts.length - 1][2],
+      ) <= 0.1);
+
+  let op: 'new_body' | 'join' | 'cut' | 'intersect' =
+    step.operation === 'new' ? 'new_body' : step.operation;
+  let body: string | undefined;
+  if (op !== 'new_body' && step.targets && step.targets.length > 0 && ctx.solids.length > 0) {
+    try {
+      body = bodyForTarget(ctx.solids, step.targets[0], step.name, 'oldest');
+    } catch {
+      if (op === 'join') op = 'new_body';
+    }
+  } else if (op === 'join' && ctx.solids.length === 0) {
+    op = 'new_body';
+  }
+
+  return {
+    type: 'solid.sweep',
+    version: 1,
+    params: {
+      id: featureGcadId(plan.index),
+      name: step.name,
+      profile: {
+        kind: 'sketch',
+        sketchId,
+        loopKey: loop.key,
+        frame,
+        uv: loop.uv,
+        ...(loop.holes && loop.holes.length > 0 ? { holes: loop.holes } : {}),
+      },
+      path: {
+        kind: 'custom',
+        segments: step.segments,
+        points: pts,
+        closed,
+      },
+      operation: op,
+      ...(body ? { body } : {}),
+    },
+  };
+}
+
+function axisRefForDir(dir: [number, number, number], bodyId: string): Record<string, unknown> {
+  const [x, y, z] = dir;
+  if (Math.abs(x) > 0.999 && Math.abs(y) < 1e-3 && Math.abs(z) < 1e-3) {
+    return x >= 0 ? { kind: 'datum', axis: 'x' } : { kind: 'edge', body: bodyId, edgeName: '', start: [0, 0, 0], end: dir };
+  }
+  if (Math.abs(y) > 0.999 && Math.abs(x) < 1e-3 && Math.abs(z) < 1e-3) {
+    return y >= 0 ? { kind: 'datum', axis: 'y' } : { kind: 'edge', body: bodyId, edgeName: '', start: [0, 0, 0], end: dir };
+  }
+  if (Math.abs(z) > 0.999 && Math.abs(x) < 1e-3 && Math.abs(y) < 1e-3) {
+    return z >= 0 ? { kind: 'datum', axis: 'z' } : { kind: 'edge', body: bodyId, edgeName: '', start: [0, 0, 0], end: dir };
+  }
+  return { kind: 'edge', body: bodyId, edgeName: '', start: [0, 0, 0], end: dir };
+}
+
+function patternRectCommand(step: FusionPatternRectStep, plan: PlannedStep, ctx: ApplyContext): Command {
+  if (ctx.solids.length === 0) {
+    throw new Error(`${step.name}: there is no body to pattern yet. Run the steps before it first.`);
+  }
+  const bodies = [...new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name, 'oldest')))];
+  const hostId = bodies[0];
+  return {
+    type: 'solid.patternRect',
+    version: 1,
+    params: {
+      id: featureGcadId(plan.index),
+      name: step.name,
+      type: 'bodies',
+      bodies,
+      axis1: axisRefForDir(step.dir1, hostId),
+      count1: step.count1,
+      distance1: step.distance1,
+      spacingType1: step.spacingType,
+      directionType1: step.symmetric1 ? 'symmetric' : 'oneSide',
+      ...(step.dir2
+        ? {
+            axis2: axisRefForDir(step.dir2, hostId),
+            count2: step.count2 ?? '1',
+            distance2: step.distance2 ?? '0 mm',
+            spacingType2: step.spacingType,
+            directionType2: step.symmetric2 ? 'symmetric' : 'oneSide',
+          }
+        : {}),
+      operation: 'newBody',
+    },
+  };
+}
+
 function moveCommand(step: FusionMoveStep, plan: PlannedStep, ctx: ApplyContext): Command {
   if (ctx.solids.length === 0) {
     throw new Error(`${step.name}: there is no body to move yet. Run the steps before it first.`);
@@ -984,8 +1922,10 @@ export function commandsFor(
     if (step.type === 'offsetfaces') return [offsetFacesCommand(step, planned, ctx)];
     if (step.type === 'deleteface') return [deleteFacesCommand(step, planned, ctx)];
     if (step.type === 'combine') return [combineCommand(step, planned, ctx)];
-  if (step.type === 'splitBody') return [splitCommand(step, planned, ctx)];
-  if (step.type === 'mirror') return [mirrorCommand(step, planned, ctx)];
+    if (step.type === 'splitBody') return [splitCommand(step, planned, ctx)];
+    if (step.type === 'mirror') return [mirrorCommand(step, planned, ctx)];
+    if (step.type === 'sweep') return [sweepCommand(step, planned, manifest, ctx)];
+    if (step.type === 'patternRect') return [patternRectCommand(step, planned, ctx)];
     if (step.type === 'chamfer') return chamferCommands(step, planned, ctx);
     throw new Error(`${step.name}: ${step.type} has no Kerno equivalent yet.`);
   })();

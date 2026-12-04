@@ -27,12 +27,14 @@ import '../solid/revolve';
 import '../solid/shell';
 import '../solid/sphere';
 import '../solid/splitBody';
+import '../solid/sweep';
 import { readExportManifest, type FusionManifest, type FusionStep } from './manifest';
 import {
   asOffsetFacesStep,
   commandsFor,
   featureGcadId,
   offsetShrinkNudge,
+  parameterCommands,
   planManifest,
   sketchGcadId,
   type PlannedStep,
@@ -151,6 +153,13 @@ export class FusionWalkerSession {
     this.plan = planManifest(manifest);
     this.adapter = adapter;
     this.doc = createNewDocument(manifest.source.designName || 'Fusion Walk');
+    this.applyManifestParameters();
+  }
+
+  private applyManifestParameters(): void {
+    for (const cmd of parameterCommands(this.manifest)) {
+      this.doc = globalCommandRegistry.execute(this.doc, cmd);
+    }
   }
 
   public static async create(rawExport: unknown, sharedAdapter?: SMLibKernelAdapter): Promise<FusionWalkerSession> {
@@ -165,6 +174,7 @@ export class FusionWalkerSession {
 
   public reset(): void {
     this.doc = createNewDocument(this.manifest.source.designName || 'Fusion Walk');
+    this.applyManifestParameters();
     this.lastRegen = null;
     this.cursor = 0;
     this.results = [];
@@ -274,7 +284,23 @@ export class FusionWalkerSession {
       }
       let regen = regenerateDocument(nextDoc, this.adapter);
       const featureId = step.type === 'sketch' ? sketchGcadId(step.index) : featureGcadId(step.index);
-      let report = regen.features.find((f) => f.id === featureId);
+      const stepFeatureIds = new Set<string>([featureId]);
+      for (const cmd of commands) {
+        const cid = (cmd.params as { id?: unknown } | undefined)?.id;
+        if (typeof cid === 'string' && cid.length > 0) stepFeatureIds.add(cid);
+      }
+      const pickStepReport = (r: RegenResult): FeatureReport | undefined => {
+        const matching = r.features.filter(
+          (f) => stepFeatureIds.has(f.id) || f.id.startsWith(`${featureId}_b`),
+        );
+        return (
+          matching.find((f) => f.status === 'error') ??
+          matching.find((f) => f.status === 'warning') ??
+          matching.find((f) => f.id === featureId) ??
+          matching[0]
+        );
+      };
+      let report = pickStepReport(regen);
 
       // Retry shrink nudge for offset-faces when applicable (matches live importer behavior).
       if (report?.status === 'error' && rawStep) {
@@ -286,7 +312,7 @@ export class FusionWalkerSession {
             let retryDoc = prevDoc;
             for (const cmd of nudgedCmds) retryDoc = globalCommandRegistry.execute(retryDoc, cmd);
             const retryRegen = regenerateDocument(retryDoc, this.adapter);
-            const retryReport = retryRegen.features.find((f) => f.id === featureId);
+            const retryReport = pickStepReport(retryRegen);
             if (retryReport && retryReport.status !== 'error') {
               nextDoc = retryDoc;
               regen = retryRegen;

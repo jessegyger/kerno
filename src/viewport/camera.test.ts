@@ -542,7 +542,8 @@ describe('plane picker view', () => {
     const viewDir = () => camera.position.clone().sub(controller.target).normalize();
 
     // Mac two-finger drag is a wheel event. Shift turns that drag into an orbit
-    // and leaves the target and the eye distance alone.
+    // and leaves the target and the eye distance alone (including 1D horizontal/vertical
+    // trackpad frames where one axis is 0).
     const dirBefore = viewDir();
     const distBefore = camera.position.distanceTo(controller.target);
     const targetBefore = controller.target.clone();
@@ -550,6 +551,12 @@ describe('plane picker view', () => {
     expect(viewDir().distanceTo(dirBefore)).toBeGreaterThan(0.01);
     expect(camera.position.distanceTo(controller.target)).toBeCloseTo(distBefore, 4);
     expect(controller.target.distanceTo(targetBefore)).toBeCloseTo(0, 4);
+
+    const dirBefore1dTrackpad = viewDir();
+    wheel({ deltaX: 14, deltaY: 0, shiftKey: true });
+    wheel({ deltaX: 0, deltaY: -12, shiftKey: true });
+    expect(viewDir().distanceTo(dirBefore1dTrackpad)).toBeGreaterThan(0.01);
+    expect(camera.position.distanceTo(controller.target)).toBeCloseTo(distBefore, 4);
 
     // 1D mouse-wheel ticks with Shift (both vertical and OS-remapped horizontal) must zoom, never orbit.
     const dirAfterTrackpad = viewDir();

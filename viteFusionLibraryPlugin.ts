@@ -197,6 +197,8 @@ async function readBody(req: NodeJS.ReadableStream): Promise<Buffer> {
 }
 
 export function localFusionLibraryPlugin(rootDir = process.cwd()): Plugin {
+  let walkerLive: unknown = null;
+  let walkerCmds: Record<string, unknown>[] = [];
   return {
     name: 'kerno-local-fusion-library',
     configureServer(server) {
@@ -349,6 +351,65 @@ export function localFusionLibraryPlugin(rootDir = process.cwd()): Plugin {
               fs.writeFileSync(tmp, bytes);
               fs.renameSync(tmp, target);
               return sendJson({ ok: true, size: bytes.length });
+            }
+          }
+
+          if (pathname === '/__kerno_fusion_lib/walker/live') {
+            const { libraryDir } = readSharedFusionLibraryDir();
+            const wpath = path.join(libraryDir, 'walker-live.json');
+            if (method === 'GET') {
+              if (walkerLive !== null) return sendJson(walkerLive);
+              if (fs.existsSync(wpath)) {
+                try {
+                  return sendJson(JSON.parse(fs.readFileSync(wpath, 'utf8')));
+                } catch {
+                  // fall through
+                }
+              }
+              return sendJson({ empty: true });
+            }
+            if (method === 'POST') {
+              const raw = (await readBody(req)).toString('utf8');
+              const parsedLive = raw ? JSON.parse(raw) : {};
+              const hasExistingWalk =
+                walkerLive &&
+                typeof walkerLive === 'object' &&
+                Boolean((walkerLive as Record<string, unknown>).designName) &&
+                Number((walkerLive as Record<string, unknown>).totalSteps) > 0;
+              const incomingIsEmpty =
+                !parsedLive ||
+                typeof parsedLive !== 'object' ||
+                (!(parsedLive as Record<string, unknown>).designName &&
+                  !Number((parsedLive as Record<string, unknown>).totalSteps));
+              if (hasExistingWalk && incomingIsEmpty) {
+                return sendJson({ ok: true, ignored: 'empty' });
+              }
+              walkerLive = parsedLive;
+              try {
+                fs.mkdirSync(libraryDir, { recursive: true });
+                const tmp = `${wpath}.tmp.${Date.now()}`;
+                fs.writeFileSync(tmp, JSON.stringify(parsedLive, null, 2), 'utf8');
+                fs.renameSync(tmp, wpath);
+              } catch {
+                // ignore disk write error
+              }
+              return sendJson({ ok: true });
+            }
+          }
+
+          if (pathname === '/__kerno_fusion_lib/walker/cmd') {
+            if (method === 'GET') {
+              const cmds = walkerCmds;
+              walkerCmds = [];
+              return sendJson({ commands: cmds });
+            }
+            if (method === 'POST') {
+              const raw = (await readBody(req)).toString('utf8');
+              const cmd = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+              if (cmd && typeof cmd === 'object' && cmd.action) {
+                walkerCmds.push(cmd);
+              }
+              return sendJson({ ok: true, queued: walkerCmds.length });
             }
           }
 

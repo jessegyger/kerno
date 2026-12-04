@@ -182,6 +182,34 @@ export const useDesignStore = create<DesignState>((set, get) => ({
     if (!index) index = await createFirstDesign();
     if (index.designs.length === 0) index = await createFirstDesign();
 
+    const wantFresh =
+      typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('fresh');
+    if (wantFresh) {
+      try {
+        window.sessionStorage.removeItem('kerno.fusionWalker.pendingAfterReload');
+        const url = new URL(window.location.href);
+        url.searchParams.delete('fresh');
+        window.history.replaceState(null, '', url.toString());
+      } catch {
+        // ignore
+      }
+      const blank = createNewDocument('Untitled');
+      const created: DesignSummary = {
+        id: blank.id,
+        name: blank.name,
+        created: blank.metadata.created,
+        modified: blank.metadata.modified,
+        thumbnail: false,
+      };
+      index = {
+        ...index,
+        activeId: blank.id,
+        designs: [created, ...index.designs],
+        openTabIds: [...(index.openTabIds ?? []), blank.id],
+      };
+      await writeLibraryIndex(index).catch(() => {});
+    }
+
     const opened = designById(index, index.activeId) ?? index.designs[0];
     if (!opened) {
       set({ status: 'error', statusMessage: 'The design library could not be read.' });

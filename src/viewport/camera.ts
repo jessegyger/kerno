@@ -506,17 +506,20 @@ export class CadCameraController {
       this.zoomByScaleAt(Math.exp(e.deltaY * 0.015), x, y);
       return;
     }
-    // Mac trackpad two-finger drag arrives as a 2D pixel wheel event (both axes active).
-    // Never orbit on 1D mouse scroll-wheel ticks with Shift held (including OS-remapped
-    // horizontal Shift+wheel ticks where deltaY === 0) — zoom normally instead.
+    // Mac trackpad two-finger drag arrives as pixel wheel events (including 1D frames when
+    // swiping straight horizontally/vertically or when macOS remaps Shift+scroll to deltaX).
+    // Only discrete mouse-wheel detents (line/page mode, or 1D multiples of 40/50/120 >= 50px)
+    // zoom when Shift is held; all smooth trackpad wheel events orbit cleanly without zooming.
     if (e.shiftKey) {
-      const is2dTrackpad =
-        (e.deltaMode ?? 0) === 0 &&
-        e.deltaX !== 0 &&
-        e.deltaY !== 0 &&
-        Math.abs(e.deltaX) < 40 &&
-        Math.abs(e.deltaY) < 40;
-      if (is2dTrackpad) {
+      const ax = Math.abs(e.deltaX);
+      const ay = Math.abs(e.deltaY);
+      const maxDelta = Math.max(ax, ay);
+      const isDiscreteMouseDetent =
+        (e.deltaMode ?? 0) !== 0 ||
+        ((e.deltaX === 0 || e.deltaY === 0) &&
+          maxDelta >= 50 &&
+          (maxDelta % 50 === 0 || maxDelta % 40 === 0 || maxDelta % 120 === 0));
+      if (!isDiscreteMouseDetent) {
         this.orbit(-e.deltaX * 0.8, -e.deltaY * 0.8);
         return;
       }

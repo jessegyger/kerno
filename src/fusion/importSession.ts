@@ -676,8 +676,20 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
       set({ steps: withStep(get().steps, cursor, { status: 'applied', written: true }), cursor: cursor + 1 });
 
       const featureId = step.type === 'sketch' ? sketchGcadId(step.index) : featureGcadId(step.index);
+      const stepFeatureIds = new Set<string>([featureId]);
+      for (const cmd of commands) {
+        const cid = (cmd.params as { id?: unknown } | undefined)?.id;
+        if (typeof cid === 'string' && cid.length > 0) stepFeatureIds.add(cid);
+      }
       const idle = await waitForRebuild();
-      const report = useKernelStore.getState().features.find((item) => item.id === featureId);
+      const matchingReports = useKernelStore
+        .getState()
+        .features.filter((item) => stepFeatureIds.has(item.id) || item.id.startsWith(`${featureId}_b`));
+      const report =
+        matchingReports.find((item) => item.status === 'error') ??
+        matchingReports.find((item) => item.status === 'warning') ??
+        matchingReports.find((item) => item.id === featureId) ??
+        matchingReports[0];
 
       // A kernel refusal can arrive either way: as this feature's status, or as a failed
       // rebuild when a body it left behind will not tessellate. Both are worth a retry.
@@ -792,10 +804,33 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
       }
 
       if (!report) {
-        const nextSteps = withStep(get().steps, cursor, {
-          status: 'warning',
-          message: 'Kerno rebuilt, but reported no status for this step.',
-        });
+        await sleep(80);
+        const retryReport = useKernelStore.getState().features.find((item) => item.id === featureId);
+        if (retryReport) {
+          if (retryReport.status === 'error') {
+            const msg = retryReport.statusMessage || 'Kerno reported an error.';
+            set({ steps: withStep(get().steps, cursor, { status: 'error', message: msg }) });
+            get().addLog('error', `${step.label} failed`, msg);
+            return;
+          }
+          if (retryReport.status === 'warning') {
+            const msg = retryReport.statusMessage || 'Built with a warning.';
+            applyFusionBodyNames(step, manifest);
+            const nextSteps = withStep(get().steps, cursor, { status: 'warning', message: msg });
+            set({ steps: nextSteps });
+            persistStepNotes(nextSteps);
+            get().addLog('warn', `${step.label} built with a warning`, msg);
+            return;
+          }
+          applyFusionBodyNames(step, manifest);
+          const nextSteps = withStep(get().steps, cursor, { status: 'applied', message: undefined });
+          set({ steps: nextSteps });
+          persistStepNotes(nextSteps);
+          return;
+        }
+        // Kernel settled with ok=true and no error status (e.g. no-op fillet on already-smooth edges).
+        applyFusionBodyNames(step, manifest);
+        const nextSteps = withStep(get().steps, cursor, { status: 'applied', message: undefined });
         set({ steps: nextSteps });
         persistStepNotes(nextSteps);
         return;
@@ -807,7 +842,7 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
         set({ steps: nextSteps });
         persistStepNotes(nextSteps);
         get().addLog('warn', `${step.label} built with a warning`, message);
-      } else if (step.note) {
+      } else if (step.note && !/symmetric distance as the whole width/i.test(step.note)) {
         // Built, but the step itself knows something is missing (a dropped curve, say).
         applyFusionBodyNames(step, manifest);
         const nextSteps = withStep(get().steps, cursor, { status: 'warning', message: step.note });
@@ -880,36 +915,89 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
 
   startOver: async () => {
     if (get().busy) return;
-    // Reload fresh dump.json (or manifest.json) from the local Fusion library when available,
-    // so Start over always picks up the latest translator / sketch cleanup instead of reusing
-    // a stale manifest persisted in localStorage from an earlier run.
+    // Reload fresh dump.json (or manifest.json) from the local Fusion library or live Bridge
+    // when available, so Start over always picks up the latest export/translator instead of
+    // reusing a stale manifest persisted in localStorage from an earlier run.
     const current = get().manifest;
     let key = get().sourceLibraryKey;
+    const bridgeBase = (get().bridgeUrl || 'http://127.0.0.1:8765').replace(/\/+$/, '');
+    const bridgeBases = [bridgeBase];
+    if (bridgeBase.includes('127.0.0.1:8765')) bridgeBases.push('http://127.0.0.1:8766');
+    else if (bridgeBase.includes('127.0.0.1:8766')) bridgeBases.push('http://127.0.0.1:8765');
+    const tok = get().bridgeToken;
+    const reqHeaders: Record<string, string> = {
+      'X-Kerno-Bridge': '1',
+      ...(tok ? { 'X-Kerno-Token': tok } : {}),
+    };
+
+    const matchDesignKey = (designs: Record<string, { key?: string; designId?: string; name?: string }>) => {
+      if (!current) return null;
+      const entries = Object.values(designs);
+      const byId = current.source.designId
+        ? entries.find((d) => d.designId === current.source.designId)
+        : undefined;
+      const byName = !byId && current.source.designName
+        ? entries.find((d) => d.name === current.source.designName)
+        : undefined;
+      return byId?.key ?? byName?.key ?? null;
+    };
+
     if (!key && current) {
       try {
         const index = await readLocalDiskLibraryIndex();
-        if (index?.designs) {
-          const entries = Object.values(index.designs);
-          const byId = current.source.designId
-            ? entries.find((d) => d.designId === current.source.designId)
-            : undefined;
-          const byName = !byId && current.source.designName
-            ? entries.find((d) => d.name === current.source.designName)
-            : undefined;
-          key = byId?.key ?? byName?.key ?? null;
-        }
+        if (index?.designs) key = matchDesignKey(index.designs);
       } catch {
-        // Offline or no local disk library; reuse in-memory manifest.
+        // Offline or no local disk library handle; try live Bridge below.
+      }
+    }
+    if (!key && current) {
+      for (const base of bridgeBases) {
+        try {
+          const res = await fetch(`${base}/library`, { headers: reqHeaders });
+          if (res.ok) {
+            const data = (await res.json()) as { library?: { designs?: Record<string, { key?: string; designId?: string; name?: string }> } };
+            if (data?.library?.designs) {
+              key = matchDesignKey(data.library.designs);
+              if (key) break;
+            }
+          }
+        } catch {
+          // Try next port
+        }
       }
     }
     if (key) {
+      let freshText: string | null = null;
       try {
         const freshBytes =
           (await readLocalDiskLibraryFile(key, 'dump.json')) ??
           (await readLocalDiskLibraryFile(key, 'manifest.json'));
-        if (freshBytes) {
-          const text = new TextDecoder().decode(freshBytes);
-          const freshManifest = parseManifestText(text);
+        if (freshBytes) freshText = new TextDecoder().decode(freshBytes);
+      } catch {
+        // Fall back to live Bridge
+      }
+      if (!freshText) {
+        for (const base of bridgeBases) {
+          for (const file of ['dump.json', 'manifest.json']) {
+            try {
+              const res = await fetch(
+                `${base}/library/file?key=${encodeURIComponent(key)}&file=${encodeURIComponent(file)}`,
+                { headers: reqHeaders },
+              );
+              if (res.ok) {
+                freshText = await res.text();
+                break;
+              }
+            } catch {
+              // Try next
+            }
+          }
+          if (freshText) break;
+        }
+      }
+      if (freshText) {
+        try {
+          const freshManifest = parseManifestText(freshText);
           set({
             manifest: freshManifest,
             sourceLibraryKey: key,
@@ -917,9 +1005,9 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
             cursor: 0,
             error: null,
           });
+        } catch {
+          // Fall back to existing in-memory manifest if reload fails.
         }
-      } catch {
-        // Fall back to existing in-memory manifest if reload fails.
       }
     }
     await get().startImport();
@@ -1050,3 +1138,305 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
 
 // The bridge reads the token from its own module, so hand over the stored one now.
 setBridgeToken(useFusionImportStore.getState().bridgeToken);
+
+// Live Sketch Walker telemetry & remote control via same-origin Vite dev server
+// (`/__kerno_fusion_lib/walker/live` + `/cmd` — works over LAN from MacBook/iPad/etc.)
+// with automatic fallback to the local Kerno Bridge (`/walker/live` + `/cmd`).
+if (typeof window !== 'undefined' && typeof fetch === 'function') {
+  let liveTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastDigest = '';
+  let activeEndpoint: { live: string; cmd: string; sameOrigin: boolean } | null = null;
+  let cmdBusy = false;
+  const PENDING_AFTER_RELOAD_KEY = 'kerno:walker:afterReload';
+
+  const candidateEndpoints = (): { live: string; cmd: string; sameOrigin: boolean }[] => {
+    const out: { live: string; cmd: string; sameOrigin: boolean }[] = [];
+    if (activeEndpoint) out.push(activeEndpoint);
+    // Prefer same-origin Vite middleware when running on dev/LAN (works from MacBook over LAN!)
+    if (window.location.port === '5173' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+      out.push({
+        live: '/__kerno_fusion_lib/walker/live',
+        cmd: '/__kerno_fusion_lib/walker/cmd',
+        sameOrigin: true,
+      });
+    }
+    const state = useFusionImportStore.getState();
+    const configured = (state.bridgeUrl || 'http://127.0.0.1:8765').replace(/\/+$/, '');
+    const bridgeBases = new Set<string>([configured]);
+    if (configured.includes('127.0.0.1:8765')) bridgeBases.add('http://127.0.0.1:8766');
+    else if (configured.includes('127.0.0.1:8766')) bridgeBases.add('http://127.0.0.1:8765');
+    for (const base of bridgeBases) {
+      out.push({ live: `${base}/walker/live`, cmd: `${base}/walker/cmd`, sameOrigin: false });
+    }
+    return out;
+  };
+
+  const headersFor = (sameOrigin: boolean, withJson = true): Record<string, string> => {
+    if (sameOrigin) return withJson ? { 'Content-Type': 'application/json' } : {};
+    const tok = useFusionImportStore.getState().bridgeToken;
+    return {
+      ...(withJson ? { 'Content-Type': 'application/json' } : {}),
+      'X-Kerno-Bridge': '1',
+      ...(tok ? { 'X-Kerno-Token': tok } : {}),
+    };
+  };
+
+  const pushWalkerLive = (force = false) => {
+    const state = useFusionImportStore.getState();
+    const counts = { applied: 0, warning: 0, error: 0, unsupported: 0, skipped: 0, planned: 0 };
+    const steps = state.steps.map((s) => {
+      counts[s.status] = (counts[s.status] ?? 0) + 1;
+      return {
+        step: s.index + 1,
+        type: s.type,
+        label: s.label,
+        status: s.status,
+        ...(s.message ? { message: s.message } : {}),
+        ...(s.note ? { note: s.note } : {}),
+      };
+    });
+    const problems = steps.filter(
+      (s) => s.status === 'error' || s.status === 'warning' || s.status === 'unsupported' || s.status === 'skipped',
+    );
+    const doc = useDocumentStore.getState().document;
+    const kernelProblems = useKernelStore
+      .getState()
+      .features.filter((f) => f.status === 'error' || f.status === 'warning')
+      .map((f) => ({ id: f.id, status: f.status, message: f.statusMessage }));
+    const payload = {
+      updatedAt: new Date().toISOString(),
+      url: window.location.href,
+      documentName: doc.name,
+      featureCount: doc.features.length,
+      designName: state.manifest?.source.designName ?? null,
+      designId: state.manifest?.source.designId ?? null,
+      exportedAt: state.manifest?.source.exportedAt ?? null,
+      sourceLibraryKey: state.sourceLibraryKey,
+      open: state.open,
+      started: state.started,
+      busy: state.busy,
+      autoRunning: state.autoRunning,
+      cursor: state.cursor,
+      totalSteps: state.steps.length,
+      error: state.error,
+      counts,
+      problems,
+      kernelProblems,
+      steps,
+      log: state.log.slice(-15),
+    };
+    // Never let a completely blank tab (no manifest, no steps, no features, no kernel problems)
+    // clobber an active design/walk's live telemetry — even on a forced ping!
+    if (!payload.designName && payload.totalSteps === 0 && doc.features.length === 0 && kernelProblems.length === 0) {
+      return;
+    }
+    const digest = JSON.stringify({
+      d: payload.designId,
+      e: payload.exportedAt,
+      c: payload.cursor,
+      b: payload.busy,
+      err: payload.error,
+      p: payload.problems,
+      kp: payload.kernelProblems,
+      cnt: payload.counts,
+      l: payload.log.length,
+    });
+    if (!force && digest === lastDigest) return;
+    lastDigest = digest;
+
+    const body = JSON.stringify(payload);
+    const eps = activeEndpoint ? [activeEndpoint] : candidateEndpoints();
+    for (const ep of eps) {
+      void fetch(ep.live, {
+        method: 'POST',
+        headers: headersFor(ep.sameOrigin, true),
+        body,
+      })
+        .then((res) => {
+          if (res.ok && !activeEndpoint) activeEndpoint = ep;
+        })
+        .catch(() => {});
+    }
+  };
+
+  const schedulePush = () => {
+    if (liveTimer !== null) clearTimeout(liveTimer);
+    liveTimer = setTimeout(() => pushWalkerLive(false), 180);
+  };
+  const unsubImport = useFusionImportStore.subscribe(schedulePush);
+  const unsubKernel = useKernelStore.subscribe(schedulePush);
+
+  // Poll for remote Sketch Walker commands (same-origin Vite LAN or local Bridge).
+  const executeWalkerCmd = async (cmd: Record<string, unknown>) => {
+    const action = String(cmd.action ?? '');
+    const st = useFusionImportStore.getState();
+    if (action === 'ping') {
+      pushWalkerLive(true);
+      return;
+    }
+    if (action === 'reload') {
+      window.location.reload();
+      return;
+    }
+    if (action === 'reloadAndRun' || action === 'reloadAndRetry') {
+      try {
+        window.sessionStorage.setItem(
+          PENDING_AFTER_RELOAD_KEY,
+          JSON.stringify(
+            action === 'reloadAndRetry'
+              ? { action: 'retryStep', stepIndex: Number(cmd.stepIndex ?? st.cursor) }
+              : { action: 'startOverAndRun', key: typeof cmd.key === 'string' ? cmd.key : undefined },
+          ),
+        );
+      } catch {
+        // ignore storage errors
+      }
+      window.location.reload();
+      return;
+    }
+    if (action === 'stop') {
+      st.stopAuto();
+      pushWalkerLive(true);
+      return;
+    }
+    if (action === 'retryStep') {
+      // Rewind to just before `stepIndex` (0-based) and re-run only that single step.
+      const idx = Math.max(0, Math.min(st.steps.length - 1, Number(cmd.stepIndex ?? Math.max(0, st.cursor - 1))));
+      if (idx > 0) {
+        await st.jumpTo(idx - 1);
+      } else {
+        await st.startOver();
+      }
+      await useFusionImportStore.getState().next();
+      pushWalkerLive(true);
+      return;
+    }
+    if (action === 'loadLibraryKey' && typeof cmd.key === 'string' && cmd.key) {
+      const key = cmd.key;
+      let text = '';
+      // Try same-origin Vite fusion library first, then Bridge
+      const urls = [
+        `/__kerno_fusion_lib/file?key=${encodeURIComponent(key)}&file=dump.json`,
+        `/__kerno_fusion_lib/file?key=${encodeURIComponent(key)}&file=manifest.json`,
+      ];
+      for (const u of urls) {
+        try {
+          const res = await fetch(u);
+          if (res.ok) {
+            text = await res.text();
+            break;
+          }
+        } catch {
+          // try next
+        }
+      }
+      if (text) {
+        st.openWindow();
+        st.loadManifestText(text, key);
+        if (cmd.run !== false) {
+          await useFusionImportStore.getState().startOver();
+          await useFusionImportStore.getState().runAuto();
+        }
+      }
+      pushWalkerLive(true);
+      return;
+    }
+    if (action === 'startOver') {
+      await st.startOver();
+      pushWalkerLive(true);
+      return;
+    }
+    if (action === 'run') {
+      await st.runAuto();
+      pushWalkerLive(true);
+      return;
+    }
+    if (action === 'startOverAndRun') {
+      if (typeof cmd.key === 'string' && cmd.key) {
+        await executeWalkerCmd({ action: 'loadLibraryKey', key: cmd.key, run: true });
+        return;
+      }
+      await st.startOver();
+      await useFusionImportStore.getState().runAuto();
+      pushWalkerLive(true);
+      return;
+    }
+    if (action === 'next') {
+      await st.next();
+      pushWalkerLive(true);
+      return;
+    }
+    if (action === 'skip') {
+      await st.skip();
+      pushWalkerLive(true);
+      return;
+    }
+    if (action === 'jump') {
+      await st.jumpTo(Number(cmd.stepIndex ?? 0));
+      pushWalkerLive(true);
+    }
+  };
+
+  // On load: push initial snapshot AND run any queued post-reload action (e.g. `reloadAndRun`).
+  setTimeout(() => {
+    pushWalkerLive(true);
+    try {
+      const raw = window.sessionStorage.getItem(PENDING_AFTER_RELOAD_KEY);
+      if (raw) {
+        window.sessionStorage.removeItem(PENDING_AFTER_RELOAD_KEY);
+        const pending = JSON.parse(raw) as Record<string, unknown>;
+        setTimeout(() => {
+          void executeWalkerCmd(pending);
+        }, 1200);
+      }
+    } catch {
+      // ignore
+    }
+  }, 600);
+
+  let pollTick = 0;
+  const pollInterval = window.setInterval(() => {
+    pollTick += 1;
+    const st = useFusionImportStore.getState();
+    const docFeatures = useDocumentStore.getState().document.features.length;
+    const hasActiveDesign = st.open || Boolean(st.manifest) || st.steps.length > 0 || docFeatures > 0;
+    // Active tab periodically refreshes live telemetry so the server always
+    // reflects the exact errors/warnings visible in the user's browser.
+    if (hasActiveDesign && pollTick % 2 === 0) {
+      pushWalkerLive(true);
+    }
+    if (cmdBusy) return;
+    // Blank idle tabs (like an unused tab on another device) never poll /walker/cmd
+    // so they cannot steal commands from the user's active design/walker tab.
+    if (!hasActiveDesign) return;
+    const eps = activeEndpoint ? [activeEndpoint] : candidateEndpoints();
+    for (const ep of eps) {
+      void fetch(ep.cmd, { method: 'GET', headers: headersFor(ep.sameOrigin, false) })
+        .then(async (res) => {
+          if (!res.ok) return;
+          if (!activeEndpoint) activeEndpoint = ep;
+          const data = (await res.json()) as { commands?: Record<string, unknown>[] };
+          const cmds = Array.isArray(data.commands) ? data.commands : [];
+          if (cmds.length === 0) return;
+          cmdBusy = true;
+          try {
+            for (const cmd of cmds) {
+              await executeWalkerCmd(cmd);
+            }
+          } finally {
+            cmdBusy = false;
+          }
+        })
+        .catch(() => {});
+    }
+  }, 1500);
+
+  if (import.meta.hot) {
+    import.meta.hot.dispose(() => {
+      unsubImport();
+      unsubKernel();
+      window.clearInterval(pollInterval);
+      if (liveTimer !== null) clearTimeout(liveTimer);
+    });
+  }
+}

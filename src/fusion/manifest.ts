@@ -45,6 +45,48 @@ export interface CurveArc {
 
 export type FusionCurve = CurveLine | CurveCircle | CurveArc;
 
+export interface FusionSketchText {
+  index?: number;
+  content: string;
+  fontFamily?: string;
+  sizeMm: number;
+  origin: Vec2;
+  contours: Vec2[][];
+  bbox: { min: Vec2; max: Vec2 };
+}
+
+export interface FusionSketchPointOwner {
+  curveIndex: number;
+  role: 'p1' | 'p2' | 'c';
+}
+
+export interface FusionSketchRef {
+  curveIndex?: number;
+  kind?: 'point';
+  isOrigin?: boolean;
+  coords?: Vec2;
+  owners?: FusionSketchPointOwner[];
+}
+
+export interface FusionSketchConstraint {
+  kind: string;
+  refs: Record<string, FusionSketchRef>;
+  parentCurves?: number[];
+  childCurves?: number[];
+  expression?: string;
+  valueMm?: number;
+}
+
+export interface FusionSketchDimension {
+  kind: string;
+  orientation?: 'aligned' | 'horizontal' | 'vertical';
+  isDriving: boolean;
+  expression: string;
+  valueMm: number;
+  textPosition?: Vec2;
+  refs: Record<string, FusionSketchRef>;
+}
+
 export interface FusionSketchStep {
   kind: 'sketch';
   id: string;
@@ -52,6 +94,12 @@ export interface FusionSketchStep {
   /** The sketch's own frame. Null means the XY origin plane. */
   frame: FusionSketchFrame | null;
   curves: FusionCurve[];
+  /** SketchText entities exported as exact 2D UV glyph contours. */
+  texts?: FusionSketchText[];
+  /** Geometric constraints exported from Fusion (plus shared-vertex coincidences & fixed entities). */
+  constraints?: FusionSketchConstraint[];
+  /** Sketch dimensions exported from Fusion with their live parameter expressions. */
+  dimensions?: FusionSketchDimension[];
   /** Some curves could not be read. The step still builds, and says what is missing. */
   partial?: string;
 }
@@ -59,6 +107,8 @@ export interface FusionSketchStep {
 /** One curve of a profile boundary, by index into the sketch's `curves`. */
 export interface FusionProfile {
   curves: number[];
+  /** When the profile is a Fusion SketchText, its index in the sketch's `texts`. */
+  textIndex?: number;
   /** Area in mm², as Fusion measures the region. Used when curve ids cannot settle it. */
   area?: number;
 }
@@ -74,6 +124,8 @@ export interface FusionExtrudeStep {
   /** Signed millimetres. Negative goes opposite the sketch normal. */
   distance: string;
   distance2?: string;
+  /** Optional start-plane offset along the sketch normal (mm) for Offset / From Object starts. */
+  startOffset?: number;
   span: 'one' | 'symmetric' | 'two';
   operation: 'new' | 'join' | 'cut';
   /** The bodies a join or cut lands in, so gcad does not have to guess. */
@@ -188,6 +240,44 @@ export interface FusionMirrorStep {
   plane: { kind: 'face' | 'plane'; at: Vec3; normal: Vec3; name?: string; body?: FusionMoveTarget };
 }
 
+export type FusionSweepPathSegment =
+  | { kind: 'line'; a: Vec3; b: Vec3 }
+  | { kind: 'arc'; a: Vec3; mid: Vec3; b: Vec3 }
+  | { kind: 'circle'; center: Vec3; normal: Vec3; radius: number }
+  | { kind: 'polyline'; points: Vec3[] };
+
+/** Sweep a sketch profile along a 3D path. */
+export interface FusionSweepStep {
+  kind: 'feature';
+  type: 'sweep';
+  id: string;
+  name: string;
+  sketchStepId: string;
+  sketchName?: string;
+  profiles: FusionProfile[];
+  segments: FusionSweepPathSegment[];
+  operation: 'new' | 'join' | 'cut' | 'intersect';
+  targets?: FusionMoveTarget[];
+}
+
+/** Pattern bodies in 1 or 2 linear directions. */
+export interface FusionPatternRectStep {
+  kind: 'feature';
+  type: 'patternRect';
+  id: string;
+  name: string;
+  targets: FusionMoveTarget[];
+  dir1: Vec3;
+  count1: string;
+  distance1: string;
+  spacingType: 'extent' | 'spacing';
+  symmetric1: boolean;
+  dir2?: Vec3;
+  count2?: string;
+  distance2?: string;
+  symmetric2?: boolean;
+}
+
 /** A timeline step gcad cannot perform yet. It is reported, never faked. */
 export interface FusionUnsupportedStep {
   kind: 'feature';
@@ -207,7 +297,9 @@ export type FusionSupportableStep =
   | FusionFacesStep
   | FusionCombineStep
   | FusionSplitStep
-  | FusionMirrorStep;
+  | FusionMirrorStep
+  | FusionSweepStep
+  | FusionPatternRectStep;
 
 export type FusionStep = FusionSupportableStep | FusionUnsupportedStep;
 
@@ -339,6 +431,13 @@ function readProfiles(value: unknown, where: string): FusionProfile[] {
   if (!Array.isArray(value) || value.length === 0) fail(where, 'must be at least one profile');
   return value.map((item, index) => {
     if (!isObject(item)) fail(`${where}[${index}]`, 'must be an object');
+    const textIndex =
+      typeof item.textIndex === 'number' && Number.isInteger(item.textIndex) && item.textIndex >= 0
+        ? item.textIndex
+        : undefined;
+    if (textIndex !== undefined) {
+      return { curves: [], textIndex };
+    }
     if (!Array.isArray(item.curves) || item.curves.length === 0) fail(`${where}[${index}].curves`, 'must list at least one curve');
     const curves = item.curves.map((curve, at) => {
       if (typeof curve !== 'number' || !Number.isInteger(curve) || curve < 0) fail(`${where}[${index}].curves[${at}]`, 'must be a curve index');
@@ -377,7 +476,115 @@ function readStep(value: unknown, index: number): FusionStep {
   if (value.kind === 'sketch') {
     if (!Array.isArray(value.curves)) fail(`${where}.curves`, 'must be an array');
     const curves = value.curves.map((curve, at) => readCurve(curve, `${where}.curves[${at}]`));
-    if (reason && curves.length === 0) {
+    const texts: FusionSketchText[] = Array.isArray(value.texts)
+      ? value.texts
+          .filter((t): t is Record<string, unknown> => isObject(t) && Array.isArray(t.contours) && t.contours.length > 0)
+          .map((t, ti) => {
+            const contours: Vec2[][] = (t.contours as unknown[])
+              .filter((r): r is unknown[] => Array.isArray(r) && r.length >= 3)
+              .map((r, ri) => r.map((pt, pi) => readVec2(pt, `${where}.texts[${ti}].contours[${ri}][${pi}]`)));
+            const bboxObj = isObject(t.bbox) ? t.bbox : {};
+            const min = Array.isArray(bboxObj.min)
+              ? readVec2(bboxObj.min, `${where}.texts[${ti}].bbox.min`)
+              : (contours[0]?.[0] ?? ([0, 0] as Vec2));
+            const max = Array.isArray(bboxObj.max)
+              ? readVec2(bboxObj.max, `${where}.texts[${ti}].bbox.max`)
+              : min;
+            const origin = Array.isArray(t.origin) ? readVec2(t.origin, `${where}.texts[${ti}].origin`) : min;
+            return {
+              ...(typeof t.index === 'number' ? { index: t.index } : {}),
+              content: typeof t.content === 'string' && t.content ? t.content : 'Text',
+              ...(typeof t.fontFamily === 'string' && t.fontFamily ? { fontFamily: t.fontFamily } : {}),
+              sizeMm: typeof t.sizeMm === 'number' && Number.isFinite(t.sizeMm) && t.sizeMm > 0 ? t.sizeMm : 5,
+              origin,
+              contours,
+              bbox: { min, max },
+            };
+          })
+          .filter((t) => t.contours.length > 0)
+      : [];
+    const readSketchRef = (raw: unknown): FusionSketchRef | null => {
+      if (!isObject(raw)) return null;
+      const out: FusionSketchRef = {};
+      if (typeof raw.curveIndex === 'number' && Number.isInteger(raw.curveIndex) && raw.curveIndex >= 0) {
+        out.curveIndex = raw.curveIndex;
+      }
+      if (raw.kind === 'point') out.kind = 'point';
+      if (raw.isOrigin === true) out.isOrigin = true;
+      if (Array.isArray(raw.coords) && raw.coords.length === 2 && typeof raw.coords[0] === 'number' && typeof raw.coords[1] === 'number') {
+        out.coords = [raw.coords[0], raw.coords[1]];
+      }
+      if (Array.isArray(raw.owners)) {
+        const owners: FusionSketchPointOwner[] = [];
+        for (const ow of raw.owners) {
+          if (isObject(ow) && typeof ow.curveIndex === 'number' && (ow.role === 'p1' || ow.role === 'p2' || ow.role === 'c')) {
+            owners.push({ curveIndex: ow.curveIndex, role: ow.role });
+          }
+        }
+        if (owners.length > 0) out.owners = owners;
+      }
+      return out.curveIndex !== undefined || out.kind === 'point' ? out : null;
+    };
+    const readSketchRefs = (raw: unknown): Record<string, FusionSketchRef> => {
+      const refs: Record<string, FusionSketchRef> = {};
+      if (!isObject(raw)) return refs;
+      for (const [k, v] of Object.entries(raw)) {
+        const parsed = readSketchRef(v);
+        if (parsed) refs[k] = parsed;
+      }
+      return refs;
+    };
+    const constraints: FusionSketchConstraint[] = Array.isArray(value.constraints)
+      ? value.constraints
+          .filter((c): c is Record<string, unknown> => isObject(c) && typeof c.kind === 'string')
+          .map((c) => {
+            const out: FusionSketchConstraint = {
+              kind: c.kind as string,
+              refs: isObject(c.refs) ? readSketchRefs(c.refs) : {},
+            };
+            if (Array.isArray(c.parentCurves)) {
+              out.parentCurves = c.parentCurves.filter((n): n is number => typeof n === 'number' && Number.isInteger(n));
+            }
+            if (Array.isArray(c.childCurves)) {
+              out.childCurves = c.childCurves.filter((n): n is number => typeof n === 'number' && Number.isInteger(n));
+            }
+            if (typeof c.expression === 'string' && c.expression) out.expression = c.expression;
+            if (typeof c.valueMm === 'number' && Number.isFinite(c.valueMm)) out.valueMm = c.valueMm;
+            return out;
+          })
+          .filter((c) => Object.keys(c.refs).length > 0 || (c.parentCurves && c.parentCurves.length > 0))
+      : [];
+    const dimensions: FusionSketchDimension[] = Array.isArray(value.dimensions)
+      ? value.dimensions
+          .filter(
+            (d): d is Record<string, unknown> =>
+              isObject(d) && typeof d.kind === 'string' && typeof d.expression === 'string' && isObject(d.refs),
+          )
+          .map((d) => {
+            const orientation =
+              d.orientation === 'horizontal' || d.orientation === 'vertical' || d.orientation === 'aligned'
+                ? (d.orientation as 'horizontal' | 'vertical' | 'aligned')
+                : undefined;
+            const textPosition =
+              Array.isArray(d.textPosition) &&
+              d.textPosition.length === 2 &&
+              typeof d.textPosition[0] === 'number' &&
+              typeof d.textPosition[1] === 'number'
+                ? ([d.textPosition[0], d.textPosition[1]] as Vec2)
+                : undefined;
+            return {
+              kind: d.kind as string,
+              ...(orientation ? { orientation } : {}),
+              isDriving: d.isDriving !== false,
+              expression: d.expression as string,
+              valueMm: typeof d.valueMm === 'number' && Number.isFinite(d.valueMm) ? d.valueMm : 0,
+              ...(textPosition ? { textPosition } : {}),
+              refs: readSketchRefs(d.refs),
+            };
+          })
+          .filter((d) => Object.keys(d.refs).length > 0)
+      : [];
+    if (reason && curves.length === 0 && texts.length === 0) {
       return { kind: 'feature', type: 'sketch', id, name, reason };
     }
     return {
@@ -386,6 +593,9 @@ function readStep(value: unknown, index: number): FusionStep {
       name,
       frame: readFrame(value.frame, `${where}.frame`),
       curves,
+      ...(texts.length > 0 ? { texts } : {}),
+      ...(constraints.length > 0 ? { constraints } : {}),
+      ...(dimensions.length > 0 ? { dimensions } : {}),
       ...(reason ? { partial: reason } : {}),
     };
   }
@@ -416,6 +626,7 @@ function readStep(value: unknown, index: number): FusionStep {
       profiles: readProfiles(value.profiles, `${where}.profiles`),
       distance: readExpression(value.distance, `${where}.distance`),
       ...(value.distance2 !== undefined ? { distance2: readExpression(value.distance2, `${where}.distance2`) } : {}),
+      ...(typeof value.startOffset === 'number' && Number.isFinite(value.startOffset) ? { startOffset: value.startOffset } : {}),
       span,
       operation,
       ...(Array.isArray(value.targets) ? { targets: readBodyTargets(value.targets, `${where}.targets`) } : {}),
@@ -555,6 +766,101 @@ function readStep(value: unknown, index: number): FusionStep {
     };
   }
 
+  if (type === 'sweep' && Array.isArray(value.profiles) && Array.isArray(value.segments)) {
+    const rawOp = typeof value.operation === 'string' ? value.operation : 'new';
+    const operation: FusionSweepStep['operation'] =
+      rawOp === 'join' || rawOp === 'cut' || rawOp === 'intersect' ? rawOp : 'new';
+    const profiles: FusionProfile[] = value.profiles.map((p, at) => {
+      if (!isObject(p)) fail(`${where}.profiles[${at}]`, 'must be an object');
+      const rawCurves = Array.isArray(p.curves) ? p.curves : [];
+      return {
+        curves: rawCurves.map((c, ci) => {
+          if (typeof c !== 'number') fail(`${where}.profiles[${at}].curves[${ci}]`, 'must be a number');
+          return c;
+        }),
+        ...(typeof p.area === 'number' ? { area: p.area } : {}),
+      };
+    });
+    const segments: FusionSweepPathSegment[] = [];
+    for (let at = 0; at < value.segments.length; at += 1) {
+      const seg = value.segments[at];
+      if (!isObject(seg)) continue;
+      if (seg.kind === 'line') {
+        segments.push({ kind: 'line', a: readVec3(seg.a, `${where}.segments[${at}].a`), b: readVec3(seg.b, `${where}.segments[${at}].b`) });
+      } else if (seg.kind === 'arc') {
+        segments.push({
+          kind: 'arc',
+          a: readVec3(seg.a, `${where}.segments[${at}].a`),
+          mid: readVec3(seg.mid, `${where}.segments[${at}].mid`),
+          b: readVec3(seg.b, `${where}.segments[${at}].b`),
+        });
+      } else if (seg.kind === 'circle' && typeof seg.radius === 'number') {
+        segments.push({
+          kind: 'circle',
+          center: readVec3(seg.center, `${where}.segments[${at}].center`),
+          normal: readVec3(seg.normal, `${where}.segments[${at}].normal`),
+          radius: seg.radius,
+        });
+      } else if (seg.kind === 'polyline' && Array.isArray(seg.points)) {
+        segments.push({
+          kind: 'polyline',
+          points: seg.points.map((pt, pi) => readVec3(pt, `${where}.segments[${at}].points[${pi}]`)),
+        });
+      }
+    }
+    const targets: FusionMoveTarget[] | undefined = Array.isArray(value.targets)
+      ? value.targets.map((item, at) => {
+          if (!isObject(item)) fail(`${where}.targets[${at}]`, 'must be an object');
+          const bbox = readBbox(item.bbox, `${where}.targets[${at}].bbox`);
+          return {
+            centroid: readVec3(item.centroid, `${where}.targets[${at}].centroid`),
+            ...(typeof item.name === 'string' && item.name ? { name: item.name } : {}),
+            ...(bbox ? { bbox } : {}),
+          };
+        })
+      : undefined;
+    return {
+      kind: 'feature',
+      type: 'sweep',
+      id,
+      name,
+      sketchStepId: readText(value.sketchStepId, `${where}.sketchStepId`),
+      ...(typeof value.sketchName === 'string' ? { sketchName: value.sketchName } : {}),
+      profiles,
+      segments,
+      operation,
+      ...(targets && targets.length > 0 ? { targets } : {}),
+    };
+  }
+
+  if (type === 'patternRect' && Array.isArray(value.targets) && Array.isArray(value.dir1)) {
+    const targets: FusionMoveTarget[] = value.targets.map((item, at) => {
+      if (!isObject(item)) fail(`${where}.targets[${at}]`, 'must be an object');
+      const bbox = readBbox(item.bbox, `${where}.targets[${at}].bbox`);
+      return {
+        centroid: readVec3(item.centroid, `${where}.targets[${at}].centroid`),
+        ...(typeof item.name === 'string' && item.name ? { name: item.name } : {}),
+        ...(bbox ? { bbox } : {}),
+      };
+    });
+    return {
+      kind: 'feature',
+      type: 'patternRect',
+      id,
+      name,
+      targets,
+      dir1: readVec3(value.dir1, `${where}.dir1`),
+      count1: readExpression(value.count1 ?? '1', `${where}.count1`),
+      distance1: readExpression(value.distance1 ?? '0 mm', `${where}.distance1`),
+      spacingType: value.spacingType === 'spacing' ? 'spacing' : 'extent',
+      symmetric1: Boolean(value.symmetric1),
+      ...(Array.isArray(value.dir2) ? { dir2: readVec3(value.dir2, `${where}.dir2`) } : {}),
+      ...(value.count2 !== undefined ? { count2: readExpression(value.count2, `${where}.count2`) } : {}),
+      ...(value.distance2 !== undefined ? { distance2: readExpression(value.distance2, `${where}.distance2`) } : {}),
+      ...(value.symmetric2 !== undefined ? { symmetric2: Boolean(value.symmetric2) } : {}),
+    };
+  }
+
   return {
     kind: 'feature',
     type: type || 'unknown',
@@ -580,7 +886,9 @@ export function isUnsupportedStep(step: FusionStep): step is FusionUnsupportedSt
     step.type !== 'deleteface' &&
     step.type !== 'combine' &&
     step.type !== 'splitBody' &&
-    step.type !== 'mirror'
+    step.type !== 'mirror' &&
+    step.type !== 'sweep' &&
+    step.type !== 'patternRect'
   );
 }
 

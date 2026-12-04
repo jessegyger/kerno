@@ -26,3 +26,15 @@ When debugging or fixing Fusion 360 parametric timeline walks (Sketch Walker):
    - **Translator-only changes (`src/fusion/`):** run `npx vitest run src/fusion/` + `npx tsc --noEmit` + `node tools/fusion-walk.mjs walk-all` locally (GitHub CI runs the full suite on push).
    - **Core Kerno changes (`src/sketch/`, `src/solid/`, `src/kernel/`):** run the full `Kerno` test suite (`npx vitest run`) + `npx tsc --noEmit` locally before committing.
    - **Kernel (`kernos`) changes:** run `kernos` tests + full `Kerno` test suite + `walk-all`.
+4. **Inspect & drive the user's live browser Sketch Walker (works on localhost AND over LAN from another device like a MacBook):**
+   - **Preferred (dev/LAN via Vite):** `GET http://127.0.0.1:5173/__kerno_fusion_lib/walker/live` and `POST http://127.0.0.1:5173/__kerno_fusion_lib/walker/cmd` (also writes `<libraryDir>/walker-live.json`). Same-origin on Vite, so it works seamlessly when the user tests from `http://<lan-ip>:5173` on a MacBook/iPad with zero CORS issues.
+   - **Production / Bridge fallback:** `GET http://127.0.0.1:8766/walker/live` and `POST http://127.0.0.1:8766/walker/cmd` (for `https://mycad.space` on the Windows PC).
+   - Always check `url` and `exportedAt` in `/walker/live` first to confirm which device/tab is active and that it isn't running a stale cached manifest.
+   - **Remote commands (`POST .../walker/cmd`):**
+     - `{"action":"ping"}` — force an immediate live state push.
+     - `{"action":"reloadAndRun"}` (optional `"key":"..."`) — **one-shot Web Worker force-reload + Start over + Run** (persists pending run in `sessionStorage` across `window.location.reload()`). Always use this after editing `src/kernel/` or `src/solid/`, because Vite HMR does not reload `kernel.worker.ts`.
+     - `{"action":"retryStep","stepIndex":N}` or `{"action":"reloadAndRetry","stepIndex":N}` — rewind 1 step and re-run **only** step `N` (0-based) instead of replaying the whole design!
+     - `{"action":"startOverAndRun"}`, `{"action":"loadLibraryKey","key":"...","run":true}`, `{"action":"jump","stepIndex":N}`, `{"action":"next"}`, `{"action":"skip"}`, `{"action":"stop"}`.
+   - **Fast headless iteration:** Use `node tools/fusion-walk.mjs walk "<Design>" --limit N --stop-on-error` to stop at step `N` instead of walking all 40+ steps.
+   - **Bridge live reload:** Copying `fusion/FusionKernoBridge/FusionKernoBridge.py` to `%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns\FusionKernoBridge\FusionKernoBridge.py` auto-reloads Fusion's Bridge in ~3s; verify via `GET /health` (`build` string), then re-export the open design with `POST /library/export` (`{"designIds":["open:<name>"],"formats":[],"walkTimeline":true,"overwrite":true}`).
+

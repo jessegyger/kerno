@@ -240,11 +240,28 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
   const withTaper = (r: ExtrudeRange): ExtrudeRange =>
     hasTaper ? { ...r, taperDeg, taper2Deg: span === 'two' ? taper2Deg : taperDeg } : r;
 
+  const startOffset =
+    typeof feature.params.startOffset === 'number' && Number.isFinite(feature.params.startOffset)
+      ? feature.params.startOffset
+      : 0;
+  const shiftedFrame = (plane: PlaneId, placement: ExtrudeProfile['placement']) => {
+    const f = profileFrame(plane, placement);
+    if (Math.abs(startOffset) <= 1e-4) return f;
+    return {
+      ...f,
+      origin: [
+        f.origin[0] + f.normal[0] * startOffset,
+        f.origin[1] + f.normal[1] * startOffset,
+        f.origin[2] + f.normal[2] * startOffset,
+      ] as [number, number, number],
+    };
+  };
+
   const buildTool = (depth: number, nameFaces: boolean): ShapeHandle => {
     let prism: ShapeHandle | null = null;
     for (const group of byPlane.values()) {
       const piece = adapter.extrudeProfiles(
-        profileFrame(group.plane, group.placement),
+        shiftedFrame(group.plane, group.placement),
         group.profiles,
         withTaper(prismRange(span, depth, distance2)),
         nameFaces ? { featureId: feature.id, planeTag: group.plane, curveHints: group.curveHints } : undefined,

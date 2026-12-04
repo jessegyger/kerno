@@ -142,6 +142,7 @@ globalCommandRegistry.register({
           params: {
             ...feat.params,
             ...stamped,
+            preSolved: false,
           },
         };
       } catch {

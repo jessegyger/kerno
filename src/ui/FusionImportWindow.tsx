@@ -49,6 +49,27 @@ function statusLabel(status: ImportStep['status']): string {
   return 'next';
 }
 
+function fallbackCopyText(text: string): boolean {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.left = '-9999px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 function useCopy(): [string | null, (key: string, text: string) => void] {
   const [copied, setCopied] = useState<string | null>(null);
   const timer = useRef<number | null>(null);
@@ -59,12 +80,27 @@ function useCopy(): [string | null, (key: string, text: string) => void] {
     [],
   );
   const copy = (key: string, text: string) => {
-    const done = () => {
-      setCopied(key);
+    const scheduleClear = (ms: number) => {
       if (timer.current !== null) window.clearTimeout(timer.current);
-      timer.current = window.setTimeout(() => setCopied(null), 1400);
+      timer.current = window.setTimeout(() => setCopied(null), ms);
     };
-    void navigator.clipboard?.writeText(text).then(done, () => setCopied('failed'));
+    const succeed = () => {
+      setCopied(key);
+      scheduleClear(1400);
+    };
+    const fail = () => {
+      if (fallbackCopyText(text)) {
+        succeed();
+        return;
+      }
+      setCopied(`failed:${key}`);
+      scheduleClear(2000);
+    };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      void navigator.clipboard.writeText(text).then(succeed, fail);
+    } else {
+      fail();
+    }
   };
   return [copied, copy];
 }
@@ -81,7 +117,7 @@ function CopyButton({
   copy: (key: string, text: string) => void;
 }) {
   const done = copied === id;
-  const failed = copied === 'failed';
+  const failed = copied === `failed:${id}`;
   return (
     <button
       type="button"

@@ -189,6 +189,7 @@ function updateSketchFeatureWithSolve(
     params: {
       ...feature.params,
       ...withOffsets,
+      preSolved: false,
     },
     status: result.status === 'conflict' ? 'warning' : 'ok',
     statusMessage:
@@ -862,6 +863,103 @@ globalCommandRegistry.register({
       ...(found.sketch.placement ? { placement: found.sketch.placement } : {}),
       ...(found.sketch.outline.length ? { outline: found.sketch.outline } : {}),
     };
+    return updateSketchFeatureWithSolve(doc, found.feature, rawParams);
+  },
+});
+
+const AddConstraintsBatchSchema = z.object({
+  sketch: z.string(),
+  skipSolve: z.boolean().optional(),
+  constraints: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        kind: z.enum(CONSTRAINT_KINDS),
+        refs: z.array(z.string()).min(1),
+        inferred: z.boolean().optional(),
+        sense: ConstraintSenseSchema.optional(),
+      }),
+    )
+    .optional(),
+  dimensions: z
+    .array(
+      z.object({
+        id: z.string().optional(),
+        kind: z.enum(DIMENSION_KINDS),
+        refs: z.array(z.string()).min(1),
+        expr: ExprInputSchema,
+        driving: z.boolean().optional(),
+        sense: ConstraintSenseSchema.optional(),
+        textPos: z.tuple([z.number(), z.number()]).optional(),
+      }),
+    )
+    .optional(),
+});
+
+globalCommandRegistry.register({
+  type: 'sketch.addConstraintsBatch',
+  version: 1,
+  description: 'Adds a batch of geometric constraints and dimensions to a sketch and solves once.',
+  schema: AddConstraintsBatchSchema,
+  execute: (doc, params) => {
+    const found = findSketch(doc, params.sketch);
+    if (!found) throw new Error(`No sketch named '${params.sketch}'.`);
+    const nextConstraints: Record<string, SketchConstraint> = { ...found.sketch.constraints };
+    for (const item of params.constraints ?? []) {
+      const cid = item.id || mintId('con_');
+      const sense =
+        item.sense ??
+        inferConstraintSense(item.kind, item.refs, found.sketch.entities, found.sketch.solved);
+      nextConstraints[cid] = {
+        id: cid,
+        kind: item.kind,
+        refs: item.refs,
+        ...(item.inferred ? { inferred: true } : {}),
+        ...(sense ? { sense } : {}),
+      };
+    }
+    const nextDimensions: Record<string, SketchDimension> = { ...found.sketch.dimensions };
+    for (const item of params.dimensions ?? []) {
+      const did = item.id || mintId('dim_');
+      const unit = item.kind === 'angle' ? 'angle' : 'length';
+      nextDimensions[did] = {
+        id: did,
+        kind: item.kind,
+        refs: item.refs,
+        expr: toExpression(item.expr, unit),
+        driving: item.driving !== false,
+        ...(item.sense ? { sense: item.sense } : {}),
+        ...(item.textPos ? { textPos: item.textPos } : {}),
+      };
+    }
+    const rawParams: SketchParams = {
+      plane: found.sketch.plane,
+      lines: found.sketch.lines,
+      circles: found.sketch.circles,
+      arcs: found.sketch.arcs,
+      splines: found.sketch.splines,
+      entities: found.sketch.entities,
+      constraints: nextConstraints,
+      dimensions: nextDimensions,
+      solved: found.sketch.solved,
+      ...(found.sketch.placement ? { placement: found.sketch.placement } : {}),
+      ...(found.sketch.outline.length ? { outline: found.sketch.outline } : {}),
+    };
+    if (params.skipSolve) {
+      const features = doc.features.slice();
+      const index = features.findIndex((f) => f.id === found.feature.id);
+      features[index] = {
+        ...found.feature,
+        params: {
+          ...found.feature.params,
+          ...rawParams,
+          preSolved: true,
+        },
+        status: 'ok',
+        statusMessage: undefined,
+      };
+      return { ...doc, features };
+    }
     return updateSketchFeatureWithSolve(doc, found.feature, rawParams);
   },
 });

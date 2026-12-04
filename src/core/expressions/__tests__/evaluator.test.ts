@@ -29,4 +29,22 @@ describe('Expression Evaluator', () => {
     const ctx = { variables: { width: 80, wall: 3 } };
     expect(evaluateExpression('width / 2 + wall', ctx).value).toBe(43);
   });
+
+  it('supports Fusion-style semicolon args, comparisons, booleans, and if()', () => {
+    const ctx = {
+      variables: {
+        UnitsWidth: 2,
+        UnitsHeight: 6,
+        _GridfinityWidthUnit: 42,
+        _GridfinityTolerance: 0.5,
+        EnableScoop: 1,
+        MagnetDiameter: 6.5,
+      },
+    };
+    expect(evaluateExpression('( max(1; UnitsWidth) * _GridfinityWidthUnit ) - _GridfinityTolerance', ctx).value).toBeCloseTo(83.5, 5);
+    expect(evaluateExpression('EnableScoop and UnitsHeight >= 2', ctx).value).toBe(1);
+    expect(evaluateExpression('not false and (UnitsHeight == 6 or UnitsHeight < 2)', ctx).value).toBe(1);
+    expect(evaluateExpression('if(UnitsHeight == 2; 7 mm; if(UnitsHeight == 3; 14 mm; 21 mm))', ctx).value).toBe(21);
+    expect(evaluateExpression('min(max(MagnetDiameter; 2 mm); 9.5 mm)', ctx).value).toBe(6.5);
+  });
 });

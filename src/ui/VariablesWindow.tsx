@@ -1,9 +1,9 @@
 /**
- * Variables window. Add, rename, delete, and drag to reorder.
- * The window itself moves, resizes, and remembers where it was put.
+ * Variables window. Add, rename, edit expressions/units/comments, delete, and drag to reorder.
+ * Uses the shared ToolHudShell floating/dockable window engine (8-way resize, theme chrome).
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
-import { GripVertical, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import { GripVertical, Plus, Trash2 } from 'lucide-react';
 import { registerPaletteAction } from './paletteActions';
 import { useDocumentStore } from '../core/commands/store';
 import type { Parameter, UnitKind } from '../core/document/types';
@@ -18,24 +18,25 @@ import {
 } from '../core/expressions/variables';
 import { useKernelStore } from '../kernel/client';
 import { cssVar } from './theme';
+import { ToolHudShell } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
-import {
-  clampVariableWindow,
-  defaultVariableWindow,
-  readVariableWindow,
-  resetVariableWindow,
-  writeVariableWindow,
-  type VariableWindowBox,
-} from './variableWindow';
 import { retargetOpenInputs } from './variableRename';
 import { useVariablesWindow } from './variablesStore';
 import { useDisplayLengthUnit } from './UnitLabel';
 
-const UNITS: UnitKind[] = ['length', 'angle', 'count', 'scalar'];
+const UNITS: UnitKind[] = ['length', 'angle', 'count', 'scalar', 'boolean'];
+
+function unitShortLabel(unit: UnitKind, displayLengthUnit: string): string {
+  if (unit === 'length') return displayLengthUnit;
+  if (unit === 'angle') return 'deg';
+  if (unit === 'count') return 'count';
+  if (unit === 'boolean') return 'bool';
+  return '—';
+}
 
 function VariableMark() {
   return (
-    <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
       <path d="M2.2 12.6 5.4 3.4h1.4L3.5 12.6H2.2Zm5.6-9.2 3.4 9.2H9.8l-.7-2H7.4l-.7 2H5.4l3.1-9.2h1.3Zm-1.5 5.6h2.3L9.4 6.2 8.3 9Z" fill="currentColor" />
     </svg>
   );
@@ -50,14 +51,7 @@ registerPaletteAction({
   run: () => useVariablesWindow.getState().show(),
 });
 
-function initialBox(): VariableWindowBox {
-  if (typeof window === 'undefined') return defaultVariableWindow(1280, 800);
-  return clampVariableWindow(
-    readVariableWindow() ?? defaultVariableWindow(window.innerWidth, window.innerHeight),
-    window.innerWidth,
-    window.innerHeight,
-  );
-}
+const ROW_GRID = '22px minmax(110px, 1.05fr) 64px minmax(150px, 1.8fr) minmax(76px, 0.75fr) minmax(90px, 1fr) 26px';
 
 export function VariablesWindow() {
   const open = useVariablesWindow((s) => s.open);
@@ -69,30 +63,18 @@ export function VariablesWindow() {
   const units = useMemo(() => ({ ...docUnits, length: displayUnit }), [docUnits, displayUnit]);
   const rows = useMemo(() => orderedParameters(parameters), [parameters]);
   const ctx = useMemo(() => contextForParameters(parameters), [parameters]);
-  const [box, setBox] = useState(initialBox);
   const [error, setError] = useState<string | null>(null);
   const [nameDraft, setNameDraft] = useState<{ id: string; text: string } | null>(null);
   const [exprDraft, setExprDraft] = useState<{ id: string; text: string } | null>(null);
+  const [commentDraft, setCommentDraft] = useState<{ id: string; text: string } | null>(null);
   const [addName, setAddName] = useState('');
   const [addExpr, setAddExpr] = useState('');
   const [addUnit, setAddUnit] = useState<UnitKind>('length');
+  const [addComment, setAddComment] = useState('');
   const [dragIds, setDragIds] = useState<string[] | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const addNameRef = useRef<HTMLInputElement>(null);
-  const boxRef = useRef(box);
   const dragIdsRef = useRef<string[] | null>(null);
-  boxRef.current = box;
-
-  useEffect(() => {
-    const onResize = () => setBox((prev) => clampVariableWindow(prev, window.innerWidth, window.innerHeight));
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-
-  useEffect(() => {
-    const id = window.setTimeout(() => writeVariableWindow(boxRef.current), 250);
-    return () => window.clearTimeout(id);
-  }, [box]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -160,6 +142,40 @@ export function VariablesWindow() {
     if (ok) setExprDraft(null);
   };
 
+  const commitUnit = (param: Parameter, nextUnit: UnitKind) => {
+    if (nextUnit === param.unitKind) return;
+    dispatch({
+      type: 'param.set',
+      version: 1,
+      params: {
+        id: param.id,
+        name: param.name,
+        expr: asExprString(param.expr),
+        unitKind: nextUnit,
+        comment: param.comment,
+      },
+      meta: { source: 'ui', label: 'Change Variable Unit' },
+    });
+  };
+
+  const commitComment = (param: Parameter) => {
+    const text = (commentDraft?.id === param.id ? commentDraft.text : (param.comment ?? '')).trim();
+    setCommentDraft(null);
+    if (text === (param.comment ?? '').trim()) return;
+    dispatch({
+      type: 'param.set',
+      version: 1,
+      params: {
+        id: param.id,
+        name: param.name,
+        expr: asExprString(param.expr),
+        unitKind: param.unitKind,
+        comment: text || undefined,
+      },
+      meta: { source: 'ui', label: 'Edit Variable Comment' },
+    });
+  };
+
   const addVariable = () => {
     const expr = addExpr.trim();
     const chosen = freeVariableName(addName, parameters);
@@ -173,15 +189,17 @@ export function VariablesWindow() {
       setError(issue);
       return;
     }
+    const comment = addComment.trim();
     const ok = dispatch({
       type: 'param.set',
       version: 1,
-      params: { name, expr, unitKind: addUnit },
+      params: { name, expr, unitKind: addUnit, ...(comment ? { comment } : {}) },
       meta: { source: 'ui', label: 'Add Variable' },
     });
     if (!ok) return;
     setAddName('');
     setAddExpr('');
+    setAddComment('');
   };
 
   const applyVariables = () => {
@@ -194,56 +212,14 @@ export function VariablesWindow() {
       const target = useDocumentStore.getState().document.parameters[exprDraft.id];
       if (target) commitExpr(target);
     }
+    if (commentDraft) {
+      const target = useDocumentStore.getState().document.parameters[commentDraft.id];
+      if (target) commitComment(target);
+    }
     if (addName.trim() || addExpr.trim()) {
       addVariable();
     }
     useKernelStore.getState().regenerate(useDocumentStore.getState().document);
-  };
-
-  const onTitlePointerDown = (event: ReactPointerEvent<HTMLElement>) => {
-    if ((event.target as HTMLElement).closest('button')) return;
-    event.preventDefault();
-    const startX = event.clientX;
-    const startY = event.clientY;
-    const origin = boxRef.current;
-    const move = (ev: PointerEvent) => {
-      setBox(
-        clampVariableWindow(
-          { ...origin, x: origin.x + ev.clientX - startX, y: origin.y + ev.clientY - startY },
-          window.innerWidth,
-          window.innerHeight,
-        ),
-      );
-    };
-    const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-    };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
-  };
-
-  const onResizePointerDown = (event: ReactPointerEvent<HTMLElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    const startX = event.clientX;
-    const startY = event.clientY;
-    const origin = boxRef.current;
-    const move = (ev: PointerEvent) => {
-      setBox(
-        clampVariableWindow(
-          { ...origin, width: origin.width + ev.clientX - startX, height: origin.height + ev.clientY - startY },
-          window.innerWidth,
-          window.innerHeight,
-        ),
-      );
-    };
-    const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-    };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
   };
 
   const onGripPointerDown = (event: ReactPointerEvent<HTMLElement>, id: string) => {
@@ -285,203 +261,283 @@ export function VariablesWindow() {
   };
 
   return (
-    <section
-      role="dialog"
-      aria-label="Variables"
-      onKeyDown={(event) => {
-        if (event.key !== 'Escape') return;
-        event.preventDefault();
-        event.stopPropagation();
-        close();
-      }}
-      style={{
-        position: 'fixed',
-        left: box.x,
-        top: box.y,
-        width: box.width,
-        height: box.height,
-        zIndex: 160,
-        display: 'flex',
-        flexDirection: 'column',
-        background: cssVar('chrome-inset'),
-        border: `1px solid ${cssVar('border')}`,
-        borderRadius: 10,
-        boxShadow: cssVar('shadow'),
-        color: cssVar('text'),
-        overflow: 'hidden',
-      }}
+    <ToolHudShell
+      category="analysis"
+      title={`Variables (${shown.length})`}
+      toolId="variables"
+      icon={<VariableMark />}
+      as="div"
+      verticalWidth={760}
+      defaultHeight={440}
+      minWidth={520}
+      minHeight={220}
+      zIndex={160}
+      independentPosition
+      forceVertical
+      onClose={close}
+      closeLabel="Close variables"
+      closeTitle="Close"
+      error={error}
+      dataTestId="variables-window"
     >
-      <header
-        onPointerDown={onTitlePointerDown}
+      <div
+        role="dialog"
+        aria-label="Variables"
+        onPointerDown={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          if (event.key !== 'Escape') return;
+          event.preventDefault();
+          event.stopPropagation();
+          close();
+        }}
         style={{
+          flex: 1,
+          minHeight: 0,
           display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          padding: '8px 8px 8px 12px',
-          cursor: 'grab',
-          userSelect: 'none',
-          borderBottom: `1px solid ${cssVar('border')}`,
+          flexDirection: 'column',
+          color: cssVar('text'),
         }}
       >
-        <strong style={{ flex: 1, fontSize: 13, fontWeight: 600 }}>Variables</strong>
-        <button
-          type="button"
-          aria-label="Apply variables"
-          title="Apply variable changes and rebuild model"
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={applyVariables}
+        {/* Toolbar row with column headers + Apply button */}
+        <div
           style={{
-            height: 24,
-            padding: '0 10px',
-            borderRadius: 6,
-            border: `1px solid ${cssVar('accent-border-strong')}`,
-            background: cssVar('accent-soft'),
-            color: cssVar('accent'),
-            fontSize: 11.5,
-            fontWeight: 600,
-            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            padding: '4px 8px 6px',
+            borderBottom: `1px solid ${cssVar('border')}`,
           }}
         >
-          Apply
-        </button>
-        <button type="button" aria-label="Reset variables window" title="Reset place and size" onClick={() => setBox(resetVariableWindow(window.innerWidth, window.innerHeight))} style={iconBtn}>
-          <RotateCcw size={14} />
-        </button>
-        <button type="button" aria-label="Close variables" title="Close" onClick={close} style={iconBtn}>
-          <X size={14} />
-        </button>
-      </header>
-      {error ? (
-        <p role="alert" style={{ margin: 0, padding: '6px 12px', fontSize: 12, color: cssVar('danger') }}>
-          {error}
-        </p>
-      ) : null}
-      <div ref={listRef} style={{ flex: 1, overflow: 'auto', padding: 8 }}>
-        {shown.length === 0 ? (
-          <p style={{ margin: '8px 4px', fontSize: 12, color: cssVar('text-muted') }}>No variables yet.</p>
-        ) : (
-          shown.map((param) => {
-            const value = variableValueLabel(param, ctx, units);
-            const name = nameDraft?.id === param.id ? nameDraft.text : param.name;
-            const expr = exprDraft?.id === param.id ? exprDraft.text : asExprString(param.expr);
-            return (
-              <div
-                key={param.id}
-                data-var-id={param.id}
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: '22px minmax(0, 1fr) minmax(0, 1.3fr) 28px',
-                  gap: 6,
-                  alignItems: 'center',
-                  padding: '2px 0',
-                }}
-              >
-                <button
-                  type="button"
-                  aria-label={`Reorder ${param.name}`}
-                  title="Drag to reorder"
-                  onPointerDown={(event) => onGripPointerDown(event, param.id)}
-                  style={{ ...iconBtn, cursor: 'grab' }}
-                >
-                  <GripVertical size={14} />
-                </button>
-                <input
-                  aria-label={`Name of ${param.name}`}
-                  value={name}
-                  onFocus={() => setNameDraft({ id: param.id, text: param.name })}
-                  onChange={(event) => setNameDraft({ id: param.id, text: event.target.value })}
-                  onBlur={() => commitName(param)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault();
-                      (event.target as HTMLInputElement).blur();
-                    }
+          <span style={{ fontSize: 11, color: cssVar('text-muted') }}>
+            Supports math: <code style={{ fontSize: 10.5 }}>if(cond; a; b)</code>, <code style={{ fontSize: 10.5 }}>min/max</code>, <code style={{ fontSize: 10.5 }}>and/or</code>, units
+          </span>
+          <button
+            type="button"
+            aria-label="Apply variables"
+            title="Apply variable changes and rebuild model"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={applyVariables}
+            style={{
+              height: 24,
+              padding: '0 10px',
+              borderRadius: 6,
+              border: `1px solid ${cssVar('accent-border-strong')}`,
+              background: cssVar('accent-soft'),
+              color: cssVar('accent'),
+              fontSize: 11.5,
+              fontWeight: 600,
+              cursor: 'pointer',
+              flexShrink: 0,
+            }}
+          >
+            Apply
+          </button>
+        </div>
+
+        {/* Column headers (Fusion 360 style: Name | Unit | Expression | Value | Comment) */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: ROW_GRID,
+            gap: 6,
+            alignItems: 'center',
+            padding: '5px 8px',
+            fontSize: 10.5,
+            fontWeight: 600,
+            letterSpacing: '0.02em',
+            textTransform: 'uppercase',
+            color: cssVar('text-muted'),
+            borderBottom: `1px solid ${cssVar('border')}`,
+            userSelect: 'none',
+          }}
+        >
+          <span />
+          <span>Name</span>
+          <span>Unit</span>
+          <span>Expression</span>
+          <span style={{ textAlign: 'right' }}>Value</span>
+          <span>Comments</span>
+          <span />
+        </div>
+
+        <div ref={listRef} className="gcad-chrome-scroll" style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '4px 8px' }}>
+          {shown.length === 0 ? (
+            <p style={{ margin: '10px 4px', fontSize: 12, color: cssVar('text-muted') }}>No variables yet.</p>
+          ) : (
+            shown.map((param) => {
+              const value = variableValueLabel(param, ctx, units);
+              const name = nameDraft?.id === param.id ? nameDraft.text : param.name;
+              const expr = exprDraft?.id === param.id ? exprDraft.text : asExprString(param.expr);
+              const comment = commentDraft?.id === param.id ? commentDraft.text : (param.comment ?? '');
+              const unitOptions = UNITS.includes(param.unitKind) ? UNITS : [...UNITS, param.unitKind];
+              return (
+                <div
+                  key={param.id}
+                  data-var-id={param.id}
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: ROW_GRID,
+                    gap: 6,
+                    alignItems: 'center',
+                    padding: '2px 0',
                   }}
-                  style={fieldStyle}
-                />
-                <VariableOfferInput
-                  aria-label={`Value of ${param.name}`}
-                  title={value.error ?? value.label}
-                  value={expr}
-                  onFocus={() => setExprDraft({ id: param.id, text: asExprString(param.expr) })}
-                  onChange={(event) => setExprDraft({ id: param.id, text: event.target.value })}
-                  onBlur={() => commitExpr(param)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault();
-                      commitExpr(param);
-                    }
-                  }}
-                  style={value.error ? { ...fieldStyle, border: `1px solid ${cssVar('danger')}` } : fieldStyle}
-                />
-                <button
-                  type="button"
-                  aria-label={`Delete ${param.name}`}
-                  title="Delete"
-                  onClick={() =>
-                    dispatch({
-                      type: 'param.delete',
-                      version: 1,
-                      params: { id: param.id },
-                      meta: { source: 'ui', label: 'Delete Variable' },
-                    })
-                  }
-                  style={iconBtn}
                 >
-                  <Trash2 size={14} />
-                </button>
-              </div>
-            );
-          })
-        )}
+                  <button
+                    type="button"
+                    aria-label={`Reorder ${param.name}`}
+                    title="Drag to reorder"
+                    onPointerDown={(event) => onGripPointerDown(event, param.id)}
+                    style={{ ...iconBtn, cursor: 'grab' }}
+                  >
+                    <GripVertical size={13} />
+                  </button>
+                  <input
+                    aria-label={`Name of ${param.name}`}
+                    value={name}
+                    onFocus={() => setNameDraft({ id: param.id, text: param.name })}
+                    onChange={(event) => setNameDraft({ id: param.id, text: event.target.value })}
+                    onBlur={() => commitName(param)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        (event.target as HTMLInputElement).blur();
+                      }
+                    }}
+                    style={fieldStyle}
+                  />
+                  <select
+                    aria-label={`Unit of ${param.name}`}
+                    value={param.unitKind}
+                    onChange={(event) => commitUnit(param, event.target.value as UnitKind)}
+                    style={selectStyle}
+                  >
+                    {unitOptions.map((u) => (
+                      <option key={u} value={u}>
+                        {unitShortLabel(u, displayUnit)}
+                      </option>
+                    ))}
+                  </select>
+                  <VariableOfferInput
+                    aria-label={`Expression of ${param.name}`}
+                    title={expr}
+                    value={expr}
+                    onFocus={() => setExprDraft({ id: param.id, text: asExprString(param.expr) })}
+                    onChange={(event) => setExprDraft({ id: param.id, text: event.target.value })}
+                    onBlur={() => commitExpr(param)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        commitExpr(param);
+                      }
+                    }}
+                    style={value.error ? { ...fieldStyle, border: `1px solid ${cssVar('danger')}` } : fieldStyle}
+                  />
+                  <span
+                    aria-label={`Value of ${param.name}`}
+                    title={value.error ?? value.label}
+                    style={{
+                      fontSize: 11.5,
+                      fontVariantNumeric: 'tabular-nums',
+                      textAlign: 'right',
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      padding: '0 4px',
+                      color: value.error ? cssVar('danger') : cssVar('text-muted'),
+                    }}
+                  >
+                    {value.error ? 'Error' : value.label}
+                  </span>
+                  <input
+                    aria-label={`Comment for ${param.name}`}
+                    placeholder="—"
+                    value={comment}
+                    onFocus={() => setCommentDraft({ id: param.id, text: param.comment ?? '' })}
+                    onChange={(event) => setCommentDraft({ id: param.id, text: event.target.value })}
+                    onBlur={() => commitComment(param)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        (event.target as HTMLInputElement).blur();
+                      }
+                    }}
+                    style={{ ...fieldStyle, color: cssVar('text-muted') }}
+                  />
+                  <button
+                    type="button"
+                    aria-label={`Delete ${param.name}`}
+                    title="Delete"
+                    onClick={() =>
+                      dispatch({
+                        type: 'param.delete',
+                        version: 1,
+                        params: { id: param.id },
+                        meta: { source: 'ui', label: 'Delete Variable' },
+                      })
+                    }
+                    style={iconBtn}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Add new variable row */}
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            addVariable();
+          }}
+          style={{
+            display: 'grid',
+            gridTemplateColumns: ROW_GRID,
+            gap: 6,
+            alignItems: 'center',
+            padding: '6px 8px',
+            borderTop: `1px solid ${cssVar('border')}`,
+          }}
+        >
+          <span />
+          <input
+            ref={addNameRef}
+            aria-label="New variable name"
+            placeholder="name"
+            value={addName}
+            onChange={(event) => setAddName(event.target.value)}
+            style={fieldStyle}
+          />
+          <select aria-label="New variable unit" value={addUnit} onChange={(event) => setAddUnit(event.target.value as UnitKind)} style={selectStyle}>
+            {UNITS.map((unit) => (
+              <option key={unit} value={unit}>
+                {unitShortLabel(unit, displayUnit)}
+              </option>
+            ))}
+          </select>
+          <VariableOfferInput
+            aria-label="New variable expression"
+            placeholder="10 mm"
+            value={addExpr}
+            onChange={(event) => setAddExpr(event.target.value)}
+            style={fieldStyle}
+          />
+          <span style={{ fontSize: 11, color: cssVar('text-disabled'), textAlign: 'right', padding: '0 4px' }}>auto</span>
+          <input
+            aria-label="New variable comment"
+            placeholder="comment"
+            value={addComment}
+            onChange={(event) => setAddComment(event.target.value)}
+            style={fieldStyle}
+          />
+          <button type="submit" aria-label="Add variable" title="Add variable" style={iconBtn}>
+            <Plus size={14} />
+          </button>
+        </form>
       </div>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          addVariable();
-        }}
-        style={{ display: 'grid', gridTemplateColumns: '1fr 1.2fr 88px 28px', gap: 6, padding: 8, borderTop: `1px solid ${cssVar('border')}` }}
-      >
-        <input
-          ref={addNameRef}
-          aria-label="New variable name"
-          placeholder="name"
-          value={addName}
-          onChange={(event) => setAddName(event.target.value)}
-          style={fieldStyle}
-        />
-        <VariableOfferInput
-          aria-label="New variable expression"
-          placeholder="10 mm"
-          value={addExpr}
-          onChange={(event) => setAddExpr(event.target.value)}
-          style={fieldStyle}
-        />
-        <select aria-label="New variable unit" value={addUnit} onChange={(event) => setAddUnit(event.target.value as UnitKind)} style={selectStyle}>
-          {UNITS.map((unit) => (
-            <option key={unit} value={unit}>
-              {unit}
-            </option>
-          ))}
-        </select>
-        <button type="submit" aria-label="Add variable" title="Add variable" style={iconBtn}>
-          <Plus size={14} />
-        </button>
-      </form>
-      <div
-        role="separator"
-        aria-label="Resize variables window"
-        onPointerDown={onResizePointerDown}
-        style={{
-          position: 'absolute',
-          right: 0,
-          bottom: 0,
-          width: 16,
-          height: 16,
-          cursor: 'nwse-resize',
-        }}
-      />
-    </section>
+    </ToolHudShell>
   );
 }
 
@@ -489,8 +545,8 @@ const iconBtn: CSSProperties = {
   display: 'inline-flex',
   alignItems: 'center',
   justifyContent: 'center',
-  width: 26,
-  height: 26,
+  width: 24,
+  height: 24,
   padding: 0,
   border: 'none',
   borderRadius: 6,
@@ -502,19 +558,22 @@ const iconBtn: CSSProperties = {
 const fieldStyle: CSSProperties = {
   width: '100%',
   minWidth: 0,
-  height: 26,
+  height: 25,
   padding: '0 6px',
-  borderRadius: 6,
+  borderRadius: 5,
   border: `1px solid ${cssVar('border')}`,
   background: cssVar('input-bg'),
   color: cssVar('text'),
   font: 'inherit',
-  fontSize: 12,
+  fontSize: 11.5,
 };
 
 const selectStyle: CSSProperties = {
-  height: 24,
-  borderRadius: 6,
+  width: '100%',
+  minWidth: 0,
+  height: 25,
+  padding: '0 3px',
+  borderRadius: 5,
   border: `1px solid ${cssVar('border')}`,
   background: cssVar('input-bg'),
   color: cssVar('text'),

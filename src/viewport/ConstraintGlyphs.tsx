@@ -1458,15 +1458,16 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
     return list;
   }, [document, activeSketchId, shownSketches]);
 
+  const paramCtx = useMemo(() => parameterContext(document), [document]);
   const solverReady = useSketchStore((s) => s.solverReady);
   const fullyConstrainedSketches = useMemo(() => {
     const ids = new Set<string>();
     if (!solverReady) return ids;
     for (const { sketch } of visibleSketches) {
-      if (sketchIsFullyConstrained(sketch)) ids.add(sketch.id);
+      if (sketchIsFullyConstrained(sketch, paramCtx)) ids.add(sketch.id);
     }
     return ids;
-  }, [visibleSketches, solverReady]);
+  }, [visibleSketches, solverReady, paramCtx]);
 
   // Initialize editValue once when editingDimension opens, then focus & select the whole input
   useLayoutEffect(() => {
@@ -1510,7 +1511,6 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
     return map;
   }, [document, hidden]);
 
-  const paramCtx = useMemo(() => parameterContext(document), [document]);
   const displayUnit = useDisplayLengthUnit();
 
   const { glyphs, dimensions, offsetMarks } = useMemo(() => {

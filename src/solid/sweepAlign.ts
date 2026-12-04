@@ -136,12 +136,94 @@ export interface AlignedSweepPath {
  * - Returns the exact 3D anchor point projected onto the profile's plane so the profile is never
  *   shifted to its bounding-box center.
  */
+function chainAndOrientSegments(segs: PipePathSegment[]): PipePathSegment[] {
+  if (segs.length < 2) return segs;
+  const tol = 1e-2;
+
+  // Fast path: already chained head-to-tail
+  let alreadyChained = true;
+  for (let i = 0; i < segs.length - 1; i += 1) {
+    const a = segmentEndpoints(segs[i]);
+    const b = segmentEndpoints(segs[i + 1]);
+    if (!a || !b || dist3(a.end, b.start) > tol) {
+      alreadyChained = false;
+      break;
+    }
+  }
+  if (alreadyChained) return segs;
+
+  const infos = segs.map((s) => segmentEndpoints(s));
+  if (infos.some((info) => info === null)) return segs;
+
+  const used = new Array<boolean>(segs.length).fill(false);
+  used[0] = true;
+  let first = segs[0];
+  let firstInfo = infos[0]!;
+
+  // If segs[0]'s end doesn't touch any other segment's endpoint, or if segs[1] specifically
+  // touches segs[0]'s start (common for Fusion BRepEdge loops where edge 0 is flipped), flip segs[0].
+  const info1 = infos[1]!;
+  const endTouches1 = dist3(firstInfo.end, info1.start) <= tol || dist3(firstInfo.end, info1.end) <= tol;
+  const startTouches1 = dist3(firstInfo.start, info1.start) <= tol || dist3(firstInfo.start, info1.end) <= tol;
+  if (!endTouches1 && startTouches1) {
+    first = reverseSegment(first);
+    firstInfo = segmentEndpoints(first)!;
+  } else if (!endTouches1) {
+    let anyEnd = false;
+    let anyStart = false;
+    for (let j = 1; j < segs.length; j += 1) {
+      const ij = infos[j]!;
+      if (dist3(firstInfo.end, ij.start) <= tol || dist3(firstInfo.end, ij.end) <= tol) anyEnd = true;
+      if (dist3(firstInfo.start, ij.start) <= tol || dist3(firstInfo.start, ij.end) <= tol) anyStart = true;
+    }
+    if (!anyEnd && anyStart) {
+      first = reverseSegment(first);
+      firstInfo = segmentEndpoints(first)!;
+    }
+  }
+
+  const out: PipePathSegment[] = [first];
+  let curEnd = firstInfo.end;
+
+  for (let step = 1; step < segs.length; step += 1) {
+    let bestIdx = -1;
+    let bestRev = false;
+    let bestDist = Infinity;
+    for (let j = 0; j < segs.length; j += 1) {
+      if (used[j]) continue;
+      const ij = infos[j]!;
+      const ds = dist3(curEnd, ij.start);
+      if (ds < bestDist) {
+        bestDist = ds;
+        bestIdx = j;
+        bestRev = false;
+      }
+      const de = dist3(curEnd, ij.end);
+      if (de < bestDist) {
+        bestDist = de;
+        bestIdx = j;
+        bestRev = true;
+      }
+    }
+    if (bestIdx < 0 || bestDist > 0.5) break;
+    used[bestIdx] = true;
+    const chosen = bestRev ? reverseSegment(segs[bestIdx]) : segs[bestIdx];
+    out.push(chosen);
+    curEnd = segmentEndpoints(chosen)!.end;
+  }
+
+  for (let j = 0; j < segs.length; j += 1) {
+    if (!used[j]) out.push(segs[j]);
+  }
+  return out;
+}
+
 export function alignSweepPathSegments(
   rawSegments: PipePathSegment[],
   profileUv: [number, number][],
   frame: SweepProfileFrame,
 ): AlignedSweepPath {
-  const segs = expandPolylineSegments(rawSegments);
+  const segs = chainAndOrientSegments(expandPolylineSegments(rawSegments));
   const n = norm3(frame.normal);
   const profCenter = profileWorldCentroid(profileUv, frame);
 

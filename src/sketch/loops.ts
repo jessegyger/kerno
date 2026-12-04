@@ -688,6 +688,13 @@ function closedLoopsRaw(
   return loops;
 }
 
+function pointOnPolygonBoundary(p: [number, number], poly: [number, number][]): boolean {
+  for (let i = 0; i < poly.length; i += 1) {
+    if (distanceToSegment(p, poly[i], poly[(i + 1) % poly.length]) <= 1e-4) return true;
+  }
+  return false;
+}
+
 function nestHoles(loops: SketchLoop[]): SketchLoop[] {
   const n = loops.length;
   if (n <= 1) return loops;
@@ -709,7 +716,13 @@ function nestHoles(loops: SketchLoop[]): SketchLoop[] {
         continue;
       }
       if (loops[j].uv.every((point) => pointInPolygon(point, outerUv))) {
-        containsMat[i * n + j] = 1;
+        // An adjacent polygon sitting in a concave notch can have every vertex on
+        // `outerUv`'s boundary while its interior lies completely outside `outerUv`.
+        // Verify an interior point of `loops[j]` is strictly inside `outerUv`.
+        const probe = interiorPoint({ uv: loops[j].uv, holes: [] });
+        if (pointInPolygon(probe, outerUv) && !pointOnPolygonBoundary(probe, outerUv)) {
+          containsMat[i * n + j] = 1;
+        }
       }
     }
   }

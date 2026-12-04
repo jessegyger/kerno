@@ -72,12 +72,19 @@ function tokenize(input: string): Token[] {
       tokens.push({ type: 'RPAREN', value: ')', pos: i++ });
       continue;
     }
-    if (ch === ',') {
-      tokens.push({ type: 'COMMA', value: ',', pos: i++ });
+    if (ch === ',' || ch === ';') {
+      tokens.push({ type: 'COMMA', value: ch, pos: i++ });
       continue;
     }
 
-    if (['+', '-', '*', '/', '%', '^'].includes(ch)) {
+    const two = input.slice(i, i + 2);
+    if (two === '==' || two === '!=' || two === '<>' || two === '<=' || two === '>=' || two === '&&' || two === '||') {
+      tokens.push({ type: 'OP', value: two === '<>' ? '!=' : two, pos: i });
+      i += 2;
+      continue;
+    }
+
+    if (['+', '-', '*', '/', '%', '^', '<', '>', '!'].includes(ch)) {
       tokens.push({ type: 'OP', value: ch, pos: i++ });
       continue;
     }
@@ -126,25 +133,49 @@ class Parser {
 
   private getPrecedence(op: string): number {
     switch (op) {
+      case '||':
+      case 'or':
+        return 1;
+      case '&&':
+      case 'and':
+        return 2;
+      case '==':
+      case '!=':
+      case '<':
+      case '<=':
+      case '>':
+      case '>=':
+        return 3;
       case '+':
       case '-':
-        return 1;
+        return 4;
       case '*':
       case '/':
       case '%':
-        return 2;
+        return 5;
       case '^':
-        return 3;
+        return 6;
       default:
         return 0;
     }
   }
 
+  private peekBinaryOp(): string | null {
+    const tok = this.peek();
+    if (tok.type === 'OP' && tok.value !== '!') return tok.value;
+    if (tok.type === 'IDENT') {
+      const lower = tok.value.toLowerCase();
+      if (lower === 'and' || lower === 'or') return lower;
+    }
+    return null;
+  }
+
   private parseBinary(minPrec: number): Quantity {
     let left = this.parseUnary();
 
-    while (this.peek().type === 'OP') {
-      const op = this.peek().value;
+    while (true) {
+      const op = this.peekBinaryOp();
+      if (!op) break;
       const prec = this.getPrecedence(op);
       if (prec < minPrec) break;
 
@@ -159,12 +190,19 @@ class Parser {
   }
 
   private parseUnary(): Quantity {
-    if (this.peek().type === 'OP' && (this.peek().value === '+' || this.peek().value === '-')) {
+    const tok = this.peek();
+    if (tok.type === 'OP' && (tok.value === '+' || tok.value === '-' || tok.value === '!')) {
       const op = this.advance().value;
       const operand = this.parseUnary();
+      if (op === '!') return { value: operand.value === 0 ? 1 : 0, dim: DIM_SCALAR };
       return op === '-'
         ? { value: -operand.value, dim: operand.dim }
         : operand;
+    }
+    if (tok.type === 'IDENT' && tok.value.toLowerCase() === 'not') {
+      this.advance();
+      const operand = this.parseUnary();
+      return { value: operand.value === 0 ? 1 : 0, dim: DIM_SCALAR };
     }
     return this.parsePrimary();
   }
@@ -208,6 +246,8 @@ class Parser {
       if (name.toLowerCase() === 'pi') return { value: Math.PI, dim: DIM_SCALAR };
       if (name.toLowerCase() === 'e') return { value: Math.E, dim: DIM_SCALAR };
       if (name.toLowerCase() === 'tau') return { value: Math.PI * 2, dim: DIM_SCALAR };
+      if (name.toLowerCase() === 'true') return { value: 1, dim: DIM_SCALAR };
+      if (name.toLowerCase() === 'false') return { value: 0, dim: DIM_SCALAR };
 
       // Variable lookup in context
       if (this.ctx.variables[name] !== undefined) {
@@ -278,6 +318,9 @@ class Parser {
         return { value: Math.floor(args[0].value), dim: args[0].dim };
       case 'ceil':
         return { value: Math.ceil(args[0].value), dim: args[0].dim };
+      case 'if':
+        if (args.length < 3) throw new Error(`if() requires 3 arguments: if(condition, then, else)`);
+        return args[0].value !== 0 ? args[1] : args[2];
       default:
         throw new Error(`Unknown function '${name}'`);
     }
@@ -310,6 +353,24 @@ class Parser {
         return { value: a.value % b.value, dim: a.dim };
       case '^':
         return { value: Math.pow(a.value, b.value), dim: a.dim };
+      case '==':
+        return { value: Math.abs(a.value - b.value) <= 1e-9 ? 1 : 0, dim: DIM_SCALAR };
+      case '!=':
+        return { value: Math.abs(a.value - b.value) > 1e-9 ? 1 : 0, dim: DIM_SCALAR };
+      case '<':
+        return { value: a.value < b.value ? 1 : 0, dim: DIM_SCALAR };
+      case '<=':
+        return { value: a.value <= b.value + 1e-9 ? 1 : 0, dim: DIM_SCALAR };
+      case '>':
+        return { value: a.value > b.value ? 1 : 0, dim: DIM_SCALAR };
+      case '>=':
+        return { value: a.value >= b.value - 1e-9 ? 1 : 0, dim: DIM_SCALAR };
+      case '&&':
+      case 'and':
+        return { value: a.value !== 0 && b.value !== 0 ? 1 : 0, dim: DIM_SCALAR };
+      case '||':
+      case 'or':
+        return { value: a.value !== 0 || b.value !== 0 ? 1 : 0, dim: DIM_SCALAR };
       default:
         throw new Error(`Unsupported operator '${op}'`);
     }

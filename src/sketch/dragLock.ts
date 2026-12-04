@@ -1,3 +1,4 @@
+import type { EvalContext } from '../core/expressions/evaluator';
 import type { SketchConstraint, SketchDimension, SketchEntity } from './constraints';
 import { buildWarmStart, getSketchSolver, type DragTarget, type SolverInput } from './solver';
 
@@ -21,12 +22,13 @@ export interface LockSketch {
 
 const fullyConstrainedCache = new Map<string, boolean>();
 
-function solverInput(sketch: LockSketch): SolverInput {
+function solverInput(sketch: LockSketch, ctx?: EvalContext): SolverInput {
   return {
     entities: sketch.entities,
     constraints: sketch.constraints,
     dimensions: sketch.dimensions,
     solved: sketch.solved,
+    ...(ctx ? { ctx } : {}),
   };
 }
 
@@ -165,32 +167,55 @@ function lockSignature(sketch: LockSketch): string {
 }
 
 /** True only when every edge stays put under a drag. An edge that moves keeps the sketch free. */
-export function sketchIsFullyConstrained(sketch: LockSketch): boolean {
+export function sketchIsFullyConstrained(sketch: LockSketch, ctx?: EvalContext): boolean {
   const curves = Object.values(sketch.entities).filter(
     (ent) => ent.kind === 'line' || ent.kind === 'circle' || ent.kind === 'arc' || ent.kind === 'spline',
   );
   if (curves.length === 0) return false;
-  if (!getSketchSolver().isReady()) return false;
+  const drivingDims = Object.values(sketch.dimensions ?? {}).filter((d) => d.driving !== false);
+  const hasAnyConstraint = Object.keys(sketch.constraints).length > 0 || drivingDims.length > 0;
+  if (!hasAnyConstraint) return false;
+  // Without an EvalContext, variable/formula dimensions (e.g. `fnBinWidth`) would evaluate to 0
+  // and cause PlaneGCS to spend >1s trying to collapse the sketch.
+  if (!ctx && drivingDims.some((d) => !Number.isFinite(Number(d.expr.expr.replace(/mm|cm|m|in|ft|deg|rad/gi, '').trim())))) {
+    return false;
+  }
+  const solver = getSketchSolver();
+  if (!solver.isReady()) return false;
   const key = lockSignature(sketch);
   const cached = fullyConstrainedCache.get(key);
   if (cached != null) return cached;
-  const input = solverInput(sketch);
-  let locked = true;
-  for (const ent of curves) {
-    const moves =
-      ent.kind === 'line'
-        ? lineCanMove(input, ent)
-        : ent.kind === 'circle'
-          ? circleCanMove(input, ent)
-          : ent.kind === 'arc'
-            ? arcCanMove(input, ent)
-            : splineCanMove(input, ent);
-    if (moves) {
-      locked = false;
-      break;
+  const input = solverInput(sketch, ctx);
+  // Fast O(1) pre-check: a single solve() reports dof > 0 whenever the sketch still has
+  // free degrees of freedom, avoiding dozens of expensive solveDrag() probes on the UI thread.
+  const baseSolve = solver.solve(input);
+  let locked = false;
+  if (baseSolve.status !== 'failed' && baseSolve.status !== 'conflict' && baseSolve.dof === 0) {
+    if (curves.length > 8) {
+      // On large sketches (>8 curves, e.g. imported Fusion sketches), running up to 6 solveDrag
+      // probes per curve blocks the browser main thread for minutes; trust dof === 0 directly.
+      locked = true;
+    } else {
+      locked = true;
+      const started = typeof performance !== 'undefined' ? performance.now() : 0;
+      for (const ent of curves) {
+        if (started > 0 && performance.now() - started > 40) break;
+        const moves =
+          ent.kind === 'line'
+            ? lineCanMove(input, ent)
+            : ent.kind === 'circle'
+              ? circleCanMove(input, ent)
+              : ent.kind === 'arc'
+                ? arcCanMove(input, ent)
+                : splineCanMove(input, ent);
+        if (moves) {
+          locked = false;
+          break;
+        }
+      }
     }
   }
-  if (fullyConstrainedCache.size > 40) fullyConstrainedCache.clear();
+  if (fullyConstrainedCache.size > 120) fullyConstrainedCache.clear();
   fullyConstrainedCache.set(key, locked);
   return locked;
 }

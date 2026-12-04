@@ -38,10 +38,13 @@ registerFeatureEvaluator('sketch', (adapter, doc, feature, bodies, ctx) => {
       };
     }
   }
-  const params = feature.params as unknown as SketchParams | undefined;
+  const params = feature.params as unknown as (SketchParams & { preSolved?: boolean }) | undefined;
   if (params && Array.isArray(params.lines)) {
     const refreshed = refreshHostedOutline(adapter, feature, params, bodies);
     const resolvedExt = resolveSketchExternalRefsInDoc(refreshed, doc, bodies, adapter, ctx);
+    if (params.preSolved && !resolvedExt.changed) {
+      return { kind: 'pass' };
+    }
     const prepared = prepareSketchForSolve(resolvedExt.params);
     const { params: solvedParams, result } = solvePreparedSketch(prepared, ctx);
     const offsetDimIds = new Set<string>();

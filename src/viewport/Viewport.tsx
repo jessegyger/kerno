@@ -1691,7 +1691,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       if (seen.has(stroke.featureId)) continue;
       seen.add(stroke.featureId);
       const sketch = sketchById(document, stroke.featureId);
-      if (sketch && sketchIsFullyConstrained(sketch)) ids.add(stroke.featureId);
+      if (sketch && sketchIsFullyConstrained(sketch, parameterContext(document))) ids.add(stroke.featureId);
     }
     return ids;
   }, [inkLines, document, solverReady]);

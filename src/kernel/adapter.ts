@@ -1222,7 +1222,10 @@ export class SMLibKernelAdapter {
       // to break the exact degeneracy, accepting only a valid, volume- and box-exact result.
       if (operation === 'fuse') {
         const toolPart = asPart(tool);
-        for (const eps of [1e-3, 2e-3, 5e-3]) {
+        const lumpCount = [...toolPart.solids()].length;
+        const epsList = lumpCount > 2 ? [2e-3] : [1e-3, 2e-3, 5e-3];
+        const retryStart = performance.now();
+        outerShift: for (const eps of epsList) {
           for (const [dx, dy, dz] of [
             [0, -eps, 0],
             [0, eps, 0],
@@ -1231,9 +1234,10 @@ export class SMLibKernelAdapter {
             [-eps, 0, 0],
             [eps, 0, 0],
           ]) {
+            if (performance.now() - retryStart > 2500) break outerShift;
             try {
               const shiftedTool = asShape(toolPart.translate(dx, dy, dz));
-              const fused = smooth ? this.fuseSmooth(shape, shiftedTool) : this.fuse(shape, shiftedTool);
+              const fused = lumpCount > 2 ? this.fuse(shape, shiftedTool) : (smooth ? this.fuseSmooth(shape, shiftedTool) : this.fuse(shape, shiftedTool));
               if (flushResultIsExact(shape, tool, fused, 'fuse')) return fused;
             } catch {
               // Try next axis/epsilon.
@@ -4461,6 +4465,13 @@ export class SMLibKernelAdapter {
     // A pull that leaves the body exactly as it was is not a success: the caller has a
     // second way to make the same change, and reporting ok here hides a missing change.
     const after = { faces: moved.faces().length, box: fastBox(moved) };
+    // A single-face offset must not silently destroy unrelated features on the body
+    // (e.g. embossed text or pockets on an adjacent face when a cap-split or defeature runs).
+    if (before.faces > 20 && before.faces - after.faces > Math.max(12, Math.floor(before.faces * 0.25))) {
+      throw new Error(
+        `offsetFaces: faces run into each other (dropped ${before.faces - after.faces} of ${before.faces} faces); use a Boolean`,
+      );
+    }
     const same =
       before.faces === after.faces &&
       Math.abs(before.box.min.x - after.box.min.x) < 1e-6 &&
@@ -4825,6 +4836,14 @@ export class SMLibKernelAdapter {
     const part = asPart(shape);
     if (!this.smlib || loops.length === 0 || Math.abs(distance) < 1e-9) return null;
     if (loops.some((l) => hasArcsOrCircle(l.uv) || (l.holes ?? []).some((h) => hasArcsOrCircle(h)))) return null;
+    // Imprinting high-vertex profiles (e.g. SketchText glyph contours) edge-by-edge onto a
+    // face is O(N^2) in the kernel and can stall for >60s; use normal prism extrude + boolean.
+    let totalVerts = 0;
+    for (const l of loops) {
+      totalVerts += l.uv.length;
+      for (const h of l.holes ?? []) totalVerts += h.length;
+    }
+    if (totalVerts > 48) return null;
     const { Line, extrude } = this.smlib;
     const host = hostPlane(this.smlib, frame);
     const n = host.normal;
@@ -5340,11 +5359,11 @@ export class SMLibKernelAdapter {
 
       if (changedIndices.length <= Math.floor(faces.length * 0.65)) {
         // SMLib's `faceMeshesSubset` can invert the UV trim domain on trimmed
-        // doubly-curved periodic faces (sphere, torus) such as concave boolean cuts,
-        // meshing the outer complement of the surface instead of the pocket.
+        // doubly-curved periodic faces (sphere, torus) and emit bogus chord/cap
+        // sliver triangles across `extrusion` / `bspline` curved faces.
         const hasPeriodicTrimmedChanged = changedIndices.some((idx) => {
           const gt = faces[idx]?.geomType;
-          return gt === 'sphere' || gt === 'torus';
+          return gt === 'sphere' || gt === 'torus' || gt === 'extrusion' || gt === 'bspline';
         });
         let subMeshes: ReturnType<NonNullable<SMLibKernelAdapter['smlib']>['faceMeshes']> | null = null;
         if (!hasPeriodicTrimmedChanged) {
@@ -5896,50 +5915,27 @@ export class SMLibKernelAdapter {
         if (target.kernelFaceIndices.length > 0) {
           const faces = solid.faces();
           const validIndices = target.kernelFaceIndices.filter((kfIdx) => kfIdx >= 0 && kfIdx < faces.length);
-          let batchDone = false;
-          if (validIndices.length > 0 && typeof this.smlib!.faceMeshesSubset === 'function') {
-            let subMeshes: ReturnType<NonNullable<SMLibKernelAdapter['smlib']>['faceMeshes']> | null = null;
+          // Use per-face `face.mesh(tol, angDeg)` instead of `faceMeshesSubset` for zoom-in LOD:
+          // SMLib's `faceMeshesSubset` emits flat chord/cap sliver triangles on `extrusion` and
+          // `bspline` curved faces (and can invert trimmed `sphere`/`torus` domains), whereas
+          // `face.mesh(tol, angDeg)` produces clean, exact tessellations for every face type.
+          for (const kfIdx of validIndices) {
+            const face = faces[kfIdx];
+            if (!face) continue;
+            let fm: ReturnType<Face['mesh']> | null = null;
             try {
-              subMeshes = this.smlib!.faceMeshesSubset(solid, validIndices, tol, angDeg);
-              if (subMeshes && subMeshes.length === validIndices.length) {
-                for (let k = 0; k < validIndices.length; k += 1) {
-                  const fm = subMeshes[k]!;
-                  const positions = new Float32Array(fm.vertices);
-                  const indices = new Uint32Array(fm.triangles);
-                  const normals = buildMeshVertexNormals(positions, indices, fm.normals);
-                  alignSubsetFaceOrientation(faces[validIndices[k]!], positions, normals, indices);
-                  if (positions.length > 0 && indices.length > 0) {
-                    facePatches.push({ kernelFaceIndex: validIndices[k]!, positions, normals, indices });
-                  }
-                }
-                batchDone = true;
+              fm = face.mesh(tol, angDeg);
+              const positions = new Float32Array(fm.vertices);
+              const indices = new Uint32Array(fm.triangles);
+              const normals = buildMeshVertexNormals(positions, indices, fm.normals);
+              alignSubsetFaceOrientation(face, positions, normals, indices);
+              if (positions.length > 0 && indices.length > 0) {
+                facePatches.push({ kernelFaceIndex: kfIdx, positions, normals, indices });
               }
             } catch {
-              batchDone = false;
+              // Skip individual faces the kernel cannot mesh standalone
             } finally {
-              if (subMeshes) {
-                for (const fm of subMeshes) fm.dispose();
-              }
-            }
-          }
-          if (!batchDone) {
-            for (const kfIdx of validIndices) {
-              const face = faces[kfIdx];
-              if (!face) continue;
-              let fm: ReturnType<Face['mesh']> | null = null;
-              try {
-                fm = face.mesh(tol, angDeg);
-                const positions = new Float32Array(fm.vertices);
-                const indices = new Uint32Array(fm.triangles);
-                const normals = buildMeshVertexNormals(positions, indices, fm.normals);
-                if (positions.length > 0 && indices.length > 0) {
-                  facePatches.push({ kernelFaceIndex: kfIdx, positions, normals, indices });
-                }
-              } catch {
-                // Skip individual faces the kernel cannot mesh standalone
-              } finally {
-                fm?.dispose();
-              }
+              fm?.dispose();
             }
           }
         }
@@ -7957,11 +7953,16 @@ function moveBoundaryCap(
         }
       }
     }
+    const beforeFaces = part.faces().length;
     const moved = part.moveFaces(group, [
       normal.x * distance,
       normal.y * distance,
       normal.z * distance,
     ]);
+    // Moving a boundary cap must not silently delete unrelated features (e.g. embossed text
+    // or pockets on a perpendicular face pulled into `group`).
+    const afterFaces = moved.faces().length;
+    if (beforeFaces - afterFaces > Math.max(8, group.length * 2)) return null;
     const movedVol = moved.volume;
     if (!Number.isFinite(movedVol) || movedVol <= 0) return null;
     const delta = movedVol - baseVolume;
@@ -8773,10 +8774,21 @@ function filletWithOverlapRetry(
     return work.fillet(selected, radius);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    if (/only seam or smooth edges, nothing to fillet/i.test(msg)) return work;
     const isOverlap = OVERLAP_FILLET_ERR_RE.test(msg);
-    const isCornerOrKernelFail = /fillet failed \(SM_ERR\)|could not build the corner|could not build the round/i.test(msg);
+    const isCornerOrKernelFail = /fillet failed|could not build the corner|could not build the round/i.test(msg);
     if (!isOverlap && !isCornerOrKernelFail) throw err;
     if (isOverlap) {
+      // First: if tangent-chain propagation dragged the fillet onto adjacent edges whose
+      // rounds collide or exceed a thin wall (e.g. Gridfinity Scoop R=20mm propagating
+      // around 2mm corner arcs onto side walls), retry with propagate:false on the exact
+      // selected edges only before falling back to _checkRoundSizes bypass or clamping.
+      try {
+        const nonProp = work.fillet(selected, radius, { propagate: false });
+        if (nonProp.isValid() && nonProp.check().length === 0) return nonProp;
+      } catch {
+        // Fall through to _checkRoundSizes bypass / setback clamp.
+      }
       // smlibwasm's JS _checkRoundSizes heuristic checks every edge on a shared face,
       // which can false-positive on unrelated side edges of T- or U-shaped planar faces.
       // Retry once with nearLimit=true so the C++ kernel + strict gap/volume/validity checks decide.
@@ -8785,6 +8797,12 @@ function filletWithOverlapRetry(
         const orig = proto._checkRoundSizes;
         proto._checkRoundSizes = () => ({ fill: 1, overlapError: null });
         try {
+          try {
+            const retriedNonProp = work.fillet(selected, radius, { propagate: false });
+            if (retriedNonProp.isValid() && retriedNonProp.check().length === 0) return retriedNonProp;
+          } catch {
+            // Try with default propagate next.
+          }
           const retried = work.fillet(selected, radius);
           if (retried.isValid() && retried.check().length === 0) return retried;
         } catch {
@@ -8792,6 +8810,14 @@ function filletWithOverlapRetry(
         } finally {
           proto._checkRoundSizes = orig;
         }
+      }
+    }
+    if (isCornerOrKernelFail && !isOverlap) {
+      try {
+        const nonProp = work.fillet(selected, radius, { propagate: false });
+        if (nonProp.isValid() && nonProp.check().length === 0) return nonProp;
+      } catch {
+        // Fall through to concave Boolean fallback or original error.
       }
     }
     const fallback = tryConcaveLinearFillet(smlib, work, selected, radius);
