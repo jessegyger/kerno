@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import {
   Boxes,
   Check,
@@ -35,6 +35,7 @@ import {
 } from './chromeLayout';
 import { useToolbarStore } from './toolbarStore';
 import { useTouchKeysStore } from './touchKeysStore';
+import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
 
 type RibbonTab = 'solid' | 'sketch';
 
@@ -209,6 +210,16 @@ export function FusionRibbon() {
   const [tab, setTab] = useState<RibbonTab>('solid');
   const [openDropdown, setOpenDropdown] = useState<OpenDropdownState | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+
+  // The ribbon shares the toolbar's focus surface: clicking it lifts the ribbon and its
+  // open dropdown above any floating window.
+  const surfaceId = 'toolbar:fusion';
+  const surfaceZ = useSurfaceZIndex(surfaceId);
+  const raiseRibbon = () => raiseSurface(surfaceId);
+  useLayoutEffect(() => {
+    raiseSurface(surfaceId);
+    return () => releaseSurface(surfaceId);
+  }, [surfaceId]);
   const [hoveredItemId, setHoveredItemId] = useState<string | null>(null);
   const [pos, setPos] = useState<RibbonPos>(() => loadRibbonPos());
   const [pinnedOverrides, setPinnedOverrides] = useState<Record<string, string[]>>(() => loadPinnedOverrides());
@@ -276,10 +287,10 @@ export function FusionRibbon() {
         else setOpenDropdown(null);
       }
     };
-    window.addEventListener('pointerdown', onPointer);
+    window.addEventListener('pointerdown', onPointer, true);
     window.addEventListener('keydown', onKey);
     return () => {
-      window.removeEventListener('pointerdown', onPointer);
+      window.removeEventListener('pointerdown', onPointer, true);
       window.removeEventListener('keydown', onKey);
     };
   }, [openDropdown, contextMenu]);
@@ -909,7 +920,7 @@ export function FusionRibbon() {
       maxHeight: '65vh',
       overflowY: 'auto',
       scrollbarWidth: 'none',
-      zIndex: 120,
+      zIndex: surfaceZ,
     };
   };
 
@@ -928,13 +939,14 @@ export function FusionRibbon() {
       <div
         ref={wrapRef}
         data-ribbon-preset="fusion"
+        onPointerDownCapture={raiseRibbon}
         style={{
           position: 'fixed',
           left,
           top,
           width: outerWidth,
           maxWidth: 'calc(100vw - 16px)',
-          zIndex: dragCoords ? 105 : 80,
+          zIndex: surfaceZ,
           display: 'flex',
           flexDirection: 'column',
           borderRadius: 10,
@@ -1473,6 +1485,7 @@ export function FusionRibbon() {
           aria-label={`${openGroupDef.title} tools`}
           className="gcad-fusion-menu"
           style={computeDropdownStyle(openDropdown)}
+          onPointerDownCapture={raiseRibbon}
         >
           {openGroupDef.all.map((tool) => {
             const active =
@@ -1558,6 +1571,7 @@ export function FusionRibbon() {
           role="menu"
           aria-label="Insert"
           style={computeDropdownStyle(openDropdown)}
+          onPointerDownCapture={raiseRibbon}
         >
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); openSettings('import-export', 'import'); }}>
             <FolderUp size={15} /><span>Import CAD / Mesh…</span>
@@ -1578,6 +1592,7 @@ export function FusionRibbon() {
           role="menu"
           aria-label="File and export"
           style={computeDropdownStyle(openDropdown)}
+          onPointerDownCapture={raiseRibbon}
         >
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); void newGcadDocument(); }}>
             <FilePlus2 size={15} /><span>New Part</span>
@@ -1606,7 +1621,7 @@ export function FusionRibbon() {
             position: 'fixed',
             left: itemDrag.x + 12,
             top: itemDrag.y + 12,
-            zIndex: 130,
+            zIndex: surfaceZ + 1,
             pointerEvents: 'none',
             display: 'inline-flex',
             alignItems: 'center',
@@ -1649,13 +1664,14 @@ export function FusionRibbon() {
           ref={contextMenuRef}
           role="menu"
           aria-label="Ribbon options"
+          onPointerDownCapture={raiseRibbon}
           style={{
             ...menuPanelStyle,
             position: 'fixed',
             left: contextMenu.x,
             top: contextMenu.y,
             minWidth: 200,
-            zIndex: 125,
+            zIndex: surfaceZ,
           }}
         >
           {contextMenu.items.map((item, idx) => (

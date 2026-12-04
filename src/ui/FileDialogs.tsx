@@ -904,7 +904,7 @@ export function ImportDialog({
 const backdropStyle: CSSProperties = {
   position: 'fixed',
   inset: 0,
-  zIndex: 200,
+  zIndex: 208,
   background: cssVar('overlay'),
   backdropFilter: 'blur(6px)',
   display: 'flex',

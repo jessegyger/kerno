@@ -10,6 +10,7 @@ import { useSelectionStore } from '../../session/selection';
 import { useSketchStore } from '../../sketch/store';
 import { useSettingsStore } from '../settingsStore';
 import { cssVar } from '../theme';
+import { raiseSurface, releaseSurface, useSurfaceZIndex } from '../windowFocus';
 import { useAiStore } from './aiStore';
 import {
   chatSticks,
@@ -45,6 +46,17 @@ function measureChrome(): { width: number; height: number; timelineTop: number; 
 
 export function AiChat() {
   const open = useAiStore((s) => s.open);
+  const surfaceId = 'window:ai-chat';
+  const surfaceZ = useSurfaceZIndex(surfaceId);
+  const raiseAi = () => raiseSurface(surfaceId);
+  useLayoutEffect(() => {
+    if (!open) {
+      releaseSurface(surfaceId);
+      return;
+    }
+    raiseSurface(surfaceId);
+    return () => releaseSurface(surfaceId);
+  }, [open, surfaceId]);
   const settings = useAiStore((s) => s.settings);
   const lines = useAiStore((s) => s.lines);
   const draft = useAiStore((s) => s.draft);
@@ -297,7 +309,12 @@ export function AiChat() {
         </button>
       )}
       {open && (
-        <section aria-label="AI chat" onKeyDown={onPanelKey} style={panelStyle(frame)}>
+        <section
+          aria-label="AI chat"
+          onKeyDown={onPanelKey}
+          onPointerDownCapture={raiseAi}
+          style={{ ...panelStyle(frame), zIndex: surfaceZ }}
+        >
           <header
             onPointerDown={(event) => dragFrame(event, 'move')}
             style={headerStyle}
@@ -621,7 +638,7 @@ function closedChip(box: Box): CSSProperties {
     top: box.y,
     width: box.w,
     height: box.h,
-    zIndex: 44,
+    zIndex: 206,
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -642,7 +659,7 @@ function closedStop(box: Box): CSSProperties {
     pointerEvents: 'auto',
     cursor: 'pointer',
     padding: 0,
-    zIndex: 45,
+    zIndex: 207,
   };
 }
 
@@ -667,7 +684,7 @@ function launcherStyle(box: Box): CSSProperties {
     top: box.y,
     width: box.w,
     height: box.h,
-    zIndex: 44,
+    zIndex: 206,
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -707,7 +724,7 @@ function peekStyle(box: Box): CSSProperties {
     top: box.y,
     width: box.w,
     height: box.h,
-    zIndex: 44,
+    zIndex: 206,
     pointerEvents: 'none',
     display: 'block',
     lineHeight: `${box.h}px`,

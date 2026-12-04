@@ -167,7 +167,7 @@ export function CornerGear() {
         position: 'absolute',
         top: 0,
         right: 0,
-        zIndex: 90,
+        zIndex: 206,
         width: menuOpen ? discR * 2 : hubSize,
         height: menuOpen ? discR * 2 : hubSize,
         pointerEvents: 'none',

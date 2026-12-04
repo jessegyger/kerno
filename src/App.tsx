@@ -56,6 +56,7 @@ import { AssetsPage } from './ui/AssetsPage';
 import { PrintDialog } from './ui/PrintDialog';
 import { VariablesWindow } from './ui/VariablesWindow';
 import { ToastHost } from './ui/Toast';
+import { MinimizedWindowTray } from './ui/windowTray';
 import { ComparatorWindow } from './ui/ComparatorWindow';
 import { FusionImportWindow } from './ui/FusionImportWindow';
 import { FusionLibraryPage } from './ui/FusionLibraryPage';
@@ -451,6 +452,7 @@ export const App: React.FC = () => {
       <TouchKeysBar onTogglePalette={() => setIsCommandPaletteOpen((prev) => !prev)} />
       <UpdateBanner />
       <ToastHost />
+      <MinimizedWindowTray />
       <KernelBusyIndicator />
       <BuildStamp />
     </div>

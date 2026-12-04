@@ -3,7 +3,7 @@
  * Each row is only as wide as its name. A long list scrolls inside the panel, above the timeline.
  * One click highlights. A double click opens the sketch.
  */
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import '../core/commands/coreCommands';
 import { useDocumentStore } from '../core/commands/store';
 import { kernelAcceptsModelEdits, useKernelStore } from '../kernel/client';
@@ -21,6 +21,7 @@ import { sketchIsFullyConstrained } from '../sketch/dragLock';
 import { Box, ChevronDown, ChevronRight, Download, Eye, EyeOff, FileCode2, FilePlus2, Focus, Image as ImageIcon, Lock, Orbit, Palette, Printer, Type } from 'lucide-react';
 import { newDesignFromBody } from '../core/io/fileActions';
 import { useSettingsStore } from './settingsStore';
+import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
 import { usePrintStore } from '../print/printStore';
 import { bodyIdsOf, curvesOf, featureIdOf, pickedFaceOf, useSelectionStore } from '../session/selection';
 import { useCombineStore } from '../solid/combineSession';
@@ -189,6 +190,14 @@ function PatternBrowserRow({
 }
 
 export function Browser() {
+  const surfaceId = 'chrome:browser';
+  const surfaceZ = useSurfaceZIndex(surfaceId);
+  const raiseBrowser = () => raiseSurface(surfaceId);
+  useLayoutEffect(() => {
+    raiseSurface(surfaceId);
+    return () => releaseSurface(surfaceId);
+  }, [surfaceId]);
+
   const document = useDocumentStore((s) => s.document);
   const features = document.features;
   const rollbackIndex = document.rollbackIndex;
@@ -412,10 +421,10 @@ export function Browser() {
       event.stopPropagation();
       setMenu(null);
     };
-    window.addEventListener('pointerdown', onPointer);
+    window.addEventListener('pointerdown', onPointer, true);
     window.addEventListener('keydown', onKey, true);
     return () => {
-      window.removeEventListener('pointerdown', onPointer);
+      window.removeEventListener('pointerdown', onPointer, true);
       window.removeEventListener('keydown', onKey, true);
     };
   }, [menu]);
@@ -485,8 +494,10 @@ export function Browser() {
   return (
     <aside
       aria-label="Browser"
+      onPointerDownCapture={raiseBrowser}
       style={{
         ...panel,
+        zIndex: surfaceZ,
         top: chrome.phone ? 'var(--gcad-toolbar-bottom, 110px)' : chrome.browserTop,
         left: 8 + drawerBump,
         transition: 'left 160ms ease, top 160ms ease',

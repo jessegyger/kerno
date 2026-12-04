@@ -2,7 +2,7 @@
  * The unified design library drawer: lists all designs (this device + cloud)
  * in one place with sync status, conflict safety, and cloud version history.
  */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Box,
@@ -41,6 +41,7 @@ import { menuDividerStyle, MenuItem, menuPanelStyle } from './Menu';
 import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
 import { TIMELINE_HEIGHT_PX } from './chromeLayout';
+import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
 const HEADER_HEIGHT = 44;
 
 interface PendingDelete {
@@ -86,6 +87,17 @@ interface VersionHistoryModalState {
 
 export function DesignDrawer() {
   const open = useDesignStore((s) => s.drawerOpen);
+  const surfaceId = 'chrome:design-drawer';
+  const surfaceZ = useSurfaceZIndex(surfaceId);
+  const raiseDrawer = () => raiseSurface(surfaceId);
+  useLayoutEffect(() => {
+    if (!open) {
+      releaseSurface(surfaceId);
+      return;
+    }
+    raiseSurface(surfaceId);
+    return () => releaseSurface(surfaceId);
+  }, [open, surfaceId]);
   const view = useDesignStore((s) => s.view);
   const width = useDesignStore((s) => s.drawerWidth);
   const index = useDesignStore((s) => s.index);
@@ -336,8 +348,10 @@ export function DesignDrawer() {
     <aside
       role="dialog"
       aria-label="Designs"
+      onPointerDownCapture={raiseDrawer}
       style={{
         ...panel,
+        zIndex: surfaceZ,
         width: effectiveWidth,
       }}
     >

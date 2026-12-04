@@ -98,10 +98,10 @@ export function FeatureMenu({
       event.stopPropagation();
       onClose();
     };
-    window.addEventListener('pointerdown', onPointer);
+    window.addEventListener('pointerdown', onPointer, true);
     window.addEventListener('keydown', onKey, true);
     return () => {
-      window.removeEventListener('pointerdown', onPointer);
+      window.removeEventListener('pointerdown', onPointer, true);
       window.removeEventListener('keydown', onKey, true);
     };
   }, [onClose]);

@@ -1,8 +1,12 @@
 import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { GripHorizontal } from 'lucide-react';
+import { GripHorizontal, Minus } from 'lucide-react';
 import { sketchTools } from '../sketch/registry';
 import { cssVar } from './theme';
 import { HudCloseButton } from './HudCloseButton';
+import { HudWindowButton } from './HudWindowButton';
+import { TrayPill, WindowTrayPortal } from './windowTray';
+import { MaximizeGlyph, RestoreGlyph } from './windowGlyphs';
+import { Z_SURFACE_BASE, raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
 import {
   hudAccent,
   hudCheckboxLabelStyle,
@@ -17,12 +21,15 @@ import {
 import {
   type DockSize,
   type HudLayoutMode,
+  type HudVariant,
   clampDockCoordinates,
   computeDockPlacement,
+  defaultPanelDockSpec,
   defaultToolDockSpec,
   defaultToolDockSpecForTool,
   getDockBucket,
   inferHudLayoutFromCenter,
+  maximizedPanelRect,
   specFromRect,
   useToolDockStore,
   useViewportRect,
@@ -54,6 +61,12 @@ export interface ToolHudShellProps {
   category: HudCategory;
   title: string;
   toolId?: string;
+  /**
+   * `tool` (default) is a command bar that follows the shared tool dock.
+   * `panel` is a window (Variables, Performance, Appearance, Sketch Walker): it opens
+   * away from the tools, keeps its own position and size, and has minimize/maximize.
+   */
+  variant?: HudVariant;
   icon?: React.ReactNode;
   as?: 'form' | 'div';
   onSubmit?: (e: React.FormEvent) => void;
@@ -68,10 +81,14 @@ export interface ToolHudShellProps {
   minWidth?: number;
   minHeight?: number;
   zIndex?: number;
-  /** When true (e.g. PerfLogWindow), keeps its own position separate from shared tool boxes. */
+  /** Keeps its own position separate from shared tool boxes. Implied by `variant="panel"`. */
   independentPosition?: boolean;
-  /** When true (e.g. AppearanceHud), always renders with top header + vertical body rather than horizontal strip. */
+  /** Always renders with a top header and a vertical body. Implied by `variant="panel"`. */
   forceVertical?: boolean;
+  /** One-line status shown on this panel's pill while it is minimized. */
+  minimizedSummary?: string;
+  /** Marks the minimized pill with a finished check (Sketch Walker). */
+  minimizedDone?: boolean;
   children: React.ReactNode;
 }
 
@@ -148,6 +165,7 @@ export function ToolHudShell({
   category,
   title,
   toolId,
+  variant = 'tool',
   icon,
   as = 'form',
   onSubmit,
@@ -161,12 +179,18 @@ export function ToolHudShell({
   defaultHeight,
   minWidth,
   minHeight,
-  zIndex = 70,
+  zIndex = Z_SURFACE_BASE,
   independentPosition = false,
   forceVertical = false,
+  minimizedSummary,
+  minimizedDone = false,
   children,
 }: ToolHudShellProps) {
   const layoutKey = toolId ?? title.toLowerCase();
+  const isPanel = variant === 'panel';
+  // Panels are windows: their own position, always the top-header card layout.
+  const independent = independentPosition || isPanel;
+  const forceVert = forceVertical || isPanel;
   const { width: vw, height: vh, deviceKind } = useViewportRect();
   const bucket = getDockBucket(vw, vh, deviceKind);
   const savedToolSpec = useToolDockStore((s) => s.toolDocks[layoutKey]?.[bucket]);
@@ -178,11 +202,13 @@ export function ToolHudShell({
   const setToolSize = useToolDockStore((s) => s.setToolSize);
   const resetToolLayout = useToolDockStore((s) => s.resetToolLayout);
 
-  const activeSpec = independentPosition
-    ? (savedToolSpec ??
-      defaultToolDockSpecForTool(layoutKey, vw, vh, deviceKind) ??
-      defaultToolDockSpec(vw, vh, deviceKind))
-    : (savedGlobalSpec ?? defaultToolDockSpecForTool(layoutKey, vw, vh, deviceKind) ?? defaultToolDockSpec(vw, vh, deviceKind));
+  const fallbackSpec = isPanel
+    ? defaultPanelDockSpec(layoutKey, vw, vh, deviceKind)
+    : (defaultToolDockSpecForTool(layoutKey, vw, vh, deviceKind) ??
+      defaultToolDockSpec(vw, vh, deviceKind));
+  const activeSpec = independent
+    ? (savedToolSpec ?? fallbackSpec)
+    : (savedGlobalSpec ?? fallbackSpec);
 
   const panelRef = useRef<HTMLElement | null>(null);
   const [measuredSize, setMeasuredSize] = useState<DockSize>({
@@ -192,6 +218,26 @@ export function ToolHudShell({
   const [needsYScroll, setNeedsYScroll] = useState(false);
   const [drag, setDrag] = useState<ActiveDragState | null>(null);
   const [resize, setResize] = useState<ActiveResizeState | null>(null);
+  // Panels only. A tool bar has no window chrome to minimize or maximize.
+  const [minimized, setMinimized] = useState(false);
+  const [maximized, setMaximized] = useState(false);
+  const panelMinimized = isPanel && minimized;
+  const panelMaximized = isPanel && maximized;
+  const restorePanel = () => setMinimized(false);
+  const toggleMaximized = () => setMaximized((value) => !value);
+  const surfaceId = `${variant}:${layoutKey}`;
+  const surfaceZ = useSurfaceZIndex(surfaceId, zIndex);
+  const raiseThisWindow = () => raiseSurface(surfaceId);
+
+  // The newest window is in front; a restored window comes back to the front.
+  useLayoutEffect(() => {
+    if (panelMinimized) {
+      releaseSurface(surfaceId);
+      return;
+    }
+    raiseSurface(surfaceId);
+    return () => releaseSurface(surfaceId);
+  }, [surfaceId, panelMinimized]);
 
   useLayoutEffect(() => {
     const el = panelRef.current;
@@ -212,10 +258,18 @@ export function ToolHudShell({
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [vw, vh, bucket, drag?.layout]);
+  }, [vw, vh, bucket, drag?.layout, panelMinimized]);
 
-  const placed = computeDockPlacement(activeSpec, measuredSize, vw, vh);
-  const effectiveLayout: HudLayoutMode = forceVertical
+  // A resized panel pins from its stored size, so restoring from minimize/maximize does
+  // not place it for one frame using the height of its title bar.
+  const placed = computeDockPlacement(
+    activeSpec,
+    isPanel && savedSize ? savedSize : measuredSize,
+    vw,
+    vh,
+  );
+  const maxRect = isPanel ? maximizedPanelRect(vw, vh) : null;
+  const effectiveLayout: HudLayoutMode = forceVert
     ? 'vertical'
     : drag
       ? drag.layout
@@ -233,7 +287,7 @@ export function ToolHudShell({
 
       const tentativeLeft = e.clientX - drag.grabOffsetX;
       const tentativeTop = e.clientY - drag.grabOffsetY;
-      const nextLayout = forceVertical
+      const nextLayout = forceVert
         ? 'vertical'
         : inferHudLayoutFromCenter(
             tentativeLeft + curW / 2,
@@ -277,7 +331,7 @@ export function ToolHudShell({
         };
         const clamped = clampDockCoordinates(current.left, current.top, size.width, size.height, vw, vh);
         const spec = specFromRect(clamped.left, clamped.top, size, vw, vh);
-        if (independentPosition) {
+        if (independent) {
           setToolDock(layoutKey, bucket, spec);
         } else {
           setDockForBucket(bucket, spec);
@@ -294,7 +348,7 @@ export function ToolHudShell({
       window.removeEventListener('pointerup', finishDrag);
       window.removeEventListener('pointercancel', finishDrag);
     };
-  }, [drag, measuredSize.height, measuredSize.width, vw, vh, bucket, layoutKey, savedSize, verticalWidth, independentPosition, setToolDock, setDockForBucket]);
+  }, [drag, measuredSize.height, measuredSize.width, vw, vh, bucket, layoutKey, savedSize, verticalWidth, independent, forceVert, setToolDock, setDockForBucket]);
 
   useEffect(() => {
     if (!resize) return;
@@ -352,7 +406,7 @@ export function ToolHudShell({
         // Preserve the layout mode the user was resizing in
         spec.layoutHint = current.layout;
         setToolSize(layoutKey, size);
-        if (independentPosition) {
+        if (independent) {
           setToolDock(layoutKey, bucket, spec);
         } else {
           setDockForBucket(bucket, spec);
@@ -369,10 +423,11 @@ export function ToolHudShell({
       window.removeEventListener('pointerup', finishResize);
       window.removeEventListener('pointercancel', finishResize);
     };
-  }, [resize, vw, vh, bucket, layoutKey, minWidth, minHeight, independentPosition, setToolDock, setDockForBucket, setToolSize]);
+  }, [resize, vw, vh, bucket, layoutKey, minWidth, minHeight, independent, setToolDock, setDockForBucket, setToolSize]);
 
   const handleResizeStart = (edge: ResizeEdge, e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if (panelMinimized || panelMaximized) return;
     const el = panelRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -396,6 +451,8 @@ export function ToolHudShell({
 
   const handleDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+    // A maximized panel is pinned to the screen until it is restored.
+    if (panelMaximized) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('button, input, select, textarea, a')) return;
     const el = panelRef.current;
@@ -421,37 +478,63 @@ export function ToolHudShell({
   const resolvedIcon =
     icon ?? (toolId ? sketchTools().find((t) => t.id === toolId)?.icon ?? null : null);
 
+  // A minimized panel lives in the bottom tray as a pill until it is clicked.
+  if (panelMinimized) {
+    return (
+      <WindowTrayPortal>
+        <TrayPill
+          title={title}
+          detail={minimizedSummary}
+          icon={resolvedIcon}
+          accent={accent}
+          done={minimizedDone}
+          onRestore={restorePanel}
+          restoreLabel={title}
+        />
+      </WindowTrayPortal>
+    );
+  }
+
   // Edge-pinned CSS coordinates ensure any tool expansion grows inward toward the viewport center
   // rather than overflowing past a screen edge.
-  const positionStyle: React.CSSProperties = drag
-    ? { left: drag.left, top: drag.top }
-    : resize
-      ? { left: resize.left, top: resize.top }
-      : {
-          ...(placed.pinX === 'right'
-            ? { right: placed.right, left: 'auto' }
-            : placed.pinX === 'center'
-              ? {
-                  left: '50%',
-                  transform: activeSpec.offsetX
-                    ? `translateX(calc(-50% + ${activeSpec.offsetX}px))`
-                    : 'translateX(-50%)',
-                }
-              : { left: placed.left }),
-          ...(placed.pinY === 'bottom'
-            ? { bottom: placed.bottom, top: 'auto' }
-            : { top: placed.top }),
-        };
+  const positionStyle: React.CSSProperties =
+    drag
+      ? { left: drag.left, top: drag.top }
+      : resize
+        ? { left: resize.left, top: resize.top }
+        : panelMaximized && maxRect
+          ? { left: maxRect.left, top: maxRect.top }
+          : {
+              ...(placed.pinX === 'right'
+                ? { right: placed.right, left: 'auto' }
+                : placed.pinX === 'center'
+                  ? {
+                      left: '50%',
+                      transform: activeSpec.offsetX
+                        ? `translateX(calc(-50% + ${activeSpec.offsetX}px))`
+                        : 'translateX(-50%)',
+                    }
+                  : { left: placed.left }),
+              ...(placed.pinY === 'bottom'
+                ? { bottom: placed.bottom, top: 'auto' }
+                : { top: placed.top }),
+            };
 
-  const explicitWidth = resize?.width ?? savedSize?.width ?? (isVertical ? verticalWidth : undefined);
-  const explicitHeight = resize?.height ?? savedSize?.height ?? (isVertical ? defaultHeight : undefined);
+  const explicitWidth =
+    panelMaximized && maxRect
+      ? maxRect.width
+      : (resize?.width ?? savedSize?.width ?? (isVertical ? verticalWidth : undefined));
+  const explicitHeight =
+    panelMaximized && maxRect
+      ? maxRect.height
+      : (resize?.height ?? savedSize?.height ?? (isVertical ? defaultHeight : undefined));
 
   const isPhoneHorizontal = !isVertical && vw < 540;
-  const hasTopHeaderBar = isVertical || isPhoneHorizontal;
+  const hasTopHeaderBar = isPanel || isVertical || isPhoneHorizontal;
   const containerStyle: React.CSSProperties = {
     position: 'fixed',
     ...positionStyle,
-    zIndex,
+    zIndex: surfaceZ,
     display: 'flex',
     flexDirection: hasTopHeaderBar ? 'column' : 'row',
     flexWrap: 'nowrap',
@@ -460,8 +543,11 @@ export function ToolHudShell({
     gap: isVertical ? 8 : isPhoneHorizontal ? 5 : 8,
     width: explicitWidth ? Math.min(explicitWidth, vw - 16) : 'max-content',
     height: explicitHeight ? Math.min(explicitHeight, vh - 56) : undefined,
-    minWidth: minWidth ?? (isVertical ? 176 : undefined),
-    minHeight: minHeight,
+    minWidth:
+      isPanel && minWidth !== undefined
+        ? Math.min(minWidth, Math.max(120, vw - 16))
+        : minWidth ?? (isVertical ? 176 : undefined),
+    minHeight,
     maxWidth: explicitWidth
       ? 'calc(100vw - 16px)'
       : isVertical
@@ -485,7 +571,8 @@ export function ToolHudShell({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        gap: 10,
+        gap: 8,
+        minWidth: 0,
         padding: isPhoneHorizontal ? '4px 6px 4px 8px' : '8px 8px 7px 10px',
         borderBottom: `1px solid ${cssVar('border')}`,
         cursor: drag ? 'grabbing' : 'grab',
@@ -498,11 +585,24 @@ export function ToolHudShell({
         alignItems: 'center',
         gap: 5,
         paddingRight: 4,
+        minWidth: 0,
+        overflow: 'hidden',
         cursor: drag ? 'grabbing' : 'grab',
         userSelect: 'none',
         touchAction: 'none',
-        flexShrink: 0,
+        flex: '0 1 auto',
       };
+
+  // The title takes the room that is left and ellipsizes. The window buttons keep their
+  // width, so a long title can never paint over the close / minimize / maximize controls.
+  const titleWrapStyle: React.CSSProperties = {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 5,
+    minWidth: 0,
+    overflow: 'hidden',
+    flex: hasTopHeaderBar ? '1 1 auto' : '0 1 auto',
+  };
 
   const bodyStyle: React.CSSProperties = isVertical
     ? {
@@ -530,13 +630,24 @@ export function ToolHudShell({
       <div
         onPointerDown={handleDragStart}
         onDoubleClick={() => {
+          // Panels behave like windows: double-click the grab bar maximizes or restores.
+          if (isPanel) {
+            toggleMaximized();
+            return;
+          }
           resetToolLayout(layoutKey, bucket);
-          if (!independentPosition) resetDockForBucket(bucket);
+          if (!independent) resetDockForBucket(bucket);
         }}
-        title="Drag to move · Drag corners/edges to resize · Double-click to reset"
+        title={
+          panelMaximized
+            ? 'Maximized · Double-click to restore'
+            : isPanel
+              ? 'Drag to move · Double-click to maximize'
+              : 'Drag to move · Drag corners/edges to resize · Double-click to reset'
+        }
         style={headerStyle}
       >
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+        <span style={titleWrapStyle}>
           <GripHorizontal
             size={12}
             style={{ color: cssVar('text-muted'), opacity: 0.75, flexShrink: 0 }}
@@ -558,19 +669,50 @@ export function ToolHudShell({
             </span>
           ) : null}
           <strong
+            title={title}
             style={{
+              minWidth: 0,
+              flex: '1 1 auto',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
               fontSize: 10.5,
               letterSpacing: '0.07em',
               textTransform: 'uppercase',
               color: accent,
-              whiteSpace: 'nowrap',
             }}
           >
             {title}
           </strong>
         </span>
-        {hasTopHeaderBar && onClose ? (
-          <HudCloseButton onClick={onClose} title={closeTitle} ariaLabel={closeLabel} />
+        {hasTopHeaderBar ? (
+          <span
+            onDoubleClick={(e) => e.stopPropagation()}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}
+          >
+            {isPanel ? (
+              <>
+                <HudWindowButton
+                  ariaLabel="Minimize window"
+                  title="Minimize to the bottom tray"
+                  onClick={() => setMinimized(true)}
+                >
+                  <Minus size={14} />
+                </HudWindowButton>
+                <HudWindowButton
+                  ariaLabel={panelMaximized ? 'Restore window size' : 'Maximize window'}
+                  title={panelMaximized ? 'Restore window size' : 'Maximize window'}
+                  pressed={panelMaximized}
+                  onClick={toggleMaximized}
+                >
+                  {panelMaximized ? <RestoreGlyph size={13} /> : <MaximizeGlyph size={13} />}
+                </HudWindowButton>
+              </>
+            ) : null}
+            {onClose ? (
+              <HudCloseButton onClick={onClose} title={closeTitle} ariaLabel={closeLabel} />
+            ) : null}
+          </span>
         ) : null}
       </div>
 
@@ -601,34 +743,38 @@ export function ToolHudShell({
         <HudCloseButton onClick={onClose} title={closeTitle} ariaLabel={closeLabel} />
       ) : null}
 
-      {RESIZE_HANDLES.map(({ edge, style }) => (
+      {!panelMaximized
+        ? RESIZE_HANDLES.map(({ edge, style }) => (
+            <div
+              key={edge}
+              data-resize-edge={edge}
+              onPointerDown={(e) => handleResizeStart(edge, e)}
+              style={{
+                position: 'absolute',
+                zIndex: 5,
+                touchAction: 'none',
+                ...style,
+              }}
+            />
+          ))
+        : null}
+      {!panelMaximized ? (
         <div
-          key={edge}
-          data-resize-edge={edge}
-          onPointerDown={(e) => handleResizeStart(edge, e)}
+          aria-hidden="true"
           style={{
             position: 'absolute',
-            zIndex: 5,
-            touchAction: 'none',
-            ...style,
+            right: 3,
+            bottom: 3,
+            width: 7,
+            height: 7,
+            borderRight: `1.5px solid ${cssVar('border-strong')}`,
+            borderBottom: `1.5px solid ${cssVar('border-strong')}`,
+            borderBottomRightRadius: 2,
+            opacity: 0.65,
+            pointerEvents: 'none',
           }}
         />
-      ))}
-      <div
-        aria-hidden="true"
-        style={{
-          position: 'absolute',
-          right: 3,
-          bottom: 3,
-          width: 7,
-          height: 7,
-          borderRight: `1.5px solid ${cssVar('border-strong')}`,
-          borderBottom: `1.5px solid ${cssVar('border-strong')}`,
-          borderBottomRightRadius: 2,
-          opacity: 0.65,
-          pointerEvents: 'none',
-        }}
-      />
+      ) : null}
     </HudShellContext.Provider>
   );
 
@@ -640,7 +786,16 @@ export function ToolHudShell({
 
   if (as === 'div') {
     return (
-      <div ref={setRef} className={shellClass} data-testid={dataTestId} style={containerStyle}>
+      <div
+        ref={setRef}
+        className={shellClass}
+        data-testid={dataTestId}
+        data-window-variant={isPanel ? 'panel' : 'tool'}
+        data-maximized={panelMaximized ? 'true' : undefined}
+        onPointerDownCapture={raiseThisWindow}
+        onFocusCapture={raiseThisWindow}
+        style={containerStyle}
+      >
         {content}
       </div>
     );
@@ -651,6 +806,10 @@ export function ToolHudShell({
       ref={setRef}
       className={shellClass}
       data-testid={dataTestId}
+      data-window-variant={isPanel ? 'panel' : 'tool'}
+      data-maximized={panelMaximized ? 'true' : undefined}
+      onPointerDownCapture={raiseThisWindow}
+      onFocusCapture={raiseThisWindow}
       onSubmit={(e) => {
         e.preventDefault();
         onSubmit?.(e);

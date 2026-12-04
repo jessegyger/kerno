@@ -38,8 +38,8 @@ export const PerfLogWindow: React.FC = () => {
       defaultHeight={280}
       minWidth={220}
       minHeight={140}
-      zIndex={65}
-      independentPosition
+      variant="panel"
+      minimizedSummary={`${entries.length} op${entries.length === 1 ? '' : 's'}`}
       onClose={() => setShowPerfLog(false)}
       closeLabel="Hide performance log"
       closeTitle="Hide performance log"

@@ -9,6 +9,7 @@ import { useDocumentStore } from '../core/commands/store';
 import { useKernelStore } from '../kernel/client';
 import { Box, Undo2, Redo2 } from 'lucide-react';
 import { useSketchStore } from '../sketch/store';
+import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
 import {
   constraintsOf,
   curvesOf,
@@ -128,6 +129,13 @@ export function featureIdForSelection(
 }
 
 export const Timeline: React.FC = () => {
+  const surfaceId = 'chrome:timeline';
+  const surfaceZ = useSurfaceZIndex(surfaceId);
+  const raiseTimeline = () => raiseSurface(surfaceId);
+  useLayoutEffect(() => {
+    raiseSurface(surfaceId);
+    return () => releaseSurface(surfaceId);
+  }, [surfaceId]);
   const { document, movePlayhead, undo, redo, canUndo, canRedo } = useDocumentStore();
   const reports = useKernelStore((s) => s.features);
   const solids = useKernelStore((s) => s.solids);
@@ -433,6 +441,7 @@ export const Timeline: React.FC = () => {
       aria-label="Timeline"
       aria-disabled={waiting || undefined}
       title={waiting ? 'Waiting for the model' : undefined}
+      onPointerDownCapture={raiseTimeline}
       style={{
         position: 'absolute',
         left: 0,
@@ -446,7 +455,7 @@ export const Timeline: React.FC = () => {
         padding: timelineBarPadding(thumb != null),
         background: cssVar('timeline-bg'),
         borderTop: `1px solid ${cssVar('border-strong')}`,
-        zIndex: 45,
+        zIndex: surfaceZ,
         userSelect: 'none',
         pointerEvents: waiting ? 'none' : 'auto',
         opacity: waiting ? 0.55 : 1,

@@ -179,7 +179,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
         left: '50%',
         transform: 'translateX(-50%)',
         width: 270,
-        zIndex: 80,
+        zIndex: 208,
         background: cssVar('surface'),
         border: `1px solid ${cssVar('border')}`,
         borderRadius: 8,

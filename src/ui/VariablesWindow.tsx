@@ -271,9 +271,7 @@ export function VariablesWindow() {
       defaultHeight={440}
       minWidth={520}
       minHeight={220}
-      zIndex={160}
-      independentPosition
-      forceVertical
+      variant="panel"
       onClose={close}
       closeLabel="Close variables"
       closeTitle="Close"

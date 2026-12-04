@@ -106,7 +106,7 @@ export function DesignNamePrompt() {
 const overlay: React.CSSProperties = {
   position: 'fixed',
   inset: 0,
-  zIndex: 110,
+  zIndex: 208,
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'center',

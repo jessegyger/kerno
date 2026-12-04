@@ -6,6 +6,7 @@
  */
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -44,6 +45,7 @@ import { menuPanelStyle, MenuItem } from './Menu';
 import { useSettingsStore } from './settingsStore';
 import { cssVar, themeColor } from './theme';
 import { useThemeStore } from './themeStore';
+import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
 
 interface ResizeEdges {
   top?: boolean;
@@ -184,6 +186,17 @@ function matchesComparatorEdge(
 
 export function ComparatorWindow() {
   const open = useComparatorStore((s) => s.open);
+  const surfaceId = 'window:comparator';
+  const surfaceZ = useSurfaceZIndex(surfaceId);
+  const raiseComparator = () => raiseSurface(surfaceId);
+  useLayoutEffect(() => {
+    if (!open) {
+      releaseSurface(surfaceId);
+      return;
+    }
+    raiseSurface(surfaceId);
+    return () => releaseSurface(surfaceId);
+  }, [open, surfaceId]);
   const minimized = useComparatorStore((s) => s.minimized);
   const enabled = useComparatorStore((s) => s.enabled);
   const loading = useComparatorStore((s) => s.loading);
@@ -746,13 +759,14 @@ export function ComparatorWindow() {
       <div
         role="region"
         aria-label="Comparator minimized"
+        onPointerDownCapture={raiseComparator}
         style={{
           position: 'fixed',
           left: chipX,
           top: chipY,
           height: 36,
           maxWidth: chipW,
-          zIndex: 82,
+          zIndex: 206,
           display: 'inline-flex',
           alignItems: 'center',
           gap: 4,
@@ -848,6 +862,7 @@ export function ComparatorWindow() {
       data-comparator-window="true"
       aria-label="Comparator"
       onPointerDownCapture={() => {
+        raiseComparator();
         if (!enabled) setEnabled(true);
       }}
       onDragOver={(e) => {
@@ -864,7 +879,7 @@ export function ComparatorWindow() {
         top: frame.y,
         width: frame.w,
         height: frame.h,
-        zIndex: 82,
+        zIndex: surfaceZ,
         display: 'flex',
         flexDirection: 'column',
         borderRadius: 11,

@@ -184,7 +184,7 @@ export function CloseTabPrompt() {
 const overlay: React.CSSProperties = {
   position: 'fixed',
   inset: 0,
-  zIndex: 112,
+  zIndex: 208,
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'center',

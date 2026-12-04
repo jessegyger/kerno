@@ -5,7 +5,7 @@
  * Lives on the canvas while the drawer is closed, and `DesignIdentity` lives inside
  * the drawer's own header while it is open.
  */
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -27,6 +27,7 @@ import { useCloudStore } from '../cloud/cloudStore';
 import { useDesignStore } from '../session/designStore';
 import { cssVar, cssVarName } from './theme';
 import { publishDesignBarBounds, useChromeInsets } from './chromeLayout';
+import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
 
 export function DesignBar() {
   const drawerOpen = useDesignStore((s) => s.drawerOpen);
@@ -37,6 +38,13 @@ export function DesignBar() {
   const chrome = useChromeInsets();
   const drawerBump = drawerOpen && !chrome.phone ? drawerWidth : 0;
   const barRef = useRef<HTMLDivElement>(null);
+  const surfaceId = 'chrome:designbar';
+  const surfaceZ = useSurfaceZIndex(surfaceId);
+  const raiseDesignBar = () => raiseSurface(surfaceId);
+  useLayoutEffect(() => {
+    raiseSurface(surfaceId);
+    return () => releaseSurface(surfaceId);
+  }, [surfaceId]);
 
   useEffect(() => {
     const el = barRef.current;
@@ -78,11 +86,12 @@ export function DesignBar() {
         aria-pressed={drawerOpen}
         title={drawerOpen ? 'Close designs' : 'Designs'}
         onClick={() => toggleDrawer()}
+        onPointerDownCapture={raiseDesignBar}
         style={{
           position: 'fixed',
           top: chrome.designTop,
           left: 6,
-          zIndex: 96,
+          zIndex: surfaceZ,
           width: 24,
           height: 24,
           padding: 0,
@@ -107,8 +116,10 @@ export function DesignBar() {
 
       <div
         ref={barRef}
+        onPointerDownCapture={raiseDesignBar}
         style={{
           ...bar,
+          zIndex: surfaceZ,
           top: chrome.designTop,
           left: tabStripLeft,
           transition: 'left 140ms ease',
@@ -200,10 +211,10 @@ function DesignTabStrip({ phone }: { phone: boolean }) {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setOverflowOpen(false);
     };
-    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [overflowOpen]);

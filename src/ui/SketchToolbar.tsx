@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import {
   Boxes,
   Calculator,
@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { TOUCH_KEY_SPECS, triggerTouchKeyAction, useTouchKeysStore } from './touchKeysStore';
+import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
 import { useAssetStore } from '../session/assetStore';
 import '../sketch/lineTool';
 import '../sketch/rectTool';
@@ -168,6 +169,17 @@ export function SketchToolbar() {
   const [hoveredCustomizeKey, setHoveredCustomizeKey] = useState<string | null>(null);
   const [barDrag, setBarDrag] = useState<BarDragState | null>(null);
   const [itemDrag, setItemDrag] = useState<ItemDragState | null>(null);
+
+  // The toolbar is a focus surface too: clicking it lifts it (and its open menu) above
+  // any floating window, instead of the window always winning by a fixed z-index.
+  const surfaceId = 'toolbar:compact';
+  const surfaceZ = useSurfaceZIndex(surfaceId);
+  const raiseToolbar = () => raiseSurface(surfaceId);
+  useLayoutEffect(() => {
+    if (workflowPreset === 'fusion') return;
+    raiseSurface(surfaceId);
+    return () => releaseSurface(surfaceId);
+  }, [surfaceId, workflowPreset]);
   const [viewportSize, setViewportSize] = useState(() => ({
     vw: typeof window !== 'undefined' ? window.innerWidth : 1280,
     vh: typeof window !== 'undefined' ? window.innerHeight : 800,
@@ -277,10 +289,10 @@ export function SketchToolbar() {
         setCustomizing(false);
       }
     };
-    window.addEventListener('pointerdown', onPointer);
+    window.addEventListener('pointerdown', onPointer, true);
     window.addEventListener('keydown', onKey);
     return () => {
-      window.removeEventListener('pointerdown', onPointer);
+      window.removeEventListener('pointerdown', onPointer, true);
       window.removeEventListener('keydown', onKey);
     };
   }, [openMenu, contextMenu, customizing, setCustomizing]);
@@ -817,7 +829,7 @@ export function SketchToolbar() {
       maxHeight: '72vh',
       overflowY: 'auto',
       scrollbarWidth: 'none',
-      zIndex: 110,
+      zIndex: surfaceZ,
     };
   };
 
@@ -862,14 +874,14 @@ export function SketchToolbar() {
               right: 6,
               display: 'flex',
               justifyContent: 'center',
-              zIndex: 80,
+              zIndex: surfaceZ,
               pointerEvents: 'none',
             }
           : {
               position: 'fixed',
               left,
               top,
-              zIndex: isDraggingThis ? 105 : 80,
+              zIndex: surfaceZ,
               userSelect: 'none',
             };
 
@@ -884,6 +896,7 @@ export function SketchToolbar() {
             data-toolbar-dock={bar.dock}
             data-toolbar-orientation={orientation}
             style={containerStyle}
+            onPointerDownCapture={raiseToolbar}
             onContextMenu={(event) => {
               event.preventDefault();
               event.stopPropagation();
@@ -1625,6 +1638,7 @@ export function SketchToolbar() {
           role="menu"
           aria-label="File and export"
           style={computeMenuStyle(openMenu)}
+          onPointerDownCapture={raiseToolbar}
         >
           <MenuItem
             compact={false}
@@ -1719,6 +1733,7 @@ export function SketchToolbar() {
           aria-label={`${activeGroup.section} tools`}
           className="gcad-toolbar-menu"
           style={computeMenuStyle(openMenu)}
+          onPointerDownCapture={raiseToolbar}
         >
           {activeGroup.tools.map((tool, index) => {
             const active =
@@ -1830,7 +1845,7 @@ export function SketchToolbar() {
                   background: cssVar('accent'),
                   borderRadius: 2,
                   pointerEvents: 'none',
-                  zIndex: 115,
+                  zIndex: surfaceZ + 1,
                   boxShadow: `0 0 8px ${cssVar('accent')}`,
                 }
               : {
@@ -1842,7 +1857,7 @@ export function SketchToolbar() {
                   background: cssVar('accent'),
                   borderRadius: 2,
                   pointerEvents: 'none',
-                  zIndex: 115,
+                  zIndex: surfaceZ + 1,
                   boxShadow: `0 0 8px ${cssVar('accent')}`,
                 }
           }
@@ -1859,7 +1874,7 @@ export function SketchToolbar() {
             bottom: TIMELINE_HEIGHT_PX + 14,
             left: '50%',
             transform: 'translateX(-50%)',
-            zIndex: 112,
+            zIndex: surfaceZ,
             display: 'inline-flex',
             alignItems: 'center',
             gap: 8,
@@ -1930,7 +1945,7 @@ export function SketchToolbar() {
             position: 'fixed',
             left: itemDrag.x + 12,
             top: itemDrag.y + 12,
-            zIndex: 130,
+            zIndex: surfaceZ + 1,
             pointerEvents: 'none',
             display: 'inline-flex',
             alignItems: 'center',
@@ -1973,13 +1988,14 @@ export function SketchToolbar() {
           ref={contextMenuRef}
           role="menu"
           aria-label="Toolbar options"
+          onPointerDownCapture={raiseToolbar}
           style={{
             ...menuPanelStyle,
             position: 'fixed',
             left: contextMenu.x,
             top: contextMenu.y,
             minWidth: 200,
-            zIndex: 125,
+            zIndex: surfaceZ,
           }}
         >
           {contextMenu.items.map((item, idx) => (

@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   clampDockCoordinates,
   computeDockPlacement,
+  defaultPanelDockSpec,
   defaultToolDockSpec,
   defaultToolDockSpecForTool,
   getDockBucket,
   inferHudLayoutFromCenter,
+  maximizedPanelRect,
   sanitizeToolHudLayout,
   specFromRect,
   useToolDockStore,
@@ -127,5 +129,40 @@ describe('toolDockStore layout and placement', () => {
       'desktop:landscape': { anchorX: 'left', offsetX: 20, anchorY: 'top', offsetY: 120 },
     });
     expect(legacy?.docks['desktop:landscape']?.offsetX).toBe(20);
+  });
+
+  it('opens panels away from the shared tool dock and keeps their own defaults', () => {
+    const tool = defaultToolDockSpec(1440, 900, 'desktop');
+    const walker = defaultPanelDockSpec('sketch-walker', 1440, 900, 'desktop');
+    expect(tool.anchorX).toBe('right');
+    expect(walker.anchorX).toBe('center');
+    expect(walker.anchorY).toBe('top');
+    expect(walker.layoutHint).toBe('vertical');
+    expect(walker.offsetY).toBeGreaterThan(44);
+
+    const placed = computeDockPlacement(walker, { width: 560, height: 300 }, 1440, 900);
+    expect(placed.pinX).toBe('center');
+    expect(placed.layout).toBe('vertical');
+
+    expect(defaultPanelDockSpec('perf-log', 1440, 900, 'desktop').anchorY).toBe('bottom');
+    expect(defaultPanelDockSpec('appearance', 1440, 900, 'desktop').anchorX).toBe('right');
+
+    // A phone still opens a panel under the toolbar, never off-screen.
+    const phone = defaultPanelDockSpec('variables', 390, 844, 'phone');
+    expect(phone.anchorX).toBe('center');
+    expect(phone.offsetY).toBeGreaterThan(38);
+  });
+
+  it('maximizes a panel inside the chrome, clear of the timeline', () => {
+    const rect = maximizedPanelRect(1440, 900);
+    expect(rect.left).toBe(8);
+    expect(rect.top).toBeGreaterThan(8);
+    expect(rect.left + rect.width).toBe(1440 - 8);
+    expect(rect.top + rect.height).toBe(900 - 32 - 8);
+
+    const phone = maximizedPanelRect(390, 844);
+    expect(phone.width).toBe(390 - 16);
+    expect(phone.left + phone.width).toBe(390 - 8);
+    expect(phone.height).toBeGreaterThan(300);
   });
 });

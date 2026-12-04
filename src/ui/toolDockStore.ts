@@ -5,6 +5,7 @@ import {
   TIMELINE_HEIGHT_PX,
   TOOLBAR_BLOCK_PX,
   chromeInsets,
+  toolbarClearance,
 } from './chromeLayout';
 import { type DeviceKind, detectDeviceKind } from './deviceLayout';
 
@@ -13,6 +14,13 @@ export type DockAnchorY = 'top' | 'bottom';
 export type DockOrientation = 'landscape' | 'portrait';
 export type DockBucket = `${DeviceKind}:${DockOrientation}`;
 export type HudLayoutMode = 'vertical' | 'horizontal';
+
+/**
+ * A tool is a short-lived command bar that shares the dock with every other tool.
+ * A panel is a larger window (Variables, Performance, Appearance, Sketch Walker) with
+ * its own position, size, and minimize/maximize chrome.
+ */
+export type HudVariant = 'tool' | 'panel';
 
 export interface ToolDockSpec {
   anchorX: DockAnchorX;
@@ -133,6 +141,31 @@ export function defaultToolDockSpecForTool(
 }
 
 /**
+ * Where a panel opens when it has never been moved.
+ * Perf and Appearance keep their side placements; the rest open centered under the
+ * toolbar, away from the shared tool dock, so a panel never lands where tools go.
+ */
+export function defaultPanelDockSpec(
+  toolId: string | undefined,
+  vw: number,
+  vh: number,
+  deviceKind?: DeviceKind,
+): ToolDockSpec {
+  const specific = defaultToolDockSpecForTool(toolId, vw, vh, deviceKind);
+  if (specific) return specific;
+  const chrome = chromeInsets(vw);
+  return {
+    anchorX: 'center',
+    offsetX: 0,
+    anchorY: 'top',
+    // Below the live toolbar, not an assumed 44 px one: a panel must never cover the
+    // dropdowns it is meant to sit under.
+    offsetY: Math.max(8, toolbarClearance(chrome.toolbarTop + TOOLBAR_BLOCK_PX) + 12),
+    layoutHint: 'vertical',
+  };
+}
+
+/**
  * Zone-based morphing rule:
  * - Narrow viewports (< 540px wide) and short landscape screens (vh < 340) stay in flat
  *   horizontal layout so they never cover the canvas vertically.
@@ -180,6 +213,29 @@ function rawLeftFromSpec(spec: ToolDockSpec, vw: number, panelW: number): number
 function rawTopFromSpec(spec: ToolDockSpec, vh: number, panelH: number): number {
   if (spec.anchorY === 'top') return spec.offsetY;
   return vh - panelH - spec.offsetY;
+}
+
+export interface PanelRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * The area a maximized panel may fill: the visible viewport below the top chrome,
+ * with a small margin and the timeline left clear.
+ */
+export function maximizedPanelRect(vw: number, vh: number): PanelRect {
+  const chrome = chromeInsets(vw);
+  const margin = VIEWPORT_EDGE_PAD;
+  const top = Math.max(margin, chrome.toolbarTop + TOOLBAR_BLOCK_PX + margin);
+  return {
+    left: margin,
+    top,
+    width: Math.max(240, vw - margin * 2),
+    height: Math.max(160, vh - top - TIMELINE_HEIGHT_PX - margin),
+  };
 }
 
 export function clampDockCoordinates(
