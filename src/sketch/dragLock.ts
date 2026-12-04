@@ -172,6 +172,9 @@ export function sketchIsFullyConstrained(sketch: LockSketch, ctx?: EvalContext):
     (ent) => ent.kind === 'line' || ent.kind === 'circle' || ent.kind === 'arc' || ent.kind === 'spline',
   );
   if (curves.length === 0) return false;
+  // PlaneGCS WASM has a fixed linear heap and OOM-aborts on dense imported patterns
+  // (e.g. 300+ curves / 300+ constraints). Never run UI lock probes on giant sketches.
+  if (curves.length > 80 || Object.keys(sketch.constraints).length > 180) return false;
   const drivingDims = Object.values(sketch.dimensions ?? {}).filter((d) => d.driving !== false);
   const hasAnyConstraint = Object.keys(sketch.constraints).length > 0 || drivingDims.length > 0;
   if (!hasAnyConstraint) return false;
@@ -188,7 +191,12 @@ export function sketchIsFullyConstrained(sketch: LockSketch, ctx?: EvalContext):
   const input = solverInput(sketch, ctx);
   // Fast O(1) pre-check: a single solve() reports dof > 0 whenever the sketch still has
   // free degrees of freedom, avoiding dozens of expensive solveDrag() probes on the UI thread.
-  const baseSolve = solver.solve(input);
+  let baseSolve: ReturnType<typeof solver.solve>;
+  try {
+    baseSolve = solver.solve(input);
+  } catch {
+    return false;
+  }
   let locked = false;
   if (baseSolve.status !== 'failed' && baseSolve.status !== 'conflict' && baseSolve.dof === 0) {
     if (curves.length > 8) {

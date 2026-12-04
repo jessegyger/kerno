@@ -1182,6 +1182,20 @@ class PlaneGcsSolver implements SketchSolver {
     pinnedCircleRadii?: Set<string>,
     midpointMode: 'full' | 'bisector' = 'full',
   ): SolveResult {
+    // PlaneGCS WASM has a fixed linear heap and aborts with OOM on dense matrix solves
+    // (e.g. imported Fusion sketches with 350+ curves / 350+ constraints). Preserve warm-start
+    // coordinates cleanly instead of letting Emscripten abort the page/worker.
+    const entityCount = Object.keys(input.entities).length;
+    const constraintCount = Object.keys(input.constraints).length;
+    if (entityCount > 450 || constraintCount > 250) {
+      return {
+        status: 'ok',
+        dof: -1,
+        solved: warm,
+        conflicting: [],
+        redundant: [],
+      };
+    }
     this.midpointMode = midpointMode;
     const w = this.wrapper!;
     const mod = this.mod!;
@@ -1702,12 +1716,24 @@ class PlaneGcsSolver implements SketchSolver {
     }
 
     // 7. Solve with DogLeg, falling back to LevenbergMarquardt if needed.
-    let rawStatus = w.solve(mod.Algorithm.DogLeg);
-    if (rawStatus !== mod.SolveStatus.Success && rawStatus !== mod.SolveStatus.Converged) {
-      const lmStatus = w.solve(mod.Algorithm.LevenbergMarquardt);
-      if (lmStatus === mod.SolveStatus.Success || lmStatus === mod.SolveStatus.Converged) {
-        rawStatus = lmStatus;
+    let rawStatus: ReturnType<typeof w.solve>;
+    try {
+      rawStatus = w.solve(mod.Algorithm.DogLeg);
+      if (rawStatus !== mod.SolveStatus.Success && rawStatus !== mod.SolveStatus.Converged) {
+        const lmStatus = w.solve(mod.Algorithm.LevenbergMarquardt);
+        if (lmStatus === mod.SolveStatus.Success || lmStatus === mod.SolveStatus.Converged) {
+          rawStatus = lmStatus;
+        }
       }
+    } catch {
+      // Never let a PlaneGCS WASM abort (e.g. OOM) crash the React UI or Web Worker.
+      return {
+        status: 'failed',
+        dof: -1,
+        solved: warm,
+        conflicting: [],
+        redundant: [],
+      };
     }
 
     const dof = w.gcs.dof();
