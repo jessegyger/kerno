@@ -28,6 +28,7 @@ import { ensureSketchSolver } from '../sketch/solver';
 import type { RawBbox } from '../fusion/bodyMatch';
 import type { FilletEdgeRef } from '../solid/fillet';
 import { resolveFilletEdges } from '../solid/filletEval';
+import { documentWithRealizedThreads } from '../solid/thread';
 
 const adapter = new SMLibKernelAdapter();
 let isInitialized = false;
@@ -490,9 +491,10 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       if (!isInitialized) {
         await ensureWorkerInitialized();
       }
-      await hydrateCheckpointsForDoc(data.document);
+      const exportDoc = documentWithRealizedThreads(data.document);
+      await hydrateCheckpointsForDoc(exportDoc);
       const exported = adapter.withScope(() => {
-        const shapes = buildDocumentShapes(data.document, adapter, data.bodyIds);
+        const shapes = buildDocumentShapes(exportDoc, adapter, data.bodyIds);
         return adapter.exportShapesToFile(shapes, data.filename, data.options);
       });
       const response: WorkerExportResponse = {
@@ -517,9 +519,10 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       if (!isInitialized) {
         await ensureWorkerInitialized();
       }
-      await hydrateCheckpointsForDoc(data.document);
+      const printDoc = documentWithRealizedThreads(data.document);
+      await hydrateCheckpointsForDoc(printDoc);
       const meshes = adapter.withScope(() => {
-        const { bodies } = buildDocumentBodies(data.document, adapter);
+        const { bodies } = buildDocumentBodies(printDoc, adapter);
         const wanted = new Set(data.bodyIds);
         const list: { bodyId: string; positions: Float32Array; indices: Uint32Array }[] = [];
         for (const body of bodies) {

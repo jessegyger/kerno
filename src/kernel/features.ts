@@ -13,6 +13,7 @@ import '../solid/combineEval';
 import '../solid/extrudeEval';
 import '../solid/filletEval';
 import '../solid/holeEval';
+import '../solid/threadEval';
 import '../solid/importEval';
 import '../solid/loftEval';
 import '../solid/mirrorEval';

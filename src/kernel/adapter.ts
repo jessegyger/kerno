@@ -1814,6 +1814,27 @@ export class SMLibKernelAdapter {
     faceName: string,
     at?: [number, number, number],
   ): { origin: [number, number, number]; dir: [number, number, number] } | null {
+    const info = this.cylinderFaceInfo(shape, faceName, at);
+    if (!info) return null;
+    return { origin: info.origin, dir: info.dir };
+  }
+
+  /**
+   * Cylinder face geometry for threads: axis, radius, and axial extent from face vertices.
+   */
+  public cylinderFaceInfo(
+    shape: ShapeHandle,
+    faceName: string,
+    at?: [number, number, number],
+  ): {
+    origin: [number, number, number];
+    dir: [number, number, number];
+    radius: number;
+    /** Distance along `dir` from `origin` to the low end of the face. */
+    tMin: number;
+    /** Distance along `dir` from `origin` to the high end of the face. */
+    tMax: number;
+  } | null {
     const part = asPart(shape);
     const allFaces = [...part.faces()];
     const namedPool = faceName ? allFaces.filter((f) => f.name === faceName) : [];
@@ -1835,11 +1856,50 @@ export class SMLibKernelAdapter {
       }
     }
     try {
+      if (face.geomType !== 'cylinder' && face.geomType !== 'cone') return null;
       const ax = face.axis;
-      return {
-        origin: [ax.origin.x, ax.origin.y, ax.origin.z],
-        dir: [ax.direction.x, ax.direction.y, ax.direction.z],
-      };
+      const radius = face.radius;
+      if (typeof radius !== 'number' || !(radius > 1e-6)) return null;
+      const len = Math.hypot(ax.direction.x, ax.direction.y, ax.direction.z);
+      if (!(len > 1e-9)) return null;
+      const dir: [number, number, number] = [
+        ax.direction.x / len,
+        ax.direction.y / len,
+        ax.direction.z / len,
+      ];
+      const origin: [number, number, number] = [ax.origin.x, ax.origin.y, ax.origin.z];
+      let tMin = Infinity;
+      let tMax = -Infinity;
+      for (const vertex of face.vertices()) {
+        const p = vertex.point;
+        const t =
+          (p.x - origin[0]) * dir[0] + (p.y - origin[1]) * dir[1] + (p.z - origin[2]) * dir[2];
+        if (t < tMin) tMin = t;
+        if (t > tMax) tMax = t;
+      }
+      if (!Number.isFinite(tMin) || !Number.isFinite(tMax) || tMax - tMin < 1e-4) {
+        const box = part.bbox();
+        const corners: [number, number, number][] = [
+          [box.min.x, box.min.y, box.min.z],
+          [box.max.x, box.min.y, box.min.z],
+          [box.min.x, box.max.y, box.min.z],
+          [box.max.x, box.max.y, box.min.z],
+          [box.min.x, box.min.y, box.max.z],
+          [box.max.x, box.min.y, box.max.z],
+          [box.min.x, box.max.y, box.max.z],
+          [box.max.x, box.max.y, box.max.z],
+        ];
+        tMin = Infinity;
+        tMax = -Infinity;
+        for (const p of corners) {
+          const t =
+            (p[0] - origin[0]) * dir[0] + (p[1] - origin[1]) * dir[1] + (p[2] - origin[2]) * dir[2];
+          if (t < tMin) tMin = t;
+          if (t > tMax) tMax = t;
+        }
+      }
+      if (!Number.isFinite(tMin) || !Number.isFinite(tMax) || tMax - tMin < 1e-4) return null;
+      return { origin, dir, radius, tMin, tMax };
     } catch {
       return null;
     }
@@ -2151,6 +2211,87 @@ export class SMLibKernelAdapter {
     const faces = [...part.faces()];
     faces.forEach((face, idx) => {
       part = part.named(makeFaceName(featureId, `coil.${idx}`), { faces: [face] });
+    });
+
+    return { part, shape: asShape(part), nameTable: indexPart(part) };
+  }
+
+  /**
+   * Helical thread cutting tool: a V or trapezoid profile swept along a helix.
+   * Placed so the helix axis matches `axisOrigin`/`axisDir` and starts at `tStart`.
+   * Both internal and external threads cut valleys from the host with this tool.
+   */
+  public createThreadTool(
+    featureId: string,
+    axisOrigin: [number, number, number],
+    axisDir: [number, number, number],
+    options: {
+      /** Radius of the helix centerline (pitch cylinder). */
+      helixRadius: number;
+      pitch: number;
+      height: number;
+      /** Radial tooth depth from the helix toward (external) or away from (internal) the axis. */
+      depth: number;
+      profile: 'sharp' | 'print';
+      hand: 'right' | 'left';
+      side: 'external' | 'internal';
+      tStart: number;
+    },
+  ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    const { helixRadius, pitch, height, depth, profile, hand, side, tStart } = options;
+    const absH = Math.abs(height);
+    if (!(helixRadius > 0)) throw new Error('Thread radius must be greater than zero.');
+    if (!(pitch > 0)) throw new Error('Thread pitch must be greater than zero.');
+    if (!(absH > 1e-4)) throw new Error('Thread length must be greater than zero.');
+    if (!(depth > 0)) throw new Error('Thread depth must be greater than zero.');
+
+    const toothWidth = profile === 'print' ? pitch * 0.55 : pitch * 0.5;
+    const tip = Math.max(depth * 0.12, pitch * 0.04);
+    // Profile in XY with helix along +Z: sketch X is radial at the start, Y axial.
+    // External valleys cut toward the axis (−X); internal valleys cut into the wall (+X).
+    const radial = side === 'external' ? -depth : depth;
+    const yHalf = toothWidth / 2;
+    const profileSketch =
+      profile === 'print'
+        ? this.smlib.Polygon([0, -yHalf], [0, yHalf], [radial, tip], [radial, -tip])
+        : this.smlib.Polygon([0, -yHalf], [0, yHalf], [radial, 0]);
+
+    const helix =
+      hand === 'left'
+        ? this.smlib.Helix(pitch, absH, helixRadius, { leftHanded: true })
+        : this.smlib.Helix(pitch, absH, helixRadius);
+
+    let part = this.smlib.sweep(profileSketch, helix);
+
+    const len = Math.hypot(axisDir[0], axisDir[1], axisDir[2]) || 1;
+    const sign = height >= 0 ? 1 : -1;
+    const dir: [number, number, number] = [
+      (axisDir[0] / len) * sign,
+      (axisDir[1] / len) * sign,
+      (axisDir[2] / len) * sign,
+    ];
+    const dot = dir[2];
+    if (dot < 0.999999) {
+      const rotAxis: [number, number, number] =
+        dot < -0.999999 ? [1, 0, 0] : [-dir[1], dir[0], 0];
+      const angle =
+        dot < -0.999999 ? 180 : (Math.acos(Math.max(-1, Math.min(1, dot))) * 180) / Math.PI;
+      part = part.rotate(new this.smlib.Axis([0, 0, 0], rotAxis), angle);
+    }
+
+    const start: [number, number, number] = [
+      axisOrigin[0] + axisDir[0] * tStart,
+      axisOrigin[1] + axisDir[1] * tStart,
+      axisOrigin[2] + axisDir[2] * tStart,
+    ];
+    if (start[0] !== 0 || start[1] !== 0 || start[2] !== 0) {
+      part = part.translate(start[0], start[1], start[2]);
+    }
+
+    const faces = [...part.faces()];
+    faces.forEach((face, idx) => {
+      part = part.named(makeFaceName(featureId, `thread.${idx}`), { faces: [face] });
     });
 
     return { part, shape: asShape(part), nameTable: indexPart(part) };

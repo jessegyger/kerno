@@ -37,6 +37,7 @@ import { CoilHud } from './ui/CoilHud';
 import { PipeHud } from './ui/PipeHud';
 import { SweepHud } from './ui/SweepHud';
 import { HoleHud } from './ui/HoleHud';
+import { ThreadHud } from './ui/ThreadHud';
 import { CombineHud } from './ui/CombineHud';
 import { SplitBodyHud } from './ui/SplitBodyHud';
 import { MirrorHud } from './ui/MirrorHud';
@@ -425,6 +426,7 @@ export const App: React.FC = () => {
       <PipeHud />
       <SweepHud />
       <HoleHud />
+      <ThreadHud />
       <CombineHud />
       <SplitBodyHud />
       <MirrorHud />
