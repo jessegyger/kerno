@@ -16,14 +16,23 @@ const baseSpec: ThreadPreviewSpec = {
 };
 
 describe('syncThreadPreview', () => {
-  it('builds a helical groove mesh as soon as a cylinder spec is set', () => {
+  it('builds a helical V-thread mesh with crest/root guides', () => {
     const group = new THREE.Group();
     syncThreadPreview(group, baseSpec);
-    expect(group.children.length).toBe(2);
+    expect(group.children.length).toBe(4);
     const mesh = group.children.find((c) => c instanceof THREE.Mesh) as THREE.Mesh;
     expect(mesh).toBeTruthy();
     const pos = mesh.geometry.getAttribute('position');
-    expect(pos.count).toBeGreaterThan(40);
+    expect(pos.count).toBeGreaterThan(200);
+    const lines = group.children.filter((c) => c instanceof THREE.Line);
+    expect(lines.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('builds a truncated print profile without exploding', () => {
+    const group = new THREE.Group();
+    syncThreadPreview(group, { ...baseSpec, profile: 'print', side: 'internal' });
+    const mesh = group.children.find((c) => c instanceof THREE.Mesh) as THREE.Mesh;
+    expect(mesh.geometry.getAttribute('position').count).toBeGreaterThan(200);
   });
 
   it('clears the group when the spec is null', () => {
