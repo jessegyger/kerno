@@ -20,7 +20,6 @@ import {
   SlidersHorizontal,
   SquareArrowOutUpRight,
   Trash2,
-  Variable,
   X,
 } from 'lucide-react';
 import { TOUCH_KEY_SPECS, triggerTouchKeyAction, useTouchKeysStore } from './touchKeysStore';
@@ -75,7 +74,7 @@ import { useSketchStore } from '../sketch/store';
 import { useToolCoordinator } from '../session/toolCoordinator';
 import { usePrintStore } from '../print/printStore';
 import { useVariablesWindow } from './variablesStore';
-import { ConstructionMark, ConstraintsMark, PrimitivesMark, SketchMark, SolidMark } from './marks';
+import { ConstraintsMark, FxMark, PrimitivesMark, SketchMark, SolidMark, ToolsMark } from './marks';
 import { MenuItem, menuDividerStyle, menuItemStyle, menuPanelStyle } from './Menu';
 import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
@@ -201,6 +200,7 @@ export function SketchToolbar() {
   const designBarBounds = useDesignBarBounds();
   const settingsOpen = useSettingsStore((s) => s.open);
   const settingsSection = useSettingsStore((s) => s.section);
+  const variablesOpen = useVariablesWindow((s) => s.open);
   const mode = useSketchStore((s) => s.mode);
   const drawTool = useSketchStore((s) => s.tool);
   const constraintTool = useSketchStore((s) => s.constraintTool);
@@ -743,7 +743,7 @@ export function SketchToolbar() {
       case 'primitives':
         return <PrimitivesMark size={iconSize} />;
       case 'construction':
-        return <ConstructionMark size={iconSize} />;
+        return <ToolsMark size={iconSize} />;
       case 'file':
         return <FileIcon size={iconSize} />;
     }
@@ -782,9 +782,9 @@ export function SketchToolbar() {
         };
       case 'construction':
         return {
-          label: 'Construction tools',
-          title: 'Construction & analysis',
-          active: activeSection === 'Construction' || isOpen,
+          label: 'Tools',
+          title: 'Tools — construction, analysis, variables',
+          active: activeSection === 'Construction' || variablesOpen || isOpen,
           tint: cssVar('palette-construction'),
         };
       case 'file':
@@ -1166,7 +1166,10 @@ export function SketchToolbar() {
                           if (item.menuId !== 'file') {
                             const grp = groups[item.menuId];
                             menuItems.push({
-                              label: `Tear Off ${grp.section} Tools as Toolbar`,
+                              label:
+                                item.menuId === 'construction'
+                                  ? 'Tear Off Tools as Toolbar'
+                                  : `Tear Off ${grp.section} Tools as Toolbar`,
                               icon: <SquareArrowOutUpRight size={14} />,
                               onClick: () =>
                                 tearOffMenu(
@@ -1707,16 +1710,6 @@ export function SketchToolbar() {
             compact={false}
             onClick={() => {
               setOpenMenu(null);
-              useVariablesWindow.getState().show();
-            }}
-          >
-            <Variable size={15} />
-            <span>Variables</span>
-          </MenuItem>
-          <MenuItem
-            compact={false}
-            onClick={() => {
-              setOpenMenu(null);
               usePrintStore.getState().open();
             }}
           >
@@ -1731,11 +1724,46 @@ export function SketchToolbar() {
         <div
           ref={menuPanelRef}
           role="menu"
-          aria-label={`${activeGroup.section} tools`}
+          aria-label={openMenu.menuId === 'construction' ? 'Tools' : `${activeGroup.section} tools`}
           className="gcad-toolbar-menu"
           style={computeMenuStyle(openMenu)}
           onPointerDownCapture={raiseToolbar}
         >
+          {openMenu.menuId === 'construction' ? (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                aria-label="Variables"
+                aria-pressed={variablesOpen}
+                onMouseEnter={() => setHoveredItemId('variables')}
+                onMouseLeave={() => setHoveredItemId(null)}
+                onClick={() => {
+                  setOpenMenu(null);
+                  useVariablesWindow.getState().show();
+                }}
+                style={{
+                  ...menuItemBtn(variablesOpen, false, hoveredItemId === 'variables'),
+                  borderLeft: `3px solid ${cssVar('palette-analysis')}`,
+                  paddingLeft: 8,
+                  cursor: 'pointer',
+                }}
+              >
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    color: cssVar('palette-analysis'),
+                    flex: 'none',
+                  }}
+                >
+                  <FxMark size={15} />
+                </span>
+                <span style={{ flex: 1 }}>Variables</span>
+              </button>
+              <div style={{ height: 1, background: cssVar('divider'), margin: '4px 6px' }} />
+            </>
+          ) : null}
           {activeGroup.tools.map((tool, index) => {
             const active =
               (drawing && tool.id === drawTool) ||

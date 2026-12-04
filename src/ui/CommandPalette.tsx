@@ -48,6 +48,7 @@ const TOOL_ALIASES: Record<string, string[]> = {
 
 function sectionColor(section: string, toolId?: string): string {
   if (toolId === 'sectionAnalysis' || toolId === 'measure') return cssVar('palette-analysis');
+  if (section === 'Tools') return cssVar('palette-analysis');
   if (section === 'Construction') return cssVar('palette-construction');
   if (section === 'Primitives') return cssVar('palette-primitives');
   if (section === 'Solid') return cssVar('palette-solid');

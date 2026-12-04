@@ -13,7 +13,6 @@ import {
   RotateCcw,
   Save,
   Trash2,
-  Variable,
 } from 'lucide-react';
 import { useAssetStore } from '../session/assetStore';
 import { exportGcadFile, newGcadDocument } from '../core/io/fileActions';
@@ -23,6 +22,7 @@ import { useSketchStore } from '../sketch/store';
 import { useToolCoordinator } from '../session/toolCoordinator';
 import { usePrintStore } from '../print/printStore';
 import { useVariablesWindow } from './variablesStore';
+import { FxMark } from './marks';
 import { MenuItem, menuDividerStyle, menuItemStyle, menuPanelStyle } from './Menu';
 import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
@@ -1605,7 +1605,10 @@ export function FusionRibbon() {
           </MenuItem>
           <div style={menuDividerStyle} />
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); useVariablesWindow.getState().show(); }}>
-            <Variable size={15} /><span>Variables</span>
+            <span style={{ display: 'inline-flex', color: cssVar('palette-analysis') }}>
+              <FxMark size={15} />
+            </span>
+            <span>Variables</span>
           </MenuItem>
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); usePrintStore.getState().open(); }}>
             <Printer size={15} /><span>3D Print…</span>
