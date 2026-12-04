@@ -667,7 +667,8 @@ export function deleteSelectedFillet(): boolean {
   return true;
 }
 
-function isConcaveHoleFace(face: TessellatedFaceMesh): boolean {
+/** True when a cylindrical/conical face is a hole wall (normals point inward). */
+export function isConcaveHoleFace(face: TessellatedFaceMesh): boolean {
   if (face.geomType !== 'cylinder' && face.geomType !== 'cone') return false;
   const pos = face.positions;
   const nrm = face.normals;

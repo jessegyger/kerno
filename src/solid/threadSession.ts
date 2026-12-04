@@ -11,10 +11,17 @@ import {
 import { FeatureNode, type Ref } from '../core/document/types';
 import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import { useKernelStore } from '../kernel/client';
+import type { TessellatedFaceMesh } from '../kernel/adapter';
 import { runAcceptedCommand } from '../kernel/commitGate';
 import { signatureFromOrigin, topoFaceRef, type TopoRef } from '../core/naming/topoRef';
-import { pickedFaceOf, useSelectionStore, type PickedFace } from '../session/selection';
+import {
+  isConcaveHoleFace,
+  pickedFaceOf,
+  useSelectionStore,
+  type PickedFace,
+} from '../session/selection';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
+import { formatSketchMm } from '../sketch/snaps';
 import { lastSolidBodyId } from './extrude';
 import './thread';
 import type { ThreadFaceRef } from './thread';
@@ -24,6 +31,7 @@ import {
   defaultThreadFit,
   defaultThreadProfile,
   defaultThreadSize,
+  threadDepthMm,
   threadSizeSpec,
   threadSizesFor,
   type ThreadFit,
@@ -32,8 +40,17 @@ import {
   type ThreadSeries,
   type ThreadSide,
 } from './threadPresets';
+import type { ThreadPreviewSpec } from '../viewport/threadPreview';
 
 type Vec3 = [number, number, number];
+
+export interface ThreadCylinderFrame {
+  origin: Vec3;
+  axis: Vec3;
+  radius: number;
+  tMin: number;
+  tMax: number;
+}
 
 export interface ThreadFacePick {
   bodyId: string;
@@ -42,6 +59,11 @@ export interface ThreadFacePick {
   normal: Vec3;
   ref: ThreadFaceRef;
   radius?: number;
+  cylinder?: ThreadCylinderFrame;
+  /** Human HUD label — never a raw feat_ id. */
+  label: string;
+  /** Auto-detected from face concavity when the pick was made. */
+  suggestedSide: ThreadSide;
 }
 
 interface ThreadSession {
@@ -54,6 +76,8 @@ interface ThreadSession {
   fit: ThreadFit;
   profile: ThreadProfile;
   modeled: boolean;
+  /** User overrode auto internal/external after pick. */
+  sideLocked: boolean;
   fullLength: boolean;
   length: string;
   offset: string;
@@ -86,46 +110,105 @@ function soleBodyId(): string | null {
   return lastSolidBodyId(useDocumentStore.getState().document);
 }
 
-function faceGeomType(face: PickedFace): string | undefined {
-  const sig = face.ref?.signature?.geomType;
-  if (sig) return sig;
+function matchFaceMesh(face: PickedFace): TessellatedFaceMesh | undefined {
   const solid = useKernelStore.getState().solids.find((item) => item.bodyId === face.bodyId);
-  const mesh = solid?.faces.find(
-    (item) =>
-      (face.pickToken && item.pickToken === face.pickToken) ||
-      (face.faceName && item.faceName === face.faceName),
-  );
-  return mesh?.geomType;
+  if (!solid) return undefined;
+  if (face.pickToken) {
+    const byToken = solid.faces.find((item) => item.pickToken === face.pickToken);
+    if (byToken) return byToken;
+  }
+  if (face.faceName) {
+    const named = solid.faces.filter((item) => item.faceName === face.faceName);
+    if (named.length === 1) return named[0];
+    if (named.length > 1) {
+      let best = named[0];
+      let bestDist = Infinity;
+      for (const item of named) {
+        const c = item.signature?.centroid ?? item.cylinder?.origin;
+        if (!c) continue;
+        const dist = Math.hypot(c[0] - face.origin[0], c[1] - face.origin[1], c[2] - face.origin[2]);
+        if (dist < bestDist) {
+          best = item;
+          bestDist = dist;
+        }
+      }
+      return best;
+    }
+  }
+  return undefined;
 }
 
-function faceRadius(face: PickedFace): number | undefined {
-  const solid = useKernelStore.getState().solids.find((item) => item.bodyId === face.bodyId);
-  const mesh = solid?.faces.find(
-    (item) =>
-      (face.pickToken && item.pickToken === face.pickToken) ||
-      (face.faceName && item.faceName === face.faceName),
-  );
-  return mesh?.cylinder?.radius;
+function cylinderFrameFromMesh(mesh: TessellatedFaceMesh): ThreadCylinderFrame | null {
+  const cyl = mesh.cylinder;
+  if (!cyl || !(cyl.radius > 1e-6)) return null;
+  const len = Math.hypot(cyl.axis[0], cyl.axis[1], cyl.axis[2]);
+  if (!(len > 1e-9)) return null;
+  const axis: Vec3 = [cyl.axis[0] / len, cyl.axis[1] / len, cyl.axis[2] / len];
+  const origin: Vec3 = [cyl.origin[0], cyl.origin[1], cyl.origin[2]];
+  const pos = mesh.positions;
+  let tMin = Infinity;
+  let tMax = -Infinity;
+  for (let i = 0; i + 2 < pos.length; i += 3) {
+    const t =
+      (pos[i] - origin[0]) * axis[0] +
+      (pos[i + 1] - origin[1]) * axis[1] +
+      (pos[i + 2] - origin[2]) * axis[2];
+    if (t < tMin) tMin = t;
+    if (t > tMax) tMax = t;
+  }
+  if (!Number.isFinite(tMin) || !Number.isFinite(tMax) || tMax - tMin < 1e-4) return null;
+  return { origin, axis, radius: cyl.radius, tMin, tMax };
 }
 
-function pickFromFace(face: PickedFace): ThreadFacePick {
+function humanFaceLabel(side: ThreadSide, radius: number | undefined): string {
+  const dia = radius != null && radius > 0 ? `Ø${formatSketchMm(radius * 2)}` : 'Cylinder';
+  return side === 'internal' ? `${dia} internal` : `${dia} external`;
+}
+
+function pickFromFace(face: PickedFace): ThreadFacePick | null {
+  const mesh = matchFaceMesh(face);
+  const geom = mesh?.geomType ?? face.ref?.signature?.geomType;
+  if (geom !== 'cylinder' && geom !== 'cone') return null;
+  const cylinder = mesh ? cylinderFrameFromMesh(mesh) : null;
+  const radius = cylinder?.radius ?? mesh?.cylinder?.radius;
+  const suggestedSide: ThreadSide = mesh && isConcaveHoleFace(mesh) ? 'internal' : 'external';
   return {
     bodyId: face.bodyId,
     faceName: face.faceName,
     origin: [face.origin[0], face.origin[1], face.origin[2]],
     normal: [face.normal[0], face.normal[1], face.normal[2]],
     ref: face.ref ?? topoFaceRef(face.bodyId, face.faceName, signatureFromOrigin(face.origin)),
-    radius: faceRadius(face),
+    radius,
+    ...(cylinder ? { cylinder } : {}),
+    label: humanFaceLabel(suggestedSide, radius),
+    suggestedSide,
   };
 }
 
-function pickFromRef(ref: TopoRef): ThreadFacePick {
+function enrichPickFromRef(ref: TopoRef, side: ThreadSide): ThreadFacePick {
+  const fake: PickedFace = {
+    bodyId: ref.body,
+    faceName: ref.name,
+    origin: [ref.signature.centroid[0], ref.signature.centroid[1], ref.signature.centroid[2]],
+    normal: [0, 0, 1],
+    ref,
+  };
+  const live = pickFromFace(fake);
+  if (live) {
+    return {
+      ...live,
+      label: humanFaceLabel(side, live.radius),
+      suggestedSide: side,
+    };
+  }
   return {
     bodyId: ref.body,
     faceName: ref.name,
     origin: [ref.signature.centroid[0], ref.signature.centroid[1], ref.signature.centroid[2]],
     normal: [0, 0, 1],
     ref,
+    label: humanFaceLabel(side, undefined),
+    suggestedSide: side,
   };
 }
 
@@ -167,6 +250,61 @@ function featureParams(state: ThreadSession): Record<string, unknown> {
   return params;
 }
 
+/** Live mesh preview inputs for the viewport (works for deferred and modeled). */
+export function threadViewportPreviewSpec(state: {
+  face: ThreadFacePick | null;
+  series: ThreadSeries;
+  size: string;
+  side: ThreadSide;
+  hand: ThreadHand;
+  fit: ThreadFit;
+  profile: ThreadProfile;
+  fullLength: boolean;
+  length: string;
+  offset: string;
+}): ThreadPreviewSpec | null {
+  const cyl = state.face?.cylinder;
+  if (!cyl) return null;
+  const catalog = threadSizeSpec(state.series, state.size);
+  const pitch = catalog?.pitch;
+  if (!(pitch && pitch > 0)) return null;
+  const depth = threadDepthMm(pitch, state.profile, state.fit);
+  let tMin = cyl.tMin;
+  let tMax = cyl.tMax;
+  const doc = useDocumentStore.getState().document;
+  const ctx = parameterContext(doc);
+  let offsetMm = 0;
+  if (state.offset.trim()) {
+    try {
+      offsetMm = Math.max(0, userLengthMm(state.offset, ctx));
+    } catch {
+      offsetMm = 0;
+    }
+  }
+  tMin += offsetMm;
+  if (!state.fullLength) {
+    try {
+      const len = userLengthMm(state.length || '0', ctx);
+      if (len > 0) tMax = Math.min(cyl.tMax, tMin + len);
+    } catch {
+      /* keep full */
+    }
+  }
+  if (!(tMax > tMin + 1e-4)) return null;
+  return {
+    origin: cyl.origin,
+    axis: cyl.axis,
+    radius: cyl.radius,
+    tMin,
+    tMax,
+    pitch,
+    depth,
+    side: state.side,
+    hand: state.hand,
+    profile: state.profile,
+  };
+}
+
 export const useThreadStore = create<ThreadSession>((set, get) => ({
   active: false,
   editingId: null,
@@ -177,6 +315,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
   fit: defaultThreadFit('metric'),
   profile: defaultThreadProfile('metric'),
   modeled: false,
+  sideLocked: false,
   fullLength: true,
   length: '10',
   offset: '',
@@ -193,15 +332,13 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
     let side: ThreadSide = 'external';
     let size = defaultThreadSize('metric');
     if (picked) {
-      const geom = faceGeomType(picked);
-      if (geom && geom !== 'cylinder' && geom !== 'cone') {
+      face = pickFromFace(picked);
+      if (!face) {
         error = 'Select a cylindrical face.';
       } else {
-        face = pickFromFace(picked);
-        const r = face.radius;
-        // Heuristic: concave hole walls are often internal; leave default external unless radius is small hole-like.
-        if (r != null && r < 8) side = 'internal';
-        size = nearestSize('metric', r);
+        side = face.suggestedSide;
+        size = nearestSize('metric', face.radius);
+        face = { ...face, label: humanFaceLabel(side, face.radius) };
       }
     }
     set({
@@ -214,6 +351,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       fit: defaultThreadFit('metric'),
       profile: defaultThreadProfile('metric'),
       modeled: false,
+      sideLocked: false,
       fullLength: true,
       length: '10',
       offset: '',
@@ -232,6 +370,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
     const series = THREAD_SERIES.includes(feature.params.series as ThreadSeries)
       ? (feature.params.series as ThreadSeries)
       : 'metric';
+    const side: ThreadSide = feature.params.side === 'internal' ? 'internal' : 'external';
     set({ active: false, editingId: feature.id });
     if (!rollBeforeFeature(feature.id)) {
       deactivateTool('thread');
@@ -249,7 +388,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       editingId: feature.id,
       series,
       size: typeof feature.params.size === 'string' ? feature.params.size : defaultThreadSize(series),
-      side: feature.params.side === 'internal' ? 'internal' : 'external',
+      side,
       hand: feature.params.hand === 'left' ? 'left' : 'right',
       fit:
         feature.params.fit === 'close' || feature.params.fit === 'loose'
@@ -257,10 +396,11 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
           : defaultThreadFit(series),
       profile: feature.params.profile === 'print' ? 'print' : defaultThreadProfile(series),
       modeled: feature.params.modeled === true,
+      sideLocked: true,
       fullLength: feature.params.fullLength !== false,
       length: asExprString((feature.params.length as ExpressionInput | undefined) ?? '10'),
       offset: asExprString((feature.params.offset as ExpressionInput | undefined) ?? ''),
-      face: faceRef ? pickFromRef(faceRef) : null,
+      face: faceRef ? enrichPickFromRef(faceRef, side) : null,
       error: null,
     });
     get().syncPreview();
@@ -276,29 +416,34 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       editingId: null,
       face: null,
       error: null,
+      sideLocked: false,
     });
     if (editing) resumeFeatureTip();
   },
 
   pickFace: (face) => {
-    const geom = faceGeomType(face);
-    if (geom && geom !== 'cylinder' && geom !== 'cone') {
+    const pick = pickFromFace(face);
+    if (!pick) {
       set({ error: 'Select a cylindrical face.' });
       return;
     }
-    const pick = pickFromFace(face);
     const state = get();
-    const size =
-      state.size && threadSizeSpec(state.series, state.size)
-        ? state.size
-        : nearestSize(state.series, pick.radius);
+    const side = state.sideLocked ? state.side : pick.suggestedSide;
+    const labeled = { ...pick, label: humanFaceLabel(side, pick.radius), suggestedSide: pick.suggestedSide };
+    const size = nearestSize(state.series, pick.radius);
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
-    set({ face: pick, size, error: null });
+    set({
+      face: labeled,
+      size,
+      side,
+      sideLocked: state.sideLocked,
+      error: null,
+    });
     get().syncPreview();
   },
 
   clearFace: () => {
-    set({ face: null, error: null });
+    set({ face: null, error: null, sideLocked: false });
     get().syncPreview();
   },
 
@@ -320,7 +465,13 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
   },
 
   setSide: (side) => {
-    set({ side, error: null });
+    const face = get().face;
+    set({
+      side,
+      sideLocked: true,
+      face: face ? { ...face, label: humanFaceLabel(side, face.radius) } : null,
+      error: null,
+    });
     get().syncPreview();
   },
 
@@ -365,7 +516,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
       return;
     }
-    // Deferred threads have nothing to preview in BREP; skip worker churn.
+    // Modeled: also kick a BREP preview when cheap enough; mesh preview is always viewport-side.
     if (!state.modeled) {
       if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
       return;
@@ -433,7 +584,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
     runAcceptedCommand(cmd, () => {
       useKernelStore.getState().holdPreview();
       deactivateTool('thread');
-      set({ active: false, editingId: null, face: null, error: null });
+      set({ active: false, editingId: null, face: null, error: null, sideLocked: false });
       try {
         useDocumentStore.getState().dispatch(cmd);
         if (editingId) resumeFeatureTip();
@@ -451,6 +602,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
           fit: state.fit,
           profile: state.profile,
           modeled: state.modeled,
+          sideLocked: state.sideLocked,
           fullLength: state.fullLength,
           length: state.length,
           offset: state.offset,

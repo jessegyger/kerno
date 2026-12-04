@@ -142,6 +142,7 @@ import {
   parseCoilSignedMm,
   useCoilStore,
 } from '../solid/coilSession';
+import { threadViewportPreviewSpec, useThreadStore } from '../solid/threadSession';
 import {
   parsePipeDistance,
   parsePipePositiveMm,
@@ -243,6 +244,7 @@ import { syncCylinderPreview } from './cylinderPreview';
 import { syncTorusPreview } from './torusPreview';
 import { syncBoxPreview } from './boxPreview';
 import { coilEndRadius, syncCoilPreview } from './coilPreview';
+import { syncThreadPreview } from './threadPreview';
 import { syncPipePreview } from './pipePreview';
 import { syncSweepPreview } from './sweepPreview';
 import { clearPrimitiveSnapIndicator, getPrimitiveSnapIndicator } from '../solid/primitiveSnap';
@@ -428,6 +430,7 @@ function offsetHitIfIdle(x: number, y: number): { sketchId: string; constraintId
     useTorusStore.getState().active ||
     useBoxStore.getState().active ||
     useCoilStore.getState().active ||
+    useThreadStore.getState().active ||
     useHoleStore.getState().active
   ) {
     return null;
@@ -669,6 +672,17 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const coilAngle = useCoilStore((s) => s.angle);
   const coilOperation = useCoilStore((s) => s.operation);
   const coilShowOriginPicker = useCoilStore((s) => s.showOriginPicker);
+  const threadActive = useThreadStore((s) => s.active);
+  const threadFace = useThreadStore((s) => s.face);
+  const threadSeries = useThreadStore((s) => s.series);
+  const threadSize = useThreadStore((s) => s.size);
+  const threadSide = useThreadStore((s) => s.side);
+  const threadHand = useThreadStore((s) => s.hand);
+  const threadFit = useThreadStore((s) => s.fit);
+  const threadProfile = useThreadStore((s) => s.profile);
+  const threadFullLength = useThreadStore((s) => s.fullLength);
+  const threadLength = useThreadStore((s) => s.length);
+  const threadOffset = useThreadStore((s) => s.offset);
   const pipeActive = usePipeStore((s) => s.active);
   const pipeStep = usePipeStore((s) => s.step);
   const pipePath = usePipeStore((s) => s.path);
@@ -1120,6 +1134,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const coilArrowsRef = useRef<ExtrudeArrow[]>([]);
   const coilAngleGizmoGroupRef = useRef<THREE.Group>(new THREE.Group());
   const coilAngleGizmoRef = useRef<AngleGizmoHandle | null>(null);
+  const threadPreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
   const pipePreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
   const pipeArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
   const pipeArrowsRef = useRef<ExtrudeArrow[]>([]);
@@ -2044,6 +2059,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     scene.add(coilPreviewGroupRef.current);
     scene.add(coilArrowGroupRef.current);
     scene.add(coilAngleGizmoGroupRef.current);
+    scene.add(threadPreviewGroupRef.current);
     scene.add(pipePreviewGroupRef.current);
     scene.add(pipeArrowGroupRef.current);
     scene.add(sweepPreviewGroupRef.current);
@@ -2605,6 +2621,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       coilPreviewGroupRef.current,
       coilArrowGroupRef.current,
       coilAngleGizmoGroupRef.current,
+      threadPreviewGroupRef.current,
       pipePreviewGroupRef.current,
       pipeArrowGroupRef.current,
       sweepPreviewGroupRef.current,
@@ -9727,6 +9744,45 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     coilOperation,
     kernelGeneration,
     cameraController,
+    themeMode,
+    themeOverrides,
+  ]);
+
+  useEffect(() => {
+    const previewGroup = threadPreviewGroupRef.current;
+    if (!threadActive || !threadFace) {
+      syncThreadPreview(previewGroup, null);
+      return;
+    }
+    const spec = threadViewportPreviewSpec({
+      face: threadFace,
+      series: threadSeries,
+      size: threadSize,
+      side: threadSide,
+      hand: threadHand,
+      fit: threadFit,
+      profile: threadProfile,
+      fullLength: threadFullLength,
+      length: threadLength,
+      offset: threadOffset,
+    });
+    syncThreadPreview(previewGroup, spec);
+    return () => {
+      syncThreadPreview(previewGroup, null);
+    };
+  }, [
+    threadActive,
+    threadFace,
+    threadSeries,
+    threadSize,
+    threadSide,
+    threadHand,
+    threadFit,
+    threadProfile,
+    threadFullLength,
+    threadLength,
+    threadOffset,
+    kernelGeneration,
     themeMode,
     themeOverrides,
   ]);

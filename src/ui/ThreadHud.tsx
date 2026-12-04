@@ -46,6 +46,7 @@ const selectStyle: CSSProperties = {
   fontSize: 12,
   fontFamily: 'inherit',
   width: '100%',
+  minWidth: 0,
   boxSizing: 'border-box',
 };
 
@@ -98,6 +99,9 @@ export function ThreadHud() {
       onClose={close}
       closeLabel="Cancel thread"
       error={shown}
+      verticalWidth={260}
+      minWidth={248}
+      forceVertical
     >
       <ThreadHudBody
         series={series}
@@ -110,7 +114,7 @@ export function ThreadHud() {
         fullLength={fullLength}
         length={length}
         offset={offset}
-        faceLabel={face ? face.faceName || 'Cylindrical face' : null}
+        faceLabel={face?.label ?? null}
         lengthRef={lengthRef}
         setSeries={setSeries}
         setSize={setSize}
@@ -191,7 +195,7 @@ function ThreadHudBody({
             title="Clear face"
             style={{
               ...adaptiveModeBtnStyle('solid', true, layout),
-              maxWidth: 160,
+              maxWidth: 180,
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
@@ -200,7 +204,7 @@ function ThreadHudBody({
             {faceLabel} ×
           </button>
         ) : (
-          <span style={{ fontSize: 12, color: cssVar('text-faint') }}>Select cylindrical face</span>
+          <span style={{ fontSize: 12, color: cssVar('text-faint') }}>Pick a cylinder face</span>
         )}
       </HudStatusPill>
 
@@ -316,7 +320,7 @@ function ThreadHudBody({
         checked={modeled}
         onChange={setModeled}
         label="Modeled helix"
-        title="When off, the thread stays deferred until export or print"
+        title="When off, the thread stays deferred until export or print. Preview still shows grooves."
       />
 
       <HudCheckbox checked={fullLength} onChange={setFullLength} label="Full length" />
@@ -353,11 +357,11 @@ function ThreadHudBody({
         </div>
       </HudField>
 
-      {!modeled && (
-        <div style={{ fontSize: 11, color: cssVar('text-faint'), lineHeight: 1.35 }}>
-          Deferred: timeline keeps the thread; STEP/STL/3MF realize the helix on export.
-        </div>
-      )}
+      <div style={{ fontSize: 11, color: cssVar('text-faint'), lineHeight: 1.35, minHeight: 30 }}>
+        {modeled
+          ? 'Modeled — helix cuts the solid now. Viewport shows the live groove preview.'
+          : 'Deferred — grooves preview now; STEP/STL/3MF realize the helix on export.'}
+      </div>
 
       <HudActions>
         <button type="submit" style={hudCommitBtnStyle('solid')}>
