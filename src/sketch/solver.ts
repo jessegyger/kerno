@@ -1182,20 +1182,6 @@ class PlaneGcsSolver implements SketchSolver {
     pinnedCircleRadii?: Set<string>,
     midpointMode: 'full' | 'bisector' = 'full',
   ): SolveResult {
-    // PlaneGCS WASM has a fixed linear heap and aborts with OOM on dense matrix solves
-    // (e.g. imported Fusion sketches with 350+ curves / 350+ constraints). Preserve warm-start
-    // coordinates cleanly instead of letting Emscripten abort the page/worker.
-    const entityCount = Object.keys(input.entities).length;
-    const constraintCount = Object.keys(input.constraints).length;
-    if (entityCount > 450 || constraintCount > 250) {
-      return {
-        status: 'ok',
-        dof: -1,
-        solved: warm,
-        conflicting: [],
-        redundant: [],
-      };
-    }
     this.midpointMode = midpointMode;
     const w = this.wrapper!;
     const mod = this.mod!;
@@ -1318,6 +1304,22 @@ class PlaneGcsSolver implements SketchSolver {
           redundant: [],
         };
       }
+    }
+
+    // PlaneGCS WASM has a fixed linear heap and aborts with OOM on dense matrix solves.
+    // Unconstrained pattern copies were pruned above, so guard only the matrix that is
+    // actually built: a dense imported sketch still bails out cleanly, while a large sketch
+    // with a small constrained set keeps solving its constrained geometry.
+    const activeEntityCount = activeEntities.size;
+    const constraintCount = Object.keys(input.constraints).length;
+    if (activeEntityCount > 450 || constraintCount > 250) {
+      return {
+        status: 'ok',
+        dof: -1,
+        solved: warm,
+        conflicting: [],
+        redundant: [],
+      };
     }
 
     // 2. Push active point entities first.

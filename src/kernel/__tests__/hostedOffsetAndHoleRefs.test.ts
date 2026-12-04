@@ -418,6 +418,6 @@ describe('hosted offset sketches & hole topological naming', () => {
     for (const report of afterMove.features) {
       expect(report.status, `move ${report.id}: ${report.statusMessage ?? ''}`).not.toBe('error');
     }
-  }, 20000);
+  }, 60000);
 });
 

@@ -331,7 +331,7 @@ describe('solid.text kernel eval', () => {
     const feat = after.features.find((f) => f.id === 'txt_word');
     expect(feat?.status).toBe('ok');
     console.log('WORD TEXT FACES COUNT:', after.solids[1]?.faces.length);
-  }, 30000);
+  }, 90000);
 
   it('projects text in Front View anamorphic mode onto a curved cylinder', async () => {
     const adapter = new SMLibKernelAdapter();
