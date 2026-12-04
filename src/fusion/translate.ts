@@ -1240,11 +1240,15 @@ function nearestEdge(solids: TessellatedSolid[], target: [number, number, number
 /** Two millimetres. A Fusion edge and the gcad edge it became sit on the same geometry. */
 const EDGE_MATCH_MM = 2;
 
-function edgeRefs(targets: FusionEdgeTarget[], solids: TessellatedSolid[], stepName: string): Ref[] {
+function edgeRefs(
+  targets: FusionEdgeTarget[],
+  solids: TessellatedSolid[],
+  stepName: string,
+): Extract<Ref, { kind: 'topo' }>[] {
   if (solids.length === 0) {
     throw new Error(`${stepName}: there is no solid to round yet. Run the steps before it first.`);
   }
-  const refs: Ref[] = [];
+  const refs: Extract<Ref, { kind: 'topo' }>[] = [];
   const seen = new Set<string>();
   const missed: { target: FusionEdgeTarget; hit: ReturnType<typeof nearestEdge> }[] = [];
   const matchedBodies = new Set<string>();
@@ -1344,8 +1348,51 @@ export function asOffsetFacesStep(
   return step.type === 'offsetfaces' ? (step as FusionFacesStep & { type: 'offsetfaces' }) : null;
 }
 
+/** Which of an edge's two faces Fusion measures distance one on, when it can be told. */
+function fusionDistanceOneFace(
+  solid: TessellatedSolid | undefined,
+  edgeName: string,
+  target: FusionEdgeTarget,
+  flipped: boolean,
+): string | null {
+  const match = edgeName.match(/^E\{([^|]+)\s*\|\s*([^}~]+)/);
+  if (!match) return null;
+  const a = match[1].trim();
+  const b = match[2].trim();
+  const faces = target.faces;
+  if (!faces || faces.length < 2) return null;
+  // Fusion's two-distance chamfer measures distance one on the second adjacent face
+  // unless the edge set is flipped (verified against Hibrew Chamfer2: faces are
+  // [side, top], and the 1.331 mm offset lands on the top face).
+  const ref = flipped ? faces[0] : faces[1];
+  const normal = ref.normal;
+  if (!normal || !solid) return null;
+  let best: { name: string; score: number } | null = null;
+  for (const name of [a, b]) {
+    const signature = solid.nameTable.faces.get(name)?.signature;
+    const frame = signature?.frame;
+    if (!frame || frame.length < 6) continue;
+    const dot = frame[3] * normal[0] + frame[4] * normal[1] + frame[5] * normal[2];
+    if (!best || dot > best.score) best = { name, score: dot };
+  }
+  return best && best.score > 0.9 ? best.name : null;
+}
+
 function chamferCommands(step: FusionChamferStep, plan: PlannedStep, ctx: ApplyContext): Command[] {
-  const groups = groupEdgeRefsByBody(edgeRefs(step.edges, ctx.solids, step.name));
+  const refs = edgeRefs(step.edges, ctx.solids, step.name);
+  const swappedByRef = new Map(
+    refs.map((ref, i) => {
+      const flipped = Boolean(step.swapped?.[i]);
+      if (step.mode !== 'twoDistance') return [ref, false] as const;
+      const solid = ctx.solids.find((item) => item.bodyId === ref.body);
+      const face = fusionDistanceOneFace(solid, ref.name, step.edges[i], flipped);
+      if (!face) return [ref, false] as const;
+      const match = ref.name.match(/^E\{([^|]+)\s*\|\s*([^}~]+)/);
+      const b = match ? match[2].trim() : '';
+      return [ref, face === b] as const;
+    }),
+  );
+  const groups = groupEdgeRefsByBody(refs);
   const baseId = featureGcadId(plan.index);
   return groups.map((edges, idx) => ({
     type: 'solid.chamfer',
@@ -1354,6 +1401,7 @@ function chamferCommands(step: FusionChamferStep, plan: PlannedStep, ctx: ApplyC
       mode: step.mode,
       distance1: step.distance1,
       ...(step.mode === 'twoDistance' && step.distance2 !== undefined ? { distance2: step.distance2 } : {}),
+      ...(edges.some((edge) => swappedByRef.get(edge)) ? { swapped: edges.map((edge) => Boolean(swappedByRef.get(edge))) } : {}),
       edges,
       id: idx === 0 ? baseId : `${baseId}_b${idx}`,
       name: groups.length > 1 ? `${step.name} (${idx + 1})` : step.name,

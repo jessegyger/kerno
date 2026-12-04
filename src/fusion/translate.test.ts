@@ -373,4 +373,85 @@ describe('fillet', () => {
     const plan = planManifest(parsed);
     expect(() => commandsFor(plan[2], parsed, { loops: [], solids: [] })).toThrow(/no solid to round yet/);
   });
+
+  it('orients a two-distance chamfer by the face Fusion measures distance one on', () => {
+    const edgeName = 'E{feat_a/side.posX | feat_a/top}';
+    const faceSignature = (normal: [number, number, number]): GeomSignature => ({
+      entity: 'face',
+      geomType: 'plane',
+      frame: [5, 0, 20, ...normal],
+      centroid: [5, 0, 20],
+      size: 10,
+      bbox: [0, 0, 10, 10, 0, 30],
+      neighborNames: [],
+    });
+    const solid: TessellatedSolid = {
+      bodyId: 'body_1',
+      faces: [],
+      edges: [{ edgeName, points: new Float32Array([0, 0, 20, 5, 0, 20, 10, 0, 20]) }],
+      volume: 1,
+      memory: { used: 0, total: 0, peak: 0 } as unknown as TessellatedSolid['memory'],
+      nameTable: {
+        faces: new Map([
+          ['feat_a/side.posX', { name: 'feat_a/side.posX', signature: faceSignature([1, 0, 0]) }],
+          ['feat_a/top', { name: 'feat_a/top', signature: faceSignature([0, 1, 0]) }],
+        ]),
+        edges: new Map([
+          [
+            edgeName,
+            {
+              name: edgeName,
+              signature: {
+                entity: 'edge',
+                geomType: 'line',
+                frame: [5, 0, 20],
+                centroid: [5, 0, 20],
+                size: 10,
+                bbox: [0, 0, 20, 10, 0, 20],
+                neighborNames: ['feat_a/side.posX', 'feat_a/top'],
+              },
+            },
+          ],
+        ]),
+        vertices: new Map(),
+        unnamedFaces: [],
+      },
+    };
+    const raw = {
+      version: 1,
+      source: {
+        app: 'fusion',
+        designId: 'urn:adsk:doc:chamfer',
+        designName: 'Chamfer',
+        exportedAt: '2026-12-04T08:00:00.000Z',
+        units: 'mm',
+      },
+      parameters: [],
+      steps: [
+        {
+          kind: 'feature',
+          type: 'chamfer',
+          id: 'tl_1',
+          name: 'Chamfer2',
+          mode: 'twoDistance',
+          distance1: '1.331 mm',
+          distance2: '4.511 mm',
+          edges: [
+            {
+              midpoint: [5, 0, 20],
+              faces: [
+                { at: [5, 0, 10], normal: [1, 0, 0] },
+                { at: [5, 0, 20], normal: [0, 1, 0] },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const parsed = readManifest(raw);
+    const command = commandsFor(planManifest(parsed)[0], parsed, { loops: [], solids: [solid] })[0];
+    // Fusion's distance one is on the top face (the second of the edge's faces);
+    // Kerno's default reference is the alphabetically first face, so it must swap.
+    expect((command.params as { swapped?: boolean[] }).swapped).toEqual([true]);
+  });
 });

@@ -1419,7 +1419,7 @@ def _expression_of_parameter(param):
         return None
 
 
-def edge_sets_of(feature):
+def edge_sets_of(feature, kind=None):
     """Each edge set with its edges and its own size.
 
     Reading an edge set's edges needs the timeline rolled back to the feature, which is
@@ -1436,7 +1436,7 @@ def edge_sets_of(feature):
             edge_set = collection.item(set_index)
         except Exception:
             continue
-        entry = {'edges': [], 'size': None, 'size2': None}
+        entry = {'edges': [], 'size': None, 'size2': None, 'flipped': _safe_bool(edge_set, 'isFlipped', False)}
         for attribute in ('radius', 'offsetOne', 'offsetTwo', 'chordLength', 'startRadius', 'endRadius', 'distance', 'distanceOne'):
             value = _expression_of_parameter(getattr(edge_set, attribute, None))
             if value:
@@ -1499,18 +1499,23 @@ def edge_sets_of(feature):
             if mkey in seen_mids:
                 continue
             seen_mids.add(mkey)
-            entry['edges'].append({'midpoint': mid})
+            target = {'midpoint': mid}
+            if kind == 'chamfer':
+                target['faces'] = _edge_face_targets(edge)
+            entry['edges'].append(target)
         sets.append(entry)
     return sets
 
 
 def serialize_edges_feature(feature, index, kind):
-    sets = edge_sets_of(feature)
+    sets = edge_sets_of(feature, kind)
     targets = []
     sizes = []
+    swapped = []
     for entry in sets:
         targets.extend(entry['edges'])
         sizes.append(entry)
+        swapped.extend([bool(entry.get('flipped'))] * len(entry['edges']))
     if not targets:
         return unsupported(
             feature,
@@ -1558,6 +1563,8 @@ def serialize_edges_feature(feature, index, kind):
     if second:
         base['mode'] = 'twoDistance'
         base['distance2'] = second
+    if kind == 'chamfer' and any(swapped):
+        base['swapped'] = swapped
     return base
 
 
@@ -2664,6 +2671,25 @@ def _dump_edge_target(edge):
     return out if out else None
 
 
+def _edge_face_targets(edge):
+    """The two faces of an edge in Fusion's own order.
+
+    A two-distance chamfer measures distance one on the first of these (or the second
+    when the edge set is flipped); Kerno needs that face to orient its own chamfer.
+    """
+    out = []
+    try:
+        faces = getattr(edge, 'faces', None)
+        if faces is not None:
+            for i in range(int(faces.count)):
+                target = _dump_face_target(faces.item(i))
+                if target:
+                    out.append(target)
+    except Exception:
+        pass
+    return out
+
+
 def _dump_face_target(face):
     out = {}
     try:
@@ -3345,6 +3371,7 @@ def _dump_feature_detail(feature, short_kind):
                     srec = {
                         'type': str(getattr(es, 'objectType', '')).rsplit('::', 1)[-1],
                         'isTangentChain': _safe_bool(es, 'isTangentChain', True),
+                        'isFlipped': _safe_bool(es, 'isFlipped', False),
                     }
                     for p_attr in ('distance', 'distanceOne', 'distanceTwo', 'angle'):
                         pv = getattr(es, p_attr, None)
@@ -3356,8 +3383,10 @@ def _dump_feature_detail(feature, short_kind):
                     edges = getattr(es, 'edges', None)
                     if edges is not None:
                         for ei in range(int(edges.count)):
-                            et = _dump_edge_target(edges.item(ei))
+                            edge = edges.item(ei)
+                            et = _dump_edge_target(edge)
                             if et:
+                                et['faces'] = _edge_face_targets(edge)
                                 edges_out.append(et)
                     srec['edges'] = edges_out
                     sets_out.append(srec)

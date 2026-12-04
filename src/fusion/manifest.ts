@@ -133,10 +133,18 @@ export interface FusionExtrudeStep {
   note?: string;
 }
 
+/** A face beside a chamfer edge, with Fusion's own ordering (face one, then face two). */
+export interface FusionFaceTarget {
+  at: Vec3;
+  normal?: Vec3;
+}
+
 /** A model-space point on the edge Fusion rounded. gcad matches by geometry. */
 export interface FusionEdgeTarget {
   midpoint: Vec3;
   label?: string;
+  /** Chamfer edges only: the two adjacent faces, in Fusion's order. */
+  faces?: FusionFaceTarget[];
 }
 
 export interface FusionFilletStep {
@@ -156,6 +164,8 @@ export interface FusionChamferStep {
   mode: 'equal' | 'twoDistance';
   distance1: string;
   distance2?: string;
+  /** Fusion's two-distance chamfer "flipped": distance one is measured on the other face. */
+  swapped?: boolean[];
   edges: FusionEdgeTarget[];
 }
 
@@ -423,6 +433,19 @@ function readEdgeTargets(value: unknown, where: string): FusionEdgeTarget[] {
     return {
       midpoint: readVec3(item.midpoint, `${where}[${index}].midpoint`),
       ...(item.label ? { label: String(item.label) } : {}),
+      ...(Array.isArray(item.faces)
+        ? {
+            faces: item.faces.map((face, faceIndex) => {
+              if (!isObject(face)) fail(`${where}[${index}].faces[${faceIndex}]`, 'must be an object');
+              return {
+                at: readVec3(face.at, `${where}[${index}].faces[${faceIndex}].at`),
+                ...(face.normal !== undefined
+                  ? { normal: readVec3(face.normal, `${where}[${index}].faces[${faceIndex}].normal`) }
+                  : {}),
+              };
+            }),
+          }
+        : {}),
     };
   });
 }
@@ -762,6 +785,7 @@ function readStep(value: unknown, index: number): FusionStep {
       mode,
       distance1: readExpression(value.distance1, `${where}.distance1`),
       ...(value.distance2 !== undefined ? { distance2: readExpression(value.distance2, `${where}.distance2`) } : {}),
+      ...(Array.isArray(value.swapped) ? { swapped: value.swapped.map(Boolean) } : {}),
       edges: readEdgeTargets(value.edges, `${where}.edges`),
     };
   }
