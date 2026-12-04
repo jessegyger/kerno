@@ -2,22 +2,34 @@ import { geometryOwnedBy, registerSketchTool } from '../sketch/registry';
 import { threadGesture } from './threadGesture';
 import { useThreadStore } from './threadSession';
 
+/** Bolt with V-groove threads — unmistakable screw silhouette. */
 function ThreadIcon() {
   return (
     <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+      {/* Hex head */}
       <path
-        d="M4 2.5 H12 M4 5 H12 M4 7.5 H12 M4 10 H12 M4 12.5 H12"
+        d="M5.2 1.4 L8 0.5 L10.8 1.4 L10.8 3.2 L8 4.1 L5.2 3.2 Z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.15"
+        strokeLinejoin="round"
+      />
+      {/* Shaft outline */}
+      <path
+        d="M5.6 3.2 V14.4 M10.4 3.2 V14.4"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinecap="round"
+      />
+      {/* V-thread notches down the shaft */}
+      <path
+        d="M5.6 5.0 L8 6.1 L10.4 5.0 M5.6 7.0 L8 8.1 L10.4 7.0 M5.6 9.0 L8 10.1 L10.4 9.0 M5.6 11.0 L8 12.1 L10.4 11.0 M5.6 13.0 L8 14.0 L10.4 13.0"
         fill="none"
         stroke="currentColor"
         strokeWidth="1.15"
         strokeLinecap="round"
-      />
-      <path
-        d="M3.2 2.2 V13.5 M12.8 2.2 V13.5"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.25"
-        strokeLinecap="round"
+        strokeLinejoin="round"
       />
     </svg>
   );
