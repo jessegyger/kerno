@@ -175,8 +175,10 @@ export function injectFilletMask(shader: {
   if (!shader.vertexShader.includes('#include <worldpos_vertex>')) return;
   if (!shader.fragmentShader.includes('#include <clipping_planes_fragment>')) return;
   Object.assign(shader.uniforms, maskUniforms);
+  const filletVaryingDecl =
+    `#if __VERSION__ >= 300\ncentroid varying vec3 vFilletWorldPos;\n#else\nvarying vec3 vFilletWorldPos;\n#endif\n`;
   shader.vertexShader =
-    `varying vec3 vFilletWorldPos;\n` +
+    filletVaryingDecl +
     shader.vertexShader.replace(
       '#include <worldpos_vertex>',
       '#include <worldpos_vertex>\nvFilletWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;',
@@ -187,7 +189,7 @@ export function injectFilletMask(shader: {
     `uniform vec3 uFilletMin;\n` +
     `uniform vec3 uFilletMax;\n` +
     `uniform sampler2D uFilletTex;\n` +
-    `varying vec3 vFilletWorldPos;\n` +
+    filletVaryingDecl +
     shader.fragmentShader.replace(
       '#include <clipping_planes_fragment>',
       `#include <clipping_planes_fragment>
