@@ -6845,12 +6845,16 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       const filletBodyId = filletEdges[0]?.body;
       const filletBodyAppearance = filletBodyId ? document.bodies[filletBodyId]?.appearance : undefined;
       ensureBoxProjectedUvs(built.geometry);
+      const previewBias = solidFaceDepthBias({ selected: false, pointer: false, lit: false });
       const mat = new THREE.MeshStandardMaterial({
         color: themeColor('solid-face'),
         roughness: 0.34,
         metalness: 0.12,
         envMapIntensity: 0.22,
         side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: previewBias.polygonOffsetFactor,
+        polygonOffsetUnits: previewBias.polygonOffsetUnits,
       });
       if (filletBodyAppearance) {
         applyAppearanceToMaterial(mat, filletBodyAppearance, themeColor('solid-face'), 0.34, 0.12, 1);
@@ -6876,8 +6880,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           toneMapped: false,
           resolution,
           polygonOffset: true,
-          polygonOffsetFactor: -4,
-          polygonOffsetUnits: -4,
+          ...MODEL_EDGE_DEPTH_BIAS,
         });
         const lines = new LineSegments2(lineGeo, lineMat);
         lines.frustumCulled = false;
@@ -7016,12 +7019,16 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       const chamferBodyId = chamferEdges[0]?.body;
       const chamferBodyAppearance = chamferBodyId ? document.bodies[chamferBodyId]?.appearance : undefined;
       ensureBoxProjectedUvs(built.geometry);
+      const previewBias = solidFaceDepthBias({ selected: false, pointer: false, lit: false });
       const mat = new THREE.MeshStandardMaterial({
         color: themeColor('solid-face'),
         roughness: 0.34,
         metalness: 0.12,
         envMapIntensity: 0.22,
         side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: previewBias.polygonOffsetFactor,
+        polygonOffsetUnits: previewBias.polygonOffsetUnits,
       });
       if (chamferBodyAppearance) {
         applyAppearanceToMaterial(mat, chamferBodyAppearance, themeColor('solid-face'), 0.34, 0.12, 1);
@@ -7047,8 +7054,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           toneMapped: false,
           resolution,
           polygonOffset: true,
-          polygonOffsetFactor: -4,
-          polygonOffsetUnits: -4,
+          ...MODEL_EDGE_DEPTH_BIAS,
         });
         const lines = new LineSegments2(lineGeo, lineMat);
         lines.frustumCulled = false;

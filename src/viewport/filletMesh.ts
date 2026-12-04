@@ -233,14 +233,13 @@ export function injectFilletMask(shader: {
               if (lBev > 1e-5) {
                 fBevel /= lBev;
                 if (dot(fBevel, fnA + fnB) < 0.0) fBevel = -fBevel;
-                bool fInA = dot(vFilletWorldPos - fTA, -fuA) >= -0.01;
-                bool fInB = dot(vFilletWorldPos - fTB, -fuB) >= -0.01;
+                bool fInA = dot(vFilletWorldPos - fTA, -fuA) >= 0.0;
+                bool fInB = dot(vFilletWorldPos - fTB, -fuB) >= 0.0;
                 float fOutTol = max(0.5, max(dA, dB) * 0.25);
                 if (fInA && fInB &&
                     dot(vFilletWorldPos - fP, fnA) <= fOutTol &&
                     dot(vFilletWorldPos - fP, fnB) <= fOutTol) {
-                  float fEps = min(0.015, min(dA, dB) * 0.1);
-                  if (dot(vFilletWorldPos - fTA, fBevel) > fEps) discard;
+                  if (dot(vFilletWorldPos - fTA, fBevel) > 0.0) discard;
                 }
               }
             } else {
@@ -251,8 +250,8 @@ export function injectFilletMask(shader: {
               vec3 fDirB = fP - fTB;
               float fLenA = length(fDirA);
               float fLenB = length(fDirB);
-              bool fInA = fLenA <= 1e-5 || dot(vFilletWorldPos - fTA, fDirA / fLenA) >= -0.01;
-              bool fInB = fLenB <= 1e-5 || dot(vFilletWorldPos - fTB, fDirB / fLenB) >= -0.01;
+              bool fInA = fLenA <= 1e-5 || dot(vFilletWorldPos - fTA, fDirA / fLenA) >= 0.0;
+              bool fInB = fLenB <= 1e-5 || dot(vFilletWorldPos - fTB, fDirB / fLenB) >= 0.0;
               float fOutTol = max(0.5, fR * 0.25);
               if (fInA && fInB &&
                   dot(vFilletWorldPos - fP, fnA) <= fOutTol &&
@@ -260,7 +259,7 @@ export function injectFilletMask(shader: {
                 vec3 fAxis = normalize(fe);
                 vec3 fDiff = vFilletWorldPos - fC;
                 vec3 fRad = fDiff - fAxis * dot(fDiff, fAxis);
-                float fKeepR = max(0.0, fR - min(0.015, fR * 0.1));
+                float fKeepR = max(0.0, fR - min(0.001, fR * 0.01));
                 if (dot(fRad, fRad) > fKeepR * fKeepR) discard;
               }
             }
