@@ -150,15 +150,41 @@ function clearExportedFields(entry: LibraryDesignEntry): LibraryDesignEntry {
   };
 }
 
+const LAN_BRIDGE_PROXY_PATH = '/__kerno_fusion_bridge';
+
+function lanBridgeProxyUrl(): string | null {
+  if (typeof window === 'undefined' || !window.location?.origin) return null;
+  const host = window.location.hostname || '';
+  if (!host || host === 'mycad.space' || host.endsWith('.mycad.space')) return null;
+  if (!window.location.origin.startsWith('http')) return null;
+  return `${window.location.origin}${LAN_BRIDGE_PROXY_PATH}`;
+}
+
+function isRemoteLanClient(): boolean {
+  if (typeof window === 'undefined' || !window.location?.hostname) return false;
+  const host = window.location.hostname;
+  return (
+    host !== 'localhost' &&
+    host !== '127.0.0.1' &&
+    host !== '::1' &&
+    host !== 'mycad.space' &&
+    !host.endsWith('.mycad.space')
+  );
+}
+
 function readStoredLibraryUrl(): string {
+  const proxy = lanBridgeProxyUrl();
   try {
     const raw = localStorage.getItem(BRIDGE_URL_KEY)?.trim() || '';
+    if (isRemoteLanClient() && proxy && (!raw || raw.startsWith('http://127.0.0.1') || raw.startsWith('http://localhost'))) {
+      return proxy;
+    }
     if (!raw || raw === DEFAULT_BRIDGE_URL || raw === 'http://localhost:8765') {
       return DEFAULT_LIBRARY_BRIDGE_URL;
     }
     return raw;
   } catch {
-    return DEFAULT_LIBRARY_BRIDGE_URL;
+    return isRemoteLanClient() && proxy ? proxy : DEFAULT_LIBRARY_BRIDGE_URL;
   }
 }
 
@@ -227,6 +253,16 @@ export interface FusionCloudSyncJob {
   finishedMessage: string | null;
 }
 
+export interface ExportProgressItem {
+  key: string;
+  name: string;
+  state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+  percent: number;
+  message: string;
+  startedAt?: number;
+  finishedAt?: number;
+}
+
 export interface FusionLibraryState {
   ready: boolean;
   open: boolean;
@@ -262,6 +298,8 @@ export interface FusionLibraryState {
   walkTimeline: boolean;
   overwrite: boolean;
   job: LibraryJob | null;
+  exportItems: ExportProgressItem[];
+  refreshingLibrary: boolean;
   thumbBatchProgress: { done: number; total: number; currentName?: string } | null;
 
   cloudPanelOpen: boolean;
@@ -303,6 +341,7 @@ export interface FusionLibraryState {
 
   connect: (opts?: { silent?: boolean }) => Promise<boolean>;
   refreshFromBridge: () => Promise<void>;
+  refreshLibrary: () => Promise<void>;
   scanAllDesigns: () => Promise<void>;
   exportKeys: (
     keys: string[],
@@ -1052,6 +1091,8 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
     walkTimeline: readStored(WALK_TIMELINE_KEY, '1') !== '0',
     overwrite: false,
     job: null,
+    exportItems: [],
+    refreshingLibrary: false,
     thumbBatchProgress: null,
 
     cloudPanelOpen: false,
@@ -1192,10 +1233,22 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
       const configured = get().bridgeUrl || DEFAULT_LIBRARY_BRIDGE_URL;
       setBridgeToken(get().token);
       set({ connecting: true, ...(!opts?.silent ? { errorMessage: null } : {}) });
-      const candidates =
-        configured === DEFAULT_LIBRARY_BRIDGE_URL
-          ? [DEFAULT_LIBRARY_BRIDGE_URL, DEFAULT_BRIDGE_URL]
-          : [configured];
+      const proxy = lanBridgeProxyUrl();
+      const rawCandidates: string[] = [];
+      if (isRemoteLanClient() && proxy) {
+        // On a tablet / MacBook connected over LAN, always try the Vite host proxy first
+        // since 127.0.0.1 points to the tablet itself, not the PC running Fusion 360.
+        rawCandidates.push(proxy);
+      }
+      if (configured === DEFAULT_LIBRARY_BRIDGE_URL) {
+        rawCandidates.push(DEFAULT_LIBRARY_BRIDGE_URL, DEFAULT_BRIDGE_URL);
+      } else {
+        rawCandidates.push(configured);
+      }
+      if (proxy && !rawCandidates.includes(proxy)) {
+        rawCandidates.push(proxy);
+      }
+      const candidates = Array.from(new Set(rawCandidates));
       let lastErr: unknown = null;
       for (const base of candidates) {
         try {
@@ -1210,7 +1263,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
             bridgeBuild: health.build ?? null,
             errorMessage: null,
             ...(!opts?.silent
-              ? { statusMessage: `Connected to Kerno Bridge (${base} · ${health.build ?? health.version}).` }
+              ? { statusMessage: `Connected to Kerno Bridge (${base.includes(LAN_BRIDGE_PROXY_PATH) ? 'LAN Host' : base} · ${health.build ?? health.version}).` }
               : {}),
           });
           await get().refreshFromBridge();
@@ -1227,6 +1280,34 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
           : {}),
       });
       return false;
+    },
+
+    refreshLibrary: async () => {
+      if (get().refreshingLibrary) return;
+      set({ refreshingLibrary: true, errorMessage: null });
+      try {
+        const cached = await readOpfsLibraryIndex();
+        if (cached) {
+          set({ library: cached, ready: true });
+        }
+        if (get().connected) {
+          await get().refreshFromBridge();
+        } else {
+          await get().connect({ silent: true });
+        }
+        if (useCloudStore.getState().allowance.fusionLibraryEnabled) {
+          await get().refreshCloudLibrary({ silent: true });
+        }
+        hydrateAllMissingThumbsSorted();
+        const activeKey = get().activeKey;
+        if (activeKey && get().library.designs[activeKey]) {
+          void get().selectDesign(activeKey);
+        }
+      } catch (err) {
+        set({ errorMessage: err instanceof Error ? err.message : String(err) });
+      } finally {
+        set({ refreshingLibrary: false });
+      }
     },
 
     refreshFromBridge: async () => {
@@ -1285,12 +1366,36 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
         const batchErrors: NonNullable<LibraryJob['errors']> = [];
         const bgItemTasks: Promise<void>[] = [];
 
+        const initialItems: ExportProgressItem[] = uniqueKeys.map((k) => ({
+          key: k,
+          name: get().library.designs[k]?.name || k,
+          state: 'queued',
+          percent: 0,
+          message: 'Queued',
+        }));
+        set({ exportItems: initialItems });
+
+        const updateExportItem = (key: string, patch: Partial<ExportProgressItem>) => {
+          set((s) => ({
+            exportItems: s.exportItems.map((it) => (it.key === key ? { ...it, ...patch } : it)),
+          }));
+        };
+
         const runSingleItem = async (
           baseUrl: string,
+          itemKey: string,
           designId: string,
           displayName: string,
+          itemIdx: number,
           retryOnReload = true,
         ): Promise<LibraryJob> => {
+          const itemStartedAt = Date.now();
+          updateExportItem(itemKey, {
+            state: 'running',
+            percent: 3,
+            message: 'Starting in Fusion…',
+            startedAt: itemStartedAt,
+          });
           const { jobId } = await bridgeLibraryExport(baseUrl, {
             designIds: [designId],
             formats,
@@ -1300,6 +1405,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
           activeBridgeJobId = jobId;
           let consecutiveHardOffline = 0;
           let busySince: number | null = null;
+          let lastReportedPct = 3;
           try {
             for (;;) {
               try {
@@ -1317,10 +1423,39 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
                       writeStored(BRIDGE_URL_KEY, alt);
                       set({ bridgeUrl: alt });
                     }
-                    return await runSingleItem(alt, designId, displayName, false);
+                    return await runSingleItem(alt, itemKey, designId, displayName, itemIdx, false);
                   }
                   return j;
                 }
+                const elapsedSec = Math.max(0, Math.floor((Date.now() - itemStartedAt) / 1000));
+                const rawPct =
+                  typeof j.itemPercent === 'number' && Number.isFinite(j.itemPercent)
+                    ? Math.max(3, Math.min(98, Math.round(j.itemPercent)))
+                    : Math.min(85, Math.max(lastReportedPct, Math.round(5 + 80 * (1 - Math.exp(-elapsedSec / 25)))));
+                lastReportedPct = Math.max(lastReportedPct, rawPct);
+                const stageMsg =
+                  j.itemMessage ||
+                  (j.message && !j.message.startsWith('Exporting ') ? j.message : 'Working in Fusion…');
+                updateExportItem(itemKey, {
+                  state: 'running',
+                  percent: lastReportedPct,
+                  message: stageMsg,
+                });
+                set((s) => ({
+                  ...(s.job
+                    ? {
+                        job: {
+                          ...s.job,
+                          itemPercent: lastReportedPct,
+                          itemMessage: stageMsg,
+                          message:
+                            uniqueKeys.length > 1
+                              ? `Exporting ${itemIdx + 1} of ${uniqueKeys.length}: ${displayName} — ${stageMsg}`
+                              : `${displayName} — ${stageMsg}`,
+                        },
+                      }
+                    : {}),
+                }));
                 await new Promise((r) => setTimeout(r, 450));
               } catch (pollErr) {
                 const msg = pollErr instanceof Error ? pollErr.message : String(pollErr);
@@ -1330,7 +1465,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
                 ) {
                   await new Promise((r) => setTimeout(r, 2000));
                   if (!exportQueueCancelRequested) {
-                    return await runSingleItem(baseUrl, designId, displayName, false);
+                    return await runSingleItem(baseUrl, itemKey, designId, displayName, itemIdx, false);
                   }
                 }
                 const isBusyTimeout =
@@ -1340,12 +1475,24 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
                   const elapsed = Date.now() - busySince;
                   if (elapsed < MAX_HEAVY_FUSION_WAIT_MS) {
                     const waited = formatWaitElapsed(elapsed);
+                    const elapsedSec = Math.max(0, Math.floor((Date.now() - itemStartedAt) / 1000));
+                    lastReportedPct = Math.min(
+                      90,
+                      Math.max(lastReportedPct, Math.round(10 + 78 * (1 - Math.exp(-elapsedSec / 35)))),
+                    );
+                    updateExportItem(itemKey, {
+                      state: 'running',
+                      percent: lastReportedPct,
+                      message: `Fusion is crunching… (${waited})`,
+                    });
                     set((s) => ({
                       statusMessage: `Fusion is crunching a heavy design (${displayName}) — still waiting (${waited})…`,
                       ...(s.job
                         ? {
                             job: {
                               ...s.job,
+                              itemPercent: lastReportedPct,
+                              itemMessage: `Fusion is crunching… (${waited})`,
                               message: `Fusion is crunching "${displayName}" (${waited})…`,
                             },
                           }
@@ -1396,7 +1543,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
           });
 
           try {
-            const finished = await runSingleItem(get().bridgeUrl, designId, name);
+            const finished = await runSingleItem(get().bridgeUrl, key, designId, name, i);
             if (finished.library) {
               const normalized = recomputeLibraryIndex(finished.library);
               await writeOpfsLibraryIndex(normalized).catch(() => {});
@@ -1404,6 +1551,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
             }
 
             if (finished.state === 'cancelled') {
+              updateExportItem(key, { state: 'cancelled', message: 'Stopped', finishedAt: Date.now() });
               exportQueueCancelRequested = true;
               break;
             }
@@ -1417,8 +1565,10 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
             if (itemErrMsg) {
               failed += 1;
               batchErrors.push({ key, name, error: itemErrMsg });
+              updateExportItem(key, { state: 'failed', percent: 100, message: itemErrMsg, finishedAt: Date.now() });
             } else {
               completed += 1;
+              updateExportItem(key, { state: 'done', percent: 100, message: 'Done', finishedAt: Date.now() });
               for (const cacheK of Array.from(previewSessionCache.keys())) {
                 if (cacheK.startsWith(`${key}:`)) previewSessionCache.delete(cacheK);
               }
@@ -1434,6 +1584,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
             }
           } catch (itemErr) {
             const msg = itemErr instanceof Error ? itemErr.message : String(itemErr);
+            updateExportItem(key, { state: 'failed', percent: 100, message: msg, finishedAt: Date.now() });
             const looksOffline =
               msg.includes('Fusion is not answering') || msg.includes('did not answer');
             if (looksOffline) {

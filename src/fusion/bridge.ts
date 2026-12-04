@@ -417,6 +417,10 @@ export interface LibraryJob {
   currentProject?: string;
   currentDesignId?: string;
   currentName?: string;
+  /** 0..100 progress within the currently exporting design. */
+  itemPercent?: number;
+  /** Human-readable current stage within the active design (e.g. "Exporting STEP…"). */
+  itemMessage?: string;
   message: string;
   errors?: Array<{ key?: string; designId?: string; name?: string; format?: string; error: string }>;
   library?: LibraryIndex | null;

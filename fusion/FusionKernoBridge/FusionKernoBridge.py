@@ -5150,7 +5150,13 @@ def _encode_fusion_preview_mesh(design, root, tag):
     return b''.join(chunks)
 
 
-def _export_single_library_item_on_main(design_id, formats, walk_timeline, overwrite, seed_entry):
+def _export_single_library_item_on_main(design_id, formats, walk_timeline, overwrite, seed_entry, progress_cb=None):
+    def _report(pct, msg):
+        if progress_cb is not None:
+            try:
+                progress_cb(int(max(0, min(100, pct))), str(msg))
+            except Exception:
+                pass
     app = adsk.core.Application.get()
     canonical_id = normalize_design_id(design_id)
     seed_name = (seed_entry or {}).get('name') or canonical_id
@@ -5170,6 +5176,7 @@ def _export_single_library_item_on_main(design_id, formats, walk_timeline, overw
     restore_visibility = None
 
     try:
+        _report(5, 'Opening in Fusion…')
         _log_line('library export %s: opening' % seed_name)
         document, opened_by_us = _open_document_with_flag(canonical_id)
         design = adsk.fusion.Design.cast(document.products.itemByProductType('DesignProductType'))
@@ -5177,6 +5184,7 @@ def _export_single_library_item_on_main(design_id, formats, walk_timeline, overw
             raise RuntimeError('%s is not a Fusion design.' % (document.name or 'That document'))
 
         root = design.rootComponent
+        _report(18, 'Reading bodies & parameters…')
         # Read metadata BEFORE unhiding so `visible` preserves Fusion's real hidden/shown flags.
         info = _extract_design_info(document, design)
         _log_line('library export %s: extracted %d body(s), %d mesh(es)' % (
@@ -5232,7 +5240,11 @@ def _export_single_library_item_on_main(design_id, formats, walk_timeline, overw
                 visibility_unhidden = True
 
             try:
+                fmt_idx = ordered_formats.index(fmt) if fmt in ordered_formats else 0
+                fmt_span = 45.0 / max(1, len(ordered_formats))
+                _report(22 + fmt_idx * fmt_span, 'Exporting %s…' % fmt.upper())
                 _export_design_format(design, root, fmt, out_path)
+                _report(22 + (fmt_idx + 1) * fmt_span, 'Exported %s' % fmt.upper())
                 _log_line('library export %s: %s done (%d bytes)' % (
                     info.get('name') or seed_name,
                     fmt,
@@ -5296,6 +5308,7 @@ def _export_single_library_item_on_main(design_id, formats, walk_timeline, overw
             manifest_path = os.path.join(folder, 'manifest.json')
             if overwrite or not os.path.isfile(manifest_path):
                 try:
+                    _report(72, 'Walking timeline…')
                     built_manifest = build_manifest(document)
                     _atomic_write_json(manifest_path, built_manifest)
                     manifest_at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
@@ -5312,12 +5325,15 @@ def _export_single_library_item_on_main(design_id, formats, walk_timeline, overw
             dump_path = os.path.join(folder, 'dump.json')
             if overwrite or not os.path.isfile(dump_path):
                 try:
+                    _report(86, 'Building parametric dump…')
                     complete_dump = build_complete_dump(document, seed_entry=checkpoint_meta, manifest=built_manifest)
                     _atomic_write_json(dump_path, complete_dump)
                     dump_at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
                     dump_version = DUMP_VERSION
                 except Exception as dump_err:
                     warnings.append('Complete dump skipped: %s' % (str(dump_err) or dump_err.__class__.__name__))
+
+        _report(96, 'Indexing library…')
 
         step_size = os.path.getsize(step_path) if os.path.isfile(step_path) else 0
         merged_meta = {
@@ -5812,14 +5828,22 @@ class Bridge:
                 job['step'] = idx
                 job['currentDesignId'] = cid
                 job['currentName'] = name
+                job['itemPercent'] = 2
+                job['itemMessage'] = 'Starting…'
                 job['message'] = 'Exporting %d of %d: %s' % (idx + 1, max(1, total), name)
+                def _on_item_progress(pct, stage_msg, _idx=idx, _total=max(1, total), _name=name):
+                    job['itemPercent'] = pct
+                    job['itemMessage'] = stage_msg
+                    job['message'] = 'Exporting %d of %d: %s — %s' % (_idx + 1, _total, _name, stage_msg)
                 try:
                     res = self.call(
-                        lambda c=cid, fmts=list(formats), wt=walk_timeline, ow=overwrite, sd=seed: _export_single_library_item_on_main(
-                            c, fmts, wt, ow, sd
+                        lambda c=cid, fmts=list(formats), wt=walk_timeline, ow=overwrite, sd=seed, cb=_on_item_progress: _export_single_library_item_on_main(
+                            c, fmts, wt, ow, sd, progress_cb=cb
                         ),
                         timeout=None,
                     )
+                    job['itemPercent'] = 100
+                    job['itemMessage'] = 'Done'
                     entry = res['entry']
                     with self.library_lock:
                         lib = _load_library_index()

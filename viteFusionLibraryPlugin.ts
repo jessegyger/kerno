@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -196,15 +197,107 @@ async function readBody(req: NodeJS.ReadableStream): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
+const BRIDGE_PROXY_PORTS = [8766, 8765];
+
+function proxyToLocalBridgePort(
+  port: number,
+  method: string,
+  targetPath: string,
+  headers: Record<string, string>,
+  body: Buffer | null,
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        method,
+        path: targetPath,
+        headers: {
+          ...headers,
+          host: `127.0.0.1:${port}`,
+          ...(body ? { 'content-length': String(body.length) } : {}),
+        },
+        timeout: 600_000,
+      },
+      (upRes) => {
+        const chunks: Buffer[] = [];
+        upRes.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+        upRes.on('end', () => {
+          resolve({
+            status: upRes.statusCode ?? 502,
+            headers: upRes.headers,
+            body: Buffer.concat(chunks),
+          });
+        });
+      },
+    );
+    req.on('error', reject);
+    req.on('timeout', () => {
+      req.destroy(new Error('Upstream Fusion Bridge timed out.'));
+    });
+    if (body && body.length > 0) req.write(body);
+    req.end();
+  });
+}
+
 export function localFusionLibraryPlugin(rootDir = process.cwd()): Plugin {
   let walkerLive: unknown = null;
   let walkerCmds: Record<string, unknown>[] = [];
+  let preferredBridgePort = BRIDGE_PROXY_PORTS[0];
   return {
     name: 'kerno-local-fusion-library',
     configureServer(server) {
       const resolvedRoot = server.config?.root || rootDir;
       server.middlewares.use(async (req, res, next) => {
         const rawUrl = req.url ?? '';
+
+        // Same-origin reverse proxy to Fusion Kerno Bridge on this PC (127.0.0.1:8766 / 8765)
+        // so tablets / MacBooks connected over HTTPS LAN can control Fusion 360 remotely.
+        if (rawUrl.startsWith('/__kerno_fusion_bridge/') || rawUrl === '/__kerno_fusion_bridge') {
+          const method = (req.method ?? 'GET').toUpperCase();
+          if (method === 'OPTIONS') {
+            res.statusCode = 204;
+            res.end();
+            return;
+          }
+          const subPath = rawUrl.slice('/__kerno_fusion_bridge'.length) || '/';
+          const forwardHeaders: Record<string, string> = {};
+          for (const key of ['content-type', 'x-kerno-bridge', 'x-kerno-token', 'accept']) {
+            const val = req.headers[key];
+            if (typeof val === 'string') forwardHeaders[key] = val;
+          }
+          if (!forwardHeaders['x-kerno-bridge']) forwardHeaders['x-kerno-bridge'] = '1';
+          const body = method === 'GET' || method === 'HEAD' ? null : await readBody(req);
+
+          const ports = [preferredBridgePort, ...BRIDGE_PROXY_PORTS.filter((p) => p !== preferredBridgePort)];
+          let lastErr: unknown = null;
+          for (const port of ports) {
+            try {
+              const up = await proxyToLocalBridgePort(port, method, subPath, forwardHeaders, body);
+              preferredBridgePort = port;
+              res.statusCode = up.status;
+              const ct = up.headers['content-type'];
+              if (typeof ct === 'string') res.setHeader('Content-Type', ct);
+              res.setHeader('Cache-Control', 'no-store');
+              res.setHeader('Content-Length', String(up.body.length));
+              res.end(up.body);
+              return;
+            } catch (err) {
+              lastErr = err;
+            }
+          }
+          res.statusCode = 502;
+          res.setHeader('Content-Type', 'application/json');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(
+            JSON.stringify({
+              error: `Fusion Kerno Bridge is not answering on this PC (${lastErr instanceof Error ? lastErr.message : String(lastErr)}).`,
+            }),
+          );
+          return;
+        }
+
         if (!rawUrl.startsWith('/__kerno_fusion_lib/')) return next();
 
         const parsed = new URL(rawUrl, 'http://127.0.0.1');

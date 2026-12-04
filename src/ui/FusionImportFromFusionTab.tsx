@@ -37,6 +37,7 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
     connecting,
     library,
     job,
+    exportItems,
     errorMessage,
     selectedKeys,
     hiddenFromScanKeys,
@@ -83,7 +84,13 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
     };
   }, [contextMenu]);
 
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const isJobRunning = Boolean(job && (job.state === 'queued' || job.state === 'running'));
+  useEffect(() => {
+    if (!isJobRunning) return;
+    const id = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isJobRunning]);
   const hiddenSet = useMemo(() => new Set(hiddenFromScanKeys), [hiddenFromScanKeys]);
   const allEntries = useMemo(
     () => Object.values(library.designs).filter((d) => !hiddenSet.has(d.key)),
@@ -184,7 +191,34 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
     });
   };
 
-  const pct = job && job.total > 0 ? Math.min(100, Math.round((job.step / job.total) * 100)) : 0;
+  const showExportItems = Boolean(
+    job?.kind === 'export' &&
+      exportItems.length > 0 &&
+      (isJobRunning || exportItems.some((it) => it.state === 'done' || it.state === 'failed')),
+  );
+  const doneItemCount = exportItems.filter((it) => it.state === 'done').length;
+  const pct =
+    job?.kind === 'export' && exportItems.length > 0
+      ? Math.min(
+          100,
+          Math.round(
+            exportItems.reduce((sum, it) => sum + (it.state === 'done' || it.state === 'failed' ? 100 : it.percent), 0) /
+              exportItems.length,
+          ),
+        )
+      : job && job.total > 0
+        ? Math.min(100, Math.round((job.step / job.total) * 100))
+        : 0;
+
+  const formatElapsed = (startedAt?: number, finishedAt?: number): string => {
+    if (!startedAt) return '';
+    const end = finishedAt ?? nowTick;
+    const sec = Math.max(0, Math.floor((end - startedAt) / 1000));
+    if (sec < 60) return `${sec}s`;
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}m ${s.toString().padStart(2, '0')}s`;
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflow: 'hidden' }}>
@@ -353,21 +387,52 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
         </div>
       </div>
 
-      {/* Progress / Error bar — ONLY shown while running or on error */}
-      {(isJobRunning || errorMessage) && (
+      {/* Progress / Error bar — shown while running, on error, or with recent export batch items */}
+      {(isJobRunning || errorMessage || (showExportItems && isJobRunning)) && (
         <div
           style={{
-            padding: '8px 16px',
+            padding: '10px 16px',
             borderBottom: `1px solid ${cssVar('border')}`,
-            background: errorMessage ? cssVar('danger-bg') : cssVar('chrome'),
+            background: errorMessage && !isJobRunning ? cssVar('danger-bg') : cssVar('chrome'),
             display: 'flex',
             flexDirection: 'column',
-            gap: 6,
+            gap: 8,
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-            <div style={{ fontSize: 12, color: errorMessage ? cssVar('danger') : cssVar('text'), fontWeight: 500 }}>
-              {isJobRunning ? job?.message || 'Working…' : errorMessage}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
+              <span
+                style={{
+                  fontSize: 12.5,
+                  color: errorMessage && !isJobRunning ? cssVar('danger') : cssVar('text'),
+                  fontWeight: 600,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {isJobRunning ? job?.message || 'Working…' : errorMessage}
+              </span>
+              {isJobRunning && (
+                <span
+                  style={{
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    color: cssVar('accent'),
+                    background: cssVar('accent-soft'),
+                    border: `1px solid ${cssVar('accent-border')}`,
+                    borderRadius: 99,
+                    padding: '1px 8px',
+                    flex: 'none',
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  {pct}%
+                  {job?.kind === 'export' && exportItems.length > 1
+                    ? ` · ${doneItemCount}/${exportItems.length}`
+                    : ''}
+                </span>
+              )}
             </div>
             {isJobRunning && (
               <button type="button" onClick={() => void cancelActiveJob()} style={dangerBtnStyle}>
@@ -376,16 +441,134 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
               </button>
             )}
           </div>
+
           {isJobRunning && (
-            <div style={{ height: 5, borderRadius: 3, background: cssVar('border'), overflow: 'hidden' }}>
+            <div style={{ height: 6, borderRadius: 3, background: cssVar('border'), overflow: 'hidden' }}>
               <div
                 style={{
-                  width: `${pct}%`,
+                  width: `${Math.max(2, pct)}%`,
                   height: '100%',
                   background: cssVar('accent'),
-                  transition: 'width 150ms ease',
+                  transition: 'width 200ms ease',
                 }}
               />
+            </div>
+          )}
+
+          {/* Per-design live progress bars */}
+          {isJobRunning && showExportItems && (
+            <div
+              className="gcad-scroll"
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 5,
+                maxHeight: 168,
+                overflowY: 'auto',
+                paddingTop: 2,
+              }}
+            >
+              {exportItems.map((item) => {
+                const isRunning = item.state === 'running';
+                const isDone = item.state === 'done';
+                const isFailed = item.state === 'failed';
+                const barColor = isFailed
+                  ? cssVar('danger')
+                  : isDone
+                    ? '#22c55e'
+                    : isRunning
+                      ? cssVar('accent')
+                      : cssVar('border-strong');
+                const elapsed = formatElapsed(item.startedAt, item.finishedAt);
+                return (
+                  <div
+                    key={item.key}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 3,
+                      padding: '5px 8px',
+                      borderRadius: 6,
+                      background: isRunning ? cssVar('surface-solid') : cssVar('section-bg'),
+                      border: `1px solid ${isRunning ? cssVar('accent-border') : cssVar('border')}`,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        fontSize: 11.5,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          minWidth: 0,
+                          flex: 1,
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: 7,
+                            height: 7,
+                            borderRadius: '50%',
+                            background: barColor,
+                            flex: 'none',
+                          }}
+                        />
+                        <span
+                          style={{
+                            fontWeight: isRunning ? 600 : 500,
+                            color: cssVar('text'),
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {item.name}
+                        </span>
+                        <span
+                          style={{
+                            color: isFailed ? cssVar('danger') : cssVar('text-muted'),
+                            fontSize: 11,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          · {item.message}
+                        </span>
+                      </div>
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 600,
+                          color: isFailed ? cssVar('danger') : isDone ? '#22c55e' : cssVar('text-muted'),
+                          flex: 'none',
+                          fontVariantNumeric: 'tabular-nums',
+                        }}
+                      >
+                        {elapsed ? `${elapsed} · ` : ''}
+                        {isDone ? '100%' : isFailed ? 'Error' : `${item.percent}%`}
+                      </span>
+                    </div>
+                    <div style={{ height: 4, borderRadius: 2, background: cssVar('border'), overflow: 'hidden' }}>
+                      <div
+                        style={{
+                          width: `${isDone || isFailed ? 100 : item.state === 'queued' ? 0 : Math.max(3, item.percent)}%`,
+                          height: '100%',
+                          background: barColor,
+                          transition: 'width 200ms ease',
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

@@ -252,6 +252,8 @@ export function FusionLibraryPage() {
   const formats = useFusionLibraryStore((s) => s.formats);
   const walkTimeline = useFusionLibraryStore((s) => s.walkTimeline);
   const job = useFusionLibraryStore((s) => s.job);
+  const refreshingLibrary = useFusionLibraryStore((s) => s.refreshingLibrary);
+  const refreshLibrary = useFusionLibraryStore((s) => s.refreshLibrary);
   const thumbBatchProgress = useFusionLibraryStore((s) => s.thumbBatchProgress);
 
   const setBridgeUrl = useFusionLibraryStore((s) => s.setBridgeUrl);
@@ -1192,6 +1194,21 @@ export function FusionLibraryPage() {
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 'none' }}>
+                <button
+                  type="button"
+                  aria-label="Refresh library"
+                  disabled={refreshingLibrary}
+                  onClick={() => void refreshLibrary()}
+                  style={{
+                    ...winIconBtnStyle,
+                    width: 36,
+                    height: 36,
+                    opacity: refreshingLibrary ? 0.55 : 1,
+                  }}
+                  title="Refresh library from PC / Fusion Bridge"
+                >
+                  <RefreshCw size={15} />
+                </button>
                 {cloudAvailable && (
                   <button
                     type="button"
@@ -1353,7 +1370,80 @@ export function FusionLibraryPage() {
               </div>
             </div>
 
-            {/* Mobile / Tablet Segmented Tab Bar */}
+            {/* Mobile / Tablet 3-Section Tab Bar (Library / Import from Fusion / Settings) */}
+            <div
+              role="tablist"
+              aria-label="Fusion Library sections"
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '1fr 1.25fr 1fr',
+                gap: 4,
+                padding: 3,
+                borderRadius: 9,
+                background: cssVar('section-bg'),
+                border: `1px solid ${cssVar('border')}`,
+              }}
+            >
+              {(
+                [
+                  { id: 'library', label: 'Library' },
+                  { id: 'import', label: 'Import from Fusion' },
+                  { id: 'settings', label: 'Settings' },
+                ] as const
+              ).map((tab) => {
+                const isActive = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => setActiveTab(tab.id)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 5,
+                      height: 32,
+                      padding: '0 8px',
+                      borderRadius: 6,
+                      border: `1px solid ${isActive ? cssVar('accent-border-strong') : 'transparent'}`,
+                      background: isActive ? cssVar('accent-soft') : 'transparent',
+                      color: isActive ? cssVar('accent') : cssVar('text-muted'),
+                      fontSize: 12,
+                      fontWeight: isActive ? 700 : 600,
+                      fontFamily: 'inherit',
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {tab.id === 'settings' && <Settings size={13} style={{ flex: 'none' }} />}
+                    {tab.id === 'import' && (
+                      <span
+                        title={connected ? 'Fusion Bridge connected' : 'Fusion Bridge not connected'}
+                        style={{
+                          width: 7,
+                          height: 7,
+                          borderRadius: '50%',
+                          flex: 'none',
+                          background: isJobRunning
+                            ? cssVar('accent')
+                            : connected
+                              ? '#22c55e'
+                              : '#ef4444',
+                        }}
+                      />
+                    )}
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Mobile / Tablet Library Sub-View Bar (only shown on the Library tab) */}
+            {activeTab === 'library' && (
             <div
               role="tablist"
               aria-label="Fusion Library views"
@@ -1436,6 +1526,7 @@ export function FusionLibraryPage() {
                 Details{activeMeta?.bodyCount ? ` (${activeMeta.bodyCount})` : ''}
               </button>
             </div>
+            )}
           </header>
         ) : (
           <header
@@ -1584,11 +1675,27 @@ export function FusionLibraryPage() {
               })}
             </div>
 
-            {/* Minimal Right Window Controls + Compact Cloud Status Dropdown */}
+            {/* Minimal Right Window Controls + Refresh + Compact Cloud Status Dropdown */}
             <div
               onPointerDown={(e) => e.stopPropagation()}
               style={{ display: 'flex', alignItems: 'center', gap: 6, justifySelf: 'end', position: 'relative' }}
             >
+              <button
+                type="button"
+                aria-label="Refresh library"
+                disabled={refreshingLibrary}
+                onClick={() => void refreshLibrary()}
+                style={{
+                  ...btnStyle(false),
+                  height: 30,
+                  padding: '0 10px',
+                  opacity: refreshingLibrary ? 0.55 : 1,
+                }}
+                title="Refresh library from local PC / Fusion Bridge"
+              >
+                <RefreshCw size={13} />
+                <span>{refreshingLibrary ? 'Refreshing…' : 'Refresh'}</span>
+              </button>
               {cloudAvailable && (() => {
                 const isSyncing = Boolean(cloudSyncJob?.active);
                 const allSynced = isProCloud && unsyncedExportedKeys.length === 0 && cloudSyncedCount > 0;
@@ -4818,6 +4925,22 @@ export function FusionLibraryPage() {
                 <Eye size={13} />
                 Open 3D Preview
               </button>
+
+              {(target.hasManifest || target.hasDump || isLocal) && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={isJobRunning && !target.hasManifest && !target.hasDump}
+                  style={{ ...btnStyle(false), border: 'none', justifyContent: 'flex-start', width: '100%' }}
+                  onClick={() => {
+                    setContextMenu(null);
+                    void openInFusionImport(target.key);
+                  }}
+                >
+                  <GitBranch size={13} />
+                  Walk in New Design
+                </button>
+              )}
 
               <button
                 type="button"
