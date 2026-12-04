@@ -505,7 +505,7 @@ describe('SMLib timeline rebuild', () => {
   it('keeps the box when the fillet radius does not fit', async () => {
     const adapter = new SMLibKernelAdapter();
     await adapter.init();
-    const result = regenerateDocument(partWith('100mm'), adapter);
+    const result = regenerateDocument(partWith('150mm'), adapter);
 
     expect(result.features[0].status).toBe('ok');
     expect(result.features[1].status).toBe('error');

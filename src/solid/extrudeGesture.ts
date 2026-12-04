@@ -13,6 +13,7 @@ import { extrudeFaceSnap, faceSnapDistance } from './drag';
 import { faceSweepHitsOther, sweepHitsSolid } from './infer';
 import { landOnMeetingPlane, MEET_SNAP_MM } from './meet';
 import { facesShareAxis, samePickedFace, useExtrudeStore } from './session';
+import { findOwningFilletFeature, useFilletStore } from './filletSession';
 
 interface ExtrudeDrag {
   side: 1 | 2;
@@ -213,6 +214,12 @@ function clickExtrude(event: ToolPointer, host: ToolGestureHost) {
   if (faceHit) {
     const picked = faceFromHit(faceHit);
     if (picked) {
+      const owningFillet = findOwningFilletFeature(picked.faceName, useDocumentStore.getState().document);
+      if (owningFillet) {
+        useExtrudeStore.getState().close();
+        useFilletStore.getState().edit(owningFillet);
+        return;
+      }
       picked.outline = outlineOnFace(faceHit, picked.origin, picked.normal);
       host.rememberFace(picked);
       useExtrudeStore.getState().setFace(picked);

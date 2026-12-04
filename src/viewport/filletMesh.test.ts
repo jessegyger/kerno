@@ -590,4 +590,48 @@ describe('buildFilletPreview', () => {
     expect(safeBar).toBeGreaterThan(4.5);
     expect(safeBar).toBeLessThan(6);
   });
+
+  it('bounds filletMeshSafeRadius and chamferMeshSafeDistance before reaching an interior hole on a cube', async () => {
+    const { SMLibKernelAdapter } = await import('../kernel/adapter');
+    const { chamferMeshSafeDistance, filletMeshSafeRadius } = await import('./filletMesh');
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    const box = adapter.extrudeProfiles(
+      { origin: [0, 0, 0], x: [1, 0, 0], normal: [0, 0, 1] },
+      [{ uv: [[-50, -50], [50, -50], [50, 50], [-50, 50]] }],
+      { start: 0, end: 100, both: false },
+      { featureId: 'cube', planeTag: 'xy' },
+    );
+    const holePts: [number, number][] = Array.from({ length: 48 }, (_, k) => {
+      const a = (k / 48) * Math.PI * 2;
+      return [25 * Math.cos(a), 25 * Math.sin(a)];
+    });
+    const hole = adapter.extrudeProfiles(
+      { origin: [0, 0, -10], x: [1, 0, 0], normal: [0, 0, 1] },
+      [{ uv: holePts }],
+      { start: 0, end: 120, both: false },
+      { featureId: 'hole', planeTag: 'xy' },
+    );
+    const holed = adapter.cut(box, hole);
+    const solid = adapter.tessellateSolid('cube', holed, adapter.index(holed));
+
+    // Top-right edge at x = 50, z = 100 lies 25mm away from the centered r = 25 hole
+    const topRight = solid.edges.find(
+      (e) =>
+        e.points.length === 6 &&
+        Math.abs(e.points[0] - 50) < 0.05 &&
+        Math.abs(e.points[2] - 100) < 0.05 &&
+        Math.abs(e.points[3] - 50) < 0.05 &&
+        Math.abs(e.points[5] - 100) < 0.05,
+    )!;
+    expect(topRight).toBeTruthy();
+
+    const safeFillet = filletMeshSafeRadius([topoEdgeRef('cube', topRight.edgeName, blankSig)], [solid]);
+    const safeChamfer = chamferMeshSafeDistance([chamferEdgeRef('cube', topRight.edgeName, blankSig)], [solid]);
+    expect(safeFillet).toBeGreaterThan(20);
+    expect(safeFillet).toBeLessThanOrEqual(25);
+    expect(safeChamfer).toBeGreaterThan(20);
+    expect(safeChamfer).toBeLessThanOrEqual(25);
+  });
 });

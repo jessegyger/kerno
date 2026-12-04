@@ -22,10 +22,12 @@ export function chamferPreviewDocument(
   edges: ChamferEdgeRef[],
   swapped: boolean[] = [],
 ): DocumentModel {
+  const baseFeatures = doc.rollbackIndex !== null ? doc.features.slice(0, doc.rollbackIndex) : doc.features;
   return {
     ...doc,
+    rollbackIndex: null,
     features: [
-      ...doc.features.map(withoutKernelStatus),
+      ...baseFeatures.map(withoutKernelStatus),
       {
         id: CHAMFER_PREVIEW_ID,
         type: 'solid.chamfer',

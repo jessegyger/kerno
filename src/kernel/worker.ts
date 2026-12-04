@@ -468,7 +468,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         return;
       }
       const resolved = resolveFilletEdges(host, data.edges);
-      const found = adapter.findMaxFilletRadius(host.shape, resolved.names);
+      const found = adapter.findMaxFilletRadius(host.shape, resolved.names, 1500);
       self.postMessage({
         type: 'MAX_FILLET_RESULT',
         requestId: data.requestId,

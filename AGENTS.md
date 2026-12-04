@@ -10,6 +10,9 @@
 
 When debugging or fixing Fusion 360 parametric timeline walks (Sketch Walker):
 
+- **Stress-test goal (general fixes only):** Fusion walks are a stress test to find and fix general software, translator, and kernel issues that improve Kerno for all users and future designs — never add one-off hacks or per-design special cases just to make a single walk pass.
+- **Always use 1-based UI step numbers:** When reporting steps to the user, always lead with the 1-based UI step number (`Step N`, where `N = 0-based CLI index + 1`), e.g. `Step 46 (Extrude16)`, not just the feature name or 0-based index.
+
 1. **Run walks headlessly first** using `tools/fusion-walk.mjs` (reads exported `dump.json` v2 / `manifest.json` from the user's shared local library configured in `~/.kerno-fusion-library.json`):
    - `node tools/fusion-walk.mjs list` — list exported Fusion designs in the local library.
    - `node tools/fusion-walk.mjs walk "<Design Name or key>"` — replay the design step by step against the real WASM kernel and report applied/warning/error steps.
@@ -32,7 +35,7 @@ When debugging or fixing Fusion 360 parametric timeline walks (Sketch Walker):
    - Always check `url` and `exportedAt` in `/walker/live` first to confirm which device/tab is active and that it isn't running a stale cached manifest.
    - **Remote commands (`POST .../walker/cmd`):**
      - `{"action":"ping"}` — force an immediate live state push.
-     - `{"action":"reloadAndRun"}` (optional `"key":"..."`) — **one-shot Web Worker force-reload + Start over + Run** (persists pending run in `sessionStorage` across `window.location.reload()`). Always use this after editing `src/kernel/` or `src/solid/`, because Vite HMR does not reload `kernel.worker.ts`.
+     - `{"action":"reloadAndRun"}` (optional `"key":"..."`) — **one-shot Web Worker force-reload + Start over + Run** (persists pending run in `sessionStorage` across `window.location.reload()`). Always use this proactively after editing `src/kernel/`, `src/solid/`, `src/sketch/`, or upgrading `@classcad/smlibwasm`, because Vite HMR does not reload `kernel.worker.ts` (and the user never needs to re-export from Fusion after code fixes).
      - `{"action":"retryStep","stepIndex":N}` or `{"action":"reloadAndRetry","stepIndex":N}` — rewind 1 step and re-run **only** step `N` (0-based) instead of replaying the whole design!
      - `{"action":"startOverAndRun"}`, `{"action":"loadLibraryKey","key":"...","run":true}`, `{"action":"jump","stepIndex":N}`, `{"action":"next"}`, `{"action":"skip"}`, `{"action":"stop"}`.
    - **Fast headless iteration:** Use `node tools/fusion-walk.mjs walk "<Design>" --limit N --stop-on-error` to stop at step `N` instead of walking all 40+ steps.

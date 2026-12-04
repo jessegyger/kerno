@@ -1,0 +1,346 @@
+import { describe, expect, it } from 'vitest';
+import * as smlib from '@classcad/smlibwasm';
+import { SMLibKernelAdapter } from '../adapter';
+
+describe('Kernos Forge Tier 1 rolling-ball fillets', () => {
+  it('rolls a convex fillet over a short step onto a concave shelf (cliff-edge rollover)', () => {
+    const { Box, Pos } = smlib;
+    const base = Box(20, 20, 10, { align: ['center', 'center', 'min'] });
+    const step = Box(6, 8, 1.682186, { align: ['center', 'min', 'min'] }).moved(Pos(0, -10, 10));
+    const part = base.fuse(step);
+    const beforeVol = part.volume;
+
+    // Edge at y = -2 (back of the 8mm step from y=-10..-2, or front at y=-2..y=+2? Wait:
+    // base is y=-10..+10, z=0..10. step is y=-10..-2, z=10..11.682186.
+    // The concave shelf edge is at y=-2, z=10! And the top convex edge above it is at y=-2, z=11.682186.)
+    const topCliffEdge = part.edges().find((e) => {
+      const c = e.center();
+      return Math.abs(c.y - -2) < 1e-3 && Math.abs(c.z - 11.682186) < 1e-3;
+    });
+    expect(topCliffEdge).toBeDefined();
+
+    const r = 2.233;
+    const h = 1.682186;
+    const u = Math.sqrt(r * r - (r - h) * (r - h)); // 2.163999
+    const filleted = part.fillet([topCliffEdge!], r, { propagate: false });
+    expect(filleted.isValid({ strict: true })).toBe(true);
+    expect(filleted.volume).toBeLessThan(beforeVol);
+    // Tangent line on z=11.682186 sits at y = -2 - u = -4.163999
+    const tangentEdge = filleted.edges().find((e) => {
+      const c = e.center();
+      return Math.abs(c.y - (-2 - u)) < 0.02 && Math.abs(c.z - 11.682186) < 0.02;
+    });
+    expect(tangentEdge).toBeDefined();
+  });
+
+  it('rolls a convex fillet across a narrow convex step (step-over rollover)', () => {
+    const { Box, Pos } = smlib;
+    const main = Box(10, 20, 10, { align: ['center', 'center', 'min'] });
+    const ledge = Box(10, 1.5, 8, { align: ['center', 'min', 'min'] }).moved(Pos(0, 10, 0));
+    const part = main.fuse(ledge);
+    const beforeVol = part.volume;
+
+    const topEdge = part.edges().find((e) => {
+      const c = e.center();
+      return Math.abs(c.y - 10) < 1e-3 && Math.abs(c.z - 10) < 1e-3;
+    });
+    expect(topEdge).toBeDefined();
+
+    const filleted = part.fillet([topEdge!], 2.5, { propagate: false });
+    expect(filleted.isValid({ strict: true })).toBe(true);
+    expect(filleted.volume).toBeLessThan(beforeVol);
+  });
+
+  it('builds a concave plane+plane fillet when native fillet is blocked by a short adjacent step', () => {
+    const { Box, Pos } = smlib;
+    const base = Box(12, 16, 6, { align: ['center', 'center', 'min'] });
+    const wall = Box(12, 6, 4, { align: ['center', 'min', 'min'] }).moved(Pos(0, 2, 6));
+    const step = Box(12, 1.2, 6, { align: ['center', 'max', 'min'] }).moved(Pos(0, 2, 0));
+    const part = base.fuse(wall).fuse(step);
+    const beforeVol = part.volume;
+
+    const concaveEdge = part.edges().find((e) => {
+      const c = e.center();
+      return e.convexity === 'concave' && Math.abs(c.y - 2) < 1e-3 && Math.abs(c.z - 6) < 1e-3;
+    });
+    expect(concaveEdge).toBeDefined();
+
+    const filleted = part.fillet([concaveEdge!], 1.5, { propagate: false });
+    expect(filleted.isValid({ strict: true })).toBe(true);
+    expect(filleted.volume).toBeGreaterThan(beforeVol);
+  });
+
+  it('builds straight plane+cylinder convex and concave fillets', () => {
+    const { Box, Cylinder, Pos } = smlib;
+    const plate = Box(20, 20, 8, { align: ['center', 'center', 'min'] });
+    const boss = Cylinder(5, 8, { align: ['center', 'center', 'min'] }).moved(Pos(0, 10, 0));
+    const part = plate.fuse(boss);
+    const beforeVol = part.volume;
+
+    // Two vertical straight concave edges where the cylinder side meets the y=10 plane
+    const seamEdges = part.edges().filter((e) => {
+      const c = e.center();
+      return e.geomType === 'line' && e.convexity === 'concave' && Math.abs(c.z - 4) < 0.1 && Math.abs(c.y - 10) < 0.1;
+    });
+    expect(seamEdges.length).toBe(2);
+
+    const concaveFilleted = part.fillet(seamEdges, 1.0, { propagate: false });
+    expect(concaveFilleted.isValid({ strict: true })).toBe(true);
+    expect(concaveFilleted.volume).toBeGreaterThan(beforeVol);
+
+    // Also test convex plane+cylinder straight edge (half-cylinder slot cut from box side)
+    const block = Box(20, 20, 8, { align: ['center', 'center', 'min'] });
+    const cutter = Cylinder(5, 10, { align: ['center', 'center', 'min'] }).moved(Pos(0, 10, -1));
+    const notched = block.cut(cutter);
+    const notchBefore = notched.volume;
+    const notchEdges = notched.edges().filter((e) => {
+      const c = e.center();
+      return (
+        e.geomType === 'line' &&
+        e.convexity === 'convex' &&
+        Math.abs(c.z - 4) < 0.1 &&
+        Math.abs(c.y - 10) < 0.1 &&
+        Math.abs(Math.abs(c.x) - 5) < 0.1
+      );
+    });
+    expect(notchEdges.length).toBe(2);
+
+    const convexFilleted = notched.fillet(notchEdges, 1.0, { propagate: false });
+    expect(convexFilleted.isValid({ strict: true })).toBe(true);
+    expect(convexFilleted.volume).toBeLessThan(notchBefore);
+  });
+
+  it('builds a pairwise face-consuming full-round fillet across a narrow planar rib', () => {
+    const { Box, Pos } = smlib;
+    const base = Box(12, 6, 4, { align: ['center', 'center', 'min'] });
+    const rib = Box(2, 6, 3, { align: ['center', 'center', 'min'] }).moved(Pos(0, 0, 4));
+    const part = base.fuse(rib);
+    const beforeVol = part.volume;
+
+    // Two parallel edges on the top face (z = 7) at x = -1 and x = +1, w = 2mm, R = 1mm
+    const topEdges = part.edges().filter((e) => {
+      const c = e.center();
+      return e.geomType === 'line' && Math.abs(c.z - 7) < 1e-3 && Math.abs(Math.abs(c.x) - 1) < 1e-3;
+    });
+    expect(topEdges.length).toBe(2);
+
+    const rounded = part.fillet(topEdges, 1.0, { propagate: false });
+    expect(rounded.isValid({ strict: true })).toBe(true);
+    expect(rounded.volume).toBeLessThan(beforeVol);
+    // Exact full-round cylinder has radius 1 centered at z = 6, consuming the top plane z = 7
+    const zMax = rounded.bbox().max.z;
+    expect(zMax).toBeCloseTo(7, 3);
+    const flatTops = [...rounded.faces()].filter((f) => f.isPlanar && Math.abs(f.center().z - 7) < 0.05 && f.area > 0.01);
+    expect(flatTops.length).toBe(0);
+  });
+
+  it('builds a pairwise face-consuming rolling-ball fillet between a planar wall and curved cylinder prong', () => {
+    const { Box, Cylinder, Plane, Pos } = smlib;
+    const body = Box(5.8, 1.1, 10, { align: ['center', 'center', 'min'] }).moved(Pos(0, 0, 4.538707));
+    const arch = Cylinder(3.0, 4.0, { align: ['center', 'center', 'min'] })
+      .rotate(new smlib.Axis([0, 0, 0], [1, 0, 0]), -90)
+      .moved(Pos(0, -2, 3.0));
+    const part = body.cut(arch);
+    const beforeVol = part.volume;
+
+    // Both prong bottom planes at z = 4.538707 bounded by |x| = 2.57534 (cyl) and |x| = 2.9 (wall)
+    const prongEdges = part.edges().filter((e) => {
+      const c = e.center();
+      return (
+        e.geomType === 'line' &&
+        e.length > 0.8 &&
+        Math.abs(c.z - 4.538707) < 1e-3 &&
+        Math.abs(c.x) > 2.4 &&
+        Math.abs(c.x) < 3.0
+      );
+    });
+    expect(prongEdges.length).toBe(4);
+
+    const filleted = part.fillet(prongEdges, 0.338, { propagate: false });
+    expect(filleted.isValid({ strict: true })).toBe(true);
+    expect(filleted.volume).toBeLessThan(beforeVol);
+    // Exact rolling-ball zMin = 3 + sqrt(3.338^2 - 2.562^2) - 0.338 = 4.801720
+    expect(filleted.bbox().min.z).toBeCloseTo(4.80172, 3);
+    void Plane;
+  });
+
+  it('rolls a convex outer-edge fillet past the bottom edge on a wide block (40x20x10)', async () => {
+    const { Box } = smlib;
+    const block = Box(40, 20, 10, { align: ['min', 'center', 'min'] });
+    const topLeftEdge = block.edges().find((e) => {
+      const c = e.center();
+      return e.geomType === 'line' && Math.abs(c.x) < 1e-3 && Math.abs(c.z - 10) < 1e-3;
+    });
+    expect(topLeftEdge).toBeDefined();
+
+    let prevVol = block.volume;
+    for (const r of [15, 30, 60]) {
+      const filleted = block.fillet([topLeftEdge!], r, { propagate: false });
+      expect(filleted.isValid({ strict: true })).toBe(true);
+      expect(filleted.check()).toHaveLength(0);
+      expect(filleted.volume).toBeLessThan(prevVol);
+      prevVol = filleted.volume;
+    }
+
+    // Verify findMaxFilletRadius probes all the way to full devour limit (~78.2mm for 40x20x10)
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const namedBlock = block.named('b/top', {
+      faces: block.faces().filter((f) => Math.abs(f.center().z - 10) < 1e-3),
+    }).named('b/left', {
+      faces: block.faces().filter((f) => Math.abs(f.center().x) < 1e-3),
+    });
+    const table = adapter.index(namedBlock as never);
+    const edge = [...table.edges.values()].find(
+      (item) => item.name.includes('b/top') && item.name.includes('b/left'),
+    );
+    expect(edge).toBeDefined();
+    const maxFound = adapter.findMaxFilletRadius(namedBlock as never, [edge!.name]);
+    expect(maxFound.maxRadiusMm).toBeGreaterThan(75);
+  });
+
+  it('devours a cube past opposite corners and only rejects when the entire solid vanishes', () => {
+    const { Box } = smlib;
+    const cube = Box(10, 10, 10, { align: ['min', 'min', 'min'] });
+    const edge = cube.edges().find((e) => {
+      const c = e.center();
+      return e.geomType === 'line' && Math.abs(c.x) < 1e-3 && Math.abs(c.z - 10) < 1e-3;
+    });
+    expect(edge).toBeDefined();
+    for (const r of [12, 25]) {
+      const filleted = cube.fillet([edge!], r, { propagate: false });
+      expect(filleted.isValid({ strict: true })).toBe(true);
+      expect(filleted.check()).toHaveLength(0);
+    }
+    expect(() => cube.fillet([edge!], 36, { propagate: false })).toThrow();
+  });
+
+  it('fillets and chamfers a cube with a hole cleanly across the hole rim and past opposite corners', async () => {
+    const { Box, Cylinder, Pos } = smlib;
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    const makeBlockWithHole = (h: number, holeR: number) => {
+      const box = Box(100, 100, h, { align: ['center', 'center', 'min'] });
+      const cyl = Cylinder(holeR, h + 20, { align: ['center', 'center', 'min'] }).moved(Pos(0, 0, -10));
+      const p0 = box.cut(cyl);
+      const topF = p0.faces().filter((f) => f.isPlanar && Math.abs(f.center().z - h) < 1e-3);
+      const rightF = p0.faces().filter((f) => f.isPlanar && Math.abs(f.center().x - 50) < 1e-3);
+      const named = p0.named('b/top', { faces: topF }).named('b/right', { faces: rightF });
+      const tbl = adapter.index(named as never);
+      const edge = [...tbl.edges.values()].find((item) => item.name.includes('b/top') && item.name.includes('b/right'));
+      expect(edge).toBeDefined();
+      return { named, edgeName: edge!.name };
+    };
+
+    // 1. Hole-rim grazing + devour rollover on 100x100x100 cube with r=25 hole
+    {
+      const { named, edgeName } = makeBlockWithHole(100, 25);
+      for (const r of [25.0, 25.02, 25.05, 25.07, 25.08, 25.1, 35, 80, 110, 150, 200, 280, 330]) {
+        const res = adapter.filletNamedEdges(named as never, r, [edgeName], 'fil');
+        expect(res.part.isValid({ strict: true })).toBe(true);
+        expect(res.part.check()).toHaveLength(0);
+      }
+      const maxR = adapter.findMaxFilletRadius(named as never, [edgeName]);
+      expect(maxR.maxRadiusMm).toBeGreaterThan(335);
+    }
+
+    // 2. Wide r=42 hole: fillets cleanly past hole and opposite corners
+    {
+      const { named, edgeName } = makeBlockWithHole(100, 42);
+      for (const r of [35, 50, 80, 150]) {
+        const res = adapter.filletNamedEdges(named as never, r, [edgeName], 'fil');
+        expect(res.part.isValid({ strict: true })).toBe(true);
+        expect(res.part.check()).toHaveLength(0);
+      }
+      const maxR = adapter.findMaxFilletRadius(named as never, [edgeName]);
+      expect(maxR.maxRadiusMm).toBeGreaterThan(300);
+    }
+
+    // 3. Wide 100x100x60 block with r=25 hole: rolls past h=60 (not stuck at R===h)
+    {
+      const { named, edgeName } = makeBlockWithHole(60, 25);
+      const maxR = adapter.findMaxFilletRadius(named as never, [edgeName]);
+      expect(maxR.maxRadiusMm).toBeGreaterThan(200);
+    }
+
+    // 3. 100x100x100 cube with r=25 through-hole: chamfer at 47.84, 60, 85, and twoDistance (40, 60)
+    {
+      const { named, edgeName } = makeBlockWithHole(100, 25);
+      for (const d of [47.84, 60, 85]) {
+        const res = adapter.chamferNamedEdges(named as never, { distance1: d, mode: 'equal', edgeNames: [edgeName] });
+        expect(res.part.isValid({ strict: true })).toBe(true);
+        expect(res.part.check()).toHaveLength(0);
+        // Through-hole cylindrical face remains open through the chamfer
+        const holeFaces = [...res.part.faces()].filter((f) => f.geomType === 'cylinder');
+        expect(holeFaces.length).toBeGreaterThanOrEqual(1);
+      }
+      const twoDist = adapter.chamferNamedEdges(named as never, {
+        distance1: 40,
+        distance2: 60,
+        mode: 'twoDistance',
+        edgeNames: [edgeName],
+      });
+      expect(twoDist.part.isValid({ strict: true })).toBe(true);
+      expect(twoDist.part.check()).toHaveLength(0);
+    }
+
+    // 4. Blind hole on 100x100x100 cube chamfered past hole at d=47.84
+    {
+      const box = Box(100, 100, 100, { align: ['center', 'center', 'min'] });
+      const blind = Cylinder(25, 40, { align: ['center', 'center', 'min'] }).moved(Pos(0, 0, 60));
+      const p0 = box.cut(blind);
+      const named = p0
+        .named('b/top', { faces: p0.faces().filter((f) => f.isPlanar && Math.abs(f.center().z - 100) < 1e-3) })
+        .named('b/right', { faces: p0.faces().filter((f) => f.isPlanar && Math.abs(f.center().x - 50) < 1e-3) });
+      const tbl = adapter.index(named as never);
+      const edge = [...tbl.edges.values()].find((item) => item.name.includes('b/top') && item.name.includes('b/right'))!;
+      const res = adapter.chamferNamedEdges(named as never, { distance1: 47.84, mode: 'equal', edgeNames: [edge.name] });
+      expect(res.part.isValid({ strict: true })).toBe(true);
+      expect(res.part.check()).toHaveLength(0);
+    }
+  });
+
+  it('chamfers past the short side on a wide block (40x20x10), devours a 10x10x10 cube, and sweeps flaring hexagons cleanly', () => {
+    const { Box, Line, Wire } = smlib;
+    const wide = Box(40, 20, 10, { align: ['min', 'center', 'min'] });
+    const topLeftEdge = wide.edges().find((e) => {
+      const c = e.center();
+      return e.geomType === 'line' && Math.abs(c.x) < 1e-3 && Math.abs(c.z - 10) < 1e-3;
+    })!;
+    for (const d of [15, 30]) {
+      const ch = wide.chamfer([topLeftEdge], d, { propagate: false });
+      expect(ch.isValid({ strict: true })).toBe(true);
+      expect(ch.check()).toHaveLength(0);
+    }
+
+    const cube = Box(10, 10, 10, { align: ['min', 'min', 'min'] });
+    const cubeEdge = cube.edges().find((e) => {
+      const c = e.center();
+      return e.geomType === 'line' && Math.abs(c.x) < 1e-3 && Math.abs(c.z - 10) < 1e-3;
+    })!;
+    const ch12 = cube.chamfer([cubeEdge], 12, { propagate: false });
+    expect(ch12.isValid({ strict: true })).toBe(true);
+    expect(() => cube.chamfer([cubeEdge], 21, { propagate: false })).toThrow();
+
+    // Hexagon flaring top: both fillet and equal/two-distance chamfer sweep cleanly across the whole top
+    const hexPts: [number, number, number][] = Array.from({ length: 6 }, (_, i) => {
+      const a = (i / 6) * Math.PI * 2;
+      return [Math.cos(a) * 50, Math.sin(a) * 50, 0];
+    });
+    const hex = new Wire(hexPts.map((p, i) => Line(p, hexPts[(i + 1) % 6]))).toSketch().extrude(60);
+    const hexEdge = [...hex.edges()].find(
+      (e) => e.geomType === 'line' && Math.abs(e.start.z - 60) < 1e-3 && Math.abs(e.end.z - 60) < 1e-3,
+    )!;
+    const hexTop = [...hexEdge.faces()].find((f) => Math.abs(f.normalAt().z - 1) < 1e-3)!;
+    const hexFil = hex.fillet([hexEdge], 50);
+    expect(hexFil.isValid({ strict: true })).toBe(true);
+    expect([...hexFil.faces()]).toHaveLength(9);
+    const hexChEq = hex.chamfer([hexEdge], 50, { propagate: false });
+    expect(hexChEq.isValid({ strict: true })).toBe(true);
+    expect([...hexChEq.faces()]).toHaveLength(9);
+    const hexCh2 = hex.chamfer([hexEdge], 30, { length2: 70, reference: [hexTop], propagate: false });
+    expect(hexCh2.isValid({ strict: true })).toBe(true);
+    expect([...hexCh2.faces()]).toHaveLength(8);
+  });
+});

@@ -82,21 +82,30 @@ export interface SelectableField {
 }
 
 /**
- * Skip programmatic auto-focus on coarse-pointer tablets/phones so opening a
- * tool or dragging a 3D arrow does not slide up the on-screen virtual keyboard.
- * Fine-pointer PCs and MacBooks retain instant focus + select.
+ * Skip programmatic auto-focus only on devices with no hover (phones and tablets
+ * without a mouse/trackpad), so the on-screen keyboard does not slide up. A
+ * touchscreen laptop with a trackpad still reports hover and keeps instant focus.
  */
 export function shouldAutoFocusInput(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
     return true;
   }
-  return !window.matchMedia('(pointer: coarse)').matches;
+  return !window.matchMedia('(hover: none)').matches;
 }
 
 export function autoFocusSelect(field: SelectableField | null | undefined): void {
   if (!field || !shouldAutoFocusInput()) return;
   field.focus();
   field.select();
+  // A controlled number field re-renders with the drag value after this call, which
+  // can collapse the selection to the caret. Re-assert it after that render so a
+  // drag-release followed by typing replaces the value instead of appending to it.
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
+      field.focus();
+      field.select();
+    });
+  }
 }
 
 const pendingMouseSelect = new WeakSet<HTMLInputElement>();

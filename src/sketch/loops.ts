@@ -5,7 +5,7 @@
  */
 import type { DocumentModel, FeatureNode } from '../core/document/types';
 import { lengthMm, parameterContext } from '../core/expressions/parameters';
-import { arcPolygonPoints } from './arc';
+import { arcPolygonPoints, fitArc } from './arc';
 import { circlePolygonPoints } from './circle';
 import { ellipsePolygonPoints } from './ellipse';
 import { lineUv, readSketch } from './model';
@@ -96,6 +96,18 @@ interface Seg {
   b: [number, number];
   /** Face-border identity. One id for the host face, not one id per outline point. */
   boundaryId?: string;
+  /** True when vertex `a` is an interior tessellation sample of a curve (not a true corner/endpoint). */
+  aInterior?: boolean;
+  /** True when vertex `b` is an interior tessellation sample of a curve (not a true corner/endpoint). */
+  bInterior?: boolean;
+}
+
+interface DeferredArc {
+  sketchId: string;
+  lineId: string;
+  start: [number, number];
+  end: [number, number];
+  mid: [number, number];
 }
 
 interface CircleCandidate {
@@ -164,7 +176,14 @@ export function documentLoops(doc: DocumentModel, includeHidden = false): Sketch
   const ctx = parameterContext(doc);
   const groups = new Map<
     string,
-    { plane: PlaneId; placement: SketchPlacement | null; segs: Seg[]; circles: CircleCandidate[] }
+    {
+      plane: PlaneId;
+      placement: SketchPlacement | null;
+      segs: Seg[];
+      circles: CircleCandidate[];
+      arcs: DeferredArc[];
+      endpoints: [number, number][];
+    }
   >();
   for (let i = 0; i < limit; i++) {
     const feature = doc.features[i];
@@ -178,6 +197,8 @@ export function documentLoops(doc: DocumentModel, includeHidden = false): Sketch
       placement: sketch.placement,
       segs: [],
       circles: [],
+      arcs: [],
+      endpoints: [],
     };
     const sameFrame = samePlacement(sketch.placement, group.placement);
     const into = (uv: [number, number]) => rebaseUv(uv, sketch.plane, sketch.placement, group.placement);
@@ -185,12 +206,15 @@ export function documentLoops(doc: DocumentModel, includeHidden = false): Sketch
       if (line.construction || sketch.entities[line.id]?.construction) continue;
       try {
         const uv = lineUv(line, ctx);
+        const a = into(uv.start);
+        const b = into(uv.end);
         group.segs.push({
           sketchId: sketch.id,
           lineId: line.id,
-          a: into(uv.start),
-          b: into(uv.end),
+          a,
+          b,
         });
+        group.endpoints.push(a, b);
       } catch {
         // A bad expression does not close a region.
       }
@@ -209,6 +233,7 @@ export function documentLoops(doc: DocumentModel, includeHidden = false): Sketch
           b,
           boundaryId,
         });
+        group.endpoints.push(a);
       }
     });
     for (const circle of sketch.circles) {
@@ -256,31 +281,34 @@ export function documentLoops(doc: DocumentModel, includeHidden = false): Sketch
             lineId: ellipse.id,
             a,
             b,
+            aInterior: true,
+            bInterior: true,
           });
         }
       } catch {}
     }
     for (const arc of sketch.arcs) {
       if (arc.construction || sketch.entities[arc.id]?.construction) continue;
-      try {
-        const poly = arcPolygonPoints(arc.start, arc.end, arc.mid, 48);
-        for (let point = 0; point < poly.length - 1; point += 1) {
-          const a = into(poly[point]);
-          const b = into(poly[point + 1]);
-          group.segs.push({
-            sketchId: sketch.id,
-            lineId: arc.id,
-            a,
-            b,
-          });
-        }
-      } catch {}
+      const start = into(arc.start);
+      const end = into(arc.end);
+      const mid = into(arc.mid);
+      group.arcs.push({
+        sketchId: sketch.id,
+        lineId: arc.id,
+        start,
+        end,
+        mid,
+      });
+      group.endpoints.push(start, end);
     }
     for (const spline of sketch.splines) {
       if (spline.construction || sketch.entities[spline.id]?.construction) continue;
       if (spline.points.length < (spline.closed ? 3 : 2)) continue;
       try {
         const poly = sampleSplinePoints(spline.points, Boolean(spline.closed), 16, spline.handles);
+        if (!spline.closed && poly.length >= 2) {
+          group.endpoints.push(into(poly[0]), into(poly[poly.length - 1]));
+        }
         for (let point = 0; point < poly.length - 1; point += 1) {
           const a = into(poly[point]);
           const b = into(poly[point + 1]);
@@ -289,6 +317,8 @@ export function documentLoops(doc: DocumentModel, includeHidden = false): Sketch
             lineId: spline.id,
             a,
             b,
+            aInterior: Boolean(spline.closed) || point > 0,
+            bInterior: Boolean(spline.closed) || point + 1 < poly.length - 1,
           });
         }
       } catch {}
@@ -297,7 +327,11 @@ export function documentLoops(doc: DocumentModel, includeHidden = false): Sketch
   }
   const loops: SketchLoop[] = [];
   for (const group of groups.values()) {
-    loops.push(...closedLoopsFromGroup(group.plane, group.segs, group.circles, group.placement));
+    const straightSegs = group.segs.slice();
+    for (const arc of group.arcs) {
+      emitSplitArcSegments(arc, group.endpoints, group.segs);
+    }
+    loops.push(...closedLoopsFromGroup(group.plane, group.segs, group.circles, group.placement, group.endpoints, straightSegs));
   }
   for (let i = 0; i < limit; i++) {
     const feature = doc.features[i];
@@ -385,6 +419,8 @@ function closedLoopsFromGroup(
   segs: Seg[],
   circles: CircleCandidate[],
   placement: SketchPlacement | null,
+  endpoints: readonly [number, number][] = [],
+  straightSegs: readonly Seg[] = segs,
 ): SketchLoop[] {
   if (circles.length === 0) {
     return closedLoops(plane, segs, placement);
@@ -470,14 +506,7 @@ function closedLoopsFromGroup(
   for (let i = 0; i < n; i++) {
     const c = circles[i];
     if (!disjoint[i]) {
-      for (let point = 0; point < c.uv.length; point += 1) {
-        combinedSegs.push({
-          sketchId: c.sketchId,
-          lineId: c.lineId,
-          a: c.uv[point],
-          b: c.uv[(point + 1) % c.uv.length],
-        });
-      }
+      emitSplitCircleSegments(c, endpoints, straightSegs, combinedSegs);
     } else {
       let key = `${c.sketchId}|${c.lineId}`;
       if (usedKeys.has(key)) {
@@ -513,18 +542,211 @@ export function closedLoops(
   return nestHoles(closedLoopsRaw(plane, segments, placement, new Set<string>()));
 }
 
+function emitSplitCircleSegments(
+  circle: CircleCandidate,
+  endpoints: readonly [number, number][],
+  straightSegs: readonly Seg[],
+  outSegs: Seg[],
+): void {
+  const twoPi = Math.PI * 2;
+  const rawSplits: { ang: number; pt: [number, number] }[] = [];
+  const addSplit = (pt: [number, number]) => {
+    const ang = ((Math.atan2(pt[1] - circle.center[1], pt[0] - circle.center[0]) % twoPi) + twoPi) % twoPi;
+    rawSplits.push({ ang, pt });
+  };
+  for (const pt of endpoints) {
+    if (Math.abs(Math.hypot(pt[0] - circle.center[0], pt[1] - circle.center[1]) - circle.radius) <= 0.01) {
+      addSplit(pt);
+    }
+  }
+  const [cx, cy] = circle.center;
+  const r = circle.radius;
+  for (const seg of straightSegs) {
+    if (seg.aInterior || seg.bInterior) continue;
+    const dx = seg.b[0] - seg.a[0];
+    const dy = seg.b[1] - seg.a[1];
+    const lenSq = dx * dx + dy * dy;
+    if (!(lenSq > 1e-8)) continue;
+    const fx = seg.a[0] - cx;
+    const fy = seg.a[1] - cy;
+    const tClose = Math.max(0, Math.min(1, -(fx * dx + fy * dy) / lenSq));
+    const closeX = seg.a[0] + tClose * dx;
+    const closeY = seg.a[1] + tClose * dy;
+    const closeDist = Math.hypot(closeX - cx, closeY - cy);
+    if (Math.abs(closeDist - r) <= 0.01) {
+      addSplit([closeX, closeY]);
+      continue;
+    }
+    if (closeDist < r) {
+      const bCoef = 2 * (fx * dx + fy * dy);
+      const cCoef = fx * fx + fy * fy - r * r;
+      const disc = bCoef * bCoef - 4 * lenSq * cCoef;
+      if (disc >= 0) {
+        const s = Math.sqrt(disc);
+        for (const tRaw of [(-bCoef - s) / (2 * lenSq), (-bCoef + s) / (2 * lenSq)]) {
+          if (tRaw >= -1e-4 && tRaw <= 1 + 1e-4) {
+            const t = Math.max(0, Math.min(1, tRaw));
+            addSplit([seg.a[0] + t * dx, seg.a[1] + t * dy]);
+          }
+        }
+      }
+    }
+  }
+  rawSplits.sort((a, b) => a.ang - b.ang);
+  const splits: { ang: number; pt: [number, number] }[] = [];
+  for (const s of rawSplits) {
+    if (splits.length === 0 || s.ang - splits[splits.length - 1].ang > 1e-4) {
+      splits.push(s);
+    }
+  }
+  if (splits.length > 1 && twoPi - splits[splits.length - 1].ang + splits[0].ang <= 1e-4) {
+    splits.pop();
+  }
+
+  if (splits.length === 0) {
+    for (let point = 0; point < circle.uv.length; point += 1) {
+      outSegs.push({
+        sketchId: circle.sketchId,
+        lineId: circle.lineId,
+        a: circle.uv[point],
+        b: circle.uv[(point + 1) % circle.uv.length],
+        aInterior: true,
+        bInterior: true,
+      });
+    }
+    return;
+  }
+
+  for (let k = 0; k < splits.length; k += 1) {
+    const cur = splits[k];
+    const next = splits[(k + 1) % splits.length];
+    const dAng = splits.length === 1 ? twoPi : (next.ang - cur.ang + twoPi) % twoPi;
+    if (dAng <= 1e-4) continue;
+    const steps = Math.max(4, Math.ceil((dAng / twoPi) * 64));
+    let prev = cur.pt;
+    for (let j = 1; j <= steps; j += 1) {
+      const pt: [number, number] =
+        j === steps
+          ? next.pt
+          : [
+              circle.center[0] + Math.cos(cur.ang + (dAng * j) / steps) * circle.radius,
+              circle.center[1] + Math.sin(cur.ang + (dAng * j) / steps) * circle.radius,
+            ];
+      outSegs.push({
+        sketchId: circle.sketchId,
+        lineId: circle.lineId,
+        a: prev,
+        b: pt,
+        aInterior: j - 1 > 0,
+        bInterior: j < steps,
+      });
+      prev = pt;
+    }
+  }
+}
+
+function emitSplitArcSegments(
+  arc: DeferredArc,
+  endpoints: readonly [number, number][],
+  outSegs: Seg[],
+): void {
+  const pushPoly = (poly: [number, number][]) => {
+    for (let point = 0; point < poly.length - 1; point += 1) {
+      outSegs.push({
+        sketchId: arc.sketchId,
+        lineId: arc.lineId,
+        a: poly[point],
+        b: poly[point + 1],
+        aInterior: point > 0,
+        bInterior: point + 1 < poly.length - 1,
+      });
+    }
+  };
+
+  try {
+    const fitted = fitArc(arc.start, arc.end, arc.mid);
+    if (!fitted) {
+      pushPoly(arcPolygonPoints(arc.start, arc.end, arc.mid, 48));
+      return;
+    }
+    const { center, radius, startAng, endAng } = fitted;
+    const sweep = endAng - startAng;
+    const splits: { ang: number; pt: [number, number] }[] = [];
+    for (const pt of endpoints) {
+      if (
+        Math.hypot(pt[0] - arc.start[0], pt[1] - arc.start[1]) <= 1e-3 ||
+        Math.hypot(pt[0] - arc.end[0], pt[1] - arc.end[1]) <= 1e-3
+      ) {
+        continue;
+      }
+      if (Math.abs(Math.hypot(pt[0] - center[0], pt[1] - center[1]) - radius) > 0.01) continue;
+      let ang = Math.atan2(pt[1] - center[1], pt[0] - center[0]);
+      if (sweep > 0) {
+        while (ang < startAng - 1e-6) ang += Math.PI * 2;
+        while (ang > startAng + Math.PI * 2) ang -= Math.PI * 2;
+        if (ang <= startAng + 1e-3 || ang >= endAng - 1e-3) continue;
+      } else {
+        while (ang > startAng + 1e-6) ang -= Math.PI * 2;
+        while (ang < startAng - Math.PI * 2) ang += Math.PI * 2;
+        if (ang >= startAng - 1e-3 || ang <= endAng + 1e-3) continue;
+      }
+      splits.push({ ang, pt });
+    }
+
+    if (splits.length === 0) {
+      pushPoly(arcPolygonPoints(arc.start, arc.end, arc.mid, 48));
+      return;
+    }
+
+    splits.sort((a, b) => (sweep > 0 ? a.ang - b.ang : b.ang - a.ang));
+    const unique: { ang: number; pt: [number, number] }[] = [];
+    for (const s of splits) {
+      if (unique.length === 0 || Math.abs(s.ang - unique[unique.length - 1].ang) > 1e-3) {
+        unique.push(s);
+      }
+    }
+
+    const waypoints: { ang: number; pt: [number, number] }[] = [
+      { ang: startAng, pt: arc.start },
+      ...unique,
+      { ang: endAng, pt: arc.end },
+    ];
+    for (let k = 0; k < waypoints.length - 1; k += 1) {
+      const w0 = waypoints[k];
+      const w1 = waypoints[k + 1];
+      const midAng = (w0.ang + w1.ang) * 0.5;
+      const pMid: [number, number] = [
+        center[0] + Math.cos(midAng) * radius,
+        center[1] + Math.sin(midAng) * radius,
+      ];
+      const poly = arcPolygonPoints(w0.pt, w1.pt, pMid, 48);
+      if (poly.length >= 2) {
+        poly[0] = w0.pt;
+        poly[poly.length - 1] = w1.pt;
+      }
+      pushPoly(poly);
+    }
+  } catch {}
+}
+
 function closedLoopsRaw(
   plane: PlaneId,
   segments: Seg[],
   placement: SketchPlacement | null,
   usedKeys: Set<string>,
 ): SketchLoop[] {
-  const pieces = splitSegments(segments.filter((seg) => Math.hypot(seg.b[0] - seg.a[0], seg.b[1] - seg.a[1]) > WELD));
+  const pieces = splitSegments(
+    segments.filter((seg) => {
+      const minLen = seg.aInterior || seg.bInterior ? 1e-4 : WELD;
+      return Math.hypot(seg.b[0] - seg.a[0], seg.b[1] - seg.a[1]) > minLen;
+    }),
+  );
   if (pieces.length < 3) return [];
 
   const verts: [number, number][] = [];
+  const vertInterior: boolean[] = [];
   const buckets = new Map<string, number[]>();
-  const weld = (p: [number, number]) => {
+  const weld = (p: [number, number], isInterior: boolean) => {
     const gx = Math.floor(p[0] / WELD);
     const gy = Math.floor(p[1] / WELD);
     let best = -1;
@@ -533,15 +755,20 @@ function closedLoopsRaw(
         const list = buckets.get(`${gx + dx}:${gy + dy}`);
         if (!list) continue;
         for (const i of list) {
-          if ((best < 0 || i < best) && Math.hypot(verts[i][0] - p[0], verts[i][1] - p[1]) <= WELD) {
+          const tol = isInterior || vertInterior[i] ? 1e-4 : WELD;
+          if ((best < 0 || i < best) && Math.hypot(verts[i][0] - p[0], verts[i][1] - p[1]) <= tol) {
             best = i;
           }
         }
       }
     }
-    if (best >= 0) return best;
+    if (best >= 0) {
+      if (!isInterior) vertInterior[best] = false;
+      return best;
+    }
     const idx = verts.length;
     verts.push(p);
+    vertInterior.push(isInterior);
     const key = `${gx}:${gy}`;
     const list = buckets.get(key);
     if (list) list.push(idx);
@@ -559,8 +786,8 @@ function closedLoopsRaw(
   const edges: { from: number; to: number; lineIds: string[]; sketchIds: string[]; boundaryId?: string }[] = [];
   const edgeMap = new Map<string, number>();
   for (const seg of pieces) {
-    const from = weld(seg.a);
-    const to = weld(seg.b);
+    const from = weld(seg.a, Boolean(seg.aInterior));
+    const to = weld(seg.b, Boolean(seg.bInterior));
     if (from === to) continue;
     const edgeKey = from < to ? `${from}:${to}` : `${to}:${from}`;
     const foundIdx = edgeMap.get(edgeKey);
@@ -783,7 +1010,8 @@ function splitSegments(segments: Seg[]): Seg[] {
 
   const points: [number, number][] = [];
   for (const seg of segments) {
-    points.push(seg.a, seg.b);
+    if (!seg.aInterior) points.push(seg.a);
+    if (!seg.bInterior) points.push(seg.b);
   }
   for (const p of extra) points.push(p);
   points.sort((a, b) => a[0] - b[0]);
@@ -819,6 +1047,9 @@ function splitSegments(segments: Seg[]): Seg[] {
         lineId: seg.lineId,
         a: lerp(seg.a, seg.b, ts[k]),
         b: lerp(seg.a, seg.b, ts[k + 1]),
+        ...(seg.boundaryId ? { boundaryId: seg.boundaryId } : {}),
+        aInterior: k === 0 ? seg.aInterior : false,
+        bInterior: k === ts.length - 2 ? seg.bInterior : false,
       });
     }
   }
@@ -838,7 +1069,11 @@ function segmentCross(
   const q: [number, number] = [c[0] - a[0], c[1] - a[1]];
   const t = (q[0] * s[1] - q[1] * s[0]) / denom;
   const u = (q[0] * r[1] - q[1] * r[0]) / denom;
-  if (t <= 0.002 || t >= 0.998 || u <= 0.002 || u >= 0.998) return null;
+  const lenR = Math.hypot(r[0], r[1]);
+  const lenS = Math.hypot(s[0], s[1]);
+  const minT = lenR > 1e-6 ? Math.min(0.002, 1e-3 / lenR) : 0.002;
+  const minU = lenS > 1e-6 ? Math.min(0.002, 1e-3 / lenS) : 0.002;
+  if (t <= minT || t >= 1 - minT || u <= minU || u >= 1 - minU) return null;
   return [a[0] + t * r[0], a[1] + t * r[1]];
 }
 
@@ -848,7 +1083,9 @@ function pointOnSegment(p: [number, number], a: [number, number], b: [number, nu
   const len2 = abx * abx + aby * aby;
   if (len2 < 1e-12) return null;
   const t = ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / len2;
-  if (t <= 0.002 || t >= 0.998) return null;
+  const segLen = Math.sqrt(len2);
+  const minT = Math.min(0.002, 1e-3 / segLen);
+  if (t <= minT || t >= 1 - minT) return null;
   if (distanceToSegment(p, a, b) > WELD) return null;
   return t;
 }

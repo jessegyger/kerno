@@ -551,6 +551,10 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
           usePerfLogStore
             .getState()
             .record('kernel', describePreviewRegen(data.features ?? []), data.solveTimeMs, next.error ? 'failed' : undefined);
+          if (next.error && previewWorkerBusy && get().previewSolids?.length) {
+            set({ previewBusy: true });
+            return;
+          }
           const keptSolids =
             next.error && (!next.solids || next.solids.length === 0) && get().previewSolids?.length
               ? get().previewSolids

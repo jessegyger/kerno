@@ -77,6 +77,7 @@ function claimPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
     screenY: screen.screenY,
     wpp: screen.wpp,
   };
+  store.beginDrag();
   return true;
 }
 
@@ -135,5 +136,6 @@ export const chamferGesture: ToolGesture = {
   fallbackPointerDown,
   pointerUp() {
     drag = null;
+    useChamferStore.getState().endDrag();
   },
 };

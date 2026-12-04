@@ -8,10 +8,121 @@ import { useKernelStore } from '../kernel/client';
 import { runAcceptedCommand } from '../kernel/commitGate';
 import { FeatureNode } from '../core/document/types';
 import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
+import { chamferMeshSafeDistance } from '../viewport/filletMesh';
 import './chamfer';
 import { type ChamferEdgeRef, type ChamferMode } from './chamfer';
 import { chamferChainRefs, edgeWireMidpoint, projectPointToEdgeWire } from './chamferGizmo';
+import { chamferPreviewDocument } from './chamferPreview';
 import * as THREE from 'three';
+
+const DRAG_PAUSE_SETTLE_MS = 180;
+const TYPE_SETTLE_MS = 120;
+
+let selectionVersion = 0;
+let settlePreviewTimer: ReturnType<typeof setTimeout> | null = null;
+let requestedChamferPreview: { ver: number; key: string } | null = null;
+
+function parseDistanceMm(raw: string): number {
+  try {
+    const val = userLengthMm(raw || '0', parameterContext(useDocumentStore.getState().document));
+    return Number.isFinite(val) && val > 0 ? val : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function chamferPreviewKey(mode: ChamferMode, d1Mm: number, d2Mm: number, swapped: boolean[]): string {
+  const sw = mode === 'twoDistance' ? swapped.map((s) => (s ? '1' : '0')).join('') : '';
+  return `${mode}:${d1Mm.toFixed(4)}:${d2Mm.toFixed(4)}:${sw}`;
+}
+
+function clearSettleTimer(): void {
+  if (settlePreviewTimer !== null) {
+    clearTimeout(settlePreviewTimer);
+    settlePreviewTimer = null;
+  }
+}
+
+function resetPreviewTracking(clearKernelPreview = true): void {
+  selectionVersion += 1;
+  clearSettleTimer();
+  requestedChamferPreview = null;
+  if (clearKernelPreview && !useKernelStore.getState().previewCommitHeld) {
+    useKernelStore.getState().clearPreview();
+  }
+}
+
+function scheduleChamferPreview(delayMs: number): void {
+  clearSettleTimer();
+  if (typeof Worker === 'undefined') return;
+  const ver = selectionVersion;
+  const fire = () => {
+    settlePreviewTimer = null;
+    if (ver !== selectionVersion) return;
+    const latest = useChamferStore.getState();
+    if (!latest.active || latest.edges.length === 0) return;
+    const d1Mm = parseDistanceMm(latest.distance1);
+    const d2Mm = latest.mode === 'twoDistance' ? parseDistanceMm(latest.distance2) : d1Mm;
+    if (!(d1Mm > 0 && d2Mm > 0)) return;
+    const key = chamferPreviewKey(latest.mode, d1Mm, d2Mm, latest.swapped);
+    if (latest.settledKey === key) return;
+
+    requestedChamferPreview = { ver, key };
+    useKernelStore
+      .getState()
+      .regeneratePreview(
+        chamferPreviewDocument(
+          useDocumentStore.getState().document,
+          latest.mode,
+          d1Mm,
+          d2Mm,
+          latest.edges,
+          latest.swapped,
+        ),
+      );
+  };
+
+  if (delayMs <= 0) {
+    fire();
+  } else {
+    settlePreviewTimer = setTimeout(fire, delayMs);
+  }
+}
+
+function refreshChamferPreview(source: 'drag' | 'type' | 'snap'): void {
+  const state = useChamferStore.getState();
+  if (!state.active || state.edges.length === 0) {
+    clearSettleTimer();
+    return;
+  }
+  const d1Mm = parseDistanceMm(state.distance1);
+  const d2Mm = state.mode === 'twoDistance' ? parseDistanceMm(state.distance2) : d1Mm;
+  requestedChamferPreview = null;
+
+  if (!(d1Mm > 0 && d2Mm > 0)) {
+    clearSettleTimer();
+    const kernel = useKernelStore.getState();
+    if ((kernel.previewSolids !== null || kernel.previewError !== null) && !kernel.previewCommitHeld) {
+      kernel.clearPreview();
+    }
+    useChamferStore.setState({ settledKey: null });
+    return;
+  }
+
+  const safeMeshD = chamferMeshSafeDistance(state.edges, useKernelStore.getState().solids);
+  const needsBrepPreview = Math.max(d1Mm, d2Mm) > safeMeshD + 1e-4;
+  const kernel = useKernelStore.getState();
+  if (!needsBrepPreview) {
+    if ((kernel.previewSolids !== null || kernel.previewError !== null) && !kernel.previewCommitHeld) {
+      kernel.clearPreview();
+    }
+  } else if (kernel.previewError !== null) {
+    useKernelStore.setState({ previewError: null });
+  }
+  useChamferStore.setState({ settledKey: null });
+  const delay = needsBrepPreview || source === 'snap' ? 0 : source === 'drag' ? DRAG_PAUSE_SETTLE_MS : TYPE_SETTLE_MS;
+  scheduleChamferPreview(delay);
+}
 
 function sameEdge(a: ChamferEdgeRef, b: ChamferEdgeRef): boolean {
   return a.body === b.body && a.name === b.name;
@@ -74,10 +185,14 @@ interface ChamferSession {
   anchor: [number, number, number] | null;
   anchorEdge: ChamferEdgeRef | null;
   error: string | null;
+  dragging: boolean;
+  settledKey: string | null;
 
   open: () => void;
   edit: (feature: FeatureNode) => void;
   close: () => void;
+  beginDrag: () => void;
+  endDrag: () => void;
   setMode: (mode: ChamferMode) => void;
   setDistance1: (distance: string, source?: 'drag' | 'type' | 'snap') => void;
   setDistance2: (distance: string, source?: 'drag' | 'type' | 'snap') => void;
@@ -104,12 +219,15 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
   anchor: null,
   anchorEdge: null,
   error: null,
+  dragging: false,
+  settledKey: null,
 
   open: () => {
     if (get().editingId) {
       get().close();
     } else if (get().active) return;
     activateTool('chamfer3d', 'Solid');
+    resetPreviewTracking(true);
 
     const initial = refsFromSelection();
     set({
@@ -125,6 +243,8 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       anchor: initial.anchor,
       anchorEdge: initial.anchorEdge,
       error: null,
+      dragging: false,
+      settledKey: null,
     });
     if (initial.edges.length > 0) showEdges(initial.edges);
     if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
@@ -134,6 +254,7 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     const edges = edgesOf(feature);
     if (edges.length === 0) return;
     activateTool('chamfer3d', 'Solid');
+    resetPreviewTracking(true);
     const mode: ChamferMode = feature.params.mode === 'twoDistance' ? 'twoDistance' : 'equal';
     const distance1 = asExprString((feature.params.distance1 as ExpressionInput | undefined) ?? '0');
     const distance2 = mode === 'twoDistance'
@@ -144,7 +265,7 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     set({ active: false, editingId: feature.id });
     if (!rollBeforeFeature(feature.id)) {
       deactivateTool('chamfer3d');
-      set({ active: false, editingId: null, edges: [], swapped: [], anchor: null, anchorEdge: null, error: null });
+      set({ active: false, editingId: null, edges: [], swapped: [], anchor: null, anchorEdge: null, error: null, dragging: false, settledKey: null });
       resumeFeatureTip();
       return;
     }
@@ -161,14 +282,17 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       anchor: null,
       anchorEdge: edges[0] ?? null,
       error: null,
+      dragging: false,
+      settledKey: null,
     });
     showEdges(edges);
+    refreshChamferPreview('type');
   },
 
   close: () => {
     const editing = get().editingId;
     deactivateTool('chamfer3d');
-    if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
+    resetPreviewTracking(true);
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     set({
       active: false,
@@ -178,8 +302,29 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       anchor: null,
       anchorEdge: null,
       error: null,
+      dragging: false,
+      settledKey: null,
     });
     if (editing) resumeFeatureTip();
+  },
+
+  beginDrag: () => {
+    if (!get().active) return;
+    clearSettleTimer();
+    set({ dragging: true });
+  },
+
+  endDrag: () => {
+    const state = get();
+    if (!state.dragging) return;
+    set({ dragging: false });
+    if (!state.active || state.edges.length === 0) return;
+    const d1Mm = parseDistanceMm(state.distance1);
+    const d2Mm = state.mode === 'twoDistance' ? parseDistanceMm(state.distance2) : d1Mm;
+    if (!(d1Mm > 0 && d2Mm > 0)) return;
+    const key = chamferPreviewKey(state.mode, d1Mm, d2Mm, state.swapped);
+    if (state.settledKey === key) return;
+    scheduleChamferPreview(0);
   },
 
   setMode: (mode) => {
@@ -192,6 +337,7 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     } else {
       set({ mode, d1Typed: false, d2Typed: false, error: null });
     }
+    refreshChamferPreview('type');
   },
 
   armDistances: () => set({ d1Typed: false, d2Typed: false }),
@@ -200,12 +346,14 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     if (source === 'drag' && get().d1Typed) return;
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     set({ distance1: distance, error: null, d1Typed: source === 'type' });
+    refreshChamferPreview(source);
   },
 
   setDistance2: (distance, source = 'drag') => {
     if (source === 'drag' && get().d2Typed) return;
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     set({ distance2: distance, error: null, d2Typed: source === 'type' });
+    refreshChamferPreview(source);
   },
 
   swapDistances: () => {
@@ -218,6 +366,7 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       d2Typed: true,
       error: null,
     });
+    refreshChamferPreview('type');
   },
 
   toggleEdgeSwap: (index) => {
@@ -226,11 +375,13 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     const next = edges.map((_, i) => (i === index ? !swapped[i] : Boolean(swapped[i])));
     set({ swapped: next, error: null });
+    refreshChamferPreview('snap');
   },
 
   clearEdges: () => {
+    resetPreviewTracking(true);
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
-    set({ edges: [], swapped: [], anchor: null, anchorEdge: null, error: null });
+    set({ edges: [], swapped: [], anchor: null, anchorEdge: null, error: null, settledKey: null });
     useSelectionStore.getState().replaceEdges([]);
   },
 
@@ -259,15 +410,18 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       anchorEdge = chain[0] ?? next[next.length - 1] ?? null;
     }
 
+    resetPreviewTracking(true);
     set({
       edges: next,
       swapped: nextSwapped,
       anchor: anchor ?? get().anchor,
       anchorEdge,
       error: null,
+      settledKey: null,
     });
 
     useSelectionStore.getState().replaceEdges(next);
+    if (next.length > 0) refreshChamferPreview('type');
   },
 
   toggleEdge: (edge, anchor) => {
@@ -275,13 +429,16 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
   },
 
   setEdges: (edges) => {
+    resetPreviewTracking(true);
     set({
       edges,
       swapped: edges.map(() => false),
       anchorEdge: edges[edges.length - 1] ?? null,
       error: null,
+      settledKey: null,
     });
     useSelectionStore.getState().replaceEdges(edges);
+    if (edges.length > 0) refreshChamferPreview('type');
   },
 
   commit: () => {
@@ -348,9 +505,10 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
         };
 
     runAcceptedCommand(cmd, () => {
+      resetPreviewTracking(false);
       useKernelStore.getState().holdPreview();
       deactivateTool('chamfer3d');
-      set({ active: false, editingId: null, edges: [], swapped: [], anchor: null, anchorEdge: null, error: null });
+      set({ active: false, editingId: null, edges: [], swapped: [], anchor: null, anchorEdge: null, error: null, dragging: false, settledKey: null });
       useSelectionStore.getState().clearCurves();
 
       try {
@@ -374,9 +532,51 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
           error: err instanceof Error ? err.message : String(err),
         });
       }
-    }, (message) => set({ error: message }));
+    }, (message) => set({ error: message, settledKey: null }));
   },
 }));
+
+useKernelStore.subscribe((state, prev) => {
+  const chamfer = useChamferStore.getState();
+  if (!chamfer.active || !requestedChamferPreview || requestedChamferPreview.ver !== selectionVersion) return;
+  if (state.previewBusy) return;
+  const changed =
+    state.previewError !== prev.previewError ||
+    state.previewSolids !== prev.previewSolids ||
+    prev.previewBusy !== state.previewBusy;
+  if (!changed) return;
+
+  const req = requestedChamferPreview;
+  const d1Mm = parseDistanceMm(chamfer.distance1);
+  const d2Mm = chamfer.mode === 'twoDistance' ? parseDistanceMm(chamfer.distance2) : d1Mm;
+  const curKey = d1Mm > 0 && d2Mm > 0 ? chamferPreviewKey(chamfer.mode, d1Mm, d2Mm, chamfer.swapped) : '';
+
+  if (state.previewError) {
+    requestedChamferPreview = null;
+    if (curKey === req.key) {
+      useChamferStore.setState({ error: state.previewError, settledKey: null });
+    }
+    return;
+  }
+
+  if (state.previewSolids && state.previewSolids.length > 0) {
+    requestedChamferPreview = null;
+    if (curKey === req.key) {
+      useChamferStore.setState({ error: null, settledKey: req.key });
+    } else {
+      const safeMeshD =
+        d1Mm > 0 && d2Mm > 0 && chamfer.edges.length > 0
+          ? chamferMeshSafeDistance(chamfer.edges, useKernelStore.getState().solids)
+          : Infinity;
+      const needsBrepPreview = Math.max(d1Mm, d2Mm) > safeMeshD + 1e-4;
+      if (needsBrepPreview) {
+        scheduleChamferPreview(0);
+      } else if (!useKernelStore.getState().previewCommitHeld) {
+        useKernelStore.getState().clearPreview();
+      }
+    }
+  }
+});
 
 registerToolSession({
   id: 'chamfer3d',

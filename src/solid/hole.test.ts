@@ -9,6 +9,7 @@ import '../sketch/commands';
 import './hole';
 import { holePreset } from './holePresets';
 import { useHoleStore } from './holeSession';
+import { pickedFacesOf, useSelectionStore } from '../session/selection';
 
 function boxDoc(): DocumentModel {
   const doc = createNewDocument();
@@ -129,8 +130,32 @@ describe('hole', () => {
     expect(useDocumentStore.getState().document.features.some((feature) => feature.type === 'solid.hole')).toBe(false);
   });
 
-  it('places a hole on a sketch point', () => {
+  it('drops the host face selection so its highlight cannot cover the hole', () => {
+    const probed = regenerateDocument(boxDoc(), adapter);
+    const top = probed.solids[0].nameTable.faces.get('box/cap.end');
+    expect(top).toBeTruthy();
+    const face = {
+      bodyId: 'body_main',
+      faceName: 'box/cap.end',
+      origin: [0, 0, 15] as [number, number, number],
+      normal: [0, 0, 1] as [number, number, number],
+      ref: {
+        kind: 'topo' as const,
+        body: 'body_main',
+        name: 'box/cap.end',
+        signature: top!.signature,
+        policy: 'best' as const,
+      },
+    };
     useDocumentStore.getState().reset(boxDoc());
+    useHoleStore.getState().open();
+    useSelectionStore.getState().setFace(face);
+    useHoleStore.getState().placeOnFace(face);
+    expect(pickedFacesOf(useSelectionStore.getState().items)).toHaveLength(0);
+    useHoleStore.getState().close();
+  });
+
+  it('places a hole on a sketch point', () => {    useDocumentStore.getState().reset(boxDoc());
     useDocumentStore.getState().dispatch({
       type: 'sketch.create',
       version: 1,

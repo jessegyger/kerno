@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { useDocumentStore } from '../core/commands/store';
 import { type ExpressionInput, asExprString, parameterContext, toLengthExpression, userLengthMm } from '../core/expressions/parameters';
-import { curvesOf, edgePickOf, useSelectionStore } from '../session/selection';
+import { curvesOf, edgePickOf, pickedFacesOf, useSelectionStore } from '../session/selection';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
 import { findMaxFilletRadius, useKernelStore } from '../kernel/client';
 import { runAcceptedCommand } from '../kernel/commitGate';
@@ -224,6 +224,15 @@ function edgesOf(feature: FeatureNode): FilletEdgeRef[] {
   return raw.filter((edge): edge is FilletEdgeRef => !!edge && edge.kind === 'topo' && typeof edge.name === 'string' && typeof edge.body === 'string');
 }
 
+/** Find the non-suppressed `solid.fillet` feature that owns `faceName`, if any. */
+export function findOwningFilletFeature(faceName: string | undefined, doc: DocumentModel): FeatureNode | null {
+  if (!faceName) return null;
+  const slash = faceName.indexOf('/');
+  if (slash <= 0) return null;
+  const ownerId = faceName.slice(0, slash);
+  return doc.features.find((f) => f.id === ownerId && f.type === 'solid.fillet' && !f.suppressed) ?? null;
+}
+
 interface FilletSession {
   active: boolean;
   /** Set while Edit Feature has rolled the playhead back to this fillet. */
@@ -282,10 +291,22 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     if (get().editingId) {
       get().close();
     } else if (get().active) return;
-    activateTool('fillet', 'Solid');
-    resetPreviewTracking(true);
 
     const initial = refsFromSelection();
+    if (initial.edges.length === 0) {
+      const pickedFaces = pickedFacesOf(useSelectionStore.getState().items);
+      if (pickedFaces.length > 0) {
+        const doc = useDocumentStore.getState().document;
+        const owning = findOwningFilletFeature(pickedFaces[0].faceName, doc);
+        if (owning && pickedFaces.every((pf) => pf.faceName.startsWith(`${owning.id}/`))) {
+          get().edit(owning);
+          return;
+        }
+      }
+    }
+
+    activateTool('fillet', 'Solid');
+    resetPreviewTracking(true);
     set({
       active: true,
       editingId: null,
@@ -438,11 +459,14 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     // the 60fps mesh preview. When past safeMeshR, keep the last B-Rep preview steady on screen
     // while the next B-Rep frame streams in so there is zero tearing and zero flicker.
     requestedPreview = null;
+    const kernel = useKernelStore.getState();
     if (!needsBrepPreview) {
-      const kernel = useKernelStore.getState();
       if (kernel.previewSolids !== null || kernel.previewError !== null) {
         kernel.clearPreview();
       }
+    } else if (kernel.previewError !== null) {
+      // Keep the last valid B-Rep preview solid on screen while clearing a stale error.
+      useKernelStore.setState({ previewError: null });
     }
 
     if (!(radiusMm > 0) || prev.edges.length === 0) {
@@ -669,8 +693,18 @@ useKernelStore.subscribe((state, prev) => {
 
   const req = requestedPreview;
   const curR = parseRadiusMm(fillet.radius);
+  const safeMeshR =
+    curR > 0 && fillet.edges.length > 0
+      ? filletMeshSafeRadius(fillet.edges, useKernelStore.getState().solids)
+      : Infinity;
+  const needsBrepPreview = curR > safeMeshR + 1e-4;
+
   if (state.previewError) {
     requestedPreview = null;
+    if (fillet.dragging) {
+      useKernelStore.setState({ previewError: null });
+      return;
+    }
     if (Math.abs(curR - req.radiusMm) < 1e-4) {
       useFilletStore.setState({
         previewSuppressed: true,
@@ -689,6 +723,9 @@ useKernelStore.subscribe((state, prev) => {
         limitWarning: null,
         settledRadiusMm: req.radiusMm,
       });
+    } else if (needsBrepPreview) {
+      // Keep the latest B-Rep preview steady while catching up to the current drag radius.
+      scheduleSettlePreview(curR, 0);
     } else if (!useKernelStore.getState().previewCommitHeld) {
       useKernelStore.getState().clearPreview();
     }

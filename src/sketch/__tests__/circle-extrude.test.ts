@@ -197,7 +197,12 @@ describe('circle sketching and extruding', () => {
     store.addPoint([35, -25, 20]); // r = 15, crosses x = 25 edge!
     const doc2 = useDocumentStore.getState().document;
     const loops2 = documentLoops(doc2);
-    const sideCircleLoop = loops2.find((l) => l.uv.length === 41);
+    const sideCircleLoop = loops2.find(
+      (l) =>
+        l.lineIds.length === 2 &&
+        l.lineIds.some((id) => id.startsWith('cir_')) &&
+        Math.min(...l.uv.map((p) => p[0])) < 24.9,
+    );
     expect(sideCircleLoop).toBeDefined();
 
     useDocumentStore.getState().dispatch({

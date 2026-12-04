@@ -1591,8 +1591,54 @@ function combineCommand(step: FusionCombineStep, plan: PlannedStep, ctx: ApplyCo
   };
 }
 
-/** Split bodies with a planar face. */
+/** Split bodies with a planar face or construction plane. */
 function splitCommand(step: FusionSplitStep, plan: PlannedStep, ctx: ApplyContext): Command {
+  if (step.tool.kind === 'plane') {
+    const planeTool = step.tool;
+    const targets =
+      step.targets.length > 0
+        ? [...new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name)))]
+        : ctx.solids
+            .filter((solid) => {
+              const box = solidBounds(solid);
+              if (!box) return false;
+              let minD = Infinity;
+              let maxD = -Infinity;
+              for (const x of [box.min[0], box.max[0]]) {
+                for (const y of [box.min[1], box.max[1]]) {
+                  for (const z of [box.min[2], box.max[2]]) {
+                    const d =
+                      (x - planeTool.origin[0]) * planeTool.normal[0] +
+                      (y - planeTool.origin[1]) * planeTool.normal[1] +
+                      (z - planeTool.origin[2]) * planeTool.normal[2];
+                    if (d < minD) minD = d;
+                    if (d > maxD) maxD = d;
+                  }
+                }
+              }
+              return minD < -1e-3 && maxD > 1e-3;
+            })
+            .map((solid) => solid.bodyId);
+    if (targets.length === 0) {
+      throw new Error(`${step.name}: no solid bodies cross splitting plane ${planeTool.name ?? step.name}.`);
+    }
+    return {
+      type: 'solid.splitBody',
+      version: 1,
+      params: {
+        targetBodies: targets,
+        tool: {
+          kind: 'constructionPlane',
+          id: planeTool.name ?? step.name,
+          origin: planeTool.origin,
+          normal: planeTool.normal,
+        },
+        extendTool: step.extendTool,
+        id: featureGcadId(plan.index),
+        name: step.name,
+      },
+    };
+  }
   const targets = [...new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name)))];
   const hit = faceForTarget(
     ctx.solids,

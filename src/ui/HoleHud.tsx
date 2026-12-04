@@ -90,6 +90,20 @@ export function HoleHud() {
     autoFocusSelect(depthRef.current);
   }, [active, depth, depthTyped, depthMode]);
 
+  // The diameter is a controlled field updated on every drag step. Keep its text
+  // selected after each render so releasing the arrow and typing replaces it.
+  useLayoutEffect(() => {
+    if (!active) return;
+    const field = diameterRef.current;
+    if (field && document.activeElement === field) field.select();
+  }, [active, diameter]);
+
+  useLayoutEffect(() => {
+    if (!active || depthMode !== 'blind') return;
+    const field = depthRef.current;
+    if (field && document.activeElement === field) field.select();
+  }, [active, depth, depthMode]);
+
   if (!active) return null;
 
   return (

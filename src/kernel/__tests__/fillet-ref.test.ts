@@ -268,12 +268,12 @@ describe('fillet topo refs on a cube', () => {
     const host = built.bodies[0];
     const edgeName = [...host.nameTable.edges.keys()][0];
     const found = adapter.findMaxFilletRadius(host.shape, [edgeName]);
-    // 20mm cube: single edge max radius is ~19.9mm
-    expect(found.maxRadiusMm).toBeGreaterThan(19);
-    expect(found.maxRadiusMm).toBeLessThanOrEqual(20);
+    // 20mm cube: full-devour single-edge max radius rolls past the opposite corner up to ~68.28mm
+    expect(found.maxRadiusMm).toBeGreaterThan(60);
+    expect(found.maxRadiusMm).toBeLessThanOrEqual(69);
     // Committing the reported maxRadiusMm must succeed cleanly
     const committed = adapter.filletNamedEdges(host.shape, found.maxRadiusMm, [edgeName], 'feat_max');
-    expect(committed.part.isValid()).toBe(true);
+    expect(committed.part.isValid({ strict: true })).toBe(true);
   });
 
   it('never blocks a valid filletable edge when findMaxFilletRadius hits its time budget', async () => {

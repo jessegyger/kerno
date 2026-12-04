@@ -1825,14 +1825,71 @@ function solveFilletFrame(
   return { c: cFlat, nA, nB };
 }
 
-/**
- * Computes the largest fillet radius (in mm) where the fast 60 fps swept-pipe mesh preview
- * stays cleanly inside the adjacent faces without poking out, inverting miters, or rolling
- * over an existing adjacent fillet corner. Above this radius, switch directly to B-Rep preview.
- */
-export function filletMeshSafeRadius(
-  edges: readonly FilletEdgeRef[],
+function faceObstacleDistance(
+  edge: TessellatedEdgeWire,
+  solid: TessellatedSolid,
+  mid: THREE.Vector3,
+  tan: THREE.Vector3,
+  face: TessellatedFaceMesh,
+  normal: THREE.Vector3,
+  inDir: THREE.Vector3,
+  edgeLen: number,
+  pStart: THREE.Vector3,
+  pEnd: THREE.Vector3,
+): number {
+  let minObs = Infinity;
+  const maxTanAbs = edgeLen * 0.55 + 0.5;
+  const cornerEpsSq = 0.08 * 0.08;
+  const q = new THREE.Vector3();
+  const rel = new THREE.Vector3();
+
+  for (const other of solid.edges) {
+    if (other.edgeName === edge.edgeName || other.points.length < 6) continue;
+    const oPts = other.points;
+    const oCount = Math.floor(oPts.length / 3);
+    const sDistSq =
+      (oPts[0]! - pStart.x) ** 2 + (oPts[1]! - pStart.y) ** 2 + (oPts[2]! - pStart.z) ** 2;
+    const sEndSq =
+      (oPts[0]! - pEnd.x) ** 2 + (oPts[1]! - pEnd.y) ** 2 + (oPts[2]! - pEnd.z) ** 2;
+    const lastIdx = (oCount - 1) * 3;
+    const eStartSq =
+      (oPts[lastIdx]! - pStart.x) ** 2 + (oPts[lastIdx + 1]! - pStart.y) ** 2 + (oPts[lastIdx + 2]! - pStart.z) ** 2;
+    const eEndSq =
+      (oPts[lastIdx]! - pEnd.x) ** 2 + (oPts[lastIdx + 1]! - pEnd.y) ** 2 + (oPts[lastIdx + 2]! - pEnd.z) ** 2;
+    if (sDistSq < cornerEpsSq || sEndSq < cornerEpsSq || eStartSq < cornerEpsSq || eEndSq < cornerEpsSq) {
+      continue;
+    }
+
+    const namedOnFace = face.faceName.length > 0 && other.edgeName.includes(face.faceName);
+    if (!namedOnFace) {
+      const mIdx = Math.floor(oCount / 2) * 3;
+      const onPlane = [0, mIdx, lastIdx].every((idx) => {
+        const dx = oPts[idx]! - mid.x;
+        const dy = oPts[idx + 1]! - mid.y;
+        const dz = oPts[idx + 2]! - mid.z;
+        return Math.abs(dx * normal.x + dy * normal.y + dz * normal.z) < 0.08;
+      });
+      if (!onPlane) continue;
+    }
+
+    for (let i = 0; i + 2 < oPts.length; i += 3) {
+      q.set(oPts[i]!, oPts[i + 1]!, oPts[i + 2]!);
+      rel.subVectors(q, mid);
+      if (Math.abs(rel.dot(tan)) > maxTanAbs) continue;
+      const proj = rel.dot(inDir);
+      if (proj > 0.05 && proj < minObs) {
+        minObs = proj;
+      }
+    }
+  }
+  return minObs;
+}
+
+function edgeMeshBounds(
+  edges: readonly { body: string; name: string }[],
   solids: readonly TessellatedSolid[],
+  faceSpanFactor: number,
+  useTanHalf: boolean,
 ): number {
   if (edges.length === 0 || solids.length === 0) return Infinity;
   let safe = Infinity;
@@ -1868,14 +1925,18 @@ export function filletMeshSafeRadius(
     const halfAngle = (Math.PI - Math.acos(dot)) * 0.5;
     const tanHalf = Math.tan(halfAngle);
     if (!(tanHalf > 1e-3)) continue;
+    const factor = useTanHalf ? tanHalf : 1;
 
     // 1. Short-edge / miter self-intersection bound
-    safe = Math.min(safe, edgeLen * 0.45 * tanHalf);
+    safe = Math.min(safe, edgeLen * 0.45 * factor);
 
-    // 2. Adjacent face width overshoot bound
-    const faceSpan = (face: TessellatedFaceMesh, normal: THREE.Vector3): number => {
+    const pStart = new THREE.Vector3(pts[0]!, pts[1]!, pts[2]!);
+    const pEnd = new THREE.Vector3(pts[pts.length - 3]!, pts[pts.length - 2]!, pts[pts.length - 1]!);
+
+    // 2. Adjacent face width overshoot & interior obstacle (holes, slots, bosses) bounds
+    const faceGeometry = (face: TessellatedFaceMesh, normal: THREE.Vector3) => {
       const inDir = new THREE.Vector3().crossVectors(tan, normal);
-      if (inDir.lengthSq() < 1e-8) return Infinity;
+      if (inDir.lengthSq() < 1e-8) return { span: Infinity, obstacle: Infinity };
       inDir.normalize();
       const fPos = face.positions;
       let sumProj = 0;
@@ -1884,21 +1945,27 @@ export function filletMeshSafeRadius(
         sumProj += (fPos[i]! - mid.x) * inDir.x + (fPos[i + 1]! - mid.y) * inDir.y + (fPos[i + 2]! - mid.z) * inDir.z;
         vCount += 1;
       }
-      if (vCount === 0) return Infinity;
+      if (vCount === 0) return { span: Infinity, obstacle: Infinity };
       if (sumProj < 0) inDir.negate();
       let maxSpan = 0;
       for (let i = 0; i + 2 < fPos.length; i += 3) {
         const proj = (fPos[i]! - mid.x) * inDir.x + (fPos[i + 1]! - mid.y) * inDir.y + (fPos[i + 2]! - mid.z) * inDir.z;
         if (proj > maxSpan) maxSpan = proj;
       }
-      return maxSpan > 1e-3 ? maxSpan : Infinity;
+      const span = maxSpan > 1e-3 ? maxSpan : Infinity;
+      const obstacle = faceObstacleDistance(edge, solid, mid, tan, face, normal, inDir, edgeLen, pStart, pEnd);
+      return { span, obstacle };
     };
 
-    const spanA = faceSpan(faceA, nA);
-    const spanB = faceSpan(faceB, nB);
-    const minSpan = Math.min(spanA, spanB);
+    const gA = faceGeometry(faceA, nA);
+    const gB = faceGeometry(faceB, nB);
+    const minSpan = Math.min(gA.span, gB.span);
     if (Number.isFinite(minSpan)) {
-      safe = Math.min(safe, minSpan * 0.88 * tanHalf);
+      safe = Math.min(safe, minSpan * faceSpanFactor * factor);
+    }
+    const minObstacle = Math.min(gA.obstacle, gB.obstacle);
+    if (Number.isFinite(minObstacle)) {
+      safe = Math.min(safe, minObstacle * 0.96 * factor);
     }
 
     // 3. Existing adjacent fillet / curved corner rolling-ball bound
@@ -1909,8 +1976,6 @@ export function filletMeshSafeRadius(
       safe = Math.min(safe, faceB.filletRadius * 0.85);
     }
 
-    const pStart = new THREE.Vector3(pts[0]!, pts[1]!, pts[2]!);
-    const pEnd = new THREE.Vector3(pts[pts.length - 3]!, pts[pts.length - 2]!, pts[pts.length - 1]!);
     for (const face of solid.faces) {
       if (face === faceA || face === faceB) continue;
       if (face.filletRadius == null || !(face.filletRadius > 0)) continue;
@@ -1921,4 +1986,28 @@ export function filletMeshSafeRadius(
   }
 
   return safe;
+}
+
+/**
+ * Computes the largest fillet radius (in mm) where the fast 60 fps swept-pipe mesh preview
+ * stays cleanly inside the adjacent faces without poking out, covering holes/features, or
+ * rolling over an existing adjacent fillet corner. Above this radius, switch to B-Rep preview.
+ */
+export function filletMeshSafeRadius(
+  edges: readonly FilletEdgeRef[],
+  solids: readonly TessellatedSolid[],
+): number {
+  return edgeMeshBounds(edges, solids, 0.88, true);
+}
+
+/**
+ * Computes the largest chamfer setback distance (in mm) where the fast 60 fps chamfer mesh
+ * strip stays cleanly inside the adjacent faces without covering holes/features or rolling
+ * past outer face bounds. Above this distance, switch to B-Rep preview.
+ */
+export function chamferMeshSafeDistance(
+  edges: readonly { body: string; name: string }[],
+  solids: readonly TessellatedSolid[],
+): number {
+  return edgeMeshBounds(edges, solids, 0.92, false);
 }

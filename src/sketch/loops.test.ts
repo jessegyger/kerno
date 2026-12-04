@@ -317,4 +317,110 @@ describe('closed sketch loops', () => {
     const inner = loops.find((l) => l.key === 'sk_100|c_0_0');
     expect(inner?.uv).toHaveLength(64);
   });
+
+  it('splits an arc analytically at an interior cusp endpoint and preserves sharp cusp tips', () => {
+    // Mirrors Tooth Brush Holder Sketch15 Curves 4, 5, 7: an arc (R=1.5156) terminates
+    // on the interior of another arc (R=2.233) at a sharp tangent-like cusp tip.
+    const doc = createNewDocument('CuspArc');
+    doc.features = [
+      {
+        id: 'sk_cusp',
+        type: 'sketch',
+        typeVersion: 1,
+        name: 'Sketch15',
+        suppressed: false,
+        params: {
+          plane: 'xy',
+          lines: [{ id: 'l4', start: [18, 18.5], length: '0.15 mm', angle: '90 deg' }],
+          arcs: [
+            { id: 'a5', start: [18, 18.5], end: [19.682186, 20.663999], mid: [19.212174, 19.293539] },
+            { id: 'a7', start: [18, 18.65], end: [18.905841, 18.971532], mid: [18.479086, 18.737052] },
+          ],
+        },
+        refs: {},
+      },
+    ];
+    const loops = documentLoops(doc);
+    expect(loops).toHaveLength(1);
+    const crescent = loops[0]!;
+    expect(crescent.uv.length).toBeGreaterThanOrEqual(16);
+    const hasExactTip = crescent.uv.some(
+      ([u, v]) => Math.hypot(u - 18.905841, v - 18.971532) < 1e-4,
+    );
+    expect(hasExactTip).toBe(true);
+    let twiceArea = 0;
+    for (let i = 0; i < crescent.uv.length; i += 1) {
+      const a = crescent.uv[i]!;
+      const b = crescent.uv[(i + 1) % crescent.uv.length]!;
+      twiceArea += a[0] * b[1] - b[0] * a[1];
+    }
+    expect(Math.abs(twiceArea) / 2).toBeCloseTo(0.058, 2);
+  });
+
+  it('splits a circle analytically at tangent line endpoints without flattening the arc apex', () => {
+    const doc = createNewDocument('CircleTangentSplit');
+    doc.features = [
+      {
+        id: 'sk_circ_tan',
+        type: 'sketch',
+        typeVersion: 1,
+        name: 'SketchCircleTangent',
+        suppressed: false,
+        params: {
+          plane: 'xy',
+          circles: [{ id: 'c1', center: [0, 3], radius: '3 mm' }],
+          lines: [
+            { id: 'l_top', start: [-3, 6], length: '6 mm', angle: '0 deg' },
+            { id: 'l_mid', start: [0, 3], length: '3 mm', angle: '90 deg' },
+            { id: 'l_left', start: [-3, 3], length: '3 mm', angle: '90 deg' },
+            { id: 'l_right', start: [3, 3], length: '3 mm', angle: '90 deg' },
+          ],
+        },
+        refs: {},
+      },
+    ];
+    const loops = documentLoops(doc);
+    expect(loops.length).toBeGreaterThanOrEqual(2);
+    for (const loop of loops) {
+      for (const [u, v] of loop.uv) {
+        if (Math.hypot(u - 0, v - 3) <= 3.01 && Math.abs(v - 6) > 1e-4 && Math.abs(u) > 1e-4 && Math.abs(Math.abs(u) - 3) > 1e-4 && v > 3.01) {
+          expect(Math.hypot(u - 0, v - 3)).toBeCloseTo(3, 4);
+        }
+      }
+    }
+  });
+
+  it('splits a circle cleanly when long lines cross very close inside their endpoints', () => {
+    const doc = createNewDocument('LongLineNearEndpointSplit');
+    doc.features = [
+      {
+        id: 'sk_long_split',
+        type: 'sketch',
+        typeVersion: 1,
+        name: 'SketchLongSplit',
+        suppressed: false,
+        params: {
+          plane: 'xy',
+          circles: [{ id: 'c_big', center: [-8.164762, 143.369567], radius: '17.855 mm' }],
+          lines: [
+            { id: 'l1', start: [-26.019762, 141.719567], length: '39.844085 mm', angle: '0 deg' },
+            { id: 'l2', start: [-26.019762, 145.019567], length: '39.844085 mm', angle: '0 deg' },
+          ],
+        },
+        refs: {},
+      },
+    ];
+    const loops = documentLoops(doc);
+    expect(loops).toHaveLength(3);
+    const areas = loops.map((l) => {
+      let a = 0;
+      for (let i = 0; i < l.uv.length; i += 1) {
+        const p = l.uv[i]!;
+        const q = l.uv[(i + 1) % l.uv.length]!;
+        a += p[0] * q[1] - q[0] * p[1];
+      }
+      return Math.abs(a) * 0.5;
+    });
+    expect(areas.some((a) => Math.abs(a - 117.675) < 0.5)).toBe(true);
+  });
 });

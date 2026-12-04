@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { useDocumentStore } from '../core/commands/store';
+import { useSelectionStore } from '../session/selection';
 import { runToolPointer } from '../sketch/gesture';
 import { toolForFeature } from '../sketch/registry';
 import { bindDraggedInput, type SelectableField } from '../ui/dragInput';
@@ -90,6 +91,7 @@ describe('fillet gesture on the tool', () => {
       anchorEdge: null,
       error: null,
     });
+    useSelectionStore.getState().clear();
     filletGesture.pointerUp?.(down, host(new THREE.Raycaster(), cameraAt(0)));
   });
 
@@ -126,5 +128,157 @@ describe('fillet gesture on the tool', () => {
     expect(extrudeGesture.pointerDown?.(down, { ...missed, arrows: [arrow()] })).toBe(true);
     expect(runToolPointer('pointerDown', down, { ...missed, arrows: [arrow()] })).toBe(true);
     expect(useFilletStore.getState().edges).toEqual([]);
+  });
+
+  it('clicking an existing fillet face with F open (and no edges yet) edits that fillet instead of re-filleting seam edges', () => {
+    const edgeRef = {
+      kind: 'topo' as const,
+      body: 'body_1',
+      name: 'E{box/top | box/right}',
+      signature: {
+        entity: 'edge' as const,
+        geomType: 'line' as const,
+        frame: [0, 0, 0] as [number, number, number],
+        centroid: [10, 0, 10] as [number, number, number],
+        size: 10,
+        bbox: [10, -5, 10, 10, 5, 10] as [number, number, number, number, number, number],
+        neighborNames: [],
+      },
+      policy: 'best' as const,
+    };
+    useDocumentStore.setState({
+      document: {
+        ...useDocumentStore.getState().document,
+        features: [
+          {
+            id: 'box_1',
+            type: 'solid.extrude',
+            typeVersion: 1,
+            name: 'Extrude 1',
+            suppressed: false,
+            params: {},
+            refs: {},
+          },
+          {
+            id: 'feat_fil1',
+            type: 'solid.fillet',
+            typeVersion: 1,
+            name: 'Fillet 1',
+            suppressed: false,
+            params: { radius: { expr: '8mm', unit: 'length' } },
+            refs: { edges: [edgeRef] },
+          },
+        ],
+      },
+    });
+
+    const solidGroup = new THREE.Group();
+    const filletMesh = new THREE.Mesh(new THREE.BoxGeometry(20, 20, 20));
+    filletMesh.userData = {
+      bodyId: 'body_1',
+      faceName: 'feat_fil1/blend(box/top+box/right)',
+      filletRadius: 8,
+    };
+    solidGroup.add(filletMesh);
+    filletMesh.updateMatrixWorld();
+
+    useFilletStore.getState().open();
+    expect(useFilletStore.getState().editingId).toBeNull();
+    expect(useFilletStore.getState().edges).toEqual([]);
+
+    const h = {
+      ...host(rayThrough(0), cameraAt(0)),
+      solidGroup,
+      edgeAt: () => ({ bodyId: 'body_1', edgeName: 'E{feat_fil1/blend | box/top}', point: [8, 0, 10] as [number, number, number] }),
+    };
+    expect(filletGesture.fallbackPointerDown?.(down, h)).toBe(true);
+    expect(useFilletStore.getState().editingId).toBe('feat_fil1');
+    expect(useFilletStore.getState().radius).toBe('8mm');
+    expect(useFilletStore.getState().edges).toEqual([edgeRef]);
+  });
+
+  it('pre-selecting an existing fillet face then pressing F (open) enters edit mode for that fillet', () => {
+    const edgeRef = {
+      kind: 'topo' as const,
+      body: 'body_1',
+      name: 'E{box/top | box/right}',
+      signature: {
+        entity: 'edge' as const,
+        geomType: 'line' as const,
+        frame: [0, 0, 0] as [number, number, number],
+        centroid: [10, 0, 10] as [number, number, number],
+        size: 10,
+        bbox: [10, -5, 10, 10, 5, 10] as [number, number, number, number, number, number],
+        neighborNames: [],
+      },
+      policy: 'best' as const,
+    };
+    const faceSig = { ...edgeRef.signature, entity: 'face' as const, geomType: 'cylinder' as const };
+    useDocumentStore.setState({
+      document: {
+        ...useDocumentStore.getState().document,
+        features: [
+          { id: 'box_1', type: 'solid.extrude', typeVersion: 1, name: 'Extrude 1', suppressed: false, params: {}, refs: {} },
+          { id: 'feat_fil1', type: 'solid.fillet', typeVersion: 1, name: 'Fillet 1', suppressed: false, params: { radius: { expr: '6mm', unit: 'length' } }, refs: { edges: [edgeRef] } },
+        ],
+      },
+    });
+    useSelectionStore.setState({
+      items: [
+        {
+          kind: 'topo',
+          ref: {
+            kind: 'topo',
+            body: 'body_1',
+            name: 'feat_fil1/blend(box/top+box/right)',
+            signature: faceSig,
+            policy: 'best',
+          },
+        },
+      ],
+    });
+
+    useFilletStore.getState().open();
+    expect(useFilletStore.getState().active).toBe(true);
+    expect(useFilletStore.getState().editingId).toBe('feat_fil1');
+    expect(useFilletStore.getState().radius).toBe('6mm');
+  });
+
+  it('when edges are already selected in Fillet, clicking another fillet face snaps radius instead of switching to edit mode', () => {
+    const edgeRef = {
+      kind: 'topo' as const,
+      body: 'body_1',
+      name: 'E{box/top | box/front}',
+      signature: {
+        entity: 'edge' as const,
+        geomType: 'line' as const,
+        frame: [0, 0, 0] as [number, number, number],
+        centroid: [0, -5, 10] as [number, number, number],
+        size: 10,
+        bbox: [-5, -5, 10, 5, -5, 10] as [number, number, number, number, number, number],
+        neighborNames: [],
+      },
+      policy: 'best' as const,
+    };
+    useDocumentStore.setState({
+      document: {
+        ...useDocumentStore.getState().document,
+        features: [
+          { id: 'box_1', type: 'solid.extrude', typeVersion: 1, name: 'Extrude 1', suppressed: false, params: {}, refs: {} },
+          { id: 'feat_fil1', type: 'solid.fillet', typeVersion: 1, name: 'Fillet 1', suppressed: false, params: { radius: { expr: '8mm', unit: 'length' } }, refs: { edges: [edgeRef] } },
+        ],
+      },
+    });
+    const solidGroup = new THREE.Group();
+    const filletMesh = new THREE.Mesh(new THREE.BoxGeometry(20, 20, 20));
+    filletMesh.userData = { bodyId: 'body_1', faceName: 'feat_fil1/blend(box/top+box/front)', filletRadius: 8 };
+    solidGroup.add(filletMesh);
+    filletMesh.updateMatrixWorld();
+
+    useFilletStore.setState({ active: true, editingId: null, edges: [edgeRef], radius: '2' });
+    const h = { ...host(rayThrough(0), cameraAt(0)), solidGroup };
+    expect(filletGesture.fallbackPointerDown?.(down, h)).toBe(true);
+    expect(useFilletStore.getState().editingId).toBeNull();
+    expect(useFilletStore.getState().radius).toBe('8');
   });
 });

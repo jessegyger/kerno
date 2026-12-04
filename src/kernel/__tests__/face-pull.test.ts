@@ -1725,6 +1725,121 @@ describe('pulling several faces at once', () => {
     expect(cut25Fixed.features.at(-1)?.statusMessage ?? cut25Fixed.features.at(-1)?.status).toBe('ok');
     expect(Math.round(cut25Fixed.solids[0].volume)).toBe(21500);
   });
+
+  it('falls back to swept flush cuts when multi-face offsetFaces hits adjacent vanishing geometry', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = await import('@classcad/smlibwasm');
+
+    const back = smlib.Box(10, 2, 12, { align: ['center', 'min', 'min'] }).moved(smlib.Pos(0, 0, 4.0));
+    const front = smlib.Box(9, 1, 12, { align: ['center', 'max', 'min'] }).moved(smlib.Pos(0, 0, 3.768115));
+    const arch = smlib.Cylinder(3.0, 8.0, { align: ['center', 'center', 'center'] })
+      .rotate(new smlib.Axis([0, 0, 0], [1, 0, 0]), 90)
+      .moved(smlib.Pos(0, 0, 3.0));
+    const part = back.fuse(front).cut(arch);
+    const step = adapter.exportShapesToFile([part as never], 'multi_pull.step', { unit: 'mm', name: 'multi_pull' });
+    const dataBase64 = Buffer.from(step as string, 'utf8').toString('base64');
+
+    const doc = createNewDocument('MultiFaceSweepFallback');
+    doc.features = [
+      {
+        id: 'imp',
+        type: 'solid.import',
+        typeVersion: 1,
+        name: 'Import1',
+        suppressed: false,
+        params: { filename: 'multi_pull.step', dataBase64 },
+        refs: {},
+      },
+    ];
+    const base = regenerateDocument(doc, adapter);
+    const solid = base.solids[0];
+    const volBefore = solid.volume;
+
+    const wings = solid.faces.filter((f) => {
+      const c = f.signature?.centroid;
+      return f.geomType === 'plane' && c && Math.abs(c[2] - 3.768115) < 0.05 && Math.abs(c[0]) > 3.0 && c[1] < 0;
+    });
+    expect(wings).toHaveLength(2);
+
+    doc.features.push({
+      id: 'pull_wings',
+      type: 'solid.extrude',
+      typeVersion: 1,
+      name: 'OffsetFacesWings',
+      suppressed: false,
+      params: {
+        faces: wings.map((w) => ({ body: solid.bodyId, face: w.faceName, at: w.signature!.centroid })),
+        distance: '-0.25 mm',
+        span: 'one',
+        operation: 'cut',
+        body: solid.bodyId,
+      },
+      refs: {
+        faceRefs: wings.map((w) => ({
+          kind: 'topo' as const,
+          body: solid.bodyId,
+          name: w.faceName,
+          signature: w.signature!,
+          policy: 'best' as const,
+        })),
+      },
+    });
+
+    const after = regenerateDocument(doc, adapter);
+    expect(after.features[1].statusMessage ?? after.features[1].status).toBe('ok');
+    expect(after.solids).toHaveLength(1);
+    expect(volBefore - after.solids[0].volume).toBeCloseTo(2 * 1.6 * 0.25, 1);
+  });
+
+  it('offsets a concave cylindrical groove past adjacent narrow planar strips via coaxial boolean fallback', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = await import('@classcad/smlibwasm');
+
+    const body = smlib.Box(5.8, 6, 8, { align: ['center', 'center', 'min'] }).moved(smlib.Pos(0, 0, 4.538707));
+    const groove = smlib.Cylinder(3.0, 8, { align: ['center', 'center', 'center'] })
+      .rotate(new smlib.Axis([0, 0, 0], [1, 0, 0]), 90)
+      .moved(smlib.Pos(0, 0, 3.0));
+    const notched = body.cut(groove);
+    const named = notched.named('slot/cyl', {
+      faces: [...notched.faces()].filter((f) => f.geomType === 'cylinder'),
+    });
+
+    const res = adapter.offsetNamedFace(named as never, 'slot/cyl', -0.5);
+    expect(res.part.isValid({ strict: true })).toBe(true);
+    expect(res.part.check()).toHaveLength(0);
+    // Exact check: cutting a r=3.5 cylinder directly from the box should match the same volume and consume the narrow bottom ledges.
+    const grooveExpanded = smlib.Cylinder(3.5, 8, { align: ['center', 'center', 'center'] })
+      .rotate(new smlib.Axis([0, 0, 0], [1, 0, 0]), 90)
+      .moved(smlib.Pos(0, 0, 3.0));
+    const direct = body.cut(grooveExpanded);
+    expect(res.part.volume).toBeCloseTo(direct.volume, 2);
+    expect(res.part.faces().length).toBeLessThan(notched.faces().length);
+  });
+
+  it('offsets convex cylindrical boss faces both inward (shrink) and outward (grow)', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = await import('@classcad/smlibwasm');
+
+    const plate = smlib.Box(20, 20, 4, { align: ['center', 'center', 'min'] });
+    const boss = smlib.Cylinder(5, 6, { align: ['center', 'center', 'min'] }).moved(smlib.Pos(0, 0, 4));
+    const part = plate.fuse(boss);
+    const named = part.named('boss/cyl', {
+      faces: [...part.faces()].filter((f) => f.geomType === 'cylinder'),
+    });
+
+    const shrunk = adapter.offsetNamedFace(named as never, 'boss/cyl', -0.5);
+    expect(shrunk.part.isValid({ strict: true })).toBe(true);
+    expect(shrunk.part.check()).toHaveLength(0);
+    expect(shrunk.part.volume).toBeCloseTo(part.volume - Math.PI * (25 - 20.25) * 6, 2);
+
+    const grown = adapter.offsetNamedFace(named as never, 'boss/cyl', 0.5);
+    expect(grown.part.isValid({ strict: true })).toBe(true);
+    expect(grown.part.check()).toHaveLength(0);
+    expect(grown.part.volume).toBeCloseTo(part.volume + Math.PI * (30.25 - 25) * 6, 2);
+  });
 });
 
 

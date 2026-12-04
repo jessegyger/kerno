@@ -93,7 +93,7 @@ import { rectangleCorners } from '../sketch/rectangle';
 import { circlePolygonPoints, fitCircle } from '../sketch/circle';
 import { arcPeakPoint, arcPolygonFromSolved, arcPolygonPoints, arcRadiusHandleUv } from '../sketch/arc';
 import { ellipseMinorAt, ellipsePolygonPoints } from '../sketch/ellipse';
-import { xrayFaceKeys } from './xrayFaces';
+import { xrayFaceKey, xrayFaceKeys } from './xrayFaces';
 import { keepOnlyChild } from './narrowFaces';
 import { faceSideLabel, stackFaces, stackRowAt, type StackFace } from './faceStack';
 import { sampleSplinePoints, splineCloseTolerance, splineHandleEnds } from '../sketch/spline';
@@ -264,7 +264,16 @@ import {
   showSphereCutMask,
   showTorusCutMask,
 } from './cutMask';
-import { buildFilletPreview, clearFilletMask, clipPolylineAgainstConvex, filletMeshSafeRadius, injectFilletMask, showFilletMask, type FilletConvexSegment } from './filletMesh';
+import {
+  buildFilletPreview,
+  chamferMeshSafeDistance,
+  clearFilletMask,
+  clipPolylineAgainstConvex,
+  filletMeshSafeRadius,
+  injectFilletMask,
+  showFilletMask,
+  type FilletConvexSegment,
+} from './filletMesh';
 import { usePerfLogStore } from '../session/perfLogStore';
 import { buildChamferPreview, type ChamferSwapBadgeAnchor } from './chamferMesh';
 import { SolidChamferSwapBadges } from './SolidChamferSwapBadges';
@@ -1733,8 +1742,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     }
   }, [previewSolids, previewError, filletActive, filletEdges.length, filletRadius, filletPreviewSuppressed, document]);
   const chamferPreviewUp = useMemo(() => {
-    if (previewSolids && previewSolids.length > 0) return true;
-    if (!chamferActive || chamferEdges.length === 0) return false;
+    if (previewSolids && previewSolids.length > 0 && !previewError) return true;
+    if (!chamferActive || chamferEdges.length === 0 || !!previewError) return false;
     try {
       const ctx = parameterContext(document);
       const d1 = userLengthMm(chamferDistance1 || '0', ctx);
@@ -1743,7 +1752,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     } catch {
       return false;
     }
-  }, [previewSolids, chamferActive, chamferEdges.length, chamferDistance1, chamferDistance2, solidChamferMode, document]);
+  }, [previewSolids, previewError, chamferActive, chamferEdges.length, chamferDistance1, chamferDistance2, solidChamferMode, document]);
   const coverSolid = useMemo(() => {
     // The fillet/chamfer preview is the solid. Sketch lines and the rectangle fill sit behind it.
     if (filletPreviewUp || chamferPreviewUp) return true;
@@ -3305,12 +3314,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         const draftFacePicked =
           draftActive &&
           draftFaces.some((f) => f.bodyId === solid.bodyId && f.faceName === face.faceName);
-        const holeFace =
-          holeActive && holeFaceName.length > 0 && holeBodyId === solid.bodyId && holeFaceName === face.faceName;
         const isSelected =
           shellOpening ||
           draftFacePicked ||
-          holeFace ||
           moveFacePicked ||
           pickedHere ||
           (solid.bodyId === selectedBody &&
@@ -3792,8 +3798,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     // The row under the pointer previews through the solid too, including faces behind it.
     const preview = faceStack?.faces[faceStack.index];
     if (preview) keys.add(preview.key);
+    // The hole's host face must never be drawn through the body: the overlay would
+    // cover the bore the tool is placing.
+    if (holeActive && holeBodyId && holeFaceName) keys.delete(xrayFaceKey(holeBodyId, holeFaceName));
     return keys;
-  }, [selectionItems, selectedBody, selectedFace, selectedToken, faceStack, moveActive]);
+  }, [selectionItems, selectedBody, selectedFace, selectedToken, faceStack, moveActive, holeActive, holeBodyId, holeFaceName]);
 
   useEffect(() => {
     const group = xrayGroupRef.current;
@@ -7006,13 +7015,24 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       d1Mm = 0;
       d2Mm = 0;
     }
-    if (!(d1Mm > 0) || !(d2Mm > 0) || chamferEdges.length === 0) {
+    const hasKernelChamferPreview = !!(previewSolids && previewSolids.length > 0 && !previewError);
+    if (!(d1Mm > 0) || !(d2Mm > 0) || chamferEdges.length === 0 || hasKernelChamferPreview || !!previewError) {
       setChamferSwapBadges([]);
       clearOwnedChamferMask();
       return;
     }
 
-    const built = buildChamferPreview(chamferEdges, solids, d1Mm, d2Mm, solidChamferMode, chamferSwapped);
+    const safeChamferD = chamferMeshSafeDistance(chamferEdges, solids);
+    const maxReqD = Math.max(d1Mm, d2Mm);
+    const meshScale = maxReqD > safeChamferD && safeChamferD > 0 ? safeChamferD / maxReqD : 1;
+    const built = buildChamferPreview(
+      chamferEdges,
+      solids,
+      d1Mm * meshScale,
+      d2Mm * meshScale,
+      solidChamferMode,
+      chamferSwapped,
+    );
     setChamferSwapBadges(built.swapBadges);
     const pos = built.geometry.getAttribute('position');
     if (pos && pos.count > 0) {
@@ -7082,7 +7102,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       built.geometry.dispose();
       clearOwnedChamferMask();
     }
-  }, [chamferActive, solidChamferMode, chamferEdges, chamferSwapped, chamferDistance1, chamferDistance2, solids, document, kernelStatus, kernelGeneration]);
+  }, [chamferActive, solidChamferMode, chamferEdges, chamferSwapped, chamferDistance1, chamferDistance2, solids, previewSolids, previewError, document, kernelStatus, kernelGeneration]);
 
   useEffect(() => {
     const group = chamferGroupRef.current;

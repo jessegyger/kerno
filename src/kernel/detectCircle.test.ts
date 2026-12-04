@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { detectCircle } from './adapter';
+import * as smlib from '@classcad/smlibwasm';
+import { detectCircle, loopToEdges } from './adapter';
 
 function circlePoints(radius: number, count: number, center: [number, number] = [0, 0]): [number, number][] {
   const points: [number, number][] = [];
@@ -55,5 +56,91 @@ describe('detectCircle', () => {
         [10, 10],
       ]),
     ).toBeNull();
+  });
+});
+
+function sampleArcUv(
+  cx: number,
+  cy: number,
+  r: number,
+  a0: number,
+  a1: number,
+  steps = 8,
+): [number, number][] {
+  const pts: [number, number][] = [];
+  for (let i = 0; i <= steps; i += 1) {
+    const a = a0 + ((a1 - a0) * i) / steps;
+    pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+  }
+  return pts;
+}
+
+describe('loopToEdges', () => {
+  it('does not swallow short tangent straight segments into adjacent R=3 and R=4 corner arcs', () => {
+    // Mirrors Tooth Brush Holder Sketch4 loop with 0.5 mm straight segments at y=-18.5 and y=-17.5.
+    const uv: [number, number][] = [
+      [-4, -18.5],
+      [-4, -17.5],
+      ...sampleArcUv(-4.5, -14.5, 3, -Math.PI / 2, -Math.PI),
+      ...sampleArcUv(-4.5, 14.5, 3, Math.PI, Math.PI / 2),
+      ...sampleArcUv(4.5, 14.5, 3, Math.PI / 2, 0),
+      ...sampleArcUv(4.5, -14.5, 3, 0, -Math.PI / 2),
+      [4, -17.5],
+      [4, -18.5],
+      ...sampleArcUv(4.5, -14.5, 4, -Math.PI / 2, 0),
+      ...sampleArcUv(4.5, 14.5, 4, 0, Math.PI / 2),
+      ...sampleArcUv(-4.5, 14.5, 4, Math.PI / 2, Math.PI),
+      ...sampleArcUv(-4.5, -14.5, 4, Math.PI, (3 * Math.PI) / 2),
+    ];
+
+    const edges = loopToEdges(smlib, uv);
+    expect(edges).not.toBeNull();
+    const arcs = edges!.filter((e) => e.geomType === 'circle');
+    const lines = edges!.filter((e) => e.geomType === 'line');
+    expect(arcs).toHaveLength(8);
+    expect(lines).toHaveLength(12);
+
+    for (const arc of arcs) {
+      const r = arc.radius;
+      expect(Math.abs(r - 3) < 1e-3 || Math.abs(r - 4) < 1e-3).toBe(true);
+    }
+    const xs = edges!.flatMap((e) => [e.start.x, e.end.x]);
+    const ys = edges!.flatMap((e) => [e.start.y, e.end.y]);
+    expect(Math.min(...xs)).toBeCloseTo(-8.5, 3);
+    expect(Math.max(...xs)).toBeCloseTo(8.5, 3);
+    expect(Math.min(...ys)).toBeCloseTo(-18.5, 3);
+    expect(Math.max(...ys)).toBeCloseTo(18.5, 3);
+  });
+
+  it('still absorbs mid-chord clipped vertices that lie slightly inside the circle', () => {
+    // R=10 quarter-arc split mid-chord by a crossing line near the start and end:
+    // clipped points lie slightly inside the circle (radErr < 0) and curve inward.
+    const r = 10;
+    const pts = sampleArcUv(0, 0, r, 0, Math.PI / 2, 16);
+    const clipStart: [number, number] = [
+      (pts[0]![0] + pts[1]![0]) * 0.5,
+      (pts[0]![1] + pts[1]![1]) * 0.5,
+    ];
+    const clipEnd: [number, number] = [
+      (pts[pts.length - 2]![0] + pts[pts.length - 1]![0]) * 0.5,
+      (pts[pts.length - 2]![1] + pts[pts.length - 1]![1]) * 0.5,
+    ];
+    const uv: [number, number][] = [
+      [0, 0],
+      clipStart,
+      ...pts.slice(1, -1),
+      clipEnd,
+    ];
+
+    const edges = loopToEdges(smlib, uv);
+    expect(edges).not.toBeNull();
+    const arcs = edges!.filter((e) => e.geomType === 'circle');
+    const lines = edges!.filter((e) => e.geomType === 'line');
+    expect(arcs).toHaveLength(1);
+    expect(lines).toHaveLength(2);
+    expect(arcs[0]!.start.x).toBeCloseTo(clipStart[0], 3);
+    expect(arcs[0]!.start.y).toBeCloseTo(clipStart[1], 3);
+    expect(arcs[0]!.end.x).toBeCloseTo(clipEnd[0], 3);
+    expect(arcs[0]!.end.y).toBeCloseTo(clipEnd[1], 3);
   });
 });

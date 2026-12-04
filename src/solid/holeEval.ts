@@ -56,7 +56,7 @@ registerFeatureEvaluator('solid.hole', (adapter, doc, feature, bodies, ctx) => {
       : lengthMm((feature.params.depth as ExpressionInput | undefined) ?? `${preset.defaultDepth}mm`, ctx);
     if (!(depth > 0)) throw new Error('Hole depth must be greater than zero.');
     const spec = holeToolSpec(preset, depth, diameterMm, drillPointAngle);
-    const cut = cutHole(adapter, host.shape, start, inward, spec, feature.id, reversed);
+    const cut = cutHole(adapter, host.shape, start, inward, spec, feature.id, reversed, offsetMm === 0);
     next = next.slice();
     const at = next.findIndex((body) => body.bodyId === host.bodyId);
     next[at] = { bodyId: host.bodyId, shape: cut.shape, nameTable: cut.nameTable };
@@ -70,7 +70,7 @@ function cutHole(
     volume: (shape: BuiltBody['shape']) => number;
     cutStandardHole: (
       shape: BuiltBody['shape'],
-      spec: { origin: Vec3; inward: Vec3; spec: ReturnType<typeof holeToolSpec>; featureId: string },
+      spec: { origin: Vec3; inward: Vec3; spec: ReturnType<typeof holeToolSpec>; featureId: string; leadIn?: boolean },
     ) => { shape: BuiltBody['shape']; nameTable: BuiltBody['nameTable'] };
   },
   shape: BuiltBody['shape'],
@@ -79,12 +79,13 @@ function cutHole(
   spec: ReturnType<typeof holeToolSpec>,
   featureId: string,
   reversed: boolean,
+  leadIn: boolean,
 ) {
   const before = adapter.volume(shape);
-  let built = adapter.cutStandardHole(shape, { origin, inward, spec, featureId });
+  let built = adapter.cutStandardHole(shape, { origin, inward, spec, featureId, leadIn });
   let removed = before - adapter.volume(built.shape);
   if (removed < 1e-4 && !reversed) {
-    const retry = adapter.cutStandardHole(shape, { origin, inward: negate(inward), spec, featureId });
+    const retry = adapter.cutStandardHole(shape, { origin, inward: negate(inward), spec, featureId, leadIn });
     const retryRemoved = before - adapter.volume(retry.shape);
     if (retryRemoved > removed) built = retry;
   }

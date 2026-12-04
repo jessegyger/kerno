@@ -851,4 +851,36 @@ describe('solid.removeFaces (delete hole)', () => {
     expect([...healed.part.faces()].length).toBe(6);
     expect(adapter.volume(healed.shape)).toBeCloseTo(2000, 1);
   });
+
+  it('heals a wide-sweep convex plane-cylinder fillet back to the sharp intersection via removeNamedFaces', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const { createEmptyNameTable } = await import('../core/naming/names');
+    const smlib = await import('@classcad/smlibwasm');
+
+    const body = smlib.Box(5.8, 2.0, 10, { align: ['center', 'center', 'min'] }).moved(smlib.Pos(0, 0, 4.538707));
+    const arch = smlib.Cylinder(3.0, 4.0, { align: ['center', 'center', 'min'] })
+      .rotate(new smlib.Axis([0, 0, 0], [1, 0, 0]), -90)
+      .moved(smlib.Pos(0, -2, 3.0));
+    const sharp = body.cut(arch);
+    const prongEdges = sharp.edges().filter((e) => {
+      const c = e.center();
+      return e.geomType === 'line' && e.length > 1.5 && Math.abs(c.z - 4.538707) < 1e-3 && Math.abs(c.x) > 2.4;
+    });
+    expect(prongEdges.length).toBe(4);
+    const filleted = sharp.fillet(prongEdges, 0.338, { propagate: false });
+    const tess = adapter.tessellateSolid('body_1', filleted, createEmptyNameTable());
+    const rightRound = tess.faces.find((f) => {
+      const c = f.signature?.centroid;
+      return f.geomType === 'cylinder' && f.cylinder && Math.abs(f.cylinder.radius - 0.338) < 0.01 && c && c[0] > 0;
+    });
+    expect(rightRound).toBeTruthy();
+
+    const healed = adapter.removeNamedFaces(filleted, [
+      { faceName: rightRound!.faceName, at: rightRound!.signature!.centroid },
+    ]);
+    expect(healed.part.isValid()).toBe(true);
+    // Sharp intersection zMin = 3 + sqrt(3^2 - 2.9^2) = 3.768115
+    expect(healed.part.bbox().min.z).toBeCloseTo(3.768115, 3);
+  });
 });

@@ -9,7 +9,7 @@ import type { ExtrudeArrow } from '../viewport/loopFill';
 import { worldUnitsPerPixel } from '../viewport/planes';
 import { arrowUnderPointer, dragDistance, solidFaceUserData } from '../viewport/pointerMath';
 import { edgeWireMidpoint, filletChainRefs } from './filletGizmo';
-import { useFilletStore } from './filletSession';
+import { findOwningFilletFeature, useFilletStore } from './filletSession';
 
 interface FilletDrag {
   origin: THREE.Vector3;
@@ -115,7 +115,17 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
 }
 
 function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
-  if (!useFilletStore.getState().active) return false;
+  const state = useFilletStore.getState();
+  if (!state.active) return false;
+  const faceHit = host.raycaster.intersectObjects(host.solidGroup.children, true).find((hit) => solidFaceUserData(hit.object.userData));
+  const faceData = faceHit?.object.userData as { faceName?: string; filletRadius?: number } | undefined;
+  if (state.edges.length === 0 && !state.editingId && faceData) {
+    const owning = findOwningFilletFeature(faceData.faceName, useDocumentStore.getState().document);
+    if (owning) {
+      state.edit(owning);
+      return true;
+    }
+  }
   const curve = host.edgeAt?.(event) ?? null;
   if (curve) {
     const solid = host.solids.find((item) => item.bodyId === curve.bodyId);
@@ -128,11 +138,10 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
     }
     const chain = filletChainRefs(curve.bodyId, curve.edgeName, solid as Pick<TessellatedSolid, 'edges' | 'nameTable'>);
     if (chain.length === 0) return true;
-    useFilletStore.getState().toggleEdgeChain(chain, anchor);
+    state.toggleEdgeChain(chain, anchor);
     return true;
   }
-  const faceHit = host.raycaster.intersectObjects(host.solidGroup.children, true).find((hit) => solidFaceUserData(hit.object.userData));
-  const snapped = filletFaceRadius(faceHit?.object.userData);
+  const snapped = filletFaceRadius(faceData);
   if (snapped != null) snapFilletRadius(snapped);
   return true;
 }

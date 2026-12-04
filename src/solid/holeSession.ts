@@ -371,6 +371,9 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
     activateTool('hole', 'Solid');
     const picked = pickedFacesOf(useSelectionStore.getState().items)[0];
     const placement = picked ? facePlacement(picked) : null;
+    // The host face is a tool input, not a selection: leaving it picked draws the
+    // through-body highlight film over the hole preview.
+    if (picked) useSelectionStore.getState().setFace(null);
     const spots = placement ? [placement] : [];
     const next = {
       active: true,
@@ -566,6 +569,8 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
     const placement = facePlacement(face);
     const state = get();
     const spots = state.placementMode === 'multiple' ? [...state.spots, placement] : [placement];
+    // Keep the host face out of the selection so its highlight does not cover the hole.
+    useSelectionStore.getState().setFace(null);
     publish(set, get, { spots, activeSpot: spots.length - 1, placement, error: null });
   },
 

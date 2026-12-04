@@ -15,6 +15,7 @@ import { FACE_PULL_PREVIEW_ID } from './filletPreview';
 import { inferExtrudeOperation } from './infer';
 import { ExtrudeOperation, ExtrudeSpan } from './span';
 import { ExtrudeFaceBinding, findFaceBinding } from './sketchFaceLink';
+import { findOwningFilletFeature, useFilletStore } from './filletSession';
 import { computeDocumentRecipeHash } from '../session/meshCache';
 import '../core/commands/coreCommands';
 import './extrude';
@@ -91,7 +92,6 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
   open: () => {
     if (get().editingId) get().close();
     else if (get().active) return;
-    activateTool('extrude', 'Solid');
     const doc = useDocumentStore.getState().document;
     const loops = documentLoops(doc);
     const session = useSketchStore.getState();
@@ -103,6 +103,14 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       selected = [sketchLoops[0].key];
     }
     const picked = pickedFacesOf(useSelectionStore.getState().items);
+    if (selected.length === 0 && sketchLoops.length === 0 && picked.length > 0) {
+      const owningFillet = findOwningFilletFeature(picked[0].faceName, doc);
+      if (owningFillet && picked.every((pf) => pf.faceName.startsWith(`${owningFillet.id}/`))) {
+        useFilletStore.getState().edit(owningFillet);
+        return;
+      }
+    }
+    activateTool('extrude', 'Solid');
     let faces = selected.length === 0 && sketchLoops.length === 0 ? picked.map(copyFace) : [];
     if (selected.length === 0 && faces.length === 0 && sketchLoops.length === 0 && loops.length === 1) {
       useSelectionStore.getState().clickRegion(loops[0].key, false);

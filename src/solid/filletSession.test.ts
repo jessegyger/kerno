@@ -338,5 +338,78 @@ describe('filletSession store', () => {
       useKernelStore.setState({ regeneratePreview: origRegen });
     }
   });
+
+  it('keeps B-Rep preview steady and chains catch-up preview when dragging past safeMeshR', async () => {
+    const origRegen = useKernelStore.getState().regeneratePreview;
+    const clearSpy = vi.fn();
+    const origClear = useKernelStore.getState().clearPreview;
+    const requestedRadii: number[] = [];
+    const regenMock = vi.fn((doc) => {
+      const f = doc.features[doc.features.length - 1];
+      requestedRadii.push(parseFloat(String(f.params.radius)));
+    });
+    const origWorker = (globalThis as { Worker?: unknown }).Worker;
+    (globalThis as { Worker?: unknown }).Worker = function MockWorker() {};
+    useKernelStore.setState({
+      regeneratePreview: regenMock,
+      clearPreview: clearSpy,
+      previewSolids: null,
+      previewError: null,
+      previewBusy: false,
+      previewCommitHeld: false,
+    });
+
+    try {
+      // Build a minimal solid with a hole rim edge at x=10 so safeMeshR is ~9.6mm
+      const mkQuadFace = (faceName: string, posArr: number[], normArr: number[]) => ({
+        faceName,
+        geomType: 'plane' as const,
+        positions: new Float32Array(posArr),
+        normals: new Float32Array(normArr),
+        indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+      });
+      const solid: TessellatedSolid = {
+        bodyId: 'body_hole',
+        faces: [
+          mkQuadFace('top', [-20, -20, 20, 20, -20, 20, 20, 20, 20, -20, 20, 20], [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+          mkQuadFace('right', [20, -20, 0, 20, 20, 0, 20, 20, 20, 20, -20, 20], [1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0]),
+        ],
+        edges: [
+          { edgeName: 'E{top | right}', points: new Float32Array([20, -20, 20, 20, 20, 20]) },
+          { edgeName: 'E{top | hole}', points: new Float32Array([10, -5, 20, 10, 5, 20]) },
+        ],
+        volume: 1,
+        memory: { used: 0, heap: 0, limit: 0, handles: 0, crashes: 0 },
+        nameTable: createEmptyNameTable(),
+      };
+      useKernelStore.setState({ solids: [solid] });
+      setMaxFilletFinder(async () => ({ maxRadiusMm: 50 }));
+
+      useFilletStore.getState().open();
+      useFilletStore.getState().toggleEdge(topoEdgeRef('body_hole', 'E{top | right}', blank));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      useFilletStore.getState().beginDrag();
+      // Drag past safeMeshR (~9mm) -> 15mm sends B-Rep preview immediately
+      useFilletStore.getState().setRadius('15', 'drag');
+      expect(requestedRadii).toEqual([15]);
+
+      // Drag moves to 20mm while 15mm frame is still in flight
+      clearSpy.mockClear();
+      useFilletStore.getState().setRadius('20', 'drag');
+      expect(clearSpy).not.toHaveBeenCalled();
+
+      // 15mm B-Rep preview arrives -> must NOT clear previewSolids; must chain catch-up preview at 20mm
+      const brep15 = [{ bodyId: 'body_hole', marker: 'brep_15' }] as never;
+      useKernelStore.setState({ previewSolids: brep15, previewError: null, previewBusy: false });
+      expect(clearSpy).not.toHaveBeenCalled();
+      expect(requestedRadii).toContain(20);
+    } finally {
+      (globalThis as { Worker?: unknown }).Worker = origWorker;
+      setMaxFilletFinder(null);
+      useKernelStore.setState({ regeneratePreview: origRegen, clearPreview: origClear });
+    }
+  });
 });
 

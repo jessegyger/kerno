@@ -229,14 +229,17 @@ export interface FusionCombineStep {
   keepTools: boolean;
 }
 
-/** Split bodies with a planar face. */
+/** Split bodies with a planar face or construction plane. */
 export interface FusionSplitStep {
   kind: 'feature';
   type: 'splitBody';
   id: string;
   name: string;
   targets: FusionMoveTarget[];
-  tool: { kind: 'face'; at: Vec3; normal: Vec3; body?: FusionMoveTarget };
+  targetNames?: string[];
+  tool:
+    | { kind: 'face'; at: Vec3; normal: Vec3; body?: FusionMoveTarget }
+    | { kind: 'plane'; name?: string; origin: Vec3; normal: Vec3 };
   extendTool: boolean;
 }
 
@@ -682,7 +685,27 @@ function readStep(value: unknown, index: number): FusionStep {
   }
 
   if (type === 'splitBody') {
-    if (!isObject(value.tool) || !Array.isArray(value.tool.at)) fail(`${where}.tool`, 'must name the face it splits with');
+    if (!isObject(value.tool)) fail(`${where}.tool`, 'must name the face or plane it splits with');
+    if (value.tool.kind === 'plane' || Array.isArray(value.tool.origin)) {
+      return {
+        kind: 'feature',
+        type: 'splitBody',
+        id,
+        name,
+        targets: Array.isArray(value.targets) ? readBodyTargets(value.targets, `${where}.targets`) : [],
+        ...(Array.isArray(value.targetNames)
+          ? { targetNames: value.targetNames.filter((n): n is string => typeof n === 'string' && n.length > 0) }
+          : {}),
+        tool: {
+          kind: 'plane',
+          ...(typeof value.tool.name === 'string' && value.tool.name ? { name: value.tool.name } : {}),
+          origin: readVec3(value.tool.origin, `${where}.tool.origin`),
+          normal: readVec3(value.tool.normal, `${where}.tool.normal`),
+        },
+        extendTool: value.extendTool !== false,
+      };
+    }
+    if (!Array.isArray(value.tool.at)) fail(`${where}.tool`, 'must name the face it splits with');
     return {
       kind: 'feature',
       type: 'splitBody',
@@ -989,6 +1012,52 @@ export function readExportManifest(raw: unknown): FusionManifest {
     }
     if (Object.keys(bodyHints).length > 0) {
       manifest.bodyHints = bodyHints;
+    }
+
+    // Upgrade unsupported `splitBody` steps whose dump.json timeline entry records a
+    // `splittingTool` construction plane (origin + normal).
+    const splitTimelineByName = new Map<string, Record<string, unknown>>();
+    for (const entry of timeline) {
+      if (isObject(entry) && typeof entry.name === 'string' && entry.shortType === 'splitBody') {
+        splitTimelineByName.set(entry.name, entry);
+      }
+    }
+    for (let si = 0; si < manifest.steps.length; si++) {
+      const step = manifest.steps[si];
+      if (step.kind !== 'feature' || !isUnsupportedStep(step) || step.type !== 'splitBody') continue;
+      const entry = splitTimelineByName.get(step.name);
+      if (!entry || !isObject(entry.detail) || !isObject(entry.detail.splittingTool)) continue;
+      const st = entry.detail.splittingTool;
+      if (
+        !Array.isArray(st.origin) ||
+        st.origin.length !== 3 ||
+        !Array.isArray(st.normal) ||
+        st.normal.length !== 3
+      ) {
+        continue;
+      }
+      const resultBodies = Array.isArray(entry.resultBodies) ? entry.resultBodies : [];
+      const baseNames = new Set<string>();
+      for (const rb of resultBodies) {
+        if (!isObject(rb) || typeof rb.name !== 'string') continue;
+        const base = rb.name.replace(/\s*\(\d+\)$/, '').trim();
+        if (base) baseNames.add(base);
+      }
+      manifest.steps[si] = {
+        kind: 'feature',
+        type: 'splitBody',
+        id: step.id,
+        name: step.name,
+        targets: [],
+        ...(baseNames.size > 0 ? { targetNames: [...baseNames] } : {}),
+        tool: {
+          kind: 'plane',
+          ...(typeof st.name === 'string' && st.name ? { name: st.name } : {}),
+          origin: [Number(st.origin[0]), Number(st.origin[1]), Number(st.origin[2])],
+          normal: [Number(st.normal[0]), Number(st.normal[1]), Number(st.normal[2])],
+        },
+        extendTool: entry.detail.isSplittingToolExtended !== false,
+      };
     }
 
     // Clean up Fusion's auto-projected face-boundary reference curves (`isReference: true`):

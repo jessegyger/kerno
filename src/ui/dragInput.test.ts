@@ -45,15 +45,30 @@ describe('drag arrow input focus', () => {
     releaseOpposite();
   });
 
-  it('skips programmatic auto-focus on coarse-pointer tablets', () => {
+  it('skips programmatic auto-focus only on devices without hover', () => {
+    const origWindow = globalThis.window;
+    try {
+      (globalThis as unknown as { window: { matchMedia: (q: string) => { matches: boolean } } }).window = {
+        matchMedia: (q: string) => ({ matches: q === '(hover: none)' }),
+      };
+      const tabletField = field();
+      autoFocusSelect(tabletField);
+      expect(tabletField.calls).toEqual([]);
+    } finally {
+      if (origWindow === undefined) delete (globalThis as unknown as { window?: unknown }).window;
+      else (globalThis as unknown as { window: unknown }).window = origWindow;
+    }
+  });
+
+  it('keeps auto-focus on a touchscreen laptop that still has hover', () => {
     const origWindow = globalThis.window;
     try {
       (globalThis as unknown as { window: { matchMedia: (q: string) => { matches: boolean } } }).window = {
         matchMedia: (q: string) => ({ matches: q === '(pointer: coarse)' }),
       };
-      const tabletField = field();
-      autoFocusSelect(tabletField);
-      expect(tabletField.calls).toEqual([]);
+      const laptopField = field();
+      autoFocusSelect(laptopField);
+      expect(laptopField.calls).toEqual(['focus', 'select']);
     } finally {
       if (origWindow === undefined) delete (globalThis as unknown as { window?: unknown }).window;
       else (globalThis as unknown as { window: unknown }).window = origWindow;

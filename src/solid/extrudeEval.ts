@@ -10,6 +10,42 @@ import { landOnMeetingPlane, MEET_PLANE_MM } from './meet';
 import { extrudeSpanRange, type ExtrudeOperation, type ExtrudeSpan } from './span';
 import { extendThroughCut, extentAlong } from './throughCut';
 
+const OFFSET_SWEEP_FALLBACK_RE =
+  /do not close the part again|run into (?:each )?other|change which faces of the part meet|face vanishes|edges leave its faces|changed nothing|lies on a face of the part|touch only along an edge|tangentially|could not be prepared/i;
+
+/**
+ * Pull one or more faces on a body via `offsetFaces`, falling back to per-face
+ * swept extrusion + flush boolean when offsetting changes topology or leaves gaps.
+ */
+function pullBodyFaces(
+  adapter: SMLibKernelAdapter,
+  shape: ShapeHandle,
+  targets: { name: string; at?: [number, number, number] }[],
+  distance: number,
+  shrink: boolean,
+): { shape: ShapeHandle; nameTable: ReturnType<SMLibKernelAdapter['index']> } {
+  try {
+    const moved =
+      targets.length === 1
+        ? adapter.offsetNamedFace(shape, targets[0].name, distance, targets[0].at)
+        : adapter.offsetNamedFaces(shape, targets, distance);
+    return { shape: moved.shape, nameTable: moved.nameTable };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!OFFSET_SWEEP_FALLBACK_RE.test(message)) throw error;
+    try {
+      const tools = targets.map((t) => adapter.extrudeNamedFace(shape, t.name, distance, t.at));
+      let cur = shape;
+      for (const tool of tools) {
+        cur = shrink ? adapter.cutFlush(cur, tool) : adapter.fuseFlush(cur, tool);
+      }
+      return { shape: cur, nameTable: adapter.index(cur) };
+    } catch {
+      throw error;
+    }
+  }
+}
+
 const DATUM_FRAME: Record<PlaneId, ProfileFrame> = {
   xy: { origin: [0, 0, 0], x: [1, 0, 0], normal: [0, 0, 1] },
   xz: { origin: [0, 0, 0], x: [1, 0, 0], normal: [0, -1, 0] },
@@ -42,10 +78,12 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
     for (const [bodyId, group] of byBody) {
       const index = next.findIndex((body) => body.bodyId === bodyId);
       if (index < 0) throw new Error('Face needs a body.');
-      const moved = adapter.offsetNamedFaces(
+      const moved = pullBodyFaces(
+        adapter,
         next[index].shape,
         group.map((item) => ({ name: item.name, at: item.at })),
         distance,
+        shrink,
       );
       next[index] = { bodyId, shape: moved.shape, nameTable: moved.nameTable };
     }
@@ -81,35 +119,16 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
       return { kind: 'solid', bodies: next, touched: [target.bodyId], ...warning };
     }
     if (grow || shrink) {
-      try {
-        const moved = adapter.offsetNamedFace(target.shape, pulled.name, distance, pulled.at);
-        const next = bodies.slice();
-        next[index] = { bodyId: target.bodyId, shape: moved.shape, nameTable: moved.nameTable };
-        return { kind: 'solid', bodies: next, touched: [target.bodyId], ...warning };
-      } catch (error) {
-        // Pulling a face past the whole thickness of the material behind it leaves no
-        // faces to close up, and the kernel refuses. The same change is a boolean with
-        // the face swept by the distance that was asked for: a cut going in, a fuse coming out.
-        const message = error instanceof Error ? error.message : String(error);
-        if (
-          !/do not close the part again|run into each other|changed nothing|lies on a face of the part|touch only along an edge|tangentially|could not be prepared/i.test(
-            message,
-          )
-        ) {
-          throw error;
-        }
-        try {
-          const tool = adapter.extrudeNamedFace(target.shape, pulled.name, distance, pulled.at);
-          const moved = shrink ? adapter.cutFlush(target.shape, tool) : adapter.fuseFlush(target.shape, tool);
-          const next = bodies.slice();
-          next[index] = { bodyId: target.bodyId, shape: moved, nameTable: adapter.index(moved) };
-          return { kind: 'solid', bodies: next, touched: [target.bodyId], ...warning };
-        } catch {
-          // The sweep was refused, including every flush offset inside that call.
-          // Keep the reason the pull itself gave, and leave this body as it was.
-          throw error;
-        }
-      }
+      const moved = pullBodyFaces(
+        adapter,
+        target.shape,
+        [{ name: pulled.name, at: pulled.at }],
+        distance,
+        shrink,
+      );
+      const next = bodies.slice();
+      next[index] = { bodyId: target.bodyId, shape: moved.shape, nameTable: moved.nameTable };
+      return { kind: 'solid', bodies: next, touched: [target.bodyId], ...warning };
     }
     // The arrow points the other way from the operation, so this face is left alone.
     return { kind: 'solid', bodies, touched: [target.bodyId], ...warning };

@@ -8,6 +8,7 @@ import { bindDraggedInput, type SelectableField } from '../ui/dragInput';
 import { ExtrudeArrow } from '../viewport/loopFill';
 import { useExtrudeStore } from './session';
 import { extrudeGesture } from './extrudeGesture';
+import { useFilletStore } from './filletSession';
 import './extrudeTool';
 import './filletTool';
 
@@ -412,6 +413,105 @@ describe('extrude gesture on the tool', () => {
     extrudeGesture.pointerUp?.(down, h);
     box.dispose();
     nonIdx.dispose();
+  });
+
+  it('edits an existing fillet when a fillet face is pre-selected and Q (open) is triggered', () => {
+    const doc = useDocumentStore.getState().document;
+    const edgeRef = {
+      kind: 'topo' as const,
+      body: 'body_1',
+      name: 'E{box/top | box/right}',
+      policy: 'best' as const,
+      signature: {
+        entity: 'edge' as const,
+        geomType: 'line' as const,
+        frame: [0, 0, 0] as [number, number, number],
+        centroid: [50, 0, 100] as [number, number, number],
+        size: 100,
+        bbox: [50, -50, 100, 50, 50, 100] as [number, number, number, number, number, number],
+        neighborNames: [],
+      },
+    };
+    const filletFeature = {
+      id: 'feat_fillet_q1',
+      type: 'solid.fillet',
+      typeVersion: 1,
+      name: 'Fillet 1',
+      suppressed: false,
+      params: { radius: '12mm' },
+      refs: { edges: [edgeRef] },
+    };
+    useDocumentStore.setState({
+      document: { ...doc, features: [filletFeature], rollbackIndex: null },
+    });
+    useSelectionStore.getState().setFace({
+      bodyId: 'body_1',
+      faceName: 'feat_fillet_q1/blend(box/top+box/right)',
+      origin: [40, 0, 95],
+      normal: [0.707, 0, 0.707],
+    });
+
+    useExtrudeStore.getState().open();
+
+    expect(useExtrudeStore.getState().active).toBe(false);
+    expect(useFilletStore.getState().active).toBe(true);
+    expect(useFilletStore.getState().editingId).toBe('feat_fillet_q1');
+    expect(useFilletStore.getState().radius).toBe('12mm');
+
+    useFilletStore.getState().close();
+    useSelectionStore.getState().setFace(null);
+  });
+
+  it('switches from Press/Pull (Q) into editing a fillet when clicking an existing fillet face', () => {
+    const doc = useDocumentStore.getState().document;
+    const edgeRef = {
+      kind: 'topo' as const,
+      body: 'body_1',
+      name: 'E{box/top | box/right}',
+      policy: 'best' as const,
+      signature: {
+        entity: 'edge' as const,
+        geomType: 'line' as const,
+        frame: [0, 0, 0] as [number, number, number],
+        centroid: [50, 0, 100] as [number, number, number],
+        size: 100,
+        bbox: [50, -50, 100, 50, 50, 100] as [number, number, number, number, number, number],
+        neighborNames: [],
+      },
+    };
+    const filletFeature = {
+      id: 'feat_fillet_q2',
+      type: 'solid.fillet',
+      typeVersion: 1,
+      name: 'Fillet 2',
+      suppressed: false,
+      params: { radius: '7.5mm' },
+      refs: { edges: [edgeRef] },
+    };
+    useDocumentStore.setState({
+      document: { ...doc, features: [filletFeature], rollbackIndex: null },
+    });
+
+    useSelectionStore.getState().setFace(null);
+    useExtrudeStore.getState().open();
+    expect(useExtrudeStore.getState().active).toBe(true);
+
+    const solidGroup = faceMesh(
+      { faceName: 'feat_fillet_q2/blend(box/top+box/right)', pickToken: 'fil_tok', bodyId: 'body_1' },
+      [10, 10, 40],
+    );
+    const raycaster = new THREE.Raycaster();
+    raycaster.set(new THREE.Vector3(10, 10, 80), new THREE.Vector3(0, 0, -1));
+    expect(
+      extrudeGesture.pointerDown?.(downPointer(), host(raycaster, cameraAt(0), [], [], { solidGroup })),
+    ).toBe(true);
+
+    expect(useExtrudeStore.getState().active).toBe(false);
+    expect(useFilletStore.getState().active).toBe(true);
+    expect(useFilletStore.getState().editingId).toBe('feat_fillet_q2');
+    expect(useFilletStore.getState().radius).toBe('7.5mm');
+
+    useFilletStore.getState().close();
   });
 });
 
