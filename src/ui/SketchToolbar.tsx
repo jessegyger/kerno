@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import {
-  Boxes,
   Calculator,
   Check,
   CornerDownLeft,
@@ -10,10 +9,8 @@ import {
   FolderUp,
   GripHorizontal,
   GripVertical,
-  Layers,
   Pin,
   Plus,
-  Printer,
   RotateCcw,
   RotateCw,
   Save,
@@ -75,6 +72,7 @@ import { useToolCoordinator } from '../session/toolCoordinator';
 import { usePrintStore } from '../print/printStore';
 import { useVariablesWindow } from './variablesStore';
 import { ConstraintsMark, FxMark, PrimitivesMark, SketchMark, SolidMark, ToolsMark } from './marks';
+import { AssetsIcon, FusionLibraryIcon, PrintIcon } from './menuChromeIcons';
 import { MenuItem, menuDividerStyle, menuItemStyle, menuPanelStyle } from './Menu';
 import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
@@ -1635,7 +1633,7 @@ export function SketchToolbar() {
         </div>
       ) : null}
 
-      {/* Open File Dropdown */}
+      {/* Open File Dropdown — New → bring-in/make (colored) → export */}
       {openMenu?.menuId === 'file' ? (
         <div
           ref={menuPanelRef}
@@ -1654,6 +1652,7 @@ export function SketchToolbar() {
             <FilePlus2 size={15} />
             <span>New Part</span>
           </MenuItem>
+          <div style={menuDividerStyle} />
           <MenuItem
             compact={false}
             onClick={() => {
@@ -1671,7 +1670,7 @@ export function SketchToolbar() {
               void useFusionLibraryStore.getState().openPage();
             }}
           >
-            <Boxes size={15} />
+            <FusionLibraryIcon size={15} />
             <span>My Fusion Library…</span>
           </MenuItem>
           <MenuItem
@@ -1681,9 +1680,20 @@ export function SketchToolbar() {
               useAssetStore.getState().openPage();
             }}
           >
-            <Layers size={15} />
+            <AssetsIcon size={15} />
             <span>Assets…</span>
           </MenuItem>
+          <MenuItem
+            compact={false}
+            onClick={() => {
+              setOpenMenu(null);
+              usePrintStore.getState().open();
+            }}
+          >
+            <PrintIcon size={15} />
+            <span>3D Print…</span>
+          </MenuItem>
+          <div style={menuDividerStyle} />
           <MenuItem
             compact={false}
             onClick={() => {
@@ -1694,7 +1704,6 @@ export function SketchToolbar() {
             <Save size={15} />
             <span>Export .krno</span>
           </MenuItem>
-          <div style={menuDividerStyle} />
           <MenuItem
             compact={false}
             onClick={() => {
@@ -1704,17 +1713,6 @@ export function SketchToolbar() {
           >
             <Download size={15} />
             <span>Export…</span>
-          </MenuItem>
-          <div style={menuDividerStyle} />
-          <MenuItem
-            compact={false}
-            onClick={() => {
-              setOpenMenu(null);
-              usePrintStore.getState().open();
-            }}
-          >
-            <Printer size={15} />
-            <span>3D Print…</span>
           </MenuItem>
         </div>
       ) : null}
@@ -1729,52 +1727,53 @@ export function SketchToolbar() {
           style={computeMenuStyle(openMenu)}
           onPointerDownCapture={raiseToolbar}
         >
-          {openMenu.menuId === 'construction' ? (
-            <>
-              <button
-                type="button"
-                role="menuitem"
-                aria-label="Variables"
-                aria-pressed={variablesOpen}
-                onMouseEnter={() => setHoveredItemId('variables')}
-                onMouseLeave={() => setHoveredItemId(null)}
-                onClick={() => {
-                  setOpenMenu(null);
-                  useVariablesWindow.getState().show();
-                }}
-                style={{
-                  ...menuItemBtn(variablesOpen, false, hoveredItemId === 'variables'),
-                  borderLeft: `3px solid ${cssVar('palette-analysis')}`,
-                  paddingLeft: 8,
-                  cursor: 'pointer',
-                }}
-              >
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    color: cssVar('palette-analysis'),
-                    flex: 'none',
-                  }}
-                >
-                  <FxMark size={15} />
-                </span>
-                <span style={{ flex: 1 }}>Variables</span>
-              </button>
-              <div style={{ height: 1, background: cssVar('divider'), margin: '4px 6px' }} />
-            </>
-          ) : null}
           {activeGroup.tools.map((tool, index) => {
             const active =
               (drawing && tool.id === drawTool) ||
               activeToolId === tool.id ||
               constraintTool === tool.id;
             const color = toolsById.get(tool.id)?.color ?? cssVar('palette-sketch');
-            const showSectionDivider = openMenu.menuId === 'construction' && tool.id === 'measure' && index > 0;
+            // Blue analysis strip starts at Measure — Variables lives here with those tools.
+            const showBlueStripStart =
+              openMenu.menuId === 'construction' && tool.id === 'measure' && index >= 0;
             return (
               <div key={tool.id} style={{ display: 'contents' }}>
-                {showSectionDivider ? (
-                  <div style={{ height: 1, background: cssVar('divider'), margin: '4px 6px' }} />
+                {showBlueStripStart ? (
+                  <>
+                    {index > 0 ? (
+                      <div style={{ height: 1, background: cssVar('divider'), margin: '4px 6px' }} />
+                    ) : null}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-label="Variables"
+                      aria-pressed={variablesOpen}
+                      onMouseEnter={() => setHoveredItemId('variables')}
+                      onMouseLeave={() => setHoveredItemId(null)}
+                      onClick={() => {
+                        setOpenMenu(null);
+                        useVariablesWindow.getState().show();
+                      }}
+                      style={{
+                        ...menuItemBtn(variablesOpen, false, hoveredItemId === 'variables'),
+                        borderLeft: `3px solid ${cssVar('palette-analysis')}`,
+                        paddingLeft: 8,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          color: cssVar('palette-analysis'),
+                          flex: 'none',
+                        }}
+                      >
+                        <FxMark size={15} />
+                      </span>
+                      <span style={{ flex: 1 }}>Variables</span>
+                    </button>
+                  </>
                 ) : null}
                 <button
                   type="button"
@@ -1856,6 +1855,41 @@ export function SketchToolbar() {
               </div>
             );
           })}
+          {/* Fallback if measure/analysis tools were removed from the catalog */}
+          {openMenu.menuId === 'construction' &&
+          !activeGroup.tools.some((t) => t.id === 'measure') ? (
+            <>
+              <div style={{ height: 1, background: cssVar('divider'), margin: '4px 6px' }} />
+              <button
+                type="button"
+                role="menuitem"
+                aria-label="Variables"
+                aria-pressed={variablesOpen}
+                onClick={() => {
+                  setOpenMenu(null);
+                  useVariablesWindow.getState().show();
+                }}
+                style={{
+                  ...menuItemBtn(variablesOpen, false, false),
+                  borderLeft: `3px solid ${cssVar('palette-analysis')}`,
+                  paddingLeft: 8,
+                  cursor: 'pointer',
+                }}
+              >
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    color: cssVar('palette-analysis'),
+                    flex: 'none',
+                  }}
+                >
+                  <FxMark size={15} />
+                </span>
+                <span style={{ flex: 1 }}>Variables</span>
+              </button>
+            </>
+          ) : null}
         </div>
       ) : null}
 

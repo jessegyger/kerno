@@ -39,6 +39,7 @@ import { analyzeSvgPolylines, simplifySvgDocument, type SvgPolyline } from '../c
 import type { TessellatedSolid } from '../kernel/adapter';
 import { useAssetStore, type AssetFilter, type StagedImport } from '../session/assetStore';
 import { MenuItem, menuDividerStyle, menuPanelStyle } from './Menu';
+import { AssetsIcon } from './menuChromeIcons';
 import { registerPaletteAction } from './paletteActions';
 import { useSettingsStore } from './settingsStore';
 import { SvgVectorEditor } from './SvgVectorEditor';
@@ -50,16 +51,12 @@ function exportSvgTextToFile(name: string, svgText: string): void {
   downloadBytes(new TextEncoder().encode(svgText), filename, 'image/svg+xml');
 }
 
-function AssetsPaletteIcon() {
-  return <Layers size={15} />;
-}
-
 registerPaletteAction({
   id: 'assets',
   label: 'Assets',
   section: 'File',
   keywords: ['assets', 'asset', 'library', 'svg', 'image', 'png', 'jpg', 'parts', 'screws', 'hardware'],
-  icon: <AssetsPaletteIcon />,
+  icon: <AssetsIcon size={15} />,
   run: () => useAssetStore.getState().openPage(),
 });
 
