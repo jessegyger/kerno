@@ -57,6 +57,7 @@ import '../solid/coilTool';
 import '../solid/pipeTool';
 import '../solid/sweepTool';
 import '../solid/holeTool';
+import '../solid/threadTool';
 import '../solid/combineTool';
 import '../solid/splitBodyTool';
 import '../solid/mirrorTool';
