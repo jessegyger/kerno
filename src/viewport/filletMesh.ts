@@ -1885,6 +1885,76 @@ function faceObstacleDistance(
   return minObs;
 }
 
+function pointToSegmentDistSq(
+  p: THREE.Vector3,
+  a: THREE.Vector3,
+  b: THREE.Vector3,
+): number {
+  const abx = b.x - a.x;
+  const aby = b.y - a.y;
+  const abz = b.z - a.z;
+  const lenSq = abx * abx + aby * aby + abz * abz;
+  if (lenSq < 1e-12) return p.distanceToSquared(a);
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * abx + (p.y - a.y) * aby + (p.z - a.z) * abz) / lenSq));
+  const dx = p.x - (a.x + abx * t);
+  const dy = p.y - (a.y + aby * t);
+  const dz = p.z - (a.z + abz * t);
+  return dx * dx + dy * dy + dz * dz;
+}
+
+function closedLoopFaceBoundaryDistance(
+  edge: TessellatedEdgeWire,
+  vecPts: readonly THREE.Vector3[],
+  solid: TessellatedSolid,
+  mid: THREE.Vector3,
+  face: TessellatedFaceMesh,
+  normal: THREE.Vector3,
+): number {
+  // Check that the closed loop actually lies in this face's plane (e.g., top face around a hole
+  // or boss cap, not the perpendicular cylindrical side wall).
+  let maxPlaneDev = 0;
+  const step = Math.max(1, Math.floor(vecPts.length / 16));
+  for (let i = 0; i < vecPts.length; i += step) {
+    const p = vecPts[i]!;
+    const dev = Math.abs((p.x - mid.x) * normal.x + (p.y - mid.y) * normal.y + (p.z - mid.z) * normal.z);
+    if (dev > maxPlaneDev) maxPlaneDev = dev;
+  }
+  if (maxPlaneDev > 0.08) return Infinity;
+
+  let minDistSq = Infinity;
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  for (const other of solid.edges) {
+    if (other.edgeName === edge.edgeName || other.points.length < 6) continue;
+    const oPts = other.points;
+    const oCount = Math.floor(oPts.length / 3);
+    const namedOnFace = face.faceName.length > 0 && other.edgeName.includes(face.faceName);
+    if (!namedOnFace) {
+      const mIdx = Math.floor(oCount / 2) * 3;
+      const lastIdx = (oCount - 1) * 3;
+      const onPlane = [0, mIdx, lastIdx].every((idx) => {
+        const dx = oPts[idx]! - mid.x;
+        const dy = oPts[idx + 1]! - mid.y;
+        const dz = oPts[idx + 2]! - mid.z;
+        return Math.abs(dx * normal.x + dy * normal.y + dz * normal.z) < 0.08;
+      });
+      if (!onPlane) continue;
+    }
+
+    for (let j = 0; j + 5 < oPts.length; j += 3) {
+      a.set(oPts[j]!, oPts[j + 1]!, oPts[j + 2]!);
+      b.set(oPts[j + 3]!, oPts[j + 4]!, oPts[j + 5]!);
+      for (let i = 0; i < vecPts.length; i += step) {
+        const dSq = pointToSegmentDistSq(vecPts[i]!, a, b);
+        if (dSq > 1e-4 && dSq < minDistSq) {
+          minDistSq = dSq;
+        }
+      }
+    }
+  }
+  return Number.isFinite(minDistSq) ? Math.sqrt(minDistSq) : Infinity;
+}
+
 function edgeMeshBounds(
   edges: readonly { body: string; name: string }[],
   solids: readonly TessellatedSolid[],
@@ -1932,9 +2002,16 @@ function edgeMeshBounds(
 
     const pStart = new THREE.Vector3(pts[0]!, pts[1]!, pts[2]!);
     const pEnd = new THREE.Vector3(pts[pts.length - 3]!, pts[pts.length - 2]!, pts[pts.length - 1]!);
+    const isClosedLoop = vecPts.length >= 6 && pStart.distanceTo(pEnd) < 1e-2;
 
     // 2. Adjacent face width overshoot & interior obstacle (holes, slots, bosses) bounds
     const faceGeometry = (face: TessellatedFaceMesh, normal: THREE.Vector3) => {
+      if (isClosedLoop) {
+        const boundary = closedLoopFaceBoundaryDistance(edge, vecPts, solid, mid, face, normal);
+        if (Number.isFinite(boundary)) {
+          return { span: boundary, obstacle: boundary };
+        }
+      }
       const inDir = new THREE.Vector3().crossVectors(tan, normal);
       if (inDir.lengthSq() < 1e-8) return { span: Infinity, obstacle: Infinity };
       inDir.normalize();

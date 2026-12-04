@@ -16,6 +16,7 @@ import { inferExtrudeOperation } from './infer';
 import { ExtrudeOperation, ExtrudeSpan } from './span';
 import { ExtrudeFaceBinding, findFaceBinding } from './sketchFaceLink';
 import { findOwningFilletFeature, useFilletStore } from './filletSession';
+import { findOwningChamferFeature, useChamferStore } from './chamferSession';
 import { computeDocumentRecipeHash } from '../session/meshCache';
 import '../core/commands/coreCommands';
 import './extrude';
@@ -107,6 +108,11 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       const owningFillet = findOwningFilletFeature(picked[0].faceName, doc);
       if (owningFillet && picked.every((pf) => pf.faceName.startsWith(`${owningFillet.id}/`))) {
         useFilletStore.getState().edit(owningFillet);
+        return;
+      }
+      const owningChamfer = findOwningChamferFeature(picked[0].faceName, doc);
+      if (owningChamfer && picked.every((pf) => pf.faceName.startsWith(`${owningChamfer.id}/`))) {
+        useChamferStore.getState().edit(owningChamfer);
         return;
       }
     }

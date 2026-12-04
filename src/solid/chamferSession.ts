@@ -6,7 +6,7 @@ import { curvesOf, edgePickOf, useSelectionStore } from '../session/selection';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
 import { useKernelStore } from '../kernel/client';
 import { runAcceptedCommand } from '../kernel/commitGate';
-import { FeatureNode } from '../core/document/types';
+import { DocumentModel, FeatureNode } from '../core/document/types';
 import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import { chamferMeshSafeDistance } from '../viewport/filletMesh';
 import './chamfer';
@@ -169,6 +169,15 @@ function edgesOf(feature: FeatureNode): ChamferEdgeRef[] {
   const raw = feature.refs.edges;
   if (!Array.isArray(raw)) return [];
   return raw.filter((edge): edge is ChamferEdgeRef => !!edge && edge.kind === 'topo' && typeof edge.name === 'string' && typeof edge.body === 'string');
+}
+
+/** Find the non-suppressed `solid.chamfer` feature that owns `faceName`, if any. */
+export function findOwningChamferFeature(faceName: string | undefined, doc: DocumentModel): FeatureNode | null {
+  if (!faceName) return null;
+  const slash = faceName.indexOf('/');
+  if (slash <= 0) return null;
+  const ownerId = faceName.slice(0, slash);
+  return doc.features.find((f) => f.id === ownerId && f.type === 'solid.chamfer' && !f.suppressed) ?? null;
 }
 
 interface ChamferSession {

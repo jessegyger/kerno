@@ -3538,7 +3538,10 @@ export class SMLibKernelAdapter {
 
       const tryRadius = (r: number): { ok: boolean; hint: number | null; err: string | null } => {
         try {
-          let filleted = filletWithOverlapRetry(this.smlib!, prepared.work, selected, r);
+          let filleted =
+            performance.now() - startedAt > budgetMs * 0.35
+              ? prepared.work.fillet(selected, r)
+              : filletWithOverlapRetry(this.smlib!, prepared.work, selected, r);
           filleted = restoreClosedShellVoids(filleted, prepared.voids, 'Fillet');
           const valid = filleted.isValid();
           return valid ? { ok: true, hint: null, err: null } : { ok: false, hint: null, err: 'Fillet result is invalid.' };
@@ -3583,7 +3586,7 @@ export class SMLibKernelAdapter {
             cand = Math.min(maxSearchHi, lo * 2);
           } else {
             const nudge = Math.min(maxSearchHi, cand * 1.02);
-            if (nudge > cand + 0.02) {
+            if (nudge > cand + 0.02 && performance.now() - startedAt < budgetMs * 0.5) {
               const past = tryRadius(nudge);
               if (past.ok) {
                 lo = nudge;

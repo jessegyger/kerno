@@ -25,6 +25,7 @@ export type MaxFilletFinder = (
 let maxFilletFinderOverride: MaxFilletFinder | null = null;
 let selectionVersion = 0;
 let settlePreviewTimer: ReturnType<typeof setTimeout> | null = null;
+let maxSearchTimer: ReturnType<typeof setTimeout> | null = null;
 let requestedPreview: { ver: number; radiusMm: number } | null = null;
 
 /** Test hook to inject a deterministic max-radius solver for fillet detent tests. */
@@ -67,9 +68,17 @@ function clearSettleTimer(): void {
   }
 }
 
+function clearMaxSearchTimer(): void {
+  if (maxSearchTimer !== null) {
+    clearTimeout(maxSearchTimer);
+    maxSearchTimer = null;
+  }
+}
+
 function resetPreviewTracking(clearKernelPreview = true): void {
   selectionVersion += 1;
   clearSettleTimer();
+  clearMaxSearchTimer();
   requestedPreview = null;
   if (clearKernelPreview && !useKernelStore.getState().previewCommitHeld) {
     useKernelStore.getState().clearPreview();
@@ -82,14 +91,20 @@ function activeMaxFinder(): MaxFilletFinder | null {
 }
 
 function startMaxRadiusSearch(edges: FilletEdgeRef[]): void {
+  clearMaxSearchTimer();
   if (edges.length === 0) return;
   const finder = activeMaxFinder();
   if (!finder) return;
   const ver = selectionVersion;
-  const baseDoc = baseDocumentForFillet(useDocumentStore.getState().document);
 
-  void finder(baseDoc, edges)
-    .then((res) => {
+  const launch = () => {
+    maxSearchTimer = null;
+    if (ver !== selectionVersion) return;
+    const current = useFilletStore.getState();
+    if (!current.active || current.dragging) return;
+    const baseDoc = baseDocumentForFillet(useDocumentStore.getState().document);
+    void finder(baseDoc, edges)
+      .then((res) => {
       if (ver !== selectionVersion) return;
       const state = useFilletStore.getState();
       if (!state.active) return;
@@ -146,6 +161,14 @@ function startMaxRadiusSearch(edges: FilletEdgeRef[]): void {
     .catch(() => {
       // Non-fatal: dragging and settle previews still function normally.
     });
+  };
+
+  if (maxFilletFinderOverride) {
+    launch();
+  } else {
+    // Debounce so multi-edge clicking doesn't queue back-to-back max searches ahead of live previews.
+    maxSearchTimer = setTimeout(launch, 250);
+  }
 }
 
 function scheduleSettlePreview(radiusMm: number, delayMs: number): void {
@@ -402,6 +425,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
   beginDrag: () => {
     if (!get().active) return;
     clearSettleTimer();
+    clearMaxSearchTimer();
     set({ dragging: true });
   },
 
