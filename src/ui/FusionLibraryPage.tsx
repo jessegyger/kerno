@@ -84,6 +84,7 @@ import {
   renderSolidsToPngBlob,
   renderSolidThumbDataUrl,
 } from './PartPreviewCanvas';
+import { FusionLibraryIcon } from './menuChromeIcons';
 import { cssVar } from './theme';
 
 registerPaletteAction({
@@ -91,7 +92,7 @@ registerPaletteAction({
   label: 'My Fusion Library…',
   section: 'File',
   keywords: ['fusion', 'library', 'step', 'archive', 'export', 'batch', 'scan'],
-  icon: <Boxes size={14} />,
+  icon: <FusionLibraryIcon size={14} />,
   run: () => void useFusionLibraryStore.getState().openPage(),
 });
 

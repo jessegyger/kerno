@@ -1,15 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import {
-  Boxes,
   Check,
   Download,
   Eye,
   FilePlus2,
   FolderUp,
   GripVertical,
-  Layers,
   Pin,
-  Printer,
   RotateCcw,
   Save,
   Trash2,
@@ -23,6 +20,7 @@ import { useToolCoordinator } from '../session/toolCoordinator';
 import { usePrintStore } from '../print/printStore';
 import { useVariablesWindow } from './variablesStore';
 import { FxMark } from './marks';
+import { AssetsIcon, FusionLibraryIcon, PrintIcon } from './menuChromeIcons';
 import { MenuItem, menuDividerStyle, menuItemStyle, menuPanelStyle } from './Menu';
 import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
@@ -1564,7 +1562,7 @@ export function FusionRibbon() {
         </div>
       ) : null}
 
-      {/* INSERT Dropdown */}
+      {/* INSERT Dropdown — import / libraries / print grouped together */}
       {openDropdown?.groupId === 'insert' ? (
         <div
           ref={dropdownRef}
@@ -1576,11 +1574,15 @@ export function FusionRibbon() {
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); openSettings('import-export', 'import'); }}>
             <FolderUp size={15} /><span>Import CAD / Mesh…</span>
           </MenuItem>
+          <div style={menuDividerStyle} />
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); void useFusionLibraryStore.getState().openPage(); }}>
-            <Boxes size={15} /><span>My Fusion Library…</span>
+            <FusionLibraryIcon size={15} /><span>My Fusion Library…</span>
           </MenuItem>
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); useAssetStore.getState().openPage(); }}>
-            <Layers size={15} /><span>Assets…</span>
+            <AssetsIcon size={15} /><span>Assets…</span>
+          </MenuItem>
+          <MenuItem compact={false} onClick={() => { setOpenDropdown(null); usePrintStore.getState().open(); }}>
+            <PrintIcon size={15} /><span>3D Print…</span>
           </MenuItem>
         </div>
       ) : null}
@@ -1597,6 +1599,7 @@ export function FusionRibbon() {
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); void newGcadDocument(); }}>
             <FilePlus2 size={15} /><span>New Part</span>
           </MenuItem>
+          <div style={menuDividerStyle} />
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); void exportGcadFile(); }}>
             <Save size={15} /><span>Export .krno</span>
           </MenuItem>
@@ -1609,9 +1612,6 @@ export function FusionRibbon() {
               <FxMark size={15} />
             </span>
             <span>Variables</span>
-          </MenuItem>
-          <MenuItem compact={false} onClick={() => { setOpenDropdown(null); usePrintStore.getState().open(); }}>
-            <Printer size={15} /><span>3D Print…</span>
           </MenuItem>
         </div>
       ) : null}
