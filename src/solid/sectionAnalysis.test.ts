@@ -436,7 +436,7 @@ describe('Section Analysis tool and geometry', () => {
 
     const toolbarHtml = renderToString(React.createElement(SketchToolbar));
     expect(toolbarHtml).toContain('Solid');
-    expect(toolbarHtml).toContain('Construction &amp; analysis');
+    expect(toolbarHtml).toContain('Tools — construction, analysis, variables');
 
     const hudHtml = renderToString(React.createElement(SectionAnalysisHud));
     expect(hudHtml).toBe('');

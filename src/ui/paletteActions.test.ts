@@ -17,8 +17,9 @@ describe('palette actions', () => {
   it('registers Variables as an S-menu action', () => {
     const action = paletteActions().find((item) => item.id === 'variables');
     expect(action?.label).toBe('Variables');
-    expect(action?.section).toBe('File');
+    expect(action?.section).toBe('Tools');
     expect(action?.keywords).toContain('parameters');
+    expect(action?.keywords).toContain('fx');
   });
 
   it('registers Export as an S-menu action', () => {

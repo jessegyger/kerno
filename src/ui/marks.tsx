@@ -93,6 +93,65 @@ export function ConstructionMark({ size = 14 }: { size?: number }) {
   );
 }
 
+/** Tools menu mark: open-end wrench (not a layers stack). */
+export function ToolsMark({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        d="M9.4 2.6a3.1 3.1 0 0 0-3.5 4.1L2.7 9.9a1.55 1.55 0 0 0 0 2.2l1.2 1.2a1.55 1.55 0 0 0 2.2 0l3.2-3.2a3.1 3.1 0 0 0 4.1-3.5L11.4 8.6 7.4 4.6Z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+      />
+      <circle cx="11.05" cy="4.95" r="1.05" fill="currentColor" fillOpacity="0.9" />
+      <path
+        d="M3.55 12.45 2.85 13.15"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.25"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Fusion-style Variables / Parameters mark: italic "fx".
+ * Color via `currentColor` so callers can tint it blue.
+ */
+export function FxMark({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
+      {/* f stem + curved top + crossbar */}
+      <path
+        d="M5.1 13.2V6.15c0-1.55.72-2.55 2.2-2.55.42 0 .86.08 1.18.22"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.55"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M3.55 8.35h3.85"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.45"
+        strokeLinecap="round"
+      />
+      {/* x */}
+      <path
+        d="M9.15 6.55 13.05 13.05M13.15 6.55 9.05 13.05"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.55"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 /** Origin picker triad icon mirroring the 3D XY / XZ / YZ origin planes and center dot. */
 export function OriginPickerMark({ size = 16 }: { size?: number }) {
   return (

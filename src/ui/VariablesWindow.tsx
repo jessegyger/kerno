@@ -18,6 +18,7 @@ import {
 } from '../core/expressions/variables';
 import { useKernelStore } from '../kernel/client';
 import { cssVar } from './theme';
+import { FxMark } from './marks';
 import { ToolHudShell } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
 import { retargetOpenInputs } from './variableRename';
@@ -34,20 +35,20 @@ function unitShortLabel(unit: UnitKind, displayLengthUnit: string): string {
   return '—';
 }
 
-function VariableMark() {
+function VariablesFxIcon({ size = 14 }: { size?: number }) {
   return (
-    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M2.2 12.6 5.4 3.4h1.4L3.5 12.6H2.2Zm5.6-9.2 3.4 9.2H9.8l-.7-2H7.4l-.7 2H5.4l3.1-9.2h1.3Zm-1.5 5.6h2.3L9.4 6.2 8.3 9Z" fill="currentColor" />
-    </svg>
+    <span style={{ display: 'inline-flex', color: cssVar('palette-analysis') }}>
+      <FxMark size={size} />
+    </span>
   );
 }
 
 registerPaletteAction({
   id: 'variables',
   label: 'Variables',
-  section: 'File',
+  section: 'Tools',
   keywords: ['variables', 'variable', 'parameters', 'parameter', 'fx', 'named'],
-  icon: <VariableMark />,
+  icon: <VariablesFxIcon />,
   run: () => useVariablesWindow.getState().show(),
 });
 
@@ -265,7 +266,7 @@ export function VariablesWindow() {
       category="analysis"
       title={`Variables (${shown.length})`}
       toolId="variables"
-      icon={<VariableMark />}
+      icon={<VariablesFxIcon />}
       as="div"
       verticalWidth={760}
       defaultHeight={440}
