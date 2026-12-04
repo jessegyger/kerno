@@ -2004,6 +2004,46 @@ function edgeMeshBounds(
     const pEnd = new THREE.Vector3(pts[pts.length - 3]!, pts[pts.length - 2]!, pts[pts.length - 1]!);
     const isClosedLoop = vecPts.length >= 6 && pStart.distanceTo(pEnd) < 1e-2;
 
+    // 1b. Acute shared-vertex miter amplification: when two selected edges meet at a
+    // sharp angle alpha (< 90°), the miter extends R / tan(alpha / 2) past the vertex.
+    // Tighten the safe mesh bound by tan(alpha / 2) so B-Rep preview takes over before
+    // the fake swept-pipe miter pops out into holes or past adjacent faces.
+    let miterScale = 1;
+    if (!isClosedLoop && edges.length > 1) {
+      const tStart = vecPts[1]!.clone().sub(pStart).normalize();
+      const tEnd = vecPts[vecPts.length - 2]!.clone().sub(pEnd).normalize();
+      for (const otherRef of edges) {
+        if (otherRef === ref || otherRef.body !== ref.body) continue;
+        const otherEdge = solid.edges.find((e) => e.edgeName === otherRef.name);
+        if (!otherEdge || otherEdge.points.length < 6) continue;
+        const oPts = otherEdge.points;
+        const oStart = new THREE.Vector3(oPts[0]!, oPts[1]!, oPts[2]!);
+        const oEnd = new THREE.Vector3(oPts[oPts.length - 3]!, oPts[oPts.length - 2]!, oPts[oPts.length - 1]!);
+        const oTStart = new THREE.Vector3(oPts[3]! - oStart.x, oPts[4]! - oStart.y, oPts[5]! - oStart.z).normalize();
+        const oTEnd = new THREE.Vector3(
+          oPts[oPts.length - 6]! - oEnd.x,
+          oPts[oPts.length - 5]! - oEnd.y,
+          oPts[oPts.length - 4]! - oEnd.z,
+        ).normalize();
+        for (const [ptA, dirA] of [
+          [pStart, tStart],
+          [pEnd, tEnd],
+        ] as const) {
+          for (const [ptB, dirB] of [
+            [oStart, oTStart],
+            [oEnd, oTEnd],
+          ] as const) {
+            if (ptA.distanceToSquared(ptB) < 0.04) {
+              const alpha = Math.acos(Math.max(-1, Math.min(1, dirA.dot(dirB))));
+              if (alpha > 1e-3 && alpha < Math.PI * 0.5) {
+                miterScale = Math.min(miterScale, Math.tan(alpha * 0.5));
+              }
+            }
+          }
+        }
+      }
+    }
+
     // 2. Adjacent face width overshoot & interior obstacle (holes, slots, bosses) bounds
     const faceGeometry = (face: TessellatedFaceMesh, normal: THREE.Vector3) => {
       if (isClosedLoop) {
@@ -2038,11 +2078,11 @@ function edgeMeshBounds(
     const gB = faceGeometry(faceB, nB);
     const minSpan = Math.min(gA.span, gB.span);
     if (Number.isFinite(minSpan)) {
-      safe = Math.min(safe, minSpan * faceSpanFactor * factor);
+      safe = Math.min(safe, minSpan * faceSpanFactor * factor * miterScale);
     }
     const minObstacle = Math.min(gA.obstacle, gB.obstacle);
     if (Number.isFinite(minObstacle)) {
-      safe = Math.min(safe, minObstacle * 0.96 * factor);
+      safe = Math.min(safe, minObstacle * 0.96 * factor * miterScale);
     }
 
     // 3. Existing adjacent fillet / curved corner rolling-ball bound

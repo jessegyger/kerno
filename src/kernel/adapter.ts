@@ -5545,11 +5545,18 @@ export class SMLibKernelAdapter {
 
       if (changedIndices.length <= Math.floor(faces.length * 0.65)) {
         // SMLib's `faceMeshesSubset` can invert the UV trim domain on trimmed
-        // doubly-curved periodic faces (sphere, torus) and emit bogus chord/cap
-        // sliver triangles across `extrusion` / `bspline` curved faces.
+        // periodic/curved faces (cylinder, cone, sphere, torus) and emit bogus
+        // radial cap or chord sliver triangles across `extrusion` / `bspline` faces.
         const hasPeriodicTrimmedChanged = changedIndices.some((idx) => {
           const gt = faces[idx]?.geomType;
-          return gt === 'sphere' || gt === 'torus' || gt === 'extrusion' || gt === 'bspline';
+          return (
+            gt === 'cylinder' ||
+            gt === 'cone' ||
+            gt === 'sphere' ||
+            gt === 'torus' ||
+            gt === 'extrusion' ||
+            gt === 'bspline'
+          );
         });
         let subMeshes: ReturnType<NonNullable<SMLibKernelAdapter['smlib']>['faceMeshes']> | null = null;
         if (!hasPeriodicTrimmedChanged) {
@@ -9999,6 +10006,20 @@ function tryConcavePlanePlaneFillet(
     const cosHalf = Math.sqrt(Math.max(1e-8, (1 + cosTheta) * 0.5));
     const t = (radius * cosHalf) / sinHalf;
     if (!(t > 1e-4)) return null;
+
+    // A concave fillet adds material between f1 and f2 — it can never extend
+    // past either face's span into open air.
+    const maxFaceSpan = (face: Face, dir: { x: number; y: number; z: number }): number => {
+      let best = 0;
+      for (const g of face.edges()) {
+        for (const pt of [g.start, g.center(), g.end]) {
+          const proj = (pt.x - mid.x) * dir.x + (pt.y - mid.y) * dir.y + (pt.z - mid.z) * dir.z;
+          if (proj > best) best = proj;
+        }
+      }
+      return best;
+    };
+    if (!(t < maxFaceSpan(f1, u1) - 1e-4 && t < maxFaceSpan(f2, u2) - 1e-4)) return null;
 
     const cDist = radius / sinHalf;
     const C = { x: pStart.x + bis.x * cDist, y: pStart.y + bis.y * cDist, z: pStart.z + bis.z * cDist };

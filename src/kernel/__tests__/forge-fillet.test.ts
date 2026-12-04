@@ -1,6 +1,10 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as smlib from '@classcad/smlibwasm';
 import { SMLibKernelAdapter } from '../adapter';
+import { buildDocumentBodies } from '../regen';
+import type { DocumentModel } from '../../core/document/types';
 
 describe('Kernos Forge Tier 1 rolling-ball fillets', () => {
   it('rolls a convex fillet over a short step onto a concave shelf (cliff-edge rollover)', () => {
@@ -342,5 +346,70 @@ describe('Kernos Forge Tier 1 rolling-ball fillets', () => {
     const hexCh2 = hex.chamfer([hexEdge], 30, { length2: 70, reference: [hexTop], propagate: false });
     expect(hexCh2.isValid({ strict: true })).toBe(true);
     expect([...hexCh2.faces()]).toHaveLength(8);
+  });
+
+  it('never extends a concave fillet past adjacent face ends on Kerno_K.krno', async () => {
+    const doc = JSON.parse(
+      readFileSync(join(__dirname, 'fixtures', 'Kerno_K.krno'), 'utf8'),
+    ) as DocumentModel;
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const { bodies } = buildDocumentBodies(doc, adapter);
+    expect(bodies.length).toBeGreaterThan(0);
+    const kBody = bodies[0]!;
+    const part = kBody.shape as unknown as smlib.Part;
+    const origBb = part.bbox();
+
+    // Find all straight concave edges on the K (including the top crotch)
+    const concaveEdges = [...part.edges()].filter(
+      (e) => e.geomType === 'line' && e.convexity === 'concave',
+    );
+    expect(concaveEdges.length).toBeGreaterThan(0);
+
+    // Top-most concave edge is the top crotch of the K
+    const topCrotch = concaveEdges.reduce((best, e) => (e.center().y > best.center().y ? e : best));
+    const [fA, fB] = [...topCrotch.faces()];
+    const namedK = part.named('k/crotchA', { faces: [fA!] }).named('k/crotchB', { faces: [fB!] });
+    const namedTable = adapter.index(namedK as never);
+    const topCrotchName = [...namedTable.edges.values()].find(
+      (rec) => rec.name.includes('k/crotchA') && rec.name.includes('k/crotchB'),
+    )?.name;
+    expect(topCrotchName).toBeDefined();
+
+    // Concave fillet smoothly progresses through Phase 1 (tangent), Phase 2 (pinned to shorter tip),
+    // and Phase 3 (pinned to both tips, flattening toward the chord) — monotonically filling the crotch
+    // while NEVER extending outside the K's original bounding box!
+    let prevVol = part.volume;
+    for (const r of [2, 10, 17.0725, 50, 200]) {
+      const f = part.fillet([topCrotch], r, { propagate: false });
+      expect(f.isValid()).toBe(true);
+      expect(f.volume).toBeGreaterThan(prevVol);
+      prevVol = f.volume;
+      const bb = f.bbox();
+      expect(bb.max.y).toBeLessThanOrEqual(origBb.max.y + 1e-2);
+      expect(bb.max.x).toBeLessThanOrEqual(origBb.max.x + 1e-2);
+      expect(bb.min.x).toBeGreaterThanOrEqual(origBb.min.x - 1e-2);
+    }
+
+    // Max-radius finder allows dragging well past 6.87 mm toward flat
+    const maxRes = adapter.findMaxFilletRadius(namedK as never, [topCrotchName!]);
+    expect(maxRes.maxRadiusMm).toBeGreaterThan(50);
+
+    // Right V-crotch 2-edge convex fillet & chamfer around the concave vertical corner:
+    // must blend cleanly with a revolved corner cutter (no flat end-caps, no bad-orientation loops)
+    const rightCrotch = concaveEdges.reduce((a, b) => (a.center().x > b.center().x ? a : b));
+    const frontVert = rightCrotch.vertices().find((v) => Math.abs(v.point.z - origBb.max.z) < 0.1)!;
+    const rightDiagEdges = frontVert.edges().filter((e) => e.center().distanceTo(rightCrotch.center()) > 0.1);
+    expect(rightDiagEdges).toHaveLength(2);
+    for (const r of [10, 15.1438, 18, 25]) {
+      const f = part.fillet(rightDiagEdges, r, { propagate: false });
+      expect(f.isValid()).toBe(true);
+      expect(f.check().some((p) => /bad orientation|zero area/i.test(p.message))).toBe(false);
+    }
+    for (const d of [10, 15.1438, 20]) {
+      const ch = part.chamfer(rightDiagEdges, d, { propagate: false });
+      expect(ch.isValid()).toBe(true);
+      expect(ch.check().some((p) => /bad orientation|zero area/i.test(p.message))).toBe(false);
+    }
   });
 });
