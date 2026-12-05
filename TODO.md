@@ -7,6 +7,7 @@
   - **Faces (Appearance painting & multi-face Extrude / Push-Pull):** paint-swipe across faces to select them quickly, plus explore smart repetitive-surface detection (e.g. matching coplanar, equal-area, or pattern-repeated small faces) so selecting 50+ repetitive faces takes seconds instead of clicking one by one.
 - [ ] **Vertex Fillet & Vertex Chamfer for 4+ edge vertices and curved edges/faces** — extend Kernos Forge vertex fillet/chamfer beyond 3-edge planar corners to support custom per-edge setbacks on 4+ edge vertices (pyramid apexes, multi-face junctions) and vertices where one or more converging edges or faces are curved (cylinders, fillets, arcs, revolved/lofted surfaces).
 - [ ] **Optional LAN Remote Kernel Compute (Settings toggle)** — add a Settings option to offload `src/kernel/client.ts` `WorkerRequest`/`WorkerResponse` messages over a local WebSocket to a lightweight Kernos compute endpoint running on the host PC (`SMLibKernelAdapter` in Node), streaming binary tessellated meshes back to thin clients (iPad / laptop) while keeping Three.js rendering local.
+- [ ] **Live parallel & perpendicular angle-inference snapping while drawing sketch lines** — Fusion 360-style live inference: while drawing a line, if its angle approaches the angle of another existing line in the sketch (or 90° to it), snap to that angle, highlight the matched reference line with a parallel/perpendicular badge, and automatically apply the `parallel` (or `perpendicular`) constraint on click.
 
 ## Architecture & Refactoring
 
