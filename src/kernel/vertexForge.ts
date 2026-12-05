@@ -334,6 +334,25 @@ function buildLocalCornerClipper(
   return smlib.Cylinder(cylR, cylH, { align: ['center', 'center', 'min'] }).on(plane);
 }
 
+function insetVertexOptions(
+  distance: number,
+  opts: VertexForgeOptions | undefined,
+  eps: number,
+): { distance: number; opts: VertexForgeOptions | undefined } {
+  if (eps <= 0) return { distance, opts };
+  const nextDist = Math.max(1e-3, distance - eps);
+  if (!opts?.edgeDistances || opts.edgeDistances.length === 0) {
+    return { distance: nextDist, opts };
+  }
+  return {
+    distance: nextDist,
+    opts: {
+      ...opts,
+      edgeDistances: opts.edgeDistances.map((d) => Math.max(1e-3, d - eps)),
+    },
+  };
+}
+
 /**
  * Chamfer a single 3D pointy vertex (3, 4, or N planar faces meeting at a corner)
  * by cutting a localized flat bevel plane off the tip.
@@ -348,33 +367,41 @@ export function applyVertexChamfer(
   options?: VertexForgeOptions | readonly [number, number, number],
 ): Part {
   if (!(distance > 1e-4)) return part;
-  const opts: VertexForgeOptions | undefined = Array.isArray(options)
+  const baseOpts: VertexForgeOptions | undefined = Array.isArray(options)
     ? { cutAxis: options as readonly [number, number, number] }
     : (options as VertexForgeOptions | undefined);
   const frame = resolveVertexFrame(smlib, part, targetPt);
   if (!frame) {
     throw new Error('Selected vertex is not a convex or concave corner with 3 or more faces.');
   }
-  const { cutOrigin, cutNormal, pts, Pc, rc, tipHeight } = computeCornerCutGeometry(smlib, frame, distance, opts);
-  if (!(tipHeight > 1e-4) || !(rc > 1e-4)) {
-    throw new Error('Vertex chamfer distance is invalid for this corner.');
-  }
 
-  if (frame.concave) {
-    const gusset = buildConcaveCornerGusset(smlib, frame, cutOrigin, cutNormal, Math.max(distance, rc, tipHeight));
-    const result = part.fuse(gusset);
-    if (!result.isValid() || !(result.volume > 1e-4)) {
-      throw new Error('Vertex chamfer distance is too large for this inner corner.');
+  let lastErr: unknown = null;
+  for (const eps of [0, 0.002, 0.01, 0.05]) {
+    try {
+      const { distance: dTry, opts } = insetVertexOptions(distance, baseOpts, eps);
+      const { cutOrigin, cutNormal, pts, Pc, rc, tipHeight } = computeCornerCutGeometry(smlib, frame, dTry, opts);
+      if (!(tipHeight > 1e-4) || !(rc > 1e-4)) {
+        throw new Error('Vertex chamfer distance is invalid for this corner.');
+      }
+      if (frame.concave) {
+        const gusset = buildConcaveCornerGusset(smlib, frame, cutOrigin, cutNormal, Math.max(dTry, rc, tipHeight));
+        const result = part.fuse(gusset);
+        if (!result.isValid() || !(result.volume > 1e-4)) {
+          throw new Error('Vertex chamfer distance is too large for this inner corner.');
+        }
+        return result;
+      }
+      const clipper = buildLocalCornerClipper(smlib, frame, pts, cutOrigin, Pc, rc, cutNormal, tipHeight, rc);
+      const result = part.cut(clipper);
+      if (!result.isValid() || !(result.volume > 1e-4)) {
+        throw new Error('Vertex chamfer distance is too large for this solid.');
+      }
+      return result;
+    } catch (err) {
+      lastErr = err;
     }
-    return result;
   }
-
-  const clipper = buildLocalCornerClipper(smlib, frame, pts, cutOrigin, Pc, rc, cutNormal, tipHeight, rc);
-  const result = part.cut(clipper);
-  if (!result.isValid() || !(result.volume > 1e-4)) {
-    throw new Error('Vertex chamfer distance is too large for this solid.');
-  }
-  return result;
+  throw lastErr instanceof Error ? lastErr : new Error('Vertex chamfer failed for this corner.');
 }
 
 /**
@@ -390,7 +417,7 @@ export function applyVertexFillet(
   options?: VertexForgeOptions | readonly [number, number, number],
 ): Part {
   if (!(radius > 1e-4)) return part;
-  const opts: VertexForgeOptions | undefined = Array.isArray(options)
+  const baseOpts: VertexForgeOptions | undefined = Array.isArray(options)
     ? { cutAxis: options as readonly [number, number, number] }
     : (options as VertexForgeOptions | undefined);
   const frame = resolveVertexFrame(smlib, part, targetPt);
@@ -398,57 +425,66 @@ export function applyVertexFillet(
     throw new Error('Selected vertex is not a convex or concave corner with 3 or more faces.');
   }
 
-  const { cutOrigin, cutNormal, pts, Pc, rc, tipHeight } = computeCornerCutGeometry(smlib, frame, radius, opts);
-  if (!(tipHeight > 1e-4) || !(rc > 1e-4)) {
-    throw new Error('Vertex fillet radius is invalid for this corner.');
-  }
+  let lastErr: unknown = null;
+  for (const eps of [0, 0.002, 0.01, 0.05]) {
+    try {
+      const { distance: rTry, opts } = insetVertexOptions(radius, baseOpts, eps);
+      const { cutOrigin, cutNormal, pts, Pc, rc, tipHeight } = computeCornerCutGeometry(smlib, frame, rTry, opts);
+      if (!(tipHeight > 1e-4) || !(rc > 1e-4)) {
+        throw new Error('Vertex fillet radius is invalid for this corner.');
+      }
 
-  // Exact closed-form crown height bound so no edge ray enters the sphere before Q_i:
-  // For each edge i, require e_i · (Q_i - center) <= 0 (convex) / >= 0 (concave),
-  // which gives h <= sqrt(k_i^2 + rc^2) - k_i where k_i = (e_i · (Q_i - Pc)) / |e_i · cutNormal|.
-  let hCrown = Math.min(tipHeight * 0.42, rc * 0.58);
-  for (let i = 0; i < frame.edgeDirs.length && i < pts.length; i += 1) {
-    const dir = frame.edgeDirs[i]!;
-    const q = pts[i]!;
-    const ai = dir.dot(q.sub(Pc));
-    const bi = frame.concave ? dir.dot(cutNormal) : -dir.dot(cutNormal);
-    if (ai > 0 && bi > 1e-4) {
-      const k = ai / bi;
-      const hLim = (Math.sqrt(k * k + rc * rc) - k) * 0.92;
-      if (hLim < hCrown) hCrown = hLim;
+      // Exact closed-form crown height bound so no edge ray enters the sphere before Q_i:
+      // For each edge i, require e_i · (Q_i - center) <= 0 (convex) / >= 0 (concave),
+      // which gives h <= sqrt(k_i^2 + rc^2) - k_i where k_i = (e_i · (Q_i - Pc)) / |e_i · cutNormal|.
+      let hCrown = Math.min(tipHeight * 0.42, rc * 0.58);
+      for (let i = 0; i < frame.edgeDirs.length && i < pts.length; i += 1) {
+        const dir = frame.edgeDirs[i]!;
+        const q = pts[i]!;
+        const ai = dir.dot(q.sub(Pc));
+        const bi = frame.concave ? dir.dot(cutNormal) : -dir.dot(cutNormal);
+        if (ai > 0 && bi > 1e-4) {
+          const k = ai / bi;
+          const hLim = (Math.sqrt(k * k + rc * rc) - k) * 0.92;
+          if (hLim < hCrown) hCrown = hLim;
+        }
+      }
+      hCrown = Math.max(1e-3, hCrown);
+      const rcSphere = rc;
+      const Rs = (rcSphere * rcSphere + hCrown * hCrown) / (2 * hCrown);
+      const xDir = perpBasis(smlib, cutNormal);
+
+      if (frame.concave) {
+        const gusset = buildConcaveCornerGusset(smlib, frame, cutOrigin, cutNormal, Math.max(rTry, rc, tipHeight));
+        // Sphere sits on the cavity side of plane Π, bulging inward toward V by hCrown to scoop a smooth concave fillet.
+        const center = Pc.add(cutNormal.mul(Rs - hCrown));
+        const spherePlane = new smlib.Plane(center, cutNormal, xDir);
+        const ball = smlib.Sphere(Rs).on(spherePlane);
+        const filGusset = gusset.cut(ball);
+        const result = part.fuse(filGusset);
+        if (!result.isValid() || !(result.volume > 1e-4)) {
+          throw new Error('Vertex fillet radius is too large for this inner corner.');
+        }
+        return result;
+      }
+
+      const center = Pc.add(cutNormal.mul(hCrown - Rs));
+      const localClip = buildLocalCornerClipper(smlib, frame, pts, cutOrigin, Pc, rc, cutNormal, tipHeight, rcSphere);
+
+      // Orient sphere so its poles (+Z/-Z) and seam meridian (+X) lie on the hidden back hemisphere
+      // (plane X = -cutNormal, plane Z = xDir), leaving the cap completely seamless (1 spherical face).
+      const spherePlane = new smlib.Plane(center, cutNormal.neg(), xDir);
+      const ball = smlib.Sphere(Rs).on(spherePlane);
+
+      const socket = localClip.cut(ball);
+      const result = part.cut(socket);
+      if (!result.isValid() || !(result.volume > 1e-4)) {
+        throw new Error('Vertex fillet radius is too large for this solid.');
+      }
+      return result;
+    } catch (err) {
+      lastErr = err;
     }
   }
-  hCrown = Math.max(1e-3, hCrown);
-  const rcSphere = rc;
-  const Rs = (rcSphere * rcSphere + hCrown * hCrown) / (2 * hCrown);
-  const xDir = perpBasis(smlib, cutNormal);
-
-  if (frame.concave) {
-    const gusset = buildConcaveCornerGusset(smlib, frame, cutOrigin, cutNormal, Math.max(radius, rc, tipHeight));
-    // Sphere sits on the cavity side of plane Π, bulging inward toward V by hCrown to scoop a smooth concave fillet.
-    const center = Pc.add(cutNormal.mul(Rs - hCrown));
-    const spherePlane = new smlib.Plane(center, cutNormal, xDir);
-    const ball = smlib.Sphere(Rs).on(spherePlane);
-    const filGusset = gusset.cut(ball);
-    const result = part.fuse(filGusset);
-    if (!result.isValid() || !(result.volume > 1e-4)) {
-      throw new Error('Vertex fillet radius is too large for this inner corner.');
-    }
-    return result;
-  }
-
-  const center = Pc.add(cutNormal.mul(hCrown - Rs));
-  const localClip = buildLocalCornerClipper(smlib, frame, pts, cutOrigin, Pc, rc, cutNormal, tipHeight, rcSphere);
-
-  // Orient sphere so its poles (+Z/-Z) and seam meridian (+X) lie on the hidden back hemisphere
-  // (plane X = -cutNormal, plane Z = xDir), leaving the cap completely seamless (1 spherical face).
-  const spherePlane = new smlib.Plane(center, cutNormal.neg(), xDir);
-  const ball = smlib.Sphere(Rs).on(spherePlane);
-
-  const socket = localClip.cut(ball);
-  const result = part.cut(socket);
-  if (!result.isValid() || !(result.volume > 1e-4)) {
-    throw new Error('Vertex fillet radius is too large for this solid.');
-  }
-  return result;
+  throw lastErr instanceof Error ? lastErr : new Error('Vertex fillet failed for this corner.');
 }
