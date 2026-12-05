@@ -87,6 +87,22 @@ describe('line snaps', () => {
     expect(snap.uv[1]).toBeCloseTo(30);
   });
 
+  it('snaps a horizontal ortho rubber-band to an angled line it crosses', () => {
+    // Start on a right angled line, drag left with ortho (0°). The left angled
+    // parallel must catch the rubber-band at the intersection — not force overshoot.
+    // Zoomed view (small wpp) so the segment midpoint does not steal the pick.
+    const from: [number, number] = [40, 15];
+    const left: { a: [number, number]; b: [number, number] } = {
+      a: [5, 0],
+      b: [15, 20],
+    };
+    // Horizontal through y=15 crosses left at x = 5 + (15-5)*(15-0)/(20-0) = 12.5.
+    const snap = snapSketchUv([13.2, 15.3], [], 0.15, from, [], [left]);
+    expect(snap.kind).toBe('infer');
+    expect(snap.uv[0]).toBeCloseTo(12.5, 4);
+    expect(snap.uv[1]).toBeCloseTo(15, 4);
+  });
+
   it('catches a circle crossed by a locked direction', () => {
     const circle = {
       center: [5, 40] as [number, number],

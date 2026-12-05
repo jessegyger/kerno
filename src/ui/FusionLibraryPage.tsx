@@ -64,6 +64,10 @@ import {
   type LibraryFilter,
   type LibrarySort,
 } from '../fusion/fusionLibraryStore';
+import {
+  assessLibraryImport,
+  isLocalCloudCacheComplete,
+} from '../fusion/libraryImportStatus';
 import { isDirectoryLinkSupported } from '../fusion/fusionLibraryStorage';
 import { sanitizeFileName } from '../core/io/fileActions';
 import {
@@ -309,6 +313,7 @@ export function FusionLibraryPage() {
   const refreshCloudLibrary = useFusionLibraryStore((s) => s.refreshCloudLibrary);
   const syncKeysToCloud = useFusionLibraryStore((s) => s.syncKeysToCloud);
   const downloadKeysFromCloud = useFusionLibraryStore((s) => s.downloadKeysFromCloud);
+  const resumeIncompleteImport = useFusionLibraryStore((s) => s.resumeIncompleteImport);
   const deleteKeysFromCloud = useFusionLibraryStore((s) => s.deleteKeysFromCloud);
   const cancelCloudSync = useFusionLibraryStore((s) => s.cancelCloudSync);
 
@@ -583,9 +588,19 @@ export function FusionLibraryPage() {
   const isDesignExported = (d: LibraryDesignEntry): boolean =>
     Boolean(d.hasStep || d.hasDump || d.hasManifest || d.hasPreviewMesh || cloudDesigns[d.key]);
 
+  const importAssessmentFor = (d: LibraryDesignEntry) =>
+    assessLibraryImport(d, cloudDesigns[d.key] ?? null);
+
   const visibleExportedDesigns = useMemo(
     () => visibleDesigns.filter((d) => isDesignExported(d)),
     [visibleDesigns, cloudDesigns],
+  );
+
+  const incompleteImportCount = useMemo(
+    () =>
+      Object.values(mergedDesigns).filter((d) => assessLibraryImport(d, cloudDesigns[d.key]).incomplete)
+        .length,
+    [mergedDesigns, cloudDesigns],
   );
 
   const matchingUnexportedDesigns = useMemo(() => {
@@ -628,8 +643,19 @@ export function FusionLibraryPage() {
     () =>
       Object.keys(cloudDesigns).filter((k) => {
         const local = library.designs[k];
-        return !local || Object.keys(local.files ?? {}).length === 0;
+        const cloud = cloudDesigns[k];
+        if (!local || Object.keys(local.files ?? {}).length === 0) return true;
+        // Partial / truncated downloads also need Resume Download.
+        return !isLocalCloudCacheComplete(local, cloud);
       }),
+    [cloudDesigns, library.designs],
+  );
+
+  const fullySyncedCloudCount = useMemo(
+    () =>
+      Object.keys(cloudDesigns).filter((k) =>
+        isLocalCloudCacheComplete(library.designs[k], cloudDesigns[k]),
+      ).length,
     [cloudDesigns, library.designs],
   );
 
@@ -698,6 +724,8 @@ export function FusionLibraryPage() {
   const activeEntry: LibraryDesignEntry | null = activeKey
     ? mergedDesigns[activeKey] ?? activeMeta
     : null;
+
+  const activeImportStatus = activeEntry ? importAssessmentFor(activeEntry) : null;
 
   const isJobRunning = job?.state === 'queued' || job?.state === 'running';
 
@@ -1698,7 +1726,13 @@ export function FusionLibraryPage() {
               </button>
               {cloudAvailable && (() => {
                 const isSyncing = Boolean(cloudSyncJob?.active);
-                const allSynced = isProCloud && unsyncedExportedKeys.length === 0 && cloudSyncedCount > 0;
+                const hasIncompleteDownloads = missingLocalCloudKeys.length > 0 && fullySyncedCloudCount < cloudSyncedCount;
+                const allSynced =
+                  isProCloud &&
+                  unsyncedExportedKeys.length === 0 &&
+                  cloudSyncedCount > 0 &&
+                  missingLocalCloudKeys.length === 0 &&
+                  incompleteImportCount === 0;
                 const hasUnsynced = isProCloud && unsyncedExportedKeys.length > 0;
                 const pillColor = cloudError
                   ? cssVar('danger')
@@ -1706,7 +1740,7 @@ export function FusionLibraryPage() {
                     ? cssVar('accent')
                     : allSynced
                       ? '#22c55e'
-                      : hasUnsynced
+                      : hasIncompleteDownloads || incompleteImportCount > 0 || hasUnsynced
                         ? cssVar('palette-construction')
                         : cssVar('text-muted');
                 const pillBg = cloudError
@@ -1715,7 +1749,7 @@ export function FusionLibraryPage() {
                     ? cssVar('accent-soft')
                     : allSynced
                       ? 'rgba(34, 197, 94, 0.1)'
-                      : hasUnsynced
+                      : hasIncompleteDownloads || incompleteImportCount > 0 || hasUnsynced
                         ? `color-mix(in srgb, ${cssVar('palette-construction')} 12%, transparent)`
                         : cssVar('section-bg');
                 const pillBorder = cloudError
@@ -1724,7 +1758,7 @@ export function FusionLibraryPage() {
                     ? cssVar('accent-border-strong')
                     : allSynced
                       ? 'rgba(34, 197, 94, 0.4)'
-                      : hasUnsynced
+                      : hasIncompleteDownloads || incompleteImportCount > 0 || hasUnsynced
                         ? `color-mix(in srgb, ${cssVar('palette-construction')} 45%, transparent)`
                         : cssVar('border');
                 const pillLabel = isSyncing
@@ -1735,9 +1769,13 @@ export function FusionLibraryPage() {
                       ? 'Cloud'
                       : allSynced
                         ? `All synced (${cloudSyncedCount})`
-                        : hasUnsynced
-                          ? `${unsyncedExportedKeys.length} unsynced`
-                          : `Cloud (${cloudSyncedCount})`;
+                        : incompleteImportCount > 0
+                          ? `${incompleteImportCount} incomplete`
+                          : hasIncompleteDownloads
+                            ? `${missingLocalCloudKeys.length} to download`
+                          : hasUnsynced
+                            ? `${unsyncedExportedKeys.length} unsynced`
+                            : `Cloud (${cloudSyncedCount})`;
 
                 return (
                   <div style={{ position: 'relative' }}>
@@ -1866,6 +1904,34 @@ export function FusionLibraryPage() {
                                     <Upload size={13} />
                                     Sync All Unsynced ({unsyncedExportedKeys.length})
                                   </button>
+                                ) : incompleteImportCount > 0 || missingLocalCloudKeys.length > 0 ? (
+                                  <div
+                                    style={{
+                                      display: 'flex',
+                                      flexDirection: 'column',
+                                      gap: 6,
+                                      fontSize: 11.5,
+                                      color: cssVar('palette-construction'),
+                                      padding: '4px 6px',
+                                    }}
+                                  >
+                                    <div>
+                                      {incompleteImportCount > 0
+                                        ? `${incompleteImportCount} design(s) incomplete — not marked green until verified.`
+                                        : `${missingLocalCloudKeys.length} cloud design(s) need download.`}
+                                    </div>
+                                    {missingLocalCloudKeys.length > 0 && (
+                                      <button
+                                        type="button"
+                                        style={{ ...btnStyle(false), width: '100%', justifyContent: 'center' }}
+                                        disabled={Boolean(cloudSyncJob?.active)}
+                                        onClick={() => void downloadKeysFromCloud(missingLocalCloudKeys)}
+                                      >
+                                        <Download size={12} />
+                                        Resume Incomplete Downloads ({missingLocalCloudKeys.length})
+                                      </button>
+                                    )}
+                                  </div>
                                 ) : (
                                   <div
                                     style={{
@@ -2518,6 +2584,7 @@ export function FusionLibraryPage() {
                       ['no-manifest', `Need Timeline${missingManifestKeys.length > 0 ? ` (${missingManifestKeys.length})` : ''}`],
                       ['not-exported', 'Not Exported'],
                       ['needs-update', 'Needs Update'],
+                      ['incomplete', `Incomplete (${incompleteImportCount})`],
                       ['cloud-synced', `Cloud (${cloudSyncedCount})`],
                       ['open', 'Open'],
                       ['errors', 'Errors'],
@@ -2565,6 +2632,7 @@ export function FusionLibraryPage() {
                     </option>
                     <option value="not-exported">Not Exported</option>
                     <option value="needs-update">Needs Update</option>
+                    <option value="incomplete">Incomplete ({incompleteImportCount})</option>
                     <option value="cloud-synced">Cloud ({cloudSyncedCount})</option>
                     <option value="open">Open</option>
                     <option value="errors">Errors</option>
@@ -2795,6 +2863,11 @@ export function FusionLibraryPage() {
                     const thumbUrl = thumbs[entry.key];
                     const isCloudSynced = Boolean(cloudDesigns[entry.key]);
                     const isCloudOnly = isCloudSynced && !library.designs[entry.key];
+                    const importStatus = importAssessmentFor(entry);
+                    const cloudCacheComplete = isLocalCloudCacheComplete(
+                      library.designs[entry.key],
+                      cloudDesigns[entry.key],
+                    );
                     return (
                       <div
                         key={entry.key}
@@ -2832,7 +2905,9 @@ export function FusionLibraryPage() {
                               ? cssVar('accent-border-strong')
                               : isChecked
                                 ? cssVar('accent-border-strong')
-                                : cssVar('border')
+                                : importStatus.incomplete
+                                  ? `color-mix(in srgb, ${cssVar('palette-construction')} 55%, transparent)`
+                                  : cssVar('border')
                           }`,
                           background: isActive ? cssVar('accent-soft') : cssVar('section-bg'),
                         }}
@@ -2853,7 +2928,7 @@ export function FusionLibraryPage() {
                             style={{ position: 'absolute', top: 6, left: 6, zIndex: 2 }}
                             title="Check item (Shift+Click for range, Ctrl+Click to toggle anywhere on card)"
                           />
-                          {isCloudSynced && (
+                          {(importStatus.incomplete || isCloudSynced) && (
                             <span
                               style={{
                                 position: 'absolute',
@@ -2867,18 +2942,48 @@ export function FusionLibraryPage() {
                                 borderRadius: 999,
                                 fontSize: 10,
                                 fontWeight: 600,
-                                background: isCloudOnly ? 'rgba(15, 23, 42, 0.85)' : cssVar('accent-soft'),
-                                color: cssVar('accent'),
-                                border: `1px solid ${cssVar('accent-border-strong')}`,
+                                background: importStatus.incomplete
+                                  ? `color-mix(in srgb, ${cssVar('palette-construction')} 18%, transparent)`
+                                  : isCloudOnly
+                                    ? 'rgba(15, 23, 42, 0.85)'
+                                    : cloudCacheComplete
+                                      ? 'rgba(34, 197, 94, 0.14)'
+                                      : cssVar('accent-soft'),
+                                color: importStatus.incomplete
+                                  ? cssVar('palette-construction')
+                                  : cloudCacheComplete && !isCloudOnly
+                                    ? '#16a34a'
+                                    : cssVar('accent'),
+                                border: `1px solid ${
+                                  importStatus.incomplete
+                                    ? `color-mix(in srgb, ${cssVar('palette-construction')} 45%, transparent)`
+                                    : cloudCacheComplete && !isCloudOnly
+                                      ? 'rgba(34, 197, 94, 0.45)'
+                                      : cssVar('accent-border-strong')
+                                }`,
                               }}
                               title={
-                                isCloudOnly
-                                  ? 'Stored in Pro Cloud Vault (click to preview cached 3D mesh)'
-                                  : 'Synced to Pro Cloud Vault'
+                                importStatus.incomplete
+                                  ? importStatus.reasons.join(' · ')
+                                  : isCloudOnly
+                                    ? 'Stored in Pro Cloud Vault (click to preview cached 3D mesh)'
+                                    : cloudCacheComplete
+                                      ? 'Fully synced to Pro Cloud Vault'
+                                      : 'Cloud vault has this design; local cache is incomplete'
                               }
                             >
-                              <Cloud size={10} />
-                              {isCloudOnly ? 'Cloud' : 'Synced'}
+                              {importStatus.incomplete ? (
+                                <RotateCcw size={10} />
+                              ) : (
+                                <Cloud size={10} />
+                              )}
+                              {importStatus.incomplete
+                                ? 'Incomplete'
+                                : isCloudOnly
+                                  ? 'Cloud'
+                                  : cloudCacheComplete
+                                    ? 'Synced'
+                                    : 'Partial'}
                             </span>
                           )}
                           <div
@@ -2969,6 +3074,30 @@ export function FusionLibraryPage() {
                               : ''}
                           </span>
                         </div>
+                        {importStatus.incomplete && (
+                          <button
+                            type="button"
+                            disabled={isJobRunning || Boolean(cloudSyncJob?.active)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void resumeIncompleteImport(entry.key);
+                            }}
+                            title={importStatus.reasons.join(' · ')}
+                            style={{
+                              ...btnStyle(false),
+                              height: 26,
+                              fontSize: 10.5,
+                              width: '100%',
+                              justifyContent: 'center',
+                              borderColor: `color-mix(in srgb, ${cssVar('palette-construction')} 45%, transparent)`,
+                              color: cssVar('palette-construction'),
+                              background: `color-mix(in srgb, ${cssVar('palette-construction')} 10%, transparent)`,
+                            }}
+                          >
+                            <RotateCcw size={11} />
+                            {importStatus.actionLabel || 'Resume'}
+                          </button>
+                        )}
                       </div>
                     );
                   })}
@@ -2980,6 +3109,11 @@ export function FusionLibraryPage() {
                   const thumbUrl = thumbs[entry.key];
                   const isCloudSynced = Boolean(cloudDesigns[entry.key]);
                   const isCloudOnly = isCloudSynced && !library.designs[entry.key];
+                  const importStatus = importAssessmentFor(entry);
+                  const cloudCacheComplete = isLocalCloudCacheComplete(
+                    library.designs[entry.key],
+                    cloudDesigns[entry.key],
+                  );
                   return (
                     <div
                       key={entry.key}
@@ -3017,7 +3151,9 @@ export function FusionLibraryPage() {
                             ? cssVar('accent-border-strong')
                             : isChecked
                               ? cssVar('accent-border-strong')
-                              : 'transparent'
+                              : importStatus.incomplete
+                                ? `color-mix(in srgb, ${cssVar('palette-construction')} 55%, transparent)`
+                                : 'transparent'
                         }`,
                         background: isActive ? cssVar('accent-soft') : cssVar('section-bg'),
                       }}
@@ -3133,22 +3269,36 @@ export function FusionLibraryPage() {
                           {entry.lastError && (
                             <span style={{ color: cssVar('danger') }}>· Error</span>
                           )}
-                          {isCloudSynced && (
+                          {importStatus.incomplete && (
+                            <span
+                              style={{ color: cssVar('palette-construction'), fontWeight: 600 }}
+                              title={importStatus.reasons.join(' · ')}
+                            >
+                              · Incomplete
+                            </span>
+                          )}
+                          {isCloudSynced && !importStatus.incomplete && (
                             <span
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 gap: 3,
-                                color: cssVar('accent'),
+                                color:
+                                  cloudCacheComplete && !isCloudOnly
+                                    ? '#16a34a'
+                                    : cssVar('accent'),
                                 fontWeight: 600,
                               }}
                               title={
                                 isCloudOnly
                                   ? 'Stored in Cloud Vault (click to preview, or download offline)'
-                                  : 'Synced to Pro Cloud Vault'
+                                  : cloudCacheComplete
+                                    ? 'Fully synced to Pro Cloud Vault'
+                                    : 'Cloud vault has this design; local cache is incomplete'
                               }
                             >
-                              · <Cloud size={10} /> {isCloudOnly ? 'In Cloud' : 'Synced'}
+                              · <Cloud size={10} />{' '}
+                              {isCloudOnly ? 'In Cloud' : cloudCacheComplete ? 'Synced' : 'Partial'}
                             </span>
                           )}
                         </div>
@@ -3156,18 +3306,32 @@ export function FusionLibraryPage() {
 
                       <div style={{ textAlign: 'right', fontSize: 11, color: cssVar('text-muted'), flex: 'none', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
                         <div>{entry.totalBytes > 0 ? formatBytes(entry.totalBytes) : '—'}</div>
-                        {entry.lastError && (
+                        {(importStatus.incomplete || entry.lastError) && (
                           <button
                             type="button"
-                            disabled={isJobRunning}
+                            disabled={
+                              isJobRunning ||
+                              Boolean(cloudSyncJob?.active) ||
+                              (importStatus.action === 'export' && !connected && !cloudDesigns[entry.key])
+                            }
                             onClick={(e) => {
                               e.stopPropagation();
-                              void exportKeys([entry.key], { overwrite: true });
+                              void resumeIncompleteImport(entry.key);
                             }}
                             style={{
-                              border: `1px solid ${cssVar('danger-border')}`,
-                              background: cssVar('danger-soft'),
-                              color: cssVar('danger'),
+                              border: `1px solid ${
+                                entry.lastError && !importStatus.incomplete
+                                  ? cssVar('danger-border')
+                                  : `color-mix(in srgb, ${cssVar('palette-construction')} 45%, transparent)`
+                              }`,
+                              background:
+                                entry.lastError && !importStatus.incomplete
+                                  ? cssVar('danger-soft')
+                                  : `color-mix(in srgb, ${cssVar('palette-construction')} 12%, transparent)`,
+                              color:
+                                entry.lastError && !importStatus.incomplete
+                                  ? cssVar('danger')
+                                  : cssVar('palette-construction'),
                               borderRadius: 4,
                               padding: '1px 6px',
                               fontSize: 10.5,
@@ -3176,10 +3340,14 @@ export function FusionLibraryPage() {
                               alignItems: 'center',
                               gap: 3,
                             }}
-                            title="Retry exporting this design"
+                            title={
+                              importStatus.incomplete
+                                ? importStatus.reasons.join(' · ')
+                                : 'Retry exporting this design'
+                            }
                           >
                             <RotateCcw size={10} />
-                            Retry
+                            {importStatus.actionLabel || 'Retry'}
                           </button>
                         )}
                       </div>
@@ -3416,6 +3584,49 @@ export function FusionLibraryPage() {
                       </div>
                     </div>
                   </div>
+
+                  {activeImportStatus?.incomplete && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        flexWrap: 'wrap',
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        border: `1px solid color-mix(in srgb, ${cssVar('palette-construction')} 45%, transparent)`,
+                        background: `color-mix(in srgb, ${cssVar('palette-construction')} 10%, transparent)`,
+                        color: cssVar('palette-construction'),
+                        fontSize: 12,
+                      }}
+                    >
+                      <div style={{ minWidth: 0, flex: '1 1 180px' }}>
+                        <div style={{ fontWeight: 700 }}>Import incomplete</div>
+                        <div style={{ opacity: 0.9, marginTop: 2 }}>
+                          {activeImportStatus.reasons[0]}
+                          {activeImportStatus.reasons.length > 1
+                            ? ` (+${activeImportStatus.reasons.length - 1} more)`
+                            : ''}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isJobRunning || Boolean(cloudSyncJob?.active)}
+                        onClick={() => void resumeIncompleteImport(activeEntry.key)}
+                        style={{
+                          ...btnStyle(false),
+                          borderColor: `color-mix(in srgb, ${cssVar('palette-construction')} 50%, transparent)`,
+                          color: cssVar('palette-construction'),
+                          background: cssVar('surface-solid'),
+                        }}
+                        title={activeImportStatus.reasons.join(' · ')}
+                      >
+                        <RotateCcw size={13} />
+                        {activeImportStatus.actionLabel || 'Resume'}
+                      </button>
+                    </div>
+                  )}
 
                   <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }}>
                     {activeEntry.hasStep ? (

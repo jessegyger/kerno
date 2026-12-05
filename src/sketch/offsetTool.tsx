@@ -74,30 +74,34 @@ function liveOffsetArrows(host: ToolGestureHost): ExtrudeArrow[] {
   return host.offsetArrow ? [host.offsetArrow] : [];
 }
 
-function resolveOffsetTarget(event: ToolPointer, host: ToolGestureHost) {
+function resolveOffsetPick(event: ToolPointer, host: ToolGestureHost): {
+  target: ReturnType<typeof pickOffsetTarget>;
+  uv: [number, number] | null;
+} {
   const sketchState = useSketchStore.getState();
-  if (!sketchState.plane || !sketchState.sketchId) return null;
+  if (!sketchState.plane || !sketchState.sketchId) return { target: null, uv: null };
   const doc = useDocumentStore.getState().document;
   const sk = sketchById(doc, sketchState.sketchId);
-  if (!sk) return null;
+  if (!sk) return { target: null, uv: null };
   const ctx = parameterContext(doc);
+
+  const hit = rayPointOnPlane(host.raycaster, sketchState.plane, sketchState.placement);
+  const uv = hit ? toPlaneUv(hit, sketchState.plane, sketchState.placement) : null;
 
   const curveHit = host.sketchCurveAt?.(event) ?? null;
   if (curveHit && curveHit.sketchId === sketchState.sketchId) {
     const direct = pickOffsetTargetForCurveId(sk, curveHit.lineId, ctx);
-    if (direct) return direct;
+    if (direct) return { target: direct, uv };
   }
 
-  const hit = rayPointOnPlane(host.raycaster, sketchState.plane, sketchState.placement);
-  if (!hit) return null;
-  const uv = toPlaneUv(hit, sketchState.plane, sketchState.placement);
+  if (!hit || !uv) return { target: null, uv: null };
   const wpp = worldUnitsPerPixel(
     host.camera,
     host.viewHeight || host.pickHeight || 800,
     Math.max(host.camera.position.distanceTo(hit), 1),
   );
   const tolMm = Math.max(2.5, (wpp || 0.2) * 14);
-  return pickOffsetTarget(sk, uv, tolMm, ctx);
+  return { target: pickOffsetTarget(sk, uv, tolMm, ctx), uv };
 }
 
 function offsetPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
@@ -137,25 +141,32 @@ function offsetPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
       const next = current.includes(curveHit.lineId)
         ? current.filter((id) => id !== curveHit.lineId)
         : [...current, curveHit.lineId];
-      sketchState.setOffsetTarget(next.length > 0 ? { kind: 'curves', ids: next } : null);
+      const hit = sketchState.plane
+        ? rayPointOnPlane(host.raycaster, sketchState.plane, sketchState.placement)
+        : null;
+      const uv = hit && sketchState.plane ? toPlaneUv(hit, sketchState.plane, sketchState.placement) : null;
+      sketchState.setOffsetTarget(next.length > 0 ? { kind: 'curves', ids: next } : null, uv);
     }
     sketchState.setOffsetHovered(null);
     return true;
   }
 
-  const target = resolveOffsetTarget(event, host);
+  const { target, uv } = resolveOffsetPick(event, host);
   // Clicking empty space must not drop the loop you just picked: keep it until another
   // curve or loop is clicked, or the tool is cancelled.
   if (target && !sameOffsetTarget(target, sketchState.offsetTarget)) {
-    sketchState.setOffsetTarget(target);
+    sketchState.setOffsetTarget(target, uv);
+  } else if (target && uv && sameOffsetTarget(target, sketchState.offsetTarget)) {
+    // Same target re-clicked: still move the arrow to the new click.
+    sketchState.setOffsetTarget(target, uv);
   }
   sketchState.setOffsetHovered(null);
   return true;
 }
 
 function sameOffsetTarget(
-  a: ReturnType<typeof resolveOffsetTarget>,
-  b: ReturnType<typeof resolveOffsetTarget>,
+  a: ReturnType<typeof resolveOffsetPick>['target'],
+  b: ReturnType<typeof resolveOffsetPick>['target'],
 ): boolean {
   if (a === b) return true;
   if (!a || !b || a.kind !== b.kind) return false;
@@ -214,7 +225,7 @@ function offsetPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
     return true;
   }
 
-  const hovered = resolveOffsetTarget(event, host);
+  const { target: hovered } = resolveOffsetPick(event, host);
   if (!sameOffsetTarget(sketchState.offsetHovered, hovered)) {
     sketchState.setOffsetHovered(hovered);
   }
