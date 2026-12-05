@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useDocumentStore } from '../core/commands/store';
 import { regionKeysOf, useSelectionStore } from '../session/selection';
-import { useExtrudeStore } from '../solid/session';
+import { type FaceOffsetType, type FacePullMode, useExtrudeStore } from '../solid/session';
 import { ExtrudeOperation, ExtrudeSpan } from '../solid/span';
 import { bindDraggedInput, autoFocusSelect } from './dragInput';
 import {
@@ -41,12 +41,21 @@ export function ExtrudeHud() {
   const setTaper2 = useExtrudeStore((s) => s.setTaper2);
   const setSpan = useExtrudeStore((s) => s.setSpan);
   const setOperation = useExtrudeStore((s) => s.setOperation);
+  const pullMode = useExtrudeStore((s) => s.pullMode);
+  const offsetType = useExtrudeStore((s) => s.offsetType);
+  const faceBinding = useExtrudeStore((s) => s.faceBinding);
+  const sketchFreeToMove = useExtrudeStore((s) => s.sketchFreeToMove);
+  const editingId = useExtrudeStore((s) => s.editingId);
+  const setPullMode = useExtrudeStore((s) => s.setPullMode);
+  const setOffsetType = useExtrudeStore((s) => s.setOffsetType);
   const flip = useExtrudeStore((s) => s.flip);
   const commit = useExtrudeStore((s) => s.commit);
   const close = useExtrudeStore((s) => s.close);
   const selected = useSelectionStore((s) => regionKeysOf(s.items).length);
   const face = useExtrudeStore((s) => s.face);
+  const faces = useExtrudeStore((s) => s.faces);
   const isFacePull = Boolean(face) && selected === 0;
+  const hasSketchBinding = faces.length <= 1 && faceBinding?.kind === 'sketch-curve';
   const distanceRef = useRef<HTMLInputElement>(null);
   const distance2Ref = useRef<HTMLInputElement>(null);
   const [distanceHot, setDistanceHot] = useState(false);
@@ -93,14 +102,21 @@ export function ExtrudeHud() {
     <ToolHudShell
       category="solid"
       toolId="extrude"
-      title={isFacePull ? 'Push / Pull' : 'Extrude'}
+      title={isFacePull ? (pullMode === 'extrude' ? 'Extrude' : 'Push / Pull') : 'Extrude'}
       onSubmit={commit}
       onClose={close}
-      closeLabel={isFacePull ? 'Cancel push / pull' : 'Cancel extrude'}
+      closeLabel={isFacePull && pullMode === 'push-pull' ? 'Cancel push / pull' : 'Cancel extrude'}
       error={error}
     >
       <ExtrudeHudBody
         isFacePull={isFacePull}
+        pullMode={pullMode}
+        offsetType={offsetType}
+        hasSketchBinding={hasSketchBinding}
+        sketchFreeToMove={sketchFreeToMove}
+        isEditing={Boolean(editingId)}
+        setPullMode={setPullMode}
+        setOffsetType={setOffsetType}
         distance={distance}
         distance2={distance2}
         taper={taper}
@@ -133,6 +149,13 @@ export function ExtrudeHud() {
 
 function ExtrudeHudBody({
   isFacePull,
+  pullMode,
+  offsetType,
+  hasSketchBinding,
+  sketchFreeToMove,
+  isEditing,
+  setPullMode,
+  setOffsetType,
   distance,
   distance2,
   taper,
@@ -160,6 +183,13 @@ function ExtrudeHudBody({
   disabled,
 }: {
   isFacePull: boolean;
+  pullMode: FacePullMode;
+  offsetType: FaceOffsetType;
+  hasSketchBinding: boolean;
+  sketchFreeToMove: boolean;
+  isEditing: boolean;
+  setPullMode: (mode: FacePullMode) => void;
+  setOffsetType: (offsetType: FaceOffsetType) => void;
   distance: string;
   distance2: string;
   taper: string;
@@ -187,19 +217,89 @@ function ExtrudeHudBody({
   disabled: boolean;
 }) {
   const layout = useHudLayout();
-  const opChoices = isFacePull
-    ? ([
-        ['join', 'Join'],
-        ['cut', 'Cut'],
-      ] as const)
-    : ([
-        ['join', 'Join'],
-        ['cut', 'Cut'],
-        ['new', 'New body'],
-      ] as const);
+  const opChoices =
+    isFacePull && pullMode === 'push-pull'
+      ? ([
+          ['join', 'Join'],
+          ['cut', 'Cut'],
+        ] as const)
+      : ([
+          ['join', 'Join'],
+          ['cut', 'Cut'],
+          ['new', 'New body'],
+        ] as const);
 
   return (
     <>
+      {isFacePull ? (
+        <HudSection title="Mode" divided={false}>
+          <HudSegmented ariaLabel="Face pull or extrude">
+            {([
+              ['push-pull', 'Push / Pull'],
+              ['extrude', 'Extrude'],
+            ] as const).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={pullMode === id}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setPullMode(id)}
+                style={adaptiveModeBtnStyle('solid', pullMode === id, layout)}
+                title={
+                  id === 'push-pull'
+                    ? 'Offset face along adjacent slanted or curved walls'
+                    : 'Extrude straight along the face normal'
+                }
+              >
+                {label}
+              </button>
+            ))}
+          </HudSegmented>
+        </HudSection>
+      ) : null}
+
+      {isFacePull && pullMode === 'push-pull' && !isEditing ? (
+        <HudSection title="Offset Type" divided={false}>
+          <HudSegmented ariaLabel="Push / Pull offset type">
+            {([
+              [
+                'auto',
+                'Auto',
+                hasSketchBinding
+                  ? sketchFreeToMove
+                    ? 'Automatic: follows sketch constraints'
+                    : 'Automatic: locked in sketch — creating new offset'
+                  : 'Automatic: creating new offset',
+              ],
+              [
+                'constrained',
+                'Constrained',
+                hasSketchBinding
+                  ? 'Drive the originating sketch directly (obeys constraints and updates dimensions)'
+                  : 'Face is not linked to a sketch',
+              ],
+              [
+                'new-offset',
+                'New Offset',
+                'Create a new tip-level Offset Face without changing the sketch',
+              ],
+            ] as const).map(([id, label, tip]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={offsetType === id}
+                disabled={id === 'constrained' && !hasSketchBinding}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setOffsetType(id)}
+                style={adaptiveModeBtnStyle('solid', offsetType === id, layout)}
+                title={tip}
+              >
+                {label}
+              </button>
+            ))}
+          </HudSegmented>
+        </HudSection>
+      ) : null}
       <HudField label="Distance" hideLabelInHorizontal>
         <HudPair>
           <label style={adaptiveFieldBoxStyle('solid', distanceHot, layout)}>

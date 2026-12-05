@@ -12,7 +12,7 @@ import { loopUnderPointer } from '../viewport/regionPointer';
 import { extrudeFaceSnap, faceSnapDistance } from './drag';
 import { faceSweepHitsOther, sweepHitsSolid } from './infer';
 import { landOnMeetingPlane, MEET_SNAP_MM } from './meet';
-import { facesShareAxis, samePickedFace, useExtrudeStore } from './session';
+import { effectiveFaceBinding, facesShareAxis, samePickedFace, useExtrudeStore } from './session';
 import { findOwningFilletFeature, useFilletStore } from './filletSession';
 import { findOwningChamferFeature, useChamferStore } from './chamferSession';
 
@@ -259,7 +259,7 @@ export const extrudeGesture: ToolGesture = {
         tool.setDistance2(formatUserLength(Math.max(0, drag.value - travel)));
         return true;
       }
-      if (tool.face && tool.faceBinding?.kind === 'sketch-curve') {
+      if (tool.face && effectiveFaceBinding(tool)?.kind === 'sketch-curve') {
         const signed = drag.value + travel;
         tool.setDistance(formatUserLength(signed));
         return true;

@@ -14,7 +14,48 @@ import { ExtrudeProfile, lastSolidBodyId } from './extrude';
 import { FACE_PULL_PREVIEW_ID } from './filletPreview';
 import { inferExtrudeOperation } from './infer';
 import { ExtrudeOperation, ExtrudeSpan } from './span';
-import { ExtrudeFaceBinding, findFaceBinding } from './sketchFaceLink';
+import { canSketchEdgeMove, ExtrudeFaceBinding, findFaceBinding, solveSketchForFaceDrag } from './sketchFaceLink';
+
+export type FacePullMode = 'push-pull' | 'extrude';
+export type FaceOffsetType = 'auto' | 'constrained' | 'new-offset';
+
+/**
+ * Resolve which face binding is actively driving the current face pull:
+ * - `extrude` mode never drives an earlier sketch (always extrudes straight off the face).
+ * - `new-offset` always creates a tip-level Kernos B-Rep Offset Face.
+ * - `constrained` strictly drives the originating sketch curve (updating dimensions if present).
+ * - `auto` drives the sketch curve when it is free to move without violating locked dimensions
+ *   or constraints, and automatically breaks away (`null`) to a tip-level Offset Face when locked.
+ */
+export function effectiveFaceBinding(state: {
+  pullMode: FacePullMode;
+  offsetType: FaceOffsetType;
+  faceBinding: ExtrudeFaceBinding | null;
+  sketchFreeToMove: boolean;
+}): ExtrudeFaceBinding | null {
+  if (state.pullMode === 'extrude') return null;
+  if (state.offsetType === 'new-offset') return null;
+  const binding = state.faceBinding;
+  if (!binding) return null;
+  if (state.offsetType === 'constrained') return binding;
+  if (binding.kind === 'sketch-curve') {
+    return state.sketchFreeToMove ? binding : null;
+  }
+  return binding;
+}
+
+function resolveFaceBindingState(
+  doc: DocumentModel,
+  faces: PickedFace[],
+): { faceBinding: ExtrudeFaceBinding | null; sketchFreeToMove: boolean } {
+  if (faces.length !== 1) return { faceBinding: null, sketchFreeToMove: false };
+  const faceBinding = findFaceBinding(doc, faces[0]);
+  if (!faceBinding || faceBinding.kind !== 'sketch-curve') {
+    return { faceBinding, sketchFreeToMove: false };
+  }
+  const sketchFreeToMove = canSketchEdgeMove(faceBinding, parameterContext(doc));
+  return { faceBinding, sketchFreeToMove };
+}
 import { findOwningFilletFeature, useFilletStore } from './filletSession';
 import { findOwningChamferFeature, useChamferStore } from './chamferSession';
 import { computeDocumentRecipeHash } from '../session/meshCache';
@@ -49,8 +90,14 @@ interface ExtrudeSession {
   pendingFocus: 1 | 2 | null;
   /** Association between picked solid face and underlying sketch curve or cap depth */
   faceBinding: ExtrudeFaceBinding | null;
+  /** Whether a picked solid face is in Push/Pull (Offset) or straight Extrude mode. */
+  pullMode: FacePullMode;
+  /** Push/Pull offset strategy: Auto (sketch if free, else tip offset), Constrained (strict sketch), or New Offset (tip B-Rep). */
+  offsetType: FaceOffsetType;
+  /** True when the bound sketch curve can move freely without violating locked dimensions/constraints. */
+  sketchFreeToMove: boolean;
   error: string | null;
-  open: () => void;
+  open: (initialPullMode?: FacePullMode) => void;
   close: () => void;
   /** A new arrow grab. The live distance replaces a number that was typed. */
   armDistance: () => void;
@@ -60,6 +107,8 @@ interface ExtrudeSession {
   setTaper2: (value: string) => void;
   setSpan: (span: ExtrudeSpan) => void;
   setOperation: (operation: ExtrudeOperation) => void;
+  setPullMode: (mode: FacePullMode) => void;
+  setOffsetType: (offsetType: FaceOffsetType) => void;
   nudgeOperation: (signed: number, cutsMaterial?: boolean) => void;
   setFace: (face: PickedFace | null) => void;
   /** Shift-click adds a face, or takes it away when it is already in the pull. */
@@ -88,9 +137,12 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
   toFace: null,
   pendingFocus: null,
   faceBinding: null,
+  pullMode: 'push-pull',
+  offsetType: 'auto',
+  sketchFreeToMove: false,
   error: null,
 
-  open: () => {
+  open: (initialPullMode = 'push-pull') => {
     if (get().editingId) get().close();
     else if (get().active) return;
     const doc = useDocumentStore.getState().document;
@@ -131,11 +183,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
         return;
       }
     }
-    // Fusion 360 Press/Pull (Q) behavior: solid faces always perform a fast tip-level
-    // Offset Face at the end of the timeline instead of silently rewriting an earlier sketch.
-    // To edit a sketch and replay downstream features, double-click the sketch in the timeline/browser.
-    const rawBinding = faces.length === 1 && face ? findFaceBinding(doc, face) : null;
-    const faceBinding = rawBinding && rawBinding.kind !== 'sketch-curve' ? rawBinding : null;
+    const { faceBinding, sketchFreeToMove } = resolveFaceBindingState(doc, faces);
     set({
       active: true,
       editingId: null,
@@ -154,6 +202,9 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       toFace: null,
       pendingFocus: null,
       faceBinding,
+      pullMode: initialPullMode,
+      offsetType: 'auto',
+      sketchFreeToMove,
       error: null,
     });
   },
@@ -163,7 +214,20 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
     const face = get().face;
     deactivateTool('extrude');
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
-    set({ active: false, error: null, editingId: null, editSketchIds: [], face: null, faces: [], toFace: null, pendingFocus: null, faceBinding: null });
+    set({
+      active: false,
+      error: null,
+      editingId: null,
+      editSketchIds: [],
+      face: null,
+      faces: [],
+      toFace: null,
+      pendingFocus: null,
+      faceBinding: null,
+      pullMode: 'push-pull',
+      offsetType: 'auto',
+      sketchFreeToMove: false,
+    });
     if (editing) resumeFeatureTip();
     if (face && !useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
   },
@@ -243,7 +307,9 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       faces: pulled,
       toFace: restoredToFace,
       pendingFocus: null,
-      faceBinding: pulled.length === 1 ? findFaceBinding(useDocumentStore.getState().document, pulled[0]) : null,
+      ...resolveFaceBindingState(useDocumentStore.getState().document, pulled),
+      pullMode: feature.params.faceMode === 'extrude' ? 'extrude' : 'push-pull',
+      offsetType: 'new-offset',
       error: null,
     });
   },
@@ -272,6 +338,17 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     set({ operation, operationLocked: true, error: null });
   },
+  setPullMode: (pullMode) => {
+    if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
+    const prev = get();
+    const nextOp =
+      pullMode === 'push-pull' && prev.operation === 'new' ? 'join' : prev.operation;
+    set({ pullMode, operation: nextOp, error: null });
+  },
+  setOffsetType: (offsetType) => {
+    if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
+    set({ offsetType, error: null });
+  },
   nudgeOperation: (signed, cutsMaterial = false) => {
     if (get().operationLocked) return;
     const hasBody = !!lastSolidBodyId(useDocumentStore.getState().document);
@@ -282,8 +359,8 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
     if (face) useSelectionStore.getState().clearRegions();
     const doc = useDocumentStore.getState().document;
     const next = face ? [copyFace(face)] : [];
-    const faceBinding = next.length === 1 ? findFaceBinding(doc, next[0]) : null;
-    set({ face: next[0] ?? null, faces: next, toFace: null, faceBinding, error: null });
+    const { faceBinding, sketchFreeToMove } = resolveFaceBindingState(doc, next);
+    set({ face: next[0] ?? null, faces: next, toFace: null, faceBinding, sketchFreeToMove, error: null });
   },
   toggleFace: (face) => {
     const current = sessionFaces(get());
@@ -291,10 +368,10 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       ? current.filter((item) => !samePickedFace(item, face))
       : [...current, copyFace(face)];
     const doc = useDocumentStore.getState().document;
-    const faceBinding = next.length === 1 ? findFaceBinding(doc, next[0]) : null;
+    const { faceBinding, sketchFreeToMove } = resolveFaceBindingState(doc, next);
     useSelectionStore.getState().setFace(null);
     for (const item of next) useSelectionStore.getState().clickFace(item, true);
-    set({ face: next[0] ?? null, faces: next, toFace: null, faceBinding, error: null });
+    set({ face: next[0] ?? null, faces: next, toFace: null, faceBinding, sketchFreeToMove, error: null });
   },
   setSpan: (span) => {
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
@@ -453,7 +530,9 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
                   ? toExpression(angleExpr(taper2Text), 'angle')
                   : undefined,
             }
-          : {}),
+          : {
+              faceMode: state.pullMode === 'extrude' ? 'extrude' : undefined,
+            }),
         span: state.span,
         operation: state.operation,
         toFace: toFaceActive ? { body: toFaceActive.bodyId, face: toFaceActive.faceName } : undefined,
@@ -490,7 +569,75 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       set({ error: 'Cut needs a body.' });
       return;
     }
+
+    // Push/Pull in Auto (when free) or Constrained mode: drive the originating sketch directly
+    // through the constraint solver so sketch constraints are obeyed without timeline bloat.
+    const activeBinding = faces.length === 1 ? effectiveFaceBinding(state) : null;
+    if (
+      face &&
+      faces.length === 1 &&
+      activeBinding?.kind === 'sketch-curve' &&
+      !(state.operation === 'cut' && distance > 0)
+    ) {
+      let solvedParams: Record<string, unknown>;
+      try {
+        const solved = solveSketchForFaceDrag(activeBinding, distance, ctx, {
+          allowDimensionEdit: state.offsetType === 'constrained',
+          slideAlongAdjacent: true,
+        });
+        if (solved.result.status !== 'ok' && solved.result.status !== 'redundant') {
+          useKernelStore.setState({ previewCommitHeld: false });
+          set({ error: 'Sketch constraints prevented this move. Switch to New Offset to break away.' });
+          return;
+        }
+        solvedParams = solved.solvedParams as unknown as Record<string, unknown>;
+      } catch (err) {
+        useKernelStore.setState({ previewCommitHeld: false });
+        set({ error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+      const sketchCmd = {
+        type: 'feature.update' as const,
+        version: 1,
+        params: {
+          id: activeBinding.sketchId,
+          params: solvedParams,
+        },
+        meta: { source: 'ui' as const, label: 'Push / Pull (Constrained)' },
+      };
+      runAcceptedCommand(sketchCmd, () => {
+        try {
+          useDocumentStore.getState().dispatch(sketchCmd);
+        } catch (err) {
+          useKernelStore.setState({ previewCommitHeld: false });
+          set({ error: err instanceof Error ? err.message : String(err) });
+          return;
+        }
+        useSelectionStore.getState().clearRegions();
+        useSelectionStore.getState().setFace(null);
+        deactivateTool('extrude');
+        set({
+          active: false,
+          editingId: null,
+          editSketchIds: [],
+          face: null,
+          faces: [],
+          toFace: null,
+          pendingFocus: null,
+          faceBinding: null,
+          pullMode: 'push-pull',
+          offsetType: 'auto',
+          sketchFreeToMove: false,
+          error: null,
+        });
+      }, (message) => set({ error: message }));
+      return;
+    }
+
     const toFaceActive = state.span === 'one' && profiles.length > 0 && state.toFace?.ref ? state.toFace : null;
+    const faceOperation: ExtrudeOperation =
+      state.pullMode === 'extrude' ? state.operation : state.operation === 'cut' ? 'cut' : 'join';
+    const faceModeParam = state.pullMode === 'extrude' ? { faceMode: 'extrude' as const } : {};
     const cmd = {
       type: 'solid.extrude' as const,
       version: 1,
@@ -505,8 +652,9 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
             distance: writtenExpr.expr,
             distance2: '0',
             span: 'one' as const,
-            operation: state.operation === 'cut' ? 'cut' : 'join',
-            body: faces[0].bodyId,
+            operation: faceOperation,
+            ...faceModeParam,
+            ...(faceOperation !== 'new' ? { body: faces[0].bodyId } : {}),
           }
         : face
           ? {
@@ -515,8 +663,9 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
               distance: writtenExpr.expr,
               distance2: '0',
               span: 'one' as const,
-              operation: state.operation === 'cut' ? 'cut' : 'join',
-              body: face.bodyId,
+              operation: faceOperation,
+              ...faceModeParam,
+              ...(faceOperation !== 'new' ? { body: face.bodyId } : {}),
             }
           : {
               profiles,
@@ -533,7 +682,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
               span: state.span,
               operation: state.operation,
             },
-      meta: { source: 'ui' as const, label: face ? 'Push / Pull' : 'Extrude' },
+      meta: { source: 'ui' as const, label: face ? (state.pullMode === 'extrude' ? 'Extrude' : 'Push / Pull') : 'Extrude' },
     };
     runAcceptedCommand(cmd, () => {
       try {

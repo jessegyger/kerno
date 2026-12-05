@@ -268,8 +268,10 @@ function isBlendNeighbor(
     }
     return false;
   }
-  if (isPlanarFace(face)) {
-    if (align <= 0.2 || align >= 0.98) return false;
+  const planar = isPlanarFace(face);
+  if (planar) {
+    const signedAlign = avgN.dot(normal);
+    if (signedAlign <= 0.2 || signedAlign >= 0.98) return false;
   } else {
     if (align <= 0.2) return false;
     // A non-planar face not flagged as a fillet (e.g. a revolved curved wall) only counts as a
@@ -295,11 +297,16 @@ function isBlendNeighbor(
       if (sharedVerts > 0 && perpVerts >= sharedVerts * 0.5) return false;
     }
   }
-  // Chamfer/bevel/blend counts as a cap blend when it also meets a wall perpendicular to normal.
+  // Chamfer/bevel/blend counts as a cap blend ONLY when it meets a wall perpendicular to `normal`
+  // at a beveled angle (i.e. NOT perpendicular to the slanted face itself — a slanted extruded leg
+  // like the diagonal arm of a K meets the front/back faces at 90°, with |avgN · wallN| ≈ 0).
   for (let k = 0; k < solid.faces.length; k += 1) {
     if (k === faceIdx || capSet.has(k)) continue;
     if (sharedKeyCount(faceKeys[faceIdx], faceKeys[k], 2) < 2) continue;
-    if (Math.abs(averageFaceNormal(solid.faces[k]).dot(normal)) < 0.2) return true;
+    const wallN = averageFaceNormal(solid.faces[k]);
+    if (Math.abs(wallN.dot(normal)) < 0.2 && (planar ? avgN.dot(wallN) > 0.25 : Math.abs(avgN.dot(wallN)) > 0.25)) {
+      return true;
+    }
   }
   return false;
 }
@@ -398,9 +405,11 @@ export function canUseCleanMeshFacePull(
       }
       if (shared === 0 || perp < shared * 0.5) return false;
     } else {
-      // Planar neighbor: chamfer/bevel is fine; any slanted non-orthogonal wall on negative push needs B-Rep.
+      // Planar neighbor: only strictly orthogonal walls (within ~1°) or genuine cap chamfers
+      // can use the fast mesh preview; ANY slanted/drafted/angled wall must route to Kernos B-Rep
+      // so the angled walls extend cleanly along their exact planes like Fusion 360.
       const align = Math.abs(averageFaceNormal(face).dot(normal));
-      if (align > 0.2 && align < 0.98) {
+      if (align > 0.02 && align < 0.98) {
         if (isBlendNeighbor(solid, i, faceKeys, normal, capSet)) {
           edgeBlends.add(i);
         } else {

@@ -352,6 +352,137 @@ function releaseMidpointsOnDraggedPoints(params: SketchParams, dragPointIds: str
   return removed ? { ...params, constraints: next } : params;
 }
 
+export interface SolveSketchFaceDragOptions {
+  /**
+   * When true (`Constrained` mode), dragging updates any driving dimension on the curve.
+   * When false (`Auto` mode), dimensions are held fixed so locked edges auto-break-away.
+   */
+  allowDimensionEdit?: boolean;
+  /**
+   * When true (default), endpoints slide along adjacent slanted sketch walls so free angled
+   * walls (like a 45° K arm) extend along their direction instead of tilting/shearing.
+   */
+  slideAlongAdjacent?: boolean;
+}
+
+/**
+ * Compute drag targets for a dragged sketch line's endpoints.
+ * If an endpoint meets an adjacent non-collinear line in the sketch, slide that endpoint along
+ * the adjacent line so slanted walls extend along their existing angle while still letting the
+ * constraint solver enforce all sketch constraints (collinear, equal, parallel, angle, etc.).
+ */
+function computeLineDragTargets(
+  binding: ExtrudeSketchFaceBinding,
+  travel: number,
+  ctx: EvalContext,
+  slideAlongAdjacent: boolean,
+): DragTarget[] | undefined {
+  if (binding.dragTargets.length === 0) return undefined;
+  const du = travel * binding.normalUv[0];
+  const dv = travel * binding.normalUv[1];
+  if (!slideAlongAdjacent || binding.curveKind !== 'line') {
+    return binding.dragTargets.map((t) => ({
+      pointId: t.pointId,
+      x: t.startX + du,
+      y: t.startY + dv,
+    }));
+  }
+
+  const lines = binding.baseSketchParams.lines ?? [];
+  // Collect the dragged line plus any lines transitively constrained `collinear` to it,
+  // so `buildDragPinTiers` does not pin collinear peers at their old elevation.
+  const collinearGroup = new Set<string>([binding.curveId]);
+  const constraints = Object.values(binding.baseSketchParams.constraints ?? {});
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const con of constraints) {
+      if (con.kind !== 'collinear' || con.refs.length < 2) continue;
+      const [a, b] = con.refs;
+      if (collinearGroup.has(a) && !collinearGroup.has(b)) {
+        collinearGroup.add(b);
+        grew = true;
+      } else if (collinearGroup.has(b) && !collinearGroup.has(a)) {
+        collinearGroup.add(a);
+        grew = true;
+      }
+    }
+  }
+
+  const lineEndpoints: { id: string; start: [number, number]; end: [number, number] }[] = [];
+  const allTargets: { pointId: string; startX: number; startY: number }[] = [...binding.dragTargets];
+  const seenPointIds = new Set(allTargets.map((t) => t.pointId));
+  for (const l of lines) {
+    try {
+      const uv = lineUv(l, ctx);
+      if (collinearGroup.has(l.id)) {
+        if (l.id !== binding.curveId) {
+          if (!seenPointIds.has(`${l.id}_p1`)) {
+            seenPointIds.add(`${l.id}_p1`);
+            allTargets.push({ pointId: `${l.id}_p1`, startX: uv.start[0], startY: uv.start[1] });
+          }
+          if (!seenPointIds.has(`${l.id}_p2`)) {
+            seenPointIds.add(`${l.id}_p2`);
+            allTargets.push({ pointId: `${l.id}_p2`, startX: uv.end[0], startY: uv.end[1] });
+          }
+        }
+        continue;
+      }
+      lineEndpoints.push({ id: l.id, start: uv.start, end: uv.end });
+    } catch {
+      // Ignore unresolvable lines
+    }
+  }
+
+  const [nx, ny] = binding.normalUv;
+  return allTargets.map((t) => {
+    let bestDir: [number, number] | null = null;
+    let bestDist = 0.5;
+    for (const other of lineEndpoints) {
+      const dStart = Math.hypot(other.start[0] - t.startX, other.start[1] - t.startY);
+      const dEnd = Math.hypot(other.end[0] - t.startX, other.end[1] - t.startY);
+      let vx = 0;
+      let vy = 0;
+      let matchDist = Infinity;
+      if (dStart < bestDist && dStart <= dEnd) {
+        vx = other.end[0] - other.start[0];
+        vy = other.end[1] - other.start[1];
+        matchDist = dStart;
+      } else if (dEnd < bestDist) {
+        vx = other.start[0] - other.end[0];
+        vy = other.start[1] - other.end[1];
+        matchDist = dEnd;
+      }
+      if (matchDist < bestDist) {
+        const len = Math.hypot(vx, vy);
+        if (len > 1e-5) {
+          const dx = vx / len;
+          const dy = vy / len;
+          const denom = dx * nx + dy * ny;
+          if (Math.abs(denom) > 0.15) {
+            bestDist = matchDist;
+            bestDir = [dx, dy];
+          }
+        }
+      }
+    }
+    if (bestDir) {
+      const denom = bestDir[0] * nx + bestDir[1] * ny;
+      const step = travel / denom;
+      return {
+        pointId: t.pointId,
+        x: t.startX + step * bestDir[0],
+        y: t.startY + step * bestDir[1],
+      };
+    }
+    return {
+      pointId: t.pointId,
+      x: t.startX + du,
+      y: t.startY + dv,
+    };
+  });
+}
+
 /**
  * Solves the sketch parameters for a given face drag travel (in mm along the face normal).
  */
@@ -359,24 +490,17 @@ export function solveSketchForFaceDrag(
   binding: ExtrudeSketchFaceBinding,
   travel: number,
   ctx: EvalContext,
+  options?: SolveSketchFaceDragOptions,
 ): { solvedParams: SketchParams; result: SolveResult } {
-  const du = travel * binding.normalUv[0];
-  const dv = travel * binding.normalUv[1];
-
-  const dragTargets: DragTarget[] | undefined =
-    binding.dragTargets.length > 0
-      ? binding.dragTargets.map((t) => ({
-          pointId: t.pointId,
-          x: t.startX + du,
-          y: t.startY + dv,
-        }))
-      : undefined;
+  const allowDimensionEdit = options?.allowDimensionEdit ?? true;
+  const slideAlongAdjacent = options?.slideAlongAdjacent ?? true;
+  const dragTargets = computeLineDragTargets(binding, travel, ctx, slideAlongAdjacent);
 
   let updatedDimensions = binding.baseSketchParams.dimensions
     ? { ...binding.baseSketchParams.dimensions }
     : undefined;
 
-  if (binding.drivingDimensionId && binding.dimensionInitialValue !== undefined && updatedDimensions) {
+  if (allowDimensionEdit && binding.drivingDimensionId && binding.dimensionInitialValue !== undefined && updatedDimensions) {
     const sign = binding.dimensionSign ?? 1;
     const newDist = Math.max(0.05, binding.dimensionInitialValue + sign * travel);
     const existing = updatedDimensions[binding.drivingDimensionId];
@@ -389,7 +513,12 @@ export function solveSketchForFaceDrag(
   }
 
   let updatedCircles = binding.baseSketchParams.circles;
-  if (binding.curveKind === 'circle' && binding.circleInitialRadius !== undefined && updatedCircles) {
+  if (
+    binding.curveKind === 'circle' &&
+    binding.circleInitialRadius !== undefined &&
+    updatedCircles &&
+    (allowDimensionEdit || !binding.drivingDimensionId)
+  ) {
     const rSign = binding.circleRadialSign ?? 1;
     const nextR = Math.max(0.05, binding.circleInitialRadius + rSign * travel);
     updatedCircles = updatedCircles.map((c) =>
@@ -408,6 +537,48 @@ export function solveSketchForFaceDrag(
 
   const { params: solvedParams, result } = solveSketchParams(inputParams, ctx, dragTargets);
   return { solvedParams, result };
+}
+
+/**
+ * Returns true if the bound sketch curve can move freely along its outward normal without
+ * violating any driving dimension or sketch constraint. Used by Push/Pull `Auto` mode to
+ * decide whether to drive the sketch or auto-break-away to a tip-level B-Rep Offset Face.
+ */
+export function canSketchEdgeMove(
+  binding: ExtrudeSketchFaceBinding,
+  ctx: EvalContext,
+): boolean {
+  // Any explicit driving dimension directly controlling this curve locks it in Auto mode.
+  if (binding.drivingDimensionId) return false;
+
+  if (binding.curveKind === 'circle') {
+    return binding.circleInitialRadius !== undefined;
+  }
+
+  if (binding.curveKind !== 'line' || binding.dragTargets.length < 2) return false;
+  const startMidX = (binding.dragTargets[0].startX + binding.dragTargets[1].startX) * 0.5;
+  const startMidY = (binding.dragTargets[0].startY + binding.dragTargets[1].startY) * 0.5;
+  const [nx, ny] = binding.normalUv;
+
+  for (const probe of [2, -2]) {
+    try {
+      const { solvedParams, result } = solveSketchForFaceDrag(binding, probe, ctx, {
+        allowDimensionEdit: false,
+        slideAlongAdjacent: true,
+      });
+      if (result.status !== 'ok' && result.status !== 'redundant') continue;
+      const solvedLine = solvedParams.lines?.find((l) => l.id === binding.curveId);
+      if (!solvedLine) continue;
+      const uv = lineUv(solvedLine, ctx);
+      const midX = (uv.start[0] + uv.end[0]) * 0.5;
+      const midY = (uv.start[1] + uv.end[1]) * 0.5;
+      const actual = (midX - startMidX) * nx + (midY - startMidY) * ny;
+      if (actual / probe > 0.5) return true;
+    } catch {
+      // Probe failed in this direction; try opposite direction
+    }
+  }
+  return false;
 }
 
 /**

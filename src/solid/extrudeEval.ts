@@ -54,6 +54,7 @@ const DATUM_FRAME: Record<PlaneId, ProfileFrame> = {
 
 registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) => {
   const many = resolvePulledFaces(feature, bodies);
+  const faceMode = feature.params.faceMode === 'extrude' ? 'extrude' : 'offset';
   if (many.length > 1) {
     const distance = lengthMm((feature.params.distance as ExpressionInput | undefined) ?? '0', ctx);
     if (Math.abs(distance) < 1e-9) throw new Error('Extrude distance must not be zero.');
@@ -63,6 +64,19 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
     const warning = many.find((item) => item.warning);
     const note = warning?.warning ? { status: 'warning' as const, statusMessage: warning.warning } : {};
     const touched = [...new Set(many.map((item) => item.body))];
+    if (faceMode === 'extrude' && operation === 'new') {
+      let piece: ShapeHandle | null = null;
+      for (const item of many) {
+        const src = bodies.find((b) => b.bodyId === item.body);
+        if (!src) throw new Error('Face needs a body.');
+        const tool = adapter.extrudeNamedFace(src.shape, item.name, distance, item.at);
+        piece = piece ? adapter.fuse(piece, tool) : tool;
+      }
+      if (!piece) throw new Error('Face needs a body.');
+      const newBodyId = typeof feature.params.body === 'string' ? feature.params.body : 'body_new';
+      const next = [...bodies, { bodyId: newBodyId, shape: piece, nameTable: adapter.index(piece) }];
+      return { kind: 'solid', bodies: next, touched: [newBodyId], ...note };
+    }
     if (operation === 'cut' && distance > 0) {
       const swept = sweepCutOthers(adapter, bodies, many, distance);
       return { kind: 'solid', bodies: swept.bodies, touched: [...new Set([...touched, ...swept.touched])], ...note };
@@ -78,14 +92,23 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
     for (const [bodyId, group] of byBody) {
       const index = next.findIndex((body) => body.bodyId === bodyId);
       if (index < 0) throw new Error('Face needs a body.');
-      const moved = pullBodyFaces(
-        adapter,
-        next[index].shape,
-        group.map((item) => ({ name: item.name, at: item.at })),
-        distance,
-        shrink,
-      );
-      next[index] = { bodyId, shape: moved.shape, nameTable: moved.nameTable };
+      if (faceMode === 'extrude') {
+        let cur = next[index].shape;
+        for (const item of group) {
+          const tool = adapter.extrudeNamedFace(cur, item.name, distance, item.at);
+          cur = shrink ? adapter.cutFlush(cur, tool) : adapter.fuseFlush(cur, tool);
+        }
+        next[index] = { bodyId, shape: cur, nameTable: adapter.index(cur) };
+      } else {
+        const moved = pullBodyFaces(
+          adapter,
+          next[index].shape,
+          group.map((item) => ({ name: item.name, at: item.at })),
+          distance,
+          shrink,
+        );
+        next[index] = { bodyId, shape: moved.shape, nameTable: moved.nameTable };
+      }
     }
     return { kind: 'solid', bodies: next, touched, ...note };
   }
@@ -101,9 +124,22 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
     const grow = operation !== 'cut' && distance > 0;
     const shrink = operation === 'cut' && distance < 0;
     const warning = pulled.warning ? { status: 'warning' as const, statusMessage: pulled.warning } : {};
+    if (faceMode === 'extrude' && operation === 'new') {
+      const tool = adapter.extrudeNamedFace(target.shape, pulled.name, distance, pulled.at);
+      const newBodyId = typeof feature.params.body === 'string' ? feature.params.body : 'body_new';
+      const next = [...bodies, { bodyId: newBodyId, shape: tool, nameTable: adapter.index(tool) }];
+      return { kind: 'solid', bodies: next, touched: [newBodyId], ...warning };
+    }
     if (operation === 'cut' && distance > 0) {
       const swept = sweepCutOthers(adapter, bodies, [{ body: pulled.body, name: pulled.name, at: pulled.at }], distance);
       return { kind: 'solid', bodies: swept.bodies, touched: [...new Set([target.bodyId, ...swept.touched])], ...warning };
+    }
+    if (faceMode === 'extrude' && (grow || shrink)) {
+      const tool = adapter.extrudeNamedFace(target.shape, pulled.name, distance, pulled.at);
+      const cur = shrink ? adapter.cutFlush(target.shape, tool) : adapter.fuseFlush(target.shape, tool);
+      const next = bodies.slice();
+      next[index] = { bodyId: target.bodyId, shape: cur, nameTable: adapter.index(cur) };
+      return { kind: 'solid', bodies: next, touched: [target.bodyId], ...warning };
     }
     const holes = profileLoops(doc, feature);
     if (grow && holes.length > 0) {

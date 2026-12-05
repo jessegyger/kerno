@@ -9244,12 +9244,23 @@ function boundaryCap(part: SmlibPart, face: Face): Face[] | null {
   const isRound = (item: Face) => rounds.some((round) => round.equals(item));
   const normal = face.normalAt();
   const origin = facePoint(face);
-  const alignOf = (item: Face) => {
+  const signedAlignOf = (item: Face) => {
     const fn = item.normalAt();
-    return Math.abs(fn.x * normal.x + fn.y * normal.y + fn.z * normal.z);
+    return fn.x * normal.x + fn.y * normal.y + fn.z * normal.z;
   };
-  const meetsWall = (item: Face) =>
-    [...item.neighbors()].some((neighbor) => !neighbor.equals(face) && alignOf(neighbor) < 0.2);
+  const alignOf = (item: Face) => Math.abs(signedAlignOf(item));
+  const meetsBeveledWall = (item: Face) => {
+    const fn = item.normalAt();
+    return [...item.neighbors()].some((neighbor) => {
+      if (neighbor.equals(face) || alignOf(neighbor) >= 0.2) return false;
+      const wn = neighbor.normalAt();
+      // A real edge chamfer transitions between `face` and a perpendicular wall `W` with
+      // the same bevel orientation (`fn · wn > 0.25`). A slanted wall meeting a perpendicular
+      // front/back face at 90° (`fn · wn ≈ 0`) or a vertical stem at a concave V-notch
+      // (`fn · wn < 0`) is NOT a chamfer.
+      return fn.x * wn.x + fn.y * wn.y + fn.z * wn.z > 0.25;
+    });
+  };
   const isSmoothToFace = (item: Face) => {
     for (const edge of face.edges()) {
       let touches = false;
@@ -9279,11 +9290,13 @@ function boundaryCap(part: SmlibPart, face: Face): Face[] | null {
   };
   const isCornerBlend = (item: Face) => {
     if (isRound(item)) return alignOf(item) > 0.2;
-    return item.isPlanar && alignOf(item) > 0.2 && alignOf(item) < 0.98 && meetsWall(item);
+    const sa = signedAlignOf(item);
+    return item.isPlanar && sa > 0.2 && sa < 0.98 && meetsBeveledWall(item);
   };
   const isCapBlend = (item: Face) => {
     if (isRound(item)) return alignOf(item) > 0.2 && isSmoothToFace(item);
-    return item.isPlanar && alignOf(item) > 0.2 && alignOf(item) < 0.98 && meetsWall(item);
+    const sa = signedAlignOf(item);
+    return item.isPlanar && sa > 0.2 && sa < 0.98 && meetsBeveledWall(item);
   };
   const edgeBlends = [...face.neighbors()].filter(isCapBlend);
   if (edgeBlends.length === 0) return null;

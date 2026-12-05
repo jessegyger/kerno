@@ -1,0 +1,261 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import '../core/commands/coreCommands';
+import '../sketch/commands';
+import './extrudeTool';
+import './extrudeEval';
+import { useDocumentStore } from '../core/commands/store';
+import { parameterContext, toExpression } from '../core/expressions/parameters';
+import { lineUv, readSketch } from '../sketch/model';
+import { SMLibKernelAdapter } from '../kernel/adapter';
+import { useSelectionStore } from '../session/selection';
+import { effectiveFaceBinding, useExtrudeStore } from './session';
+import { canSketchEdgeMove, findFaceBinding, solveSketchForFaceDrag } from './sketchFaceLink';
+
+/**
+ * Build a K-like sketch with:
+ * - Left vertical stem: (0,0)-(25,0)-(25,100)-(0,100)
+ * - Upper-right 45° arm: left wall (25,55)->(70,100), top (70,100)->(95,100), right wall (95,100)->(45,50)
+ * Optionally constrain the two tops collinear, or lock the arm top with a driving dimension.
+ */
+function buildKDocument(opts: { collinearTops?: boolean; lockHeightDim?: boolean } = {}) {
+  const { dispatch } = useDocumentStore.getState();
+  dispatch({
+    type: 'sketch.create',
+    version: 1,
+    params: { id: 'sk_k', plane: 'xy' },
+    meta: { source: 'test' },
+  });
+
+  const pts: [number, number][] = [
+    [0, 0],
+    [25, 0],
+    [25, 45],
+    [70, 0],
+    [95, 0],
+    [45, 50],
+    [95, 100],
+    [70, 100],
+    [25, 55],
+    [25, 100],
+    [0, 100],
+  ];
+
+  const lineIds: string[] = [];
+  for (let i = 0; i < pts.length; i += 1) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const len = Math.hypot(dx, dy);
+    const deg = (Math.atan2(dy, dx) * 180) / Math.PI;
+    dispatch({
+      type: 'sketch.addLine',
+      version: 1,
+      params: {
+        sketch: 'sk_k',
+        plane: 'xy',
+        start: a,
+        length: `${len.toFixed(6)} mm`,
+        angle: `${deg.toFixed(6)} deg`,
+      },
+      meta: { source: 'test' },
+    });
+    const sk = readSketch(useDocumentStore.getState().document.features[0])!;
+    lineIds.push(sk.lines[sk.lines.length - 1].id);
+  }
+
+  // Coincident loop corners + keep base fixed + horizontal tops + vertical stem walls
+  const constraints: Record<string, { id: string; kind: string; refs: string[] }> = {};
+  for (let i = 0; i < lineIds.length; i += 1) {
+    const cur = lineIds[i];
+    const next = lineIds[(i + 1) % lineIds.length];
+    constraints[`c_coinc_${i}`] = { id: `c_coinc_${i}`, kind: 'coincident', refs: [`${cur}_p2`, `${next}_p1`] };
+  }
+  // Fix bottom stem & notch vertices
+  constraints.c_fix_0 = { id: 'c_fix_0', kind: 'fix', refs: [`${lineIds[0]}_p1`] };
+  constraints.c_fix_1 = { id: 'c_fix_1', kind: 'fix', refs: [`${lineIds[0]}_p2`] };
+  constraints.c_fix_notch = { id: 'c_fix_notch', kind: 'fix', refs: [`${lineIds[5]}_p1`] };
+  constraints.c_fix_vnotch = { id: 'c_fix_vnotch', kind: 'fix', refs: [`${lineIds[7]}_p2`] };
+  // Horizontal arm top (lineIds[6]: (95,100)->(70,100)) and stem top (lineIds[9]: (25,100)->(0,100))
+  constraints.c_h_arm = { id: 'c_h_arm', kind: 'horizontal', refs: [lineIds[6]] };
+  constraints.c_h_stem = { id: 'c_h_stem', kind: 'horizontal', refs: [lineIds[9]] };
+  // Vertical stem walls (lineIds[8]: (25,55)->(25,100), lineIds[10]: (0,100)->(0,0))
+  constraints.c_v_stem_r = { id: 'c_v_stem_r', kind: 'vertical', refs: [lineIds[8]] };
+  constraints.c_v_stem_l = { id: 'c_v_stem_l', kind: 'vertical', refs: [lineIds[10]] };
+
+  if (opts.collinearTops) {
+    constraints.c_col_tops = { id: 'c_col_tops', kind: 'collinear', refs: [lineIds[6], lineIds[9]] };
+  }
+
+  const dimensions: Record<string, unknown> = {};
+  if (opts.lockHeightDim) {
+    dimensions.d_height = {
+      id: 'd_height',
+      kind: 'distance',
+      refs: [lineIds[0], lineIds[6]],
+      expr: toExpression('100 mm', 'length'),
+      driving: true,
+    };
+  }
+
+  dispatch({
+    type: 'feature.update',
+    version: 1,
+    params: {
+      id: 'sk_k',
+      params: {
+        constraints,
+        ...(opts.lockHeightDim ? { dimensions } : {}),
+      },
+    },
+    meta: { source: 'test' },
+  });
+
+  dispatch({
+    type: 'solid.extrude',
+    version: 1,
+    params: {
+      profiles: [{ sketch: 'sk_k', lines: lineIds }],
+      distance: '20',
+      span: 'one',
+      operation: 'new',
+    },
+    meta: { source: 'test' },
+  });
+
+  const doc = useDocumentStore.getState().document;
+  const extrudeFeat = doc.features[1];
+  const bodyId = String(extrudeFeat.params.body);
+  return {
+    doc,
+    bodyId,
+    extrudeFeat,
+    armTopLineId: lineIds[6],
+    stemTopLineId: lineIds[9],
+    armTopFace: {
+      bodyId,
+      faceName: `${extrudeFeat.id}/side.armTop`,
+      origin: [82.5, 100, 10] as [number, number, number],
+      normal: [0, 1, 0] as [number, number, number],
+    },
+  };
+}
+
+describe('Push / Pull modes (Auto, Constrained, New Offset) and Extrude switch', () => {
+  beforeEach(() => {
+    useDocumentStore.getState().reset();
+    useSelectionStore.getState().clearRegions();
+    useSelectionStore.getState().setFace(null);
+    useExtrudeStore.getState().close();
+  });
+
+  it('slides free 45° K-arm walls cleanly and moves collinear stem top together in Auto mode', () => {
+    const { doc, armTopFace, armTopLineId, stemTopLineId } = buildKDocument({ collinearTops: true });
+    const ctx = parameterContext(doc);
+    const binding = findFaceBinding(doc, armTopFace);
+    expect(binding?.kind).toBe('sketch-curve');
+    if (!binding || binding.kind !== 'sketch-curve') return;
+
+    expect(canSketchEdgeMove(binding, ctx)).toBe(true);
+    const { solvedParams, result } = solveSketchForFaceDrag(binding, 28, ctx, {
+      allowDimensionEdit: false,
+      slideAlongAdjacent: true,
+    });
+    expect(result.status === 'ok' || result.status === 'redundant').toBe(true);
+
+    const armLine = solvedParams.lines!.find((l) => l.id === armTopLineId)!;
+    const stemLine = solvedParams.lines!.find((l) => l.id === stemTopLineId)!;
+    const armUv = lineUv(armLine, ctx);
+    const stemUv = lineUv(stemLine, ctx);
+
+    // Arm top moved up by +28 mm AND slid right by +28 mm along 45° walls: (95,100)->(123,128), (70,100)->(98,128)
+    expect(armUv.start[0]).toBeCloseTo(123, 0);
+    expect(armUv.start[1]).toBeCloseTo(128, 0);
+    expect(armUv.end[0]).toBeCloseTo(98, 0);
+    expect(armUv.end[1]).toBeCloseTo(128, 0);
+    // Collinear left stem top came up to y = 128 too!
+    expect(stemUv.start[1]).toBeCloseTo(128, 0);
+    expect(stemUv.end[1]).toBeCloseTo(128, 0);
+  });
+
+  it('auto-breaks away to tip Offset Face when the sketch edge is locked by a dimension', () => {
+    const { doc, armTopFace } = buildKDocument({ lockHeightDim: true });
+    const binding = findFaceBinding(doc, armTopFace);
+    expect(binding?.kind).toBe('sketch-curve');
+    if (!binding || binding.kind !== 'sketch-curve') return;
+    expect(canSketchEdgeMove(binding, parameterContext(doc))).toBe(false);
+
+    useSelectionStore.getState().clickFace(armTopFace, false);
+    useExtrudeStore.getState().open();
+    const s = useExtrudeStore.getState();
+    expect(s.pullMode).toBe('push-pull');
+    expect(s.offsetType).toBe('auto');
+    expect(s.sketchFreeToMove).toBe(false);
+    // Auto breaks away -> effectiveFaceBinding is null (tip-level Offset Face)
+    expect(effectiveFaceBinding(s)).toBeNull();
+
+    // Switching explicitly to Constrained drives the sketch & dimension
+    s.setOffsetType('constrained');
+    expect(effectiveFaceBinding(useExtrudeStore.getState())?.kind).toBe('sketch-curve');
+
+    // Switching to New Offset forces tip-level Offset Face
+    useExtrudeStore.getState().setOffsetType('new-offset');
+    expect(effectiveFaceBinding(useExtrudeStore.getState())).toBeNull();
+
+    // Switching to Extrude forces straight face extrusion
+    useExtrudeStore.getState().setPullMode('extrude');
+    expect(effectiveFaceBinding(useExtrudeStore.getState())).toBeNull();
+  });
+
+  it('commits Extrude mode on a slanted face as a straight prism (creating a step, not sliding walls)', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const kProfile: [number, number][] = [
+      [0, 0],
+      [25, 0],
+      [25, 45],
+      [70, 0],
+      [95, 0],
+      [45, 50],
+      [95, 100],
+      [70, 100],
+      [25, 55],
+      [25, 100],
+      [0, 100],
+    ];
+    const base = adapter.extrudeProfiles(
+      { origin: [0, 0, 0], x: [1, 0, 0], normal: [0, 0, 1] },
+      [{ uv: kProfile, holes: [] }],
+      { start: 0, end: 20, both: false },
+    );
+    const baseTable = adapter.index(base);
+    const baseTess = adapter.tessellateSolid('body_k', base, baseTable);
+    const armTop = baseTess.faces.find((f) => {
+      const p = f.positions;
+      let cx = 0;
+      let cy = 0;
+      for (let i = 0; i + 2 < p.length; i += 3) {
+        cx += p[i];
+        cy += p[i + 1];
+      }
+      const n = p.length / 3;
+      return f.normals[1] > 0.99 && cy / n > 99 && cx / n > 60;
+    });
+    expect(armTop).toBeDefined();
+
+    // Straight extrusion along normal (0, 1, 0) by +28 mm keeps maxX at 95 (straight up, NOT sliding to 123!)
+    const tool = adapter.extrudeNamedFace(base, armTop!.faceName ?? '', 28, [82.5, 100, 10]);
+    const joined = adapter.fuseFlush(base, tool);
+    const joinedTess = adapter.tessellateSolid('body_k', joined, adapter.index(joined));
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const f of joinedTess.faces) {
+      for (let i = 0; i + 2 < f.positions.length; i += 3) {
+        if (f.positions[i] > maxX) maxX = f.positions[i];
+        if (f.positions[i + 1] > maxY) maxY = f.positions[i + 1];
+      }
+    }
+    expect(maxY).toBeCloseTo(128, 1);
+    expect(maxX).toBeCloseTo(95, 1);
+  });
+});

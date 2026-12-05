@@ -1227,5 +1227,16 @@ describe('facePullMesh', () => {
     expect(canUseCleanMeshFacePull(boxWithHole, [0], xPos, 15)).toBe(true);
     expect(canUseCleanMeshFacePull(boxWithHole, [0], xPos, -10)).toBe(true);
     expect(canUseCleanMeshFacePull(boxWithHole, [0], xPos, -20)).toBe(false);
+
+    // Slanted extruded arm (like the diagonal top leg of the Kerno K): top cap meets two 45-deg
+    // slanted walls that also touch the perpendicular front/back faces. Must NEVER be mistaken
+    // for a chamfer blend — always routes to live Kernos B-Rep so walls extend cleanly along their planes.
+    const kTop = quadFace('k_top', 'tok_kt', [[10, 0, 20], [30, 0, 20], [30, 10, 20], [10, 10, 20]], [0, 0, 1]);
+    const kDiagLeft = quadFace('k_dl', 'tok_kdl', [[0, 0, 0], [10, 0, 20], [10, 10, 20], [0, 10, 0]], [-0.894, 0, 0.447]);
+    const kDiagRight = quadFace('k_dr', 'tok_kdr', [[20, 0, 0], [30, 0, 20], [30, 10, 20], [20, 10, 0]], [0.894, 0, -0.447]);
+    const kFront = quadFace('k_fr', 'tok_kfr', [[0, 0, 0], [20, 0, 0], [30, 0, 20], [10, 0, 20]], [0, -1, 0]);
+    const kArm = solidWith('b_k_arm', [kTop, kDiagLeft, kDiagRight, kFront]);
+    expect(canUseCleanMeshFacePull(kArm, [0], up, 25)).toBe(false);
+    expect(canUseCleanMeshFacePull(kArm, [0], up, -5)).toBe(false);
   });
 });

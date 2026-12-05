@@ -104,7 +104,7 @@ import { registerActiveCameraViewReader } from '../solid/surfaceText';
 import { syncTextOverlay } from './textOverlay';
 import { syncAssetPlaceOverlay } from './assetPlaceOverlay';
 import { syncSketchCanvasesOverlay } from './sketchCanvasOverlay';
-import { useExtrudeStore } from '../solid/session';
+import { effectiveFaceBinding, useExtrudeStore } from '../solid/session';
 import { ExtrudeProfile, loopsForProfiles } from '../solid/extrude';
 import { useRevolveStore } from '../solid/revolveSession';
 import {
@@ -1393,6 +1393,9 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const extrudeFace = useExtrudeStore((s) => s.face);
   const extrudeFaces = useExtrudeStore((s) => s.faces);
   const extrudeFaceBinding = useExtrudeStore((s) => s.faceBinding);
+  const extrudePullMode = useExtrudeStore((s) => s.pullMode);
+  const extrudeOffsetType = useExtrudeStore((s) => s.offsetType);
+  const extrudeSketchFreeToMove = useExtrudeStore((s) => s.sketchFreeToMove);
   const filletEdges = useFilletStore((s) => s.edges);
   const filletVertices = useFilletStore((s) => s.vertices);
   const filletHoveredVertex = useFilletStore((s) => s.hoveredVertex);
@@ -6283,8 +6286,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       const solidHasNonCylinderBlends = !!solid?.faces.some(
         (f) => isFilletFaceMesh(f) || (f.geomType !== 'plane' && f.geomType !== 'cylinder'),
       );
-      const featureIdx = extrudeFaceBinding
-        ? document.features.findIndex((f) => f.id === extrudeFaceBinding.featureId)
+      const activeFaceBinding = effectiveFaceBinding({
+        pullMode: extrudePullMode,
+        offsetType: extrudeOffsetType,
+        faceBinding: extrudeFaceBinding,
+        sketchFreeToMove: extrudeSketchFreeToMove,
+      });
+      const featureIdx = activeFaceBinding
+        ? document.features.findIndex((f) => f.id === activeFaceBinding.featureId)
         : -1;
       const featuresUpToTip =
         document.rollbackIndex !== null && document.rollbackIndex !== undefined
@@ -6308,7 +6317,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           : [];
       const hasLaterBodyFeatures = laterBodyFeatures.length > 0;
       const hasDownstreamShapeFeature =
-        extrudeFaceBinding?.kind === 'sketch-curve' &&
+        activeFaceBinding?.kind === 'sketch-curve' &&
         !(operationNow === 'cut' && distance > 0) &&
         laterBodyFeatures.some(
           (f) =>
@@ -6318,35 +6327,41 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             f.type === 'solid.shell',
         );
       const laterSameSketchCuts =
-        extrudeFaceBinding?.kind === 'sketch-curve' &&
+        activeFaceBinding?.kind === 'sketch-curve' &&
         hasLaterBodyFeatures &&
         laterBodyFeatures.every((f) => {
           if (f.type !== 'solid.extrude' || f.params?.operation !== 'cut') return false;
           const cutSpan = (f.params?.span as ExtrudeSpan | undefined) ?? 'one';
           if (cutSpan !== 'one') return false;
           const profs = (f.params?.profiles as ExtrudeProfile[] | undefined) ?? [];
-          return profs.length > 0 && profs.every((p) => p.sketch === extrudeFaceBinding.sketchId);
+          return profs.length > 0 && profs.every((p) => p.sketch === activeFaceBinding.sketchId);
         });
       let handledSketchSideWall = false;
 
       if (
-        extrudeFaceBinding?.kind === 'sketch-curve' &&
+        extrudePullMode === 'push-pull' &&
+        activeFaceBinding?.kind === 'sketch-curve' &&
         (!hasLaterBodyFeatures || laterSameSketchCuts) &&
         !solidHasNonCylinderBlends
       ) {
-        const feat = document.features.find((feature) => feature.id === extrudeFaceBinding.featureId);
+        const feat = document.features.find((feature) => feature.id === activeFaceBinding.featureId);
         const featProfiles = (feat?.params.profiles as ExtrudeProfile[] | undefined) ?? [];
         const isCutFeature = feat?.params.operation === 'cut';
         if (feat && !isCutFeature && featProfiles.length > 0 && !(operationNow === 'cut' && distance > 0)) {
+          const ks = useKernelStore.getState();
+          if ((ks.previewSolids || ks.previewError) && !ks.previewCommitHeld) ks.clearPreview();
           if (Math.abs(distance) > 1e-4) {
             try {
               const ctx = parameterContext(document);
-              const { solvedParams } = solveSketchForFaceDrag(extrudeFaceBinding, distance, ctx);
+              const { solvedParams } = solveSketchForFaceDrag(activeFaceBinding, distance, ctx, {
+                allowDimensionEdit: extrudeOffsetType === 'constrained',
+                slideAlongAdjacent: true,
+              });
               const solvedDoc: DocumentModel = {
                 ...document,
                 rollbackIndex: null,
                 features: document.features.map((feature) =>
-                  feature.id === extrudeFaceBinding.sketchId
+                  feature.id === activeFaceBinding.sketchId
                     ? { ...feature, params: { ...feature.params, ...(solvedParams as unknown as Record<string, unknown>) } }
                     : feature,
                 ),
@@ -6433,7 +6448,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             pickedIndices.length > 0 && pickedIndices.every((idx) => isPlanarFace(solid.faces[idx]));
           const allowSharp =
             solidHasBlends || hasLaterBodyFeatures || (operationNow === 'cut' && distance < 0);
-          const allowBlendedPreview = !(operationNow === 'cut' && distance > 0);
+          const allowBlendedPreview =
+            extrudePullMode === 'push-pull' && !(operationNow === 'cut' && distance > 0);
+          const needsBrepPull =
+            allowBlendedPreview &&
+            allPlanar &&
+            !canUseCleanMeshFacePull(solid, pickedIndices, normalVec, distance);
           const offsetActive =
             allowBlendedPreview &&
             canOffsetSmoothOrCylinder &&
@@ -6459,28 +6479,31 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               hideTouchingEdges: false,
               hiddenEdgeNames: offsetBuilt.hiddenEdgeNames,
             };
-          } else if (isMarkedFillet || isPickedCylinder) {
+          } else if (extrudePullMode === 'push-pull' && (isMarkedFillet || isPickedCylinder)) {
             pull = { origin: originVec, normal: normalVec };
           } else if (
             allowBlendedPreview &&
             allPlanar &&
-            (hasAdjacentBlends(solid, pickedIndices, normalVec) || allowSharp)
+            (hasAdjacentBlends(solid, pickedIndices, normalVec) || allowSharp || needsBrepPull || activeFaceBinding?.kind === 'sketch-curve')
           ) {
             const triggerExactBrepPreview = () => {
               if (!useExtrudeStore.getState().active) return;
               if (
-                extrudeFaceBinding?.kind === 'sketch-curve' &&
+                activeFaceBinding?.kind === 'sketch-curve' &&
                 !(operationNow === 'cut' && distance > 0)
               ) {
                 try {
                   const ctx = parameterContext(document);
-                  const { solvedParams } = solveSketchForFaceDrag(extrudeFaceBinding, distance, ctx);
+                  const { solvedParams } = solveSketchForFaceDrag(activeFaceBinding, distance, ctx, {
+                    allowDimensionEdit: extrudeOffsetType === 'constrained',
+                    slideAlongAdjacent: true,
+                  });
                   useKernelStore
                     .getState()
                     .regeneratePreview(
                       sketchFacePreviewDocument(
                         document,
-                        extrudeFaceBinding.sketchId,
+                        activeFaceBinding.sketchId,
                         solvedParams as unknown as Record<string, unknown>,
                       ),
                     );
@@ -6502,7 +6525,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             };
 
             if (Math.abs(distance) > 1e-4 && useExtrudeStore.getState().active) {
-              const settleKey = `${solid.bodyId}|${extrudeFace.faceName}|${distance.toFixed(4)}|${operationNow}`;
+              const settleKey = `${solid.bodyId}|${extrudeFace.faceName}|${distance.toFixed(4)}|${operationNow}|${extrudePullMode}|${extrudeOffsetType}`;
               const settledPreviewSolid =
                 previewSolids && previewSolids.length > 0 && !previewError
                   ? (previewSolids.find((s) => s.bodyId === solid.bodyId) ?? previewSolids[0] ?? null)
@@ -6511,17 +6534,25 @@ function disposeThreeObject(obj: THREE.Object3D): void {
                 settledPreviewSolid && facePullSettleKeyRef.current === settleKey,
               );
               const meshSafe =
+                activeFaceBinding?.kind !== 'sketch-curve' &&
                 !hasDownstreamShapeFeature &&
                 canUseCleanMeshFacePull(solid, pickedIndices, normalVec, distance);
 
               const scheduleReleaseBrepSettle = () => {
                 if (kernelCommitProbing) return;
-                if (meshSafe && solid.faces.length > 80 && extrudeFaceBinding?.kind !== 'sketch-curve') return;
+                if (meshSafe && solid.faces.length > 80) return;
                 const fire = () => {
                   if (facePullSettleKeyRef.current !== settleKey) return;
                   if (useKernelStore.getState().commitProbing) return;
                   triggerExactBrepPreview();
                 };
+                if (!meshSafe) {
+                  // Angled/slanted walls cannot be faked by mesh translation: stream exact Kernos B-Rep
+                  // live while dragging so slanted walls extend smoothly along their planes like Fusion 360.
+                  facePullReleaseTriggerRef.current = null;
+                  fire();
+                  return;
+                }
                 if (isPointerDownRef.current) {
                   // Defer exact B-Rep rebuild until the user lets go of the mouse so dragging never stutters.
                   facePullReleaseTriggerRef.current = fire;
@@ -6611,6 +6642,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               if (ks.previewSolids && !ks.previewCommitHeld) ks.clearPreview();
             }
           } else {
+            const ks = useKernelStore.getState();
+            if ((ks.previewSolids || ks.previewError) && !ks.previewCommitHeld) ks.clearPreview();
             const pickedFaces =
               pickedIndices.length > 0
                 ? pickedIndices.map((idx) => solid.faces[idx])
@@ -6728,7 +6761,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       setExtrudePreviewBusy(previewRef.current, arrowsRef.current, true);
     }
     applyPullHideRef.current();
-  }, [extrudeActive, extrudeEditingId, editingSolidsPending, kernelCommitProbing, loops, loopSelected, extrudeDistance, extrudeDistance2, extrudeTaper, extrudeTaper2, extrudeSpan, extrudeOperation, extrudeReversed, extrudeFace, extrudeFaces, extrudeFaceBinding, solids, previewSolids, previewError, document, kernelStatus, kernelGeneration]);
+  }, [extrudeActive, extrudeEditingId, editingSolidsPending, kernelCommitProbing, loops, loopSelected, extrudeDistance, extrudeDistance2, extrudeTaper, extrudeTaper2, extrudeSpan, extrudeOperation, extrudeReversed, extrudeFace, extrudeFaces, extrudeFaceBinding, extrudePullMode, extrudeOffsetType, extrudeSketchFreeToMove, solids, previewSolids, previewError, document, kernelStatus, kernelGeneration]);
 
   useEffect(() => {
     if (!extrudeActive || !extrudeFace || extrudeFaces.length > 1 || editingSolidsPending) return;
