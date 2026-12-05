@@ -136,6 +136,8 @@ export interface SketchDragSession {
     slideCurve?: SlideCurve | null;
     /** Per-unit-normal-offset displacement vector along a direction-constrained adjacent line. */
     normalSlideVec?: [number, number] | null;
+    /** Forwarded to the solver drag target; partners of H/V collinear lines use one axis. */
+    lockAxes?: 'xy' | 'x' | 'y';
   }>;
   isPointDrag: boolean;
   lineNormal?: [number, number] | null;
@@ -3539,35 +3541,62 @@ export const useSketchStore = create<SketchState>((set, get) => ({
         );
       };
 
-      const p1Target = {
-        pointId: ent.p1,
-        startX: p1[0],
-        startY: p1[1],
-        slideCurve: slideCurveForPoint(ent.p1),
-        normalSlideVec: p1SlideVec,
-      };
-      const p2Target = {
-        pointId: ent.p2,
-        startX: p2[0],
-        startY: p2[1],
-        slideCurve: slideCurveForPoint(ent.p2),
-        normalSlideVec: p2SlideVec,
-      };
-
+      // Horizontal / vertical lines translate along their normal. Adjacent diagonals must not
+      // redirect that motion along a slide, or the drag asks for a conflicting tangent move and
+      // the line (or its collinear partner) appears stuck / wiggly.
+      const isAxisAlignedLine = Object.values(sketch.constraints).some(
+        (c) => (c.kind === 'horizontal' || c.kind === 'vertical') && c.refs.includes(ent.id),
+      );
       // A direction-constrained line at a non-orthogonal junction (e.g. a diagonal chamfer or
       // angled leg meeting a vertical/horizontal/angled wall) has only 1 translational DOF
       // perpendicular to itself. Locking BOTH endpoints over-constrains the solver with
       // redundant equations and causes frame-to-frame vibration; driving a single free endpoint
       // along its adjacent slide line moves the whole line 1:1 smoothly, identical to dragging
       // its node. Orthogonal H/V rectangles keep both targets so symmetric center-rectangles
-      // continue expanding symmetrically around their center.
+      // continue expanding symmetrically around their center. Axis-aligned lines with diagonal
+      // neighbors also keep both targets: their free motion is pure normal translation.
       const isNonOrthogonalSlide = (sv: [number, number] | null): boolean => {
         if (!sv || !lineNormal) return false;
         const dx = sv[0] - lineNormal[0];
         const dy = sv[1] - lineNormal[1];
         return Math.hypot(dx, dy) > 0.05;
       };
-      if (isLineDirConstrained && (isNonOrthogonalSlide(p1SlideVec) || isNonOrthogonalSlide(p2SlideVec))) {
+
+      // Hold only the normal axis at ends that meet diagonals; keep full XY where an orthogonal
+      // wall already anchors the tangent (otherwise the sketch can drift sideways and wiggle).
+      const normalAxisLock: 'x' | 'y' | undefined =
+        isAxisAlignedLine && lineNormal
+          ? Math.abs(lineNormal[0]) >= Math.abs(lineNormal[1])
+            ? 'x'
+            : 'y'
+          : undefined;
+      const lockForEnd = (slide: [number, number] | null): 'xy' | 'x' | 'y' | undefined => {
+        if (!normalAxisLock) return undefined;
+        return isNonOrthogonalSlide(slide) ? normalAxisLock : 'xy';
+      };
+
+      const p1Target = {
+        pointId: ent.p1,
+        startX: p1[0],
+        startY: p1[1],
+        slideCurve: slideCurveForPoint(ent.p1),
+        normalSlideVec: isAxisAlignedLine ? lineNormal : p1SlideVec,
+        ...(lockForEnd(p1SlideVec) ? { lockAxes: lockForEnd(p1SlideVec)! } : {}),
+      };
+      const p2Target = {
+        pointId: ent.p2,
+        startX: p2[0],
+        startY: p2[1],
+        slideCurve: slideCurveForPoint(ent.p2),
+        normalSlideVec: isAxisAlignedLine ? lineNormal : p2SlideVec,
+        ...(lockForEnd(p2SlideVec) ? { lockAxes: lockForEnd(p2SlideVec)! } : {}),
+      };
+
+      if (
+        !isAxisAlignedLine &&
+        isLineDirConstrained &&
+        (isNonOrthogonalSlide(p1SlideVec) || isNonOrthogonalSlide(p2SlideVec))
+      ) {
         const p1Free = !isEndpointFixed(ent.p1);
         const p2Free = !isEndpointFixed(ent.p2);
         const p1Candidate = p1Free && p1SlideVec ? p1Target : null;
@@ -3585,6 +3614,43 @@ export const useSketchStore = create<SketchState>((set, get) => ({
         }
       } else {
         targets.push(p1Target, p2Target);
+      }
+
+      // When the primary H/V segment is fully XY-anchored (orthogonal walls), also hold the
+      // collinear partner's normal axis so free tangent chatter cannot reverse frame-to-frame.
+      // Skip when the primary itself only locks the normal axis — those ends need free partners.
+      if (
+        isAxisAlignedLine &&
+        normalAxisLock &&
+        targets.length >= 2 &&
+        targets.every((t) => (t.lockAxes ?? 'xy') === 'xy')
+      ) {
+        const partnerLineIds = new Set<string>();
+        for (const c of Object.values(sketch.constraints)) {
+          if (c.kind !== 'collinear' || !c.refs.includes(ent.id)) continue;
+          for (const ref of c.refs) {
+            if (ref !== ent.id) partnerLineIds.add(ref);
+          }
+        }
+        for (const partnerId of partnerLineIds) {
+          const partner = sketch.entities[partnerId];
+          if (partner?.kind !== 'line') continue;
+          for (const epId of [partner.p1, partner.p2]) {
+            if (seenTargetIds.has(epId) || targets.some((t) => t.pointId === epId)) continue;
+            if (isEndpointFixed(epId)) continue;
+            const ep = sketch.solved[epId];
+            if (!ep || ep.length < 2) continue;
+            seenTargetIds.add(epId);
+            targets.push({
+              pointId: epId,
+              startX: ep[0],
+              startY: ep[1],
+              slideCurve: null,
+              normalSlideVec: lineNormal,
+              lockAxes: normalAxisLock,
+            });
+          }
+        }
       }
     } else if (ent?.kind === 'circle' || ent?.kind === 'arc') {
       targets.push({ pointId: ent.id, startX: startUv[0], startY: startUv[1] });
@@ -3722,6 +3788,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
               pointId: t.pointId,
               x: pt[0],
               y: pt[1],
+              ...(t.lockAxes ? { lockAxes: t.lockAxes } : {}),
             };
           });
       if (session.pinnedArcEnds) {

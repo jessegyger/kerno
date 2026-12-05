@@ -28,7 +28,12 @@ export interface DragTarget {
   pointId: string;
   x: number;
   y: number;
-}
+  /**
+   * Which coordinates the drag holds. Default `xy`.
+   * Collinear partners of an H/V line use `x` or `y` alone so the shared normal
+   * tracks while tangent DOFs stay free for connected diagonals.
+   */
+  lockAxes?: 'xy' | 'x' | 'y';}
 
 export interface SolverInput {
   entities: Record<string, SketchEntity>;
@@ -532,6 +537,7 @@ class PlaneGcsSolver implements SketchSolver {
           pointId: t.pointId,
           x: start[0] + (t.x - start[0]) * alpha,
           y: start[1] + (t.y - start[1]) * alpha,
+          ...(t.lockAxes ? { lockAxes: t.lockAxes } : {}),
         };
       });
 
@@ -1692,9 +1698,10 @@ class PlaneGcsSolver implements SketchSolver {
           continue;
         }
         if (!pointCoords.has(dt.pointId)) continue;
+        const axes = dt.lockAxes ?? 'xy';
         const dxId = `__drag_x_${dt.pointId}`;
         const dyId = `__drag_y_${dt.pointId}`;
-        if (dragMode !== 'filtered' || !skipDragIds?.has(dxId)) {
+        if (axes !== 'y' && (dragMode !== 'filtered' || !skipDragIds?.has(dxId))) {
           ownerConstraintId.set(dxId, dxId);
           w.push_primitive({
             id: dxId,
@@ -1704,7 +1711,7 @@ class PlaneGcsSolver implements SketchSolver {
             driving: true,
           });
         }
-        if (dragMode !== 'filtered' || !skipDragIds?.has(dyId)) {
+        if (axes !== 'x' && (dragMode !== 'filtered' || !skipDragIds?.has(dyId))) {
           ownerConstraintId.set(dyId, dyId);
           w.push_primitive({
             id: dyId,

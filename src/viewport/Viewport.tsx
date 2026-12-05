@@ -63,7 +63,7 @@ import {
   previewOffsetOnPatternCopies,
 } from '../sketch/patternRelation';
 import { parseSketchLength, previewActiveCornerTool } from '../sketch/cornerToolShared';
-import { ORIGIN_POINT_ID } from '../sketch/constraints';
+import { curveIdsInConstraintRefs, ORIGIN_POINT_ID } from '../sketch/constraints';
 import { placementOnFace, type PlaneId, type SketchPlacement } from '../sketch/placement';
 import { applySketchDoubleClick } from '../sketch/loopSelect';
 import { documentLoopsForEdit, loopCentroid, pointInRegion, SketchLoop } from '../sketch/loops';
@@ -71,7 +71,7 @@ import { toolForFeature } from '../sketch/registry';
 import { runToolPointer, ToolGestureHost, ToolPointer } from '../sketch/gesture';
 import { documentRecipeKey } from '../core/document/recipe';
 import type { DocumentModel } from '../core/document/types';
-import { CurveRef, PickedFace, bodyIdsOf, curvesOf, featureIdOf, pickedFaceOf, pickedFacesOf, regionKeysOf, sameCurve, useSelectionStore } from '../session/selection';
+import { ConstraintRef, CurveRef, PickedFace, bodyIdsOf, constraintsOf, curvesOf, featureIdOf, pickedFaceOf, pickedFacesOf, regionKeysOf, sameCurve, useSelectionStore } from '../session/selection';
 import { allBodiesCenter, bodyCenter, bodyOwnsSolid, highlightBody } from '../ui/bodyHighlight';
 import { FeatureMenu, featureForFace } from '../ui/featureMenu';
 import { MODEL_EDGE_DEPTH_BIAS, modelEdgeStyle, solidFaceDepthBias, solidFaceStyle } from './faceStyle';
@@ -1742,7 +1742,28 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const hoveredPoint = useSketchStore((s) => s.hoveredPoint);
   const selectedSplinePoint = useSketchStore((s) => s.selectedSplinePoint);
   const curveHover = useSelectionStore((s) => s.hoveredCurve);
+  const hoveredConstraint = useSelectionStore((s) => s.hoveredConstraint);
   const curveSelected = useMemo(() => curvesOf(selectionItems), [selectionItems]);
+  /** Curves tied to a selected or hovered constraint glyph (e.g. both collinear partners). */
+  const constraintRelatedCurves = useMemo(() => {
+    const keys = new Set<string>();
+    const refs: ConstraintRef[] = [...constraintsOf(selectionItems)];
+    if (hoveredConstraint) refs.push(hoveredConstraint);
+    for (const ref of refs) {
+      const sketch = sketchById(document, ref.sketchId);
+      if (!sketch) continue;
+      const con =
+        sketch.constraints[ref.constraintId] ??
+        (sketch.dimensions?.[ref.constraintId]
+          ? { refs: sketch.dimensions[ref.constraintId]!.refs }
+          : null);
+      if (!con) continue;
+      for (const curveId of curveIdsInConstraintRefs(con.refs, sketch.entities)) {
+        keys.add(`${ref.sketchId}:${curveId}`);
+      }
+    }
+    return keys;
+  }, [selectionItems, hoveredConstraint, document]);
   const filletPreviewUp = useMemo(() => {
     if (previewSolids && previewSolids.length > 0 && !previewError) return true;
     if (!filletActive || filletEdges.length === 0 || filletPreviewSuppressed || !!previewError) return false;
@@ -4647,7 +4668,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         isPipeSketch ||
         (!cornerToolActive &&
           ((curveHover?.kind === 'line' && curveHover.sketchId === stroke.featureId && curveHover.lineId === stroke.lineId) ||
-            curveSelected.some((item) => item.kind === 'line' && item.sketchId === stroke.featureId && item.lineId === stroke.lineId))) ||
+            curveSelected.some((item) => item.kind === 'line' && item.sketchId === stroke.featureId && item.lineId === stroke.lineId) ||
+            constraintRelatedCurves.has(`${stroke.featureId}:${stroke.lineId}`))) ||
         Boolean(mirrorObjSet?.has(stroke.lineId) && inActiveSketch) ||
         Boolean(sketchMoveSet?.has(stroke.lineId) && inActiveSketch) ||
         Boolean(patternObjSet?.has(stroke.lineId) && inActiveSketch) ||
@@ -4837,7 +4859,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       }
     }
     committedVerticesRef.current = uniquePoints(vertices);
-  }, [inkLines, hoveredId, selectedId, litLines, curveHover, curveSelected, coverSolid, sketchMode, drawTool, sketchPlane, sketchPlacement, activeSketchId, mirrorObjectIds, mirrorAxisLineId, offsetTarget, offsetHovered, hoveredOffsetId, sketchMoveIds, patternActive, patternObjectIds, patternPick, patternCircActive, patternCircObjectIds, patternCircPick, cornerToolActive, cornerPreview, cornerPicks, cornerActiveLineId, cornerHover, extrudeActive, revolveActive, revolveAxis, revolveHoveredSketchLine, pipeActive, pipePath, pipeHoverPath, filletPreviewUp, chamferPreviewUp, loops, loopHover, loopSelected, document, splitBodyActive, splitBodyHoveredSketchCurve, splitBodyTool, measureActive, measureSelections, measureHovered]);
+  }, [inkLines, hoveredId, selectedId, litLines, curveHover, curveSelected, constraintRelatedCurves, coverSolid, sketchMode, drawTool, sketchPlane, sketchPlacement, activeSketchId, mirrorObjectIds, mirrorAxisLineId, offsetTarget, offsetHovered, hoveredOffsetId, sketchMoveIds, patternActive, patternObjectIds, patternPick, patternCircActive, patternCircObjectIds, patternCircPick, cornerToolActive, cornerPreview, cornerPicks, cornerActiveLineId, cornerHover, extrudeActive, revolveActive, revolveAxis, revolveHoveredSketchLine, pipeActive, pipePath, pipeHoverPath, filletPreviewUp, chamferPreviewUp, loops, loopHover, loopSelected, document, splitBodyActive, splitBodyHoveredSketchCurve, splitBodyTool, measureActive, measureSelections, measureHovered]);
 
   useEffect(() => {
     const ink = inkOverlayRef.current;
