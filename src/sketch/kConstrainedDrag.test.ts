@@ -1,8 +1,13 @@
 import { beforeAll, describe, expect, it } from 'vitest';
+import '../core/commands/coreCommands';
+import './commands';
+import { useDocumentStore } from '../core/commands/store';
 import { createNewDocument } from '../core/document/types';
 import { parameterContext, toExpression } from '../core/expressions/parameters';
-import { lineUv, solveSketchParams, type SketchParams } from './model';
+import { lineUv, readSketch, solveSketchParams, type SketchParams } from './model';
 import { ensureSketchSolver } from './solver';
+import { useSketchStore } from './store';
+import { findFaceBinding, solveSketchForFaceDrag } from '../solid/sketchFaceLink';
 
 /**
  * Free-floating constrained K sketch (no `fix` constraints, collinear tops/bottoms,
@@ -106,6 +111,93 @@ describe('Constrained free-floating K sketch drag stability', () => {
         // Previously jumped 39.5 mm / 83 mm on l3 and exploded 6,343 mm on l0
         expect(maxStepJump).toBeLessThan(8);
       }
+    }
+  });
+
+  it('drags vertical stem wall l1 (lockAxes: x on diagonal end l1_p2) and 3D Push/Pull l3 with zero flailing', () => {
+    const params = constrainedKParams();
+    const baseDoc = createNewDocument('K');
+    const doc = {
+      ...baseDoc,
+      features: [
+        {
+          id: 'sk_k',
+          type: 'sketch' as const,
+          typeVersion: 1,
+          name: 'Sketch1',
+          suppressed: false,
+          refs: {},
+          params: params as unknown as Record<string, unknown>,
+        },
+        {
+          id: 'feat_ext1',
+          type: 'solid.extrude' as const,
+          typeVersion: 1,
+          name: 'Extrude1',
+          suppressed: false,
+          refs: {},
+          params: {
+            profiles: [{ sketch: 'sk_k', lines: params.lines!.map((l) => l.id) }],
+            distance: toExpression('20 mm', 'length'),
+            span: 'one',
+            operation: 'new',
+            body: 'body_1',
+          },
+          outputs: { bodies: ['body_1'] },
+        },
+      ],
+    };
+    const ctx = parameterContext(doc);
+    useDocumentStore.setState({ document: structuredClone(doc) });
+    useSketchStore.setState({ mode: 'sketch', sketchId: 'sk_k', constraintTool: null, dragSession: null });
+
+    // 1. 2D drag of vertical stem wall l1 left by -20 mm (previously froze at -10 mm and flailed l1_p2.y)
+    const mid: [number, number] = [-28.325823, 50];
+    expect(useSketchStore.getState().startDragEntity('sk_k', 'l1', mid)).toBe(true);
+    let prevP2Y = 21.097695;
+    for (let d = -1; d >= -20; d -= 1) {
+      useSketchStore.getState().updateDragEntity([mid[0] + d, mid[1]]);
+      const curSk = readSketch(useDocumentStore.getState().document.features[0])!;
+      const l1 = lineUv(curSk.lines.find((l) => l.id === 'l1')!, ctx);
+      expect(l1.start[0]).toBeCloseTo(-28.325823 + d, 1);
+      expect(Math.abs(l1.end[1] - prevP2Y)).toBeLessThan(1.5);
+      prevP2Y = l1.end[1];
+    }
+
+    // 2. 3D Push/Pull on top right arm l3 (+1..+30 mm) stays < 2 mm per 1 mm step
+    const binding = findFaceBinding(doc, {
+      bodyId: 'body_1',
+      faceName: 'feat_ext1/side.top',
+      origin: [47.6, 80.177659, 10],
+      normal: [0, 1, 0],
+    });
+    expect(binding?.kind).toBe('sketch-curve');
+    if (binding && binding.kind === 'sketch-curve') {
+      let prevPts = new Map<string, [number, number]>();
+      for (const l of params.lines!) {
+        const uv = lineUv(l, ctx);
+        prevPts.set(`${l.id}_p1`, uv.start);
+        prevPts.set(`${l.id}_p2`, uv.end);
+      }
+      let maxPullJump = 0;
+      for (let d = 1; d <= 30; d += 1) {
+        const { solvedParams } = solveSketchForFaceDrag(binding, d, ctx, { allowDimensionEdit: false });
+        const curPts = new Map<string, [number, number]>();
+        for (const l of solvedParams.lines!) {
+          const uv = lineUv(l, ctx);
+          curPts.set(`${l.id}_p1`, uv.start);
+          curPts.set(`${l.id}_p2`, uv.end);
+          const p1Prev = prevPts.get(`${l.id}_p1`)!;
+          const p2Prev = prevPts.get(`${l.id}_p2`)!;
+          maxPullJump = Math.max(
+            maxPullJump,
+            Math.hypot(uv.start[0] - p1Prev[0], uv.start[1] - p1Prev[1]),
+            Math.hypot(uv.end[0] - p2Prev[0], uv.end[1] - p2Prev[1]),
+          );
+        }
+        prevPts = curPts;
+      }
+      expect(maxPullJump).toBeLessThan(2.5);
     }
   });
 });

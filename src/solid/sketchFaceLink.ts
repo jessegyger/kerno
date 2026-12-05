@@ -434,9 +434,22 @@ function computeLineDragTargets(
     }
   }
 
+  const dirConstrainedLines = new Set<string>();
+  for (const con of constraints) {
+    if (con.kind === 'parallel' || con.kind === 'perpendicular' || con.kind === 'horizontal' || con.kind === 'vertical') {
+      for (const r of con.refs) dirConstrainedLines.add(r);
+    }
+  }
+  for (const dim of Object.values(binding.baseSketchParams.dimensions ?? {})) {
+    if (dim.driving !== false && dim.kind === 'angle') {
+      for (const r of dim.refs) dirConstrainedLines.add(r);
+    }
+  }
+
   const [nx, ny] = binding.normalUv;
   return allTargets.map((t) => {
     let bestDir: [number, number] | null = null;
+    let bestAdjId: string | null = null;
     let bestDist = 0.5;
     for (const other of lineEndpoints) {
       const dStart = Math.hypot(other.start[0] - t.startX, other.start[1] - t.startY);
@@ -462,6 +475,7 @@ function computeLineDragTargets(
           if (Math.abs(denom) > 0.15) {
             bestDist = matchDist;
             bestDir = [dx, dy];
+            bestAdjId = other.id;
           }
         }
       }
@@ -469,10 +483,22 @@ function computeLineDragTargets(
     if (bestDir) {
       const denom = bestDir[0] * nx + bestDir[1] * ny;
       const step = travel / denom;
+      // When the pulled face is axis-aligned and meets a direction-constrained diagonal wall,
+      // lock only the normal axis so the constraint solver slides smoothly without fighting
+      // over-constrained tangent coordinates. Unconstrained diagonals keep full XY sliding.
+      const isNonOrtho = Math.abs(Math.abs(denom) - 1) > 0.05;
+      const adjConstrained = bestAdjId !== null && dirConstrainedLines.has(bestAdjId);
+      const lockAxes: 'x' | 'y' | undefined =
+        isNonOrtho && adjConstrained && Math.abs(nx) > 0.99
+          ? 'x'
+          : isNonOrtho && adjConstrained && Math.abs(ny) > 0.99
+            ? 'y'
+            : undefined;
       return {
         pointId: t.pointId,
         x: t.startX + step * bestDir[0],
         y: t.startY + step * bestDir[1],
+        ...(lockAxes ? { lockAxes } : {}),
       };
     }
     return {

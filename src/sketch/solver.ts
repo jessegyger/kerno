@@ -514,7 +514,13 @@ class PlaneGcsSolver implements SketchSolver {
     for (const t of dragTargets) {
       const cur = solveWarm[t.pointId];
       if (!cur) continue;
-      const d = Math.hypot(t.x - cur[0], t.y - cur[1]);
+      const axes = t.lockAxes ?? 'xy';
+      const d =
+        axes === 'x'
+          ? Math.abs(t.x - cur[0])
+          : axes === 'y'
+            ? Math.abs(t.y - cur[1])
+            : Math.hypot(t.x - cur[0], t.y - cur[1]);
       if (d > maxDist) maxDist = d;
     }
 
@@ -544,10 +550,12 @@ class PlaneGcsSolver implements SketchSolver {
       const stepTargets: DragTarget[] = dragTargets.map((t) => {
         const isPt = solveInput.entities[t.pointId]?.kind === 'point';
         const start = isPt && solveWarm[t.pointId] ? solveWarm[t.pointId] : [t.x, t.y];
+        const cur = isPt && currentWarm[t.pointId] ? currentWarm[t.pointId] : start;
+        const axes = t.lockAxes ?? 'xy';
         return {
           pointId: t.pointId,
-          x: start[0] + (t.x - start[0]) * alpha,
-          y: start[1] + (t.y - start[1]) * alpha,
+          x: axes === 'y' ? cur[0] : start[0] + (t.x - start[0]) * alpha,
+          y: axes === 'x' ? cur[1] : start[1] + (t.y - start[1]) * alpha,
           ...(t.lockAxes ? { lockAxes: t.lockAxes } : {}),
         };
       });
@@ -990,7 +998,12 @@ class PlaneGcsSolver implements SketchSolver {
       if (!ent) continue;
       if (ent.kind === 'point') {
         const pt = solved[ent.id];
-        if (pt) err += Math.hypot(t.x - pt[0], t.y - pt[1]);
+        if (pt) {
+          const axes = t.lockAxes ?? 'xy';
+          if (axes === 'x') err += Math.abs(t.x - pt[0]);
+          else if (axes === 'y') err += Math.abs(t.y - pt[1]);
+          else err += Math.hypot(t.x - pt[0], t.y - pt[1]);
+        }
       } else if (ent.kind === 'circle') {
         const c = solved[ent.center];
         const r = solved[ent.id]?.[2];
@@ -1055,7 +1068,14 @@ class PlaneGcsSolver implements SketchSolver {
     for (const t of targets) {
       const cur = warm[t.pointId];
       if (!cur || cur.length < 2) continue;
-      stepTravel = Math.max(stepTravel, Math.hypot(t.x - cur[0], t.y - cur[1]));
+      const axes = t.lockAxes ?? 'xy';
+      const d =
+        axes === 'x'
+          ? Math.abs(t.x - cur[0])
+          : axes === 'y'
+            ? Math.abs(t.y - cur[1])
+            : Math.hypot(t.x - cur[0], t.y - cur[1]);
+      stepTravel = Math.max(stepTravel, d);
     }
     const maxSaneMove = Math.max(60, stepTravel * 8);
     const acceptPinned = (res: SolveResult, isPinned: boolean): boolean => {
@@ -1114,7 +1134,11 @@ class PlaneGcsSolver implements SketchSolver {
       const displacedWarm: Record<string, number[]> = { ...warm };
       const targetByPoint = new Map<string, [number, number]>();
       for (const t of targets) {
-        targetByPoint.set(t.pointId, [t.x, t.y]);
+        const cur = warm[t.pointId];
+        const axes = t.lockAxes ?? 'xy';
+        const tx = axes === 'y' && cur ? cur[0] : t.x;
+        const ty = axes === 'x' && cur ? cur[1] : t.y;
+        targetByPoint.set(t.pointId, [tx, ty]);
       }
       let changed = true;
       while (changed) {
