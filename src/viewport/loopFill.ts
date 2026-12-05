@@ -173,6 +173,70 @@ function applyTaperToExtrudeGeometry(
   geom.computeVertexNormals();
 }
 
+/**
+ * Build the exact sharp B-Rep boundary edges of an extruded 2D loop (front cap loop, back cap loop,
+ * and vertical crease edges at sharp 2D corners > 25°). Unlike `THREE.EdgesGeometry` on earcut
+ * triangulations, this never emits spurious internal cap lines at collinear T-junctions.
+ */
+function buildExtrudeLoopEdgePositions(
+  outer: readonly [number, number][],
+  holes: readonly (readonly [number, number][])[],
+  startZ: number,
+  endZ: number,
+  frame: { origin: THREE.Vector3; x: THREE.Vector3; y: THREE.Vector3; normal: THREE.Vector3 },
+): number[] {
+  const out: number[] = [];
+  const pA = new THREE.Vector3();
+  const pB = new THREE.Vector3();
+  const toWorld = (u: number, v: number, z: number, target: THREE.Vector3) => {
+    target
+      .copy(frame.origin)
+      .addScaledVector(frame.x, u)
+      .addScaledVector(frame.y, v)
+      .addScaledVector(frame.normal, z);
+  };
+  const cosSharp = Math.cos((25 * Math.PI) / 180);
+
+  const emitRing = (ring: readonly [number, number][]) => {
+    const n = ring.length;
+    if (n < 3) return;
+    for (let i = 0; i < n; i += 1) {
+      const a = ring[i]!;
+      const b = ring[(i + 1) % n]!;
+      if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 1e-6) continue;
+      // Front cap edge (startZ)
+      toWorld(a[0], a[1], startZ, pA);
+      toWorld(b[0], b[1], startZ, pB);
+      out.push(pA.x, pA.y, pA.z, pB.x, pB.y, pB.z);
+      // Back cap edge (endZ)
+      toWorld(a[0], a[1], endZ, pA);
+      toWorld(b[0], b[1], endZ, pB);
+      out.push(pA.x, pA.y, pA.z, pB.x, pB.y, pB.z);
+
+      // Vertical crease edge at vertex `a` if the 2D turn angle is sharp (> 25°)
+      const prev = ring[(i - 1 + n) % n]!;
+      const dx1 = a[0] - prev[0];
+      const dy1 = a[1] - prev[1];
+      const dx2 = b[0] - a[0];
+      const dy2 = b[1] - a[1];
+      const l1 = Math.hypot(dx1, dy1);
+      const l2 = Math.hypot(dx2, dy2);
+      if (l1 > 1e-6 && l2 > 1e-6) {
+        const dot = (dx1 * dx2 + dy1 * dy2) / (l1 * l2);
+        if (dot < cosSharp) {
+          toWorld(a[0], a[1], startZ, pA);
+          toWorld(a[0], a[1], endZ, pB);
+          out.push(pA.x, pA.y, pA.z, pB.x, pB.y, pB.z);
+        }
+      }
+    }
+  };
+
+  emitRing(outer);
+  for (const h of holes) emitRing(h);
+  return out;
+}
+
 function extrudeLoopsIntoGroup(
   group: THREE.Group,
   loops: SketchLoop[],
@@ -231,6 +295,10 @@ function extrudeLoopsIntoGroup(
         const placed = new THREE.Matrix4().makeBasis(itemFrame.x, itemFrame.y, itemFrame.normal);
         placed.setPosition(itemFrame.origin.clone().addScaledVector(itemFrame.normal, seg.start));
         geom.applyMatrix4(placed);
+        const exactEdges =
+          !cut && Math.abs(seg.taper) <= 1e-4 && !(sharesFace && !exits)
+            ? buildExtrudeLoopEdgePositions(item.uv, item.holes ?? [], seg.start, seg.end, itemFrame)
+            : null;
         group.add(
           ghostMesh(
             geom,
@@ -239,6 +307,7 @@ function extrudeLoopsIntoGroup(
             arcs.length > 0,
             true,
             asRestingSolid,
+            exactEdges,
           ),
         );
       }
@@ -528,6 +597,7 @@ function ghostMesh(
   alreadySmoothed = false,
   drawEdges = true,
   asRestingSolid = false,
+  explicitEdgePositions: number[] | null = null,
 ) {
   const cut = operation === 'cut';
   if (!alreadySmoothed) {
@@ -641,11 +711,18 @@ function ghostMesh(
   mesh.renderOrder = 6;
   mesh.raycast = () => null;
   if (drawEdges) {
-    const edgeGeom = floor ? floorlessEdges(geom, floor.origin, floor.normal) : new THREE.EdgesGeometry(geom, 25);
-    const posAttr = edgeGeom.getAttribute('position');
-    if (posAttr && posAttr.count >= 2) {
+    let edgePos: number[] | null = explicitEdgePositions && explicitEdgePositions.length >= 6 ? explicitEdgePositions : null;
+    if (!edgePos) {
+      const edgeGeom = floor ? floorlessEdges(geom, floor.origin, floor.normal) : new THREE.EdgesGeometry(geom, 25);
+      const posAttr = edgeGeom.getAttribute('position');
+      if (posAttr && posAttr.count >= 2) {
+        edgePos = Array.from(posAttr.array as Float32Array);
+      }
+      edgeGeom.dispose();
+    }
+    if (edgePos && edgePos.length >= 6) {
       const lineGeo = new LineSegmentsGeometry();
-      lineGeo.setPositions(Array.from(posAttr.array as Float32Array));
+      lineGeo.setPositions(edgePos);
       const res =
         typeof window !== 'undefined'
           ? new THREE.Vector2(window.innerWidth || 1280, window.innerHeight || 720)
@@ -667,7 +744,6 @@ function ghostMesh(
       edges.renderOrder = 7;
       mesh.add(edges);
     }
-    edgeGeom.dispose();
   }
   return mesh;
 }

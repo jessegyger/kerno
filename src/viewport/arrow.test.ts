@@ -331,6 +331,45 @@ describe('extrude arrow', () => {
     expect(lifted).toBeGreaterThan(0);
   });
 
+  it('emits exact prism boundary edges on concave collinear polygons (no earcut T-junction seam lines)', () => {
+    const kLoop: SketchLoop = {
+      key: 'k-collinear',
+      sketchId: 'sk',
+      sketchIds: ['sk'],
+      plane: 'xy',
+      placement: null,
+      lineIds: ['l0', 'l1', 'l2', 'l3', 'l4', 'l5', 'l6', 'l7', 'l8', 'l9', 'l10'],
+      uv: [
+        [-70.680803, 68.540383],
+        [-20.25228, 68.540383],
+        [-20.25228, 18.385991],
+        [24.110543, 68.540383],
+        [78.846565, 68.540383],
+        [23.764173, 6.266981],
+        [94.062156, -55.913355],
+        [23.245876, -55.913355],
+        [-20.25228, -17.438141],
+        [-20.25228, -55.913355],
+        [-70.680803, -55.913355],
+      ],
+      holes: [],
+    };
+    const group = new THREE.Group();
+    syncExtrudePreview(group, [], 'one', 0, 0, 'join', 1, {
+      origin: new THREE.Vector3(0, 0, 0),
+      normal: new THREE.Vector3(0, 1, 0),
+      sketchLoops: { loops: [kLoop], span: 'one', distance: -89.927, distance2: 0, operation: 'join' },
+    });
+    let segCount = 0;
+    group.traverse((obj) => {
+      if (obj instanceof LineSegments2) {
+        segCount += obj.geometry.getAttribute('instanceStart').count;
+      }
+    });
+    // 11 front + 11 back + 11 vertical corner creases = 33 exact edges (was 37 with 4 bogus T-junction cap lines)
+    expect(segCount).toBe(33);
+  });
+
   it('dims and pulses the held arrow while keeping solid preview mesh opaque when busy', () => {
     const group = new THREE.Group();
     const arrows = syncExtrudePreview(group, [square], 'one', 8, 0, 'new', 1, null);
