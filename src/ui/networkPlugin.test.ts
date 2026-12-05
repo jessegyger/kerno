@@ -1,7 +1,14 @@
 import crypto from 'node:crypto';
+import http from 'node:http';
 import https from 'node:https';
-import { describe, expect, it } from 'vitest';
-import { clampPort, generateSelfSignedCert } from '../../viteNetworkPlugin';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  buildHttpsEnabledHttpResponse,
+  clampPort,
+  generateSelfSignedCert,
+  installHttpHttpsDualStack,
+} from '../../viteNetworkPlugin';
+import { acquireHostWakeLock } from '../../viteWakeLock';
 
 describe('viteNetworkPlugin', () => {
   it('clamps invalid ports to default 5173', () => {
@@ -44,5 +51,100 @@ describe('viteNetworkPlugin', () => {
     } finally {
       server.close();
     }
+  });
+
+  it('builds an HTTPS-enabled info page that redirects to the https URL', () => {
+    const page = buildHttpsEnabledHttpResponse('https://192.168.1.9:5173/app');
+    expect(page.statusCode).toBe(302);
+    expect(page.headers.Location).toBe('https://192.168.1.9:5173/app');
+    expect(page.headers['Content-Type']).toContain('text/html');
+    expect(page.body).toContain('HTTPS is enabled');
+    expect(page.body).toContain('https://192.168.1.9:5173/app');
+    expect(page.body).toContain('self-signed certificate');
+  });
+
+  it('serves HTTP redirect/info and HTTPS app on the same port via dual stack', async () => {
+    const { key, cert } = generateSelfSignedCert(['127.0.0.1']);
+    const viteHttp = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('vite-app');
+    });
+
+    const fakeVite = { httpServer: viteHttp } as unknown as import('vite').ViteDevServer;
+    const restore = installHttpHttpsDualStack(fakeVite, { key, cert }, () => {
+      const addr = viteHttp.address();
+      return addr && typeof addr === 'object' ? addr.port : 0;
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      viteHttp.listen(0, '127.0.0.1', () => resolve());
+      viteHttp.once('error', reject);
+    });
+
+    const addr = viteHttp.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    expect(port).toBeGreaterThan(0);
+
+    try {
+      const httpResult = await new Promise<{ status: number; location: string | undefined; body: string }>(
+        (resolve, reject) => {
+          http
+            .get(`http://127.0.0.1:${port}/sketch`, { agent: false }, (res) => {
+              let data = '';
+              res.on('data', (chunk) => {
+                data += String(chunk);
+              });
+              res.on('end', () =>
+                resolve({
+                  status: res.statusCode ?? 0,
+                  location: res.headers.location,
+                  body: data,
+                }),
+              );
+            })
+            .on('error', reject);
+        },
+      );
+      expect(httpResult.status).toBe(302);
+      expect(httpResult.location).toBe(`https://127.0.0.1:${port}/sketch`);
+      expect(httpResult.body).toContain('HTTPS is enabled');
+
+      const httpsBody = await new Promise<string>((resolve, reject) => {
+        https
+          .get(
+            { host: '127.0.0.1', port, path: '/sketch', rejectUnauthorized: false, agent: false },
+            (res) => {
+              let data = '';
+              res.on('data', (chunk) => {
+                data += String(chunk);
+              });
+              res.on('end', () => resolve(data));
+            },
+          )
+          .on('error', reject);
+      });
+      expect(httpsBody).toBe('vite-app');
+    } finally {
+      await new Promise<void>((resolve) => {
+        viteHttp.close(() => resolve());
+      });
+      restore();
+    }
+  });
+});
+
+describe('viteWakeLock', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('acquireHostWakeLock returns a releasable handle on this platform', () => {
+    const handle = acquireHostWakeLock('Kerno test');
+    expect(handle.platform === process.platform || handle.platform === null).toBe(true);
+    expect(typeof handle.release).toBe('function');
+    // Release must be idempotent even when the OS inhibitor is unavailable in CI.
+    handle.release();
+    handle.release();
+    expect(handle.active).toBe(false);
   });
 });

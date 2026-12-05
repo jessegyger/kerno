@@ -1,8 +1,14 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import type { Plugin } from 'vite';
+import type { Server as NetServer, Socket } from 'node:net';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Plugin, ViteDevServer } from 'vite';
+import { acquireHostWakeLock, type WakeLockHandle } from './viteWakeLock';
 
 export interface LocalNetworkConfig {
   lanEnabled: boolean;
@@ -283,10 +289,319 @@ function buildStatusPayload(cfg: LocalNetworkConfig, activePort: number) {
   };
 }
 
+/** First byte of a TLS handshake (SSL3 / TLS1.x ClientHello). */
+function isTlsClientHello(firstByte: number): boolean {
+  // 0x16 = Handshake record; 0x80 = SSLv2 ClientHello (legacy)
+  return firstByte === 0x16 || firstByte === 0x80;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Friendly page + redirect when someone opens http:// while HTTPS mode is on.
+ * Vite's https-only listen made plain HTTP look like "nothing is running".
+ */
+export function buildHttpsEnabledHttpResponse(httpsUrl: string): {
+  statusCode: number;
+  headers: Record<string, string>;
+  body: string;
+} {
+  const safeUrl = escapeHtml(httpsUrl);
+  const body = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="refresh" content="0;url=${safeUrl}" />
+  <title>Kerno — HTTPS is enabled</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: #0f1419;
+      color: #e7ecf1;
+    }
+    main {
+      width: min(34rem, calc(100% - 2rem));
+      padding: 1.5rem 1.35rem;
+      border: 1px solid #2a3540;
+      border-radius: 12px;
+      background: #161d24;
+      line-height: 1.45;
+    }
+    h1 { font-size: 1.15rem; margin: 0 0 0.55rem; }
+    p { margin: 0.45rem 0; color: #b7c2cc; font-size: 0.95rem; }
+    a {
+      color: #7dd3a7;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      word-break: break-all;
+    }
+    .hint { font-size: 0.85rem; color: #8b98a5; margin-top: 0.85rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>HTTPS is enabled on this Kerno server</h1>
+    <p>Plain HTTP is only an info page. Open the secure URL instead:</p>
+    <p><a href="${safeUrl}">${safeUrl}</a></p>
+    <p class="hint">
+      First visit may show a browser warning for the local self-signed certificate —
+      choose Advanced → Proceed once. Bookmark the https:// address for later.
+    </p>
+  </main>
+</body>
+</html>
+`;
+  return {
+    statusCode: 302,
+    headers: {
+      Location: httpsUrl,
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+    },
+    body,
+  };
+}
+
+function resolveHttpsUrl(req: IncomingMessage, fallbackPort: number): string {
+  const hostHeader = req.headers.host?.trim() || `localhost:${fallbackPort}`;
+  const pathWithQuery = req.url && req.url.length > 0 ? req.url : '/';
+  return `https://${hostHeader}${pathWithQuery}`;
+}
+
+function sendHttpsEnabledHttpResponse(req: IncomingMessage, res: ServerResponse, activePort: number): void {
+  const httpsUrl = resolveHttpsUrl(req, activePort);
+  const page = buildHttpsEnabledHttpResponse(httpsUrl);
+  res.writeHead(page.statusCode, page.headers);
+  res.end(page.body);
+}
+
+function parseListenArgs(args: unknown[]): {
+  port?: number;
+  host?: string;
+  backlog?: number;
+  callback?: () => void;
+} {
+  let port: number | undefined;
+  let host: string | undefined;
+  let backlog: number | undefined;
+  let callback: (() => void) | undefined;
+
+  if (typeof args[0] === 'object' && args[0] !== null && !Array.isArray(args[0])) {
+    const opts = args[0] as net.ListenOptions;
+    port = typeof opts.port === 'number' ? opts.port : undefined;
+    host = typeof opts.host === 'string' ? opts.host : undefined;
+    backlog = typeof opts.backlog === 'number' ? opts.backlog : undefined;
+    callback = typeof args[1] === 'function' ? (args[1] as () => void) : undefined;
+    return { port, host, backlog, callback };
+  }
+
+  if (typeof args[0] === 'function') {
+    return { callback: args[0] as () => void };
+  }
+  if (typeof args[0] === 'number') port = args[0];
+  if (typeof args[1] === 'string') host = args[1];
+  else if (typeof args[1] === 'function') callback = args[1] as () => void;
+  if (typeof args[1] === 'string' && typeof args[2] === 'number') backlog = args[2];
+  else if (typeof args[1] === 'string' && typeof args[2] === 'function') callback = args[2] as () => void;
+  else if (typeof args[2] === 'function') callback = args[2] as () => void;
+  if (typeof args[3] === 'function') callback = args[3] as () => void;
+  return { port, host, backlog, callback };
+}
+
+/**
+ * When HTTPS is on, Vite would only speak TLS on the port. This wraps listen so the
+ * same port accepts plain HTTP (redirect / info page) and TLS (the Vite app).
+ *
+ * Works whether Vite created a plain `http.Server` (preferred) or an `https.Server`
+ * via `server.https` in vite.config.
+ */
+export function installHttpHttpsDualStack(
+  server: ViteDevServer,
+  tls: { key: string; cert: string },
+  getActivePort: () => number,
+): () => void {
+  const viteServer = server.httpServer;
+  if (!viteServer) return () => {};
+
+  const originalListen = viteServer.listen.bind(viteServer);
+  const originalClose = viteServer.close.bind(viteServer);
+  const originalAddress = viteServer.address.bind(viteServer);
+  const viteAlreadyTls = viteServer instanceof https.Server;
+
+  let dual: NetServer | null = null;
+  let tlsServer: https.Server | null = null;
+  let plainServer: http.Server | null = null;
+  let bound: string | net.AddressInfo | null = null;
+
+  const forwardSocket = (target: http.Server | https.Server, socket: Socket) => {
+    target.emit('connection', socket);
+  };
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  (viteServer as any).listen = (...args: any[]) => {
+    const { port, host, backlog, callback } = parseListenArgs(args);
+
+    plainServer = http.createServer((req, res) => {
+      sendHttpsEnabledHttpResponse(req, res, getActivePort());
+    });
+
+    // If Vite already built an https.Server, feed TLS sockets into it directly.
+    // Otherwise terminate TLS here and re-emit HTTP request/upgrade onto Vite's http.Server.
+    if (!viteAlreadyTls) {
+      tlsServer = https.createServer(tls, (req, res) => {
+        // Prefer the createServer listener so Node wires up the parser before 'connection'.
+        viteServer.emit('request', req, res);
+      });
+      tlsServer.on('upgrade', (req, socket, head) => {
+        viteServer.emit('upgrade', req, socket, head);
+      });
+    }
+
+    dual = net.createServer((socket) => {
+      // httpolyglot-style peek: readable + read(1) + unshift, then hand off.
+      const onReadable = () => {
+        const first = socket.read(1) as Buffer | null;
+        if (first === null) return;
+        socket.removeListener('readable', onReadable);
+        socket.unshift(first);
+        if (isTlsClientHello(first[0]!)) {
+          const target = viteAlreadyTls ? viteServer : tlsServer;
+          if (target) forwardSocket(target, socket);
+          else socket.destroy();
+        } else if (plainServer) {
+          forwardSocket(plainServer, socket);
+        } else {
+          socket.destroy();
+        }
+      };
+      socket.on('readable', onReadable);
+      socket.on('error', () => {
+        // Client disconnect / probe noise
+      });
+    });
+
+    const onListening = () => {
+      bound = dual?.address() ?? null;
+      // Tell Vite its server is up (HMR / print URLs use address()).
+      viteServer.emit('listening');
+      callback?.();
+    };
+
+    if (typeof port === 'number') {
+      if (typeof backlog === 'number') dual.listen(port, host ?? '0.0.0.0', backlog, onListening);
+      else if (host) dual.listen(port, host, onListening);
+      else dual.listen(port, onListening);
+    } else {
+      dual.listen(0, host, onListening);
+    }
+
+    return viteServer;
+  };
+
+  viteServer.address = (() => bound ?? originalAddress()) as typeof viteServer.address;
+
+  Object.defineProperty(viteServer, 'listening', {
+    configurable: true,
+    enumerable: true,
+    get: () => Boolean(dual?.listening),
+  });
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  (viteServer as any).close = (cb?: (err?: Error) => void) => {
+    const pending = [dual, tlsServer, plainServer].filter(Boolean) as Array<
+      NetServer | http.Server | https.Server
+    >;
+    let left = pending.length;
+    if (left === 0) return originalClose(cb);
+    let firstErr: Error | undefined;
+    const finish = () => {
+      dual = null;
+      tlsServer = null;
+      plainServer = null;
+      bound = null;
+      // Vite's own server never bound a port (we hijacked listen); close still cleans listeners.
+      try {
+        originalClose((origErr) => {
+          cb?.(firstErr ?? origErr);
+        });
+      } catch {
+        cb?.(firstErr);
+      }
+    };
+    for (const s of pending) {
+      // Drop keep-alive sockets so Vite restart doesn't stall for seconds.
+      const withForce = s as NetServer & { closeAllConnections?: () => void };
+      try {
+        withForce.closeAllConnections?.();
+      } catch {
+        // ignore
+      }
+      s.close((err) => {
+        if (err && !firstErr) firstErr = err;
+        left -= 1;
+        if (left === 0) finish();
+      });
+    }
+    return viteServer;
+  };
+
+  return () => {
+    // Restore originals if the plugin tears down without close (rare).
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (viteServer as any).listen = originalListen;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (viteServer as any).close = originalClose;
+    viteServer.address = originalAddress;
+  };
+}
+
+function attachLanWakeLock(server: ViteDevServer, enabled: boolean): WakeLockHandle | null {
+  if (!enabled) return null;
+  const handle = acquireHostWakeLock('Kerno LAN server');
+  const release = () => {
+    handle.release();
+  };
+  server.httpServer?.once('close', release);
+  return handle;
+}
+
 export function lanNetworkPlugin(rootDir: string): Plugin {
+  let wakeLock: WakeLockHandle | null = null;
+  let restoreListen: (() => void) | null = null;
+
   return {
     name: 'kerno-lan-network',
     configureServer(server) {
+      const cfg = readNetworkConfig(rootDir);
+
+      // Host-side wake lock while LAN broadcast is on (keeps the machine up for tablets / laptops).
+      wakeLock?.release();
+      wakeLock = attachLanWakeLock(server, cfg.lanEnabled);
+
+      // HTTPS mode: same port also answers plain HTTP with redirect + info page.
+      restoreListen?.();
+      restoreListen = null;
+      if (cfg.httpsEnabled) {
+        const tls = ensureLocalHttpsCert(rootDir);
+        restoreListen = installHttpHttpsDualStack(server, tls, () => {
+          const addr = server.httpServer?.address();
+          if (addr && typeof addr === 'object' && typeof addr.port === 'number') return addr.port;
+          return readNetworkConfig(rootDir).port;
+        });
+      }
+
       server.middlewares.use((req, res, next) => {
         const pathname = (req.url ?? '').split('?')[0];
         if (pathname !== '/__kerno_network') return next();
@@ -298,10 +613,16 @@ export function lanNetworkPlugin(rootDir: string): Plugin {
             : readNetworkConfig(rootDir).port;
 
         if (req.method === 'GET') {
-          const cfg = readNetworkConfig(rootDir);
+          const current = readNetworkConfig(rootDir);
           res.setHeader('Content-Type', 'application/json');
           res.setHeader('Cache-Control', 'no-store');
-          res.end(JSON.stringify(buildStatusPayload(cfg, activePort)));
+          res.end(
+            JSON.stringify({
+              ...buildStatusPayload(current, activePort),
+              wakeLockActive: Boolean(wakeLock?.active),
+              wakeLockPlatform: wakeLock?.platform ?? null,
+            }),
+          );
           return;
         }
 
