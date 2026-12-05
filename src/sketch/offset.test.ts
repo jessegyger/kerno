@@ -409,6 +409,25 @@ describe('sketch offset', () => {
     expect(uv.end[1]).toBeCloseTo(4, 4);
   });
 
+  it('places the offset arrow at the click on the picked curve, not the longest edge midpoint', () => {
+    // Tall closed rectangle: left/right edges are longest, so the default frame
+    // would sit mid-height. Clicking near the bottom edge must move the arrow there.
+    const sk = makeRectSketch('sk_1', 20, 40);
+    const ctx = parameterContext(useDocumentStore.getState().document);
+    const target = pickOffsetTarget(sk, [10, 0.2], 2, ctx)!;
+    expect(target.kind).toBe('curves');
+
+    const defaultFrame = computeOffsetFrame(sk, target, ctx);
+    expect(defaultFrame).not.toBeNull();
+    // Longest edges are the verticals (len 40); midpoint lands near y=20.
+    expect(defaultFrame!.origin[1]).toBeCloseTo(20, 4);
+
+    const clickFrame = computeOffsetFrame(sk, target, ctx, [10, 0.2]);
+    expect(clickFrame).not.toBeNull();
+    expect(clickFrame!.origin[0]).toBeCloseTo(10, 4);
+    expect(clickFrame!.origin[1]).toBeCloseTo(0, 4);
+  });
+
   it('offsets symmetrically on both sides and with two independent distances', () => {
     const store = useDocumentStore.getState();
     store.dispatch({ type: 'sketch.create', version: 1, params: { id: 'sk_1', plane: 'xy' } });

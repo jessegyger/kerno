@@ -277,6 +277,11 @@ interface SketchState {
   mirrorAxisLineId: string | null;
   /** Offset tool state: selected curve/chain/loop or face outline target. */
   offsetTarget: OffsetTarget | null;
+  /**
+   * UV of the click that picked `offsetTarget`. The offset drag arrow sits here
+   * so it appears at the interaction point instead of the longest-edge midpoint.
+   */
+  offsetAnchorUv: [number, number] | null;
   /** Offset tool state: hovered curve/chain/loop or face outline target. */
   offsetHovered: OffsetTarget | null;
   /** Offset tool mode: oneSide, symmetric, or twoSides. */
@@ -397,7 +402,7 @@ interface SketchState {
   editMirror: (sketchId: string, mirrorId: string) => boolean;
   startOffset: () => void;
   setOffsetMode: (mode: OffsetMode) => void;
-  setOffsetTarget: (target: OffsetTarget | null) => void;
+  setOffsetTarget: (target: OffsetTarget | null, anchorUv?: [number, number] | null) => void;
   setOffsetHovered: (target: OffsetTarget | null) => void;
   setOffsetDistance: (value: string, source?: 'drag' | 'type' | 'flip') => void;
   setOffsetDistance2: (value: string, source?: 'drag' | 'type' | 'flip') => void;
@@ -684,6 +689,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
   mirrorObjectIds: [],
   mirrorAxisLineId: null,
   offsetTarget: null,
+  offsetAnchorUv: null,
   offsetHovered: null,
   offsetMode: 'oneSide',
   offsetDistance: '5',
@@ -1100,6 +1106,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
         editingOffsetId: null,
         hoveredOffsetId: null,
         offsetTarget: null,
+        offsetAnchorUv: null,
         offsetHovered: null,
       });
       return;
@@ -1112,6 +1119,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       editingOffsetId: null,
       hoveredOffsetId: null,
       offsetTarget: selectedIds.length > 0 ? { kind: 'curves', ids: [...new Set(selectedIds)] } : null,
+      offsetAnchorUv: null,
       offsetHovered: null,
       offsetMode: 'oneSide',
       offsetDistance: '5',
@@ -1121,7 +1129,11 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     });
   },
   setOffsetMode: (offsetMode) => set({ offsetMode }),
-  setOffsetTarget: (offsetTarget) => set({ offsetTarget }),
+  setOffsetTarget: (offsetTarget, anchorUv) =>
+    set({
+      offsetTarget,
+      offsetAnchorUv: offsetTarget ? (anchorUv ?? null) : null,
+    }),
   setOffsetHovered: (offsetHovered) => set({ offsetHovered }),
   setOffsetDistance: (value, source = 'type') =>
     set({
@@ -1216,6 +1228,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
         relation.outlineIndex != null
           ? { kind: 'outline', index: relation.outlineIndex }
           : { kind: 'curves', ids: [...relation.sourceIds] },
+      offsetAnchorUv: null,
       offsetHovered: null,
       offsetMode: relation.mode,
       offsetDistance: signedText(relation.dimensionId, relation.sense1, relation.distance),
@@ -4121,6 +4134,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       editingOffsetId: null,
       hoveredOffsetId: null,
       offsetTarget: null,
+      offsetAnchorUv: null,
       offsetHovered: null,
       patternEditDirs: null,
     });
@@ -5021,7 +5035,7 @@ function armDraw(
     ...(tool !== 'mirror'
       ? { mirrorPick: 'objects' as const, mirrorObjectIds: [], mirrorAxisLineId: null, editingMirrorId: null }
       : {}),
-    ...(tool !== 'offset' ? { offsetTarget: null, offsetHovered: null } : {}),
+    ...(tool !== 'offset' ? { offsetTarget: null, offsetAnchorUv: null, offsetHovered: null } : {}),
     ...(tool !== 'sketchFillet' && tool !== 'chamfer'
       ? { cornerPicks: [], cornerActiveLineId: null, cornerActiveUv: null, cornerHover: null }
       : {}),
@@ -5864,6 +5878,7 @@ function blankSession(): Pick<
   | 'mirrorObjectIds'
   | 'mirrorAxisLineId'
   | 'offsetTarget'
+  | 'offsetAnchorUv'
   | 'offsetHovered'
   | 'editingOffsetId'
   | 'hoveredOffsetId'
@@ -5904,6 +5919,7 @@ function blankSession(): Pick<
     mirrorObjectIds: [],
     mirrorAxisLineId: null,
     offsetTarget: null,
+    offsetAnchorUv: null,
     offsetHovered: null,
     editingOffsetId: null,
     hoveredOffsetId: null,
