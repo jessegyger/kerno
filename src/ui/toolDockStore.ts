@@ -445,6 +445,7 @@ interface ToolDockStoreState {
   resetDockForBucket: (bucket: DockBucket) => void;
   setToolDock: (toolId: string, bucket: DockBucket, spec: ToolDockSpec) => void;
   setToolSize: (toolId: string, size: DockSize) => void;
+  clearToolSize: (toolId: string) => void;
   resetToolLayout: (toolId: string, bucket: DockBucket) => void;
   applyLayoutSnapshot: (snapshot: ToolHudLayoutSnapshot) => void;
   resetAllToolLayouts: () => void;
@@ -484,6 +485,14 @@ export const useToolDockStore = create<ToolDockStoreState>((set) => ({
     set((state) => {
       const cleanSize: DockSize = { width: Math.round(size.width), height: Math.round(size.height) };
       const nextToolSizes: ToolSizeMap = { ...state.toolSizes, [toolId]: cleanSize };
+      savePersistedLayout({ docks: state.docks, toolDocks: state.toolDocks, toolSizes: nextToolSizes });
+      return { toolSizes: nextToolSizes };
+    }),
+  clearToolSize: (toolId) =>
+    set((state) => {
+      if (!state.toolSizes[toolId]) return state;
+      const nextToolSizes: ToolSizeMap = { ...state.toolSizes };
+      delete nextToolSizes[toolId];
       savePersistedLayout({ docks: state.docks, toolDocks: state.toolDocks, toolSizes: nextToolSizes });
       return { toolSizes: nextToolSizes };
     }),

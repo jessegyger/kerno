@@ -20,6 +20,7 @@ import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
 import { LengthUnitLabel } from './UnitLabel';
+import { useToolDockStore } from './toolDockStore';
 
 export function ChamferHud() {
   const active = useChamferStore((s) => s.active);
@@ -49,6 +50,7 @@ export function ChamferHud() {
 
   useEffect(() => {
     if (!active) return;
+    useToolDockStore.getState().clearToolSize('chamfer3d');
     const u1 = bindDraggedInput('chamfer-d1', () => d1Ref.current);
     const u2 = bindDraggedInput('chamfer-d2', () => d2Ref.current);
     return () => {

@@ -809,18 +809,20 @@ useKernelStore.subscribe((state, prev) => {
   const chamfer = useChamferStore.getState();
   if (!chamfer.active) return;
 
-  // When an edited feature's rolled-back rebuild completes, client.ts retires previewCommitHeld.
-  // Re-pin our already-rendered snapshot (zero flash, zero redundant recompute!) until the user edits.
-  if (state.generation !== prev.generation && chamfer.vertices.length > 0 && !chamfer.dragging) {
-    if (heldEditSolids && state.previewSolids === null && chamfer.settledKey !== null) {
-      const snap = heldEditSolids;
-      heldEditSolids = null;
-      useKernelStore.setState({ previewSolids: snap, previewError: null, previewCommitHeld: false });
-      return;
-    }
-    if (chamfer.settledKey === null) {
-      if (parseDistanceMm(chamfer.distance1) > 0) scheduleChamferPreview(0);
-    }
+  // When an edited feature's rolled-back rebuild completes, client.ts clears previewSolids to null
+  // inside set({ status: 'ready', solids, previewSolids: null }) without bumping generation.
+  // Re-pin our already-rendered snapshot synchronously in the same tick (zero flash, zero recompute!).
+  if (
+    heldEditSolids &&
+    state.previewSolids === null &&
+    chamfer.vertices.length > 0 &&
+    !chamfer.dragging &&
+    chamfer.settledKey !== null
+  ) {
+    const snap = heldEditSolids;
+    heldEditSolids = null;
+    useKernelStore.setState({ previewSolids: snap, previewError: null, previewCommitHeld: false });
+    return;
   }
 
   if (!requestedChamferPreview || requestedChamferPreview.ver !== selectionVersion) return;

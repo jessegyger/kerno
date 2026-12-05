@@ -21,6 +21,7 @@ import { hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
 import { formatLength } from '../core/expressions/units';
 import { useDisplayLengthUnit } from './UnitLabel';
+import { useToolDockStore } from './toolDockStore';
 
 export function FilletHud() {
   const active = useFilletStore((s) => s.active);
@@ -53,6 +54,7 @@ function FilletHudInner() {
 
   useEffect(() => {
     if (!active) return;
+    useToolDockStore.getState().clearToolSize('fillet');
     return bindDraggedInput('fillet-radius', () => radiusRef.current);
   }, [active]);
 

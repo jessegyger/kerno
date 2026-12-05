@@ -1002,19 +1002,20 @@ useKernelStore.subscribe((state, prev) => {
   const fillet = useFilletStore.getState();
   if (!fillet.active) return;
 
-  // When an edited feature's rolled-back rebuild completes, client.ts retires previewCommitHeld.
-  // Re-pin our already-rendered snapshot (zero flash, zero redundant recompute!) until the user edits.
-  if (state.generation !== prev.generation && fillet.vertices.length > 0 && !fillet.dragging) {
-    if (heldEditSolids && state.previewSolids === null && fillet.settledRadiusMm !== null) {
-      const snap = heldEditSolids;
-      heldEditSolids = null;
-      useKernelStore.setState({ previewSolids: snap, previewError: null, previewCommitHeld: false });
-      return;
-    }
-    if (fillet.settledRadiusMm === null) {
-      const curR = parseRadiusMm(fillet.radius);
-      if (curR > 0) scheduleSettlePreview(curR, 0);
-    }
+  // When an edited feature's rolled-back rebuild completes, client.ts clears previewSolids to null
+  // inside set({ status: 'ready', solids, previewSolids: null }) without bumping generation.
+  // Re-pin our already-rendered snapshot synchronously in the same tick (zero flash, zero recompute!).
+  if (
+    heldEditSolids &&
+    state.previewSolids === null &&
+    fillet.vertices.length > 0 &&
+    !fillet.dragging &&
+    fillet.settledRadiusMm !== null
+  ) {
+    const snap = heldEditSolids;
+    heldEditSolids = null;
+    useKernelStore.setState({ previewSolids: snap, previewError: null, previewCommitHeld: false });
+    return;
   }
 
   if (!requestedPreview || requestedPreview.ver !== selectionVersion) return;
