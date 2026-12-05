@@ -222,3 +222,25 @@ export const DIMENSION_LABELS: Record<DimensionKind, string> = {
   radius: 'Radius',
   diameter: 'Diameter',
 };
+
+/** Curve entity ids among a constraint's refs (lines, circles, arcs, splines, ellipses). */
+export function curveIdsInConstraintRefs(
+  refs: readonly string[],
+  entities: Record<string, SketchEntity>,
+): string[] {
+  const out: string[] = [];
+  for (const id of refs) {
+    const ent = entities[id];
+    if (!ent) continue;
+    if (
+      ent.kind === 'line' ||
+      ent.kind === 'circle' ||
+      ent.kind === 'arc' ||
+      ent.kind === 'spline' ||
+      ent.kind === 'ellipse'
+    ) {
+      out.push(id);
+    }
+  }
+  return out;
+}
