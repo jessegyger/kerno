@@ -38,28 +38,34 @@ Kerno was built by a longtime Fusion 360 user who wanted to model parts **just a
 - **Fully Customizable Toolbars** — choose between a **Fusion-style toolbar** laid out like Fusion 360 or a **Compact toolbar** tuned for keyboard-shortcut and `S`-menu workflows, and customize which tools appear where.
 - **Exact B-Rep Modeling** — constraint-driven 2D sketching (PlaneGCS), extrude/press-pull, revolve, loft, sweep, fillet, chamfer, shell, holes, rectangular/circular patterns, mirror, combine, split body, draft, offset/angled/midplane construction planes, primitives (box, cylinder, sphere, torus, coil), and section analysis.
 
-### 2. Everything Editable Right from the Browser & Timeline
+### 2. Kernos Forge: Direct 3D Vertex Fillet, Vertex Chamfer & On-the-Fly Switching
+Things that take construction planes, extra sketches, or surface workarounds in Fusion 360 are one-click solid operations in Kerno, powered by **Kernos Forge**:
+- **3D Vertex Fillet & Vertex Chamfer (Outer Tips & Inner Corners)** — inside Fillet (`F`) or Chamfer, click any 3-, 4-, or N-plane 3D corner vertex (sharp outer tips, acute wedges, pyramid points, or inner concave pocket corners) to round it into a single seamless spherical cap or bevel/fill it cleanly without touching nearby walls or arms.
+- **Interactive 3D Steering Ball & Color-Coded Edge Dots** — drag the arrow handle to size the cut, grab the 3D steering ball to tilt the cut angle live, or slide the 3 color-coded edge dots (Red / Green / Blue) — or type exact millimeter setbacks into `Edge 1 / Edge 2 / Edge 3` — with toggleable magnetic snapping straight to exact edge endpoints.
+- **Swap `Fillet ↔ Chamfer` On the Fly** — switch between **Fillet** and **Chamfer** right at the top of the HUD mid-operation (and even while re-editing an existing timeline feature via `Q`, `F`, or the timeline) while keeping every selected edge, vertex, custom angle, and distance intact with zero re-selecting.
+
+### 3. Everything Editable Right from the Browser & Timeline
 - **Unified Browser Tree** — reference **images**, imported **SVGs**, and **rectangular/circular sketch patterns** are stored directly inside their sketch in the browser tree for instant re-editing. **Appearances** and **solid 3D text** also live right in the browser alongside your bodies and sketches.
 - **Advanced Parametric Sketch Patterns** — edit rectangular and circular sketch patterns anytime straight from the sketch in the browser. Rectangular patterns support **extent between two points**, **distance to the first copy (spacing)**, and standard offset modes.
 - **Editable 2D Text & 3D Wrapped Text** — add parametric sketch text or wrap solid 3D text onto planar and curved surfaces (such as cylinders), and jump back in anytime from the browser or timeline to update the wording, font, size, or depth.
 - **Built-In Asset Library** — import reference images or SVGs once and they stay packaged with your design, easy to place, scale, reposition, or re-edit later.
 - **Variables & Math Inside Any Input** — define named parametric variables and type live math expressions directly into any dimension or feature input (e.g. `width / 2 + 1.5`, `360 / 6`).
 
-### 3. Appearances, Selection Sets & 3D Printing (3MF)
+### 4. Appearances, Selection Sets & 3D Printing (3MF)
 Go from parametric CAD straight to a multi-color print plate without fighting your slicer.
 - **Appearance Selection Sets** — select faces or bodies (for example, raised letters on a 3D-printed nameplate) and save them as a dedicated **Appearance group / selection set**, so you can recolor, swap materials, hover-highlight, or toggle visibility of that set independently of every other color in one click.
 - **Per-Body & Per-Face Materials** — apply colors and realistic procedural materials (3D Printed PLA, PLA Silk, Matte/Satin/Glossy Paint, Brushed Metal, Chrome Mirror, Clear Glass, Wood Grain, Concrete, Woven Fabric) with crease-angle face selection, 20 filament swatches, and custom saved colors.
 - **Multi-Bed 3D Print Workspace That Stays With Your Design** — arrange parts across **multiple print beds** (add, rename, and organize plates with preset bed sizes), orient parts with lay-on-face, 90° rotation, move/duplicate/mirror controls, adjust mesh tessellation quality, and jump straight to **Color in Appearance** in one click. Every plate layout, placement, and orientation **persists with your design**, so when you edit your CAD model and come back to print, your bed layouts are still ready to export.
 - **Native Multi-Color 3MF & STL Export** — colors and appearance groups map automatically to printable filament slots and export as ready-to-slice multi-color **3MF** files (with Bambu Studio / OrcaSlicer / PrusaSlicer `paint_color` extruder slot encoding) or binary **STL**.
 
-### 4. Fusion 360 Bridge & My Fusion Library
+### 5. Fusion 360 Bridge & My Fusion Library
 Bring your existing Fusion 360 history with you instead of starting from scratch.
 - **Local Fusion 360 Add-In** (`fusion/FusionKernoBridge/`) — connects securely over `127.0.0.1` with a local token to scan all of your Fusion hubs, projects, and folders.
 - **Batch Archive & Multi-Format Export** — export designs in **STEP, F3D, STL, IGES, SAT, and SMT** locally (cached on disk and mirrored to browser OPFS for instant offline browsing).
 - **Parametric Timeline Replay** — walk a Fusion design's timeline step-by-step directly into Kerno features, or insert individual bodies from any archived STEP right into your active design.
 - **Rich Library Browser** — list & thumbnail grid views, interactive 3D preview with per-body visibility toggles, search/project filters, **Date Created** on every design (plus your earliest design & Fusion tenure at a glance), and one-click sorting by creation date, size, or body count.
 
-### 5. Local-First Architecture, Diagnostics, Network & AI
+### 6. Local-First Architecture, Diagnostics, Network & AI
 - **100% Local-First in the Browser** — designs, assets, thumbnails, and cached B-Rep checkpoints live in browser OPFS with zero server dependency.
 - **Native `.krno` File Format** — clean, diff-friendly canonical JSON preserving your full parametric feature timeline, sketches, assets, appearances, variables, and expressions (also opens legacy `.gcad` files).
 - **Broad CAD Import & Export** — STEP, IGES, BREP, SMB, STL, 3MF, OBJ, glTF/GLB, USD, DXF, and SVG.
