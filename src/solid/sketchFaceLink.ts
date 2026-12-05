@@ -447,7 +447,10 @@ function computeLineDragTargets(
   }
 
   const [nx, ny] = binding.normalUv;
-  return allTargets.map((t) => {
+  const isAxisAligned = Math.abs(nx) > 0.99 || Math.abs(ny) > 0.99;
+  const isCurveDirConstrained = dirConstrainedLines.has(binding.curveId);
+
+  const computed = allTargets.map((t) => {
     let bestDir: [number, number] | null = null;
     let bestAdjId: string | null = null;
     let bestDist = 0.5;
@@ -495,18 +498,41 @@ function computeLineDragTargets(
             ? 'y'
             : undefined;
       return {
-        pointId: t.pointId,
-        x: t.startX + step * bestDir[0],
-        y: t.startY + step * bestDir[1],
-        ...(lockAxes ? { lockAxes } : {}),
+        target: {
+          pointId: t.pointId,
+          x: t.startX + step * bestDir[0],
+          y: t.startY + step * bestDir[1],
+          ...(lockAxes ? { lockAxes } : {}),
+        },
+        hasSlide: true,
+        adjConstrained,
       };
     }
     return {
-      pointId: t.pointId,
-      x: t.startX + du,
-      y: t.startY + dv,
+      target: {
+        pointId: t.pointId,
+        x: t.startX + du,
+        y: t.startY + dv,
+      },
+      hasSlide: false,
+      adjConstrained: false,
     };
   });
+
+  // A direction-constrained diagonal line (e.g. parallel/angled leg of a K) has only 1
+  // translational DOF perpendicular to itself. Locking BOTH endpoints over-constrains the
+  // solver with redundant equations and causes frame-to-frame vibration; driving a SINGLE
+  // endpoint along its adjacent slide wall moves the whole diagonal 1:1 smoothly (matching
+  // 2D sketch line dragging in store.ts).
+  if (!isAxisAligned && isCurveDirConstrained && computed.length >= 2) {
+    const preferred =
+      computed.find((c) => c.hasSlide && c.adjConstrained) ??
+      computed.find((c) => c.hasSlide) ??
+      computed[0];
+    return [preferred.target];
+  }
+
+  return computed.map((c) => c.target);
 }
 
 /**

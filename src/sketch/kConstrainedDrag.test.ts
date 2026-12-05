@@ -199,6 +199,53 @@ describe('Constrained free-floating K sketch drag stability', () => {
       }
       expect(maxPullJump).toBeLessThan(2.5);
     }
+
+    // 3. 3D Push/Pull on all 4 direction-constrained diagonal walls (l2, l4, l5, l7) stays silky smooth
+    for (const diagId of ['l2', 'l4', 'l5', 'l7']) {
+      const diagLine = params.lines!.find((l) => l.id === diagId)!;
+      const duv = lineUv(diagLine, ctx);
+      const midX = (duv.start[0] + duv.end[0]) * 0.5;
+      const midY = (duv.start[1] + duv.end[1]) * 0.5;
+      const dx = duv.end[0] - duv.start[0];
+      const dy = duv.end[1] - duv.start[1];
+      const len = Math.hypot(dx, dy);
+      const nx = -dy / len;
+      const ny = dx / len;
+      const diagBinding = findFaceBinding(doc, {
+        bodyId: 'body_1',
+        faceName: `feat_ext1/side.${diagId}`,
+        origin: [midX, midY, 10],
+        normal: [nx, ny, 0],
+      });
+      expect(diagBinding?.kind).toBe('sketch-curve');
+      if (diagBinding && diagBinding.kind === 'sketch-curve') {
+        let prevPts = new Map<string, [number, number]>();
+        for (const l of params.lines!) {
+          const uv = lineUv(l, ctx);
+          prevPts.set(`${l.id}_p1`, uv.start);
+          prevPts.set(`${l.id}_p2`, uv.end);
+        }
+        let maxDiagJump = 0;
+        for (let d = 1; d <= 15; d += 1) {
+          const { solvedParams } = solveSketchForFaceDrag(diagBinding, d, ctx, { allowDimensionEdit: false });
+          const curPts = new Map<string, [number, number]>();
+          for (const l of solvedParams.lines!) {
+            const uv = lineUv(l, ctx);
+            curPts.set(`${l.id}_p1`, uv.start);
+            curPts.set(`${l.id}_p2`, uv.end);
+            const p1Prev = prevPts.get(`${l.id}_p1`)!;
+            const p2Prev = prevPts.get(`${l.id}_p2`)!;
+            maxDiagJump = Math.max(
+              maxDiagJump,
+              Math.hypot(uv.start[0] - p1Prev[0], uv.start[1] - p1Prev[1]),
+              Math.hypot(uv.end[0] - p2Prev[0], uv.end[1] - p2Prev[1]),
+            );
+          }
+          prevPts = curPts;
+        }
+        expect(maxDiagJump).toBeLessThan(3);
+      }
+    }
   });
 
   it('commits top-left horizontal line l0 drag without snapping back on mouse-up', () => {
