@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { poseExtrudeArrows, pulseBusyArrows, setExtrudePreviewBusy, syncExtrudePreview } from './loopFill';
 import type { SketchLoop } from '../sketch/loops';
 
@@ -176,7 +177,9 @@ describe('extrude arrow', () => {
     expect(mat.opacity).toBe(1);
     expect(mat.color.getHexString()).toBe('2e2f31');
     expect(mat.emissiveIntensity).toBe(0);
-    expect(mesh.children.some((child) => child instanceof THREE.LineSegments)).toBe(true);
+    expect(
+      mesh.children.some((child) => child instanceof THREE.LineSegments || child instanceof LineSegments2),
+    ).toBe(true);
     const normal = mesh.geometry.getAttribute('normal');
     expect(normal.count).toBeGreaterThan(0);
     for (let i = 0; i < normal.count; i += 1) {

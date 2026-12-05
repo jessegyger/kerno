@@ -615,8 +615,9 @@ function ghostMesh(
   const edgeColor = themeColor('solid-edge') || '#4a463e';
   const mat = new THREE.MeshStandardMaterial({
     color: solidColor,
-    roughness: 0.35,
-    metalness: 0.05,
+    roughness: 0.34,
+    metalness: 0.12,
+    envMapIntensity: 0.22,
     emissiveIntensity: 0,
     side: THREE.DoubleSide,
     transparent: false,
@@ -632,13 +633,34 @@ function ghostMesh(
   mesh.renderOrder = 6;
   mesh.raycast = () => null;
   if (drawEdges) {
-    const edges = new THREE.LineSegments(
-      floor ? floorlessEdges(geom, floor.origin, floor.normal) : new THREE.EdgesGeometry(geom, 25),
-      new THREE.LineBasicMaterial({ color: edgeColor, transparent: false, opacity: 1 }),
-    );
-    edges.raycast = () => null;
-    edges.renderOrder = 7;
-    mesh.add(edges);
+    const edgeGeom = floor ? floorlessEdges(geom, floor.origin, floor.normal) : new THREE.EdgesGeometry(geom, 25);
+    const posAttr = edgeGeom.getAttribute('position');
+    if (posAttr && posAttr.count >= 2) {
+      const lineGeo = new LineSegmentsGeometry();
+      lineGeo.setPositions(Array.from(posAttr.array as Float32Array));
+      const res =
+        typeof window !== 'undefined'
+          ? new THREE.Vector2(window.innerWidth || 1280, window.innerHeight || 720)
+          : new THREE.Vector2(1280, 720);
+      const lineMat = new LineMaterial({
+        color: edgeColor,
+        linewidth: 2.25,
+        depthTest: true,
+        depthWrite: false,
+        transparent: true,
+        toneMapped: false,
+        resolution: res,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const edges = new LineSegments2(lineGeo, lineMat);
+      edges.frustumCulled = false;
+      edges.raycast = () => null;
+      edges.renderOrder = 7;
+      mesh.add(edges);
+    }
+    edgeGeom.dispose();
   }
   return mesh;
 }
