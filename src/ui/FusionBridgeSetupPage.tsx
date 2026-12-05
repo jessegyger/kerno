@@ -27,7 +27,7 @@ export const FUSION_BRIDGE_STEPS = [
   'If you previously had the older GCAD Bridge (FusionGcadBridge) installed, stop or remove it so both add-ins do not fight over port 8765.',
   'Restart Fusion 360 once so it discovers the new FusionKernoBridge folder.',
   'In Fusion 360, open Utilities → Add-Ins → Scripts and Add-Ins → Add-Ins tab, select Kerno Bridge, click Run, and tick Run on Startup.',
-  'In Kerno, open My Fusion Library → Import from Fusion and click Connect. Localhost, LAN, and mycad.space connect automatically with no token needed.',
+  'In Kerno, open My Fusion Library → Import from Fusion and click Connect. That is when mycad.space may ask the browser for local device access; cold page loads never probe the Bridge.',
   'Future updates require no Fusion restart: click "Update in Fusion 360" (or overwrite FusionKernoBridge.py) and the built-in watcher reloads automatically in ~2 seconds.',
 ] as const;
 

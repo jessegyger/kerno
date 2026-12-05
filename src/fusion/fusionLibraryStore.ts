@@ -30,6 +30,7 @@ import {
   type LibraryIndex,
   type LibraryJob,
 } from './bridge';
+import { allowLocalBridgeAccess, isLocalBridgeAccessAllowed } from './localBridgeAccess';
 import {
   clearOpfsLibraryCache,
   deleteOpfsLibraryDesign,
@@ -1150,8 +1151,12 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
       const cloudPromise = useCloudStore.getState().allowance.fusionLibraryEnabled
         ? get().refreshCloudLibrary({ silent: true })
         : Promise.resolve();
-      // Try connecting silently so the page wakes up connected if Fusion is already open.
-      await Promise.allSettled([get().connect({ silent: true }), cloudPromise]);
+      // Silent reconnect only after an explicit Connect this session — probing 127.0.0.1
+      // from mycad.space on every library open would re-prompt for Local Network access.
+      const connectPromise = isLocalBridgeAccessAllowed()
+        ? get().connect({ silent: true })
+        : Promise.resolve(false);
+      await Promise.allSettled([connectPromise, cloudPromise]);
       const activeKey = get().activeKey;
       if (!activeKey) {
         const firstExported = Object.values(get().library.designs).find(
@@ -1237,6 +1242,14 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
     clearSelection: () => set({ selectedKeys: [] }),
 
     connect: async (opts) => {
+      // Explicit Connect unlocks private-network Bridge probes for this tab session.
+      // Silent reconnects must not be the first probe from a public origin.
+      if (!opts?.silent) {
+        allowLocalBridgeAccess();
+      } else if (!isLocalBridgeAccessAllowed()) {
+        set({ connecting: false, connected: false });
+        return false;
+      }
       const configured = get().bridgeUrl || DEFAULT_LIBRARY_BRIDGE_URL;
       setBridgeToken(get().token);
       set({ connecting: true, ...(!opts?.silent ? { errorMessage: null } : {}) });
@@ -1299,7 +1312,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
         }
         if (get().connected) {
           await get().refreshFromBridge();
-        } else {
+        } else if (isLocalBridgeAccessAllowed()) {
           await get().connect({ silent: true });
         }
         if (useCloudStore.getState().allowance.fusionLibraryEnabled) {

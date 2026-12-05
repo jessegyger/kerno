@@ -195,7 +195,7 @@ export const FusionLibrarySettingsTab: React.FC<Props> = ({
                 )}
               </div>
               <div style={cardSubStyle}>
-                Local add-in running inside Fusion 360 on 127.0.0.1. Localhost, LAN, and mycad.space connect automatically with no token needed.
+                Local add-in running inside Fusion 360 on 127.0.0.1. Click Connect when you want Kerno to reach it (mycad.space asks the browser for device access only then). No token needed.
               </div>
             </div>
           </div>
