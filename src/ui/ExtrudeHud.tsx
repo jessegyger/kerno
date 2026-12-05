@@ -46,8 +46,10 @@ export function ExtrudeHud() {
   const faceBinding = useExtrudeStore((s) => s.faceBinding);
   const sketchFreeToMove = useExtrudeStore((s) => s.sketchFreeToMove);
   const editingId = useExtrudeStore((s) => s.editingId);
+  const editOriginFace = useExtrudeStore((s) => s.editOriginFace);
   const setPullMode = useExtrudeStore((s) => s.setPullMode);
   const setOffsetType = useExtrudeStore((s) => s.setOffsetType);
+  const branchFromEdit = useExtrudeStore((s) => s.branchFromEdit);
   const flip = useExtrudeStore((s) => s.flip);
   const commit = useExtrudeStore((s) => s.commit);
   const close = useExtrudeStore((s) => s.close);
@@ -118,6 +120,8 @@ export function ExtrudeHud() {
         isCapBinding={isCapBinding}
         sketchFreeToMove={isCapBinding ? true : sketchFreeToMove}
         isEditing={Boolean(editingId)}
+        canBranchFromEdit={Boolean(editingId && editOriginFace)}
+        branchFromEdit={branchFromEdit}
         setPullMode={setPullMode}
         setOffsetType={setOffsetType}
         distance={distance}
@@ -158,6 +162,8 @@ function ExtrudeHudBody({
   isCapBinding,
   sketchFreeToMove,
   isEditing,
+  canBranchFromEdit,
+  branchFromEdit,
   setPullMode,
   setOffsetType,
   distance,
@@ -193,6 +199,8 @@ function ExtrudeHudBody({
   isCapBinding: boolean;
   sketchFreeToMove: boolean;
   isEditing: boolean;
+  canBranchFromEdit: boolean;
+  branchFromEdit: (mode: FacePullMode) => void;
   setPullMode: (mode: FacePullMode) => void;
   setOffsetType: (offsetType: FaceOffsetType) => void;
   distance: string;
@@ -236,7 +244,41 @@ function ExtrudeHudBody({
 
   return (
     <>
-      {isFacePull ? (
+      {canBranchFromEdit ? (
+        <HudSection title="Mode" divided={false}>
+          <HudSegmented ariaLabel="Edit existing extrude or create new feature on face">
+            <button
+              type="button"
+              aria-pressed={true}
+              onMouseDown={(e) => e.preventDefault()}
+              style={adaptiveModeBtnStyle('solid', true, layout)}
+              title="Edit the existing Extrude distance, taper, and direction"
+            >
+              Edit Extrude
+            </button>
+            <button
+              type="button"
+              aria-pressed={false}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => branchFromEdit('push-pull')}
+              style={adaptiveModeBtnStyle('solid', false, layout)}
+              title="Create a new tip-level Push / Pull (Offset Face) on this face"
+            >
+              New Offset
+            </button>
+            <button
+              type="button"
+              aria-pressed={false}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => branchFromEdit('extrude')}
+              style={adaptiveModeBtnStyle('solid', false, layout)}
+              title="Create a new Extrude (Join / Cut / New body) straight off this face"
+            >
+              New Extrude
+            </button>
+          </HudSegmented>
+        </HudSection>
+      ) : isFacePull ? (
         <HudSection title="Mode" divided={false}>
           <HudSegmented ariaLabel="Face pull or extrude">
             {([

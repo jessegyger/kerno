@@ -259,7 +259,7 @@ describe('Push / Pull modes (Auto, Constrained, New Offset) and Extrude switch',
     expect(maxX).toBeCloseTo(95, 1);
   });
 
-  it('opens unified Push/Pull | Extrude HUD on an existing extrude cap face (edits depth in Auto, creates new extrude in Extrude)', () => {
+  it('opens full Edit Extrude by default on cap face with 1-click switch to New Offset or New Extrude', () => {
     const { bodyId, extrudeFeat } = buildKDocument();
     const capFace = {
       bodyId,
@@ -271,27 +271,22 @@ describe('Push / Pull modes (Auto, Constrained, New Offset) and Extrude switch',
     useExtrudeStore.getState().open();
 
     const s = useExtrudeStore.getState();
-    // Opens unified Push/Pull HUD (NOT hijacked into Edit Extrude)
+    // Default: opens full Edit Extrude with the previous distance (20) already populated!
     expect(s.active).toBe(true);
-    expect(s.editingId).toBeNull();
-    expect(s.pullMode).toBe('push-pull');
-    expect(s.offsetType).toBe('auto');
-    expect(s.faceBinding?.kind).toBe('cap');
+    expect(s.editingId).toBe(extrudeFeat.id);
+    expect(s.distance).toBe('20');
+    expect(s.editOriginFace).not.toBeNull();
 
-    // In Auto mode, pulling +15 mm updates Extrude1's distance in place (20 -> 35 mm) with zero extra features
-    s.setDistance('15', 'type');
-    s.commit();
-    const docAfterAuto = useDocumentStore.getState().document;
-    expect(docAfterAuto.features).toHaveLength(2);
-    expect(String((docAfterAuto.features[1].params.distance as { expr?: string })?.expr ?? docAfterAuto.features[1].params.distance)).toContain('35');
+    // 1-click switch to New Extrude exits Edit Extrude and creates a brand-new extrusion off that face
+    s.branchFromEdit('extrude');
+    const branched = useExtrudeStore.getState();
+    expect(branched.active).toBe(true);
+    expect(branched.editingId).toBeNull();
+    expect(branched.pullMode).toBe('extrude');
+    branched.setOperation('new');
+    branched.setDistance('10', 'type');
+    branched.commit();
 
-    // Opening again and switching to Extrude + New body creates a brand-new extrusion off that cap face!
-    useSelectionStore.getState().clickFace(capFace, false);
-    useExtrudeStore.getState().open();
-    useExtrudeStore.getState().setPullMode('extrude');
-    useExtrudeStore.getState().setOperation('new');
-    useExtrudeStore.getState().setDistance('10', 'type');
-    useExtrudeStore.getState().commit();
     const docAfterNew = useDocumentStore.getState().document;
     expect(docAfterNew.features).toHaveLength(3);
     expect(docAfterNew.features[2].params.faceMode).toBe('extrude');

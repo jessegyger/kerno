@@ -96,9 +96,13 @@ interface ExtrudeSession {
   offsetType: FaceOffsetType;
   /** True when the bound sketch curve can move freely without violating locked dimensions/constraints. */
   sketchFreeToMove: boolean;
+  /** When `open()` on a cap face jumped into `edit(Extrude1)`, remember that face so the user can 1-click switch to a new Push/Pull or Extrude on it. */
+  editOriginFace: PickedFace | null;
   error: string | null;
   open: (initialPullMode?: FacePullMode) => void;
   close: () => void;
+  /** Exit cap-face Edit Extrude and start a fresh Push/Pull (New Offset) or Extrude on the same face. */
+  branchFromEdit: (mode: FacePullMode) => void;
   /** A new arrow grab. The live distance replaces a number that was typed. */
   armDistance: () => void;
   setDistance: (value: string, source?: 'drag' | 'type' | 'snap', snapTarget?: PickedFace | null) => void;
@@ -140,6 +144,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
   pullMode: 'push-pull',
   offsetType: 'auto',
   sketchFreeToMove: false,
+  editOriginFace: null,
   error: null,
 
   open: (initialPullMode = 'push-pull') => {
@@ -180,6 +185,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       const existingExtrude = findEditableExtrudeForFace(doc, face);
       if (existingExtrude) {
         get().edit(existingExtrude);
+        set({ editOriginFace: copyFace(face) });
         return;
       }
     }
@@ -205,6 +211,43 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       pullMode: initialPullMode,
       offsetType: 'auto',
       sketchFreeToMove,
+      editOriginFace: null,
+      error: null,
+    });
+  },
+
+  branchFromEdit: (mode) => {
+    const originFace = get().editOriginFace;
+    if (!originFace) return;
+    get().close();
+    const doc = useDocumentStore.getState().document;
+    const face = copyFace(originFace);
+    useSelectionStore.getState().clearRegions();
+    useSelectionStore.getState().setFace(face);
+    activateTool('extrude', 'Solid');
+    const { faceBinding, sketchFreeToMove } = resolveFaceBindingState(doc, [face]);
+    set({
+      active: true,
+      editingId: null,
+      editSketchIds: [],
+      distance: '',
+      distance2: '',
+      taper: '0',
+      taper2: '0',
+      span: 'one',
+      operation: lastSolidBodyId(doc) ? 'join' : 'new',
+      operationLocked: false,
+      reversed: false,
+      distanceTyped: false,
+      face,
+      faces: [face],
+      toFace: null,
+      pendingFocus: null,
+      faceBinding,
+      pullMode: mode,
+      offsetType: mode === 'push-pull' ? 'new-offset' : 'auto',
+      sketchFreeToMove,
+      editOriginFace: null,
       error: null,
     });
   },
@@ -227,6 +270,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       pullMode: 'push-pull',
       offsetType: 'auto',
       sketchFreeToMove: false,
+      editOriginFace: null,
     });
     if (editing) resumeFeatureTip();
     if (face && !useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
@@ -1063,10 +1107,16 @@ function findEditableExtrudeForFace(doc: DocumentModel, face: PickedFace): Featu
 
     const profiles = storedProfiles(f);
     if (profiles.length > 0) {
-      // Profile-extrude cap faces open the unified Push/Pull | Extrude HUD (with Auto /
-      // Constrained / New Offset) so the user can either update the Extrude depth in place
-      // OR switch to Extrude to pull a brand-new boss/cut/body off that face without a sketch.
-      // Double-clicking the feature in the timeline still opens full Edit Extrude.
+      const span = asSpan(f.params.span);
+      const op = asOperation(f.params.operation);
+      if (
+        span === 'one' &&
+        op !== 'cut' &&
+        face.faceName.startsWith(`${f.id}/`) &&
+        face.faceName.includes('.cap.')
+      ) {
+        return f;
+      }
       return null;
     }
 
