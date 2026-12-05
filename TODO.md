@@ -10,3 +10,7 @@ Items identified during the architecture audit against [ARCHITECTURE.md](./ARCHI
 - [ ] **Expand AI / MCP programmatic gateway** — expose read-only queries, observations, `dryRun: true` previews, and semantic selectors across all commands.
 - [ ] **Add automated test & perf guardrails** — add `fast-check` property-based fuzzing, Playwright desktop + touch regression tests, and CI performance budget tracking.
 - [ ] **Sync `ARCHITECTURE.md` with current reality** — update `.gcad` → `.krno`, Tailwind → `cssVar()` theming, check off completed roadmap phases, and document Appearances & Selection Sets, 3D Print / 3MF, Fusion 360 Bridge, Asset Library, 2D/3D Wrapped Text, Customizable Toolbars, Performance Monitor, and Network Broadcasting.
+
+## Feature Roadmap
+
+- [ ] **Vertex Fillet & Vertex Chamfer for 4+ edge vertices and curved edges/faces** — extend Kernos Forge vertex fillet/chamfer beyond 3-edge planar corners to support custom per-edge setbacks on 4+ edge vertices (pyramid apexes, multi-face junctions) and vertices where one or more converging edges or faces are curved (cylinders, fillets, arcs, revolved/lofted surfaces).
