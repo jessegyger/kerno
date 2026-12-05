@@ -25,6 +25,8 @@ const TYPE_SETTLE_MS = 120;
 let selectionVersion = 0;
 let settlePreviewTimer: ReturnType<typeof setTimeout> | null = null;
 let requestedChamferPreview: { ver: number; key: string } | null = null;
+/** Snapshot of the already-rendered solid held across rollback when entering Edit mode (zero flash, zero recompute). */
+let heldEditSolids: ReturnType<typeof useKernelStore.getState>['solids'] | null = null;
 
 function parseDistanceMm(raw: string): number {
   try {
@@ -373,7 +375,8 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     const edges = edgesOf(feature);
     const vertices = verticesOf(feature);
     if (edges.length === 0 && vertices.length === 0) return;
-    // Keep the currently rendered solid on screen while rolling back so editing never flashes back to the un-chamfered corner.
+    // Keep the currently rendered solid on screen while rolling back so editing never flashes
+    // back to the un-chamfered corner or wastes compute re-solving the unchanged vertex chamfer.
     const existingSolids = useKernelStore.getState().solids;
     activateTool('chamfer3d', 'Solid');
     resetPreviewTracking(false);
@@ -386,14 +389,25 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     const swapped = edges.map((_, i) => Boolean(rawSwapped[i]));
     set({ active: false, editingId: feature.id });
     if (vertices.length > 0 && existingSolids.length > 0) {
-      useKernelStore.setState({ previewSolids: existingSolids, previewError: null });
+      heldEditSolids = existingSolids;
+      useKernelStore.setState({ previewSolids: existingSolids, previewError: null, previewCommitHeld: true });
+    } else {
+      heldEditSolids = null;
     }
     if (!rollBeforeFeature(feature.id)) {
+      heldEditSolids = null;
+      useKernelStore.getState().clearPreview();
       deactivateTool('chamfer3d');
       set({ active: false, editingId: null, edges: [], vertices: [], hoveredVertex: null, swapped: [], anchor: null, anchorEdge: null, error: null, dragging: false, settledKey: null });
       resumeFeatureTip();
       return;
     }
+    const d1Mm = parseDistanceMm(distance1);
+    const d2Mm = mode === 'twoDistance' ? parseDistanceMm(distance2) : d1Mm;
+    const initialKey =
+      heldEditSolids && d1Mm > 0 && d2Mm > 0
+        ? chamferPreviewKey(mode, d1Mm, d2Mm, swapped, vertices)
+        : null;
     set({
       active: true,
       editingId: feature.id,
@@ -410,16 +424,29 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       anchorEdge: edges[0] ?? null,
       error: null,
       dragging: false,
-      settledKey: null,
+      settledKey: initialKey,
     });
-    if (edges.length > 0) showEdges(edges);
-    refreshChamferPreview('type');
+    if (edges.length > 0) {
+      showEdges(edges);
+      refreshChamferPreview('type');
+    } else if (!heldEditSolids) {
+      refreshChamferPreview('type');
+    }
   },
 
   close: (options) => {
     const editing = get().editingId;
+    const willResume = Boolean(editing && !options?.keepRollback);
+    heldEditSolids = null;
     deactivateTool('chamfer3d');
-    resetPreviewTracking(true);
+    if (willResume) {
+      // Hold the current preview solid on screen while resumeFeatureTip() restores the tip,
+      // preventing a flash back to the un-chamfered rolled-back solid on Escape/Cancel.
+      resetPreviewTracking(false);
+      useKernelStore.getState().holdPreview();
+    } else {
+      resetPreviewTracking(true);
+    }
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     set({
       active: false,
@@ -435,7 +462,7 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       dragging: false,
       settledKey: null,
     });
-    if (editing && !options?.keepRollback) resumeFeatureTip();
+    if (willResume) resumeFeatureTip();
   },
 
   beginDrag: () => {
@@ -782,15 +809,18 @@ useKernelStore.subscribe((state, prev) => {
   const chamfer = useChamferStore.getState();
   if (!chamfer.active) return;
 
-  // When an edited feature's rolled-back rebuild finishes, immediately render the live B-Rep preview
-  // so edited vertex chamfers appear already processed without needing to wiggle the gizmo.
-  if (
-    state.generation !== prev.generation &&
-    chamfer.vertices.length > 0 &&
-    !chamfer.dragging &&
-    chamfer.settledKey === null
-  ) {
-    if (parseDistanceMm(chamfer.distance1) > 0) scheduleChamferPreview(0);
+  // When an edited feature's rolled-back rebuild completes, client.ts retires previewCommitHeld.
+  // Re-pin our already-rendered snapshot (zero flash, zero redundant recompute!) until the user edits.
+  if (state.generation !== prev.generation && chamfer.vertices.length > 0 && !chamfer.dragging) {
+    if (heldEditSolids && state.previewSolids === null && chamfer.settledKey !== null) {
+      const snap = heldEditSolids;
+      heldEditSolids = null;
+      useKernelStore.setState({ previewSolids: snap, previewError: null, previewCommitHeld: false });
+      return;
+    }
+    if (chamfer.settledKey === null) {
+      if (parseDistanceMm(chamfer.distance1) > 0) scheduleChamferPreview(0);
+    }
   }
 
   if (!requestedChamferPreview || requestedChamferPreview.ver !== selectionVersion) return;

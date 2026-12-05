@@ -29,6 +29,8 @@ let selectionVersion = 0;
 let settlePreviewTimer: ReturnType<typeof setTimeout> | null = null;
 let maxSearchTimer: ReturnType<typeof setTimeout> | null = null;
 let requestedPreview: { ver: number; radiusMm: number } | null = null;
+/** Snapshot of the already-rendered solid held across rollback when entering Edit mode (zero flash, zero recompute). */
+let heldEditSolids: ReturnType<typeof useKernelStore.getState>['solids'] | null = null;
 
 /** Test hook to inject a deterministic max-radius solver for fillet detent tests. */
 export function setMaxFilletFinder(finder: MaxFilletFinder | null): void {
@@ -459,16 +461,23 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     const vertices = verticesOf(feature);
     const vertexStyle = vertexStyleOf(feature);
     if (edges.length === 0 && vertices.length === 0) return;
-    // Keep the currently rendered solid on screen while rolling back so editing never flashes back to the un-filleted corner.
+    // Keep the currently rendered solid on screen while rolling back so editing never flashes
+    // back to the un-filleted corner or wastes compute re-solving the unchanged vertex fillet.
     const existingSolids = useKernelStore.getState().solids;
     activateTool('fillet', 'Solid');
     resetPreviewTracking(false);
     const radius = asExprString((feature.params.radius as ExpressionInput | undefined) ?? '0');
+    const radiusMm = parseRadiusMm(radius);
     set({ active: false, editingId: feature.id });
     if (vertices.length > 0 && existingSolids.length > 0) {
-      useKernelStore.setState({ previewSolids: existingSolids, previewError: null });
+      heldEditSolids = existingSolids;
+      useKernelStore.setState({ previewSolids: existingSolids, previewError: null, previewCommitHeld: true });
+    } else {
+      heldEditSolids = null;
     }
     if (!rollBeforeFeature(feature.id)) {
+      heldEditSolids = null;
+      useKernelStore.getState().clearPreview();
       deactivateTool('fillet');
       set({
         active: false,
@@ -506,20 +515,30 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       atMaxLimit: false,
       limitWarning: null,
       previewSuppressed: false,
-      settledRadiusMm: null,
+      settledRadiusMm: heldEditSolids && radiusMm > 0 ? radiusMm : null,
     });
     if (edges.length > 0) {
       showEdges(edges);
       startMaxRadiusSearch(edges);
+      if (radiusMm > 0) scheduleSettlePreview(radiusMm, TYPE_SETTLE_MS);
+    } else if (!heldEditSolids && radiusMm > 0) {
+      scheduleSettlePreview(radiusMm, 0);
     }
-    const radiusMm = parseRadiusMm(radius);
-    if (radiusMm > 0) scheduleSettlePreview(radiusMm, vertices.length > 0 ? 0 : TYPE_SETTLE_MS);
   },
 
   close: (options) => {
     const editing = get().editingId;
+    const willResume = Boolean(editing && !options?.keepRollback);
+    heldEditSolids = null;
     deactivateTool('fillet');
-    resetPreviewTracking(true);
+    if (willResume) {
+      // Hold the current preview solid on screen while resumeFeatureTip() restores the tip,
+      // preventing a flash back to the un-filleted rolled-back solid on Escape/Cancel.
+      resetPreviewTracking(false);
+      useKernelStore.getState().holdPreview();
+    } else {
+      resetPreviewTracking(true);
+    }
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     set({
       active: false,
@@ -538,7 +557,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       previewSuppressed: false,
       settledRadiusMm: null,
     });
-    if (editing && !options?.keepRollback) resumeFeatureTip();
+    if (willResume) resumeFeatureTip();
   },
 
   beginDrag: () => {
@@ -983,16 +1002,19 @@ useKernelStore.subscribe((state, prev) => {
   const fillet = useFilletStore.getState();
   if (!fillet.active) return;
 
-  // When an edited feature's rolled-back rebuild finishes, immediately render the live B-Rep preview
-  // so edited vertex fillets appear already processed without needing to wiggle the gizmo.
-  if (
-    state.generation !== prev.generation &&
-    fillet.vertices.length > 0 &&
-    !fillet.dragging &&
-    fillet.settledRadiusMm === null
-  ) {
-    const curR = parseRadiusMm(fillet.radius);
-    if (curR > 0) scheduleSettlePreview(curR, 0);
+  // When an edited feature's rolled-back rebuild completes, client.ts retires previewCommitHeld.
+  // Re-pin our already-rendered snapshot (zero flash, zero redundant recompute!) until the user edits.
+  if (state.generation !== prev.generation && fillet.vertices.length > 0 && !fillet.dragging) {
+    if (heldEditSolids && state.previewSolids === null && fillet.settledRadiusMm !== null) {
+      const snap = heldEditSolids;
+      heldEditSolids = null;
+      useKernelStore.setState({ previewSolids: snap, previewError: null, previewCommitHeld: false });
+      return;
+    }
+    if (fillet.settledRadiusMm === null) {
+      const curR = parseRadiusMm(fillet.radius);
+      if (curR > 0) scheduleSettlePreview(curR, 0);
+    }
   }
 
   if (!requestedPreview || requestedPreview.ver !== selectionVersion) return;
