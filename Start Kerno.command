@@ -2,6 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+source "tools/kerno-runtime.sh"
+kerno_ensure_runtime
+
 PORT=5173
 PROTO="http"
 if [ -f ".kerno-network.json" ] && command -v node >/dev/null 2>&1; then
@@ -20,21 +23,9 @@ if [ -f ".kerno.pid" ]; then
   rm -f ".kerno.pid"
 fi
 
-if ! command -v node >/dev/null 2>&1; then
-  echo "ERROR: Node.js is not installed. Run 'Install Kerno.command' first."
-  read -r -p "Press Return to close..."
-  exit 1
-fi
-
-if ! command -v pnpm >/dev/null 2>&1; then
-  echo "ERROR: pnpm is not installed. Run 'Install Kerno.command' first."
-  read -r -p "Press Return to close..."
-  exit 1
-fi
-
 if [ ! -d "node_modules" ]; then
   echo "First run detected — installing dependencies..."
-  pnpm install
+  "$KERN_RUNTIME/node_modules/.bin/pnpm" install
 fi
 
 cleanup() {
@@ -49,4 +40,4 @@ echo "========================================"
 echo ""
 
 echo $$ > ".kerno.pid"
-pnpm run start
+"$KERN_RUNTIME/node_modules/.bin/pnpm" run start

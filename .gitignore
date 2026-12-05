@@ -1,5 +1,6 @@
 # Dependencies
 node_modules/
+.kerno-runtime/
 .pnpm-store/
 
 # Production build outputs
@@ -34,5 +35,4 @@ fusion/FusionKernoBridge/bridge-config.json
 .kerno-network.json
 .kerno-lan-cert.json
 .kerno.pid
-
 

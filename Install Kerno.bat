@@ -7,30 +7,17 @@ echo   Installing Kerno (Windows)
 echo ========================================
 echo.
 
-where node >nul 2>nul
+echo Checking and setting up the local Node.js and pnpm runtimes...
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\kerno-runtime.ps1"
 if errorlevel 1 (
-  echo ERROR: Node.js is not installed.
-  echo Please install Node.js LTS from https://nodejs.org and run this again.
   echo.
+  echo ERROR: Runtime setup failed. Check your internet connection and try again.
   pause
   exit /b 1
 )
 
-where pnpm >nul 2>nul
-if errorlevel 1 (
-  echo pnpm not found -- enabling via corepack...
-  where corepack >nul 2>nul
-  if not errorlevel 1 (
-    call corepack enable >nul 2>nul
-    call corepack prepare pnpm@latest --activate >nul 2>nul
-  )
-)
-
-where pnpm >nul 2>nul
-if errorlevel 1 (
-  echo Installing pnpm via npm...
-  call npm install -g pnpm
-)
+if exist ".kerno-runtime\node\node.exe" set "PATH=%CD%\.kerno-runtime\node;%PATH%"
+set "PATH=%CD%\.kerno-runtime\node_modules\.bin;%PATH%"
 
 echo Installing Kerno dependencies...
 call pnpm install

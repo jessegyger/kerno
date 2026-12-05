@@ -3,19 +3,15 @@ setlocal
 cd /d "%~dp0"
 title Kerno Local Server
 
-where node >nul 2>nul
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\kerno-runtime.ps1"
 if errorlevel 1 (
-  echo ERROR: Node.js is not installed. Run "Install Kerno.bat" first.
+  echo ERROR: Could not set up Node.js and pnpm. Check your internet connection.
   pause
   exit /b 1
 )
 
-where pnpm >nul 2>nul
-if errorlevel 1 (
-  echo ERROR: pnpm is not installed. Run "Install Kerno.bat" first.
-  pause
-  exit /b 1
-)
+if exist ".kerno-runtime\node\node.exe" set "PATH=%CD%\.kerno-runtime\node;%PATH%"
+set "PATH=%CD%\.kerno-runtime\node_modules\.bin;%PATH%"
 
 if not exist "node_modules" (
   echo First run detected -- installing dependencies...
