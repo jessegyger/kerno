@@ -29,4 +29,13 @@ describe('FusionLibraryPage hook stability', () => {
     const importTab = readFileSync(resolve(process.cwd(), 'src/ui/FusionImportFromFusionTab.tsx'), 'utf8');
     expect(importTab).toContain('Import Selected (${selectedKeys.length})');
   });
+
+  it('surfaces incomplete imports instead of green-complete and offers Resume', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/ui/FusionLibraryPage.tsx'), 'utf8');
+    expect(src).toContain('assessLibraryImport');
+    expect(src).toContain('isLocalCloudCacheComplete');
+    expect(src).toContain('resumeIncompleteImport');
+    expect(src).toContain('Import incomplete');
+    expect(src).toContain("['incomplete', `Incomplete (${incompleteImportCount})`]");
+  });
 });

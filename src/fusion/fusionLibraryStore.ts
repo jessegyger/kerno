@@ -53,6 +53,10 @@ import {
 } from './fusionLibraryStorage';
 import { useFusionImportStore } from './importSession';
 import {
+  assessLibraryImport,
+  verifyDownloadedCloudFile,
+} from './libraryImportStatus';
+import {
   cloudSummaryToLibraryEntry,
   deleteCloudFusionDesign,
   downloadCloudFusionFile,
@@ -222,6 +226,7 @@ export type LibraryFilter =
   | 'no-manifest'
   | 'not-exported'
   | 'needs-update'
+  | 'incomplete'
   | 'errors'
   | 'open'
   | 'cloud-synced';
@@ -322,6 +327,8 @@ export interface FusionLibraryState {
   refreshCloudLibrary: (opts?: { silent?: boolean }) => Promise<void>;
   syncKeysToCloud: (keys: string[]) => Promise<void>;
   downloadKeysFromCloud: (keys: string[]) => Promise<void>;
+  /** Finish an incomplete import (resume download / upload / export / update). */
+  resumeIncompleteImport: (key: string) => Promise<void>;
   deleteKeysFromCloud: (keys: string[]) => Promise<void>;
   wipeCloudLibrary: () => Promise<void>;
   cancelCloudSync: () => void;
@@ -3525,7 +3532,30 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
               }
             }
 
-            const downloaded = await downloadCloudFusionFile(key, cf.filename);
+            let downloaded: Uint8Array;
+            try {
+              downloaded = await downloadCloudFusionFile(key, cf.filename);
+            } catch (fileErr) {
+              // Keep prior verified files; leave this design incomplete for Resume.
+              const fileMsg = fileErr instanceof Error ? fileErr.message : String(fileErr);
+              set({
+                errorMessage: `${cloudEntry.name || key}: ${fileMsg}`,
+              });
+              break;
+            }
+            const hash = await sha256Bytes(downloaded);
+            const verified = verifyDownloadedCloudFile(
+              cf.filename,
+              downloaded,
+              { sizeBytes: cf.sizeBytes, contentHash: cf.contentHash },
+              hash,
+            );
+            if (!verified.ok) {
+              // Do not index truncated bytes as a finished import — leave prior
+              // good cache (if any) and surface the failure so Resume can retry.
+              set({ errorMessage: `${cloudEntry.name || key}: ${verified.reason}` });
+              break;
+            }
             await writeOpfsLibraryFile(key, cf.filename, downloaded);
             downloadedFiles += 1;
             bytesTransferred += downloaded.byteLength;
@@ -3541,6 +3571,13 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
             };
           }
 
+          // Persist whatever verified pieces landed — even when the user stops mid-design —
+          // so Resume can continue. Never claim the design is fully imported until
+          // assessLibraryImport says every expected cloud file is present.
+          const designAssessment = assessLibraryImport(
+            { ...baseLocal, files: nextFiles },
+            cloudEntry,
+          );
           nextLibrary = recomputeLibraryIndex({
             ...nextLibrary,
             designs: {
@@ -3548,6 +3585,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
               [key]: {
                 ...baseLocal,
                 files: nextFiles,
+                lastError: designAssessment.complete ? null : baseLocal.lastError ?? null,
               },
             },
           });
@@ -3569,9 +3607,21 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
         }
 
         const cancelled = cloudSyncCancelRequested;
+        const incompleteAfter = uniqueKeys.filter((k) => {
+          const local = get().library.designs[k];
+          const cloud = get().cloudDesigns[k];
+          if (!local || !cloud) return false;
+          return assessLibraryImport(local, cloud).incomplete;
+        });
         const msg = cancelled
-          ? `Cloud download stopped (${done}/${uniqueKeys.length} designs, ${downloadedFiles} downloaded, ${skippedFiles} already cached).`
-          : `Cached ${uniqueKeys.length} cloud design(s) offline (${downloadedFiles} file(s) downloaded, ${skippedFiles} already matched).`;
+          ? `Cloud download stopped (${done}/${uniqueKeys.length} designs, ${downloadedFiles} downloaded, ${skippedFiles} already cached)${
+              incompleteAfter.length > 0
+                ? ` — ${incompleteAfter.length} still incomplete (use Resume)`
+                : ''
+            }.`
+          : incompleteAfter.length > 0
+            ? `Cached ${uniqueKeys.length} cloud design(s); ${incompleteAfter.length} still incomplete (missing pieces — use Resume).`
+            : `Cached ${uniqueKeys.length} cloud design(s) offline (${downloadedFiles} file(s) downloaded, ${skippedFiles} already matched).`;
         set((s) => ({
           statusMessage: msg,
           cloudSyncJob: s.cloudSyncJob
@@ -3600,6 +3650,32 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
       } finally {
         cloudSyncCancelRequested = false;
       }
+    },
+
+    resumeIncompleteImport: async (key) => {
+      const local = get().library.designs[key];
+      const cloud = get().cloudDesigns[key] ?? null;
+      const entry =
+        local ?? (cloud ? cloudSummaryToLibraryEntry(cloud) : null);
+      if (!entry) {
+        set({ errorMessage: 'Design not found in library or cloud vault.' });
+        return;
+      }
+      const assessment = assessLibraryImport(local ?? entry, cloud);
+      if (!assessment.incomplete) {
+        set({ statusMessage: `"${entry.name}" is already complete.` });
+        return;
+      }
+      if (assessment.action === 'download') {
+        await get().downloadKeysFromCloud([key]);
+        return;
+      }
+      if (assessment.action === 'upload') {
+        await get().syncKeysToCloud([key]);
+        return;
+      }
+      // export / update / retry
+      await get().exportKeys([key], { overwrite: true });
     },
 
     deleteKeysFromCloud: async (keys) => {
@@ -3701,6 +3777,9 @@ export function sortAndFilterLibraryDesigns(
       return false;
     }
     if (opts.filter === 'needs-update' && !d.needsUpdate) return false;
+    if (opts.filter === 'incomplete' && !assessLibraryImport(d, cloudMap[d.key]).incomplete) {
+      return false;
+    }
     if (opts.filter === 'errors' && !d.lastError) return false;
     if (opts.filter === 'open' && !d.isOpen) return false;
     if (opts.filter === 'cloud-synced' && !cloudMap[d.key]) return false;
