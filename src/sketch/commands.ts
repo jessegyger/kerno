@@ -1130,6 +1130,7 @@ const MoveEntitiesSchema = z.object({
         pointId: z.string(),
         x: z.number(),
         y: z.number(),
+        lockAxes: z.enum(['xy', 'x', 'y']).optional(),
       }),
     )
     .min(1),

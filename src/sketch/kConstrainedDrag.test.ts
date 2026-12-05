@@ -200,4 +200,48 @@ describe('Constrained free-floating K sketch drag stability', () => {
       expect(maxPullJump).toBeLessThan(2.5);
     }
   });
+
+  it('commits top-left horizontal line l0 drag without snapping back on mouse-up', () => {
+    const params = constrainedKParams();
+    const baseDoc = createNewDocument('K');
+    const doc = {
+      ...baseDoc,
+      features: [
+        {
+          id: 'sk_k',
+          type: 'sketch' as const,
+          typeVersion: 1,
+          name: 'Sketch1',
+          suppressed: false,
+          refs: {},
+          params: params as unknown as Record<string, unknown>,
+        },
+      ],
+    };
+    const ctx = parameterContext(doc);
+    useDocumentStore.setState({ document: structuredClone(doc) });
+    useSketchStore.setState({ mode: 'sketch', sketchId: 'sk_k', constraintTool: null, dragSession: null });
+
+    const mid: [number, number] = [-47.756, 80.177659];
+    expect(useSketchStore.getState().startDragEntity('sk_k', 'l0', mid)).toBe(true);
+    for (let dy = -2; dy >= -24; dy -= 2) {
+      useSketchStore.getState().updateDragEntity([mid[0], mid[1] + dy]);
+    }
+    const beforeDrop = readSketch(useDocumentStore.getState().document.features[0])!;
+    const l0Before = lineUv(beforeDrop.lines.find((l) => l.id === 'l0')!, ctx);
+    const l3Before = lineUv(beforeDrop.lines.find((l) => l.id === 'l3')!, ctx);
+
+    // Mouse-up commit must stay at the exact dropped coordinates (0.00 mm snap-back!)
+    useSketchStore.getState().commitDragEntity();
+    const afterDrop = readSketch(useDocumentStore.getState().document.features[0])!;
+    const l0After = lineUv(afterDrop.lines.find((l) => l.id === 'l0')!, ctx);
+    const l3After = lineUv(afterDrop.lines.find((l) => l.id === 'l3')!, ctx);
+
+    expect(l0After.start[1]).toBeCloseTo(l0Before.start[1], 2);
+    expect(l0After.end[1]).toBeCloseTo(l0Before.end[1], 2);
+    expect(l3After.start[0]).toBeCloseTo(l3Before.start[0], 2);
+    expect(l3After.start[1]).toBeCloseTo(l3Before.start[1], 2);
+    expect(l3After.end[0]).toBeCloseTo(l3Before.end[0], 2);
+    expect(l3After.end[1]).toBeCloseTo(l3Before.end[1], 2);
+  });
 });
