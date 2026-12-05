@@ -582,15 +582,79 @@ function offsetSplineGeometry(spline: SketchSpline, signedMm: number): OffsetRes
   return out;
 }
 
-/** Computes the anchor origin & outward/positive unit normal for the offset drag arrow. */
+/** Project `near` onto the nearest point of a wire item (for arrow placement). */
+function projectToWireItem(item: WireItem, near: Uv): Uv {
+  if (item.kind === 'line') {
+    const dx = item.b[0] - item.a[0];
+    const dy = item.b[1] - item.a[1];
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq <= 1e-12) return [item.a[0], item.a[1]];
+    const t = Math.max(0, Math.min(1, ((near[0] - item.a[0]) * dx + (near[1] - item.a[1]) * dy) / lenSq));
+    return [item.a[0] + t * dx, item.a[1] + t * dy];
+  }
+  if (item.center && item.radius != null && item.radius > 1e-6) {
+    const rx = near[0] - item.center[0];
+    const ry = near[1] - item.center[1];
+    const rLen = Math.hypot(rx, ry);
+    if (rLen > 1e-6) {
+      const rim: Uv = [
+        item.center[0] + (rx / rLen) * item.radius,
+        item.center[1] + (ry / rLen) * item.radius,
+      ];
+      if (
+        item.startAng != null &&
+        item.endAng != null &&
+        item.ccw != null &&
+        angleInArcSweep(Math.atan2(ry, rx), item.startAng, item.endAng, item.ccw)
+      ) {
+        return rim;
+      }
+    }
+  }
+  return dist2(near, item.a) <= dist2(near, item.b) ? [item.a[0], item.a[1]] : [item.b[0], item.b[1]];
+}
+
+function loopFrameNear(loop: Uv[], near: Uv): OffsetFrame | null {
+  if (loop.length < 3) return null;
+  const ccw = orientLoopCcw(loop);
+  let bestIdx = 0;
+  let bestD = Infinity;
+  for (let i = 0; i < ccw.length; i += 1) {
+    const d = distPointToSegment(near, ccw[i], ccw[(i + 1) % ccw.length]);
+    if (d < bestD) {
+      bestD = d;
+      bestIdx = i;
+    }
+  }
+  const a = ccw[bestIdx];
+  const b = ccw[(bestIdx + 1) % ccw.length];
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const len = Math.hypot(dx, dy) || 1;
+  const lenSq = dx * dx + dy * dy;
+  const t = Math.max(0, Math.min(1, ((near[0] - a[0]) * dx + (near[1] - a[1]) * dy) / lenSq));
+  return {
+    origin: [a[0] + t * dx, a[1] + t * dy],
+    axis: [dy / len, -dx / len],
+  };
+}
+
+/**
+ * Computes the anchor origin & outward/positive unit normal for the offset drag arrow.
+ * When `nearUv` is set (the click that picked the target), the arrow sits on the
+ * nearest point of that geometry so it appears where the user interacted.
+ */
 export function computeOffsetFrame(
   sketch: SketchRecord,
   target: OffsetTarget,
   ctx: EvalContext,
+  nearUv: Uv | null = null,
 ): OffsetFrame | null {
   if (target.kind === 'outline') {
     const loop = sketch.outline[target.index];
-    return loop ? loopFrame(loop) : null;
+    if (!loop) return null;
+    if (nearUv) return loopFrameNear(loop, nearUv);
+    return loopFrame(loop);
   }
   if (target.ids.length === 1) {
     const circle = sketch.circles.find((c) => c.id === target.ids[0]);
@@ -598,6 +662,17 @@ export function computeOffsetFrame(
       try {
         const r = lengthMm(circle.radius, ctx);
         if (r > 1e-5) {
+          if (nearUv) {
+            const rx = nearUv[0] - circle.center[0];
+            const ry = nearUv[1] - circle.center[1];
+            const rLen = Math.hypot(rx, ry);
+            if (rLen > 1e-6) {
+              return {
+                origin: [circle.center[0] + (rx / rLen) * r, circle.center[1] + (ry / rLen) * r],
+                axis: [rx / rLen, ry / rLen],
+              };
+            }
+          }
           return { origin: [circle.center[0] + r, circle.center[1]], axis: [1, 0] };
         }
       } catch {
@@ -605,13 +680,44 @@ export function computeOffsetFrame(
       }
     }
     const spline = sketch.splines.find((s) => s.id === target.ids[0]);
-    if (spline) return splineFrame(spline);
+    if (spline) {
+      const frame = splineFrame(spline);
+      if (!frame || !nearUv) return frame;
+      // Keep the spline normal; slide the origin to the nearest sampled point.
+      const poly = sampleSplinePoints(spline.points, Boolean(spline.closed), 24);
+      if (poly.length < 2) return frame;
+      let best = poly[0];
+      let bestD = Infinity;
+      for (const p of poly) {
+        const d = dist2(nearUv, p);
+        if (d < bestD) {
+          bestD = d;
+          best = p;
+        }
+      }
+      return { origin: [best[0], best[1]], axis: frame.axis };
+    }
   }
   const chain = resolveOrderedChain(sketch, target.ids, ctx);
   if (!chain || chain.items.length === 0) return null;
 
-  // Pick longest line (or longest chord) for arrow placement
   let best = chain.items[0];
+  if (nearUv) {
+    // Prefer the curve the user actually clicked, not the longest chain member.
+    let bestD = Infinity;
+    for (const it of chain.items) {
+      const d = wireItemDistance(it, nearUv);
+      if (d < bestD) {
+        bestD = d;
+        best = it;
+      }
+    }
+    const frame = wireItemFrame(best, chain.closed);
+    if (!frame) return null;
+    return { origin: projectToWireItem(best, nearUv), axis: frame.axis };
+  }
+
+  // Fallback: longest line (or longest chord) when no click anchor is known.
   let bestLen = -1;
   for (const it of chain.items) {
     const d = dist2(it.a, it.b);

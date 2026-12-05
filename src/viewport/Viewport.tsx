@@ -1789,6 +1789,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const mirrorObjectIds = useSketchStore((s) => s.mirrorObjectIds);
   const mirrorAxisLineId = useSketchStore((s) => s.mirrorAxisLineId);
   const offsetTarget = useSketchStore((s) => s.offsetTarget);
+  const offsetAnchorUv = useSketchStore((s) => s.offsetAnchorUv);
   const offsetHovered = useSketchStore((s) => s.offsetHovered);
   const hoveredOffsetId = useSketchStore((s) => s.hoveredOffsetId);
   const offsetMode = useSketchStore((s) => s.offsetMode);
@@ -5676,7 +5677,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               }
             }
           }
-          const frame = computeOffsetFrame(sk, offsetTarget, ctx);
+          const frame = computeOffsetFrame(sk, offsetTarget, ctx, offsetAnchorUv);
           if (frame) {
             const pa = fromPlaneUv(frame.origin, sketchPlane, sketchPlacement);
             if (Math.abs(signedDist) > 1e-4) {
@@ -5908,7 +5909,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         : committedVerticesRef.current;
     nodesRef.current?.sync(displayVertices, hoveredPointWorld, selectedPointWorld);
     markSceneDirtyRef.current?.();
-  }, [inkLines, curveHover, curveSelected, draft, cursor, snapKind, guides, snapTargets, moveActive, moveSnapIndicator, trimExtendPreview, coverSolid, sketchMode, drawTool, lineMode, rectMode, circleMode, polygonMode, polygonSides, sketchPlane, sketchPlacement, activeSketchId, mirrorObjectIds, mirrorAxisLineId, offsetTarget, offsetHovered, offsetMode, offsetDistance, offsetDistance2, sketchMoveIds, sketchMovePivot, sketchMoveTx, sketchMoveTy, sketchMoveAngle, patternActive, patternObjectIds, patternMode, patternAxisSwap, patternEditDirs, patternStepType, patternPick, patternCount1, patternDist1, patternCount2, patternDist2, patternAxis1Start, patternAxis1End, patternAxis2Start, patternAxis2End, patternCircActive, patternCircObjectIds, patternCircCenter, patternCircCount, patternCircType, patternCircAngle, patternCircFlip, patternCircPick, patternCircCenterHover, editingPatternId, cornerToolActive, cornerPreview, cornerHoverPreview, cornerHover, extrudeActive, revolveActive, filletPreviewUp, chamferPreviewUp, hoveredPoint, hoveredSplineHandle, selectedSplinePoint, document, themeMode, themeOverrides, fullyConstrainedSketches]);
+  }, [inkLines, curveHover, curveSelected, draft, cursor, snapKind, guides, snapTargets, moveActive, moveSnapIndicator, trimExtendPreview, coverSolid, sketchMode, drawTool, lineMode, rectMode, circleMode, polygonMode, polygonSides, sketchPlane, sketchPlacement, activeSketchId, mirrorObjectIds, mirrorAxisLineId, offsetTarget, offsetAnchorUv, offsetHovered, offsetMode, offsetDistance, offsetDistance2, sketchMoveIds, sketchMovePivot, sketchMoveTx, sketchMoveTy, sketchMoveAngle, patternActive, patternObjectIds, patternMode, patternAxisSwap, patternEditDirs, patternStepType, patternPick, patternCount1, patternDist1, patternCount2, patternDist2, patternAxis1Start, patternAxis1End, patternAxis2Start, patternAxis2End, patternCircActive, patternCircObjectIds, patternCircCenter, patternCircCount, patternCircType, patternCircAngle, patternCircFlip, patternCircPick, patternCircCenterHover, editingPatternId, cornerToolActive, cornerPreview, cornerHoverPreview, cornerHover, extrudeActive, revolveActive, filletPreviewUp, chamferPreviewUp, hoveredPoint, hoveredSplineHandle, selectedSplinePoint, document, themeMode, themeOverrides, fullyConstrainedSketches]);
 
   useEffect(() => {
     const hideActiveCutMouth =
@@ -7182,7 +7183,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       return;
     }
     const ctx = parameterContext(document);
-    const frame = computeOffsetFrame(sk, offsetTarget, ctx);
+    const frame = computeOffsetFrame(sk, offsetTarget, ctx, offsetAnchorUv);
     if (!frame) {
       clearArrow();
       return;
@@ -7238,7 +7239,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     }
     offsetArrowsRef.current = arrows;
     offsetArrowRef.current = arrows[0] ?? null;
-  }, [sketchMode, drawTool, offsetTarget, offsetMode, offsetDistance, offsetDistance2, sketchPlane, sketchPlacement, activeSketchId, document]);
+  }, [sketchMode, drawTool, offsetTarget, offsetAnchorUv, offsetMode, offsetDistance, offsetDistance2, sketchPlane, sketchPlacement, activeSketchId, document]);
 
   useEffect(() => {
     const group = sketchToolArrowGroupRef.current;

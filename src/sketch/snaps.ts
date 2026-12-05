@@ -517,13 +517,15 @@ export function snapSketchUv(
 
   for (const seg of guidedSegments) addGuideCandidates(seg, seg.host === true);
 
-  // A locked direction cannot point the field away from the ray, so a crossing is
-  // only reachable by its distance along that ray. The x still marks the crossing.
-  if (from && lockedDir) {
+  // A locked direction (typed angle) or an ortho rubber-band cannot leave its ray,
+  // so a crossing is only reachable by its distance along that ray. The x still
+  // marks the crossing — including when a horizontal stroke crosses an angled line.
+  const guideDir = lockedDir ?? orthoDir;
+  if (from && guideDir) {
     const reach = dist(from, raw);
     const lockedTol = px(worldPerPixel, CORNER_PX);
     const addCrossing = (uv: Uv, target: SnapTargetUv) => {
-      const t = (uv[0] - from[0]) * lockedDir[0] + (uv[1] - from[1]) * lockedDir[1];
+      const t = (uv[0] - from[0]) * guideDir[0] + (uv[1] - from[1]) * guideDir[1];
       if (t <= 1e-3) return;
       const d = Math.abs(t - reach);
       if (d <= lockedTol) {
@@ -531,7 +533,8 @@ export function snapSketchUv(
       }
     };
     for (const seg of segments) {
-      const hit = raySegmentIntersect(from, lockedDir, seg.a, seg.b);
+      if (seg.collinearOnly) continue;
+      const hit = raySegmentIntersect(from, guideDir, seg.a, seg.b);
       if (hit) addCrossing(hit, targetOfSeg(seg));
     }
     for (const arc of arcs) {
@@ -539,13 +542,13 @@ export function snapSketchUv(
       const arcTarget = targetOfArc(arc);
       const ox = arc.center[0] - from[0];
       const oy = arc.center[1] - from[1];
-      const along = ox * lockedDir[0] + oy * lockedDir[1];
+      const along = ox * guideDir[0] + oy * guideDir[1];
       const disc = along * along - (ox * ox + oy * oy - arc.radius * arc.radius);
       if (disc < 0) continue;
       const root = Math.sqrt(disc);
       for (const t of [along - root, along + root]) {
         if (t <= 1e-3) continue;
-        const hit: Uv = [from[0] + lockedDir[0] * t, from[1] + lockedDir[1] * t];
+        const hit: Uv = [from[0] + guideDir[0] * t, from[1] + guideDir[1] * t];
         if (projectToArc(arc, hit).on) addCrossing(hit, arcTarget);
       }
     }
