@@ -518,7 +518,19 @@ class PlaneGcsSolver implements SketchSolver {
       if (d > maxDist) maxDist = d;
     }
 
-    const steps = maxDist > 15 ? Math.min(5, Math.ceil(maxDist / 12)) : 1;
+    // Fixed-grid continuation (10 mm increments, e.g. 10 -> 20 -> 30 -> maxDist) guarantees that
+    // nearby drag frames (like d=14 vs d=16 or d=36 vs d=38) follow the EXACT same intermediate
+    // checkpoints instead of switching sub-step counts and jumping between solver branches.
+    const STEP_MM = 10;
+    const alphas: number[] = [];
+    if (maxDist > STEP_MM) {
+      const maxSteps = 8;
+      const stride = Math.max(STEP_MM, maxDist / maxSteps);
+      for (let dist = stride; dist < maxDist - 1e-4; dist += stride) {
+        alphas.push(dist / maxDist);
+      }
+    }
+    alphas.push(1);
     let currentWarm = solveWarm;
     let lastGoodResult: SolveResult = {
       status: 'ok',
@@ -528,8 +540,7 @@ class PlaneGcsSolver implements SketchSolver {
       redundant: [],
     };
 
-    for (let step = 1; step <= steps; step++) {
-      const alpha = step / steps;
+    for (const alpha of alphas) {
       const stepTargets: DragTarget[] = dragTargets.map((t) => {
         const isPt = solveInput.entities[t.pointId]?.kind === 'point';
         const start = isPt && solveWarm[t.pointId] ? solveWarm[t.pointId] : [t.x, t.y];
@@ -1016,6 +1027,23 @@ class PlaneGcsSolver implements SketchSolver {
     return err;
   }
 
+  private maxPointDisplacement(
+    input: SolverInput,
+    before: Record<string, number[]>,
+    after: Record<string, number[]>,
+  ): number {
+    let maxD = 0;
+    for (const ent of Object.values(input.entities)) {
+      if (ent.kind !== 'point') continue;
+      const a = before[ent.id];
+      const b = after[ent.id];
+      if (!a || !b || a.length < 2 || b.length < 2) continue;
+      const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (d > maxD) maxD = d;
+    }
+    return maxD;
+  }
+
   private solveSingleDragStep(
     input: SolverInput,
     warm: Record<string, number[]>,
@@ -1023,8 +1051,17 @@ class PlaneGcsSolver implements SketchSolver {
     tiers: Array<{ pinnedPoints: Set<string>; pinnedCircleRadii: Set<string> }>,
   ): SolveResult {
     const errWarm = this.computeTargetError(input, warm, targets);
+    let stepTravel = 0;
+    for (const t of targets) {
+      const cur = warm[t.pointId];
+      if (!cur || cur.length < 2) continue;
+      stepTravel = Math.max(stepTravel, Math.hypot(t.x - cur[0], t.y - cur[1]));
+    }
+    const maxSaneMove = Math.max(60, stepTravel * 8);
     const acceptPinned = (res: SolveResult, isPinned: boolean): boolean => {
       if (res.status !== 'ok' && res.status !== 'redundant') return false;
+      // Reject wild QR/null-space explosions (e.g. a vertex teleporting thousands of mm on a small drag).
+      if (this.maxPointDisplacement(input, warm, res.solved) > maxSaneMove) return false;
       if (!isPinned) return true;
       if (errWarm <= 1e-3) return true;
       const errSolved = this.computeTargetError(input, res.solved, targets);
@@ -1724,14 +1761,19 @@ class PlaneGcsSolver implements SketchSolver {
       }
     }
 
-    // 7. Solve with DogLeg, falling back to LevenbergMarquardt if needed.
+    // 7. Solve with LevenbergMarquardt first during interactive drags (Tikhonov damping keeps
+    // free DOFs rock-solid with minimum motion from warm start instead of DogLeg QR null-space jumps),
+    // falling back to DogLeg if needed. For non-drag solves, keep DogLeg first with LM fallback.
+    const preferLm = dragMode !== 'none' || pinnedPoints !== undefined;
+    const primaryAlgo = preferLm ? mod.Algorithm.LevenbergMarquardt : mod.Algorithm.DogLeg;
+    const fallbackAlgo = preferLm ? mod.Algorithm.DogLeg : mod.Algorithm.LevenbergMarquardt;
     let rawStatus: ReturnType<typeof w.solve>;
     try {
-      rawStatus = w.solve(mod.Algorithm.DogLeg);
+      rawStatus = w.solve(primaryAlgo);
       if (rawStatus !== mod.SolveStatus.Success && rawStatus !== mod.SolveStatus.Converged) {
-        const lmStatus = w.solve(mod.Algorithm.LevenbergMarquardt);
-        if (lmStatus === mod.SolveStatus.Success || lmStatus === mod.SolveStatus.Converged) {
-          rawStatus = lmStatus;
+        const fbStatus = w.solve(fallbackAlgo);
+        if (fbStatus === mod.SolveStatus.Success || fbStatus === mod.SolveStatus.Converged) {
+          rawStatus = fbStatus;
         }
       }
     } catch {
