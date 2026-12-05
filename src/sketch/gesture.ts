@@ -7,6 +7,7 @@ import type { PlaneId, SketchPlacement } from './placement';
 import type { Seg, SnapKind } from './snaps';
 import type { AngleGizmoHandle } from '../construction/angleGizmo';
 import type { MoveGizmoHandle } from '../solid/moveGizmo';
+import type { VertexTargetRef } from '../solid/fillet';
 import { sketchTools } from './registry';
 
 /** What the viewport knows about a pointer. Tools do not read the React event. */
@@ -108,6 +109,19 @@ export interface ToolGestureHost {
   edgeAt?: (
     event: ToolPointer,
   ) => { bodyId: string; edgeName: string; point?: [number, number, number] } | null;
+  /** A 3D solid corner vertex (3+ meeting sharp edges) under the pointer, in screen space. */
+  vertexAt?: (event: ToolPointer) => VertexTargetRef | null;
+  /** An already-selected corner vertex's steering ball under the pointer, in screen space. */
+  vertexBallAt?: (event: ToolPointer) => { index: number; vertex: VertexTargetRef } | null;
+  /** One of the 3 colored edge-setback dots on a selected 3-edge corner vertex under the pointer. */
+  vertexEdgeDotAt?: (
+    event: ToolPointer,
+  ) => {
+    vertexIndex: number;
+    edgeIndex: number;
+    vertex: VertexTargetRef;
+    distances: [number, number, number];
+  } | null;
   /** A sketch curve under the pointer, in screen space. The viewport owns that projection. */
   sketchCurveAt?: (event: ToolPointer) => { sketchId: string; lineId: string } | null;
   /** A sketch endpoint node under the pointer, in screen space. */

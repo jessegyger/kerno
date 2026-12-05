@@ -3,6 +3,7 @@
  */
 import { DocumentModel, FeatureNode } from '../core/document/types';
 import type { ChamferEdgeRef, ChamferMode } from './chamfer';
+import type { VertexTargetRef } from './fillet';
 
 export const CHAMFER_PREVIEW_ID = 'preview_chamfer';
 
@@ -21,6 +22,7 @@ export function chamferPreviewDocument(
   distance2Mm: number,
   edges: ChamferEdgeRef[],
   swapped: boolean[] = [],
+  vertices: VertexTargetRef[] = [],
 ): DocumentModel {
   const baseFeatures = doc.rollbackIndex !== null ? doc.features.slice(0, doc.rollbackIndex) : doc.features;
   return {
@@ -39,6 +41,7 @@ export function chamferPreviewDocument(
           distance1: `${distance1Mm}mm`,
           ...(mode === 'twoDistance' ? { distance2: `${distance2Mm}mm` } : {}),
           ...(mode === 'twoDistance' && swapped.some(Boolean) ? { swapped } : {}),
+          ...(vertices.length > 0 ? { vertices } : {}),
         },
         refs: { edges },
       },

@@ -390,6 +390,8 @@ globalCommandRegistry.register({
 
 const UpdateFeatureSchema = z.object({
   id: z.string(),
+  type: z.string().optional(),
+  name: z.string().optional(),
   params: z.record(z.unknown()).optional(),
   refs: z.record(z.any()).optional(),
   outputs: z
@@ -407,7 +409,7 @@ globalCommandRegistry.register({
   execute: (doc, p) => {
     const index = doc.features.findIndex((feature) => feature.id === p.id);
     if (index < 0) throw new Error(`No feature '${p.id}'.`);
-    if (!p.params && !p.refs && !p.outputs) throw new Error(`Nothing to update on '${p.id}'.`);
+    if (!p.type && !p.name && !p.params && !p.refs && !p.outputs) throw new Error(`Nothing to update on '${p.id}'.`);
     const current = doc.features[index];
     let mergedParams = current.params;
     if (p.params) {
@@ -419,6 +421,8 @@ globalCommandRegistry.register({
     }
     const next: FeatureNode = {
       ...current,
+      ...(p.type ? { type: p.type } : {}),
+      ...(p.name ? { name: p.name } : {}),
       ...(p.params ? { params: mergedParams } : {}),
       ...(p.refs ? { refs: { ...current.refs, ...p.refs } } : {}),
       ...(p.outputs ? { outputs: p.outputs } : {}),

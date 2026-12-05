@@ -28,15 +28,31 @@ const TopoEdgeSchema = z.object({
 
 export type ChamferMode = 'equal' | 'twoDistance';
 
-const ChamferSchema = z.object({
-  id: z.string().optional(),
-  name: z.string().optional(),
-  mode: z.enum(['equal', 'twoDistance']).default('equal'),
-  distance1: ExprInputSchema,
-  distance2: ExprInputSchema.optional(),
-  edges: z.array(TopoEdgeSchema).min(1, 'Chamfer needs at least one edge.'),
-  swapped: z.array(z.boolean()).optional(),
+const VertexTargetSchema = z.object({
+  body: z.string(),
+  point: z.tuple([z.number(), z.number(), z.number()]),
+  tipAxis: z.tuple([z.number(), z.number(), z.number()]),
+  cutAxis: z.tuple([z.number(), z.number(), z.number()]).optional(),
+  concave: z.boolean().optional(),
+  edgeDirs: z.array(z.tuple([z.number(), z.number(), z.number()])).optional(),
+  edgeLengths: z.array(z.number()).optional(),
+  edgeDistances: z.array(z.number()).optional(),
 });
+
+const ChamferSchema = z
+  .object({
+    id: z.string().optional(),
+    name: z.string().optional(),
+    mode: z.enum(['equal', 'twoDistance']).default('equal'),
+    distance1: ExprInputSchema,
+    distance2: ExprInputSchema.optional(),
+    edges: z.array(TopoEdgeSchema).default([]),
+    vertices: z.array(VertexTargetSchema).optional(),
+    swapped: z.array(z.boolean()).optional(),
+  })
+  .refine((data) => data.edges.length > 0 || (data.vertices?.length ?? 0) > 0, {
+    message: 'Chamfer needs at least one edge or vertex.',
+  });
 
 export type ChamferEdgeRef = Extract<Ref, { kind: 'topo' }>;
 
@@ -68,7 +84,7 @@ globalCommandRegistry.register({
   schema: ChamferSchema,
   execute: (doc, params) => {
     const mode: ChamferMode = params.mode ?? 'equal';
-    const edges = params.edges.map((edge) => ({
+    const edges = (params.edges ?? []).map((edge) => ({
       ...edge,
       kind: 'topo' as const,
       signature: edge.signature as GeomSignature,
@@ -82,6 +98,9 @@ globalCommandRegistry.register({
     }
     if (mode === 'twoDistance' && params.swapped && params.swapped.some(Boolean)) {
       featParams.swapped = edges.map((_, i) => Boolean(params.swapped?.[i]));
+    }
+    if (params.vertices && params.vertices.length > 0) {
+      featParams.vertices = params.vertices;
     }
     const feat: FeatureNode = {
       id: params.id || mintId('feat_'),

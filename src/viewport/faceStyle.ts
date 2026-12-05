@@ -49,7 +49,7 @@ export function solidFaceDepthBias(input: {
  * where it runs away from the viewer into a body, and pulling it forward by that
  * slope made hidden edges poke out a few pixels at every vertex.
  */
-export const MODEL_EDGE_DEPTH_BIAS = { polygonOffsetFactor: 0, polygonOffsetUnits: -8 } as const;
+export const MODEL_EDGE_DEPTH_BIAS = { polygonOffsetFactor: 0, polygonOffsetUnits: -20 } as const;
 
 /**
  * Edge rendering style for solid edges. During through-pick tools (fillet / chamfer),

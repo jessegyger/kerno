@@ -1,5 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useChamferStore } from '../solid/chamferSession';
+import type { VertexTargetRef } from '../solid/fillet';
+import { switchChamferToFillet } from '../solid/filletChamferSwitch';
+import { VertexSetbacksHud } from './VertexSetbacksHud';
 import { autoFocusSelect, bindDraggedInput } from './dragInput';
 import {
   HudActions,
@@ -25,14 +28,20 @@ export function ChamferHud() {
   const distance2 = useChamferStore((s) => s.distance2);
   const d1Typed = useChamferStore((s) => s.d1Typed);
   const edges = useChamferStore((s) => s.edges);
+  const vertices = useChamferStore((s) => s.vertices);
   const error = useChamferStore((s) => s.error);
   const setMode = useChamferStore((s) => s.setMode);
   const setDistance1 = useChamferStore((s) => s.setDistance1);
   const setDistance2 = useChamferStore((s) => s.setDistance2);
   const swapDistances = useChamferStore((s) => s.swapDistances);
   const clearEdges = useChamferStore((s) => s.clearEdges);
+  const clearVertices = useChamferStore((s) => s.clearVertices);
+  const setVertexEdgeDistances = useChamferStore((s) => s.setVertexEdgeDistances);
+  const vertexSnapEnabled = useChamferStore((s) => s.vertexSnapEnabled);
+  const toggleVertexSnap = useChamferStore((s) => s.toggleVertexSnap);
   const commit = useChamferStore((s) => s.commit);
   const close = useChamferStore((s) => s.close);
+  const isVertexMode = vertices.length > 0 && edges.length === 0;
 
   const d1Ref = useRef<HTMLInputElement>(null);
   const d2Ref = useRef<HTMLInputElement>(null);
@@ -59,7 +68,8 @@ export function ChamferHud() {
     <ToolHudShell
       category="solid"
       toolId="chamfer3d"
-      title="Chamfer"
+      title={isVertexMode ? 'Chamfer Vertex' : 'Chamfer'}
+      verticalWidth={isVertexMode ? 248 : undefined}
       onSubmit={commit}
       onClose={close}
       closeLabel="Cancel chamfer"
@@ -70,15 +80,22 @@ export function ChamferHud() {
         distance1={distance1}
         distance2={distance2}
         edgesCount={edges.length}
+        vertices={vertices}
         hot={hot}
         d1Ref={d1Ref}
         d2Ref={d2Ref}
+        snapEnabled={vertexSnapEnabled}
         setHot={setHot}
         setMode={setMode}
         setDistance1={setDistance1}
         setDistance2={setDistance2}
         swapDistances={swapDistances}
-        clearEdges={clearEdges}
+        setVertexEdgeDistances={setVertexEdgeDistances}
+        toggleVertexSnap={toggleVertexSnap}
+        clearSelection={() => {
+          clearEdges();
+          clearVertices();
+        }}
       />
     </ToolHudShell>
   );
@@ -89,31 +106,53 @@ function ChamferHudBody({
   distance1,
   distance2,
   edgesCount,
+  vertices,
   hot,
   d1Ref,
   d2Ref,
+  snapEnabled,
   setHot,
   setMode,
   setDistance1,
   setDistance2,
   swapDistances,
-  clearEdges,
+  setVertexEdgeDistances,
+  toggleVertexSnap,
+  clearSelection,
 }: {
   mode: 'equal' | 'twoDistance';
   distance1: string;
   distance2: string;
   edgesCount: number;
+  vertices: VertexTargetRef[];
   hot: 'd1' | 'd2' | null;
   d1Ref: React.RefObject<HTMLInputElement | null>;
   d2Ref: React.RefObject<HTMLInputElement | null>;
+  snapEnabled: boolean;
   setHot: (hot: 'd1' | 'd2' | null) => void;
   setMode: (mode: 'equal' | 'twoDistance') => void;
   setDistance1: (v: string, source: 'type' | 'drag') => void;
   setDistance2: (v: string, source: 'type' | 'drag') => void;
   swapDistances: () => void;
-  clearEdges: () => void;
+  setVertexEdgeDistances: (index: number, distances: number[] | undefined) => void;
+  toggleVertexSnap: () => void;
+  clearSelection: () => void;
 }) {
   const layout = useHudLayout();
+  const verticesCount = vertices.length;
+  const parsedD1 = Number.parseFloat(distance1.replace(/mm$/i, '').trim());
+  const baseD1Mm = Number.isFinite(parsedD1) && parsedD1 > 0 ? parsedD1 : 0;
+  const totalSelected = edgesCount + verticesCount;
+  const vertexOnly = verticesCount > 0 && edgesCount === 0;
+  const effectiveMode = vertexOnly ? 'equal' : mode;
+  const selectionLabel =
+    totalSelected === 0
+      ? 'Click edges or corners to select'
+      : edgesCount > 0 && verticesCount > 0
+        ? `${edgesCount} edge${edgesCount === 1 ? '' : 's'}, ${verticesCount} corner${verticesCount === 1 ? '' : 's'}`
+        : verticesCount > 0
+          ? `${verticesCount} corner${verticesCount === 1 ? '' : 's'} selected`
+          : `${edgesCount} edge${edgesCount === 1 ? '' : 's'} selected`;
 
   const swapButton = (
     <button
@@ -143,27 +182,45 @@ function ChamferHudBody({
 
   return (
     <>
-      <HudStatusPill filled={edgesCount > 0}>
+      <HudSegmented ariaLabel="Edge operation">
+        <button
+          type="button"
+          aria-pressed={false}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => switchChamferToFillet()}
+          style={adaptiveModeBtnStyle('solid', false, layout)}
+        >
+          Fillet
+        </button>
+        <button
+          type="button"
+          aria-pressed={true}
+          onMouseDown={(event) => event.preventDefault()}
+          style={adaptiveModeBtnStyle('solid', true, layout)}
+        >
+          Chamfer
+        </button>
+      </HudSegmented>
+
+      <HudStatusPill filled={totalSelected > 0}>
         <span
           style={{
             padding: layout === 'vertical' ? 0 : '0 6px',
             fontSize: 12,
-            color: edgesCount > 0 ? cssVar('text') : cssVar('text-muted'),
+            color: totalSelected > 0 ? cssVar('text') : cssVar('text-muted'),
           }}
         >
-          {edgesCount === 0
-            ? 'Click edges to select'
-            : `${edgesCount} edge${edgesCount === 1 ? '' : 's'} selected`}
+          {selectionLabel}
         </span>
-        {edgesCount > 0 ? (
+        {totalSelected > 0 ? (
           <button
             type="button"
-            aria-label="Clear selected edges"
-            title="Clear selected edges"
+            aria-label="Clear selection"
+            title="Clear selection"
             onClick={(event) => {
               event.preventDefault();
               event.stopPropagation();
-              clearEdges();
+              clearSelection();
             }}
             style={clearBtn}
           >
@@ -172,35 +229,37 @@ function ChamferHudBody({
         ) : null}
       </HudStatusPill>
 
-      <HudSegmented ariaLabel="Chamfer mode">
-        <button
-          type="button"
-          aria-pressed={mode === 'equal'}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => setMode('equal')}
-          style={adaptiveModeBtnStyle('solid', mode === 'equal', layout)}
-        >
-          Equal
-        </button>
-        <button
-          type="button"
-          aria-pressed={mode === 'twoDistance'}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => setMode('twoDistance')}
-          style={adaptiveModeBtnStyle('solid', mode === 'twoDistance', layout)}
-        >
-          Two Distances
-        </button>
-      </HudSegmented>
+      {!vertexOnly && (
+        <HudSegmented ariaLabel="Chamfer mode">
+          <button
+            type="button"
+            aria-pressed={mode === 'equal'}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => setMode('equal')}
+            style={adaptiveModeBtnStyle('solid', mode === 'equal', layout)}
+          >
+            Equal
+          </button>
+          <button
+            type="button"
+            aria-pressed={mode === 'twoDistance'}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => setMode('twoDistance')}
+            style={adaptiveModeBtnStyle('solid', mode === 'twoDistance', layout)}
+          >
+            Two Distances
+          </button>
+        </HudSegmented>
+      )}
 
-      <HudField label={mode === 'equal' ? 'Distance' : 'Dist 1'} hideLabelInHorizontal>
+      <HudField label={effectiveMode === 'equal' ? 'Distance' : 'Dist 1'} hideLabelInHorizontal>
         <HudPair>
           <label style={adaptiveFieldBoxStyle('solid', hot === 'd1', layout)}>
             <VariableOfferInput
               ref={d1Ref}
               value={distance1.replace(/mm$/i, '')}
               placeholder="0"
-              aria-label={mode === 'equal' ? 'Chamfer distance in millimeters' : 'Chamfer distance 1 in millimeters'}
+              aria-label={effectiveMode === 'equal' ? 'Chamfer distance in millimeters' : 'Chamfer distance 1 in millimeters'}
               inputMode="decimal"
               autoComplete="off"
               spellCheck={false}
@@ -211,11 +270,11 @@ function ChamferHudBody({
             />
             <LengthUnitLabel style={unitStyle} />
           </label>
-          {mode === 'twoDistance' ? swapButton : null}
+          {effectiveMode === 'twoDistance' ? swapButton : null}
         </HudPair>
       </HudField>
 
-      {mode === 'twoDistance' ? (
+      {effectiveMode === 'twoDistance' ? (
         <HudField label="Dist 2" hideLabelInHorizontal>
           <label style={adaptiveFieldBoxStyle('solid', hot === 'd2', layout)}>
             <VariableOfferInput
@@ -235,6 +294,16 @@ function ChamferHudBody({
           </label>
         </HudField>
       ) : null}
+
+      {edgesCount === 0 && vertices.length === 1 && (
+        <VertexSetbacksHud
+          vertex={vertices[0]!}
+          baseValueMm={baseD1Mm}
+          snapEnabled={snapEnabled}
+          onToggleSnap={toggleVertexSnap}
+          onChangeDistances={(dists) => setVertexEdgeDistances(0, dists)}
+        />
+      )}
 
       <HudActions>
         <button type="submit" style={commitBtn} title="Apply chamfer (Enter)">

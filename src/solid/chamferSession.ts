@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import '../core/commands/coreCommands';
 import { useDocumentStore } from '../core/commands/store';
 import { type ExpressionInput, asExprString, parameterContext, toLengthExpression, userLengthMm } from '../core/expressions/parameters';
-import { curvesOf, edgePickOf, useSelectionStore } from '../session/selection';
+import { curvesOf, edgePickOf, pickedFacesOf, useSelectionStore } from '../session/selection';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
 import { useKernelStore } from '../kernel/client';
 import { runAcceptedCommand } from '../kernel/commitGate';
@@ -11,6 +11,10 @@ import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdi
 import { chamferMeshSafeDistance } from '../viewport/filletMesh';
 import './chamfer';
 import { type ChamferEdgeRef, type ChamferMode } from './chamfer';
+import { type VertexTargetRef } from './fillet';
+import { findOwningFilletFeature, useFilletStore } from './filletSession';
+import { cutAxisFromEdgeDistances, edgeDistancesFromAxis, sameVertexTarget } from './vertexPick';
+import { formatSketchMm } from '../sketch/snaps';
 import { chamferChainRefs, edgeWireMidpoint, projectPointToEdgeWire } from './chamferGizmo';
 import { chamferPreviewDocument } from './chamferPreview';
 import * as THREE from 'three';
@@ -31,9 +35,22 @@ function parseDistanceMm(raw: string): number {
   }
 }
 
-function chamferPreviewKey(mode: ChamferMode, d1Mm: number, d2Mm: number, swapped: boolean[]): string {
+function chamferPreviewKey(
+  mode: ChamferMode,
+  d1Mm: number,
+  d2Mm: number,
+  swapped: boolean[],
+  vertices: readonly VertexTargetRef[] = [],
+): string {
   const sw = mode === 'twoDistance' ? swapped.map((s) => (s ? '1' : '0')).join('') : '';
-  return `${mode}:${d1Mm.toFixed(4)}:${d2Mm.toFixed(4)}:${sw}`;
+  const vx = vertices
+    .map((v) => {
+      const ax = v.cutAxis ? `${v.cutAxis[0].toFixed(3)},${v.cutAxis[1].toFixed(3)},${v.cutAxis[2].toFixed(3)}` : 'd';
+      const ed = v.edgeDistances ? v.edgeDistances.map((d) => d.toFixed(3)).join(',') : '';
+      return `${ax}:${ed}`;
+    })
+    .join('|');
+  return `${mode}:${d1Mm.toFixed(4)}:${d2Mm.toFixed(4)}:${sw}:${vx}`;
 }
 
 function clearSettleTimer(): void {
@@ -60,11 +77,11 @@ function scheduleChamferPreview(delayMs: number): void {
     settlePreviewTimer = null;
     if (ver !== selectionVersion) return;
     const latest = useChamferStore.getState();
-    if (!latest.active || latest.edges.length === 0) return;
+    if (!latest.active || (latest.edges.length === 0 && latest.vertices.length === 0)) return;
     const d1Mm = parseDistanceMm(latest.distance1);
     const d2Mm = latest.mode === 'twoDistance' ? parseDistanceMm(latest.distance2) : d1Mm;
     if (!(d1Mm > 0 && d2Mm > 0)) return;
-    const key = chamferPreviewKey(latest.mode, d1Mm, d2Mm, latest.swapped);
+    const key = chamferPreviewKey(latest.mode, d1Mm, d2Mm, latest.swapped, latest.vertices);
     if (latest.settledKey === key) return;
 
     requestedChamferPreview = { ver, key };
@@ -78,6 +95,7 @@ function scheduleChamferPreview(delayMs: number): void {
           d2Mm,
           latest.edges,
           latest.swapped,
+          latest.vertices.length > 0 ? latest.vertices : undefined,
         ),
       );
   };
@@ -91,7 +109,7 @@ function scheduleChamferPreview(delayMs: number): void {
 
 function refreshChamferPreview(source: 'drag' | 'type' | 'snap'): void {
   const state = useChamferStore.getState();
-  if (!state.active || state.edges.length === 0) {
+  if (!state.active || (state.edges.length === 0 && state.vertices.length === 0)) {
     clearSettleTimer();
     return;
   }
@@ -109,7 +127,10 @@ function refreshChamferPreview(source: 'drag' | 'type' | 'snap'): void {
     return;
   }
 
-  const safeMeshD = chamferMeshSafeDistance(state.edges, useKernelStore.getState().solids);
+  const safeMeshD =
+    state.vertices.length > 0
+      ? 0
+      : chamferMeshSafeDistance(state.edges, useKernelStore.getState().solids);
   const needsBrepPreview = Math.max(d1Mm, d2Mm) > safeMeshD + 1e-4;
   const kernel = useKernelStore.getState();
   if (!needsBrepPreview) {
@@ -171,6 +192,21 @@ function edgesOf(feature: FeatureNode): ChamferEdgeRef[] {
   return raw.filter((edge): edge is ChamferEdgeRef => !!edge && edge.kind === 'topo' && typeof edge.name === 'string' && typeof edge.body === 'string');
 }
 
+function verticesOf(feature: FeatureNode): VertexTargetRef[] {
+  const raw = feature.params.vertices;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (v): v is VertexTargetRef =>
+      !!v &&
+      typeof v === 'object' &&
+      typeof (v as VertexTargetRef).body === 'string' &&
+      Array.isArray((v as VertexTargetRef).point) &&
+      (v as VertexTargetRef).point.length === 3 &&
+      Array.isArray((v as VertexTargetRef).tipAxis) &&
+      (v as VertexTargetRef).tipAxis.length === 3,
+  );
+}
+
 /** Find the non-suppressed `solid.chamfer` feature that owns `faceName`, if any. */
 export function findOwningChamferFeature(faceName: string | undefined, doc: DocumentModel): FeatureNode | null {
   if (!faceName) return null;
@@ -190,6 +226,10 @@ interface ChamferSession {
   d1Typed: boolean;
   d2Typed: boolean;
   edges: ChamferEdgeRef[];
+  vertices: VertexTargetRef[];
+  hoveredVertex: VertexTargetRef | null;
+  vertexSnapEnabled: boolean;
+  snappedVertexDot: [number, number, number] | null;
   swapped: boolean[];
   anchor: [number, number, number] | null;
   anchorEdge: ChamferEdgeRef | null;
@@ -198,8 +238,16 @@ interface ChamferSession {
   settledKey: string | null;
 
   open: () => void;
+  openWithHandoff: (handoff: {
+    edges: ChamferEdgeRef[];
+    vertices?: VertexTargetRef[];
+    anchor: [number, number, number] | null;
+    anchorEdge: ChamferEdgeRef | null;
+    distance: string;
+    editingId?: string | null;
+  }) => void;
   edit: (feature: FeatureNode) => void;
-  close: () => void;
+  close: (options?: { keepRollback?: boolean }) => void;
   beginDrag: () => void;
   endDrag: () => void;
   setMode: (mode: ChamferMode) => void;
@@ -212,6 +260,13 @@ interface ChamferSession {
   toggleEdge: (edge: ChamferEdgeRef, anchor?: [number, number, number]) => void;
   toggleEdgeChain: (chain: ChamferEdgeRef[], anchor?: [number, number, number]) => void;
   setEdges: (edges: ChamferEdgeRef[]) => void;
+  toggleVertex: (vertex: VertexTargetRef) => void;
+  setVertexCutAxis: (index: number, cutAxis: [number, number, number] | undefined) => void;
+  setVertexEdgeDistances: (index: number, distances: number[] | undefined) => void;
+  setHoveredVertex: (vertex: VertexTargetRef | null) => void;
+  toggleVertexSnap: () => void;
+  setSnappedVertexDot: (pt: [number, number, number] | null) => void;
+  clearVertices: () => void;
   commit: () => void;
 }
 
@@ -224,6 +279,10 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
   d1Typed: false,
   d2Typed: false,
   edges: [],
+  vertices: [],
+  hoveredVertex: null,
+  vertexSnapEnabled: true,
+  snappedVertexDot: null,
   swapped: [],
   anchor: null,
   anchorEdge: null,
@@ -235,10 +294,27 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     if (get().editingId) {
       get().close();
     } else if (get().active) return;
-    activateTool('chamfer3d', 'Solid');
-    resetPreviewTracking(true);
 
     const initial = refsFromSelection();
+    if (initial.edges.length === 0) {
+      const pickedFaces = pickedFacesOf(useSelectionStore.getState().items);
+      if (pickedFaces.length > 0) {
+        const doc = useDocumentStore.getState().document;
+        const owningChamfer = findOwningChamferFeature(pickedFaces[0].faceName, doc);
+        if (owningChamfer && pickedFaces.every((pf) => pf.faceName.startsWith(`${owningChamfer.id}/`))) {
+          get().edit(owningChamfer);
+          return;
+        }
+        const owningFillet = findOwningFilletFeature(pickedFaces[0].faceName, doc);
+        if (owningFillet && pickedFaces.every((pf) => pf.faceName.startsWith(`${owningFillet.id}/`))) {
+          useFilletStore.getState().edit(owningFillet);
+          return;
+        }
+      }
+    }
+
+    activateTool('chamfer3d', 'Solid');
+    resetPreviewTracking(true);
     set({
       active: true,
       editingId: null,
@@ -248,6 +324,8 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       d1Typed: false,
       d2Typed: false,
       edges: initial.edges,
+      vertices: [],
+      hoveredVertex: null,
       swapped: initial.edges.map(() => false),
       anchor: initial.anchor,
       anchorEdge: initial.anchorEdge,
@@ -259,11 +337,46 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
   },
 
-  edit: (feature) => {
-    const edges = edgesOf(feature);
-    if (edges.length === 0) return;
+  openWithHandoff: ({ edges, vertices = [], anchor, anchorEdge, distance, editingId = null }) => {
+    if (get().editingId) {
+      get().close();
+    } else if (get().active) return;
     activateTool('chamfer3d', 'Solid');
     resetPreviewTracking(true);
+    const distStr = distance && distance.trim() ? distance : '0';
+    set({
+      active: true,
+      editingId,
+      mode: 'equal',
+      distance1: distStr,
+      distance2: distStr,
+      d1Typed: false,
+      d2Typed: false,
+      edges,
+      vertices,
+      hoveredVertex: null,
+      swapped: edges.map(() => false),
+      anchor,
+      anchorEdge,
+      error: null,
+      dragging: false,
+      settledKey: null,
+    });
+    if (edges.length > 0) showEdges(edges);
+    if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
+    if ((edges.length > 0 || vertices.length > 0) && parseDistanceMm(distStr) > 0) {
+      refreshChamferPreview('type');
+    }
+  },
+
+  edit: (feature) => {
+    const edges = edgesOf(feature);
+    const vertices = verticesOf(feature);
+    if (edges.length === 0 && vertices.length === 0) return;
+    // Keep the currently rendered solid on screen while rolling back so editing never flashes back to the un-chamfered corner.
+    const existingSolids = useKernelStore.getState().solids;
+    activateTool('chamfer3d', 'Solid');
+    resetPreviewTracking(false);
     const mode: ChamferMode = feature.params.mode === 'twoDistance' ? 'twoDistance' : 'equal';
     const distance1 = asExprString((feature.params.distance1 as ExpressionInput | undefined) ?? '0');
     const distance2 = mode === 'twoDistance'
@@ -272,9 +385,12 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     const rawSwapped = Array.isArray(feature.params.swapped) ? feature.params.swapped : [];
     const swapped = edges.map((_, i) => Boolean(rawSwapped[i]));
     set({ active: false, editingId: feature.id });
+    if (vertices.length > 0 && existingSolids.length > 0) {
+      useKernelStore.setState({ previewSolids: existingSolids, previewError: null });
+    }
     if (!rollBeforeFeature(feature.id)) {
       deactivateTool('chamfer3d');
-      set({ active: false, editingId: null, edges: [], swapped: [], anchor: null, anchorEdge: null, error: null, dragging: false, settledKey: null });
+      set({ active: false, editingId: null, edges: [], vertices: [], hoveredVertex: null, swapped: [], anchor: null, anchorEdge: null, error: null, dragging: false, settledKey: null });
       resumeFeatureTip();
       return;
     }
@@ -287,18 +403,20 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       d1Typed: false,
       d2Typed: false,
       edges,
+      vertices,
+      hoveredVertex: null,
       swapped,
-      anchor: null,
+      anchor: vertices.length > 0 ? vertices[vertices.length - 1].point : null,
       anchorEdge: edges[0] ?? null,
       error: null,
       dragging: false,
       settledKey: null,
     });
-    showEdges(edges);
+    if (edges.length > 0) showEdges(edges);
     refreshChamferPreview('type');
   },
 
-  close: () => {
+  close: (options) => {
     const editing = get().editingId;
     deactivateTool('chamfer3d');
     resetPreviewTracking(true);
@@ -307,6 +425,9 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       active: false,
       editingId: null,
       edges: [],
+      vertices: [],
+      hoveredVertex: null,
+      snappedVertexDot: null,
       swapped: [],
       anchor: null,
       anchorEdge: null,
@@ -314,7 +435,7 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       dragging: false,
       settledKey: null,
     });
-    if (editing) resumeFeatureTip();
+    if (editing && !options?.keepRollback) resumeFeatureTip();
   },
 
   beginDrag: () => {
@@ -327,11 +448,11 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     const state = get();
     if (!state.dragging) return;
     set({ dragging: false });
-    if (!state.active || state.edges.length === 0) return;
+    if (!state.active || (state.edges.length === 0 && state.vertices.length === 0)) return;
     const d1Mm = parseDistanceMm(state.distance1);
     const d2Mm = state.mode === 'twoDistance' ? parseDistanceMm(state.distance2) : d1Mm;
     if (!(d1Mm > 0 && d2Mm > 0)) return;
-    const key = chamferPreviewKey(state.mode, d1Mm, d2Mm, state.swapped);
+    const key = chamferPreviewKey(state.mode, d1Mm, d2Mm, state.swapped, state.vertices);
     if (state.settledKey === key) return;
     scheduleChamferPreview(0);
   },
@@ -354,7 +475,22 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
   setDistance1: (distance, source = 'drag') => {
     if (source === 'drag' && get().d1Typed) return;
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
-    set({ distance1: distance, error: null, d1Typed: source === 'type' });
+    const prev = get();
+    const prevD = parseDistanceMm(prev.distance1);
+    const nextD = parseDistanceMm(distance);
+    const scaledVertices =
+      nextD > 0 && prev.vertices.some((v) => v.edgeDistances && v.edgeDistances.length > 0)
+        ? prev.vertices.map((v) => {
+            if (!v.edgeDistances || v.edgeDistances.length === 0) return v;
+            const avg = v.edgeDistances.reduce((a, b) => a + b, 0) / v.edgeDistances.length;
+            const factor = prevD > 1e-4 ? nextD / prevD : avg > 1e-4 ? nextD / avg : 1;
+            return {
+              ...v,
+              edgeDistances: v.edgeDistances.map((d) => Math.max(0.1, Number((d * factor).toFixed(3)))),
+            };
+          })
+        : prev.vertices;
+    set({ distance1: distance, vertices: scaledVertices, error: null, d1Typed: source === 'type' });
     refreshChamferPreview(source);
   },
 
@@ -450,10 +586,100 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     if (edges.length > 0) refreshChamferPreview('type');
   },
 
+  toggleVertex: (vertex) => {
+    const { vertices } = get();
+    const exists = vertices.some((v) => sameVertexTarget(v, vertex));
+    const next = exists
+      ? vertices.filter((v) => !sameVertexTarget(v, vertex))
+      : [...vertices, vertex];
+    resetPreviewTracking(true);
+    set({
+      vertices: next,
+      anchor: next.length > 0 ? next[next.length - 1].point : get().anchor,
+      error: null,
+      settledKey: null,
+    });
+    if (next.length > 0 || get().edges.length > 0) refreshChamferPreview('type');
+  },
+
+  setVertexCutAxis: (index, cutAxis) => {
+    const { vertices, distance1 } = get();
+    if (index < 0 || index >= vertices.length) return;
+    const d1Mm = parseDistanceMm(distance1);
+    const next = vertices.map((v, i) => {
+      if (i !== index) return v;
+      const edgeDistances = cutAxis && d1Mm > 0 ? edgeDistancesFromAxis(v, d1Mm, cutAxis) : undefined;
+      return { ...v, cutAxis, edgeDistances };
+    });
+    requestedChamferPreview = null;
+    set({
+      vertices: next,
+      error: null,
+      settledKey: null,
+    });
+    if (d1Mm > 0) {
+      scheduleChamferPreview(0);
+    }
+  },
+
+  setVertexEdgeDistances: (index, distances) => {
+    const { vertices, distance1 } = get();
+    if (index < 0 || index >= vertices.length) return;
+    const next = vertices.map((v, i) => {
+      if (i !== index) return v;
+      if (!distances) return { ...v, cutAxis: undefined, edgeDistances: undefined };
+      const cutAxis = cutAxisFromEdgeDistances(v, distances);
+      return { ...v, cutAxis, edgeDistances: distances };
+    });
+    const curD = parseDistanceMm(distance1);
+    const avg =
+      distances && distances.length > 0 && distances.every((d) => d > 0)
+        ? distances.reduce((a, b) => a + b, 0) / distances.length
+        : curD;
+    const nextD1 = curD <= 0 && avg > 0 ? formatSketchMm(avg) : distance1;
+    requestedChamferPreview = null;
+    set({
+      vertices: next,
+      distance1: nextD1,
+      error: null,
+      settledKey: null,
+    });
+    if (parseDistanceMm(nextD1) > 0) {
+      scheduleChamferPreview(0);
+    }
+  },
+
+  setHoveredVertex: (hoveredVertex) => {
+    const cur = get().hoveredVertex;
+    if (cur === hoveredVertex) return;
+    if (cur && hoveredVertex && sameVertexTarget(cur, hoveredVertex)) return;
+    set({ hoveredVertex });
+  },
+
+  toggleVertexSnap: () => set((s) => ({ vertexSnapEnabled: !s.vertexSnapEnabled, snappedVertexDot: null })),
+
+  setSnappedVertexDot: (snappedVertexDot) => {
+    const cur = get().snappedVertexDot;
+    if (cur === snappedVertexDot) return;
+    if (
+      cur &&
+      snappedVertexDot &&
+      Math.hypot(cur[0] - snappedVertexDot[0], cur[1] - snappedVertexDot[1], cur[2] - snappedVertexDot[2]) < 1e-4
+    ) {
+      return;
+    }
+    set({ snappedVertexDot });
+  },
+
+  clearVertices: () => {
+    resetPreviewTracking(true);
+    set({ vertices: [], hoveredVertex: null, error: null, settledKey: null });
+  },
+
   commit: () => {
     const state = get();
-    if (state.edges.length === 0) {
-      set({ error: 'Select at least one edge to chamfer.' });
+    if (state.edges.length === 0 && state.vertices.length === 0) {
+      set({ error: 'Select at least one edge or corner to chamfer.' });
       return;
     }
     const doc = useDocumentStore.getState().document;
@@ -480,11 +706,15 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     const distance2Expr = { expr: distance2, unit: 'length' as const };
     const mode = state.mode;
     const edges = state.edges;
+    const vertices = state.vertices;
     const swapped = state.swapped;
     const editingId = state.editingId;
     const nextParams: Record<string, unknown> = {
       mode,
       distance1: distance1Expr,
+      // Clear fillet-only params if converting a fillet feature into a chamfer in-place
+      radius: undefined,
+      vertexStyle: undefined,
     };
     if (mode === 'twoDistance') {
       nextParams.distance2 = distance2Expr;
@@ -493,11 +723,12 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       nextParams.distance2 = undefined;
       nextParams.swapped = undefined;
     }
+    nextParams.vertices = vertices.length > 0 ? vertices : undefined;
     const cmd = editingId
       ? {
           type: 'feature.update' as const,
           version: 1,
-          params: { id: editingId, params: nextParams, refs: { edges } },
+          params: { id: editingId, type: 'solid.chamfer', params: nextParams, refs: { edges } },
           meta: { source: 'ui' as const, label: 'Edit Chamfer' },
         }
       : {
@@ -509,15 +740,16 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
             ...(mode === 'twoDistance' ? { distance2 } : {}),
             ...(mode === 'twoDistance' && swapped.some(Boolean) ? { swapped } : {}),
             edges,
+            ...(vertices.length > 0 ? { vertices } : {}),
           },
-          meta: { source: 'ui' as const, label: 'Chamfer' },
+          meta: { source: 'ui' as const, label: vertices.length > 0 && edges.length === 0 ? 'Vertex Chamfer' : 'Chamfer' },
         };
 
     runAcceptedCommand(cmd, () => {
       resetPreviewTracking(false);
       useKernelStore.getState().holdPreview();
       deactivateTool('chamfer3d');
-      set({ active: false, editingId: null, edges: [], swapped: [], anchor: null, anchorEdge: null, error: null, dragging: false, settledKey: null });
+      set({ active: false, editingId: null, edges: [], vertices: [], hoveredVertex: null, swapped: [], anchor: null, anchorEdge: null, error: null, dragging: false, settledKey: null });
       useSelectionStore.getState().clearCurves();
 
       try {
@@ -535,6 +767,7 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
           distance1: state.distance1,
           distance2: state.distance2,
           edges: state.edges,
+          vertices: state.vertices,
           swapped: state.swapped,
           anchor: state.anchor,
           anchorEdge: state.anchorEdge,
@@ -547,7 +780,20 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
 
 useKernelStore.subscribe((state, prev) => {
   const chamfer = useChamferStore.getState();
-  if (!chamfer.active || !requestedChamferPreview || requestedChamferPreview.ver !== selectionVersion) return;
+  if (!chamfer.active) return;
+
+  // When an edited feature's rolled-back rebuild finishes, immediately render the live B-Rep preview
+  // so edited vertex chamfers appear already processed without needing to wiggle the gizmo.
+  if (
+    state.generation !== prev.generation &&
+    chamfer.vertices.length > 0 &&
+    !chamfer.dragging &&
+    chamfer.settledKey === null
+  ) {
+    if (parseDistanceMm(chamfer.distance1) > 0) scheduleChamferPreview(0);
+  }
+
+  if (!requestedChamferPreview || requestedChamferPreview.ver !== selectionVersion) return;
   if (state.previewBusy) return;
   const changed =
     state.previewError !== prev.previewError ||
@@ -558,7 +804,7 @@ useKernelStore.subscribe((state, prev) => {
   const req = requestedChamferPreview;
   const d1Mm = parseDistanceMm(chamfer.distance1);
   const d2Mm = chamfer.mode === 'twoDistance' ? parseDistanceMm(chamfer.distance2) : d1Mm;
-  const curKey = d1Mm > 0 && d2Mm > 0 ? chamferPreviewKey(chamfer.mode, d1Mm, d2Mm, chamfer.swapped) : '';
+  const curKey = d1Mm > 0 && d2Mm > 0 ? chamferPreviewKey(chamfer.mode, d1Mm, d2Mm, chamfer.swapped, chamfer.vertices) : '';
 
   if (state.previewError) {
     requestedChamferPreview = null;
@@ -574,9 +820,11 @@ useKernelStore.subscribe((state, prev) => {
       useChamferStore.setState({ error: null, settledKey: req.key });
     } else {
       const safeMeshD =
-        d1Mm > 0 && d2Mm > 0 && chamfer.edges.length > 0
-          ? chamferMeshSafeDistance(chamfer.edges, useKernelStore.getState().solids)
-          : Infinity;
+        chamfer.vertices.length > 0
+          ? 0
+          : d1Mm > 0 && d2Mm > 0 && chamfer.edges.length > 0
+            ? chamferMeshSafeDistance(chamfer.edges, useKernelStore.getState().solids)
+            : Infinity;
       const needsBrepPreview = Math.max(d1Mm, d2Mm) > safeMeshD + 1e-4;
       if (needsBrepPreview) {
         scheduleChamferPreview(0);

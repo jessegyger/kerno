@@ -10,6 +10,10 @@ import { worldUnitsPerPixel } from '../viewport/planes';
 import { arrowUnderPointer, dragDistance, solidFaceUserData } from '../viewport/pointerMath';
 import { edgeWireMidpoint, filletChainRefs } from './filletGizmo';
 import { findOwningFilletFeature, useFilletStore } from './filletSession';
+import { findOwningChamferFeature, useChamferStore } from './chamferSession';
+import { useSelectionStore } from '../session/selection';
+import { steerVertexCutAxis } from './vertexPick';
+import type { VertexTargetRef } from './fillet';
 
 interface FilletDrag {
   origin: THREE.Vector3;
@@ -23,7 +27,29 @@ interface FilletDrag {
   wpp: number;
 }
 
+interface VertexSteerDrag {
+  index: number;
+  vertex: VertexTargetRef;
+  baseAxis: [number, number, number];
+  startX: number;
+  startY: number;
+  moved: boolean;
+}
+
+interface VertexEdgeDotDrag {
+  vertexIndex: number;
+  edgeIndex: number;
+  origin: THREE.Vector3;
+  edgeDir: THREE.Vector3;
+  edgeLength: number | null;
+  startDist: number;
+  grabAlong: number | null;
+  baseDistances: [number, number, number];
+}
+
 let drag: FilletDrag | null = null;
+let steerDrag: VertexSteerDrag | null = null;
+let edgeDotDrag: VertexEdgeDotDrag | null = null;
 
 function screenAlong(arrow: ExtrudeArrow, host: ToolGestureHost) {
   const head = arrow.origin.clone().project(host.camera);
@@ -43,11 +69,49 @@ function screenAlong(arrow: ExtrudeArrow, host: ToolGestureHost) {
 }
 
 function claimPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
-  if (!useFilletStore.getState().active || event.shiftKey) return false;
+  const state = useFilletStore.getState();
+  if (!state.active || event.shiftKey) return false;
   const live = host.filletArrow;
-  if (!live) return false;
-  const arrow = arrowUnderPointer(host.raycaster, [live], host.camera, host.pickHeight);
-  if (!arrow) return false;
+  const arrow = live ? arrowUnderPointer(host.raycaster, [live], host.camera, host.pickHeight) : null;
+  if (!arrow) {
+    const ball = host.vertexBallAt?.(event) ?? null;
+    if (ball) {
+      const axis = ball.vertex.cutAxis ?? ball.vertex.tipAxis;
+      steerDrag = {
+        index: ball.index,
+        vertex: ball.vertex,
+        baseAxis: [axis[0], axis[1], axis[2]],
+        startX: event.clientX,
+        startY: event.clientY,
+        moved: false,
+      };
+      host.setCursor('grabbing');
+      return true;
+    }
+    const edgeDot = host.vertexEdgeDotAt?.(event) ?? null;
+    if (edgeDot && edgeDot.vertex.edgeDirs?.[edgeDot.edgeIndex]) {
+      const origin = new THREE.Vector3(...edgeDot.vertex.point);
+      const edgeDir = new THREE.Vector3(...edgeDot.vertex.edgeDirs[edgeDot.edgeIndex]!).normalize();
+      edgeDotDrag = {
+        vertexIndex: edgeDot.vertexIndex,
+        edgeIndex: edgeDot.edgeIndex,
+        origin,
+        edgeDir,
+        edgeLength: edgeDot.vertex.edgeLengths?.[edgeDot.edgeIndex] ?? null,
+        startDist: edgeDot.distances[edgeDot.edgeIndex]!,
+        grabAlong: dragDistance(host.raycaster.ray, origin, edgeDir, host.camera),
+        baseDistances: [...edgeDot.distances] as [number, number, number],
+      };
+      host.setCursor('grabbing');
+      return true;
+    }
+    const vertex = state.edges.length === 0 ? (host.vertexAt?.(event) ?? null) : null;
+    if (vertex) {
+      state.toggleVertex(vertex);
+      return true;
+    }
+    return false;
+  }
   grabDragArrow('fillet');
   useFilletStore.getState().beginDrag();
   let value = 0;
@@ -72,6 +136,53 @@ function claimPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
 }
 
 function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
+  if (edgeDotDrag) {
+    const along = dragDistance(host.raycaster.ray, edgeDotDrag.origin, edgeDotDrag.edgeDir, host.camera);
+    if (along != null && edgeDotDrag.grabAlong != null) {
+      let nextDist = Math.max(0.2, edgeDotDrag.startDist + (along - edgeDotDrag.grabAlong));
+      let snappedPt: [number, number, number] | null = null;
+      const snapOn = useFilletStore.getState().vertexSnapEnabled && !event.altKey;
+      if (snapOn && edgeDotDrag.edgeLength != null && edgeDotDrag.edgeLength > 0.5) {
+        const endPt = edgeDotDrag.origin.clone().addScaledVector(edgeDotDrag.edgeDir, edgeDotDrag.edgeLength);
+        const wpp = worldUnitsPerPixel(
+          host.camera,
+          host.viewHeight,
+          Math.max(host.camera.position.distanceTo(endPt), 1),
+        );
+        if (Math.abs(nextDist - edgeDotDrag.edgeLength) <= wpp * 10) {
+          nextDist = edgeDotDrag.edgeLength;
+          snappedPt = [endPt.x, endPt.y, endPt.z];
+        }
+      }
+      const nextDists = [...edgeDotDrag.baseDistances];
+      nextDists[edgeDotDrag.edgeIndex] = Number(nextDist.toFixed(3));
+      useFilletStore.getState().setSnappedVertexDot(snappedPt);
+      useFilletStore.getState().setVertexEdgeDistances(edgeDotDrag.vertexIndex, nextDists);
+    }
+    host.setCursor('grabbing');
+    return true;
+  }
+  if (steerDrag) {
+    const dx = event.clientX - steerDrag.startX;
+    const dy = event.clientY - steerDrag.startY;
+    if (!steerDrag.moved && Math.hypot(dx, dy) > 3) {
+      steerDrag.moved = true;
+    }
+    if (steerDrag.moved) {
+      const nextAxis = steerVertexCutAxis(
+        steerDrag.vertex.tipAxis,
+        steerDrag.baseAxis,
+        dx,
+        dy,
+        host.camera,
+        undefined,
+        Boolean(steerDrag.vertex.concave),
+      );
+      useFilletStore.getState().setVertexCutAxis(steerDrag.index, nextAxis);
+    }
+    host.setCursor('grabbing');
+    return true;
+  }
   if (drag) {
     const along = dragDistance(host.raycaster.ray, drag.origin, drag.direction, host.camera);
     const travel =
@@ -110,8 +221,37 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
   const live = host.filletArrow;
   const arrow = live ? arrowUnderPointer(host.raycaster, [live], host.camera, host.pickHeight) : null;
   host.markArrow(live ? [live] : [], arrow);
-  host.setCursor(arrow ? 'grab' : '');
-  return arrow != null;
+  if (arrow) {
+    useFilletStore.getState().setHoveredVertex(null);
+    host.setCursor('grab');
+    return true;
+  }
+  const ball = host.vertexBallAt?.(event) ?? null;
+  if (ball) {
+    useFilletStore.getState().setHoveredVertex(null);
+    useSelectionStore.getState().hoverCurve(null);
+    host.hoverFace?.(null);
+    host.setCursor('grab');
+    return true;
+  }
+  const edgeDot = host.vertexEdgeDotAt?.(event) ?? null;
+  if (edgeDot) {
+    useFilletStore.getState().setHoveredVertex(null);
+    useSelectionStore.getState().hoverCurve(null);
+    host.hoverFace?.(null);
+    host.setCursor('grab');
+    return true;
+  }
+  const hoveredVertex = useFilletStore.getState().edges.length === 0 ? (host.vertexAt?.(event) ?? null) : null;
+  useFilletStore.getState().setHoveredVertex(hoveredVertex);
+  if (hoveredVertex) {
+    useSelectionStore.getState().hoverCurve(null);
+    host.hoverFace?.(null);
+    host.setCursor('pointer');
+    return true;
+  }
+  host.setCursor('');
+  return false;
 }
 
 function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
@@ -119,13 +259,27 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
   if (!state.active) return false;
   const faceHit = host.raycaster.intersectObjects(host.solidGroup.children, true).find((hit) => solidFaceUserData(hit.object.userData));
   const faceData = faceHit?.object.userData as { faceName?: string; filletRadius?: number } | undefined;
-  if (state.edges.length === 0 && !state.editingId && faceData) {
-    const owning = findOwningFilletFeature(faceData.faceName, useDocumentStore.getState().document);
-    if (owning) {
-      state.edit(owning);
+  if (state.edges.length === 0 && state.vertices.length === 0 && !state.editingId && faceData) {
+    const doc = useDocumentStore.getState().document;
+    const owningFillet = findOwningFilletFeature(faceData.faceName, doc);
+    if (owningFillet) {
+      state.edit(owningFillet);
+      return true;
+    }
+    const owningChamfer = findOwningChamferFeature(faceData.faceName, doc);
+    if (owningChamfer) {
+      state.close();
+      useChamferStore.getState().edit(owningChamfer);
       return true;
     }
   }
+  const vertex = state.edges.length === 0 ? (host.vertexAt?.(event) ?? null) : null;
+  if (vertex) {
+    state.toggleVertex(vertex);
+    return true;
+  }
+  // In Vertex mode (one or more corners selected), only allow picking additional corners, not edges.
+  if (state.vertices.length > 0) return true;
   const curve = host.edgeAt?.(event) ?? null;
   if (curve) {
     const solid = host.solids.find((item) => item.bodyId === curve.bodyId);
@@ -152,6 +306,19 @@ export const filletGesture: ToolGesture = {
   claimPointerMove,
   fallbackPointerDown,
   pointerUp() {
+    if (edgeDotDrag) {
+      edgeDotDrag = null;
+      useFilletStore.getState().setSnappedVertexDot(null);
+      return;
+    }
+    if (steerDrag) {
+      const finished = steerDrag;
+      steerDrag = null;
+      if (!finished.moved) {
+        useFilletStore.getState().toggleVertex(finished.vertex);
+      }
+      return;
+    }
     if (drag) {
       drag = null;
       useFilletStore.getState().endDrag();

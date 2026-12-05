@@ -123,6 +123,7 @@ import {
 import { ExtrudeSpan } from '../solid/span';
 import { useFilletStore } from '../solid/filletSession';
 import { useChamferStore } from '../solid/chamferSession';
+import { activeVertexEdgeDistances, pickSelectedVertexBall, pickSelectedVertexEdgeDot, pickSolidCornerVertex, sameVertexTarget, VERTEX_BALL_STEM_PX, VERTEX_EDGE_COLORS } from '../solid/vertexPick';
 import { useShellStore } from '../solid/shellSession';
 import { useDraftStore } from '../solid/draftSession';
 import { buildDraftPreviewMesh } from './draftPreviewMesh';
@@ -1105,6 +1106,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const recipeWhileExtruding = useRef('');
   const filletPreviewRef = useRef<THREE.Group>(new THREE.Group());
   const filletGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const vertexMarkersGroupRef = useRef<THREE.Group>(new THREE.Group());
   const filletArrowRef = useRef<{ arrow: ExtrudeArrow; frame: FilletGizmoFrame } | null>(null);
   const chamferPreviewRef = useRef<THREE.Group>(new THREE.Group());
   const chamferGroupRef = useRef<THREE.Group>(new THREE.Group());
@@ -1392,12 +1394,18 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const extrudeFaces = useExtrudeStore((s) => s.faces);
   const extrudeFaceBinding = useExtrudeStore((s) => s.faceBinding);
   const filletEdges = useFilletStore((s) => s.edges);
+  const filletVertices = useFilletStore((s) => s.vertices);
+  const filletHoveredVertex = useFilletStore((s) => s.hoveredVertex);
+  const filletSnappedDot = useFilletStore((s) => s.snappedVertexDot);
   const filletAnchor = useFilletStore((s) => s.anchor);
   const filletAnchorEdge = useFilletStore((s) => s.anchorEdge);
   const filletRadius = useFilletStore((s) => s.radius);
   const filletPreviewSuppressed = useFilletStore((s) => s.previewSuppressed);
   const solidChamferMode = useChamferStore((s) => s.mode);
   const chamferEdges = useChamferStore((s) => s.edges);
+  const chamferVertices = useChamferStore((s) => s.vertices);
+  const chamferHoveredVertex = useChamferStore((s) => s.hoveredVertex);
+  const chamferSnappedDot = useChamferStore((s) => s.snappedVertexDot);
   const chamferSwapped = useChamferStore((s) => s.swapped);
   const chamferAnchor = useChamferStore((s) => s.anchor);
   const chamferAnchorEdge = useChamferStore((s) => s.anchorEdge);
@@ -2033,6 +2041,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     scene.add(previewRef.current);
     scene.add(filletPreviewRef.current);
     scene.add(filletGroupRef.current);
+    scene.add(vertexMarkersGroupRef.current);
     scene.add(chamferPreviewRef.current);
     scene.add(chamferGroupRef.current);
     scene.add(offsetArrowGroupRef.current);
@@ -2457,6 +2466,41 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       }
       if (filletArrowRef.current) poseExtrudeArrows([filletArrowRef.current.arrow], camera, container.clientHeight);
       if (chamferArrowsRef.current.length) poseExtrudeArrows(chamferArrowsRef.current, camera, container.clientHeight);
+      if (vertexMarkersGroupRef.current.children.length > 0) {
+        for (const child of vertexMarkersGroupRef.current.children) {
+          const ud = child.userData as {
+            radiusPx?: number;
+            stemOrigin?: THREE.Vector3;
+            stemDir?: THREE.Vector3;
+            isStem?: boolean;
+            isSnapX?: boolean;
+          };
+          if (ud.isSnapX) {
+            const dist = Math.max(camera.position.distanceTo(child.position), 1e-3);
+            const wpp = worldUnitsPerPixel(camera, container.clientHeight, dist);
+            child.quaternion.copy(camera.quaternion);
+            child.scale.setScalar(wpp * 14);
+          } else if (ud.stemOrigin && ud.stemDir) {
+            const dist = Math.max(camera.position.distanceTo(ud.stemOrigin), 1e-3);
+            const wpp = worldUnitsPerPixel(camera, container.clientHeight, dist);
+            const tipPos = ud.stemOrigin.clone().addScaledVector(ud.stemDir, wpp * VERTEX_BALL_STEM_PX);
+            if (ud.isStem && child instanceof THREE.Line) {
+              const posAttr = child.geometry.getAttribute('position') as THREE.BufferAttribute;
+              posAttr.setXYZ(0, ud.stemOrigin.x, ud.stemOrigin.y, ud.stemOrigin.z);
+              posAttr.setXYZ(1, tipPos.x, tipPos.y, tipPos.z);
+              posAttr.needsUpdate = true;
+            } else {
+              child.position.copy(tipPos);
+              child.scale.setScalar(wpp * (ud.radiusPx ?? 6));
+            }
+          } else {
+            const dist = Math.max(camera.position.distanceTo(child.position), 1e-3);
+            const wpp = worldUnitsPerPixel(camera, container.clientHeight, dist);
+            const rPx = typeof ud.radiusPx === 'number' ? ud.radiusPx : 6;
+            child.scale.setScalar(wpp * rPx);
+          }
+        }
+      }
       if (offsetArrowsRef.current.length) poseExtrudeArrows(offsetArrowsRef.current, camera, container.clientHeight);
       if (sketchToolArrowsRef.current.length) poseExtrudeArrows(sketchToolArrowsRef.current, camera, container.clientHeight);
       if (sectionArrowsRef.current.length) poseExtrudeArrows(sectionArrowsRef.current, camera, container.clientHeight);
@@ -2602,6 +2646,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       previewRef.current,
       filletPreviewRef.current,
       filletGroupRef.current,
+      vertexMarkersGroupRef.current,
       chamferPreviewRef.current,
       chamferGroupRef.current,
       offsetArrowGroupRef.current,
@@ -6920,12 +6965,211 @@ function disposeThreeObject(obj: THREE.Object3D): void {
   }, [filletActive, filletEdges, filletRadius, filletPreviewSuppressed, previewSolids, previewError, solids, document, kernelStatus, kernelGeneration]);
 
   useEffect(() => {
+    const group = vertexMarkersGroupRef.current;
+    while (group.children.length > 0) {
+      const child = group.children[0]!;
+      group.remove(child);
+      child.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.geometry) mesh.geometry.dispose();
+        const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+        else if (mat) mat.dispose();
+      });
+    }
+    const active = filletActive || chamferActive;
+    if (!active) return;
+
+    const selected = filletActive ? filletVertices : chamferVertices;
+    const hovered = filletActive ? filletHoveredVertex : chamferHoveredVertex;
+    const snappedDot = filletActive ? filletSnappedDot : chamferSnappedDot;
+
+    const addDot = (
+      point: [number, number, number],
+      color: number,
+      radiusPx: number,
+      opacity: number,
+      stemDir?: THREE.Vector3,
+      order = 22,
+    ) => {
+      const geo = new THREE.SphereGeometry(1, 16, 12);
+      // Always transparent: true so Three.js strictly honors renderOrder (22 white halo -> 23 colored core).
+      const mat = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity,
+        depthTest: false,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      const origin = new THREE.Vector3(point[0], point[1], point[2]);
+      mesh.position.copy(origin);
+      mesh.renderOrder = order;
+      mesh.frustumCulled = false;
+      mesh.raycast = () => null;
+      mesh.userData = stemDir ? { radiusPx, stemOrigin: origin, stemDir } : { radiusPx };
+      if (cameraController) {
+        const dist = Math.max(cameraController.camera.position.distanceTo(origin), 1e-3);
+        const wpp = worldUnitsPerPixel(
+          cameraController.camera,
+          containerRef.current?.clientHeight ?? 720,
+          dist,
+        );
+        if (stemDir) {
+          mesh.position.copy(origin).addScaledVector(stemDir, wpp * VERTEX_BALL_STEM_PX);
+        }
+        mesh.scale.setScalar(wpp * radiusPx);
+      }
+      group.add(mesh);
+    };
+
+    const addStem = (point: [number, number, number], stemDir: THREE.Vector3, color: number) => {
+      const origin = new THREE.Vector3(point[0], point[1], point[2]);
+      const tip = origin.clone();
+      if (cameraController) {
+        const dist = Math.max(cameraController.camera.position.distanceTo(origin), 1e-3);
+        const wpp = worldUnitsPerPixel(
+          cameraController.camera,
+          containerRef.current?.clientHeight ?? 720,
+          dist,
+        );
+        tip.addScaledVector(stemDir, wpp * VERTEX_BALL_STEM_PX);
+      }
+      const geo = new THREE.BufferGeometry().setFromPoints([origin, tip]);
+      const mat = new THREE.LineBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.9,
+        depthTest: false,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const line = new THREE.Line(geo, mat);
+      line.renderOrder = 21;
+      line.frustumCulled = false;
+      line.raycast = () => null;
+      line.userData = { stemOrigin: origin, stemDir, isStem: true };
+      group.add(line);
+    };
+
+    let activeBaseDist = 0;
+    try {
+      const raw = filletActive ? filletRadius : chamferDistance1;
+      activeBaseDist = userLengthMm(raw || '0', parameterContext(document));
+    } catch {}
+
+    for (const v of selected) {
+      const rawAxis = v.cutAxis ?? v.tipAxis;
+      const stemDir = new THREE.Vector3(rawAxis[0], rawAxis[1], rawAxis[2]).normalize();
+      if (v.concave) stemDir.negate();
+      const tilted = Boolean(v.cutAxis || v.edgeDistances);
+      // Small anchor dot at the corner + joystick stem + grabbable steering ball
+      addDot(v.point, 0xffffff, 3.2, 0.9, undefined, 22);
+      addStem(v.point, stemDir, tilted ? 0xf59e0b : 0x60a5fa);
+      addDot(v.point, 0xffffff, 7.8, 0.98, stemDir, 22);
+      addDot(v.point, tilted ? 0xf59e0b : 0x2563eb, 5.8, 1.0, stemDir, 23);
+
+      // Show grabbable setback dots on the 3 meeting edges:
+      // crisp white in Equal mode, vivid Red / Green / Blue in Custom mode matching the HUD inputs 1:1.
+      // When a dot is snapped to its edge's far endpoint, highlight its outer ring in bright green.
+      const edgeDists = activeVertexEdgeDistances(v, activeBaseDist);
+      if (edgeDists && v.edgeDirs && v.edgeDirs.length === 3) {
+        const isCustom = Boolean(v.edgeDistances || v.cutAxis);
+        for (let i = 0; i < 3; i += 1) {
+          const d = edgeDists[i]!;
+          const dir = v.edgeDirs[i]!;
+          const pt: [number, number, number] = [
+            v.point[0] + dir[0] * d,
+            v.point[1] + dir[1] * d,
+            v.point[2] + dir[2] * d,
+          ];
+          const isSnapped = v.edgeLengths?.[i] != null && Math.abs(d - v.edgeLengths[i]!) < 1e-2;
+          if (isCustom) {
+            addDot(pt, isSnapped ? 0x22c55e : 0xffffff, isSnapped ? 8.2 : 7.2, 0.98, undefined, 22);
+            addDot(pt, VERTEX_EDGE_COLORS[i]!, 5.0, 1.0, undefined, 23);
+          } else {
+            addDot(pt, isSnapped ? 0x22c55e : 0x0f172a, isSnapped ? 7.6 : 6.2, isSnapped ? 0.98 : 0.75, undefined, 22);
+            addDot(pt, 0xffffff, 4.6, 1.0, undefined, 23);
+          }
+        }
+      }
+    }
+    if (hovered && !selected.some((v) => sameVertexTarget(v, hovered))) {
+      addDot(hovered.point, 0xffffff, 6.8, 0.85, undefined, 22);
+      addDot(hovered.point, 0x38bdf8, 4.8, 0.95, undefined, 23);
+    }
+    // Bold bright green X snap glyph (two thick crossed quads + dark backing) on top of the snapped dot
+    if (snappedDot) {
+      const snapPos = new THREE.Vector3(snappedDot[0], snappedDot[1], snappedDot[2]);
+      const snapGroup = new THREE.Group();
+      snapGroup.position.copy(snapPos);
+      snapGroup.userData = { isSnapX: true };
+      const addBar = (rotZ: number, len: number, thick: number, color: number, order: number) => {
+        const geo = new THREE.PlaneGeometry(len, thick);
+        const mat = new THREE.MeshBasicMaterial({
+          color,
+          transparent: true,
+          opacity: 1,
+          side: THREE.DoubleSide,
+          depthTest: false,
+          depthWrite: false,
+          toneMapped: false,
+        });
+        const bar = new THREE.Mesh(geo, mat);
+        bar.rotation.z = rotZ;
+        bar.renderOrder = order;
+        bar.frustumCulled = false;
+        bar.raycast = () => null;
+        snapGroup.add(bar);
+      };
+      // Dark outline behind + bright green X on top (unit size scaled to 14px in viewport)
+      addBar(Math.PI / 4, 1.25, 0.34, 0x052e16, 25);
+      addBar(-Math.PI / 4, 1.25, 0.34, 0x052e16, 25);
+      addBar(Math.PI / 4, 1.15, 0.2, 0x22c55e, 26);
+      addBar(-Math.PI / 4, 1.15, 0.2, 0x22c55e, 26);
+      if (cameraController) {
+        const dist = Math.max(cameraController.camera.position.distanceTo(snapPos), 1e-3);
+        const wpp = worldUnitsPerPixel(
+          cameraController.camera,
+          containerRef.current?.clientHeight ?? 720,
+          dist,
+        );
+        snapGroup.quaternion.copy(cameraController.camera.quaternion);
+        snapGroup.scale.setScalar(wpp * 14);
+      }
+      group.add(snapGroup);
+    }
+  }, [filletActive, chamferActive, filletVertices, filletHoveredVertex, filletSnappedDot, chamferVertices, chamferHoveredVertex, chamferSnappedDot, filletRadius, chamferDistance1, document, cameraController]);
+
+  useEffect(() => {
     const group = filletGroupRef.current;
-    if (!filletActive || filletEdges.length === 0) {
+    if (!filletActive || (filletEdges.length === 0 && filletVertices.length === 0)) {
       while (group.children.length > 0) {
         group.remove(group.children[0]);
       }
       filletArrowRef.current = null;
+      return;
+    }
+
+    let travelMm = 0;
+    try {
+      travelMm = userLengthMm(filletRadius || '0', parameterContext(document));
+    } catch {}
+
+    if (filletEdges.length === 0 && filletVertices.length > 0) {
+      const v = filletVertices[filletVertices.length - 1];
+      const origin = new THREE.Vector3(v.point[0], v.point[1], v.point[2]);
+      const axis = v.cutAxis ?? v.tipAxis;
+      const air = new THREE.Vector3(axis[0], axis[1], axis[2]).normalize();
+      // Convex outer corner: drag inward (-air) to shave; Concave inner corner: drag outward (+air) into cavity to fill!
+      const direction = v.concave ? air.clone() : air.clone().negate();
+      const frame: FilletGizmoFrame = { origin, direction, air, convex: !v.concave };
+      const arrow = syncFilletArrow(group, frame.origin, frame.direction, frame.air, frame.convex, travelMm);
+      filletArrowRef.current = { arrow, frame };
+      if (cameraController) {
+        poseExtrudeArrows([arrow], cameraController.camera, containerRef.current?.clientHeight ?? 720);
+      }
       return;
     }
 
@@ -6948,13 +7192,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       return;
     }
 
-    let travelMm = 0;
-    try {
-      travelMm = userLengthMm(filletRadius || '0', parameterContext(document));
-    } catch {}
     const arrow = syncFilletArrow(group, frame.origin, frame.direction, frame.air, frame.convex, travelMm);
     filletArrowRef.current = { arrow, frame };
-  }, [filletActive, filletEdges, filletAnchor, filletAnchorEdge, solids, filletRadius, document]);
+  }, [filletActive, filletEdges, filletVertices, filletAnchor, filletAnchorEdge, solids, filletRadius, document, cameraController]);
 
   useEffect(() => {
     const group = chamferPreviewRef.current;
@@ -7016,7 +7256,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       d2Mm = 0;
     }
     const hasKernelChamferPreview = !!(previewSolids && previewSolids.length > 0 && !previewError);
-    if (!(d1Mm > 0) || !(d2Mm > 0) || chamferEdges.length === 0 || hasKernelChamferPreview || !!previewError) {
+    if (!(d1Mm > 0) || !(d2Mm > 0) || chamferEdges.length === 0 || !!previewError) {
       setChamferSwapBadges([]);
       clearOwnedChamferMask();
       return;
@@ -7034,6 +7274,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       chamferSwapped,
     );
     setChamferSwapBadges(built.swapBadges);
+    if (hasKernelChamferPreview) {
+      built.geometry.dispose();
+      clearOwnedChamferMask();
+      return;
+    }
     const pos = built.geometry.getAttribute('position');
     if (pos && pos.count > 0) {
       const chamferBodyId = chamferEdges[0]?.body;
@@ -7106,11 +7351,34 @@ function disposeThreeObject(obj: THREE.Object3D): void {
 
   useEffect(() => {
     const group = chamferGroupRef.current;
-    if (!chamferActive || chamferEdges.length === 0) {
+    if (!chamferActive || (chamferEdges.length === 0 && chamferVertices.length === 0)) {
       while (group.children.length > 0) {
         group.remove(group.children[0]);
       }
       chamferArrowsRef.current = [];
+      return;
+    }
+
+    let d1Mm = 0;
+    let d2Mm = 0;
+    try {
+      const ctx = parameterContext(document);
+      d1Mm = userLengthMm(chamferDistance1 || '0', ctx);
+      d2Mm = solidChamferMode === 'twoDistance' ? userLengthMm(chamferDistance2 || '0', ctx) : d1Mm;
+    } catch {}
+
+    if (chamferEdges.length === 0 && chamferVertices.length > 0) {
+      const v = chamferVertices[chamferVertices.length - 1];
+      const origin = new THREE.Vector3(v.point[0], v.point[1], v.point[2]);
+      const axis = v.cutAxis ?? v.tipAxis;
+      const normal = new THREE.Vector3(axis[0], axis[1], axis[2]).normalize();
+      const direction = v.concave ? normal.clone() : normal.clone().negate();
+      chamferArrowsRef.current = syncMultiArrows(group, [
+        { id: 1, origin, direction, normal, travel: d1Mm, convex: !v.concave },
+      ]);
+      if (cameraController && chamferArrowsRef.current.length > 0) {
+        poseExtrudeArrows(chamferArrowsRef.current, cameraController.camera, containerRef.current?.clientHeight ?? 720);
+      }
       return;
     }
 
@@ -7138,14 +7406,6 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       return;
     }
 
-    let d1Mm = 0;
-    let d2Mm = 0;
-    try {
-      const ctx = parameterContext(document);
-      d1Mm = userLengthMm(chamferDistance1 || '0', ctx);
-      d2Mm = solidChamferMode === 'twoDistance' ? userLengthMm(chamferDistance2 || '0', ctx) : d1Mm;
-    } catch {}
-
     if (solidChamferMode === 'twoDistance') {
       const dir1 = isSwapped ? frame.uB : frame.uA;
       const n1 = isSwapped ? frame.nB : frame.nA;
@@ -7163,7 +7423,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     if (cameraController && chamferArrowsRef.current.length > 0) {
       poseExtrudeArrows(chamferArrowsRef.current, cameraController.camera, containerRef.current?.clientHeight ?? 720);
     }
-  }, [chamferActive, solidChamferMode, chamferEdges, chamferSwapped, chamferAnchor, chamferAnchorEdge, solids, chamferDistance1, chamferDistance2, document, cameraController]);
+  }, [chamferActive, solidChamferMode, chamferEdges, chamferVertices, chamferSwapped, chamferAnchor, chamferAnchorEdge, solids, chamferDistance1, chamferDistance2, document, cameraController]);
 
   useEffect(() => {
     const group = offsetArrowGroupRef.current;
@@ -11455,6 +11715,76 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         }
         return { bodyId, edgeName, ...(point ? { point } : {}) };
       },
+      vertexAt: (event) => {
+        if (!rendererRef.current || !cameraController) return null;
+        const f = useFilletStore.getState();
+        const c = useChamferStore.getState();
+        if ((f.active && f.edges.length > 0) || (c.active && c.edges.length > 0)) return null;
+        const rect = rendererRef.current.domElement.getBoundingClientRect();
+        return pickSolidCornerVertex(
+          event.clientX,
+          event.clientY,
+          rect,
+          cameraController.camera,
+          raycaster,
+          solidGroupRef.current,
+          solids,
+          14,
+        );
+      },
+      vertexBallAt: (event) => {
+        if (!rendererRef.current || !cameraController) return null;
+        const filletState = useFilletStore.getState();
+        const chamferState = useChamferStore.getState();
+        const verts = filletState.active
+          ? filletState.vertices
+          : chamferState.active
+            ? chamferState.vertices
+            : [];
+        if (verts.length === 0) return null;
+        const rect = rendererRef.current.domElement.getBoundingClientRect();
+        const vh = containerRef.current?.clientHeight ?? 720;
+        return pickSelectedVertexBall(
+          event.clientX,
+          event.clientY,
+          rect,
+          cameraController.camera,
+          verts,
+          (pos) =>
+            worldUnitsPerPixel(
+              cameraController.camera,
+              vh,
+              Math.max(cameraController.camera.position.distanceTo(pos), 1e-3),
+            ),
+          14,
+        );
+      },
+      vertexEdgeDotAt: (event) => {
+        if (!rendererRef.current || !cameraController) return null;
+        const filletState = useFilletStore.getState();
+        const chamferState = useChamferStore.getState();
+        const verts = filletState.active
+          ? filletState.vertices
+          : chamferState.active
+            ? chamferState.vertices
+            : [];
+        if (verts.length === 0) return null;
+        let baseDist = 0;
+        try {
+          const raw = filletState.active ? filletState.radius : chamferState.distance1;
+          baseDist = userLengthMm(raw || '0', parameterContext(useDocumentStore.getState().document));
+        } catch {}
+        const rect = rendererRef.current.domElement.getBoundingClientRect();
+        return pickSelectedVertexEdgeDot(
+          event.clientX,
+          event.clientY,
+          rect,
+          cameraController.camera,
+          verts,
+          baseDist,
+          12,
+        );
+      },
       sketchCurveAt: (event) => {
         if (!rendererRef.current) return null;
         const rect = rendererRef.current.domElement.getBoundingClientRect();
@@ -12121,12 +12451,65 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           ),
         );
         const onGizmo = onMoveGizmo || onDraftGizmo;
+        const onVertex =
+          (useFilletStore.getState().active || useChamferStore.getState().active) &&
+          (Boolean(
+            pickSelectedVertexBall(
+              e.clientX,
+              e.clientY,
+              rendererRef.current.domElement.getBoundingClientRect(),
+              cameraController.camera,
+              useFilletStore.getState().active
+                ? useFilletStore.getState().vertices
+                : useChamferStore.getState().vertices,
+              (pos) =>
+                worldUnitsPerPixel(
+                  cameraController.camera,
+                  containerRef.current?.clientHeight ?? 720,
+                  Math.max(cameraController.camera.position.distanceTo(pos), 1e-3),
+                ),
+              14,
+            ),
+          ) ||
+            Boolean(
+              pickSelectedVertexEdgeDot(
+                e.clientX,
+                e.clientY,
+                rendererRef.current.domElement.getBoundingClientRect(),
+                cameraController.camera,
+                useFilletStore.getState().active
+                  ? useFilletStore.getState().vertices
+                  : useChamferStore.getState().vertices,
+                (() => {
+                  try {
+                    const f = useFilletStore.getState();
+                    const raw = f.active ? f.radius : useChamferStore.getState().distance1;
+                    return userLengthMm(raw || '0', parameterContext(useDocumentStore.getState().document));
+                  } catch {
+                    return 0;
+                  }
+                })(),
+                12,
+              ),
+            ) ||
+            Boolean(
+              pickSolidCornerVertex(
+                e.clientX,
+                e.clientY,
+                rendererRef.current.domElement.getBoundingClientRect(),
+                cameraController.camera,
+                raycaster,
+                solidGroupRef.current,
+                solids,
+                14,
+              ),
+            ));
         const onFace = Boolean(
           raycaster
             .intersectObjects(solidGroupRef.current.children, true)
             .find((hit) => solidFaceUserData(hit.object.userData)),
         );
-        if (onFace && !onArrow && !onGizmo) {
+        if (onFace && !onArrow && !onGizmo && !onVertex) {
           withheldRef.current = { pointer: toolPointer(e), el: e.currentTarget };
           pressRef.current = {
             x: e.clientX,

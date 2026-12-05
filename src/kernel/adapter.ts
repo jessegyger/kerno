@@ -28,6 +28,11 @@ import {
 import { type KernelSplitTool, splitParts } from './splitBody';
 import { type LoftKernelOptions, type LoftKernelSection, loftParts } from './loft';
 import {
+  applyVertexChamfer,
+  applyVertexFillet,
+  type VertexFilletStyle,
+} from './vertexForge';
+import {
   mirrorBodiesParts,
   mirrorFacesParts,
   type MirrorFaceRefSpec,
@@ -3490,6 +3495,87 @@ export class SMLibKernelAdapter {
     }
     if (featureId) filleted = nameBlendFaces(filleted, featureId, sources);
     return { part: filleted, shape: asShape(filleted), nameTable: indexPart(filleted) };
+  }
+
+  public filletVertices(
+    part: SmlibPart | ShapeHandle,
+    radius: number,
+    vertices: ReadonlyArray<
+      | readonly [number, number, number]
+      | {
+          point: readonly [number, number, number];
+          cutAxis?: readonly [number, number, number];
+          edgeDirs?: ReadonlyArray<readonly [number, number, number]>;
+          edgeDistances?: readonly number[];
+        }
+    >,
+    style: VertexFilletStyle = 'dome',
+    featureId?: string,
+  ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    if (vertices.length === 0) throw new Error('Vertex fillet needs at least one vertex.');
+    let cur = asPart(part);
+    for (let i = 0; i < vertices.length; i += 1) {
+      const beforeNames = new Set(cur.faces().map((f) => f.name));
+      const item = vertices[i]!;
+      const pt = 'point' in item ? item.point : item;
+      const opts = 'point' in item ? { cutAxis: item.cutAxis, edgeDirs: item.edgeDirs, edgeDistances: item.edgeDistances } : undefined;
+      cur = applyVertexFillet(this.smlib, cur, pt, radius, style, opts);
+      if (featureId && !(fastIndexDepth > 0 && featureId.startsWith('preview_'))) {
+        const added = cur.faces().filter((f) => !f.name || !beforeNames.has(f.name));
+        if (added.length > 0) {
+          cur = batchNameFaces(
+            cur,
+            added,
+            added.map((_, k) => `${featureId}/vertex_${i}${k > 0 ? `.${k}` : ''}`),
+          );
+        }
+      }
+    }
+    if (fastIndexDepth > 0 && featureId?.startsWith('preview_')) {
+      return { part: cur, shape: asShape(cur), nameTable: createEmptyNameTable() };
+    }
+    return { part: cur, shape: asShape(cur), nameTable: indexPart(cur) };
+  }
+
+  public chamferVertices(
+    part: SmlibPart | ShapeHandle,
+    distance: number,
+    vertices: ReadonlyArray<
+      | readonly [number, number, number]
+      | {
+          point: readonly [number, number, number];
+          cutAxis?: readonly [number, number, number];
+          edgeDirs?: ReadonlyArray<readonly [number, number, number]>;
+          edgeDistances?: readonly number[];
+        }
+    >,
+    featureId?: string,
+  ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    if (vertices.length === 0) throw new Error('Vertex chamfer needs at least one vertex.');
+    let cur = asPart(part);
+    for (let i = 0; i < vertices.length; i += 1) {
+      const beforeNames = new Set(cur.faces().map((f) => f.name));
+      const item = vertices[i]!;
+      const pt = 'point' in item ? item.point : item;
+      const opts = 'point' in item ? { cutAxis: item.cutAxis, edgeDirs: item.edgeDirs, edgeDistances: item.edgeDistances } : undefined;
+      cur = applyVertexChamfer(this.smlib, cur, pt, distance, opts);
+      if (featureId && !(fastIndexDepth > 0 && featureId.startsWith('preview_'))) {
+        const added = cur.faces().filter((f) => !f.name || !beforeNames.has(f.name));
+        if (added.length > 0) {
+          cur = batchNameFaces(
+            cur,
+            added,
+            added.map((_, k) => `${featureId}/vertex_${i}${k > 0 ? `.${k}` : ''}`),
+          );
+        }
+      }
+    }
+    if (fastIndexDepth > 0 && featureId?.startsWith('preview_')) {
+      return { part: cur, shape: asShape(cur), nameTable: createEmptyNameTable() };
+    }
+    return { part: cur, shape: asShape(cur), nameTable: indexPart(cur) };
   }
 
   /**

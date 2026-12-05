@@ -8,7 +8,9 @@ import { runAcceptedCommand } from '../kernel/commitGate';
 import { DocumentModel, FeatureNode } from '../core/document/types';
 import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import { formatSketchMm } from '../sketch/snaps';
-import { FilletEdgeRef } from './fillet';
+import { FilletEdgeRef, VertexFilletStyle, VertexTargetRef } from './fillet';
+import { findOwningChamferFeature, useChamferStore } from './chamferSession';
+import { cutAxisFromEdgeDistances, edgeDistancesFromAxis, sameVertexTarget } from './vertexPick';
 import { edgeWireMidpoint, filletChainRefs, projectPointToEdgeWire } from './filletGizmo';
 import { filletPreviewDocument } from './filletPreview';
 import { filletMeshSafeRadius } from '../viewport/filletMesh';
@@ -175,8 +177,8 @@ function scheduleSettlePreview(radiusMm: number, delayMs: number): void {
   clearSettleTimer();
   if (!(radiusMm > 0)) return;
   const state = useFilletStore.getState();
-  if (!state.active || state.edges.length === 0) return;
-  if (state.maxRadiusMm !== null && radiusMm > state.maxRadiusMm + 1e-4) return;
+  if (!state.active || (state.edges.length === 0 && state.vertices.length === 0)) return;
+  if (state.edges.length > 0 && state.maxRadiusMm !== null && radiusMm > state.maxRadiusMm + 1e-4) return;
   if (typeof Worker === 'undefined' && !maxFilletFinderOverride) return;
 
   const ver = selectionVersion;
@@ -184,16 +186,24 @@ function scheduleSettlePreview(radiusMm: number, delayMs: number): void {
     settlePreviewTimer = null;
     if (ver !== selectionVersion) return;
     const latest = useFilletStore.getState();
-    if (!latest.active || latest.edges.length === 0) return;
+    if (!latest.active || (latest.edges.length === 0 && latest.vertices.length === 0)) return;
     const curR = parseRadiusMm(latest.radius);
     if (!(curR > 0)) return;
-    if (latest.maxRadiusMm !== null && curR > latest.maxRadiusMm + 1e-4) return;
+    if (latest.edges.length > 0 && latest.maxRadiusMm !== null && curR > latest.maxRadiusMm + 1e-4) return;
     if (latest.settledRadiusMm !== null && Math.abs(latest.settledRadiusMm - curR) < 1e-4) return;
 
     requestedPreview = { ver, radiusMm: curR };
     useKernelStore
       .getState()
-      .regeneratePreview(filletPreviewDocument(useDocumentStore.getState().document, curR, latest.edges));
+      .regeneratePreview(
+        filletPreviewDocument(
+          useDocumentStore.getState().document,
+          curR,
+          latest.edges,
+          latest.vertices.length > 0 ? latest.vertices : undefined,
+          latest.vertexStyle,
+        ),
+      );
   };
 
   if (delayMs <= 0) {
@@ -247,6 +257,25 @@ function edgesOf(feature: FeatureNode): FilletEdgeRef[] {
   return raw.filter((edge): edge is FilletEdgeRef => !!edge && edge.kind === 'topo' && typeof edge.name === 'string' && typeof edge.body === 'string');
 }
 
+function verticesOf(feature: FeatureNode): VertexTargetRef[] {
+  const raw = feature.params.vertices;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (v): v is VertexTargetRef =>
+      !!v &&
+      typeof v === 'object' &&
+      typeof (v as VertexTargetRef).body === 'string' &&
+      Array.isArray((v as VertexTargetRef).point) &&
+      (v as VertexTargetRef).point.length === 3 &&
+      Array.isArray((v as VertexTargetRef).tipAxis) &&
+      (v as VertexTargetRef).tipAxis.length === 3,
+  );
+}
+
+function vertexStyleOf(feature: FeatureNode): VertexFilletStyle {
+  return feature.params.vertexStyle === 'smooth' ? 'smooth' : 'dome';
+}
+
 /** Find the non-suppressed `solid.fillet` feature that owns `faceName`, if any. */
 export function findOwningFilletFeature(faceName: string | undefined, doc: DocumentModel): FeatureNode | null {
   if (!faceName) return null;
@@ -264,6 +293,11 @@ interface FilletSession {
   radius: string;
   radiusTyped: boolean;
   edges: FilletEdgeRef[];
+  vertices: VertexTargetRef[];
+  vertexStyle: VertexFilletStyle;
+  hoveredVertex: VertexTargetRef | null;
+  vertexSnapEnabled: boolean;
+  snappedVertexDot: [number, number, number] | null;
   anchor: [number, number, number] | null;
   anchorEdge: FilletEdgeRef | null;
   error: string | null;
@@ -281,9 +315,17 @@ interface FilletSession {
   settledRadiusMm: number | null;
 
   open: () => void;
+  openWithHandoff: (handoff: {
+    edges: FilletEdgeRef[];
+    vertices?: VertexTargetRef[];
+    anchor: [number, number, number] | null;
+    anchorEdge: FilletEdgeRef | null;
+    radius: string;
+    editingId?: string | null;
+  }) => void;
   /** Roll back to this fillet and show its arrow again. */
   edit: (feature: FeatureNode) => void;
-  close: () => void;
+  close: (options?: { keepRollback?: boolean }) => void;
   beginDrag: () => void;
   endDrag: () => void;
   setRadius: (radius: string, source?: 'drag' | 'type' | 'snap') => void;
@@ -291,6 +333,14 @@ interface FilletSession {
   toggleEdge: (edge: FilletEdgeRef, anchor?: [number, number, number]) => void;
   toggleEdgeChain: (chain: FilletEdgeRef[], anchor?: [number, number, number]) => void;
   setEdges: (edges: FilletEdgeRef[]) => void;
+  toggleVertex: (vertex: VertexTargetRef) => void;
+  setVertexCutAxis: (index: number, cutAxis: [number, number, number] | undefined) => void;
+  setVertexEdgeDistances: (index: number, distances: number[] | undefined) => void;
+  setVertexStyle: (style: VertexFilletStyle) => void;
+  setHoveredVertex: (vertex: VertexTargetRef | null) => void;
+  toggleVertexSnap: () => void;
+  setSnappedVertexDot: (pt: [number, number, number] | null) => void;
+  clearVertices: () => void;
   commit: () => void;
 }
 
@@ -300,6 +350,11 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
   radius: '0',
   radiusTyped: false,
   edges: [],
+  vertices: [],
+  vertexStyle: 'dome',
+  hoveredVertex: null,
+  vertexSnapEnabled: true,
+  snappedVertexDot: null,
   anchor: null,
   anchorEdge: null,
   error: null,
@@ -320,9 +375,14 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       const pickedFaces = pickedFacesOf(useSelectionStore.getState().items);
       if (pickedFaces.length > 0) {
         const doc = useDocumentStore.getState().document;
-        const owning = findOwningFilletFeature(pickedFaces[0].faceName, doc);
-        if (owning && pickedFaces.every((pf) => pf.faceName.startsWith(`${owning.id}/`))) {
-          get().edit(owning);
+        const owningFillet = findOwningFilletFeature(pickedFaces[0].faceName, doc);
+        if (owningFillet && pickedFaces.every((pf) => pf.faceName.startsWith(`${owningFillet.id}/`))) {
+          get().edit(owningFillet);
+          return;
+        }
+        const owningChamfer = findOwningChamferFeature(pickedFaces[0].faceName, doc);
+        if (owningChamfer && pickedFaces.every((pf) => pf.faceName.startsWith(`${owningChamfer.id}/`))) {
+          useChamferStore.getState().edit(owningChamfer);
           return;
         }
       }
@@ -336,6 +396,9 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       radius: '0',
       radiusTyped: false,
       edges: initial.edges,
+      vertices: [],
+      vertexStyle: 'dome',
+      hoveredVertex: null,
       anchor: initial.anchor,
       anchorEdge: initial.anchorEdge,
       error: null,
@@ -352,19 +415,67 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     }
   },
 
-  edit: (feature) => {
-    const edges = edgesOf(feature);
-    if (edges.length === 0) return;
+  openWithHandoff: ({ edges, vertices = [], anchor, anchorEdge, radius, editingId = null }) => {
+    if (get().editingId) {
+      get().close();
+    } else if (get().active) return;
+
     activateTool('fillet', 'Solid');
     resetPreviewTracking(true);
+    const radiusStr = radius && radius.trim() ? radius : '0';
+    set({
+      active: true,
+      editingId,
+      radius: radiusStr,
+      radiusTyped: false,
+      edges,
+      vertices,
+      vertexStyle: 'dome',
+      hoveredVertex: null,
+      anchor,
+      anchorEdge,
+      error: null,
+      dragging: false,
+      maxRadiusMm: null,
+      atMaxLimit: false,
+      limitWarning: null,
+      previewSuppressed: false,
+      settledRadiusMm: null,
+    });
+    if (edges.length > 0) {
+      showEdges(edges);
+      startMaxRadiusSearch(edges);
+    }
+    const radiusMm = parseRadiusMm(radiusStr);
+    if (radiusMm > 0 && (edges.length > 0 || vertices.length > 0)) {
+      const safeMeshR =
+        vertices.length > 0 ? 0 : filletMeshSafeRadius(edges, useKernelStore.getState().solids);
+      scheduleSettlePreview(radiusMm, radiusMm > safeMeshR + 1e-4 ? 0 : TYPE_SETTLE_MS);
+    }
+  },
+
+  edit: (feature) => {
+    const edges = edgesOf(feature);
+    const vertices = verticesOf(feature);
+    const vertexStyle = vertexStyleOf(feature);
+    if (edges.length === 0 && vertices.length === 0) return;
+    // Keep the currently rendered solid on screen while rolling back so editing never flashes back to the un-filleted corner.
+    const existingSolids = useKernelStore.getState().solids;
+    activateTool('fillet', 'Solid');
+    resetPreviewTracking(false);
     const radius = asExprString((feature.params.radius as ExpressionInput | undefined) ?? '0');
     set({ active: false, editingId: feature.id });
+    if (vertices.length > 0 && existingSolids.length > 0) {
+      useKernelStore.setState({ previewSolids: existingSolids, previewError: null });
+    }
     if (!rollBeforeFeature(feature.id)) {
       deactivateTool('fillet');
       set({
         active: false,
         editingId: null,
         edges: [],
+        vertices: [],
+        hoveredVertex: null,
         anchor: null,
         anchorEdge: null,
         error: null,
@@ -384,7 +495,10 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       radius,
       radiusTyped: false,
       edges,
-      anchor: null,
+      vertices,
+      vertexStyle,
+      hoveredVertex: null,
+      anchor: vertices.length > 0 ? vertices[vertices.length - 1].point : null,
       anchorEdge: edges[0] ?? null,
       error: null,
       dragging: false,
@@ -394,13 +508,15 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       previewSuppressed: false,
       settledRadiusMm: null,
     });
-    showEdges(edges);
-    startMaxRadiusSearch(edges);
+    if (edges.length > 0) {
+      showEdges(edges);
+      startMaxRadiusSearch(edges);
+    }
     const radiusMm = parseRadiusMm(radius);
-    if (radiusMm > 0) scheduleSettlePreview(radiusMm, TYPE_SETTLE_MS);
+    if (radiusMm > 0) scheduleSettlePreview(radiusMm, vertices.length > 0 ? 0 : TYPE_SETTLE_MS);
   },
 
-  close: () => {
+  close: (options) => {
     const editing = get().editingId;
     deactivateTool('fillet');
     resetPreviewTracking(true);
@@ -409,6 +525,9 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       active: false,
       editingId: null,
       edges: [],
+      vertices: [],
+      hoveredVertex: null,
+      snappedVertexDot: null,
       anchor: null,
       anchorEdge: null,
       error: null,
@@ -419,7 +538,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       previewSuppressed: false,
       settledRadiusMm: null,
     });
-    if (editing) resumeFeatureTip();
+    if (editing && !options?.keepRollback) resumeFeatureTip();
   },
 
   beginDrag: () => {
@@ -433,10 +552,10 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     const state = get();
     if (!state.dragging) return;
     set({ dragging: false });
-    if (!state.active || state.edges.length === 0) return;
+    if (!state.active || (state.edges.length === 0 && state.vertices.length === 0)) return;
     const radiusMm = parseRadiusMm(state.radius);
     if (!(radiusMm > 0)) return;
-    if (state.maxRadiusMm !== null && radiusMm > state.maxRadiusMm + 1e-4) return;
+    if (state.edges.length > 0 && state.maxRadiusMm !== null && radiusMm > state.maxRadiusMm + 1e-4) return;
     if (state.settledRadiusMm !== null && Math.abs(state.settledRadiusMm - radiusMm) < 1e-4) return;
     scheduleSettlePreview(radiusMm, 0);
   },
@@ -473,10 +592,13 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       return;
     }
 
+    const hasTargets = prev.edges.length > 0 || prev.vertices.length > 0;
     const safeMeshR =
-      radiusMm > 0 && prev.edges.length > 0
-        ? filletMeshSafeRadius(prev.edges, useKernelStore.getState().solids)
-        : Infinity;
+      prev.vertices.length > 0
+        ? 0
+        : radiusMm > 0 && prev.edges.length > 0
+          ? filletMeshSafeRadius(prev.edges, useKernelStore.getState().solids)
+          : Infinity;
     const needsBrepPreview = radiusMm > safeMeshR + 1e-4;
 
     // Entering a new radius invalidates any previously settled B-Rep preview when staying on
@@ -493,7 +615,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       useKernelStore.setState({ previewError: null });
     }
 
-    if (!(radiusMm > 0) || prev.edges.length === 0) {
+    if (!(radiusMm > 0) || !hasTargets) {
       clearSettleTimer();
       set({
         radius: effectiveRadiusStr,
@@ -537,8 +659,25 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       return;
     }
 
+    // Scale any custom per-edge setbacks proportionally when the user drags the arrow or types a new radius.
+    const prevR = parseRadiusMm(prev.radius);
+    const scaledVertices =
+      radiusMm > 0 && prev.vertices.some((v) => v.edgeDistances && v.edgeDistances.length > 0)
+        ? prev.vertices.map((v) => {
+            if (!v.edgeDistances || v.edgeDistances.length === 0) return v;
+            const scale = prevR > 1e-4 ? radiusMm / prevR : 1;
+            const avg = v.edgeDistances.reduce((a, b) => a + b, 0) / v.edgeDistances.length;
+            const factor = prevR > 1e-4 ? scale : avg > 1e-4 ? radiusMm / avg : 1;
+            return {
+              ...v,
+              edgeDistances: v.edgeDistances.map((d) => Math.max(0.1, Number((d * factor).toFixed(3)))),
+            };
+          })
+        : prev.vertices;
+
     set({
       radius: effectiveRadiusStr,
+      vertices: scaledVertices,
       error: null,
       radiusTyped: source === 'type',
       atMaxLimit,
@@ -619,10 +758,120 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     }
   },
 
+  toggleVertex: (vertex) => {
+    const { vertices, radius } = get();
+    const exists = vertices.some((v) => sameVertexTarget(v, vertex));
+    const next = exists
+      ? vertices.filter((v) => !sameVertexTarget(v, vertex))
+      : [...vertices, vertex];
+    resetPreviewTracking(true);
+    set({
+      vertices: next,
+      anchor: next.length > 0 ? next[next.length - 1].point : get().anchor,
+      error: null,
+      limitWarning: null,
+      previewSuppressed: false,
+      settledRadiusMm: null,
+    });
+    const radiusMm = parseRadiusMm(radius);
+    if (radiusMm > 0 && (next.length > 0 || get().edges.length > 0)) {
+      scheduleSettlePreview(radiusMm, 0);
+    }
+  },
+
+  setVertexCutAxis: (index, cutAxis) => {
+    const { vertices, radius } = get();
+    if (index < 0 || index >= vertices.length) return;
+    const radiusMm = parseRadiusMm(radius);
+    const next = vertices.map((v, i) => {
+      if (i !== index) return v;
+      const edgeDistances = cutAxis && radiusMm > 0 ? edgeDistancesFromAxis(v, radiusMm, cutAxis) : undefined;
+      return { ...v, cutAxis, edgeDistances };
+    });
+    requestedPreview = null;
+    set({
+      vertices: next,
+      error: null,
+      limitWarning: null,
+      previewSuppressed: false,
+      settledRadiusMm: null,
+    });
+    if (radiusMm > 0) {
+      scheduleSettlePreview(radiusMm, 0);
+    }
+  },
+
+  setVertexEdgeDistances: (index, distances) => {
+    const { vertices, radius } = get();
+    if (index < 0 || index >= vertices.length) return;
+    const next = vertices.map((v, i) => {
+      if (i !== index) return v;
+      if (!distances) return { ...v, cutAxis: undefined, edgeDistances: undefined };
+      const cutAxis = cutAxisFromEdgeDistances(v, distances);
+      return { ...v, cutAxis, edgeDistances: distances };
+    });
+    const curR = parseRadiusMm(radius);
+    const avg =
+      distances && distances.length > 0 && distances.every((d) => d > 0)
+        ? distances.reduce((a, b) => a + b, 0) / distances.length
+        : curR;
+    const nextRadiusStr = curR <= 0 && avg > 0 ? formatSketchMm(avg) : radius;
+    requestedPreview = null;
+    set({
+      vertices: next,
+      radius: nextRadiusStr,
+      error: null,
+      limitWarning: null,
+      previewSuppressed: false,
+      settledRadiusMm: null,
+    });
+    const effectiveR = parseRadiusMm(nextRadiusStr);
+    if (effectiveR > 0) {
+      scheduleSettlePreview(effectiveR, 0);
+    }
+  },
+
+  setVertexStyle: (vertexStyle) => {
+    if (get().vertexStyle === vertexStyle) return;
+    resetPreviewTracking(false);
+    set({ vertexStyle, error: null, limitWarning: null, settledRadiusMm: null });
+    const radiusMm = parseRadiusMm(get().radius);
+    if (radiusMm > 0 && get().vertices.length > 0) {
+      scheduleSettlePreview(radiusMm, 0);
+    }
+  },
+
+  setHoveredVertex: (hoveredVertex) => {
+    const cur = get().hoveredVertex;
+    if (cur === hoveredVertex) return;
+    if (cur && hoveredVertex && sameVertexTarget(cur, hoveredVertex)) return;
+    set({ hoveredVertex });
+  },
+
+  toggleVertexSnap: () => set((s) => ({ vertexSnapEnabled: !s.vertexSnapEnabled, snappedVertexDot: null })),
+
+  setSnappedVertexDot: (snappedVertexDot) => {
+    const cur = get().snappedVertexDot;
+    if (cur === snappedVertexDot) return;
+    if (
+      cur &&
+      snappedVertexDot &&
+      Math.hypot(cur[0] - snappedVertexDot[0], cur[1] - snappedVertexDot[1], cur[2] - snappedVertexDot[2]) < 1e-4
+    ) {
+      return;
+    }
+    set({ snappedVertexDot });
+  },
+
+  clearVertices: () => {
+    resetPreviewTracking(true);
+    set({ vertices: [], hoveredVertex: null, error: null, settledRadiusMm: null });
+  },
+
   commit: () => {
     const state = get();
-    if (state.edges.length === 0) {
-      set({ error: 'Select at least one edge to fillet.' });
+    if (state.edges.length === 0 && state.vertices.length === 0) {
+      set({ error: 'Select at least one edge or corner to fillet.' });
       return;
     }
     const doc = useDocumentStore.getState().document;
@@ -642,19 +891,40 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     const radiusExpr = toLengthExpression(state.radius, ctx);
     const radius = radiusExpr.expr;
     const edges = state.edges;
+    const vertices = state.vertices;
+    const vertexStyle = state.vertexStyle;
     const editingId = state.editingId;
+    const editParams: Record<string, unknown> = {
+      radius: radiusExpr,
+      // Clear chamfer-only params if converting a chamfer feature into a fillet in-place
+      mode: undefined,
+      distance1: undefined,
+      distance2: undefined,
+      swapped: undefined,
+    };
+    if (vertices.length > 0) {
+      editParams.vertices = vertices;
+      editParams.vertexStyle = vertexStyle;
+    } else {
+      editParams.vertices = undefined;
+      editParams.vertexStyle = undefined;
+    }
     const cmd = editingId
       ? {
           type: 'feature.update' as const,
           version: 1,
-          params: { id: editingId, params: { radius: radiusExpr }, refs: { edges } },
+          params: { id: editingId, type: 'solid.fillet', params: editParams, refs: { edges } },
           meta: { source: 'ui' as const, label: 'Edit Fillet' },
         }
       : {
           type: 'solid.fillet' as const,
           version: 1,
-          params: { radius, edges },
-          meta: { source: 'ui' as const, label: 'Fillet' },
+          params: {
+            radius,
+            edges,
+            ...(vertices.length > 0 ? { vertices, vertexStyle } : {}),
+          },
+          meta: { source: 'ui' as const, label: vertices.length > 0 && edges.length === 0 ? 'Vertex Fillet' : 'Fillet' },
         };
 
     clearSettleTimer();
@@ -669,6 +939,8 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
         active: false,
         editingId: null,
         edges: [],
+        vertices: [],
+        hoveredVertex: null,
         anchor: null,
         anchorEdge: null,
         error: null,
@@ -693,6 +965,8 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
           active: true,
           editingId,
           edges: state.edges,
+          vertices: state.vertices,
+          vertexStyle: state.vertexStyle,
           anchor: state.anchor,
           anchorEdge: state.anchorEdge,
           error: err instanceof Error ? err.message : String(err),
@@ -707,7 +981,21 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
 
 useKernelStore.subscribe((state, prev) => {
   const fillet = useFilletStore.getState();
-  if (!fillet.active || !requestedPreview || requestedPreview.ver !== selectionVersion) return;
+  if (!fillet.active) return;
+
+  // When an edited feature's rolled-back rebuild finishes, immediately render the live B-Rep preview
+  // so edited vertex fillets appear already processed without needing to wiggle the gizmo.
+  if (
+    state.generation !== prev.generation &&
+    fillet.vertices.length > 0 &&
+    !fillet.dragging &&
+    fillet.settledRadiusMm === null
+  ) {
+    const curR = parseRadiusMm(fillet.radius);
+    if (curR > 0) scheduleSettlePreview(curR, 0);
+  }
+
+  if (!requestedPreview || requestedPreview.ver !== selectionVersion) return;
   if (state.previewBusy) return;
   const changed =
     state.previewError !== prev.previewError ||
@@ -718,9 +1006,11 @@ useKernelStore.subscribe((state, prev) => {
   const req = requestedPreview;
   const curR = parseRadiusMm(fillet.radius);
   const safeMeshR =
-    curR > 0 && fillet.edges.length > 0
-      ? filletMeshSafeRadius(fillet.edges, useKernelStore.getState().solids)
-      : Infinity;
+    fillet.vertices.length > 0
+      ? 0
+      : curR > 0 && fillet.edges.length > 0
+        ? filletMeshSafeRadius(fillet.edges, useKernelStore.getState().solids)
+        : Infinity;
   const needsBrepPreview = curR > safeMeshR + 1e-4;
 
   if (state.previewError) {

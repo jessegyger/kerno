@@ -3,6 +3,20 @@ import { type ExpressionInput, lengthMm } from '../core/expressions/parameters';
 import { resolveTopoRef } from '../core/naming/names';
 import { registerFeatureEvaluator, type BuiltBody } from '../kernel/featureEval';
 import type { ChamferMode } from './chamfer';
+import type { VertexTargetRef } from './fillet';
+
+function vertexTargetsOf(feature: FeatureNode): VertexTargetRef[] {
+  const raw = feature.params.vertices;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (v): v is VertexTargetRef =>
+      !!v &&
+      typeof v === 'object' &&
+      typeof (v as VertexTargetRef).body === 'string' &&
+      Array.isArray((v as VertexTargetRef).point) &&
+      (v as VertexTargetRef).point.length === 3,
+  );
+}
 
 registerFeatureEvaluator('solid.chamfer', (adapter, _doc, feature, bodies, ctx) => {
   if (!bodies.length) throw new Error('A chamfer needs a solid before it.');
@@ -13,6 +27,27 @@ registerFeatureEvaluator('solid.chamfer', (adapter, _doc, feature, bodies, ctx) 
     ? lengthMm((feature.params.distance2 as ExpressionInput | undefined) ?? (feature.params.distance1 as ExpressionInput | undefined) ?? '0', ctx)
     : distance1;
   if (distance2 <= 0) throw new Error('Chamfer distance must be greater than zero.');
+
+  const vertices = vertexTargetsOf(feature);
+  if (vertices.length > 0) {
+    const host = bodies.find((body) => body.bodyId === vertices[0]!.body) ?? (bodies.length === 1 ? bodies[0] : undefined);
+    if (!host) throw new Error('Chamfer needs the solid that owns the vertex.');
+    const built = adapter.chamferVertices(
+      host.shape,
+      distance1,
+      vertices.map((v) => ({
+        point: v.point,
+        cutAxis: v.cutAxis,
+        edgeDirs: v.edgeDirs,
+        edgeDistances: v.edgeDistances,
+      })),
+      feature.id,
+    );
+    const next = bodies.slice();
+    const index = bodies.indexOf(host);
+    next[index] = { bodyId: host.bodyId, shape: built.shape, nameTable: built.nameTable };
+    return { kind: 'solid', bodies: next, touched: [host.bodyId] };
+  }
 
   const refs = topoEdgeRefs(feature);
   if (refs.length === 0) throw new Error('Chamfer needs an edge.');

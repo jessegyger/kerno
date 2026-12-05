@@ -1,0 +1,454 @@
+import type * as SmlibNS from '@classcad/smlibwasm';
+import type { Edge, Face, Part, Vector, Vertex } from '@classcad/smlibwasm';
+
+export type VertexFilletStyle = 'dome' | 'smooth';
+
+export interface VertexFrame {
+  vertex: Vertex;
+  point: Vector;
+  tipAxis: Vector;
+  concave: boolean;
+  faces: Face[];
+  normals: Vector[];
+  edges: Edge[];
+  edgeDirs: Vector[];
+}
+
+export interface VertexForgeOptions {
+  cutAxis?: readonly [number, number, number];
+  edgeDirs?: ReadonlyArray<readonly [number, number, number]>;
+  edgeDistances?: readonly number[];
+}
+
+function compareDirCanonical(a: Vector, b: Vector): number {
+  const ax = Math.round(a.x * 100);
+  const bx = Math.round(b.x * 100);
+  if (ax !== bx) return bx - ax;
+  const ay = Math.round(a.y * 100);
+  const by = Math.round(b.y * 100);
+  if (ay !== by) return by - ay;
+  const az = Math.round(a.z * 100);
+  const bz = Math.round(b.z * 100);
+  return bz - az;
+}
+
+function perpBasis(smlib: typeof SmlibNS, normal: Vector): Vector {
+  const ref = Math.abs(normal.z) < 0.9 ? new smlib.Vector(0, 0, 1) : new smlib.Vector(1, 0, 0);
+  return ref.cross(normal).normalized();
+}
+
+/**
+ * Resolve the solid vertex closest to `targetPt` and extract its converging faces,
+ * outward face normals, outgoing edge directions, and convex tip axis.
+ */
+export function resolveVertexFrame(
+  smlib: typeof SmlibNS,
+  part: Part,
+  targetPt: readonly [number, number, number],
+  maxDist = 1.0,
+): VertexFrame | null {
+  const target = new smlib.Vector(targetPt[0], targetPt[1], targetPt[2]);
+  let bestV: Vertex | null = null;
+  let bestDist = maxDist;
+  for (const v of part.vertices()) {
+    const d = v.point.sub(target).length;
+    if (d < bestDist) {
+      bestDist = d;
+      bestV = v;
+    }
+  }
+  if (!bestV) return null;
+
+  const pt = bestV.point;
+  const faces = [...bestV.faces()];
+  const edges = [...bestV.edges()];
+  if (faces.length < 3 || edges.length < 3) return null;
+
+  const normals: Vector[] = [];
+  let sumN = new smlib.Vector(0, 0, 0);
+  for (const f of faces) {
+    const n = f.normalAt(pt).normalized();
+    normals.push(n);
+    sumN = sumN.add(n);
+  }
+  if (sumN.length < 1e-5) return null;
+  const tipAxis = sumN.normalized();
+
+  // Verify all converging faces point toward the same side of tipAxis.
+  for (const n of normals) {
+    if (n.dot(tipAxis) <= 1e-3) return null;
+  }
+
+  const edgeDirs: Vector[] = [];
+  for (const e of edges) {
+    const es = e.start;
+    const ee = e.end;
+    const other = es.sub(pt).length < ee.sub(pt).length ? ee : es;
+    const dir = other.sub(pt);
+    if (dir.length > 1e-6) edgeDirs.push(dir.normalized());
+  }
+  if (edgeDirs.length < 3) return null;
+
+  const allNeg = edgeDirs.every((d) => d.dot(tipAxis) < -1e-3);
+  const allPos = edgeDirs.every((d) => d.dot(tipAxis) > 1e-3);
+  if (!allNeg && !allPos) return null;
+  const concave = allPos;
+
+  edgeDirs.sort(compareDirCanonical);
+
+  return { vertex: bestV, point: pt, tipAxis, concave, faces, normals, edges, edgeDirs };
+}
+
+function resolvePerEdgeDistances(
+  smlib: typeof SmlibNS,
+  frameEdgeDirs: readonly Vector[],
+  fallbackDistance: number,
+  options?: VertexForgeOptions,
+): number[] | null {
+  const dists = options?.edgeDistances;
+  if (!dists || dists.length !== frameEdgeDirs.length) return null;
+  if (!dists.every((d) => Number.isFinite(d) && d > 1e-4)) return null;
+  const refDirs = options?.edgeDirs;
+  if (!refDirs || refDirs.length !== frameEdgeDirs.length) {
+    return [...dists];
+  }
+  const used = new Set<number>();
+  const matched: number[] = [];
+  for (const fd of frameEdgeDirs) {
+    let bestIdx = -1;
+    let bestDot = -Infinity;
+    for (let j = 0; j < refDirs.length; j += 1) {
+      if (used.has(j)) continue;
+      const rd = new smlib.Vector(refDirs[j]![0], refDirs[j]![1], refDirs[j]![2]).normalized();
+      const dot = fd.dot(rd);
+      if (dot > bestDot) {
+        bestDot = dot;
+        bestIdx = j;
+      }
+    }
+    if (bestIdx >= 0 && bestDot > 0.8) {
+      used.add(bestIdx);
+      matched.push(dists[bestIdx]!);
+    } else {
+      matched.push(fallbackDistance);
+    }
+  }
+  return matched;
+}
+
+/**
+ * Compute the anchor points Q_i, cut plane Π (cutOrigin, cutNormal),
+ * circumcenter Pc, circumradius rc, and tip height above/below Π.
+ * Works identically for both convex (outer) and concave (inner) corners.
+ */
+function computeCornerCutGeometry(
+  smlib: typeof SmlibNS,
+  frame: VertexFrame,
+  distance: number,
+  options?: VertexForgeOptions,
+): {
+  cutOrigin: Vector;
+  cutNormal: Vector;
+  pts: Vector[];
+  Pc: Vector;
+  rc: number;
+  tipHeight: number;
+} {
+  const { point: V, tipAxis, concave, edgeDirs } = frame;
+  const perEdge = resolvePerEdgeDistances(smlib, edgeDirs, distance, options);
+  let cutOrigin: Vector;
+  let cutNormal: Vector;
+  let pts: Vector[];
+
+  if (edgeDirs.length === 3) {
+    const d0 = perEdge ? perEdge[0]! : distance;
+    const d1 = perEdge ? perEdge[1]! : distance;
+    const d2 = perEdge ? perEdge[2]! : distance;
+    const p0 = V.add(edgeDirs[0]!.mul(d0));
+    const p1 = V.add(edgeDirs[1]!.mul(d1));
+    const p2 = V.add(edgeDirs[2]!.mul(d2));
+    const rawN = p1.sub(p0).cross(p2.sub(p0));
+    if (rawN.length > 1e-6) {
+      cutNormal = rawN.normalized();
+      if (cutNormal.dot(tipAxis) < 0) cutNormal = cutNormal.neg();
+      cutOrigin = p0;
+      pts = [p0, p1, p2];
+    } else {
+      cutNormal = tipAxis;
+      cutOrigin = concave ? V.add(tipAxis.mul(distance)) : V.sub(tipAxis.mul(distance));
+      pts = edgeDirs.map((d) => {
+        const denom = d.dot(cutNormal);
+        const t = Math.abs(denom) > 1e-6 ? cutOrigin.sub(V).dot(cutNormal) / denom : distance;
+        return V.add(d.mul(t));
+      });
+    }
+  } else {
+    cutNormal = tipAxis;
+    cutOrigin = concave ? V.add(tipAxis.mul(distance)) : V.sub(tipAxis.mul(distance));
+    pts = edgeDirs.map((d) => {
+      const denom = d.dot(cutNormal);
+      const t = Math.abs(denom) > 1e-6 ? cutOrigin.sub(V).dot(cutNormal) / denom : distance;
+      return V.add(d.mul(t));
+    });
+  }
+
+  // If explicit per-edge distances were NOT supplied, apply custom steered cutAxis if present.
+  const customAxis = !perEdge ? options?.cutAxis : undefined;
+  if (customAxis) {
+    const raw = new smlib.Vector(customAxis[0], customAxis[1], customAxis[2]);
+    if (raw.length > 1e-5) {
+      let desired = raw.normalized();
+      if (desired.dot(tipAxis) < 0) desired = desired.neg();
+      const baseNormal = cutNormal;
+      const baseDepth = Math.max(
+        concave ? cutOrigin.sub(V).dot(baseNormal) : V.sub(cutOrigin).dot(baseNormal),
+        distance * 0.2,
+      );
+
+      let candidate = desired;
+      for (let step = 0; step <= 8; step += 1) {
+        const valid =
+          candidate.dot(tipAxis) > 0.15 &&
+          edgeDirs.every((d) => (concave ? d.dot(candidate) > 0.12 : d.dot(candidate) < -0.12));
+        if (valid) break;
+        const mix = 1 - (step + 1) / 9;
+        candidate = baseNormal.mul(1 - mix).add(desired.mul(mix)).normalized();
+      }
+      if (edgeDirs.every((d) => (concave ? d.dot(candidate) > 0.1 : d.dot(candidate) < -0.1))) {
+        cutNormal = candidate;
+        cutOrigin = concave ? V.add(cutNormal.mul(baseDepth)) : V.sub(cutNormal.mul(baseDepth));
+        pts = edgeDirs.map((d) => {
+          const denom = d.dot(cutNormal);
+          const t = cutOrigin.sub(V).dot(cutNormal) / denom;
+          return V.add(d.mul(t));
+        });
+      }
+    }
+  }
+
+  let Pc: Vector;
+  let rc: number;
+  if (pts.length === 3) {
+    const [A, B, C] = pts as [Vector, Vector, Vector];
+    const ab = B.sub(A);
+    const ac = C.sub(A);
+    const cross = ab.cross(ac);
+    const denom = 2 * cross.dot(cross);
+    if (denom > 1e-10) {
+      const term1 = cross.cross(ab).mul(ac.dot(ac));
+      const term2 = ac.cross(cross).mul(ab.dot(ab));
+      Pc = A.add(term1.add(term2).mul(1 / denom));
+      rc = Pc.sub(A).length;
+    } else {
+      Pc = A.add(B).add(C).mul(1 / 3);
+      rc = Math.max(A.sub(Pc).length, B.sub(Pc).length, C.sub(Pc).length);
+    }
+  } else {
+    Pc = pts.reduce((acc, p) => acc.add(p), new smlib.Vector(0, 0, 0)).mul(1 / pts.length);
+    rc = Math.max(...pts.map((p) => p.sub(Pc).length));
+  }
+
+  const tipHeight = concave ? cutOrigin.sub(V).dot(cutNormal) : V.sub(cutOrigin).dot(cutNormal);
+  return { cutOrigin, cutNormal, pts, Pc, rc, tipHeight };
+}
+
+/**
+ * Build the solid gusset filling a concave inner corner up to plane Π, with a tiny overlap
+ * into each converging wall so `part.fuse(gusset)` merges cleanly into a watertight solid.
+ */
+function buildConcaveCornerGusset(
+  smlib: typeof SmlibNS,
+  frame: VertexFrame,
+  cutOrigin: Vector,
+  cutNormal: Vector,
+  maxExtent: number,
+): Part {
+  const { point: V, normals } = frame;
+  const sz = Math.max(maxExtent * 4, 20);
+  let gusset = smlib.Box(sz, sz, sz).moved(smlib.Pos(V.x, V.y, V.z));
+  for (const n of normals) {
+    const x = perpBasis(smlib, n);
+    // Keep cavity side n · (X - V) >= -0.05 (tiny overlap into solid wall for clean fuse)
+    const wallPlane = new smlib.Plane(V.sub(n.mul(0.05)), x, n.neg());
+    gusset = gusset.cut(smlib.Box(sz * 2, sz * 2, sz * 2, { align: ['center', 'center', 'min'] }).on(wallPlane));
+  }
+  const xC = perpBasis(smlib, cutNormal);
+  const cutPlane = new smlib.Plane(cutOrigin, xC, cutNormal);
+  gusset = gusset.cut(smlib.Box(sz * 2, sz * 2, sz * 2, { align: ['center', 'center', 'min'] }).on(cutPlane));
+  return gusset;
+}
+
+/**
+ * Build a skin-tight corner clipper wrapping ONLY the selected corner tip above plane Π:
+ * - When all converging faces are planar (99% of corners), trims a local box by plane Π and
+ *   by every converging face plane (with a tiny 0.05 mm outward skin margin). This creates the
+ *   exact tetrahedron/pyramid of ONLY the corner tip — zero overhang into V-notches or nearby
+ *   arms, and guaranteed to enclose the apex V with zero floating shards at any tilt angle.
+ * - Falls back to a tight local cylinder when a converging face is curved (e.g. cylinder/cone).
+ */
+function buildLocalCornerClipper(
+  smlib: typeof SmlibNS,
+  frame: VertexFrame,
+  pts: readonly Vector[],
+  cutOrigin: Vector,
+  Pc: Vector,
+  rc: number,
+  cutNormal: Vector,
+  tipHeight: number,
+  minRadialClearance: number,
+): Part {
+  const { point: V, faces, normals } = frame;
+  const xDir = perpBasis(smlib, cutNormal);
+
+  if (faces.every((f) => f.geomType === 'plane')) {
+    try {
+      const maxEdgeDist = Math.max(0, ...pts.map((p) => p.sub(V).length));
+      const sz = Math.max(maxEdgeDist * 2.6 + 2, rc * 4, tipHeight * 4, minRadialClearance * 4, 24);
+      let pyr = smlib.Box(sz, sz, sz).moved(smlib.Pos(V.x, V.y, V.z));
+      // Trim bottom to plane Π (keep side (X - cutOrigin) · cutNormal >= 0)
+      const bottomPlane = new smlib.Plane(cutOrigin, xDir, cutNormal.neg());
+      pyr = pyr.cut(
+        smlib.Box(sz * 2, sz * 2, sz * 2, { align: ['center', 'center', 'min'] }).on(bottomPlane),
+      );
+      // Trim each side to the corner's own face plane (+0.05 mm skin outside the solid face)
+      for (const n of normals) {
+        const fx = perpBasis(smlib, n);
+        const facePlane = new smlib.Plane(V.add(n.mul(0.05)), fx, n);
+        pyr = pyr.cut(
+          smlib.Box(sz * 2, sz * 2, sz * 2, { align: ['center', 'center', 'min'] }).on(facePlane),
+        );
+      }
+      if (pyr.isValid() && pyr.volume > 1e-4) {
+        return pyr;
+      }
+    } catch {
+      // Fall back to tight local cylinder below.
+    }
+  }
+
+  const plane = new smlib.Plane(Pc, xDir, cutNormal);
+  const cylH = tipHeight * 1.25 + 0.35;
+  const vProj = V.sub(cutNormal.mul(tipHeight));
+  const vProjDist = vProj.sub(Pc).length;
+  const cylR = Math.max(rc, vProjDist, minRadialClearance) * 1.08 + 0.25;
+  return smlib.Cylinder(cylR, cylH, { align: ['center', 'center', 'min'] }).on(plane);
+}
+
+/**
+ * Chamfer a single 3D pointy vertex (3, 4, or N planar faces meeting at a corner)
+ * by cutting a localized flat bevel plane off the tip.
+ * - For 3 faces: exact equal-setback plane at distance `distance` along all 3 edges.
+ * - For 4+ faces: flat bevel perpendicular to the tip axis at inward depth `distance`.
+ */
+export function applyVertexChamfer(
+  smlib: typeof SmlibNS,
+  part: Part,
+  targetPt: readonly [number, number, number],
+  distance: number,
+  options?: VertexForgeOptions | readonly [number, number, number],
+): Part {
+  if (!(distance > 1e-4)) return part;
+  const opts: VertexForgeOptions | undefined = Array.isArray(options)
+    ? { cutAxis: options as readonly [number, number, number] }
+    : (options as VertexForgeOptions | undefined);
+  const frame = resolveVertexFrame(smlib, part, targetPt);
+  if (!frame) {
+    throw new Error('Selected vertex is not a convex or concave corner with 3 or more faces.');
+  }
+  const { cutOrigin, cutNormal, pts, Pc, rc, tipHeight } = computeCornerCutGeometry(smlib, frame, distance, opts);
+  if (!(tipHeight > 1e-4) || !(rc > 1e-4)) {
+    throw new Error('Vertex chamfer distance is invalid for this corner.');
+  }
+
+  if (frame.concave) {
+    const gusset = buildConcaveCornerGusset(smlib, frame, cutOrigin, cutNormal, Math.max(distance, rc, tipHeight));
+    const result = part.fuse(gusset);
+    if (!result.isValid() || !(result.volume > 1e-4)) {
+      throw new Error('Vertex chamfer distance is too large for this inner corner.');
+    }
+    return result;
+  }
+
+  const clipper = buildLocalCornerClipper(smlib, frame, pts, cutOrigin, Pc, rc, cutNormal, tipHeight, rc);
+  const result = part.cut(clipper);
+  if (!result.isValid() || !(result.volume > 1e-4)) {
+    throw new Error('Vertex chamfer distance is too large for this solid.');
+  }
+  return result;
+}
+
+/**
+ * Round off a single 3D pointy vertex (outer convex corner) OR fill an inner concave corner
+ * (3, 4, or N faces meeting at a point) with radius `radius`.
+ */
+export function applyVertexFillet(
+  smlib: typeof SmlibNS,
+  part: Part,
+  targetPt: readonly [number, number, number],
+  radius: number,
+  _style: VertexFilletStyle = 'dome',
+  options?: VertexForgeOptions | readonly [number, number, number],
+): Part {
+  if (!(radius > 1e-4)) return part;
+  const opts: VertexForgeOptions | undefined = Array.isArray(options)
+    ? { cutAxis: options as readonly [number, number, number] }
+    : (options as VertexForgeOptions | undefined);
+  const frame = resolveVertexFrame(smlib, part, targetPt);
+  if (!frame) {
+    throw new Error('Selected vertex is not a convex or concave corner with 3 or more faces.');
+  }
+
+  const { cutOrigin, cutNormal, pts, Pc, rc, tipHeight } = computeCornerCutGeometry(smlib, frame, radius, opts);
+  if (!(tipHeight > 1e-4) || !(rc > 1e-4)) {
+    throw new Error('Vertex fillet radius is invalid for this corner.');
+  }
+
+  // Exact closed-form crown height bound so no edge ray enters the sphere before Q_i:
+  // For each edge i, require e_i · (Q_i - center) <= 0 (convex) / >= 0 (concave),
+  // which gives h <= sqrt(k_i^2 + rc^2) - k_i where k_i = (e_i · (Q_i - Pc)) / |e_i · cutNormal|.
+  let hCrown = Math.min(tipHeight * 0.42, rc * 0.58);
+  for (let i = 0; i < frame.edgeDirs.length && i < pts.length; i += 1) {
+    const dir = frame.edgeDirs[i]!;
+    const q = pts[i]!;
+    const ai = dir.dot(q.sub(Pc));
+    const bi = frame.concave ? dir.dot(cutNormal) : -dir.dot(cutNormal);
+    if (ai > 0 && bi > 1e-4) {
+      const k = ai / bi;
+      const hLim = (Math.sqrt(k * k + rc * rc) - k) * 0.92;
+      if (hLim < hCrown) hCrown = hLim;
+    }
+  }
+  hCrown = Math.max(1e-3, hCrown);
+  const rcSphere = rc;
+  const Rs = (rcSphere * rcSphere + hCrown * hCrown) / (2 * hCrown);
+  const xDir = perpBasis(smlib, cutNormal);
+
+  if (frame.concave) {
+    const gusset = buildConcaveCornerGusset(smlib, frame, cutOrigin, cutNormal, Math.max(radius, rc, tipHeight));
+    // Sphere sits on the cavity side of plane Π, bulging inward toward V by hCrown to scoop a smooth concave fillet.
+    const center = Pc.add(cutNormal.mul(Rs - hCrown));
+    const spherePlane = new smlib.Plane(center, cutNormal, xDir);
+    const ball = smlib.Sphere(Rs).on(spherePlane);
+    const filGusset = gusset.cut(ball);
+    const result = part.fuse(filGusset);
+    if (!result.isValid() || !(result.volume > 1e-4)) {
+      throw new Error('Vertex fillet radius is too large for this inner corner.');
+    }
+    return result;
+  }
+
+  const center = Pc.add(cutNormal.mul(hCrown - Rs));
+  const localClip = buildLocalCornerClipper(smlib, frame, pts, cutOrigin, Pc, rc, cutNormal, tipHeight, rcSphere);
+
+  // Orient sphere so its poles (+Z/-Z) and seam meridian (+X) lie on the hidden back hemisphere
+  // (plane X = -cutNormal, plane Z = xDir), leaving the cap completely seamless (1 spherical face).
+  const spherePlane = new smlib.Plane(center, cutNormal.neg(), xDir);
+  const ball = smlib.Sphere(Rs).on(spherePlane);
+
+  const socket = localClip.cut(ball);
+  const result = part.cut(socket);
+  if (!result.isValid() || !(result.volume > 1e-4)) {
+    throw new Error('Vertex fillet radius is too large for this solid.');
+  }
+  return result;
+}

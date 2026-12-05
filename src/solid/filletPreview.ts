@@ -5,7 +5,7 @@
  * After Enter the preview stays up until the committed rebuild replaces it.
  */
 import { DocumentModel, FeatureNode } from '../core/document/types';
-import { FilletEdgeRef } from './fillet';
+import { FilletEdgeRef, VertexFilletStyle, VertexTargetRef } from './fillet';
 import { CHAMFER_PREVIEW_ID } from './chamferPreview';
 import { COMBINE_PREVIEW_ID } from './combinePreview';
 import { MIRROR_PREVIEW_ID } from './mirrorPreview';
@@ -29,6 +29,8 @@ export function filletPreviewDocument(
   doc: DocumentModel,
   radiusMm: number,
   edges: FilletEdgeRef[],
+  vertices: VertexTargetRef[] = [],
+  vertexStyle: VertexFilletStyle = 'dome',
 ): DocumentModel {
   const baseFeatures = doc.rollbackIndex !== null ? doc.features.slice(0, doc.rollbackIndex) : doc.features;
   return {
@@ -42,7 +44,10 @@ export function filletPreviewDocument(
         typeVersion: 1,
         name: 'Preview Fillet',
         suppressed: false,
-        params: { radius: `${radiusMm}mm` },
+        params: {
+          radius: `${radiusMm}mm`,
+          ...(vertices.length > 0 ? { vertices, vertexStyle } : {}),
+        },
         refs: { edges },
       },
     ],
