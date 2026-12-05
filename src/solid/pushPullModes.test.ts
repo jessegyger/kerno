@@ -258,4 +258,43 @@ describe('Push / Pull modes (Auto, Constrained, New Offset) and Extrude switch',
     expect(maxY).toBeCloseTo(128, 1);
     expect(maxX).toBeCloseTo(95, 1);
   });
+
+  it('opens unified Push/Pull | Extrude HUD on an existing extrude cap face (edits depth in Auto, creates new extrude in Extrude)', () => {
+    const { bodyId, extrudeFeat } = buildKDocument();
+    const capFace = {
+      bodyId,
+      faceName: `${extrudeFeat.id}/xy.cap.end`,
+      origin: [10, 50, 20] as [number, number, number],
+      normal: [0, 0, 1] as [number, number, number],
+    };
+    useSelectionStore.getState().clickFace(capFace, false);
+    useExtrudeStore.getState().open();
+
+    const s = useExtrudeStore.getState();
+    // Opens unified Push/Pull HUD (NOT hijacked into Edit Extrude)
+    expect(s.active).toBe(true);
+    expect(s.editingId).toBeNull();
+    expect(s.pullMode).toBe('push-pull');
+    expect(s.offsetType).toBe('auto');
+    expect(s.faceBinding?.kind).toBe('cap');
+
+    // In Auto mode, pulling +15 mm updates Extrude1's distance in place (20 -> 35 mm) with zero extra features
+    s.setDistance('15', 'type');
+    s.commit();
+    const docAfterAuto = useDocumentStore.getState().document;
+    expect(docAfterAuto.features).toHaveLength(2);
+    expect(String((docAfterAuto.features[1].params.distance as { expr?: string })?.expr ?? docAfterAuto.features[1].params.distance)).toContain('35');
+
+    // Opening again and switching to Extrude + New body creates a brand-new extrusion off that cap face!
+    useSelectionStore.getState().clickFace(capFace, false);
+    useExtrudeStore.getState().open();
+    useExtrudeStore.getState().setPullMode('extrude');
+    useExtrudeStore.getState().setOperation('new');
+    useExtrudeStore.getState().setDistance('10', 'type');
+    useExtrudeStore.getState().commit();
+    const docAfterNew = useDocumentStore.getState().document;
+    expect(docAfterNew.features).toHaveLength(3);
+    expect(docAfterNew.features[2].params.faceMode).toBe('extrude');
+    expect(docAfterNew.features[2].params.operation).toBe('new');
+  });
 });

@@ -55,7 +55,9 @@ export function ExtrudeHud() {
   const face = useExtrudeStore((s) => s.face);
   const faces = useExtrudeStore((s) => s.faces);
   const isFacePull = Boolean(face) && selected === 0;
-  const hasSketchBinding = faces.length <= 1 && faceBinding?.kind === 'sketch-curve';
+  const hasBoundFeature =
+    faces.length <= 1 && (faceBinding?.kind === 'sketch-curve' || faceBinding?.kind === 'cap');
+  const isCapBinding = faces.length <= 1 && faceBinding?.kind === 'cap';
   const distanceRef = useRef<HTMLInputElement>(null);
   const distance2Ref = useRef<HTMLInputElement>(null);
   const [distanceHot, setDistanceHot] = useState(false);
@@ -112,8 +114,9 @@ export function ExtrudeHud() {
         isFacePull={isFacePull}
         pullMode={pullMode}
         offsetType={offsetType}
-        hasSketchBinding={hasSketchBinding}
-        sketchFreeToMove={sketchFreeToMove}
+        hasSketchBinding={hasBoundFeature}
+        isCapBinding={isCapBinding}
+        sketchFreeToMove={isCapBinding ? true : sketchFreeToMove}
         isEditing={Boolean(editingId)}
         setPullMode={setPullMode}
         setOffsetType={setOffsetType}
@@ -152,6 +155,7 @@ function ExtrudeHudBody({
   pullMode,
   offsetType,
   hasSketchBinding,
+  isCapBinding,
   sketchFreeToMove,
   isEditing,
   setPullMode,
@@ -186,6 +190,7 @@ function ExtrudeHudBody({
   pullMode: FacePullMode;
   offsetType: FaceOffsetType;
   hasSketchBinding: boolean;
+  isCapBinding: boolean;
   sketchFreeToMove: boolean;
   isEditing: boolean;
   setPullMode: (mode: FacePullMode) => void;
@@ -266,17 +271,21 @@ function ExtrudeHudBody({
                 'auto',
                 'Auto',
                 hasSketchBinding
-                  ? sketchFreeToMove
-                    ? 'Automatic: follows sketch constraints'
-                    : 'Automatic: locked in sketch — creating new offset'
+                  ? isCapBinding
+                    ? 'Automatic: updates the existing Extrude distance'
+                    : sketchFreeToMove
+                      ? 'Automatic: follows sketch constraints'
+                      : 'Automatic: locked in sketch — creating new offset'
                   : 'Automatic: creating new offset',
               ],
               [
                 'constrained',
                 'Constrained',
                 hasSketchBinding
-                  ? 'Drive the originating sketch directly (obeys constraints and updates dimensions)'
-                  : 'Face is not linked to a sketch',
+                  ? isCapBinding
+                    ? 'Modify the existing Extrude distance directly'
+                    : 'Drive the originating sketch directly (obeys constraints and updates dimensions)'
+                  : 'Face is not linked to a sketch or extrude',
               ],
               [
                 'new-offset',

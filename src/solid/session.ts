@@ -634,6 +634,71 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       return;
     }
 
+    // Push/Pull in Auto or Constrained mode on an extrude cap face: update the originating
+    // Extrude's distance directly in place (clean timeline, no duplicate feature), while still
+    // letting the user switch to `Extrude` (new boss/cut/body off that face) or `New Offset`.
+    if (
+      face &&
+      faces.length === 1 &&
+      activeBinding?.kind === 'cap' &&
+      activeBinding.span === 'one' &&
+      !(state.operation === 'cut' && distance > 0)
+    ) {
+      const originFeat = doc.features.find((f) => f.id === activeBinding.featureId);
+      const isOriginMovingCap =
+        originFeat &&
+        originFeat.type === 'solid.extrude' &&
+        asOperation(originFeat.params.operation) !== 'cut' &&
+        face.faceName.startsWith(`${originFeat.id}/`) &&
+        face.faceName.includes('.cap.end');
+      if (isOriginMovingCap) {
+        const nextDist =
+          activeBinding.initialDistance >= 0
+            ? activeBinding.initialDistance + distance
+            : activeBinding.initialDistance - distance;
+        if (Math.abs(nextDist) > 1e-4) {
+          const capCmd = {
+            type: 'feature.update' as const,
+            version: 1,
+            params: {
+              id: originFeat.id,
+              params: {
+                distance: toLengthExpression(`${nextDist.toFixed(4)} mm`, ctx),
+              },
+            },
+            meta: { source: 'ui' as const, label: 'Edit Extrude Distance' },
+          };
+          runAcceptedCommand(capCmd, () => {
+            try {
+              useDocumentStore.getState().dispatch(capCmd);
+            } catch (err) {
+              useKernelStore.setState({ previewCommitHeld: false });
+              set({ error: err instanceof Error ? err.message : String(err) });
+              return;
+            }
+            useSelectionStore.getState().clearRegions();
+            useSelectionStore.getState().setFace(null);
+            deactivateTool('extrude');
+            set({
+              active: false,
+              editingId: null,
+              editSketchIds: [],
+              face: null,
+              faces: [],
+              toFace: null,
+              pendingFocus: null,
+              faceBinding: null,
+              pullMode: 'push-pull',
+              offsetType: 'auto',
+              sketchFreeToMove: false,
+              error: null,
+            });
+          }, (message) => set({ error: message }));
+          return;
+        }
+      }
+    }
+
     const toFaceActive = state.span === 'one' && profiles.length > 0 && state.toFace?.ref ? state.toFace : null;
     const faceOperation: ExtrudeOperation =
       state.pullMode === 'extrude' ? state.operation : state.operation === 'cut' ? 'cut' : 'join';
@@ -998,16 +1063,10 @@ function findEditableExtrudeForFace(doc: DocumentModel, face: PickedFace): Featu
 
     const profiles = storedProfiles(f);
     if (profiles.length > 0) {
-      const span = asSpan(f.params.span);
-      const op = asOperation(f.params.operation);
-      if (
-        span === 'one' &&
-        op !== 'cut' &&
-        face.faceName.startsWith(`${f.id}/`) &&
-        face.faceName.includes('.cap.')
-      ) {
-        return f;
-      }
+      // Profile-extrude cap faces open the unified Push/Pull | Extrude HUD (with Auto /
+      // Constrained / New Offset) so the user can either update the Extrude depth in place
+      // OR switch to Extrude to pull a brand-new boss/cut/body off that face without a sketch.
+      // Double-clicking the feature in the timeline still opens full Edit Extrude.
       return null;
     }
 
