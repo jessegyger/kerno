@@ -10,6 +10,7 @@ import {
   useFusionLibraryStore,
 } from './fusionLibraryStore';
 import { assessLibraryImport } from './libraryImportStatus';
+import { resetLocalBridgeAccessForTests, setPageHostnameForTests } from './localBridgeAccess';
 
 function makeEntry(
   key: string,
@@ -450,6 +451,57 @@ describe('fusionLibraryStorage & sortAndFilterLibraryDesigns', () => {
         cloudDesigns: prevState.cloudDesigns,
         thumbs: prevState.thumbs,
         activeKey: prevState.activeKey,
+      });
+      globalThis.fetch = prevFetch;
+    }
+  });
+
+  it('does not probe 127.0.0.1 on openPage until the user clicks Connect', async () => {
+    const prevFetch = globalThis.fetch;
+    const prevState = useFusionLibraryStore.getState();
+    const probed: string[] = [];
+
+    resetLocalBridgeAccessForTests();
+    setPageHostnameForTests('mycad.space');
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      probed.push(url);
+      throw new TypeError(`unexpected fetch: ${url}`);
+    }) as typeof fetch;
+
+    useFusionLibraryStore.setState({
+      ready: false,
+      open: false,
+      connected: false,
+      library: emptyLibraryIndex(),
+      cloudDesigns: {},
+      thumbs: {},
+      activeKey: null,
+    });
+
+    try {
+      await useFusionLibraryStore.getState().openPage();
+      expect(useFusionLibraryStore.getState().connected).toBe(false);
+      expect(probed.some((u) => u.includes('127.0.0.1') || u.includes('localhost:876'))).toBe(false);
+
+      await useFusionLibraryStore.getState().connect({ silent: true });
+      expect(probed.some((u) => u.includes('127.0.0.1') || u.includes('localhost:876'))).toBe(false);
+
+      // Explicit Connect (non-silent) is allowed to probe — and is what unlocks the session.
+      probed.length = 0;
+      await useFusionLibraryStore.getState().connect();
+      expect(probed.some((u) => u.includes('127.0.0.1') || u.includes('localhost:876'))).toBe(true);
+    } finally {
+      resetLocalBridgeAccessForTests();
+      useFusionLibraryStore.setState({
+        ready: prevState.ready,
+        open: prevState.open,
+        connected: prevState.connected,
+        library: prevState.library,
+        cloudDesigns: prevState.cloudDesigns,
+        thumbs: prevState.thumbs,
+        activeKey: prevState.activeKey,
+        connecting: false,
       });
       globalThis.fetch = prevFetch;
     }

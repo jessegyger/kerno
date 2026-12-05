@@ -21,6 +21,11 @@ import {
   type ExportJob,
   type FusionDesignSummary,
 } from './bridge';
+import {
+  allowLocalBridgeAccess,
+  isLocalBridgeAccessAllowed,
+  onLocalBridgeAccessAllowed,
+} from './localBridgeAccess';
 import { readExportManifest, readManifest, type FusionManifest, type FusionMoveTarget } from './manifest';
 import { readLocalDiskLibraryFile, readLocalDiskLibraryIndex } from './fusionLibraryStorage';
 import { forgetImport, loadImport, rememberSkips, saveImport, type SavedStepNote } from './importStore';
@@ -342,10 +347,8 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
     if (!get().manifest) {
       get().restore();
     }
-    if (!get().manifest && get().bridge === 'idle') {
-      // Nothing saved: find Fusion by itself instead of making the user press Connect.
-      void get().checkBridge();
-    }
+    // Do not probe 127.0.0.1 here — public pages (mycad.space) would prompt for Local
+    // Network / device access on open. Connect is an explicit user action.
   },
   closeWindow: () => set({ open: false, minimized: false }),
   minimizeWindow: () => set({ minimized: true }),
@@ -473,6 +476,7 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
     })),
 
   checkBridge: async () => {
+    allowLocalBridgeAccess();
     const url = get().bridgeUrl;
     set({ bridge: 'checking', bridgeMessage: 'Asking Fusion…' });
     try {
@@ -1151,8 +1155,15 @@ if (typeof window !== 'undefined' && typeof fetch === 'function') {
 
   const candidateEndpoints = (): { live: string; cmd: string; sameOrigin: boolean }[] => {
     const out: { live: string; cmd: string; sameOrigin: boolean }[] = [];
-    if (activeEndpoint) out.push(activeEndpoint);
+    if (activeEndpoint) {
+      // Drop a remembered private endpoint if the session opt-in was cleared (tests) or
+      // never granted on a public page.
+      if (activeEndpoint.sameOrigin || isLocalBridgeAccessAllowed()) {
+        out.push(activeEndpoint);
+      }
+    }
     // Prefer same-origin Vite middleware when running on dev/LAN (works from MacBook over LAN!)
+    // Same-origin paths never trigger Local Network Access prompts.
     if (window.location.port === '5173' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
       out.push({
         live: '/__kerno_fusion_lib/walker/live',
@@ -1160,6 +1171,9 @@ if (typeof window !== 'undefined' && typeof fetch === 'function') {
         sameOrigin: true,
       });
     }
+    // Private-network Bridge fallback (127.0.0.1 / LAN) only after explicit Connect —
+    // otherwise https://mycad.space cold-loads prompt for device/local-network access.
+    if (!isLocalBridgeAccessAllowed()) return out;
     const state = useFusionImportStore.getState();
     const configured = (state.bridgeUrl || 'http://127.0.0.1:8765').replace(/\/+$/, '');
     const bridgeBases = new Set<string>([configured]);
@@ -1378,6 +1392,7 @@ if (typeof window !== 'undefined' && typeof fetch === 'function') {
   };
 
   // On load: push initial snapshot AND run any queued post-reload action (e.g. `reloadAndRun`).
+  // On public origins this only hits same-origin Vite endpoints (none on mycad.space) until Connect.
   setTimeout(() => {
     pushWalkerLive(true);
     try {
@@ -1393,6 +1408,12 @@ if (typeof window !== 'undefined' && typeof fetch === 'function') {
       // ignore
     }
   }, 600);
+
+  // After the user clicks Connect, start (or resume) Bridge walker telemetry immediately.
+  onLocalBridgeAccessAllowed(() => {
+    activeEndpoint = null;
+    pushWalkerLive(true);
+  });
 
   let pollTick = 0;
   const pollInterval = window.setInterval(() => {
