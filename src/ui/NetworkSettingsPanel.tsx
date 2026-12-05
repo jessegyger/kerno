@@ -229,7 +229,7 @@ export function NetworkSettingsPanel() {
               </div>
               <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 2 }}>
                 {status.lanEnabled
-                  ? `Listening on 0.0.0.0:${status.activePort} — reachable from other devices on your Wi-Fi.`
+                  ? `Listening on 0.0.0.0:${status.activePort} — reachable from other devices on your Wi-Fi. This computer stays awake while LAN is on.`
                   : `Listening on 127.0.0.1:${status.activePort} — local machine only.`}
               </div>
             </div>
@@ -265,6 +265,7 @@ export function NetworkSettingsPanel() {
               </div>
               <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 2 }}>
                 Required by browsers so laptops &amp; tablets on your LAN can save designs and thumbnails locally.
+                When on, plain http:// still answers with a short page that points you to the https:// URL.
               </div>
             </div>
           </div>

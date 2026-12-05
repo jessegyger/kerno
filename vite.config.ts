@@ -4,7 +4,7 @@ import wasm from 'vite-plugin-wasm';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ensureLocalHttpsCert, lanNetworkPlugin, readNetworkConfig } from './viteNetworkPlugin';
+import { lanNetworkPlugin, readNetworkConfig } from './viteNetworkPlugin';
 import { localUpdatePlugin } from './viteUpdatePlugin';
 import { localFusionLibraryPlugin } from './viteFusionLibraryPlugin';
 
@@ -129,7 +129,8 @@ export default defineConfig({
   server: {
     port: netCfg.port,
     host: netCfg.lanEnabled ? true : '127.0.0.1',
-    ...(netCfg.httpsEnabled ? { https: ensureLocalHttpsCert(__dirname) } : {}),
+    // HTTPS is installed by lanNetworkPlugin so the same port can still answer
+    // plain HTTP with a redirect / "HTTPS is enabled" page for LAN clients.
     headers: {
       'Cross-Origin-Opener-Policy': 'same-origin',
       'Cross-Origin-Embedder-Policy': 'credentialless',
