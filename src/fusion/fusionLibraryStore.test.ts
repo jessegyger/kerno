@@ -9,6 +9,7 @@ import {
   sortAndFilterLibraryDesigns,
   useFusionLibraryStore,
 } from './fusionLibraryStore';
+import { assessLibraryImport } from './libraryImportStatus';
 
 function makeEntry(
   key: string,
@@ -77,24 +78,44 @@ describe('fusionLibraryStorage & sortAndFilterLibraryDesigns', () => {
     const a = makeEntry('a', 'Alpha Bracket', {
       project: 'Shop',
       hasStep: true,
+      allBodiesExported: true,
       stepBytes: 5000,
       totalBytes: 6000,
       bodyCount: 1,
+      files: {
+        'model.step': { filename: 'model.step', size: 5000, mime: 'application/step' },
+      },
     });
     const b = makeEntry('b', 'Beta Wallet', {
       project: 'Leather',
       hasStep: true,
+      allBodiesExported: true,
       hasManifest: true,
       stepBytes: 45000,
       totalBytes: 60000,
       bodyCount: 18,
+      files: {
+        'model.step': { filename: 'model.step', size: 45000, mime: 'application/step' },
+        'manifest.json': { filename: 'manifest.json', size: 15000, mime: 'application/json' },
+      },
     });
     const c = makeEntry('c', 'Gamma SketchOnly', {
       project: 'Leather',
       hasStep: false,
       bodyCount: 0,
     });
-    const designs = { a, b, c };
+    const incomplete = makeEntry('inc', 'Incomplete Desk', {
+      project: 'Shop',
+      hasStep: true,
+      allBodiesExported: false,
+      bodyCount: 6,
+      stepBytes: 9000,
+      files: {
+        'model.step': { filename: 'model.step', size: 9000, mime: 'application/step' },
+      },
+    });
+    const designs = { a, b, c, incomplete };
+    expect(assessLibraryImport(incomplete).incomplete).toBe(true);
 
     expect(
       sortAndFilterLibraryDesigns(designs, {
@@ -114,7 +135,7 @@ describe('fusionLibraryStorage & sortAndFilterLibraryDesigns', () => {
         sortBy: 'step-size',
         sortDir: 'desc',
       }).map((d) => d.key),
-    ).toEqual(['b', 'a']);
+    ).toEqual(['b', 'inc', 'a']);
 
     expect(
       sortAndFilterLibraryDesigns(designs, {
@@ -124,7 +145,7 @@ describe('fusionLibraryStorage & sortAndFilterLibraryDesigns', () => {
         sortBy: 'name',
         sortDir: 'asc',
       }).map((d) => d.key),
-    ).toEqual(['a']);
+    ).toEqual(['a', 'inc']);
 
     expect(
       sortAndFilterLibraryDesigns(designs, {
@@ -135,6 +156,16 @@ describe('fusionLibraryStorage & sortAndFilterLibraryDesigns', () => {
         sortDir: 'asc',
       }).map((d) => d.key),
     ).toEqual(['c']);
+
+    expect(
+      sortAndFilterLibraryDesigns(designs, {
+        search: '',
+        filter: 'incomplete',
+        projectFilter: 'all',
+        sortBy: 'name',
+        sortDir: 'asc',
+      }).map((d) => d.key),
+    ).toEqual(['inc']);
 
     expect(
       sortAndFilterLibraryDesigns(

@@ -5269,11 +5269,18 @@ def _export_single_library_item_on_main(design_id, formats, walk_timeline, overw
         # Mesh-to-BRep timeline rollback takes very long or crashes Fusion, STEP/STL are preserved.
         now_iso = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
         step_size = os.path.getsize(step_path) if os.path.isfile(step_path) else 0
+        stl_path = os.path.join(folder, 'model.stl')
+        stl_size = os.path.getsize(stl_path) if os.path.isfile(stl_path) else 0
+        # Only claim a complete body export when geometry actually landed. Interrupted or
+        # failed transfers must not look green/complete in the library UI.
+        geometry_exported = step_size > 0 or stl_size > 0
         if formats:
-            exported_at = now_iso
+            exported_at = now_iso if geometry_exported else existing_meta.get('exportedAt')
             exported_version = info.get('version') or (seed_entry or {}).get('version') or existing_meta.get('version') or ''
             exported_updated = info.get('updated') or (seed_entry or {}).get('updated') or existing_meta.get('updated') or ''
-            all_bodies_exported = True
+            all_bodies_exported = bool(geometry_exported and visibility_unhidden and 'step' in formats and step_size > 0) or (
+                bool(geometry_exported) and mesh_body_count > 0 and not has_brep_bodies
+            )
         else:
             exported_at = existing_meta.get('exportedAt') or (now_iso if step_size > 0 else None)
             exported_version = existing_meta.get('exportedVersion') or info.get('version') or (seed_entry or {}).get('version') or ''
