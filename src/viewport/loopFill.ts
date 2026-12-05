@@ -10,6 +10,7 @@ import { extrudeSpanRange, ExtrudeOperation, ExtrudeSpan } from '../solid/span';
 import { clearCutMask, cutExits, showCutMask, showFaceCutMask } from './cutMask';
 import { findArcsInLoop } from '../sketch/circle';
 import { themeColor } from '../ui/theme';
+import { MODEL_EDGE_DEPTH_BIAS, solidFaceDepthBias } from './faceStyle';
 import { holeSizeHotColor } from './holeSizeGrabber';
 
 const ARROW_FILL = '#ffffff';
@@ -183,6 +184,7 @@ function extrudeLoopsIntoGroup(
   offsetCap: boolean,
   taperDeg = 0,
   taper2Deg = 0,
+  asRestingSolid = false,
 ) {
   const cut = operation === 'cut';
   const range = extrudeSpanRange(span, distance, distance2);
@@ -235,6 +237,8 @@ function extrudeLoopsIntoGroup(
             operation,
             sharesFace && !exits ? { origin: itemFrame.origin, normal: itemFrame.normal } : null,
             arcs.length > 0,
+            true,
+            asRestingSolid,
           ),
         );
       }
@@ -269,6 +273,9 @@ function paintFacePull(
       face.sketchLoops.operation ?? 'join',
       false,
       false,
+      0,
+      0,
+      true,
     );
   } else if (face.blendedGeometry) {
     const hasExplicitEdges = !!face.blendedEdges && face.blendedEdges.length >= 6;
@@ -289,8 +296,7 @@ function paintFacePull(
         toneMapped: false,
         resolution: res,
         polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2,
+        ...MODEL_EDGE_DEPTH_BIAS,
       });
       const lines = new LineSegments2(lineGeo, lineMat);
       lines.frustumCulled = false;
@@ -521,6 +527,7 @@ function ghostMesh(
   floor: { origin: THREE.Vector3; normal: THREE.Vector3 } | null,
   alreadySmoothed = false,
   drawEdges = true,
+  asRestingSolid = false,
 ) {
   const cut = operation === 'cut';
   if (!alreadySmoothed) {
@@ -613,6 +620,7 @@ function ghostMesh(
 
   const solidColor = themeColor('solid-face') || '#ded8ce';
   const edgeColor = themeColor('solid-edge') || '#4a463e';
+  const restingBias = asRestingSolid ? solidFaceDepthBias({ selected: false, pointer: false, lit: false }) : null;
   const mat = new THREE.MeshStandardMaterial({
     color: solidColor,
     roughness: 0.34,
@@ -625,8 +633,8 @@ function ghostMesh(
     depthTest: true,
     depthWrite: true,
     polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
+    polygonOffsetFactor: restingBias ? restingBias.polygonOffsetFactor : -1,
+    polygonOffsetUnits: restingBias ? restingBias.polygonOffsetUnits : -1,
   });
   const mesh = new THREE.Mesh(geom, mat);
   mesh.frustumCulled = false;
@@ -651,8 +659,7 @@ function ghostMesh(
         toneMapped: false,
         resolution: res,
         polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2,
+        ...MODEL_EDGE_DEPTH_BIAS,
       });
       const edges = new LineSegments2(lineGeo, lineMat);
       edges.frustumCulled = false;
