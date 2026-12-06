@@ -7,6 +7,7 @@ import { DocumentModel } from '../core/document/types';
 import { documentRecipeKey } from '../core/document/recipe';
 import { useDocumentStore } from '../core/commands/store';
 import { KernelExportOptions, RefinedRegionPatch, RegionRefinementTarget, TessellatedSolid } from './adapter';
+import { DEFAULT_RESOLVED_TESS_QUALITY, type ResolvedTessQuality } from './tessQuality';
 import type { RawBbox } from '../fusion/bodyMatch';
 import type { PrintMesh } from '../print/printMesh';
 import type {
@@ -110,6 +111,7 @@ export interface KernelClientState {
     at?: [number, number, number],
     operation?: 'join' | 'cut' | 'new',
   ) => void;
+  setTessQuality: (quality: ResolvedTessQuality) => void;
   clearPreview: () => void;
   holdPreview: () => void;
   /** Drop the preview and remember why the edit was cancelled. The document is left unchanged. */
@@ -119,6 +121,7 @@ export interface KernelClientState {
 let workerInstance: KernelWorkerLike | null = null;
 const workerQueue = new WorkerPostQueue();
 let currentGeneration = 0;
+let activeTessQuality: ResolvedTessQuality = DEFAULT_RESOLVED_TESS_QUALITY;
 let currentPreviewGeneration = 0;
 let previewWorkerBusy = false;
 let pendingPreviewDoc: DocumentModel | null = null;
@@ -496,6 +499,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       const data = e.data;
       if (data.type === 'WORKER_READY') {
         workerQueue.markReady(workerInstance);
+        workerInstance?.postMessage({ type: 'SET_TESS_QUALITY', quality: activeTessQuality });
         return;
       }
       if (data.type === 'EXPORT_RESULT') {
@@ -645,7 +649,12 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
           const next = applyFilletPreviewResult(data.features ?? [], data.solids, data.error);
           usePerfLogStore
             .getState()
-            .record('kernel', describePreviewRegen(data.features ?? []), data.solveTimeMs, next.error ? 'failed' : undefined);
+            .record(
+              'kernel',
+              describePreviewRegen(data.features ?? []),
+              data.solveTimeMs,
+              next.error ? 'failed' : data.usedForge ? 'Forge' : undefined,
+            );
           if (next.error && previewWorkerBusy && get().previewSolids?.length) {
             set({ previewBusy: true });
             return;
@@ -704,13 +713,14 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
           });
         } else {
           const backendTag = get().computeBackend === 'remote' ? 'Host PC · ' : '';
+          const forgeTag = data.usedForge ? 'Forge · ' : '';
           usePerfLogStore
             .getState()
             .record(
               'kernel',
               data.reusedCachedSolids ? 'Regen (cache hit)' : 'Full Regen',
               data.solveTimeMs,
-              `${backendTag}${reports.length} feat`,
+              `${backendTag}${forgeTag}${reports.length} feat`,
             );
           const incomingSolids =
             data.reusedCachedSolids && get().solids.length > 0 ? get().solids : data.solids;
@@ -993,6 +1003,14 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       type: 'PREVIEW_FACE_PULL',
       ...req,
     } satisfies WorkerPreviewFacePullRequest);
+  },
+
+  setTessQuality: (quality: ResolvedTessQuality) => {
+    activeTessQuality = quality;
+    set({ hydratedFromCache: false });
+    if (workerInstance) {
+      postToWorker({ type: 'SET_TESS_QUALITY', quality });
+    }
   },
 
   clearPreview: () => {

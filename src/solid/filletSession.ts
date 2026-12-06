@@ -13,10 +13,8 @@ import { findOwningChamferFeature, useChamferStore } from './chamferSession';
 import { cutAxisFromEdgeDistances, edgeDistancesFromAxis, sameVertexTarget } from './vertexPick';
 import { edgeWireMidpoint, filletChainRefs, projectPointToEdgeWire } from './filletGizmo';
 import { filletPreviewDocument } from './filletPreview';
-import { filletMeshSafeRadius } from '../viewport/filletMesh';
 import * as THREE from 'three';
 
-const DRAG_PAUSE_SETTLE_MS = 160;
 const TYPE_SETTLE_MS = 90;
 
 export type MaxFilletFinder = (
@@ -28,6 +26,8 @@ let maxFilletFinderOverride: MaxFilletFinder | null = null;
 let selectionVersion = 0;
 let settlePreviewTimer: ReturnType<typeof setTimeout> | null = null;
 let maxSearchTimer: ReturnType<typeof setTimeout> | null = null;
+let maxSearchLaunchedVer = -1;
+let lastGoodDragRadiusMm: number | null = null;
 let requestedPreview: { ver: number; radiusMm: number } | null = null;
 /** Snapshot of the already-rendered solid held across rollback when entering Edit mode (zero flash, zero recompute). */
 let heldEditSolids: ReturnType<typeof useKernelStore.getState>['solids'] | null = null;
@@ -84,6 +84,7 @@ function resetPreviewTracking(clearKernelPreview = true): void {
   clearSettleTimer();
   clearMaxSearchTimer();
   requestedPreview = null;
+  lastGoodDragRadiusMm = null;
   if (clearKernelPreview && !useKernelStore.getState().previewCommitHeld) {
     useKernelStore.getState().clearPreview();
   }
@@ -94,18 +95,25 @@ function activeMaxFinder(): MaxFilletFinder | null {
   return typeof Worker !== 'undefined' ? findMaxFilletRadius : null;
 }
 
-function startMaxRadiusSearch(edges: FilletEdgeRef[]): void {
+function startMaxRadiusSearch(edges: FilletEdgeRef[], force = false): void {
   clearMaxSearchTimer();
   if (edges.length === 0) return;
+  // Never fire an eager 8-probe binary search onto the single Web Worker on every edge click —
+  // clicking 5-7 edges clogs the worker queue for seconds before the first live drag preview can run.
+  // Instead, run lazily on-demand (`force = true`) only when the user actually pushes past a failing
+  // radius (or when a unit test injects `maxFilletFinderOverride`).
+  if (!force && !maxFilletFinderOverride) return;
+  if (force && maxSearchLaunchedVer === selectionVersion) return;
   const finder = activeMaxFinder();
   if (!finder) return;
   const ver = selectionVersion;
+  maxSearchLaunchedVer = ver;
 
   const launch = () => {
     maxSearchTimer = null;
     if (ver !== selectionVersion) return;
     const current = useFilletStore.getState();
-    if (!current.active || current.dragging) return;
+    if (!current.active || (!force && current.dragging)) return;
     const baseDoc = baseDocumentForFillet(useDocumentStore.getState().document);
     void finder(baseDoc, edges)
       .then((res) => {
@@ -128,7 +136,7 @@ function startMaxRadiusSearch(edges: FilletEdgeRef[]): void {
       }
 
       const curR = parseRadiusMm(state.radius);
-      if (curR > maxR + 1e-4) {
+      if (curR > maxR + 1e-4 || (state.atMaxLimit && !state.radiusTyped && Math.abs(curR - maxR) > 1e-3)) {
         if (!state.radiusTyped) {
           // User dragged past the true limit before the background max finished:
           // snap cleanly onto the exact max detent so the fillet never disappears.
@@ -141,9 +149,7 @@ function startMaxRadiusSearch(edges: FilletEdgeRef[]): void {
             limitWarning: null,
             settledRadiusMm: null,
           });
-          if (!state.dragging) {
-            scheduleSettlePreview(maxR, 0);
-          }
+          scheduleSettlePreview(maxR, 0);
         } else {
           useFilletStore.setState({
             maxRadiusMm: maxR,
@@ -167,12 +173,7 @@ function startMaxRadiusSearch(edges: FilletEdgeRef[]): void {
     });
   };
 
-  if (maxFilletFinderOverride) {
-    launch();
-  } else {
-    // Debounce so multi-edge clicking doesn't queue back-to-back max searches ahead of live previews.
-    maxSearchTimer = setTimeout(launch, 250);
-  }
+  launch();
 }
 
 function scheduleSettlePreview(radiusMm: number, delayMs: number): void {
@@ -450,9 +451,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     }
     const radiusMm = parseRadiusMm(radiusStr);
     if (radiusMm > 0 && (edges.length > 0 || vertices.length > 0)) {
-      const safeMeshR =
-        vertices.length > 0 ? 0 : filletMeshSafeRadius(edges, useKernelStore.getState().solids);
-      scheduleSettlePreview(radiusMm, radiusMm > safeMeshR + 1e-4 ? 0 : TYPE_SETTLE_MS);
+      scheduleSettlePreview(radiusMm, 0);
     }
   },
 
@@ -612,25 +611,13 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     }
 
     const hasTargets = prev.edges.length > 0 || prev.vertices.length > 0;
-    const safeMeshR =
-      prev.vertices.length > 0
-        ? 0
-        : radiusMm > 0 && prev.edges.length > 0
-          ? filletMeshSafeRadius(prev.edges, useKernelStore.getState().solids)
-          : Infinity;
-    const needsBrepPreview = radiusMm > safeMeshR + 1e-4;
 
-    // Entering a new radius invalidates any previously settled B-Rep preview when staying on
-    // the 60fps mesh preview. When past safeMeshR, keep the last B-Rep preview steady on screen
-    // while the next B-Rep frame streams in so there is zero tearing and zero flicker.
+    // Always stream real B-Rep kernel previews (never fall back to a fake procedural mesh).
+    // Keep the last valid B-Rep preview solid steady on screen while the next frame streams in
+    // so there is zero tearing and zero flicker.
     requestedPreview = null;
     const kernel = useKernelStore.getState();
-    if (!needsBrepPreview) {
-      if (kernel.previewSolids !== null || kernel.previewError !== null) {
-        kernel.clearPreview();
-      }
-    } else if (kernel.previewError !== null) {
-      // Keep the last valid B-Rep preview solid on screen while clearing a stale error.
+    if (kernel.previewError !== null) {
       useKernelStore.setState({ previewError: null });
     }
 
@@ -705,14 +692,10 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       settledRadiusMm: null,
     });
 
-    if (needsBrepPreview) {
-      scheduleSettlePreview(radiusMm, 0);
-    } else if (source === 'drag') {
-      scheduleSettlePreview(radiusMm, DRAG_PAUSE_SETTLE_MS);
-    } else if (source === 'snap') {
-      scheduleSettlePreview(radiusMm, 0);
-    } else {
+    if (source === 'type') {
       scheduleSettlePreview(radiusMm, TYPE_SETTLE_MS);
+    } else {
+      scheduleSettlePreview(radiusMm, 0);
     }
   },
 
@@ -732,7 +715,9 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       anchorEdge = chain[0] ?? next[next.length - 1] ?? null;
     }
 
-    resetPreviewTracking(true);
+    const radiusMm = parseRadiusMm(radius);
+    const keepPreview = next.length > 0 && radiusMm > 0;
+    resetPreviewTracking(!keepPreview);
     set({
       edges: next,
       anchor: anchor ?? get().anchor,
@@ -748,8 +733,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     useSelectionStore.getState().replaceEdges(next);
     if (next.length > 0) {
       startMaxRadiusSearch(next);
-      const radiusMm = parseRadiusMm(radius);
-      if (radiusMm > 0) scheduleSettlePreview(radiusMm, TYPE_SETTLE_MS);
+      if (radiusMm > 0) scheduleSettlePreview(radiusMm, 0);
     }
   },
 
@@ -758,7 +742,9 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
   },
 
   setEdges: (edges) => {
-    resetPreviewTracking(true);
+    const radiusMm = parseRadiusMm(get().radius);
+    const keepPreview = edges.length > 0 && radiusMm > 0;
+    resetPreviewTracking(!keepPreview);
     set({
       edges,
       anchorEdge: edges[edges.length - 1] ?? null,
@@ -772,8 +758,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     useSelectionStore.getState().replaceEdges(edges);
     if (edges.length > 0) {
       startMaxRadiusSearch(edges);
-      const radiusMm = parseRadiusMm(get().radius);
-      if (radiusMm > 0) scheduleSettlePreview(radiusMm, TYPE_SETTLE_MS);
+      if (radiusMm > 0) scheduleSettlePreview(radiusMm, 0);
     }
   },
 
@@ -783,7 +768,9 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     const next = exists
       ? vertices.filter((v) => !sameVertexTarget(v, vertex))
       : [...vertices, vertex];
-    resetPreviewTracking(true);
+    const radiusMm = parseRadiusMm(radius);
+    const keepPreview = radiusMm > 0 && (next.length > 0 || get().edges.length > 0);
+    resetPreviewTracking(!keepPreview);
     set({
       vertices: next,
       anchor: next.length > 0 ? next[next.length - 1].point : get().anchor,
@@ -792,8 +779,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       previewSuppressed: false,
       settledRadiusMm: null,
     });
-    const radiusMm = parseRadiusMm(radius);
-    if (radiusMm > 0 && (next.length > 0 || get().edges.length > 0)) {
+    if (keepPreview) {
       scheduleSettlePreview(radiusMm, 0);
     }
   },
@@ -1028,32 +1014,55 @@ useKernelStore.subscribe((state, prev) => {
 
   const req = requestedPreview;
   const curR = parseRadiusMm(fillet.radius);
-  const safeMeshR =
-    fillet.vertices.length > 0
-      ? 0
-      : curR > 0 && fillet.edges.length > 0
-        ? filletMeshSafeRadius(fillet.edges, useKernelStore.getState().solids)
-        : Infinity;
-  const needsBrepPreview = curR > safeMeshR + 1e-4;
+  const needsBrepPreview = curR > 0 && (fillet.edges.length > 0 || fillet.vertices.length > 0);
 
   if (state.previewError) {
     requestedPreview = null;
     if (fillet.dragging) {
       useKernelStore.setState({ previewError: null });
+      // Immediately bump the radius input back to the last valid preview so pressing Enter
+      // commits cleanly instead of failing, and lazily find the exact max radius in the background.
+      if (!fillet.radiusTyped && lastGoodDragRadiusMm !== null && lastGoodDragRadiusMm > 0 && curR > lastGoodDragRadiusMm + 1e-4) {
+        useFilletStore.setState({
+          radius: formatSketchMm(lastGoodDragRadiusMm),
+          atMaxLimit: true,
+          previewSuppressed: false,
+          limitWarning: null,
+        });
+      }
+      if (fillet.maxRadiusMm === null && fillet.edges.length > 0 && maxSearchTimer === null) {
+        startMaxRadiusSearch(fillet.edges, true);
+      }
       return;
     }
     if (Math.abs(curR - req.radiusMm) < 1e-4) {
-      useFilletStore.setState({
-        previewSuppressed: true,
-        limitWarning: state.previewError,
-        settledRadiusMm: null,
-      });
+      if (!fillet.radiusTyped && lastGoodDragRadiusMm !== null && lastGoodDragRadiusMm > 0 && curR > lastGoodDragRadiusMm + 1e-4) {
+        useKernelStore.setState({ previewError: null });
+        useFilletStore.setState({
+          radius: formatSketchMm(lastGoodDragRadiusMm),
+          atMaxLimit: true,
+          previewSuppressed: false,
+          limitWarning: null,
+        });
+      } else {
+        useFilletStore.setState({
+          previewSuppressed: true,
+          limitWarning: state.previewError,
+          settledRadiusMm: null,
+        });
+      }
+      if (fillet.maxRadiusMm === null && fillet.edges.length > 0 && maxSearchTimer === null) {
+        startMaxRadiusSearch(fillet.edges, true);
+      }
     }
     return;
   }
 
   if (state.previewSolids && state.previewSolids.length > 0) {
     requestedPreview = null;
+    if (req.radiusMm > 0) {
+      lastGoodDragRadiusMm = req.radiusMm;
+    }
     if (Math.abs(curR - req.radiusMm) < 1e-4) {
       useFilletStore.setState({
         previewSuppressed: false,

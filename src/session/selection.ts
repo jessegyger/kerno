@@ -606,7 +606,7 @@ export function deleteSelectedLines(): boolean {
   return true;
 }
 
-/** Delete the selected fillet or chamfer face (or just its edge when a feature owns multiple edges). */
+/** Delete the selected fillet or chamfer face (or just its edge/vertex when a feature owns multiple). */
 export function deleteSelectedFillet(): boolean {
   const face = pickedFaceOf(useSelectionStore.getState().items);
   if (!face?.faceName) return false;
@@ -621,9 +621,13 @@ export function deleteSelectedFillet(): boolean {
   const isChamfer = feature.type === 'solid.chamfer';
   const label = isChamfer ? 'Delete Chamfer' : 'Delete Fillet';
   const edges = Array.isArray(feature.refs?.edges) ? (feature.refs.edges as TopoRef[]) : [];
-  if (edges.length > 1) {
-    let bestIndex = -1;
-    let bestDist = Infinity;
+  const vertices = Array.isArray(feature.params?.vertices)
+    ? (feature.params.vertices as { body?: string; point?: [number, number, number] }[])
+    : [];
+
+  if (edges.length + vertices.length > 1) {
+    let bestEdgeIndex = -1;
+    let bestEdgeDist = Infinity;
     edges.forEach((edge, index) => {
       const box = edge.signature?.bbox;
       if (!box) return;
@@ -631,16 +635,49 @@ export function deleteSelectedFillet(): boolean {
       const dy = Math.max(box[1] - face.origin[1], 0, face.origin[1] - box[4]);
       const dz = Math.max(box[2] - face.origin[2], 0, face.origin[2] - box[5]);
       const d = Math.hypot(dx, dy, dz);
-      if (d < bestDist) {
-        bestDist = d;
-        bestIndex = index;
+      if (d < bestEdgeDist) {
+        bestEdgeDist = d;
+        bestEdgeIndex = index;
       }
     });
-    if (bestIndex >= 0) {
-      const remaining = edges.filter((_, index) => index !== bestIndex);
+
+    let bestVertexIndex = -1;
+    let bestVertexDist = Infinity;
+    vertices.forEach((vertex, index) => {
+      if (face.bodyId && vertex.body && vertex.body !== face.bodyId) return;
+      const pt = vertex.point;
+      if (!pt || pt.length < 3) return;
+      const d = Math.hypot(
+        pt[0] - face.origin[0],
+        pt[1] - face.origin[1],
+        pt[2] - face.origin[2],
+      );
+      if (d < bestVertexDist) {
+        bestVertexDist = d;
+        bestVertexIndex = index;
+      }
+    });
+
+    if (bestVertexIndex >= 0 && (bestEdgeIndex < 0 || bestVertexDist < bestEdgeDist)) {
+      const remainingVertices = vertices.filter((_, index) => index !== bestVertexIndex);
+      useDocumentStore.getState().dispatch({
+        type: 'feature.update',
+        version: 1,
+        params: {
+          id: feature.id,
+          params: { vertices: remainingVertices },
+        },
+        meta: { source: 'ui', label },
+      });
+      useSelectionStore.getState().setFace(null);
+      return true;
+    }
+
+    if (bestEdgeIndex >= 0) {
+      const remaining = edges.filter((_, index) => index !== bestEdgeIndex);
       const rawSwapped = isChamfer && Array.isArray(feature.params?.swapped) ? feature.params.swapped : null;
       const nextParams = rawSwapped
-        ? { swapped: rawSwapped.filter((_, index) => index !== bestIndex) }
+        ? { swapped: rawSwapped.filter((_, index) => index !== bestEdgeIndex) }
         : undefined;
       useDocumentStore.getState().dispatch({
         type: 'feature.update',

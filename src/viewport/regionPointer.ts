@@ -6,11 +6,11 @@ import { rayPointOnPlane, toPlaneUv } from './planes';
 export const STROKE_PICK_PX = 10;
 
 /**
- * When the cursor sits directly on a solid face, a nearby solid edge only beats
- * that face if the pointer is tight on the drawn line (within EDGE_OVER_FACE_PX)
- * and the edge point is not deeper than the face under the cursor.
+ * When the cursor sits directly on a solid face, a nearby visible solid edge beats
+ * that face within EDGE_OVER_FACE_PX (close to STROKE_PICK_PX so visible edges feel
+ * just as easy to grab as in Fillet/Chamfer) while still rejecting edges behind the face.
  */
-export const EDGE_OVER_FACE_PX = 3.5;
+export const EDGE_OVER_FACE_PX = 8.5;
 
 export function loopUnderPointer(
   raycaster: THREE.Raycaster,

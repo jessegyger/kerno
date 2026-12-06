@@ -219,7 +219,15 @@ import { buildSectionCapAndContour, intersectUnclipped, sectionArrowBase, sectio
 import { useMoveStore } from '../solid/moveSession';
 import { filletGizmoFrame, FilletGizmoFrame } from '../solid/filletGizmo';
 import { chamferGizmoFrame } from '../solid/chamferGizmo';
-import { screenSolids, sketchFacePreviewDocument } from '../solid/filletPreview';
+import { FACE_PULL_PREVIEW_ID, screenSolids, sketchFacePreviewDocument } from '../solid/filletPreview';
+import { topoEdgeRef } from '../solid/fillet';
+import {
+  buildSwipeEdgeCandidates,
+  collectSwipedEdges,
+  SWIPE_START_SLOP_PX,
+  type SwipeEdgeCandidate,
+  type SwipePlane,
+} from './swipeSelect';
 import { kernelSolidsWhileSolidText, withoutSolidTextFaces } from '../sketch/solidTextPreview';
 import { solveSketchForFaceDrag } from '../solid/sketchFaceLink';
 import { multiFacePullPreview } from './multiFacePreview';
@@ -266,27 +274,19 @@ import {
   showTorusCutMask,
 } from './cutMask';
 import {
-  buildFilletPreview,
   chamferMeshSafeDistance,
   clearFilletMask,
   clipPolylineAgainstConvex,
-  filletMeshSafeRadius,
   injectFilletMask,
-  showFilletMask,
   type FilletConvexSegment,
 } from './filletMesh';
 import { usePerfLogStore } from '../session/perfLogStore';
 import { buildChamferPreview, type ChamferSwapBadgeAnchor } from './chamferMesh';
 import { SolidChamferSwapBadges } from './SolidChamferSwapBadges';
 import {
-  buildBlendedFacePullMesh,
-  buildFilletOffsetPullMesh,
-  canUseCleanMeshFacePull,
   combineFaceMeshes,
   findPickedFaceIndices,
-  hasAdjacentBlends,
   isFilletFaceMesh,
-  isPlanarFace,
   vertexCoordKey,
 } from './facePullMesh';
 import { faceSweepHitsOther, sweepHitsSolid } from '../solid/infer';
@@ -1094,7 +1094,37 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const multiTouchRef = useRef(false);
   const touchGestureRef = useRef<FingerGesture | null>(null);
   const fingerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    if (!cameraController) return;
+    cameraController.setOptions({
+      suppressShiftLeftOrbit: () =>
+        useFilletStore.getState().active || useChamferStore.getState().active,
+    });
+  }, [cameraController]);
+
   const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const [swipeTrail, setSwipeTrail] = useState<{
+    points: { x: number; y: number }[];
+    throughAll: boolean;
+    hitCount: number;
+  } | null>(null);
+  const swipeSelectRef = useRef<{
+    pointerId: number;
+    tool: 'fillet' | 'chamfer';
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    active: boolean;
+    throughAll: boolean;
+    lockedPlane: SwipePlane | null;
+    candidates: SwipeEdgeCandidate[] | null;
+    swipedKeys: Set<string>;
+    points: { x: number; y: number }[];
+    hitCount: number;
+    clickPointer: ToolPointer;
+    clickEl: HTMLDivElement;
+  } | null>(null);
   const profileRef = useRef<THREE.Group>(new THREE.Group());
   const previewRef = useRef<THREE.Group>(new THREE.Group());
   const arrowsRef = useRef<ExtrudeArrow[]>([]);
@@ -1403,6 +1433,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const filletAnchor = useFilletStore((s) => s.anchor);
   const filletAnchorEdge = useFilletStore((s) => s.anchorEdge);
   const filletRadius = useFilletStore((s) => s.radius);
+  const filletDragging = useFilletStore((s) => s.dragging);
   const filletPreviewSuppressed = useFilletStore((s) => s.previewSuppressed);
   const solidChamferMode = useChamferStore((s) => s.mode);
   const chamferEdges = useChamferStore((s) => s.edges);
@@ -1414,6 +1445,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const chamferAnchorEdge = useChamferStore((s) => s.anchorEdge);
   const chamferDistance1 = useChamferStore((s) => s.distance1);
   const chamferDistance2 = useChamferStore((s) => s.distance2);
+  const chamferDragging = useChamferStore((s) => s.dragging);
   const moveActive = useMoveStore((s) => s.active);
   const moveTarget = useMoveStore((s) => s.target);
   const appearanceActive = useAppearanceStore((s) => s.active);
@@ -2150,7 +2182,10 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     });
 
     // Camera Controller (FreeOrbit)
-    const controller = new CadCameraController(camera, container);
+    const controller = new CadCameraController(camera, container, {
+      suppressShiftLeftOrbit: () =>
+        useFilletStore.getState().active || useChamferStore.getState().active,
+    });
     // A design reopens on the view it was left on. The legacy single view state is
     // only a fallback for documents that predate the library.
     const savedCamera =
@@ -6050,6 +6085,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     // With fillet or chamfer running, edges can be picked through the solid,
     // and only hovered or selected edges glow on top instead of making every hidden edge visible.
     const throughEdges = filletActive || chamferActive;
+    const hasLivePreview = Boolean(previewSolids && previewSolids.length > 0 && !previewError);
+    const filletEngaged = filletActive && (filletDragging || hasLivePreview);
+    const chamferEngaged = chamferActive && (chamferDragging || hasLivePreview);
+    const isEngagedEdge = (bodyId: string, edgeName: string): boolean =>
+      (filletEngaged && filletEdges.some((item) => item.body === bodyId && item.name === edgeName)) ||
+      (chamferEngaged && chamferEdges.some((item) => item.body === bodyId && item.name === edgeName));
+    let hoveredEdgeDrawn = false;
     for (const solid of displaySolids) {
       if (document.bodies[solid.bodyId]?.visible === false) continue;
       const edgeGroups = collinearEdgeGroups(solid.edges);
@@ -6067,11 +6109,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             ent.edgeName === edgeName,
         );
       solid.edges.forEach((edge, index) => {
+        const engaged = isEngagedEdge(solid.bodyId, edge.edgeName);
         const isFilletEdge =
           filletActive &&
+          !filletEngaged &&
           filletEdges.some((item) => item.body === solid.bodyId && item.name === edge.edgeName);
         const isChamferEdge =
           chamferActive &&
+          !chamferEngaged &&
           chamferEdges.some((item) => item.body === solid.bodyId && item.name === edge.edgeName);
         const hasCombinePreview = combineActive && !!(previewSolids && previewSolids.length > 0);
         const isCombineEdge =
@@ -6133,6 +6178,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               pipePath.bodyId === solid.bodyId &&
               (pipePath.edgeName === edge.edgeName ||
                 Boolean(pipePath.edgeNames?.includes(edge.edgeName)))));
+        const isHoveredEdge =
+          !engaged &&
+          curveHover?.kind === 'edge' &&
+          sameCurve(curveHover, { kind: 'edge', bodyId: solid.bodyId, edgeName: edge.edgeName });
+        if (isHoveredEdge) hoveredEdgeDrawn = true;
         const directHot =
           isFilletEdge ||
           isChamferEdge ||
@@ -6147,8 +6197,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           isMeasureHover ||
           featureLit.edges.has(edge.edgeName) ||
           ((!bodyLit.exactBodyId || solid.bodyId === bodyLit.exactBodyId) && bodyLit.edges.has(edge.edgeName)) ||
-          (curveHover?.kind === 'edge' && sameCurve(curveHover, { kind: 'edge', bodyId: solid.bodyId, edgeName: edge.edgeName })) ||
-          curveSelected.some((item) => sameCurve(item, { kind: 'edge', bodyId: solid.bodyId, edgeName: edge.edgeName }));
+          isHoveredEdge ||
+          (!engaged &&
+            curveSelected.some((item) => sameCurve(item, { kind: 'edge', bodyId: solid.bodyId, edgeName: edge.edgeName })));
         if (directHot) hotGroups.add(edgeGroups[index]);
       });
       solid.edges.forEach((edge, index) => {
@@ -6194,10 +6245,109 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         solidEdgeLineMapRef.current.set(`${solid.bodyId}|${edge.edgeName}`, line);
       });
     }
+    // When a fast drag/settle preview solid is displayed during Fillet/Chamfer, its edges
+    // come from `tessellateDragPreview` without nameTable IDs, so `curveHover` (picked from
+    // the base `solids`) won't match `displaySolids`. Match the trimmed edge(s) on the live
+    // preview solid so the hover highlight stays flush on the filleted body (never sticking out).
+    if (
+      !hoveredEdgeDrawn &&
+      throughEdges &&
+      curveHover?.kind === 'edge' &&
+      !isEngagedEdge(curveHover.bodyId, curveHover.edgeName) &&
+      document.bodies[curveHover.bodyId]?.visible !== false
+    ) {
+      const baseSolid = solids.find((s) => s.bodyId === curveHover.bodyId);
+      if (baseSolid) {
+        const baseGroups = collinearEdgeGroups(baseSolid.edges);
+        const targetIndex = baseSolid.edges.findIndex((e) => e.edgeName === curveHover.edgeName);
+        if (targetIndex >= 0) {
+          const targetGroup = baseGroups[targetIndex];
+          const baseMatches = baseSolid.edges.filter(
+            (edge, idx) => baseGroups[idx] === targetGroup && edge.points.length >= 6 && !edge.splitsCoplanar,
+          );
+          const distToPolySq = (px: number, py: number, pz: number, pts: Float32Array | number[]): number => {
+            let bestSq = Infinity;
+            for (let i = 0; i + 5 < pts.length; i += 3) {
+              const ax = pts[i]!, ay = pts[i + 1]!, az = pts[i + 2]!;
+              const abx = pts[i + 3]! - ax, aby = pts[i + 4]! - ay, abz = pts[i + 5]! - az;
+              const lenSq = abx * abx + aby * aby + abz * abz;
+              let t = lenSq > 1e-12 ? ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / lenSq : 0;
+              if (t < 0) t = 0;
+              else if (t > 1) t = 1;
+              const dx = px - (ax + abx * t);
+              const dy = py - (ay + aby * t);
+              const dz = pz - (az + abz * t);
+              const dSq = dx * dx + dy * dy + dz * dz;
+              if (dSq < bestSq) bestSq = dSq;
+            }
+            return bestSq;
+          };
+          const pointOnBase = (px: number, py: number, pz: number): boolean =>
+            baseMatches.some((be) => distToPolySq(px, py, pz, be.points) <= 0.15 * 0.15);
+
+          const previewSolid = displaySolids.find((s) => s.bodyId === curveHover.bodyId);
+          const trimmedToDraw: (Float32Array | number[])[] = [];
+          if (previewSolid && previewSolid !== baseSolid) {
+            for (const pe of previewSolid.edges) {
+              const pts = pe.points;
+              if (pts.length < 6 || pe.splitsCoplanar) continue;
+              const n = pts.length;
+              const sx = pts[0]!, sy = pts[1]!, sz = pts[2]!;
+              const ex = pts[n - 3]!, ey = pts[n - 2]!, ez = pts[n - 1]!;
+              let mx: number, my: number, mz: number;
+              if (n === 6) {
+                mx = (sx + ex) * 0.5;
+                my = (sy + ey) * 0.5;
+                mz = (sz + ez) * 0.5;
+              } else {
+                const m = Math.floor(n / 6) * 3;
+                mx = pts[m]!;
+                my = pts[m + 1]!;
+                mz = pts[m + 2]!;
+              }
+              if (pointOnBase(sx, sy, sz) && pointOnBase(mx, my, mz) && pointOnBase(ex, ey, ez)) {
+                trimmedToDraw.push(pts);
+              }
+            }
+          }
+
+          const polylinesToDraw = trimmedToDraw.length > 0 ? trimmedToDraw : baseMatches.map((e) => e.points);
+          const edgeStyle = modelEdgeStyle({ through: true, hot: true });
+          const edgeColor = sketchHighlightColor();
+          for (const pts of polylinesToDraw) {
+            const geo = new LineGeometry();
+            geo.setPositions(Array.from(pts));
+            const mat = new LineMaterial({
+              color: edgeColor,
+              linewidth: SKETCH_HIGHLIGHT_WIDTH,
+              depthTest: edgeStyle.depthTest,
+              depthWrite: false,
+              transparent: edgeStyle.opacity < 1,
+              opacity: edgeStyle.opacity,
+              toneMapped: false,
+              resolution,
+              polygonOffset: true,
+              ...MODEL_EDGE_DEPTH_BIAS,
+            });
+            mat.customProgramCacheKey = () => 'gcad-edge-sphere-cut';
+            mat.onBeforeCompile = (shader) => {
+              injectSphereCutLineMask(shader);
+            };
+            const line = new Line2(geo, mat);
+            guardModelRaycast(line);
+            line.userData = { bodyId: baseSolid.bodyId, edgeName: curveHover.edgeName, points: pts };
+            line.frustumCulled = false;
+            line.renderOrder = edgeStyle.renderOrder;
+            line.computeLineDistances();
+            group.add(line);
+          }
+        }
+      }
+    }
     applyClippingToObject(group, clipPlanesRef.current);
     applyMoveTransformRef.current();
     applyPullHideRef.current();
-  }, [displaySolids, document.bodies, curveHover, curveSelected, filletActive, filletEdges, chamferActive, chamferEdges, featureLit, bodyLit, combineActive, combineTargetBodies, combineToolBodies, combineHoveredBodyId, splitBodyActive, splitBodyTargets, splitBodyHoveredBodyId, mirrorActive, mirrorType, mirrorBodyIds, mirrorHoveredBodyId, patRectActive, patRectType, patRectBodyIds, patRectHoveredBodyId, patRectHoveredEdge, patCircActive, patCircType, patCircBodyIds, patCircAxis, patCircHoveredBodyId, patCircHoveredEdge, appearanceActive, appearanceTargetMode, appearanceSelectedBodyIds, appearanceSelectedFaces, revolveActive, revolveAxis, revolveHoveredEdge, pipeActive, pipePath, pipeHoverPath, previewSolids, themeMode, themeOverrides, measureActive, measureSelections, measureHovered]);
+  }, [displaySolids, solids, document.bodies, curveHover, curveSelected, filletActive, filletEdges, filletDragging, chamferActive, chamferEdges, chamferDragging, featureLit, bodyLit, combineActive, combineTargetBodies, combineToolBodies, combineHoveredBodyId, splitBodyActive, splitBodyTargets, splitBodyHoveredBodyId, mirrorActive, mirrorType, mirrorBodyIds, mirrorHoveredBodyId, patRectActive, patRectType, patRectBodyIds, patRectHoveredBodyId, patRectHoveredEdge, patCircActive, patCircType, patCircBodyIds, patCircAxis, patCircHoveredBodyId, patCircHoveredEdge, appearanceActive, appearanceTargetMode, appearanceSelectedBodyIds, appearanceSelectedFaces, revolveActive, revolveAxis, revolveHoveredEdge, pipeActive, pipePath, pipeHoverPath, previewSolids, previewError, themeMode, themeOverrides, measureActive, measureSelections, measureHovered]);
 
   const profileFaces = solids.flatMap((solid) => solid.faces);
   const profilesCuts = (regions: SketchLoop[], reach: number) => {
@@ -6277,34 +6427,88 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     pullHideRef.current = null;
 
     if (profiles.length === 0 && extrudeFaces.length > 1) {
-      const built = multiFacePullPreview(document, solids, extrudeFaces, distance, {
-        sketch: !(operationNow === 'cut' && distance > 0),
-      });
-      if (built) {
-        pull = built.pull;
-        if (built.hide?.mode === 'sketch-body') {
-          pullHideRef.current = {
-            mode: 'sketch-body',
-            bodyId: built.hide.bodyIds[0] ?? '',
-            bodyIds: built.hide.bodyIds,
-          };
-        } else if (built.hide?.mode === 'faces' && built.hide.groups.length > 0 && !(operationNow === 'cut' && distance > 0)) {
-          const first = built.hide.groups[0];
-          pullHideRef.current = {
-            mode: 'faces',
-            bodyId: first.bodyId,
-            faceIndices: first.faceIndices,
-            movedEdgeKeys: first.movedEdgeKeys,
-            hideTouchingEdges: false,
-            groups: built.hide.groups,
-          };
+      if (extrudePullMode === 'push-pull' && !(operationNow === 'cut' && distance > 0)) {
+        const firstFace = extrudeFaces[0]!;
+        const originVec = new THREE.Vector3(...firstFace.origin);
+        const normalVec = new THREE.Vector3(...firstFace.normal);
+        pull = { origin: originVec, normal: normalVec };
+        pullHideRef.current = null;
+        if (Math.abs(distance) > 1e-4 && useExtrudeStore.getState().active) {
+          const settleKey = `multi|${extrudeFaces.map((f) => `${f.bodyId}:${f.faceName}`).join(',')}|${distance.toFixed(4)}|${operationNow}`;
+          if (facePullSettleKeyRef.current !== settleKey) {
+            if (facePullSettleTimerRef.current !== null) {
+              clearTimeout(facePullSettleTimerRef.current);
+              facePullSettleTimerRef.current = null;
+            }
+            facePullSettleKeyRef.current = settleKey;
+            facePullReleaseTriggerRef.current = null;
+            if (!kernelCommitProbing) {
+              const baseFeatures =
+                document.rollbackIndex !== null ? document.features.slice(0, document.rollbackIndex) : document.features;
+              const previewDoc: DocumentModel = {
+                ...document,
+                rollbackIndex: null,
+                features: [
+                  ...baseFeatures,
+                  {
+                    id: FACE_PULL_PREVIEW_ID,
+                    type: 'solid.extrude',
+                    typeVersion: 1,
+                    name: 'Preview Pull',
+                    suppressed: false,
+                    params: {
+                      faces: extrudeFaces.map((f) => ({ body: f.bodyId, face: f.faceName, at: f.origin })),
+                      distance: `${distance}mm`,
+                      distance2: '0',
+                      span: 'one',
+                      operation: operationNow,
+                      body: firstFace.bodyId,
+                      pullMode: 'push-pull',
+                    },
+                    refs: {
+                      faces: extrudeFaces.map((f) => f.ref).filter((r): r is NonNullable<typeof r> => Boolean(r)),
+                    },
+                  },
+                ],
+              };
+              useKernelStore.getState().regeneratePreview(previewDoc);
+            }
+          }
+        } else {
+          facePullSettleKeyRef.current = null;
+          facePullReleaseTriggerRef.current = null;
+          const ks = useKernelStore.getState();
+          if (ks.previewSolids && !ks.previewCommitHeld) ks.clearPreview();
+        }
+      } else {
+        const built = multiFacePullPreview(document, solids, extrudeFaces, distance, {
+          sketch: false,
+        });
+        if (built) {
+          pull = built.pull;
+          if (built.hide?.mode === 'sketch-body') {
+            pullHideRef.current = {
+              mode: 'sketch-body',
+              bodyId: built.hide.bodyIds[0] ?? '',
+              bodyIds: built.hide.bodyIds,
+            };
+          } else if (built.hide?.mode === 'faces' && built.hide.groups.length > 0 && !(operationNow === 'cut' && distance > 0)) {
+            const first = built.hide.groups[0];
+            pullHideRef.current = {
+              mode: 'faces',
+              bodyId: first.bodyId,
+              faceIndices: first.faceIndices,
+              movedEdgeKeys: first.movedEdgeKeys,
+              hideTouchingEdges: false,
+              groups: built.hide.groups,
+            };
+          }
         }
       }
     } else if (profiles.length === 0 && extrudeFace) {
       const originVec = new THREE.Vector3(...extrudeFace.origin);
       const normalVec = new THREE.Vector3(...extrudeFace.normal);
       const solid = solids.find((item) => item.bodyId === extrudeFace.bodyId);
-      const solidHasBlends = !!solid?.faces.some((f) => isFilletFaceMesh(f) || !isPlanarFace(f));
       const solidHasNonCylinderBlends = !!solid?.faces.some(
         (f) => isFilletFaceMesh(f) || (f.geomType !== 'plane' && f.geomType !== 'cylinder'),
       );
@@ -6338,16 +6542,6 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             })
           : [];
       const hasLaterBodyFeatures = laterBodyFeatures.length > 0;
-      const hasDownstreamShapeFeature =
-        activeFaceBinding?.kind === 'sketch-curve' &&
-        !(operationNow === 'cut' && distance > 0) &&
-        laterBodyFeatures.some(
-          (f) =>
-            f.type === 'solid.revolve' ||
-            f.type === 'solid.loft' ||
-            f.type === 'solid.mirror' ||
-            f.type === 'solid.shell',
-        );
       const laterSameSketchCuts =
         activeFaceBinding?.kind === 'sketch-curve' &&
         hasLaterBodyFeatures &&
@@ -6451,63 +6645,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       if (!handledSketchSideWall) {
         if (solid) {
           const pickedIndices = findPickedFaceIndices(solid, extrudeFace);
-          const isMarkedFillet =
-            pickedIndices.length > 0 && pickedIndices.some((idx) => isFilletFaceMesh(solid.faces[idx]));
-          const isPickedCylinder =
-            pickedIndices.length > 0 &&
-            pickedIndices.some((idx) => {
-              const f = solid.faces[idx];
-              return f != null && f.geomType === 'cylinder' && !isFilletFaceMesh(f);
-            });
-          const canOffsetSmoothOrCylinder =
-            isMarkedFillet ||
-            isPickedCylinder ||
-            pickedIndices.some((idx) => {
-              const f = solid.faces[idx];
-              return f != null && !isPlanarFace(f);
-            });
-          const allPlanar =
-            pickedIndices.length > 0 && pickedIndices.every((idx) => isPlanarFace(solid.faces[idx]));
-          const allowSharp =
-            solidHasBlends || hasLaterBodyFeatures || (operationNow === 'cut' && distance < 0);
           const allowBlendedPreview =
             extrudePullMode === 'push-pull' && !(operationNow === 'cut' && distance > 0);
-          const needsBrepPull =
-            allowBlendedPreview &&
-            allPlanar &&
-            !canUseCleanMeshFacePull(solid, pickedIndices, normalVec, distance);
-          const offsetActive =
-            allowBlendedPreview &&
-            canOffsetSmoothOrCylinder &&
-            Math.abs(distance) > 1e-4 &&
-            ((operationNow !== 'cut' && distance > 0) || (operationNow === 'cut' && distance < 0));
-          const offsetT0 = offsetActive ? performance.now() : 0;
-          const offsetBuilt = offsetActive ? buildFilletOffsetPullMesh(solid, extrudeFace, distance) : null;
-          if (offsetBuilt) {
-            usePerfLogStore
-              .getState()
-              .recordThrottled('mesh-fillet-offset', 'mesh', 'Face Offset', performance.now() - offsetT0);
-            pull = {
-              origin: originVec,
-              normal: normalVec,
-              blendedGeometry: offsetBuilt.geometry,
-              blendedEdges: offsetBuilt.edgePositions,
-            };
-            pullHideRef.current = {
-              mode: 'faces',
-              bodyId: solid.bodyId,
-              faceIndices: offsetBuilt.hiddenFaceIndices,
-              movedEdgeKeys: offsetBuilt.movedEdgeKeys,
-              hideTouchingEdges: false,
-              hiddenEdgeNames: offsetBuilt.hiddenEdgeNames,
-            };
-          } else if (extrudePullMode === 'push-pull' && (isMarkedFillet || isPickedCylinder)) {
-            pull = { origin: originVec, normal: normalVec };
-          } else if (
-            allowBlendedPreview &&
-            allPlanar &&
-            (hasAdjacentBlends(solid, pickedIndices, normalVec) || allowSharp || needsBrepPull || activeFaceBinding?.kind === 'sketch-curve')
-          ) {
+          if (allowBlendedPreview) {
             const triggerExactBrepPreview = () => {
               if (!useExtrudeStore.getState().active) return;
               if (
@@ -6546,109 +6686,21 @@ function disposeThreeObject(obj: THREE.Object3D): void {
                 );
             };
 
+            // Always stream real B-Rep kernel previews for Face Push/Pull (zero fake procedural mesh).
+            // Keep the last valid B-Rep preview solid steady on screen while the next frame streams in.
+            pull = { origin: originVec, normal: normalVec };
+            pullHideRef.current = null;
             if (Math.abs(distance) > 1e-4 && useExtrudeStore.getState().active) {
               const settleKey = `${solid.bodyId}|${extrudeFace.faceName}|${distance.toFixed(4)}|${operationNow}|${extrudePullMode}|${extrudeOffsetType}`;
-              const settledPreviewSolid =
-                previewSolids && previewSolids.length > 0 && !previewError
-                  ? (previewSolids.find((s) => s.bodyId === solid.bodyId) ?? previewSolids[0] ?? null)
-                  : null;
-              const hasSettledBrep = Boolean(
-                settledPreviewSolid && facePullSettleKeyRef.current === settleKey,
-              );
-              const meshSafe =
-                activeFaceBinding?.kind !== 'sketch-curve' &&
-                !hasDownstreamShapeFeature &&
-                canUseCleanMeshFacePull(solid, pickedIndices, normalVec, distance);
-
-              const scheduleReleaseBrepSettle = () => {
-                if (kernelCommitProbing) return;
-                if (meshSafe && solid.faces.length > 80) return;
-                const fire = () => {
-                  if (facePullSettleKeyRef.current !== settleKey) return;
-                  if (useKernelStore.getState().commitProbing) return;
-                  triggerExactBrepPreview();
-                };
-                if (!meshSafe) {
-                  // Angled/slanted walls cannot be faked by mesh translation: stream exact Kernos B-Rep
-                  // live while dragging so slanted walls extend smoothly along their planes like Fusion 360.
-                  facePullReleaseTriggerRef.current = null;
-                  fire();
-                  return;
+              if (facePullSettleKeyRef.current !== settleKey) {
+                if (facePullSettleTimerRef.current !== null) {
+                  clearTimeout(facePullSettleTimerRef.current);
+                  facePullSettleTimerRef.current = null;
                 }
-                if (isPointerDownRef.current) {
-                  // Defer exact B-Rep rebuild until the user lets go of the mouse so dragging never stutters.
-                  facePullReleaseTriggerRef.current = fire;
-                } else {
-                  facePullReleaseTriggerRef.current = null;
-                  facePullSettleTimerRef.current = setTimeout(() => {
-                    facePullSettleTimerRef.current = null;
-                    fire();
-                  }, 140);
-                }
-              };
-
-              if (hasSettledBrep && settledPreviewSolid) {
-                // Exact B-Rep preview has arrived for this released distance: show it cleanly and hide the mesh ghost.
+                facePullSettleKeyRef.current = settleKey;
                 facePullReleaseTriggerRef.current = null;
-                pull = { origin: originVec, normal: normalVec };
-                pullHideRef.current = null;
-              } else if (meshSafe) {
-                const blendT0 = performance.now();
-                const blended = buildBlendedFacePullMesh(solid, extrudeFace, distance, {
-                  allowSharpStretch: allowSharp,
-                });
-                if (blended) {
-                  usePerfLogStore
-                    .getState()
-                    .recordThrottled('mesh-face-pull', 'mesh', 'Face Pull', performance.now() - blendT0);
-                  if (facePullSettleKeyRef.current !== settleKey) {
-                    if (facePullSettleTimerRef.current !== null) {
-                      clearTimeout(facePullSettleTimerRef.current);
-                      facePullSettleTimerRef.current = null;
-                    }
-                    facePullSettleKeyRef.current = settleKey;
-                    const ks = useKernelStore.getState();
-                    if ((ks.previewSolids || ks.previewError || ks.previewBusy) && !ks.previewCommitHeld) {
-                      ks.clearPreview();
-                    }
-                    scheduleReleaseBrepSettle();
-                  }
-                  pull = {
-                    origin: originVec,
-                    normal: normalVec,
-                    blendedGeometry: blended.geometry,
-                    blendedEdges: blended.edgePositions,
-                  };
-                  pullHideRef.current = {
-                    mode: 'faces',
-                    bodyId: solid.bodyId,
-                    faceIndices: blended.hiddenFaceIndices,
-                    movedEdgeKeys: blended.movedEdgeKeys,
-                    hideTouchingEdges: distance < 0,
-                    hiddenEdgeNames: blended.hiddenEdgeNames,
-                  };
-                } else {
-                  pull = { origin: originVec, normal: normalVec };
-                  pullHideRef.current = null;
-                  if (facePullSettleKeyRef.current !== settleKey) {
-                    if (facePullSettleTimerRef.current !== null) {
-                      clearTimeout(facePullSettleTimerRef.current);
-                      facePullSettleTimerRef.current = null;
-                    }
-                    facePullSettleKeyRef.current = settleKey;
-                    scheduleReleaseBrepSettle();
-                  }
-                }
-              } else {
-                pull = { origin: originVec, normal: normalVec };
-                pullHideRef.current = null;
-                if (facePullSettleKeyRef.current !== settleKey) {
-                  if (facePullSettleTimerRef.current !== null) {
-                    clearTimeout(facePullSettleTimerRef.current);
-                    facePullSettleTimerRef.current = null;
-                  }
-                  facePullSettleKeyRef.current = settleKey;
-                  scheduleReleaseBrepSettle();
+                if (!kernelCommitProbing) {
+                  triggerExactBrepPreview();
                 }
               }
             } else {
@@ -6658,8 +6710,6 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               }
               facePullSettleKeyRef.current = null;
               facePullReleaseTriggerRef.current = null;
-              pull = { origin: originVec, normal: normalVec };
-              pullHideRef.current = null;
               const ks = useKernelStore.getState();
               if (ks.previewSolids && !ks.previewCommitHeld) ks.clearPreview();
             }
@@ -6914,110 +6964,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     }
 
     clearFilletGroup();
-    let radiusMm = 0;
-    try {
-      radiusMm = userLengthMm(filletRadius || '0', parameterContext(document));
-    } catch {
-      radiusMm = 0;
-    }
-    const hasKernelFilletPreview = !!(previewSolids && previewSolids.length > 0 && !previewError);
-    if (
-      !(radiusMm > 0) ||
-      filletEdges.length === 0 ||
-      hasKernelFilletPreview ||
-      filletPreviewSuppressed ||
-      !!previewError
-    ) {
-      clearOwnedFilletMask();
-      return;
-    }
-
-    const safeMeshR = filletMeshSafeRadius(filletEdges, solids);
-    const meshRadiusMm = Math.min(radiusMm, safeMeshR);
-    if (!(meshRadiusMm > 0)) {
-      clearOwnedFilletMask();
-      return;
-    }
-    const filletMeshT0 = performance.now();
-    const built = buildFilletPreview(filletEdges, solids, meshRadiusMm);
-    const filletMeshMs = performance.now() - filletMeshT0;
-    const pos = built.geometry.getAttribute('position');
-    if (pos && pos.count > 0) {
-      usePerfLogStore
-        .getState()
-        .recordThrottled(
-          'mesh-fillet',
-          'mesh',
-          'Fillet',
-          filletMeshMs,
-          meshRadiusMm < radiusMm ? 'clamped' : undefined,
-        );
-      const filletBodyId = filletEdges[0]?.body;
-      const filletBodyAppearance = filletBodyId ? document.bodies[filletBodyId]?.appearance : undefined;
-      ensureBoxProjectedUvs(built.geometry);
-      const previewBias = solidFaceDepthBias({ selected: false, pointer: false, lit: false });
-      const mat = new THREE.MeshStandardMaterial({
-        color: themeColor('solid-face'),
-        roughness: 0.34,
-        metalness: 0.12,
-        envMapIntensity: 0.22,
-        side: THREE.DoubleSide,
-        polygonOffset: true,
-        polygonOffsetFactor: previewBias.polygonOffsetFactor,
-        polygonOffsetUnits: previewBias.polygonOffsetUnits,
-      });
-      if (filletBodyAppearance) {
-        applyAppearanceToMaterial(mat, filletBodyAppearance, themeColor('solid-face'), 0.34, 0.12, 1);
-      }
-      const mesh = new THREE.Mesh(built.geometry, mat);
-      mesh.frustumCulled = false;
-      mesh.renderOrder = 4;
-      mesh.raycast = () => null;
-      group.add(mesh);
-
-      if (built.linePositions.length >= 6) {
-        const resolution = new THREE.Vector2();
-        rendererRef.current?.getSize(resolution);
-        if (resolution.x < 1) resolution.set(window.innerWidth, window.innerHeight);
-        const lineGeo = new LineSegmentsGeometry();
-        lineGeo.setPositions(Array.from(built.linePositions));
-        const lineMat = new LineMaterial({
-          color: themeColor('solid-edge'),
-          linewidth: 2.25,
-          depthTest: true,
-          depthWrite: false,
-          transparent: true,
-          toneMapped: false,
-          resolution,
-          polygonOffset: true,
-          ...MODEL_EDGE_DEPTH_BIAS,
-        });
-        const lines = new LineSegments2(lineGeo, lineMat);
-        lines.frustumCulled = false;
-        lines.renderOrder = 5;
-        lines.raycast = () => null;
-        group.add(lines);
-      }
-
-      filletMaskOwnerRef.current = 'fillet';
-      showFilletMask(built.convexSegments);
-      filletHiddenEdgesRef.current = built.hiddenEdges;
-      const byBody = new Map<string, FilletConvexSegment[]>();
-      for (const seg of built.convexSegments) {
-        let list = byBody.get(seg.bodyId);
-        if (!list) {
-          list = [];
-          byBody.set(seg.bodyId, list);
-        }
-        list.push(seg);
-      }
-      filletConvexSegsRef.current = byBody;
-      filletMaskVersionRef.current += 1;
-      applyPullHideRef.current();
-    } else {
-      built.geometry.dispose();
-      clearOwnedFilletMask();
-    }
+    // Always use real B-Rep kernel previews for Fillet (never render a fake procedural mesh).
+    clearOwnedFilletMask();
   }, [filletActive, filletEdges, filletRadius, filletPreviewSuppressed, previewSolids, previewError, solids, document, kernelStatus, kernelGeneration]);
 
   useEffect(() => {
@@ -7096,7 +7044,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       const mat = new THREE.LineBasicMaterial({
         color,
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.45,
         depthTest: false,
         depthWrite: false,
         toneMapped: false,
@@ -7120,11 +7068,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       const stemDir = new THREE.Vector3(rawAxis[0], rawAxis[1], rawAxis[2]).normalize();
       if (v.concave) stemDir.negate();
       const tilted = Boolean(v.cutAxis || v.edgeDistances);
-      // Small anchor dot at the corner + joystick stem + grabbable steering ball
-      addDot(v.point, 0xffffff, 3.2, 0.9, undefined, 22);
-      addStem(v.point, stemDir, tilted ? 0xf59e0b : 0x60a5fa);
-      addDot(v.point, 0xffffff, 7.8, 0.98, stemDir, 22);
-      addDot(v.point, tilted ? 0xf59e0b : 0x2563eb, 5.8, 1.0, stemDir, 23);
+      // Only show the corner anchor + steering ball after the user starts dragging (activeBaseDist > 0),
+      // and keep them translucent so the drag arrow stays clearly visible through them.
+      if (activeBaseDist > 1e-4) {
+        addDot(v.point, 0xffffff, 3.2, 0.45, undefined, 22);
+        addStem(v.point, stemDir, tilted ? 0xf59e0b : 0x60a5fa);
+        addDot(v.point, 0xffffff, 7.8, 0.42, stemDir, 22);
+        addDot(v.point, tilted ? 0xf59e0b : 0x2563eb, 5.8, 0.55, stemDir, 23);
+      }
 
       // Show grabbable setback dots on the 3 meeting edges:
       // crisp white in Equal mode, vivid Red / Green / Blue in Custom mode matching the HUD inputs 1:1.
@@ -7311,7 +7262,6 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       d1Mm = 0;
       d2Mm = 0;
     }
-    const hasKernelChamferPreview = !!(previewSolids && previewSolids.length > 0 && !previewError);
     if (!(d1Mm > 0) || !(d2Mm > 0) || chamferEdges.length === 0 || !!previewError) {
       setChamferSwapBadges([]);
       clearOwnedChamferMask();
@@ -7330,79 +7280,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       chamferSwapped,
     );
     setChamferSwapBadges(built.swapBadges);
-    if (hasKernelChamferPreview) {
-      built.geometry.dispose();
-      clearOwnedChamferMask();
-      return;
-    }
-    const pos = built.geometry.getAttribute('position');
-    if (pos && pos.count > 0) {
-      const chamferBodyId = chamferEdges[0]?.body;
-      const chamferBodyAppearance = chamferBodyId ? document.bodies[chamferBodyId]?.appearance : undefined;
-      ensureBoxProjectedUvs(built.geometry);
-      const previewBias = solidFaceDepthBias({ selected: false, pointer: false, lit: false });
-      const mat = new THREE.MeshStandardMaterial({
-        color: themeColor('solid-face'),
-        roughness: 0.34,
-        metalness: 0.12,
-        envMapIntensity: 0.22,
-        side: THREE.DoubleSide,
-        polygonOffset: true,
-        polygonOffsetFactor: previewBias.polygonOffsetFactor,
-        polygonOffsetUnits: previewBias.polygonOffsetUnits,
-      });
-      if (chamferBodyAppearance) {
-        applyAppearanceToMaterial(mat, chamferBodyAppearance, themeColor('solid-face'), 0.34, 0.12, 1);
-      }
-      const mesh = new THREE.Mesh(built.geometry, mat);
-      mesh.frustumCulled = false;
-      mesh.renderOrder = 4;
-      mesh.raycast = () => null;
-      group.add(mesh);
-
-      if (built.linePositions.length >= 6) {
-        const resolution = new THREE.Vector2();
-        rendererRef.current?.getSize(resolution);
-        if (resolution.x < 1) resolution.set(window.innerWidth, window.innerHeight);
-        const lineGeo = new LineSegmentsGeometry();
-        lineGeo.setPositions(Array.from(built.linePositions));
-        const lineMat = new LineMaterial({
-          color: themeColor('solid-edge'),
-          linewidth: 2.25,
-          depthTest: true,
-          depthWrite: false,
-          transparent: true,
-          toneMapped: false,
-          resolution,
-          polygonOffset: true,
-          ...MODEL_EDGE_DEPTH_BIAS,
-        });
-        const lines = new LineSegments2(lineGeo, lineMat);
-        lines.frustumCulled = false;
-        lines.renderOrder = 5;
-        lines.raycast = () => null;
-        group.add(lines);
-      }
-
-      filletMaskOwnerRef.current = 'chamfer';
-      showFilletMask(built.convexSegments);
-      filletHiddenEdgesRef.current = built.hiddenEdges;
-      const byBody = new Map<string, FilletConvexSegment[]>();
-      for (const seg of built.convexSegments) {
-        let list = byBody.get(seg.bodyId);
-        if (!list) {
-          list = [];
-          byBody.set(seg.bodyId, list);
-        }
-        list.push(seg);
-      }
-      filletConvexSegsRef.current = byBody;
-      filletMaskVersionRef.current += 1;
-      applyPullHideRef.current();
-    } else {
-      built.geometry.dispose();
-      clearOwnedChamferMask();
-    }
+    // Always use real B-Rep kernel previews for Chamfer (never render a fake procedural mesh).
+    built.geometry.dispose();
+    clearOwnedChamferMask();
   }, [chamferActive, solidChamferMode, chamferEdges, chamferSwapped, chamferDistance1, chamferDistance2, solids, previewSolids, previewError, document, kernelStatus, kernelGeneration]);
 
   useEffect(() => {
@@ -11798,6 +11678,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             ? chamferState.vertices
             : [];
         if (verts.length === 0) return null;
+        let activeDist = 0;
+        try {
+          const raw = filletState.active ? filletState.radius : chamferState.distance1;
+          activeDist = userLengthMm(raw || '0', parameterContext(useDocumentStore.getState().document));
+        } catch {}
+        if (activeDist <= 1e-4) return null;
         const rect = rendererRef.current.domElement.getBoundingClientRect();
         const vh = containerRef.current?.clientHeight ?? 720;
         return pickSelectedVertexBall(
@@ -12460,8 +12346,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       const textNow = useTextSession.getState();
       const assetPlaceNow = useAssetPlaceStore.getState();
       // Once Solid Text or Asset Place has picked its face, dragging the box or handles owns the pointer immediately.
+      // Fillet and Chamfer use left-click drag for Swipe-to-Select, so they never withhold presses for face-stack/marquee.
       const holdingAllowed =
         toolRunning &&
+        !useFilletStore.getState().active &&
+        !useChamferStore.getState().active &&
         !(textNow.active && (textNow.mode === 'sketch' || Boolean(textNow.solidTarget))) &&
         !(assetPlaceNow.active && assetPlaceNow.step === 'adjust');
       if (holdingAllowed && rendererRef.current && cameraController) {
@@ -12597,6 +12486,100 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           e.currentTarget.setPointerCapture(e.pointerId);
           return;
         }
+      }
+    }
+
+    // Swipe-to-Select for Fillet and Chamfer:
+    // If the user didn't grab a 3D drag arrow or corner vertex ball, defer click vs swipe:
+    // - Drag >= 6px: swipe-select edges (first crossed edge locks the plane; hold Shift for Through All).
+    // - Release < 6px: replay normal click-to-pick into filletGesture / chamferGesture.
+    const filletToolOn = useFilletStore.getState().active;
+    const chamferToolOn = useChamferStore.getState().active;
+    if (
+      (filletToolOn || chamferToolOn) &&
+      e.button === 0 &&
+      e.pointerType !== 'touch' &&
+      rendererRef.current &&
+      cameraController
+    ) {
+      const rect = rendererRef.current.domElement.getBoundingClientRect();
+      const pickHeight = rendererRef.current.domElement.clientHeight;
+      const onFilletArrow =
+        filletToolOn &&
+        Boolean(
+          filletArrowRef.current &&
+            arrowUnderPointer(raycaster, [filletArrowRef.current.arrow], cameraController.camera, pickHeight),
+        );
+      const onChamferArrow =
+        chamferToolOn &&
+        chamferArrowsRef.current.length > 0 &&
+        Boolean(arrowUnderPointer(raycaster, chamferArrowsRef.current, cameraController.camera, pickHeight));
+      const toolVerts = filletToolOn ? useFilletStore.getState().vertices : useChamferStore.getState().vertices;
+      const onVertexHandle =
+        toolVerts.length > 0 &&
+        (Boolean(
+          pickSelectedVertexBall(
+            e.clientX,
+            e.clientY,
+            rect,
+            cameraController.camera,
+            toolVerts,
+            (pos) =>
+              worldUnitsPerPixel(
+                cameraController.camera,
+                containerRef.current?.clientHeight ?? 720,
+                Math.max(cameraController.camera.position.distanceTo(pos), 1e-3),
+              ),
+            14,
+          ),
+        ) ||
+          Boolean(
+            pickSelectedVertexEdgeDot(
+              e.clientX,
+              e.clientY,
+              rect,
+              cameraController.camera,
+              toolVerts,
+              (() => {
+                try {
+                  const raw = filletToolOn ? useFilletStore.getState().radius : useChamferStore.getState().distance1;
+                  return userLengthMm(raw || '0', parameterContext(useDocumentStore.getState().document));
+                } catch {
+                  return 0;
+                }
+              })(),
+              12,
+            ),
+          ));
+
+      if (!onFilletArrow && !onChamferArrow && !onVertexHandle && toolVerts.length === 0) {
+        const localX = e.clientX - rect.left;
+        const localY = e.clientY - rect.top;
+        setMarquee(null);
+        pressRef.current = null;
+        swipeSelectRef.current = {
+          pointerId: e.pointerId,
+          tool: filletToolOn ? 'fillet' : 'chamfer',
+          startX: localX,
+          startY: localY,
+          lastX: localX,
+          lastY: localY,
+          active: false,
+          throughAll: e.shiftKey,
+          lockedPlane: null,
+          candidates: null,
+          swipedKeys: new Set(),
+          points: [{ x: localX, y: localY }],
+          hitCount: 0,
+          clickPointer: toolPointer(e),
+          clickEl: e.currentTarget,
+        };
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore capture errors on synthetic events
+        }
+        return;
       }
     }
 
@@ -13367,6 +13350,23 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       clearTimeout(stackTimerRef.current);
       stackTimerRef.current = null;
     }
+    const swipeEnded = swipeSelectRef.current;
+    if (swipeEnded && swipeEnded.pointerId === e.pointerId) {
+      swipeSelectRef.current = null;
+      setSwipeTrail(null);
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      if (!swipeEnded.active && cameraController) {
+        // Released without dragging -> replay as a normal edge/face/vertex click for Fillet/Chamfer.
+        const ray = pointerRay({ clientX: swipeEnded.clickPointer.clientX, clientY: swipeEnded.clickPointer.clientY } as React.PointerEvent<HTMLDivElement>);
+        if (ray) {
+          runToolPointer('pointerDown', swipeEnded.clickPointer, gestureHost(ray, swipeEnded.clickEl));
+          runToolPointer('pointerUp', toolPointer(e), gestureHost(ray, swipeEnded.clickEl));
+        }
+      }
+      return;
+    }
     const withheld = withheldRef.current;
     if (withheld) {
       withheldRef.current = null;
@@ -13763,6 +13763,119 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       return;
     }
 
+    const swipe = swipeSelectRef.current;
+    if (swipe && swipe.pointerId === e.pointerId && rendererRef.current && cameraController) {
+      if ((e.buttons & 1) === 0) {
+        swipeSelectRef.current = null;
+        setSwipeTrail(null);
+      } else {
+        const rect = rendererRef.current.domElement.getBoundingClientRect();
+        const localX = e.clientX - rect.left;
+        const localY = e.clientY - rect.top;
+        swipe.throughAll = e.shiftKey;
+        if (
+          !swipe.active &&
+          Math.hypot(localX - swipe.startX, localY - swipe.startY) >= SWIPE_START_SLOP_PX
+        ) {
+          swipe.active = true;
+          pressRef.current = null;
+          if (stackTimerRef.current) {
+            clearTimeout(stackTimerRef.current);
+            stackTimerRef.current = null;
+          }
+          const visibleIds = new Set(
+            Object.values(document.bodies)
+              .filter((b) => b.visible !== false)
+              .map((b) => b.id),
+          );
+          const currentSolids = useKernelStore.getState().solids;
+          swipe.candidates = buildSwipeEdgeCandidates(
+            currentSolids,
+            cameraController.camera,
+            rect.width,
+            rect.height,
+            visibleIds.size > 0 ? visibleIds : undefined,
+          );
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // Ignore capture errors on synthetic events
+          }
+        }
+        if (swipe.active && swipe.candidates) {
+          const from = { x: swipe.lastX, y: swipe.lastY };
+          const to = { x: localX, y: localY };
+          swipe.lastX = localX;
+          swipe.lastY = localY;
+          const prevPt = swipe.points[swipe.points.length - 1];
+          if (!prevPt || Math.hypot(to.x - prevPt.x, to.y - prevPt.y) >= 3) {
+            swipe.points.push(to);
+            if (swipe.points.length > 240) swipe.points.shift();
+          }
+          const camDir = new THREE.Vector3();
+          cameraController.camera.getWorldDirection(camDir);
+          const currentSolids = useKernelStore.getState().solids;
+          const { hits, lockedPlane } = collectSwipedEdges({
+            from,
+            to,
+            candidates: swipe.candidates,
+            solids: currentSolids,
+            cameraViewDir: camDir,
+            throughAll: swipe.throughAll,
+            lockedPlane: swipe.lockedPlane,
+          });
+          swipe.lockedPlane = lockedPlane;
+          if (hits.length > 0) {
+            const newRefs: ReturnType<typeof topoEdgeRef>[] = [];
+            for (const h of hits) {
+              const key = `${h.bodyId}|${h.edgeName}`;
+              if (swipe.swipedKeys.has(key)) continue;
+              swipe.swipedKeys.add(key);
+              const hitSolid = currentSolids.find((s) => s.bodyId === h.bodyId);
+              const sig = hitSolid?.nameTable?.edges?.get(h.edgeName)?.signature ?? {
+                entity: 'edge' as const,
+                geomType: 'line' as const,
+                centroid: h.anchor3D,
+                frame: [0, 0, 1] as [number, number, number],
+                size: 0,
+                bbox: [0, 0, 0, 0, 0, 0] as [number, number, number, number, number, number],
+                neighborNames: [],
+              };
+              newRefs.push(topoEdgeRef(h.bodyId, h.edgeName, sig));
+            }
+            if (newRefs.length > 0) {
+              swipe.hitCount += newRefs.length;
+              if (swipe.tool === 'fillet') {
+                const st = useFilletStore.getState();
+                const merged = [...st.edges];
+                for (const ref of newRefs) {
+                  if (!merged.some((existing) => existing.body === ref.body && existing.name === ref.name)) {
+                    merged.push(ref);
+                  }
+                }
+                st.setEdges(merged);
+              } else {
+                const st = useChamferStore.getState();
+                const merged = [...st.edges];
+                for (const ref of newRefs) {
+                  if (!merged.some((existing) => existing.body === ref.body && existing.name === ref.name)) {
+                    merged.push(ref);
+                  }
+                }
+                st.setEdges(merged);
+              }
+            }
+          }
+          setSwipeTrail({
+            points: [...swipe.points],
+            throughAll: swipe.throughAll,
+            hitCount: swipe.hitCount,
+          });
+          return;
+        }
+      }
+    }
+
     const directText = directTextDragRef.current;
     if (directText) {
       if (directText.moved || Math.hypot(e.clientX - directText.startClientX, e.clientY - directText.startClientY) > 1) {
@@ -13950,7 +14063,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             useSketchStore.getState().tool === 'mirror' &&
             useSketchStore.getState().mirrorPick === 'objects';
           if ((e.shiftKey || press.shift) && !mirrorMarquee) press.orbit = true;
-          else if (!press.sketchEntity) {
+          else if (!press.sketchEntity && !useFilletStore.getState().active && !useChamferStore.getState().active) {
             // A press that began on a line or a node never becomes a marquee.
             press.moved = true;
             const rect = rendererRef.current.domElement.getBoundingClientRect();
@@ -13970,6 +14083,19 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     }
 
     if (runToolPointer('hoverPointerMove', toolPointer(e), gestureHost(raycaster, e.currentTarget, e))) {
+      return;
+    }
+
+    const vertexModeActive =
+      (useFilletStore.getState().active && useFilletStore.getState().vertices.length > 0) ||
+      (useChamferStore.getState().active && useChamferStore.getState().vertices.length > 0);
+    if (vertexModeActive) {
+      const sel = useSelectionStore.getState();
+      sel.hoverCurve(null);
+      sel.hoverRegion(null);
+      sel.hoverFeature(null);
+      sel.hoverFaceBody(null);
+      setHoveredFace((cur) => (cur === null ? cur : null));
       return;
     }
 
@@ -14097,9 +14223,10 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     const strokeRect = rendererRef.current?.domElement.getBoundingClientRect();
     const strokeLocalX = strokeRect ? e.clientX - strokeRect.left : 0;
     const strokeLocalY = strokeRect ? e.clientY - strokeRect.top : 0;
-    const strokeThrough =
-      useFilletStore.getState().active || useChamferStore.getState().active;
-    const stroke =
+    const filletNow = useFilletStore.getState();
+    const chamferNow = useChamferStore.getState();
+    const strokeThrough = filletNow.active || chamferNow.active;
+    const rawStroke =
       allowStroke && !hoveredPt && strokeRect
         ? pickStroke(
             strokeLocalX,
@@ -14112,6 +14239,17 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             strokeThrough,
           )
         : null;
+    const ksNow = useKernelStore.getState();
+    const livePreviewNow = Boolean(ksNow.previewSolids && ksNow.previewSolids.length > 0 && !ksNow.previewError);
+    const strokeIsEngaged =
+      rawStroke?.kind === 'edge' &&
+      ((filletNow.active &&
+        (filletNow.dragging || livePreviewNow) &&
+        filletNow.edges.some((item) => item.body === rawStroke.bodyId && item.name === rawStroke.edgeName)) ||
+        (chamferNow.active &&
+          (chamferNow.dragging || livePreviewNow) &&
+          chamferNow.edges.some((item) => item.body === rawStroke.bodyId && item.name === rawStroke.edgeName)));
+    const stroke = strokeIsEngaged ? null : rawStroke;
     const target =
       !useExtrudeStore.getState().active &&
       (stroke?.kind === 'line' || (strokeThrough && stroke?.kind === 'edge'))
@@ -14314,6 +14452,42 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             zIndex: 4,
           }}
         />
+      ) : null}
+      {swipeTrail && swipeTrail.points.length >= 2 ? (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            pointerEvents: 'none',
+            zIndex: 6,
+          }}
+        >
+          {(() => {
+            const tip = swipeTrail.points[swipeTrail.points.length - 1]!;
+            return (
+              <div
+                style={{
+                  position: 'absolute',
+                  left: tip.x + 14,
+                  top: tip.y - 12,
+                  background: cssVar('surface'),
+                  border: `1px solid ${swipeTrail.throughAll ? 'rgba(56, 189, 248, 0.55)' : cssVar('accent-border')}`,
+                  borderRadius: 6,
+                  padding: '3px 8px',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  color: swipeTrail.throughAll ? '#38bdf8' : cssVar('accent'),
+                  boxShadow: cssVar('shadow'),
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {swipeTrail.throughAll ? 'Through All (Shift)' : 'Plane Lock'}
+                {swipeTrail.hitCount > 0 ? ` · +${swipeTrail.hitCount}` : ''}
+              </div>
+            );
+          })()}
+        </div>
       ) : null}
       {moveDragBadge ? (
         <div

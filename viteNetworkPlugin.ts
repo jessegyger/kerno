@@ -16,6 +16,7 @@ export interface LocalNetworkConfig {
   httpsEnabled: boolean;
   port: number;
   remoteComputeEnabled: boolean;
+  keepHostAwake: boolean;
 }
 
 export const NETWORK_CONFIG_FILENAME = '.kerno-network.json';
@@ -34,7 +35,7 @@ export function readNetworkConfig(rootDir: string): LocalNetworkConfig {
   const filePath = path.join(rootDir, NETWORK_CONFIG_FILENAME);
   try {
     if (!fs.existsSync(filePath)) {
-      return { lanEnabled: true, httpsEnabled: false, port: DEFAULT_PORT, remoteComputeEnabled: false };
+      return { lanEnabled: true, httpsEnabled: false, port: DEFAULT_PORT, remoteComputeEnabled: false, keepHostAwake: true };
     }
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<LocalNetworkConfig>;
     return {
@@ -42,9 +43,10 @@ export function readNetworkConfig(rootDir: string): LocalNetworkConfig {
       httpsEnabled: typeof parsed.httpsEnabled === 'boolean' ? parsed.httpsEnabled : false,
       port: clampPort(parsed.port),
       remoteComputeEnabled: typeof parsed.remoteComputeEnabled === 'boolean' ? parsed.remoteComputeEnabled : false,
+      keepHostAwake: typeof parsed.keepHostAwake === 'boolean' ? parsed.keepHostAwake : true,
     };
   } catch {
-    return { lanEnabled: true, httpsEnabled: false, port: DEFAULT_PORT, remoteComputeEnabled: false };
+    return { lanEnabled: true, httpsEnabled: false, port: DEFAULT_PORT, remoteComputeEnabled: false, keepHostAwake: true };
   }
 }
 
@@ -290,6 +292,7 @@ function buildStatusPayload(
     lanEnabled: cfg.lanEnabled,
     httpsEnabled: cfg.httpsEnabled,
     remoteComputeEnabled: cfg.remoteComputeEnabled,
+    keepHostAwake: cfg.keepHostAwake,
     remoteComputeClients,
     hostName: os.hostname(),
     hostCpuCores: os.cpus().length,
@@ -622,9 +625,9 @@ export function lanNetworkPlugin(rootDir: string): Plugin {
     configureServer(server) {
       const cfg = readNetworkConfig(rootDir);
 
-      // Host-side wake lock while LAN broadcast is on (keeps the machine up for tablets / laptops).
+      // Host-side wake lock when keepHostAwake is enabled (keeps the host PC awake for LAN devices).
       wakeLock?.release();
-      wakeLock = attachLanWakeLock(server, cfg.lanEnabled);
+      wakeLock = attachLanWakeLock(server, cfg.keepHostAwake);
 
       // Same-origin WebSocket remote compute endpoint (`/__kerno_compute`).
       computeServer?.dispose();
@@ -684,6 +687,8 @@ export function lanNetworkPlugin(rootDir: string): Plugin {
                 typeof parsed.remoteComputeEnabled === 'boolean'
                   ? parsed.remoteComputeEnabled
                   : current.remoteComputeEnabled;
+              const nextKeepHostAwake =
+                typeof parsed.keepHostAwake === 'boolean' ? parsed.keepHostAwake : current.keepHostAwake;
               const rawPort = parsed.port !== undefined ? Number(parsed.port) : current.port;
               if (!Number.isInteger(rawPort) || rawPort < 1024 || rawPort > 65535) {
                 res.statusCode = 400;
@@ -696,6 +701,7 @@ export function lanNetworkPlugin(rootDir: string): Plugin {
                 httpsEnabled: nextHttps,
                 port: rawPort,
                 remoteComputeEnabled: nextRemoteCompute,
+                keepHostAwake: nextKeepHostAwake,
               };
               const needsRestart =
                 Boolean(parsed.forceRestart) ||
@@ -705,6 +711,10 @@ export function lanNetworkPlugin(rootDir: string): Plugin {
 
               writeNetworkConfig(rootDir, nextCfg);
               computeServer?.setEnabled(nextRemoteCompute);
+              if (nextKeepHostAwake !== current.keepHostAwake) {
+                wakeLock?.release();
+                wakeLock = attachLanWakeLock(server, nextKeepHostAwake);
+              }
 
               if (!needsRestart) {
                 res.setHeader('Content-Type', 'application/json');
@@ -714,6 +724,8 @@ export function lanNetworkPlugin(rootDir: string): Plugin {
                     ok: true,
                     restarting: false,
                     ...buildStatusPayload(nextCfg, activePort, computeServer?.activeClientCount() ?? 0),
+                    wakeLockActive: Boolean(wakeLock?.active),
+                    wakeLockPlatform: wakeLock?.platform ?? null,
                   }),
                 );
                 return;

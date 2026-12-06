@@ -254,11 +254,46 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
   return false;
 }
 
+function distPointToEdge(
+  point: THREE.Vector3,
+  edge: { body: string; name: string; signature?: { bbox?: readonly number[] } },
+  solids: ToolGestureHost['solids'],
+): number {
+  const solid = solids.find((item) => item.bodyId === edge.body);
+  const wire = solid?.edges?.find((item) => item.edgeName === edge.name);
+  if (wire && wire.points.length >= 6) {
+    let bestSq = Infinity;
+    const pts = wire.points;
+    for (let i = 0; i + 5 < pts.length; i += 3) {
+      const ax = pts[i], ay = pts[i + 1], az = pts[i + 2];
+      const abx = pts[i + 3] - ax, aby = pts[i + 4] - ay, abz = pts[i + 5] - az;
+      const lenSq = abx * abx + aby * aby + abz * abz;
+      let t = lenSq > 1e-12 ? ((point.x - ax) * abx + (point.y - ay) * aby + (point.z - az) * abz) / lenSq : 0;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const dx = point.x - (ax + abx * t);
+      const dy = point.y - (ay + aby * t);
+      const dz = point.z - (az + abz * t);
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq < bestSq) bestSq = dSq;
+    }
+    return Math.sqrt(bestSq);
+  }
+  const box = edge.signature?.bbox;
+  if (box && box.length >= 6) {
+    const dx = Math.max(box[0] - point.x, 0, point.x - box[3]);
+    const dy = Math.max(box[1] - point.y, 0, point.y - box[4]);
+    const dz = Math.max(box[2] - point.z, 0, point.z - box[5]);
+    return Math.hypot(dx, dy, dz);
+  }
+  return Infinity;
+}
+
 function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
   const state = useFilletStore.getState();
   if (!state.active) return false;
   const faceHit = host.raycaster.intersectObjects(host.solidGroup.children, true).find((hit) => solidFaceUserData(hit.object.userData));
-  const faceData = faceHit?.object.userData as { faceName?: string; filletRadius?: number } | undefined;
+  const faceData = faceHit?.object.userData as { bodyId?: string; faceName?: string; filletRadius?: number } | undefined;
   if (state.edges.length === 0 && state.vertices.length === 0 && !state.editingId && faceData) {
     const doc = useDocumentStore.getState().document;
     const owningFillet = findOwningFilletFeature(faceData.faceName, doc);
@@ -281,6 +316,58 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
   // In Vertex mode (one or more corners selected), only allow picking additional corners, not edges.
   if (state.vertices.length > 0) return true;
   const curve = host.edgeAt?.(event) ?? null;
+  const curveAlreadySelected = Boolean(
+    curve && state.edges.some((e) => e.body === curve.bodyId && e.name === curve.edgeName),
+  );
+  if (curve && !curveAlreadySelected) {
+    const solid = host.solids.find((item) => item.bodyId === curve.bodyId);
+    if (!solid?.edges || !solid.nameTable) return true;
+    const wire = solid.edges.find((item) => item.edgeName === curve.edgeName);
+    let anchor: [number, number, number] | undefined = curve.point;
+    if (!anchor && wire) {
+      const mid = edgeWireMidpoint(wire.points);
+      anchor = [mid.x, mid.y, mid.z];
+    }
+    const chain = filletChainRefs(curve.bodyId, curve.edgeName, solid as Pick<TessellatedSolid, 'edges' | 'nameTable'>);
+    if (chain.length === 0) return true;
+    state.toggleEdgeChain(chain, anchor);
+    return true;
+  }
+  // Clicking directly on a live preview fillet face deselects that fillet edge (and its selected tangent chain).
+  if (state.edges.length > 0 && faceHit && faceData?.faceName) {
+    const isExplicitPreview = faceData.faceName.startsWith('preview_fillet/');
+    const isUnnamedPreview = faceData.faceName.startsWith('face_');
+    if (isExplicitPreview || isUnnamedPreview) {
+      let radiusMm = 0;
+      try {
+        radiusMm = userLengthMm(state.radius || '0', parameterContext(useDocumentStore.getState().document));
+      } catch {
+        radiusMm = 0;
+      }
+      if (radiusMm > 0) {
+        let bestEdge = state.edges[0];
+        let bestDist = Infinity;
+        for (const edge of state.edges) {
+          if (faceData.bodyId && edge.body !== faceData.bodyId) continue;
+          const d = distPointToEdge(faceHit.point, edge, host.solids);
+          if (d < bestDist) {
+            bestDist = d;
+            bestEdge = edge;
+          }
+        }
+        if (bestEdge && (isExplicitPreview || bestDist <= Math.max(radiusMm * 2.2, 2.5))) {
+          const solid = host.solids.find((item) => item.bodyId === bestEdge.body);
+          const fullChain =
+            solid?.edges && solid.nameTable
+              ? filletChainRefs(bestEdge.body, bestEdge.name, solid as Pick<TessellatedSolid, 'edges' | 'nameTable'>)
+              : [bestEdge];
+          const toRemove = fullChain.filter((c) => state.edges.some((e) => e.body === c.body && e.name === c.name));
+          state.toggleEdgeChain(toRemove.length > 0 ? toRemove : [bestEdge]);
+          return true;
+        }
+      }
+    }
+  }
   if (curve) {
     const solid = host.solids.find((item) => item.bodyId === curve.bodyId);
     if (!solid?.edges || !solid.nameTable) return true;

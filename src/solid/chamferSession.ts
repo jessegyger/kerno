@@ -8,7 +8,6 @@ import { useKernelStore } from '../kernel/client';
 import { runAcceptedCommand } from '../kernel/commitGate';
 import { DocumentModel, FeatureNode } from '../core/document/types';
 import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
-import { chamferMeshSafeDistance } from '../viewport/filletMesh';
 import './chamfer';
 import { type ChamferEdgeRef, type ChamferMode } from './chamfer';
 import { type VertexTargetRef } from './fillet';
@@ -19,7 +18,6 @@ import { chamferChainRefs, edgeWireMidpoint, projectPointToEdgeWire } from './ch
 import { chamferPreviewDocument } from './chamferPreview';
 import * as THREE from 'three';
 
-const DRAG_PAUSE_SETTLE_MS = 180;
 const TYPE_SETTLE_MS = 120;
 
 let selectionVersion = 0;
@@ -129,21 +127,14 @@ function refreshChamferPreview(source: 'drag' | 'type' | 'snap'): void {
     return;
   }
 
-  const safeMeshD =
-    state.vertices.length > 0
-      ? 0
-      : chamferMeshSafeDistance(state.edges, useKernelStore.getState().solids);
-  const needsBrepPreview = Math.max(d1Mm, d2Mm) > safeMeshD + 1e-4;
+  // Always stream real B-Rep kernel previews (never fall back to a fake procedural mesh).
+  // Keep the last valid B-Rep preview solid steady on screen while the next frame streams in.
   const kernel = useKernelStore.getState();
-  if (!needsBrepPreview) {
-    if ((kernel.previewSolids !== null || kernel.previewError !== null) && !kernel.previewCommitHeld) {
-      kernel.clearPreview();
-    }
-  } else if (kernel.previewError !== null) {
+  if (kernel.previewError !== null) {
     useKernelStore.setState({ previewError: null });
   }
   useChamferStore.setState({ settledKey: null });
-  const delay = needsBrepPreview || source === 'snap' ? 0 : source === 'drag' ? DRAG_PAUSE_SETTLE_MS : TYPE_SETTLE_MS;
+  const delay = source === 'type' ? TYPE_SETTLE_MS : 0;
   scheduleChamferPreview(delay);
 }
 
@@ -582,7 +573,8 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       anchorEdge = chain[0] ?? next[next.length - 1] ?? null;
     }
 
-    resetPreviewTracking(true);
+    const keepPreview = next.length > 0 && parseDistanceMm(get().distance1) > 0;
+    resetPreviewTracking(!keepPreview);
     set({
       edges: next,
       swapped: nextSwapped,
@@ -593,7 +585,7 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     });
 
     useSelectionStore.getState().replaceEdges(next);
-    if (next.length > 0) refreshChamferPreview('type');
+    if (next.length > 0) refreshChamferPreview('drag');
   },
 
   toggleEdge: (edge, anchor) => {
@@ -601,7 +593,8 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
   },
 
   setEdges: (edges) => {
-    resetPreviewTracking(true);
+    const keepPreview = edges.length > 0 && parseDistanceMm(get().distance1) > 0;
+    resetPreviewTracking(!keepPreview);
     set({
       edges,
       swapped: edges.map(() => false),
@@ -610,7 +603,7 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       settledKey: null,
     });
     useSelectionStore.getState().replaceEdges(edges);
-    if (edges.length > 0) refreshChamferPreview('type');
+    if (edges.length > 0) refreshChamferPreview('drag');
   },
 
   toggleVertex: (vertex) => {
@@ -619,14 +612,15 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     const next = exists
       ? vertices.filter((v) => !sameVertexTarget(v, vertex))
       : [...vertices, vertex];
-    resetPreviewTracking(true);
+    const keepPreview = parseDistanceMm(get().distance1) > 0 && (next.length > 0 || get().edges.length > 0);
+    resetPreviewTracking(!keepPreview);
     set({
       vertices: next,
       anchor: next.length > 0 ? next[next.length - 1].point : get().anchor,
       error: null,
       settledKey: null,
     });
-    if (next.length > 0 || get().edges.length > 0) refreshChamferPreview('type');
+    if (next.length > 0 || get().edges.length > 0) refreshChamferPreview('drag');
   },
 
   setVertexCutAxis: (index, cutAxis) => {
@@ -850,19 +844,10 @@ useKernelStore.subscribe((state, prev) => {
     requestedChamferPreview = null;
     if (curKey === req.key) {
       useChamferStore.setState({ error: null, settledKey: req.key });
-    } else {
-      const safeMeshD =
-        chamfer.vertices.length > 0
-          ? 0
-          : d1Mm > 0 && d2Mm > 0 && chamfer.edges.length > 0
-            ? chamferMeshSafeDistance(chamfer.edges, useKernelStore.getState().solids)
-            : Infinity;
-      const needsBrepPreview = Math.max(d1Mm, d2Mm) > safeMeshD + 1e-4;
-      if (needsBrepPreview) {
-        scheduleChamferPreview(0);
-      } else if (!useKernelStore.getState().previewCommitHeld) {
-        useKernelStore.getState().clearPreview();
-      }
+    } else if (d1Mm > 0 && d2Mm > 0 && (chamfer.edges.length > 0 || chamfer.vertices.length > 0)) {
+      scheduleChamferPreview(0);
+    } else if (!useKernelStore.getState().previewCommitHeld) {
+      useKernelStore.getState().clearPreview();
     }
   }
 });

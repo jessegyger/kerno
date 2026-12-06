@@ -1,8 +1,15 @@
 import { create } from 'zustand';
 import { useCloudStore } from '../cloud/cloudStore';
 import { setActiveLengthUnit, type DisplayLengthUnit } from '../core/expressions/units';
+import {
+  DEFAULT_GRAPHICS_QUALITY,
+  resolveTessQuality,
+  type GraphicsQualitySettings,
+} from '../kernel/tessQuality';
+import { useKernelStore } from '../kernel/client';
+import { useDocumentStore } from '../core/commands/store';
 
-export type SettingsSection = 'general' | 'appearance' | 'toolbars' | 'keybindings' | 'import-export' | 'account' | 'network' | 'ai' | 'fusion-bridge' | 'about';
+export type SettingsSection = 'general' | 'appearance' | 'graphics' | 'toolbars' | 'keybindings' | 'import-export' | 'account' | 'network' | 'ai' | 'fusion-bridge' | 'about';
 export type SettingsIoMode = 'import' | 'export';
 /** Isometric is the orthographic view a CAD part is normally read in. */
 export type ProjectionMode = 'isometric' | 'perspective';
@@ -14,6 +21,33 @@ const TOUCH_KEYS_KEY = 'gcad:touchKeys:v1';
 const PERF_LOG_KEY = 'gcad:showPerfLog:v1';
 const AUTO_LOOK_AT_SKETCH_KEY = 'gcad:autoLookAtSketch:v1';
 const DISPLAY_UNIT_KEY = 'gcad:displayUnit:v1';
+const GRAPHICS_QUALITY_KEY = 'gcad:graphicsQuality:v1';
+
+function loadGraphicsQuality(): GraphicsQualitySettings {
+  if (typeof window === 'undefined' || !window.localStorage) return { ...DEFAULT_GRAPHICS_QUALITY };
+  try {
+    const raw = window.localStorage.getItem(GRAPHICS_QUALITY_KEY);
+    if (!raw) return { ...DEFAULT_GRAPHICS_QUALITY };
+    const parsed = JSON.parse(raw) as Partial<GraphicsQualitySettings>;
+    const merged: GraphicsQualitySettings = {
+      ...DEFAULT_GRAPHICS_QUALITY,
+      ...parsed,
+    };
+    useKernelStore.getState().setTessQuality(resolveTessQuality(merged));
+    return merged;
+  } catch {
+    return { ...DEFAULT_GRAPHICS_QUALITY };
+  }
+}
+
+function saveGraphicsQuality(settings: GraphicsQualitySettings): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(GRAPHICS_QUALITY_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
 
 function loadDisplayUnit(): DisplayLengthUnit {
   if (typeof window === 'undefined' || !window.localStorage) return 'mm';
@@ -120,6 +154,7 @@ interface SettingsState {
   showPerfLog: boolean;
   autoLookAtSketch: boolean;
   displayUnit: DisplayLengthUnit;
+  graphicsQuality: GraphicsQualitySettings;
   openSettings: (section?: SettingsSection, ioMode?: SettingsIoMode, exportBodyId?: string | null) => void;
   closeSettings: () => void;
   setSection: (section: SettingsSection) => void;
@@ -131,6 +166,8 @@ interface SettingsState {
   setShowPerfLog: (show: boolean) => void;
   setAutoLookAtSketch: (enabled: boolean) => void;
   setDisplayUnit: (unit: DisplayLengthUnit) => void;
+  setGraphicsQuality: (patch: Partial<GraphicsQualitySettings>) => void;
+  resetGraphicsQuality: () => void;
 }
 
 export const useSettingsStore = create<SettingsState>((set) => ({
@@ -143,6 +180,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   showPerfLog: loadShowPerfLog(),
   autoLookAtSketch: loadAutoLookAtSketch(),
   displayUnit: loadDisplayUnit(),
+  graphicsQuality: loadGraphicsQuality(),
   openSettings: (section = 'general', ioMode, exportBodyId) =>
     set((state) => ({
       open: true,
@@ -180,4 +218,40 @@ export const useSettingsStore = create<SettingsState>((set) => ({
     saveDisplayUnit(displayUnit);
     set({ displayUnit });
   },
+  setGraphicsQuality: (patch) =>
+    set((state) => {
+      const prevResolved = resolveTessQuality(state.graphicsQuality);
+      const next: GraphicsQualitySettings = { ...state.graphicsQuality, ...patch };
+      const nextResolved = resolveTessQuality(next);
+      saveGraphicsQuality(next);
+      useKernelStore.getState().setTessQuality(nextResolved);
+      const overallChanged =
+        prevResolved.overallTol !== nextResolved.overallTol ||
+        prevResolved.overallAngle !== nextResolved.overallAngle;
+      if (overallChanged) {
+        const doc = useDocumentStore.getState().document;
+        if (doc.features.length > 0) {
+          useKernelStore.getState().regenerate(doc);
+        }
+      }
+      return { graphicsQuality: next };
+    }),
+  resetGraphicsQuality: () =>
+    set((state) => {
+      const prevResolved = resolveTessQuality(state.graphicsQuality);
+      const next: GraphicsQualitySettings = { ...DEFAULT_GRAPHICS_QUALITY };
+      const nextResolved = resolveTessQuality(next);
+      saveGraphicsQuality(next);
+      useKernelStore.getState().setTessQuality(nextResolved);
+      if (
+        prevResolved.overallTol !== nextResolved.overallTol ||
+        prevResolved.overallAngle !== nextResolved.overallAngle
+      ) {
+        const doc = useDocumentStore.getState().document;
+        if (doc.features.length > 0) {
+          useKernelStore.getState().regenerate(doc);
+        }
+      }
+      return { graphicsQuality: next };
+    }),
 }));

@@ -397,6 +397,67 @@ export function localFusionLibraryPlugin(rootDir = process.cwd()): Plugin {
               });
             }
             const lib = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+            // Backfill timelineCount and 3D sizeMm from meta.json / dump.json for already-exported designs.
+            const designsObj = lib && typeof lib.designs === 'object' ? (lib.designs as Record<string, any>) : null;
+            if (designsObj) {
+              const designsDir = path.join(libraryDir, 'designs');
+              for (const [key, entry] of Object.entries(designsObj)) {
+                if (!entry || typeof entry !== 'object') continue;
+                const needSteps = !(typeof entry.timelineCount === 'number' && entry.timelineCount > 0);
+                const needSize = !Array.isArray(entry.sizeMm);
+                if (!needSteps && !needSize) continue;
+                const designFolder = path.join(designsDir, key);
+                try {
+                  if (needSize) {
+                    const metaPath = path.join(designFolder, 'meta.json');
+                    if (fs.existsSync(metaPath)) {
+                      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as {
+                        sizeMm?: number[];
+                        timelineCount?: number;
+                        bodies?: Array<{ bbox?: number[] }>;
+                      };
+                      if (Array.isArray(meta.sizeMm) && meta.sizeMm.length === 3) {
+                        entry.sizeMm = meta.sizeMm;
+                      } else if (Array.isArray(meta.bodies) && meta.bodies.length > 0) {
+                        let minX = Infinity, minY = Infinity, minZ = Infinity;
+                        let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+                        for (const b of meta.bodies) {
+                          if (Array.isArray(b.bbox) && b.bbox.length === 6) {
+                            minX = Math.min(minX, b.bbox[0]!);
+                            minY = Math.min(minY, b.bbox[1]!);
+                            minZ = Math.min(minZ, b.bbox[2]!);
+                            maxX = Math.max(maxX, b.bbox[3]!);
+                            maxY = Math.max(maxY, b.bbox[4]!);
+                            maxZ = Math.max(maxZ, b.bbox[5]!);
+                          }
+                        }
+                        if (minX < maxX || minY < maxY || minZ < maxZ) {
+                          entry.sizeMm = [
+                            Math.round((maxX - minX) * 10) / 10,
+                            Math.round((maxY - minY) * 10) / 10,
+                            Math.round((maxZ - minZ) * 10) / 10,
+                          ];
+                        }
+                      }
+                      if (needSteps && typeof meta.timelineCount === 'number' && meta.timelineCount > 0) {
+                        entry.timelineCount = meta.timelineCount;
+                      }
+                    }
+                  }
+                  if (!(typeof entry.timelineCount === 'number' && entry.timelineCount > 0)) {
+                    const dumpPath = path.join(designFolder, 'dump.json');
+                    if (fs.existsSync(dumpPath)) {
+                      const dump = JSON.parse(fs.readFileSync(dumpPath, 'utf8')) as { timeline?: unknown[] };
+                      if (Array.isArray(dump.timeline) && dump.timeline.length > 0) {
+                        entry.timelineCount = dump.timeline.length;
+                      }
+                    }
+                  }
+                } catch {
+                  // Best-effort enrichment
+                }
+              }
+            }
             return sendJson({ ok: true, library: { ...lib, libraryDir } });
           }
 

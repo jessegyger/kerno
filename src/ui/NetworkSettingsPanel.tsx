@@ -14,6 +14,9 @@ interface NetworkStatus {
   lanEnabled: boolean;
   httpsEnabled: boolean;
   remoteComputeEnabled: boolean;
+  keepHostAwake: boolean;
+  wakeLockActive: boolean;
+  wakeLockPlatform: string | null;
   remoteComputeClients: number;
   hostName: string;
   hostCpuCores: number;
@@ -36,6 +39,7 @@ export function NetworkSettingsPanel() {
   const [portText, setPortText] = useState('5173');
   const [saving, setSaving] = useState(false);
   const [computeBusy, setComputeBusy] = useState(false);
+  const [wakeBusy, setWakeBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
@@ -60,6 +64,9 @@ export function NetworkSettingsPanel() {
         lanEnabled: Boolean(data.lanEnabled),
         httpsEnabled: Boolean(data.httpsEnabled),
         remoteComputeEnabled: Boolean(data.remoteComputeEnabled),
+        keepHostAwake: typeof data.keepHostAwake === 'boolean' ? data.keepHostAwake : true,
+        wakeLockActive: Boolean(data.wakeLockActive),
+        wakeLockPlatform: typeof data.wakeLockPlatform === 'string' ? data.wakeLockPlatform : null,
         remoteComputeClients: typeof data.remoteComputeClients === 'number' ? data.remoteComputeClients : 0,
         hostName,
         hostCpuCores: typeof data.hostCpuCores === 'number' && data.hostCpuCores > 0 ? data.hostCpuCores : 4,
@@ -140,6 +147,30 @@ export function NetworkSettingsPanel() {
       return false;
     } finally {
       setComputeBusy(false);
+    }
+  };
+
+  /** Live toggle for Keep Host PC Awake — applies immediately with zero restart. */
+  const toggleKeepHostAwake = async (nextEnabled: boolean): Promise<void> => {
+    if (!status) return;
+    setWakeBusy(true);
+    setError(null);
+    try {
+      const res = await fetch('/__kerno_network', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keepHostAwake: nextEnabled }),
+      });
+      const data = (await res.json()) as Partial<NetworkStatus> & { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        setError(data.error ?? 'Failed to update host wake lock.');
+        return;
+      }
+      applyStatusResponse(data);
+    } catch {
+      setError('Could not reach the host server.');
+    } finally {
+      setWakeBusy(false);
     }
   };
 
@@ -820,6 +851,40 @@ export function NetworkSettingsPanel() {
           )}
         </div>
       ) : null}
+
+      <div style={cardStyle}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontSize: 14, fontWeight: 600, color: cssVar('text') }}>Keep Host PC Awake</span>
+              <span
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  padding: '2px 7px',
+                  borderRadius: 999,
+                  background: status.wakeLockActive ? cssVar('accent-soft') : cssVar('input-bg'),
+                  border: `1px solid ${status.wakeLockActive ? cssVar('accent-border') : cssVar('border')}`,
+                  color: status.wakeLockActive ? cssVar('accent') : cssVar('text-muted'),
+                }}
+              >
+                {status.wakeLockActive ? 'Active' : status.keepHostAwake ? 'Starting…' : 'Off'}
+              </span>
+            </div>
+            <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 4, lineHeight: 1.45 }}>
+              Prevents <strong style={{ color: cssVar('text') }}>{status.hostName}</strong> from sleeping while Kerno is
+              serving your LAN devices or running Fusion Bridge / remote compute. Uses Windows PowerRequest +
+              SetThreadExecutionState (applies immediately, no restart).
+            </div>
+          </div>
+          <ToggleSwitch
+            checked={status.keepHostAwake}
+            disabled={wakeBusy}
+            label="Keep Host PC Awake"
+            onChange={() => void toggleKeepHostAwake(!status.keepHostAwake)}
+          />
+        </div>
+      </div>
     </div>
   );
 }

@@ -26,6 +26,7 @@ import {
 } from './regen';
 import { ensureSketchSolver } from '../sketch/solver';
 import type { RawBbox } from '../fusion/bodyMatch';
+import type { ResolvedTessQuality } from './tessQuality';
 import type { FilletEdgeRef } from '../solid/fillet';
 import { resolveFilletEdges } from '../solid/filletEval';
 import { documentWithRealizedThreads } from '../solid/thread';
@@ -135,6 +136,11 @@ export interface WorkerPreviewFacePullRequest {
   operation: 'join' | 'cut' | 'new';
 }
 
+export interface WorkerSetTessQualityRequest {
+  type: 'SET_TESS_QUALITY';
+  quality: ResolvedTessQuality;
+}
+
 export type WorkerRequest =
   | WorkerRegenRequest
   | WorkerProbeRequest
@@ -145,7 +151,8 @@ export type WorkerRequest =
   | WorkerExportImportedBodyRequest
   | WorkerRefineRegionRequest
   | WorkerFindMaxFilletRequest
-  | WorkerPreviewFacePullRequest;
+  | WorkerPreviewFacePullRequest
+  | WorkerSetTessQualityRequest;
 
 export interface WorkerRegenResponse {
   type: 'REGEN_RESULT';
@@ -159,6 +166,7 @@ export interface WorkerRegenResponse {
   resolvedSketches?: Record<string, Record<string, unknown>>;
   checkpointBytes?: Uint8Array;
   reusedCachedSolids?: boolean;
+  usedForge?: boolean;
 }
 
 export interface WorkerProbeResponse {
@@ -384,6 +392,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         ...(rebuilt.resolvedSketches ? { resolvedSketches: rebuilt.resolvedSketches } : {}),
         ...(rebuilt.checkpointBytes ? { checkpointBytes: rebuilt.checkpointBytes } : {}),
         ...(rebuilt.reusedCachedSolids ? { reusedCachedSolids: true } : {}),
+        ...(rebuilt.usedForge ? { usedForge: true } : {}),
       };
 
       // Collect transferable Float32Arrays / Uint32Arrays
@@ -483,6 +492,11 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         error: err?.message || String(err),
       } satisfies WorkerMaxFilletResponse);
     }
+    return;
+  }
+
+  if (data.type === 'SET_TESS_QUALITY') {
+    adapter.setTessQuality(data.quality);
     return;
   }
 

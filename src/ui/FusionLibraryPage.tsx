@@ -3299,7 +3299,12 @@ export function FusionLibraryPage() {
                               STEP {formatBytes(entry.stepBytes)}
                             </span>
                           ) : (
-                            <span style={{ color: cssVar('text-faint') }}>Not exported</span>
+                            <span style={{ color: cssVar('text-faint') }}>
+                              Not exported
+                              {typeof entry.fileSizeBytes === 'number' && entry.fileSizeBytes > 0
+                                ? ` (${formatBytes(entry.fileSizeBytes)})`
+                                : ''}
+                            </span>
                           )}
                           {entry.files?.['model.f3d'] && (
                             <span
@@ -3314,8 +3319,20 @@ export function FusionLibraryPage() {
                               · {entry.bodyCount} {entry.bodyCount === 1 ? 'body' : 'bodies'}
                             </span>
                           )}
-                          {entry.hasManifest && (
+                          {entry.timelineCount > 0 ? (
+                            <span style={{ color: cssVar('text') }}>
+                              · {entry.timelineCount} {entry.timelineCount === 1 ? 'step' : 'steps'}
+                            </span>
+                          ) : entry.hasManifest ? (
                             <span style={{ color: cssVar('text') }}>· Timeline</span>
+                          ) : null}
+                          {Array.isArray(entry.sizeMm) && entry.sizeMm.length === 3 && (
+                            <span
+                              style={{ color: cssVar('text-muted') }}
+                              title="Overall 3D bounding box (X × Y × Z mm)"
+                            >
+                              · {Math.round(entry.sizeMm[0])}×{Math.round(entry.sizeMm[1])}×{Math.round(entry.sizeMm[2])} mm
+                            </span>
                           )}
                           <span
                             style={{ color: entry.created ? cssVar('text-muted') : cssVar('text-faint') }}

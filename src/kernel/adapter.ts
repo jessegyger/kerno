@@ -11,6 +11,7 @@ import type {
 } from '@classcad/smlibwasm';
 import { NameTable, createEmptyNameTable, makeEdgeName, makeFaceName, sideRole } from '../core/naming/names';
 import { inflatePolygon } from './polygonInflate';
+import { DEFAULT_RESOLVED_TESS_QUALITY, type ResolvedTessQuality } from './tessQuality';
 import { GeomSignature, type DocumentModel } from '../core/document/types';
 import type { CheckpointBodyData, CheckpointSnapshotData } from '../core/io/brepCheckpoint';
 import { landOnMeetingPlane, MEET_PLANE_MM, MEET_SNAP_MM } from '../solid/meet';
@@ -596,6 +597,28 @@ export class SMLibKernelAdapter {
   private readonly maxPrefixCacheEntries = 48;
   private tessCache = new WeakMap<object, Map<string, TessellatedSolid>>();
   private bodyIncrementalTessCache = new Map<string, BodyIncrementalTessCache>();
+  private tessQuality: ResolvedTessQuality = DEFAULT_RESOLVED_TESS_QUALITY;
+
+  public resetForgeUsed(): void {
+    const fn = (this.smlib as { resetForgeUsed?: () => void } | null)?.resetForgeUsed;
+    fn?.();
+  }
+
+  public consumeForgeUsed(): boolean {
+    const fn = (this.smlib as { consumeForgeUsed?: () => boolean } | null)?.consumeForgeUsed;
+    return fn ? Boolean(fn()) : false;
+  }
+
+  public setTessQuality(quality: ResolvedTessQuality): void {
+    const overallChanged =
+      quality.overallTol !== this.tessQuality.overallTol ||
+      quality.overallAngle !== this.tessQuality.overallAngle;
+    this.tessQuality = quality;
+    if (overallChanged) {
+      this.tessCache = new WeakMap<object, Map<string, TessellatedSolid>>();
+      this.bodyIncrementalTessCache.clear();
+    }
+  }
   private facePullPreviewCache: {
     basePart: SmlibPart;
     faceName: string;
@@ -3503,9 +3526,17 @@ export class SMLibKernelAdapter {
     const selected = prepared.workEdges ?? resolved.map((r) => r.edge);
     const sources = resolved.map((r) => r.source);
 
-    let filleted = filletWithOverlapRetry(this.smlib, prepared.work, selected, radius);
-    filleted = restoreClosedShellVoids(filleted, prepared.voids, 'Fillet');
-    if (fastIndexDepth > 0 && featureId?.startsWith('preview_')) {
+    const isPreview = fastIndexDepth > 0 && Boolean(featureId?.startsWith('preview_'));
+    const smlibPreview = this.smlib as typeof this.smlib & { setForgePreviewMode?: (enabled: boolean) => void };
+    if (isPreview) smlibPreview.setForgePreviewMode?.(true);
+    let filleted: SmlibPart;
+    try {
+      filleted = filletWithOverlapRetry(this.smlib, prepared.work, selected, radius);
+      filleted = restoreClosedShellVoids(filleted, prepared.voids, 'Fillet');
+    } finally {
+      if (isPreview) smlibPreview.setForgePreviewMode?.(false);
+    }
+    if (isPreview) {
       // Throwaway live drag preview: skip blend face naming and full topology indexing.
       return { part: filleted, shape: asShape(filleted), nameTable: createEmptyNameTable() };
     }
@@ -3602,7 +3633,7 @@ export class SMLibKernelAdapter {
   public findMaxFilletRadius(
     part: SmlibPart | ShapeHandle,
     edgeNames: string[],
-    budgetMs = 4000,
+    budgetMs = 1200,
   ): { maxRadiusMm: number; error?: string } {
     if (!this.smlib) throw new Error('Kernel not initialized');
     if (edgeNames.length === 0) return { maxRadiusMm: 0, error: 'Fillet needs an edge name.' };
@@ -6455,8 +6486,8 @@ export class SMLibKernelAdapter {
               [0.8, 28],
             ]
           : [
-              [null, 6],
-              [0.25, 14],
+              [this.tessQuality.overallTol, this.tessQuality.overallAngle],
+              [Math.max(0.25, (this.tessQuality.overallTol ?? 0.05) * 2), Math.max(14, this.tessQuality.overallAngle * 2)],
               [0.8, 28],
             ];
       const faceGeoms = this.tessellateFacesIncremental(
@@ -6772,7 +6803,9 @@ export class SMLibKernelAdapter {
           if (efp) pts = prevEdgePoints.get(efp);
         }
         if (!pts) {
-          pts = sampleEdge(edge);
+          pts = this.tessQuality.crispDragEdges
+            ? sampleEdge(edge)
+            : sampleEdge(edge, (12 * Math.PI) / 180, 24);
         }
         if (pts.length >= 6) {
           edges.push({
@@ -6795,8 +6828,8 @@ export class SMLibKernelAdapter {
       solid,
       faces,
       [
-        [0.08, 12],
-        [0.25, 18],
+        [this.tessQuality.dragTol, this.tessQuality.dragAngle],
+        [Math.max(0.25, (this.tessQuality.dragTol ?? 0.08) * 2), Math.max(18, this.tessQuality.dragAngle + 6)],
         [0.75, 30],
       ],
       prevBodyCache?.faces,
@@ -10848,6 +10881,63 @@ function restoreClosedShellVoids(part: SmlibPart, voids: SmlibPart[], opLabel: s
  */
 const OVERLAP_FILLET_ERR_RE = /the radius is too large; the rounds on edges .* apart would overlap/i;
 
+function hasUnselectedTangentNeighbor(work: SmlibPart, selected: Edge[]): boolean {
+  const openSelected = selected.filter((e) => !e.isClosed);
+  if (openSelected.length === 0) return false;
+  const selCenters = selected.map((e) => e.center());
+  const isSelectedEdge = (cand: Edge): boolean => {
+    const c = cand.center();
+    for (let i = 0; i < selected.length; i += 1) {
+      if (c.distanceTo(selCenters[i]!) < 1e-3 && Math.abs(cand.length - selected[i]!.length) < 1e-3) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const allEdges = [...work.edges()];
+  for (const e of openSelected) {
+    const verts = e.vertices();
+    if (verts.length < 2) continue;
+    const p0 = verts[0]!;
+    const p1 = verts[verts.length - 1]!;
+    let t0: { x: number; y: number; z: number };
+    let t1: { x: number; y: number; z: number };
+    try {
+      const d0 = e.tangentAt(0);
+      const d1 = e.tangentAt(1);
+      const l0 = Math.hypot(d0.x, d0.y, d0.z) || 1;
+      const l1 = Math.hypot(d1.x, d1.y, d1.z) || 1;
+      t0 = { x: d0.x / l0, y: d0.y / l0, z: d0.z / l0 };
+      t1 = { x: d1.x / l1, y: d1.y / l1, z: d1.z / l1 };
+    } catch {
+      return true;
+    }
+    for (const cand of allEdges) {
+      if (cand.isClosed || isSelectedEdge(cand)) continue;
+      const cv = cand.vertices();
+      if (cv.length < 2) continue;
+      const cp0 = cv[0]!;
+      const cp1 = cv[cv.length - 1]!;
+      const checks: Array<[number, { x: number; y: number; z: number }]> = [];
+      if (p0.distanceTo(cp0) < 1e-3) checks.push([0, t0]);
+      if (p0.distanceTo(cp1) < 1e-3) checks.push([1, t0]);
+      if (p1.distanceTo(cp0) < 1e-3) checks.push([0, t1]);
+      if (p1.distanceTo(cp1) < 1e-3) checks.push([1, t1]);
+      for (const [param, tSel] of checks) {
+        try {
+          const cd = cand.tangentAt(param);
+          const cl = Math.hypot(cd.x, cd.y, cd.z) || 1;
+          const dot = Math.abs((cd.x / cl) * tSel.x + (cd.y / cl) * tSel.y + (cd.z / cl) * tSel.z);
+          if (dot > 0.98) return true;
+        } catch {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 function filletWithOverlapRetry(
   smlib: typeof import('@classcad/smlibwasm'),
   work: SmlibPart,
@@ -10862,7 +10952,11 @@ function filletWithOverlapRetry(
     const isOverlap = OVERLAP_FILLET_ERR_RE.test(msg);
     const isCornerOrKernelFail = /fillet failed|could not build the corner|could not build the round/i.test(msg);
     if (!isOverlap && !isCornerOrKernelFail) throw err;
-    if (isOverlap) {
+    // Only retry with propagate:false if at least one selected open edge actually meets an
+    // unselected smooth-tangent neighbor; otherwise propagate:false would re-run the exact
+    // same failing multi-edge kernel + Forge call a second time (doubling failure latency).
+    const canPropagate = hasUnselectedTangentNeighbor(work, selected);
+    if (isOverlap && canPropagate) {
       // First: if tangent-chain propagation dragged the fillet onto adjacent edges whose
       // rounds collide or exceed a thin wall (e.g. Gridfinity Scoop R=20mm propagating
       // around 2mm corner arcs onto side walls), retry with propagate:false on the exact
@@ -10874,7 +10968,7 @@ function filletWithOverlapRetry(
         // Fall through to concave Boolean fallback.
       }
     }
-    if (isCornerOrKernelFail && !isOverlap) {
+    if (isCornerOrKernelFail && !isOverlap && canPropagate) {
       try {
         const nonProp = work.fillet(selected, radius, { propagate: false });
         if (nonProp.isValid() && nonProp.check().length === 0) return nonProp;

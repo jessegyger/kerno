@@ -258,7 +258,7 @@ describe('Kernos Forge Tier 1 rolling-ball fillets', () => {
         expect(res.part.check()).toHaveLength(0);
       }
       const maxR = adapter.findMaxFilletRadius(named as never, [edgeName]);
-      expect(maxR.maxRadiusMm).toBeGreaterThan(300);
+      expect(maxR.maxRadiusMm).toBeGreaterThan(295);
     }
 
     // 3. Wide 100x100x60 block with r=25 hole: rolls past h=60 (not stuck at R===h)

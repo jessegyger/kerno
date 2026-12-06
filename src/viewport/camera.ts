@@ -38,6 +38,12 @@ export interface CameraInputOptions {
    * Pinch still zooms either way.
    */
   twoFingerOrbit?: boolean;
+  /**
+   * When returning true, Shift + left-button drag does NOT orbit the camera so active tools
+   * (like Fillet/Chamfer swipe-to-select) can use Shift + left-drag for through-all selection.
+   * Shift + middle-button drag and right-button drag still orbit normally.
+   */
+  suppressShiftLeftOrbit?: () => boolean;
 }
 
 const SNAP_UP_AXES = [
@@ -105,6 +111,11 @@ export class CadCameraController {
   private cursorX = 0;
   private cursorY = 0;
   private cursorKnown = false;
+  private options: CameraInputOptions;
+
+  public setOptions(patch: Partial<CameraInputOptions>): void {
+    this.options = { ...this.options, ...patch };
+  }
 
   // Zoom math temporaries
   private zoomRaycaster = new THREE.Raycaster();
@@ -129,10 +140,11 @@ export class CadCameraController {
   constructor(
     camera: THREE.PerspectiveCamera | THREE.OrthographicCamera,
     domElement: HTMLElement,
-    _options?: CameraInputOptions,
+    options?: CameraInputOptions,
   ) {
     this.camera = camera;
     this.domElement = domElement;
+    this.options = options ?? {};
 
     // Strict Z-up convention
     this.camera.up.set(0, 0, 1);
@@ -325,7 +337,11 @@ export class CadCameraController {
       return;
     }
 
-    const action = primaryPointerAction(e);
+    const rawAction = primaryPointerAction(e);
+    const action =
+      rawAction === 'shift-orbit' && e.button === 0 && this.options.suppressShiftLeftOrbit?.()
+        ? 'none'
+        : rawAction;
     this.orbiting = action === 'orbit';
     this.panning = action === 'pan';
     this.pinching = false;

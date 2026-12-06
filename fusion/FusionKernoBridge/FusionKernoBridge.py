@@ -35,7 +35,7 @@ except Exception:  # pragma: no cover - Fusion ships a normal CPython
     ThreadingHTTPServer = object
 
 BRIDGE_NAME = 'Kerno Bridge'
-BRIDGE_BUILD = '2026-12-06.05 dump-v4-moveface-diff'
+BRIDGE_BUILD = '2026-12-06.06 dump-v4-thumb-size'
 PUMP_EVENT = 'KernoBridgePump'
 DEFAULT_PORT = 8765
 # The deployed app. A page from anywhere else needs the token as well.
@@ -4759,6 +4759,8 @@ def _sync_meta_and_entry(key, meta):
         'sketchCount': meta.get('sketchCount', 0),
         'featureCount': meta.get('featureCount', 0),
         'timelineCount': meta.get('timelineCount', 0),
+        'sizeMm': meta.get('sizeMm'),
+        'fileSizeBytes': meta.get('fileSizeBytes', 0),
         'componentCount': meta.get('componentCount', 0),
         'occurrenceCount': meta.get('occurrenceCount', 0),
         'parameterCount': len(meta.get('parameters') or []),
@@ -4925,6 +4927,24 @@ def _extract_design_info(document, design):
     except Exception:
         data_file = None
 
+    size_mm = None
+    try:
+        min_x = min_y = min_z = float('inf')
+        max_x = max_y = max_z = float('-inf')
+        for b in bodies:
+            bb = b.get('bbox')
+            if isinstance(bb, (list, tuple)) and len(bb) == 6:
+                min_x = min(min_x, float(bb[0]))
+                min_y = min(min_y, float(bb[1]))
+                min_z = min(min_z, float(bb[2]))
+                max_x = max(max_x, float(bb[3]))
+                max_y = max(max_y, float(bb[4]))
+                max_z = max(max_z, float(bb[5]))
+        if min_x < max_x or min_y < max_y or min_z < max_z:
+            size_mm = [round(max_x - min_x, 1), round(max_y - min_y, 1), round(max_z - min_z, 1)]
+    except Exception:
+        size_mm = None
+
     info = {
         'name': document.name or 'Untitled',
         'bodies': bodies,
@@ -4937,6 +4957,7 @@ def _extract_design_info(document, design):
         'timelineCount': timeline_count,
         'componentCount': component_count,
         'occurrenceCount': occurrence_count,
+        'sizeMm': size_mm,
     }
     if data_file is not None:
         try:
@@ -5200,6 +5221,16 @@ def _library_scan_step_on_main(scan_id, batch_folders=8, max_depth=50, max_folde
                 except Exception:
                     pass
 
+                file_size_bytes = 0
+                try:
+                    raw_sz = getattr(data_file, 'fileSize', None)
+                    if raw_sz is None:
+                        raw_sz = getattr(data_file, 'size', None)
+                    if raw_sz is not None:
+                        file_size_bytes = int(raw_sz)
+                except Exception:
+                    file_size_bytes = 0
+
                 items.append(
                     {
                         'designId': 'file:%s' % file_id,
@@ -5213,6 +5244,7 @@ def _library_scan_step_on_main(scan_id, batch_folders=8, max_depth=50, max_folde
                         'version': ver,
                         'updated': updated,
                         'created': created,
+                        'fileSizeBytes': file_size_bytes,
                         'isOpen': False,
                     }
                 )
@@ -5541,6 +5573,20 @@ def _export_single_library_item_on_main(design_id, formats, walk_timeline, overw
                     warnings.append('%s: %s' % (fmt.upper(), msg))
             try:
                 adsk.doEvents()
+            except Exception:
+                pass
+
+        # Capture a fast Fusion viewport screenshot thumbnail (thumb.png) if missing or overwriting.
+        thumb_path = os.path.join(folder, 'thumb.png')
+        if overwrite or not os.path.isfile(thumb_path):
+            try:
+                vp = app.activeViewport
+                if vp is not None:
+                    try:
+                        vp.fit()
+                    except Exception:
+                        pass
+                    vp.saveAsImageFile(thumb_path, 480, 320)
             except Exception:
                 pass
 

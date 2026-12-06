@@ -38,16 +38,44 @@ $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+public struct REASON_CONTEXT {
+  public uint Version;
+  public uint Flags;
+  [MarshalAs(UnmanagedType.LPWStr)]
+  public string SimpleReasonString;
+}
 public static class KernoWakeLock {
   public const uint ES_CONTINUOUS = 0x80000000;
   public const uint ES_SYSTEM_REQUIRED = 0x00000001;
   public const uint ES_AWAYMODE_REQUIRED = 0x00000040;
+  public const uint POWER_REQUEST_CONTEXT_VERSION = 0;
+  public const uint POWER_REQUEST_CONTEXT_SIMPLE_STRING = 0x00000001;
+  public const int PowerRequestSystemRequired = 1;
+  public const int PowerRequestAwayModeRequired = 2;
   [DllImport("kernel32.dll")]
   public static extern uint SetThreadExecutionState(uint esFlags);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern IntPtr PowerCreateRequest(ref REASON_CONTEXT Context);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern bool PowerSetRequest(IntPtr PowerRequestHandle, int RequestType);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern bool PowerClearRequest(IntPtr PowerRequestHandle, int RequestType);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  public static extern bool CloseHandle(IntPtr hObject);
 }
 "@
 $flags = [KernoWakeLock]::ES_CONTINUOUS -bor [KernoWakeLock]::ES_SYSTEM_REQUIRED -bor [KernoWakeLock]::ES_AWAYMODE_REQUIRED
 [void][KernoWakeLock]::SetThreadExecutionState($flags)
+$ctx = New-Object REASON_CONTEXT
+$ctx.Version = [KernoWakeLock]::POWER_REQUEST_CONTEXT_VERSION
+$ctx.Flags = [KernoWakeLock]::POWER_REQUEST_CONTEXT_SIMPLE_STRING
+$ctx.SimpleReasonString = "${reason.replace(/"/g, '')}"
+$req = [KernoWakeLock]::PowerCreateRequest([ref]$ctx)
+if ($req -ne [IntPtr]::Zero -and $req -ne [IntPtr](-1)) {
+  [void][KernoWakeLock]::PowerSetRequest($req, [KernoWakeLock]::PowerRequestSystemRequired)
+  [void][KernoWakeLock]::PowerSetRequest($req, [KernoWakeLock]::PowerRequestAwayModeRequired)
+}
 Write-Output "kerno-wake-lock:active:${reason.replace(/"/g, '')}"
 try {
   while ($true) {
@@ -55,6 +83,11 @@ try {
     [void][KernoWakeLock]::SetThreadExecutionState($flags)
   }
 } finally {
+  if ($req -ne [IntPtr]::Zero -and $req -ne [IntPtr](-1)) {
+    [void][KernoWakeLock]::PowerClearRequest($req, [KernoWakeLock]::PowerRequestSystemRequired)
+    [void][KernoWakeLock]::PowerClearRequest($req, [KernoWakeLock]::PowerRequestAwayModeRequired)
+    [void][KernoWakeLock]::CloseHandle($req)
+  }
   [void][KernoWakeLock]::SetThreadExecutionState([KernoWakeLock]::ES_CONTINUOUS)
 }
 `.trim();

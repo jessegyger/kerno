@@ -122,11 +122,11 @@ describe('edgeAllowedOverFace', () => {
     ).toBe(false);
   });
 
-  it('rejects loose 10px edge hits over a face so edges do not swallow the face', () => {
+  it('rejects loose edge hits beyond EDGE_OVER_FACE_PX over a face so edges do not swallow the face', () => {
     expect(
       edgeAllowedOverFace({
         edgeWorld: new THREE.Vector3(5, 0, 10),
-        edgeDistPx: 6,
+        edgeDistPx: 9.5,
         cursorRay,
         centerFaceDistance: 90,
       }),

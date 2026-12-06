@@ -133,6 +133,10 @@ export const PerfLogWindow: React.FC = () => {
         ) : (
           entries.map((entry) => {
             const isKernel = entry.engine === 'kernel';
+            const isForge = isKernel && Boolean(entry.detail && /\bForge\b/.test(entry.detail));
+            const cleanDetail = isForge && entry.detail
+              ? entry.detail.replace(/\bForge\s*·\s*/g, '').replace(/^Forge$/, '').trim()
+              : entry.detail;
             const msColor =
               entry.ms >= 250
                 ? '#f87171'
@@ -161,11 +165,15 @@ export const PerfLogWindow: React.FC = () => {
                     letterSpacing: '0.03em',
                     padding: '1px 5px',
                     borderRadius: 4,
-                    background: isKernel ? 'rgba(251, 191, 36, 0.16)' : 'rgba(56, 189, 248, 0.16)',
-                    color: isKernel ? '#fbbf24' : '#38bdf8',
+                    background: isForge
+                      ? 'rgba(168, 85, 247, 0.22)'
+                      : isKernel
+                        ? 'rgba(251, 191, 36, 0.16)'
+                        : 'rgba(56, 189, 248, 0.16)',
+                    color: isForge ? '#c084fc' : isKernel ? '#fbbf24' : '#38bdf8',
                   }}
                 >
-                  {isKernel ? 'KERNEL' : 'MESH'}
+                  {isForge ? 'FORGE' : isKernel ? 'KERNEL' : 'MESH'}
                 </span>
                 {' '}
                 <span
@@ -182,9 +190,9 @@ export const PerfLogWindow: React.FC = () => {
                   }}
                 >
                   {entry.op}
-                  {entry.detail ? (
+                  {cleanDetail ? (
                     <span style={{ color: cssVar('text-muted'), marginLeft: 4, fontSize: 10 }}>
-                      {` ${entry.detail}`}
+                      {` ${cleanDetail}`}
                     </span>
                   ) : null}
                 </span>

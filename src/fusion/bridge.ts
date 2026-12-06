@@ -365,6 +365,8 @@ export interface LibraryDesignEntry {
   sketchCount: number;
   featureCount: number;
   timelineCount: number;
+  sizeMm?: [number, number, number] | null;
+  fileSizeBytes?: number;
   componentCount: number;
   occurrenceCount?: number;
   parameterCount?: number;

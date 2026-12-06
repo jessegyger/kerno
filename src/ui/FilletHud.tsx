@@ -185,6 +185,25 @@ function FilletHudBody({
             style={adaptiveInputStyle(layout, 52, radius.replace(/mm$/i, ''))}
           />
           <span style={unitStyle}>{displayUnit} R</span>
+          {atMaxLimit && (
+            <span
+              title={maxRadiusMm && maxRadiusMm > 0 ? `Clamped to max valid radius (${formatLength(maxRadiusMm, displayUnit)})` : 'At max valid radius'}
+              style={{
+                fontSize: 9.5,
+                fontWeight: 700,
+                letterSpacing: '0.04em',
+                padding: '1px 5px',
+                borderRadius: 4,
+                background: 'rgba(245, 158, 11, 0.2)',
+                border: '1px solid rgba(245, 158, 11, 0.45)',
+                color: '#f59e0b',
+                marginLeft: 4,
+                flexShrink: 0,
+              }}
+            >
+              MAX
+            </span>
+          )}
         </label>
       </HudField>
 

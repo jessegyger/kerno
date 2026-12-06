@@ -1,13 +1,17 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { useDocumentStore } from '../core/commands/store';
 import { createNewDocument, GeomSignature } from '../core/document/types';
 import { createEmptyNameTable } from '../core/naming/names';
 import { topoFaceRef } from '../core/naming/topoRef';
 import { SMLibKernelAdapter } from '../kernel/adapter';
 import { regenerateDocument } from '../kernel/regen';
+import '../core/commands/coreCommands';
+import '../solid/fillet';
 import { dismissTransient } from '../ui/dismiss';
 import {
   bodyIdsOf,
   curvesOf,
+  deleteSelectedFillet,
   featureIdOf,
   pickedFaceOf,
   pickedFacesOf,
@@ -341,5 +345,48 @@ describe('a selected face survives a dimension edit', () => {
       'session:body_a:1',
       'session:body_a:2',
     ]);
+  });
+
+  it('deleteSelectedFillet removes only the clicked vertex from a multi-vertex fillet feature', () => {
+    const doc = createNewDocument();
+    doc.features.push({
+      id: 'fillet_v1',
+      type: 'solid.fillet',
+      typeVersion: 1,
+      name: 'Fillet1',
+      params: {
+        radius: { kind: 'literal', value: 3, unit: 'mm' },
+        vertexStyle: 'dome',
+        vertices: [
+          { body: 'body_1', point: [0, 0, 10], tipAxis: [-1, -1, 1] },
+          { body: 'body_1', point: [40, 0, 10], tipAxis: [1, -1, 1] },
+          { body: 'body_1', point: [40, 30, 10], tipAxis: [1, 1, 1] },
+        ],
+      },
+      refs: { edges: [] },
+      outputs: { bodies: ['body_1'] },
+      suppressed: false,
+    });
+    useDocumentStore.setState({ document: doc });
+
+    // Click the vertex fillet face near the middle corner [40, 0, 10] and delete it.
+    useSelectionStore.getState().setFace({
+      bodyId: 'body_1',
+      faceName: 'fillet_v1/vfillet_1',
+      origin: [39.2, 0.8, 9.2],
+      normal: [0.577, -0.577, 0.577],
+    });
+    expect(deleteSelectedFillet()).toBe(true);
+
+    const updated = useDocumentStore.getState().document.features.find((f) => f.id === 'fillet_v1');
+    expect(updated).toBeDefined();
+    const remaining = updated!.params.vertices as { point: [number, number, number] }[];
+    expect(remaining).toHaveLength(2);
+    expect(remaining.map((v) => v.point)).toEqual([
+      [0, 0, 10],
+      [40, 30, 10],
+    ]);
+    // Preserves other params like radius and vertexStyle.
+    expect(updated!.params.vertexStyle).toBe('dome');
   });
 });

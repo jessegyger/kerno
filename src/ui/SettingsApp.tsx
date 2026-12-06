@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { ArrowLeftRight, Cable, Cloud, Info, Keyboard, LayoutGrid, Palette, RotateCcw, Search, Settings2, Sparkles, Wifi, X } from 'lucide-react';
+import { ArrowLeftRight, Cable, Cloud, Info, Keyboard, LayoutGrid, Monitor, Palette, RotateCcw, Search, Settings2, Sparkles, Wifi, X } from 'lucide-react';
 import { CLOUD_SYNC_BUILD_ENABLED, formatBytes } from '../cloud/plans';
 import { useCloudStore } from '../cloud/cloudStore';
 import { ExportDialog, ImportDialog } from './FileDialogs';
@@ -20,6 +20,7 @@ import { AboutSettingsPanel } from './AboutSettingsPanel';
 import { FusionBridgeSetupSection } from './FusionBridgeSetupPage';
 import { NetworkSettingsPanel } from './NetworkSettingsPanel';
 import { ToolbarsSettingsPanel } from './ToolbarsSettingsPanel';
+import { GraphicsSettingsPanel } from './GraphicsSettingsPanel';
 import { KeybindingsSettingsPanel } from './KeybindingsSettingsPanel';
 import {
   SETTINGS_RESIZE_EDGES,
@@ -42,6 +43,12 @@ const SECTIONS: { id: SettingsSection; label: string; icon: ReactNode; blurb: st
     label: 'Appearance',
     icon: <Palette size={15} />,
     blurb: 'Light / dark mode and every theme color',
+  },
+  {
+    id: 'graphics',
+    label: 'Graphics',
+    icon: <Monitor size={15} />,
+    blurb: 'Display resolution, live drag quality, and smart tessellation',
   },
   {
     id: 'toolbars',
@@ -318,6 +325,7 @@ export function SettingsSectionPane({
           <ImportExportSection ioMode={ioMode} setIoMode={setIoMode} onClose={onClose} />
         )}
         {section === 'appearance' && <AppearanceSection />}
+        {section === 'graphics' && <GraphicsSettingsPanel />}
         {section === 'toolbars' && <ToolbarsSettingsPanel onClose={onClose} />}
         {section === 'keybindings' && <KeybindingsSettingsPanel />}
         {section === 'general' && <GeneralSection />}

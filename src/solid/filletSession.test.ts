@@ -299,12 +299,12 @@ describe('filletSession store', () => {
       expect(useFilletStore.getState().maxRadiusMm).toBeCloseTo(0.88, 4);
 
       useFilletStore.getState().beginDrag();
-      // Drag within limit: 60fps mesh active, not at stop
+      // Drag within limit: streams real kernel B-Rep preview immediately, not at stop
       useFilletStore.getState().setRadius('0.5', 'drag');
       expect(useFilletStore.getState().radius).toBe('0.5');
       expect(useFilletStore.getState().atMaxLimit).toBe(false);
       expect(useFilletStore.getState().previewSuppressed).toBe(false);
-      expect(regenSpy).not.toHaveBeenCalled();
+      expect(regenSpy).toHaveBeenCalledTimes(1);
 
       // Drag past maxRadiusMm: clamps right onto 0.88 without disappearing or suppressing preview
       useFilletStore.getState().setRadius('2.5', 'drag');
@@ -319,9 +319,9 @@ describe('filletSession store', () => {
       expect(useFilletStore.getState().atMaxLimit).toBe(false);
       expect(useFilletStore.getState().previewSuppressed).toBe(false);
 
-      // Releasing the arrow triggers real kernel B-Rep preview immediately
+      // Releasing the arrow triggers real kernel B-Rep preview at the final radius
       useFilletStore.getState().endDrag();
-      expect(regenSpy).toHaveBeenCalledTimes(1);
+      expect(regenSpy).toHaveBeenCalled();
 
       // Simulate worker returning the exact real B-Rep mesh
       const realSolid = [{ bodyId: 'body_main', marker: 'real_brep' }] as never;

@@ -35,6 +35,7 @@ export interface RegenResult {
   checkpointBytes?: Uint8Array;
   checkpointKeys?: string[];
   reusedCachedSolids?: boolean;
+  usedForge?: boolean;
 }
 
 export interface RegenOptions {
@@ -237,6 +238,7 @@ export function regenerateDocument(
   options?: RegenOptions,
 ): RegenResult {
   const started = performance.now();
+  adapter.resetForgeUsed();
   let computedSteps = 0;
   let slowMilestone: { index: number; key: string; elapsedMs: number } | null = null;
   const limit = doc.rollbackIndex !== null ? doc.rollbackIndex : doc.features.length;
@@ -261,6 +263,7 @@ export function regenerateDocument(
   const { bodies, features: reports, resolvedSketches, hitIndex } = options?.preview
     ? adapter.withPreviewIndexMode(runBuild)
     : runBuild();
+  const usedForge = adapter.consumeForgeUsed();
   const previewFailed =
     Boolean(options?.preview) &&
     reports.some((r) => r.id.startsWith('preview_') && r.status === 'error');
@@ -270,7 +273,7 @@ export function regenerateDocument(
     Boolean(options?.skipTessellateIfCacheHit) && fullCacheHit && !previewFailed;
   const useFastDragTess =
     Boolean(options?.preview) &&
-    reports.some((r) => r.id === 'preview_face_pull' || r.id === 'preview_fillet');
+    reports.some((r) => r.id === 'preview_face_pull' || r.id === 'preview_fillet' || r.id === 'preview_chamfer');
   const solids: TessellatedSolid[] =
     previewFailed || reusedCachedSolids
       ? []
@@ -340,6 +343,7 @@ export function regenerateDocument(
     ...(checkpointBytes ? { checkpointBytes } : {}),
     ...(checkpointKeys ? { checkpointKeys } : {}),
     ...(reusedCachedSolids ? { reusedCachedSolids: true } : {}),
+    ...(usedForge ? { usedForge: true } : {}),
   };
 }
 
