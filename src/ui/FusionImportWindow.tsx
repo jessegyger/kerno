@@ -388,6 +388,7 @@ export function FusionImportWindow() {
 
   const [copied, copy] = useCopy();
   const [issuesOpen, setIssuesOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [confirmUnlinkOpen, setConfirmUnlinkOpen] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -568,6 +569,144 @@ export function FusionImportWindow() {
                 <Boxes size={11} /> Library
               </ToolbarButton>
             </div>
+
+            {/* Collapsible Walk Details dropdown (active body + Kerno vs Fusion fidelity breakdown) */}
+            {(() => {
+              const shownIdx = started && cursor > 0 ? cursor - 1 : cursor;
+              const shownStep = steps[shownIdx];
+              const namesForStep = (step: ImportStep | undefined): string[] => {
+                if (!step) return [];
+                const expNames = manifest.stepExpectations?.[step.label]
+                  ?.map((b) => b.name)
+                  .filter((n): n is string => Boolean(n && n.trim()));
+                if (expNames && expNames.length > 0) return [...new Set(expNames)];
+                const hintNames = manifest.bodyHints?.[step.label]
+                  ?.map((b) => b.name)
+                  .filter((n): n is string => Boolean(n && n.trim()));
+                if (hintNames && hintNames.length > 0) return [...new Set(hintNames)];
+                return [];
+              };
+              let bodyNames = namesForStep(shownStep);
+              if (bodyNames.length === 0 && shownIdx > 0) {
+                for (let k = shownIdx - 1; k >= 0; k -= 1) {
+                  const prevNames = namesForStep(steps[k]);
+                  if (prevNames.length > 0) {
+                    bodyNames = prevNames;
+                    break;
+                  }
+                }
+              }
+              const pct = shownStep?.matchPct;
+              const pctColor =
+                pct == null
+                  ? cssVar('text-muted')
+                  : pct >= 99.5
+                    ? cssVar('palette-construct')
+                    : pct >= 95
+                      ? cssVar('palette-construction')
+                      : cssVar('error-text');
+              const warnCount = steps.filter((s) => s.status === 'warning').length;
+              const skipCount = steps.filter((s) => s.status === 'unsupported' || s.status === 'skipped').length;
+              const errCount = steps.filter((s) => s.status === 'error').length;
+              return (
+                <div
+                  style={{
+                    border: `1px solid ${cssVar('border')}`,
+                    borderRadius: 7,
+                    background: cssVar('section-bg'),
+                    flex: 'none',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setDetailsOpen((v) => !v)}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      width: '100%',
+                      padding: '4px 8px',
+                      border: 'none',
+                      background: 'transparent',
+                      color: cssVar('text-primary'),
+                      fontSize: 11,
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                    }}
+                  >
+                    {detailsOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                    <span style={{ fontWeight: 600, flex: 'none' }}>Walk Details</span>
+                    {bodyNames.length > 0 ? (
+                      <span
+                        style={{
+                          color: cssVar('text-secondary'),
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          flex: 1,
+                        }}
+                      >
+                        · {bodyNames.join(', ')}
+                      </span>
+                    ) : (
+                      <span style={{ flex: 1 }} />
+                    )}
+                    {pct != null ? (
+                      <span
+                        style={{
+                          color: pctColor,
+                          fontWeight: 600,
+                          fontVariantNumeric: 'tabular-nums',
+                          flex: 'none',
+                        }}
+                      >
+                        {pct >= 99.95 ? '100%' : `${pct.toFixed(1)}%`}
+                      </span>
+                    ) : null}
+                  </button>
+                  {detailsOpen ? (
+                    <div
+                      style={{
+                        borderTop: `1px solid ${cssVar('border')}`,
+                        padding: '6px 10px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 4,
+                        fontSize: 11,
+                        color: cssVar('text-secondary'),
+                      }}
+                    >
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <strong style={{ color: cssVar('text-primary') }}>
+                          {shownStep ? `Step ${shownIdx + 1}: ${shownStep.label}` : 'Not started'}
+                        </strong>
+                        {shownStep ? (
+                          <span style={{ color: cssVar('text-muted') }}>({shownStep.type})</span>
+                        ) : null}
+                      </div>
+                      <div>
+                        <span style={{ color: cssVar('text-muted') }}>
+                          {bodyNames.length > 1 ? 'Active Bodies: ' : 'Active Body: '}
+                        </span>
+                        <span style={{ color: cssVar('text-primary'), fontWeight: 600 }}>
+                          {bodyNames.length > 0 ? bodyNames.join(', ') : 'None yet (sketch / setup)'}
+                        </span>
+                      </div>
+                      {shownStep?.matchDetail ? (
+                        <div style={{ fontVariantNumeric: 'tabular-nums', color: cssVar('text-primary') }}>
+                          <span style={{ color: cssVar('text-muted') }}>Solid Check: </span>
+                          {shownStep.matchDetail}
+                        </div>
+                      ) : null}
+                      <div style={{ fontSize: 10.5, color: cssVar('text-muted'), fontVariantNumeric: 'tabular-nums' }}>
+                        Applied: {appliedCount}/{steps.length} · Warnings: {warnCount} · Skipped: {skipCount} · Errors: {errCount}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })()}
 
             {/* Collapsible Warnings / Skipped / Errors summary so issues stay easy to inspect & copy */}
             {issueSteps.length > 0 ? (

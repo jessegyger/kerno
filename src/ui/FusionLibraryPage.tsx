@@ -241,6 +241,7 @@ export function FusionLibraryPage() {
   const library = useFusionLibraryStore((s) => s.library);
   const search = useFusionLibraryStore((s) => s.search);
   const filter = useFusionLibraryStore((s) => s.filter);
+  const walkResults = useFusionLibraryStore((s) => s.walkResults);
   const sortBy = useFusionLibraryStore((s) => s.sortBy);
   const sortDir = useFusionLibraryStore((s) => s.sortDir);
   const projectFilter = useFusionLibraryStore((s) => s.projectFilter);
@@ -582,8 +583,9 @@ export function FusionLibraryPage() {
         sortBy,
         sortDir,
         cloudDesigns,
+        walkResults,
       }),
-    [mergedDesigns, cloudDesigns, search, filter, projectFilter, sortBy, sortDir],
+    [mergedDesigns, cloudDesigns, walkResults, search, filter, projectFilter, sortBy, sortDir],
   );
 
   const isDesignExported = (d: LibraryDesignEntry): boolean =>
@@ -610,6 +612,20 @@ export function FusionLibraryPage() {
         .filter((d) => Boolean(d.needsUpdate || isDumpOutdated(d)))
         .map((d) => d.key),
     [mergedDesigns],
+  );
+
+  const walkCleanCount = useMemo(
+    () => Object.values(mergedDesigns).filter((d) => walkResults[d.key]?.status === 'clean').length,
+    [mergedDesigns, walkResults],
+  );
+
+  const walkIssuesCount = useMemo(
+    () =>
+      Object.values(mergedDesigns).filter((d) => {
+        const st = walkResults[d.key]?.status;
+        return st === 'warnings' || st === 'errors';
+      }).length,
+    [mergedDesigns, walkResults],
   );
 
   const matchingUnexportedDesigns = useMemo(() => {
@@ -2593,6 +2609,8 @@ export function FusionLibraryPage() {
                       ['no-manifest', `Need Timeline${missingManifestKeys.length > 0 ? ` (${missingManifestKeys.length})` : ''}`],
                       ['not-exported', 'Not Exported'],
                       ['needs-update', `Needs Update${needsUpdateKeys.length > 0 ? ` (${needsUpdateKeys.length})` : ''}`],
+                      ['walk-clean', `Walk Clean${walkCleanCount > 0 ? ` (${walkCleanCount})` : ''}`],
+                      ['walk-issues', `Walk Issues${walkIssuesCount > 0 ? ` (${walkIssuesCount})` : ''}`],
                       ['incomplete', `Incomplete (${incompleteImportCount})`],
                       ['cloud-synced', `Cloud (${cloudSyncedCount})`],
                       ['open', 'Open'],
@@ -2673,6 +2691,12 @@ export function FusionLibraryPage() {
                     <option value="not-exported">Not Exported</option>
                     <option value="needs-update">
                       Needs Update{needsUpdateKeys.length > 0 ? ` (${needsUpdateKeys.length})` : ''}
+                    </option>
+                    <option value="walk-clean">
+                      Walk Clean{walkCleanCount > 0 ? ` (${walkCleanCount})` : ''}
+                    </option>
+                    <option value="walk-issues">
+                      Walk Issues{walkIssuesCount > 0 ? ` (${walkIssuesCount})` : ''}
                     </option>
                     <option value="incomplete">Incomplete ({incompleteImportCount})</option>
                     <option value="cloud-synced">Cloud ({cloudSyncedCount})</option>
@@ -3344,6 +3368,82 @@ export function FusionLibraryPage() {
                           {entry.lastError && (
                             <span style={{ color: cssVar('danger') }}>· Error</span>
                           )}
+                          {(() => {
+                            const wr = walkResults[entry.key];
+                            if (!wr) return null;
+                            if (wr.status === 'clean') {
+                              const pctStr =
+                                wr.minMatchPct != null
+                                  ? ` · ${wr.minMatchPct >= 99.95 ? '100%' : `${wr.minMatchPct.toFixed(1)}%`}`
+                                  : '';
+                              return (
+                                <span
+                                  title={`Walked cleanly: ${wr.applied}/${wr.total} steps, 0 warnings, 0 errors${pctStr}`}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 3,
+                                    padding: '0 6px',
+                                    borderRadius: 4,
+                                    background: 'rgba(34, 197, 94, 0.16)',
+                                    border: '1px solid rgba(34, 197, 94, 0.45)',
+                                    color: '#22c55e',
+                                    fontSize: 10.5,
+                                    fontWeight: 600,
+                                  }}
+                                >
+                                  ✓ Walk{pctStr || ' 100%'}
+                                </span>
+                              );
+                            }
+                            if (wr.status === 'warnings') {
+                              const parts: string[] = [];
+                              if (wr.warnings > 0) parts.push(`${wr.warnings} warn`);
+                              if (wr.unsupported > 0) parts.push(`${wr.unsupported} skip`);
+                              return (
+                                <span
+                                  title={`Walked ${wr.applied}/${wr.total} steps (${parts.join(', ')})`}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 3,
+                                    padding: '0 6px',
+                                    borderRadius: 4,
+                                    background: 'rgba(245, 158, 11, 0.16)',
+                                    border: '1px solid rgba(245, 158, 11, 0.45)',
+                                    color: '#f59e0b',
+                                    fontSize: 10.5,
+                                    fontWeight: 600,
+                                  }}
+                                >
+                                  ⚠ Walk · {parts.join(', ')}
+                                </span>
+                              );
+                            }
+                            return (
+                              <span
+                                title={
+                                  wr.errorMessage
+                                    ? `Step ${wr.errorStep ?? '?'}: ${wr.errorMessage}`
+                                    : `Walk failed at Step ${wr.errorStep ?? '?'}`
+                                }
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 3,
+                                  padding: '0 6px',
+                                  borderRadius: 4,
+                                  background: 'rgba(239, 68, 68, 0.16)',
+                                  border: '1px solid rgba(239, 68, 68, 0.45)',
+                                  color: '#ef4444',
+                                  fontSize: 10.5,
+                                  fontWeight: 600,
+                                }}
+                              >
+                                ✕ Walk Err{wr.errorStep ? ` (Step ${wr.errorStep})` : ''}
+                              </span>
+                            );
+                          })()}
                           {importStatus.incomplete && (
                             <span
                               style={{ color: cssVar('palette-construction'), fontWeight: 600 }}

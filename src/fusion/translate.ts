@@ -814,10 +814,15 @@ export function planManifest(manifest: FusionManifest): PlannedStep[] {
     if (step.type === 'fillet') {
       return { ...base, build: { kind: 'resolve', because: 'the edges are matched to gcad geometry' } };
     }
-    if (step.type === 'move') {
+    if (step.type === 'move' || step.type === 'moveface') {
       return {
         ...base,
-        build: { kind: 'resolve', because: 'the bodies are matched to gcad geometry' },
+        build: {
+          kind: 'resolve',
+          because: step.faces && step.faces.length > 0
+            ? 'the faces are matched to gcad geometry'
+            : 'the bodies are matched to gcad geometry',
+        },
         ...(step.note ? { note: step.note } : {}),
       };
     }
@@ -1987,10 +1992,34 @@ function moveCommand(step: FusionMoveStep, plan: PlannedStep, ctx: ApplyContext)
   if (ctx.solids.length === 0) {
     throw new Error(`${step.name}: there is no body to move yet. Run the steps before it first.`);
   }
-  const bodies = step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name));
-  const unique = [...new Set(bodies)];
   const [tx, ty, tz] = step.translation;
   const [rx, ry, rz] = step.rotation;
+  if (step.faces && step.faces.length > 0) {
+    const resolvedFaces = step.faces.map((face) => {
+      const hit = faceForTarget(ctx.solids, face, step.name);
+      return { body: hit.body, faceName: hit.name, at: hit.at };
+    });
+    return {
+      type: 'solid.move',
+      version: 1,
+      params: {
+        target: 'faces',
+        faces: resolvedFaces,
+        body: resolvedFaces[0]?.body ?? ctx.solids[0].bodyId,
+        tx: mmText(tx),
+        ty: mmText(ty),
+        tz: mmText(tz),
+        rx: degText(rx),
+        ry: degText(ry),
+        rz: degText(rz),
+        ...(step.pivot ? { pivot: step.pivot } : {}),
+        id: featureGcadId(plan.index),
+        name: step.name,
+      },
+    };
+  }
+  const bodies = step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name));
+  const unique = [...new Set(bodies)];
   return {
     type: 'solid.move',
     version: 1,
@@ -2004,6 +2033,7 @@ function moveCommand(step: FusionMoveStep, plan: PlannedStep, ctx: ApplyContext)
       rx: degText(rx),
       ry: degText(ry),
       rz: degText(rz),
+      ...(step.pivot ? { pivot: step.pivot } : {}),
       id: featureGcadId(plan.index),
       name: step.name,
     },
@@ -2027,7 +2057,7 @@ export function commandsFor(
     if (isUnsupportedStep(step)) throw new Error(step.reason);
     if (step.type === 'extrude') return [extrudeCommand(step, planned, manifest, ctx)];
     if (step.type === 'fillet') return filletCommands(step, planned, ctx);
-    if (step.type === 'move') return [moveCommand(step, planned, ctx)];
+    if (step.type === 'move' || step.type === 'moveface') return [moveCommand(step, planned, ctx)];
     if (step.type === 'copypastebody') return [copyBodyCommand(step, planned, ctx)];
     if (step.type === 'remove') return removeBodyCommands(step, planned, ctx);
     if (step.type === 'offsetfaces') return [offsetFacesCommand(step, planned, ctx)];

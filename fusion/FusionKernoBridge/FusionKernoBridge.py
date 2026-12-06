@@ -1692,7 +1692,7 @@ def _faces_of(feature):
     way CopyPasteBody keeps its source separately.
     """
     found = []
-    for attribute in ('inputFaces', 'faces', 'deletedFaces'):
+    for attribute in ('inputFaces', 'faces', 'deletedFaces', 'inputEntities'):
         try:
             source = getattr(feature, attribute)
         except Exception:
@@ -1951,13 +1951,14 @@ def serialize_mirror(feature, index):
 
 
 def serialize_move(feature, index):
-    """Move bodies by Fusion's own matrix, as Kerno's translate plus XYZ rotation."""
+    """Move bodies or faces by Fusion's own matrix, as Kerno's translate plus XYZ rotation."""
     import math
 
     targets = _bodies_of(feature)
+    faces = _faces_of(feature) if not targets else []
 
-    if not targets:
-        return unsupported(feature, index, 'Move %s: Kerno could not read the bodies it moves.' % (feature.name or ''))
+    if not targets and not faces:
+        return unsupported(feature, index, 'Move %s: Kerno could not read the bodies or faces it moves.' % (feature.name or ''))
 
     values = []
     try:
@@ -1984,13 +1985,15 @@ def serialize_move(feature, index):
 
     step = {
         'kind': 'feature',
-        'type': 'move',
+        'type': 'moveface' if faces and not targets else 'move',
         'id': feature_id(feature, index),
         'name': feature.name or 'Move',
         'targets': targets,
         'translation': [tx, ty, tz],
         'rotation': [math.degrees(rx), math.degrees(ry), math.degrees(rz)],
     }
+    if faces:
+        step['faces'] = faces
     straight = all(abs(value) < 1e-9 for value in step['rotation'])
     if not straight:
         step['note'] = 'Rotation taken from the Fusion transform about the world origin.'

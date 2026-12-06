@@ -28,6 +28,7 @@ import {
 } from './localBridgeAccess';
 import { readExportManifest, readManifest, type FusionManifest, type FusionMoveTarget } from './manifest';
 import { computeStepFidelity } from './solidFidelity';
+import { saveWalkResult, summarizeWalkSteps } from './walkResultsStore';
 import { readLocalDiskLibraryFile, readLocalDiskLibraryIndex } from './fusionLibraryStorage';
 import { forgetImport, loadImport, rememberSkips, saveImport, type SavedStepNote } from './importStore';
 import {
@@ -868,7 +869,11 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
         set({ steps: nextSteps });
         persistStepNotes(nextSteps);
         get().addLog('warn', `${step.label} built with a warning`, message);
-      } else if (step.note && !/symmetric distance as the whole width/i.test(step.note)) {
+      } else if (
+        step.note &&
+        !/symmetric distance as the whole width/i.test(step.note) &&
+        !/Rotation taken from the Fusion transform about the world origin/i.test(step.note)
+      ) {
         // Built, but the step itself knows something is missing (a dropped curve, say).
         applyFusionBodyNames(step, manifest);
         const nextSteps = withStep(get().steps, cursor, { status: 'warning', message: step.note, ...fidelityPatch });
@@ -886,6 +891,11 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
       get().addLog('error', `${step.label} did not run`, message);
     } finally {
       set({ busy: false });
+      const after = get();
+      if (after.sourceLibraryKey) {
+        const summary = summarizeWalkSteps(after.steps, after.cursor);
+        if (summary) saveWalkResult(after.sourceLibraryKey, summary);
+      }
     }
   },
 
@@ -936,6 +946,11 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
       });
     } finally {
       set({ busy: false });
+      const after = get();
+      if (after.sourceLibraryKey) {
+        const summary = summarizeWalkSteps(after.steps, after.cursor);
+        if (summary) saveWalkResult(after.sourceLibraryKey, summary);
+      }
     }
   },
 

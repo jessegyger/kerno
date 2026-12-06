@@ -4780,8 +4780,12 @@ export class SMLibKernelAdapter {
     focus = expandFocusBox(focus, Math.abs(distance) + 4);
     const pulled = pullFaceWithBlends(this.smlib, solid, face, distance);
     // On heavy high-face-count parts (>80 faces), skip mergeSmoothSplits when the pull
-    // did not introduce any extra split faces.
-    const moved = heavyPart && pulled.faces().length <= before.faces ? pulled : mergeSmoothSplits(pulled, focus);
+    // did not introduce any extra split faces. Never let cosmetic face-merging turn a
+    // strictly valid pull result into an invalid solid.
+    let moved = heavyPart && pulled.faces().length <= before.faces ? pulled : mergeSmoothSplits(pulled, focus);
+    if (inputValid && !moved.isValid({ strict: true }) && pulled.isValid({ strict: true })) {
+      moved = pulled;
+    }
     if (inputValid && !moved.isValid({ strict: true })) {
       throw new Error('offsetFaces: the offset faces do not close the part again: invalid solid result');
     }
@@ -4851,13 +4855,14 @@ export class SMLibKernelAdapter {
         resolved.push(face);
       }
     }
-    let deferredSimultaneous: Face[] | null = null;
+    let deferredSimultaneous: (() => { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } | null) | null = null;
     if (resolved.length === targets.length && resolved.length > 1) {
       // SMLib's `solid.offsetFaces` propagates tangentially across smooth/fillet faces onto
       // unselected perpendicular walls (even on stepped inner/lower walls hidden inside the
       // outer bbox). When a selected planar face borders a cylindrical fillet that touches an
       // unselected non-parallel face, prefer sequential `pullFaceWithBlends` first, falling
-      // back to simultaneous `solid.offsetFaces` only if sequential pulling fails.
+      // back to simultaneous `solid.offsetFaces` (with shrink-to-zero recovery) if sequential
+      // pulling fails.
       const resolvedCenters = resolved.map((f) => f.center());
       const isSelectedFace = (cand: Face): boolean => {
         const cc = cand.center();
@@ -4879,9 +4884,8 @@ export class SMLibKernelAdapter {
         }
         return false;
       });
-      if (hasTangentLeakRisk) {
-        deferredSimultaneous = resolved;
-      } else {
+      const smlib = this.smlib;
+      const trySimultaneous = (): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } | null => {
         try {
           const moved = solid.offsetFaces(resolved, distance);
           if (moved.isValid({ strict: true }) && Math.abs(solid.volume - moved.volume) > 1e-6) {
@@ -5000,12 +5004,12 @@ export class SMLibKernelAdapter {
                     const hi = Math.min(hi1, hi2);
                     if (hi - lo < 1e-3) continue;
                     try {
-                      const plane = new this.smlib.Plane(
+                      const plane = new smlib.Plane(
                         [ax.x * lo, ax.y * lo, ax.z * lo],
                         [u.x, u.y, u.z],
                         [ax.x, ax.y, ax.z],
                       );
-                      const wedge = this.smlib
+                      const wedge = smlib
                         .Polygon([ainU, ainV], [c1u, c1v], [bu, bv], [c2u, c2v])
                         .on(plane)
                         .extrude(hi - lo);
@@ -5033,7 +5037,7 @@ export class SMLibKernelAdapter {
                         .sort((a, b) => a.center().distanceTo(cm) - b.center().distanceTo(cm))[0];
                       if (cornerEdge && cornerEdge.center().distanceTo(cm) < 0.25) {
                         try {
-                          const nextR = filletWithOverlapRetry(this.smlib, rounded, [cornerEdge], minR);
+                          const nextR = filletWithOverlapRetry(smlib, rounded, [cornerEdge], minR);
                           if (nextR.isValid({ strict: true })) rounded = nextR;
                         } catch {
                           // Keep sharp corner if re-filleting is refused.
@@ -5053,6 +5057,13 @@ export class SMLibKernelAdapter {
         }
         // Fall through to sequential per-face pullFaceWithBlends below.
         }
+        return null;
+      };
+      if (hasTangentLeakRisk) {
+        deferredSimultaneous = trySimultaneous;
+      } else {
+        const res = trySimultaneous();
+        if (res) return res;
       }
     }
     try {
@@ -5066,11 +5077,8 @@ export class SMLibKernelAdapter {
       return { part: asPart(current), shape: current, nameTable };
     } catch (seqErr) {
       if (deferredSimultaneous) {
-        const moved = solid.offsetFaces(deferredSimultaneous, distance);
-        if (moved.isValid({ strict: true }) && Math.abs(solid.volume - moved.volume) > 1e-6) {
-          const healed = mergeSmoothSplits(moved);
-          return { part: healed, shape: asShape(healed), nameTable: indexPart(healed) };
-        }
+        const res = deferredSimultaneous();
+        if (res) return res;
       }
       throw seqErr;
     }
@@ -8317,7 +8325,289 @@ function allAdjacentWallsOrthogonal(group: Face[], normal: { x: number; y: numbe
   }
 }
 
-function pullSharpFace(part: SmlibPart, face: Face, distance: number): SmlibPart {
+/**
+ * General geometric fallback for pulling a planar face outward (+distance) when it meets
+ * one or more slanted planar walls and SMLib's native `offsetFaces` refuses the solid.
+ * Extrudes the face along its normal, trims any inward-leaning slanted walls (nWall · N > 0),
+ * and fuses the exact slanted prism wedges for any outward-leaning slanted walls (nWall · N < 0).
+ */
+function pullSlantedFaceViaCollar(
+  smlib: typeof import('@classcad/smlibwasm'),
+  part: SmlibPart,
+  face: Face,
+  distance: number,
+): SmlibPart | null {
+  try {
+    const n = face.normalAt();
+    const bb = part.bbox();
+    const span = Math.max(bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z, 20);
+    const pad = span * 3;
+    const beforeSolids = [...part.solids()].length;
+    const inputStrict = part.isValid({ strict: true });
+
+    const group = connectedPlanarFaces(part, face);
+    const outerSlants: Array<{ origin: { x: number; y: number; z: number }; normal: { x: number; y: number; z: number } }> = [];
+    const innerSlants: Array<{
+      edge: Edge;
+      normal: { x: number; y: number; z: number };
+      dotN: number;
+    }> = [];
+    const slantedCyls: Array<{
+      axisOrigin: { x: number; y: number; z: number };
+      axisDir: { x: number; y: number; z: number };
+      radius: number;
+      faceCenter: { x: number; y: number; z: number };
+      dotN: number;
+    }> = [];
+    const seenOuter = new Set<string>();
+    const seenCyl = new Set<string>();
+
+    for (const gf of group) {
+      for (const edge of gf.edges()) {
+        for (const other of edge.faces()) {
+          if (group.some((g) => g.equals(other))) continue;
+          if (other.isPlanar) {
+            const wn = other.normalAt();
+            const dotN = wn.x * n.x + wn.y * n.y + wn.z * n.z;
+            if (Math.abs(dotN) <= 0.02 || Math.abs(dotN) >= 0.99) continue;
+            if (dotN > 0.02) {
+              const wo = facePoint(other);
+              const key = `${Math.round(wn.x * 100)},${Math.round(wn.y * 100)},${Math.round(wn.z * 100)}:${Math.round((wo.x * wn.x + wo.y * wn.y + wo.z * wn.z) * 10)}`;
+              if (!seenOuter.has(key)) {
+                seenOuter.add(key);
+                outerSlants.push({ origin: wo, normal: wn });
+              }
+            } else if (dotN < -0.02 && edge.geomType === 'line') {
+              innerSlants.push({ edge, normal: wn, dotN });
+            }
+          } else if (other.geomType === 'cylinder') {
+            try {
+              const ax = other.axis;
+              const rad = other.radius;
+              if (!ax || !(rad > 1e-4)) continue;
+              const dl = Math.hypot(ax.direction.x, ax.direction.y, ax.direction.z);
+              if (dl < 1e-8) continue;
+              let dx = ax.direction.x / dl;
+              let dy = ax.direction.y / dl;
+              let dz = ax.direction.z / dl;
+              let dotN = dx * n.x + dy * n.y + dz * n.z;
+              if (dotN < 0) {
+                dx = -dx; dy = -dy; dz = -dz; dotN = -dotN;
+              }
+              if (dotN <= 0.05 || dotN >= 0.99) continue;
+              const fc = other.center();
+              const key = `${Math.round(ax.origin.x * 10)},${Math.round(ax.origin.y * 10)},${Math.round(ax.origin.z * 10)},${Math.round(rad * 100)}`;
+              if (!seenCyl.has(key)) {
+                seenCyl.add(key);
+                slantedCyls.push({
+                  axisOrigin: ax.origin,
+                  axisDir: { x: dx, y: dy, z: dz },
+                  radius: rad,
+                  faceCenter: fc,
+                  dotN,
+                });
+              }
+            } catch {
+              // Ignore degenerate cylinder metadata
+            }
+          }
+        }
+      }
+    }
+    if (outerSlants.length === 0 && innerSlants.length === 0 && slantedCyls.length === 0) {
+      return null;
+    }
+
+    let ext = group[0].extrude(distance) as SmlibPart;
+    for (const item of group.slice(1)) ext = ext.fuse(item.extrude(distance) as SmlibPart);
+
+    const trimByOuterSlants = (solid: SmlibPart): SmlibPart => {
+      let cur = solid;
+      for (const slant of outerSlants) {
+        const wn = slant.normal;
+        const ref = Math.abs(wn.x) < 0.9 ? { x: 1, y: 0, z: 0 } : { x: 0, y: 1, z: 0 };
+        const ux = wn.y * ref.z - wn.z * ref.y;
+        const uy = wn.z * ref.x - wn.x * ref.z;
+        const uz = wn.x * ref.y - wn.y * ref.x;
+        const uLen = Math.hypot(ux, uy, uz);
+        if (uLen < 1e-8) continue;
+        const plane = new smlib.Plane(
+          [slant.origin.x, slant.origin.y, slant.origin.z],
+          [ux / uLen, uy / uLen, uz / uLen],
+          [wn.x, wn.y, wn.z],
+        );
+        const halfBox = smlib
+          .Polygon([-pad, -pad], [pad, -pad], [pad, pad], [-pad, pad])
+          .on(plane)
+          .extrude(pad) as SmlibPart;
+        cur = cur.cut(halfBox);
+      }
+      return cur;
+    };
+
+    // 1. Fuse slightly-oversized slanted wedges for outward-leaning walls (nWall · N < 0)
+    //    into `ext` BEFORE trimming so there are zero coplanar top/bottom/side faces during fuse.
+    const zPad = Math.min(0.25, distance * 0.05);
+    let addedWedge = false;
+    for (const slant of innerSlants) {
+      const wn = slant.normal;
+      const hx = wn.x - slant.dotN * n.x;
+      const hy = wn.y - slant.dotN * n.y;
+      const hz = wn.z - slant.dotN * n.z;
+      const hLen = Math.hypot(hx, hy, hz);
+      if (hLen < 1e-6) continue;
+      const hDir = { x: hx / hLen, y: hy / hLen, z: hz / hLen };
+      const slope = -slant.dotN / hLen;
+      const shift = distance * slope;
+      if (!(shift > 1e-4)) continue;
+
+      const sPt = slant.edge.start;
+      const ePt = slant.edge.end;
+      const ex = ePt.x - sPt.x;
+      const ey = ePt.y - sPt.y;
+      const ez = ePt.z - sPt.z;
+      const eLen = Math.hypot(ex, ey, ez);
+      if (!(eLen > 1e-4)) continue;
+      const eDir: [number, number, number] = [ex / eLen, ey / eLen, ez / eLen];
+      const cx = hDir.y * n.z - hDir.z * n.y;
+      const cy = hDir.z * n.x - hDir.x * n.z;
+      const cz = hDir.x * n.y - hDir.y * n.x;
+      const rh = cx * eDir[0] + cy * eDir[1] + cz * eDir[2];
+      const basePt = rh >= 0 ? sPt : ePt;
+      const sweepDir: [number, number, number] = rh >= 0 ? eDir : [-eDir[0], -eDir[1], -eDir[2]];
+
+      const sidePad = Math.min(0.5, eLen * 0.05);
+      const backPad = Math.max(shift + 4.0, 6.0);
+      const plane = new smlib.Plane(
+        [
+          basePt.x - sweepDir[0] * sidePad,
+          basePt.y - sweepDir[1] * sidePad,
+          basePt.z - sweepDir[2] * sidePad,
+        ],
+        [hDir.x, hDir.y, hDir.z],
+        sweepDir,
+      );
+      const rawWedge = smlib
+        .Polygon(
+          [-backPad, -zPad],
+          [-zPad * slope, -zPad],
+          [shift + zPad * slope, distance + zPad],
+          [-backPad, distance + zPad],
+        )
+        .on(plane)
+        .extrude(eLen + 2 * sidePad) as SmlibPart;
+      ext = ext.fuse(rawWedge);
+      addedWedge = true;
+    }
+
+    // 2. Trim the combined extension cleanly along all outer slanted walls, slanted fillet cylinders, and [0, distance] along `n`.
+    ext = trimByOuterSlants(ext);
+    const faceOrigin = facePoint(face);
+    for (const cyl of slantedCyls) {
+      const D = cyl.axisDir;
+      const A = cyl.axisOrigin;
+      const R = cyl.radius;
+      // Normal of the slanted plane through axis A perpendicular to D, facing +n (outward air).
+      const sx = n.x - cyl.dotN * D.x;
+      const sy = n.y - cyl.dotN * D.y;
+      const sz = n.z - cyl.dotN * D.z;
+      const sLen = Math.hypot(sx, sy, sz);
+      if (sLen < 1e-6) continue;
+      const sN: [number, number, number] = [sx / sLen, sy / sLen, sz / sLen];
+      // Lateral axis perpendicular to both D and sN.
+      const lx = D.y * sN[2] - D.z * sN[1];
+      const ly = D.z * sN[0] - D.x * sN[2];
+      const lz = D.x * sN[1] - D.y * sN[0];
+      const lLen = Math.hypot(lx, ly, lz);
+      if (lLen < 1e-6) continue;
+      const lDir: [number, number, number] = [lx / lLen, ly / lLen, lz / lLen];
+      // Project faceOrigin onto the cylinder axis to center the cylinder & air box around [z0, z0 + distance].
+      const tStart = ((faceOrigin.x - A.x) * n.x + (faceOrigin.y - A.y) * n.y + (faceOrigin.z - A.z) * n.z) / cyl.dotN;
+      const tSpan = distance / cyl.dotN;
+      const tMargin = 4.0;
+      const t0 = tStart - tMargin;
+      const cylLen = tSpan + 2 * tMargin;
+      const c0: [number, number, number] = [A.x + D.x * t0, A.y + D.y * t0, A.z + D.z * t0];
+
+      // Build the extended exact cylinder solid along D.
+      const cylPlane = new smlib.Plane(c0, lDir, [D.x, D.y, D.z]);
+      const extCyl = smlib.Circle(R).on(cylPlane).extrude(cylLen) as SmlibPart;
+
+      // Determine which lateral side of axis A the cylinder face sits on so the air box only trims this wall.
+      const fcRel = (cyl.faceCenter.x - A.x) * lDir[0] + (cyl.faceCenter.y - A.y) * lDir[1] + (cyl.faceCenter.z - A.z) * lDir[2];
+      const uMin = fcRel >= 0 ? -0.05 : -(R + 1.0);
+      const uMax = fcRel >= 0 ? R + 1.0 : 0.05;
+      // Local air box in front of the axis plane (along +sN), spanning [t0, t0 + cylLen] along D and [uMin, uMax] along lDir.
+      const boxPlane = new smlib.Plane(c0, lDir, sN);
+      // Note: boxPlane.yDir = sN × lDir = -D (or +D); check dot with D so v goes from 0 to cylLen along +D.
+      const byx = sN[1] * lDir[2] - sN[2] * lDir[1];
+      const byy = sN[2] * lDir[0] - sN[0] * lDir[2];
+      const byz = sN[0] * lDir[1] - sN[1] * lDir[0];
+      const byDotD = byx * D.x + byy * D.y + byz * D.z;
+      const v0 = byDotD >= 0 ? 0 : -cylLen;
+      const v1 = byDotD >= 0 ? cylLen : 0;
+      const airBox = smlib
+        .Polygon([uMin, v0], [uMax, v0], [uMax, v1], [uMin, v1])
+        .on(boxPlane)
+        .extrude(pad) as SmlibPart;
+      const cylCutter = airBox.cut(extCyl);
+      ext = ext.cut(cylCutter);
+    }
+    if (addedWedge) {
+      const o = facePoint(face);
+      const ref = Math.abs(n.x) < 0.9 ? { x: 1, y: 0, z: 0 } : { x: 0, y: 1, z: 0 };
+      const ux = n.y * ref.z - n.z * ref.y;
+      const uy = n.z * ref.x - n.x * ref.z;
+      const uz = n.x * ref.y - n.y * ref.x;
+      const uLen = Math.hypot(ux, uy, uz);
+      if (uLen > 1e-8) {
+        const uVec: [number, number, number] = [ux / uLen, uy / uLen, uz / uLen];
+        const topCutPlane = new smlib.Plane(
+          [o.x + n.x * distance, o.y + n.y * distance, o.z + n.z * distance],
+          uVec,
+          [n.x, n.y, n.z],
+        );
+        const topCut = smlib
+          .Polygon([-pad, -pad], [pad, -pad], [pad, pad], [-pad, pad])
+          .on(topCutPlane)
+          .extrude(pad) as SmlibPart;
+        ext = ext.cut(topCut);
+        // Leave a tiny 0.05 mm embed below `o` so `part.fuse(ext)` has zero coplanar seam at `o`.
+        const botCutPlane = new smlib.Plane(
+          [o.x - n.x * 0.05, o.y - n.y * 0.05, o.z - n.z * 0.05],
+          uVec,
+          [-n.x, -n.y, -n.z],
+        );
+        const botCut = smlib
+          .Polygon([-pad, -pad], [pad, -pad], [pad, pad], [-pad, pad])
+          .on(botCutPlane)
+          .extrude(pad) as SmlibPart;
+        ext = ext.cut(botCut);
+      }
+    }
+
+    const fused = part.fuse(ext);
+    if (
+      fused.isValid() &&
+      (!inputStrict || fused.isValid({ strict: true })) &&
+      [...fused.solids()].length === beforeSolids &&
+      Number.isFinite(fused.volume) &&
+      fused.volume > part.volume + 1e-4
+    ) {
+      return fused;
+    }
+  } catch {
+    // Fall through to caller's fallback
+  }
+  return null;
+}
+
+function pullSharpFace(
+  smlib: typeof import('@classcad/smlibwasm'),
+  part: SmlibPart,
+  face: Face,
+  distance: number,
+): SmlibPart {
   if (face.isPlanar) {
     const group = connectedPlanarFaces(part, face);
     const normal = face.normalAt();
@@ -8344,8 +8634,10 @@ function pullSharpFace(part: SmlibPart, face: Face, distance: number): SmlibPart
             return direct;
           }
         } catch {
-          // Fall through to extrude + fuse
+          // Fall through to collar-slice slanted pull, then extrude + fuse
         }
+        const viaCollar = pullSlantedFaceViaCollar(smlib, part, face, distance);
+        if (viaCollar) return viaCollar;
       }
       try {
         let tool = group[0].extrude(distance);
@@ -8667,7 +8959,7 @@ function pullFaceWithBlends(
 
   const cap = boundaryCap(part, face);
   if (!cap) {
-    return pullSharpFace(part, face, distance);
+    return pullSharpFace(smlib, part, face, distance);
   }
   const seat = capSeat(cap, face, normal, origin);
   if (seat >= -1e-4) {
@@ -8675,12 +8967,12 @@ function pullFaceWithBlends(
     if (movedCap) return movedCap;
     const concaveCap = pullConcaveBoundaryCap(smlib, part, distance, normal, origin, cap, seat);
     if (concaveCap) return concaveCap;
-    return pullSharpFace(part, face, distance);
+    return pullSharpFace(smlib, part, face, distance);
   }
   try {
     return pullBoundaryCap(smlib, part, face, distance, normal, origin, cap, seat);
   } catch {
-    return pullSharpFace(part, face, distance);
+    return pullSharpFace(smlib, part, face, distance);
   }
 }
 
@@ -9029,6 +9321,100 @@ function defeatureAndRefilletBoundaryCap(
   }
 }
 
+function pullSlantedConsumedCap(
+  smlib: typeof import('@classcad/smlibwasm'),
+  part: SmlibPart,
+  face: Face,
+  distance: number,
+  normal: { x: number; y: number; z: number },
+  origin: { x: number; y: number; z: number },
+  cap: Face[],
+  seat: number,
+): SmlibPart | null {
+  if (!(distance > 0)) return null;
+  try {
+    // Only treat `face` and its curved rounds as the cap; planar slanted walls
+    // (which `boundaryCap` may classify as bevels) are bounding walls that can
+    // consume `face` as it moves outward.
+    const roundCap = cap.filter((f) => f.equals(face) || !f.isPlanar);
+    const walls: Face[] = [];
+    for (const cf of roundCap) {
+      for (const nb of cf.neighbors()) {
+        if (roundCap.some((kept) => kept.equals(nb))) continue;
+        if (!nb.isPlanar) return null;
+        if (!walls.some((w) => w.equals(nb))) walls.push(nb);
+      }
+    }
+    if (walls.length === 0) return null;
+
+    // Check if at least one neighboring slanted wall leans inward along +normal
+    // (0.05 < wn · normal < 0.99) and completely consumes `face` before it reaches `distance`.
+    const fVerts = [...face.vertices()].map((v) => v.point);
+    if (fVerts.length === 0) return null;
+    const consumedBySlantedWall = walls.some((w) => {
+      const wn = w.normalAt();
+      const dot = wn.x * normal.x + wn.y * normal.y + wn.z * normal.z;
+      if (!(dot > 0.05 && dot < 0.99)) return false;
+      const wo = facePoint(w);
+      return fVerts.every((p) => {
+        const px = p.x + normal.x * distance - wo.x;
+        const py = p.y + normal.y * distance - wo.y;
+        const pz = p.z + normal.z * distance - wo.z;
+        return px * wn.x + py * wn.y + pz * wn.z >= -1e-4;
+      });
+    });
+    if (!consumedBySlantedWall) return null;
+
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (const cf of roundCap) {
+      const bb = cf.bbox();
+      if (bb.min.x < minX) minX = bb.min.x;
+      if (bb.min.y < minY) minY = bb.min.y;
+      if (bb.min.z < minZ) minZ = bb.min.z;
+      if (bb.max.x > maxX) maxX = bb.max.x;
+      if (bb.max.y > maxY) maxY = bb.max.y;
+      if (bb.max.z > maxZ) maxZ = bb.max.z;
+    }
+    const pad = distance + 2;
+    let wedge: SmlibPart = smlib
+      .Box(maxX - minX + pad * 2, maxY - minY + pad * 2, maxZ - minZ + pad * 2)
+      .moved(smlib.Pos((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2));
+
+    for (const w of walls) {
+      const wn = w.normalAt();
+      const wo = facePoint(w);
+      wedge = wedge.split(new smlib.Plane(new smlib.Vector(wo.x, wo.y, wo.z), undefined, wn), 'below');
+    }
+    const oVec = new smlib.Vector(origin.x, origin.y, origin.z);
+    const nVec = new smlib.Vector(normal.x, normal.y, normal.z);
+    try {
+      wedge = wedge.split(new smlib.Plane(oVec.add(nVec.mul(distance)), undefined, nVec), 'below');
+    } catch {
+      // Already strictly on the solid side of the offset plane (consumed by slanted wall).
+    }
+    try {
+      wedge = wedge.split(new smlib.Plane(oVec.add(nVec.mul(seat - 0.1)), undefined, nVec.neg()), 'below');
+    } catch {
+      // Already strictly in front of the seat plane.
+    }
+
+    const beforeSolids = [...part.solids()].length;
+    const beforeVol = part.volume;
+    const fused = part.fuse(wedge);
+    if (
+      fused.isValid({ strict: true }) &&
+      [...fused.solids()].length === beforeSolids &&
+      fused.volume > beforeVol + 1e-6
+    ) {
+      return fused;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function pullBoundaryCap(
   smlib: typeof import('@classcad/smlibwasm'),
   part: SmlibPart,
@@ -9039,6 +9425,8 @@ function pullBoundaryCap(
   cap: Face[],
   seat: number,
 ): SmlibPart {
+  const slantedConsumed = pullSlantedConsumedCap(smlib, part, face, distance, normal, origin, cap, seat);
+  if (slantedConsumed) return slantedConsumed;
   const movedCap = moveBoundaryCap(part, normal, origin, distance, cap);
   if (movedCap) return movedCap;
   const refilleted = defeatureAndRefilletBoundaryCap(smlib, part, face, normal, origin, distance, cap);

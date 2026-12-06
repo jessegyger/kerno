@@ -178,14 +178,16 @@ export interface FusionMoveTarget {
 
 export interface FusionMoveStep {
   kind: 'feature';
-  type: 'move';
+  type: 'move' | 'moveface';
   id: string;
   name: string;
   targets: FusionMoveTarget[];
+  faces?: FusionFaceTarget[];
   /** Millimetres. */
   translation: Vec3;
-  /** Degrees, about X then Y then Z, around the world origin. */
+  /** Degrees, about X then Y then Z, around the pivot (default world origin). */
   rotation: Vec3;
+  pivot?: Vec3;
   note?: string;
 }
 
@@ -683,15 +685,34 @@ function readStep(value: unknown, index: number): FusionStep {
     };
   }
 
-  if (type === 'move') {
+  if (type === 'move' || type === 'moveface') {
+    const faces: FusionFaceTarget[] | undefined =
+      Array.isArray(value.faces) && value.faces.length > 0
+        ? value.faces.map((item, at): FusionFaceTarget => {
+            if (!isObject(item)) fail(`${where}.faces[${at}]`, 'must be an object');
+            const out: FusionFaceTarget = { at: readVec3(item.at, `${where}.faces[${at}].at`) };
+            if (Array.isArray(item.normal)) out.normal = readVec3(item.normal, `${where}.faces[${at}].normal`);
+            if (isObject(item.body)) out.body = readBodyTargets([item.body], `${where}.faces[${at}].body`)[0];
+            if (typeof item.bodyName === 'string' && item.bodyName.trim()) out.bodyName = item.bodyName.trim();
+            return out;
+          })
+        : undefined;
+    const targets =
+      Array.isArray(value.targets) && value.targets.length > 0
+        ? readBodyTargets(value.targets, `${where}.targets`)
+        : faces
+          ? []
+          : readBodyTargets(value.targets, `${where}.targets`);
     return {
       kind: 'feature',
-      type: 'move',
+      type,
       id,
       name,
-      targets: readBodyTargets(value.targets, `${where}.targets`),
+      targets,
+      ...(faces ? { faces } : {}),
       translation: readVec3(value.translation, `${where}.translation`),
       rotation: readVec3(value.rotation, `${where}.rotation`),
+      ...(Array.isArray(value.pivot) ? { pivot: readVec3(value.pivot, `${where}.pivot`) } : {}),
       ...(value.note ? { note: String(value.note) } : {}),
     };
   }
@@ -957,6 +978,7 @@ export function isUnsupportedStep(step: FusionStep): step is FusionUnsupportedSt
     step.type !== 'fillet' &&
     step.type !== 'chamfer' &&
     step.type !== 'move' &&
+    step.type !== 'moveface' &&
     step.type !== 'copypastebody' &&
     step.type !== 'remove' &&
     step.type !== 'offsetfaces' &&

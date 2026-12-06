@@ -31,6 +31,7 @@ import {
   type LibraryJob,
 } from './bridge';
 import { allowLocalBridgeAccess, isLocalBridgeAccessAllowed } from './localBridgeAccess';
+import { loadWalkResults, type LibraryWalkRecord } from './walkResultsStore';
 import {
   clearOpfsLibraryCache,
   deleteOpfsLibraryDesign,
@@ -227,6 +228,8 @@ export type LibraryFilter =
   | 'no-manifest'
   | 'not-exported'
   | 'needs-update'
+  | 'walk-clean'
+  | 'walk-issues'
   | 'incomplete'
   | 'errors'
   | 'open'
@@ -281,6 +284,7 @@ export interface FusionLibraryState {
   errorMessage: string | null;
 
   library: LibraryIndex;
+  walkResults: Record<string, LibraryWalkRecord>;
   search: string;
   filter: LibraryFilter;
   sortBy: LibrarySort;
@@ -1076,6 +1080,7 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
     errorMessage: null,
 
     library: emptyLibraryIndex(),
+    walkResults: loadWalkResults(),
     search: '',
     filter: 'all',
     sortBy: 'updated',
@@ -3788,11 +3793,13 @@ export function sortAndFilterLibraryDesigns(
     sortBy: LibrarySort;
     sortDir: 'asc' | 'desc';
     cloudDesigns?: Record<string, CloudFusionDesignSummary>;
+    walkResults?: Record<string, LibraryWalkRecord>;
   },
 ): LibraryDesignEntry[] {
   const q = opts.search.trim().toLowerCase();
   const dir = opts.sortDir === 'asc' ? 1 : -1;
   const cloudMap = opts.cloudDesigns ?? {};
+  const walkMap = opts.walkResults ?? {};
 
   const filtered = Object.values(designs).filter((d) => {
     if (opts.projectFilter !== 'all' && (d.project || '') !== opts.projectFilter) {
@@ -3805,6 +3812,11 @@ export function sortAndFilterLibraryDesigns(
       return false;
     }
     if (opts.filter === 'needs-update' && !d.needsUpdate) return false;
+    if (opts.filter === 'walk-clean' && walkMap[d.key]?.status !== 'clean') return false;
+    if (opts.filter === 'walk-issues') {
+      const st = walkMap[d.key]?.status;
+      if (st !== 'warnings' && st !== 'errors') return false;
+    }
     if (opts.filter === 'incomplete' && !assessLibraryImport(d, cloudMap[d.key]).incomplete) {
       return false;
     }
@@ -3873,4 +3885,10 @@ export function sortAndFilterLibraryDesigns(
   });
 
   return filtered;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('kerno:walk-result-updated', () => {
+    useFusionLibraryStore.setState({ walkResults: loadWalkResults() });
+  });
 }
