@@ -147,10 +147,27 @@ async function main() {
     const raw = JSON.parse(fs.readFileSync(resolved.filePath, 'utf8'));
     const limit = flags.limit !== undefined ? Number(flags.limit) : undefined;
     const stopOnError = Boolean(flags['stop-on-error']);
+    const trace = Boolean(flags.trace);
 
     await withWalkerModule(async ({ FusionWalkerSession }) => {
       const session = await FusionWalkerSession.create(raw);
-      const report = session.run({ limit, stopOnError });
+      let report;
+      if (trace) {
+        const total = session.report().totalSteps;
+        const maxSteps = limit !== undefined ? Math.min(limit, total) : total;
+        for (let i = 0; i < maxSteps; i++) {
+          const t0 = Date.now();
+          const st = session.stepNext();
+          const dt = Date.now() - t0;
+          if (!st) break;
+          const icon = st.status === 'applied' ? 'OK' : st.status === 'error' ? 'ERR' : st.status.toUpperCase();
+          console.log(`  [${String(st.index).padStart(3, ' ')}] ${icon.padEnd(11, ' ')} ${st.type.padEnd(12, ' ')} ${st.name} (${dt}ms)${st.message ? ` — ${st.message}` : ''}`);
+          if (stopOnError && st.status === 'error') break;
+        }
+        report = session.report();
+      } else {
+        report = session.run({ limit, stopOnError });
+      }
       if (asJson) {
         console.log(JSON.stringify(report, null, 2));
       } else {
@@ -163,7 +180,7 @@ async function main() {
       }
       if (report.errors > 0) process.exitCode = 1;
     });
-    return;
+    process.exit(process.exitCode ?? 0);
   }
 
   if (cmd === 'walk-all') {

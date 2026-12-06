@@ -4134,7 +4134,12 @@ export class SMLibKernelAdapter {
     const beforeVol = solid.volume;
     const changed = (candidate: SmlibPart): boolean => {
       try {
-        if (!candidate.isValid() || candidate.check().length > 0) return false;
+        if (
+          !candidate.isValid() ||
+          candidate.check().some((c) => !/EvalSTEP|EvalNurb/i.test(c.message))
+        ) {
+          return false;
+        }
         const count = [...candidate.faces()].length;
         if (count === 0) return false;
         return count !== beforeCount || Math.abs(candidate.volume - beforeVol) > 1e-4;
@@ -4728,6 +4733,7 @@ export class SMLibKernelAdapter {
     faceName: string,
     distance: number,
     at?: [number, number, number],
+    requireStrict = false,
   ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
     if (!this.smlib) throw new Error('Kernel not initialized');
     const solid = asPart(part);
@@ -4759,6 +4765,7 @@ export class SMLibKernelAdapter {
         : p.bbox();
     const before = { faces: beforeFaceCount, box: fastBox(solid) };
     const inputValid = solid.isValid();
+    const inputStrict = solid.isValid({ strict: true });
     const fb = face.bbox();
     let focus: MergeFocusBox = {
       min: [fb.min.x, fb.min.y, fb.min.z],
@@ -4783,10 +4790,19 @@ export class SMLibKernelAdapter {
     // did not introduce any extra split faces. Never let cosmetic face-merging turn a
     // strictly valid pull result into an invalid solid.
     let moved = heavyPart && pulled.faces().length <= before.faces ? pulled : mergeSmoothSplits(pulled, focus);
-    if (inputValid && !moved.isValid({ strict: true }) && pulled.isValid({ strict: true })) {
+    const isCleanSolid = (p: SmlibPart) => {
+      if (p.isValid({ strict: true })) return true;
+      if (requireStrict || !p.isValid()) return false;
+      const checks = p.check();
+      if (inputStrict) {
+        return heavyPart && checks.every((c) => /EvalSTEP|EvalNurb/i.test(c.message));
+      }
+      return !checks.some((c) => /bad orientation|zero area/i.test(c.message));
+    };
+    if (inputValid && !isCleanSolid(moved) && isCleanSolid(pulled)) {
       moved = pulled;
     }
-    if (inputValid && !moved.isValid({ strict: true })) {
+    if (inputValid && !isCleanSolid(moved)) {
       throw new Error('offsetFaces: the offset faces do not close the part again: invalid solid result');
     }
     // A pull that leaves the body exactly as it was is not a success: the caller has a
@@ -5070,7 +5086,13 @@ export class SMLibKernelAdapter {
       let current = asShape(solid);
       let nameTable = indexPart(solid);
       for (const target of targets) {
-        const step = this.offsetNamedFace(current, target.name, distance, target.at);
+        const step = this.offsetNamedFace(
+          current,
+          target.name,
+          distance,
+          target.at,
+          Boolean(deferredSimultaneous),
+        );
         current = step.shape;
         nameTable = step.nameTable;
       }
@@ -8587,9 +8609,12 @@ function pullSlantedFaceViaCollar(
     }
 
     const fused = part.fuse(ext);
+    const fusedClean =
+      fused.isValid({ strict: true }) ||
+      (fused.isValid() && !fused.check().some((c) => !/EvalSTEP|EvalNurb/i.test(c.message)));
     if (
       fused.isValid() &&
-      (!inputStrict || fused.isValid({ strict: true })) &&
+      (!inputStrict || fusedClean) &&
       [...fused.solids()].length === beforeSolids &&
       Number.isFinite(fused.volume) &&
       fused.volume > part.volume + 1e-4
@@ -9399,11 +9424,17 @@ function pullSlantedConsumedCap(
       // Already strictly in front of the seat plane.
     }
 
+    const inputStrict = part.isValid({ strict: true });
     const beforeSolids = [...part.solids()].length;
     const beforeVol = part.volume;
     const fused = part.fuse(wedge);
+    const fusedClean =
+      fused.isValid({ strict: true }) ||
+      (fused.isValid() &&
+        (!inputStrict || !fused.check().some((c) => !/EvalSTEP|EvalNurb/i.test(c.message))) &&
+        !fused.check().some((c) => /bad orientation|zero area/i.test(c.message)));
     if (
-      fused.isValid({ strict: true }) &&
+      fusedClean &&
       [...fused.solids()].length === beforeSolids &&
       fused.volume > beforeVol + 1e-6
     ) {
