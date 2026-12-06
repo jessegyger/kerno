@@ -9612,6 +9612,40 @@ function pullBoundaryCap(
       // Fall back below if pocket sealing fails
     }
 
+    // Thin-walled shell fallback for inward pull (distance < 0):
+    // fill the cavity behind `pocketSeed` along `-normal` so `capBox.cut(filled)` isolates
+    // ONLY the outer air bounded by `face` and its boundary rounds (never touching the inner
+    // cavity wall or slanted cutouts), then shift that outer-air cutter inward by `distance`.
+    if (distance < 0) {
+      try {
+        const fillDepth = Math.abs(seat) + Math.abs(distance) + 2;
+        const fillDir: [number, number, number] = [-normal.x, -normal.y, -normal.z];
+        let filled = capPart;
+        for (const pf of pocketSeed) {
+          filled = filled.fuse(smlib.extrude(pf, fillDepth, { direction: fillDir }) as SmlibPart);
+        }
+        const outerAir = capBox.cut(filled);
+        if (outerAir.volume > 1e-4) {
+          const cutter = outerAir.translate(
+            normal.x * distance,
+            normal.y * distance,
+            normal.z * distance,
+          );
+          const cutRes = mergeSmoothSplits(part.cut(cutter));
+          if (
+            cutRes.isValid({ strict: true }) &&
+            cutRes.check().length === 0 &&
+            [...cutRes.solids()].length === [...part.solids()].length &&
+            cutRes.volume < part.volume - 1e-4
+          ) {
+            return cutRes;
+          }
+        }
+      } catch {
+        // Fall through to generic cap cut below
+      }
+    }
+
     // Thin-walled shell fallback (e.g. open scoop/box where inner wall cannot be removed):
     // keep the original `part` (and its inner wall) untouched, extrude the cap's outer/rim
     // faces and inner pocket wall outward, fuse with the translated outer cap, and heal any

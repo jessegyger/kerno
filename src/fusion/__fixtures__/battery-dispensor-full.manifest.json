@@ -1,0 +1,5399 @@
+{
+  "version": 1,
+  "source": {
+    "app": "fusion",
+    "designId": "urn:adsk.wipprod:dm.lineage:5cjYJrarQtunk-EEYUeRAw",
+    "designName": "Battery Dispensor",
+    "exportedAt": "2026-12-06T10:12:47Z",
+    "units": "mm"
+  },
+  "parameters": [],
+  "steps": [
+    {
+      "kind": "sketch",
+      "id": "sketch:Sketch1",
+      "name": "Sketch1",
+      "frame": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "xAxis": [
+          1,
+          0,
+          0
+        ],
+        "yAxis": [
+          0,
+          1,
+          0
+        ],
+        "normal": [
+          0,
+          0,
+          1
+        ]
+      },
+      "curves": [
+        {
+          "kind": "line",
+          "start": [
+            26,
+            -21.5
+          ],
+          "end": [
+            -26,
+            -21.5
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -26,
+            -21.5
+          ],
+          "end": [
+            -26,
+            21.5
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -26,
+            21.5
+          ],
+          "end": [
+            26,
+            21.5
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            26,
+            21.5
+          ],
+          "end": [
+            26,
+            -21.5
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            26,
+            -21.5
+          ],
+          "end": [
+            -26,
+            21.5
+          ],
+          "construction": true
+        },
+        {
+          "kind": "line",
+          "start": [
+            -26,
+            -21.5
+          ],
+          "end": [
+            26,
+            21.5
+          ],
+          "construction": true
+        },
+        {
+          "kind": "line",
+          "start": [
+            -27.4,
+            -22.9
+          ],
+          "end": [
+            -27.4,
+            22.9
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -27.4,
+            22.9
+          ],
+          "end": [
+            27.4,
+            22.9
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            27.4,
+            22.9
+          ],
+          "end": [
+            27.4,
+            -22.9
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            27.4,
+            -22.9
+          ],
+          "end": [
+            -27.4,
+            -22.9
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                26,
+                -21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p1"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                -21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 3,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                26,
+                -21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p1"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                -21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                -21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                -21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 1,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                -21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                -21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 5,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 1,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 2,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 1,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                26,
+                21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 2,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 3,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                26,
+                21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 2,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 5,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                -22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 6,
+                  "role": "p1"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                -22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 9,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 6,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 7,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 7,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 8,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                -22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 8,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                -22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 9,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "HorizontalConstraint",
+          "refs": {
+            "line": {
+              "curveIndex": 0
+            }
+          }
+        },
+        {
+          "kind": "PerpendicularConstraint",
+          "refs": {
+            "line": {
+              "curveIndex": 1
+            },
+            "lineOne": {
+              "curveIndex": 1
+            },
+            "lineTwo": {
+              "curveIndex": 0
+            }
+          }
+        },
+        {
+          "kind": "ParallelConstraint",
+          "refs": {
+            "lineOne": {
+              "curveIndex": 2
+            },
+            "lineTwo": {
+              "curveIndex": 0
+            }
+          }
+        },
+        {
+          "kind": "ParallelConstraint",
+          "refs": {
+            "lineOne": {
+              "curveIndex": 3
+            },
+            "lineTwo": {
+              "curveIndex": 1
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "curveIndex": 4
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                0,
+                0
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "curveIndex": 5
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                0,
+                0
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "isOrigin": true,
+              "coords": [
+                0,
+                0
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                0,
+                0
+              ]
+            }
+          }
+        },
+        {
+          "kind": "OffsetConstraint",
+          "refs": {},
+          "parentCurves": [
+            1,
+            2,
+            3,
+            0
+          ],
+          "childCurves": [
+            6,
+            7,
+            8,
+            9
+          ],
+          "expression": "-1.4 mm",
+          "valueMm": -1.4
+        }
+      ],
+      "dimensions": [
+        {
+          "kind": "SketchLinearDimension",
+          "orientation": "aligned",
+          "isDriving": true,
+          "expression": "52 mm",
+          "valueMm": 52,
+          "textPosition": [
+            0,
+            33.309747
+          ],
+          "refs": {
+            "entityOne": {
+              "kind": "point",
+              "coords": [
+                -26,
+                21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 1,
+                  "role": "p2"
+                },
+                {
+                  "curveIndex": 2,
+                  "role": "p1"
+                },
+                {
+                  "curveIndex": 4,
+                  "role": "p2"
+                }
+              ]
+            },
+            "entityTwo": {
+              "kind": "point",
+              "coords": [
+                26,
+                21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 2,
+                  "role": "p2"
+                },
+                {
+                  "curveIndex": 3,
+                  "role": "p1"
+                },
+                {
+                  "curveIndex": 5,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "SketchLinearDimension",
+          "orientation": "aligned",
+          "isDriving": true,
+          "expression": "43 mm",
+          "valueMm": 43,
+          "textPosition": [
+            -37.809747,
+            0
+          ],
+          "refs": {
+            "entityOne": {
+              "kind": "point",
+              "coords": [
+                -26,
+                -21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p2"
+                },
+                {
+                  "curveIndex": 1,
+                  "role": "p1"
+                },
+                {
+                  "curveIndex": 5,
+                  "role": "p1"
+                }
+              ]
+            },
+            "entityTwo": {
+              "kind": "point",
+              "coords": [
+                -26,
+                21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 1,
+                  "role": "p2"
+                },
+                {
+                  "curveIndex": 2,
+                  "role": "p1"
+                },
+                {
+                  "curveIndex": 4,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "extrude",
+      "id": "tl-1",
+      "name": "Extrude1",
+      "sketchStepId": "sketch:Sketch1",
+      "sketchName": "Sketch1",
+      "profiles": [
+        {
+          "curves": [
+            0,
+            1,
+            2,
+            3,
+            6,
+            7,
+            8,
+            9
+          ],
+          "area": 273.84
+        }
+      ],
+      "distance": "65.0013554474 mm",
+      "span": "one",
+      "operation": "new"
+    },
+    {
+      "kind": "sketch",
+      "id": "sketch:Sketch2",
+      "name": "Sketch2",
+      "frame": {
+        "origin": [
+          0,
+          -21.5,
+          0
+        ],
+        "xAxis": [
+          -1,
+          0,
+          0
+        ],
+        "yAxis": [
+          0,
+          0,
+          1
+        ],
+        "normal": [
+          0,
+          1,
+          0
+        ]
+      },
+      "curves": [
+        {
+          "kind": "line",
+          "start": [
+            -26,
+            0
+          ],
+          "end": [
+            26,
+            0
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            26,
+            0
+          ],
+          "end": [
+            26,
+            65.001355
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -26,
+            65.001355
+          ],
+          "end": [
+            -26,
+            0
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -26,
+            0
+          ],
+          "end": [
+            -26,
+            15
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -26,
+            15
+          ],
+          "end": [
+            26,
+            15
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p1"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 3,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                26,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 1,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                26,
+                65.001355
+              ],
+              "owners": [
+                {
+                  "curveIndex": 1,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                65.001355
+              ],
+              "owners": [
+                {
+                  "curveIndex": 2,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                65.001355
+              ],
+              "owners": [
+                {
+                  "curveIndex": 2,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                65.001355
+              ],
+              "owners": [
+                {
+                  "curveIndex": 3,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 5,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p1"
+                },
+                {
+                  "curveIndex": 3,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "PerpendicularConstraint",
+          "refs": {
+            "line": {
+              "curveIndex": 4
+            },
+            "lineOne": {
+              "curveIndex": 4
+            },
+            "lineTwo": {
+              "curveIndex": 0
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "curveIndex": 1
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 5,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "PerpendicularConstraint",
+          "refs": {
+            "line": {
+              "curveIndex": 5
+            },
+            "lineOne": {
+              "curveIndex": 5
+            },
+            "lineTwo": {
+              "curveIndex": 1
+            }
+          }
+        }
+      ],
+      "dimensions": [
+        {
+          "kind": "SketchLinearDimension",
+          "orientation": "aligned",
+          "isDriving": true,
+          "expression": "15 mm",
+          "valueMm": 15,
+          "textPosition": [
+            -30.436215,
+            7.5
+          ],
+          "refs": {
+            "entityOne": {
+              "kind": "point",
+              "coords": [
+                -26,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p1"
+                }
+              ]
+            },
+            "entityTwo": {
+              "kind": "point",
+              "coords": [
+                -26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p2"
+                },
+                {
+                  "curveIndex": 5,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "extrude",
+      "id": "tl-3",
+      "name": "Extrude2",
+      "sketchStepId": "sketch:Sketch2",
+      "sketchName": "Sketch2",
+      "profiles": [
+        {
+          "curves": [
+            0,
+            1,
+            2,
+            4
+          ],
+          "area": 780
+        }
+      ],
+      "distance": "-6.104 mm",
+      "span": "one",
+      "operation": "cut",
+      "targets": [
+        {
+          "centroid": [
+            0,
+            0,
+            32.500678
+          ],
+          "name": "Body1",
+          "bbox": [
+            -27.4,
+            -22.9,
+            0,
+            27.4,
+            22.9,
+            65.001355
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "sketch",
+      "id": "sketch:Sketch3",
+      "name": "Sketch3",
+      "frame": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "xAxis": [
+          -1,
+          0,
+          0
+        ],
+        "yAxis": [
+          0,
+          1,
+          0
+        ],
+        "normal": [
+          0,
+          0,
+          -1
+        ]
+      },
+      "curves": [
+        {
+          "kind": "line",
+          "start": [
+            -26,
+            -22.9
+          ],
+          "end": [
+            -26,
+            21.5
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -26,
+            21.5
+          ],
+          "end": [
+            26,
+            21.5
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            26,
+            21.5
+          ],
+          "end": [
+            26,
+            -22.9
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            26,
+            -22.9
+          ],
+          "end": [
+            27.4,
+            -22.9
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            27.4,
+            -22.9
+          ],
+          "end": [
+            27.4,
+            22.9
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            27.4,
+            22.9
+          ],
+          "end": [
+            -27.4,
+            22.9
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -27.4,
+            22.9
+          ],
+          "end": [
+            -27.4,
+            -22.9
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -27.4,
+            -22.9
+          ],
+          "end": [
+            -26,
+            -22.9
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -26,
+            -22.9
+          ],
+          "end": [
+            26,
+            -22.9
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                -22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p1"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                -22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 7,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 1,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                26,
+                21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 1,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                21.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 2,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                26,
+                -22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 2,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                -22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 3,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                -22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 3,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                -22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 5,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 5,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 6,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                -22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 6,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                -22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 7,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                -22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p1"
+                },
+                {
+                  "curveIndex": 7,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                -22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 8,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                26,
+                -22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 2,
+                  "role": "p2"
+                },
+                {
+                  "curveIndex": 3,
+                  "role": "p1"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                -22.9
+              ],
+              "owners": [
+                {
+                  "curveIndex": 8,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "extrude",
+      "id": "tl-5",
+      "name": "Extrude3",
+      "sketchStepId": "sketch:Sketch3",
+      "sketchName": "Sketch3",
+      "profiles": [
+        {
+          "curves": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "area": 201.04
+        },
+        {
+          "curves": [
+            0,
+            1,
+            2,
+            8
+          ],
+          "area": 2308.8
+        }
+      ],
+      "distance": "1.4 mm",
+      "span": "one",
+      "operation": "join",
+      "targets": [
+        {
+          "centroid": [
+            0,
+            0,
+            32.500678
+          ],
+          "name": "Body1",
+          "bbox": [
+            -27.4,
+            -22.9,
+            0,
+            27.4,
+            22.9,
+            65.001355
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "sketch",
+      "id": "sketch:Sketch4",
+      "name": "Sketch4",
+      "frame": {
+        "origin": [
+          0,
+          -22.9,
+          0
+        ],
+        "xAxis": [
+          1,
+          0,
+          0
+        ],
+        "yAxis": [
+          0,
+          0,
+          1
+        ],
+        "normal": [
+          0,
+          -1,
+          0
+        ]
+      },
+      "curves": [
+        {
+          "kind": "line",
+          "start": [
+            -26,
+            0
+          ],
+          "end": [
+            -26,
+            15
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            26,
+            15
+          ],
+          "end": [
+            26,
+            0
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            26,
+            0
+          ],
+          "end": [
+            -26,
+            0
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -27.4,
+            65.001355
+          ],
+          "end": [
+            -27.4,
+            -1.4
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -27.4,
+            -1.4
+          ],
+          "end": [
+            27.4,
+            -1.4
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            27.4,
+            -1.4
+          ],
+          "end": [
+            27.4,
+            65.001355
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -26,
+            7.5
+          ],
+          "end": [
+            26,
+            7.5
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            26,
+            7.5
+          ],
+          "end": [
+            27.4,
+            7.5
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -26,
+            7.5
+          ],
+          "end": [
+            -27.4,
+            7.5
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p1"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 3,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 1,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 1,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 2,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                26,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 2,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 3,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                65.001355
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p1"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                65.001355
+              ],
+              "owners": [
+                {
+                  "curveIndex": 7,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                -1.4
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                -1.4
+              ],
+              "owners": [
+                {
+                  "curveIndex": 5,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                -1.4
+              ],
+              "owners": [
+                {
+                  "curveIndex": 5,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                -1.4
+              ],
+              "owners": [
+                {
+                  "curveIndex": 6,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                65.001355
+              ],
+              "owners": [
+                {
+                  "curveIndex": 6,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                65.001355
+              ],
+              "owners": [
+                {
+                  "curveIndex": 7,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 8,
+                  "role": "p1"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 10,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                26,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 8,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 9,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "MidPointConstraint",
+          "refs": {
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 8,
+                  "role": "p1"
+                },
+                {
+                  "curveIndex": 10,
+                  "role": "p1"
+                }
+              ]
+            },
+            "midPointCurve": {
+              "curveIndex": 0
+            }
+          }
+        },
+        {
+          "kind": "MidPointConstraint",
+          "refs": {
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 8,
+                  "role": "p2"
+                },
+                {
+                  "curveIndex": 9,
+                  "role": "p1"
+                }
+              ]
+            },
+            "midPointCurve": {
+              "curveIndex": 2
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "curveIndex": 6
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 9,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "PerpendicularConstraint",
+          "refs": {
+            "line": {
+              "curveIndex": 9
+            },
+            "lineOne": {
+              "curveIndex": 9
+            },
+            "lineTwo": {
+              "curveIndex": 6
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "curveIndex": 4
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 10,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "PerpendicularConstraint",
+          "refs": {
+            "line": {
+              "curveIndex": 10
+            },
+            "lineOne": {
+              "curveIndex": 10
+            },
+            "lineTwo": {
+              "curveIndex": 4
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "extrude",
+      "id": "tl-7",
+      "name": "Extrude4",
+      "sketchStepId": "sketch:Sketch4",
+      "sketchName": "Sketch4",
+      "profiles": [
+        {
+          "curves": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            7,
+            8
+          ],
+          "area": 97.72
+        }
+      ],
+      "distance": "25 mm",
+      "span": "one",
+      "operation": "join",
+      "targets": [
+        {
+          "centroid": [
+            0,
+            0,
+            31.800678
+          ],
+          "name": "Body1",
+          "bbox": [
+            -27.4,
+            -22.9,
+            -1.4,
+            27.4,
+            22.9,
+            65.001355
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "sketch",
+      "id": "sketch:Sketch5",
+      "name": "Sketch5",
+      "frame": {
+        "origin": [
+          0,
+          -47.9,
+          0
+        ],
+        "xAxis": [
+          1,
+          0,
+          0
+        ],
+        "yAxis": [
+          0,
+          0,
+          1
+        ],
+        "normal": [
+          0,
+          -1,
+          0
+        ]
+      },
+      "curves": [
+        {
+          "kind": "line",
+          "start": [
+            26,
+            7.5
+          ],
+          "end": [
+            26,
+            0
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            26,
+            0
+          ],
+          "end": [
+            -26,
+            0
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -26,
+            0
+          ],
+          "end": [
+            -26,
+            7.5
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -26,
+            7.5
+          ],
+          "end": [
+            -27.4,
+            7.5
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -27.4,
+            7.5
+          ],
+          "end": [
+            -27.4,
+            -1.4
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -27.4,
+            -1.4
+          ],
+          "end": [
+            27.4,
+            -1.4
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            27.4,
+            -1.4
+          ],
+          "end": [
+            27.4,
+            7.5
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            27.4,
+            7.5
+          ],
+          "end": [
+            26,
+            7.5
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -27.4,
+            7.5
+          ],
+          "end": [
+            -27.4,
+            65.001355
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            27.4,
+            65.001355
+          ],
+          "end": [
+            27.4,
+            7.5
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            26,
+            15
+          ],
+          "end": [
+            27.4,
+            15
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -26,
+            7.5
+          ],
+          "end": [
+            -26,
+            15
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -26,
+            15
+          ],
+          "end": [
+            -27.4,
+            15
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            -26,
+            15
+          ],
+          "end": [
+            26,
+            15
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                26,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p1"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 7,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                26,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 1,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 1,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 2,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 2,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 3,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 3,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                -1.4
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                -1.4
+              ],
+              "owners": [
+                {
+                  "curveIndex": 5,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                -1.4
+              ],
+              "owners": [
+                {
+                  "curveIndex": 5,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                -1.4
+              ],
+              "owners": [
+                {
+                  "curveIndex": 6,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 6,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 7,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 10,
+                  "role": "p1"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 13,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                26,
+                15
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 10,
+                  "role": "p1"
+                },
+                {
+                  "curveIndex": 13,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "curveIndex": 9
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 10,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "PerpendicularConstraint",
+          "refs": {
+            "line": {
+              "curveIndex": 10
+            },
+            "lineOne": {
+              "curveIndex": 10
+            },
+            "lineTwo": {
+              "curveIndex": 8
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                15
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 12,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "PerpendicularConstraint",
+          "refs": {
+            "line": {
+              "curveIndex": 12
+            },
+            "lineOne": {
+              "curveIndex": 12
+            },
+            "lineTwo": {
+              "curveIndex": 11
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "curveIndex": 8
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 12,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 11,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 13,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "extrude",
+      "id": "tl-9",
+      "name": "Extrude5",
+      "sketchStepId": "sketch:Sketch5",
+      "sketchName": "Sketch5",
+      "profiles": [
+        {
+          "curves": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "area": 97.72
+        },
+        {
+          "curves": [
+            3,
+            8,
+            11,
+            12
+          ],
+          "area": 10.5
+        },
+        {
+          "curves": [
+            0,
+            1,
+            2,
+            7,
+            9,
+            10,
+            11,
+            13
+          ],
+          "area": 790.5
+        }
+      ],
+      "distance": "0.8 mm",
+      "span": "one",
+      "operation": "join",
+      "targets": [
+        {
+          "centroid": [
+            0,
+            -12.5,
+            31.800678
+          ],
+          "name": "Body1",
+          "bbox": [
+            -27.4,
+            -47.9,
+            -1.4,
+            27.4,
+            22.9,
+            65.001355
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "sketch",
+      "id": "sketch:Sketch6",
+      "name": "Sketch6",
+      "frame": {
+        "origin": [
+          0,
+          -48.7,
+          0
+        ],
+        "xAxis": [
+          1,
+          0,
+          0
+        ],
+        "yAxis": [
+          0,
+          0,
+          1
+        ],
+        "normal": [
+          0,
+          -1,
+          0
+        ]
+      },
+      "curves": [
+        {
+          "kind": "line",
+          "start": [
+            27.4,
+            15
+          ],
+          "end": [
+            -27.4,
+            15
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            0,
+            15
+          ],
+          "end": [
+            -15,
+            15
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            0,
+            15
+          ],
+          "end": [
+            15,
+            15
+          ]
+        },
+        {
+          "kind": "arc",
+          "start": [
+            -15,
+            15
+          ],
+          "mid": [
+            0,
+            0.029606
+          ],
+          "end": [
+            15,
+            15
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                -1.4
+              ],
+              "owners": [
+                {
+                  "curveIndex": 1,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                -1.4
+              ],
+              "owners": [
+                {
+                  "curveIndex": 2,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                -1.4
+              ],
+              "owners": [
+                {
+                  "curveIndex": 2,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                -1.4
+              ],
+              "owners": [
+                {
+                  "curveIndex": 3,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                0,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p1"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                0,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 5,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -15,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -15,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 6,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                15,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 5,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                15,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 6,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "MidPointConstraint",
+          "refs": {
+            "point": {
+              "kind": "point",
+              "coords": [
+                0,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p1"
+                },
+                {
+                  "curveIndex": 5,
+                  "role": "p1"
+                }
+              ]
+            },
+            "midPointCurve": {
+              "curveIndex": 0
+            }
+          }
+        },
+        {
+          "kind": "ParallelConstraint",
+          "refs": {
+            "lineOne": {
+              "curveIndex": 4
+            },
+            "lineTwo": {
+              "curveIndex": 0
+            }
+          }
+        },
+        {
+          "kind": "ParallelConstraint",
+          "refs": {
+            "lineOne": {
+              "curveIndex": 5
+            },
+            "lineTwo": {
+              "curveIndex": 0
+            }
+          }
+        }
+      ],
+      "dimensions": [
+        {
+          "kind": "SketchLinearDimension",
+          "orientation": "aligned",
+          "isDriving": true,
+          "expression": "15 mm",
+          "valueMm": 15,
+          "textPosition": [
+            -7.5,
+            10.860692
+          ],
+          "refs": {
+            "entityOne": {
+              "kind": "point",
+              "coords": [
+                0,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p1"
+                },
+                {
+                  "curveIndex": 5,
+                  "role": "p1"
+                }
+              ]
+            },
+            "entityTwo": {
+              "kind": "point",
+              "coords": [
+                -15,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p2"
+                },
+                {
+                  "curveIndex": 6,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "SketchLinearDimension",
+          "orientation": "aligned",
+          "isDriving": true,
+          "expression": "15 mm",
+          "valueMm": 15,
+          "textPosition": [
+            7.5,
+            19.139308
+          ],
+          "refs": {
+            "entityOne": {
+              "kind": "point",
+              "coords": [
+                0,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p1"
+                },
+                {
+                  "curveIndex": 5,
+                  "role": "p1"
+                }
+              ]
+            },
+            "entityTwo": {
+              "kind": "point",
+              "coords": [
+                15,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 5,
+                  "role": "p2"
+                },
+                {
+                  "curveIndex": 6,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "extrude",
+      "id": "tl-11",
+      "name": "Extrude6",
+      "sketchStepId": "sketch:Sketch6",
+      "sketchName": "Sketch6",
+      "profiles": [
+        {
+          "curves": [
+            0,
+            3
+          ],
+          "area": 352.542
+        }
+      ],
+      "distance": "-4.908 mm",
+      "span": "one",
+      "operation": "cut",
+      "targets": [
+        {
+          "centroid": [
+            0,
+            -12.9,
+            31.800678
+          ],
+          "name": "Body1",
+          "bbox": [
+            -27.4,
+            -48.7,
+            -1.4,
+            27.4,
+            22.9,
+            65.001355
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "fillet",
+      "id": "tl-12",
+      "name": "Fillet1",
+      "radius": "4.535 mm",
+      "edges": [
+        {
+          "midpoint": [
+            -15,
+            -48.3,
+            15
+          ]
+        },
+        {
+          "midpoint": [
+            15,
+            -48.3,
+            15
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "fillet",
+      "id": "tl-13",
+      "name": "Fillet2",
+      "radius": "4.126 mm",
+      "edges": [
+        {
+          "midpoint": [
+            -27.4,
+            -48.3,
+            15
+          ]
+        },
+        {
+          "midpoint": [
+            27.4,
+            -48.3,
+            15
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "chamfer",
+      "id": "tl-14",
+      "name": "Chamfer2",
+      "mode": "twoDistance",
+      "distance1": "18.282 mm",
+      "distance2": "40.327 mm",
+      "edges": [
+        {
+          "midpoint": [
+            0,
+            21.5,
+            0
+          ],
+          "faces": [
+            {
+              "at": [
+                0,
+                21.5,
+                32.500678
+              ],
+              "normal": [
+                0,
+                -1,
+                0
+              ]
+            },
+            {
+              "at": [
+                0,
+                -13.2,
+                0
+              ],
+              "normal": [
+                0,
+                0,
+                1
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "sketch",
+      "id": "sketch:Sketch7",
+      "name": "Sketch7",
+      "frame": {
+        "origin": [
+          0,
+          -22.9,
+          0
+        ],
+        "xAxis": [
+          1,
+          0,
+          0
+        ],
+        "yAxis": [
+          0,
+          0,
+          1
+        ],
+        "normal": [
+          0,
+          -1,
+          0
+        ]
+      },
+      "curves": [
+        {
+          "kind": "line",
+          "start": [
+            -26,
+            15
+          ],
+          "end": [
+            26,
+            15
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            26,
+            15
+          ],
+          "end": [
+            0,
+            58.39607
+          ]
+        },
+        {
+          "kind": "line",
+          "start": [
+            0,
+            58.39607
+          ],
+          "end": [
+            -26,
+            15
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p1"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 7,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 1,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 1,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 2,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 2,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 3,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                26,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 3,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 5,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                65.001355
+              ],
+              "owners": [
+                {
+                  "curveIndex": 5,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                65.001355
+              ],
+              "owners": [
+                {
+                  "curveIndex": 6,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                65.001355
+              ],
+              "owners": [
+                {
+                  "curveIndex": 6,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                65.001355
+              ],
+              "owners": [
+                {
+                  "curveIndex": 7,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                0,
+                58.39607
+              ],
+              "owners": [
+                {
+                  "curveIndex": 8,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                0,
+                58.39607
+              ],
+              "owners": [
+                {
+                  "curveIndex": 9,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 2,
+                  "role": "p2"
+                },
+                {
+                  "curveIndex": 3,
+                  "role": "p1"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 8,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 1,
+                  "role": "p2"
+                },
+                {
+                  "curveIndex": 2,
+                  "role": "p1"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 9,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "extrude",
+      "id": "tl-16",
+      "name": "Extrude7",
+      "sketchStepId": "sketch:Sketch7",
+      "sketchName": "Sketch7",
+      "profiles": [
+        {
+          "curves": [
+            0,
+            1,
+            2
+          ],
+          "area": 1128.298
+        }
+      ],
+      "distance": "-10.476 mm",
+      "span": "one",
+      "operation": "cut",
+      "targets": [
+        {
+          "centroid": [
+            0,
+            -12.9,
+            31.800678
+          ],
+          "name": "Body1",
+          "bbox": [
+            -27.4,
+            -48.7,
+            -1.4,
+            27.4,
+            22.9,
+            65.001355
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "sketch",
+      "id": "sketch:Sketch8",
+      "name": "Sketch8",
+      "frame": {
+        "origin": [
+          0,
+          -22.9,
+          0
+        ],
+        "xAxis": [
+          1,
+          0,
+          0
+        ],
+        "yAxis": [
+          0,
+          0,
+          1
+        ],
+        "normal": [
+          0,
+          -1,
+          0
+        ]
+      },
+      "curves": [
+        {
+          "kind": "line",
+          "start": [
+            -19.025851,
+            64.678084
+          ],
+          "end": [
+            22.060183,
+            64.678084
+          ],
+          "construction": true
+        },
+        {
+          "kind": "line",
+          "start": [
+            22.060183,
+            64.678084
+          ],
+          "end": [
+            22.060183,
+            88.333635
+          ],
+          "construction": true
+        },
+        {
+          "kind": "line",
+          "start": [
+            22.060183,
+            88.333635
+          ],
+          "end": [
+            -19.025851,
+            88.333635
+          ],
+          "construction": true
+        },
+        {
+          "kind": "line",
+          "start": [
+            -19.025851,
+            88.333635
+          ],
+          "end": [
+            -19.025851,
+            64.678084
+          ],
+          "construction": true
+        }
+      ],
+      "texts": [
+        {
+          "index": 0,
+          "content": "AA",
+          "fontFamily": "Arimo",
+          "sizeMm": 20,
+          "origin": [
+            -19.02585,
+            70.22817
+          ],
+          "contours": [
+            [
+              [
+                -4.66062,
+                70.22817
+              ],
+              [
+                -7.80515,
+                70.22817
+              ],
+              [
+                -9.05515,
+                73.48012
+              ],
+              [
+                -14.77781,
+                73.48012
+              ],
+              [
+                -15.95945,
+                70.22817
+              ],
+              [
+                -19.02585,
+                70.22817
+              ],
+              [
+                -13.44968,
+                84.54457
+              ],
+              [
+                -10.39304,
+                84.54457
+              ]
+            ],
+            [
+              [
+                -9.98288,
+                75.89223
+              ],
+              [
+                -11.95554,
+                81.20473
+              ],
+              [
+                -13.88913,
+                75.89223
+              ]
+            ],
+            [
+              [
+                9.78274,
+                70.22817
+              ],
+              [
+                6.63821,
+                70.22817
+              ],
+              [
+                5.38821,
+                73.48012
+              ],
+              [
+                -0.33444,
+                73.48012
+              ],
+              [
+                -1.51609,
+                70.22817
+              ],
+              [
+                -4.58249,
+                70.22817
+              ],
+              [
+                0.99368,
+                84.54457
+              ],
+              [
+                4.05032,
+                84.54457
+              ]
+            ],
+            [
+              [
+                4.46048,
+                75.89223
+              ],
+              [
+                2.48782,
+                81.20473
+              ],
+              [
+                0.55423,
+                75.89223
+              ]
+            ]
+          ],
+          "bbox": {
+            "min": [
+              -19.02585,
+              70.22817
+            ],
+            "max": [
+              9.78274,
+              84.54457
+            ]
+          }
+        }
+      ],
+      "constraints": [
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p1"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 8,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                0,
+                58.39607
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                0,
+                58.39607
+              ],
+              "owners": [
+                {
+                  "curveIndex": 1,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 1,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                15
+              ],
+              "owners": [
+                {
+                  "curveIndex": 2,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                26,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 2,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                26,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 3,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 3,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                65.001355
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                27.4,
+                65.001355
+              ],
+              "owners": [
+                {
+                  "curveIndex": 5,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                65.001355
+              ],
+              "owners": [
+                {
+                  "curveIndex": 5,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                65.001355
+              ],
+              "owners": [
+                {
+                  "curveIndex": 6,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 6,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -27.4,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 7,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -26,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 7,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -26,
+                7.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 8,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -19.025851,
+                64.678084
+              ],
+              "owners": [
+                {
+                  "curveIndex": 9,
+                  "role": "p1"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -19.025851,
+                64.678084
+              ],
+              "owners": [
+                {
+                  "curveIndex": 12,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                22.060183,
+                64.678084
+              ],
+              "owners": [
+                {
+                  "curveIndex": 9,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                22.060183,
+                64.678084
+              ],
+              "owners": [
+                {
+                  "curveIndex": 10,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                22.060183,
+                88.333635
+              ],
+              "owners": [
+                {
+                  "curveIndex": 10,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                22.060183,
+                88.333635
+              ],
+              "owners": [
+                {
+                  "curveIndex": 11,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                -19.025851,
+                88.333635
+              ],
+              "owners": [
+                {
+                  "curveIndex": 11,
+                  "role": "p2"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                -19.025851,
+                88.333635
+              ],
+              "owners": [
+                {
+                  "curveIndex": 12,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "extrude",
+      "id": "tl-18",
+      "name": "Extrude8",
+      "sketchStepId": "sketch:Sketch8",
+      "sketchName": "Sketch8",
+      "profiles": [
+        {
+          "curves": [],
+          "textIndex": 0
+        }
+      ],
+      "distance": "-0.8 mm",
+      "span": "one",
+      "operation": "cut",
+      "targets": [
+        {
+          "centroid": [
+            0,
+            -12.9,
+            31.800678
+          ],
+          "name": "Body1",
+          "bbox": [
+            -27.4,
+            -48.7,
+            -1.4,
+            27.4,
+            22.9,
+            65.001355
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "fillet",
+      "id": "tl-19",
+      "name": "Fillet3",
+      "radius": "1 mm",
+      "edges": [
+        {
+          "midpoint": [
+            27.4,
+            -22.9,
+            36.250678
+          ]
+        },
+        {
+          "midpoint": [
+            27.4,
+            22.9,
+            31.800678
+          ]
+        },
+        {
+          "midpoint": [
+            -27.4,
+            -22.9,
+            36.250678
+          ]
+        },
+        {
+          "midpoint": [
+            -27.4,
+            22.9,
+            31.800678
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "offsetfaces",
+      "id": "tl-20",
+      "name": "OffsetFaces1",
+      "faces": [
+        {
+          "at": [
+            27.4,
+            -2.714672,
+            29.604001
+          ],
+          "normal": [
+            1,
+            0,
+            0
+          ],
+          "body": {
+            "centroid": [
+              0,
+              -12.9,
+              31.800678
+            ],
+            "name": "Body1",
+            "bbox": [
+              -27.4,
+              -48.7,
+              -1.4,
+              27.4,
+              22.9,
+              65.001355
+            ]
+          },
+          "bodyName": "Body1"
+        }
+      ],
+      "distance": "-0.6 mm"
+    },
+    {
+      "kind": "feature",
+      "type": "offsetfaces",
+      "id": "tl-21",
+      "name": "OffsetFaces2",
+      "faces": [
+        {
+          "at": [
+            -27.4,
+            -2.714672,
+            29.604001
+          ],
+          "normal": [
+            -1,
+            0,
+            0
+          ],
+          "body": {
+            "centroid": [
+              -0.3,
+              -12.9,
+              31.800678
+            ],
+            "name": "Body1",
+            "bbox": [
+              -27.4,
+              -48.7,
+              -1.4,
+              26.8,
+              22.9,
+              65.001355
+            ]
+          },
+          "bodyName": "Body1"
+        }
+      ],
+      "distance": "-0.6 mm"
+    },
+    {
+      "kind": "feature",
+      "type": "offsetfaces",
+      "id": "tl-22",
+      "name": "OffsetFaces3",
+      "faces": [
+        {
+          "at": [
+            0,
+            22.9,
+            31.800678
+          ],
+          "normal": [
+            0,
+            1,
+            0
+          ],
+          "body": {
+            "centroid": [
+              0,
+              -12.9,
+              31.800678
+            ],
+            "name": "Body1",
+            "bbox": [
+              -26.8,
+              -48.7,
+              -1.4,
+              26.8,
+              22.9,
+              65.001355
+            ]
+          },
+          "bodyName": "Body1"
+        }
+      ],
+      "distance": "-0.6 mm"
+    },
+    {
+      "kind": "feature",
+      "type": "offsetfaces",
+      "id": "tl-23",
+      "name": "OffsetFaces4",
+      "faces": [
+        {
+          "at": [
+            0,
+            -22.9,
+            48.187067
+          ],
+          "normal": [
+            0,
+            -1,
+            0
+          ],
+          "body": {
+            "centroid": [
+              0,
+              -13.2,
+              31.800678
+            ],
+            "name": "Body1",
+            "bbox": [
+              -26.8,
+              -48.7,
+              -1.4,
+              26.8,
+              22.3,
+              65.001355
+            ]
+          },
+          "bodyName": "Body1"
+        }
+      ],
+      "distance": "-0.6 mm"
+    },
+    {
+      "kind": "feature",
+      "type": "offsetfaces",
+      "id": "tl-24",
+      "name": "OffsetFaces5",
+      "faces": [
+        {
+          "at": [
+            0,
+            -13.203979,
+            -1.4
+          ],
+          "normal": [
+            0,
+            0,
+            -1
+          ],
+          "body": {
+            "centroid": [
+              0,
+              -13.2,
+              31.800678
+            ],
+            "name": "Body1",
+            "bbox": [
+              -26.8,
+              -48.7,
+              -1.4,
+              26.8,
+              22.3,
+              65.001355
+            ]
+          },
+          "bodyName": "Body1"
+        }
+      ],
+      "distance": "-0.6 mm"
+    }
+  ],
+  "warnings": [],
+  "bodyHints": {
+    "Extrude1": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          0,
+          32.500678
+        ],
+        "bbox": [
+          -27.4,
+          -22.9,
+          0,
+          27.4,
+          22.9,
+          65.001355
+        ]
+      }
+    ],
+    "Extrude2": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          0,
+          32.500678
+        ],
+        "bbox": [
+          -27.4,
+          -22.9,
+          0,
+          27.4,
+          22.9,
+          65.001355
+        ]
+      }
+    ],
+    "Extrude3": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          0,
+          31.800678
+        ],
+        "bbox": [
+          -27.4,
+          -22.9,
+          -1.4,
+          27.4,
+          22.9,
+          65.001355
+        ]
+      }
+    ],
+    "Extrude4": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          -12.5,
+          31.800678
+        ],
+        "bbox": [
+          -27.4,
+          -47.9,
+          -1.4,
+          27.4,
+          22.9,
+          65.001355
+        ]
+      }
+    ],
+    "Extrude5": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          -12.9,
+          31.800678
+        ],
+        "bbox": [
+          -27.4,
+          -48.7,
+          -1.4,
+          27.4,
+          22.9,
+          65.001355
+        ]
+      }
+    ],
+    "Extrude6": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          -12.9,
+          31.800678
+        ],
+        "bbox": [
+          -27.4,
+          -48.7,
+          -1.4,
+          27.4,
+          22.9,
+          65.001355
+        ]
+      }
+    ],
+    "Fillet1": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          -12.9,
+          31.800678
+        ],
+        "bbox": [
+          -27.4,
+          -48.7,
+          -1.4,
+          27.4,
+          22.9,
+          65.001355
+        ]
+      }
+    ],
+    "Fillet2": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          -12.9,
+          31.800678
+        ],
+        "bbox": [
+          -27.4,
+          -48.7,
+          -1.4,
+          27.4,
+          22.9,
+          65.001355
+        ]
+      }
+    ],
+    "Chamfer2": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          -12.9,
+          31.800678
+        ],
+        "bbox": [
+          -27.4,
+          -48.7,
+          -1.4,
+          27.4,
+          22.9,
+          65.001355
+        ]
+      }
+    ],
+    "Extrude7": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          -12.9,
+          31.800678
+        ],
+        "bbox": [
+          -27.4,
+          -48.7,
+          -1.4,
+          27.4,
+          22.9,
+          65.001355
+        ]
+      }
+    ],
+    "Extrude8": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          -12.9,
+          31.800678
+        ],
+        "bbox": [
+          -27.4,
+          -48.7,
+          -1.4,
+          27.4,
+          22.9,
+          65.001355
+        ]
+      }
+    ],
+    "Fillet3": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          -12.9,
+          31.800678
+        ],
+        "bbox": [
+          -27.4,
+          -48.7,
+          -1.4,
+          27.4,
+          22.9,
+          65.001355
+        ]
+      }
+    ],
+    "OffsetFaces1": [
+      {
+        "name": "Body1",
+        "centroid": [
+          -0.3,
+          -12.9,
+          31.800678
+        ],
+        "bbox": [
+          -27.4,
+          -48.7,
+          -1.4,
+          26.8,
+          22.9,
+          65.001355
+        ]
+      }
+    ],
+    "OffsetFaces2": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          -12.9,
+          31.800678
+        ],
+        "bbox": [
+          -26.8,
+          -48.7,
+          -1.4,
+          26.8,
+          22.9,
+          65.001355
+        ]
+      }
+    ],
+    "OffsetFaces3": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          -13.2,
+          31.800678
+        ],
+        "bbox": [
+          -26.8,
+          -48.7,
+          -1.4,
+          26.8,
+          22.3,
+          65.001355
+        ]
+      }
+    ],
+    "OffsetFaces4": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          -13.2,
+          31.800678
+        ],
+        "bbox": [
+          -26.8,
+          -48.7,
+          -1.4,
+          26.8,
+          22.3,
+          65.001355
+        ]
+      }
+    ],
+    "OffsetFaces5": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          -13.2,
+          32.100678
+        ],
+        "bbox": [
+          -26.8,
+          -48.7,
+          -0.8,
+          26.8,
+          22.3,
+          65.001355
+        ]
+      }
+    ]
+  },
+  "stepExpectations": {
+    "Extrude1": [
+      {
+        "name": "Body1",
+        "volumeMm3": 17799.9712,
+        "areaMm2": 25976.2103,
+        "bbox": [
+          -27.4,
+          -22.9,
+          0,
+          27.4,
+          22.9,
+          65.001355
+        ],
+        "faceCount": 10,
+        "edgeCount": 24
+      }
+    ],
+    "Extrude2": [
+      {
+        "name": "Body1",
+        "volumeMm3": 16707.9712,
+        "areaMm2": 24458.2103,
+        "bbox": [
+          -27.4,
+          -22.9,
+          0,
+          27.4,
+          22.9,
+          65.001355
+        ],
+        "faceCount": 11,
+        "edgeCount": 30
+      }
+    ],
+    "Extrude3": [
+      {
+        "name": "Body1",
+        "volumeMm3": 20221.7472,
+        "areaMm2": 29357.4903,
+        "bbox": [
+          -27.4,
+          -22.9,
+          -1.4,
+          27.4,
+          22.9,
+          65.001355
+        ],
+        "faceCount": 12,
+        "edgeCount": 30
+      }
+    ],
+    "Extrude4": [
+      {
+        "name": "Body1",
+        "volumeMm3": 22664.7472,
+        "areaMm2": 32917.4903,
+        "bbox": [
+          -27.4,
+          -47.9,
+          -1.4,
+          27.4,
+          22.9,
+          65.001355
+        ],
+        "faceCount": 15,
+        "edgeCount": 42
+      }
+    ],
+    "Extrude5": [
+      {
+        "name": "Body1",
+        "volumeMm3": 23383.7232,
+        "areaMm2": 34633.4103,
+        "bbox": [
+          -27.4,
+          -48.7,
+          -1.4,
+          27.4,
+          22.9,
+          65.001355
+        ],
+        "faceCount": 17,
+        "edgeCount": 48
+      }
+    ],
+    "Extrude6": [
+      {
+        "name": "Body1",
+        "volumeMm3": 23101.69,
+        "areaMm2": 33941.979,
+        "bbox": [
+          -27.4,
+          -48.7,
+          -1.4,
+          27.4,
+          22.9,
+          65.001355
+        ],
+        "faceCount": 19,
+        "edgeCount": 54
+      }
+    ],
+    "Fillet1": [
+      {
+        "name": "Body1",
+        "volumeMm3": 23096.934,
+        "areaMm2": 33927.7719,
+        "bbox": [
+          -27.4,
+          -48.7,
+          -1.4,
+          27.4,
+          22.9,
+          65.001355
+        ],
+        "faceCount": 21,
+        "edgeCount": 60
+      }
+    ],
+    "Fillet2": [
+      {
+        "name": "Body1",
+        "volumeMm3": 23091.0886,
+        "areaMm2": 33910.325,
+        "bbox": [
+          -27.4,
+          -48.7,
+          -1.4,
+          27.4,
+          22.9,
+          65.001355
+        ],
+        "faceCount": 23,
+        "edgeCount": 66
+      }
+    ],
+    "Chamfer2": [
+      {
+        "name": "Body1",
+        "volumeMm3": 42259.8022,
+        "areaMm2": 32427.8296,
+        "bbox": [
+          -27.4,
+          -48.7,
+          -1.4,
+          27.4,
+          22.9,
+          65.001355
+        ],
+        "faceCount": 24,
+        "edgeCount": 69
+      }
+    ],
+    "Extrude7": [
+      {
+        "name": "Body1",
+        "volumeMm3": 40680.1853,
+        "areaMm2": 30240.0824,
+        "bbox": [
+          -27.4,
+          -48.7,
+          -1.4,
+          27.4,
+          22.9,
+          65.001355
+        ],
+        "faceCount": 25,
+        "edgeCount": 72
+      }
+    ],
+    "Extrude8": [
+      {
+        "name": "Body1",
+        "volumeMm3": 40680.1853,
+        "areaMm2": 30240.0824,
+        "bbox": [
+          -27.4,
+          -48.7,
+          -1.4,
+          27.4,
+          22.9,
+          65.001355
+        ],
+        "faceCount": 25,
+        "edgeCount": 72
+      }
+    ],
+    "Fillet3": [
+      {
+        "name": "Body1",
+        "volumeMm3": 40627.0058,
+        "areaMm2": 30132.865,
+        "bbox": [
+          -27.4,
+          -48.7,
+          -1.4,
+          27.4,
+          22.9,
+          65.001355
+        ],
+        "faceCount": 29,
+        "edgeCount": 84
+      }
+    ],
+    "OffsetFaces1": [
+      {
+        "name": "Body1",
+        "volumeMm3": 38660.9347,
+        "areaMm2": 29958.0976,
+        "bbox": [
+          -27.4,
+          -48.7,
+          -1.4,
+          26.8,
+          22.9,
+          65.001355
+        ],
+        "faceCount": 29,
+        "edgeCount": 84
+      }
+    ],
+    "OffsetFaces2": [
+      {
+        "name": "Body1",
+        "volumeMm3": 36694.8636,
+        "areaMm2": 29783.3302,
+        "bbox": [
+          -26.8,
+          -48.7,
+          -1.4,
+          26.8,
+          22.9,
+          65.001355
+        ],
+        "faceCount": 29,
+        "edgeCount": 84
+      }
+    ],
+    "OffsetFaces3": [
+      {
+        "name": "Body1",
+        "volumeMm3": 34559.396,
+        "areaMm2": 29639.3286,
+        "bbox": [
+          -26.8,
+          -48.7,
+          -1.4,
+          26.8,
+          22.3,
+          65.001355
+        ],
+        "faceCount": 29,
+        "edgeCount": 84
+      }
+    ],
+    "OffsetFaces4": [
+      {
+        "name": "Body1",
+        "volumeMm3": 33621.1311,
+        "areaMm2": 29469.4205,
+        "bbox": [
+          -26.8,
+          -48.7,
+          -1.4,
+          26.8,
+          22.3,
+          65.001355
+        ],
+        "faceCount": 29,
+        "edgeCount": 84
+      }
+    ],
+    "OffsetFaces5": [
+      {
+        "name": "Body1",
+        "volumeMm3": 31338.0286,
+        "areaMm2": 29320.4155,
+        "bbox": [
+          -26.8,
+          -48.7,
+          -0.8,
+          26.8,
+          22.3,
+          65.001355
+        ],
+        "faceCount": 29,
+        "edgeCount": 84
+      }
+    ]
+  }
+}
