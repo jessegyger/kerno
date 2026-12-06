@@ -444,6 +444,10 @@ export function installHttpHttpsDualStack(
   let tlsServer: https.Server | null = null;
   let plainServer: http.Server | null = null;
   let bound: string | net.AddressInfo | null = null;
+  const activeSockets = new Set<Socket>();
+
+  const isNotRunningError = (err?: Error | null): boolean =>
+    Boolean(err && (err as NodeJS.ErrnoException).code === 'ERR_SERVER_NOT_RUNNING');
 
   const forwardSocket = (target: http.Server | https.Server, socket: Socket) => {
     target.emit('connection', socket);
@@ -470,6 +474,10 @@ export function installHttpHttpsDualStack(
     }
 
     dual = net.createServer((socket) => {
+      activeSockets.add(socket);
+      socket.once('close', () => {
+        activeSockets.delete(socket);
+      });
       // httpolyglot-style peek: readable + read(1) + unshift, then hand off.
       const onReadable = () => {
         const first = socket.read(1) as Buffer | null;
@@ -520,40 +528,53 @@ export function installHttpHttpsDualStack(
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   (viteServer as any).close = (cb?: (err?: Error) => void) => {
-    const pending = [dual, tlsServer, plainServer].filter(Boolean) as Array<
-      NetServer | http.Server | https.Server
-    >;
-    let left = pending.length;
-    if (left === 0) return originalClose(cb);
-    let firstErr: Error | undefined;
-    const finish = () => {
-      dual = null;
-      tlsServer = null;
-      plainServer = null;
-      bound = null;
-      // Vite's own server never bound a port (we hijacked listen); close still cleans listeners.
+    const dualToClose = dual;
+    const auxServers = [tlsServer, plainServer].filter(Boolean) as Array<http.Server | https.Server>;
+    dual = null;
+    tlsServer = null;
+    plainServer = null;
+    bound = null;
+
+    // Drop keep-alive / HMR sockets so Vite restart doesn't stall waiting for idle sockets.
+    for (const s of auxServers) {
       try {
-        originalClose((origErr) => {
-          cb?.(firstErr ?? origErr);
-        });
-      } catch {
-        cb?.(firstErr);
-      }
-    };
-    for (const s of pending) {
-      // Drop keep-alive sockets so Vite restart doesn't stall for seconds.
-      const withForce = s as NetServer & { closeAllConnections?: () => void };
-      try {
-        withForce.closeAllConnections?.();
+        s.closeAllConnections?.();
       } catch {
         // ignore
       }
-      s.close((err) => {
-        if (err && !firstErr) firstErr = err;
-        left -= 1;
-        if (left === 0) finish();
-      });
     }
+    for (const sock of activeSockets) {
+      try {
+        sock.destroy();
+      } catch {
+        // ignore
+      }
+    }
+    activeSockets.clear();
+
+    const finish = (err?: Error) => {
+      // Vite's own httpServer never bound a port (we hijacked listen), so originalClose
+      // reports ERR_SERVER_NOT_RUNNING; ignore that expected code so server.restart() succeeds.
+      try {
+        originalClose((origErr) => {
+          const realOrigErr = isNotRunningError(origErr) ? undefined : origErr;
+          viteServer.emit('close');
+          cb?.(err ?? realOrigErr);
+        });
+      } catch {
+        viteServer.emit('close');
+        cb?.(err);
+      }
+    };
+
+    if (!dualToClose || !dualToClose.listening) {
+      finish(undefined);
+      return viteServer;
+    }
+
+    dualToClose.close((err) => {
+      finish(isNotRunningError(err) ? undefined : err);
+    });
     return viteServer;
   };
 
@@ -658,7 +679,9 @@ export function lanNetworkPlugin(rootDir: string): Plugin {
               res.setHeader('Cache-Control', 'no-store');
               res.end(JSON.stringify({ ok: true, restarting: true, ...buildStatusPayload(nextCfg, nextCfg.port) }));
               setTimeout(() => {
-                void server.restart();
+                server.restart().catch((err) => {
+                  console.error('[kerno-lan-network] Failed to restart Vite server:', err);
+                });
               }, 120);
             } catch {
               res.statusCode = 400;

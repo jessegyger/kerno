@@ -124,10 +124,26 @@ describe('viteNetworkPlugin', () => {
           .on('error', reject);
       });
       expect(httpsBody).toBe('vite-app');
-    } finally {
-      await new Promise<void>((resolve) => {
-        viteHttp.close(() => resolve());
+      const closeEvents: number[] = [];
+      viteHttp.once('close', () => closeEvents.push(1));
+
+      const closeErr = await new Promise<Error | undefined>((resolve) => {
+        viteHttp.close((err) => resolve(err));
       });
+      // Must NOT fail with ERR_SERVER_NOT_RUNNING from inner tlsServer/plainServer/viteServer,
+      // otherwise Vite's server.restart() aborts after closing and leaves the server dead.
+      expect(closeErr).toBeUndefined();
+      expect(closeEvents).toEqual([1]);
+      restore();
+
+      // Verify the port is immediately released and can be rebound (as Vite does on restart).
+      const rebound = http.createServer();
+      await new Promise<void>((resolve, reject) => {
+        rebound.listen(port, '127.0.0.1', () => resolve());
+        rebound.once('error', reject);
+      });
+      await new Promise<void>((resolve) => rebound.close(() => resolve()));
+    } finally {
       restore();
     }
   });

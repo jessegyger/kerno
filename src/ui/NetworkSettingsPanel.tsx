@@ -112,26 +112,51 @@ export function NetworkSettingsPanel() {
 
       const targetPort = parsedPort;
       const targetProtocol = httpsEnabled ? 'https:' : 'http:';
-      const host = window.location.hostname || 'localhost';
+      const currentHost = window.location.hostname || 'localhost';
+      const isLoopback =
+        currentHost === 'localhost' || currentHost === '127.0.0.1' || currentHost === '::1' || currentHost === '[::1]';
+
+      // If LAN sharing was just turned off while viewing on a LAN IP, the server will only
+      // listen on 127.0.0.1 now — redirect loopback URLs or inform remote clients cleanly.
+      if (!lanEnabled && !isLoopback) {
+        const localTarget = `${targetProtocol}//localhost:${targetPort}`;
+        setSaving(false);
+        setMessage(
+          `LAN sharing turned off. On the host computer, open ${localTarget}. Remote devices can no longer reach ${currentHost}.`,
+        );
+        return;
+      }
+
+      const host = currentHost;
       const currentPort = Number(window.location.port || (window.location.protocol === 'https:' ? '443' : '80'));
       const sameProtocol = window.location.protocol === targetProtocol;
       const sameOrigin = sameProtocol && currentPort === targetPort;
       const targetOrigin = `${targetProtocol}//${host}:${targetPort}`;
       const targetUrl = `${targetOrigin}${window.location.pathname}${window.location.search}${window.location.hash}`;
 
-      // When switching HTTP <-> HTTPS, navigate directly after Vite restarts so the browser
+      // When switching HTTP -> HTTPS, navigate directly after Vite restarts so the browser
       // can prompt for the local self-signed certificate (fetch() would fail before approval).
-      if (!sameProtocol) {
+      // When switching HTTPS -> HTTP on localhost, poll until the new HTTP server is up so we
+      // never race a slow restart and hit a blank connection-refused page.
+      if (!sameProtocol && httpsEnabled) {
         setMessage(`Switching to ${targetOrigin}…`);
         window.setTimeout(() => {
           window.location.href = targetUrl;
-        }, 1200);
+        }, 1800);
         return;
+      }
+
+      if (!sameProtocol) {
+        setMessage(`Switching to ${targetOrigin}…`);
       }
 
       const startedAt = Date.now();
       const poll = async () => {
         if (Date.now() - startedAt > 12_000) {
+          if (!sameProtocol) {
+            window.location.href = targetUrl;
+            return;
+          }
           setSaving(false);
           setMessage(
             sameOrigin
@@ -161,7 +186,7 @@ export function NetworkSettingsPanel() {
       };
       window.setTimeout(() => {
         void poll();
-      }, 500);
+      }, 600);
     } catch {
       setSaving(false);
       setMessage(null);
