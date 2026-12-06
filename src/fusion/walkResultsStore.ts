@@ -18,6 +18,40 @@ export interface LibraryWalkRecord {
 }
 
 const STORAGE_KEY = 'kerno:fusion-walk-results';
+const SHARED_RESULTS_URL = '/__kerno_fusion_lib/walk-results';
+
+function writeLocalWalkResults(next: Record<string, LibraryWalkRecord>): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore quota errors.
+  }
+}
+
+function notifyWalkResultsUpdated(detail?: { key?: string; record?: LibraryWalkRecord }): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent('kerno:walk-result-updated', { detail: detail ?? {} }));
+  } catch {
+    // Ignore non-DOM environments.
+  }
+}
+
+function mergeWalkMaps(
+  a: Record<string, LibraryWalkRecord>,
+  b: Record<string, LibraryWalkRecord>,
+): Record<string, LibraryWalkRecord> {
+  const out: Record<string, LibraryWalkRecord> = { ...a };
+  for (const [k, rec] of Object.entries(b)) {
+    if (!rec || typeof rec !== 'object') continue;
+    const prev = out[k];
+    if (!prev || !prev.walkedAt || (rec.walkedAt && rec.walkedAt >= prev.walkedAt)) {
+      out[k] = rec;
+    }
+  }
+  return out;
+}
 
 export function loadWalkResults(): Record<string, LibraryWalkRecord> {
   if (typeof window === 'undefined' || !window.localStorage) return {};
@@ -32,22 +66,55 @@ export function loadWalkResults(): Record<string, LibraryWalkRecord> {
   }
 }
 
+/**
+ * Sync walk results with the shared library server (`<libraryDir>/walk-results.json`)
+ * so every device connected to the library sees the same test results.
+ */
+export async function syncWalkResultsFromLibrary(): Promise<Record<string, LibraryWalkRecord>> {
+  const local = loadWalkResults();
+  if (typeof fetch !== 'function') return local;
+  try {
+    const resp = await fetch(SHARED_RESULTS_URL, { cache: 'no-store' });
+    if (!resp.ok) return local;
+    const data = (await resp.json()) as { ok?: boolean; results?: Record<string, LibraryWalkRecord> };
+    const remote =
+      data && data.results && typeof data.results === 'object' && !Array.isArray(data.results)
+        ? data.results
+        : {};
+    const merged = mergeWalkMaps(local, remote);
+    // Push any local-only or newer local records up to the shared file once.
+    const needsPush = Object.entries(local).some(([k, rec]) => {
+      const r = remote[k];
+      return !r || (rec.walkedAt && (!r.walkedAt || rec.walkedAt > r.walkedAt));
+    });
+    if (needsPush) {
+      void fetch(SHARED_RESULTS_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ results: merged }),
+      }).catch(() => {});
+    }
+    writeLocalWalkResults(merged);
+    notifyWalkResultsUpdated();
+    return merged;
+  } catch {
+    return local;
+  }
+}
+
 export function saveWalkResult(
   key: string,
   record: LibraryWalkRecord,
 ): Record<string, LibraryWalkRecord> {
   const next = { ...loadWalkResults(), [key]: record };
-  if (typeof window !== 'undefined' && window.localStorage) {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore quota errors.
-    }
-    try {
-      window.dispatchEvent(new CustomEvent('kerno:walk-result-updated', { detail: { key, record } }));
-    } catch {
-      // Ignore non-DOM environments.
-    }
+  writeLocalWalkResults(next);
+  notifyWalkResultsUpdated({ key, record });
+  if (typeof fetch === 'function') {
+    void fetch(SHARED_RESULTS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key, record }),
+    }).catch(() => {});
   }
   return next;
 }

@@ -331,7 +331,7 @@ export function documentLoops(doc: DocumentModel, includeHidden = false): Sketch
     for (const arc of group.arcs) {
       emitSplitArcSegments(arc, group.endpoints, group.segs);
     }
-    loops.push(...closedLoopsFromGroup(group.plane, group.segs, group.circles, group.placement, group.endpoints, straightSegs));
+    loops.push(...closedLoopsFromGroup(group.plane, group.segs, group.circles, group.placement, group.endpoints, straightSegs, group.arcs));
   }
   for (let i = 0; i < limit; i++) {
     const feature = doc.features[i];
@@ -421,6 +421,7 @@ function closedLoopsFromGroup(
   placement: SketchPlacement | null,
   endpoints: readonly [number, number][] = [],
   straightSegs: readonly Seg[] = segs,
+  arcs: readonly DeferredArc[] = [],
 ): SketchLoop[] {
   if (circles.length === 0) {
     return closedLoops(plane, segs, placement);
@@ -506,7 +507,7 @@ function closedLoopsFromGroup(
   for (let i = 0; i < n; i++) {
     const c = circles[i];
     if (!disjoint[i]) {
-      emitSplitCircleSegments(c, endpoints, straightSegs, combinedSegs);
+      emitSplitCircleSegments(c, endpoints, straightSegs, combinedSegs, arcs);
     } else {
       let key = `${c.sketchId}|${c.lineId}`;
       if (usedKeys.has(key)) {
@@ -547,8 +548,33 @@ function emitSplitCircleSegments(
   endpoints: readonly [number, number][],
   straightSegs: readonly Seg[],
   outSegs: Seg[],
+  arcs: readonly DeferredArc[] = [],
 ): void {
   const twoPi = Math.PI * 2;
+  // Precompute co-circular arcs that already cover part of this circle so we never emit
+  // duplicate chords with a different tessellation density on the exact same arc span.
+  const overlappingArcs: Array<{ startAng: number; sweep: number }> = [];
+  for (const arc of arcs) {
+    const fitted = fitArc(arc.start, arc.end, arc.mid);
+    if (!fitted) continue;
+    if (
+      Math.hypot(fitted.center[0] - circle.center[0], fitted.center[1] - circle.center[1]) <= 0.01 &&
+      Math.abs(fitted.radius - circle.radius) <= 0.01
+    ) {
+      const lo = Math.min(fitted.startAng, fitted.endAng);
+      const sweep = Math.abs(fitted.endAng - fitted.startAng);
+      const ccwStart = ((lo % twoPi) + twoPi) % twoPi;
+      overlappingArcs.push({ startAng: ccwStart, sweep });
+    }
+  }
+  const coveredByArc = (ang: number): boolean => {
+    const a = ((ang % twoPi) + twoPi) % twoPi;
+    for (const oa of overlappingArcs) {
+      const rel = ((a - oa.startAng) % twoPi + twoPi) % twoPi;
+      if (rel > 1e-3 && rel < oa.sweep - 1e-3) return true;
+    }
+    return false;
+  };
   const rawSplits: { ang: number; pt: [number, number] }[] = [];
   const addSplit = (pt: [number, number]) => {
     const ang = ((Math.atan2(pt[1] - circle.center[1], pt[0] - circle.center[0]) % twoPi) + twoPi) % twoPi;
@@ -622,6 +648,7 @@ function emitSplitCircleSegments(
     const next = splits[(k + 1) % splits.length];
     const dAng = splits.length === 1 ? twoPi : (next.ang - cur.ang + twoPi) % twoPi;
     if (dAng <= 1e-4) continue;
+    if (coveredByArc(cur.ang + dAng * 0.5)) continue;
     const steps = Math.max(4, Math.ceil((dAng / twoPi) * 64));
     let prev = cur.pt;
     for (let j = 1; j <= steps; j += 1) {

@@ -1167,7 +1167,7 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
         new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name, 'oldest'))),
       );
       body = resolved[0];
-      if (effectiveOperation === 'cut' && resolved.length > 1) {
+      if ((effectiveOperation === 'cut' || effectiveOperation === 'join') && resolved.length > 1) {
         bodies = resolved;
       }
     } catch (err) {
@@ -1244,6 +1244,123 @@ function nearestEdge(solids: TessellatedSolid[], target: [number, number, number
 /** Two millimetres. A Fusion edge and the gcad edge it became sit on the same geometry. */
 const EDGE_MATCH_MM = 2;
 
+/** Fit a 3D circle through three non-collinear points; returns null if degenerate. */
+function fitCircle3D(
+  a: [number, number, number],
+  b: [number, number, number],
+  c: [number, number, number],
+): { center: [number, number, number]; normal: [number, number, number]; radius: number } | null {
+  const ab: [number, number, number] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+  const ac: [number, number, number] = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+  const nx = ab[1] * ac[2] - ab[2] * ac[1];
+  const ny = ab[2] * ac[0] - ab[0] * ac[2];
+  const nz = ab[0] * ac[1] - ab[1] * ac[0];
+  const nLenSq = nx * nx + ny * ny + nz * nz;
+  if (nLenSq < 1e-10) return null;
+  const abLenSq = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+  const acLenSq = ac[0] * ac[0] + ac[1] * ac[1] + ac[2] * ac[2];
+  // center = a + ((|ab|^2 * (ac x n) + |ac|^2 * (n x ab)) / (2 * |n|^2))
+  const acCrossN: [number, number, number] = [
+    ac[1] * nz - ac[2] * ny,
+    ac[2] * nx - ac[0] * nz,
+    ac[0] * ny - ac[1] * nx,
+  ];
+  const nCrossAb: [number, number, number] = [
+    ny * ab[2] - nz * ab[1],
+    nz * ab[0] - nx * ab[2],
+    nx * ab[1] - ny * ab[0],
+  ];
+  const inv = 1 / (2 * nLenSq);
+  const cx = a[0] + (abLenSq * acCrossN[0] + acLenSq * nCrossAb[0]) * inv;
+  const cy = a[1] + (abLenSq * acCrossN[1] + acLenSq * nCrossAb[1]) * inv;
+  const cz = a[2] + (abLenSq * acCrossN[2] + acLenSq * nCrossAb[2]) * inv;
+  const radius = Math.hypot(a[0] - cx, a[1] - cy, a[2] - cz);
+  const nLen = Math.sqrt(nLenSq);
+  if (!(radius > 1e-4)) return null;
+  return { center: [cx, cy, cz], normal: [nx / nLen, ny / nLen, nz / nLen], radius };
+}
+
+/**
+ * When a single Fusion circular edge is split into multiple co-circular B-rep arcs in Kerno
+ * (e.g. a cylindrical boss fused onto a slotted half-cylinder), return all connected arcs on
+ * that exact same 3D circle so fillets/chamfers run all the way around the circle.
+ */
+function coCircularSplitSiblings(
+  solid: TessellatedSolid,
+  seedName: string,
+): { name: string; signature: GeomSignature }[] {
+  const seedSig = solid.nameTable.edges.get(seedName)?.signature ?? null;
+  if (!seedSig || seedSig.geomType !== 'circle') return [];
+  const seedWire = solid.edges.find((e) => e.edgeName === seedName);
+  if (!seedWire || seedWire.points.length < 9) return [];
+  const ptAt = (pts: ArrayLike<number>, i: number): [number, number, number] => [
+    pts[i * 3],
+    pts[i * 3 + 1],
+    pts[i * 3 + 2],
+  ];
+  const dist = (u: [number, number, number], v: [number, number, number]) =>
+    Math.hypot(u[0] - v[0], u[1] - v[1], u[2] - v[2]);
+  const nSeed = Math.floor(seedWire.points.length / 3);
+  const s0 = ptAt(seedWire.points, 0);
+  const sm = ptAt(seedWire.points, Math.floor(nSeed / 2));
+  const s1 = ptAt(seedWire.points, nSeed - 1);
+  // Already a closed 360° circle.
+  if (dist(s0, s1) < 1e-2) return [];
+  const circle = fitCircle3D(s0, sm, s1);
+  if (!circle) return [];
+
+  const onCircle = (p: [number, number, number]): boolean => {
+    const dx = p[0] - circle.center[0];
+    const dy = p[1] - circle.center[1];
+    const dz = p[2] - circle.center[2];
+    const planeDist = Math.abs(dx * circle.normal[0] + dy * circle.normal[1] + dz * circle.normal[2]);
+    if (planeDist > 0.02) return false;
+    const r = Math.hypot(dx, dy, dz);
+    return Math.abs(r - circle.radius) <= 0.02;
+  };
+
+  interface Cand {
+    name: string;
+    signature: GeomSignature;
+    p0: [number, number, number];
+    p1: [number, number, number];
+  }
+  const cands: Cand[] = [];
+  for (const w of solid.edges) {
+    if (w.edgeName === seedName || w.points.length < 9) continue;
+    const sig = solid.nameTable.edges.get(w.edgeName)?.signature ?? null;
+    if (!sig || sig.geomType !== 'circle') continue;
+    const n = Math.floor(w.points.length / 3);
+    const p0 = ptAt(w.points, 0);
+    const pm = ptAt(w.points, Math.floor(n / 2));
+    const p1 = ptAt(w.points, n - 1);
+    if (dist(p0, p1) < 1e-2) continue;
+    if (onCircle(p0) && onCircle(pm) && onCircle(p1)) {
+      cands.push({ name: w.edgeName, signature: sig, p0, p1 });
+    }
+  }
+  if (cands.length === 0) return [];
+
+  // BFS from seed endpoints across co-circular candidates.
+  const endpoints: [number, number, number][] = [s0, s1];
+  const visited = new Set<string>();
+  const out: { name: string; signature: GeomSignature }[] = [];
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const c of cands) {
+      if (visited.has(c.name)) continue;
+      if (endpoints.some((ep) => dist(ep, c.p0) < 0.02 || dist(ep, c.p1) < 0.02)) {
+        visited.add(c.name);
+        endpoints.push(c.p0, c.p1);
+        out.push({ name: c.name, signature: c.signature });
+        changed = true;
+      }
+    }
+  }
+  return out;
+}
+
 function edgeRefs(
   targets: FusionEdgeTarget[],
   solids: TessellatedSolid[],
@@ -1254,6 +1371,22 @@ function edgeRefs(
   }
   const refs: Extract<Ref, { kind: 'topo' }>[] = [];
   const seen = new Set<string>();
+  const addWithCoCircularSiblings = (body: string, name: string, signature: GeomSignature) => {
+    const key = `${body}|${name}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      refs.push({ kind: 'topo', body, name, signature, policy: 'all' });
+    }
+    const solid = solids.find((s) => s.bodyId === body);
+    if (!solid) return;
+    for (const sib of coCircularSplitSiblings(solid, name)) {
+      const sibKey = `${body}|${sib.name}`;
+      if (!seen.has(sibKey)) {
+        seen.add(sibKey);
+        refs.push({ kind: 'topo', body, name: sib.name, signature: sib.signature, policy: 'all' });
+      }
+    }
+  };
   const missed: { target: FusionEdgeTarget; hit: ReturnType<typeof nearestEdge> }[] = [];
   const matchedBodies = new Set<string>();
   for (const target of targets) {
@@ -1262,22 +1395,15 @@ function edgeRefs(
       missed.push({ target, hit });
       continue;
     }
-    const key = `${hit.body}|${hit.name}`;
     matchedBodies.add(hit.body);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    refs.push({ kind: 'topo', body: hit.body, name: hit.name, signature: hit.signature, policy: 'all' });
+    addWithCoCircularSiblings(hit.body, hit.name, hit.signature);
   }
   // If some edges matched strictly on a body, allow remaining edges on that same body
   // within a wider tolerance (covers slight edge shifts from upstream asymmetric fillets).
   const stillMissed: string[] = [];
   for (const { target, hit } of missed) {
     if (hit && hit.signature && matchedBodies.has(hit.body) && hit.distance <= Math.max(EDGE_MATCH_MM * 2, 3.0)) {
-      const key = `${hit.body}|${hit.name}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        refs.push({ kind: 'topo', body: hit.body, name: hit.name, signature: hit.signature, policy: 'all' });
-      }
+      addWithCoCircularSiblings(hit.body, hit.name, hit.signature);
       continue;
     }
     const near = hit ? `${hit.distance.toFixed(2)} mm from the nearest Kerno edge` : 'no edge nearby';
@@ -1556,11 +1682,23 @@ function copyBodyCommand(step: FusionBodiesStep, plan: PlannedStep, ctx: ApplyCo
 }
 
 /** Remove bodies, one command each; the whole step is still one transaction. */
+function isDegenerateBodyTarget(target: FusionMoveTarget): boolean {
+  const b = target.bbox;
+  if (!b) return false;
+  return (
+    Math.abs(b[3] - b[0]) < 1e-5 &&
+    Math.abs(b[4] - b[1]) < 1e-5 &&
+    Math.abs(b[5] - b[2]) < 1e-5
+  );
+}
+
 function removeBodyCommands(step: FusionBodiesStep, plan: PlannedStep, ctx: ApplyContext): Command[] {
+  const liveTargets = step.targets.filter((target) => !isDegenerateBodyTarget(target));
+  if (liveTargets.length === 0) return [];
   if (ctx.solids.length === 0) {
     throw new Error(`${step.name}: there is no body to remove yet. Run the steps before it first.`);
   }
-  const bodies = [...new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name)))];
+  const bodies = [...new Set(liveTargets.map((target) => bodyForTarget(ctx.solids, target, step.name)))];
   return bodies.map((body, at) => ({
     type: 'body.delete',
     version: 1,
@@ -1706,7 +1844,7 @@ function mirrorCommand(step: FusionMirrorStep, plan: PlannedStep, ctx: ApplyCont
       type: 'bodies',
       bodies,
       plane,
-      operation: 'join',
+      operation: step.operation ?? 'join',
       id: featureGcadId(plan.index),
       name: step.name,
     },
@@ -1734,10 +1872,14 @@ function faceForTarget(
       centroid[2] - target.at[2],
     );
     // A point on a body usually sits on a face whose centre is far away (a big wall), so
-    // the face's own plane and normal decide, not how near its centroid is.
+    // for planar faces the face's own plane and normal decide, not how near its centroid is.
+    // On curved faces (cylinders, fillets, cones, spheres), the normal varies across the face,
+    // so checking the first triangle's normal against `target.normal` would falsely reject
+    // quarter-cylinder fillets (up to 45° off at the endpoints).
     let score = distance;
     let flat = Number.POSITIVE_INFINITY;
-    const normal = faceNormal(face.positions);
+    const isPlanar = face.signature?.geomType === 'plane' || (!face.signature?.geomType && face.geomType === 'plane');
+    const normal = isPlanar ? faceNormal(face.positions) : null;
     if (normal && target.normal) {
       const agrees = normal[0] * target.normal[0] + normal[1] * target.normal[1] + normal[2] * target.normal[2];
       if (Math.abs(agrees) < 0.9) continue;
@@ -1754,8 +1896,28 @@ function faceForTarget(
       );
       score = planeDistance * 100 + inPlane;
       flat = planeDistance;
+    } else if (normal && !target.normal) {
+      // Even without an explicit target normal, a point that sits off a plane cannot belong
+      // to that planar face (e.g. a cylinder/cone axis point near a flange plane).
+      const off = [
+        target.at[0] - centroid[0],
+        target.at[1] - centroid[1],
+        target.at[2] - centroid[2],
+      ];
+      const planeDistance = Math.abs(off[0] * normal[0] + off[1] * normal[1] + off[2] * normal[2]);
+      if (planeDistance > 0.1) {
+        score = planeDistance * 100 + distance;
+      }
+    } else if (!isPlanar && distance < 0.5) {
+      flat = distance;
     }
-    if (!best || score < best.score || (flat < 0.5 && !(best.flat < 0.5))) {
+    const isFlat = flat < 0.5;
+    const bestIsFlat = Boolean(best && best.flat < 0.5);
+    const better =
+      !best ||
+      (isFlat && !bestIsFlat) ||
+      (isFlat === bestIsFlat && score < best.score);
+    if (better) {
       best = { name: face.faceName, distance, score, centroid, flat };
     }
   }

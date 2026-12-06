@@ -250,7 +250,12 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
   const touched: string[] = [];
   let hostHandled = false;
   let hostCut = false;
-  if (!hasTaper && (operation === 'join' || operation === 'cut') && hostIndex >= 0 && span === 'one' && byPlane.size === 1) {
+  const explicitBodies =
+    Array.isArray(feature.params.bodies) && feature.params.bodies.length > 0
+      ? new Set(feature.params.bodies.filter((id): id is string => typeof id === 'string' && id.length > 0))
+      : null;
+  const multiBodyJoin = operation === 'join' && Boolean(explicitBodies && explicitBodies.size > 1);
+  if (!hasTaper && !multiBodyJoin && (operation === 'join' || operation === 'cut') && hostIndex >= 0 && span === 'one' && byPlane.size === 1) {
     const group = [...byPlane.values()][0];
     const frame = profileFrame(group.plane, group.placement);
     const depth =
@@ -279,10 +284,6 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
     }
   }
 
-  const explicitBodies =
-    Array.isArray(feature.params.bodies) && feature.params.bodies.length > 0
-      ? new Set(feature.params.bodies.filter((id): id is string => typeof id === 'string' && id.length > 0))
-      : null;
   const targeted =
     operation === 'cut' &&
     (Boolean(explicitBodies) || (hostIndex >= 0 && feature.params.onlyBody === true));
@@ -383,19 +384,30 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
 
   const prism = buildTool(distance, true);
   if (operation === 'join' && hostIndex >= 0) {
-    const fused = adapter.fuseFlush(next[hostIndex].shape, prism, true);
-    next[hostIndex] = { bodyId: next[hostIndex].bodyId, shape: fused, nameTable: adapter.index(fused) };
-    touched.push(next[hostIndex].bodyId);
-    if (distance < 0 && feature.params.onlyBody !== true) {
+    let fused = adapter.fuseFlush(next[hostIndex].shape, prism, true);
+    const mergedIds = new Set<string>();
+    if (explicitBodies && explicitBodies.size > 1) {
       for (let i = 0; i < next.length; i += 1) {
-        if (next[i].bodyId === next[hostIndex].bodyId) continue;
-        if (!adapter.overlaps(next[i].shape, prism)) continue;
-        const cut = adapter.cutFlush(next[i].shape, prism);
-        next[i] = { bodyId: next[i].bodyId, shape: cut, nameTable: adapter.index(cut) };
-        touched.push(next[i].bodyId);
+        if (i === hostIndex) continue;
+        if (!explicitBodies.has(next[i].bodyId)) continue;
+        fused = adapter.fuseFlush(fused, next[i].shape, true);
+        mergedIds.add(next[i].bodyId);
       }
     }
-    return { kind: 'solid', bodies: next, touched };
+    const hostId = next[hostIndex].bodyId;
+    next[hostIndex] = { bodyId: hostId, shape: fused, nameTable: adapter.index(fused) };
+    const surviving = mergedIds.size > 0 ? next.filter((b) => !mergedIds.has(b.bodyId)) : next;
+    touched.push(hostId);
+    if (distance < 0 && feature.params.onlyBody !== true) {
+      for (let i = 0; i < surviving.length; i += 1) {
+        if (surviving[i].bodyId === hostId) continue;
+        if (!adapter.overlaps(surviving[i].shape, prism)) continue;
+        const cut = adapter.cutFlush(surviving[i].shape, prism);
+        surviving[i] = { bodyId: surviving[i].bodyId, shape: cut, nameTable: adapter.index(cut) };
+        touched.push(surviving[i].bodyId);
+      }
+    }
+    return { kind: 'solid', bodies: surviving, touched };
   }
   const bodyId = requested || `body_${feature.id}`;
   const added = next.filter((body) => body.bodyId !== bodyId);

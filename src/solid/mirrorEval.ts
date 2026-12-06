@@ -121,28 +121,54 @@ function resolveFaceGroups(
   };
 
   let warning: string | undefined;
+  const rawFaces = Array.isArray(feature.params.faces)
+    ? (feature.params.faces as MirrorFaceTarget[])
+    : [];
   const storedRefs = feature.refs.faces;
-  if (Array.isArray(storedRefs) && storedRefs.length > 0 && storedRefs.every((r) => r.kind === 'topo')) {
-    for (const item of storedRefs as TopoRef[]) {
+  if (
+    Array.isArray(storedRefs) &&
+    storedRefs.length > 0 &&
+    storedRefs.every((r) => r.kind === 'topo')
+  ) {
+    for (let idx = 0; idx < storedRefs.length; idx += 1) {
+      const item = storedRefs[idx] as TopoRef;
+      const fallbackRaw = rawFaces[idx];
+      if (!item.name) {
+        const at =
+          fallbackRaw && Array.isArray(fallbackRaw.at) && fallbackRaw.at.length === 3
+            ? fallbackRaw.at
+            : item.signature?.centroid;
+        addEntry(item.body, { faceName: '', at });
+        continue;
+      }
       const host = bodies.find((b) => b.bodyId === item.body);
       if (!host) throw new Error(`Target body '${item.body}' was not found.`);
       const res = resolveTopoRef(item.name, item.signature, item.policy, host.nameTable);
       if (res.status === 'error' || res.entities.length === 0) {
+        if (fallbackRaw && Array.isArray(fallbackRaw.at) && fallbackRaw.at.length === 3) {
+          addEntry(item.body, { faceName: '', at: fallbackRaw.at });
+          continue;
+        }
         throw new Error(
           res.message ||
             `Reference lost: face '${item.name}' could not be resolved after regeneration. Pick again.`,
         );
       }
-      if (res.status === 'warning' && !warning) {
+      const entity = res.entities[0];
+      const exactCentroidMatch =
+        item.signature?.centroid &&
+        entity.signature?.centroid &&
+        Math.hypot(
+          entity.signature.centroid[0] - item.signature.centroid[0],
+          entity.signature.centroid[1] - item.signature.centroid[1],
+          entity.signature.centroid[2] - item.signature.centroid[2],
+        ) < 0.1;
+      if (res.status === 'warning' && !exactCentroidMatch && !warning) {
         warning = res.message || 'Face was split. Best matching piece selected.';
       }
-      const entity = res.entities[0];
       addEntry(item.body, { faceName: entity.name, at: entity.signature.centroid });
     }
   } else {
-    const rawFaces = Array.isArray(feature.params.faces)
-      ? (feature.params.faces as MirrorFaceTarget[])
-      : [];
     for (const f of rawFaces) {
       if (!f || typeof f !== 'object' || typeof f.body !== 'string' || !f.body) continue;
       addEntry(f.body, {

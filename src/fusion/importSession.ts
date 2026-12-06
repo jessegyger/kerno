@@ -228,12 +228,15 @@ function persistStepNotes(steps: ImportStep[]): void {
         s.status === 'warning' ||
         s.status === 'unsupported' ||
         s.status === 'skipped' ||
-        s.status === 'error',
+        s.status === 'error' ||
+        (s.status === 'applied' && (typeof s.matchPct === 'number' || Boolean(s.matchDetail))),
     )
     .map((s) => ({
       index: s.index,
       status: s.status,
       ...(s.message ? { message: s.message } : {}),
+      ...(typeof s.matchPct === 'number' ? { matchPct: s.matchPct } : {}),
+      ...(s.matchDetail ? { matchDetail: s.matchDetail } : {}),
     }));
   rememberSkips(useDesignStore.getState().activeId, skips, notes);
 }
@@ -375,14 +378,20 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
       const steps: ImportStep[] = planned.map((step) => {
         const id = step.type === 'sketch' ? sketchGcadId(step.index) : featureGcadId(step.index);
         const savedNote = notesByIndex.get(step.index);
+        const fidelityPatch = savedNote
+          ? {
+              ...(typeof savedNote.matchPct === 'number' ? { matchPct: savedNote.matchPct } : {}),
+              ...(savedNote.matchDetail ? { matchDetail: savedNote.matchDetail } : {}),
+            }
+          : {};
         if (present.has(id)) {
           if (savedNote?.status === 'warning') {
-            return { ...step, status: 'warning', message: savedNote.message, written: true };
+            return { ...step, status: 'warning', message: savedNote.message, written: true, ...fidelityPatch };
           }
-          return { ...step, status: 'applied', written: true };
+          return { ...step, status: 'applied', written: true, ...fidelityPatch };
         }
         if (savedNote && (savedNote.status === 'unsupported' || savedNote.status === 'skipped')) {
-          return { ...step, status: savedNote.status, message: savedNote.message };
+          return { ...step, status: savedNote.status, message: savedNote.message, ...fidelityPatch };
         }
         if (skips.has(step.index)) {
           if (step.build.kind === 'unsupported') {
@@ -397,6 +406,7 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
       set({
         manifest,
         boundDesignId: designId,
+        sourceLibraryKey: saved.sourceLibraryKey ?? get().sourceLibraryKey,
         steps,
         cursor,
         started: true,
@@ -632,6 +642,7 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
           gcadDesignId: designId,
           fusionDesignId: manifest.source.designId,
           designName: manifest.source.designName,
+          sourceLibraryKey: get().sourceLibraryKey,
           skips: [],
           manifest,
         });
@@ -882,7 +893,9 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
         get().addLog('warn', `${step.label} came across with a gap`, step.note);
       } else {
         applyFusionBodyNames(step, manifest);
-        set({ steps: withStep(get().steps, cursor, { status: 'applied', message: undefined, ...fidelityPatch }) });
+        const nextSteps = withStep(get().steps, cursor, { status: 'applied', message: undefined, ...fidelityPatch });
+        set({ steps: nextSteps });
+        persistStepNotes(nextSteps);
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

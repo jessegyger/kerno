@@ -30,8 +30,12 @@ import {
   type LibraryIndex,
   type LibraryJob,
 } from './bridge';
-import { allowLocalBridgeAccess, isLocalBridgeAccessAllowed } from './localBridgeAccess';
-import { loadWalkResults, type LibraryWalkRecord } from './walkResultsStore';
+import {
+  allowLocalBridgeAccess,
+  isLocalBridgeAccessAllowed,
+  isPrivateNetworkBridgeUrl,
+} from './localBridgeAccess';
+import { loadWalkResults, syncWalkResultsFromLibrary, type LibraryWalkRecord } from './walkResultsStore';
 import {
   clearOpfsLibraryCache,
   deleteOpfsLibraryDesign,
@@ -1156,11 +1160,13 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
       const cloudPromise = useCloudStore.getState().allowance.fusionLibraryEnabled
         ? get().refreshCloudLibrary({ silent: true })
         : Promise.resolve();
-      // Silent reconnect only after an explicit Connect this session — probing 127.0.0.1
-      // from mycad.space on every library open would re-prompt for Local Network access.
-      const connectPromise = isLocalBridgeAccessAllowed()
-        ? get().connect({ silent: true })
-        : Promise.resolve(false);
+      // Silent reconnect when local bridge access is allowed OR when the configured bridgeUrl
+      // is a same-origin proxy (`/__kerno_fusion_bridge`, which never triggers browser Local
+      // Network prompts). Probing 127.0.0.1 from public mycad.space still waits for Connect.
+      const connectPromise =
+        isLocalBridgeAccessAllowed() || !isPrivateNetworkBridgeUrl(get().bridgeUrl)
+          ? get().connect({ silent: true })
+          : Promise.resolve(false);
       await Promise.allSettled([connectPromise, cloudPromise]);
       const activeKey = get().activeKey;
       if (!activeKey) {
@@ -3891,4 +3897,11 @@ if (typeof window !== 'undefined') {
   window.addEventListener('kerno:walk-result-updated', () => {
     useFusionLibraryStore.setState({ walkResults: loadWalkResults() });
   });
+  void syncWalkResultsFromLibrary();
+  // Auto-connect same-origin LAN bridge proxy (`/__kerno_fusion_bridge`) on page load so
+  // remote devices stay connected across refreshes without triggering Local Network prompts.
+  const initialBridgeUrl = useFusionLibraryStore.getState().bridgeUrl;
+  if (initialBridgeUrl && !isPrivateNetworkBridgeUrl(initialBridgeUrl)) {
+    void useFusionLibraryStore.getState().connect({ silent: true });
+  }
 }

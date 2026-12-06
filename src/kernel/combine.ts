@@ -183,9 +183,98 @@ export function joinPartsGroup(
   };
 }
 
+/**
+ * When `current.cut(tool)` fails due to coplanar/tangent faces on a portion of `tool`
+ * that extends outside `current`'s bounding box (e.g., a mating enclosure half with
+ * alignment pins protruding across a shared parting plane), clip `tool` to a box that
+ * tightly encloses `current` on those extended axes (`A \ B === A \ (B ∩ clipBox)`
+ * whenever `A ⊆ clipBox`) and cut each resulting piece sequentially.
+ */
+function cutWithClippedTool(
+  smlib: typeof import('@classcad/smlibwasm'),
+  current: Part,
+  tool: Part,
+): Part | null {
+  const pbb = current.bbox();
+  const tbb = tool.bbox();
+  const extMinX = tbb.min.x < pbb.min.x - 1e-3;
+  const extMaxX = tbb.max.x > pbb.max.x + 1e-3;
+  const extMinY = tbb.min.y < pbb.min.y - 1e-3;
+  const extMaxY = tbb.max.y > pbb.max.y + 1e-3;
+  const extMinZ = tbb.min.z < pbb.min.z - 1e-3;
+  const extMaxZ = tbb.max.z > pbb.max.z + 1e-3;
+  if (!extMinX && !extMaxX && !extMinY && !extMaxY && !extMinZ && !extMaxZ) return null;
+
+  const tryClip = (inset: number): Part | null => {
+    const pad = 1.0;
+    const minX = extMinX ? pbb.min.x + inset : tbb.min.x - pad;
+    const maxX = extMaxX ? pbb.max.x - inset : tbb.max.x + pad;
+    const minY = extMinY ? pbb.min.y + inset : tbb.min.y - pad;
+    const maxY = extMaxY ? pbb.max.y - inset : tbb.max.y + pad;
+    const minZ = extMinZ ? pbb.min.z + inset : tbb.min.z - pad;
+    const maxZ = extMaxZ ? pbb.max.z - inset : tbb.max.z + pad;
+    if (!(maxX > minX + 1e-5 && maxY > minY + 1e-5 && maxZ > minZ + 1e-5)) return null;
+    const clipBox = smlib
+      .Box(maxX - minX, maxY - minY, maxZ - minZ)
+      .translate((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2);
+    const clipped = tool.intersect(clipBox);
+    const pieces = [...clipped.solids()];
+    if (pieces.length === 0) return current;
+    let result = current;
+    for (let piece of pieces) {
+      if (!boxesNear(result.bbox(), piece.bbox(), 1e-4)) continue;
+      if (inset > 0) {
+        // Extend any planar cap created at an inset clip plane past the target bbox so no thin skin remains.
+        const extend = inset + 0.05;
+        const planes: { active: boolean; axis: 'x' | 'y' | 'z'; sign: 1 | -1; val: number }[] = [
+          { active: extMinX, axis: 'x', sign: -1, val: minX },
+          { active: extMaxX, axis: 'x', sign: 1, val: maxX },
+          { active: extMinY, axis: 'y', sign: -1, val: minY },
+          { active: extMaxY, axis: 'y', sign: 1, val: maxY },
+          { active: extMinZ, axis: 'z', sign: -1, val: minZ },
+          { active: extMaxZ, axis: 'z', sign: 1, val: maxZ },
+        ];
+        for (const pl of planes) {
+          if (!pl.active) continue;
+          const cap = [...piece.faces()].find((f) => {
+            if (!f.isPlanar) return false;
+            const n = f.normalAt();
+            const c = f.center();
+            return n[pl.axis] * pl.sign > 0.99 && Math.abs(c[pl.axis] - pl.val) < 0.005;
+          });
+          if (cap) {
+            try {
+              piece = piece.fuse(cap.extrude(extend));
+            } catch {
+              // Keep unextended piece if fuse fails
+            }
+          }
+        }
+      }
+      const next = result.cut(piece);
+      if ([...next.faces()].length === 0 || next.volume < MIN_OVERLAP_VOL) {
+        return next;
+      }
+      result = next;
+    }
+    return result;
+  };
+
+  for (const inset of [0, 0.01]) {
+    try {
+      const candidate = tryClip(inset);
+      if (candidate) return candidate;
+    } catch {
+      // Try next inset
+    }
+  }
+  return null;
+}
+
 export function cutParts(
   targets: { id: string; part: Part }[],
   tools: Part[],
+  smlib?: typeof import('@classcad/smlibwasm'),
 ): { survivingTargets: { id: string; part: Part }[] } {
   const survivingTargets: { id: string; part: Part }[] = [];
   for (const target of targets) {
@@ -193,7 +282,21 @@ export function cutParts(
     let empty = false;
     for (const tool of tools) {
       if (!boxesNear(current.bbox(), tool.bbox(), 1e-4)) continue;
-      const res = current.cut(tool);
+      let res: Part;
+      try {
+        res = current.cut(tool);
+      } catch (err) {
+        let fallback: Part | null = null;
+        if (smlib) {
+          try {
+            fallback = cutWithClippedTool(smlib, current, tool);
+          } catch {
+            fallback = null;
+          }
+        }
+        if (!fallback) throw err;
+        res = fallback;
+      }
       if ([...res.faces()].length === 0 || res.volume < MIN_OVERLAP_VOL) {
         empty = true;
         break;

@@ -35,7 +35,7 @@ except Exception:  # pragma: no cover - Fusion ships a normal CPython
     ThreadingHTTPServer = object
 
 BRIDGE_NAME = 'Kerno Bridge'
-BRIDGE_BUILD = '2026-12-06.02 dump-v3-mirror-faces'
+BRIDGE_BUILD = '2026-12-06.05 dump-v4-moveface-diff'
 PUMP_EVENT = 'KernoBridgePump'
 DEFAULT_PORT = 8765
 # The deployed app. A page from anywhere else needs the token as well.
@@ -2442,6 +2442,8 @@ def build_manifest(document):
             steps.append(serialize_sweep(feature, order, curves_for_sketch))
         elif kind == 'patternRect':
             steps.append(serialize_pattern_rect(feature, order))
+        elif kind == 'feature' and (feature.name or '').lower().startswith('moveface'):
+            steps.append(serialize_moveface_by_diff(design, feature, order))
         else:
             steps.append(unsupported(feature, order))
 
@@ -2494,10 +2496,253 @@ def _roll_to(design, feature):
         pass
 
 
+def _snapshot_solid_faces(design):
+    """Snapshot every solid body and its faces in mm at the current timeline position."""
+    snaps = {}
+    try:
+        comps = [design.rootComponent]
+        try:
+            for c in design.allComponents:
+                if c != design.rootComponent:
+                    comps.append(c)
+        except Exception:
+            pass
+    except Exception:
+        return snaps
+
+    for comp in comps:
+        cname = getattr(comp, 'name', '') or ''
+        try:
+            bodies = list(comp.bRepBodies)
+        except Exception:
+            continue
+        for body in bodies:
+            try:
+                if not getattr(body, 'isSolid', True):
+                    continue
+                bname = getattr(body, 'name', '') or ''
+                desc = _describe_body(body)
+                if not desc:
+                    continue
+                vol = 0.0
+                com = [0.0, 0.0, 0.0]
+                try:
+                    pp = body.physicalProperties
+                    vol = float(pp.volume) * 1000.0
+                    com = point_mm(pp.centerOfMass)
+                except Exception:
+                    pass
+                faces = []
+                for f in body.faces:
+                    try:
+                        at = point_mm(f.centroid)
+                        bb_obj = f.boundingBox
+                        bb = [
+                            mm(bb_obj.minPoint.x),
+                            mm(bb_obj.minPoint.y),
+                            mm(bb_obj.minPoint.z),
+                            mm(bb_obj.maxPoint.x),
+                            mm(bb_obj.maxPoint.y),
+                            mm(bb_obj.maxPoint.z),
+                        ]
+                        area = float(f.area) * 100.0
+                        geom = f.geometry
+                        stype = int(getattr(geom, 'surfaceType', -1))
+                        normal = None
+                        try:
+                            normal = vec_mm(geom.normal, 1.0)
+                        except Exception:
+                            normal = None
+                        faces.append({
+                            'at': at,
+                            'normal': normal,
+                            'stype': stype,
+                            'area': area,
+                            'bb': bb,
+                            'body': desc,
+                        })
+                    except Exception:
+                        continue
+                key = (cname, bname)
+                if key in snaps:
+                    key = (cname, '%s#%d' % (bname, len(snaps)))
+                snaps[key] = {
+                    'body': desc,
+                    'vol': vol,
+                    'com': com,
+                    'faces': faces,
+                }
+            except Exception:
+                continue
+    return snaps
+
+
+def serialize_moveface_by_diff(design, feature, index):
+    """
+    Fusion's Python API exposes MoveFace only as a blank generic Feature with no properties.
+    Reconstruct the moved faces and translation vector by diffing solid faces right before
+    vs. right after this timeline step.
+    """
+    import math
+    before_snaps = _snapshot_solid_faces(design)
+    try:
+        tlo = feature.timelineObject
+        if tlo is not None:
+            tlo.rollTo(False)
+    except Exception:
+        return unsupported(feature, index, 'MoveFace %s: could not roll timeline past feature.' % (feature.name or ''))
+    after_snaps = _snapshot_solid_faces(design)
+
+    def _dist3(a, b):
+        return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
+
+    def _dot3(a, b):
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+    rigid_pairs = []
+    planar_shift_pairs = []
+
+    for key, bsnap in before_snaps.items():
+        asnap = after_snaps.get(key)
+        if asnap is None:
+            continue
+        # Skip bodies whose physical properties and face count did not change.
+        if (
+            abs(bsnap['vol'] - asnap['vol']) < 1e-3
+            and _dist3(bsnap['com'], asnap['com']) < 1e-4
+            and len(bsnap['faces']) == len(asnap['faces'])
+            and all(abs(bsnap['body']['bbox'][k] - asnap['body']['bbox'][k]) < 1e-4 for k in range(6))
+        ):
+            continue
+
+        bfaces = bsnap['faces']
+        afaces = asnap['faces']
+        used_a = set()
+        rem_b = []
+        for fb in bfaces:
+            matched_idx = None
+            for j, fa in enumerate(afaces):
+                if j in used_a or fa['stype'] != fb['stype']:
+                    continue
+                if abs(fa['area'] - fb['area']) > max(0.02, fb['area'] * 0.002):
+                    continue
+                if _dist3(fa['at'], fb['at']) > 0.02:
+                    continue
+                if any(abs(fa['bb'][k] - fb['bb'][k]) > 0.02 for k in range(6)):
+                    continue
+                if fb['normal'] is not None and fa['normal'] is not None and _dot3(fb['normal'], fa['normal']) < 0.999:
+                    continue
+                matched_idx = j
+                break
+            if matched_idx is not None:
+                used_a.add(matched_idx)
+            else:
+                rem_b.append(fb)
+        rem_a = [afaces[j] for j in range(len(afaces)) if j not in used_a]
+
+        for bi, fb in enumerate(rem_b):
+            for ai, fa in enumerate(rem_a):
+                if fa['stype'] != fb['stype']:
+                    continue
+                if fb['normal'] is not None and fa['normal'] is not None and _dot3(fb['normal'], fa['normal']) < 0.999:
+                    continue
+                d_min = [fa['bb'][k] - fb['bb'][k] for k in range(3)]
+                d_max = [fa['bb'][k + 3] - fb['bb'][k + 3] for k in range(3)]
+                d_at = [fa['at'][k] - fb['at'][k] for k in range(3)]
+                mag = math.sqrt(d_at[0] ** 2 + d_at[1] ** 2 + d_at[2] ** 2)
+                if mag < 0.05:
+                    continue
+                same_area = abs(fa['area'] - fb['area']) <= max(0.05, fb['area'] * 0.01)
+                rigid = (
+                    same_area
+                    and all(abs(d_min[k] - d_max[k]) < 0.05 for k in range(3))
+                    and all(abs(d_at[k] - d_min[k]) < 0.05 for k in range(3))
+                )
+                if rigid:
+                    rigid_pairs.append((key, bi, ai, fb, d_at))
+                elif fb['normal'] is not None and fa['normal'] is not None:
+                    # Planar face shifted along its normal while growing/shrinking along slanted walls.
+                    dn = _dot3(d_at, fb['normal'])
+                    if abs(dn) > 0.05:
+                        delta = [fb['normal'][k] * dn for k in range(3)]
+                        planar_shift_pairs.append((key, bi, ai, fb, delta))
+
+    def _pick_dominant_cluster(pairs):
+        if not pairs:
+            return None, []
+        clusters = {}
+        for item in pairs:
+            d = item[4]
+            q = (round(d[0] / 0.05), round(d[1] / 0.05), round(d[2] / 0.05))
+            clusters.setdefault(q, []).append(item)
+        best_items = None
+        best_score = (-1, -1.0)
+        for items in clusters.values():
+            # Deduplicate by (body_key, bi) and (body_key, ai)
+            seen_b = set()
+            seen_a = set()
+            dedup = []
+            for it in items:
+                bk = (it[0], it[1])
+                ak = (it[0], it[2])
+                if bk in seen_b or ak in seen_a:
+                    continue
+                seen_b.add(bk)
+                seen_a.add(ak)
+                dedup.append(it)
+            total_area = sum(it[3]['area'] for it in dedup)
+            score = (len(dedup), total_area)
+            if score > best_score:
+                best_score = score
+                best_items = dedup
+        if not best_items:
+            return None, []
+        n = float(len(best_items))
+        tx = sum(it[4][0] for it in best_items) / n
+        ty = sum(it[4][1] for it in best_items) / n
+        tz = sum(it[4][2] for it in best_items) / n
+        # Snap near-zero components cleanly
+        tx = 0.0 if abs(tx) < 1e-4 else round(tx, 6)
+        ty = 0.0 if abs(ty) < 1e-4 else round(ty, 6)
+        tz = 0.0 if abs(tz) < 1e-4 else round(tz, 6)
+        return [tx, ty, tz], [it[3] for it in best_items]
+
+    translation, moved_faces = _pick_dominant_cluster(rigid_pairs + planar_shift_pairs)
+    if not moved_faces or not translation:
+        return unsupported(
+            feature,
+            index,
+            'MoveFace %s: could not infer moved faces from before/after geometry.' % (feature.name or ''),
+        )
+
+    face_entries = []
+    for fb in moved_faces:
+        entry = {
+            'at': fb['at'],
+            'body': fb['body'],
+            'bodyName': fb['body'].get('name', ''),
+        }
+        if fb['normal'] is not None:
+            entry['normal'] = fb['normal']
+        face_entries.append(entry)
+
+    return {
+        'kind': 'feature',
+        'type': 'moveface',
+        'id': feature_id(feature, index),
+        'name': feature.name or 'MoveFace',
+        'targets': [],
+        'faces': face_entries,
+        'translation': translation,
+        'rotation': [0.0, 0.0, 0.0],
+    }
+
+
 # --- complete design dump ("export once, never go back") ------------------
 # v2: full timeline + replayManifest
 # v3: MirrorFeature BRepFace targets (at/normal/body) for native Face Mirror
-DUMP_VERSION = 3
+# v4: MoveFace before/after face-diff reconstruction
+DUMP_VERSION = 4
 
 
 def _safe_str(obj, attr, default=''):

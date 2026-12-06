@@ -253,6 +253,7 @@ export interface FusionMirrorStep {
   name: string;
   targets: FusionMoveTarget[];
   faces?: FusionFaceTarget[];
+  operation?: 'join' | 'newBody';
   plane: { kind: 'face' | 'plane'; at: Vec3; normal: Vec3; name?: string; body?: FusionMoveTarget };
 }
 
@@ -774,6 +775,12 @@ function readStep(value: unknown, index: number): FusionStep {
         : faces
           ? []
           : readBodyTargets(value.targets, `${where}.targets`);
+    const operation: 'join' | 'newBody' | undefined =
+      value.operation === 'newBody' || value.isCombine === false
+        ? 'newBody'
+        : value.operation === 'join' || value.isCombine === true
+          ? 'join'
+          : undefined;
     return {
       kind: 'feature',
       type: 'mirror',
@@ -781,6 +788,7 @@ function readStep(value: unknown, index: number): FusionStep {
       name,
       targets,
       ...(faces ? { faces } : {}),
+      ...(operation ? { operation } : {}),
       plane: {
         kind: value.plane.kind === 'plane' ? 'plane' : 'face',
         at: readVec3(value.plane.at, `${where}.plane.at`),
@@ -1040,10 +1048,15 @@ export function readExportManifest(raw: unknown): FusionManifest {
     const stepExpectations: Record<string, FusionBodyExpectation[]> = { ...(manifest.stepExpectations ?? {}) };
     const timeline = Array.isArray(raw.timeline) ? raw.timeline : [];
     const mirrorFacesByName = new Map<string, FusionFaceTarget[]>();
+    const mirrorCombineByName = new Map<string, boolean>();
     for (const entry of timeline) {
       if (!isObject(entry)) continue;
       const stepName = typeof entry.name === 'string' ? entry.name : '';
-      if (stepName && entry.shortType === 'mirror' && isObject(entry.detail) && Array.isArray(entry.detail.inputEntities)) {
+      if (stepName && entry.shortType === 'mirror' && isObject(entry.detail)) {
+        if (typeof entry.detail.isCombine === 'boolean') {
+          mirrorCombineByName.set(stepName, entry.detail.isCombine);
+        }
+        if (Array.isArray(entry.detail.inputEntities)) {
         const ents = entry.detail.inputEntities.filter(isObject);
         if (ents.length > 0 && ents.every((e) => e.kind === 'face')) {
           const parsedFaces: FusionFaceTarget[] = [];
@@ -1067,6 +1080,7 @@ export function readExportManifest(raw: unknown): FusionManifest {
           if (parsedFaces.length === ents.length) {
             mirrorFacesByName.set(stepName, parsedFaces);
           }
+        }
         }
       }
       const resultBodies = Array.isArray(entry.resultBodies) ? entry.resultBodies : [];
@@ -1110,11 +1124,15 @@ export function readExportManifest(raw: unknown): FusionManifest {
     if (Object.keys(stepExpectations).length > 0) {
       manifest.stepExpectations = stepExpectations;
     }
-    if (mirrorFacesByName.size > 0) {
+    if (mirrorFacesByName.size > 0 || mirrorCombineByName.size > 0) {
       for (const step of manifest.steps) {
         if (step.kind === 'feature' && step.type === 'mirror' && 'plane' in step) {
           const faces = mirrorFacesByName.get(step.name);
           if (faces && !step.faces) step.faces = faces;
+          const isCombine = mirrorCombineByName.get(step.name);
+          if (isCombine !== undefined && !step.operation) {
+            step.operation = isCombine ? 'join' : 'newBody';
+          }
         }
       }
     }

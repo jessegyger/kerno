@@ -1351,7 +1351,7 @@ export class SMLibKernelAdapter {
       options.operation === 'join'
         ? joinPartsGroup(smlib, targetParts, toolParts)
         : options.operation === 'cut'
-          ? cutParts(targetParts, toolParts.map((t) => t.part))
+          ? cutParts(targetParts, toolParts.map((t) => t.part), smlib)
           : intersectParts(targetParts, toolParts.map((t) => t.part));
 
     return result.survivingTargets.map((item) => ({
@@ -3884,6 +3884,36 @@ export class SMLibKernelAdapter {
       if (entry.otherName) target.otherNames.add(entry.otherName);
     }
 
+    // If conflicting per-edge swapped flags split a loop of edges that all share one common face
+    // (e.g. a rounded-rectangle perimeter around a top face) into multiple batches, unify them
+    // into a single batch referencing that shared face so tangent-continuous corners chamfer together.
+    if (batches.length > 1 && entries.length > 1) {
+      const firstFaces = [...entries[0].edge.faces()];
+      const commonFace = firstFaces.find((cand) =>
+        entries.every((e) => [...e.edge.faces()].some((f) => f.equals(cand))),
+      );
+      if (commonFace) {
+        const commonName = commonFace.name ?? '';
+        let votesForCommon = 0;
+        for (const entry of entries) {
+          if (entry.refName && entry.refName === commonName) votesForCommon += 1;
+        }
+        const useCommonAsD1 = votesForCommon >= entries.length / 2;
+        const unifiedEdges = entries.map((e) => e.edge);
+        const unifiedSources = entries.map((e) => e.source);
+        const dA = useCommonAsD1 ? distance1 : effectiveD2;
+        const dB = useCommonAsD1 ? effectiveD2 : distance1;
+        current = current.chamfer(unifiedEdges, dA, {
+          length2: dB,
+          reference: [commonFace],
+          propagate: false,
+        });
+        current = restoreClosedShellVoids(current, prepared.voids, 'Chamfer');
+        if (featureId) current = nameBlendFaces(current, featureId, unifiedSources);
+        return { part: current, shape: asShape(current), nameTable: indexPart(current) };
+      }
+    }
+
     for (let bIdx = 0; bIdx < batches.length; bIdx++) {
       const batch = batches[bIdx];
       const byName = bIdx === 0
@@ -4024,24 +4054,524 @@ export class SMLibKernelAdapter {
       return { part: solid, shape: asShape(solid), nameTable: indexPart(solid) };
     }
 
-    let moved: SmlibPart;
-    if (!hasRot) {
-      moved = solid.moveFaces(selected, [tx, ty, tz]);
-    } else {
-      let loc = new this.smlib.Location();
+    const expandSmooth = (seeds: Face[], sameGeomOnly: boolean): Face[] => {
+      const out: Face[] = [...seeds];
+      const queue: Face[] = [...seeds];
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        for (const edge of cur.edges()) {
+          let smooth = false;
+          try {
+            smooth = edge.convexity === 'smooth';
+          } catch {
+            smooth = false;
+          }
+          if (!smooth) continue;
+          for (const adj of edge.faces()) {
+            if (adj.equals(cur)) continue;
+            if (sameGeomOnly && adj.geomType !== cur.geomType) continue;
+            if (!out.some((existing) => existing.equals(adj))) {
+              out.push(adj);
+              queue.push(adj);
+            }
+          }
+        }
+      }
+      return out;
+    };
+
+    // Always include smooth-connected cylinder/cone halves (e.g. split hole halves).
+    const initialGroup = expandSmooth(selected, true);
+
+    const applyTransformToPart = (p: SmlibPart): SmlibPart => {
+      if (!hasRot) return p.translate(tx, ty, tz);
+      let loc = new this.smlib!.Location();
       if (Math.abs(rxDeg) > 1e-6) {
-        loc = this.smlib.Location.about(new this.smlib.Axis(pivot, [1, 0, 0]), rxDeg).mul(loc);
+        loc = this.smlib!.Location.about(new this.smlib!.Axis(pivot, [1, 0, 0]), rxDeg).mul(loc);
       }
       if (Math.abs(ryDeg) > 1e-6) {
-        loc = this.smlib.Location.about(new this.smlib.Axis(pivot, [0, 1, 0]), ryDeg).mul(loc);
+        loc = this.smlib!.Location.about(new this.smlib!.Axis(pivot, [0, 1, 0]), ryDeg).mul(loc);
       }
       if (Math.abs(rzDeg) > 1e-6) {
-        loc = this.smlib.Location.about(new this.smlib.Axis(pivot, [0, 0, 1]), rzDeg).mul(loc);
+        loc = this.smlib!.Location.about(new this.smlib!.Axis(pivot, [0, 0, 1]), rzDeg).mul(loc);
       }
       if (hasTrans) {
-        loc = this.smlib.Pos(tx, ty, tz).mul(loc);
+        loc = this.smlib!.Pos(tx, ty, tz).mul(loc);
       }
-      moved = solid.moveFaces(selected, loc);
+      return p.moved(loc);
+    };
+
+    const runMoveOn = (targetPart: SmlibPart, group: Face[]): SmlibPart => {
+      if (!hasRot) {
+        return targetPart.moveFaces(group, [tx, ty, tz]);
+      }
+      let loc = new this.smlib!.Location();
+      if (Math.abs(rxDeg) > 1e-6) {
+        loc = this.smlib!.Location.about(new this.smlib!.Axis(pivot, [1, 0, 0]), rxDeg).mul(loc);
+      }
+      if (Math.abs(ryDeg) > 1e-6) {
+        loc = this.smlib!.Location.about(new this.smlib!.Axis(pivot, [0, 1, 0]), ryDeg).mul(loc);
+      }
+      if (Math.abs(rzDeg) > 1e-6) {
+        loc = this.smlib!.Location.about(new this.smlib!.Axis(pivot, [0, 0, 1]), rzDeg).mul(loc);
+      }
+      if (hasTrans) {
+        loc = this.smlib!.Pos(tx, ty, tz).mul(loc);
+      }
+      return targetPart.moveFaces(group, loc);
+    };
+
+    const tryBooleanFeatureMoveOn = (targetPart: SmlibPart, group: Face[]): SmlibPart | null => {
+      try {
+        const beforeVol = targetPart.volume;
+        const defeatured = this.withDefeatureDeadline(4, () => targetPart.removeFaces(group));
+        if (!defeatured.isValid() || [...defeatured.faces()].length === 0) return null;
+        const defVol = defeatured.volume;
+        const deltaVol = defVol - beforeVol;
+        if (Math.abs(deltaVol) < 1e-4) return null;
+        const isHole = deltaVol > 0;
+        let minX = Infinity, minY = Infinity, minZ = Infinity;
+        let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        for (const f of group) {
+          const fb = f.bbox();
+          if (fb.min.x < minX) minX = fb.min.x;
+          if (fb.min.y < minY) minY = fb.min.y;
+          if (fb.min.z < minZ) minZ = fb.min.z;
+          if (fb.max.x > maxX) maxX = fb.max.x;
+          if (fb.max.y > maxY) maxY = fb.max.y;
+          if (fb.max.z > maxZ) maxZ = fb.max.z;
+        }
+        // Inset by a tiny amount along axes where the feature is open (flush with host faces
+        // or internal step floors) so `localDef.cut(localSol)` never hits coplanar-face Boolean
+        // failures, then extend the tool caps outward past the host faces before cutting/fusing.
+        const pad = 1.0;
+        const tryExtract = (inset: number, insetAllAxes: boolean): SmlibPart | null => {
+          const sbb = targetPart.bbox();
+          const inMinX = insetAllAxes || Math.abs(minX - sbb.min.x) < 0.05;
+          const inMaxX = insetAllAxes || Math.abs(maxX - sbb.max.x) < 0.05;
+          const inMinY = insetAllAxes || Math.abs(minY - sbb.min.y) < 0.05;
+          const inMaxY = insetAllAxes || Math.abs(maxY - sbb.max.y) < 0.05;
+          const inMinZ = insetAllAxes || Math.abs(minZ - sbb.min.z) < 0.05;
+          const inMaxZ = insetAllAxes || Math.abs(maxZ - sbb.max.z) < 0.05;
+          const x0 = inMinX && Math.abs(minX - sbb.min.x) < 0.05 ? minX + inset : minX - pad;
+          const x1 = inMaxX && Math.abs(maxX - sbb.max.x) < 0.05 ? maxX - inset : maxX + pad;
+          const y0 = inMinY ? minY + inset : minY - pad;
+          const y1 = inMaxY ? maxY - inset : maxY + pad;
+          const z0 = inMinZ && Math.abs(minZ - sbb.min.z) < 0.05 ? minZ + inset : minZ - pad;
+          const z1 = inMaxZ && Math.abs(maxZ - sbb.max.z) < 0.05 ? maxZ - inset : maxZ + pad;
+          if (!(x1 > x0 + 1e-4 && y1 > y0 + 1e-4 && z1 > z0 + 1e-4)) return null;
+          const localBox = this.smlib!
+            .Box(x1 - x0, y1 - y0, z1 - z0)
+            .translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+          const localDef = defeatured.intersect(localBox);
+          const localSol = targetPart.intersect(localBox);
+          let tool = isHole ? localDef.cut(localSol) : localSol.cut(localDef);
+          if (!tool.isValid() || tool.volume < 1e-5) return null;
+          if (inset > 0) {
+            const extend = inset + 0.1;
+            const caps: { active: boolean; axis: 'x' | 'y' | 'z'; sign: 1 | -1; val: number }[] = [
+              { active: Math.abs(minX - sbb.min.x) < 0.05, axis: 'x', sign: -1, val: x0 },
+              { active: Math.abs(maxX - sbb.max.x) < 0.05, axis: 'x', sign: 1, val: x1 },
+              { active: inMinY, axis: 'y', sign: -1, val: y0 },
+              { active: inMaxY, axis: 'y', sign: 1, val: y1 },
+              { active: Math.abs(minZ - sbb.min.z) < 0.05, axis: 'z', sign: -1, val: z0 },
+              { active: Math.abs(maxZ - sbb.max.z) < 0.05, axis: 'z', sign: 1, val: z1 },
+            ];
+            for (const cap of caps) {
+              if (!cap.active) continue;
+              const cf = [...tool.faces()].find((f) => {
+                if (!f.isPlanar) return false;
+                const n = f.normalAt();
+                const c = f.center();
+                return n[cap.axis] * cap.sign > 0.99 && Math.abs(c[cap.axis] - cap.val) < 0.01;
+              });
+              if (cf) {
+                try {
+                  tool = tool.fuse(cf.extrude(extend));
+                } catch {
+                  // keep unextended
+                }
+              }
+            }
+          }
+          return tool;
+        };
+        let tool: SmlibPart | null = null;
+        for (const [inset, allAxes] of [[0.02, false], [0.02, true], [0, false]] as const) {
+          try {
+            tool = tryExtract(inset, allAxes);
+            if (tool) break;
+          } catch {
+            // try next strategy
+          }
+        }
+        if (!tool) return null;
+        const movedTool = applyTransformToPart(tool);
+        const rebuilt = isHole ? defeatured.cut(movedTool) : defeatured.fuse(movedTool);
+        if (!rebuilt.isValid() || [...rebuilt.faces()].length === 0) return null;
+        return rebuilt;
+      } catch {
+        return null;
+      }
+    };
+
+    /**
+     * Boolean fallback for sliding a semicircular cylindrical end-cap (tangent to two parallel
+     * straight slot/boss walls) along a translation perpendicular to its axis. Builds the exact
+     * swept crescent `(C0 ∪ strip) \ C1` and fuses (when moving into empty space) or cuts (when
+     * moving into solid material).
+     */
+    const tryCylinderSlideMoveOn = (targetPart: SmlibPart, group: Face[]): SmlibPart | null => {
+      if (hasRot || !hasTrans || group.length !== 1) return null;
+      const f = group[0];
+      if (f.geomType !== 'cylinder') return null;
+      try {
+        const ax = f.axis;
+        const r = f.radius;
+        if (!ax || !(r > 1e-4)) return null;
+        const dLen = Math.hypot(tx, ty, tz);
+        if (dLen < 1e-4) return null;
+        const uDir = { x: tx / dLen, y: ty / dLen, z: tz / dLen };
+        const aLen = Math.hypot(ax.direction.x, ax.direction.y, ax.direction.z) || 1;
+        const aDir = { x: ax.direction.x / aLen, y: ax.direction.y / aLen, z: ax.direction.z / aLen };
+        // Translation must be perpendicular to the cylinder axis.
+        if (Math.abs(aDir.x * uDir.x + aDir.y * uDir.y + aDir.z * uDir.z) > 1e-3) return null;
+        const n = f.normalAt();
+        const nDotD = n.x * uDir.x + n.y * uDir.y + n.z * uDir.z;
+        if (Math.abs(nDotD) < 0.25) return null;
+        const adding = nDotD > 0;
+
+        // Height extent of `f` along `aDir`
+        const fb = f.bbox();
+        let hMin = Infinity;
+        let hMax = -Infinity;
+        for (const x of [fb.min.x, fb.max.x]) {
+          for (const y of [fb.min.y, fb.max.y]) {
+            for (const z of [fb.min.z, fb.max.z]) {
+              const h = (x - ax.origin.x) * aDir.x + (y - ax.origin.y) * aDir.y + (z - ax.origin.z) * aDir.z;
+              if (h < hMin) hMin = h;
+              if (h > hMax) hMax = h;
+            }
+          }
+        }
+        const hSpan = hMax - hMin;
+        if (!(hSpan > 1e-4)) return null;
+
+        // Lateral axis perpendicular to both `aDir` and `uDir`
+        const vDir = {
+          x: aDir.y * uDir.z - aDir.z * uDir.y,
+          y: aDir.z * uDir.x - aDir.x * uDir.z,
+          z: aDir.x * uDir.y - aDir.y * uDir.x,
+        };
+        const hPad = adding ? 0 : 0.05;
+        const rPad = adding ? 0 : 0.02;
+        const baseStart: [number, number, number] = [
+          ax.origin.x + aDir.x * (hMin - hPad),
+          ax.origin.y + aDir.y * (hMin - hPad),
+          ax.origin.z + aDir.z * (hMin - hPad),
+        ];
+        const plane0 = new this.smlib!.Plane(baseStart, [uDir.x, uDir.y, uDir.z], [aDir.x, aDir.y, aDir.z]);
+        const extH = hSpan + 2 * hPad;
+        const c0 = this.smlib!.Circle(r + rPad).on(plane0).extrude(extH);
+        const strip = this.smlib!
+          .Polygon([
+            [0, -(r + rPad), 0],
+            [dLen, -(r + rPad), 0],
+            [dLen, r + rPad, 0],
+            [0, r + rPad, 0],
+          ])
+          .on(plane0)
+          .extrude(extH);
+        const swept = c0.fuse(strip);
+        const c1Tall = this.smlib!
+          .Circle(r)
+          .on(
+            new this.smlib!.Plane(
+              [baseStart[0] + tx - aDir.x * 0.1, baseStart[1] + ty - aDir.y * 0.1, baseStart[2] + tz - aDir.z * 0.1],
+              [uDir.x, uDir.y, uDir.z],
+              [aDir.x, aDir.y, aDir.z],
+            ),
+          )
+          .extrude(extH + 0.2);
+        const crescent = swept.cut(c1Tall);
+        void vDir;
+        if (!crescent.isValid() || crescent.volume < 1e-5) return null;
+        const rebuilt = adding ? targetPart.fuse(crescent) : targetPart.cut(crescent);
+        if (!rebuilt.isValid() || [...rebuilt.faces()].length === 0) return null;
+        return mergeSmoothSplits(rebuilt);
+      } catch {
+        return null;
+      }
+    };
+
+    /**
+     * Boolean fallback for moving a 3-face open-sided U-slot (two parallel planar walls tangent
+     * to a semicircular cylinder end-cap) by filling the old U-slot and cutting the translated
+     * U-slot at its new position.
+     */
+    const tryUSlotMoveOn = (targetPart: SmlibPart, group: Face[]): SmlibPart | null => {
+      if (group.length !== 3) return null;
+      const cyls = group.filter((f) => f.geomType === 'cylinder');
+      const planes = group.filter((f) => f.isPlanar);
+      if (cyls.length !== 1 || planes.length !== 2) return null;
+      try {
+        const cyl = cyls[0];
+        const p1 = planes[0];
+        const p2 = planes[1];
+        const n1 = p1.normalAt();
+        const n2 = p2.normalAt();
+        // The two side walls must have opposing normals.
+        if (n1.x * n2.x + n1.y * n2.y + n1.z * n2.z > -0.98) return null;
+        const ax = cyl.axis;
+        const r = cyl.radius;
+        if (!ax || !(r > 1e-4)) return null;
+        const aLen = Math.hypot(ax.direction.x, ax.direction.y, ax.direction.z) || 1;
+        const aDir = { x: ax.direction.x / aLen, y: ax.direction.y / aLen, z: ax.direction.z / aLen };
+        // Side-wall normals must be perpendicular to the cylinder axis.
+        if (Math.abs(n1.x * aDir.x + n1.y * aDir.y + n1.z * aDir.z) > 1e-2) return null;
+
+        // Direction along the slot (from cylinder center toward the open end of the U-slot).
+        const sDirRaw = {
+          x: aDir.y * n1.z - aDir.z * n1.y,
+          y: aDir.z * n1.x - aDir.x * n1.z,
+          z: aDir.x * n1.y - aDir.y * n1.x,
+        };
+        const sLen = Math.hypot(sDirRaw.x, sDirRaw.y, sDirRaw.z) || 1;
+        let sDir = { x: sDirRaw.x / sLen, y: sDirRaw.y / sLen, z: sDirRaw.z / sLen };
+        const p1c = p1.center();
+        const toWall =
+          (p1c.x - ax.origin.x) * sDir.x +
+          (p1c.y - ax.origin.y) * sDir.y +
+          (p1c.z - ax.origin.z) * sDir.z;
+        if (toWall < 0) sDir = { x: -sDir.x, y: -sDir.y, z: -sDir.z };
+
+        // Compute height extent [hMin, hMax] along aDir and slot open-end reach maxS along sDir.
+        let hMin = Infinity;
+        let hMax = -Infinity;
+        let maxS = 0;
+        for (const f of group) {
+          const fb = f.bbox();
+          for (const x of [fb.min.x, fb.max.x]) {
+            for (const y of [fb.min.y, fb.max.y]) {
+              for (const z of [fb.min.z, fb.max.z]) {
+                const h = (x - ax.origin.x) * aDir.x + (y - ax.origin.y) * aDir.y + (z - ax.origin.z) * aDir.z;
+                if (h < hMin) hMin = h;
+                if (h > hMax) hMax = h;
+                const s = (x - ax.origin.x) * sDir.x + (y - ax.origin.y) * sDir.y + (z - ax.origin.z) * sDir.z;
+                if (s > maxS) maxS = s;
+              }
+            }
+          }
+        }
+        const hSpan = hMax - hMin;
+        if (!(hSpan > 1e-4 && maxS > 1e-4)) return null;
+
+        // Check whether this is a concave recess (normals point inward toward axis) or convex tab.
+        const cToP1 =
+          (p1c.x - ax.origin.x) * n1.x +
+          (p1c.y - ax.origin.y) * n1.y +
+          (p1c.z - ax.origin.z) * n1.z;
+        const isRecess = cToP1 < 0;
+        if (!isRecess) return null;
+
+        // Overlap fillSolid slightly into the host solid along the internal walls/ceiling so
+        // `targetPart.fuse(fillSolid)` has clean solid overlap instead of kissing faces.
+        const sbb = targetPart.bbox();
+        const axMin = Math.min(
+          sbb.min.x * aDir.x + sbb.min.y * aDir.y + sbb.min.z * aDir.z,
+          sbb.max.x * aDir.x + sbb.max.y * aDir.y + sbb.max.z * aDir.z,
+        );
+        const axMax = Math.max(
+          sbb.min.x * aDir.x + sbb.min.y * aDir.y + sbb.min.z * aDir.z,
+          sbb.max.x * aDir.x + sbb.max.y * aDir.y + sbb.max.z * aDir.z,
+        );
+        const origH = ax.origin.x * aDir.x + ax.origin.y * aDir.y + ax.origin.z * aDir.z;
+        const loFlush = Math.abs(origH + hMin - axMin) < 0.05;
+        const hiFlush = Math.abs(origH + hMax - axMax) < 0.05;
+        const baseOrigin: [number, number, number] = [
+          ax.origin.x + aDir.x * hMin,
+          ax.origin.y + aDir.y * hMin,
+          ax.origin.z + aDir.z * hMin,
+        ];
+        const plane0 = new this.smlib!.Plane(baseOrigin, [sDir.x, sDir.y, sDir.z], [aDir.x, aDir.y, aDir.z]);
+        const fillH = hSpan;
+        const fillR = r + 0.05;
+        const fillCyl = this.smlib!.Circle(fillR).on(plane0).extrude(fillH);
+        const fillBox = this.smlib!
+          .Polygon([
+            [0, -fillR, 0],
+            [maxS, -fillR, 0],
+            [maxS, fillR, 0],
+            [0, fillR, 0],
+          ])
+          .on(plane0)
+          .extrude(fillH);
+        const fillSolid = fillCyl.fuse(fillBox);
+        const filled = targetPart.fuse(fillSolid);
+
+        // Cut the translated U-slot slightly past the open end and any flush bottom/top cap.
+        const cutPadLo = loFlush ? 0.05 : 0;
+        const cutPadHi = hiFlush ? 0.05 : 0;
+        const cutOrigin: [number, number, number] = [
+          ax.origin.x + aDir.x * (hMin - cutPadLo),
+          ax.origin.y + aDir.y * (hMin - cutPadLo),
+          ax.origin.z + aDir.z * (hMin - cutPadLo),
+        ];
+        const cutPlane = new this.smlib!.Plane(cutOrigin, [sDir.x, sDir.y, sDir.z], [aDir.x, aDir.y, aDir.z]);
+        const cutH = hSpan + cutPadLo + cutPadHi;
+        const cutCyl = this.smlib!.Circle(r).on(cutPlane).extrude(cutH);
+        const cutBox = this.smlib!
+          .Polygon([
+            [0, -r, 0],
+            [maxS + 0.5, -r, 0],
+            [maxS + 0.5, r, 0],
+            [0, r, 0],
+          ])
+          .on(cutPlane)
+          .extrude(cutH);
+        const movedCut = applyTransformToPart(cutCyl.fuse(cutBox));
+        const rebuilt = filled.cut(movedCut);
+        if (!rebuilt.isValid() || [...rebuilt.faces()].length === 0) return null;
+        try {
+          const healed = mergeSmoothSplits(rebuilt);
+          if (healed.isValid() && [...healed.faces()].length > 0) return healed;
+        } catch {
+          // Fall back to unmerged rebuilt solid
+        }
+        return rebuilt;
+      } catch {
+        return null;
+      }
+    };
+
+    const moveOneGroup = (targetPart: SmlibPart, seeds: Face[]): SmlibPart | null => {
+      const grp = expandSmooth(seeds, true);
+      try {
+        return runMoveOn(targetPart, grp);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/tangentially, so it must be moved with it/i.test(msg)) {
+          const slideRec = tryCylinderSlideMoveOn(targetPart, grp);
+          if (slideRec) return slideRec;
+          const tangentGroup = expandSmooth(grp, false);
+          if (tangentGroup.length > grp.length) {
+            try {
+              return runMoveOn(targetPart, tangentGroup);
+            } catch {
+              const boolRec = tryBooleanFeatureMoveOn(targetPart, tangentGroup);
+              if (boolRec) return boolRec;
+            }
+          }
+        }
+        return (
+          tryUSlotMoveOn(targetPart, grp) ??
+          tryBooleanFeatureMoveOn(targetPart, grp) ??
+          tryCylinderSlideMoveOn(targetPart, grp)
+        );
+      }
+    };
+
+    let moved: SmlibPart;
+    try {
+      moved = runMoveOn(solid, initialGroup);
+    } catch (err) {
+      let recovered: SmlibPart | null = moveOneGroup(solid, selected);
+      if (!recovered && selected.length > 1) {
+        // Partition selected faces into edge-connected islands and move each island sequentially.
+        const comps: Face[][] = [];
+        const visited = new Set<number>();
+        for (let i = 0; i < selected.length; i += 1) {
+          if (visited.has(i)) continue;
+          const comp: Face[] = [selected[i]];
+          visited.add(i);
+          const q: Face[] = [selected[i]];
+          while (q.length > 0) {
+            const cur = q.shift()!;
+            for (const e of cur.edges()) {
+              for (const adj of e.faces()) {
+                const idx = selected.findIndex((s, j) => !visited.has(j) && s.equals(adj));
+                if (idx >= 0) {
+                  visited.add(idx);
+                  comp.push(selected[idx]);
+                  q.push(selected[idx]);
+                }
+              }
+            }
+          }
+          comps.push(comp);
+        }
+        if (comps.length > 1) {
+          // Run components that succeed natively with `moveFaces` first (e.g. an inner hole
+          // inside a boss) before running Boolean-fallback components (e.g. trimming the boss).
+          const rematch = (partIn: SmlibPart, comp: Face[]): Face[] => {
+            const curFaces = [...partIn.faces()];
+            const out: Face[] = [];
+            for (const origF of comp) {
+              const oc = origF.center();
+              let bestF: Face | null = null;
+              let bestD = Infinity;
+              for (const cf of curFaces) {
+                if (cf.geomType !== origF.geomType) continue;
+                const fc = cf.center();
+                const d = Math.hypot(fc.x - oc.x, fc.y - oc.y, fc.z - oc.z);
+                if (d < bestD) {
+                  bestD = d;
+                  bestF = cf;
+                }
+              }
+              if (bestF && bestD < 0.5 && !out.some((r) => r.equals(bestF!))) {
+                out.push(bestF);
+              }
+            }
+            return out;
+          };
+          const runOrdered = (order: Face[][]): SmlibPart | null => {
+            let p = solid;
+            for (const comp of order) {
+              const seeds = rematch(p, comp);
+              const nextP = seeds.length > 0 ? moveOneGroup(p, seeds) : null;
+              if (!nextP) return null;
+              p = nextP;
+            }
+            return p;
+          };
+          let curPart = solid;
+          const nativeComps: Face[][] = [];
+          const deferred: Face[][] = [];
+          for (const comp of comps) {
+            const seeds = rematch(curPart, comp);
+            if (seeds.length === 0) {
+              deferred.push(comp);
+              continue;
+            }
+            try {
+              curPart = runMoveOn(curPart, expandSmooth(seeds, true));
+              nativeComps.push(comp);
+            } catch {
+              deferred.push(comp);
+            }
+          }
+          let allOk = true;
+          for (const comp of deferred) {
+            const seeds = rematch(curPart, comp);
+            const nextPart = seeds.length > 0 ? moveOneGroup(curPart, seeds) : null;
+            if (!nextPart) {
+              allOk = false;
+              break;
+            }
+            curPart = nextPart;
+          }
+          if (allOk) {
+            recovered = curPart;
+          } else if (deferred.length > 0 && nativeComps.length > 0) {
+            // Retry with Boolean-fallback components first (e.g. a lower U-slot before an
+            // upper concentric hole whose bottom rim would otherwise sit coplanar on the step).
+            recovered = runOrdered([...deferred, ...nativeComps]);
+          }
+        }
+      }
+      if (!recovered) throw err;
+      moved = recovered;
     }
 
     return { part: moved, shape: asShape(moved), nameTable: indexPart(moved) };
@@ -4275,6 +4805,10 @@ export class SMLibKernelAdapter {
       }
       if (!result) {
         const healed = healConcaveChamferFace(this.smlib, solid, selected[0]);
+        if (healed && changed(healed)) result = healed;
+      }
+      if (!result) {
+        const healed = healConvexChamferFace(this.smlib, solid, selected[0]);
         if (healed && changed(healed)) result = healed;
       }
     }
@@ -6715,6 +7249,167 @@ function healConcaveChamferFace(
   }
 }
 
+/**
+ * Boolean fallback for deleting a planar convex chamfer face that `removeFaces` leaves unchanged
+ * (e.g. a chamfer spanning across a stepped slot or multiple co-directional rail faces).
+ * For each convex rail edge pair, builds the exact triangular prism bounded by the two host
+ * planes and the chamfer plane, clipped to the shared span along the rail, and fuses it back.
+ */
+function healConvexChamferFace(
+  smlib: typeof import('@classcad/smlibwasm'),
+  solid: SmlibPart,
+  face: Face,
+): SmlibPart | null {
+  if (!face.isPlanar) return null;
+  try {
+    const fn = face.normalAt();
+    const fc = face.center();
+    interface RailEdge {
+      edge: Edge;
+      face: Face;
+      n: { x: number; y: number; z: number };
+      c: { x: number; y: number; z: number };
+    }
+    const railEdges: RailEdge[] = [];
+    for (const edge of face.edges()) {
+      let conv = '';
+      try {
+        conv = edge.convexity;
+      } catch {
+        conv = '';
+      }
+      if (conv !== 'convex') continue;
+      for (const adj of edge.faces()) {
+        if (adj.equals(face) || !adj.isPlanar) continue;
+        const an = adj.normalAt();
+        const dot = fn.x * an.x + fn.y * an.y + fn.z * an.z;
+        if (dot > 0.12 && dot < 0.985) {
+          railEdges.push({ edge, face: adj, n: an, c: adj.center() });
+        }
+      }
+    }
+    if (railEdges.length < 2) return null;
+
+    // Partition rail edges into two opposing normal families (side A vs side B).
+    const sideA = [railEdges[0]];
+    const sideB: RailEdge[] = [];
+    for (const re of railEdges.slice(1)) {
+      const dotA = re.n.x * sideA[0].n.x + re.n.y * sideA[0].n.y + re.n.z * sideA[0].n.z;
+      if (dotA > 0.98) {
+        sideA.push(re);
+      } else if (Math.abs(dotA) < 0.95) {
+        if (sideB.length === 0) {
+          sideB.push(re);
+        } else {
+          const dotB = re.n.x * sideB[0].n.x + re.n.y * sideB[0].n.y + re.n.z * sideB[0].n.z;
+          if (dotB > 0.98) sideB.push(re);
+        }
+      }
+    }
+    if (sideB.length === 0) return null;
+
+    const aN = sideA[0].n;
+    const bN = sideB[0].n;
+    const rx = aN.y * bN.z - aN.z * bN.y;
+    const ry = aN.z * bN.x - aN.x * bN.z;
+    const rz = aN.x * bN.y - aN.y * bN.x;
+    const rLen = Math.hypot(rx, ry, rz);
+    if (rLen < 1e-6) return null;
+    const dir = { x: rx / rLen, y: ry / rLen, z: rz / rLen };
+
+    const bb = face.bbox();
+    const size = Math.max(bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z, 1) * 4 + 4;
+    const cx = (bb.min.x + bb.max.x) / 2;
+    const cy = (bb.min.y + bb.max.y) / 2;
+    const cz = (bb.min.z + bb.max.z) / 2;
+
+    const up = Math.abs(dir.z) < 0.9 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 };
+    const u = {
+      x: dir.y * up.z - dir.z * up.y,
+      y: dir.z * up.x - dir.x * up.z,
+      z: dir.x * up.y - dir.y * up.x,
+    };
+    const uLen = Math.hypot(u.x, u.y, u.z) || 1;
+    u.x /= uLen;
+    u.y /= uLen;
+    u.z /= uLen;
+
+    const planeOrigin = (n: { x: number; y: number; z: number }) => {
+      const ref = Math.abs(n.z) < 0.9 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 };
+      const px = n.y * ref.z - n.z * ref.y;
+      const py = n.z * ref.x - n.x * ref.z;
+      const pz = n.x * ref.y - n.y * ref.x;
+      const pLen = Math.hypot(px, py, pz) || 1;
+      return [px / pLen, py / pLen, pz / pLen] as [number, number, number];
+    };
+
+    const edgeSpan = (e: Edge): [number, number] => {
+      const eb = e.bbox();
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (const x of [eb.min.x, eb.max.x]) {
+        for (const y of [eb.min.y, eb.max.y]) {
+          for (const z of [eb.min.z, eb.max.z]) {
+            const d = (x - cx) * dir.x + (y - cy) * dir.y + (z - cz) * dir.z;
+            if (d < lo) lo = d;
+            if (d > hi) hi = d;
+          }
+        }
+      }
+      return [lo, hi];
+    };
+
+    const planeF = new smlib.Plane(
+      [fc.x - fn.x * 0.01, fc.y - fn.y * 0.01, fc.z - fn.z * 0.01],
+      planeOrigin(fn),
+      [fn.x, fn.y, fn.z],
+    );
+
+    let result = solid;
+    let fusedAny = false;
+    for (const ea of sideA) {
+      const [aLo, aHi] = edgeSpan(ea.edge);
+      for (const eb of sideB) {
+        const [bLo, bHi] = edgeSpan(eb.edge);
+        const lo = Math.max(aLo, bLo);
+        const hi = Math.min(aHi, bHi);
+        if (hi - lo < 1e-3) continue;
+
+        const spanD = hi - lo;
+        const origin: [number, number, number] = [
+          cx + dir.x * lo,
+          cy + dir.y * lo,
+          cz + dir.z * lo,
+        ];
+        const plane = new smlib.Plane(origin, [u.x, u.y, u.z], [dir.x, dir.y, dir.z]);
+        const rect = smlib
+          .Polygon([
+            [-size, -size, 0],
+            [size, -size, 0],
+            [size, size, 0],
+            [-size, size, 0],
+          ])
+          .on(plane);
+        let wedge = rect.extrude(spanD);
+        const planeA = new smlib.Plane([ea.c.x, ea.c.y, ea.c.z], planeOrigin(ea.n), [ea.n.x, ea.n.y, ea.n.z]);
+        const planeB = new smlib.Plane([eb.c.x, eb.c.y, eb.c.z], planeOrigin(eb.n), [eb.n.x, eb.n.y, eb.n.z]);
+        wedge = wedge.split(planeA, 'below');
+        wedge = wedge.split(planeB, 'below');
+        wedge = wedge.split(planeF, 'above');
+        if ([...wedge.faces()].length === 0 || wedge.volume <= 1e-6) continue;
+        result = result.fuse(wedge);
+        fusedAny = true;
+      }
+    }
+    if (!fusedAny) return null;
+    const healed = mergeSmoothSplits(result);
+    if (!healed.isValid() || [...healed.faces()].length === 0) return null;
+    return healed;
+  } catch {
+    return null;
+  }
+}
+
 function healFilletFace(
   smlib: typeof import('@classcad/smlibwasm'),
   solid: SmlibPart,
@@ -7815,14 +8510,25 @@ function signedArea(uv: [number, number][]): number {
 
 export function detectCircle(uv: [number, number][]): { center: [number, number]; radius: number } | null {
   if (uv.length < 8) return null;
-  let su = 0;
-  let sv = 0;
-  for (const [u, v] of uv) {
-    su += u;
-    sv += v;
+  // Use the circumcircle of 3 well-spaced points first so uneven vertex density around a
+  // full circle (e.g. two merged arcs with different chord counts) never shifts the center.
+  const n = uv.length;
+  const fit = circumcircle(uv[0], uv[Math.floor(n / 3)], uv[Math.floor((2 * n) / 3)]);
+  let cu: number;
+  let cv: number;
+  if (fit && fit.r > 1e-4 && fit.r < 1e6) {
+    cu = fit.center[0];
+    cv = fit.center[1];
+  } else {
+    let su = 0;
+    let sv = 0;
+    for (const [u, v] of uv) {
+      su += u;
+      sv += v;
+    }
+    cu = su / n;
+    cv = sv / n;
   }
-  const cu = su / uv.length;
-  const cv = sv / uv.length;
   let rSum = 0;
   const rs: number[] = [];
   for (const [u, v] of uv) {
@@ -7830,7 +8536,7 @@ export function detectCircle(uv: [number, number][]): { center: [number, number]
     rs.push(r);
     rSum += r;
   }
-  const avgR = rSum / uv.length;
+  const avgR = rSum / n;
   if (avgR < 1e-4) return null;
   for (const r of rs) {
     if (Math.abs(r - avgR) > 0.05 * avgR && Math.abs(r - avgR) > 0.05) return null;

@@ -14,8 +14,10 @@ const KEEP = 3;
 
 export interface SavedStepNote {
   index: number;
-  status: 'warning' | 'unsupported' | 'skipped' | 'error';
+  status: 'applied' | 'warning' | 'unsupported' | 'skipped' | 'error';
   message?: string;
+  matchPct?: number;
+  matchDetail?: string;
 }
 
 export interface SavedImport {
@@ -23,6 +25,7 @@ export interface SavedImport {
   gcadDesignId: string;
   fusionDesignId: string;
   designName: string;
+  sourceLibraryKey?: string | null;
   savedAt: string;
   /** Steps left out by hand, so a reload does not offer them again. */
   skips: number[];

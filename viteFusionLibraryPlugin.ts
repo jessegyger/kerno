@@ -447,6 +447,56 @@ export function localFusionLibraryPlugin(rootDir = process.cwd()): Plugin {
             }
           }
 
+          if (pathname === '/__kerno_fusion_lib/walk-results') {
+            const { libraryDir } = readSharedFusionLibraryDir();
+            const rpath = path.join(libraryDir, 'walk-results.json');
+            const readDisk = (): Record<string, Record<string, unknown>> => {
+              if (!fs.existsSync(rpath)) return {};
+              try {
+                const parsedDisk = JSON.parse(fs.readFileSync(rpath, 'utf8'));
+                return parsedDisk && typeof parsedDisk === 'object' && !Array.isArray(parsedDisk)
+                  ? (parsedDisk as Record<string, Record<string, unknown>>)
+                  : {};
+              } catch {
+                return {};
+              }
+            };
+            const writeDisk = (map: Record<string, Record<string, unknown>>) => {
+              fs.mkdirSync(libraryDir, { recursive: true });
+              const tmp = `${rpath}.tmp.${Date.now()}`;
+              fs.writeFileSync(tmp, JSON.stringify(map, null, 2), 'utf8');
+              fs.renameSync(tmp, rpath);
+            };
+            if (method === 'GET') {
+              return sendJson({ ok: true, results: readDisk() });
+            }
+            if (method === 'POST' || method === 'PUT') {
+              const raw = (await readBody(req)).toString('utf8');
+              const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+              const current = readDisk();
+              const mergeOne = (k: string, rec: unknown) => {
+                if (!k || !rec || typeof rec !== 'object' || Array.isArray(rec)) return;
+                const incoming = rec as Record<string, unknown>;
+                const existing = current[k];
+                const inAt = typeof incoming.walkedAt === 'string' ? incoming.walkedAt : '';
+                const exAt = existing && typeof existing.walkedAt === 'string' ? existing.walkedAt : '';
+                if (!existing || !exAt || (inAt && inAt >= exAt)) {
+                  current[k] = incoming;
+                }
+              };
+              if (typeof body.key === 'string' && body.record) {
+                mergeOne(body.key, body.record);
+              }
+              if (body.results && typeof body.results === 'object' && !Array.isArray(body.results)) {
+                for (const [k, rec] of Object.entries(body.results as Record<string, unknown>)) {
+                  mergeOne(k, rec);
+                }
+              }
+              writeDisk(current);
+              return sendJson({ ok: true, results: current });
+            }
+          }
+
           if (pathname === '/__kerno_fusion_lib/walker/live') {
             const { libraryDir } = readSharedFusionLibraryDir();
             const wpath = path.join(libraryDir, 'walker-live.json');
