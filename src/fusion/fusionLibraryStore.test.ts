@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LibraryDesignEntry } from './bridge';
 import {
+  CURRENT_DUMP_VERSION,
   emptyLibraryIndex,
   importLibraryFolderFiles,
   recomputeLibraryIndex,
@@ -36,6 +37,7 @@ function makeEntry(
     hasStep: false,
     hasManifest: false,
     hasThumb: false,
+    dumpVersion: CURRENT_DUMP_VERSION,
     ...overrides,
   };
 }

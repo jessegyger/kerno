@@ -6,6 +6,7 @@
 
 import type { CloudFusionDesignSummary } from '../cloud/plans';
 import type { LibraryDesignEntry } from './bridge';
+import { CURRENT_DUMP_VERSION, isDumpOutdated } from './fusionLibraryStorage';
 
 export type LibraryImportAction = 'none' | 'export' | 'download' | 'upload' | 'update';
 
@@ -171,7 +172,11 @@ export function assessLibraryImport(
     if (action === 'none') action = 'export';
   }
 
-  if (entry.needsUpdate) {
+  const dumpOutdated = isDumpOutdated(entry);
+  if (dumpOutdated) {
+    reasons.push(`Export format updated (v${CURRENT_DUMP_VERSION}) — re-export needed`);
+    if (action === 'none') action = 'update';
+  } else if (entry.needsUpdate) {
     reasons.push(
       entry.version
         ? `Updated in Fusion (v${entry.version}) — re-export needed`

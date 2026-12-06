@@ -89,6 +89,7 @@ export interface ToolHudShellProps {
   minimizedSummary?: string;
   /** Marks the minimized pill with a finished check (Sketch Walker). */
   minimizedDone?: boolean;
+  minimizedError?: boolean;
   children: React.ReactNode;
 }
 
@@ -184,6 +185,7 @@ export function ToolHudShell({
   forceVertical = false,
   minimizedSummary,
   minimizedDone = false,
+  minimizedError = false,
   children,
 }: ToolHudShellProps) {
   const layoutKey = toolId ?? title.toLowerCase();
@@ -488,6 +490,7 @@ export function ToolHudShell({
           icon={resolvedIcon}
           accent={accent}
           done={minimizedDone}
+          error={minimizedError}
           onRestore={restorePanel}
           restoreLabel={title}
         />

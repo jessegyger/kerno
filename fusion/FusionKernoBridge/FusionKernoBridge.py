@@ -35,7 +35,7 @@ except Exception:  # pragma: no cover - Fusion ships a normal CPython
     ThreadingHTTPServer = object
 
 BRIDGE_NAME = 'Kerno Bridge'
-BRIDGE_BUILD = '2026-12-04.04 offset-constraint-iterable'
+BRIDGE_BUILD = '2026-12-06.02 dump-v3-mirror-faces'
 PUMP_EVENT = 'KernoBridgePump'
 DEFAULT_PORT = 8765
 # The deployed app. A page from anywhere else needs the token as well.
@@ -1869,26 +1869,39 @@ def serialize_split(feature, index):
 
 
 def serialize_mirror(feature, index):
-    """Mirror bodies across a planar face or construction/origin plane."""
+    """Mirror bodies or faces across a planar face or construction/origin plane."""
     targets = []
+    faces = []
     try:
-        for body in _unwrap_bodies(feature.bodies):
-            described = _describe_body(body)
-            if described:
-                targets.append(described)
-    except Exception:
-        targets = []
-    if not targets:
-        try:
-            ents = getattr(feature, 'inputEntities', None)
-            if ents is not None:
-                for i in range(int(ents.count)):
-                    item = ents.item(i)
+        ents = getattr(feature, 'inputEntities', None)
+        if ents is not None:
+            for i in range(int(ents.count)):
+                item = ents.item(i)
+                if item is None:
+                    continue
+                ot = _safe_str(item, 'objectType')
+                short_ot = ot.split('::')[-1] if '::' in ot else ot
+                if 'Face' in short_ot:
+                    ft = _dump_face_target(item)
+                    if ft and ft.get('at'):
+                        bdesc = _describe_body(getattr(item, 'body', None))
+                        if bdesc:
+                            ft['body'] = bdesc
+                        faces.append(ft)
+                else:
                     described = _describe_body(item)
                     if described:
                         targets.append(described)
+    except Exception:
+        pass
+    if not targets:
+        try:
+            for body in _unwrap_bodies(feature.bodies):
+                described = _describe_body(body)
+                if described:
+                    targets.append(described)
         except Exception:
-            pass
+            targets = []
     plane = None
     try:
         mirror_plane = feature.mirrorPlane
@@ -1922,9 +1935,9 @@ def serialize_mirror(feature, index):
                     plane['name'] = pname
     except Exception:
         plane = None
-    if not targets or plane is None:
-        return unsupported(feature, index, 'Mirror %s: Kerno could not read the bodies and the plane it uses.' % (feature.name or ''))
-    return {
+    if (not targets and not faces) or plane is None:
+        return unsupported(feature, index, 'Mirror %s: Kerno could not read the bodies/faces and the plane it uses.' % (feature.name or ''))
+    out = {
         'kind': 'feature',
         'type': 'mirror',
         'id': feature_id(feature, index),
@@ -1932,6 +1945,9 @@ def serialize_mirror(feature, index):
         'targets': targets,
         'plane': plane,
     }
+    if faces:
+        out['faces'] = faces
+    return out
 
 
 def serialize_move(feature, index):
@@ -2475,8 +2491,10 @@ def _roll_to(design, feature):
         pass
 
 
-# --- complete v2 design dump ("export once, never go back") ------------------
-DUMP_VERSION = 2
+# --- complete design dump ("export once, never go back") ------------------
+# v2: full timeline + replayManifest
+# v3: MirrorFeature BRepFace targets (at/normal/body) for native Face Mirror
+DUMP_VERSION = 3
 
 
 def _safe_str(obj, attr, default=''):
@@ -3462,6 +3480,12 @@ def _dump_feature_detail(feature, short_kind):
                             rec['kind'] = 'feature'
                         elif 'Face' in short_ot:
                             rec['kind'] = 'face'
+                            ft = _dump_face_target(item)
+                            if ft:
+                                rec.update(ft)
+                            bdesc = _describe_body(getattr(item, 'body', None))
+                            if bdesc:
+                                rec['body'] = bdesc
                         else:
                             rec['kind'] = 'entity'
                         in_list.append(rec)
@@ -4442,10 +4466,17 @@ def _sync_meta_and_entry(key, meta):
     exported_upd = meta.get('exportedUpdated') or ''
     cur_upd = meta.get('updated') or ''
     has_step = 'model.step' in files
+    has_dump = 'dump.json' in files
+    has_manifest = 'manifest.json' in files
+    dump_ver = int(meta.get('dumpVersion') or 0) if isinstance(meta.get('dumpVersion'), (int, float)) else 0
+    schema_outdated = bool((has_dump or has_manifest) and dump_ver < DUMP_VERSION)
     needs_update = bool(
-        has_step and (
-            (exported_ver and cur_ver and str(exported_ver) != str(cur_ver))
-            or (exported_upd and cur_upd and str(exported_upd) > str(cur_upd))
+        schema_outdated
+        or (
+            has_step and (
+                (exported_ver and cur_ver and str(exported_ver) != str(cur_ver))
+                or (exported_upd and cur_upd and str(exported_upd) > str(cur_upd))
+            )
         )
     )
 

@@ -1243,10 +1243,12 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
 
     connect: async (opts) => {
       // Explicit Connect unlocks private-network Bridge probes for this tab session.
-      // Silent reconnects must not be the first probe from a public origin.
+      // Silent reconnects must not be the first probe from a public origin (mycad.space),
+      // but local/LAN Vite dev servers talk to the same-origin proxy with zero browser prompt.
+      const sameOriginProxy = Boolean(lanBridgeProxyUrl());
       if (!opts?.silent) {
         allowLocalBridgeAccess();
-      } else if (!isLocalBridgeAccessAllowed()) {
+      } else if (!isLocalBridgeAccessAllowed() && !sameOriginProxy) {
         set({ connecting: false, connected: false });
         return false;
       }
@@ -1688,19 +1690,32 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
     cancelActiveJob: async () => {
       const job = get().job;
       if (!job) return;
+      const alreadyRequested = Boolean(job.cancelled);
       exportQueueCancelRequested = true;
       const targetBridgeId = activeBridgeJobId || job.id;
       try {
         if (targetBridgeId && !targetBridgeId.startsWith('batch-')) {
           await bridgeLibraryCancel(get().bridgeUrl, targetBridgeId);
         }
+        // If Stop is clicked again OR the job is still stuck at "Starting…" (Fusion minimized/idle),
+        // unlock the UI cleanly instead of hanging forever waiting for Fusion's UI pump.
+        if (alreadyRequested || (job.itemPercent ?? 0) <= 5) {
+          stopPolling();
+          activeBridgeJobId = null;
+          set((s) => ({
+            statusMessage: 'Export stopped.',
+            job: s.job ? { ...s.job, state: 'cancelled', cancelled: true, message: 'Stopped.' } : null,
+          }));
+          return;
+        }
         set((s) => ({
-          statusMessage: 'Stop requested — waiting for current Fusion operation to finish…',
+          statusMessage: 'Stop requested — click Stop again to force-clear if Fusion is idle.',
           ...(s.job ? { job: { ...s.job, cancelled: true } } : {}),
         }));
       } catch (err) {
         // If the job is already gone on the bridge or connection dropped, unlock UI cleanly.
         stopPolling();
+        activeBridgeJobId = null;
         set((s) => ({
           errorMessage: err instanceof Error ? err.message : String(err),
           job: s.job ? { ...s.job, state: 'cancelled', message: 'Stopped.' } : null,

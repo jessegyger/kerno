@@ -27,6 +27,7 @@ import {
   onLocalBridgeAccessAllowed,
 } from './localBridgeAccess';
 import { readExportManifest, readManifest, type FusionManifest, type FusionMoveTarget } from './manifest';
+import { computeStepFidelity } from './solidFidelity';
 import { readLocalDiskLibraryFile, readLocalDiskLibraryIndex } from './fusionLibraryStorage';
 import { forgetImport, loadImport, rememberSkips, saveImport, type SavedStepNote } from './importStore';
 import {
@@ -48,6 +49,10 @@ export interface ImportStep extends PlannedStep {
   message?: string;
   /** The transaction was dispatched, so Previous has an undo step to take. */
   written?: boolean;
+  /** 0..100 geometric match against Fusion's recorded resultBodies for this step. */
+  matchPct?: number;
+  /** Tooltip breakdown (volume, area, faces, edges) vs Fusion. */
+  matchDetail?: string;
 }
 
 export type LogLevel = 'info' | 'ok' | 'warn' | 'error';
@@ -457,8 +462,19 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
 
   forget: () => {
     forgetImport(useDesignStore.getState().activeId);
-    set({ manifest: null, boundDesignId: null, steps: [], cursor: 0, started: false, autoRunning: false, job: null, error: null });
-    get().addLog('info', 'Forgot the saved import for this design', undefined);
+    set({
+      open: false,
+      minimized: false,
+      manifest: null,
+      boundDesignId: null,
+      steps: [],
+      cursor: 0,
+      started: false,
+      autoRunning: false,
+      job: null,
+      error: null,
+    });
+    get().addLog('info', 'Converted to a regular Kerno design (unlinked from Sketch Walker)', undefined);
   },
 
   setBridgeUrl: (url) => set({ bridgeUrl: url.trim() || DEFAULT_BRIDGE_URL, bridge: 'idle', bridgeMessage: 'Not checked yet.' }),
@@ -817,45 +833,51 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
             get().addLog('error', `${step.label} failed`, msg);
             return;
           }
+          const fidelity = computeStepFidelity(useKernelStore.getState().solids, manifest.stepExpectations?.[step.label]);
+          const fidelityPatch = fidelity ? { matchPct: fidelity.matchPct, matchDetail: fidelity.detail } : {};
           if (retryReport.status === 'warning') {
             const msg = retryReport.statusMessage || 'Built with a warning.';
             applyFusionBodyNames(step, manifest);
-            const nextSteps = withStep(get().steps, cursor, { status: 'warning', message: msg });
+            const nextSteps = withStep(get().steps, cursor, { status: 'warning', message: msg, ...fidelityPatch });
             set({ steps: nextSteps });
             persistStepNotes(nextSteps);
             get().addLog('warn', `${step.label} built with a warning`, msg);
             return;
           }
           applyFusionBodyNames(step, manifest);
-          const nextSteps = withStep(get().steps, cursor, { status: 'applied', message: undefined });
+          const nextSteps = withStep(get().steps, cursor, { status: 'applied', message: undefined, ...fidelityPatch });
           set({ steps: nextSteps });
           persistStepNotes(nextSteps);
           return;
         }
         // Kernel settled with ok=true and no error status (e.g. no-op fillet on already-smooth edges).
         applyFusionBodyNames(step, manifest);
-        const nextSteps = withStep(get().steps, cursor, { status: 'applied', message: undefined });
+        const noopFidelity = computeStepFidelity(useKernelStore.getState().solids, manifest.stepExpectations?.[step.label]);
+        const noopPatch = noopFidelity ? { matchPct: noopFidelity.matchPct, matchDetail: noopFidelity.detail } : {};
+        const nextSteps = withStep(get().steps, cursor, { status: 'applied', message: undefined, ...noopPatch });
         set({ steps: nextSteps });
         persistStepNotes(nextSteps);
         return;
       }
+      const stepFidelity = computeStepFidelity(useKernelStore.getState().solids, manifest.stepExpectations?.[step.label]);
+      const fidelityPatch = stepFidelity ? { matchPct: stepFidelity.matchPct, matchDetail: stepFidelity.detail } : {};
       if (report.status === 'warning') {
         const message = report.statusMessage || 'Built with a warning.';
         applyFusionBodyNames(step, manifest);
-        const nextSteps = withStep(get().steps, cursor, { status: 'warning', message });
+        const nextSteps = withStep(get().steps, cursor, { status: 'warning', message, ...fidelityPatch });
         set({ steps: nextSteps });
         persistStepNotes(nextSteps);
         get().addLog('warn', `${step.label} built with a warning`, message);
       } else if (step.note && !/symmetric distance as the whole width/i.test(step.note)) {
         // Built, but the step itself knows something is missing (a dropped curve, say).
         applyFusionBodyNames(step, manifest);
-        const nextSteps = withStep(get().steps, cursor, { status: 'warning', message: step.note });
+        const nextSteps = withStep(get().steps, cursor, { status: 'warning', message: step.note, ...fidelityPatch });
         set({ steps: nextSteps });
         persistStepNotes(nextSteps);
         get().addLog('warn', `${step.label} came across with a gap`, step.note);
       } else {
         applyFusionBodyNames(step, manifest);
-        set({ steps: withStep(get().steps, cursor, { status: 'applied', message: undefined }) });
+        set({ steps: withStep(get().steps, cursor, { status: 'applied', message: undefined, ...fidelityPatch }) });
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

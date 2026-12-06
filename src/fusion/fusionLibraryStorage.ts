@@ -190,6 +190,25 @@ export function emptyLibraryIndex(): LibraryIndex {
   };
 }
 
+/**
+ * Minimum `dumpVersion` required by the current Kerno translator.
+ * Bump this whenever `FusionKernoBridge.py` adds a new required field to `dump.json`
+ * so already-exported designs are flagged in orange ("Needs update") for 1-click re-export.
+ *   v2: initial full timeline dump
+ *   v3: MirrorFeature BRepFace targets (at/normal/body)
+ */
+export const CURRENT_DUMP_VERSION = 3;
+
+export function isDumpOutdated(entry: {
+  hasDump?: boolean;
+  hasManifest?: boolean;
+  dumpVersion?: number | null;
+}): boolean {
+  if (!entry.hasDump && !entry.hasManifest) return false;
+  const ver = typeof entry.dumpVersion === 'number' && Number.isFinite(entry.dumpVersion) ? entry.dumpVersion : 0;
+  return ver < CURRENT_DUMP_VERSION;
+}
+
 export function recomputeLibraryIndex(index: LibraryIndex): LibraryIndex {
   const designs = index.designs ?? {};
   let totalBytes = 0;
@@ -216,13 +235,14 @@ export function recomputeLibraryIndex(index: LibraryIndex): LibraryIndex {
     entry.hasThumb = Boolean(files['thumb.png']);
     entry.hasPreviewMesh = Boolean(files['preview.gmesh']);
     entry.needsUpdate = Boolean(
-      entry.hasStep &&
-        ((entry.exportedVersion &&
-          entry.version &&
-          String(entry.exportedVersion) !== String(entry.version)) ||
-          (entry.exportedUpdated &&
-            entry.updated &&
-            String(entry.updated) > String(entry.exportedUpdated))),
+      isDumpOutdated(entry) ||
+        (entry.hasStep &&
+          ((entry.exportedVersion &&
+            entry.version &&
+            String(entry.exportedVersion) !== String(entry.version)) ||
+            (entry.exportedUpdated &&
+              entry.updated &&
+              String(entry.updated) > String(entry.exportedUpdated)))),
     );
 
     totalBytes += entryTotal;

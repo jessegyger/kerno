@@ -57,6 +57,7 @@ import {
   type LibraryDesignEntry,
   type LibraryDesignMeta,
 } from '../fusion/bridge';
+import { CURRENT_DUMP_VERSION, isDumpOutdated } from '../fusion/fusionLibraryStorage';
 import {
   buildMergedFusionDesigns,
   sortAndFilterLibraryDesigns,
@@ -601,6 +602,14 @@ export function FusionLibraryPage() {
       Object.values(mergedDesigns).filter((d) => assessLibraryImport(d, cloudDesigns[d.key]).incomplete)
         .length,
     [mergedDesigns, cloudDesigns],
+  );
+
+  const needsUpdateKeys = useMemo(
+    () =>
+      Object.values(mergedDesigns)
+        .filter((d) => Boolean(d.needsUpdate || isDumpOutdated(d)))
+        .map((d) => d.key),
+    [mergedDesigns],
   );
 
   const matchingUnexportedDesigns = useMemo(() => {
@@ -2583,7 +2592,7 @@ export function FusionLibraryPage() {
                       ['has-manifest', 'Has Timeline'],
                       ['no-manifest', `Need Timeline${missingManifestKeys.length > 0 ? ` (${missingManifestKeys.length})` : ''}`],
                       ['not-exported', 'Not Exported'],
-                      ['needs-update', 'Needs Update'],
+                      ['needs-update', `Needs Update${needsUpdateKeys.length > 0 ? ` (${needsUpdateKeys.length})` : ''}`],
                       ['incomplete', `Incomplete (${incompleteImportCount})`],
                       ['cloud-synced', `Cloud (${cloudSyncedCount})`],
                       ['open', 'Open'],
@@ -2604,6 +2613,37 @@ export function FusionLibraryPage() {
                       {label}
                     </button>
                   ))}
+                  {needsUpdateKeys.length > 0 && connected ? (
+                    <button
+                      type="button"
+                      disabled={job?.state === 'running'}
+                      title={`Re-export ${needsUpdateKeys.length} outdated design(s) to current export schema v${CURRENT_DUMP_VERSION}`}
+                      onClick={() =>
+                        void exportKeys(needsUpdateKeys, {
+                          formats: [],
+                          walkTimeline: true,
+                          overwrite: true,
+                        })
+                      }
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        flex: 'none',
+                        padding: '5px 10px',
+                        borderRadius: 999,
+                        border: '1px solid rgba(245, 158, 11, 0.55)',
+                        background: 'rgba(245, 158, 11, 0.16)',
+                        color: '#f59e0b',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: job?.state === 'running' ? 'wait' : 'pointer',
+                      }}
+                    >
+                      <RotateCcw size={11} />
+                      Update Outdated ({needsUpdateKeys.length})
+                    </button>
+                  ) : null}
                 </div>
               )}
 
@@ -2631,7 +2671,9 @@ export function FusionLibraryPage() {
                       Need Timeline{missingManifestKeys.length > 0 ? ` (${missingManifestKeys.length})` : ''}
                     </option>
                     <option value="not-exported">Not Exported</option>
-                    <option value="needs-update">Needs Update</option>
+                    <option value="needs-update">
+                      Needs Update{needsUpdateKeys.length > 0 ? ` (${needsUpdateKeys.length})` : ''}
+                    </option>
                     <option value="incomplete">Incomplete ({incompleteImportCount})</option>
                     <option value="cloud-synced">Cloud ({cloudSyncedCount})</option>
                     <option value="open">Open</option>
@@ -3261,10 +3303,43 @@ export function FusionLibraryPage() {
                           >
                             · Created {entry.created ? formatShortDate(entry.created) : '—'}
                           </span>
-                          {entry.needsUpdate && (
-                            <span style={{ color: cssVar('accent'), fontWeight: 600 }}>
-                              · Updated in Fusion (v{entry.version})
-                            </span>
+                          {(entry.needsUpdate || isDumpOutdated(entry)) && (
+                            <button
+                              type="button"
+                              disabled={!connected || job?.state === 'running'}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (!connected || job?.state === 'running') return;
+                                void exportKeys([entry.key], {
+                                  formats: [],
+                                  walkTimeline: true,
+                                  overwrite: true,
+                                });
+                              }}
+                              title={
+                                connected
+                                  ? isDumpOutdated(entry)
+                                    ? `Click to re-export "${entry.name}" to schema v${CURRENT_DUMP_VERSION}`
+                                    : `Click to re-export "${entry.name}" (updated in Fusion v${entry.version})`
+                                  : 'Connect Kerno Bridge to update this export'
+                              }
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 3,
+                                padding: '0 6px',
+                                borderRadius: 4,
+                                background: 'rgba(245, 158, 11, 0.16)',
+                                border: '1px solid rgba(245, 158, 11, 0.45)',
+                                color: '#f59e0b',
+                                fontSize: 10.5,
+                                fontWeight: 600,
+                                cursor: connected && job?.state !== 'running' ? 'pointer' : 'default',
+                              }}
+                            >
+                              <RotateCcw size={9} />
+                              {isDumpOutdated(entry) ? `Needs update (v${CURRENT_DUMP_VERSION})` : `Updated in Fusion (v${entry.version})`}
+                            </button>
                           )}
                           {entry.lastError && (
                             <span style={{ color: cssVar('danger') }}>· Error</span>

@@ -1134,6 +1134,7 @@ export class SMLibKernelAdapter {
         return false;
       }
     };
+    const mergeStepLimit = toolMergeStepLimit(toolPart);
     let direct: SmlibPart | null = null;
     let directError: unknown = null;
     let directUsable = false;
@@ -1149,7 +1150,7 @@ export class SMLibKernelAdapter {
       try {
         const bridged = fuseTouchingParts(this.smlib, part, toolPart);
         if (bridged.connected && isUsable(bridged.part)) {
-          return asShape(mergeSmoothSplits(bridged.part, focus));
+          return asShape(mergeSmoothSplits(bridged.part, focus, mergeStepLimit));
         }
       } catch {
         // Fall through to sequential solid fuse / direct-fuse check below.
@@ -1170,7 +1171,7 @@ export class SMLibKernelAdapter {
             acc = res.part;
           }
           if (allOk && isUsable(acc)) {
-            return asShape(mergeSmoothSplits(acc, focus));
+            return asShape(mergeSmoothSplits(acc, focus, mergeStepLimit));
           }
         } catch {
           // Fall through to directError / direct check below.
@@ -1181,7 +1182,7 @@ export class SMLibKernelAdapter {
     if (!direct || !directUsable) {
       throw new Error('fuse: the part is not a valid solid (lies on a face of the part)');
     }
-    return asShape(mergeSmoothSplits(direct, focus));
+    return asShape(mergeSmoothSplits(direct, focus, mergeStepLimit));
   }
 
   /**
@@ -1230,15 +1231,26 @@ export class SMLibKernelAdapter {
       // to break the exact degeneracy, accepting only a valid, volume- and box-exact result.
       if (operation === 'fuse') {
         const toolPart = asPart(tool);
+        const shapePart = asPart(shape);
+        const baseFaceCount = [...shapePart.faces()].length;
+        const baseVol = shapePart.volume;
+        const tb = toolPart.bbox();
+        const minToolDim = Math.min(tb.max.x - tb.min.x, tb.max.y - tb.min.y, tb.max.z - tb.min.z);
         const lumpCount = [...toolPart.solids()].length;
-        const epsList = lumpCount > 2 ? [2e-3] : [1e-3, 2e-3, 5e-3];
+        const rawEps = lumpCount > 2 ? [2e-3] : [1e-3, 2e-3, 5e-3];
+        // Never shift a thin tool by more than 25% of its thinnest dimension, or a 0.001 mm
+        // raised feature gets completely submerged inside the host body and erased.
+        const epsList =
+          minToolDim > 1e-6 && minToolDim < 0.01
+            ? [Math.max(1e-5, minToolDim * 0.25), Math.max(1e-5, minToolDim * 0.1)]
+            : rawEps;
         const retryStart = performance.now();
         outerShift: for (const eps of epsList) {
           for (const [dx, dy, dz] of [
-            [0, -eps, 0],
-            [0, eps, 0],
             [0, 0, -eps],
             [0, 0, eps],
+            [0, -eps, 0],
+            [0, eps, 0],
             [-eps, 0, 0],
             [eps, 0, 0],
           ]) {
@@ -1246,6 +1258,9 @@ export class SMLibKernelAdapter {
             try {
               const shiftedTool = asShape(toolPart.translate(dx, dy, dz));
               const fused = lumpCount > 2 ? this.fuse(shape, shiftedTool) : (smooth ? this.fuseSmooth(shape, shiftedTool) : this.fuse(shape, shiftedTool));
+              const fp = asPart(fused);
+              // Reject a shift that buried the tool completely inside the host body (no new faces & no volume gain).
+              if ([...fp.faces()].length <= baseFaceCount && fp.volume <= baseVol + 1e-7) continue;
               if (flushResultIsExact(shape, tool, fused, 'fuse')) return fused;
             } catch {
               // Try next axis/epsilon.
@@ -1281,7 +1296,8 @@ export class SMLibKernelAdapter {
     if (this.volume(unwanted) < 1e-6) return oversized;
     const trimmed = this.cut(oversized, unwanted);
     if (!smooth) return trimmed;
-    const toolBox = asPart(exact).bbox();
+    const toolPart = asPart(exact);
+    const toolBox = toolPart.bbox();
     const focus = expandFocusBox(
       {
         min: [toolBox.min.x, toolBox.min.y, toolBox.min.z],
@@ -1289,7 +1305,7 @@ export class SMLibKernelAdapter {
       },
       2,
     );
-    return asShape(mergeSmoothSplits(asPart(trimmed), focus));
+    return asShape(mergeSmoothSplits(asPart(trimmed), focus, toolMergeStepLimit(toolPart)));
   }
 
   public combineBodies(options: {
@@ -4289,23 +4305,58 @@ export class SMLibKernelAdapter {
     const t1 = range.taperDeg ?? 0;
     const t2 = range.taper2Deg ?? t1;
     const hasTaper = Math.abs(t1) > 1e-4 || Math.abs(t2) > 1e-4;
-    let part: SmlibPart;
-    if (range.both) {
-      part = region.extrude(depth / 2, hasTaper ? { both: true, taper: -t1 } : { both: true });
-    } else if (hasTaper && range.start < -1e-9 && range.end > 1e-9) {
-      // Two-sides tapered extrude: extrude each side from the sketch plane and fuse.
-      const p1 = region.extrude(range.end, Math.abs(t1) > 1e-4 ? { taper: -t1 } : undefined);
-      const p2 = region.extrude(range.start, Math.abs(t2) > 1e-4 ? { taper: -t2 } : undefined);
-      part = p1.fuse(p2);
-    } else if (hasTaper && Math.abs(range.end) < 1e-9 && range.start < -1e-9) {
-      // Negative one-side tapered extrude: extrude directly in -normal so taper narrows away from sketch.
-      part = region.extrude(range.start, { taper: -t1 });
-    } else {
-      part = region.extrude(depth, hasTaper ? { taper: -t1 } : undefined);
+    const extrudeSketchRegion = (reg: import('@classcad/smlibwasm').Sketch): SmlibPart => {
+      if (range.both) {
+        return reg.extrude(depth / 2, hasTaper ? { both: true, taper: -t1 } : { both: true });
+      }
+      if (hasTaper && range.start < -1e-9 && range.end > 1e-9) {
+        const p1 = reg.extrude(range.end, Math.abs(t1) > 1e-4 ? { taper: -t1 } : undefined);
+        const p2 = reg.extrude(range.start, Math.abs(t2) > 1e-4 ? { taper: -t2 } : undefined);
+        return p1.fuse(p2);
+      }
+      if (hasTaper && Math.abs(range.end) < 1e-9 && range.start < -1e-9) {
+        return reg.extrude(range.start, { taper: -t1 });
+      }
+      let out = reg.extrude(depth, hasTaper ? { taper: -t1 } : undefined);
       if (Math.abs(range.start) > 1e-9) {
         const n = host.normal;
-        part = part.translate(n.x * range.start, n.y * range.start, n.z * range.start);
+        out = out.translate(n.x * range.start, n.y * range.start, n.z * range.start);
       }
+      return out;
+    };
+
+    let part: SmlibPart;
+    try {
+      part = extrudeSketchRegion(region);
+    } catch (extrudeErr) {
+      // Fallback for profiles where an inner hole touches the outer boundary at a tangent pinch
+      // vertex (SMLib rejects non-manifold pinch faces on 2D extrude): extrude outer solid(s)
+      // and boolean-subtract the extruded hole solid(s) in 3D.
+      const decomposedLoops = loops.map((l) => {
+        const { outers, innerHoles } = decomposePinchedPolygon(l.uv);
+        return { outers, allHoles: [...(l.holes ?? []), ...innerHoles] };
+      });
+      const hasAnyHole = decomposedLoops.some((d) => d.allHoles.length > 0 || d.outers.length > 1);
+      if (!hasAnyHole || hasTaper) throw extrudeErr;
+      let built: SmlibPart | null = null;
+      const n = host.normal;
+      for (const { outers, allHoles } of decomposedLoops) {
+        for (const outer of outers) {
+          let piece = extrudeSketchRegion(buildRegion(this.smlib, host, outer));
+          for (const hole of allHoles) {
+            // Slightly over-extend the hole prism along the extrude normal so coplanar cap cuts are clean.
+            const pad = 0.05;
+            const holeRegion = buildRegion(this.smlib, host, hole);
+            let holeSolid = holeRegion.extrude(depth + pad * 2);
+            const shift = (range.both ? -depth / 2 : range.start) - pad;
+            holeSolid = holeSolid.translate(n.x * shift, n.y * shift, n.z * shift);
+            piece = piece.cut(holeSolid);
+          }
+          built = built ? built.fuse(piece) : piece;
+        }
+      }
+      if (!built) throw extrudeErr;
+      part = built;
     }
     if (naming) {
       const n = host.normal;
@@ -4800,14 +4851,44 @@ export class SMLibKernelAdapter {
         resolved.push(face);
       }
     }
+    let deferredSimultaneous: Face[] | null = null;
     if (resolved.length === targets.length && resolved.length > 1) {
-      try {
-        const moved = solid.offsetFaces(resolved, distance);
-        if (moved.isValid({ strict: true }) && Math.abs(solid.volume - moved.volume) > 1e-6) {
-          const healed = mergeSmoothSplits(moved);
-          return { part: healed, shape: asShape(healed), nameTable: indexPart(healed) };
+      // SMLib's `solid.offsetFaces` propagates tangentially across smooth/fillet faces onto
+      // unselected perpendicular walls (even on stepped inner/lower walls hidden inside the
+      // outer bbox). When a selected planar face borders a cylindrical fillet that touches an
+      // unselected non-parallel face, prefer sequential `pullFaceWithBlends` first, falling
+      // back to simultaneous `solid.offsetFaces` only if sequential pulling fails.
+      const resolvedCenters = resolved.map((f) => f.center());
+      const isSelectedFace = (cand: Face): boolean => {
+        const cc = cand.center();
+        return resolvedCenters.some((rc) => Math.hypot(cc.x - rc.x, cc.y - rc.y, cc.z - rc.z) < 1e-4);
+      };
+      const hasTangentLeakRisk = resolved.some((f) => {
+        if (!f.isPlanar) return false;
+        const fn = f.normalAt();
+        for (const nb of f.neighbors()) {
+          if (isSelectedFace(nb)) continue;
+          if (nb.geomType !== 'cylinder' && nb.geomType !== 'torus') continue;
+          for (const nb2 of nb.neighbors()) {
+            if (isSelectedFace(nb2)) continue;
+            if (!nb2.isPlanar) continue;
+            const n2 = nb2.normalAt();
+            const dot = Math.abs(fn.x * n2.x + fn.y * n2.y + fn.z * n2.z);
+            if (dot < 0.95) return true;
+          }
         }
-      } catch (err) {
+        return false;
+      });
+      if (hasTangentLeakRisk) {
+        deferredSimultaneous = resolved;
+      } else {
+        try {
+          const moved = solid.offsetFaces(resolved, distance);
+          if (moved.isValid({ strict: true }) && Math.abs(solid.volume - moved.volume) > 1e-6) {
+            const healed = mergeSmoothSplits(moved);
+            return { part: healed, shape: asShape(healed), nameTable: indexPart(healed) };
+          }
+        } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         // If offsetting these faces together shrinks an adjacent concave fillet cylinder to radius 0,
         // offset all faces simultaneously up to `minRadius - 0.02` first (keeping the corner clean
@@ -4971,16 +5052,28 @@ export class SMLibKernelAdapter {
           }
         }
         // Fall through to sequential per-face pullFaceWithBlends below.
+        }
       }
     }
-    let current = asShape(solid);
-    let nameTable = indexPart(solid);
-    for (const target of targets) {
-      const step = this.offsetNamedFace(current, target.name, distance, target.at);
-      current = step.shape;
-      nameTable = step.nameTable;
+    try {
+      let current = asShape(solid);
+      let nameTable = indexPart(solid);
+      for (const target of targets) {
+        const step = this.offsetNamedFace(current, target.name, distance, target.at);
+        current = step.shape;
+        nameTable = step.nameTable;
+      }
+      return { part: asPart(current), shape: current, nameTable };
+    } catch (seqErr) {
+      if (deferredSimultaneous) {
+        const moved = solid.offsetFaces(deferredSimultaneous, distance);
+        if (moved.isValid({ strict: true }) && Math.abs(solid.volume - moved.volume) > 1e-6) {
+          const healed = mergeSmoothSplits(moved);
+          return { part: healed, shape: asShape(healed), nameTable: indexPart(healed) };
+        }
+      }
+      throw seqErr;
     }
-    return { part: asPart(current), shape: current, nameTable };
   }
 
   /**
@@ -7863,26 +7956,84 @@ function buildRegionWire(
   return wires[0] ?? null;
 }
 
+function signedPolygonArea2D(pts: [number, number][]): number {
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i]!;
+    const q = pts[(i + 1) % pts.length]!;
+    a += p[0] * q[1] - q[0] * p[1];
+  }
+  return a * 0.5;
+}
+
+/**
+ * Splits a self-touching ("keyhole" / figure-8) polygon at repeated pinch vertices
+ * (e.g. where a tangent circle or hole touches an outer line at a single point) into
+ * simple outer contours and simple inner holes based on winding sign.
+ */
+function decomposePinchedPolygon(uv: [number, number][]): {
+  outers: [number, number][][];
+  innerHoles: [number, number][][];
+} {
+  const splitOnce = (pts: [number, number][]): [number, number][][] => {
+    const n = pts.length;
+    if (n < 6) return [pts];
+    for (let i = 0; i < n; i++) {
+      const a = pts[i]!;
+      for (let j = i + 3; j < n; j++) {
+        if (i === 0 && j >= n - 2) continue;
+        const b = pts[j]!;
+        if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-4) {
+          const loopA = pts.slice(i, j);
+          const loopB = [...pts.slice(0, i), ...pts.slice(j)];
+          if (loopA.length >= 3 && loopB.length >= 3) {
+            return [...splitOnce(loopA), ...splitOnce(loopB)];
+          }
+        }
+      }
+    }
+    return [pts];
+  };
+
+  const parts = splitOnce(uv);
+  if (parts.length <= 1) {
+    return { outers: [uv], innerHoles: [] };
+  }
+  const totalSign = signedPolygonArea2D(uv) >= 0 ? 1 : -1;
+  const outers: [number, number][][] = [];
+  const innerHoles: [number, number][][] = [];
+  for (const part of parts) {
+    const area = signedPolygonArea2D(part);
+    if (Math.abs(area) < 1e-6) continue;
+    if (area * totalSign >= 0) outers.push(part);
+    else innerHoles.push(part);
+  }
+  if (outers.length === 0) return { outers: [uv], innerHoles: [] };
+  return { outers, innerHoles };
+}
+
 function buildRegionWithHoles(
   smlib: typeof import('@classcad/smlibwasm'),
   host: import('@classcad/smlibwasm').Plane,
   uv: [number, number][],
   holes?: [number, number][][],
 ) {
-  if (!holes || holes.length === 0) {
-    return buildRegion(smlib, host, uv);
+  const { outers, innerHoles } = decomposePinchedPolygon(uv);
+  const allHoles = [...(holes ?? []), ...innerHoles];
+  if (outers.length === 1 && allHoles.length === 0) {
+    return buildRegion(smlib, host, outers[0]!);
   }
   // Fast path: pass outer + all hole wires to SMLib's create_planar_faces in ONE call (no O(N^2) boolean cuts).
   const SketchCtor = smlib.Sketch as unknown as {
     _fromWires?: (wires: unknown[], plane?: unknown) => import('@classcad/smlibwasm').Sketch;
   };
-  if (typeof SketchCtor._fromWires === 'function') {
+  if (outers.length === 1 && innerHoles.length === 0 && typeof SketchCtor._fromWires === 'function') {
     try {
-      const outerWire = buildRegionWire(smlib, uv);
+      const outerWire = buildRegionWire(smlib, outers[0]!);
       if (outerWire) {
         const wires: unknown[] = [outerWire];
         let allBuilt = true;
-        for (const hole of holes) {
+        for (const hole of allHoles) {
           const hw = buildRegionWire(smlib, hole);
           if (!hw) {
             allBuilt = false;
@@ -7898,8 +8049,11 @@ function buildRegionWithHoles(
       // Fall back to sequential 2D boolean cuts if any hole touches/crosses the outer wire.
     }
   }
-  let region = buildRegion(smlib, host, uv);
-  for (const hole of holes) {
+  let region = buildRegion(smlib, host, outers[0]!);
+  for (let i = 1; i < outers.length; i++) {
+    region = region.fuse(buildRegion(smlib, host, outers[i]!));
+  }
+  for (const hole of allHoles) {
     const holeRegion = buildRegion(smlib, host, hole);
     region = region.cut(holeRegion);
   }
@@ -10573,4 +10727,23 @@ function edgeSignature(edge: Edge): GeomSignature {
     ...geom,
     neighborNames: edge.faces().map((face) => face.name).filter((name): name is string => !!name),
   };
+}
+
+/**
+ * When a boolean tool is intentionally ultra-thin (e.g. a 0.001 mm grip stripe or paintable emboss
+ * thinner than 0.02 mm), cap mergeCoplanarFaces's step threshold to 25% of that thickness so
+ * coplanar healing never flattens the intentional micro-feature while keeping the default 0.05 mm
+ * hairline tolerance for normal extrudes.
+ */
+function toolMergeStepLimit(toolPart: SmlibPart): number | undefined {
+  try {
+    const bb = toolPart.bbox();
+    const minDim = Math.min(bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z);
+    if (minDim > 1e-6 && minDim < 0.02) {
+      return Math.max(1e-5, minDim * 0.25);
+    }
+  } catch {
+    // Use default PLANE_MM threshold.
+  }
+  return undefined;
 }

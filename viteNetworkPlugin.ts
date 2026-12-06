@@ -9,11 +9,13 @@ import type { Server as NetServer, Socket } from 'node:net';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin, ViteDevServer } from 'vite';
 import { acquireHostWakeLock, type WakeLockHandle } from './viteWakeLock';
+import { attachRemoteComputeServer, type RemoteComputeServerHandle } from './viteComputeServer';
 
 export interface LocalNetworkConfig {
   lanEnabled: boolean;
   httpsEnabled: boolean;
   port: number;
+  remoteComputeEnabled: boolean;
 }
 
 export const NETWORK_CONFIG_FILENAME = '.kerno-network.json';
@@ -31,15 +33,18 @@ export function clampPort(raw: unknown): number {
 export function readNetworkConfig(rootDir: string): LocalNetworkConfig {
   const filePath = path.join(rootDir, NETWORK_CONFIG_FILENAME);
   try {
-    if (!fs.existsSync(filePath)) return { lanEnabled: true, httpsEnabled: false, port: DEFAULT_PORT };
+    if (!fs.existsSync(filePath)) {
+      return { lanEnabled: true, httpsEnabled: false, port: DEFAULT_PORT, remoteComputeEnabled: false };
+    }
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<LocalNetworkConfig>;
     return {
       lanEnabled: typeof parsed.lanEnabled === 'boolean' ? parsed.lanEnabled : true,
       httpsEnabled: typeof parsed.httpsEnabled === 'boolean' ? parsed.httpsEnabled : false,
       port: clampPort(parsed.port),
+      remoteComputeEnabled: typeof parsed.remoteComputeEnabled === 'boolean' ? parsed.remoteComputeEnabled : false,
     };
   } catch {
-    return { lanEnabled: true, httpsEnabled: false, port: DEFAULT_PORT };
+    return { lanEnabled: true, httpsEnabled: false, port: DEFAULT_PORT, remoteComputeEnabled: false };
   }
 }
 
@@ -273,13 +278,22 @@ export function ensureLocalHttpsCert(rootDir: string): { key: string; cert: stri
   return { key: fresh.key, cert: fresh.cert };
 }
 
-function buildStatusPayload(cfg: LocalNetworkConfig, activePort: number) {
+function buildStatusPayload(
+  cfg: LocalNetworkConfig,
+  activePort: number,
+  remoteComputeClients = 0,
+) {
   const lanIfaces = getLanInterfaces();
   const proto = cfg.httpsEnabled ? 'https' : 'http';
   return {
     available: true,
     lanEnabled: cfg.lanEnabled,
     httpsEnabled: cfg.httpsEnabled,
+    remoteComputeEnabled: cfg.remoteComputeEnabled,
+    remoteComputeClients,
+    hostName: os.hostname(),
+    hostCpuCores: os.cpus().length,
+    hostPlatform: process.platform,
     protocol: proto,
     port: cfg.port,
     activePort,
@@ -601,6 +615,7 @@ function attachLanWakeLock(server: ViteDevServer, enabled: boolean): WakeLockHan
 export function lanNetworkPlugin(rootDir: string): Plugin {
   let wakeLock: WakeLockHandle | null = null;
   let restoreListen: (() => void) | null = null;
+  let computeServer: RemoteComputeServerHandle | null = null;
 
   return {
     name: 'kerno-lan-network',
@@ -610,6 +625,10 @@ export function lanNetworkPlugin(rootDir: string): Plugin {
       // Host-side wake lock while LAN broadcast is on (keeps the machine up for tablets / laptops).
       wakeLock?.release();
       wakeLock = attachLanWakeLock(server, cfg.lanEnabled);
+
+      // Same-origin WebSocket remote compute endpoint (`/__kerno_compute`).
+      computeServer?.dispose();
+      computeServer = attachRemoteComputeServer(server, rootDir, cfg.remoteComputeEnabled);
 
       // HTTPS mode: same port also answers plain HTTP with redirect + info page.
       restoreListen?.();
@@ -639,7 +658,7 @@ export function lanNetworkPlugin(rootDir: string): Plugin {
           res.setHeader('Cache-Control', 'no-store');
           res.end(
             JSON.stringify({
-              ...buildStatusPayload(current, activePort),
+              ...buildStatusPayload(current, activePort, computeServer?.activeClientCount() ?? 0),
               wakeLockActive: Boolean(wakeLock?.active),
               wakeLockPlatform: wakeLock?.platform ?? null,
             }),
@@ -655,10 +674,16 @@ export function lanNetworkPlugin(rootDir: string): Plugin {
           });
           req.on('end', () => {
             try {
-              const parsed = body ? (JSON.parse(body) as Partial<LocalNetworkConfig>) : {};
+              const parsed = body
+                ? (JSON.parse(body) as Partial<LocalNetworkConfig> & { forceRestart?: boolean })
+                : {};
               const current = readNetworkConfig(rootDir);
               const nextLan = typeof parsed.lanEnabled === 'boolean' ? parsed.lanEnabled : current.lanEnabled;
               const nextHttps = typeof parsed.httpsEnabled === 'boolean' ? parsed.httpsEnabled : current.httpsEnabled;
+              const nextRemoteCompute =
+                typeof parsed.remoteComputeEnabled === 'boolean'
+                  ? parsed.remoteComputeEnabled
+                  : current.remoteComputeEnabled;
               const rawPort = parsed.port !== undefined ? Number(parsed.port) : current.port;
               if (!Number.isInteger(rawPort) || rawPort < 1024 || rawPort > 65535) {
                 res.statusCode = 400;
@@ -670,14 +695,42 @@ export function lanNetworkPlugin(rootDir: string): Plugin {
                 lanEnabled: nextLan,
                 httpsEnabled: nextHttps,
                 port: rawPort,
+                remoteComputeEnabled: nextRemoteCompute,
               };
+              const needsRestart =
+                Boolean(parsed.forceRestart) ||
+                nextLan !== current.lanEnabled ||
+                nextHttps !== current.httpsEnabled ||
+                rawPort !== current.port;
+
               writeNetworkConfig(rootDir, nextCfg);
+              computeServer?.setEnabled(nextRemoteCompute);
+
+              if (!needsRestart) {
+                res.setHeader('Content-Type', 'application/json');
+                res.setHeader('Cache-Control', 'no-store');
+                res.end(
+                  JSON.stringify({
+                    ok: true,
+                    restarting: false,
+                    ...buildStatusPayload(nextCfg, activePort, computeServer?.activeClientCount() ?? 0),
+                  }),
+                );
+                return;
+              }
+
               if (nextHttps) {
                 ensureLocalHttpsCert(rootDir);
               }
               res.setHeader('Content-Type', 'application/json');
               res.setHeader('Cache-Control', 'no-store');
-              res.end(JSON.stringify({ ok: true, restarting: true, ...buildStatusPayload(nextCfg, nextCfg.port) }));
+              res.end(
+                JSON.stringify({
+                  ok: true,
+                  restarting: true,
+                  ...buildStatusPayload(nextCfg, nextCfg.port, computeServer?.activeClientCount() ?? 0),
+                }),
+              );
               setTimeout(() => {
                 server.restart().catch((err) => {
                   console.error('[kerno-lan-network] Failed to restart Vite server:', err);

@@ -29,6 +29,13 @@ import type { FilletEdgeRef } from '../solid/fillet';
 import { setAfterUserEdit, takeFailedCommit } from './failedEdit';
 import { WorkerPostQueue } from './workerQueue';
 import { usePerfLogStore } from '../session/perfLogStore';
+import {
+  type ComputeMode,
+  type KernelWorkerLike,
+  RemoteKernelWorker,
+  readStoredComputeMode,
+  writeStoredComputeMode,
+} from './remoteWorker';
 
 function describePreviewRegen(features: FeatureReport[]): string {
   for (let i = features.length - 1; i >= 0; i--) {
@@ -73,8 +80,18 @@ export interface KernelClientState {
   generation: number;
   progress: number | null;
   progressDetail: string | null;
+  /** User's per-device preference: run locally in this browser or offload to the Host PC. */
+  computeModePref: ComputeMode;
+  /** Which compute backend is actively running right now. */
+  computeBackend: ComputeMode;
+  /** Optional Host PC name reported by `/__kerno_network`. */
+  computeHostName: string | null;
+  /** Set when remote compute disconnected and fell back to onboard WASM. */
+  computeFallbackReason: string | null;
 
-  initWorker: () => void;
+  initWorker: (forceLocal?: boolean) => void;
+  setComputeMode: (mode: ComputeMode, hostName?: string | null) => void;
+  setComputeHostName: (hostName: string | null) => void;
   hydrateCachedRegen: (solids: TessellatedSolid[], features: FeatureReport[]) => void;
   /** Show a saved picture. Picking and editing stay off until a rebuild replaces it. */
   showDisplayPicture: (solids: TessellatedSolid[], recipeHash: string) => void;
@@ -99,7 +116,7 @@ export interface KernelClientState {
   failCommit: (message: string) => void;
 }
 
-let workerInstance: Worker | null = null;
+let workerInstance: KernelWorkerLike | null = null;
 const workerQueue = new WorkerPostQueue();
 let currentGeneration = 0;
 let currentPreviewGeneration = 0;
@@ -337,6 +354,29 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
   generation: 0,
   progress: null,
   progressDetail: null,
+  computeModePref: readStoredComputeMode(),
+  computeBackend: 'local',
+  computeHostName: null,
+  computeFallbackReason: null,
+
+  setComputeHostName: (hostName: string | null) => {
+    set({ computeHostName: hostName });
+  },
+
+  setComputeMode: (mode: ComputeMode, hostName?: string | null) => {
+    writeStoredComputeMode(mode);
+    set({
+      computeModePref: mode,
+      computeFallbackReason: null,
+      ...(hostName !== undefined ? { computeHostName: hostName } : {}),
+    });
+    terminateActiveWorker();
+    get().initWorker(mode === 'local');
+    const doc = useDocumentStore.getState().document;
+    if (doc) {
+      get().regenerate(doc);
+    }
+  },
 
   hydrateCachedRegen: (solids: TessellatedSolid[], features: FeatureReport[]) => {
     reresolveSelection(solids);
@@ -386,18 +426,73 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     });
   },
 
-  initWorker: () => {
+  initWorker: (forceLocal = false) => {
     if (typeof Worker === 'undefined') return;
     if (workerInstance) return;
 
-    set({ status: 'loading_worker', progress: 0.05, progressDetail: null });
+    const wantRemote =
+      !forceLocal &&
+      get().computeModePref === 'remote' &&
+      typeof WebSocket !== 'undefined' &&
+      typeof window !== 'undefined';
 
-    workerQueue.reset();
-    workerInstance = new Worker(new URL('./worker.ts', import.meta.url), {
-      type: 'module',
+    set({
+      status: 'loading_worker',
+      progress: 0.05,
+      progressDetail: wantRemote ? 'Host PC' : null,
+      computeBackend: wantRemote ? 'remote' : 'local',
+      ...(wantRemote ? { computeFallbackReason: null } : {}),
     });
 
-    workerInstance.onmessage = (e: MessageEvent<WorkerResponse>) => {
+    workerQueue.reset();
+
+    const rejectAllPending = (reason: string) => {
+      const err = new Error(reason);
+      for (const [, p] of pendingExports) p.reject(err);
+      pendingExports.clear();
+      for (const [, p] of pendingProbes) p.reject(err);
+      pendingProbes.clear();
+      for (const [, p] of pendingPrintMeshes) p.reject(err);
+      pendingPrintMeshes.clear();
+      for (const [, p] of pendingImportPreviews) p.reject(err);
+      pendingImportPreviews.clear();
+      for (const [, p] of pendingTessellateDocs) p.reject(err);
+      pendingTessellateDocs.clear();
+      for (const [, p] of pendingRefineRegions) p.resolve([]);
+      pendingRefineRegions.clear();
+      for (const [, p] of pendingMaxFillets) p.resolve({ maxRadiusMm: 0, error: reason });
+      pendingMaxFillets.clear();
+    };
+
+    let activeWorker: KernelWorkerLike;
+    if (wantRemote) {
+      let createdRemote: RemoteKernelWorker | null = null;
+      createdRemote = new RemoteKernelWorker({
+        onDisconnect: (reason: string) => {
+          if (workerInstance !== createdRemote) return;
+          const hadInFlight = inFlightRegenActive;
+          terminateActiveWorker();
+          rejectAllPending(reason);
+          set({
+            computeBackend: 'local',
+            computeFallbackReason: reason,
+          });
+          get().initWorker(true);
+          if (hadInFlight || !hasLoadedOnce) {
+            const doc = useDocumentStore.getState().document;
+            if (doc) get().regenerate(doc);
+          }
+        },
+      });
+      activeWorker = createdRemote;
+    } else {
+      activeWorker = new Worker(new URL('./worker.ts', import.meta.url), {
+        type: 'module',
+      });
+    }
+    workerInstance = activeWorker;
+
+    activeWorker.onmessage = (e: MessageEvent<WorkerResponse>) => {
       const data = e.data;
       if (data.type === 'WORKER_READY') {
         workerQueue.markReady(workerInstance);
@@ -608,13 +703,14 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
             progressDetail: null,
           });
         } else {
+          const backendTag = get().computeBackend === 'remote' ? 'Host PC · ' : '';
           usePerfLogStore
             .getState()
             .record(
               'kernel',
               data.reusedCachedSolids ? 'Regen (cache hit)' : 'Full Regen',
               data.solveTimeMs,
-              `${reports.length} feat`,
+              `${backendTag}${reports.length} feat`,
             );
           const incomingSolids =
             data.reusedCachedSolids && get().solids.length > 0 ? get().solids : data.solids;
@@ -676,23 +772,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       }
     };
 
-    const rejectAllPending = (reason: string) => {
-      const err = new Error(reason);
-      for (const [, p] of pendingExports) p.reject(err);
-      pendingExports.clear();
-      for (const [, p] of pendingProbes) p.reject(err);
-      pendingProbes.clear();
-      for (const [, p] of pendingPrintMeshes) p.reject(err);
-      pendingPrintMeshes.clear();
-      for (const [, p] of pendingImportPreviews) p.reject(err);
-      pendingImportPreviews.clear();
-      for (const [, p] of pendingTessellateDocs) p.reject(err);
-      pendingTessellateDocs.clear();
-      for (const [, p] of pendingRefineRegions) p.resolve([]);
-      pendingRefineRegions.clear();
-    };
-
-    workerInstance.onerror = (err) => {
+    activeWorker.onerror = (err) => {
       const msg = err.message || 'Worker encountered an unexpected error';
       inFlightRegenActive = false;
       workerQueue.reset();
@@ -707,7 +787,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       });
     };
 
-    workerInstance.onmessageerror = () => {
+    activeWorker.onmessageerror = () => {
       const msg = 'Worker message deserialization failed.';
       inFlightRegenActive = false;
       rejectAllPending(msg);

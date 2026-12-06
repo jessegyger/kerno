@@ -17,7 +17,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
-  CornerDownLeft,
   Layers,
   Play,
   SkipForward,
@@ -206,8 +205,34 @@ function StepRow({
 }) {
   const bad = step.status === 'error' || step.status === 'warning' || step.status === 'unsupported';
   const copyable = bad || step.status === 'skipped';
+  const clickable = canJump && !isCurrentTip;
+  const [hovered, setHovered] = useState(false);
   return (
     <div
+      role={clickable ? 'button' : undefined}
+      tabIndex={clickable ? 0 : undefined}
+      title={clickable ? `Click to jump timeline to ${step.label} (step ${step.index + 1})` : undefined}
+      onMouseEnter={clickable ? () => setHovered(true) : undefined}
+      onMouseLeave={clickable ? () => setHovered(false) : undefined}
+      onClick={
+        clickable
+          ? () => {
+              const sel = window.getSelection?.();
+              if (sel && sel.toString().length > 0) return;
+              onJump();
+            }
+          : undefined
+      }
+      onKeyDown={
+        clickable
+          ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onJump();
+              }
+            }
+          : undefined
+      }
       style={{
         display: 'grid',
         gridTemplateColumns: '22px 1fr auto',
@@ -215,8 +240,20 @@ function StepRow({
         alignItems: 'start',
         padding: '4px 7px',
         borderRadius: 6,
-        background: active ? cssVar('accent-soft') : 'transparent',
-        border: `1px solid ${active ? cssVar('accent-border') : 'transparent'}`,
+        background: active
+          ? cssVar('accent-soft')
+          : hovered && clickable
+            ? cssVar('surface-raised')
+            : 'transparent',
+        border: `1px solid ${
+          active
+            ? cssVar('accent-border')
+            : hovered && clickable
+              ? cssVar('border')
+              : 'transparent'
+        }`,
+        cursor: clickable ? 'pointer' : 'default',
+        transition: 'background 90ms ease, border-color 90ms ease',
       }}
     >
       <span
@@ -258,39 +295,46 @@ function StepRow({
           <div style={{ fontSize: 10.5, marginTop: 2, color: cssVar('text-muted'), lineHeight: 1.35 }}>{step.note}</div>
         ) : null}
       </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingTop: 1 }}>
-        {canJump && !isCurrentTip ? (
-          <button
-            type="button"
-            onClick={onJump}
-            title={`Jump timeline to ${step.label} (step ${step.index + 1})`}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 5, paddingTop: 1 }}>
+        {copyable && step.message ? (
+          <span onClick={(e) => e.stopPropagation()}>
+            <CopyButton
+              id={`step-${step.index}`}
+              text={stepReport(useFusionImportStore.getState(), step.index)}
+              copied={copied}
+              copy={copy}
+            />
+          </span>
+        ) : null}
+        {typeof step.matchPct === 'number' ? (
+          <span
+            title={step.matchDetail ?? `${step.matchPct.toFixed(1)}% solid match vs Fusion`}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 3,
-              height: 20,
-              padding: '0 6px',
+              height: 18,
+              padding: '0 5px',
               borderRadius: 4,
-              border: `1px solid ${cssVar('border')}`,
-              background: cssVar('surface-raised'),
-              color: cssVar('text-muted'),
-              fontSize: 10,
-              fontWeight: 600,
-              cursor: 'pointer',
+              fontSize: 9.5,
+              fontWeight: 700,
+              fontVariantNumeric: 'tabular-nums',
+              background:
+                step.matchPct >= 99.5
+                  ? 'rgba(34, 197, 94, 0.14)'
+                  : step.matchPct >= 95
+                    ? 'rgba(245, 158, 11, 0.16)'
+                    : 'rgba(239, 68, 68, 0.16)',
+              color:
+                step.matchPct >= 99.5
+                  ? '#22c55e'
+                  : step.matchPct >= 95
+                    ? '#f59e0b'
+                    : '#ef4444',
               flex: 'none',
             }}
           >
-            <CornerDownLeft size={10} />
-            Jump
-          </button>
-        ) : null}
-        {copyable && step.message ? (
-          <CopyButton
-            id={`step-${step.index}`}
-            text={stepReport(useFusionImportStore.getState(), step.index)}
-            copied={copied}
-            copy={copy}
-          />
+            {step.matchPct >= 99.95 ? '100%' : `${step.matchPct.toFixed(1)}%`}
+          </span>
         ) : null}
         <span
           title={statusLabel(step.status)}
@@ -339,10 +383,12 @@ export function FusionImportWindow() {
   const stopAuto = useFusionImportStore((s) => s.stopAuto);
   const autoRunning = useFusionImportStore((s) => s.autoRunning);
   const startOver = useFusionImportStore((s) => s.startOver);
+  const forget = useFusionImportStore((s) => s.forget);
   const syncWithDesign = useFusionImportStore((s) => s.syncWithDesign);
 
   const [copied, copy] = useCopy();
   const [issuesOpen, setIssuesOpen] = useState(false);
+  const [confirmUnlinkOpen, setConfirmUnlinkOpen] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
 
   // Keep Sketch Walker bound to the active design: restore on return/refresh,
@@ -352,28 +398,35 @@ export function FusionImportWindow() {
     syncWithDesign(activeDesignId);
   }, [activeDesignId, docId, syncWithDesign]);
 
-  // Keep the row being played in view.
+  const activeIndex = started && cursor > 0 ? cursor - 1 : cursor;
+
+  // Keep the row currently shown in view.
   useEffect(() => {
     if (!open) return;
     const host = listRef.current;
     if (!host) return;
-    const row = host.querySelector(`[data-step="${cursor}"]`) as HTMLElement | null;
+    const row = host.querySelector(`[data-step="${activeIndex}"]`) as HTMLElement | null;
     row?.scrollIntoView({ block: 'nearest' });
-  }, [cursor, open]);
+  }, [activeIndex, open]);
 
   const currentStep = steps[cursor];
   const finished = Boolean(manifest && started && steps.length > 0 && cursor >= steps.length);
   const appliedCount = steps.filter((s) => s.status === 'applied' || s.status === 'warning').length;
   const retry = currentStep?.status === 'error';
+  const hasError = Boolean(error) || retry;
   const issueSteps = steps.filter(
     (s) => s.status === 'error' || s.status === 'warning' || s.status === 'unsupported' || s.status === 'skipped',
   );
   const title = manifest ? `Sketch Walker · ${manifest.source.designName}` : 'Sketch Walker';
-  const statusDetail = finished
-    ? `Finished · ${appliedCount}/${steps.length}`
-    : currentStep
-      ? `Step ${cursor + 1}/${steps.length} · ${currentStep.label}`
-      : `${cursor}/${steps.length}`;
+  const statusDetail = hasError
+    ? currentStep
+      ? `Error · Step ${cursor + 1}: ${currentStep.label}`
+      : 'Error'
+    : finished
+      ? `Finished · ${appliedCount}/${steps.length}`
+      : currentStep
+        ? `Step ${cursor + 1}/${steps.length} · ${currentStep.label}`
+        : `${cursor}/${steps.length}`;
 
   // A closed walk keeps a pill in the bottom tray so its status is one click away.
   // Minimizing the open window is handled by ToolHudShell with the same tray pill.
@@ -387,6 +440,7 @@ export function FusionImportWindow() {
           icon={<Layers size={13} />}
           accent={cssVar('palette-analysis')}
           done={finished}
+          error={hasError}
           onRestore={openWindow}
           restoreLabel={`Sketch Walker: ${manifest.source.designName}`}
         />
@@ -398,7 +452,16 @@ export function FusionImportWindow() {
     void useFusionLibraryStore.getState().openPage();
   };
 
+  const handleCloseClick = () => {
+    if (manifest && started) {
+      setConfirmUnlinkOpen(true);
+      return;
+    }
+    closeWindow();
+  };
+
   return (
+    <>
     <ToolHudShell
       category="analysis"
       title={title}
@@ -412,9 +475,10 @@ export function FusionImportWindow() {
       variant="panel"
       minimizedSummary={statusDetail}
       minimizedDone={finished}
-      onClose={closeWindow}
+      minimizedError={hasError}
+      onClose={handleCloseClick}
       closeLabel="Close Sketch Walker"
-      closeTitle="Close Sketch Walker"
+      closeTitle="Close or finish Sketch Walker"
       dataTestId="sketch-walker-window"
     >
       <div
@@ -447,31 +511,31 @@ export function FusionImportWindow() {
               <ToolbarButton
                 onClick={() => void prev()}
                 disabled={busy || !started || cursor === 0}
-                title="Undo the last step"
+                title="Step back (undo last step)"
               >
                 <ChevronLeft size={12} /> Prev
               </ToolbarButton>
-              <ToolbarButton
-                onClick={() => void next()}
-                disabled={busy || autoRunning || !started || !currentStep}
-                primary={!autoRunning && started && Boolean(currentStep)}
-                title={retry ? 'Run this step again' : 'Run the next Fusion step'}
-              >
-                <Play size={11} /> {retry ? 'Retry' : 'Next'}
-              </ToolbarButton>
               {autoRunning ? (
-                <ToolbarButton onClick={() => stopAuto()} title="Stop after this step">
+                <ToolbarButton onClick={() => stopAuto()} primary title="Stop after this step">
                   <Square size={10} /> Stop
                 </ToolbarButton>
               ) : (
                 <ToolbarButton
                   onClick={() => void runAuto()}
                   disabled={busy || !started || !currentStep}
-                  title="Apply steps until one fails"
+                  primary={started && Boolean(currentStep)}
+                  title="Run steps automatically until done or error"
                 >
                   <Play size={11} /> Run
                 </ToolbarButton>
               )}
+              <ToolbarButton
+                onClick={() => void next()}
+                disabled={busy || autoRunning || !started || !currentStep}
+                title={retry ? 'Run this step again' : 'Step forward one Fusion step'}
+              >
+                {retry ? 'Retry' : 'Next'} <ChevronRight size={12} />
+              </ToolbarButton>
               <ToolbarButton onClick={() => void skip()} disabled={busy || !started || !currentStep} title="Leave this step out">
                 <SkipForward size={11} /> Skip
               </ToolbarButton>
@@ -559,7 +623,7 @@ export function FusionImportWindow() {
                       <StepRow
                         key={`issue-${step.stepId}-${step.index}`}
                         step={step}
-                        active={step.index === cursor}
+                        active={step.index === activeIndex}
                         canJump={started && !busy && !autoRunning}
                         isCurrentTip={step.index === cursor - 1}
                         onJump={() => void jumpTo(step.index)}
@@ -590,7 +654,7 @@ export function FusionImportWindow() {
                 <div key={`${step.stepId}-${index}`} data-step={index}>
                   <StepRow
                     step={step}
-                    active={index === cursor}
+                    active={index === activeIndex}
                     canJump={started && !busy && !autoRunning}
                     isCurrentTip={index === cursor - 1}
                     onJump={() => void jumpTo(index)}
@@ -724,5 +788,76 @@ export function FusionImportWindow() {
         ) : null}
       </div>
     </ToolHudShell>
+    {confirmUnlinkOpen && manifest ? (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Finish Sketch Walk"
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          if (e.target === e.currentTarget) setConfirmUnlinkOpen(false);
+        }}
+        style={{
+          position: 'fixed',
+          inset: 0,
+          zIndex: 9999,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          background: 'rgba(0, 0, 0, 0.55)',
+          backdropFilter: 'blur(3px)',
+          padding: 16,
+        }}
+      >
+        <div
+          style={{
+            width: '100%',
+            maxWidth: 420,
+            borderRadius: 12,
+            background: cssVar('surface-raised'),
+            border: `1px solid ${cssVar('border-strong')}`,
+            boxShadow: '0 20px 50px rgba(0, 0, 0, 0.45)',
+            padding: 18,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 12,
+            color: cssVar('text'),
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Layers size={16} style={{ color: cssVar('accent'), flexShrink: 0 }} />
+            <div style={{ fontSize: 14, fontWeight: 600 }}>Finish Sketch Walk?</div>
+          </div>
+          <div style={{ fontSize: 12.5, color: cssVar('text-muted'), lineHeight: 1.5 }}>
+            Convert <strong style={{ color: cssVar('text') }}>{manifest.source.designName}</strong> into a regular
+            Kerno design and remove the Sketch Walker link? Every sketch and 3D feature you&apos;ve built will stay
+            intact.
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+            <ToolbarButton onClick={() => setConfirmUnlinkOpen(false)}>Cancel</ToolbarButton>
+            <ToolbarButton
+              onClick={() => {
+                setConfirmUnlinkOpen(false);
+                closeWindow();
+              }}
+              title="Keep the Sketch Walker link and hide to the bottom tray"
+            >
+              Keep in Tray
+            </ToolbarButton>
+            <ToolbarButton
+              primary
+              onClick={() => {
+                setConfirmUnlinkOpen(false);
+                forget();
+              }}
+              title="Remove the Sketch Walker link permanently"
+            >
+              Finish &amp; Unlink
+            </ToolbarButton>
+          </div>
+        </div>
+      </div>
+    ) : null}
+    </>
   );
 }

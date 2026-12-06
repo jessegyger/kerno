@@ -954,7 +954,7 @@ function loopForProfile(
   sketchId: string,
   want: string[],
   area?: number,
-  usedLoops?: Set<SketchLoop>,
+  usedLoops?: Set<string>,
 ): SketchLoop | null {
   const wanted = [...uniqueIds(want)].sort(byIndexOrder).join(',');
   const wantSet = new Set(want);
@@ -965,7 +965,7 @@ function loopForProfile(
     }
     return hits;
   };
-  const isUnused = (loop: SketchLoop): boolean => !usedLoops || !usedLoops.has(loop);
+  const isUnused = (loop: SketchLoop): boolean => !usedLoops || !usedLoops.has(loop.key);
 
   // gcad builds one arrangement from every sketch on the same plane, so a region made
   // of this sketch's curves can be attributed to a different sketch. Accept a region
@@ -1051,7 +1051,8 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
     throw new Error(`${step.name}: the sketch it extrudes ("${step.sketchName}") is not in the timeline.`);
   }
   const sketchId = sketchGcadId(sketchIndex);
-  const usedLoops = new Set<SketchLoop>();
+  const usedLoops = new Set<string>();
+  const isolated = ctx.loopsForSketch ? ctx.loopsForSketch(sketchId) : [];
   const profiles = step.profiles.flatMap<{
     sketch: string;
     lines: string[];
@@ -1062,7 +1063,6 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
   }>((profile, at) => {
     if (profile.textIndex !== undefined) {
       const textId = textGcadId(sketchIndex, profile.textIndex);
-      const isolated = ctx.loopsForSketch ? ctx.loopsForSketch(sketchId) : [];
       const textLoops = (isolated.length > 0 ? isolated : ctx.loops).filter(
         (item) => item.sketchId === sketchId && item.lineIds.includes(textId),
       );
@@ -1079,7 +1079,6 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
     }
     const want = profile.curves.map((curve) => curveGcadId(sketchIndex, curve));
     const wantSet = new Set(want);
-    const isolated = ctx.loopsForSketch ? ctx.loopsForSketch(sketchId) : [];
     const wanted = [...uniqueIds(want)].sort(byIndexOrder).join(',');
     const overlapCount = (item: SketchLoop): number => {
       let hits = 0;
@@ -1090,7 +1089,7 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
     };
     const ownExact =
       isolated.find(
-        (item) => !usedLoops.has(item) && [...uniqueIds(loopIdSet(item))].sort(byIndexOrder).join(',') === wanted,
+        (item) => !usedLoops.has(item.key) && [...uniqueIds(loopIdSet(item))].sort(byIndexOrder).join(',') === wanted,
       ) ??
       isolated.find(
         (item) => [...uniqueIds(loopIdSet(item))].sort(byIndexOrder).join(',') === wanted,
@@ -1100,7 +1099,7 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
         ? isolated
             .map((item) => ({
               item,
-              unused: usedLoops.has(item) ? 0 : 1,
+              unused: usedLoops.has(item.key) ? 0 : 1,
               overlap: overlapCount(item),
               delta: Math.abs(regionArea(item) - profile.area!) / profile.area!,
             }))
@@ -1108,7 +1107,7 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
             .sort((a, b) => b.unused - a.unused || b.overlap - a.overlap || a.delta - b.delta)[0]?.item
         : undefined;
     const loop = ownExact ?? ownByArea ?? loopForProfile(ctx.loops, sketchId, want, profile.area, usedLoops);
-    if (loop) usedLoops.add(loop);
+    if (loop) usedLoops.add(loop.key);
     if (!loop) {
       const regions = ctx.loops.filter((item) => item.sketchId === sketchId);
       const shapes = regions
@@ -1658,9 +1657,8 @@ function splitCommand(step: FusionSplitStep, plan: PlannedStep, ctx: ApplyContex
   };
 }
 
-/** Mirror bodies across a planar face or construction/origin plane. */
+/** Mirror bodies or faces across a planar face or construction/origin plane. */
 function mirrorCommand(step: FusionMirrorStep, plan: PlannedStep, ctx: ApplyContext): Command {
-  const bodies = [...new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name)))];
   const plane =
     step.plane.kind === 'plane'
       ? {
@@ -1677,6 +1675,25 @@ function mirrorCommand(step: FusionMirrorStep, plan: PlannedStep, ctx: ApplyCont
           );
           return { kind: 'face' as const, body: hit.body, faceName: hit.name, at: hit.at };
         })();
+  if (step.faces && step.faces.length > 0) {
+    const faces = step.faces.map((face) => {
+      const hit = faceForTarget(ctx.solids, face, step.name);
+      return { body: hit.body, faceName: hit.name, at: hit.at };
+    });
+    return {
+      type: 'solid.mirror',
+      version: 1,
+      params: {
+        type: 'faces',
+        faces,
+        plane,
+        operation: 'join',
+        id: featureGcadId(plan.index),
+        name: step.name,
+      },
+    };
+  }
+  const bodies = [...new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name)))];
   return {
     type: 'solid.mirror',
     version: 1,
@@ -1834,7 +1851,7 @@ function sweepCommand(
   const isolated = ctx.loopsForSketch ? ctx.loopsForSketch(sketchId) : [];
   const allLoops = ctx.loops.filter((l) => l.sketchId === sketchId || l.sketchIds.includes(sketchId));
   const pool = isolated.length > 0 ? isolated : allLoops;
-  const used = new Set<SketchLoop>();
+  const used = new Set<string>();
   const want = step.profiles[0]?.curves.map((ci) => curveGcadId(sketchIndex, ci)) ?? [];
   const matched = step.profiles[0] ? loopForProfile(pool, sketchId, want, step.profiles[0].area, used) : null;
   const loop = matched ?? pool[0];
@@ -2029,7 +2046,16 @@ export function commandsFor(
     return commands.map((command) => {
       const params = command.params as Record<string, unknown>;
       if (command.type === 'solid.extrude') return { ...command, params: { ...params, distance: overrides.distance } };
-      if (command.type === 'solid.chamfer') return { ...command, params: { ...params, distance1: overrides.distance } };
+      if (command.type === 'solid.chamfer') {
+        return {
+          ...command,
+          params: {
+            ...params,
+            distance1: overrides.distance,
+            ...(params.distance2 !== undefined ? { distance2: overrides.distance } : {}),
+          },
+        };
+      }
       if (command.type === 'solid.fillet') return { ...command, params: { ...params, radius: overrides.distance } };
       return command;
     });

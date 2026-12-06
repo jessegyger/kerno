@@ -243,13 +243,14 @@ export interface FusionSplitStep {
   extendTool: boolean;
 }
 
-/** Mirror bodies across a planar face or construction/origin plane. */
+/** Mirror bodies or faces across a planar face or construction/origin plane. */
 export interface FusionMirrorStep {
   kind: 'feature';
   type: 'mirror';
   id: string;
   name: string;
   targets: FusionMoveTarget[];
+  faces?: FusionFaceTarget[];
   plane: { kind: 'face' | 'plane'; at: Vec3; normal: Vec3; name?: string; body?: FusionMoveTarget };
 }
 
@@ -324,6 +325,15 @@ export interface FusionParameter {
   comment?: string;
 }
 
+export interface FusionBodyExpectation {
+  name?: string;
+  volumeMm3?: number;
+  areaMm2?: number;
+  bbox?: [number, number, number, number, number, number];
+  faceCount?: number;
+  edgeCount?: number;
+}
+
 export interface FusionManifest {
   version: number;
   source: {
@@ -338,6 +348,8 @@ export interface FusionManifest {
   warnings: string[];
   /** Optional per-step resulting body names & bounds extracted from dump.json v2 timeline. */
   bodyHints?: Record<string, FusionMoveTarget[]>;
+  /** Optional per-step resulting body volume/area/bbox/faceCount expectations from dump.json v2. */
+  stepExpectations?: Record<string, FusionBodyExpectation[]>;
 }
 
 /** Words a person can act on, not a stack trace. */
@@ -724,12 +736,30 @@ function readStep(value: unknown, index: number): FusionStep {
 
   if (type === 'mirror') {
     if (!isObject(value.plane) || !Array.isArray(value.plane.at)) fail(`${where}.plane`, 'must name the plane it mirrors across');
+    const faces: FusionFaceTarget[] | undefined =
+      Array.isArray(value.faces) && value.faces.length > 0
+        ? value.faces.map((item, at): FusionFaceTarget => {
+            if (!isObject(item)) fail(`${where}.faces[${at}]`, 'must be an object');
+            const out: FusionFaceTarget = { at: readVec3(item.at, `${where}.faces[${at}].at`) };
+            if (Array.isArray(item.normal)) out.normal = readVec3(item.normal, `${where}.faces[${at}].normal`);
+            if (isObject(item.body)) out.body = readBodyTargets([item.body], `${where}.faces[${at}].body`)[0];
+            if (typeof item.bodyName === 'string' && item.bodyName.trim()) out.bodyName = item.bodyName.trim();
+            return out;
+          })
+        : undefined;
+    const targets =
+      Array.isArray(value.targets) && value.targets.length > 0
+        ? readBodyTargets(value.targets, `${where}.targets`)
+        : faces
+          ? []
+          : readBodyTargets(value.targets, `${where}.targets`);
     return {
       kind: 'feature',
       type: 'mirror',
       id,
       name,
-      targets: readBodyTargets(value.targets, `${where}.targets`),
+      targets,
+      ...(faces ? { faces } : {}),
       plane: {
         kind: value.plane.kind === 'plane' ? 'plane' : 'face',
         at: readVec3(value.plane.at, `${where}.plane.at`),
@@ -985,13 +1015,42 @@ export function readExportManifest(raw: unknown): FusionManifest {
     }
     const manifest = readManifest(raw.replayManifest);
     const bodyHints: Record<string, FusionMoveTarget[]> = { ...(manifest.bodyHints ?? {}) };
+    const stepExpectations: Record<string, FusionBodyExpectation[]> = { ...(manifest.stepExpectations ?? {}) };
     const timeline = Array.isArray(raw.timeline) ? raw.timeline : [];
+    const mirrorFacesByName = new Map<string, FusionFaceTarget[]>();
     for (const entry of timeline) {
       if (!isObject(entry)) continue;
       const stepName = typeof entry.name === 'string' ? entry.name : '';
+      if (stepName && entry.shortType === 'mirror' && isObject(entry.detail) && Array.isArray(entry.detail.inputEntities)) {
+        const ents = entry.detail.inputEntities.filter(isObject);
+        if (ents.length > 0 && ents.every((e) => e.kind === 'face')) {
+          const parsedFaces: FusionFaceTarget[] = [];
+          for (const e of ents) {
+            if (Array.isArray(e.at) && e.at.length === 3) {
+              const f: FusionFaceTarget = { at: e.at as Vec3 };
+              if (Array.isArray(e.normal) && e.normal.length === 3) f.normal = e.normal as Vec3;
+              if (typeof e.bodyName === 'string' && e.bodyName.trim()) f.bodyName = e.bodyName.trim();
+              if (isObject(e.body) && Array.isArray(e.body.centroid) && e.body.centroid.length === 3) {
+                f.body = {
+                  name: typeof e.body.name === 'string' ? e.body.name : undefined,
+                  centroid: e.body.centroid as Vec3,
+                  ...(Array.isArray(e.body.bbox) && e.body.bbox.length === 6
+                    ? { bbox: e.body.bbox as [number, number, number, number, number, number] }
+                    : {}),
+                };
+              }
+              parsedFaces.push(f);
+            }
+          }
+          if (parsedFaces.length === ents.length) {
+            mirrorFacesByName.set(stepName, parsedFaces);
+          }
+        }
+      }
       const resultBodies = Array.isArray(entry.resultBodies) ? entry.resultBodies : [];
       if (!stepName || resultBodies.length === 0) continue;
       const targets: FusionMoveTarget[] = [];
+      const expectations: FusionBodyExpectation[] = [];
       for (const b of resultBodies) {
         if (!isObject(b)) continue;
         const name = typeof b.name === 'string' ? b.name.trim() : '';
@@ -1003,15 +1062,39 @@ export function readExportManifest(raw: unknown): FusionManifest {
           Array.isArray(b.bbox) && b.bbox.length === 6
             ? (b.bbox as [number, number, number, number, number, number])
             : undefined;
+        if (typeof b.volumeMm3 === 'number' && Number.isFinite(b.volumeMm3) && b.volumeMm3 > 0) {
+          expectations.push({
+            ...(name ? { name } : {}),
+            volumeMm3: b.volumeMm3,
+            ...(typeof b.areaMm2 === 'number' ? { areaMm2: b.areaMm2 } : {}),
+            ...(bbox ? { bbox } : {}),
+            ...(typeof b.faceCount === 'number' ? { faceCount: b.faceCount } : {}),
+            ...(typeof b.edgeCount === 'number' ? { edgeCount: b.edgeCount } : {}),
+          });
+        }
         if (!name || !centroid) continue;
         targets.push({ name, centroid, ...(bbox ? { bbox } : {}) });
       }
       if (targets.length > 0) {
         bodyHints[stepName] = targets;
       }
+      if (expectations.length > 0) {
+        stepExpectations[stepName] = expectations;
+      }
     }
     if (Object.keys(bodyHints).length > 0) {
       manifest.bodyHints = bodyHints;
+    }
+    if (Object.keys(stepExpectations).length > 0) {
+      manifest.stepExpectations = stepExpectations;
+    }
+    if (mirrorFacesByName.size > 0) {
+      for (const step of manifest.steps) {
+        if (step.kind === 'feature' && step.type === 'mirror' && 'plane' in step) {
+          const faces = mirrorFacesByName.get(step.name);
+          if (faces && !step.faces) step.faces = faces;
+        }
+      }
     }
 
     // Upgrade unsupported `splitBody` steps whose dump.json timeline entry records a
@@ -1207,10 +1290,16 @@ export function readExportManifest(raw: unknown): FusionManifest {
 
       let collapsedAllRefs = false;
       if (cleanLoopIndices && cleanLoopArea > 1e-3) {
-        const extrudesOnSketch = manifest.steps.filter(
-          (s): s is FusionExtrudeStep =>
-            s.kind === 'feature' && s.type === 'extrude' && 'sketchStepId' in s && s.sketchStepId === step.id,
+        const cleanSet = new Set(cleanLoopIndices);
+        const allExtraAreRefs = step.curves.every(
+          (c, idx) => c.construction || cleanSet.has(idx) || refIndices.has(idx),
         );
+        const extrudesOnSketch = allExtraAreRefs
+          ? manifest.steps.filter(
+              (s): s is FusionExtrudeStep =>
+                s.kind === 'feature' && s.type === 'extrude' && 'sketchStepId' in s && s.sketchStepId === step.id,
+            )
+          : [];
         if (extrudesOnSketch.length === 1 && extrudesOnSketch[0].profiles.length >= 2) {
           const ex = extrudesOnSketch[0];
           const sumArea = ex.profiles.reduce((acc, p) => acc + (p.area ?? 0), 0);

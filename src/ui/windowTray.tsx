@@ -5,7 +5,7 @@
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CheckCircle2, GripVertical } from 'lucide-react';
+import { AlertCircle, CheckCircle2, GripVertical } from 'lucide-react';
 import { create } from 'zustand';
 import { TIMELINE_HEIGHT_PX } from './chromeLayout';
 import { cssVar } from './theme';
@@ -83,6 +83,7 @@ export function TrayPill({
   icon,
   accent,
   done = false,
+  error = false,
   onRestore,
   restoreLabel,
 }: {
@@ -91,6 +92,7 @@ export function TrayPill({
   icon?: React.ReactNode;
   accent?: string;
   done?: boolean;
+  error?: boolean;
   onRestore: () => void;
   restoreLabel?: string;
 }) {
@@ -110,11 +112,11 @@ export function TrayPill({
         alignItems: 'center',
         gap: 6,
         height: 30,
-        maxWidth: 340,
+        maxWidth: 360,
         padding: '0 8px 0 10px',
         borderRadius: 999,
-        border: `1px solid ${cssVar('border-strong')}`,
-        background: cssVar('chrome-inset'),
+        border: `1px solid ${error ? cssVar('danger-border') : cssVar('border-strong')}`,
+        background: error ? cssVar('danger-soft') : cssVar('chrome-inset'),
         color: cssVar('text'),
         cursor: 'pointer',
         flexShrink: 0,
@@ -124,7 +126,7 @@ export function TrayPill({
       {icon ? (
         <span
           aria-hidden="true"
-          style={{ display: 'inline-flex', alignItems: 'center', color: accent, flexShrink: 0 }}
+          style={{ display: 'inline-flex', alignItems: 'center', color: error ? cssVar('danger') : accent, flexShrink: 0 }}
         >
           {icon}
         </span>
@@ -150,14 +152,19 @@ export function TrayPill({
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
             fontSize: 10.5,
-            color: cssVar('text-muted'),
+            color: error ? cssVar('danger') : cssVar('text-muted'),
+            fontWeight: error ? 600 : 400,
             flexShrink: 1,
           }}
         >
           {detail}
         </span>
       ) : null}
-      {done ? <CheckCircle2 size={12} style={{ color: '#22c55e', flexShrink: 0 }} /> : null}
+      {error ? (
+        <AlertCircle size={13} style={{ color: cssVar('danger'), flexShrink: 0 }} />
+      ) : done ? (
+        <CheckCircle2 size={12} style={{ color: '#22c55e', flexShrink: 0 }} />
+      ) : null}
       <span
         aria-hidden="true"
         style={{ display: 'inline-flex', color: cssVar('text-muted'), flexShrink: 0, marginLeft: 2 }}

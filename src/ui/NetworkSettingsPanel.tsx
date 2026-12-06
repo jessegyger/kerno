@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
-import { Check, Copy, Lock, RefreshCw, ShieldAlert, Wifi, WifiOff } from 'lucide-react';
+import { Check, Copy, Cpu, Laptop, Lock, RefreshCw, Server, ShieldAlert, Wifi, WifiOff } from 'lucide-react';
 import { cssVar } from './theme';
+import { useKernelStore } from '../kernel/client';
+import { isLoopbackHostname } from '../kernel/remoteWorker';
 
 interface LanEntry {
   name: string;
@@ -11,6 +13,11 @@ interface NetworkStatus {
   available: true;
   lanEnabled: boolean;
   httpsEnabled: boolean;
+  remoteComputeEnabled: boolean;
+  remoteComputeClients: number;
+  hostName: string;
+  hostCpuCores: number;
+  hostPlatform: string;
   protocol: 'http' | 'https';
   port: number;
   activePort: number;
@@ -28,9 +35,51 @@ export function NetworkSettingsPanel() {
   const [httpsEnabled, setHttpsEnabled] = useState(false);
   const [portText, setPortText] = useState('5173');
   const [saving, setSaving] = useState(false);
+  const [computeBusy, setComputeBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+
+  const computeModePref = useKernelStore((s) => s.computeModePref);
+  const computeBackend = useKernelStore((s) => s.computeBackend);
+  const computeFallbackReason = useKernelStore((s) => s.computeFallbackReason);
+  const setComputeMode = useKernelStore((s) => s.setComputeMode);
+  const setComputeHostName = useKernelStore((s) => s.setComputeHostName);
+
+  const onHostMachine = isLoopbackHostname();
+
+  const applyStatusResponse = useCallback(
+    (data: Partial<NetworkStatus>) => {
+      const lanUrls = Array.isArray(data.lanUrls) ? data.lanUrls : [];
+      const lanEntries: LanEntry[] = Array.isArray(data.lanEntries)
+        ? data.lanEntries
+        : lanUrls.map((url) => ({ name: 'LAN', url }));
+      const hostName = typeof data.hostName === 'string' && data.hostName.trim() ? data.hostName.trim() : 'Host PC';
+      const next: NetworkStatus = {
+        available: true,
+        lanEnabled: Boolean(data.lanEnabled),
+        httpsEnabled: Boolean(data.httpsEnabled),
+        remoteComputeEnabled: Boolean(data.remoteComputeEnabled),
+        remoteComputeClients: typeof data.remoteComputeClients === 'number' ? data.remoteComputeClients : 0,
+        hostName,
+        hostCpuCores: typeof data.hostCpuCores === 'number' && data.hostCpuCores > 0 ? data.hostCpuCores : 4,
+        hostPlatform: typeof data.hostPlatform === 'string' ? data.hostPlatform : 'unknown',
+        protocol: data.httpsEnabled ? 'https' : 'http',
+        port: typeof data.port === 'number' ? data.port : 5173,
+        activePort: typeof data.activePort === 'number' ? data.activePort : 5173,
+        localUrl: typeof data.localUrl === 'string' ? data.localUrl : 'http://localhost:5173',
+        lanUrls,
+        lanEntries,
+      };
+      setStatus(next);
+      setUnavailable(false);
+      setLanEnabled(next.lanEnabled);
+      setHttpsEnabled(next.httpsEnabled);
+      setPortText(String(next.port));
+      setComputeHostName(hostName);
+    },
+    [setComputeHostName],
+  );
 
   const loadStatus = useCallback(async () => {
     setLoading(true);
@@ -49,33 +98,14 @@ export function NetworkSettingsPanel() {
         setStatus(null);
         return;
       }
-      const lanUrls = Array.isArray(data.lanUrls) ? data.lanUrls : [];
-      const lanEntries: LanEntry[] = Array.isArray(data.lanEntries)
-        ? data.lanEntries
-        : lanUrls.map((url) => ({ name: 'LAN', url }));
-      const next: NetworkStatus = {
-        available: true,
-        lanEnabled: Boolean(data.lanEnabled),
-        httpsEnabled: Boolean(data.httpsEnabled),
-        protocol: data.httpsEnabled ? 'https' : 'http',
-        port: typeof data.port === 'number' ? data.port : 5173,
-        activePort: typeof data.activePort === 'number' ? data.activePort : 5173,
-        localUrl: typeof data.localUrl === 'string' ? data.localUrl : 'http://localhost:5173',
-        lanUrls,
-        lanEntries,
-      };
-      setStatus(next);
-      setUnavailable(false);
-      setLanEnabled(next.lanEnabled);
-      setHttpsEnabled(next.httpsEnabled);
-      setPortText(String(next.port));
+      applyStatusResponse(data);
     } catch {
       setUnavailable(true);
       setStatus(null);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [applyStatusResponse]);
 
   useEffect(() => {
     void loadStatus();
@@ -87,7 +117,56 @@ export function NetworkSettingsPanel() {
     status !== null &&
     (lanEnabled !== status.lanEnabled || httpsEnabled !== status.httpsEnabled || parsedPort !== status.port);
 
-  const applyAndRestart = async () => {
+  /** Live toggle for Host Compute Sharing — applies immediately on the host PC with zero restart. */
+  const toggleHostComputeSharing = async (nextEnabled: boolean): Promise<boolean> => {
+    if (!status) return false;
+    setComputeBusy(true);
+    setError(null);
+    try {
+      const res = await fetch('/__kerno_network', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ remoteComputeEnabled: nextEnabled }),
+      });
+      const data = (await res.json()) as Partial<NetworkStatus> & { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        setError(data.error ?? 'Failed to update host compute sharing.');
+        return false;
+      }
+      applyStatusResponse(data);
+      return true;
+    } catch {
+      setError('Could not reach the host server.');
+      return false;
+    } finally {
+      setComputeBusy(false);
+    }
+  };
+
+  /** Choose Onboard vs Host PC compute for THIS browser/device. */
+  const selectDeviceCompute = async (mode: 'local' | 'remote') => {
+    if (!status) return;
+    setError(null);
+    if (mode === 'local') {
+      setComputeMode('local', status.hostName);
+      window.setTimeout(() => {
+        void loadStatus();
+      }, 300);
+      return;
+    }
+    // If host sharing is currently off, enable it automatically on the host PC (no restart needed)
+    // so you never have to walk upstairs or flip two switches.
+    if (!status.remoteComputeEnabled) {
+      const ok = await toggleHostComputeSharing(true);
+      if (!ok) return;
+    }
+    setComputeMode('remote', status.hostName);
+    window.setTimeout(() => {
+      void loadStatus();
+    }, 500);
+  };
+
+  const applyAndRestart = async (forceRestart = false) => {
     if (!status) return;
     if (!portValid) {
       setError('Port must be a whole number between 1024 and 65535.');
@@ -100,7 +179,12 @@ export function NetworkSettingsPanel() {
       const res = await fetch('/__kerno_network', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ lanEnabled, httpsEnabled, port: parsedPort }),
+        body: JSON.stringify({
+          lanEnabled,
+          httpsEnabled,
+          port: parsedPort,
+          ...(forceRestart ? { forceRestart: true } : {}),
+        }),
       });
       const data = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok || !data.ok) {
@@ -113,11 +197,8 @@ export function NetworkSettingsPanel() {
       const targetPort = parsedPort;
       const targetProtocol = httpsEnabled ? 'https:' : 'http:';
       const currentHost = window.location.hostname || 'localhost';
-      const isLoopback =
-        currentHost === 'localhost' || currentHost === '127.0.0.1' || currentHost === '::1' || currentHost === '[::1]';
+      const isLoopback = isLoopbackHostname(currentHost);
 
-      // If LAN sharing was just turned off while viewing on a LAN IP, the server will only
-      // listen on 127.0.0.1 now — redirect loopback URLs or inform remote clients cleanly.
       if (!lanEnabled && !isLoopback) {
         const localTarget = `${targetProtocol}//localhost:${targetPort}`;
         setSaving(false);
@@ -134,10 +215,6 @@ export function NetworkSettingsPanel() {
       const targetOrigin = `${targetProtocol}//${host}:${targetPort}`;
       const targetUrl = `${targetOrigin}${window.location.pathname}${window.location.search}${window.location.hash}`;
 
-      // When switching HTTP -> HTTPS, navigate directly after Vite restarts so the browser
-      // can prompt for the local self-signed certificate (fetch() would fail before approval).
-      // When switching HTTPS -> HTTP on localhost, poll until the new HTTP server is up so we
-      // never race a slow restart and hit a blank connection-refused page.
       if (!sameProtocol && httpsEnabled) {
         setMessage(`Switching to ${targetOrigin}…`);
         window.setTimeout(() => {
@@ -231,30 +308,259 @@ export function NetworkSettingsPanel() {
           <div style={{ fontSize: 14, fontWeight: 600, color: cssVar('text') }}>Local Network Sharing</div>
         </div>
         <div style={{ fontSize: 13, color: cssVar('text-muted'), lineHeight: 1.5 }}>
-          You&apos;re currently using the hosted web app. LAN broadcasting, HTTPS, and port controls are available
-          when running locally with <code style={codeStyle}>pnpm dev</code>.
+          You&apos;re currently using the hosted web app. LAN broadcasting, HTTPS, and remote host compute are
+          available when running locally with <code style={codeStyle}>pnpm dev</code>.
         </div>
       </div>
     );
   }
 
+  const usingRemote = computeBackend === 'remote';
+  const wantsRemote = computeModePref === 'remote';
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14, maxWidth: 640 }}>
+      {/* Card 1: Per-Device Compute Choice (saved in this browser only) */}
       <div style={cardStyle}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Laptop size={16} style={{ color: cssVar('accent'), flexShrink: 0 }} />
+            <div style={{ fontSize: 14, fontWeight: 600, color: cssVar('text') }}>
+              This Device — Kernel Compute
+            </div>
+          </div>
+          <span
+            style={{
+              fontSize: 11,
+              fontWeight: 600,
+              padding: '2px 8px',
+              borderRadius: 999,
+              border: `1px solid ${onHostMachine ? cssVar('border') : cssVar('accent-border')}`,
+              background: onHostMachine ? cssVar('input-bg') : cssVar('accent-soft'),
+              color: onHostMachine ? cssVar('text-muted') : cssVar('accent'),
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {onHostMachine ? 'On Host PC' : 'Remote Device (LAN)'}
+          </span>
+        </div>
+
+        <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 4, lineHeight: 1.45 }}>
+          {onHostMachine ? (
+            <>
+              You are sitting directly on <strong style={{ color: cssVar('text') }}>{status.hostName}</strong>.
+              Onboard browser compute already uses this computer&apos;s CPU at full speed.
+            </>
+          ) : (
+            <>
+              Saved for <strong style={{ color: cssVar('text') }}>this device only</strong>. Choose whether 3D CAD
+              rebuilds run locally on this device or offload over LAN to{' '}
+              <strong style={{ color: cssVar('text') }}>{status.hostName}</strong> ({status.hostCpuCores} cores).
+            </>
+          )}
+        </div>
+
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: '1fr 1fr',
+            gap: 10,
+            marginTop: 12,
+          }}
+        >
+          <button
+            type="button"
+            disabled={computeBusy}
+            onClick={() => void selectDeviceCompute('local')}
+            style={{
+              textAlign: 'left',
+              padding: '10px 12px',
+              borderRadius: 8,
+              border: `1px solid ${!wantsRemote ? cssVar('accent-border') : cssVar('border')}`,
+              background: !wantsRemote ? cssVar('accent-soft') : cssVar('input-bg'),
+              cursor: computeBusy ? 'wait' : 'pointer',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 3,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 600, color: cssVar('text') }}>
+                Onboard (This Device)
+              </span>
+              {!wantsRemote ? <Check size={14} style={{ color: cssVar('accent') }} /> : null}
+            </div>
+            <span style={{ fontSize: 11.5, color: cssVar('text-muted'), lineHeight: 1.35 }}>
+              Runs SMLib WebAssembly locally in this browser.
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={computeBusy}
+            onClick={() => void selectDeviceCompute('remote')}
+            style={{
+              textAlign: 'left',
+              padding: '10px 12px',
+              borderRadius: 8,
+              border: `1px solid ${wantsRemote ? cssVar('accent-border') : cssVar('border')}`,
+              background: wantsRemote ? cssVar('accent-soft') : cssVar('input-bg'),
+              cursor: computeBusy ? 'wait' : 'pointer',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 3,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 600, color: cssVar('text') }}>
+                Host PC ({status.hostName})
+              </span>
+              {wantsRemote ? <Check size={14} style={{ color: cssVar('accent') }} /> : null}
+            </div>
+            <span style={{ fontSize: 11.5, color: cssVar('text-muted'), lineHeight: 1.35 }}>
+              {status.remoteComputeEnabled
+                ? `Offload to ${status.hostName} (${status.hostCpuCores} cores) over LAN.`
+                : `Turns on sharing on ${status.hostName} & offloads compute.`}
+            </span>
+          </button>
+        </div>
+
+        <div
+          style={{
+            marginTop: 10,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            fontSize: 12,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, color: cssVar('text-muted') }}>
+            <span
+              style={{
+                width: 8,
+                height: 8,
+                borderRadius: '50%',
+                background: usingRemote ? '#34d399' : cssVar('text-faint'),
+                flexShrink: 0,
+              }}
+            />
+            <span>
+              {usingRemote
+                ? `Active: Offloading 3D compute to ${status.hostName}`
+                : 'Active: Running locally on this device'}
+            </span>
+          </div>
+          {wantsRemote && !usingRemote ? (
+            <button
+              type="button"
+              disabled={computeBusy}
+              onClick={() => void selectDeviceCompute('remote')}
+              style={{
+                height: 24,
+                padding: '0 9px',
+                borderRadius: 6,
+                border: `1px solid ${cssVar('accent-border')}`,
+                background: cssVar('accent-soft'),
+                color: cssVar('accent'),
+                fontSize: 11.5,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Reconnect Host PC
+            </button>
+          ) : null}
+        </div>
+
+        {computeFallbackReason ? (
+          <div
+            style={{
+              marginTop: 8,
+              padding: '7px 10px',
+              borderRadius: 7,
+              background: cssVar('input-bg'),
+              border: `1px solid ${cssVar('border-strong')}`,
+              fontSize: 11.5,
+              color: cssVar('text-muted'),
+            }}
+          >
+            {computeFallbackReason}
+          </div>
+        ) : null}
+      </div>
+
+      {/* Card 2: Host Server Settings (controls the upstairs PC from anywhere on LAN) */}
+      <div style={cardStyle}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+          <Server size={16} style={{ color: cssVar('accent'), flexShrink: 0 }} />
+          <div style={{ fontSize: 14, fontWeight: 600, color: cssVar('text') }}>
+            Host Server ({status.hostName})
+          </div>
+        </div>
+        <div style={{ fontSize: 12, color: cssVar('text-muted'), marginBottom: 14, lineHeight: 1.45 }}>
+          Controls the computer running Kerno. You can toggle these right from your laptop or tablet without walking
+          over to the host PC.
+        </div>
+
+        {/* Live Host Compute Sharing toggle (no restart required) */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            paddingBottom: 14,
+            borderBottom: `1px solid ${cssVar('divider')}`,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <Cpu
+              size={17}
+              style={{ color: status.remoteComputeEnabled ? '#34d399' : cssVar('text-muted'), flexShrink: 0 }}
+            />
+            <div>
+              <div style={{ fontSize: 13.5, fontWeight: 600, color: cssVar('text') }}>
+                Share Host CPU for Remote Compute
+              </div>
+              <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 2 }}>
+                {status.remoteComputeEnabled
+                  ? `Active on ${status.hostName} (${status.hostCpuCores} cores) · ${status.remoteComputeClients} remote ${status.remoteComputeClients === 1 ? 'device' : 'devices'} connected. Applies instantly.`
+                  : `Off — allow laptops & tablets on your LAN to offload 3D rebuilds to ${status.hostName}. Applies instantly (no restart).`}
+              </div>
+            </div>
+          </div>
+
+          <ToggleSwitch
+            checked={status.remoteComputeEnabled}
+            disabled={computeBusy || saving}
+            label="Share Host CPU for Remote Compute"
+            onChange={() => void toggleHostComputeSharing(!status.remoteComputeEnabled)}
+          />
+        </div>
+
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            marginTop: 14,
+          }}
+        >
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             {status.lanEnabled ? (
-              <Wifi size={18} style={{ color: '#34d399' }} />
+              <Wifi size={18} style={{ color: '#34d399', flexShrink: 0 }} />
             ) : (
-              <WifiOff size={18} style={{ color: cssVar('text-muted') }} />
+              <WifiOff size={18} style={{ color: cssVar('text-muted'), flexShrink: 0 }} />
             )}
             <div>
-              <div style={{ fontSize: 14, fontWeight: 600, color: cssVar('text') }}>
+              <div style={{ fontSize: 13.5, fontWeight: 600, color: cssVar('text') }}>
                 Broadcast on local network (LAN)
               </div>
               <div style={{ fontSize: 12, color: cssVar('text-muted'), marginTop: 2 }}>
                 {status.lanEnabled
-                  ? `Listening on 0.0.0.0:${status.activePort} — reachable from other devices on your Wi-Fi. This computer stays awake while LAN is on.`
+                  ? `Listening on 0.0.0.0:${status.activePort} — reachable from other devices on your Wi-Fi. Host stays awake while LAN is on.`
                   : `Listening on 127.0.0.1:${status.activePort} — local machine only.`}
               </div>
             </div>
@@ -348,7 +654,7 @@ export function NetworkSettingsPanel() {
           <button
             type="button"
             disabled={saving || !portValid || !dirty}
-            onClick={() => void applyAndRestart()}
+            onClick={() => void applyAndRestart(false)}
             style={{
               height: 32,
               padding: '0 14px',
@@ -371,7 +677,7 @@ export function NetworkSettingsPanel() {
           {!dirty && !saving ? (
             <button
               type="button"
-              onClick={() => void applyAndRestart()}
+              onClick={() => void applyAndRestart(true)}
               style={{
                 height: 32,
                 padding: '0 12px',
@@ -396,6 +702,7 @@ export function NetworkSettingsPanel() {
         ) : null}
       </div>
 
+      {/* Card 3: Open on another device */}
       {status.lanEnabled ? (
         <div style={cardStyle}>
           <div style={{ fontSize: 13, fontWeight: 600, color: cssVar('text'), marginBottom: 4 }}>

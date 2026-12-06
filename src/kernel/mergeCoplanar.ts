@@ -38,9 +38,9 @@ function bboxOverlapsFocus(bb: BoundBox, focus: MergeFocusBox | undefined, pad =
  * One smooth side is one face: coplanar walls, and pieces of one cylinder.
  * Hover, click, and selection then hit that whole side.
  */
-export function mergeSmoothSplits(part: Part, focusBox?: MergeFocusBox): Part {
+export function mergeSmoothSplits(part: Part, focusBox?: MergeFocusBox, maxStepMm = PLANE_MM): Part {
   try {
-    const planar = mergeCoplanarFaces(part, focusBox);
+    const planar = mergeCoplanarFaces(part, focusBox, maxStepMm);
     const curved = mergeCoaxialFaces(planar, focusBox);
     return curved === planar ? planar : restoreNames(planar, curved);
   } catch {
@@ -54,12 +54,12 @@ export function mergeSmoothSplits(part: Part, focusBox?: MergeFocusBox): Part {
  * A real step is left alone.
  * Two extrudes that meet within that plane become one face on each smooth side.
  */
-export function mergeCoplanarFaces(part: Part, focusBox?: MergeFocusBox): Part {
+export function mergeCoplanarFaces(part: Part, focusBox?: MergeFocusBox, maxStepMm = PLANE_MM): Part {
   try {
     let current = closeHairlineGaps(part, focusBox);
     const tried = new Set<string>();
     for (let pass = 0; pass < 16; pass += 1) {
-      const groups = planeGroups(current, focusBox);
+      const groups = planeGroups(current, focusBox, maxStepMm);
       if (groups.length === 0) break;
       let changed = false;
       for (const group of groups) {
@@ -722,7 +722,7 @@ function connectedComponents(indices: number[], linked: (a: number, b: number) =
   return components;
 }
 
-function planeGroups(part: Part, focusBox?: MergeFocusBox): Face[][] {
+function planeGroups(part: Part, focusBox?: MergeFocusBox, maxStepMm = PLANE_MM): Face[][] {
   const items: {
     face: Face;
     normal: { x: number; y: number; z: number };
@@ -759,7 +759,7 @@ function planeGroups(part: Part, focusBox?: MergeFocusBox): Face[][] {
         (other.origin.x - seed.origin.x) * seed.normal.x +
         (other.origin.y - seed.origin.y) * seed.normal.y +
         (other.origin.z - seed.origin.z) * seed.normal.z;
-      if (Math.abs(gap) > PLANE_MM) continue;
+      if (Math.abs(gap) > maxStepMm) continue;
       used[j] = true;
       cluster.push(j);
     }
