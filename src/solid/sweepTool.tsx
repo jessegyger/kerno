@@ -42,7 +42,7 @@ function SweepIcon() {
 registerSketchTool({
   id: 'sweep',
   label: 'Sweep',
-  section: 'Create',
+  section: 'Solid',
   family: 'solid',
   icon: <SweepIcon />,
   start: () => useSweepStore.getState().open(),

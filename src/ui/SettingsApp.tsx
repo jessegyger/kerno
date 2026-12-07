@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { ArrowLeftRight, Cable, Cloud, Info, Keyboard, LayoutGrid, Monitor, Palette, RotateCcw, Search, Settings2, Sparkles, Wifi, X } from 'lucide-react';
+import { ArrowLeftRight, Cable, Cloud, Compass, Info, Keyboard, LayoutGrid, Monitor, Palette, RotateCcw, Search, Settings2, Sparkles, Wifi, X } from 'lucide-react';
 import { CLOUD_SYNC_BUILD_ENABLED, formatBytes } from '../cloud/plans';
 import { useCloudStore } from '../cloud/cloudStore';
 import { ExportDialog, ImportDialog } from './FileDialogs';
@@ -21,6 +21,7 @@ import { FusionBridgeSetupSection } from './FusionBridgeSetupPage';
 import { NetworkSettingsPanel } from './NetworkSettingsPanel';
 import { ToolbarsSettingsPanel } from './ToolbarsSettingsPanel';
 import { GraphicsSettingsPanel } from './GraphicsSettingsPanel';
+import { NavigationSettingsPanel } from './NavigationSettingsPanel';
 import { KeybindingsSettingsPanel } from './KeybindingsSettingsPanel';
 import {
   SETTINGS_RESIZE_EDGES,
@@ -49,6 +50,12 @@ const SECTIONS: { id: SettingsSection; label: string; icon: ReactNode; blurb: st
     label: 'Graphics',
     icon: <Monitor size={15} />,
     blurb: 'Display resolution, live drag quality, and smart tessellation',
+  },
+  {
+    id: 'navigation',
+    label: 'Navigation',
+    icon: <Compass size={15} />,
+    blurb: 'Orbit, pan, and zoom presets, custom mouse bindings, and reverse zoom',
   },
   {
     id: 'toolbars',
@@ -326,6 +333,7 @@ export function SettingsSectionPane({
         )}
         {section === 'appearance' && <AppearanceSection />}
         {section === 'graphics' && <GraphicsSettingsPanel />}
+        {section === 'navigation' && <NavigationSettingsPanel />}
         {section === 'toolbars' && <ToolbarsSettingsPanel onClose={onClose} />}
         {section === 'keybindings' && <KeybindingsSettingsPanel />}
         {section === 'general' && <GeneralSection />}

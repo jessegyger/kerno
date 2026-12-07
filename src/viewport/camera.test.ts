@@ -103,7 +103,7 @@ describe('plane picker view', () => {
       ({
         pointerId: 1,
         pointerType: 'mouse',
-        button: 0,
+        button: 1,
         clientX: x,
         clientY: y,
         shiftKey,
@@ -123,11 +123,13 @@ describe('plane picker view', () => {
     expect(controller.isOrbiting()).toBe(false);
   });
 
-  it('treats a pen like a mouse: primary contact does not pan, shift and right button orbit', () => {
+  it('treats a pen like a mouse: primary contact does not pan, shift+middle and right button orbit', () => {
     expect(primaryPointerAction({ pointerType: 'pen', button: 0, shiftKey: false })).toBe('none');
     expect(primaryPointerAction({ pointerType: 'mouse', button: 0, shiftKey: false })).toBe('none');
+    expect(primaryPointerAction({ pointerType: 'pen', button: 0, shiftKey: true })).toBe('none');
+    expect(primaryPointerAction({ pointerType: 'mouse', button: 0, shiftKey: true })).toBe('none');
     expect(primaryPointerAction({ pointerType: 'pen', button: 2, shiftKey: false })).toBe('orbit');
-    expect(primaryPointerAction({ pointerType: 'pen', button: 0, shiftKey: true })).toBe('shift-orbit');
+    expect(primaryPointerAction({ pointerType: 'pen', button: 1, shiftKey: true })).toBe('shift-orbit');
     expect(primaryPointerAction({ pointerType: 'touch', button: 0, shiftKey: false })).toBe('none');
 
     const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 10000);

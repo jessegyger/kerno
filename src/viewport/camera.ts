@@ -4,6 +4,11 @@
  * and slerp alignment animation.
  */
 import * as THREE from 'three';
+import {
+  DEFAULT_NAVIGATION_SETTINGS,
+  resolvePointerNavAction,
+  type NavigationSettings,
+} from './navigationConfig';
 
 /** Home is the front-right-top isometric, Z up. The plane picker always uses this. */
 export const HOME_VIEW_DIRECTION = new THREE.Vector3(1, -1, 1).normalize();
@@ -20,16 +25,18 @@ export const MODIFIER_CLICK_SLOP_PX = 12;
  * Pen and mouse share this. A finger does not: one finger pans in the viewport,
  * and two fingers orbit or pinch here. A pen must not pan the way a finger does.
  */
-export function primaryPointerAction(e: {
-  pointerType: string;
-  button: number;
-  shiftKey: boolean;
-}): 'orbit' | 'pan' | 'shift-orbit' | 'none' {
-  if (e.pointerType === 'touch') return 'none';
-  if (e.button === 2) return 'orbit';
-  if (e.shiftKey && (e.button === 0 || e.button === 1)) return 'shift-orbit';
-  if (e.button === 1) return 'pan';
-  return 'none';
+export function primaryPointerAction(
+  e: {
+    pointerType: string;
+    button: number;
+    shiftKey: boolean;
+    ctrlKey?: boolean;
+    metaKey?: boolean;
+    altKey?: boolean;
+  },
+  navigation: NavigationSettings = DEFAULT_NAVIGATION_SETTINGS,
+): 'orbit' | 'pan' | 'shift-orbit' | 'zoom' | 'none' {
+  return resolvePointerNavAction(e, navigation);
 }
 
 export interface CameraInputOptions {
@@ -44,6 +51,8 @@ export interface CameraInputOptions {
    * Shift + middle-button drag and right-button drag still orbit normally.
    */
   suppressShiftLeftOrbit?: () => boolean;
+  /** User-configured navigation presets, mouse bindings, reverse zoom, and speeds. */
+  navigation?: NavigationSettings;
 }
 
 const SNAP_UP_AXES = [
@@ -95,6 +104,9 @@ export class CadCameraController {
   private pointers = new Map<number, { x: number; y: number; type: string }>();
   private orbiting = false;
   private panning = false;
+  private dragZooming = false;
+  private dragZoomX = 0;
+  private dragZoomY = 0;
   private pinching = false;
   /**
    * Touch ids a fast pinch cancelled. They stay in the gesture until a move
@@ -337,18 +349,22 @@ export class CadCameraController {
       return;
     }
 
-    const rawAction = primaryPointerAction(e);
+    const nav = this.options.navigation ?? DEFAULT_NAVIGATION_SETTINGS;
+    const rawAction = primaryPointerAction(e, nav);
     const action =
       rawAction === 'shift-orbit' && e.button === 0 && this.options.suppressShiftLeftOrbit?.()
         ? 'none'
         : rawAction;
     this.orbiting = action === 'orbit';
     this.panning = action === 'pan';
+    this.dragZooming = action === 'zoom';
+    this.dragZoomX = e.clientX;
+    this.dragZoomY = e.clientY;
     this.pinching = false;
     // A shift-click adds a face. Orbit starts only once the pointer travels.
     this.shiftClick = action === 'shift-orbit' ? { id: e.pointerId, x: e.clientX, y: e.clientY } : null;
 
-    if (action === 'orbit' || action === 'pan') {
+    if (action === 'orbit' || action === 'pan' || action === 'zoom') {
       this.flushPendingTarget();
       this.anim.active = false;
       try {
@@ -456,6 +472,11 @@ export class CadCameraController {
       this.orbit(dx, dy);
     } else if (this.panning) {
       this.pan(dx, dy);
+    } else if (this.dragZooming) {
+      const nav = this.options.navigation ?? DEFAULT_NAVIGATION_SETTINGS;
+      const zoomSign = nav.reverseZoom ? -1 : 1;
+      const speed = nav.zoomSpeed || 1;
+      this.zoomByScaleAt(Math.exp(dy * 0.006 * zoomSign * speed), this.dragZoomX, this.dragZoomY);
     }
 
     this.lastX = e.clientX;
@@ -493,11 +514,13 @@ export class CadCameraController {
       if (!mouseStillDown) {
         this.orbiting = false;
         this.panning = false;
+        this.dragZooming = false;
       }
     }
     if (this.pointers.size === 0) {
       this.orbiting = false;
       this.panning = false;
+      this.dragZooming = false;
       this.pinching = false;
     }
     try {
@@ -513,13 +536,16 @@ export class CadCameraController {
     if (targetEl?.closest?.('[role="menu"], input, textarea, select')) return;
     e.preventDefault();
     // Do not zoom or pan from accidental scroll-wheel ticks while middle/right button orbiting or panning.
-    if (this.orbiting || this.panning || ((e.buttons ?? 0) & 6) !== 0) return;
+    if (this.orbiting || this.panning || this.dragZooming || ((e.buttons ?? 0) & 6) !== 0) return;
     this.flushPendingTarget();
     const x = this.cursorKnown ? this.cursorX : e.clientX;
     const y = this.cursorKnown ? this.cursorY : e.clientY;
+    const nav = this.options.navigation ?? DEFAULT_NAVIGATION_SETTINGS;
+    const zoomSign = nav.reverseZoom ? -1 : 1;
+    const zoomSpeed = nav.zoomSpeed || 1;
 
     if (e.ctrlKey) {
-      this.zoomByScaleAt(Math.exp(e.deltaY * 0.015), x, y);
+      this.zoomByScaleAt(Math.exp(e.deltaY * 0.015 * zoomSign * zoomSpeed), x, y);
       return;
     }
     // Mac trackpad two-finger drag arrives as pixel wheel events (including 1D frames when
@@ -541,12 +567,12 @@ export class CadCameraController {
       }
       const rawDelta = e.deltaY !== 0 ? e.deltaY : e.deltaX;
       const steps = Math.max(-4, Math.min(4, rawDelta / 100));
-      this.zoomByScaleAt(Math.pow(0.90, steps), x, y);
+      this.zoomByScaleAt(Math.pow(0.90, steps * zoomSign * zoomSpeed), x, y);
       return;
     }
     if (e.altKey || e.metaKey) {
       const steps = Math.max(-4, Math.min(4, e.deltaY / 100));
-      this.zoomByScaleAt(Math.pow(0.90, steps), x, y);
+      this.zoomByScaleAt(Math.pow(0.90, steps * zoomSign * zoomSpeed), x, y);
       return;
     }
     // Trackpad two-finger pan vs wheel zoom
@@ -555,11 +581,12 @@ export class CadCameraController {
       return;
     }
     const steps = Math.max(-4, Math.min(4, e.deltaY / 100));
-    this.zoomByScaleAt(Math.pow(0.90, steps), x, y);
+    this.zoomByScaleAt(Math.pow(0.90, steps * zoomSign * zoomSpeed), x, y);
   };
 
   public orbit(dx: number, dy: number): void {
-    const speed = this.rotSpeed();
+    const orbitMult = this.options.navigation?.orbitSpeed ?? 1;
+    const speed = this.rotSpeed() * orbitMult;
     const up = this.camera.up.clone().normalize();
     const view = new THREE.Vector3().subVectors(this.target, this.camera.position).normalize();
     const right = new THREE.Vector3().crossVectors(view, up).normalize();
@@ -594,7 +621,11 @@ export class CadCameraController {
     const fwd = new THREE.Vector3().subVectors(this.target, this.camera.position).normalize();
     const right = new THREE.Vector3().crossVectors(fwd, up).normalize();
 
-    const delta = right.clone().multiplyScalar(-dx * wpp).add(up.clone().multiplyScalar(dy * wpp));
+    const panMult = this.options.navigation?.panSpeed ?? 1;
+    const delta = right
+      .clone()
+      .multiplyScalar(-dx * wpp * panMult)
+      .add(up.clone().multiplyScalar(dy * wpp * panMult));
     this.camera.position.add(delta);
     this.target.add(delta);
   }

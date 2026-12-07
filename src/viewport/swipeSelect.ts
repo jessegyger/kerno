@@ -14,7 +14,10 @@
  */
 import * as THREE from 'three';
 import type { TessellatedEdgeWire, TessellatedSolid } from '../kernel/adapter';
+import type { SketchLoop } from '../sketch/loops';
 import { pointSegmentDistance, type ScreenPoint } from './marquee';
+import { frameVectors } from './planes';
+import { loopUnderPointer, rayThroughPixel } from './regionPointer';
 
 export interface SwipePlane {
   origin: [number, number, number];
@@ -321,4 +324,76 @@ export function collectSwipedEdges(params: {
   }
 
   return { hits, lockedPlane: plane };
+}
+
+export interface SwipeLoopPlane {
+  plane: SketchLoop['plane'];
+  placement?: SketchLoop['placement'];
+}
+
+function sameSketchLoopPlane(a: SwipeLoopPlane, b: SwipeLoopPlane): boolean {
+  const fa = frameVectors(a.plane, a.placement);
+  const fb = frameVectors(b.plane, b.placement);
+  if (Math.abs(fa.normal.dot(fb.normal)) < 0.999) return false;
+  return Math.abs(fb.origin.clone().sub(fa.origin).dot(fa.normal)) <= 0.5;
+}
+
+/**
+ * Sample a 2D swipe segment (`from -> to`) against sketch profile loops (for Extrude).
+ *
+ * - `omittedKey`: the loop where the drag began (e.g. a cube's outer rectangular face
+ *   containing a pattern of circles) is omitted for the entire duration of the drag.
+ * - `lockedLoopPlane`: keeps all swiped loops coplanar so Extrude gets a valid profile set.
+ */
+export function collectSwipedLoops(args: {
+  from: ScreenPoint;
+  to: ScreenPoint;
+  width: number;
+  height: number;
+  camera: THREE.Camera;
+  loops: readonly SketchLoop[];
+  omittedKey: string | null;
+  lockedLoopPlane: SwipeLoopPlane | null;
+  stepPx?: number;
+}): { hitKeys: string[]; lockedLoopPlane: SwipeLoopPlane | null } {
+  const { from, to, width, height, camera, loops, omittedKey, stepPx = 4 } = args;
+  let plane = args.lockedLoopPlane;
+  if (loops.length === 0 || width <= 0 || height <= 0) {
+    return { hitKeys: [], lockedLoopPlane: plane };
+  }
+
+  let activeLoops: SketchLoop[] = plane
+    ? loops.filter((l) => sameSketchLoopPlane({ plane: l.plane, placement: l.placement }, plane!))
+    : [...loops];
+  if (activeLoops.length === 0) {
+    return { hitKeys: [], lockedLoopPlane: plane };
+  }
+
+  const dist = Math.hypot(to.x - from.x, to.y - from.y);
+  const steps = Math.max(1, Math.ceil(dist / Math.max(1, stepPx)));
+  const hitKeys: string[] = [];
+  const seen = new Set<string>();
+
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps;
+    const sx = from.x + (to.x - from.x) * t;
+    const sy = from.y + (to.y - from.y) * t;
+    const raycaster = rayThroughPixel(camera, sx, sy, width, height);
+    const hit = loopUnderPointer(raycaster, activeLoops);
+    if (!hit) continue;
+    const key = hit.loop.key;
+    if (key === omittedKey) continue;
+    if (!plane) {
+      plane = { plane: hit.loop.plane, placement: hit.loop.placement };
+      activeLoops = activeLoops.filter((l) =>
+        sameSketchLoopPlane({ plane: l.plane, placement: l.placement }, plane!),
+      );
+    }
+    if (!seen.has(key)) {
+      seen.add(key);
+      hitKeys.push(key);
+    }
+  }
+
+  return { hitKeys, lockedLoopPlane: plane };
 }

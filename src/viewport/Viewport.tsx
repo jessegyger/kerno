@@ -224,8 +224,10 @@ import { topoEdgeRef } from '../solid/fillet';
 import {
   buildSwipeEdgeCandidates,
   collectSwipedEdges,
+  collectSwipedLoops,
   SWIPE_START_SLOP_PX,
   type SwipeEdgeCandidate,
+  type SwipeLoopPlane,
   type SwipePlane,
 } from './swipeSelect';
 import { kernelSolidsWhileSolidText, withoutSolidTextFaces } from '../sketch/solidTextPreview';
@@ -1094,23 +1096,28 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const multiTouchRef = useRef(false);
   const touchGestureRef = useRef<FingerGesture | null>(null);
   const fingerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const navigationSettings = useSettingsStore((s) => s.navigation);
   useEffect(() => {
     if (!cameraController) return;
     cameraController.setOptions({
       suppressShiftLeftOrbit: () =>
-        useFilletStore.getState().active || useChamferStore.getState().active,
+        useFilletStore.getState().active ||
+        useChamferStore.getState().active ||
+        useExtrudeStore.getState().active,
+      navigation: navigationSettings,
     });
-  }, [cameraController]);
+  }, [cameraController, navigationSettings]);
 
   const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [swipeTrail, setSwipeTrail] = useState<{
     points: { x: number; y: number }[];
     throughAll: boolean;
     hitCount: number;
+    mode?: 'edge' | 'extrude';
   } | null>(null);
   const swipeSelectRef = useRef<{
     pointerId: number;
-    tool: 'fillet' | 'chamfer';
+    tool: 'fillet' | 'chamfer' | 'extrude';
     startX: number;
     startY: number;
     lastX: number;
@@ -1119,6 +1126,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     throughAll: boolean;
     lockedPlane: SwipePlane | null;
     candidates: SwipeEdgeCandidate[] | null;
+    omittedLoopKey: string | null;
+    lockedLoopPlane: SwipeLoopPlane | null;
     swipedKeys: Set<string>;
     points: { x: number; y: number }[];
     hitCount: number;
@@ -2184,7 +2193,10 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     // Camera Controller (FreeOrbit)
     const controller = new CadCameraController(camera, container, {
       suppressShiftLeftOrbit: () =>
-        useFilletStore.getState().active || useChamferStore.getState().active,
+        useFilletStore.getState().active ||
+        useChamferStore.getState().active ||
+        useExtrudeStore.getState().active,
+      navigation: useSettingsStore.getState().navigation,
     });
     // A design reopens on the view it was left on. The legacy single view state is
     // only a fallback for documents that predate the library.
@@ -12351,6 +12363,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         toolRunning &&
         !useFilletStore.getState().active &&
         !useChamferStore.getState().active &&
+        !(useExtrudeStore.getState().active && loops.length > 0) &&
         !(textNow.active && (textNow.mode === 'sketch' || Boolean(textNow.solidTarget))) &&
         !(assetPlaceNow.active && assetPlaceNow.step === 'adjust');
       if (holdingAllowed && rendererRef.current && cameraController) {
@@ -12568,6 +12581,65 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           throughAll: e.shiftKey,
           lockedPlane: null,
           candidates: null,
+          omittedLoopKey: null,
+          lockedLoopPlane: null,
+          swipedKeys: new Set(),
+          points: [{ x: localX, y: localY }],
+          hitCount: 0,
+          clickPointer: toolPointer(e),
+          clickEl: e.currentTarget,
+        };
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore capture errors on synthetic events
+        }
+        return;
+      }
+    }
+
+    // Swipe-to-Select for Extrude (sketch profile loops):
+    // Left-click & drag across loops selects every crossed loop while omitting whatever loop the drag started inside.
+    // Hold Shift while swiping to deselect crossed loops. Releasing without dragging (< 6px) replays a normal click.
+    if (
+      useExtrudeStore.getState().active &&
+      loops.length > 0 &&
+      e.button === 0 &&
+      e.pointerType !== 'touch' &&
+      rendererRef.current &&
+      cameraController
+    ) {
+      const rect = rendererRef.current.domElement.getBoundingClientRect();
+      const pickHeight = rendererRef.current.domElement.clientHeight;
+      const onExtrudeArrow =
+        arrowsRef.current.length > 0 &&
+        Boolean(arrowUnderPointer(raycaster, arrowsRef.current, cameraController.camera, pickHeight));
+      if (!onExtrudeArrow) {
+        const localX = e.clientX - rect.left;
+        const localY = e.clientY - rect.top;
+        const startLoop = loopUnderPointer(raycaster, loops);
+        const existingRegionKeys = regionKeysOf(useSelectionStore.getState().items);
+        const firstSelectedLoop =
+          existingRegionKeys.length > 0
+            ? loops.find((l) => existingRegionKeys.includes(l.key))
+            : undefined;
+        setMarquee(null);
+        pressRef.current = null;
+        swipeSelectRef.current = {
+          pointerId: e.pointerId,
+          tool: 'extrude',
+          startX: localX,
+          startY: localY,
+          lastX: localX,
+          lastY: localY,
+          active: false,
+          throughAll: e.shiftKey,
+          lockedPlane: null,
+          candidates: null,
+          omittedLoopKey: startLoop?.loop.key ?? null,
+          lockedLoopPlane: firstSelectedLoop
+            ? { plane: firstSelectedLoop.plane, placement: firstSelectedLoop.placement }
+            : null,
           swipedKeys: new Set(),
           points: [{ x: localX, y: localY }],
           hitCount: 0,
@@ -13783,24 +13855,89 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             clearTimeout(stackTimerRef.current);
             stackTimerRef.current = null;
           }
-          const visibleIds = new Set(
-            Object.values(document.bodies)
-              .filter((b) => b.visible !== false)
-              .map((b) => b.id),
-          );
-          const currentSolids = useKernelStore.getState().solids;
-          swipe.candidates = buildSwipeEdgeCandidates(
-            currentSolids,
-            cameraController.camera,
-            rect.width,
-            rect.height,
-            visibleIds.size > 0 ? visibleIds : undefined,
-          );
+          if (swipe.tool !== 'extrude') {
+            const visibleIds = new Set(
+              Object.values(document.bodies)
+                .filter((b) => b.visible !== false)
+                .map((b) => b.id),
+            );
+            const currentSolids = useKernelStore.getState().solids;
+            swipe.candidates = buildSwipeEdgeCandidates(
+              currentSolids,
+              cameraController.camera,
+              rect.width,
+              rect.height,
+              visibleIds.size > 0 ? visibleIds : undefined,
+            );
+          }
           try {
             e.currentTarget.setPointerCapture(e.pointerId);
           } catch {
             // Ignore capture errors on synthetic events
           }
+        }
+        if (swipe.active && swipe.tool === 'extrude') {
+          const from = { x: swipe.lastX, y: swipe.lastY };
+          const to = { x: localX, y: localY };
+          swipe.lastX = localX;
+          swipe.lastY = localY;
+          const prevPt = swipe.points[swipe.points.length - 1];
+          if (!prevPt || Math.hypot(to.x - prevPt.x, to.y - prevPt.y) >= 3) {
+            swipe.points.push(to);
+            if (swipe.points.length > 240) swipe.points.shift();
+          }
+          const { hitKeys, lockedLoopPlane } = collectSwipedLoops({
+            from,
+            to,
+            width: rect.width,
+            height: rect.height,
+            camera: cameraController.camera,
+            loops,
+            omittedKey: swipe.omittedLoopKey,
+            lockedLoopPlane: swipe.lockedLoopPlane,
+          });
+          swipe.lockedLoopPlane = lockedLoopPlane;
+          if (hitKeys.length > 0) {
+            const expandedKeys: string[] = [];
+            for (const rawKey of hitKeys) {
+              if (rawKey.startsWith('text:')) {
+                const parts = rawKey.split(':');
+                const prefix = parts.length >= 3 ? `text:${parts[1]}:${parts[2]}:` : rawKey;
+                for (const l of loops) {
+                  if (l.key.startsWith(prefix)) expandedKeys.push(l.key);
+                }
+              } else {
+                expandedKeys.push(rawKey);
+              }
+            }
+            const selStore = useSelectionStore.getState();
+            const existing = regionKeysOf(selStore.items);
+            if (swipe.throughAll) {
+              const removeSet = new Set(expandedKeys);
+              const next = existing.filter((k) => !removeSet.has(k));
+              if (next.length !== existing.length) {
+                swipe.hitCount += existing.length - next.length;
+                selStore.setRegions(next);
+              }
+            } else {
+              const toAdd = expandedKeys.filter((k) => !existing.includes(k));
+              if (toAdd.length > 0) {
+                const uniqueAdd = [...new Set(toAdd)];
+                swipe.hitCount += uniqueAdd.length;
+                selStore.selectFeature(null);
+                selStore.clearCurves();
+                selStore.setRegions([...existing, ...uniqueAdd]);
+                useExtrudeStore.getState().setFace(null);
+              }
+            }
+          }
+          setSwipeTrail({
+            points: [...swipe.points],
+            throughAll: swipe.throughAll,
+            hitCount: swipe.hitCount,
+            mode: 'extrude',
+          });
+          return;
         }
         if (swipe.active && swipe.candidates) {
           const from = { x: swipe.lastX, y: swipe.lastY };
@@ -14482,8 +14619,16 @@ function disposeThreeObject(obj: THREE.Object3D): void {
                   whiteSpace: 'nowrap',
                 }}
               >
-                {swipeTrail.throughAll ? 'Through All (Shift)' : 'Plane Lock'}
-                {swipeTrail.hitCount > 0 ? ` · +${swipeTrail.hitCount}` : ''}
+                {swipeTrail.mode === 'extrude'
+                  ? swipeTrail.throughAll
+                    ? 'Swipe Deselect (Shift)'
+                    : 'Swipe Select'
+                  : swipeTrail.throughAll
+                    ? 'Through All (Shift)'
+                    : 'Plane Lock'}
+                {swipeTrail.hitCount > 0
+                  ? ` · ${swipeTrail.mode === 'extrude' && swipeTrail.throughAll ? '-' : '+'}${swipeTrail.hitCount}`
+                  : ''}
               </div>
             );
           })()}

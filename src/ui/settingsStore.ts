@@ -6,10 +6,16 @@ import {
   resolveTessQuality,
   type GraphicsQualitySettings,
 } from '../kernel/tessQuality';
+import {
+  applyPresetToNavigation,
+  DEFAULT_NAVIGATION_SETTINGS,
+  type NavigationPresetId,
+  type NavigationSettings,
+} from '../viewport/navigationConfig';
 import { useKernelStore } from '../kernel/client';
 import { useDocumentStore } from '../core/commands/store';
 
-export type SettingsSection = 'general' | 'appearance' | 'graphics' | 'toolbars' | 'keybindings' | 'import-export' | 'account' | 'network' | 'ai' | 'fusion-bridge' | 'about';
+export type SettingsSection = 'general' | 'appearance' | 'graphics' | 'navigation' | 'toolbars' | 'keybindings' | 'import-export' | 'account' | 'network' | 'ai' | 'fusion-bridge' | 'about';
 export type SettingsIoMode = 'import' | 'export';
 /** Isometric is the orthographic view a CAD part is normally read in. */
 export type ProjectionMode = 'isometric' | 'perspective';
@@ -22,6 +28,31 @@ const PERF_LOG_KEY = 'gcad:showPerfLog:v1';
 const AUTO_LOOK_AT_SKETCH_KEY = 'gcad:autoLookAtSketch:v1';
 const DISPLAY_UNIT_KEY = 'gcad:displayUnit:v1';
 const GRAPHICS_QUALITY_KEY = 'gcad:graphicsQuality:v1';
+const NAVIGATION_KEY = 'gcad:navigation:v1';
+
+function loadNavigation(): NavigationSettings {
+  if (typeof window === 'undefined' || !window.localStorage) return { ...DEFAULT_NAVIGATION_SETTINGS };
+  try {
+    const raw = window.localStorage.getItem(NAVIGATION_KEY);
+    if (!raw) return { ...DEFAULT_NAVIGATION_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<NavigationSettings>;
+    return {
+      ...DEFAULT_NAVIGATION_SETTINGS,
+      ...parsed,
+    };
+  } catch {
+    return { ...DEFAULT_NAVIGATION_SETTINGS };
+  }
+}
+
+function saveNavigation(settings: NavigationSettings): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(NAVIGATION_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
 
 function loadGraphicsQuality(): GraphicsQualitySettings {
   if (typeof window === 'undefined' || !window.localStorage) return { ...DEFAULT_GRAPHICS_QUALITY };
@@ -155,6 +186,7 @@ interface SettingsState {
   autoLookAtSketch: boolean;
   displayUnit: DisplayLengthUnit;
   graphicsQuality: GraphicsQualitySettings;
+  navigation: NavigationSettings;
   openSettings: (section?: SettingsSection, ioMode?: SettingsIoMode, exportBodyId?: string | null) => void;
   closeSettings: () => void;
   setSection: (section: SettingsSection) => void;
@@ -168,6 +200,9 @@ interface SettingsState {
   setDisplayUnit: (unit: DisplayLengthUnit) => void;
   setGraphicsQuality: (patch: Partial<GraphicsQualitySettings>) => void;
   resetGraphicsQuality: () => void;
+  setNavigation: (patch: Partial<NavigationSettings>) => void;
+  applyNavigationPreset: (preset: NavigationPresetId) => void;
+  resetNavigation: () => void;
 }
 
 export const useSettingsStore = create<SettingsState>((set) => ({
@@ -181,6 +216,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   autoLookAtSketch: loadAutoLookAtSketch(),
   displayUnit: loadDisplayUnit(),
   graphicsQuality: loadGraphicsQuality(),
+  navigation: loadNavigation(),
   openSettings: (section = 'general', ioMode, exportBodyId) =>
     set((state) => ({
       open: true,
@@ -253,5 +289,23 @@ export const useSettingsStore = create<SettingsState>((set) => ({
         }
       }
       return { graphicsQuality: next };
+    }),
+  setNavigation: (patch) =>
+    set((state) => {
+      const next: NavigationSettings = { ...state.navigation, ...patch };
+      saveNavigation(next);
+      return { navigation: next };
+    }),
+  applyNavigationPreset: (preset) =>
+    set((state) => {
+      const next = applyPresetToNavigation(state.navigation, preset);
+      saveNavigation(next);
+      return { navigation: next };
+    }),
+  resetNavigation: () =>
+    set(() => {
+      const next = { ...DEFAULT_NAVIGATION_SETTINGS };
+      saveNavigation(next);
+      return { navigation: next };
     }),
 }));
