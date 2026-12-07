@@ -1,8 +1,22 @@
-import ClipperLib from 'clipper-lib';
+import * as ClipperModule from 'clipper-lib';
+import type ClipperLibType from 'clipper-lib';
 
 type Uv = [number, number];
 
 const CLIPPER_SCALE = 100_000;
+
+function getClipperLib(): typeof ClipperLibType | null {
+  const mod = ClipperModule as unknown as {
+    Clipper?: unknown;
+    default?: { Clipper?: unknown; default?: { Clipper?: unknown } };
+  };
+  if (mod?.Clipper) return mod as unknown as typeof ClipperLibType;
+  if (mod?.default?.Clipper) return mod.default as unknown as typeof ClipperLibType;
+  if (mod?.default?.default?.Clipper) return mod.default.default as unknown as typeof ClipperLibType;
+  const g = (globalThis as unknown as { ClipperLib?: typeof ClipperLibType }).ClipperLib;
+  if (g?.Clipper) return g;
+  return null;
+}
 
 /**
  * Resolve self-intersecting and overlapping glyph contours (such as variable-font
@@ -11,6 +25,12 @@ const CLIPPER_SCALE = 100_000;
  */
 export function simplifyTextContours(contours: readonly (readonly Uv[])[]): Uv[][] {
   if (contours.length === 0) return [];
+  const ClipperLib = getClipperLib();
+  if (!ClipperLib) {
+    // Contours were already simplified on the main thread when generated; pass through safely
+    // if the CJS clipper-lib shim is unavailable in a worker runtime.
+    return contours.map((r) => r.map(([x, y]) => [x, y] as Uv));
+  }
   const cpr = new ClipperLib.Clipper();
   cpr.StrictlySimple = true;
 
@@ -26,7 +46,7 @@ export function simplifyTextContours(contours: readonly (readonly Uv[])[]): Uv[]
   }
   if (added === 0) return [];
 
-  const solution: ClipperLib.Paths = [];
+  const solution: ClipperLibType.Paths = [];
   const ok = cpr.Execute(
     ClipperLib.ClipType.ctUnion,
     solution,

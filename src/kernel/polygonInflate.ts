@@ -8,11 +8,25 @@
  * outward turns a flush contact into a crossing one, and 0.05 mm is below anything a
  * person can see or print.
  */
-import ClipperLib from 'clipper-lib';
+import * as ClipperModule from 'clipper-lib';
+import type ClipperLibType from 'clipper-lib';
 
 type Uv = [number, number];
 
 const SCALE = 100_000;
+
+function getClipperLib(): typeof ClipperLibType | null {
+  const mod = ClipperModule as unknown as {
+    Clipper?: unknown;
+    default?: { Clipper?: unknown; default?: { Clipper?: unknown } };
+  };
+  if (mod?.Clipper) return mod as unknown as typeof ClipperLibType;
+  if (mod?.default?.Clipper) return mod.default as unknown as typeof ClipperLibType;
+  if (mod?.default?.default?.Clipper) return mod.default.default as unknown as typeof ClipperLibType;
+  const g = (globalThis as unknown as { ClipperLib?: typeof ClipperLibType }).ClipperLib;
+  if (g?.Clipper) return g;
+  return null;
+}
 
 /**
  * Positive grows the outline outward, negative shrinks it. Returns the original outline
@@ -20,10 +34,12 @@ const SCALE = 100_000;
  */
 export function inflatePolygon(uv: readonly Uv[], delta: number): Uv[] {
   if (Math.abs(delta) < 1e-9 || uv.length < 3) return uv.map(([x, y]) => [x, y] as Uv);
+  const ClipperLib = getClipperLib();
+  if (!ClipperLib) return uv.map(([x, y]) => [x, y] as Uv);
   const path = uv.map(([x, y]) => ({ X: Math.round(x * SCALE), Y: Math.round(y * SCALE) }));
   const offset = new ClipperLib.ClipperOffset(2, 0.25 * SCALE);
   offset.AddPath(path, ClipperLib.JoinType.jtRound, ClipperLib.EndType.etClosedPolygon);
-  const solution: ClipperLib.Paths = [];
+  const solution: ClipperLibType.Paths = [];
   offset.Execute(solution, delta * SCALE);
   const best = solution
     .filter((ring) => ring.length >= 3)

@@ -411,5 +411,34 @@ describe('Kernos Forge Tier 1 rolling-ball fillets', () => {
       expect(ch.isValid()).toBe(true);
       expect(ch.check().some((p) => /bad orientation|zero area/i.test(p.message))).toBe(false);
     }
+
+    // Single-edge convex fillet on the upper diagonal arm meeting the top concave V-notch:
+    // Forge must clip the cutter against the obstructing vertical stem wall so it never punches
+    // a rectangular notch into the vertical stem at large radii (e.g. R = 17.4 mm).
+    const topFrontVert = topCrotch.vertices().find((v) => Math.abs(v.point.z - origBb.max.z) < 0.1)!;
+    const topFrontConvex = topFrontVert
+      .edges()
+      .filter((e) => e.center().distanceTo(topCrotch.center()) > 0.1 && e.convexity === 'convex');
+    expect(topFrontConvex).toHaveLength(2);
+    // Diagonal upper-arm edge has the larger X centroid (extends right from the V-notch).
+    const diagArmEdge = topFrontConvex.reduce((a, b) => (a.center().x > b.center().x ? a : b));
+    const diagFaceCenters = [...diagArmEdge.faces()].map((f) => f.center());
+    const stemWallFace = [...topCrotch.faces()].find(
+      (f) => !diagFaceCenters.some((c) => f.center().distanceTo(c) < 1e-3),
+    )!;
+    const nStemWall = stemWallFace.normalAt(topFrontVert.point);
+    const stemProbe1 = topFrontVert.point
+      .sub(nStemWall.mul(1.5))
+      .add(new smlib.Vector(0, 2, -2));
+    const stemProbe2 = topFrontVert.point
+      .sub(nStemWall.mul(2.5))
+      .add(new smlib.Vector(0, 4, -2));
+    expect(part.classify(stemProbe1)[0]).toBe('inside');
+    expect(part.classify(stemProbe2)[0]).toBe('inside');
+
+    const singleArmFillet = part.fillet([diagArmEdge], 17.4, { propagate: false });
+    expect(singleArmFillet.isValid()).toBe(true);
+    expect(singleArmFillet.classify(stemProbe1)[0]).toBe('inside');
+    expect(singleArmFillet.classify(stemProbe2)[0]).toBe('inside');
   });
 });

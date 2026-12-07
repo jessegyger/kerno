@@ -104,6 +104,7 @@ export default defineConfig({
     },
   },
   optimizeDeps: {
+    include: ['clipper-lib'],
     exclude: ['@classcad/smlibwasm', '@salusoft89/planegcs'],
   },
   worker: {

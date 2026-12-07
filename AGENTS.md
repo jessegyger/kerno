@@ -5,6 +5,61 @@
 - Tools register how to edit their feature and which geometry the timeline highlights in the same place they register their command; `Timeline.tsx` uses that registration rather than per-tool special cases.
 - Dragging a 3D arrow handle focuses and selects its numeric input so typing immediately replaces the value.
 - Run `pnpm test` and `npx tsc --noEmit` before committing changes.
+- No attribution lines in git commits (no `Co-Authored-By` or `Generated with ...`).
+
+## Multi-Agent Git Hygiene (Local & Cloud)
+
+Multiple agents (on Jesse's local Windows PC and in cloud sandboxes) may work on `Kerno` and `mycad.space` over time:
+
+- **Before starting work:** Run `git fetch origin` and check `git status` + `git log HEAD..origin/main --oneline`.
+  - If the working tree is clean and behind `origin/main`, fast-forward/rebase (`git pull --rebase origin main`) before editing.
+  - If there are uncommitted local changes in the working tree, **never discard or clobber them** — inspect what's there first and work carefully around them (or ask Jesse).
+- **Before pushing:** Run `git fetch origin` again. If `origin/main` moved while you were working, run `git pull --rebase origin main`, re-run `npx tsc --noEmit` and affected tests, then push.
+
+## Local PC Agent vs. Cloud / Remote Agent
+
+### Local PC Agent (Jesse's Windows PC — has live Vite dev server, sibling `kernos` and `mycad.space` repos, and Fusion Bridge)
+- **Live testing first:** Jesse tests changes live from his MacBook over LAN (`https://<lan-ip>:5173`) against the local Vite dev server. **Do NOT commit, push, or deploy until Jesse asks you to push/deploy** (unless he explicitly requested an end-to-end deploy upfront).
+- **Web Worker reloads:** Vite HMR does **not** reload `src/kernel/worker.ts` or upgraded `@classcad/smlibwasm` tarballs. Whenever you edit `src/kernel/`, `src/solid/*Eval.ts`, `src/sketch/textSimplify.ts`, or bump `vendor/kernos-*.tgz`, tell Jesse to **hard-refresh** his browser tab so the Web Worker reloads.
+- **Windows shell & build note:** Local Windows PowerShell 5.1 does not support `&&`/`||` (use `;` and `$LASTEXITCODE`). Local `pnpm build` on Windows can occasionally hit a transient Defender/Temp `Access is denied` on esbuild temp files; `npx tsc --noEmit` + `pnpm test` are the reliable local gate before Cloudflare's Linux build.
+
+### Cloud / Remote Agent (isolated sandbox — no local LAN Vite server, no sibling `kernos` checkout, no Fusion Bridge)
+- Do **not** assume `127.0.0.1:5173`, `127.0.0.1:8766`, or `../kernos` exist. Verify everything headlessly using `npx tsc --noEmit`, `pnpm test`, and `pnpm build` (works cleanly on Linux).
+- Always start from latest `origin/main` (`git fetch origin && git checkout -b <feat-or-fix-branch> origin/main`) unless Jesse explicitly asks you to push directly to `main`.
+- Leave a clear summary with the branch name, commit SHA, and test results so Jesse (or a local agent) can review, test locally, or deploy to `mycad.space`.
+- If a bug lives in `kernos` / Forge (`@classcad/smlibwasm`) and the `kernos` repo is not available in the cloud sandbox, do **not** add fragile workarounds in `Kerno` — diagnose the exact `kernos` change needed and report it clearly.
+
+## Kernos / Forge (`@classcad/smlibwasm`) → Kerno Tarball Workflow
+
+When fixing NURBS kernel or Forge (`js/src/forge/fillet.ts`, `chamfer.ts`, `shapes.ts`) issues in the sibling `kernos` repo (`c:\Users\jesse\OneDrive\Desktop\kernos`):
+
+1. Edit `kernos/js/src/...` and bump `"version"` in `kernos/js/package.json` (e.g. `0.6.39` → `0.6.40`).
+2. Build & pack from `kernos/js/`:
+   - `npm run typecheck`
+   - `npm run build`
+   - `npm pack --pack-destination c:\Users\jesse\OneDrive\Desktop\Kerno\vendor`
+3. In `Kerno`:
+   - Rename `vendor/classcad-smlibwasm-<ver>.tgz` → `vendor/kernos-<ver>.tgz`.
+   - Update `"@classcad/smlibwasm": "file:./vendor/kernos-<ver>.tgz"` in `Kerno/package.json`.
+   - Run `pnpm install` in `Kerno`.
+4. Verify with `npx vitest run src/kernel/__tests__/forge-fillet.test.ts` (and `kernos/js/test/forge_arcs.test.ts` via `node --test` / `npm test`) + `npx tsc --noEmit`.
+5. Tell Jesse to hard-refresh his browser tab (the Performance window shows `Kernos <ver>` to confirm the new worker loaded).
+
+## Push & Deploy Workflow (`Kerno` → `mycad.space` → Cloudflare)
+
+Production (`https://mycad.space`) is deployed by Cloudflare Workers Builds from the `mycad.space` repo, which tracks `Kerno` as a git submodule (`kerno/`):
+
+1. **Verify `Kerno`:** Run `npx tsc --noEmit` and `pnpm test` (or scoped suites + full suite for core kernel/solid changes).
+2. **Commit & push `Kerno`:** `git fetch origin`, rebase if needed, commit, and `git push origin main`.
+3. **Update `mycad.space` submodule:**
+   - `git pull --ff-only origin main`
+   - `git -C kerno fetch origin main`
+   - `git -C kerno checkout <new-kerno-sha>`
+4. **CRITICAL — sync `mycad.space/pnpm-lock.yaml` on dependency/tarball bumps:**
+   - Whenever `Kerno/package.json` changed `@classcad/smlibwasm` (`vendor/kernos-<ver>.tgz`) or any other dependency, you **MUST** run `pnpm install --no-frozen-lockfile` in `mycad.space` and commit `mycad.space/pnpm-lock.yaml` alongside the `kerno` submodule pointer — otherwise Cloudflare's frozen-lockfile install fails!
+5. **Commit & push `mycad.space`:** `git add kerno pnpm-lock.yaml` (if lockfile changed), commit, and `git push origin main`.
+6. **Monitor Cloudflare build until live (~2–3 min):**
+   - Check `https://mycad.space` (`<script src="/assets/main-*.js">`) every ~45–60s until the bundle hash flips from the previous build, verify the new feature/version string (e.g. `Kernos <ver>`) is in the live bundle, and tell Jesse it's live!
 
 ## Fusion Sketch Walker Workflow
 
