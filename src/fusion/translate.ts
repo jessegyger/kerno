@@ -115,6 +115,21 @@ function curveCommand(stepIndex: number, curve: FusionCurve, curveIndex: number)
     };
   }
 
+  if (curve.kind === 'spline') {
+    return {
+      type: 'sketch.addSpline',
+      version: 1,
+      params: {
+        sketch,
+        id,
+        plane: 'xy',
+        points: curve.points,
+        ...(curve.closed ? { closed: true } : {}),
+        ...construction,
+      },
+    };
+  }
+
   const dx = curve.end[0] - curve.start[0];
   const dy = curve.end[1] - curve.start[1];
   const length = Math.hypot(dx, dy);

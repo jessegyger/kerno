@@ -4908,15 +4908,24 @@ export class SMLibKernelAdapter {
    */
   public extrudeProfiles(
     frame: ProfileFrame,
-    loops: { uv: [number, number][]; holes?: [number, number][][] }[],
+    loops: {
+      uv: [number, number][];
+      holes?: [number, number][][];
+      edgeIds?: string[];
+      splineIds?: ReadonlySet<string>;
+    }[],
     range: ExtrudeRange,
     naming?: { featureId: string; planeTag: string; curveHints?: { id: string; point: [number, number, number] }[] },
   ): ShapeHandle {
     if (!this.smlib) throw new Error('Kernel not initialized');
     if (loops.length === 0) throw new Error('Extrude needs a closed profile.');
     const host = hostPlane(this.smlib, frame);
-    const sketchOf = (loop: { uv: [number, number][]; holes?: [number, number][][] }) =>
-      buildRegionWithHoles(this.smlib!, host, loop.uv, loop.holes);
+    const sketchOf = (loop: {
+      uv: [number, number][];
+      holes?: [number, number][][];
+      edgeIds?: string[];
+      splineIds?: ReadonlySet<string>;
+    }) => buildRegionWithHoles(this.smlib!, host, loop.uv, loop.holes, loop.edgeIds, loop.splineIds);
     let region = sketchOf(loops[0]);
     for (let i = 1; i < loops.length; i++) region = region.fuse(sketchOf(loops[i]));
 
@@ -8836,11 +8845,13 @@ function buildRegionWithHoles(
   host: import('@classcad/smlibwasm').Plane,
   uv: [number, number][],
   holes?: [number, number][][],
+  edgeIds?: string[],
+  splineIds?: ReadonlySet<string>,
 ) {
   const { outers, innerHoles } = decomposePinchedPolygon(uv);
   const allHoles = [...(holes ?? []), ...innerHoles];
   if (outers.length === 1 && allHoles.length === 0) {
-    return buildRegion(smlib, host, outers[0]!);
+    return buildRegion(smlib, host, outers[0]!, outers[0]!.length === uv.length ? edgeIds : undefined, splineIds);
   }
   // Fast path: pass outer + all hole wires to SMLib's create_planar_faces in ONE call (no O(N^2) boolean cuts).
   const SketchCtor = smlib.Sketch as unknown as {
@@ -8879,11 +8890,129 @@ function buildRegionWithHoles(
   return region;
 }
 
+function buildSplineAwareEdges(
+  smlib: typeof import('@classcad/smlibwasm'),
+  uv: [number, number][],
+  edgeIds: string[],
+  splineIds: ReadonlySet<string>,
+): Edge[] | null {
+  const N = uv.length;
+  if (N < 3 || edgeIds.length !== N) return null;
+  if (!edgeIds.some((id) => splineIds.has(id))) return null;
+
+  // Find a boundary between distinct edgeIds so a spline run isn't split across index 0.
+  let startOffset = 0;
+  let allSame = true;
+  for (let k = 0; k < N; k += 1) {
+    if (edgeIds[k] !== edgeIds[(k - 1 + N) % N]) {
+      startOffset = k;
+      allSame = false;
+      break;
+    }
+  }
+
+  const pt3 = (p: [number, number]): [number, number, number] => [p[0], p[1], 0];
+  if (allSame && splineIds.has(edgeIds[0]!)) {
+    const stride = Math.max(1, Math.round(N / 36));
+    const sampled: [number, number, number][] = [];
+    for (let k = 0; k < N; k += stride) sampled.push(pt3(uv[k]!));
+    if (sampled.length < 3) return null;
+    try {
+      return [smlib.Spline(...sampled, { closed: true })];
+    } catch {
+      return null;
+    }
+  }
+
+  const orderedUv: [number, number][] = [];
+  const orderedIds: string[] = [];
+  for (let k = 0; k < N; k += 1) {
+    const idx = (startOffset + k) % N;
+    orderedUv.push(uv[idx]!);
+    orderedIds.push(edgeIds[idx]!);
+  }
+
+  const edges: Edge[] = [];
+  let i = 0;
+  while (i < N) {
+    const eid = orderedIds[i]!;
+    let j = i + 1;
+    while (j < N && orderedIds[j] === eid) j += 1;
+    const endPt = orderedUv[j % N]!;
+    if (splineIds.has(eid) && j - i >= 2) {
+      const runPts: [number, number][] = [];
+      for (let k = i; k < j; k += 1) runPts.push(orderedUv[k]!);
+      runPts.push(endPt);
+      const stride = Math.max(1, Math.round((runPts.length - 1) / 36));
+      const sampled: [number, number, number][] = [];
+      for (let k = 0; k < runPts.length - 1; k += stride) {
+        sampled.push(pt3(runPts[k]!));
+      }
+      // Always end at the exact shared endpoint (replace last sample if very close).
+      const last = sampled[sampled.length - 1]!;
+      const ep = pt3(endPt);
+      if (Math.hypot(last[0] - ep[0], last[1] - ep[1]) < 1e-4 && sampled.length >= 2) {
+        sampled[sampled.length - 1] = ep;
+      } else {
+        sampled.push(ep);
+      }
+      if (sampled.length === 2) {
+        edges.push(smlib.Line(sampled[0]!, sampled[1]!));
+      } else {
+        edges.push(smlib.Spline(...sampled, { closed: false }));
+      }
+    } else {
+      // Collapse collinear straight segments in a non-spline run into a single Line edge.
+      const a = orderedUv[i]!;
+      const dx = endPt[0] - a[0];
+      const dy = endPt[1] - a[1];
+      const len = Math.hypot(dx, dy);
+      let collinear = len > 1e-7;
+      if (collinear && j - i > 1) {
+        for (let k = i + 1; k < j; k += 1) {
+          const p = orderedUv[k]!;
+          const perp = Math.abs((p[0] - a[0]) * dy - (p[1] - a[1]) * dx) / len;
+          if (perp > 1e-4) {
+            collinear = false;
+            break;
+          }
+        }
+      }
+      if (collinear) {
+        edges.push(smlib.Line(pt3(a), pt3(endPt)));
+      } else {
+        for (let k = i; k < j; k += 1) {
+          const p0 = orderedUv[k]!;
+          const p1 = orderedUv[(k + 1) % N]!;
+          if (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 1e-7) {
+            edges.push(smlib.Line(pt3(p0), pt3(p1)));
+          }
+        }
+      }
+    }
+    i = j;
+  }
+  return edges.length >= 2 ? edges : null;
+}
+
 function buildRegion(
   smlib: typeof import('@classcad/smlibwasm'),
   host: import('@classcad/smlibwasm').Plane,
   uv: [number, number][],
+  edgeIds?: string[],
+  splineIds?: ReadonlySet<string>,
 ) {
+  if (edgeIds && splineIds && splineIds.size > 0) {
+    try {
+      const splineEdges = buildSplineAwareEdges(smlib, uv, edgeIds, splineIds);
+      if (splineEdges && splineEdges.length >= 1) {
+        const wire = new smlib.Wire(splineEdges);
+        return wire.toSketch().on(host);
+      }
+    } catch {
+      // Fall back to arc/polygon path below.
+    }
+  }
   const circle = detectCircle(uv);
   if (circle) {
     return smlib.Circle(circle.radius).moved(smlib.Pos(circle.center[0], circle.center[1])).on(host);
@@ -11022,6 +11151,57 @@ function filletWithOverlapRetry(
       try {
         const nonProp = work.fillet(selected, radius, { propagate: false });
         if (nonProp.isValid() && nonProp.check().length === 0) return nonProp;
+      } catch {
+        // Fall through to concave Boolean fallback or original error.
+      }
+    }
+    if (isCornerOrKernelFail && selected.length > 1) {
+      // Sequential per-edge fallback: when SMLib's simultaneous multi-edge corner
+      // solver fails at a tangent pinch, applying the edges one at a time often
+      // produces a clean, valid solid where each round blends smoothly into the last.
+      try {
+        const specs = selected.map((e) => {
+          const mid = e.pointAt(0.5);
+          const s = e.start;
+          const en = e.end;
+          const dx = en.x - s.x;
+          const dy = en.y - s.y;
+          const dz = en.z - s.z;
+          const len = Math.hypot(dx, dy, dz) || 1;
+          return {
+            mx: mid.x,
+            my: mid.y,
+            mz: mid.z,
+            dir: [dx / len, dy / len, dz / len] as [number, number, number],
+          };
+        });
+        let cur = work;
+        let allApplied = true;
+        for (const sp of specs) {
+          let bestEdge: Edge | null = null;
+          let bestDist = Infinity;
+          for (const cand of cur.edges()) {
+            const cm = cand.pointAt(0.5);
+            const d = Math.hypot(cm.x - sp.mx, cm.y - sp.my, cm.z - sp.mz);
+            const cs = cand.start;
+            const ce = cand.end;
+            const cdx = ce.x - cs.x;
+            const cdy = ce.y - cs.y;
+            const cdz = ce.z - cs.z;
+            const clen = Math.hypot(cdx, cdy, cdz) || 1;
+            const dot = Math.abs((cdx / clen) * sp.dir[0] + (cdy / clen) * sp.dir[1] + (cdz / clen) * sp.dir[2]);
+            if (dot > 0.95 && d < Math.max(radius * 0.75, 1.5) && d < bestDist) {
+              bestDist = d;
+              bestEdge = cand;
+            }
+          }
+          if (!bestEdge) {
+            allApplied = false;
+            break;
+          }
+          cur = cur.fillet([bestEdge], radius);
+        }
+        if (allApplied && cur.isValid()) return cur;
       } catch {
         // Fall through to concave Boolean fallback or original error.
       }

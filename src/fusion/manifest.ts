@@ -43,7 +43,14 @@ export interface CurveArc {
   construction?: boolean;
 }
 
-export type FusionCurve = CurveLine | CurveCircle | CurveArc;
+export interface CurveSpline {
+  kind: 'spline';
+  points: Vec2[];
+  closed?: boolean;
+  construction?: boolean;
+}
+
+export type FusionCurve = CurveLine | CurveCircle | CurveArc | CurveSpline;
 
 export interface FusionSketchText {
   index?: number;
@@ -441,7 +448,18 @@ function readCurve(value: unknown, where: string): FusionCurve {
       ...construction,
     };
   }
-  return fail(`${where}.kind`, 'must be "line", "circle", or "arc"');
+  if (value.kind === 'spline') {
+    if (!Array.isArray(value.points) || value.points.length < 2) {
+      fail(`${where}.points`, 'must be an array of at least 2 points');
+    }
+    return {
+      kind: 'spline',
+      points: value.points.map((pt, at) => readVec2(pt, `${where}.points[${at}]`)),
+      ...(value.closed === true ? { closed: true } : {}),
+      ...construction,
+    };
+  }
+  return fail(`${where}.kind`, 'must be "line", "circle", "arc", or "spline"');
 }
 
 function readEdgeTargets(value: unknown, where: string): FusionEdgeTarget[] {

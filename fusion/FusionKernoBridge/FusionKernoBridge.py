@@ -269,6 +269,42 @@ def entity_geometry(entity):
             except Exception:
                 _log_line('an arc could not be read:\n' + traceback.format_exc())
                 return None
+
+    fitted = _cast(adsk.fusion.SketchFittedSpline, entity, 'SketchFittedSpline')
+    if fitted is not None:
+        try:
+            pts = []
+            fp = getattr(fitted, 'fitPoints', None)
+            if fp is not None:
+                for i in range(int(fp.count)):
+                    pts.append(_point2(fp.item(i).geometry))
+            if len(pts) < 2:
+                pts = _sample_curve_2d(fitted, 24) or []
+            if len(pts) >= 2:
+                return {
+                    'kind': 'spline',
+                    'points': pts,
+                    'closed': bool(getattr(fitted, 'isClosed', False)),
+                    'construction': bool(fitted.isConstruction),
+                }
+        except Exception:
+            _log_line('a fitted spline could not be read:\n' + traceback.format_exc())
+            return None
+
+    otype = str(getattr(entity, 'objectType', '') or '')
+    if 'SketchControlPointSpline' in otype or 'SketchFixedSpline' in otype:
+        try:
+            pts = _sample_curve_2d(entity, 24) or []
+            if len(pts) >= 2:
+                return {
+                    'kind': 'spline',
+                    'points': pts,
+                    'closed': bool(getattr(entity, 'isClosed', False)),
+                    'construction': bool(getattr(entity, 'isConstruction', False)),
+                }
+        except Exception:
+            _log_line('a spline could not be read:\n' + traceback.format_exc())
+            return None
     return None
 
 
@@ -286,6 +322,17 @@ def curve_index_for(geometry, curves):
         if geometry['kind'] == 'circle':
             if _same_point(curve['center'], geometry['center']) and abs(curve['radius'] - geometry['radius']) <= 1e-4:
                 return index
+        elif geometry['kind'] == 'spline':
+            pts_a = curve.get('points') or []
+            pts_b = geometry.get('points') or []
+            if len(pts_a) == len(pts_b) and len(pts_a) >= 2:
+                mid_i = len(pts_a) // 2
+                if (
+                    _same_point(pts_a[0], pts_b[0])
+                    and _same_point(pts_a[-1], pts_b[-1])
+                    and _same_point(pts_a[mid_i], pts_b[mid_i])
+                ):
+                    return index
         elif _same_point(curve['start'], geometry['start']) and _same_point(curve['end'], geometry['end']):
             return index
     return -1
@@ -477,7 +524,7 @@ def serialize_sketch(sketch):
     reason so the step is reported instead of half-built.
     """
     curves = []
-    found = {'lines': 0, 'arcs': 0, 'circles': 0}
+    found = {'lines': 0, 'arcs': 0, 'circles': 0, 'splines': 0}
     dropped = []
     try:
         collection = sketch.sketchCurves
@@ -488,6 +535,9 @@ def serialize_sketch(sketch):
         ('sketchLines', 'lines', 'line'),
         ('sketchArcs', 'arcs', 'arc'),
         ('sketchCircles', 'circles', 'circle'),
+        ('sketchFittedSplines', 'splines', 'spline'),
+        ('sketchControlPointSplines', 'splines', 'spline'),
+        ('sketchFixedSplines', 'splines', 'spline'),
     ):
         try:
             items = getattr(collection, attribute)
@@ -1563,6 +1613,67 @@ def serialize_edges_feature(feature, index, kind):
     if second:
         base['mode'] = 'twoDistance'
         base['distance2'] = second
+        # Disambiguate which adjacent face actually received distance1 vs distance2 by
+        # comparing the chamfer bevel face's normal against the two pre-chamfer adjacent
+        # face normals. On a 90° corner cut by d1 along face A and d2 along face B, the
+        # bevel normal satisfies |dot(n_bevel, n_A)| / |dot(n_bevel, n_B)| = d1 / d2, so
+        # the face with the larger |dot| always received max(d1, d2).
+        try:
+            d1_mm = None
+            d2_mm = None
+            es_col = getattr(feature, 'edgeSets', None)
+            if es_col is not None and int(es_col.count) > 0:
+                es0 = es_col.item(0)
+                p1 = getattr(es0, 'distanceOne', None)
+                p2 = getattr(es0, 'distanceTwo', None)
+                if p1 is not None and p2 is not None:
+                    d1_mm = float(p1.value) * 10.0
+                    d2_mm = float(p2.value) * 10.0
+            # Step timeline past the chamfer so feature.faces exposes the bevel face normals.
+            tlo = getattr(feature, 'timelineObject', None)
+            if tlo is not None:
+                try:
+                    tlo.rollTo(False)
+                except Exception:
+                    pass
+            bevel_faces = []
+            f_col = getattr(feature, 'faces', None)
+            if f_col is not None:
+                for fi in range(int(f_col.count)):
+                    bf = f_col.item(fi)
+                    try:
+                        pt = bf.pointOnFace
+                        ok_n, nrm = bf.evaluator.getNormalAtPoint(pt)
+                        if ok_n and nrm is not None:
+                            nrm.normalize()
+                            bevel_faces.append((point_mm(pt), [float(nrm.x), float(nrm.y), float(nrm.z)]))
+                    except Exception:
+                        continue
+            if d1_mm is not None and d2_mm is not None and abs(d1_mm - d2_mm) > 1e-4 and bevel_faces:
+                for ti, t in enumerate(targets):
+                    t_faces = t.get('faces') or []
+                    mid = t.get('midpoint')
+                    if len(t_faces) < 2 or not mid:
+                        continue
+                    n0 = t_faces[0].get('normal')
+                    n1 = t_faces[1].get('normal')
+                    if not n0 or not n1:
+                        continue
+                    best_bn = None
+                    best_d2 = float('inf')
+                    for bpt, bn in bevel_faces:
+                        dd = (bpt[0] - mid[0]) ** 2 + (bpt[1] - mid[1]) ** 2 + (bpt[2] - mid[2]) ** 2
+                        if dd < best_d2:
+                            best_d2 = dd
+                            best_bn = bn
+                    if best_bn is not None:
+                        dot0 = abs(best_bn[0] * n0[0] + best_bn[1] * n0[1] + best_bn[2] * n0[2])
+                        dot1 = abs(best_bn[0] * n1[0] + best_bn[1] * n1[1] + best_bn[2] * n1[2])
+                        if abs(dot0 - dot1) > 1e-3:
+                            d1_on_face0 = (dot0 > dot1) if (d1_mm > d2_mm) else (dot0 < dot1)
+                            swapped[ti] = d1_on_face0
+        except Exception:
+            pass
     if kind == 'chamfer' and any(swapped):
         base['swapped'] = swapped
     return base

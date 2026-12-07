@@ -196,11 +196,34 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
     operation === 'cut' && hostEarly
       ? loopsMeetingSolid(adapter, doc, feature, hostEarly.shape, distance, distance2, span)
       : rawLoops;
+  const splineIds = new Set<string>();
+  for (const f of doc.features) {
+    if (f.type !== 'sketch') continue;
+    const rawSplines = f.params?.splines;
+    if (Array.isArray(rawSplines)) {
+      for (const sp of rawSplines) {
+        if (sp && typeof sp === 'object' && typeof (sp as { id?: unknown }).id === 'string') {
+          splineIds.add((sp as { id: string }).id);
+        }
+      }
+    }
+    const rawEntities = f.params?.entities;
+    if (rawEntities && typeof rawEntities === 'object') {
+      for (const ent of Object.values(rawEntities as Record<string, { kind?: string; id?: string }>)) {
+        if (ent?.kind === 'spline' && typeof ent.id === 'string') splineIds.add(ent.id);
+      }
+    }
+  }
   const byPlane = new Map<
     string,
     {
       plane: PlaneId;
-      profiles: { uv: [number, number][]; holes: [number, number][][]; edgeIds?: string[] }[];
+      profiles: {
+        uv: [number, number][];
+        holes: [number, number][][];
+        edgeIds?: string[];
+        splineIds?: ReadonlySet<string>;
+      }[];
       curveHints: { id: string; point: [number, number, number] }[];
       placement: SketchPlacement | null;
     }
@@ -209,10 +232,12 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
     const place = loop.placement;
     const key = place ? `${loop.plane}|${place.origin.join(',')}|${place.normal.join(',')}` : loop.plane;
     const group = byPlane.get(key) ?? { plane: loop.plane, profiles: [], curveHints: [], placement: place };
+    const hasSplineEdge = Boolean(splineIds.size > 0 && loop.edgeIds?.some((id) => splineIds.has(id)));
     group.profiles.push({
       uv: loop.uv,
       holes: loop.holes,
       ...(loop.edgeIds ? { edgeIds: loop.edgeIds } : {}),
+      ...(hasSplineEdge ? { splineIds } : {}),
     });
     const f = profileFrame(group.plane, group.placement);
     const yAxis: [number, number, number] = [
