@@ -21,6 +21,7 @@ import { sketchIsFullyConstrained } from '../sketch/dragLock';
 import { Box, ChevronDown, ChevronRight, Download, Eye, EyeOff, FileCode2, FilePlus2, Focus, Image as ImageIcon, Lock, Orbit, Palette, Printer, Type } from 'lucide-react';
 import { newDesignFromBody } from '../core/io/fileActions';
 import { useSettingsStore } from './settingsStore';
+import { toggleFeatureRepresentation } from './featureMenu';
 import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
 import { usePrintStore } from '../print/printStore';
 import { bodyIdsOf, curvesOf, featureIdOf, pickedFaceOf, useSelectionStore } from '../session/selection';
@@ -1203,6 +1204,12 @@ export function Browser() {
                   >
                     <Box size={13} />
                     <span style={label}>{body.name}</span>
+                    {(() => {
+                      const s = solids.find((item) => item.bodyId === body.id);
+                      return s && s.faces.length > 0 && s.faces.every((f) => f.isMeshFeature) ? (
+                        <span style={roleBadgeStyle}>Mesh</span>
+                      ) : null;
+                    })()}
                     {isCombineTarget ? (
                       <span style={roleBadgeStyle}>Target</span>
                     ) : isCombineTool ? (
@@ -1275,6 +1282,9 @@ export function Browser() {
                         >
                           <Type size={11} style={{ flex: 'none', color: cssVar('accent') }} />
                           <span style={label}>{textLabel}</span>
+                          {feat.params.representation === 'mesh' ? (
+                            <span style={roleBadgeStyle}>Mesh</span>
+                          ) : null}
                         </button>
                       </div>
                     );
@@ -1576,6 +1586,15 @@ export function Browser() {
                 }}
               >
                 Edit Text
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  const feat = menu.feature;
+                  setMenu(null);
+                  toggleFeatureRepresentation(feat);
+                }}
+              >
+                {menu.feature.params.representation === 'mesh' ? 'Switch to B-Rep' : 'Switch to Mesh'}
               </MenuItem>
               <MenuItem
                 onClick={() => {

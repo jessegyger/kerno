@@ -18,6 +18,7 @@ import { useDesignStore } from './session/designStore';
 import { useAssetStore } from './session/assetStore';
 import { useFusionLibraryStore } from './fusion/fusionLibraryStore';
 import { CommandPalette } from './ui/CommandPalette';
+import { useAppearanceStore } from './ui/appearanceSession';
 import { BuildStamp } from './ui/BuildStamp';
 import { PerfLogWindow } from './ui/PerfLogWindow';
 import { KernelBusyIndicator } from './ui/KernelBusyIndicator';
@@ -237,6 +238,11 @@ export const App: React.FC = () => {
           if (shortcut.action === 'redo') {
             if (canRedo) redo();
           } else if (shortcut.action === 'undo') void stepTextUndo();
+          return;
+        }
+        if (useAppearanceStore.getState().active) {
+          if (shortcut.action === 'redo') useAppearanceStore.getState().redo();
+          else if (shortcut.action === 'undo') useAppearanceStore.getState().undo();
           return;
         }
         if (shortcut.action === 'redo') {

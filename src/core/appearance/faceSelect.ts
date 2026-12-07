@@ -89,6 +89,241 @@ export function buildFaceKeyMap(solid: TessellatedSolid): string[] {
   return keys;
 }
 
+const SIG_COORD_RE = /(?:^|@)sig:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/;
+
+export interface FaceMatchGeom {
+  bbox: { min: [number, number, number]; max: [number, number, number] };
+  positions: Float32Array;
+  indices: Uint32Array;
+  triStart?: number;
+  triCount?: number;
+}
+
+/** Squared 3D distance from point P to triangle (A, B, C). */
+function pointTriDistSq(
+  px: number, py: number, pz: number,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+): number {
+  const abx = bx - ax, aby = by - ay, abz = bz - az;
+  const acx = cx - ax, acy = cy - ay, acz = cz - az;
+  const apx = px - ax, apy = py - ay, apz = pz - az;
+  const d1 = abx * apx + aby * apy + abz * apz;
+  const d2 = acx * apx + acy * apy + acz * apz;
+  if (d1 <= 0 && d2 <= 0) return apx * apx + apy * apy + apz * apz;
+
+  const bpx = px - bx, bpy = py - by, bpz = pz - bz;
+  const d3 = abx * bpx + aby * bpy + abz * bpz;
+  const d4 = acx * bpx + acy * bpy + acz * bpz;
+  if (d3 >= 0 && d4 <= d3) return bpx * bpx + bpy * bpy + bpz * bpz;
+
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+    const v = d1 / (d1 - d3);
+    const dx = px - (ax + v * abx);
+    const dy = py - (ay + v * aby);
+    const dz = pz - (az + v * abz);
+    return dx * dx + dy * dy + dz * dz;
+  }
+
+  const cpx = px - cx, cpy = py - cy, cpz = pz - cz;
+  const d5 = abx * cpx + aby * cpy + abz * cpz;
+  const d6 = acx * cpx + acy * cpy + acz * cpz;
+  if (d6 >= 0 && d5 <= d6) return cpx * cpx + cpy * cpy + cpz * cpz;
+
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+    const w = d2 / (d2 - d6);
+    const dx = px - (ax + w * acx);
+    const dy = py - (ay + w * acy);
+    const dz = pz - (az + w * acz);
+    return dx * dx + dy * dy + dz * dz;
+  }
+
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+    const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
+    const dx = px - (bx + w * (cx - bx));
+    const dy = py - (by + w * (cy - by));
+    const dz = pz - (bz + w * (cz - bz));
+    return dx * dx + dy * dy + dz * dz;
+  }
+
+  const denom = 1 / (va + vb + vc);
+  const v = vb * denom;
+  const w = vc * denom;
+  const dx = px - (ax + abx * v + acx * w);
+  const dy = py - (ay + aby * v + acy * w);
+  const dz = pz - (az + abz * v + acz * w);
+  return dx * dx + dy * dy + dz * dz;
+}
+
+function pointOnFaceGeom(x: number, y: number, z: number, geom: FaceMatchGeom, tolMm = 0.08): boolean {
+  const tolSq = tolMm * tolMm;
+  const startI = (geom.triStart ?? 0) * 3;
+  const endI =
+    geom.triCount !== undefined
+      ? Math.min(geom.indices.length, startI + geom.triCount * 3)
+      : geom.indices.length;
+  const pos = geom.positions;
+  const idx = geom.indices;
+  for (let i = startI; i + 2 < endI; i += 3) {
+    const ia = idx[i]! * 3;
+    const ib = idx[i + 1]! * 3;
+    const ic = idx[i + 2]! * 3;
+    const d2 = pointTriDistSq(
+      x, y, z,
+      pos[ia]!, pos[ia + 1]!, pos[ia + 2]!,
+      pos[ib]!, pos[ib + 1]!, pos[ib + 2]!,
+      pos[ic]!, pos[ic + 1]!, pos[ic + 2]!,
+    );
+    if (d2 <= tolSq) return true;
+  }
+  return false;
+}
+
+/**
+ * Look up an individual face's appearance spec in `bodyFaceAppearances` with
+ * per-face bidirectional B-Rep <-> Mesh bridging:
+ * 1. Exact key match (`bodyFaceAppearances[faceKey]`).
+ * 2. Exact 3D point-on-triangle match against stored `@sig:x,y,z` keys (within 0.08 mm)
+ *    — handles asymmetric SVG rays and letters regardless of how centroid was computed.
+ * 3. Area-weighted centroid proximity match (within 0.35 mm and inside `bbox`) for
+ *    hollow faces like `"O"` whose centroid lies in the middle of the hole.
+ * 4. Legacy whole-feature fallback (`${featureId}/mesh` exact key).
+ */
+export function resolveFaceAppearance<T>(
+  bodyFaceAppearances: Record<string, T> | undefined,
+  faceKey: string,
+  faceGeom?: FaceMatchGeom | null,
+  bodyFaceAnchors?: Record<string, [number, number, number]> | undefined,
+): { key: string; spec: T } | null {
+  if (!bodyFaceAppearances || !faceKey) return null;
+  const direct = bodyFaceAppearances[faceKey];
+  if (direct !== undefined) return { key: faceKey, spec: direct };
+
+  const faceBbox = faceGeom?.bbox ?? null;
+  let cx: number | null = null;
+  let cy: number | null = null;
+  let cz: number | null = null;
+  const selfSig = SIG_COORD_RE.exec(faceKey);
+  if (selfSig) {
+    cx = Number(selfSig[1]);
+    cy = Number(selfSig[2]);
+    cz = Number(selfSig[3]);
+  } else if (faceBbox) {
+    cx = (faceBbox.min[0] + faceBbox.max[0]) * 0.5;
+    cy = (faceBbox.min[1] + faceBbox.max[1]) * 0.5;
+    cz = (faceBbox.min[2] + faceBbox.max[2]) * 0.5;
+  }
+
+  if (cx !== null && cy !== null && cz !== null) {
+    let bestKey: string | null = null;
+    let bestSpec: T | undefined;
+    let bestDist = 0.35;
+    // Use tight Z/bbox pad (0.006 mm) for point-on-triangle so a -0.01 mm or -0.02 mm
+    // cut floor NEVER accidentally matches the host top face 0.01–0.02 mm above it!
+    const triTol = 0.004;
+    const pad = 0.008;
+    for (const [k, spec] of Object.entries(bodyFaceAppearances)) {
+      let x: number;
+      let y: number;
+      let z: number;
+      const anchor = bodyFaceAnchors?.[k];
+      if (anchor) {
+        x = anchor[0];
+        y = anchor[1];
+        z = anchor[2];
+      } else {
+        const m = SIG_COORD_RE.exec(k);
+        if (!m) continue;
+        x = Number(m[1]);
+        y = Number(m[2]);
+        z = Number(m[3]);
+      }
+      if (faceBbox) {
+        if (
+          x < faceBbox.min[0] - pad ||
+          x > faceBbox.max[0] + pad ||
+          y < faceBbox.min[1] - pad ||
+          y > faceBbox.max[1] + pad ||
+          z < faceBbox.min[2] - pad ||
+          z > faceBbox.max[2] + pad
+        ) {
+          continue;
+        }
+      }
+      // 1. Exact point-on-triangle hit (<= 4 microns) guarantees this exact individual face
+      if (faceGeom && pointOnFaceGeom(x, y, z, faceGeom, triTol)) {
+        return { key: k, spec };
+      }
+      // 2. Otherwise track closest centroid match (for hollow faces like "O")
+      const dist = Math.hypot(x - cx, y - cy, z - cz);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestKey = k;
+        bestSpec = spec;
+      }
+    }
+    if (bestKey !== null && bestSpec !== undefined) {
+      return { key: bestKey, spec: bestSpec };
+    }
+  }
+
+  const slash = faceKey.indexOf('/');
+  if (slash > 0) {
+    const prefix = faceKey.slice(0, slash + 1);
+    const wholeMeshKey = `${prefix}mesh`;
+    const wholeMeshSpec = bodyFaceAppearances[wholeMeshKey];
+    if (wholeMeshSpec !== undefined) {
+      return { key: wholeMeshKey, spec: wholeMeshSpec };
+    }
+    // Single-island B-Rep cap face (unique name without `@sig:`) -> planar Mesh cap/floor of same feature
+    if (faceKey.startsWith(wholeMeshKey) && faceBbox) {
+      const dx = faceBbox.max[0] - faceBbox.min[0];
+      const dy = faceBbox.max[1] - faceBbox.min[1];
+      const dz = faceBbox.max[2] - faceBbox.min[2];
+      const minSpan = Math.min(dx, dy, dz);
+      const maxSpan = Math.max(dx, dy, dz);
+      const isFlatCap = maxSpan > 1e-4 && minSpan <= 0.01;
+      if (isFlatCap) {
+        for (const [k, spec] of Object.entries(bodyFaceAppearances)) {
+          if (k.startsWith(prefix) && !SIG_COORD_RE.test(k) && !bodyFaceAnchors?.[k] && k.includes('cap')) {
+            return { key: k, spec };
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/** Compute an axis-aligned 3D bounding box for a flat XYZ Float32Array. */
+export function positionsBbox(
+  positions: Float32Array | undefined,
+): { min: [number, number, number]; max: [number, number, number] } | null {
+  if (!positions || positions.length < 3) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  for (let i = 0; i + 2 < positions.length; i += 3) {
+    const x = positions[i]!;
+    const y = positions[i + 1]!;
+    const z = positions[i + 2]!;
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (z < minZ) minZ = z;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+    if (z > maxZ) maxZ = z;
+  }
+  return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
+}
+
 interface FacePlaneInfo {
   key: string;
   normal: [number, number, number];

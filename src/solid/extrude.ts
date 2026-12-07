@@ -75,6 +75,8 @@ const ExtrudeSchema = z
     bodies: z.array(z.string()).optional(),
     /** Cut only this body. Fusion imports cut the body they name, nothing else. */
     onlyBody: z.boolean().optional(),
+    /** Optional mesh representation ('mesh' bypasses SMLib B-Rep via manifold-3d). */
+    representation: z.enum(['brep', 'mesh']).optional(),
     id: z.string().optional(),
     name: z.string().optional(),
   })
@@ -434,6 +436,7 @@ globalCommandRegistry.register({
         body,
         ...(params.bodies && params.bodies.length > 0 ? { bodies: params.bodies } : {}),
         ...(params.onlyBody ? { onlyBody: true } : {}),
+        ...(faceList.length === 0 && params.representation === 'mesh' ? { representation: 'mesh' } : {}),
       },
       refs,
       status: 'ok',

@@ -26,7 +26,7 @@ import { syncCurveOutlines } from './curveOutline';
 import { selectVisibleRefinementTargets, zoomLodForView } from './zoomRefine';
 import { guardModelRaycast, kernelAcceptsModelEdits, refineViewportRegion, useKernelStore } from '../kernel/client';
 import { applyAppearanceToMaterial, createStudioEnvironment, ensureBoxProjectedUvs } from './appearanceTextures';
-import { buildFaceKeyMap, expandFaceSelection } from '../core/appearance/faceSelect';
+import { buildFaceKeyMap, expandFaceSelection, positionsBbox, resolveFaceAppearance } from '../core/appearance/faceSelect';
 import { useAppearanceStore } from '../ui/appearanceSession';
 import { computeDocumentRecipeHash } from '../session/meshCache';
 import { useDocumentStore } from '../core/commands/store';
@@ -3361,6 +3361,33 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     return clear;
   }, [displaySolids, bodyVisibilityKey]);
 
+  // Cache resolved per-face appearance lookups so mouse hover never recomputes bboxes or point-in-triangle tests.
+  const resolvedFaceAppsBySolid = useMemo(() => {
+    const map = new Map<string, ({ key: string; spec: NonNullable<DocumentModel['faceAppearances']>[string][string] } | null)[]>();
+    const allApps = document.faceAppearances;
+    if (!allApps) return map;
+    for (const solid of displaySolids) {
+      const bodyFaceApps = allApps[solid.bodyId];
+      if (!bodyFaceApps) continue;
+      const keys = buildFaceKeyMap(solid);
+      const anchors = document.faceAppearanceAnchors?.[solid.bodyId];
+      const arr = solid.faces.map((face, idx) => {
+        const appFaceKey = keys[idx] || face.faceName || face.pickToken || '';
+        const direct = bodyFaceApps[appFaceKey];
+        if (direct !== undefined) return { key: appFaceKey, spec: direct };
+        const box = positionsBbox(face.positions);
+        return resolveFaceAppearance(
+          bodyFaceApps,
+          appFaceKey,
+          box ? { bbox: box, positions: face.positions, indices: face.indices } : null,
+          anchors,
+        );
+      });
+      map.set(solid.bodyId, arr);
+    }
+    return map;
+  }, [displaySolids, document.faceAppearances, document.faceAppearanceAnchors]);
+
   // Update face materials in-place on hover/selection/theme/tool changes without rebuilding geometries.
   useEffect(() => {
     for (const solid of displaySolids) {
@@ -3790,12 +3817,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         const resolvedStoredAppearance = (() => {
           if (appearanceHideAll) return undefined;
           const allGroups = hiddenGroupSet ? deriveAppearanceAssignments(document) : null;
-          let faceSpec = document.faceAppearances?.[solid.bodyId]?.[appFaceKey];
+          const resolvedApp = resolvedFaceAppsBySolid.get(solid.bodyId)?.[index] ?? null;
+          let faceSpec = resolvedApp?.spec;
           if (faceSpec && hiddenGroupSet && allGroups) {
+            const matchKey = resolvedApp?.key ?? appFaceKey;
             const ownerFaceGroup = allGroups.find(
               (g) =>
                 g.targetMode === 'face' &&
-                g.faces.some((f) => f.bodyId === solid.bodyId && f.faceKey === appFaceKey),
+                g.faces.some((f) => f.bodyId === solid.bodyId && (f.faceKey === appFaceKey || f.faceKey === matchKey)),
             );
             if (ownerFaceGroup && hiddenGroupSet.has(ownerFaceGroup.id)) {
               faceSpec = undefined;
@@ -3883,7 +3912,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       });
     }
     applyPullHideRef.current();
-  }, [displaySolids, bodyVisibilityKey, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, extrudeActive, extrudeFace, extrudeDistance, document.bodies, document.faceAppearances, document.appearanceAssignments, appearanceActive, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceHideAll, appearanceHiddenGroupIds, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, shellActive, shellTarget, shellBodyId, shellOpenings, shellHoveredBodyId, draftActive, draftFaces, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceEnabled, clearancePreview.pocketFaceKeys, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, splitBodyActive, splitBodyPick, splitBodyTargets, splitBodyTool, splitBodyHoveredBodyId, splitBodyHoveredFace, mirrorActive, mirrorType, mirrorBodyIds, mirrorFaces, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, sectionActive, sectionHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
+  }, [displaySolids, bodyVisibilityKey, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, extrudeActive, extrudeFace, extrudeDistance, document.bodies, document.faceAppearances, document.faceAppearanceAnchors, resolvedFaceAppsBySolid, document.appearanceAssignments, appearanceActive, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceHideAll, appearanceHiddenGroupIds, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, shellActive, shellTarget, shellBodyId, shellOpenings, shellHoveredBodyId, draftActive, draftFaces, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceEnabled, clearancePreview.pocketFaceKeys, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, splitBodyActive, splitBodyPick, splitBodyTargets, splitBodyTool, splitBodyHoveredBodyId, splitBodyHoveredFace, mirrorActive, mirrorType, mirrorBodyIds, mirrorFaces, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, sectionActive, sectionHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
 
   /**
    * Faces picked on a solid, kept on screen through the body.
@@ -3912,6 +3941,18 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           bodyId: selectedBody,
           faceName: selectedToken || selectedFace,
         });
+    // Timeline hover / feature selection shines through the solid so features on the
+    // far side of a body are immediately visible without orbiting around first.
+    if (!moveActive && featureLit.faces.size > 0) {
+      for (const s of displaySolids) {
+        if (document.bodies[s.bodyId]?.visible === false) continue;
+        for (const face of s.faces) {
+          if (face.faceName && featureLit.faces.has(face.faceName)) {
+            keys.add(xrayFaceKey(s.bodyId, face.pickToken || face.faceName));
+          }
+        }
+      }
+    }
     // The row under the pointer previews through the solid too, including faces behind it.
     const preview = faceStack?.faces[faceStack.index];
     if (preview) keys.add(preview.key);
@@ -3919,7 +3960,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     // cover the bore the tool is placing.
     if (holeActive && holeBodyId && holeFaceName) keys.delete(xrayFaceKey(holeBodyId, holeFaceName));
     return keys;
-  }, [selectionItems, selectedBody, selectedFace, selectedToken, faceStack, moveActive, holeActive, holeBodyId, holeFaceName]);
+  }, [selectionItems, selectedBody, selectedFace, selectedToken, faceStack, moveActive, holeActive, holeBodyId, holeFaceName, featureLit, displaySolids, document.bodies]);
 
   useEffect(() => {
     const group = xrayGroupRef.current;
@@ -6230,7 +6271,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
                 : themeColor('solid-edge');
         const geo = new LineGeometry();
         geo.setPositions(Array.from(edge.points));
-        const edgeStyle = modelEdgeStyle({ through: throughEdges, hot });
+        const isFeatureLitEdge = featureLit.edges.has(edge.edgeName);
+        const edgeStyle = modelEdgeStyle({ through: throughEdges || isFeatureLitEdge, hot });
         const mat = new LineMaterial({
           color: edgeColor,
           linewidth: hot ? SKETCH_HIGHLIGHT_WIDTH : 2.25,

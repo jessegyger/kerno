@@ -49,6 +49,7 @@ import {
   type PrintPlate,
 } from './printMath';
 import { closestFilamentColor } from '../core/appearance/presets';
+import { resolveFaceAppearance } from '../core/appearance/faceSelect';
 
 export type { PrintFormat } from './printMesh';
 export type { PrintPlate } from './printMath';
@@ -2537,7 +2538,40 @@ export const usePrintStore = create<PrintState>((set, get) => ({
             ? new Uint16Array(nextPaintSlots[body.bodyId])
             : null;
           for (const range of mesh.faceRanges) {
-            const spec = srcFaces[range.faceName];
+            let rangeBbox: { min: [number, number, number]; max: [number, number, number] } | null = null;
+            if (!srcFaces[range.faceName] && range.triCount > 0) {
+              let minX = Infinity, minY = Infinity, minZ = Infinity;
+              let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+              const startI = range.triStart * 3;
+              const endI = Math.min(mesh.indices.length, (range.triStart + range.triCount) * 3);
+              for (let i = startI; i < endI; i += 1) {
+                const vi = mesh.indices[i]! * 3;
+                const x = mesh.positions[vi]!;
+                const y = mesh.positions[vi + 1]!;
+                const z = mesh.positions[vi + 2]!;
+                if (x < minX) minX = x;
+                if (y < minY) minY = y;
+                if (z < minZ) minZ = z;
+                if (x > maxX) maxX = x;
+                if (y > maxY) maxY = y;
+                if (z > maxZ) maxZ = z;
+              }
+              if (minX <= maxX) rangeBbox = { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
+            }
+            const spec = resolveFaceAppearance(
+              srcFaces,
+              range.faceName,
+              rangeBbox
+                ? {
+                    bbox: rangeBbox,
+                    positions: mesh.positions,
+                    indices: mesh.indices,
+                    triStart: range.triStart,
+                    triCount: range.triCount,
+                  }
+                : null,
+              doc.faceAppearanceAnchors?.[sourceIdOf(body)],
+            )?.spec;
             if (!spec) continue;
             const filament = closestFilamentColor(spec.color);
             const slotIdx = ensureFilamentSlot(filament.color, filament.name);

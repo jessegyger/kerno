@@ -185,6 +185,8 @@ export interface DocumentModel {
   bodies: Record<BodyId, BodyMeta>;
   /** Per-face appearance overrides: bodyId -> faceKey (faceName or signature) -> AppearanceSpec. */
   faceAppearances?: Record<BodyId, Record<string, AppearanceSpec>>;
+  /** Cached 3D centroids for colored faceKeys (bodyId -> faceKey -> [x, y, z]) so colors persist across B-Rep <-> Mesh switches. */
+  faceAppearanceAnchors?: Record<BodyId, Record<string, [number, number, number]>>;
   /** Grouped appearance selection sets (synced with bodies[*].appearance & faceAppearances). */
   appearanceAssignments?: AppearanceAssignment[];
   analyses?: SectionAnalysis[];

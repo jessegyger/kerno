@@ -13,6 +13,7 @@ import { browserBodyRows } from '../ui/browserBodies';
 import { SMLibKernelAdapter, ShapeHandle, TessellatedSolid } from './adapter';
 import { encodeBrepCheckpoint, type CheckpointSnapshotData } from '../core/io/brepCheckpoint';
 import { BuiltBody, featureEvaluator } from './featureEval';
+import { applyMeshFeaturesToSolids, getManifold } from './meshBoolean';
 import './features';
 
 export interface FeatureReport {
@@ -284,6 +285,17 @@ export function regenerateDocument(
           onProgress?.(0.8 + 0.18 * ((idx + 1) / Math.max(1, bodies.length)));
           return tess;
         });
+
+  if (!previewFailed && !reusedCachedSolids) {
+    const M = getManifold();
+    if (M) {
+      const resolvedDoc =
+        Object.keys(resolvedSketches).length > 0
+          ? (applyResolvedSketches(doc, resolvedSketches) ?? doc)
+          : doc;
+      applyMeshFeaturesToSolids(M, resolvedDoc, limit, parameterContext(resolvedDoc), solids, reports);
+    }
+  }
   const solveTimeMs = performance.now() - started;
   let checkpointBytes: Uint8Array | undefined;
   let checkpointKeys: string[] | undefined;

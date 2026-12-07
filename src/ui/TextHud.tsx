@@ -272,6 +272,8 @@ function TextHudBody({
   const isVertical = layout === 'vertical';
   const brepPreview = useTextSession((s) => s.brepPreview);
   const setBrepPreview = useTextSession((s) => s.setBrepPreview);
+  const meshMode = useTextSession((s) => s.meshMode);
+  const setMeshMode = useTextSession((s) => s.setMeshMode);
 
   const mappingGroup = (
     <HudSection title="Mapping" divided={false}>
@@ -673,12 +675,22 @@ function TextHudBody({
       )}
 
       {isSolid ? (
-        <HudCheckbox
-          checked={brepPreview}
-          onChange={setBrepPreview}
-          label="B-rep preview"
-          title="Show the exact solid while selecting or placing text"
-        />
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
+          <HudCheckbox
+            checked={meshMode}
+            onChange={setMeshMode}
+            label="Mesh mode"
+            title="Keep this text as a fast watertight mesh instead of SMLib B-Rep (switchable anytime)"
+          />
+          {!meshMode ? (
+            <HudCheckbox
+              checked={brepPreview}
+              onChange={setBrepPreview}
+              label="B-rep preview"
+              title="Show the exact solid while selecting or placing text"
+            />
+          ) : null}
+        </div>
       ) : null}
 
       {isSolid ? (

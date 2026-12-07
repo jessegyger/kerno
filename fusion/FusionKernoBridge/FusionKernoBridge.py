@@ -4500,11 +4500,7 @@ def _load_bridge_config():
 
 
 def _save_bridge_config(data):
-    path = _bridge_config_path()
-    tmp = '%s.tmp.%s' % (path, uuid.uuid4().hex[:8])
-    with open(tmp, 'w', encoding='utf-8') as handle:
-        json.dump(data, handle, indent=2)
-    os.replace(tmp, path)
+    _atomic_write_json(_bridge_config_path(), data)
 
 
 def _library_dir():
@@ -4580,11 +4576,41 @@ def normalize_design_id(design_id):
 
 
 def _atomic_write_bytes(path, raw_bytes):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     tmp = '%s.tmp.%s' % (path, uuid.uuid4().hex[:8])
-    with open(tmp, 'wb') as handle:
-        handle.write(raw_bytes)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, 'wb') as handle:
+            handle.write(raw_bytes)
+        last_err = None
+        # Windows / OneDrive / Defender frequently hold a brief read handle on
+        # newly written or existing files (WinError 5 Access is denied / WinError 32
+        # sharing violation). Retry os.replace with short backoff before falling back.
+        for attempt in range(12):
+            try:
+                os.replace(tmp, path)
+                return
+            except (PermissionError, OSError) as err:
+                last_err = err
+                time.sleep(min(0.3, 0.05 * (attempt + 1)))
+        # Fallback: direct overwrite when OneDrive blocks rename-replace on the target.
+        for attempt in range(5):
+            try:
+                with open(path, 'wb') as handle:
+                    handle.write(raw_bytes)
+                return
+            except (PermissionError, OSError) as err:
+                last_err = err
+                time.sleep(0.1 * (attempt + 1))
+        if last_err is not None:
+            raise last_err
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except Exception:
+                pass
 
 
 def _atomic_write_json(path, payload):
@@ -6562,10 +6588,7 @@ class Bridge:
                         try:
                             os.makedirs(_library_dir(), exist_ok=True)
                             wpath = os.path.join(_library_dir(), 'walker-live.json')
-                            tmp = wpath + '.tmp'
-                            with open(tmp, 'w', encoding='utf-8') as handle:
-                                json.dump(payload, handle, indent=2)
-                            os.replace(tmp, wpath)
+                            _atomic_write_json(wpath, payload)
                         except Exception as error:
                             _log_line('walker/live write failed: %s' % error)
                     self._send({'ok': True})

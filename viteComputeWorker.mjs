@@ -67,7 +67,7 @@ async function boot() {
     },
     optimizeDeps: {
       noDiscovery: true,
-      exclude: ['@classcad/smlibwasm', '@salusoft89/planegcs'],
+      exclude: ['@classcad/smlibwasm', '@salusoft89/planegcs', 'manifold-3d'],
     },
     server: {
       middlewareMode: true,

@@ -98,6 +98,8 @@ interface ExtrudeSession {
   sketchFreeToMove: boolean;
   /** When `open()` on a cap face jumped into `edit(Extrude1)`, remember that face so the user can 1-click switch to a new Push/Pull or Extrude on it. */
   editOriginFace: PickedFace | null;
+  /** Persist this profile extrude in fast Mesh mode (manifold-3d) instead of SMLib B-Rep. */
+  meshMode: boolean;
   error: string | null;
   open: (initialPullMode?: FacePullMode) => void;
   close: () => void;
@@ -113,6 +115,7 @@ interface ExtrudeSession {
   setOperation: (operation: ExtrudeOperation) => void;
   setPullMode: (mode: FacePullMode) => void;
   setOffsetType: (offsetType: FaceOffsetType) => void;
+  setMeshMode: (on: boolean) => void;
   nudgeOperation: (signed: number, cutsMaterial?: boolean) => void;
   setFace: (face: PickedFace | null) => void;
   /** Shift-click adds a face, or takes it away when it is already in the pull. */
@@ -145,6 +148,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
   offsetType: 'auto',
   sketchFreeToMove: false,
   editOriginFace: null,
+  meshMode: false,
   error: null,
 
   open: (initialPullMode = 'push-pull') => {
@@ -205,6 +209,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       distanceTyped: false,
       face,
       faces,
+      meshMode: false,
       toFace: null,
       pendingFocus: null,
       faceBinding,
@@ -259,6 +264,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     set({
       active: false,
+      meshMode: false,
       error: null,
       editingId: null,
       editSketchIds: [],
@@ -347,6 +353,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       operationLocked: profiles.length > 0 || (op === 'cut' && parsedDist > 1e-6),
       reversed: distance.trim().startsWith('-'),
       distanceTyped: false,
+      meshMode: feature.params.representation === 'mesh',
       face: pulled[0] ?? null,
       faces: pulled,
       toFace: restoredToFace,
@@ -392,6 +399,9 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
   setOffsetType: (offsetType) => {
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     set({ offsetType, error: null });
+  },
+  setMeshMode: (meshMode) => {
+    set({ meshMode, error: null });
   },
   nudgeOperation: (signed, cutsMaterial = false) => {
     if (get().operationLocked) return;
@@ -582,7 +592,10 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
         toFace: toFaceActive ? { body: toFaceActive.bodyId, face: toFaceActive.faceName } : undefined,
         ...(nextBody && nextBody !== prevBody ? { body: nextBody } : {}),
       };
-      if (profiles.length > 0) params.profiles = profiles;
+      if (profiles.length > 0) {
+        params.profiles = profiles;
+        params.representation = state.meshMode ? 'mesh' : undefined;
+      }
       const cmd = {
         type: 'feature.update' as const,
         version: 1,
@@ -790,6 +803,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
               ...(state.span === 'two' && Math.abs(taper2Val) > 1e-4 ? { taper2: angleExpr(taper2Text) } : {}),
               span: state.span,
               operation: state.operation,
+              ...(state.meshMode ? { representation: 'mesh' as const } : {}),
             },
       meta: { source: 'ui' as const, label: face ? (state.pullMode === 'extrude' ? 'Extrude' : 'Push / Pull') : 'Extrude' },
     };

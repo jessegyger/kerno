@@ -166,6 +166,11 @@ registerFeatureEvaluator('solid.text', (adapter, _doc, feature, bodies, ctx) => 
   if (targetIndex < 0) {
     throw new Error(`Target body '${bodyId}' not found.`);
   }
+  if (feature.params.representation === 'mesh') {
+    // Mesh-mode solid text bypasses SMLib B-Rep evaluation and is booleaned onto
+    // the tessellated solid (and 3D print mesh) via manifold-3d after regen.
+    return { kind: 'pass' };
+  }
   const target = bodies[targetIndex]!;
   const regions = classifyTextContours(simplifyTextContours(text.contours))
     .map((r) => ({

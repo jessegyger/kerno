@@ -8,18 +8,124 @@ import { Crosshair, Download, Focus, Layers, Orbit } from 'lucide-react';
 import '../core/commands/coreCommands';
 import type { FeatureNode } from '../core/document/types';
 import { useDocumentStore } from '../core/commands/store';
-import { kernelAcceptsModelEdits } from '../kernel/client';
+import { kernelAcceptsModelEdits, useKernelStore } from '../kernel/client';
+import { buildFaceKeyMap, positionsBbox } from '../core/appearance/faceSelect';
 import { toolForFeature, type OwnedSolid } from '../sketch/registry';
 import { useSketchStore } from '../sketch/store';
 import { featureIdOf, useSelectionStore } from '../session/selection';
 import { MenuItem, menuDividerStyle, menuPanelStyle } from './Menu';
+import { toast } from './Toast';
 
-export type FeatureActionId = 'edit' | 'delete';
+export type FeatureActionId = 'edit' | 'toggleMesh' | 'delete';
+
+function findTopoRefDependents(featureId: string): string[] {
+  const doc = useDocumentStore.getState().document;
+  const idx = doc.features.findIndex((f) => f.id === featureId);
+  if (idx < 0) return [];
+  const prefix = `${featureId}/`;
+  const hasPrefix = (val: unknown): boolean => {
+    if (!val || typeof val !== 'object') return false;
+    if (Array.isArray(val)) return val.some(hasPrefix);
+    const rec = val as Record<string, unknown>;
+    if (typeof rec.name === 'string' && rec.name.startsWith(prefix)) return true;
+    if (typeof rec.faceName === 'string' && rec.faceName.startsWith(prefix)) return true;
+    if (typeof rec.edgeName === 'string' && rec.edgeName.includes(prefix)) return true;
+    return Object.values(rec).some(hasPrefix);
+  };
+  const deps: string[] = [];
+  for (let i = idx + 1; i < doc.features.length; i += 1) {
+    const f = doc.features[i];
+    if (!f || f.suppressed) continue;
+    if (hasPrefix(f.refs) || hasPrefix(f.params)) {
+      deps.push(f.name);
+    }
+  }
+  return deps;
+}
+
+export function supportsMeshRepresentation(feature: FeatureNode): boolean {
+  if (feature.type === 'solid.text') return true;
+  if (
+    feature.type === 'solid.extrude' &&
+    Array.isArray(feature.params.profiles) &&
+    feature.params.profiles.length > 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function toggleFeatureRepresentation(feature: FeatureNode): void {
+  if (!kernelAcceptsModelEdits()) return;
+  if (!supportsMeshRepresentation(feature)) return;
+  const nextRep: 'brep' | 'mesh' = feature.params.representation === 'mesh' ? 'brep' : 'mesh';
+  const deps = nextRep === 'mesh' ? findTopoRefDependents(feature.id) : [];
+
+  // Snapshot exact 3D centroids of all currently colored faces on live solids so
+  // switching B-Rep <-> Mesh retains every individual face's color seamlessly.
+  const doc = useDocumentStore.getState().document;
+  const faceApps = doc.faceAppearances;
+  let faceAppearanceAnchors: Record<string, Record<string, [number, number, number]>> | undefined;
+  if (faceApps) {
+    const solids = useKernelStore.getState().solids;
+    const anchors: Record<string, Record<string, [number, number, number]>> = {};
+    for (const solid of solids) {
+      const bodyApps = faceApps[solid.bodyId];
+      if (!bodyApps) continue;
+      const keys = buildFaceKeyMap(solid);
+      for (let i = 0; i < solid.faces.length; i += 1) {
+        const key = keys[i];
+        if (!key || !bodyApps[key]) continue;
+        const face = solid.faces[i]!;
+        let pt: [number, number, number] | null = face.signature?.centroid ?? null;
+        if (!pt) {
+          const box = positionsBbox(face.positions);
+          if (box) {
+            pt = [
+              (box.min[0] + box.max[0]) * 0.5,
+              (box.min[1] + box.max[1]) * 0.5,
+              (box.min[2] + box.max[2]) * 0.5,
+            ];
+          }
+        }
+        if (pt) {
+          if (!anchors[solid.bodyId]) anchors[solid.bodyId] = {};
+          anchors[solid.bodyId]![key] = [pt[0], pt[1], pt[2]];
+        }
+      }
+    }
+    if (Object.keys(anchors).length > 0) faceAppearanceAnchors = anchors;
+  }
+
+  useDocumentStore.getState().dispatch({
+    type: 'feature.setRepresentation',
+    version: 1,
+    params: {
+      id: feature.id,
+      representation: nextRep,
+      ...(faceAppearanceAnchors ? { faceAppearanceAnchors } : {}),
+    },
+    meta: { source: 'ui', label: nextRep === 'mesh' ? 'Switch to Mesh' : 'Switch to B-Rep' },
+  });
+  if (deps.length > 0) {
+    toast(
+      `Switched to Mesh — ${deps.join(', ')} depend on its faces until switched back to B-Rep.`,
+      { ms: 4200 },
+    );
+  }
+}
 
 export function featureActions(feature: FeatureNode): { id: FeatureActionId; label: string; danger: boolean }[] {
   const actions: { id: FeatureActionId; label: string; danger: boolean }[] = [];
   if (feature.type === 'sketch') actions.push({ id: 'edit', label: 'Edit Sketch', danger: false });
   else if (toolForFeature(feature.type)?.edit) actions.push({ id: 'edit', label: 'Edit Feature', danger: false });
+  if (supportsMeshRepresentation(feature)) {
+    actions.push({
+      id: 'toggleMesh',
+      label: feature.params.representation === 'mesh' ? 'Switch to B-Rep' : 'Switch to Mesh',
+      danger: false,
+    });
+  }
   actions.push({
     id: 'delete',
     label: feature.type === 'sketch' ? 'Delete Sketch' : 'Delete',
@@ -48,6 +154,10 @@ export function runFeatureAction(feature: FeatureNode, id: FeatureActionId) {
       return;
     }
     toolForFeature(feature.type)?.edit?.(feature);
+    return;
+  }
+  if (id === 'toggleMesh') {
+    toggleFeatureRepresentation(feature);
     return;
   }
   useDocumentStore.getState().dispatch({

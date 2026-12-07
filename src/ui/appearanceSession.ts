@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import type { AppearanceMaterialId, AppearanceSpec } from '../core/document/types';
 import { mintId } from '../core/document/edit';
 import { deriveAppearanceAssignments } from '../core/appearance/assignments';
-import type { AppearanceFaceSelectMode } from '../core/appearance/faceSelect';
+import { resolveFaceAppearance, type AppearanceFaceSelectMode } from '../core/appearance/faceSelect';
 import { useDocumentStore } from '../core/commands/store';
 import {
   MATERIAL_PRESET_BY_ID,
@@ -58,6 +58,8 @@ interface AppearanceSessionState {
 
   open: () => void;
   close: () => void;
+  undo: () => void;
+  redo: () => void;
   commit: () => void;
   commitPendingShine: () => void;
   startNewGroup: () => void;
@@ -175,6 +177,8 @@ function dispatchToTargets(
   }
 }
 
+let appearanceOpenUndoMark = 0;
+
 export const useAppearanceStore = create<AppearanceSessionState>((set, get) => ({
   active: false,
   targetMode: 'body',
@@ -226,6 +230,7 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
   open: () => {
     if (get().active) return;
     activateTool('appearance', 'Solid');
+    appearanceOpenUndoMark = useDocumentStore.getState().undoStack.length;
     set({
       active: true,
       action: 'paint',
@@ -311,6 +316,7 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
     if (!group) return;
     if (!s.active) {
       activateTool('appearance', 'Solid');
+      appearanceOpenUndoMark = useDocumentStore.getState().undoStack.length;
     }
     const preset = MATERIAL_PRESET_BY_ID[group.appearance.material] ?? defaultPreset;
     set({
@@ -372,6 +378,57 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
       s.bodyClickedFaceKeys,
     );
     set({ editingGroupId: groupId, hasPendingPreview: false });
+  },
+
+  undo: () => {
+    const s = get();
+    if (!s.active) return;
+    const docStore = useDocumentStore.getState();
+    // If the user picked faces without committing a brush change yet, undo just pops the last picked face.
+    if (
+      !s.brushPrimed &&
+      s.targetMode === 'face' &&
+      s.selectedFaces.length > 0 &&
+      docStore.undoStack.length <= appearanceOpenUndoMark
+    ) {
+      set({ selectedFaces: s.selectedFaces.slice(0, -1), hasPendingPreview: false });
+      return;
+    }
+    // Never undo past the modeling state from before Appearance opened (prevents accidental B-Rep regens).
+    if (docStore.undoStack.length <= appearanceOpenUndoMark) return;
+    docStore.undo();
+    const nextDoc = useDocumentStore.getState().document;
+    const group = s.editingGroupId
+      ? deriveAppearanceAssignments(nextDoc).find((a) => a.id === s.editingGroupId)
+      : null;
+    if (group) {
+      set({
+        selectedBodyIds: group.targetMode === 'body' ? [...group.bodyIds] : [],
+        selectedFaces: group.targetMode === 'face' ? group.faces.map((f) => ({ ...f })) : [],
+        hasPendingPreview: false,
+      });
+    } else {
+      set({ selectedBodyIds: [], selectedFaces: [], hasPendingPreview: false });
+    }
+  },
+
+  redo: () => {
+    const s = get();
+    if (!s.active) return;
+    const docStore = useDocumentStore.getState();
+    if (docStore.redoStack.length === 0) return;
+    docStore.redo();
+    const nextDoc = useDocumentStore.getState().document;
+    const group = s.editingGroupId
+      ? deriveAppearanceAssignments(nextDoc).find((a) => a.id === s.editingGroupId)
+      : null;
+    if (group) {
+      set({
+        selectedBodyIds: group.targetMode === 'body' ? [...group.bodyIds] : [],
+        selectedFaces: group.targetMode === 'face' ? group.faces.map((f) => ({ ...f })) : [],
+        hasPendingPreview: false,
+      });
+    }
   },
 
   commit: () => {
@@ -653,7 +710,8 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
       if (s.selectedFaces.length === 0 && faceKeys.length > 0) {
         const doc = useDocumentStore.getState().document;
         const existing =
-          doc.faceAppearances?.[bodyId]?.[faceKeys[0]] ?? doc.bodies[bodyId]?.appearance;
+          resolveFaceAppearance(doc.faceAppearances?.[bodyId], faceKeys[0])?.spec ??
+          doc.bodies[bodyId]?.appearance;
         if (existing) {
           const preset = MATERIAL_PRESET_BY_ID[existing.material] ?? defaultPreset;
           set({

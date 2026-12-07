@@ -1164,7 +1164,9 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
       // is a same-origin proxy (`/__kerno_fusion_bridge`, which never triggers browser Local
       // Network prompts). Probing 127.0.0.1 from public mycad.space still waits for Connect.
       const connectPromise =
-        isLocalBridgeAccessAllowed() || !isPrivateNetworkBridgeUrl(get().bridgeUrl)
+        isLocalBridgeAccessAllowed() ||
+        Boolean(lanBridgeProxyUrl()) ||
+        !isPrivateNetworkBridgeUrl(get().bridgeUrl)
           ? get().connect({ silent: true })
           : Promise.resolve(false);
       await Promise.allSettled([connectPromise, cloudPromise]);
@@ -1325,7 +1327,11 @@ export const useFusionLibraryStore = create<FusionLibraryState>((set, get) => {
         }
         if (get().connected) {
           await get().refreshFromBridge();
-        } else if (isLocalBridgeAccessAllowed()) {
+        } else if (
+          isLocalBridgeAccessAllowed() ||
+          Boolean(lanBridgeProxyUrl()) ||
+          !isPrivateNetworkBridgeUrl(get().bridgeUrl)
+        ) {
           await get().connect({ silent: true });
         }
         if (useCloudStore.getState().allowance.fusionLibraryEnabled) {

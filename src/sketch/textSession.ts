@@ -85,6 +85,8 @@ export interface TextSessionState {
   error: string | null;
   /** Exact solid while selecting or placing. Off until the user turns it on. */
   brepPreview: boolean;
+  /** Persist this solid text feature in fast Mesh mode (manifold-3d) instead of SMLib B-Rep. */
+  meshMode: boolean;
   /** Opened from a solid-text feature that already exists on the body. */
   editingExisting: boolean;
   /** Body with that feature suppressed, so re-edit shows the mesh instead of the old solid. */
@@ -123,6 +125,7 @@ export interface TextSessionState {
   setSizeMmText: (value: string) => void;
   setDepthText: (value: string) => void;
   setBrepPreview: (on: boolean) => void;
+  setMeshMode: (on: boolean) => void;
   commitSolidText: () => void;
   deleteActive: () => void;
 }
@@ -583,13 +586,16 @@ function commitWrapped(
   const existingWrap = existing?.params.wrapMode ?? 'flat';
   const existingView = existing ? JSON.stringify(existing.params.viewFrame ?? null) : null;
   const nextView = JSON.stringify(wrapMode === 'view' ? viewFrame : null);
+  const nextRep: 'brep' | 'mesh' = session.meshMode ? 'mesh' : 'brep';
+  const existingRep: 'brep' | 'mesh' = existing?.params.representation === 'mesh' ? 'mesh' : 'brep';
   if (
     existing &&
     existingText &&
     sameText(existingText, text) &&
     depthKey(existing.params.depth) === depth &&
     existingWrap === wrapMode &&
-    existingView === nextView
+    existingView === nextView &&
+    existingRep === nextRep
   ) {
     if (session.active && same) {
       useTextSession.setState({ editingFeatureId: id, solidText: text, liveText: null, loading: false });
@@ -608,6 +614,7 @@ function commitWrapped(
       ...(wrapMode === 'view' && viewFrame ? { viewFrame } : {}),
       text,
       depth,
+      representation: nextRep,
     },
     meta: { source: 'ui', label: existing ? label : 'Solid Text' },
   });
@@ -739,6 +746,7 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
   loading: false,
   error: null,
   brepPreview: false,
+  meshMode: false,
   editingExisting: false,
   droppedSolids: null,
 
@@ -768,6 +776,7 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
         boxDraftEnd: null,
         error: null,
         brepPreview: false,
+        meshMode: false,
         editingExisting: false,
         droppedSolids: null,
       });
@@ -805,6 +814,7 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
       boxDraftEnd: null,
       error: null,
       brepPreview: false,
+      meshMode: false,
       editingExisting: false,
       droppedSolids: null,
     });
@@ -828,6 +838,7 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
       loading: false,
       error: null,
       brepPreview: false,
+      meshMode: false,
       editingExisting: false,
       droppedSolids: null,
     });
@@ -1123,6 +1134,7 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
       sizeMmText: String(round2(text.sizeMm)),
       error: null,
       brepPreview: false,
+      meshMode: false,
       editingExisting: false,
       droppedSolids: null,
     });
@@ -1177,6 +1189,7 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
       sizeMmText: String(round2(text.sizeMm)),
       error: null,
       brepPreview: false,
+      meshMode: feature.params.representation === 'mesh',
       editingExisting: true,
       droppedSolids: null,
     });
@@ -1301,6 +1314,9 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
     if (session.editingExisting && session.editingFeatureId && !session.droppedSolids) {
       requestDroppedSolidText(session.editingFeatureId);
     }
+  },
+  setMeshMode: (on) => {
+    set({ meshMode: on });
   },
   setDepthText: (value) => {
     set({ depthText: value });
@@ -1458,6 +1474,7 @@ export function duplicateSolidText(
       ...(srcFeature.params.viewFrame ? { viewFrame: srcFeature.params.viewFrame } : {}),
       text: nextText,
       depth: srcFeature.params.depth,
+      ...(srcFeature.params.representation === 'mesh' ? { representation: 'mesh' } : {}),
     },
     meta: { source: 'ui', label: 'Duplicate Text' },
   });

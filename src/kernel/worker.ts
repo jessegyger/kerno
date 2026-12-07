@@ -25,6 +25,14 @@ import {
   regenerateDocument,
 } from './regen';
 import { ensureSketchSolver } from '../sketch/solver';
+import {
+  applyMeshFeaturesToSolids,
+  ensureManifold,
+  getManifold,
+} from './meshBoolean';
+import { applyResolvedSketches } from '../core/document/resolvedSketches';
+import { parameterContext } from '../core/expressions/parameters';
+import { printMeshesFromSolids, type PrintMesh } from '../print/printMesh';
 import type { RawBbox } from '../fusion/bodyMatch';
 import type { ResolvedTessQuality } from './tessQuality';
 import type { FilletEdgeRef } from '../solid/fillet';
@@ -38,7 +46,7 @@ let initPromise: Promise<void> | null = null;
 async function ensureWorkerInitialized(): Promise<void> {
   if (isInitialized) return;
   if (!initPromise) {
-    initPromise = Promise.all([adapter.init(), ensureSketchSolver()])
+    initPromise = Promise.all([adapter.init(), ensureSketchSolver(), ensureManifold()])
       .then(() => {
         isInitialized = true;
       })
@@ -186,7 +194,7 @@ export interface WorkerExportResponse {
 export interface WorkerPrintMeshResponse {
   type: 'PRINT_MESHES_RESULT';
   requestId: number;
-  meshes?: { bodyId: string; positions: Float32Array; indices: Uint32Array }[];
+  meshes?: PrintMesh[];
   error?: string;
 }
 
@@ -536,15 +544,39 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       const printDoc = documentWithRealizedThreads(data.document);
       await hydrateCheckpointsForDoc(printDoc);
       const meshes = adapter.withScope(() => {
-        const { bodies } = buildDocumentBodies(printDoc, adapter);
+        const { bodies, features: printReports, resolvedSketches } = buildDocumentBodies(printDoc, adapter);
         const wanted = new Set(data.bodyIds);
-        const list: { bodyId: string; positions: Float32Array; indices: Uint32Array }[] = [];
+        const printLimit =
+          printDoc.rollbackIndex !== null ? printDoc.rollbackIndex : printDoc.features.length;
+        const resolvedPrintDoc =
+          Object.keys(resolvedSketches).length > 0
+            ? (applyResolvedSketches(printDoc, resolvedSketches) ?? printDoc)
+            : printDoc;
+        const solids: TessellatedSolid[] = [];
         for (const body of bodies) {
           if (!wanted.has(body.bodyId)) continue;
-          const mesh = adapter.printMesh(body.shape, data.tolerance, data.angle);
-          list.push({ bodyId: body.bodyId, ...mesh });
+          solids.push(
+            adapter.tessellatePrintSolid(
+              body.bodyId,
+              body.shape,
+              body.nameTable,
+              data.tolerance,
+              data.angle,
+            ),
+          );
         }
-        return list;
+        const M = getManifold();
+        if (M) {
+          applyMeshFeaturesToSolids(
+            M,
+            resolvedPrintDoc,
+            printLimit,
+            parameterContext(resolvedPrintDoc),
+            solids,
+            printReports,
+          );
+        }
+        return printMeshesFromSolids(solids, data.bodyIds) ?? [];
       });
       const response: WorkerPrintMeshResponse = {
         type: 'PRINT_MESHES_RESULT',

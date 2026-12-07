@@ -305,6 +305,8 @@ export interface TessellatedFaceMesh {
   filletRadius?: number;
   /** True when the kernel identifies this face as a fillet/round (including non-constant radius corners). */
   isFillet?: boolean;
+  /** True when this face came from a Mesh-mode feature (not backed by a B-Rep face in SMLib). */
+  isMeshFeature?: boolean;
   /** Analytic cylinder geometry for accurate curved-face preview fillets. */
   cylinder?: {
     origin: [number, number, number];
@@ -977,6 +979,54 @@ export class SMLibKernelAdapter {
       baseVertex += Math.floor(mesh.vertices.length / 3);
     }
     return { positions, indices };
+  }
+
+  /**
+   * Tessellate a solid at a specific print quality `(tolerance, angle)` while preserving
+   * per-face `faceName` and `geomType`, so Mesh-mode features and face appearances carry
+   * cleanly into 3D Print at Draft, Standard, and Fine quality.
+   */
+  public tessellatePrintSolid(
+    bodyId: string,
+    shape: ShapeHandle,
+    nameTable: NameTable,
+    tolerance: number | null,
+    angle: number,
+  ): TessellatedSolid {
+    if (!this.smlib) throw new Error('Kernel is not initialized.');
+    const part = asPart(shape);
+    const bFaces = [...part.faces()];
+    const rawMeshes = this.smlib.faceMeshes(part, tolerance, angle);
+    const faces: TessellatedFaceMesh[] = [];
+    for (let i = 0; i < rawMeshes.length; i += 1) {
+      const m = rawMeshes[i]!;
+      if (!m || m.triangles.length === 0) continue;
+      const bFace = bFaces[i];
+      const faceName = bFace?.name ?? '';
+      const geomType = bFace?.isPlanar ? 'plane' : (bFace?.geomType ?? 'nurbs');
+      const positions = m.vertices instanceof Float32Array ? m.vertices : new Float32Array(m.vertices);
+      const normals =
+        m.normals instanceof Float32Array
+          ? m.normals
+          : m.normals
+            ? new Float32Array(m.normals)
+            : new Float32Array(positions.length);
+      faces.push({
+        faceName,
+        geomType,
+        positions,
+        normals,
+        indices: m.triangles instanceof Uint32Array ? m.triangles : new Uint32Array(m.triangles),
+      });
+    }
+    return {
+      bodyId,
+      faces,
+      edges: [],
+      volume: Number(part.volume) || 0,
+      memory: this.smlib.memoryUsage(),
+      nameTable,
+    };
   }
 
   public importBodiesFromBase64(

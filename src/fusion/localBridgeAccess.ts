@@ -60,6 +60,16 @@ export function isPrivateNetworkBridgeUrl(url: string): boolean {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    // Same-origin absolute URLs (e.g. LAN Vite proxy `https://10.x.x.x:5173/__kerno_fusion_bridge`)
+    // stay on the page's own origin and never trigger browser Local Network Access prompts.
+    if (
+      hostnameOverride === null &&
+      typeof window !== 'undefined' &&
+      window.location?.origin &&
+      parsed.origin === window.location.origin
+    ) {
+      return false;
+    }
     const host = parsed.hostname.toLowerCase();
     if (isLoopbackPageHostname(host)) return true;
     if (host.endsWith('.local')) return true;

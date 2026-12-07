@@ -81,6 +81,7 @@ const SolidTextSchema = z.object({
   viewFrame: ViewPlaneFrameSchema.optional(),
   text: SolidTextPayloadSchema,
   depth: ExprInputSchema,
+  representation: z.enum(['brep', 'mesh']).optional(),
 });
 
 globalCommandRegistry.register({
@@ -93,6 +94,9 @@ globalCommandRegistry.register({
     const id = params.id || mintId('txt3d_');
     const existing = doc.features.find((f) => f.id === id);
     const faceRef = completeTopoRef(params.face as Parameters<typeof completeTopoRef>[0]);
+    const representation =
+      params.representation ??
+      (existing?.params.representation === 'mesh' ? 'mesh' : 'brep');
     const nextParams: Record<string, unknown> = {
       bodyId: params.bodyId,
       face: faceRef,
@@ -101,6 +105,7 @@ globalCommandRegistry.register({
       ...(params.viewFrame ? { viewFrame: params.viewFrame } : {}),
       text: params.text,
       depth: params.depth,
+      ...(representation === 'mesh' ? { representation: 'mesh' } : {}),
     };
     if (existing) {
       const features = doc.features.map((f) =>
@@ -119,5 +124,59 @@ globalCommandRegistry.register({
       status: 'ok',
     };
     return insertFeature(doc, feature);
+  },
+});
+
+const SetFeatureRepresentationSchema = z.object({
+  id: z.string().min(1),
+  representation: z.enum(['brep', 'mesh']),
+  faceAppearanceAnchors: z
+    .record(z.string(), z.record(z.string(), z.tuple([z.number(), z.number(), z.number()])))
+    .optional(),
+});
+
+globalCommandRegistry.register({
+  type: 'feature.setRepresentation',
+  version: 1,
+  description:
+    'Switches a supported feature (such as solid.text or profile solid.extrude) between exact B-Rep and fast Mesh representation.',
+  schema: SetFeatureRepresentationSchema,
+  execute: (doc, params) => {
+    const existing = doc.features.find((f) => f.id === params.id);
+    if (!existing) throw new Error(`Feature '${params.id}' not found.`);
+    const isProfileExtrude =
+      existing.type === 'solid.extrude' &&
+      Array.isArray(existing.params.profiles) &&
+      existing.params.profiles.length > 0;
+    if (existing.type !== 'solid.text' && !isProfileExtrude) {
+      throw new Error(`Feature type '${existing.type}' does not support mesh representation.`);
+    }
+    const current = existing.params.representation === 'mesh' ? 'mesh' : 'brep';
+    if (current === params.representation && !params.faceAppearanceAnchors) return doc;
+    const features = doc.features.map((f) => {
+      if (f.id !== params.id) return f;
+      const nextParams = { ...f.params };
+      if (params.representation === 'mesh') {
+        nextParams.representation = 'mesh';
+      } else {
+        delete nextParams.representation;
+      }
+      return { ...f, params: nextParams };
+    });
+    let faceAppearanceAnchors = doc.faceAppearanceAnchors;
+    if (params.faceAppearanceAnchors) {
+      const merged: Record<string, Record<string, [number, number, number]>> = {
+        ...(doc.faceAppearanceAnchors ?? {}),
+      };
+      for (const [bodyId, map] of Object.entries(params.faceAppearanceAnchors)) {
+        merged[bodyId] = { ...(merged[bodyId] ?? {}), ...map };
+      }
+      faceAppearanceAnchors = merged;
+    }
+    return {
+      ...doc,
+      features,
+      ...(faceAppearanceAnchors ? { faceAppearanceAnchors } : {}),
+    };
   },
 });

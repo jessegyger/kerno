@@ -6,6 +6,7 @@ import { ExtrudeOperation, ExtrudeSpan } from '../solid/span';
 import { bindDraggedInput, autoFocusSelect } from './dragInput';
 import {
   HudActions,
+  HudCheckbox,
   HudField,
   HudPair,
   HudSection,
@@ -34,6 +35,7 @@ export function ExtrudeHud() {
   const taper2 = useExtrudeStore((s) => s.taper2);
   const span = useExtrudeStore((s) => s.span);
   const operation = useExtrudeStore((s) => s.operation);
+  const meshMode = useExtrudeStore((s) => s.meshMode);
   const error = useExtrudeStore((s) => s.error);
   const setDistance = useExtrudeStore((s) => s.setDistance);
   const setDistance2 = useExtrudeStore((s) => s.setDistance2);
@@ -41,6 +43,7 @@ export function ExtrudeHud() {
   const setTaper2 = useExtrudeStore((s) => s.setTaper2);
   const setSpan = useExtrudeStore((s) => s.setSpan);
   const setOperation = useExtrudeStore((s) => s.setOperation);
+  const setMeshMode = useExtrudeStore((s) => s.setMeshMode);
   const pullMode = useExtrudeStore((s) => s.pullMode);
   const offsetType = useExtrudeStore((s) => s.offsetType);
   const faceBinding = useExtrudeStore((s) => s.faceBinding);
@@ -147,6 +150,8 @@ export function ExtrudeHud() {
         setOperation={setOperation}
         span={span}
         setSpan={setSpan}
+        meshMode={meshMode}
+        setMeshMode={setMeshMode}
         hasBody={hasBody}
         disabled={selected === 0 && !face}
       />
@@ -189,6 +194,8 @@ function ExtrudeHudBody({
   setOperation,
   span,
   setSpan,
+  meshMode,
+  setMeshMode,
   hasBody,
   disabled,
 }: {
@@ -226,6 +233,8 @@ function ExtrudeHudBody({
   setOperation: (op: ExtrudeOperation) => void;
   span: ExtrudeSpan;
   setSpan: (span: ExtrudeSpan) => void;
+  meshMode: boolean;
+  setMeshMode: (on: boolean) => void;
   hasBody: boolean;
   disabled: boolean;
 }) {
@@ -479,6 +488,15 @@ function ExtrudeHudBody({
             ))}
           </HudSegmented>
         </HudSection>
+      ) : null}
+
+      {!isFacePull ? (
+        <HudCheckbox
+          checked={meshMode}
+          onChange={setMeshMode}
+          label="Mesh mode"
+          title="Keep this extrude as a fast watertight mesh instead of SMLib B-Rep (switchable anytime)"
+        />
       ) : null}
 
       <HudActions>

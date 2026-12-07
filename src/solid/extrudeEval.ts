@@ -180,6 +180,12 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
   const span = (feature.params.span as ExtrudeSpan) || 'one';
   const operation = (feature.params.operation as ExtrudeOperation) || 'new';
   const rawLoops = profileLoops(doc, feature);
+  if (feature.params.representation === 'mesh') {
+    if (rawLoops.length === 0) throw new Error('Extrude needs a closed profile.');
+    const { start: mStart, end: mEnd } = extrudeSpanRange(span, fallbackDistance, distance2);
+    if (Math.abs(mEnd - mStart) < 1e-6) throw new Error('Extrude distance must not be zero.');
+    return { kind: 'pass' };
+  }
   const firstFrame = rawLoops.length > 0 ? profileFrame(rawLoops[0].plane, rawLoops[0].placement) : null;
   const liveToFaceDistance =
     span === 'one' && firstFrame ? resolveToFaceDistance(feature, bodies, firstFrame, fallbackDistance) : null;
@@ -336,7 +342,7 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
     const done: string[] = [];
     let cachedBaseTool: ShapeHandle | null = null;
     const getBaseTool = () => {
-      if (!cachedBaseTool) cachedBaseTool = buildTool(distance, false);
+      if (!cachedBaseTool) cachedBaseTool = buildTool(distance, true);
       return cachedBaseTool;
     };
     const frame = byPlane.size === 1 ? profileFrame([...byPlane.values()][0].plane, [...byPlane.values()][0].placement) : null;
@@ -360,9 +366,13 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
           singleGroup.profiles,
           prismRange(span, depth, distance2),
         );
-        cutter = adapter.extrudeProfiles(prepped.frame, prepped.profiles, prepped.range);
+        cutter = adapter.extrudeProfiles(prepped.frame, prepped.profiles, prepped.range, {
+          featureId: feature.id,
+          planeTag: singleGroup.plane,
+          curveHints: singleGroup.curveHints,
+        });
       } else {
-        cutter = Math.abs(depth - distance) < 1e-9 ? getBaseTool() : buildTool(depth, false);
+        cutter = Math.abs(depth - distance) < 1e-9 ? getBaseTool() : buildTool(depth, true);
       }
       // On a single-body cut, skip the expensive 3D Boolean intersect() overlap probe
       // (a fast bbox check already rejects completely disjoint cutters).
