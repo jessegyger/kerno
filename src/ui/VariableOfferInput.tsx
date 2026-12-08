@@ -42,11 +42,12 @@ function assignRef(ref: Ref<HTMLInputElement> | undefined, node: HTMLInputElemen
 }
 
 export const VariableOfferInput = forwardRef<HTMLInputElement, OfferProps>(function VariableOfferInput(
-  { onChange, onKeyDown, onBlur, onFocus, onMouseDown, onMouseUp, value, ...rest },
+  { onChange, onKeyDown, onKeyUp, onBlur, onFocus, onMouseDown, onMouseUp, value, ...rest },
   ref,
 ) {
   const inputRef = useRef<HTMLInputElement>(null);
   const pendingCaret = useRef<number | null>(null);
+  const soloShiftRef = useRef(false);
   const [open, setOpen] = useState(false);
   const [index, setIndex] = useState(0);
   const [box, setBox] = useState<{ left: number; top: number; width: number; above: boolean } | null>(null);
@@ -125,6 +126,14 @@ export const VariableOfferInput = forwardRef<HTMLInputElement, OfferProps>(funct
   };
 
   const onKey = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Shift') {
+      if (!event.repeat && matches.length > 0 && offer) {
+        soloShiftRef.current = true;
+      }
+      onKeyDown?.(event);
+      return;
+    }
+    soloShiftRef.current = false;
     if (matches.length > 0 && offer) {
       const chosen = matches[Math.min(index, matches.length - 1)];
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -136,7 +145,7 @@ export const VariableOfferInput = forwardRef<HTMLInputElement, OfferProps>(funct
         });
         return;
       }
-      if (event.key === 'Enter' && chosen && offer.prefix !== chosen) {
+      if ((event.key === 'Enter' || event.key === 'Tab') && chosen && offer.prefix !== chosen) {
         event.preventDefault();
         event.stopPropagation();
         accept(chosen);
@@ -150,6 +159,22 @@ export const VariableOfferInput = forwardRef<HTMLInputElement, OfferProps>(funct
       }
     }
     onKeyDown?.(event);
+  };
+
+  const onKeyRelease = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Shift' && soloShiftRef.current) {
+      soloShiftRef.current = false;
+      if (matches.length > 0 && offer) {
+        const chosen = matches[Math.min(index, matches.length - 1)];
+        if (chosen && offer.prefix !== chosen) {
+          event.preventDefault();
+          event.stopPropagation();
+          accept(chosen);
+          return;
+        }
+      }
+    }
+    onKeyUp?.(event);
   };
 
   const list =
@@ -245,6 +270,7 @@ export const VariableOfferInput = forwardRef<HTMLInputElement, OfferProps>(funct
           onChange?.(event);
         }}
         onKeyDown={onKey}
+        onKeyUp={onKeyRelease}
       />
       {list}
     </>

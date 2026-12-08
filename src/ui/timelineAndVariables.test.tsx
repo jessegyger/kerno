@@ -135,12 +135,12 @@ describe('Timeline feature glow & VariablesWindow Apply button', () => {
     expect(featureIdForSelection(useSelectionStore.getState().items, features, solids)).toBe('feat_sk1');
   });
 
-  it('renders an Apply variables button in the VariablesWindow header', () => {
+  it('renders an OK button in the VariablesWindow footer', () => {
     useVariablesWindow.getInitialState().open = true;
     useVariablesWindow.getInitialState().focusNonce = 1;
     const html = renderToStaticMarkup(<VariablesWindow />);
-    expect(html).toContain('aria-label="Apply variables"');
-    expect(html).toContain('>Apply<');
+    expect(html).toContain('aria-label="OK"');
+    expect(html).toContain('>OK<');
   });
 
   it('renders distinct registered tool icons for solid and construction features in Timeline', () => {

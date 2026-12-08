@@ -177,18 +177,18 @@ export function VariablesWindow() {
     });
   };
 
-  const addVariable = () => {
+  const addVariable = (): boolean => {
     const expr = addExpr.trim();
     const chosen = freeVariableName(addName, parameters);
     if ('error' in chosen) {
       setError(chosen.error);
-      return;
+      return false;
     }
     const name = chosen.name;
     const issue = expressionIssue(expr, ctx, addUnit);
     if (issue) {
       setError(issue);
-      return;
+      return false;
     }
     const comment = addComment.trim();
     const ok = dispatch({
@@ -197,13 +197,17 @@ export function VariablesWindow() {
       params: { name, expr, unitKind: addUnit, ...(comment ? { comment } : {}) },
       meta: { source: 'ui', label: 'Add Variable' },
     });
-    if (!ok) return;
+    if (!ok) return false;
     setAddName('');
     setAddExpr('');
     setAddComment('');
+    requestAnimationFrame(() => {
+      addNameRef.current?.focus();
+    });
+    return true;
   };
 
-  const applyVariables = () => {
+  const confirmAndClose = () => {
     setError(null);
     if (nameDraft) {
       const target = useDocumentStore.getState().document.parameters[nameDraft.id];
@@ -218,9 +222,10 @@ export function VariablesWindow() {
       if (target) commitComment(target);
     }
     if (addName.trim() || addExpr.trim()) {
-      addVariable();
+      if (!addVariable()) return;
     }
     useKernelStore.getState().regenerate(useDocumentStore.getState().document);
+    close();
   };
 
   const onGripPointerDown = (event: ReactPointerEvent<HTMLElement>, id: string) => {
@@ -297,7 +302,7 @@ export function VariablesWindow() {
           color: cssVar('text'),
         }}
       >
-        {/* Toolbar row with column headers + Apply button */}
+        {/* Hint row */}
         <div
           style={{
             display: 'flex',
@@ -311,27 +316,6 @@ export function VariablesWindow() {
           <span style={{ fontSize: 11, color: cssVar('text-muted') }}>
             Supports math: <code style={{ fontSize: 10.5 }}>if(cond; a; b)</code>, <code style={{ fontSize: 10.5 }}>min/max</code>, <code style={{ fontSize: 10.5 }}>and/or</code>, units
           </span>
-          <button
-            type="button"
-            aria-label="Apply variables"
-            title="Apply variable changes and rebuild model"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={applyVariables}
-            style={{
-              height: 24,
-              padding: '0 10px',
-              borderRadius: 6,
-              border: `1px solid ${cssVar('accent-border-strong')}`,
-              background: cssVar('accent-soft'),
-              color: cssVar('accent'),
-              fontSize: 11.5,
-              fontWeight: 600,
-              cursor: 'pointer',
-              flexShrink: 0,
-            }}
-          >
-            Apply
-          </button>
         </div>
 
         {/* Column headers (Fusion 360 style: Name | Unit | Expression | Value | Comment) */}
@@ -535,6 +519,37 @@ export function VariablesWindow() {
             <Plus size={14} />
           </button>
         </form>
+
+        {/* Footer with OK button */}
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'flex-end',
+            padding: '6px 8px',
+            borderTop: `1px solid ${cssVar('border')}`,
+          }}
+        >
+          <button
+            type="button"
+            aria-label="OK"
+            title="Apply changes and close"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={confirmAndClose}
+            style={{
+              height: 26,
+              padding: '0 14px',
+              borderRadius: 6,
+              border: `1px solid ${cssVar('accent-border-strong')}`,
+              background: cssVar('accent-soft'),
+              color: cssVar('accent'),
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            OK
+          </button>
+        </div>
       </div>
     </ToolHudShell>
   );
