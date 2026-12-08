@@ -19,6 +19,7 @@ export class SnapGlyph {
     this.marks.set('onCurve', this.cross());
     this.marks.set('infer', this.cross());
     this.marks.set('perpendicular', this.perpendicular());
+    this.marks.set('tangent', this.tangent());
     for (const mark of this.marks.values()) this.group.add(mark);
     this.group.visible = false;
     this.group.renderOrder = 70;
@@ -126,6 +127,21 @@ export class SnapGlyph {
     g.add(this.line([o, o, 0, o + 0.95, o, 0], 2.4));
     g.add(this.line([o, o, 0, o, o + 0.95, 0], 2.4));
     g.add(this.line([o, o + 0.28, 0, o + 0.28, o + 0.28, 0, o + 0.28, o, 0], 1.75));
+    return g;
+  }
+
+  /** Tangent snap: circle with a tangent line resting on top. */
+  private tangent() {
+    const g = new THREE.Group();
+    const ring: number[] = [];
+    const r = 0.34;
+    const cy = -0.08;
+    for (let i = 0; i <= 24; i++) {
+      const t = (i / 24) * Math.PI * 2;
+      ring.push(Math.cos(t) * r, cy + Math.sin(t) * r, 0);
+    }
+    g.add(this.line(ring, 2.25));
+    g.add(this.line([-0.5, cy + r + 0.04, 0, 0.5, cy + r + 0.04, 0], 2.4));
     return g;
   }
 }

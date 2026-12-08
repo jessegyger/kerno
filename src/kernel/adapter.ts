@@ -4966,8 +4966,6 @@ export class SMLibKernelAdapter {
       edgeIds?: string[];
       splineIds?: ReadonlySet<string>;
     }) => buildRegionWithHoles(this.smlib!, host, loop.uv, loop.holes, loop.edgeIds, loop.splineIds);
-    let region = sketchOf(loops[0]);
-    for (let i = 1; i < loops.length; i++) region = region.fuse(sketchOf(loops[i]));
 
     const depth = range.end - range.start;
     if (depth < 1e-9) throw new Error('Extrude distance must not be zero.');
@@ -4996,6 +4994,8 @@ export class SMLibKernelAdapter {
 
     let part: SmlibPart;
     try {
+      let region = sketchOf(loops[0]);
+      for (let i = 1; i < loops.length; i++) region = region.fuse(sketchOf(loops[i]));
       part = extrudeSketchRegion(region);
     } catch (extrudeErr) {
       // Fallback for profiles where an inner hole touches the outer boundary at a tangent pinch
@@ -5010,16 +5010,24 @@ export class SMLibKernelAdapter {
       let built: SmlibPart | null = null;
       const n = host.normal;
       for (const { outers, allHoles } of decomposedLoops) {
+        const holeClusters = clusterOverlappingPolys2D(allHoles);
         for (const outer of outers) {
           let piece = extrudeSketchRegion(buildRegion(this.smlib, host, outer));
-          for (const hole of allHoles) {
+          for (const cluster of holeClusters) {
             // Slightly over-extend the hole prism along the extrude normal so coplanar cap cuts are clean.
+            // Combine overlapping holes in each cluster BEFORE cutting so SMLib never cuts parallel overlapping tools.
             const pad = 0.05;
-            const holeRegion = buildRegion(this.smlib, host, hole);
-            let holeSolid = holeRegion.extrude(depth + pad * 2);
             const shift = (range.both ? -depth / 2 : range.start) - pad;
-            holeSolid = holeSolid.translate(n.x * shift, n.y * shift, n.z * shift);
-            piece = piece.cut(holeSolid);
+            let clusterSolid: SmlibPart | null = null;
+            for (const hole of cluster) {
+              const holeRegion = buildRegion(this.smlib, host, hole);
+              let holeSolid = holeRegion.extrude(depth + pad * 2);
+              holeSolid = holeSolid.translate(n.x * shift, n.y * shift, n.z * shift);
+              clusterSolid = clusterSolid ? clusterSolid.fuse(holeSolid) : holeSolid;
+            }
+            if (clusterSolid) {
+              piece = piece.cut(clusterSolid);
+            }
           }
           built = built ? built.fuse(piece) : piece;
         }
@@ -6409,7 +6417,73 @@ export class SMLibKernelAdapter {
       };
     });
 
-    return { frame: nextFrame, profiles: nextProfiles, range: nextRange };
+    // 3. Strip inner holes from cut profiles when the hole interior is already empty air
+    // throughout the entire cut depth (e.g. cutting an offset pocket across existing through-holes).
+    // Avoiding redundant coincident hole walls eliminates 10s face-on-face booleans and SM_ERR.
+    const filterVoidHoles = (holes?: [number, number][][]): [number, number][][] | undefined => {
+      if (!holes || holes.length === 0) return holes;
+      const depthFractions = [
+        Math.min(0.05, cutSpan * 0.1),
+        cutSpan * 0.25,
+        cutSpan * 0.5,
+        cutSpan * 0.75,
+        Math.max(cutSpan - 0.05, cutSpan * 0.95),
+      ];
+      const kept: [number, number][][] = [];
+      for (const hole of holes) {
+        if (hole.length < 3) continue;
+        let cu = 0;
+        let cv = 0;
+        for (const [u, v] of hole) {
+          cu += u;
+          cv += v;
+        }
+        cu /= hole.length;
+        cv /= hole.length;
+        const samples: [number, number][] = [];
+        if (pointInPoly2D([cu, cv], hole)) {
+          samples.push([cu, cv]);
+          const step = Math.max(1, Math.floor(hole.length / 4));
+          for (let k = 0; k < hole.length && samples.length < 5; k += step) {
+            const cand: [number, number] = [
+              cu + (hole[k]![0] - cu) * 0.5,
+              cv + (hole[k]![1] - cv) * 0.5,
+            ];
+            if (pointInPoly2D(cand, hole)) samples.push(cand);
+          }
+        }
+        if (samples.length === 0) {
+          kept.push(hole);
+          continue;
+        }
+        let hasSolidMaterial = false;
+        try {
+          for (const uv of samples) {
+            for (const d of depthFractions) {
+              if (part.contains(toWorldAt(uv, cutSign * d))) {
+                hasSolidMaterial = true;
+                break;
+              }
+            }
+            if (hasSolidMaterial) break;
+          }
+        } catch {
+          hasSolidMaterial = true;
+        }
+        if (hasSolidMaterial) kept.push(hole);
+      }
+      return kept.length > 0 ? kept : undefined;
+    };
+
+    const nextProfilesWithCleanHoles = nextProfiles.map((p) => {
+      const holes = filterVoidHoles(p.holes);
+      return {
+        uv: p.uv,
+        ...(holes ? { holes } : {}),
+      };
+    });
+
+    return { frame: nextFrame, profiles: nextProfilesWithCleanHoles, range: nextRange };
   }
 
   /** Stamp unnamed faces so a later click can pull the cap or a side. */
@@ -9011,6 +9085,402 @@ function decomposePinchedPolygon(uv: [number, number][]): {
   return { outers, innerHoles };
 }
 
+function polyBBox2D(poly: readonly [number, number][]): [number, number, number, number] {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const [x, y] of poly) {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+  return [minX, minY, maxX, maxY];
+}
+
+function bboxesOverlap2D(
+  a: [number, number, number, number],
+  b: [number, number, number, number],
+  pad = 1e-3,
+): boolean {
+  return a[0] <= b[2] + pad && a[2] >= b[0] - pad && a[1] <= b[3] + pad && a[3] >= b[1] - pad;
+}
+
+function segmentsIntersectOrTouch2D(
+  a1: [number, number],
+  a2: [number, number],
+  b1: [number, number],
+  b2: [number, number],
+  eps = 1e-4,
+): boolean {
+  const minAx = Math.min(a1[0], a2[0]) - eps;
+  const maxAx = Math.max(a1[0], a2[0]) + eps;
+  const minAy = Math.min(a1[1], a2[1]) - eps;
+  const maxAy = Math.max(a1[1], a2[1]) + eps;
+  const minBx = Math.min(b1[0], b2[0]) - eps;
+  const maxBx = Math.max(b1[0], b2[0]) + eps;
+  const minBy = Math.min(b1[1], b2[1]) - eps;
+  const maxBy = Math.max(b1[1], b2[1]) + eps;
+  if (maxAx < minBx || maxBx < minAx || maxAy < minBy || maxBy < minAy) return false;
+  const cross = (o: [number, number], p: [number, number], q: [number, number]) =>
+    (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0]);
+  const d1 = cross(a1, a2, b1);
+  const d2 = cross(a1, a2, b2);
+  const d3 = cross(b1, b2, a1);
+  const d4 = cross(b1, b2, a2);
+  if (((d1 > eps && d2 < -eps) || (d1 < -eps && d2 > eps)) && ((d3 > eps && d4 < -eps) || (d3 < -eps && d4 > eps))) {
+    return true;
+  }
+  const lenA = Math.hypot(a2[0] - a1[0], a2[1] - a1[1]);
+  const lenB = Math.hypot(b2[0] - b1[0], b2[1] - b1[1]);
+  if (lenA > 1e-9 && (Math.abs(d1) <= eps * lenA || Math.abs(d2) <= eps * lenA)) return true;
+  if (lenB > 1e-9 && (Math.abs(d3) <= eps * lenB || Math.abs(d4) <= eps * lenB)) return true;
+  return false;
+}
+
+function pointInPoly2D(pt: [number, number], poly: readonly [number, number][]): boolean {
+  let inside = false;
+  const [px, py] = pt;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i]!;
+    const [xj, yj] = poly[j]!;
+    if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function polysOverlapOrTouch2D(
+  a: readonly [number, number][],
+  b: readonly [number, number][],
+): boolean {
+  if (a.length < 3 || b.length < 3) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const a1 = a[i]!;
+    const a2 = a[(i + 1) % a.length]!;
+    for (let j = 0; j < b.length; j += 1) {
+      const b1 = b[j]!;
+      const b2 = b[(j + 1) % b.length]!;
+      if (segmentsIntersectOrTouch2D(a1, a2, b1, b2)) return true;
+    }
+  }
+  return pointInPoly2D(a[0]!, b) || pointInPoly2D(b[0]!, a);
+}
+
+function clusterOverlappingPolys2D(
+  polys: readonly [number, number][][],
+): [number, number][][][] {
+  const n = polys.length;
+  if (n <= 1) return n === 1 ? [[polys[0]!]] : [];
+  const bboxes = polys.map(polyBBox2D);
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const find = (i: number): number => {
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]!]!;
+      i = parent[i]!;
+    }
+    return i;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[ra] = rb;
+  };
+  for (let i = 0; i < n; i += 1) {
+    for (let j = i + 1; j < n; j += 1) {
+      if (!bboxesOverlap2D(bboxes[i]!, bboxes[j]!)) continue;
+      if (polysOverlapOrTouch2D(polys[i]!, polys[j]!)) union(i, j);
+    }
+  }
+  const groups = new Map<number, [number, number][][]>();
+  for (let i = 0; i < n; i += 1) {
+    const root = find(i);
+    const list = groups.get(root) ?? [];
+    list.push(polys[i]!);
+    groups.set(root, list);
+  }
+  return [...groups.values()];
+}
+
+interface ArcSeg2D {
+  start: [number, number];
+  mid: [number, number];
+  end: [number, number];
+}
+
+function normalizeAngle2Pi(a: number): number {
+  const tau = Math.PI * 2;
+  const r = a % tau;
+  return r < 0 ? r + tau : r;
+}
+
+/**
+ * Analytically computes the exact circular-arc boundary wire(s) of the 2D union of
+ * overlapping circles, avoiding fragile SMLib 2D/3D boolean cuts on parallel overlapping
+ * cylinders. Returns null if the cluster cannot be chained cleanly.
+ */
+function unionCircleClusterToWires(
+  smlib: typeof import('@classcad/smlibwasm'),
+  rawCircles: { center: [number, number]; radius: number }[],
+): unknown[] | null {
+  if (rawCircles.length === 0) return [];
+  // Filter out circles completely contained inside another circle.
+  const circles: { center: [number, number]; radius: number }[] = [];
+  for (let i = 0; i < rawCircles.length; i += 1) {
+    const ci = rawCircles[i]!;
+    let contained = false;
+    for (let j = 0; j < rawCircles.length; j += 1) {
+      if (i === j) continue;
+      const cj = rawCircles[j]!;
+      const d = Math.hypot(ci.center[0] - cj.center[0], ci.center[1] - cj.center[1]);
+      if (d + ci.radius <= cj.radius + 1e-5) {
+        if (Math.abs(ci.radius - cj.radius) <= 1e-5 && d <= 1e-5 && i < j) continue;
+        contained = true;
+        break;
+      }
+    }
+    if (!contained) circles.push(ci);
+  }
+  if (circles.length === 0) return [];
+  if (circles.length === 1) {
+    const c = circles[0]!;
+    const sk = smlib.Circle(c.radius).moved(smlib.Pos(c.center[0], c.center[1]));
+    const wires = [...sk.wires()];
+    return wires.length === 1 ? [wires[0]!] : null;
+  }
+
+  const keptArcs: ArcSeg2D[] = [];
+  const standaloneWires: unknown[] = [];
+
+  for (let i = 0; i < circles.length; i += 1) {
+    const ci = circles[i]!;
+    const angles: number[] = [];
+    for (let j = 0; j < circles.length; j += 1) {
+      if (i === j) continue;
+      const cj = circles[j]!;
+      const dx = cj.center[0] - ci.center[0];
+      const dy = cj.center[1] - ci.center[1];
+      const d = Math.hypot(dx, dy);
+      if (d < 1e-7) continue;
+      if (d >= ci.radius + cj.radius - 1e-6) continue;
+      if (d <= Math.abs(ci.radius - cj.radius) + 1e-6) continue;
+      const alpha = Math.atan2(dy, dx);
+      const cosB = Math.max(-1, Math.min(1, (d * d + ci.radius * ci.radius - cj.radius * cj.radius) / (2 * d * ci.radius)));
+      const beta = Math.acos(cosB);
+      angles.push(normalizeAngle2Pi(alpha - beta), normalizeAngle2Pi(alpha + beta));
+    }
+
+    angles.sort((a, b) => a - b);
+    const unique: number[] = [];
+    for (const a of angles) {
+      if (unique.length === 0 || a - unique[unique.length - 1]! > 1e-6) {
+        unique.push(a);
+      }
+    }
+    if (unique.length >= 2 && Math.PI * 2 - unique[unique.length - 1]! + unique[0]! <= 1e-6) {
+      unique.pop();
+    }
+
+    if (unique.length < 2) {
+      // Tangent-only or isolated circle: keep as full circle if not inside another.
+      const testAngle = unique.length === 1 ? unique[0]! + Math.PI : 0;
+      const px = ci.center[0] + ci.radius * Math.cos(testAngle);
+      const py = ci.center[1] + ci.radius * Math.sin(testAngle);
+      const insideAny = circles.some(
+        (cj, j) => j !== i && Math.hypot(px - cj.center[0], py - cj.center[1]) < cj.radius - 1e-5,
+      );
+      if (!insideAny) {
+        const sk = smlib.Circle(ci.radius).moved(smlib.Pos(ci.center[0], ci.center[1]));
+        const wires = [...sk.wires()];
+        if (wires.length === 1) standaloneWires.push(wires[0]!);
+      }
+      continue;
+    }
+
+    const ptOn = (ang: number): [number, number] => [
+      ci.center[0] + ci.radius * Math.cos(ang),
+      ci.center[1] + ci.radius * Math.sin(ang),
+    ];
+
+    for (let k = 0; k < unique.length; k += 1) {
+      const a0 = unique[k]!;
+      const a1 = k + 1 < unique.length ? unique[k + 1]! : unique[0]! + Math.PI * 2;
+      const span = a1 - a0;
+      if (span < 1e-5) continue;
+      const midA = a0 + span * 0.5;
+      const midPt = ptOn(midA);
+      const insideAny = circles.some(
+        (cj, j) => j !== i && Math.hypot(midPt[0] - cj.center[0], midPt[1] - cj.center[1]) < cj.radius - 1e-5,
+      );
+      if (insideAny) continue;
+      // Split large arcs (> 170 deg) into two so ThreePointArc stays well-conditioned.
+      if (span > Math.PI * 0.94) {
+        keptArcs.push(
+          { start: ptOn(a0), mid: ptOn(a0 + span * 0.25), end: midPt },
+          { start: midPt, mid: ptOn(a0 + span * 0.75), end: ptOn(a1) },
+        );
+      } else {
+        keptArcs.push({ start: ptOn(a0), mid: midPt, end: ptOn(a1) });
+      }
+    }
+  }
+
+  // Chain kept arcs end-to-end into closed loops.
+  const used = new Uint8Array(keptArcs.length);
+  const wires: unknown[] = [...standaloneWires];
+  for (let i = 0; i < keptArcs.length; i += 1) {
+    if (used[i]) continue;
+    const chain: ArcSeg2D[] = [];
+    let curIdx = i;
+    while (curIdx >= 0 && !used[curIdx]) {
+      used[curIdx] = 1;
+      const seg = keptArcs[curIdx]!;
+      chain.push(seg);
+      // Check if closed back to chain[0].start
+      const firstStart = chain[0]!.start;
+      if (chain.length >= 2 && Math.hypot(seg.end[0] - firstStart[0], seg.end[1] - firstStart[1]) < 1e-3) {
+        break;
+      }
+      // Find next unused arc whose start matches seg.end
+      let bestIdx = -1;
+      let bestDist = 1e-2;
+      for (let j = 0; j < keptArcs.length; j += 1) {
+        if (used[j]) continue;
+        const d = Math.hypot(keptArcs[j]!.start[0] - seg.end[0], keptArcs[j]!.start[1] - seg.end[1]);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = j;
+        }
+      }
+      curIdx = bestIdx;
+    }
+    if (chain.length < 2) return null;
+    const first = chain[0]!;
+    const last = chain[chain.length - 1]!;
+    if (Math.hypot(last.end[0] - first.start[0], last.end[1] - first.start[1]) > 1e-2) {
+      return null;
+    }
+    try {
+      const edges = chain.map((seg, idx) => {
+        const s = idx === 0 ? seg.start : chain[idx - 1]!.end;
+        const e = idx === chain.length - 1 ? first.start : seg.end;
+        return smlib.ThreePointArc([s[0], s[1], 0], [seg.mid[0], seg.mid[1], 0], [e[0], e[1], 0]);
+      });
+      wires.push(new smlib.Wire(edges));
+    } catch {
+      return null;
+    }
+  }
+  return wires.length > 0 ? wires : null;
+}
+
+function holeTouchesOuter2D(
+  outer: readonly [number, number][],
+  hole: readonly [number, number][],
+): boolean {
+  for (let k = 0; k < hole.length; k += 1) {
+    const h1 = hole[k]!;
+    const h2 = hole[(k + 1) % hole.length]!;
+    for (let m = 0; m < outer.length; m += 1) {
+      if (segmentsIntersectOrTouch2D(h1, h2, outer[m]!, outer[(m + 1) % outer.length]!)) {
+        return true;
+      }
+    }
+  }
+  return !pointInPoly2D(hole[0]!, outer);
+}
+
+/**
+ * Merges a cluster of edge-adjacent planar subdivision cells (such as overlapping circles
+ * already split into lenses/crescents by `loops.ts`) into their single outer boundary loop(s)
+ * by cancelling shared opposite half-edges `(a -> b)` and `(b -> a)`.
+ */
+function mergeAdjacentSubdivisionPolys2D(
+  cluster: readonly [number, number][][],
+): [number, number][][] | null {
+  if (cluster.length <= 1) return null;
+  const keyPt = (p: [number, number]) => `${Math.round(p[0] * 1e4)},${Math.round(p[1] * 1e4)}`;
+  const halfEdges = new Map<string, { a: [number, number]; b: [number, number] }>();
+  let totalInputEdges = 0;
+  let cancelledCount = 0;
+
+  for (const rawPoly of cluster) {
+    if (rawPoly.length < 3) continue;
+    const poly = signedPolygonArea2D(rawPoly) < 0 ? [...rawPoly].reverse() : rawPoly;
+    for (let i = 0; i < poly.length; i += 1) {
+      const a = poly[i]!;
+      const b = poly[(i + 1) % poly.length]!;
+      const ka = keyPt(a);
+      const kb = keyPt(b);
+      if (ka === kb) continue;
+      totalInputEdges += 1;
+      const revKey = `${kb}|${ka}`;
+      if (halfEdges.has(revKey)) {
+        halfEdges.delete(revKey);
+        cancelledCount += 1;
+      } else {
+        halfEdges.set(`${ka}|${kb}`, { a, b });
+      }
+    }
+  }
+
+  if (cancelledCount === 0 || halfEdges.size < 3 || halfEdges.size >= totalInputEdges) {
+    return null;
+  }
+
+  // Build adjacency from start-vertex key -> outgoing edges.
+  const outgoing = new Map<string, { a: [number, number]; b: [number, number]; used: boolean }[]>();
+  const allEdges: { a: [number, number]; b: [number, number]; used: boolean }[] = [];
+  for (const edge of halfEdges.values()) {
+    const rec = { a: edge.a, b: edge.b, used: false };
+    allEdges.push(rec);
+    const ka = keyPt(edge.a);
+    const list = outgoing.get(ka) ?? [];
+    list.push(rec);
+    outgoing.set(ka, list);
+  }
+
+  const loops: [number, number][][] = [];
+  for (const startEdge of allEdges) {
+    if (startEdge.used) continue;
+    const loop: [number, number][] = [];
+    let cur: typeof startEdge | undefined = startEdge;
+    const startKey = keyPt(startEdge.a);
+    let guard = allEdges.length + 2;
+    while (cur && !cur.used && guard-- > 0) {
+      cur.used = true;
+      loop.push(cur.a);
+      const nextKey = keyPt(cur.b);
+      if (nextKey === startKey) break;
+      const candidates = outgoing.get(nextKey)?.filter((e) => !e.used) ?? [];
+      if (candidates.length === 0) return null;
+      if (candidates.length === 1) {
+        cur = candidates[0];
+      } else {
+        // At a pinch vertex with multiple outgoing boundary edges, turn rightmost (outermost CCW).
+        const inAng = Math.atan2(cur.b[1] - cur.a[1], cur.b[0] - cur.a[0]);
+        let best = candidates[0]!;
+        let bestTurn = Infinity;
+        for (const cand of candidates) {
+          const outAng = Math.atan2(cand.b[1] - cand.a[1], cand.b[0] - cand.a[0]);
+          let turn = outAng - inAng;
+          while (turn <= -Math.PI) turn += Math.PI * 2;
+          while (turn > Math.PI) turn -= Math.PI * 2;
+          if (turn < bestTurn) {
+            bestTurn = turn;
+            best = cand;
+          }
+        }
+        cur = best;
+      }
+    }
+    if (loop.length >= 3) loops.push(loop);
+  }
+  return loops.length > 0 ? loops : null;
+}
+
 function buildRegionWithHoles(
   smlib: typeof import('@classcad/smlibwasm'),
   host: import('@classcad/smlibwasm').Plane,
@@ -9024,39 +9494,91 @@ function buildRegionWithHoles(
   if (outers.length === 1 && allHoles.length === 0) {
     return buildRegion(smlib, host, outers[0]!, outers[0]!.length === uv.length ? edgeIds : undefined, splineIds);
   }
-  // Fast path: pass outer + all hole wires to SMLib's create_planar_faces in ONE call (no O(N^2) boolean cuts).
   const SketchCtor = smlib.Sketch as unknown as {
     _fromWires?: (wires: unknown[], plane?: unknown) => import('@classcad/smlibwasm').Sketch;
   };
-  if (outers.length === 1 && innerHoles.length === 0 && typeof SketchCtor._fromWires === 'function') {
+  const clusters = clusterOverlappingPolys2D(allHoles);
+  const anyTouchesOuter = outers.length === 1 && allHoles.some((h) => holeTouchesOuter2D(outers[0]!, h));
+
+  // Fast path: pass outer + all disjoint (or analytically unioned circle-cluster) hole wires
+  // to SMLib's create_planar_faces in ONE call — zero 2D/3D boolean cuts!
+  if (outers.length === 1 && innerHoles.length === 0 && !anyTouchesOuter && typeof SketchCtor._fromWires === 'function') {
     try {
       const outerWire = buildRegionWire(smlib, outers[0]!);
       if (outerWire) {
         const wires: unknown[] = [outerWire];
         let allBuilt = true;
-        for (const hole of allHoles) {
-          const hw = buildRegionWire(smlib, hole);
-          if (!hw) {
-            allBuilt = false;
-            break;
+        for (const cluster of clusters) {
+          if (cluster.length === 1) {
+            const hw = buildRegionWire(smlib, cluster[0]!);
+            if (!hw) {
+              allBuilt = false;
+              break;
+            }
+            wires.push(hw);
+          } else {
+            const detected = cluster.map((poly) => detectCircle(poly));
+            if (detected.every((c): c is { center: [number, number]; radius: number } => c !== null)) {
+              const merged = unionCircleClusterToWires(smlib, detected);
+              if (!merged) {
+                allBuilt = false;
+                break;
+              }
+              wires.push(...merged);
+            } else {
+              const mergedPolys = mergeAdjacentSubdivisionPolys2D(cluster);
+              if (!mergedPolys) {
+                allBuilt = false;
+                break;
+              }
+              for (const mp of mergedPolys) {
+                const hw = buildRegionWire(smlib, mp);
+                if (!hw) {
+                  allBuilt = false;
+                  break;
+                }
+                wires.push(hw);
+              }
+              if (!allBuilt) break;
+            }
           }
-          wires.push(hw);
         }
         if (allBuilt) {
           return SketchCtor._fromWires(wires).on(host);
         }
       }
     } catch {
-      // Fall back to sequential 2D boolean cuts if any hole touches/crosses the outer wire.
+      // Fall back to sequential 2D boolean cuts below.
     }
   }
   let region = buildRegion(smlib, host, outers[0]!);
   for (let i = 1; i < outers.length; i++) {
     region = region.fuse(buildRegion(smlib, host, outers[i]!));
   }
-  for (const hole of allHoles) {
-    const holeRegion = buildRegion(smlib, host, hole);
-    region = region.cut(holeRegion);
+  for (const cluster of clusters) {
+    if (cluster.length > 1 && typeof SketchCtor._fromWires === 'function') {
+      const detected = cluster.map((poly) => detectCircle(poly));
+      if (detected.every((c): c is { center: [number, number]; radius: number } => c !== null)) {
+        const merged = unionCircleClusterToWires(smlib, detected);
+        if (merged && merged.length > 0) {
+          region = region.cut(SketchCtor._fromWires(merged).on(host));
+          continue;
+        }
+      } else {
+        const mergedPolys = mergeAdjacentSubdivisionPolys2D(cluster);
+        if (mergedPolys && mergedPolys.length > 0) {
+          for (const mp of mergedPolys) {
+            region = region.cut(buildRegion(smlib, host, mp));
+          }
+          continue;
+        }
+      }
+    }
+    let tool = buildRegion(smlib, host, cluster[0]!);
+    for (let k = 1; k < cluster.length; k += 1) {
+      tool = tool.fuse(buildRegion(smlib, host, cluster[k]!));
+    }
+    region = region.cut(tool);
   }
   return region;
 }

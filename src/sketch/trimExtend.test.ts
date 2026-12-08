@@ -141,4 +141,44 @@ describe('trimSketchAt and extendSketchAt', () => {
 
     expect(extendSketchAt(sketch, [-10, 0], ctx)).toBeNull();
   });
+
+  it('trims the inner arc of a circle cleanly between two tangent lines (even with tiny solver tolerance)', () => {
+    // Two circles: left R=15 at (0,0), right R=25 at (80,0).
+    // Outer tangent angle: sin(alpha) = (25 - 15) / 80 = 0.125.
+    const r1 = 15;
+    const r2 = 25;
+    const d = 80;
+    const sinA = (r2 - r1) / d;
+    const cosA = Math.sqrt(1 - sinA * sinA);
+    // Nudge tangent lines 0.0005 mm outward (typical solver residual where raw quadratic disc < -1e-7).
+    const eps = 0.0005;
+    const topStart: [number, number] = [-(r1 + eps) * sinA, (r1 + eps) * cosA];
+    const topEnd: [number, number] = [d - (r2 + eps) * sinA, (r2 + eps) * cosA];
+    const botStart: [number, number] = [-(r1 + eps) * sinA, -(r1 + eps) * cosA];
+    const botEnd: [number, number] = [d - (r2 + eps) * sinA, -(r2 + eps) * cosA];
+    const seg = (a: [number, number], b: [number, number]) => ({
+      start: a,
+      length: String(Math.hypot(b[0] - a[0], b[1] - a[1])),
+      angle: `${(Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI} deg`,
+    });
+
+    const sketch = baseSketch({
+      circles: [
+        { id: 'ci_1', center: [0, 0], radius: String(r1) },
+        { id: 'ci_2', center: [d, 0], radius: String(r2) },
+      ],
+      lines: [
+        { id: 'ln_top', ...seg(topStart, topEnd) },
+        { id: 'ln_bot', ...seg(botStart, botEnd) },
+      ],
+    });
+
+    // Trim the inner (right-facing) arc of the left circle at (15, 0).
+    const res = trimSketchAt(sketch, [r1, 0], ctx);
+    expect(res).not.toBeNull();
+    // Left circle should become 1 outer arc (left-facing, mid around (-15, 0)), NOT deleted!
+    expect(res!.circles.map((c) => c.id)).toEqual(['ci_2']);
+    expect(res!.arcs).toHaveLength(1);
+    expect(res!.arcs[0]!.mid[0]).toBeLessThan(-10);
+  });
 });

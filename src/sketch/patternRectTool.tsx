@@ -8,7 +8,7 @@ import { fromPlaneUv, rayPointOnPlane, toPlaneUv, worldUnitsPerPixel } from '../
 import { arrowUnderPointer, dragDistance } from '../viewport/pointerMath';
 import type { ToolGestureHost, ToolPointer } from './gesture';
 import { sketchById } from './model';
-import type { PatternPointPick } from './patternRect';
+import { findBetweenPointAnchor, type PatternPointPick } from './patternRect';
 import { registerSketchTool } from './registry';
 import { buildInferenceGuides, formatSketchMm, maybeTrackSketch, type SnapKind, type Uv } from './snaps';
 import { type PlaneId, type Pt, useSketchStore } from './store';
@@ -98,18 +98,35 @@ function resolvePointPick(event: ToolPointer, host: ToolGestureHost): PatternPoi
     ? snapped.uv
     : toPlaneUv(hit, sketchState.plane, sketchState.placement);
   const isExactPointSnap = snapped?.kind ? EXACT_POINT_SNAPS.has(snapped.kind) : false;
+  const doc = useDocumentStore.getState().document;
+  const sk = sketchById(doc, sketchState.sketchId);
 
   let lineId: string | undefined;
+  let anchor: PatternPointPick['anchor'];
+  if (isExactPointSnap && sk) {
+    anchor = findBetweenPointAnchor(
+      sk,
+      uv,
+      parameterContext(doc),
+      sketchState.patternObjectIds,
+      snapped?.kind === 'midpoint' ? 'midpoint' : 'point',
+      1e-3,
+    );
+  }
   if (!isExactPointSnap) {
     const curveHit = host.sketchCurveAt?.(event) ?? null;
     if (curveHit && curveHit.sketchId === sketchState.sketchId) {
-      const sk = sketchById(useDocumentStore.getState().document, sketchState.sketchId);
       if (sk?.lines.some((l) => l.id === curveHit.lineId)) {
         lineId = curveHit.lineId;
+        anchor = { kind: 'line', lineId };
       }
     }
   }
-  return lineId ? { uv, lineId } : { uv };
+  return {
+    uv,
+    ...(lineId ? { lineId } : {}),
+    ...(anchor ? { anchor } : {}),
+  };
 }
 
 function patternRectPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {

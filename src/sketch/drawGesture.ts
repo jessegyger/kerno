@@ -415,6 +415,7 @@ function dragCircleTangent(event: ToolPointer, host: ToolGestureHost): boolean {
   const circles = host.planeCircleCenters?.(sketch.plane) ?? [press.circle];
   let start: Uv;
   let end: Uv;
+  let endKind: SnapKind = 'free';
   if (press.chain > 0) {
     const last = sketch.draft[sketch.draft.length - 1];
     if (!last) return true;
@@ -423,28 +424,44 @@ function dragCircleTangent(event: ToolPointer, host: ToolGestureHost): boolean {
     if (!touch) return true;
     start = from;
     end = touch;
+    endKind = 'tangent';
   } else {
     const tol = curveSnapTol(snapped.wpp);
-    const segment = tangentHoldSegment(
-      press.circle,
-      cursor,
-      press.pressUv,
-      press.lastTouch,
-      otherCircle(cursor, circles, press.circle, tol),
-    );
-    if (!segment) return true;
-    start = segment.start;
-    end = segment.end;
+    const targetCircle = otherCircle(cursor, circles, press.circle, tol * 2.5);
+    const tangentSeg = targetCircle
+      ? tangentHoldSegment(press.circle, cursor, press.pressUv, press.lastTouch, targetCircle)
+      : null;
+    if (
+      tangentSeg &&
+      Math.hypot(cursor[0] - tangentSeg.end[0], cursor[1] - tangentSeg.end[1]) <= tol * 2.2
+    ) {
+      start = tangentSeg.start;
+      end = tangentSeg.end;
+      endKind = 'tangent';
+    } else {
+      const hasSnap = Boolean(snapped.kind && snapped.kind !== 'free' && snapped.kind !== 'ortho');
+      const targetPt = hasSnap ? snapped.uv : cursor;
+      const segment = tangentHoldSegment(
+        press.circle,
+        targetPt,
+        press.pressUv,
+        press.lastTouch,
+        null,
+      );
+      if (!segment) return true;
+      start = segment.start;
+      end = segment.end;
+      endKind = hasSnap && snapped.kind ? snapped.kind : 'free';
+    }
   }
   if (!press.active && Math.hypot(end[0] - start[0], end[1] - start[1]) < slop) return true;
   press.active = true;
   press.lastTouch = start;
-  const endOnCircle = circleOnRim(end, circles, Math.max(curveSnapTol(snapped.wpp), 0.05));
   host.setArcCenter?.(null);
   if (press.chain > 0) {
-    sketch.previewTangentLine(null, planePoint(sketch.plane, end), 'onCurve');
+    sketch.previewTangentLine(null, planePoint(sketch.plane, end), endKind);
   } else {
-    sketch.previewTangentLine(planePoint(sketch.plane, start), planePoint(sketch.plane, end), endOnCircle ? 'onCurve' : 'free');
+    sketch.previewTangentLine(planePoint(sketch.plane, start), planePoint(sketch.plane, end), endKind);
   }
   return true;
 }

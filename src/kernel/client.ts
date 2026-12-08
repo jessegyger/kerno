@@ -813,13 +813,15 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
           lastUndo?.label?.startsWith('Import ')),
     );
     terminateActiveWorker();
-    if (hasPendingImportStep) {
-      // Revert an accidental/hung STEP insert cleanly back to the prior document state.
+    if (docState.canUndo) {
+      // Revert the command that triggered a slow/hung rebuild cleanly back to the prior document state.
       set({
         status: 'ready',
         progress: null,
         progressDetail: null,
-        errorMessage: 'Import stopped and reverted to your previous model.',
+        errorMessage: hasPendingImportStep
+          ? 'Import stopped and reverted to your previous model.'
+          : 'Rebuild stopped and reverted to before your last change.',
       });
       docState.undo();
       return;

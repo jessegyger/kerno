@@ -2685,6 +2685,19 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
           if (centerMark) {
             if (marker && center) {
               centerMark.show('center', center, camera, container.clientWidth, container.clientHeight);
+            } else if (
+              sketchNow.mode === 'draw' &&
+              sketchNow.tool === 'line' &&
+              sketchNow.draft.length === 1 &&
+              sketchNow.draftSnaps?.[0] === 'tangent'
+            ) {
+              centerMark.show(
+                'tangent',
+                new THREE.Vector3(...sketchNow.draft[0]),
+                camera,
+                container.clientWidth,
+                container.clientHeight,
+              );
             } else {
               centerMark.hide();
             }
@@ -5247,7 +5260,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       if (trimExtendPreview.kind === 'line') {
         const pa = fromPlaneUv(trimExtendPreview.a, sketchPlane, sketchPlacement);
         const pb = fromPlaneUv(trimExtendPreview.b, sketchPlane, sketchPlacement);
-        addLine([[pa.x, pa.y, pa.z], [pb.x, pb.y, pb.z]], previewColor, previewWidth, isDashed);
+        addLine([[pa.x, pa.y, pa.z], [pb.x, pb.y, pb.z]], previewColor, previewWidth, isDashed, true);
       } else if (trimExtendPreview.kind === 'circle') {
         const poly = circlePolygonPoints(trimExtendPreview.center, trimExtendPreview.radius, 48);
         const world = poly.map((uv) => {
@@ -5255,7 +5268,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           return [pt.x, pt.y, pt.z] as [number, number, number];
         });
         for (let i = 0; i < world.length; i += 1) {
-          addLine([world[i], world[(i + 1) % world.length]], previewColor, previewWidth, isDashed);
+          addLine([world[i], world[(i + 1) % world.length]], previewColor, previewWidth, isDashed, true);
         }
       } else if (trimExtendPreview.kind === 'polyline') {
         const world = trimExtendPreview.points.map((uv) => {
@@ -5263,7 +5276,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           return [pt.x, pt.y, pt.z] as [number, number, number];
         });
         for (let i = 0; i < world.length - 1; i += 1) {
-          addLine([world[i], world[i + 1]], previewColor, previewWidth, isDashed);
+          addLine([world[i], world[i + 1]], previewColor, previewWidth, isDashed, true);
         }
       } else if (trimExtendPreview.kind === 'arc') {
         const { center, radius, startAng, endAng, ccw } = trimExtendPreview;
@@ -5282,7 +5295,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           world.push([pt.x, pt.y, pt.z]);
         }
         for (let i = 0; i < world.length - 1; i += 1) {
-          addLine([world[i], world[i + 1]], previewColor, previewWidth, isDashed);
+          addLine([world[i], world[i + 1]], previewColor, previewWidth, isDashed, true);
         }
       }
     }
@@ -5618,6 +5631,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
                     count2: frame.axes.count2,
                     spacing2: frame.axes.spacing2,
                     dir2: frame.axes.dir2,
+                    rectMode: patternMode === 'points' ? 'points' : undefined,
+                    axis1Start: patternMode === 'points' && a1Start && a1End ? a1Start : undefined,
+                    axis1End: patternMode === 'points' && a1Start && a1End ? a1End : undefined,
+                    axis2Start: patternMode === 'points' && a2Start && a2End ? a2Start : undefined,
+                    axis2End: patternMode === 'points' && a2Start && a2End ? a2End : undefined,
                   },
                   ctx,
                 ),

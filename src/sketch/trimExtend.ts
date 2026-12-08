@@ -99,11 +99,26 @@ interface ResolvedCurve {
 
 function resolveCurves(sketch: SketchRecord, ctx: EvalContext): ResolvedCurve[] {
   const out: ResolvedCurve[] = [];
+  const solvedPt = (ptId: string | undefined, fallback: Uv): Uv => {
+    if (ptId) {
+      const s = sketch.solved[ptId];
+      if (s && s.length >= 2 && Number.isFinite(s[0]) && Number.isFinite(s[1])) {
+        return [s[0], s[1]];
+      }
+      const ent = sketch.entities[ptId];
+      if (ent?.kind === 'point' && Number.isFinite(ent.x) && Number.isFinite(ent.y)) {
+        return [ent.x, ent.y];
+      }
+    }
+    return fallback;
+  };
   for (const line of sketch.lines) {
     try {
       const uv = lineUv(line, ctx);
-      if (dist2(uv.start, uv.end) > 1e-5) {
-        out.push({ kind: 'line', id: line.id, a: uv.start, b: uv.end });
+      const a = solvedPt(line.p1 ?? `${line.id}_p1`, uv.start);
+      const b = solvedPt(line.p2 ?? `${line.id}_p2`, uv.end);
+      if (dist2(a, b) > 1e-5) {
+        out.push({ kind: 'line', id: line.id, a, b });
       }
     } catch {
       // ignore invalid
@@ -111,9 +126,14 @@ function resolveCurves(sketch: SketchRecord, ctx: EvalContext): ResolvedCurve[] 
   }
   for (const circle of sketch.circles) {
     try {
-      const r = lengthMm(circle.radius, ctx);
+      const center = solvedPt(circle.centerId ?? `${circle.id}_c`, circle.center);
+      const solvedR = sketch.solved[circle.id]?.[2];
+      const r =
+        typeof solvedR === 'number' && Number.isFinite(solvedR) && solvedR > 1e-5
+          ? solvedR
+          : lengthMm(circle.radius, ctx);
       if (r > 1e-5) {
-        out.push({ kind: 'circle', id: circle.id, center: circle.center, radius: r });
+        out.push({ kind: 'circle', id: circle.id, center, radius: r });
       }
     } catch {
       // ignore
@@ -215,7 +235,17 @@ function segmentCircleCross(a: Uv, b: Uv, center: Uv, radius: number): { t: numb
   const B = 2 * (fx * dx + fy * dy);
   const C = fx * fx + fy * fy - radius * radius;
   const disc = B * B - 4 * A * C;
-  if (disc < -1e-7) return [];
+  if (disc < 0) {
+    // Tangent line whose solved distance to center is slightly > radius due to solver/float tolerance:
+    // check geometric distance to the segment instead of raw unnormalized discriminant.
+    const closest = distToSegment(center, a, b);
+    if (Math.abs(closest.dist - radius) <= 1e-2) {
+      const pt: Uv = [a[0] + closest.t * dx, a[1] + closest.t * dy];
+      const ang = normAngle(Math.atan2(pt[1] - center[1], pt[0] - center[0]));
+      return [{ t: closest.t, ang, pt }];
+    }
+    return [];
+  }
   const sq = Math.sqrt(Math.max(0, disc));
   const ts = [(-B - sq) / (2 * A), (-B + sq) / (2 * A)];
   const hits: { t: number; ang: number; pt: Uv }[] = [];
@@ -225,6 +255,15 @@ function segmentCircleCross(a: Uv, b: Uv, center: Uv, radius: number): { t: numb
       const pt: Uv = [a[0] + tc * dx, a[1] + tc * dy];
       const ang = normAngle(Math.atan2(pt[1] - center[1], pt[0] - center[0]));
       hits.push({ t: tc, ang, pt });
+    }
+  }
+  // If an endpoint sits tangentially on the circle just outside the segment's algebraic roots, include it.
+  if (hits.length === 0) {
+    const closest = distToSegment(center, a, b);
+    if (Math.abs(closest.dist - radius) <= 1e-2) {
+      const pt: Uv = [a[0] + closest.t * dx, a[1] + closest.t * dy];
+      const ang = normAngle(Math.atan2(pt[1] - center[1], pt[0] - center[0]));
+      hits.push({ t: closest.t, ang, pt });
     }
   }
   return hits;

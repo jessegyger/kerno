@@ -5,6 +5,7 @@ import { computeDocumentRecipeHash } from '../session/meshCache';
 import type { TessellatedSolid } from './adapter';
 import { guardModelRaycast, kernelAcceptsModelEdits, useKernelStore } from './client';
 import '../solid/import';
+import '../solid/box';
 
 function picture(): TessellatedSolid {
   return {
@@ -93,6 +94,17 @@ describe('display picture', () => {
       type: 'solid.import',
       version: 1,
       params: { filename: 'huge.step', dataBase64: 'AAAA', name: 'Import Huge' },
+    });
+    expect(useDocumentStore.getState().document.features).toHaveLength(1);
+    useKernelStore.getState().cancelRegen();
+    expect(useDocumentStore.getState().document.features).toHaveLength(0);
+    expect(useKernelStore.getState().errorMessage).toContain('reverted');
+
+    // Non-import commands also revert cleanly when Stop is clicked during a hung rebuild.
+    useDocumentStore.getState().dispatch({
+      type: 'solid.box',
+      version: 1,
+      params: { length: '10 mm', width: '10 mm', height: '10 mm' },
     });
     expect(useDocumentStore.getState().document.features).toHaveLength(1);
     useKernelStore.getState().cancelRegen();

@@ -40,7 +40,11 @@ import { stripMirrorCopies, withRegeneratedMirrors } from './mirrorRelation';
 import { coincidentJoins, offsetCurveSource, regenerateOffsets } from './offsetRelation';
 import type { OffsetPreviewShape } from './offset';
 import { computePatternCircAngles, rotateUvAround } from './patternCirc';
-import type { RectPatternAxes } from './patternRect';
+import {
+  computePatternAxisOffsets,
+  resolveBetweenAxisPair,
+  type RectPatternAxes,
+} from './patternRect';
 import type { SketchMovePreview } from './sketchMove';
 import { bboxOfLoops, type SketchText } from './text';
 
@@ -477,16 +481,93 @@ function buildCopies(
   return { lines, circles, arcs, splines, texts, entities, solved, createdIds };
 }
 
-function instancesFor(relation: SketchPatternRelation): PatternInstance[] {
-  if (relation.kind === 'circ') return circInstances(relation);
-  return rectInstances({
+function isBetweenPointsRect(relation: SketchPatternRelation): boolean {
+  return (
+    relation.kind === 'rect' &&
+    relation.rectMode === 'points' &&
+    Boolean(
+      (relation.axis1Start && relation.axis1End) ||
+      (relation.axis2Start && relation.axis2End),
+    )
+  );
+}
+
+function resolveLiveBetweenPoints(
+  relation: SketchPatternRelation,
+  sketch: SketchRecord,
+  ctx: EvalContext,
+): {
+  axis1Start: [number, number] | null;
+  axis1End: [number, number] | null;
+  axis2Start: [number, number] | null;
+  axis2End: [number, number] | null;
+} {
+  const a1 = resolveBetweenAxisPair(
+    sketch,
+    relation.axis1Start,
+    relation.axis1End,
+    relation.axis1StartRef,
+    relation.axis1EndRef,
+    ctx,
+  );
+  const a2 = resolveBetweenAxisPair(
+    sketch,
+    relation.axis2Start,
+    relation.axis2End,
+    relation.axis2StartRef,
+    relation.axis2EndRef,
+    ctx,
+  );
+  return {
+    axis1Start: a1.start,
+    axis1End: a1.end,
+    axis2Start: a2.start,
+    axis2End: a2.end,
+  };
+}
+
+function resolveRectAxes(
+  relation: SketchPatternRelation,
+  sketch?: SketchRecord,
+  ctx?: EvalContext,
+): RectPatternAxes {
+  if (sketch && ctx && isBetweenPointsRect(relation)) {
+    const live = resolveLiveBetweenPoints(relation, sketch, ctx);
+    const frame = computePatternAxisOffsets(
+      sketch,
+      relation.sourceIds,
+      {
+        mode: 'points',
+        count1: relation.count1 ?? 1,
+        distance1: 0,
+        count2: relation.count2 ?? 1,
+        distance2: 0,
+        axis1Start: live.axis1Start,
+        axis1End: live.axis1End,
+        axis2Start: live.axis2Start,
+        axis2End: live.axis2End,
+      },
+      ctx,
+    );
+    return frame.axes;
+  }
+  return {
     count1: relation.count1 ?? 1,
     spacing1: relation.spacing1 ?? 0,
     dir1: relation.dir1 ?? [1, 0],
     count2: relation.count2 ?? 1,
     spacing2: relation.spacing2 ?? 0,
     dir2: relation.dir2 ?? [0, 1],
-  });
+  };
+}
+
+function instancesFor(
+  relation: SketchPatternRelation,
+  sketch?: SketchRecord,
+  ctx?: EvalContext,
+): PatternInstance[] {
+  if (relation.kind === 'circ') return circInstances(relation);
+  return rectInstances(resolveRectAxes(relation, sketch, ctx));
 }
 
 /**
@@ -766,7 +847,9 @@ function shiftWholeCircularCenters(params: SketchParams, targets: readonly DragT
   const byId = new Map(targets.map((target) => [target.pointId, target]));
   let changed = false;
   const patterns = relations.map((relation) => {
-    if (relation.kind !== 'circ' || !relation.center) return relation;
+    const isCirc = relation.kind === 'circ' && Boolean(relation.center);
+    const isPointsRect = isBetweenPointsRect(relation);
+    if (!isCirc && !isPointsRect) return relation;
     if (!patternWhollyDragged(params, relation, dragged)) return relation;
     let delta: [number, number] | null = null;
     for (const curveId of relation.sourceIds) {
@@ -781,9 +864,22 @@ function shiftWholeCircularCenters(params: SketchParams, targets: readonly DragT
     }
     if (!delta || Math.hypot(delta[0], delta[1]) < 1e-9) return relation;
     changed = true;
+    if (isCirc && relation.center) {
+      return {
+        ...relation,
+        center: [round6(relation.center[0] + delta[0]), round6(relation.center[1] + delta[1])] as [number, number],
+      };
+    }
+    const shiftPt = (pt: [number, number] | undefined): [number, number] | undefined =>
+      pt ? [round6(pt[0] + delta![0]), round6(pt[1] + delta![1])] : undefined;
     return {
       ...relation,
-      center: [round6(relation.center[0] + delta[0]), round6(relation.center[1] + delta[1])] as [number, number],
+      ...(relation.axis1Start && relation.axis1End
+        ? { axis1Start: shiftPt(relation.axis1Start), axis1End: shiftPt(relation.axis1End) }
+        : {}),
+      ...(relation.axis2Start && relation.axis2End
+        ? { axis2Start: shiftPt(relation.axis2Start), axis2End: shiftPt(relation.axis2End) }
+        : {}),
     };
   });
   return changed ? { ...params, patterns } : params;
@@ -894,8 +990,47 @@ export function regeneratePatterns(
     solved,
   };
 
+  const updatedRelations: SketchPatternRelation[] = [];
   for (const relation of relations) {
-    const built = buildCopies(cursor, relation, instancesFor(relation), ctx);
+    let nextRelation = relation;
+    let instances: PatternInstance[];
+    if (isBetweenPointsRect(relation)) {
+      const live = resolveLiveBetweenPoints(relation, cursor, ctx);
+      const axes = computePatternAxisOffsets(
+        cursor,
+        relation.sourceIds,
+        {
+          mode: 'points',
+          count1: relation.count1 ?? 1,
+          distance1: 0,
+          count2: relation.count2 ?? 1,
+          distance2: 0,
+          axis1Start: live.axis1Start,
+          axis1End: live.axis1End,
+          axis2Start: live.axis2Start,
+          axis2End: live.axis2End,
+        },
+        ctx,
+      ).axes;
+      instances = rectInstances(axes);
+      nextRelation = {
+        ...relation,
+        spacing1: axes.spacing1,
+        dir1: axes.dir1,
+        spacing2: axes.spacing2,
+        dir2: axes.dir2,
+        ...(live.axis1Start && live.axis1End
+          ? { axis1Start: live.axis1Start, axis1End: live.axis1End }
+          : {}),
+        ...(live.axis2Start && live.axis2End
+          ? { axis2Start: live.axis2Start, axis2End: live.axis2End }
+          : {}),
+      };
+    } else {
+      instances = instancesFor(relation, cursor, ctx);
+    }
+    updatedRelations.push(nextRelation);
+    const built = buildCopies(cursor, nextRelation, instances, ctx);
     lines.push(...built.lines);
     circles.push(...built.circles);
     arcs.push(...built.arcs);
@@ -924,7 +1059,7 @@ export function regeneratePatterns(
     ...(params.texts || texts.length > 0 ? { texts } : {}),
     entities,
     solved,
-    patterns: relations,
+    patterns: updatedRelations,
   };
 }
 
@@ -1222,7 +1357,7 @@ export function commitPattern(
     ? (sketch.patterns ?? []).map((item) => (item.id === stored.id ? stored : item))
     : [...(sketch.patterns ?? []), stored];
   const record: SketchRecord = { ...sketch, patterns };
-  const built = buildCopies(record, stored, instancesFor(stored), ctx);
+  const built = buildCopies(record, stored, instancesFor(stored, record, ctx), ctx);
   const prefix = patternCopyPrefix(stored.id);
   const broken = new Set(brokenIds);
   const keptPoints = new Set<string>();
@@ -1371,9 +1506,9 @@ export function previewLaterPatternCopies(
   if (later.length === 0) return preview;
   const stripped = stripLinkedCopies(sketchParamsFromRecord(sketch), [edited, ...later], relations);
   let cursor = recordWithParams(sketch, stripped);
-  cursor = withBuilt(cursor, buildCopies(cursor, edited, instancesFor(edited), ctx));
+  cursor = withBuilt(cursor, buildCopies(cursor, edited, instancesFor(edited, cursor, ctx), ctx));
   for (const relation of later) {
-    const built = buildCopies(cursor, relation, instancesFor(relation), ctx);
+    const built = buildCopies(cursor, relation, instancesFor(relation, cursor, ctx), ctx);
     for (const line of built.lines) {
       const uv = lineUv(line, ctx);
       preview.lines.push({
@@ -1436,9 +1571,9 @@ export function previewFilletedPatternCopies(
   const restored = restoreCornerRelations(sketchParamsFromRecord(sketch), ctx);
   const stripped = stripLinkedCopies(restored, [edited, ...later], restored.patterns ?? relations);
   let cursor = recordWithParams(sketch, stripped);
-  cursor = withBuilt(cursor, buildCopies(cursor, edited, instancesFor(edited), ctx));
+  cursor = withBuilt(cursor, buildCopies(cursor, edited, instancesFor(edited, cursor, ctx), ctx));
   for (const relation of later) {
-    cursor = withBuilt(cursor, buildCopies(cursor, relation, instancesFor(relation), ctx));
+    cursor = withBuilt(cursor, buildCopies(cursor, relation, instancesFor(relation, cursor, ctx), ctx));
   }
   let filleted: SketchParams;
   try {

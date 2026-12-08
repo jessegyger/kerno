@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { DocumentModel, FeatureNode } from '../core/document/types';
 import { lengthMm, parameterContext, toExpression } from '../core/expressions/parameters';
 import { EvalContext } from '../core/expressions/evaluator';
-import { findSketch, lineUv, readSketch, SketchParams, solveSketchParams } from '../sketch/model';
+import { findSketch, lineUv, readSketch, SketchParams } from '../sketch/model';
+import { solveAndRebuildSketch } from '../sketch/patternRelation';
 import { PlaneId, SketchPlacement } from '../sketch/placement';
 import { frameVectors } from '../viewport/planes';
 import { PickedFace } from '../session/selection';
@@ -587,7 +588,12 @@ export function solveSketchForFaceDrag(
     (dragTargets ?? []).map((target) => target.pointId),
   );
 
-  const { params: solvedParams, result } = solveSketchParams(inputParams, ctx, dragTargets);
+  const { params: solvedParams, result } = solveAndRebuildSketch(
+    binding.sketchFeature,
+    inputParams,
+    ctx,
+    dragTargets,
+  );
   return { solvedParams, result };
 }
 
@@ -712,7 +718,8 @@ export function solveSketchForFaceDrags(
     },
     dragTargets.map((target) => target.pointId),
   );
-  const { params: solvedParams, result } = solveSketchParams(
+  const { params: solvedParams, result } = solveAndRebuildSketch(
+    bindings[0].sketchFeature,
     inputParams,
     ctx,
     dragTargets.length > 0 ? dragTargets : undefined,

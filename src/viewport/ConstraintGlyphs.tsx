@@ -1844,6 +1844,58 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
             }
             if (touchUv) break;
           }
+          // Line-to-circle or arc-to-circle tangency: place badge at the actual tangent contact point on the circle.
+          if (!touchUv) {
+            const circleInfo = (ent: typeof e0): { center: [number, number]; radius: number } | null => {
+              if (ent?.kind !== 'circle') return null;
+              const center = getPointUv(ent.center, sketch.entities, sketch.solved);
+              if (!center) return null;
+              const solvedR = sketch.solved[ent.id]?.[2];
+              const radius = typeof solvedR === 'number' && Number.isFinite(solvedR) ? solvedR : ent.radius;
+              return radius > 1e-5 ? { center, radius } : null;
+            };
+            const c0 = circleInfo(e0);
+            const c1 = circleInfo(e1);
+            const lineTouchCircle = (
+              pts: [number, number][],
+              circ: { center: [number, number]; radius: number },
+            ): [number, number] | null => {
+              for (const p of pts) {
+                if (Math.abs(Math.hypot(p[0] - circ.center[0], p[1] - circ.center[1]) - circ.radius) <= 0.35) {
+                  return p;
+                }
+              }
+              if (pts.length === 2) {
+                const [p1, p2] = pts;
+                const dx = p2[0] - p1[0];
+                const dy = p2[1] - p1[1];
+                const len2 = dx * dx + dy * dy;
+                if (len2 > 1e-9) {
+                  const t = Math.max(
+                    0,
+                    Math.min(1, ((circ.center[0] - p1[0]) * dx + (circ.center[1] - p1[1]) * dy) / len2),
+                  );
+                  const foot: [number, number] = [p1[0] + t * dx, p1[1] + t * dy];
+                  if (Math.abs(Math.hypot(foot[0] - circ.center[0], foot[1] - circ.center[1]) - circ.radius) <= 0.35) {
+                    return foot;
+                  }
+                }
+              }
+              return null;
+            };
+            if (c1 && pts0.length > 0) {
+              touchUv = lineTouchCircle(pts0, c1);
+            } else if (c0 && pts1.length > 0) {
+              touchUv = lineTouchCircle(pts1, c0);
+            } else if (c0 && c1) {
+              const dx = c1.center[0] - c0.center[0];
+              const dy = c1.center[1] - c0.center[1];
+              const d = Math.hypot(dx, dy);
+              if (d > 1e-6) {
+                touchUv = [c0.center[0] + (dx / d) * c0.radius, c0.center[1] + (dy / d) * c0.radius];
+              }
+            }
+          }
           if (touchUv) {
             placeAtJoint(con, touchUv);
           } else {
@@ -2494,41 +2546,16 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
           return (
             <g key={`dim-leader:${d.key}`}>
               {d.extLines.map((seg, idx) => (
-                <React.Fragment key={`ext:${idx}`}>
-                  <line
-                    x1={seg.x1}
-                    y1={seg.y1}
-                    x2={seg.x2}
-                    y2={seg.y2}
-                    stroke={stroke}
-                    strokeOpacity={extOpacity}
-                    strokeWidth={1.4}
-                  />
-                  {!d.isPreview && (
-                    <line
-                      x1={seg.x1}
-                      y1={seg.y1}
-                      x2={seg.x2}
-                      y2={seg.y2}
-                      stroke="transparent"
-                      strokeWidth={12}
-                      style={{
-                        pointerEvents: blockOverlayPick ? 'none' : 'stroke',
-                        cursor: blockOverlayPick ? 'default' : 'pointer',
-                      }}
-                      onPointerDown={(e) => {
-                        if (isPrimaryClaimPointer(e)) e.stopPropagation();
-                      }}
-                      onPointerUp={(e) => {
-                        if (isPrimaryClaimPointer(e)) e.stopPropagation();
-                      }}
-                      onMouseEnter={onDimLineEnter}
-                      onMouseLeave={onDimLineLeave}
-                      onClick={onDimLineClick}
-                      onDoubleClick={onDimLineDoubleClick}
-                    />
-                  )}
-                </React.Fragment>
+                <line
+                  key={`ext:${idx}`}
+                  x1={seg.x1}
+                  y1={seg.y1}
+                  x2={seg.x2}
+                  y2={seg.y2}
+                  stroke={stroke}
+                  strokeOpacity={extOpacity}
+                  strokeWidth={1.4}
+                />
               ))}
               {d.extArcPolyline && d.extArcPolyline.length >= 2 && (
                 <polyline

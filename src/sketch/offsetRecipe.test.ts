@@ -372,4 +372,52 @@ describe('offset recipes', () => {
     expect((after.arcs ?? []).filter((arc) => arc.id.startsWith('ccopy_')).length).toBe(fillets);
     expect(after.lines.some((line) => line.id.startsWith('pcopy_') && line.id.includes('ofl_'))).toBe(false);
   });
+
+  it('trimming an offset line breaks that curve out of the offset relation instead of snapping back', () => {
+    useDocumentStore.getState().reset();
+    useSketchStore.getState().cancel();
+    useSketchStore.getState().startRectangle();
+    useSketchStore.getState().pickPlane('xy');
+    useSketchStore.getState().addPoint([0, 0, 0]);
+    useSketchStore.getState().addPoint([40, 20, 0]);
+    const sketchId = useSketchStore.getState().sketchId!;
+    const rectIds = sketchById(useDocumentStore.getState().document, sketchId)!.lines.map((l) => l.id);
+
+    useSketchStore.getState().startOffset();
+    useSketchStore.getState().setOffsetTarget({ kind: 'curves', ids: rectIds });
+    useSketchStore.getState().setOffsetDistance('4', 'type');
+    useSketchStore.getState().confirmOffset();
+
+    // Draw a vertical cutter line at x=20 across the top offset line (y=24).
+    useSketchStore.getState().startLine();
+    useSketchStore.getState().addPoint([20, 15, 0]);
+    useSketchStore.getState().addPoint([20, 30, 0]);
+
+    const beforeTrim = sketchById(useDocumentStore.getState().document, sketchId)!;
+    const topOffset = beforeTrim.lines.find(
+      (l) =>
+        l.id.startsWith('ofl_') &&
+        Math.abs((beforeTrim.solved[l.p1 ?? `${l.id}_p1`]?.[1] ?? 0) - 24) < 0.5 &&
+        Math.abs((beforeTrim.solved[l.p2 ?? `${l.id}_p2`]?.[1] ?? 0) - 24) < 0.5,
+    )!;
+    expect(topOffset).toBeDefined();
+
+    // Trim the right half of the top offset line (around x=30, y=24).
+    expect(useSketchStore.getState().trimAtUv([30, 24], 2)).toBe(true);
+
+    const afterTrim = sketchById(useDocumentStore.getState().document, sketchId)!;
+    expect(afterTrim.offsets?.[0]?.brokenIds).toContain(topOffset.id);
+    // No line should span past x=20.1 at y=24 anymore.
+    const topLinesAfter = afterTrim.lines.filter((l) => {
+      const y1 = afterTrim.solved[l.p1 ?? `${l.id}_p1`]?.[1] ?? 0;
+      const y2 = afterTrim.solved[l.p2 ?? `${l.id}_p2`]?.[1] ?? 0;
+      return Math.abs(y1 - 24) < 0.5 && Math.abs(y2 - 24) < 0.5;
+    });
+    expect(topLinesAfter.length).toBe(1);
+    const maxX = Math.max(
+      afterTrim.solved[topLinesAfter[0]!.p1 ?? `${topLinesAfter[0]!.id}_p1`]?.[0] ?? 0,
+      afterTrim.solved[topLinesAfter[0]!.p2 ?? `${topLinesAfter[0]!.id}_p2`]?.[0] ?? 0,
+    );
+    expect(maxX).toBeCloseTo(20, 2);
+  });
 });

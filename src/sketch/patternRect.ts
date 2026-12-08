@@ -13,8 +13,8 @@ import {
 import { arcPolygonPoints } from './arc';
 import { circlePolygonPoints } from './circle';
 import { sampleSplinePoints } from './spline';
-import type { SketchPatternRelation } from './model';
-import { commitPattern, originalSourceIds } from './patternRelation';
+import type { SketchPatternAnchor, SketchPatternRelation } from './model';
+import { commitPattern, isPatternCopyId, originalSourceIds } from './patternRelation';
 import type { SketchMovePreview } from './sketchMove';
 
 export type PatternMode = 'distance' | 'points' | 'first';
@@ -29,6 +29,7 @@ export type PatternPickMode =
 export interface PatternPointPick {
   uv: [number, number];
   lineId?: string;
+  anchor?: SketchPatternAnchor;
 }
 
 export interface PatternRectParams {
@@ -44,6 +45,10 @@ export interface PatternRectParams {
   axis1End?: [number, number] | null;
   axis2Start?: [number, number] | null;
   axis2End?: [number, number] | null;
+  axis1StartRef?: SketchPatternAnchor | null;
+  axis1EndRef?: SketchPatternAnchor | null;
+  axis2StartRef?: SketchPatternAnchor | null;
+  axis2EndRef?: SketchPatternAnchor | null;
 }
 
 export interface PatternAxisInfo {
@@ -253,6 +258,166 @@ export function resolveTwoPickSpan(
     }
   }
   return { start: startPick.uv, end: endPick.uv };
+}
+
+function sourceOwnedPointIds(sketch: SketchRecord, sourceIds: readonly string[]): Set<string> {
+  const excluded = new Set<string>();
+  const src = new Set(sourceIds);
+  for (const line of sketch.lines) {
+    if (!src.has(line.id)) continue;
+    if (line.p1) excluded.add(line.p1);
+    if (line.p2) excluded.add(line.p2);
+    excluded.add(`${line.id}_p1`);
+    excluded.add(`${line.id}_p2`);
+  }
+  for (const circle of sketch.circles) {
+    if (!src.has(circle.id)) continue;
+    if (circle.centerId) excluded.add(circle.centerId);
+    excluded.add(`${circle.id}_c`);
+  }
+  for (const arc of sketch.arcs) {
+    if (!src.has(arc.id)) continue;
+    if (arc.p1) excluded.add(arc.p1);
+    if (arc.p2) excluded.add(arc.p2);
+    if (arc.centerId) excluded.add(arc.centerId);
+    excluded.add(`${arc.id}_p1`);
+    excluded.add(`${arc.id}_p2`);
+    excluded.add(`${arc.id}_c`);
+  }
+  for (const spline of sketch.splines) {
+    if (!src.has(spline.id)) continue;
+    for (const pid of spline.ptIds ?? []) excluded.add(pid);
+  }
+  return excluded;
+}
+
+/**
+ * Finds a live sketch point (endpoint/center) or line midpoint matching `uv`,
+ * ignoring points owned by `excludeSourceIds` or pattern copies.
+ */
+export function findBetweenPointAnchor(
+  sketch: SketchRecord,
+  uv: [number, number],
+  ctx: EvalContext,
+  excludeSourceIds: readonly string[],
+  preferKind?: 'point' | 'midpoint',
+  tol = 1e-3,
+): SketchPatternAnchor | undefined {
+  const excludedCurves = new Set(excludeSourceIds);
+  const excludedPoints = sourceOwnedPointIds(sketch, excludeSourceIds);
+
+  const matchMidpoint = (): SketchPatternAnchor | undefined => {
+    let bestId: string | null = null;
+    let bestDist = tol;
+    for (const line of sketch.lines) {
+      if (excludedCurves.has(line.id) || isPatternCopyId(line.id)) continue;
+      const [a, b] = liveLineEndpoints(sketch, line, ctx);
+      const mx = (a[0] + b[0]) / 2;
+      const my = (a[1] + b[1]) / 2;
+      const d = Math.hypot(mx - uv[0], my - uv[1]);
+      if (d <= bestDist) {
+        bestDist = d;
+        bestId = line.id;
+      }
+    }
+    return bestId ? { kind: 'midpoint', lineId: bestId } : undefined;
+  };
+
+  const matchPoint = (): SketchPatternAnchor | undefined => {
+    let bestId: string | null = null;
+    let bestDist = tol;
+    const consider = (pointId: string | undefined, fallback: [number, number]) => {
+      if (!pointId || excludedPoints.has(pointId) || isPatternCopyId(pointId)) return;
+      const pt = solvedPt(sketch, pointId, fallback);
+      const d = Math.hypot(pt[0] - uv[0], pt[1] - uv[1]);
+      if (d <= bestDist) {
+        bestDist = d;
+        bestId = pointId;
+      }
+    };
+    for (const line of sketch.lines) {
+      if (excludedCurves.has(line.id) || isPatternCopyId(line.id)) continue;
+      const [a, b] = liveLineEndpoints(sketch, line, ctx);
+      consider(line.p1 ?? `${line.id}_p1`, a);
+      consider(line.p2 ?? `${line.id}_p2`, b);
+    }
+    for (const circle of sketch.circles) {
+      if (excludedCurves.has(circle.id) || isPatternCopyId(circle.id)) continue;
+      const geo = liveCircle(sketch, circle, ctx);
+      consider(circle.centerId ?? `${circle.id}_c`, geo.center);
+    }
+    for (const arc of sketch.arcs) {
+      if (excludedCurves.has(arc.id) || isPatternCopyId(arc.id)) continue;
+      const geo = liveArc(sketch, arc);
+      consider(arc.p1 ?? `${arc.id}_p1`, geo.start);
+      consider(arc.p2 ?? `${arc.id}_p2`, geo.end);
+      if (arc.centerId) consider(arc.centerId, geo.mid);
+    }
+    for (const spline of sketch.splines) {
+      if (excludedCurves.has(spline.id) || isPatternCopyId(spline.id)) continue;
+      const pts = liveSplinePoints(sketch, spline);
+      const ptIds = spline.ptIds ?? spline.points.map((_, i) => `${spline.id}_pt_${i}`);
+      for (let i = 0; i < pts.length; i += 1) {
+        consider(ptIds[i], pts[i]);
+      }
+    }
+    return bestId ? { kind: 'point', pointId: bestId } : undefined;
+  };
+
+  if (preferKind === 'midpoint') return matchMidpoint() ?? matchPoint();
+  if (preferKind === 'point') return matchPoint();
+  return matchPoint() ?? matchMidpoint();
+}
+
+export function resolveBetweenPointsAnchor(
+  sketch: SketchRecord,
+  uv: [number, number],
+  anchor: SketchPatternAnchor | null | undefined,
+  ctx: EvalContext,
+): [number, number] {
+  if (!anchor) return uv;
+  if (anchor.kind === 'point') {
+    const s = sketch.solved[anchor.pointId];
+    if (s && s.length >= 2 && Number.isFinite(s[0]) && Number.isFinite(s[1])) {
+      return [s[0], s[1]];
+    }
+    const ent = sketch.entities[anchor.pointId];
+    if (ent?.kind === 'point' && Number.isFinite(ent.x) && Number.isFinite(ent.y)) {
+      return [ent.x, ent.y];
+    }
+    return uv;
+  }
+  if (anchor.kind === 'midpoint') {
+    const line = sketch.lines.find((l) => l.id === anchor.lineId);
+    if (!line) return uv;
+    const [a, b] = liveLineEndpoints(sketch, line, ctx);
+    return [round6((a[0] + b[0]) / 2), round6((a[1] + b[1]) / 2)];
+  }
+  return uv;
+}
+
+export function resolveBetweenAxisPair(
+  sketch: SketchRecord,
+  start: [number, number] | null | undefined,
+  end: [number, number] | null | undefined,
+  startRef: SketchPatternAnchor | null | undefined,
+  endRef: SketchPatternAnchor | null | undefined,
+  ctx: EvalContext,
+): { start: [number, number] | null; end: [number, number] | null } {
+  if (!start || !end) return { start: start ?? null, end: end ?? null };
+  if (startRef?.kind === 'line' && endRef?.kind === 'line') {
+    const resolved = resolveTwoPickSpan(
+      sketch,
+      { uv: start, lineId: startRef.lineId },
+      { uv: end, lineId: endRef.lineId },
+      ctx,
+    );
+    return { start: resolved.start, end: resolved.end };
+  }
+  return {
+    start: resolveBetweenPointsAnchor(sketch, start, startRef, ctx),
+    end: resolveBetweenPointsAnchor(sketch, end, endRef, ctx),
+  };
 }
 
 /**
@@ -651,16 +816,64 @@ export function applySketchPatternRect(
     };
   }
   const previous = patternId ? sketch.patterns?.find((item) => item.id === patternId) : undefined;
+  const hasAxis1Points = Boolean(params.axis1Start && params.axis1End);
+  const hasAxis2Points = Boolean(params.axis2Start && params.axis2End);
+  const isPointsMode = params.mode === 'points' && (hasAxis1Points || hasAxis2Points);
+  const resolveRef = (
+    uv: [number, number] | null | undefined,
+    explicit: SketchPatternAnchor | null | undefined,
+  ): SketchPatternAnchor | undefined => {
+    if (!uv) return undefined;
+    if (explicit) return explicit;
+    return findBetweenPointAnchor(sketch, uv, ctx, sourceIds, undefined, 1e-3);
+  };
+  const axis1StartRef =
+    isPointsMode && hasAxis1Points ? resolveRef(params.axis1Start, params.axis1StartRef) : undefined;
+  const axis1EndRef =
+    isPointsMode && hasAxis1Points ? resolveRef(params.axis1End, params.axis1EndRef) : undefined;
+  const axis2StartRef =
+    isPointsMode && hasAxis2Points ? resolveRef(params.axis2Start, params.axis2StartRef) : undefined;
+  const axis2EndRef =
+    isPointsMode && hasAxis2Points ? resolveRef(params.axis2End, params.axis2EndRef) : undefined;
   const relation: SketchPatternRelation = {
     id: patternId ?? mintId('pat_'),
     kind: 'rect',
     sourceIds,
-    count1: frame.axes.count1,
+    count1: isPointsMode
+      ? hasAxis1Points
+        ? Math.max(1, Math.round(params.count1 || 1))
+        : 1
+      : frame.axes.count1,
     spacing1: frame.axes.spacing1,
     dir1: frame.axes.dir1,
-    count2: frame.axes.count2,
+    count2: isPointsMode
+      ? hasAxis2Points
+        ? Math.max(1, Math.round(params.count2 || 1))
+        : 1
+      : frame.axes.count2,
     spacing2: frame.axes.spacing2,
     dir2: frame.axes.dir2,
+    ...(isPointsMode
+      ? {
+          rectMode: 'points' as const,
+          ...(params.axis1Start && params.axis1End
+            ? {
+                axis1Start: params.axis1Start,
+                axis1End: params.axis1End,
+                ...(axis1StartRef ? { axis1StartRef } : {}),
+                ...(axis1EndRef ? { axis1EndRef } : {}),
+              }
+            : {}),
+          ...(params.axis2Start && params.axis2End
+            ? {
+                axis2Start: params.axis2Start,
+                axis2End: params.axis2End,
+                ...(axis2StartRef ? { axis2StartRef } : {}),
+                ...(axis2EndRef ? { axis2EndRef } : {}),
+              }
+            : {}),
+        }
+      : {}),
     ...(previous?.brokenIds?.length ? { brokenIds: previous.brokenIds } : {}),
   };
   return commitPattern(sketch, relation, ctx);

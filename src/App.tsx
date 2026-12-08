@@ -100,6 +100,7 @@ import './sketch/fillet2dTool';
 import './sketch/chamferTool';
 import './sketch/constraintTools';
 import { useSketchStore } from './sketch/store';
+import { sketchById } from './sketch/model';
 import './solid/extrudeTool';
 import './solid/textFeature';
 import './solid/revolveTool';
@@ -143,6 +144,63 @@ export const App: React.FC = () => {
     initWorker();
     void useCloudStore.getState().init();
   }, [initWorker]);
+
+  // Remember active sketch per browser tab so refreshing keeps you inside the sketch you were editing.
+  const pendingSketchRestoreRef = useRef<{ docId: string; sketchId: string; gridSnap: boolean } | null | undefined>(
+    undefined,
+  );
+  if (pendingSketchRestoreRef.current === undefined) {
+    let parsed: { docId: string; sketchId: string; gridSnap: boolean } | null = null;
+    try {
+      const raw = window.sessionStorage.getItem('kerno_active_sketch_v1');
+      if (raw) {
+        const obj = JSON.parse(raw) as Partial<{ docId: string; sketchId: string; gridSnap: boolean }>;
+        if (typeof obj.docId === 'string' && typeof obj.sketchId === 'string' && obj.sketchId.length > 0) {
+          parsed = { docId: obj.docId, sketchId: obj.sketchId, gridSnap: Boolean(obj.gridSnap) };
+        }
+      }
+    } catch {
+      parsed = null;
+    }
+    pendingSketchRestoreRef.current = parsed;
+  }
+
+  useEffect(() => {
+    const pending = pendingSketchRestoreRef.current;
+    if (!pending) return;
+    if (document.id !== pending.docId) return;
+    if (!sketchById(document, pending.sketchId)) return;
+    pendingSketchRestoreRef.current = null;
+    const sketchNow = useSketchStore.getState();
+    if (sketchNow.mode === 'idle') {
+      sketchNow.restoreSession(pending.sketchId, pending.gridSnap);
+    }
+  }, [document]);
+
+  useEffect(() => {
+    return useSketchStore.subscribe((next, prev) => {
+      const inSketch = (next.mode === 'sketch' || next.mode === 'draw') && Boolean(next.sketchId);
+      const wasInSketch = (prev.mode === 'sketch' || prev.mode === 'draw') && Boolean(prev.sketchId);
+      try {
+        if (inSketch && next.sketchId) {
+          pendingSketchRestoreRef.current = null;
+          window.sessionStorage.setItem(
+            'kerno_active_sketch_v1',
+            JSON.stringify({
+              docId: useDocumentStore.getState().document.id,
+              sketchId: next.sketchId,
+              gridSnap: next.gridSnap,
+            }),
+          );
+        } else if (wasInSketch && next.mode === 'idle') {
+          pendingSketchRestoreRef.current = null;
+          window.sessionStorage.removeItem('kerno_active_sketch_v1');
+        }
+      } catch {
+        // Ignore private-browsing storage errors.
+      }
+    });
+  }, []);
 
   const dragActive = useSketchStore((s) => s.dragSession !== null || s.splineHandleDragging);
   const deferSolidTextBrepPreview = useTextSession(deferSolidTextBrep);

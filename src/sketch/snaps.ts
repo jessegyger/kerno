@@ -7,6 +7,7 @@ export type SnapKind =
   | 'onCurve'
   | 'ortho'
   | 'perpendicular'
+  | 'tangent'
   | 'infer'
   | 'free';
 
@@ -583,6 +584,33 @@ export function snapSketchUv(
         dist(foot.uv, arc.a) > arc.radius * 0.02 && dist(foot.uv, arc.b) > arc.radius * 0.02;
       if (foot.on && clearOfEnds && dist(raw, foot.uv) <= perpTol) {
         candidates.push({ uv: foot.uv, score: host ? 84 : 95, d: dist(raw, foot.uv), kind: 'perpendicular', magnet: 'perp', host, target: arcTarget });
+      }
+      if (arc.radius > 1e-6) {
+        const dx = from[0] - arc.center[0];
+        const dy = from[1] - arc.center[1];
+        const d2 = dx * dx + dy * dy;
+        const r = arc.radius;
+        if (d2 > r * r + 1e-4) {
+          const d = Math.sqrt(d2);
+          const alpha = Math.atan2(dy, dx);
+          const beta = Math.acos(Math.min(1, r / d));
+          for (const ang of [alpha + beta, alpha - beta]) {
+            const tp: Uv = [arc.center[0] + r * Math.cos(ang), arc.center[1] + r * Math.sin(ang)];
+            if (!arc.closed && !onArc(arc, tp)) continue;
+            const td = dist(raw, tp);
+            if (td <= perpTol) {
+              candidates.push({
+                uv: tp,
+                score: host ? 88 : 96,
+                d: td,
+                kind: 'tangent',
+                magnet: 'perp',
+                host,
+                target: arcTarget,
+              });
+            }
+          }
+        }
       }
     }
   }

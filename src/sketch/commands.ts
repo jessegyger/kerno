@@ -51,6 +51,7 @@ import { SketchPlacement } from './placement';
 import { computeOffsetForMode } from './offset';
 import {
   adoptOffsetDimension,
+  breakOffsetsForReplace,
   buildOffsetRelation,
   deleteOffsetRelation,
   offsetMemberIds,
@@ -1391,11 +1392,20 @@ globalCommandRegistry.register({
   execute: (doc, params) => {
     const found = findSketch(doc, params.sketch);
     if (!found) return doc;
+    const ctx = parameterContext(doc);
+    const nextLines = params.lines as SketchLine[];
+    const nextCircles = params.circles as SketchCircle[];
+    const nextArcs = params.arcs as SketchArc[];
+    const nextOffsets = breakOffsetsForReplace(
+      found.sketch,
+      { lines: nextLines, circles: nextCircles, arcs: nextArcs },
+      ctx,
+    );
     const rawParams: SketchParams = {
       plane: found.sketch.plane,
-      lines: params.lines as SketchLine[],
-      circles: params.circles as SketchCircle[],
-      arcs: params.arcs as SketchArc[],
+      lines: nextLines,
+      circles: nextCircles,
+      arcs: nextArcs,
       splines: (params.splines as SketchSpline[] | undefined) ?? found.sketch.splines,
       entities: {},
       constraints: params.constraints as Record<string, SketchConstraint>,
@@ -1403,6 +1413,7 @@ globalCommandRegistry.register({
       solved: {},
       ...(found.sketch.placement ? { placement: found.sketch.placement } : {}),
       ...(found.sketch.outline.length ? { outline: found.sketch.outline } : {}),
+      ...(nextOffsets?.length ? { offsets: nextOffsets } : {}),
     };
     return updateSketchFeatureWithSolve(doc, found.feature, rawParams);
   },
@@ -2528,6 +2539,12 @@ globalCommandRegistry.register({
   },
 });
 
+const SketchPatternAnchorSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('point'), pointId: z.string() }),
+  z.object({ kind: z.literal('midpoint'), lineId: z.string() }),
+  z.object({ kind: z.literal('line'), lineId: z.string() }),
+]);
+
 const SketchPatternRectSchema = z.object({
   sketch: z.string(),
   entityIds: z.array(z.string()).min(1),
@@ -2543,6 +2560,10 @@ const SketchPatternRectSchema = z.object({
   axis1End: z.tuple([z.number(), z.number()]).nullable().optional(),
   axis2Start: z.tuple([z.number(), z.number()]).nullable().optional(),
   axis2End: z.tuple([z.number(), z.number()]).nullable().optional(),
+  axis1StartRef: SketchPatternAnchorSchema.nullable().optional(),
+  axis1EndRef: SketchPatternAnchorSchema.nullable().optional(),
+  axis2StartRef: SketchPatternAnchorSchema.nullable().optional(),
+  axis2EndRef: SketchPatternAnchorSchema.nullable().optional(),
   patternId: z.string().optional(),
 });
 
@@ -2574,6 +2595,10 @@ globalCommandRegistry.register({
         axis1End: params.axis1End,
         axis2Start: params.axis2Start,
         axis2End: params.axis2End,
+        axis1StartRef: params.axis1StartRef,
+        axis1EndRef: params.axis1EndRef,
+        axis2StartRef: params.axis2StartRef,
+        axis2EndRef: params.axis2EndRef,
       },
       ctx,
       params.patternId,

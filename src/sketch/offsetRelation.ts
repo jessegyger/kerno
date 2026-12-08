@@ -1156,6 +1156,83 @@ export function sketchForOffsetEdit(
   return readSketch({ ...feature, params: rebuilt as unknown as FeatureNode['params'] }) ?? sketch;
 }
 
+/**
+ * Marks any offset curves that were removed or modified by a geometry replacement
+ * (such as Trim or Extend) as broken so `regenerateOffsets` does not overwrite them.
+ */
+export function breakOffsetsForReplace(
+  before: SketchRecord,
+  after: {
+    lines: readonly SketchLine[];
+    circles: readonly SketchCircle[];
+    arcs: readonly SketchArc[];
+  },
+  ctx: EvalContext,
+): SketchOffsetRelation[] | undefined {
+  const relations = before.offsets;
+  if (!relations || relations.length === 0) return undefined;
+
+  const afterLines = new Map(after.lines.map((l) => [l.id, l]));
+  const afterCircles = new Map(after.circles.map((c) => [c.id, c]));
+  const afterArcs = new Map(after.arcs.map((a) => [a.id, a]));
+  const samePt = (a: [number, number], b: [number, number]) =>
+    Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-4;
+
+  const isOwnedBy = (id: string, relation: SketchOffsetRelation): boolean =>
+    id.startsWith(`ofl_${relation.id}_`) || offsetCurveSource(id, [relation]) !== null;
+
+  let anyChanged = false;
+  const next = relations.map((relation) => {
+    const added: string[] = [];
+    const existingBroken = new Set(relation.brokenIds ?? []);
+
+    for (const line of before.lines) {
+      if (existingBroken.has(line.id) || !isOwnedBy(line.id, relation)) continue;
+      const post = afterLines.get(line.id);
+      if (!post) {
+        added.push(line.id);
+        continue;
+      }
+      const bUv = lineUv(line, ctx);
+      const aUv = lineUv(post, ctx);
+      if (!samePt(bUv.start, aUv.start) || !samePt(bUv.end, aUv.end)) {
+        added.push(line.id);
+      }
+    }
+    for (const circle of before.circles) {
+      if (existingBroken.has(circle.id) || !isOwnedBy(circle.id, relation)) continue;
+      const post = afterCircles.get(circle.id);
+      if (!post) {
+        added.push(circle.id);
+        continue;
+      }
+      if (!samePt(circle.center, post.center) || String(circle.radius) !== String(post.radius)) {
+        added.push(circle.id);
+      }
+    }
+    for (const arc of before.arcs) {
+      if (existingBroken.has(arc.id) || !isOwnedBy(arc.id, relation)) continue;
+      const post = afterArcs.get(arc.id);
+      if (!post) {
+        added.push(arc.id);
+        continue;
+      }
+      if (!samePt(arc.start, post.start) || !samePt(arc.end, post.end) || !samePt(arc.mid, post.mid)) {
+        added.push(arc.id);
+      }
+    }
+
+    if (added.length === 0) return relation;
+    anyChanged = true;
+    return {
+      ...relation,
+      brokenIds: [...new Set([...(relation.brokenIds ?? []), ...added])],
+    };
+  });
+
+  return anyChanged ? next : relations;
+}
+
 export function regenerateOffsets(
   feature: FeatureNode,
   params: SketchParams,
@@ -1199,35 +1276,43 @@ export function regenerateOffsets(
     return dropped;
   };
 
-  const dropByPrefix = (prefix: string) => {
+  const dropByPrefix = (prefix: string, broken?: ReadonlySet<string>) => {
+    const isBrokenKey = (key: string): boolean => {
+      if (!broken || broken.size === 0) return false;
+      if (broken.has(key)) return true;
+      for (const bid of broken) {
+        if (key.startsWith(`${bid}_`)) return true;
+      }
+      return false;
+    };
     for (let i = lines.length - 1; i >= 0; i -= 1) {
-      if (lines[i].id.startsWith(prefix)) {
+      if (lines[i].id.startsWith(prefix) && !isBrokenKey(lines[i].id)) {
         lines.splice(i, 1);
         changed = true;
       }
     }
     for (let i = arcs.length - 1; i >= 0; i -= 1) {
-      if (arcs[i].id.startsWith(prefix)) {
+      if (arcs[i].id.startsWith(prefix) && !isBrokenKey(arcs[i].id)) {
         arcs.splice(i, 1);
         changed = true;
       }
     }
     for (let i = circles.length - 1; i >= 0; i -= 1) {
-      if (circles[i].id.startsWith(prefix)) {
+      if (circles[i].id.startsWith(prefix) && !isBrokenKey(circles[i].id)) {
         circles.splice(i, 1);
         changed = true;
       }
     }
     if (entities) {
       for (const key of Object.keys(entities)) {
-        if (key.startsWith(prefix)) {
+        if (key.startsWith(prefix) && !isBrokenKey(key)) {
           delete entities[key];
           changed = true;
         }
       }
     }
     for (const key of Object.keys(solved)) {
-      if (key.startsWith(prefix)) {
+      if (key.startsWith(prefix) && !isBrokenKey(key)) {
         delete solved[key];
         changed = true;
       }
@@ -1251,7 +1336,8 @@ export function regenerateOffsets(
     if (relation.outlineIndex != null) {
       const loop = record.outline[relation.outlineIndex];
       if (!loop) continue;
-      dropByPrefix(`ofl_${relation.id}_`);
+      const broken = new Set(relation.brokenIds ?? []);
+      dropByPrefix(`ofl_${relation.id}_`, broken);
       const part1 = computeOffsetForMode(
         record,
         { kind: 'outline', index: relation.outlineIndex },
@@ -1261,9 +1347,11 @@ export function regenerateOffsets(
         ctx,
       );
       const side1 = collectOutlineSide(relation.id, 1, part1, loop, ctx);
-      lines.push(...side1.lines);
-      circles.push(...side1.circles);
-      if (side1.lines.length + side1.circles.length > 0) changed = true;
+      const kept1Lines = side1.lines.filter((item) => !broken.has(item.id));
+      const kept1Circles = side1.circles.filter((item) => !broken.has(item.id));
+      lines.push(...kept1Lines);
+      circles.push(...kept1Circles);
+      if (kept1Lines.length + kept1Circles.length > 0) changed = true;
 
       if (relation.mode === 'symmetric' || relation.mode === 'twoSides') {
         const d2 = relation.mode === 'symmetric' ? -signed1 : -signed2;
@@ -1276,15 +1364,17 @@ export function regenerateOffsets(
           ctx,
         );
         const side2 = collectOutlineSide(relation.id, 2, part2, loop, ctx);
-        lines.push(...side2.lines);
-        circles.push(...side2.circles);
-        if (side2.lines.length + side2.circles.length > 0) changed = true;
+        const kept2Lines = side2.lines.filter((item) => !broken.has(item.id));
+        const kept2Circles = side2.circles.filter((item) => !broken.has(item.id));
+        lines.push(...kept2Lines);
+        circles.push(...kept2Circles);
+        if (kept2Lines.length + kept2Circles.length > 0) changed = true;
       }
       continue;
     }
 
-    dropByPrefix(`ofl_${relation.id}_`);
     const broken = new Set(relation.brokenIds ?? []);
+    dropByPrefix(`ofl_${relation.id}_`, broken);
     for (const group of offsetGroups(record, relation)) {
       const result = computeOffsetForMode(
         record,

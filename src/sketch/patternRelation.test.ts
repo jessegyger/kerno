@@ -1346,6 +1346,140 @@ describe('linked sketch patterns', () => {
     expect(useSketchStore.getState().patternCircAngle).toBe('90');
     expect(useSketchStore.getState().patternCircPick).toBe('objects');
   });
+
+  it('between points rectangular pattern stays distributed between the stored points when the parent moves', () => {
+    useSketchStore.getState().startRectangle();
+    useSketchStore.getState().pickPlane('xy');
+    useSketchStore.getState().addPoint([0, 10, 0]);
+    useSketchStore.getState().addPoint([10, 20, 0]);
+    const sketchId = useSketchStore.getState().sketchId!;
+    const initial = sketchById(useDocumentStore.getState().document, sketchId)!;
+    const parentIds = initial.lines.map((line) => line.id);
+
+    useSketchStore.getState().startPatternRect();
+    useSketchStore.getState().setPatternObjectIds(parentIds);
+    useSketchStore.getState().setPatternMode('points');
+    useSketchStore.getState().setPatternCount1(3);
+    useSketchStore.getState().pickPatternPoint({ uv: [0, 0] });
+    useSketchStore.getState().pickPatternPoint({ uv: [0, 100] });
+    expect(useSketchStore.getState().confirmPatternRect()).toBe(true);
+
+    const yCenters = (sk: SketchRecord) => {
+      const grouped = new Map<string, number[]>();
+      for (const line of sk.lines) {
+        const key = line.id.match(/_(a\d+b\d+)::/)?.[1] ?? 'parent';
+        const p1 = pointOf(sk, line.p1 ?? `${line.id}_p1`)!;
+        const p2 = pointOf(sk, line.p2 ?? `${line.id}_p2`)!;
+        const list = grouped.get(key) ?? [];
+        list.push(p1[1], p2[1]);
+        grouped.set(key, list);
+      }
+      return [...grouped.values()]
+        .map((ys) => (Math.min(...ys) + Math.max(...ys)) / 2)
+        .sort((a, b) => a - b);
+    };
+
+    const created = sketchById(useDocumentStore.getState().document, sketchId)!;
+    expect(created.patterns?.[0]?.rectMode).toBe('points');
+    expect(yCenters(created)).toEqual([15, 50, 85]);
+
+    // Move parent up +10 (center 15 -> 25): copies redistribute between [0, 0] and [0, 100].
+    moveCurves(sketchId, created, parentIds, 0, 10);
+    const moved = sketchById(useDocumentStore.getState().document, sketchId)!;
+    expect(yCenters(moved)).toEqual([25, 50, 75]);
+
+    // Move parent past the midpoint (+50 more -> center 75): copies stay between [0, 0] and [0, 100].
+    moveCurves(sketchId, moved, parentIds, 0, 50);
+    const crossed = sketchById(useDocumentStore.getState().document, sketchId)!;
+    expect(yCenters(crossed)).toEqual([25, 50, 75]);
+
+    // Editing opens in Between Points mode; switching to Distance mode preserves positions and restores rigid follow.
+    const patId = crossed.patterns![0]!.id;
+    expect(useSketchStore.getState().editPattern(sketchId, patId)).toBe(true);
+    expect(useSketchStore.getState().patternMode).toBe('points');
+    expect(useSketchStore.getState().patternAxis1Start?.uv).toEqual([0, 0]);
+    expect(useSketchStore.getState().patternAxis1End?.uv).toEqual([0, 100]);
+
+    useSketchStore.getState().setPatternMode('distance');
+    expect(useSketchStore.getState().confirmPatternRect()).toBe(true);
+    const converted = sketchById(useDocumentStore.getState().document, sketchId)!;
+    expect(converted.patterns?.[0]?.rectMode).toBeUndefined();
+    expect(converted.patterns?.[0]?.axis1Start).toBeUndefined();
+    expect(yCenters(converted)).toEqual([25, 50, 75]);
+
+    // Now moving the parent shifts all copies rigidly by +10.
+    moveCurves(sketchId, converted, parentIds, 0, 10);
+    const rigid = sketchById(useDocumentStore.getState().document, sketchId)!;
+    expect(yCenters(rigid)).toEqual([35, 60, 85]);
+  });
+
+  it('between points rectangular pattern anchored to rectangle corners follows when the rectangle resizes', () => {
+    // Draw a 100x100 rectangle from (0,0) to (100,100) and a circle of radius 5 at (20,20).
+    useSketchStore.getState().startRectangle();
+    useSketchStore.getState().pickPlane('xy');
+    useSketchStore.getState().addPoint([0, 0, 0]);
+    useSketchStore.getState().addPoint([100, 100, 0]);
+    const sketchId = useSketchStore.getState().sketchId!;
+
+    useSketchStore.getState().startCircle();
+    useSketchStore.getState().addPoint([20, 20, 0]);
+    useSketchStore.getState().addPoint([25, 20, 0]);
+
+    const before = sketchById(useDocumentStore.getState().document, sketchId)!;
+    const circleId = before.circles[0]!.id;
+
+    // Pattern 3x3 Between Points snapped to the rectangle corners:
+    // Axis 1: (0,0) -> (100,0), Axis 2: (0,0) -> (0,100).
+    useSketchStore.getState().startPatternRect();
+    useSketchStore.getState().setPatternObjectIds([circleId]);
+    useSketchStore.getState().setPatternMode('points');
+    useSketchStore.getState().setPatternCount1(3);
+    useSketchStore.getState().setPatternCount2(3);
+    useSketchStore.getState().pickPatternPoint({ uv: [0, 0] });
+    useSketchStore.getState().pickPatternPoint({ uv: [100, 0] });
+    useSketchStore.getState().pickPatternPoint({ uv: [0, 0] });
+    useSketchStore.getState().pickPatternPoint({ uv: [0, 100] });
+    expect(useSketchStore.getState().confirmPatternRect()).toBe(true);
+
+    const circleXs = (sk: SketchRecord) =>
+      [...new Set(sk.circles.map((c) => Math.round((sk.solved[c.centerId ?? `${c.id}_c`]?.[0] ?? c.center[0]) * 100) / 100))].sort(
+        (a, b) => a - b,
+      );
+    const circleYs = (sk: SketchRecord) =>
+      [...new Set(sk.circles.map((c) => Math.round((sk.solved[c.centerId ?? `${c.id}_c`]?.[1] ?? c.center[1]) * 100) / 100))].sort(
+        (a, b) => a - b,
+      );
+
+    const created = sketchById(useDocumentStore.getState().document, sketchId)!;
+    expect(created.circles).toHaveLength(9);
+    expect(created.patterns?.[0]?.axis1EndRef?.kind).toBe('point');
+    expect(created.patterns?.[0]?.axis2EndRef?.kind).toBe('point');
+    // Parent at (20,20) inside 0..100 => centers at 20, 50, 80 along both X and Y.
+    expect(circleXs(created)).toEqual([20, 50, 80]);
+    expect(circleYs(created)).toEqual([20, 50, 80]);
+
+    // Resize the rectangle: move its right wall from x=100 to x=160 and top wall from y=100 to y=140.
+    const rightWall = created.lines.find((line) => {
+      const p1 = pointOf(created, line.p1 ?? `${line.id}_p1`)!;
+      const p2 = pointOf(created, line.p2 ?? `${line.id}_p2`)!;
+      return Math.abs(p1[0] - 100) < 1e-3 && Math.abs(p2[0] - 100) < 1e-3;
+    })!;
+    const topWall = created.lines.find((line) => {
+      const p1 = pointOf(created, line.p1 ?? `${line.id}_p1`)!;
+      const p2 = pointOf(created, line.p2 ?? `${line.id}_p2`)!;
+      return Math.abs(p1[1] - 100) < 1e-3 && Math.abs(p2[1] - 100) < 1e-3;
+    })!;
+    moveCurves(sketchId, created, [rightWall.id], 60, 0);
+    const afterX = sketchById(useDocumentStore.getState().document, sketchId)!;
+    moveCurves(sketchId, afterX, [topWall.id], 0, 40);
+    const resized = sketchById(useDocumentStore.getState().document, sketchId)!;
+
+    // Now X spans 0..160 (parent at 20 => margin 15 => centers at 20, 80, 140),
+    // and Y spans 0..140 (parent at 20 => margin 15 => centers at 20, 70, 120).
+    expect(resized.circles).toHaveLength(9);
+    expect(circleXs(resized)).toEqual([20, 80, 140]);
+    expect(circleYs(resized)).toEqual([20, 70, 120]);
+  });
 });
 
 function moveCurves(sketchId: string, sketch: SketchRecord, curveIds: string[], dx: number, dy: number) {

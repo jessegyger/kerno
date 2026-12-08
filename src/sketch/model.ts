@@ -101,6 +101,12 @@ export interface SketchEllipse {
 /** The solid face this sketch sits on. The same topo ref the kernel resolves. */
 export type SketchHost = TopoRef;
 
+/** Live sketch geometry anchor for a rectangular Between Points pick. */
+export type SketchPatternAnchor =
+  | { kind: 'point'; pointId: string }
+  | { kind: 'midpoint'; lineId: string }
+  | { kind: 'line'; lineId: string };
+
 /**
  * One sketch pattern kept as a relation.
  * The source curves are the original. Copies are rebuilt from them after every solve.
@@ -119,6 +125,19 @@ export interface SketchPatternRelation {
   count2?: number;
   spacing2?: number;
   dir2?: [number, number];
+  /**
+   * Rectangular Between Points mode: when `'points'`, copies recompute dynamically
+   * from the live parent geometry between the stored axis start/end points on every solve/drag.
+   */
+  rectMode?: 'points';
+  axis1Start?: [number, number];
+  axis1End?: [number, number];
+  axis2Start?: [number, number];
+  axis2End?: [number, number];
+  axis1StartRef?: SketchPatternAnchor;
+  axis1EndRef?: SketchPatternAnchor;
+  axis2StartRef?: SketchPatternAnchor;
+  axis2EndRef?: SketchPatternAnchor;
   /** Circular: instances around `center`, including the original. */
   count?: number;
   /** Sweep in degrees. A full circle uses 360 and spaces copies by the count. */
@@ -1326,6 +1345,38 @@ function readPatterns(value: unknown): SketchPatternRelation[] {
       : [];
     const broken = brokenIds.length > 0 ? { brokenIds } : {};
     if (rel.kind === 'rect') {
+      const readOptVec2 = (v: unknown): [number, number] | undefined => {
+        if (!Array.isArray(v) || v.length < 2) return undefined;
+        const x = Number(v[0]);
+        const y = Number(v[1]);
+        return Number.isFinite(x) && Number.isFinite(y) ? [x, y] : undefined;
+      };
+      const readOptAnchor = (v: unknown): SketchPatternAnchor | undefined => {
+        if (!v || typeof v !== 'object') return undefined;
+        const rec = v as Partial<SketchPatternAnchor>;
+        if (rec.kind === 'point' && typeof rec.pointId === 'string' && rec.pointId.length > 0) {
+          return { kind: 'point', pointId: rec.pointId };
+        }
+        if (
+          (rec.kind === 'midpoint' || rec.kind === 'line') &&
+          typeof rec.lineId === 'string' &&
+          rec.lineId.length > 0
+        ) {
+          return { kind: rec.kind, lineId: rec.lineId };
+        }
+        return undefined;
+      };
+      const axis1Start = readOptVec2(rel.axis1Start);
+      const axis1End = readOptVec2(rel.axis1End);
+      const axis2Start = readOptVec2(rel.axis2Start);
+      const axis2End = readOptVec2(rel.axis2End);
+      const axis1StartRef = readOptAnchor(rel.axis1StartRef);
+      const axis1EndRef = readOptAnchor(rel.axis1EndRef);
+      const axis2StartRef = readOptAnchor(rel.axis2StartRef);
+      const axis2EndRef = readOptAnchor(rel.axis2EndRef);
+      const hasPoints =
+        rel.rectMode === 'points' &&
+        Boolean((axis1Start && axis1End) || (axis2Start && axis2End));
       out.push({
         id: rel.id,
         kind: 'rect',
@@ -1336,6 +1387,27 @@ function readPatterns(value: unknown): SketchPatternRelation[] {
         count2: readCount(rel.count2, 1),
         spacing2: Number.isFinite(Number(rel.spacing2)) ? Number(rel.spacing2) : 0,
         dir2: readVec2(rel.dir2, [0, 1]),
+        ...(hasPoints
+          ? {
+              rectMode: 'points' as const,
+              ...(axis1Start && axis1End
+                ? {
+                    axis1Start,
+                    axis1End,
+                    ...(axis1StartRef ? { axis1StartRef } : {}),
+                    ...(axis1EndRef ? { axis1EndRef } : {}),
+                  }
+                : {}),
+              ...(axis2Start && axis2End
+                ? {
+                    axis2Start,
+                    axis2End,
+                    ...(axis2StartRef ? { axis2StartRef } : {}),
+                    ...(axis2EndRef ? { axis2EndRef } : {}),
+                  }
+                : {}),
+            }
+          : {}),
         ...broken,
       });
       continue;

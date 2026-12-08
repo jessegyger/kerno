@@ -83,6 +83,7 @@ import { computeSketchMovePivot } from './sketchMove';
 import {
   activePatternDistanceDirs,
   computePatternAxisOffsets,
+  resolveBetweenAxisPair,
   resolveTwoPickSpan,
   type PatternMode,
   type PatternPickMode,
@@ -782,6 +783,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       tracked: [],
       guides: [],
       snapTargets: [],
+      trimExtendPreview: null,
       selectedSplinePoint: null,
     });
   },
@@ -1824,6 +1826,49 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       set({ ...clears, ...order, patternMode, patternPick: nextPick });
       return;
     }
+    if (patternMode === 'distance' && state.patternMode === 'points') {
+      const hasPoints =
+        Boolean(state.patternAxis1Start && state.patternAxis1End) ||
+        Boolean(state.patternAxis2Start && state.patternAxis2End);
+      if (hasPoints && state.sketchId && state.patternObjectIds.length > 0) {
+        const doc = useDocumentStore.getState().document;
+        const sk = sketchById(doc, state.sketchId);
+        if (sk) {
+          const ctx = parameterContext(doc);
+          const { axes } = computePatternAxisOffsets(
+            sk,
+            state.patternObjectIds,
+            {
+              mode: 'points',
+              count1: state.patternCount1,
+              distance1: 0,
+              count2: state.patternCount2,
+              distance2: 0,
+              axis1Start: state.patternAxis1Start?.uv ?? null,
+              axis1End: state.patternAxis1End?.uv ?? null,
+              axis2Start: state.patternAxis2Start?.uv ?? null,
+              axis2End: state.patternAxis2End?.uv ?? null,
+            },
+            ctx,
+          );
+          const fmt = (n: number) => String(Math.round(n * 1000) / 1000);
+          set({
+            patternMode,
+            patternPick: 'objects',
+            patternStepType: 'spacing',
+            patternCount1: axes.count1,
+            patternDist1: fmt(axes.spacing1),
+            patternCount2: axes.count2,
+            patternDist2: fmt(axes.spacing2),
+            patternDistTyped: true,
+            patternEditDirs: { dir1: axes.dir1, dir2: axes.dir2 },
+            patternAxisSwap: false,
+            patternArrowOrdered: true,
+          });
+          return;
+        }
+      }
+    }
     set({ ...clears, ...order, patternMode, patternPick: 'objects' });
   },
   notePatternArrowAxis: (axis) => {
@@ -1935,8 +1980,16 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     if (state.patternPick === 'axis1End' && state.patternAxis1Start) {
       const resolved = resolveTwoPickSpan(sk, state.patternAxis1Start, pick, ctx);
       set({
-        patternAxis1Start: { uv: resolved.start, lineId: state.patternAxis1Start.lineId },
-        patternAxis1End: { uv: resolved.end, lineId: pick.lineId },
+        patternAxis1Start: {
+          uv: resolved.start,
+          lineId: state.patternAxis1Start.lineId,
+          anchor: state.patternAxis1Start.anchor,
+        },
+        patternAxis1End: {
+          uv: resolved.end,
+          lineId: pick.lineId,
+          anchor: pick.anchor,
+        },
         patternPick: 'axis2Start',
       });
       return;
@@ -1952,8 +2005,16 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     if (state.patternPick === 'axis2End' && state.patternAxis2Start) {
       const resolved = resolveTwoPickSpan(sk, state.patternAxis2Start, pick, ctx);
       set({
-        patternAxis2Start: { uv: resolved.start, lineId: state.patternAxis2Start.lineId },
-        patternAxis2End: { uv: resolved.end, lineId: pick.lineId },
+        patternAxis2Start: {
+          uv: resolved.start,
+          lineId: state.patternAxis2Start.lineId,
+          anchor: state.patternAxis2Start.anchor,
+        },
+        patternAxis2End: {
+          uv: resolved.end,
+          lineId: pick.lineId,
+          anchor: pick.anchor,
+        },
         patternPick: 'objects',
       });
     }
@@ -2045,6 +2106,10 @@ export const useSketchStore = create<SketchState>((set, get) => ({
         axis1End: patternAxis1End?.uv ?? null,
         axis2Start: patternAxis2Start?.uv ?? null,
         axis2End: patternAxis2End?.uv ?? null,
+        axis1StartRef: patternAxis1Start?.anchor ?? (patternAxis1Start?.lineId ? { kind: 'line', lineId: patternAxis1Start.lineId } : null),
+        axis1EndRef: patternAxis1End?.anchor ?? (patternAxis1End?.lineId ? { kind: 'line', lineId: patternAxis1End.lineId } : null),
+        axis2StartRef: patternAxis2Start?.anchor ?? (patternAxis2Start?.lineId ? { kind: 'line', lineId: patternAxis2Start.lineId } : null),
+        axis2EndRef: patternAxis2End?.anchor ?? (patternAxis2End?.lineId ? { kind: 'line', lineId: patternAxis2End.lineId } : null),
         ...(get().editingPatternId ? { patternId: get().editingPatternId } : {}),
       },
       meta: { source: 'ui', label: 'Rectangular Pattern' },
@@ -2212,25 +2277,88 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       return get().mode === 'draw' && get().tool === 'patternCirc';
     }
     armDraw(set, get, 'patternRect');
+    const isPoints =
+      pattern.rectMode === 'points' &&
+      Boolean(
+        (pattern.axis1Start && pattern.axis1End) ||
+        (pattern.axis2Start && pattern.axis2End),
+      );
+    const editCtx = parameterContext(useDocumentStore.getState().document);
+    const liveA1 = isPoints
+      ? resolveBetweenAxisPair(
+          sketch,
+          pattern.axis1Start,
+          pattern.axis1End,
+          pattern.axis1StartRef,
+          pattern.axis1EndRef,
+          editCtx,
+        )
+      : { start: null, end: null };
+    const liveA2 = isPoints
+      ? resolveBetweenAxisPair(
+          sketch,
+          pattern.axis2Start,
+          pattern.axis2End,
+          pattern.axis2StartRef,
+          pattern.axis2EndRef,
+          editCtx,
+        )
+      : { start: null, end: null };
+    const liveAxes = isPoints
+      ? computePatternAxisOffsets(
+          sketch,
+          pattern.sourceIds,
+          {
+            mode: 'points',
+            count1: pattern.count1 ?? 1,
+            distance1: 0,
+            count2: pattern.count2 ?? 1,
+            distance2: 0,
+            axis1Start: liveA1.start,
+            axis1End: liveA1.end,
+            axis2Start: liveA2.start,
+            axis2End: liveA2.end,
+          },
+          editCtx,
+        ).axes
+      : {
+          count1: pattern.count1 ?? 1,
+          spacing1: pattern.spacing1 ?? 0,
+          dir1: pattern.dir1 ?? ([1, 0] as [number, number]),
+          count2: pattern.count2 ?? 1,
+          spacing2: pattern.spacing2 ?? 0,
+          dir2: pattern.dir2 ?? ([0, 1] as [number, number]),
+        };
+    const toPick = (
+      uv: [number, number] | null,
+      anchor: PatternPointPick['anchor'],
+    ): PatternPointPick | null =>
+      uv
+        ? {
+            uv,
+            ...(anchor?.kind === 'line' ? { lineId: anchor.lineId } : {}),
+            ...(anchor ? { anchor } : {}),
+          }
+        : null;
     set({
       editingPatternId: pattern.id,
       patternEditDirs: {
-        dir1: pattern.dir1 ?? [1, 0],
-        dir2: pattern.dir2 ?? [0, 1],
+        dir1: liveAxes.dir1,
+        dir2: liveAxes.dir2,
       },
       patternObjectIds: [...pattern.sourceIds],
-      patternMode: 'distance',
+      patternMode: isPoints ? 'points' : 'distance',
       patternStepType: 'spacing',
       patternPick: 'objects',
       patternCount1: pattern.count1 ?? 1,
-      patternDist1: spacingText(pattern.spacing1),
+      patternDist1: spacingText(liveAxes.spacing1),
       patternCount2: pattern.count2 ?? 1,
-      patternDist2: spacingText(pattern.spacing2),
+      patternDist2: spacingText(liveAxes.spacing2),
       patternDistTyped: true,
-      patternAxis1Start: null,
-      patternAxis1End: null,
-      patternAxis2Start: null,
-      patternAxis2End: null,
+      patternAxis1Start: isPoints ? toPick(liveA1.start, pattern.axis1StartRef) : null,
+      patternAxis1End: isPoints ? toPick(liveA1.end, pattern.axis1EndRef) : null,
+      patternAxis2Start: isPoints ? toPick(liveA2.start, pattern.axis2StartRef) : null,
+      patternAxis2End: isPoints ? toPick(liveA2.end, pattern.axis2EndRef) : null,
       patternAxis1Dir: null,
       patternAxis2Dir: null,
       patternAxisSwap: false,
@@ -2714,7 +2842,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     if (start) {
       set({
         draft: [start],
-        draftSnaps: ['onCurve'],
+        draftSnaps: ['tangent'],
         lockLength: null,
         lockAngle: null,
         rawCursor: end,
@@ -4157,6 +4285,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       tracked: [],
       guides: [],
       snapTargets: [],
+      trimExtendPreview: null,
       selectedSplinePoint: null,
       mirrorPick: 'objects',
       mirrorObjectIds: [],
@@ -5404,7 +5533,7 @@ function inferPointConstraints(
       }
     }
   }
-  if (snapKind === 'onCurve' || snapKind === 'infer') {
+  if (snapKind === 'onCurve' || snapKind === 'infer' || snapKind === 'tangent') {
     if (!coincidentPts.has(ORIGIN_POINT_ID)) {
       if (Math.abs(uv[1]) <= 0.02 && !hasCurveConstraint(AXIS_U_ID, ['pointOnCurve'])) {
         out.push({ kind: 'pointOnCurve', refs: [ptId, AXIS_U_ID], inferred: true });
