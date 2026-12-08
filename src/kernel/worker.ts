@@ -65,6 +65,7 @@ export interface WorkerRegenRequest {
   preview?: boolean;
   skipTessellateIfCacheHit?: boolean;
   bypassCache?: boolean;
+  fastTess?: boolean;
 }
 
 /** Rebuild feature reports only. The result is not a preview and not a committed mesh. */
@@ -371,10 +372,11 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           } satisfies WorkerRegenProgress);
         },
         {
-          captureCheckpoint: !data.preview,
+          captureCheckpoint: !data.preview && !data.fastTess,
           preview: Boolean(data.preview),
           skipTessellateIfCacheHit: Boolean(data.skipTessellateIfCacheHit && !data.preview && !data.bypassCache),
           bypassCache: Boolean(data.bypassCache),
+          fastTess: Boolean(data.fastTess),
         },
       );
 

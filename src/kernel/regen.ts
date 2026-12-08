@@ -53,6 +53,7 @@ export interface RegenOptions {
   preview?: boolean;
   skipTessellateIfCacheHit?: boolean;
   bypassCache?: boolean;
+  fastTess?: boolean;
 }
 
 const SLOW_MILESTONE_THRESHOLD_MS = 600;
@@ -303,8 +304,9 @@ export function regenerateDocument(
   const reusedCachedSolids =
     Boolean(options?.skipTessellateIfCacheHit) && fullCacheHit && !previewFailed;
   const useFastDragTess =
-    Boolean(options?.preview) &&
-    reports.some((r) => r.id === 'preview_face_pull' || r.id === 'preview_fillet' || r.id === 'preview_chamfer');
+    Boolean(options?.fastTess) ||
+    (Boolean(options?.preview) &&
+      reports.some((r) => r.id === 'preview_face_pull' || r.id === 'preview_fillet' || r.id === 'preview_chamfer'));
   const tessStarted = performance.now();
   const solids: TessellatedSolid[] =
     previewFailed || reusedCachedSolids

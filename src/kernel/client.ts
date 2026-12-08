@@ -103,6 +103,8 @@ export interface KernelClientState {
   restartRegen: (doc: DocumentModel) => void;
   /** Rebuilds the entire document from feature #1 bypassing all prefix/checkpoint caches (cold benchmark). */
   benchmarkRegen: (doc: DocumentModel) => void;
+  /** Toggle fast drag tessellation while actively sliding a variable slider; releasing upgrades mesh quality from cache. */
+  setVariableDragActive: (active: boolean) => void;
   cancelRegen: () => void;
   regeneratePreview: (doc: DocumentModel) => void;
   previewFacePull: (
@@ -139,6 +141,9 @@ let inFlightRegenStartedAt = 0;
 let pendingRegenDoc: DocumentModel | null = null;
 let pendingRegenGen = 0;
 let pendingRegenSkipTess = false;
+let pendingRegenFastTess = false;
+let variableDragActive = false;
+let lastCompletedWasFastTess = false;
 let docSwitchWatchdog: ReturnType<typeof setTimeout> | null = null;
 let pendingResolvedSyncRecipeKey: string | null = null;
 
@@ -166,6 +171,7 @@ function terminateActiveWorker(): void {
   pendingRegenDoc = null;
   pendingRegenGen = 0;
   pendingRegenSkipTess = false;
+  pendingRegenFastTess = false;
   regenDocsByGen.clear();
   regenPreviewGenAtDispatch.clear();
   previewWorkerBusy = false;
@@ -694,9 +700,11 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
             const nextDoc = pendingRegenDoc;
             const nextGen = pendingRegenGen;
             const nextSkipTess = pendingRegenSkipTess;
+            const nextFastTess = pendingRegenFastTess;
             pendingRegenDoc = null;
             pendingRegenGen = 0;
             pendingRegenSkipTess = false;
+            pendingRegenFastTess = false;
             inFlightRegenActive = true;
             inFlightRegenDocId = nextDoc.id;
             inFlightRegenFeatureCount = nextDoc.features.length;
@@ -707,6 +715,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
                 document: nextDoc,
                 generation: nextGen,
                 ...(nextSkipTess ? { skipTessellateIfCacheHit: true } : {}),
+                ...(nextFastTess ? { fastTess: true } : {}),
               },
               true,
             );
@@ -714,12 +723,15 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
             pendingRegenDoc = null;
             pendingRegenGen = 0;
             pendingRegenSkipTess = false;
+            pendingRegenFastTess = false;
           }
           return;
         }
         pendingRegenDoc = null;
         pendingRegenGen = 0;
         pendingRegenSkipTess = false;
+        pendingRegenFastTess = false;
+        lastCompletedWasFastTess = variableDragActive;
 
         hasLoadedOnce = true;
         const reports = data.features ?? [];
@@ -973,12 +985,14 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
         : {}),
     });
 
+    const useFastTess = variableDragActive;
     if (alreadyBusy) {
       // Coalesce rapid edits (e.g. variable slider drags) so only the latest document
       // runs once the current in-flight rebuild finishes instead of queuing dozens of rebuilds.
       pendingRegenDoc = doc;
       pendingRegenGen = gen;
       pendingRegenSkipTess = canReuseHydratedSolids;
+      pendingRegenFastTess = useFastTess;
       return;
     }
 
@@ -989,6 +1003,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     pendingRegenDoc = null;
     pendingRegenGen = 0;
     pendingRegenSkipTess = false;
+    pendingRegenFastTess = false;
 
     postToWorker(
       {
@@ -996,6 +1011,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
         document: doc,
         generation: gen,
         ...(canReuseHydratedSolids ? { skipTessellateIfCacheHit: true } : {}),
+        ...(useFastTess ? { fastTess: true } : {}),
       },
       true,
     );
@@ -1057,6 +1073,17 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       },
       true,
     );
+  },
+
+  setVariableDragActive: (active: boolean) => {
+    const wasActive = variableDragActive;
+    variableDragActive = active;
+    if (wasActive && !active && (lastCompletedWasFastTess || pendingRegenFastTess)) {
+      lastCompletedWasFastTess = false;
+      pendingRegenFastTess = false;
+      const doc = useDocumentStore.getState().document;
+      if (doc) get().regenerate(doc);
+    }
   },
 
   regeneratePreview: (doc: DocumentModel) => {

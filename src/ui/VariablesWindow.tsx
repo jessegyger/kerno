@@ -315,6 +315,7 @@ export function VariablesWindow() {
   };
 
   const beginSliderDrag = (param: Parameter, range: SliderRange) => {
+    useKernelStore.getState().setVariableDragActive(true);
     setDragSliderRanges((prev) => (prev[param.id] ? prev : { ...prev, [param.id]: range }));
     if (sliderUndoMarkRef.current[param.id] === undefined) {
       sliderUndoMarkRef.current[param.id] = useDocumentStore.getState().undoStack.length;
@@ -340,6 +341,9 @@ export function VariablesWindow() {
       if (!(id in prev)) return prev;
       const next = { ...prev };
       delete next[id];
+      if (Object.keys(next).length === 0) {
+        useKernelStore.getState().setVariableDragActive(false);
+      }
       return next;
     });
   };
