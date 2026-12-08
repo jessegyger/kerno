@@ -1467,7 +1467,7 @@ export class SMLibKernelAdapter {
       const allFaces = [...host.faces()];
       const name = typeof options.tool.faceName === 'string' ? options.tool.faceName : '';
       const namedPool = name ? allFaces.filter((f) => f.name === name) : [];
-      const pool = namedPool.length > 0 ? namedPool : allFaces.filter((f) => f.isPlanar);
+      const pool = namedPool.length > 0 ? namedPool : allFaces;
       if (pool.length === 0) {
         throw new Error('Splitting face was not found on the selected tool body.');
       }
@@ -1487,19 +1487,22 @@ export class SMLibKernelAdapter {
           }
         }
       }
-      if (!chosen.isPlanar) {
-        throw new Error('Splitting face must be planar.');
-      }
-      if (options.extendTool) {
-        const c = chosen.center();
-        const n = chosen.normalAt();
-        kernelTool = {
-          kind: 'plane',
-          origin: [c.x, c.y, c.z],
-          normal: [n.x, n.y, n.z],
-        };
+      if (chosen.isPlanar) {
+        if (options.extendTool) {
+          const c = chosen.center();
+          const n = chosen.normalAt();
+          kernelTool = {
+            kind: 'plane',
+            origin: [c.x, c.y, c.z],
+            normal: [n.x, n.y, n.z],
+          };
+        } else {
+          kernelTool = { kind: 'face', face: chosen };
+        }
       } else {
-        kernelTool = { kind: 'face', face: chosen };
+        kernelTool = options.extendTool
+          ? { kind: 'analyticFace', face: chosen }
+          : { kind: 'face', face: chosen };
       }
     } else if (options.tool.kind === 'sketchSheet') {
       kernelTool = {
@@ -3965,14 +3968,54 @@ export class SMLibKernelAdapter {
       if (entry.otherName) target.otherNames.add(entry.otherName);
     }
 
-    // If conflicting per-edge swapped flags split a loop of edges that all share one common face
-    // (e.g. a rounded-rectangle perimeter around a top face) into multiple batches, unify them
-    // into a single batch referencing that shared face so tangent-continuous corners chamfer together.
+    // If conflicting per-edge swapped flags split a tangent-continuous chain of edges that all
+    // share one common face (e.g. a rounded-rectangle perimeter around a top face) into multiple
+    // batches, SMLib cannot chamfer across the smooth tangent junction in separate calls. Unify
+    // ONLY when a cross-batch edge pair is actually smoothly tangent-continuous; sharp-corner
+    // and non-adjacent edges keep their own independent per-edge swap direction in separate batches.
     if (batches.length > 1 && entries.length > 1) {
-      const firstFaces = [...entries[0].edge.faces()];
-      const commonFace = firstFaces.find((cand) =>
-        entries.every((e) => [...e.edge.faces()].some((f) => f.equals(cand))),
-      );
+      let hasCrossBatchTangent = false;
+      const batchOfEntry = new Map<(typeof entries)[number], number>();
+      batches.forEach((b, bIdx) => {
+        for (const item of b.items) batchOfEntry.set(item, bIdx);
+      });
+      outerTangent: for (let i = 0; i < entries.length; i += 1) {
+        const ei = entries[i]!;
+        const bi = batchOfEntry.get(ei)!;
+        const endsI = [
+          { pt: ei.edge.start, tan: ei.edge.tangentAt(0) },
+          { pt: ei.edge.end, tan: ei.edge.tangentAt(1) },
+        ];
+        for (let j = i + 1; j < entries.length; j += 1) {
+          const ej = entries[j]!;
+          if (batchOfEntry.get(ej) === bi) continue;
+          const endsJ = [
+            { pt: ej.edge.start, tan: ej.edge.tangentAt(0) },
+            { pt: ej.edge.end, tan: ej.edge.tangentAt(1) },
+          ];
+          for (const a of endsI) {
+            for (const b of endsJ) {
+              const dist = Math.hypot(a.pt.x - b.pt.x, a.pt.y - b.pt.y, a.pt.z - b.pt.z);
+              if (dist > 1e-3) continue;
+              const la = Math.hypot(a.tan.x, a.tan.y, a.tan.z) || 1;
+              const lb = Math.hypot(b.tan.x, b.tan.y, b.tan.z) || 1;
+              const dot = Math.abs(
+                (a.tan.x * b.tan.x + a.tan.y * b.tan.y + a.tan.z * b.tan.z) / (la * lb),
+              );
+              if (dot > 0.995) {
+                hasCrossBatchTangent = true;
+                break outerTangent;
+              }
+            }
+          }
+        }
+      }
+      const firstFaces = hasCrossBatchTangent ? [...entries[0].edge.faces()] : [];
+      const commonFace = hasCrossBatchTangent
+        ? firstFaces.find((cand) =>
+            entries.every((e) => [...e.edge.faces()].some((f) => f.equals(cand))),
+          )
+        : undefined;
       if (commonFace) {
         const commonName = commonFace.name ?? '';
         let votesForCommon = 0;

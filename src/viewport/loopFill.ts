@@ -286,7 +286,7 @@ function extrudeLoopsIntoGroup(
           const mouthLocalZ = -seg.start;
           const farLocalZ = Math.abs(mouthLocalZ) <= 1e-3 ? segDepth : 0;
           dropCap(geom, mouthLocalZ, exits ? farLocalZ : undefined);
-        } else if (offsetCap) {
+        } else if (sharesFace) {
           liftCap(geom);
         }
         if (arcs.length > 0 && Math.abs(seg.taper) <= 1e-4) {
@@ -690,7 +690,9 @@ function ghostMesh(
 
   const solidColor = themeColor('solid-face') || '#ded8ce';
   const edgeColor = themeColor('solid-edge') || '#4a463e';
-  const restingBias = asRestingSolid ? solidFaceDepthBias({ selected: false, pointer: false, lit: false }) : null;
+  const faceBias = asRestingSolid
+    ? solidFaceDepthBias({ selected: false, pointer: false, lit: false })
+    : solidFaceDepthBias({ selected: true, pointer: false, lit: false });
   const mat = new THREE.MeshStandardMaterial({
     color: solidColor,
     roughness: 0.34,
@@ -703,8 +705,8 @@ function ghostMesh(
     depthTest: true,
     depthWrite: true,
     polygonOffset: true,
-    polygonOffsetFactor: restingBias ? restingBias.polygonOffsetFactor : -1,
-    polygonOffsetUnits: restingBias ? restingBias.polygonOffsetUnits : -1,
+    polygonOffsetFactor: faceBias.polygonOffsetFactor,
+    polygonOffsetUnits: faceBias.polygonOffsetUnits,
   });
   const mesh = new THREE.Mesh(geom, mat);
   mesh.frustumCulled = false;

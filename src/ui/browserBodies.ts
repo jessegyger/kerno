@@ -21,7 +21,18 @@ export function browserBodyRows(
   bodies: Record<string, BodyMeta>,
   solids: { bodyId: string }[],
   kernelGeneration: number,
+  bodyOrder?: readonly string[],
 ): BrowserBodyRow[] {
+  const applyOrder = (rows: BrowserBodyRow[]): BrowserBodyRow[] => {
+    if (!bodyOrder || bodyOrder.length === 0 || rows.length <= 1) return rows;
+    const rank = new Map<string, number>();
+    bodyOrder.forEach((id, idx) => rank.set(id, idx));
+    return rows
+      .map((row, naturalIdx) => ({ row, r: rank.get(row.id) ?? Number.MAX_SAFE_INTEGER, naturalIdx }))
+      .sort((a, b) => (a.r !== b.r ? a.r - b.r : a.naturalIdx - b.naturalIdx))
+      .map((entry) => entry.row);
+  };
+
   if (solids.length === 0 && kernelGeneration === 0) {
     const used = new Set<string>();
     for (const body of Object.values(bodies)) {
@@ -34,12 +45,14 @@ export function browserBodyRows(
       used.add(name);
       return name;
     };
-    return Object.values(bodies).map((body) => ({
-      id: body.id,
-      name: isPlaceholderBodyName(body.id, body.name) ? nextFallbackName() : body.name,
-      visible: body.visible,
-      deletable: true,
-    }));
+    return applyOrder(
+      Object.values(bodies).map((body) => ({
+        id: body.id,
+        name: isPlaceholderBodyName(body.id, body.name) ? nextFallbackName() : body.name,
+        visible: body.visible,
+        deletable: true,
+      })),
+    );
   }
 
   const usedNames = new Set<string>();
@@ -57,14 +70,16 @@ export function browserBodyRows(
     return name;
   };
 
-  return solids.map((solid) => {
-    const meta = bodies[solid.bodyId];
-    const name = meta && !isPlaceholderBodyName(solid.bodyId, meta.name) ? meta.name : nextBodyName();
-    return {
-      id: solid.bodyId,
-      name,
-      visible: meta ? meta.visible : true,
-      deletable: true,
-    };
-  });
+  return applyOrder(
+    solids.map((solid) => {
+      const meta = bodies[solid.bodyId];
+      const name = meta && !isPlaceholderBodyName(solid.bodyId, meta.name) ? meta.name : nextBodyName();
+      return {
+        id: solid.bodyId,
+        name,
+        visible: meta ? meta.visible : true,
+        deletable: true,
+      };
+    }),
+  );
 }

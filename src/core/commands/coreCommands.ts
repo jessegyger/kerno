@@ -274,6 +274,7 @@ globalCommandRegistry.register({
     const index = doc.features.findIndex((feature) => feature.id === id);
     if (index < 0) throw new Error(`No feature '${id}'.`);
     const features = doc.features.filter((feature) => feature.id !== id);
+    const sketchOrder = doc.sketchOrder ? doc.sketchOrder.filter((sid) => sid !== id) : undefined;
     const stillUsed = referencedBodyIds(features);
     const bodies = { ...doc.bodies };
     for (const bodyId of Object.keys(bodies)) {
@@ -290,6 +291,7 @@ globalCommandRegistry.register({
       features,
       bodies,
       rollbackIndex,
+      ...(sketchOrder ? { sketchOrder } : {}),
     });
   },
 });
@@ -318,7 +320,46 @@ globalCommandRegistry.register({
     };
     const bodies = { ...doc.bodies };
     delete bodies[id];
-    return insertFeature({ ...doc, bodies }, feat);
+    const bodyOrder = doc.bodyOrder ? doc.bodyOrder.filter((bid) => bid !== id) : undefined;
+    return insertFeature({ ...doc, bodies, ...(bodyOrder ? { bodyOrder } : {}) }, feat);
+  },
+});
+
+const ReorderBodiesSchema = z.object({
+  order: z.array(z.string().min(1)),
+});
+
+globalCommandRegistry.register({
+  type: 'body.reorder',
+  version: 1,
+  description: 'Updates the display-only Browser order of solid bodies without changing timeline evaluation.',
+  schema: ReorderBodiesSchema,
+  execute: (doc, { order }) => {
+    const deduped: string[] = [];
+    const seen = new Set<string>();
+    for (const id of order) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      deduped.push(id);
+    }
+    return { ...doc, bodyOrder: deduped };
+  },
+});
+
+globalCommandRegistry.register({
+  type: 'sketch.reorder',
+  version: 1,
+  description: 'Updates the display-only Browser order of sketches without changing timeline evaluation.',
+  schema: ReorderBodiesSchema,
+  execute: (doc, { order }) => {
+    const deduped: string[] = [];
+    const seen = new Set<string>();
+    for (const id of order) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      deduped.push(id);
+    }
+    return { ...doc, sketchOrder: deduped };
   },
 });
 

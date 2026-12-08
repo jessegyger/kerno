@@ -24,7 +24,7 @@ import { useSettingsStore } from './settingsStore';
 import { toggleFeatureRepresentation } from './featureMenu';
 import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
 import { usePrintStore } from '../print/printStore';
-import { bodyIdsOf, curvesOf, featureIdOf, pickedFaceOf, useSelectionStore } from '../session/selection';
+import { bodyIdsOf, curvesOf, featureIdOf, featureIdsOf, pickedFaceOf, useSelectionStore } from '../session/selection';
 import { useCombineStore } from '../solid/combineSession';
 import { useMoveStore } from '../solid/moveSession';
 import { useSplitBodyStore } from '../solid/splitBodySession';
@@ -135,6 +135,31 @@ function OffsetKindIcon() {
   );
 }
 
+/** Straight horizontal drop bar with angled end-stoppers (`>─────<`) between Browser rows. */
+function DropInsertionLine() {
+  return (
+    <div
+      aria-hidden
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        height: 6,
+        margin: '-2px 2px',
+        pointerEvents: 'none',
+        color: cssVar('accent'),
+      }}
+    >
+      <svg width="6" height="8" viewBox="0 0 6 8" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ flex: 'none' }}>
+        <path d="M1 1 L5 4 L1 7" />
+      </svg>
+      <div style={{ flex: 1, height: 2, background: 'currentColor', borderRadius: 1, margin: '0 -1px' }} />
+      <svg width="6" height="8" viewBox="0 0 6 8" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ flex: 'none' }}>
+        <path d="M5 1 L1 4 L5 7" />
+      </svg>
+    </div>
+  );
+}
+
 function PatternBrowserRow({
   title,
   kind,
@@ -229,7 +254,11 @@ export function Browser() {
   const pickedFaceBodyId = useSelectionStore((s) => pickedFaceOf(s.items)?.bodyId ?? null);
   const selectionItems = useSelectionStore((s) => s.items);
   const selectedBodyIds = useMemo(() => bodyIdsOf(selectionItems), [selectionItems]);
+  const selectedFeatureIds = useMemo(() => featureIdsOf(selectionItems), [selectionItems]);
   const clickBody = useSelectionStore((s) => s.clickBody);
+  const setBodies = useSelectionStore((s) => s.setBodies);
+  const clickFeature = useSelectionStore((s) => s.clickFeature);
+  const setFeatures = useSelectionStore((s) => s.setFeatures);
   const moveActive = useMoveStore((s) => s.active);
   const moveTarget = useMoveStore((s) => s.target);
   const moveBodyIds = useMoveStore((s) => s.bodyIds);
@@ -304,10 +333,27 @@ export function Browser() {
   const renameInputRef = useRef<HTMLInputElement>(null);
   const renameDoneRef = useRef(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const bodyAnchorRef = useRef<string | null>(null);
+  const sketchAnchorRef = useRef<string | null>(null);
+  const planeAnchorRef = useRef<string | null>(null);
+  const [dragBodyId, setDragBodyId] = useState<string | null>(null);
+  const [dropBodyGap, setDropBodyGap] = useState<number | null>(null);
+  const [dragSketchId, setDragSketchId] = useState<string | null>(null);
+  const [dropSketchGap, setDropSketchGap] = useState<number | null>(null);
   const editingSolidTextId = useTextSession((s) =>
     s.active && s.mode === 'solid' ? s.editingFeatureId : null,
   );
-  const sketches = sketchesAtPlayhead({ features, rollbackIndex });
+  const sketches = useMemo(() => {
+    const raw = sketchesAtPlayhead({ features, rollbackIndex });
+    const order = document.sketchOrder;
+    if (!order || order.length === 0 || raw.length <= 1) return raw;
+    const rank = new Map<string, number>();
+    order.forEach((id, idx) => rank.set(id, idx));
+    return raw
+      .map((s, naturalIdx) => ({ s, r: rank.get(s.id) ?? Number.MAX_SAFE_INTEGER, naturalIdx }))
+      .sort((a, b) => (a.r !== b.r ? a.r - b.r : a.naturalIdx - b.naturalIdx))
+      .map((entry) => entry.s);
+  }, [features, rollbackIndex, document.sketchOrder]);
   const solidTextFeatures = useMemo(() => {
     const activeFeatures = rollbackIndex != null ? features.slice(0, rollbackIndex) : features;
     return activeFeatures.filter((feature) => feature.type === 'solid.text' && !feature.suppressed);
@@ -319,7 +365,68 @@ export function Browser() {
       feature.type === 'construction.midplane' ||
       feature.type === 'construction.planeAlongPath',
   );
-  const bodyList = browserBodyRows(bodies, solids, generation);
+  const bodyList = browserBodyRows(bodies, solids, generation, document.bodyOrder);
+
+  const rangeIdsBetween = (orderedIds: readonly string[], anchorId: string | null, targetId: string): string[] => {
+    if (!anchorId) return [targetId];
+    const a = orderedIds.indexOf(anchorId);
+    const b = orderedIds.indexOf(targetId);
+    if (a < 0 || b < 0) return [targetId];
+    const lo = Math.min(a, b);
+    const hi = Math.max(a, b);
+    return orderedIds.slice(lo, hi + 1);
+  };
+
+  const reorderBodyToGap = (sourceId: string, gapIndex: number) => {
+    const currentOrder = bodyList.map((b) => b.id);
+    const fromIdx = currentOrder.indexOf(sourceId);
+    if (fromIdx < 0 || gapIndex === fromIdx || gapIndex === fromIdx + 1) return;
+    const nextOrder = currentOrder.filter((id) => id !== sourceId);
+    const insertIdx = gapIndex > fromIdx ? gapIndex - 1 : gapIndex;
+    nextOrder.splice(insertIdx, 0, sourceId);
+    if (nextOrder.every((id, i) => id === currentOrder[i])) return;
+    useDocumentStore.getState().dispatch({
+      type: 'body.reorder',
+      version: 1,
+      params: { order: nextOrder },
+      meta: { source: 'ui', label: 'Reorder Bodies' },
+    });
+  };
+
+  const reorderSketchToGap = (sourceId: string, gapIndex: number) => {
+    const currentOrder = sketches.map((s) => s.id);
+    const fromIdx = currentOrder.indexOf(sourceId);
+    if (fromIdx < 0 || gapIndex === fromIdx || gapIndex === fromIdx + 1) return;
+    const nextOrder = currentOrder.filter((id) => id !== sourceId);
+    const insertIdx = gapIndex > fromIdx ? gapIndex - 1 : gapIndex;
+    nextOrder.splice(insertIdx, 0, sourceId);
+    if (nextOrder.every((id, i) => id === currentOrder[i])) return;
+    useDocumentStore.getState().dispatch({
+      type: 'sketch.reorder',
+      version: 1,
+      params: { order: nextOrder },
+      meta: { source: 'ui', label: 'Reorder Sketches' },
+    });
+  };
+
+  // Clicking anywhere outside an appearance row (or pressing Escape) clears its highlight.
+  useEffect(() => {
+    if (!appearanceBrowserSelectedGroupId) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.('[data-browser-appearance-row]') || target?.closest?.('[role="menu"]')) return;
+      setAppearanceBrowserSelectedGroupId(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setAppearanceBrowserSelectedGroupId(null);
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [appearanceBrowserSelectedGroupId, setAppearanceBrowserSelectedGroupId]);
 
   useEffect(() => {
     if (!renamingBodyId && !renamingSketchId) return;
@@ -430,34 +537,51 @@ export function Browser() {
     };
   }, [menu]);
 
-  const deleteSketch = (id: string) => {
-    if (!kernelAcceptsModelEdits()) return;
-    if (useSketchStore.getState().sketchId === id) {
+  const deleteSketches = (ids: string[]) => {
+    if (!kernelAcceptsModelEdits() || ids.length === 0) return;
+    const activeSketch = useSketchStore.getState().sketchId;
+    if (activeSketch && ids.includes(activeSketch)) {
       useSketchStore.getState().finishSketch();
     }
-    useDocumentStore.getState().dispatch({
-      type: 'feature.delete',
-      version: 1,
+    const commands = ids.map((id) => ({
+      type: 'feature.delete' as const,
+      version: 1 as const,
       params: { id },
-      meta: { source: 'ui', label: 'Delete Sketch' },
-    });
-    if (featureIdOf(useSelectionStore.getState().items) === id) {
-      useSelectionStore.getState().clearFeature();
+      meta: { source: 'ui' as const, label: 'Delete Sketch' },
+    }));
+    if (commands.length === 1) {
+      useDocumentStore.getState().dispatch(commands[0]!);
+    } else {
+      useDocumentStore.getState().dispatchTransaction({
+        label: `Delete ${commands.length} Sketches`,
+        commands,
+      });
     }
+    const remaining = featureIdsOf(useSelectionStore.getState().items).filter((fid) => !ids.includes(fid));
+    useSelectionStore.getState().setFeatures(remaining);
     setMenu(null);
   };
 
-  const deleteBody = (id: string) => {
-    if (!kernelAcceptsModelEdits()) return;
-    useDocumentStore.getState().dispatch({
-      type: 'body.delete',
-      version: 1,
+  const deleteBodies = (ids: string[]) => {
+    if (!kernelAcceptsModelEdits() || ids.length === 0) return;
+    const commands = ids.map((id) => ({
+      type: 'body.delete' as const,
+      version: 1 as const,
       params: { id },
-      meta: { source: 'ui', label: 'Delete Body' },
-    });
-    if (featureIdOf(useSelectionStore.getState().items) === id) {
-      useSelectionStore.getState().clearFeature();
+      meta: { source: 'ui' as const, label: 'Delete Body' },
+    }));
+    if (commands.length === 1) {
+      useDocumentStore.getState().dispatch(commands[0]!);
+    } else {
+      useDocumentStore.getState().dispatchTransaction({
+        label: `Delete ${commands.length} Bodies`,
+        commands,
+      });
     }
+    const remainingBodies = bodyIdsOf(useSelectionStore.getState().items).filter((bid) => !ids.includes(bid));
+    useSelectionStore.getState().setBodies(remainingBodies);
+    const remainingFeatures = featureIdsOf(useSelectionStore.getState().items).filter((fid) => !ids.includes(fid));
+    useSelectionStore.getState().setFeatures(remainingFeatures);
     setMenu(null);
   };
 
@@ -475,20 +599,28 @@ export function Browser() {
     setMenu(null);
   };
 
-  const deleteConstruction = (id: string) => {
-    if (!kernelAcceptsModelEdits()) return;
-    if (useConstructionPlaneStore.getState().editingId === id) {
+  const deleteConstructions = (ids: string[]) => {
+    if (!kernelAcceptsModelEdits() || ids.length === 0) return;
+    const editingId = useConstructionPlaneStore.getState().editingId;
+    if (editingId && ids.includes(editingId)) {
       useConstructionPlaneStore.getState().close();
     }
-    useDocumentStore.getState().dispatch({
-      type: 'feature.delete',
-      version: 1,
+    const commands = ids.map((id) => ({
+      type: 'feature.delete' as const,
+      version: 1 as const,
       params: { id },
-      meta: { source: 'ui', label: 'Delete Construction Plane' },
-    });
-    if (featureIdOf(useSelectionStore.getState().items) === id) {
-      useSelectionStore.getState().clearFeature();
+      meta: { source: 'ui' as const, label: 'Delete Construction Plane' },
+    }));
+    if (commands.length === 1) {
+      useDocumentStore.getState().dispatch(commands[0]!);
+    } else {
+      useDocumentStore.getState().dispatchTransaction({
+        label: `Delete ${commands.length} Planes`,
+        commands,
+      });
     }
+    const remaining = featureIdsOf(useSelectionStore.getState().items).filter((fid) => !ids.includes(fid));
+    useSelectionStore.getState().setFeatures(remaining);
     setMenu(null);
   };
 
@@ -534,7 +666,7 @@ export function Browser() {
             />
           </div>
           {open.sketches &&
-            sketches.map((sketch) => {
+            sketches.map((sketch, sketchIdx) => {
               const feat = features.find((f) => f.id === sketch.id);
               const skRec = feat ? readSketch(feat) : null;
               const fullyConstrained = Boolean(solverReady && skRec && sketchIsFullyConstrained(skRec));
@@ -555,14 +687,65 @@ export function Browser() {
                 offsets.length > 0;
               const isExpanded = expandedSketches[sketch.id] ?? true;
 
+              const isSketchSelected = selectedFeatureIds.includes(sketch.id);
+              const isSketchDragSource = dragSketchId === sketch.id;
+              const dragSketchFromIdx = dragSketchId ? sketches.findIndex((s) => s.id === dragSketchId) : -1;
+              const showSketchDropBefore =
+                dropSketchGap === sketchIdx &&
+                dragSketchFromIdx >= 0 &&
+                dropSketchGap !== dragSketchFromIdx &&
+                dropSketchGap !== dragSketchFromIdx + 1;
+              const showSketchDropAfter =
+                sketchIdx === sketches.length - 1 &&
+                dropSketchGap === sketches.length &&
+                dragSketchFromIdx >= 0 &&
+                dropSketchGap !== dragSketchFromIdx + 1;
               return (
                 <div key={sketch.id} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  {showSketchDropBefore ? <DropInsertionLine /> : null}
                   <div
-                    style={chip(selectedId === sketch.id, sketch.visible === false)}
+                    draggable={renamingSketchId !== sketch.id}
+                    onDragStart={(e) => {
+                      if (renamingSketchId === sketch.id) {
+                        e.preventDefault();
+                        return;
+                      }
+                      setDragSketchId(sketch.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', sketch.id);
+                    }}
+                    onDragOver={(e) => {
+                      if (!dragSketchId) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const gap = e.clientY < rect.top + rect.height / 2 ? sketchIdx : sketchIdx + 1;
+                      setDropSketchGap((prev) => (prev === gap ? prev : gap));
+                    }}
+                    onDrop={(e) => {
+                      if (!dragSketchId) return;
+                      e.preventDefault();
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const gap = e.clientY < rect.top + rect.height / 2 ? sketchIdx : sketchIdx + 1;
+                      reorderSketchToGap(dragSketchId, gap);
+                      setDragSketchId(null);
+                      setDropSketchGap(null);
+                    }}
+                    onDragEnd={() => {
+                      setDragSketchId(null);
+                      setDropSketchGap(null);
+                    }}
+                    style={{
+                      ...chip(isSketchSelected, sketch.visible === false),
+                      ...(isSketchDragSource ? { opacity: 0.45 } : {}),
+                    }}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
-                      select(sketch.id);
+                      if (!selectedFeatureIds.includes(sketch.id)) {
+                        select(sketch.id);
+                        sketchAnchorRef.current = sketch.id;
+                      }
                       setMenu({ kind: 'sketch', id: sketch.id, name: sketch.name, x: e.clientX, y: e.clientY });
                     }}
                   >
@@ -621,15 +804,31 @@ export function Browser() {
                         aria-label={fullyConstrained ? `${sketch.name}, fully constrained` : sketch.name}
                         title={fullyConstrained ? `${sketch.name} — fully constrained` : sketch.name}
                         data-fully-constrained={fullyConstrained ? 'true' : 'false'}
-                        onClick={() => select(sketch.id)}
+                        onClick={(event) => {
+                          if (event.shiftKey) {
+                            const range = rangeIdsBetween(
+                              sketches.map((s) => s.id),
+                              sketchAnchorRef.current,
+                              sketch.id,
+                            );
+                            setFeatures(range, event.ctrlKey || event.metaKey);
+                          } else if (event.ctrlKey || event.metaKey) {
+                            clickFeature(sketch.id, true);
+                            sketchAnchorRef.current = sketch.id;
+                          } else {
+                            select(sketch.id);
+                            sketchAnchorRef.current = sketch.id;
+                          }
+                        }}
                         onDoubleClick={() => {
                           if (!kernelAcceptsModelEdits()) return;
                           select(sketch.id);
+                          sketchAnchorRef.current = sketch.id;
                           openSketch(sketch.id, true);
                         }}
                         onMouseEnter={() => hover(sketch.id)}
                         onMouseLeave={() => hover(null)}
-                        style={nameBtn(selectedId === sketch.id)}
+                        style={nameBtn(isSketchSelected)}
                       >
                         <SketchMark size={13} />
                         <span style={label}>{sketch.name}</span>
@@ -980,6 +1179,7 @@ export function Browser() {
                       ))}
                     </div>
                   ) : null}
+                  {showSketchDropAfter ? <DropInsertionLine /> : null}
                 </div>
               );
             })}
@@ -1023,7 +1223,7 @@ export function Browser() {
             ) : null}
           </div>
           {open.bodies &&
-            bodyList.map((body) => {
+            bodyList.map((body, bodyIdx) => {
               const isCombineTarget = combineActive && combineTargets.includes(body.id);
               const isCombineTool = combineActive && combineTools.includes(body.id);
               const isSplitTarget = splitBodyActive && splitBodyTargets.includes(body.id);
@@ -1067,11 +1267,56 @@ export function Browser() {
               );
               const hasBodyChildren = bodyAppearances.length > 0 || bodyTexts.length > 0;
               const isBodyExpanded = expandedBodies[body.id] ?? true;
+              const isDragSource = dragBodyId === body.id;
+              const dragBodyFromIdx = dragBodyId ? bodyList.findIndex((b) => b.id === dragBodyId) : -1;
+              const showBodyDropBefore =
+                dropBodyGap === bodyIdx &&
+                dragBodyFromIdx >= 0 &&
+                dropBodyGap !== dragBodyFromIdx &&
+                dropBodyGap !== dragBodyFromIdx + 1;
+              const showBodyDropAfter =
+                bodyIdx === bodyList.length - 1 &&
+                dropBodyGap === bodyList.length &&
+                dragBodyFromIdx >= 0 &&
+                dropBodyGap !== dragBodyFromIdx + 1;
               return (
               <div key={body.id} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              {showBodyDropBefore ? <DropInsertionLine /> : null}
               <div
+                draggable={!isRenaming}
+                onDragStart={(e) => {
+                  if (isRenaming) {
+                    e.preventDefault();
+                    return;
+                  }
+                  setDragBodyId(body.id);
+                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.setData('text/plain', body.id);
+                }}
+                onDragOver={(e) => {
+                  if (!dragBodyId) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const gap = e.clientY < rect.top + rect.height / 2 ? bodyIdx : bodyIdx + 1;
+                  setDropBodyGap((prev) => (prev === gap ? prev : gap));
+                }}
+                onDrop={(e) => {
+                  if (!dragBodyId) return;
+                  e.preventDefault();
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const gap = e.clientY < rect.top + rect.height / 2 ? bodyIdx : bodyIdx + 1;
+                  reorderBodyToGap(dragBodyId, gap);
+                  setDragBodyId(null);
+                  setDropBodyGap(null);
+                }}
+                onDragEnd={() => {
+                  setDragBodyId(null);
+                  setDropBodyGap(null);
+                }}
                 style={{
                   ...chip(isPicked || isRenaming, !body.visible),
+                  ...(isDragSource ? { opacity: 0.45 } : {}),
                   ...(isWorkspaceBodyHovered
                     ? {
                         background: cssVar('hover-fill'),
@@ -1084,7 +1329,10 @@ export function Browser() {
                   if (isRenaming) return;
                   e.preventDefault();
                   e.stopPropagation();
-                  select(body.id);
+                  if (!selectedBodyIds.includes(body.id)) {
+                    setBodies([body.id]);
+                    bodyAnchorRef.current = body.id;
+                  }
                   setMenu({
                     kind: 'body',
                     id: body.id,
@@ -1166,7 +1414,17 @@ export function Browser() {
                         const already = moveBodyIds.includes(body.id);
                         // Before a move starts, each new body joins the set.
                         toggleMoveBody(body.id, additive || (moveBodyIds.length > 0 && !already));
-                      } else clickBody(body.id, additive);
+                      } else if (event.shiftKey) {
+                        const range = rangeIdsBetween(
+                          bodyList.map((b) => b.id),
+                          bodyAnchorRef.current,
+                          body.id,
+                        );
+                        setBodies(range, event.ctrlKey || event.metaKey);
+                      } else {
+                        clickBody(body.id, event.ctrlKey || event.metaKey);
+                        bodyAnchorRef.current = body.id;
+                      }
                     }}
                     onDoubleClick={() => {
                       if (
@@ -1301,6 +1559,7 @@ export function Browser() {
                     return (
                       <div
                         key={`${body.id}_${appItem.id}`}
+                        data-browser-appearance-row="true"
                         onMouseEnter={() => setAppearanceHoveredGroupId(appItem.id)}
                         onMouseLeave={() => setAppearanceHoveredGroupId(null)}
                         style={{
@@ -1381,6 +1640,7 @@ export function Browser() {
                   })}
                 </>
               ) : null}
+              {showBodyDropAfter ? <DropInsertionLine /> : null}
               </div>
               );
             })}
@@ -1412,7 +1672,7 @@ export function Browser() {
           {open.construction &&
             constructionPlanes.map((plane) => {
               const isEditing = constructionActive && constructionEditingId === plane.id;
-              const isSelected = selectedId === plane.id || isEditing;
+              const isSelected = selectedFeatureIds.includes(plane.id) || isEditing;
               const hidden = plane.visible === false;
               return (
                 <div
@@ -1421,7 +1681,10 @@ export function Browser() {
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    select(plane.id);
+                    if (!selectedFeatureIds.includes(plane.id)) {
+                      select(plane.id);
+                      planeAnchorRef.current = plane.id;
+                    }
                     setMenu({ kind: 'construction', feature: plane, x: e.clientX, y: e.clientY });
                   }}
                 >
@@ -1438,7 +1701,7 @@ export function Browser() {
                     type="button"
                     aria-label={plane.name}
                     title={`${plane.name} (double-click or right-click to edit)`}
-                    onClick={() => {
+                    onClick={(event) => {
                       if (splitBodyActive && splitBodyPick === 'tool') {
                         const datum = useDocumentStore.getState().document.datums[plane.id];
                         useSplitBodyStore.getState().setTool({
@@ -1451,8 +1714,19 @@ export function Browser() {
                       } else if (sectionActive) {
                         const datum = useDocumentStore.getState().document.datums[plane.id];
                         if (datum) useSectionAnalysisStore.getState().setPlane(datum.origin, datum.direction);
+                      } else if (event.shiftKey) {
+                        const range = rangeIdsBetween(
+                          constructionPlanes.map((p) => p.id),
+                          planeAnchorRef.current,
+                          plane.id,
+                        );
+                        setFeatures(range, event.ctrlKey || event.metaKey);
+                      } else if (event.ctrlKey || event.metaKey) {
+                        clickFeature(plane.id, true);
+                        planeAnchorRef.current = plane.id;
                       } else {
                         select(plane.id);
+                        planeAnchorRef.current = plane.id;
                       }
                     }}
                     onDoubleClick={() => {
@@ -1854,10 +2128,38 @@ export function Browser() {
                 Edit Sketch
               </MenuItem>
               <MenuItem onClick={() => startSketchRename(menu.id, menu.name)}>Rename</MenuItem>
-              <div style={menuDividerStyle} />
-              <MenuItem danger onClick={() => deleteSketch(menu.id)}>
-                Delete Sketch
-              </MenuItem>
+              {(() => {
+                const selectedSketchIds = selectedFeatureIds.filter((fid) =>
+                  sketches.some((s) => s.id === fid),
+                );
+                const targets =
+                  selectedSketchIds.length > 1 && selectedSketchIds.includes(menu.id)
+                    ? selectedSketchIds
+                    : [menu.id];
+                const anyVis = targets.some((tid) => sketches.find((s) => s.id === tid)?.visible !== false);
+                return (
+                  <>
+                    <MenuItem
+                      onClick={() => {
+                        setFeaturesVisible(targets, !anyVis);
+                        setMenu(null);
+                      }}
+                    >
+                      {targets.length > 1
+                        ? anyVis
+                          ? `Hide ${targets.length} Sketches`
+                          : `Show ${targets.length} Sketches`
+                        : anyVis
+                          ? 'Hide Sketch'
+                          : 'Show Sketch'}
+                    </MenuItem>
+                    <div style={menuDividerStyle} />
+                    <MenuItem danger onClick={() => deleteSketches(targets)}>
+                      {targets.length > 1 ? `Delete ${targets.length} Sketches` : 'Delete Sketch'}
+                    </MenuItem>
+                  </>
+                );
+              })()}
             </>
           ) : menu.kind === 'sketchText' ? (
             <>
@@ -2056,18 +2358,40 @@ export function Browser() {
               >
                 Edit Plane
               </MenuItem>
-              <MenuItem
-                onClick={() => {
-                  setFeatureVisible(menu.feature.id, menu.feature.visible === false);
-                  setMenu(null);
-                }}
-              >
-                {menu.feature.visible === false ? 'Show Plane' : 'Hide Plane'}
-              </MenuItem>
-              <div style={menuDividerStyle} />
-              <MenuItem danger onClick={() => deleteConstruction(menu.feature.id)}>
-                Delete Plane
-              </MenuItem>
+              {(() => {
+                const selectedPlaneIds = selectedFeatureIds.filter((fid) =>
+                  constructionPlanes.some((p) => p.id === fid),
+                );
+                const targets =
+                  selectedPlaneIds.length > 1 && selectedPlaneIds.includes(menu.feature.id)
+                    ? selectedPlaneIds
+                    : [menu.feature.id];
+                const anyVis = targets.some(
+                  (tid) => constructionPlanes.find((p) => p.id === tid)?.visible !== false,
+                );
+                return (
+                  <>
+                    <MenuItem
+                      onClick={() => {
+                        setFeaturesVisible(targets, !anyVis);
+                        setMenu(null);
+                      }}
+                    >
+                      {targets.length > 1
+                        ? anyVis
+                          ? `Hide ${targets.length} Planes`
+                          : `Show ${targets.length} Planes`
+                        : anyVis
+                          ? 'Hide Plane'
+                          : 'Show Plane'}
+                    </MenuItem>
+                    <div style={menuDividerStyle} />
+                    <MenuItem danger onClick={() => deleteConstructions(targets)}>
+                      {targets.length > 1 ? `Delete ${targets.length} Planes` : 'Delete Plane'}
+                    </MenuItem>
+                  </>
+                );
+              })()}
             </>
           ) : (
             <>
@@ -2126,19 +2450,36 @@ export function Browser() {
               <MenuItem onClick={() => startBodyRename(menu.id, menu.name)}>
                 Rename
               </MenuItem>
-              <MenuItem
-                onClick={() => {
-                  setBodyVisible(menu.id, !menu.visible);
-                  setMenu(null);
-                }}
-              >
-                {menu.visible ? 'Hide Body' : 'Show Body'}
-              </MenuItem>
-              {menu.deletable && (
-                <MenuItem danger onClick={() => deleteBody(menu.id)}>
-                  Delete Body
-                </MenuItem>
-              )}
+              {(() => {
+                const targets =
+                  selectedBodyIds.length > 1 && selectedBodyIds.includes(menu.id)
+                    ? selectedBodyIds
+                    : [menu.id];
+                const anyVis = targets.some((tid) => bodyList.find((b) => b.id === tid)?.visible !== false);
+                return (
+                  <>
+                    <MenuItem
+                      onClick={() => {
+                        setBodiesVisible(targets, !anyVis);
+                        setMenu(null);
+                      }}
+                    >
+                      {targets.length > 1
+                        ? anyVis
+                          ? `Hide ${targets.length} Bodies`
+                          : `Show ${targets.length} Bodies`
+                        : anyVis
+                          ? 'Hide Body'
+                          : 'Show Body'}
+                    </MenuItem>
+                    {menu.deletable && (
+                      <MenuItem danger onClick={() => deleteBodies(targets)}>
+                        {targets.length > 1 ? `Delete ${targets.length} Bodies` : 'Delete Body'}
+                      </MenuItem>
+                    )}
+                  </>
+                );
+              })()}
             </>
           )}
         </div>

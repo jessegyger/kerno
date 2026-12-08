@@ -1756,8 +1756,28 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
         (stroke) => !(stroke.featureId === editingPatternSketchId && stroke.lineId.includes(token)),
       );
     }
+    if (extrudeActive && extrudeOperation !== 'cut' && loopSelected.length > 0) {
+      const d1 = Number.parseFloat(extrudeDistance);
+      const d2 = Number.parseFloat(extrudeDistance2);
+      if ((Number.isFinite(d1) && Math.abs(d1) > 1e-4) || (Number.isFinite(d2) && Math.abs(d2) > 1e-4)) {
+        const selectedKeys = new Set(loopSelected);
+        const hiddenBySketch = new Map<string, Set<string>>();
+        for (const loop of loops) {
+          if (!selectedKeys.has(loop.key)) continue;
+          let set = hiddenBySketch.get(loop.sketchId);
+          if (!set) {
+            set = new Set<string>();
+            hiddenBySketch.set(loop.sketchId, set);
+          }
+          for (const lid of loop.lineIds) set.add(lid);
+        }
+        if (hiddenBySketch.size > 0) {
+          lines = lines.filter((stroke) => !hiddenBySketch.get(stroke.featureId)?.has(stroke.lineId));
+        }
+      }
+    }
     return lines;
-  }, [rawInkLines, editingSvgLineSet, assetPlaceSketchId, liveTextId, liveTextSketchId, editingPatternId, editingCornerId, editingMirrorId, editingOffsetId, editingPatternSketchId, document]);
+  }, [rawInkLines, editingSvgLineSet, assetPlaceSketchId, liveTextId, liveTextSketchId, editingPatternId, editingCornerId, editingMirrorId, editingOffsetId, editingPatternSketchId, extrudeActive, extrudeOperation, extrudeDistance, extrudeDistance2, loopSelected, loops, document]);
   const solverReady = useSketchStore((s) => s.solverReady);
   const fullyConstrainedSketches = useMemo(() => {
     const ids = new Set<string>();

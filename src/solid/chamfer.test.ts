@@ -802,4 +802,90 @@ describe('chamfer command, gizmo, and kernel evaluation', () => {
       }
     }
   }, 20000);
+
+  it('swaps two-distance chamfers independently per edge even when edges share a common face', () => {
+    const baseDoc = {
+      ...createNewDocument(),
+      features: [
+        {
+          id: 'box',
+          type: 'solid.box',
+          typeVersion: 1,
+          name: 'Box',
+          suppressed: false,
+          params: {
+            width: { expr: '20mm', unit: 'length' },
+            height: { expr: '20mm', unit: 'length' },
+            depth: { expr: '20mm', unit: 'length' },
+          },
+          refs: {},
+        },
+      ],
+    };
+    const baseRegen = regenerateDocument(baseDoc, adapter);
+    const baseSolid = baseRegen.solids[0]!;
+    const topEdges = baseSolid.edges.filter((e) => {
+      const m = e.points;
+      if (m.length < 6) return false;
+      const z0 = m[2]!;
+      const z1 = m[m.length - 1]!;
+      return Math.abs(z0 - 10) < 0.05 && Math.abs(z1 - 10) < 0.05;
+    });
+    expect(topEdges.length).toBe(4);
+    // Pick two opposite edges sharing the top face (Z = +10)
+    const eA = topEdges[0]!;
+    const eB = topEdges.find((e) => {
+      const midA = [(eA.points[0]! + eA.points[eA.points.length - 3]!) / 2, (eA.points[1]! + eA.points[eA.points.length - 2]!) / 2];
+      const midE = [(e.points[0]! + e.points[e.points.length - 3]!) / 2, (e.points[1]! + e.points[e.points.length - 2]!) / 2];
+      return Math.hypot(midA[0]! - midE[0]!, midA[1]! - midE[1]!) > 15;
+    })!;
+    expect(eB).toBeDefined();
+    const sigA = baseSolid.nameTable.edges.get(eA.edgeName)!.signature;
+    const sigB = baseSolid.nameTable.edges.get(eB.edgeName)!.signature;
+
+    // Chamfer both with swapped: [false, true] -> one edge must cut 2mm down Z and 6mm across top,
+    // the other must cut 6mm down Z and 2mm across top.
+    const chDoc = {
+      ...baseDoc,
+      features: [
+        ...baseDoc.features,
+        {
+          id: 'ch_indep',
+          type: 'solid.chamfer',
+          typeVersion: 1,
+          name: 'Chamfer Indep',
+          suppressed: false,
+          params: {
+            mode: 'twoDistance',
+            distance1: { expr: '2mm', unit: 'length' },
+            distance2: { expr: '6mm', unit: 'length' },
+            swapped: [false, true],
+          },
+          refs: {
+            edges: [
+              chamferEdgeRef(baseSolid.bodyId, eA.edgeName, sigA),
+              chamferEdgeRef(baseSolid.bodyId, eB.edgeName, sigB),
+            ],
+          },
+        },
+      ],
+    };
+    const regen = regenerateDocument(chDoc, adapter);
+    expect(regen.features.find((f) => f.id === 'ch_indep')?.status).toBe('ok');
+    const bevels = regen.solids[0]!.faces.filter((f) => f.faceName?.startsWith('ch_indep/'));
+    expect(bevels.length).toBe(2);
+    const zSpans = bevels
+      .map((f) => {
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+        for (let i = 2; i < f.positions.length; i += 3) {
+          if (f.positions[i]! < minZ) minZ = f.positions[i]!;
+          if (f.positions[i]! > maxZ) maxZ = f.positions[i]!;
+        }
+        return maxZ - minZ;
+      })
+      .sort((a, b) => a - b);
+    expect(zSpans[0]).toBeCloseTo(2, 1);
+    expect(zSpans[1]).toBeCloseTo(6, 1);
+  });
 });

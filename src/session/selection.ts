@@ -83,6 +83,8 @@ interface SelectionState {
   hoveredConstraint: ConstraintRef | null;
   hoveredRegion: string | null;
   selectFeature: (id: string | null) => void;
+  clickFeature: (id: string, additive: boolean) => void;
+  setFeatures: (ids: string[], additive?: boolean) => void;
   hoverFeature: (id: string | null) => void;
   hoverFaceBody: (bodyId: string | null) => void;
   /** Drops the feature highlight only. A selected face stays. */
@@ -172,6 +174,11 @@ function withoutBodies(items: SelectionItem[]): SelectionItem[] {
 /** The bodies picked as whole bodies, not faces or edges. */
 export function bodyIdsOf(items: SelectionItem[]): string[] {
   return items.flatMap((item) => (item.kind === 'body' ? [item.bodyId] : []));
+}
+
+/** All feature ids currently selected (e.g. sketches or construction planes in the Browser). */
+export function featureIdsOf(items: SelectionItem[]): string[] {
+  return items.flatMap((item) => (item.kind === 'feature' ? [item.id] : []));
 }
 
 function curveOf(item: SelectionItem): CurveRef | null {
@@ -323,6 +330,35 @@ export const useSelectionStore = create<SelectionState>((set) => ({
         ? [...state.items.filter((item) => item.kind !== 'feature'), { kind: 'feature', id }]
         : state.items.filter((item) => item.kind !== 'feature'),
     })),
+
+  clickFeature: (id, additive) =>
+    set((state) => {
+      const current = featureIdsOf(state.items);
+      const has = current.includes(id);
+      const next = additive
+        ? has
+          ? current.filter((fid) => fid !== id)
+          : [...current, id]
+        : [id];
+      return {
+        items: [
+          ...state.items.filter((item) => item.kind !== 'feature'),
+          ...next.map((fid) => ({ kind: 'feature' as const, id: fid })),
+        ],
+      };
+    }),
+
+  setFeatures: (ids, additive = false) =>
+    set((state) => {
+      const current = featureIdsOf(state.items);
+      const next = additive ? Array.from(new Set([...current, ...ids])) : ids;
+      return {
+        items: [
+          ...state.items.filter((item) => item.kind !== 'feature'),
+          ...next.map((fid) => ({ kind: 'feature' as const, id: fid })),
+        ],
+      };
+    }),
 
   hoverFeature: (hoveredFeature) =>
     set((state) => (state.hoveredFeature === hoveredFeature ? state : { hoveredFeature })),
@@ -906,4 +942,95 @@ export function reresolveSelection(solids: ResolvedSolid[]): void {
     next.push({ kind: 'topo', ref, face, ...(warning ? { warning } : {}) });
   }
   useSelectionStore.setState({ items: next });
+}
+
+/**
+ * Deletes all currently selected whole bodies and/or selected browser features
+ * (sketches, construction planes, solid text) in a single undoable transaction.
+ */
+export function deleteSelectedBodiesAndFeatures(): boolean {
+  const state = useSelectionStore.getState();
+  const bodyIds = bodyIdsOf(state.items);
+  const featIds = featureIdsOf(state.items);
+  if (bodyIds.length === 0 && featIds.length === 0) return false;
+
+  const doc = useDocumentStore.getState().document;
+  const commands: Parameters<ReturnType<typeof useDocumentStore.getState>['dispatchTransaction']>[0]['commands'] = [];
+
+  for (const id of bodyIds) {
+    commands.push({
+      type: 'body.delete',
+      version: 1,
+      params: { id },
+      meta: { source: 'ui', label: 'Delete Body' },
+    });
+  }
+
+  for (const id of featIds) {
+    const feat = doc.features.find((f) => f.id === id);
+    if (!feat) continue;
+    commands.push({
+      type: 'feature.delete',
+      version: 1,
+      params: { id },
+      meta: { source: 'ui', label: feat.type === 'sketch' ? 'Delete Sketch' : 'Delete Feature' },
+    });
+  }
+
+  if (commands.length === 0) return false;
+
+  const label =
+    bodyIds.length > 1 && featIds.length === 0
+      ? `Delete ${bodyIds.length} Bodies`
+      : featIds.length > 1 && bodyIds.length === 0
+        ? `Delete ${featIds.length} Items`
+        : commands.length > 1
+          ? `Delete ${commands.length} Items`
+          : commands[0]!.meta?.label ?? 'Delete';
+
+  if (commands.length === 1) {
+    useDocumentStore.getState().dispatch(commands[0]!);
+  } else {
+    useDocumentStore.getState().dispatchTransaction({ label, commands });
+  }
+  useSelectionStore.getState().clearBodies();
+  useSelectionStore.getState().clearFeature();
+  return true;
+}
+
+/**
+ * Toggles visibility (hide if any is visible, otherwise show all) for all currently
+ * selected whole bodies and/or selected browser features (sketches, construction planes).
+ */
+export function toggleSelectedVisibility(): boolean {
+  const state = useSelectionStore.getState();
+  const bodyIds = bodyIdsOf(state.items);
+  const doc = useDocumentStore.getState().document;
+  const featIds = featureIdsOf(state.items).filter((id) => {
+    const f = doc.features.find((feat) => feat.id === id);
+    return (
+      !!f &&
+      (f.type === 'sketch' ||
+        f.type === 'construction.offsetPlane' ||
+        f.type === 'construction.anglePlane' ||
+        f.type === 'construction.midplane' ||
+        f.type === 'construction.planeAlongPath')
+    );
+  });
+  if (bodyIds.length === 0 && featIds.length === 0) return false;
+
+  const anyBodyVisible = bodyIds.some((id) => doc.bodies[id]?.visible !== false);
+  const anyFeatVisible = featIds.some((id) => {
+    const f = doc.features.find((feat) => feat.id === id);
+    return f ? f.visible !== false : false;
+  });
+  const nextVisible = !(anyBodyVisible || anyFeatVisible);
+
+  if (bodyIds.length > 0) {
+    useDocumentStore.getState().setBodiesVisible(bodyIds, nextVisible);
+  }
+  if (featIds.length > 0) {
+    useDocumentStore.getState().setFeaturesVisible(featIds, nextVisible);
+  }
+  return true;
 }

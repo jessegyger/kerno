@@ -7,6 +7,7 @@ import { useDocumentStore } from '../core/commands/store';
 import { uniqueBodyName } from '../core/document/edit';
 import { createNewDocument } from '../core/document/types';
 import { browserBodyRows } from './browserBodies';
+import { deleteSelectedBodiesAndFeatures, useSelectionStore } from '../session/selection';
 
 describe('browserBodies & multi-body registration', () => {
   it('lists separated lumps alongside documented bodies with unique BodyN names', () => {
@@ -343,5 +344,57 @@ describe('browserBodies & multi-body registration', () => {
       { id: id1, name: 'Body1', visible: false, deletable: true },
       { id: id2, name: 'Body2', visible: true, deletable: true },
     ]);
+  });
+
+  it('reorders browser body rows via body.reorder with undo/redo and appends new bodies at the end', () => {
+    const doc = createNewDocument();
+    doc.bodies.b1 = { id: 'b1', name: 'Body1', color: '#ded8ce', visible: true, opacity: 1 };
+    doc.bodies.b2 = { id: 'b2', name: 'Body2', color: '#ded8ce', visible: true, opacity: 1 };
+    doc.bodies.b3 = { id: 'b3', name: 'Body3', color: '#ded8ce', visible: true, opacity: 1 };
+    useDocumentStore.getState().reset(doc);
+
+    useDocumentStore.getState().dispatch({
+      type: 'body.reorder',
+      version: 1,
+      params: { order: ['b3', 'b1', 'b2'] },
+      meta: { source: 'ui', label: 'Reorder Bodies' },
+    });
+    const reordered = browserBodyRows(
+      useDocumentStore.getState().document.bodies,
+      [{ bodyId: 'b1' }, { bodyId: 'b2' }, { bodyId: 'b3' }, { bodyId: 'b4' }],
+      1,
+      useDocumentStore.getState().document.bodyOrder,
+    );
+    expect(reordered.map((r) => r.id)).toEqual(['b3', 'b1', 'b2', 'b4']);
+
+    useDocumentStore.getState().undo();
+    expect(useDocumentStore.getState().document.bodyOrder).toBeUndefined();
+  });
+
+  it('deletes multiple selected bodies and sketches in a single undoable transaction via deleteSelectedBodiesAndFeatures', () => {
+    const doc = createNewDocument();
+    doc.bodies.b1 = { id: 'b1', name: 'Body1', color: '#ded8ce', visible: true, opacity: 1 };
+    doc.bodies.b2 = { id: 'b2', name: 'Body2', color: '#ded8ce', visible: true, opacity: 1 };
+    doc.features = [
+      { id: 'sk1', type: 'sketch', typeVersion: 1, name: 'Sketch1', suppressed: false, params: {}, refs: {} },
+      { id: 'sk2', type: 'sketch', typeVersion: 1, name: 'Sketch2', suppressed: false, params: {}, refs: {} },
+    ];
+    useDocumentStore.getState().reset(doc);
+    useSelectionStore.getState().clear();
+    useSelectionStore.getState().setBodies(['b1', 'b2']);
+    useSelectionStore.getState().setFeatures(['sk1', 'sk2']);
+
+    expect(deleteSelectedBodiesAndFeatures()).toBe(true);
+    const after = useDocumentStore.getState().document;
+    expect(after.bodies.b1).toBeUndefined();
+    expect(after.bodies.b2).toBeUndefined();
+    expect(after.features.filter((f) => f.type === 'sketch')).toHaveLength(0);
+    expect(useDocumentStore.getState().undoStack).toHaveLength(1);
+
+    useDocumentStore.getState().undo();
+    const restored = useDocumentStore.getState().document;
+    expect(restored.bodies.b1).toBeDefined();
+    expect(restored.bodies.b2).toBeDefined();
+    expect(restored.features.filter((f) => f.type === 'sketch')).toHaveLength(2);
   });
 });

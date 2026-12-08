@@ -183,6 +183,10 @@ export interface DocumentModel {
   features: FeatureNode[];
   rollbackIndex: number | null;
   bodies: Record<BodyId, BodyMeta>;
+  /** Display-only Browser body order (does not affect timeline or kernel evaluation). */
+  bodyOrder?: BodyId[];
+  /** Display-only Browser sketch order (does not affect timeline or kernel evaluation). */
+  sketchOrder?: FeatureId[];
   /** Per-face appearance overrides: bodyId -> faceKey (faceName or signature) -> AppearanceSpec. */
   faceAppearances?: Record<BodyId, Record<string, AppearanceSpec>>;
   /** Cached 3D centroids for colored faceKeys (bodyId -> faceKey -> [x, y, z]) so colors persist across B-Rep <-> Mesh switches. */

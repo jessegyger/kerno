@@ -74,10 +74,12 @@ import './sketch/commands';
 import './print/printTool';
 import { documentRecipeKey } from './core/document/recipe';
 import {
+  deleteSelectedBodiesAndFeatures,
   deleteSelectedConstraints,
   deleteSelectedFillet,
   deleteSelectedHole,
   deleteSelectedLines,
+  toggleSelectedVisibility,
 } from './session/selection';
 import { dismissTransient } from './ui/dismiss';
 import './sketch/lineTool';
@@ -291,6 +293,26 @@ export const App: React.FC = () => {
       }
       if (typing) return;
 
+      // Space hides/shows selected bodies & sketches/planes when any are selected.
+      if (
+        e.key === ' ' &&
+        !e.repeat &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        !isCommandPaletteOpen &&
+        useSketchStore.getState().editingDimension === null &&
+        !useAssetStore.getState().open &&
+        !useFusionLibraryStore.getState().open &&
+        !useDesignStore.getState().namePrompt
+      ) {
+        if (toggleSelectedVisibility()) {
+          e.preventDefault();
+          return;
+        }
+      }
+
       // Space repeats the last command. A text field or dimension box already returned above.
       const space = spaceAction(e, {
         targetOwnsKey: targetOwnsSpace(e.target),
@@ -333,7 +355,8 @@ export const App: React.FC = () => {
             )) ||
           deleteSelectedLines() ||
           deleteSelectedFillet() ||
-          deleteSelectedHole(useKernelStore.getState().solids)
+          deleteSelectedHole(useKernelStore.getState().solids) ||
+          (kernelAcceptsModelEdits() && deleteSelectedBodiesAndFeatures())
         ) {
           e.preventDefault();
           return;
