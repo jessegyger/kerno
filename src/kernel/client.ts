@@ -757,6 +757,18 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
         } else {
           const backendTag = get().computeBackend === 'remote' ? 'Host PC · ' : '';
           const forgeTag = data.usedForge ? 'Forge · ' : '';
+          const breakdown = data.coldBenchmark
+            ? [
+                ...(data.stepTimings ?? []).map((s) => ({
+                  label: s.name,
+                  ms: s.ms,
+                  ...(s.forge ? { tag: 'Forge' } : {}),
+                })),
+                ...(data.tessTimeMs !== undefined && data.tessTimeMs >= 1
+                  ? [{ label: 'Tessellate', ms: data.tessTimeMs }]
+                  : []),
+              ]
+            : undefined;
           usePerfLogStore
             .getState()
             .record(
@@ -768,6 +780,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
                   : 'Full Regen',
               data.solveTimeMs,
               `${backendTag}${forgeTag}${reports.length} feat`,
+              breakdown,
             );
           const incomingSolids =
             data.reusedCachedSolids && get().solids.length > 0 ? get().solids : data.solids;

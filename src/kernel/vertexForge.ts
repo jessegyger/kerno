@@ -286,6 +286,73 @@ function buildConcaveCornerGusset(
  *   arms, and guaranteed to enclose the apex V with zero floating shards at any tilt angle.
  * - Falls back to a tight local cylinder when a converging face is curved (e.g. cylinder/cone).
  */
+/**
+ * Build an exact 4-face planar B-Rep tetrahedron directly via `Mesh.toPart()` (zero SMLib booleans!)
+ * for a 3-face planar convex corner. Returns `null` if degenerate so callers fall back cleanly.
+ */
+function buildPlanarCornerTetrahedron(
+  smlib: typeof SmlibNS,
+  frame: VertexFrame,
+  cutOrigin: Vector,
+  cutNormal: Vector,
+  skinMargin = 0.05,
+): Part | null {
+  if (frame.faces.length !== 3 || frame.normals.length !== 3 || frame.edgeDirs.length !== 3) {
+    return null;
+  }
+  const [n0, n1, n2] = frame.normals as [Vector, Vector, Vector];
+  const c12 = n1.cross(n2);
+  const det = n0.dot(c12);
+  if (Math.abs(det) < 1e-6) return null;
+  const c20 = n2.cross(n0);
+  const c01 = n0.cross(n1);
+  const shift = c12.add(c20).add(c01).mul(skinMargin / det);
+  const vSkin = frame.point.add(shift);
+
+  const qPts: Vector[] = [];
+  for (let i = 0; i < 3; i += 1) {
+    const dir = frame.edgeDirs[i]!;
+    const denom = dir.dot(cutNormal);
+    if (Math.abs(denom) < 1e-6) return null;
+    const t = cutOrigin.sub(vSkin).dot(cutNormal) / denom;
+    if (!(t > 1e-4)) return null;
+    qPts.push(vSkin.add(dir.mul(t)));
+  }
+
+  let [q0, q1, q2] = qPts as [Vector, Vector, Vector];
+  const baseNorm = q1.sub(q0).cross(q2.sub(q0));
+  if (baseNorm.length < 1e-6) return null;
+  // Orient base triangle (q0, q1, q2) so its outward normal points along -cutNormal (away from vSkin).
+  if (baseNorm.dot(cutNormal) > 0) {
+    const tmp = q1;
+    q1 = q2;
+    q2 = tmp;
+  }
+
+  const verts = [
+    vSkin.x, vSkin.y, vSkin.z,
+    q0.x, q0.y, q0.z,
+    q1.x, q1.y, q1.z,
+    q2.x, q2.y, q2.z,
+  ];
+  // 0 = vSkin, 1 = q0, 2 = q1, 3 = q2
+  const tris = [
+    1, 2, 3, // base on plane Π (outward normal = -cutNormal)
+    0, 2, 1, // side face (vSkin, q1, q0)
+    0, 3, 2, // side face (vSkin, q2, q1)
+    0, 1, 3, // side face (vSkin, q0, q2)
+  ];
+  try {
+    const mesh = new smlib.Mesh(verts, tris);
+    const tetra = mesh.toPart(16);
+    if (tetra.volume > 1e-4) return tetra;
+    tetra.dispose();
+  } catch {
+    // Fall back to box-trimmed clipper.
+  }
+  return null;
+}
+
 function buildLocalCornerClipper(
   smlib: typeof SmlibNS,
   frame: VertexFrame,
@@ -301,6 +368,8 @@ function buildLocalCornerClipper(
   const xDir = perpBasis(smlib, cutNormal);
 
   if (faces.every((f) => f.geomType === 'plane')) {
+    const fastTetra = buildPlanarCornerTetrahedron(smlib, frame, cutOrigin, cutNormal, 0.05);
+    if (fastTetra) return fastTetra;
     try {
       const maxEdgeDist = Math.max(0, ...pts.map((p) => p.sub(V).length));
       const sz = Math.max(maxEdgeDist * 2.6 + 2, rc * 4, tipHeight * 4, minRadialClearance * 4, 24);
@@ -487,4 +556,81 @@ export function applyVertexFillet(
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error('Vertex fillet failed for this corner.');
+}
+
+/**
+ * Build a convex vertex fillet socket cutter for one corner without modifying `part`.
+ * Returns `null` for concave corners (which fuse a gusset instead of cutting a socket).
+ */
+function buildConvexVertexFilletSocket(
+  smlib: typeof SmlibNS,
+  frame: VertexFrame,
+  radius: number,
+  baseOpts: VertexForgeOptions | undefined,
+): Part | null {
+  if (frame.concave) return null;
+  for (const eps of [0, 0.002, 0.01, 0.05]) {
+    try {
+      const { distance: rTry, opts } = insetVertexOptions(radius, baseOpts, eps);
+      const { cutOrigin, cutNormal, pts, Pc, rc, tipHeight } = computeCornerCutGeometry(smlib, frame, rTry, opts);
+      if (!(tipHeight > 1e-4) || !(rc > 1e-4)) continue;
+
+      let hCrown = Math.min(tipHeight * 0.42, rc * 0.58);
+      for (let i = 0; i < frame.edgeDirs.length && i < pts.length; i += 1) {
+        const dir = frame.edgeDirs[i]!;
+        const q = pts[i]!;
+        const ai = dir.dot(q.sub(Pc));
+        const bi = -dir.dot(cutNormal);
+        if (ai > 0 && bi > 1e-4) {
+          const k = ai / bi;
+          const hLim = (Math.sqrt(k * k + rc * rc) - k) * 0.92;
+          if (hLim < hCrown) hCrown = hLim;
+        }
+      }
+      hCrown = Math.max(1e-3, hCrown);
+      const rcSphere = rc;
+      const Rs = (rcSphere * rcSphere + hCrown * hCrown) / (2 * hCrown);
+      const xDir = perpBasis(smlib, cutNormal);
+      const center = Pc.add(cutNormal.mul(hCrown - Rs));
+      const localClip = buildLocalCornerClipper(smlib, frame, pts, cutOrigin, Pc, rc, cutNormal, tipHeight, rcSphere);
+      const spherePlane = new smlib.Plane(center, cutNormal.neg(), xDir);
+      const ball = smlib.Sphere(Rs).on(spherePlane);
+      const socket = localClip.cut(ball);
+      if (socket.volume > 1e-5) return socket;
+    } catch {
+      // Try next eps inset.
+    }
+  }
+  return null;
+}
+
+/**
+ * Batch-apply convex vertex fillets in a single `part.cut(sockets)` boolean when all vertices
+ * are convex corners (e.g. 8 corners of a die). Returns `null` if any corner is concave or
+ * the batched boolean fails, so callers can fall back to sequential per-vertex application.
+ */
+export function tryApplyVertexFilletsBatch(
+  smlib: typeof SmlibNS,
+  part: Part,
+  items: ReadonlyArray<{ point: readonly [number, number, number]; opts?: VertexForgeOptions }>,
+  radius: number,
+): Part | null {
+  if (items.length < 2 || !(radius > 1e-4)) return null;
+  const sockets: Part[] = [];
+  for (const item of items) {
+    const frame = resolveVertexFrame(smlib, part, item.point);
+    if (!frame || frame.concave) return null;
+    const socket = buildConvexVertexFilletSocket(smlib, frame, radius, item.opts);
+    if (!socket) return null;
+    sockets.push(socket);
+  }
+  try {
+    const result = part.cut(sockets);
+    if (result.isValid() && result.volume > 1e-4) {
+      return result;
+    }
+  } catch {
+    // Fall back to sequential per-vertex application.
+  }
+  return null;
 }

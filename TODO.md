@@ -9,6 +9,18 @@
 - [ ] **Optional LAN Remote Kernel Compute (Settings toggle)** — add a Settings option to offload `src/kernel/client.ts` `WorkerRequest`/`WorkerResponse` messages over a local WebSocket to a lightweight Kernos compute endpoint running on the host PC (`SMLibKernelAdapter` in Node), streaming binary tessellated meshes back to thin clients (iPad / laptop) while keeping Three.js rendering local.
 - [ ] **Live parallel & perpendicular angle-inference snapping while drawing sketch lines** — Fusion 360-style live inference: while drawing a line, if its angle approaches the angle of another existing line in the sketch (or 90° to it), snap to that angle, highlight the matched reference line with a parallel/perpendicular badge, and automatically apply the `parallel` (or `perpendicular`) constraint on click.
 
+## Rebuild & Solid-Loading Performance
+
+Ideas to speed up sketch-edit → final-solid rebuilds:
+
+- [ ] **Per-feature timing breakdown in Performance Benchmark** — log the slowest individual features/phases (sketch solve, extrude/boolean, fillet/chamfer, indexing, tessellation) on cold benchmark rebuilds so bottlenecks are measured rather than guessed.
+- [ ] **Per-body dependency caching** — replace strictly linear timeline `prefixCache` with per-body / per-sketch dependency hashes so editing Sketch 1 on Body A does not force unrelated Body B to rebuild from scratch.
+- [ ] **Skip re-tessellating unchanged bodies** — cache tessellated meshes per body handle/hash across rebuilds so untouched bodies are not re-meshed and re-uploaded to Three.js on every edit.
+- [ ] **Lazy / lighter topological indexing (`adapter.index`)** — avoid computing full face/edge signatures, centroids, bboxes, and neighbor graphs for intermediate bodies whose faces/edges are not referenced downstream.
+- [ ] **Two-stage interactive rebuilds during variable/sketch drags** — use fast drag tessellation (`tessellateDragPreview`) and/or defer heavy downstream cosmetic fillets/chamfers while sliding, then run full-quality finish on pointer release.
+- [ ] **Wider Forge fast-path & compound hole/pattern cuts** — expand Kernos Forge analytic B-Rep fast-paths (more fillet/chamfer edge topologies, planar/cylindrical prism joins & cuts without full SMLib NURBS intersection) and batch multi-hole/patterned cuts into compound tools instead of N sequential boolean cuts.
+- [ ] **Native Host PC / parallel worker compute** — run heavy rebuilds on native C++ (via LAN Host PC offload) or parallelize independent bodies across Web Workers.
+
 ## Architecture & Refactoring
 
 Items identified during the architecture audit against [ARCHITECTURE.md](./ARCHITECTURE.md):

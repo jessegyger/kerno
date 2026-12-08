@@ -26,6 +26,13 @@ export interface FeatureReport {
   bodyIds?: string[];
 }
 
+export interface FeatureTiming {
+  name: string;
+  type: string;
+  ms: number;
+  forge?: boolean;
+}
+
 export interface RegenResult {
   solids: TessellatedSolid[];
   features: FeatureReport[];
@@ -37,6 +44,8 @@ export interface RegenResult {
   checkpointKeys?: string[];
   reusedCachedSolids?: boolean;
   usedForge?: boolean;
+  stepTimings?: FeatureTiming[];
+  tessTimeMs?: number;
 }
 
 export interface RegenOptions {
@@ -246,6 +255,9 @@ export function regenerateDocument(
   adapter.resetForgeUsed();
   let computedSteps = 0;
   let slowMilestone: { index: number; key: string; elapsedMs: number } | null = null;
+  const collectTimings = Boolean(options?.bypassCache);
+  const stepTimings: FeatureTiming[] = [];
+  let anyForgeUsed = false;
   const limit = doc.rollbackIndex !== null ? doc.rollbackIndex : doc.features.length;
   const runBuild = () =>
     buildDocumentBodies(
@@ -256,6 +268,19 @@ export function regenerateDocument(
       },
       (index, prefixKey, elapsedMs) => {
         computedSteps += 1;
+        if (collectTimings) {
+          const stepForge = adapter.consumeForgeUsed();
+          if (stepForge) anyForgeUsed = true;
+          const feat = doc.features[index];
+          if (feat && (elapsedMs >= 1 || feat.type !== 'sketch')) {
+            stepTimings.push({
+              name: feat.name || feat.type,
+              type: feat.type,
+              ms: elapsedMs,
+              ...(stepForge ? { forge: true } : {}),
+            });
+          }
+        }
         if (
           index < limit - 1 &&
           elapsedMs >= SLOW_MILESTONE_THRESHOLD_MS &&
@@ -269,7 +294,7 @@ export function regenerateDocument(
   const { bodies, features: reports, resolvedSketches, hitIndex } = options?.preview
     ? adapter.withPreviewIndexMode(runBuild)
     : runBuild();
-  const usedForge = adapter.consumeForgeUsed();
+  const usedForge = anyForgeUsed || adapter.consumeForgeUsed();
   const previewFailed =
     Boolean(options?.preview) &&
     reports.some((r) => r.id.startsWith('preview_') && r.status === 'error');
@@ -280,6 +305,7 @@ export function regenerateDocument(
   const useFastDragTess =
     Boolean(options?.preview) &&
     reports.some((r) => r.id === 'preview_face_pull' || r.id === 'preview_fillet' || r.id === 'preview_chamfer');
+  const tessStarted = performance.now();
   const solids: TessellatedSolid[] =
     previewFailed || reusedCachedSolids
       ? []
@@ -290,6 +316,7 @@ export function regenerateDocument(
           onProgress?.(0.8 + 0.18 * ((idx + 1) / Math.max(1, bodies.length)));
           return tess;
         });
+  const tessTimeMs = performance.now() - tessStarted;
 
   if (!previewFailed && !reusedCachedSolids) {
     const M = getManifold();
@@ -361,6 +388,7 @@ export function regenerateDocument(
     ...(checkpointKeys ? { checkpointKeys } : {}),
     ...(reusedCachedSolids ? { reusedCachedSolids: true } : {}),
     ...(usedForge ? { usedForge: true } : {}),
+    ...(collectTimings ? { stepTimings, tessTimeMs } : {}),
   };
 }
 

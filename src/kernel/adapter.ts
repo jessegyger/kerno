@@ -31,6 +31,7 @@ import { type LoftKernelOptions, type LoftKernelSection, loftParts } from './lof
 import {
   applyVertexChamfer,
   applyVertexFillet,
+  tryApplyVertexFilletsBatch,
   type VertexFilletStyle,
 } from './vertexForge';
 import {
@@ -3612,20 +3613,58 @@ export class SMLibKernelAdapter {
     if (!this.smlib) throw new Error('Kernel not initialized');
     if (vertices.length === 0) throw new Error('Vertex fillet needs at least one vertex.');
     let cur = asPart(part);
-    for (let i = 0; i < vertices.length; i += 1) {
-      const beforeNames = new Set(cur.faces().map((f) => f.name));
-      const item = vertices[i]!;
-      const pt = 'point' in item ? item.point : item;
-      const opts = 'point' in item ? { cutAxis: item.cutAxis, edgeDirs: item.edgeDirs, edgeDistances: item.edgeDistances } : undefined;
-      cur = applyVertexFillet(this.smlib, cur, pt, radius, style, opts);
-      if (featureId && !(fastIndexDepth > 0 && featureId.startsWith('preview_'))) {
-        const added = cur.faces().filter((f) => !f.name || !beforeNames.has(f.name));
+    const parsedItems = vertices.map((item) => ({
+      point: 'point' in item ? item.point : item,
+      opts:
+        'point' in item
+          ? { cutAxis: item.cutAxis, edgeDirs: item.edgeDirs, edgeDistances: item.edgeDistances }
+          : undefined,
+    }));
+    const shouldName = Boolean(featureId && !(fastIndexDepth > 0 && featureId.startsWith('preview_')));
+    const beforeBatchNames = shouldName && parsedItems.length >= 2 ? new Set(cur.faces().map((f) => f.name)) : null;
+    const batched =
+      parsedItems.length >= 2
+        ? tryApplyVertexFilletsBatch(this.smlib, cur, parsedItems, radius)
+        : null;
+    if (batched) {
+      cur = batched;
+      if (shouldName && featureId && beforeBatchNames) {
+        const added = cur.faces().filter((f) => !f.name || !beforeBatchNames.has(f.name));
         if (added.length > 0) {
-          cur = batchNameFaces(
-            cur,
-            added,
-            added.map((_, k) => `${featureId}/vertex_${i}${k > 0 ? `.${k}` : ''}`),
-          );
+          const perVertexCount = new Array<number>(parsedItems.length).fill(0);
+          const names = added.map((f) => {
+            const c = f.center();
+            let bestIdx = 0;
+            let bestDist = Infinity;
+            for (let i = 0; i < parsedItems.length; i += 1) {
+              const p = parsedItems[i]!.point;
+              const d = Math.hypot(c.x - p[0], c.y - p[1], c.z - p[2]);
+              if (d < bestDist) {
+                bestDist = d;
+                bestIdx = i;
+              }
+            }
+            const k = perVertexCount[bestIdx]!;
+            perVertexCount[bestIdx] = k + 1;
+            return `${featureId}/vertex_${bestIdx}${k > 0 ? `.${k}` : ''}`;
+          });
+          cur = batchNameFaces(cur, added, names);
+        }
+      }
+    } else {
+      for (let i = 0; i < parsedItems.length; i += 1) {
+        const beforeNames = shouldName ? new Set(cur.faces().map((f) => f.name)) : null;
+        const { point: pt, opts } = parsedItems[i]!;
+        cur = applyVertexFillet(this.smlib, cur, pt, radius, style, opts);
+        if (shouldName && featureId && beforeNames) {
+          const added = cur.faces().filter((f) => !f.name || !beforeNames.has(f.name));
+          if (added.length > 0) {
+            cur = batchNameFaces(
+              cur,
+              added,
+              added.map((_, k) => `${featureId}/vertex_${i}${k > 0 ? `.${k}` : ''}`),
+            );
+          }
         }
       }
     }

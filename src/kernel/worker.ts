@@ -177,6 +177,8 @@ export interface WorkerRegenResponse {
   reusedCachedSolids?: boolean;
   usedForge?: boolean;
   coldBenchmark?: boolean;
+  stepTimings?: Array<{ name: string; type: string; ms: number; forge?: boolean }>;
+  tessTimeMs?: number;
 }
 
 export interface WorkerProbeResponse {
@@ -407,6 +409,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         ...(rebuilt.reusedCachedSolids ? { reusedCachedSolids: true } : {}),
         ...(rebuilt.usedForge ? { usedForge: true } : {}),
         ...(data.bypassCache ? { coldBenchmark: true } : {}),
+        ...(rebuilt.stepTimings ? { stepTimings: rebuilt.stepTimings } : {}),
+        ...(rebuilt.tessTimeMs !== undefined ? { tessTimeMs: rebuilt.tessTimeMs } : {}),
       };
 
       // Collect transferable Float32Arrays / Uint32Arrays

@@ -2,6 +2,12 @@ import { create } from 'zustand';
 
 export type PerfEngine = 'kernel' | 'mesh';
 
+export interface PerfBreakdownItem {
+  label: string;
+  ms: number;
+  tag?: string;
+}
+
 export interface PerfLogEntry {
   id: number;
   timestamp: number;
@@ -9,6 +15,7 @@ export interface PerfLogEntry {
   op: string;
   ms: number;
   detail?: string;
+  breakdown?: PerfBreakdownItem[];
 }
 
 const MAX_ENTRIES = 200;
@@ -17,7 +24,13 @@ const lastThrottleByKey = new Map<string, number>();
 
 interface PerfLogState {
   entries: PerfLogEntry[];
-  record: (engine: PerfEngine, op: string, ms: number, detail?: string) => void;
+  record: (
+    engine: PerfEngine,
+    op: string,
+    ms: number,
+    detail?: string,
+    breakdown?: PerfBreakdownItem[],
+  ) => void;
   recordThrottled: (
     key: string,
     engine: PerfEngine,
@@ -31,7 +44,7 @@ interface PerfLogState {
 
 export const usePerfLogStore = create<PerfLogState>((set) => ({
   entries: [],
-  record: (engine, op, ms, detail) => {
+  record: (engine, op, ms, detail, breakdown) => {
     const entry: PerfLogEntry = {
       id: nextId++,
       timestamp: Date.now(),
@@ -39,6 +52,7 @@ export const usePerfLogStore = create<PerfLogState>((set) => ({
       op,
       ms: Number.isFinite(ms) ? Math.max(0, ms) : 0,
       ...(detail ? { detail } : {}),
+      ...(breakdown && breakdown.length > 0 ? { breakdown } : {}),
     };
     set((state) => ({
       entries: [entry, ...state.entries].slice(0, MAX_ENTRIES),
@@ -83,7 +97,7 @@ export function formatPerfLogText(
     `Entries: ${entries.length} (most recent first)`,
     '---',
   ];
-  const rows = entries.map((e) => {
+  const rows = entries.flatMap((e) => {
     const t = new Date(e.timestamp).toLocaleTimeString(undefined, {
       hour12: false,
       hour: '2-digit',
@@ -93,7 +107,12 @@ export function formatPerfLogText(
     const eng = e.engine === 'kernel' ? 'KERNEL' : 'MESH  ';
     const msStr = formatPerfMs(e.ms).padStart(8);
     const extra = e.detail ? ` — ${e.detail}` : '';
-    return `[${t}] ${eng}  ${msStr}  ${e.op}${extra}`;
+    const line = `[${t}] ${eng}  ${msStr}  ${e.op}${extra}`;
+    if (!e.breakdown || e.breakdown.length === 0) return [line];
+    const subLines = e.breakdown.map(
+      (b) => `                  ${formatPerfMs(b.ms).padStart(8)}  ↳ ${b.label}${b.tag ? ` (${b.tag})` : ''}`,
+    );
+    return [line, ...subLines];
   });
   return [...header, ...rows].join('\n');
 }

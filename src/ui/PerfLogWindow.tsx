@@ -179,8 +179,8 @@ export const PerfLogWindow: React.FC = () => {
                 key={entry.id}
                 style={{
                   display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
+                  flexDirection: 'column',
+                  gap: 2,
                   padding: '3px 5px',
                   borderRadius: 5,
                   background: 'rgba(255, 255, 255, 0.03)',
@@ -188,57 +188,114 @@ export const PerfLogWindow: React.FC = () => {
                   WebkitUserSelect: 'text',
                 }}
               >
-                <span
-                  style={{
-                    flexShrink: 0,
-                    fontSize: 9.5,
-                    fontWeight: 700,
-                    letterSpacing: '0.03em',
-                    padding: '1px 5px',
-                    borderRadius: 4,
-                    background: isForge
-                      ? 'rgba(168, 85, 247, 0.22)'
-                      : isKernel
-                        ? 'rgba(251, 191, 36, 0.16)'
-                        : 'rgba(56, 189, 248, 0.16)',
-                    color: isForge ? '#c084fc' : isKernel ? '#fbbf24' : '#38bdf8',
-                  }}
-                >
-                  {isForge ? 'FORGE' : isKernel ? 'KERNEL' : 'MESH'}
-                </span>
-                {' '}
-                <span
-                  title={entry.detail ? `${entry.op} — ${entry.detail}` : entry.op}
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                    color: cssVar('text'),
-                    fontFamily: 'system-ui, -apple-system, sans-serif',
-                    fontSize: 11,
-                  }}
-                >
-                  {entry.op}
-                  {cleanDetail ? (
-                    <span style={{ color: cssVar('text-muted'), marginLeft: 4, fontSize: 10 }}>
-                      {` ${cleanDetail}`}
-                    </span>
-                  ) : null}
-                </span>
-                {' '}
-                <span
-                  style={{
-                    flexShrink: 0,
-                    fontWeight: 600,
-                    color: msColor,
-                    textAlign: 'right',
-                    minWidth: 50,
-                  }}
-                >
-                  {formatPerfMs(entry.ms)}
-                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span
+                    style={{
+                      flexShrink: 0,
+                      fontSize: 9.5,
+                      fontWeight: 700,
+                      letterSpacing: '0.03em',
+                      padding: '1px 5px',
+                      borderRadius: 4,
+                      background: isForge
+                        ? 'rgba(168, 85, 247, 0.22)'
+                        : isKernel
+                          ? 'rgba(251, 191, 36, 0.16)'
+                          : 'rgba(56, 189, 248, 0.16)',
+                      color: isForge ? '#c084fc' : isKernel ? '#fbbf24' : '#38bdf8',
+                    }}
+                  >
+                    {isForge ? 'FORGE' : isKernel ? 'KERNEL' : 'MESH'}
+                  </span>
+                  {' '}
+                  <span
+                    title={entry.detail ? `${entry.op} — ${entry.detail}` : entry.op}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      color: cssVar('text'),
+                      fontFamily: 'system-ui, -apple-system, sans-serif',
+                      fontSize: 11,
+                    }}
+                  >
+                    {entry.op}
+                    {cleanDetail ? (
+                      <span style={{ color: cssVar('text-muted'), marginLeft: 4, fontSize: 10 }}>
+                        {` ${cleanDetail}`}
+                      </span>
+                    ) : null}
+                  </span>
+                  {' '}
+                  <span
+                    style={{
+                      flexShrink: 0,
+                      fontWeight: 600,
+                      color: msColor,
+                      textAlign: 'right',
+                      minWidth: 50,
+                    }}
+                  >
+                    {formatPerfMs(entry.ms)}
+                  </span>
+                </div>
+                {entry.breakdown && entry.breakdown.length > 0 ? (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 1,
+                      paddingLeft: 10,
+                      marginTop: 2,
+                      borderLeft: `1px solid ${cssVar('border')}`,
+                    }}
+                  >
+                    {entry.breakdown.map((item, idx) => {
+                      const subColor =
+                        item.ms >= 250
+                          ? '#f87171'
+                          : item.ms >= 80
+                            ? '#fbbf24'
+                            : cssVar('text-muted');
+                      return (
+                        <div
+                          key={`${entry.id}-${idx}`}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            fontSize: 10,
+                            lineHeight: 1.35,
+                          }}
+                        >
+                          <span
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                              color: cssVar('text-muted'),
+                              fontFamily: 'system-ui, -apple-system, sans-serif',
+                            }}
+                          >
+                            {item.label}
+                            {item.tag ? (
+                              <span style={{ color: '#c084fc', marginLeft: 4, fontSize: 9, fontWeight: 600 }}>
+                                {item.tag}
+                              </span>
+                            ) : null}
+                          </span>
+                          <span style={{ flexShrink: 0, color: subColor, minWidth: 46, textAlign: 'right' }}>
+                            {formatPerfMs(item.ms)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : null}
               </div>
             );
           })
