@@ -3351,6 +3351,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     };
 
     let isPointDrag = false;
+    let effectiveStartUv = startUv;
     let lineNormal: [number, number] | null = null;
     let pinnedArcEnds: SketchDragSession['pinnedArcEnds'] = undefined;
 
@@ -3460,6 +3461,13 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       // Targets already populated: center + vertices translate together.
       if (targets.length === 0) return false;
     } else if (ent && isEntityInGroup) {
+      if (ent.kind === 'point') {
+        addPointTarget(ent.id);
+        if (targets.length > 0) {
+          isPointDrag = true;
+          effectiveStartUv = [targets[0].startX, targets[0].startY];
+        }
+      }
       for (const id of selectedCurveIds) {
         const selEnt = sketch.entities[retargetLinkedDrag(id)] ?? sketch.entities[id];
         if (!selEnt) continue;
@@ -3795,7 +3803,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
         sketchId,
         plane: sketch.plane,
         placement: sketch.placement,
-        startUv,
+        startUv: effectiveStartUv,
         baseDocument: doc,
         baseParams: structuredClone(feature.params as unknown as SketchParams),
         targets,

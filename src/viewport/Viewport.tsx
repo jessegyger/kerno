@@ -1793,6 +1793,11 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   }, [inkLines, document, solverReady]);
   const sketchMode = useSketchStore((s) => s.mode);
   const drawTool = useSketchStore((s) => s.tool);
+  useEffect(() => {
+    if (containerRef.current && containerRef.current.style.cursor === 'crosshair') {
+      containerRef.current.style.cursor = '';
+    }
+  }, [sketchMode, drawTool]);
   const lineMode = useSketchStore((s) => s.lineMode);
   const rectMode = useSketchStore((s) => s.rectMode);
   const circleMode = useSketchStore((s) => s.circleMode);
@@ -13936,18 +13941,21 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             stackTimerRef.current = null;
           }
           if (swipe.tool !== 'extrude') {
-            const visibleIds = new Set(
-              Object.values(document.bodies)
-                .filter((b) => b.visible !== false)
+            const hiddenBodyIds = new Set(
+              Object.values(useDocumentStore.getState().document.bodies)
+                .filter((b) => b.visible === false)
                 .map((b) => b.id),
             );
             const currentSolids = useKernelStore.getState().solids;
+            const visibleIds = new Set(
+              currentSolids.map((s) => s.bodyId).filter((id) => !hiddenBodyIds.has(id)),
+            );
             swipe.candidates = buildSwipeEdgeCandidates(
               currentSolids,
               cameraController.camera,
               rect.width,
               rect.height,
-              visibleIds.size > 0 ? visibleIds : undefined,
+              visibleIds,
             );
           }
           try {
@@ -14163,7 +14171,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     const dragSession = useSketchStore.getState().dragSession;
     if (dragSession) {
       const press = pressRef.current;
-      if (press && (e.shiftKey || press.shift)) {
+      // Only cancel into Shift+drag orbit when Shift was already held at pointerdown
+      // before the sketch drag began moving. Holding Shift mid-drag disables snapping instead.
+      if (press && press.shift && !dragSession.hasMoved) {
         useSketchStore.getState().cancelDragEntity();
       } else {
         const dx = press ? e.clientX - press.x : 10;
@@ -14171,7 +14181,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         if (dragSession.hasMoved || Math.hypot(dx, dy) > 3) {
           const worldPt = rayPointOnPlane(raycaster, dragSession.plane, dragSession.placement);
           if (worldPt) {
-            if (dragSession.isPointDrag && cameraController && rendererRef.current) {
+            if (dragSession.isPointDrag && !e.shiftKey && cameraController && rendererRef.current) {
               const sketchNow = useSketchStore.getState();
               const snapped = placeOnPlaneForDrag(
                 worldPt,
@@ -14200,7 +14210,10 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               sketchNow.setGuides(snapped.guides);
             } else {
               const currentUv = toPlaneUv(worldPt, dragSession.plane, dragSession.placement);
-              useSketchStore.getState().updateDragEntity(currentUv, null);
+              const sketchNow = useSketchStore.getState();
+              arcCenterRef.current = null;
+              sketchNow.updateDragEntity(currentUv, null);
+              if (sketchNow.guides.length > 0) sketchNow.setGuides([]);
             }
             e.currentTarget.style.cursor = 'grabbing';
           }
@@ -14225,7 +14238,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     if (
       !useExtrudeStore.getState().active &&
       !useRevolveStore.getState().active &&
-      (e.currentTarget.style.cursor === 'grab' || e.currentTarget.style.cursor === 'grabbing')
+      (e.currentTarget.style.cursor === 'grab' ||
+        e.currentTarget.style.cursor === 'grabbing' ||
+        e.currentTarget.style.cursor === 'crosshair')
     ) {
       e.currentTarget.style.cursor = '';
     }

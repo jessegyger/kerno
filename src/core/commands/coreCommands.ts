@@ -28,6 +28,7 @@ import {
   variableNameIssue,
 } from '../expressions/variables';
 import { SketchParams } from '../../sketch/model';
+import { propagateSketchEntityLinks } from '../../sketch/externalRefs';
 import { regenerateOffsets } from '../../sketch/offsetRelation';
 import { regenerateCornerRelations } from '../../sketch/cornerRelation';
 import { withRegeneratedMirrors } from '../../sketch/mirrorRelation';
@@ -133,6 +134,7 @@ globalCommandRegistry.register({
       throw new Error(`'${name}' creates a circular reference or depends on an unresolved variable.`);
     }
     let featuresChanged = false;
+    const changedSketchIds: string[] = [];
     const nextFeatures = nextDoc.features.map((feat) => {
       if (feat.type !== 'sketch') return feat;
       const sp = feat.params as unknown as SketchParams | undefined;
@@ -143,7 +145,20 @@ globalCommandRegistry.register({
       const hasPatterns = Array.isArray(sp.patterns) && sp.patterns.length > 0;
       const hasCorners = Array.isArray(sp.cornerRelations) && sp.cornerRelations.length > 0;
       const hasMirrors = Array.isArray(sp.mirrors) && sp.mirrors.length > 0;
-      if (!hasConstraints && !hasDimensions && !hasOffsets && !hasPatterns && !hasCorners && !hasMirrors) return feat;
+      const hasParametricGeom =
+        sp.lines.some((l) => l.length !== undefined) ||
+        (sp.circles ?? []).some((c) => c.radius !== undefined);
+      if (
+        !hasConstraints &&
+        !hasDimensions &&
+        !hasOffsets &&
+        !hasPatterns &&
+        !hasCorners &&
+        !hasMirrors &&
+        !hasParametricGeom
+      ) {
+        return feat;
+      }
       try {
         const prepared = prepareSketchForSolve(sp);
         const { params: solvedParams } = solvePreparedSketch(prepared, ctx);
@@ -160,6 +175,7 @@ globalCommandRegistry.register({
         const withOffsets = hasOffsets ? regenerateOffsets(feat, withMirrors, ctx) : withMirrors;
         const stamped = stampPatternCopiesOfOffsets(withOffsets, ctx);
         featuresChanged = true;
+        changedSketchIds.push(feat.id);
         return {
           ...feat,
           params: {
@@ -169,10 +185,24 @@ globalCommandRegistry.register({
           },
         };
       } catch {
+        // Ensure the kernel worker still re-solves this sketch with the updated parameter context.
+        if ((feat.params as { preSolved?: boolean } | undefined)?.preSolved) {
+          featuresChanged = true;
+          return {
+            ...feat,
+            params: {
+              ...feat.params,
+              preSolved: false,
+            },
+          };
+        }
         return feat;
       }
     });
-    const nextDocWithSketches = featuresChanged ? { ...nextDoc, features: nextFeatures } : nextDoc;
+    let nextDocWithSketches = featuresChanged ? { ...nextDoc, features: nextFeatures } : nextDoc;
+    for (const sketchId of changedSketchIds) {
+      nextDocWithSketches = propagateSketchEntityLinks(nextDocWithSketches, sketchId, ctx);
+    }
     return syncConstructionDatumsInDoc(nextDocWithSketches);
   },
 });
