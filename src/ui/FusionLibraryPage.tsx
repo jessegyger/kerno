@@ -550,6 +550,18 @@ export function FusionLibraryPage() {
     }
   }, [open, isProCloud, refreshCloudLibrary]);
 
+  // Auto-connect to the local Fusion Bridge when opening My Fusion Library (never on cold page load).
+  const autoConnectTriedRef = useRef(false);
+  useEffect(() => {
+    if (!open) {
+      autoConnectTriedRef.current = false;
+      return;
+    }
+    if (connected || useFusionLibraryStore.getState().connecting || autoConnectTriedRef.current) return;
+    autoConnectTriedRef.current = true;
+    void connect();
+  }, [open, connected, connect]);
+
   const mergedDesigns = useMemo(
     () => buildMergedFusionDesigns(library.designs, cloudDesigns),
     [library.designs, cloudDesigns],

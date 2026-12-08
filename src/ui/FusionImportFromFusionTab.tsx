@@ -48,6 +48,7 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
     scanAllDesigns,
     exportKeys,
     removeFromScanList,
+    openInFusionApp,
     cancelActiveJob,
     toggleSelectKey,
     selectKeys,
@@ -787,6 +788,20 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
                   : isExported
                     ? 'Update in Library'
                     : 'Import to Library'}
+              </button>
+            )}
+            {!isMultiTarget && connected && (
+              <button
+                type="button"
+                role="menuitem"
+                style={contextMenuItemStyle}
+                onClick={() => {
+                  setContextMenu(null);
+                  void openInFusionApp(entry.key);
+                }}
+              >
+                <ExternalLink size={13} />
+                Open in Fusion 360
               </button>
             )}
             {!isMultiTarget && isExported && (

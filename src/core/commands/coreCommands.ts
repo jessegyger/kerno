@@ -3,6 +3,7 @@
  * The playhead moves through movePlayhead. That is navigation, not a command.
  */
 import { z } from 'zod';
+import { setActiveLengthUnit } from '../expressions/units';
 import { globalCommandRegistry } from './registry';
 import { mintId, insertFeature, nextDisplayName, reorderFeature, uniqueBodyName } from '../document/edit';
 import {
@@ -50,6 +51,28 @@ globalCommandRegistry.register({
   description: 'Renames the document. Display names are not identity, so no reference breaks.',
   schema: RenameDocumentSchema,
   execute: (doc, params) => (doc.name === params.name ? doc : { ...doc, name: params.name }),
+});
+
+const SetUnitsSchema = z.object({
+  length: z.enum(['mm', 'cm', 'in']),
+});
+
+globalCommandRegistry.register({
+  type: 'doc.setUnits',
+  version: 1,
+  description: 'Sets the active display length unit for this document without resizing existing geometry.',
+  schema: SetUnitsSchema,
+  execute: (doc, params) => {
+    setActiveLengthUnit(params.length);
+    if (doc.units.length === params.length) return doc;
+    return {
+      ...doc,
+      units: {
+        ...doc.units,
+        length: params.length,
+      },
+    };
+  },
 });
 
 // 1. Parameter Set / Create Command

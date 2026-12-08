@@ -3,6 +3,7 @@
  * Normative spec: ARCHITECTURE.md §4 and docs/TOPOLOGICAL_NAMING.md
  */
 import { mintId } from './edit';
+import { getActiveLengthUnit } from '../expressions/units';
 
 export type FeatureId = string;
 export type ParamId = string;
@@ -276,7 +277,7 @@ export function createNewDocument(name = 'Untitled Document'): DocumentModel {
     id: mintId('doc_'),
     name,
     units: {
-      length: 'mm',
+      length: getActiveLengthUnit(),
       angle: 'deg',
     },
     tolerances: { ...DEFAULT_TOLERANCES },

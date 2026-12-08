@@ -17,6 +17,7 @@ import {
   parameterUnitKind,
   type FusionBodiesStep,
   type FusionChamferStep,
+  type FusionConstructionPlaneStep,
   type FusionCurve,
   type FusionEdgeTarget,
   type FusionExtrudeStep,
@@ -2217,6 +2218,54 @@ function moveCommand(step: FusionMoveStep, plan: PlannedStep, ctx: ApplyContext)
   };
 }
 
+function constructionPlaneCommands(step: FusionConstructionPlaneStep, plan: PlannedStep): Command[] {
+  const id = featureGcadId(plan.index);
+  const originDatum =
+    step.basePlaneName === 'XY'
+      ? ('dat_plane_xy' as const)
+      : step.basePlaneName === 'XZ'
+        ? ('dat_plane_xz' as const)
+        : step.basePlaneName === 'YZ'
+          ? ('dat_plane_yz' as const)
+          : null;
+  const base =
+    originDatum && step.offsetMm !== undefined && Number.isFinite(step.offsetMm)
+      ? { kind: 'datum' as const, id: originDatum }
+      : {
+          kind: 'construction' as const,
+          planeId: `fus_ref_${id}`,
+          origin: step.origin,
+          normal: step.normal,
+          ...(step.yAxis ? { up: step.yAxis } : {}),
+        };
+  const distance =
+    originDatum && step.offsetMm !== undefined && Number.isFinite(step.offsetMm)
+      ? mmText(step.offsetMm)
+      : '0 mm';
+  const cmds: Command[] = [
+    {
+      type: 'construction.offsetPlane.create',
+      version: 1,
+      params: {
+        id,
+        name: step.name,
+        base,
+        distance,
+      },
+      meta: { source: 'macro', label: step.name },
+    },
+  ];
+  if (step.visible === false) {
+    cmds.push({
+      type: 'feature.setVisibility',
+      version: 1,
+      params: { id, visible: false },
+      meta: { source: 'macro', label: `Hide ${step.name}` },
+    });
+  }
+  return cmds;
+}
+
 /** The commands one planned step dispatches. Throws one sentence a person can read. */
 export function commandsFor(
   planned: PlannedStep,
@@ -2240,10 +2289,37 @@ export function commandsFor(
     if (step.type === 'offsetfaces') return [offsetFacesCommand(step, planned, ctx)];
     if (step.type === 'deleteface') return [deleteFacesCommand(step, planned, ctx)];
     if (step.type === 'combine') return [combineCommand(step, planned, ctx)];
-    if (step.type === 'splitBody') return [splitCommand(step, planned, ctx)];
-    if (step.type === 'mirror') return [mirrorCommand(step, planned, ctx)];
+    if (step.type === 'splitBody') {
+      const planeName = step.tool.kind === 'plane' ? step.tool.name : undefined;
+      const idx = planeName
+        ? manifest.steps.findIndex(
+            (s, i) => i < planned.index && s.kind === 'feature' && s.type === 'constructionPlane' && s.name === planeName,
+          )
+        : -1;
+      return [
+        splitCommand(step, planned, ctx),
+        ...(idx >= 0
+          ? [{ type: 'feature.setVisibility' as const, version: 1 as const, params: { id: featureGcadId(idx), visible: false }, meta: { source: 'macro' as const, label: `Hide ${planeName}` } }]
+          : []),
+      ];
+    }
+    if (step.type === 'mirror') {
+      const planeName = step.plane.kind === 'plane' ? step.plane.name : undefined;
+      const idx = planeName
+        ? manifest.steps.findIndex(
+            (s, i) => i < planned.index && s.kind === 'feature' && s.type === 'constructionPlane' && s.name === planeName,
+          )
+        : -1;
+      return [
+        mirrorCommand(step, planned, ctx),
+        ...(idx >= 0
+          ? [{ type: 'feature.setVisibility' as const, version: 1 as const, params: { id: featureGcadId(idx), visible: false }, meta: { source: 'macro' as const, label: `Hide ${planeName}` } }]
+          : []),
+      ];
+    }
     if (step.type === 'sweep') return [sweepCommand(step, planned, manifest, ctx)];
     if (step.type === 'patternRect') return [patternRectCommand(step, planned, ctx)];
+    if (step.type === 'constructionPlane') return constructionPlaneCommands(step, planned);
     if (step.type === 'chamfer') return chamferCommands(step, planned, ctx);
     throw new Error(`${step.name}: ${step.type} has no Kerno equivalent yet.`);
   })();

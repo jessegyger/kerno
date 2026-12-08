@@ -11,6 +11,7 @@ import { SMLibKernelAdapter, type TessellatedSolid } from '../kernel/adapter';
 import { regenerateDocument, type FeatureReport, type RegenResult } from '../kernel/regen';
 import { documentLoops } from '../sketch/loops';
 import '../core/commands/coreCommands';
+import '../construction/planes';
 import '../sketch/commands';
 import '../solid/chamfer';
 import '../solid/combine';

@@ -302,6 +302,22 @@ export interface FusionPatternRectStep {
   symmetric2?: boolean;
 }
 
+/** A Fusion construction plane (offset, midplane, angle, tangent, etc.) walked into a Kerno construction plane. */
+export interface FusionConstructionPlaneStep {
+  kind: 'feature';
+  type: 'constructionPlane';
+  id: string;
+  name: string;
+  origin: Vec3;
+  normal: Vec3;
+  xAxis?: Vec3;
+  yAxis?: Vec3;
+  definitionType?: string;
+  offsetMm?: number;
+  basePlaneName?: string;
+  visible?: boolean;
+}
+
 /** A timeline step gcad cannot perform yet. It is reported, never faked. */
 export interface FusionUnsupportedStep {
   kind: 'feature';
@@ -323,7 +339,8 @@ export type FusionSupportableStep =
   | FusionSplitStep
   | FusionMirrorStep
   | FusionSweepStep
-  | FusionPatternRectStep;
+  | FusionPatternRectStep
+  | FusionConstructionPlaneStep;
 
 export type FusionStep = FusionSupportableStep | FusionUnsupportedStep;
 
@@ -985,6 +1002,23 @@ function readStep(value: unknown, index: number): FusionStep {
     };
   }
 
+  if (type === 'constructionPlane' && Array.isArray(value.origin) && Array.isArray(value.normal)) {
+    return {
+      kind: 'feature',
+      type: 'constructionPlane',
+      id,
+      name,
+      origin: readVec3(value.origin, `${where}.origin`),
+      normal: readVec3(value.normal, `${where}.normal`),
+      ...(Array.isArray(value.xAxis) ? { xAxis: readVec3(value.xAxis, `${where}.xAxis`) } : {}),
+      ...(Array.isArray(value.yAxis) ? { yAxis: readVec3(value.yAxis, `${where}.yAxis`) } : {}),
+      ...(typeof value.definitionType === 'string' && value.definitionType ? { definitionType: value.definitionType } : {}),
+      ...(typeof value.offsetMm === 'number' && Number.isFinite(value.offsetMm) ? { offsetMm: value.offsetMm } : {}),
+      ...(typeof value.basePlaneName === 'string' && value.basePlaneName ? { basePlaneName: value.basePlaneName } : {}),
+      ...(typeof value.visible === 'boolean' ? { visible: value.visible } : {}),
+    };
+  }
+
   return {
     kind: 'feature',
     type: type || 'unknown',
@@ -1013,7 +1047,8 @@ export function isUnsupportedStep(step: FusionStep): step is FusionUnsupportedSt
     step.type !== 'splitBody' &&
     step.type !== 'mirror' &&
     step.type !== 'sweep' &&
-    step.type !== 'patternRect'
+    step.type !== 'patternRect' &&
+    step.type !== 'constructionPlane'
   );
 }
 
@@ -1199,6 +1234,123 @@ export function readExportManifest(raw: unknown): FusionManifest {
         },
         extendTool: entry.detail.isSplittingToolExtended !== false,
       };
+    }
+
+    // Upgrade unsupported `constructionPlane` timeline steps AND insert any non-suppressed
+    // `construction.planes` from `dump.json` that Fusion's replayManifest omitted, placing each
+    // at its exact Fusion `timelineIndex`.
+    const constructionPlanesRaw =
+      isObject(raw.construction) && Array.isArray(raw.construction.planes)
+        ? (raw.construction.planes as Record<string, unknown>[])
+        : [];
+    const planeByName = new Map<string, Record<string, unknown>>();
+    for (const pl of constructionPlanesRaw) {
+      if (isObject(pl) && typeof pl.name === 'string' && pl.name) {
+        planeByName.set(pl.name, pl);
+      }
+    }
+    const buildPlaneStep = (
+      id: string,
+      name: string,
+      pl: Record<string, unknown>,
+    ): FusionConstructionPlaneStep | null => {
+      if (
+        !Array.isArray(pl.origin) ||
+        pl.origin.length !== 3 ||
+        !Array.isArray(pl.normal) ||
+        pl.normal.length !== 3
+      ) {
+        return null;
+      }
+      const defn = isObject(pl.definition) ? pl.definition : null;
+      const offsetParam = defn && isObject(defn.offset) ? defn.offset : null;
+      const offsetMm =
+        offsetParam && typeof offsetParam.valueMm === 'number' && Number.isFinite(offsetParam.valueMm)
+          ? offsetParam.valueMm
+          : undefined;
+      const planarEntity = defn && isObject(defn.planarEntity) ? defn.planarEntity : null;
+      const basePlaneName =
+        planarEntity && planarEntity.kind === 'origin' && typeof planarEntity.name === 'string'
+          ? planarEntity.name
+          : undefined;
+      return {
+        kind: 'feature',
+        type: 'constructionPlane',
+        id,
+        name,
+        origin: [Number(pl.origin[0]), Number(pl.origin[1]), Number(pl.origin[2])],
+        normal: [Number(pl.normal[0]), Number(pl.normal[1]), Number(pl.normal[2])],
+        ...(Array.isArray(pl.xAxis) && pl.xAxis.length === 3
+          ? { xAxis: [Number(pl.xAxis[0]), Number(pl.xAxis[1]), Number(pl.xAxis[2])] as Vec3 }
+          : {}),
+        ...(Array.isArray(pl.yAxis) && pl.yAxis.length === 3
+          ? { yAxis: [Number(pl.yAxis[0]), Number(pl.yAxis[1]), Number(pl.yAxis[2])] as Vec3 }
+          : {}),
+        ...(typeof pl.definitionType === 'string' && pl.definitionType
+          ? { definitionType: pl.definitionType }
+          : {}),
+        ...(offsetMm !== undefined ? { offsetMm } : {}),
+        ...(basePlaneName ? { basePlaneName } : {}),
+        ...(typeof pl.isVisible === 'boolean' ? { visible: pl.isVisible } : {}),
+      };
+    };
+    const includedPlaneNames = new Set<string>();
+    if (planeByName.size > 0) {
+      for (let si = 0; si < manifest.steps.length; si++) {
+        const step = manifest.steps[si];
+        if (step.kind !== 'feature') continue;
+        if (step.type === 'constructionPlane') {
+          includedPlaneNames.add(step.name);
+          continue;
+        }
+        if (!isUnsupportedStep(step)) continue;
+        const lowerType = step.type.toLowerCase();
+        if (lowerType !== 'constructionplane' && lowerType !== 'plane' && !planeByName.has(step.name)) {
+          continue;
+        }
+        const pl = planeByName.get(step.name);
+        if (!pl) continue;
+        const built = buildPlaneStep(step.id, step.name, pl);
+        if (built) {
+          manifest.steps[si] = built;
+          includedPlaneNames.add(step.name);
+        }
+      }
+
+      // Insert any construction planes that weren't listed in replayManifest.steps using timelineIndex.
+      const timelineIndexByName = new Map<string, number>();
+      for (let ti = 0; ti < timeline.length; ti++) {
+        const entry = timeline[ti];
+        if (!isObject(entry) || typeof entry.name !== 'string' || !entry.name) continue;
+        const idx = typeof entry.index === 'number' && Number.isFinite(entry.index) ? entry.index : ti;
+        if (!timelineIndexByName.has(entry.name)) timelineIndexByName.set(entry.name, idx);
+      }
+      const toInsert: { timelineIndex: number; step: FusionConstructionPlaneStep }[] = [];
+      for (let pi = 0; pi < constructionPlanesRaw.length; pi++) {
+        const pl = constructionPlanesRaw[pi];
+        if (!isObject(pl) || typeof pl.name !== 'string' || !pl.name) continue;
+        if (pl.isSuppressed === true || includedPlaneNames.has(pl.name)) continue;
+        const built = buildPlaneStep(`cplane_${pi}_${pl.name.replace(/\W+/g, '_')}`, pl.name, pl);
+        if (!built) continue;
+        const tIdx =
+          typeof pl.timelineIndex === 'number' && Number.isFinite(pl.timelineIndex) && pl.timelineIndex >= 0
+            ? pl.timelineIndex
+            : timelineIndexByName.get(pl.name) ?? Number.MAX_SAFE_INTEGER;
+        toInsert.push({ timelineIndex: tIdx, step: built });
+      }
+      toInsert.sort((a, b) => a.timelineIndex - b.timelineIndex);
+      for (const item of toInsert) {
+        let insertAt = manifest.steps.length;
+        for (let si = 0; si < manifest.steps.length; si++) {
+          const st = manifest.steps[si];
+          const stIdx = timelineIndexByName.get(st.name);
+          if (stIdx !== undefined && stIdx > item.timelineIndex) {
+            insertAt = si;
+            break;
+          }
+        }
+        manifest.steps.splice(insertAt, 0, item.step);
+      }
     }
 
     // Clean up Fusion's auto-projected face-boundary reference curves (`isReference: true`):

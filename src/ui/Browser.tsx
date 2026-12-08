@@ -307,7 +307,7 @@ export function Browser() {
   const patCircHoveredFace = usePatternCircStore((s) => s.hoveredFace);
   const patCircToggleBodyPick = usePatternCircStore((s) => s.toggleBodyPick);
   const patCircSetHoveredBody = usePatternCircStore((s) => s.setHoveredBody);
-  const [open, setOpen] = useState({ sketches: true, bodies: true, construction: true, analysis: true });
+  const [open, setOpen] = useState({ settings: true, sketches: true, bodies: true, construction: true, analysis: true });
   const [expandedSketches, setExpandedSketches] = useState<Record<string, boolean>>({});
   const [expandedBodies, setExpandedBodies] = useState<Record<string, boolean>>({});
   const drawerOpen = useDesignStore((s) => s.drawerOpen);
@@ -624,6 +624,20 @@ export function Browser() {
     setMenu(null);
   };
 
+  const docLengthUnit = useDocumentStore((s) => {
+    const u = s.document.units?.length;
+    return u === 'cm' || u === 'in' ? u : 'mm';
+  });
+  const setDocUnits = (length: 'mm' | 'cm' | 'in') => {
+    if (length === docLengthUnit) return;
+    useDocumentStore.getState().dispatch({
+      type: 'doc.setUnits',
+      version: 1,
+      params: { length },
+      meta: { source: 'ui', label: `Units: ${length}` },
+    });
+  };
+
   return (
     <aside
       aria-label="Browser"
@@ -647,6 +661,60 @@ export function Browser() {
             : `calc(100dvh - ${chrome.browserTop + TIMELINE_HEIGHT_PX + 8}px - env(safe-area-inset-bottom, 0px))`,
         }}
       >
+      <section style={group}>
+        <div style={headerRow}>
+          <button
+            type="button"
+            style={header}
+            aria-expanded={open.settings}
+            onClick={() => setOpen((s) => ({ ...s, settings: !s.settings }))}
+          >
+            {open.settings ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            Document Settings
+          </button>
+        </div>
+        {open.settings && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+              padding: '2px 6px 2px 18px',
+              fontSize: 11,
+              color: cssVar('text-muted'),
+            }}
+          >
+            <span>Units</span>
+            <div style={{ display: 'inline-flex', gap: 2 }}>
+              {(['mm', 'cm', 'in'] as const).map((unit) => {
+                const active = docLengthUnit === unit;
+                return (
+                  <button
+                    key={unit}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setDocUnits(unit)}
+                    style={{
+                      border: `1px solid ${active ? cssVar('accent') : cssVar('border')}`,
+                      background: active ? cssVar('accent-soft') : 'transparent',
+                      color: active ? cssVar('accent') : cssVar('text-muted'),
+                      borderRadius: 4,
+                      padding: '1px 5px',
+                      fontSize: 10.5,
+                      fontWeight: active ? 600 : 500,
+                      lineHeight: '15px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {unit}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </section>
       {sketches.length > 0 && (
         <section style={group}>
           <div style={headerRow}>

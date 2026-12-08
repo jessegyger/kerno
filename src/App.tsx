@@ -101,6 +101,7 @@ import './sketch/chamferTool';
 import './sketch/constraintTools';
 import { useSketchStore } from './sketch/store';
 import { sketchById } from './sketch/model';
+import { setActiveLengthUnit } from './core/expressions/units';
 import './solid/extrudeTool';
 import './solid/textFeature';
 import './solid/revolveTool';
@@ -164,6 +165,11 @@ export const App: React.FC = () => {
     }
     pendingSketchRestoreRef.current = parsed;
   }
+
+  useEffect(() => {
+    const raw = document.units?.length;
+    setActiveLengthUnit(raw === 'cm' || raw === 'in' ? raw : 'mm');
+  }, [document.units?.length]);
 
   useEffect(() => {
     const pending = pendingSketchRestoreRef.current;
