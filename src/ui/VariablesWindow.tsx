@@ -3,7 +3,7 @@
  * Uses the shared ToolHudShell floating/dockable window engine (8-way resize, theme chrome).
  */
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
-import { GripVertical, Plus, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, GripVertical, Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { registerPaletteAction } from './paletteActions';
 import { useDocumentStore } from '../core/commands/store';
 import type { Parameter, UnitKind } from '../core/document/types';
@@ -24,6 +24,13 @@ import { VariableOfferInput } from './VariableOfferInput';
 import { retargetOpenInputs } from './variableRename';
 import { useVariablesWindow } from './variablesStore';
 import { useDisplayLengthUnit } from './UnitLabel';
+import {
+  autoScaleStep,
+  computeSliderRange,
+  formatNumericExpr,
+  parseSimpleNumericExpr,
+  type SliderRange,
+} from './variableSlider';
 
 const UNITS: UnitKind[] = ['length', 'angle', 'count', 'scalar', 'boolean'];
 
@@ -52,7 +59,7 @@ registerPaletteAction({
   run: () => useVariablesWindow.getState().show(),
 });
 
-const ROW_GRID = '22px minmax(110px, 1.05fr) 64px minmax(150px, 1.8fr) minmax(76px, 0.75fr) minmax(90px, 1fr) 26px';
+const ROW_GRID = '22px minmax(105px, 1fr) 62px minmax(185px, 1.95fr) minmax(72px, 0.7fr) minmax(86px, 0.95fr) 26px';
 
 export function VariablesWindow() {
   const open = useVariablesWindow((s) => s.open);
@@ -65,9 +72,12 @@ export function VariablesWindow() {
   const rows = useMemo(() => orderedParameters(parameters), [parameters]);
   const ctx = useMemo(() => contextForParameters(parameters), [parameters]);
   const [error, setError] = useState<string | null>(null);
-  const [nameDraft, setNameDraft] = useState<{ id: string; text: string } | null>(null);
-  const [exprDraft, setExprDraft] = useState<{ id: string; text: string } | null>(null);
-  const [commentDraft, setCommentDraft] = useState<{ id: string; text: string } | null>(null);
+  const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({});
+  const [exprDrafts, setExprDrafts] = useState<Record<string, string>>({});
+  const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
+  const [allSlidersOpen, setAllSlidersOpen] = useState(false);
+  const [sliderOverrides, setSliderOverrides] = useState<Record<string, boolean>>({});
+  const [dragSliderRanges, setDragSliderRanges] = useState<Record<string, SliderRange>>({});
   const [addName, setAddName] = useState('');
   const [addExpr, setAddExpr] = useState('');
   const [addUnit, setAddUnit] = useState<UnitKind>('length');
@@ -76,6 +86,8 @@ export function VariablesWindow() {
   const listRef = useRef<HTMLDivElement>(null);
   const addNameRef = useRef<HTMLInputElement>(null);
   const dragIdsRef = useRef<string[] | null>(null);
+  const lastStepRef = useRef<Record<string, number>>({});
+  const sliderUndoMarkRef = useRef<Record<string, number>>({});
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -91,6 +103,16 @@ export function VariablesWindow() {
   const byId = new Map(rows.map((row) => [row.id, row]));
   const shown = order.map((id) => byId.get(id)).filter((row): row is Parameter => !!row);
 
+  const hasPendingChanges =
+    shown.some((param) => {
+      if (param.id in nameDrafts && nameDrafts[param.id] !== param.name) return true;
+      if (param.id in exprDrafts && exprDrafts[param.id] !== asExprString(param.expr)) return true;
+      if (param.id in commentDrafts && commentDrafts[param.id] !== (param.comment ?? '')) return true;
+      return false;
+    }) ||
+    addName.trim().length > 0 ||
+    addExpr.trim().length > 0;
+
   const fail = (err: unknown) => setError(err instanceof Error ? err.message : String(err));
 
   const dispatch = (command: Parameters<ReturnType<typeof useDocumentStore.getState>['dispatch']>[0]) => {
@@ -104,35 +126,57 @@ export function VariablesWindow() {
     }
   };
 
-  const commitName = (param: Parameter) => {
-    const text = (nameDraft?.id === param.id ? nameDraft.text : param.name).trim();
-    setNameDraft(null);
-    if (!text || text === param.name) return;
-    const chosen = freeVariableName(text, parameters, param.id);
+  const clearDraftKey = (setter: React.Dispatch<React.SetStateAction<Record<string, string>>>, id: string) => {
+    setter((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  };
+
+  const commitName = (param: Parameter, overrideText?: string): boolean => {
+    const raw = overrideText ?? (param.id in nameDrafts ? nameDrafts[param.id] : param.name);
+    const text = raw.trim();
+    if (!text || text === param.name) {
+      clearDraftKey(setNameDrafts, param.id);
+      return true;
+    }
+    const latestParams = useDocumentStore.getState().document.parameters;
+    const chosen = freeVariableName(text, latestParams, param.id);
     if ('error' in chosen) {
       setError(chosen.error);
-      return;
+      return false;
     }
-    if (chosen.name === param.name) return;
+    if (chosen.name === param.name) {
+      clearDraftKey(setNameDrafts, param.id);
+      return true;
+    }
     const ok = dispatch({
       type: 'param.rename',
       version: 1,
       params: { id: param.id, name: chosen.name },
       meta: { source: 'ui', label: 'Rename Variable' },
     });
-    if (ok) retargetOpenInputs(param.name, chosen.name);
+    if (ok) {
+      clearDraftKey(setNameDrafts, param.id);
+      retargetOpenInputs(param.name, chosen.name);
+    }
+    return ok;
   };
 
-  const commitExpr = (param: Parameter) => {
-    const text = (exprDraft?.id === param.id ? exprDraft.text : asExprString(param.expr)).trim();
+  const commitExpr = (param: Parameter, overrideText?: string): boolean => {
+    const raw = overrideText ?? (param.id in exprDrafts ? exprDrafts[param.id] : asExprString(param.expr));
+    const text = raw.trim();
     if (!text || text === asExprString(param.expr)) {
-      setExprDraft(null);
-      return;
+      clearDraftKey(setExprDrafts, param.id);
+      return true;
     }
-    const issue = expressionIssue(text, contextWithout(ctx, param.name), param.unitKind);
+    const latestCtx = contextForParameters(useDocumentStore.getState().document.parameters);
+    const issue = expressionIssue(text, contextWithout(latestCtx, param.name), param.unitKind);
     if (issue) {
       setError(issue);
-      return;
+      return false;
     }
     const ok = dispatch({
       type: 'param.set',
@@ -140,7 +184,8 @@ export function VariablesWindow() {
       params: { id: param.id, name: param.name, expr: text, unitKind: param.unitKind, comment: param.comment },
       meta: { source: 'ui', label: 'Edit Variable' },
     });
-    if (ok) setExprDraft(null);
+    if (ok) clearDraftKey(setExprDrafts, param.id);
+    return ok;
   };
 
   const commitUnit = (param: Parameter, nextUnit: UnitKind) => {
@@ -159,11 +204,14 @@ export function VariablesWindow() {
     });
   };
 
-  const commitComment = (param: Parameter) => {
-    const text = (commentDraft?.id === param.id ? commentDraft.text : (param.comment ?? '')).trim();
-    setCommentDraft(null);
-    if (text === (param.comment ?? '').trim()) return;
-    dispatch({
+  const commitComment = (param: Parameter, overrideText?: string): boolean => {
+    const raw = overrideText ?? (param.id in commentDrafts ? commentDrafts[param.id] : (param.comment ?? ''));
+    const text = raw.trim();
+    if (text === (param.comment ?? '').trim()) {
+      clearDraftKey(setCommentDrafts, param.id);
+      return true;
+    }
+    const ok = dispatch({
       type: 'param.set',
       version: 1,
       params: {
@@ -175,17 +223,21 @@ export function VariablesWindow() {
       },
       meta: { source: 'ui', label: 'Edit Variable Comment' },
     });
+    if (ok) clearDraftKey(setCommentDrafts, param.id);
+    return ok;
   };
 
   const addVariable = (): boolean => {
     const expr = addExpr.trim();
-    const chosen = freeVariableName(addName, parameters);
+    const latestParams = useDocumentStore.getState().document.parameters;
+    const chosen = freeVariableName(addName, latestParams);
     if ('error' in chosen) {
       setError(chosen.error);
       return false;
     }
     const name = chosen.name;
-    const issue = expressionIssue(expr, ctx, addUnit);
+    const latestCtx = contextForParameters(latestParams);
+    const issue = expressionIssue(expr, latestCtx, addUnit);
     if (issue) {
       setError(issue);
       return false;
@@ -207,25 +259,98 @@ export function VariablesWindow() {
     return true;
   };
 
-  const confirmAndClose = () => {
+  const applyAllChanges = (): boolean => {
     setError(null);
-    if (nameDraft) {
-      const target = useDocumentStore.getState().document.parameters[nameDraft.id];
-      if (target) commitName(target);
+    let allOk = true;
+    for (const [id, text] of Object.entries(nameDrafts)) {
+      const target = useDocumentStore.getState().document.parameters[id];
+      if (target && !commitName(target, text)) allOk = false;
     }
-    if (exprDraft) {
-      const target = useDocumentStore.getState().document.parameters[exprDraft.id];
-      if (target) commitExpr(target);
+    for (const [id, text] of Object.entries(exprDrafts)) {
+      const target = useDocumentStore.getState().document.parameters[id];
+      if (target && !commitExpr(target, text)) allOk = false;
     }
-    if (commentDraft) {
-      const target = useDocumentStore.getState().document.parameters[commentDraft.id];
-      if (target) commitComment(target);
+    for (const [id, text] of Object.entries(commentDrafts)) {
+      const target = useDocumentStore.getState().document.parameters[id];
+      if (target && !commitComment(target, text)) allOk = false;
     }
     if (addName.trim() || addExpr.trim()) {
-      if (!addVariable()) return;
+      if (!addVariable()) allOk = false;
     }
     useKernelStore.getState().regenerate(useDocumentStore.getState().document);
+    return allOk;
+  };
+
+  const confirmAndClose = () => {
+    if (!applyAllChanges()) return;
     close();
+  };
+
+  const applyLiveNumericExpr = (param: Parameter, nextExpr: string, label: string) => {
+    const latestParam = useDocumentStore.getState().document.parameters[param.id] ?? param;
+    const ok = dispatch({
+      type: 'param.set',
+      version: 1,
+      params: {
+        id: latestParam.id,
+        name: latestParam.name,
+        expr: nextExpr,
+        unitKind: latestParam.unitKind,
+        comment: latestParam.comment,
+      },
+      meta: { source: 'ui', label },
+    });
+    if (ok) clearDraftKey(setExprDrafts, param.id);
+  };
+
+  const stepParam = (param: Parameter, direction: 1 | -1) => {
+    const currentText = param.id in exprDrafts ? exprDrafts[param.id] : asExprString(param.expr);
+    const parsed = parseSimpleNumericExpr(currentText, param.unitKind);
+    if (!parsed) return;
+    const step = autoScaleStep(parsed.value, param.unitKind, lastStepRef.current[param.id]);
+    if (parsed.value !== 0) lastStepRef.current[param.id] = step;
+    const nextVal = parsed.value + direction * step;
+    const nextExpr = formatNumericExpr(nextVal, parsed.unitSuffix);
+    applyLiveNumericExpr(param, nextExpr, 'Step Variable');
+  };
+
+  const beginSliderDrag = (param: Parameter, range: SliderRange) => {
+    setDragSliderRanges((prev) => (prev[param.id] ? prev : { ...prev, [param.id]: range }));
+    if (sliderUndoMarkRef.current[param.id] === undefined) {
+      sliderUndoMarkRef.current[param.id] = useDocumentStore.getState().undoStack.length;
+    }
+  };
+
+  const updateSliderDrag = (param: Parameter, nextVal: number, unitSuffix: string, fallbackRange: SliderRange) => {
+    if (sliderUndoMarkRef.current[param.id] === undefined) {
+      sliderUndoMarkRef.current[param.id] = useDocumentStore.getState().undoStack.length;
+    }
+    setDragSliderRanges((prev) => (prev[param.id] ? prev : { ...prev, [param.id]: fallbackRange }));
+    const nextExpr = formatNumericExpr(nextVal, unitSuffix);
+    applyLiveNumericExpr(param, nextExpr, 'Slide Variable');
+  };
+
+  const endSliderDrag = (id: string) => {
+    const mark = sliderUndoMarkRef.current[id];
+    if (mark !== undefined) {
+      delete sliderUndoMarkRef.current[id];
+      useDocumentStore.getState().collapseUndoSince(mark, 'Slide Variable');
+    }
+    setDragSliderRanges((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  };
+
+  const toggleAllSliders = () => {
+    setAllSlidersOpen((prev) => !prev);
+    setSliderOverrides({});
+  };
+
+  const toggleRowSlider = (id: string, currentlyOpen: boolean) => {
+    setSliderOverrides((prev) => ({ ...prev, [id]: !currentlyOpen }));
   };
 
   const onGripPointerDown = (event: ReactPointerEvent<HTMLElement>, id: string) => {
@@ -273,9 +398,9 @@ export function VariablesWindow() {
       toolId="variables"
       icon={<VariablesFxIcon />}
       as="div"
-      verticalWidth={760}
+      verticalWidth={780}
       defaultHeight={440}
-      minWidth={520}
+      minWidth={560}
       minHeight={220}
       variant="panel"
       onClose={close}
@@ -284,6 +409,49 @@ export function VariablesWindow() {
       error={error}
       dataTestId="variables-window"
     >
+      <style>{`
+        .kerno-var-slider {
+          -webkit-appearance: none;
+          appearance: none;
+          width: 100%;
+          height: 11px;
+          margin: 2px 0 0;
+          padding: 0;
+          background: transparent;
+          cursor: ew-resize;
+        }
+        .kerno-var-slider:focus {
+          outline: none;
+        }
+        .kerno-var-slider::-webkit-slider-runnable-track {
+          height: 3px;
+          border-radius: 999px;
+          background: var(--gcad-border-strong, rgba(255,255,255,0.22));
+        }
+        .kerno-var-slider::-webkit-slider-thumb {
+          -webkit-appearance: none;
+          appearance: none;
+          width: 9px;
+          height: 9px;
+          margin-top: -3px;
+          border-radius: 50%;
+          background: var(--gcad-accent, #d4a84f);
+          border: 1px solid var(--gcad-surface-solid, #1e1e1e);
+          box-shadow: 0 0 0 1px var(--gcad-accent-border, transparent);
+        }
+        .kerno-var-slider::-moz-range-track {
+          height: 3px;
+          border-radius: 999px;
+          background: var(--gcad-border-strong, rgba(255,255,255,0.22));
+        }
+        .kerno-var-slider::-moz-range-thumb {
+          width: 9px;
+          height: 9px;
+          border-radius: 50%;
+          background: var(--gcad-accent, #d4a84f);
+          border: 1px solid var(--gcad-surface-solid, #1e1e1e);
+        }
+      `}</style>
       <div
         role="dialog"
         aria-label="Variables"
@@ -302,7 +470,7 @@ export function VariablesWindow() {
           color: cssVar('text'),
         }}
       >
-        {/* Hint row */}
+        {/* Top action & hint row */}
         <div
           style={{
             display: 'flex',
@@ -316,6 +484,74 @@ export function VariablesWindow() {
           <span style={{ fontSize: 11, color: cssVar('text-muted') }}>
             Supports math: <code style={{ fontSize: 10.5 }}>if(cond; a; b)</code>, <code style={{ fontSize: 10.5 }}>min/max</code>, <code style={{ fontSize: 10.5 }}>and/or</code>, units
           </span>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+            <button
+              type="button"
+              aria-label="Toggle all sliders"
+              aria-pressed={allSlidersOpen}
+              title={allSlidersOpen ? 'Hide all numeric sliders' : 'Show sliders for all numeric variables'}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={toggleAllSliders}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                height: 22,
+                padding: '0 8px',
+                borderRadius: 5,
+                border: `1px solid ${allSlidersOpen ? cssVar('accent-border-strong') : cssVar('border')}`,
+                background: allSlidersOpen ? cssVar('accent-soft') : 'transparent',
+                color: allSlidersOpen ? cssVar('accent') : cssVar('text-muted'),
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              <SlidersHorizontal size={11} />
+              Sliders
+            </button>
+            <button
+              type="button"
+              aria-label="Apply variables"
+              title="Apply pending changes"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={applyAllChanges}
+              style={{
+                height: 22,
+                padding: '0 10px',
+                borderRadius: 5,
+                border: `1px solid ${hasPendingChanges ? cssVar('accent') : cssVar('border-strong')}`,
+                background: hasPendingChanges ? cssVar('accent-soft') : 'transparent',
+                color: hasPendingChanges ? cssVar('accent') : cssVar('text'),
+                boxShadow: hasPendingChanges ? `0 0 8px ${cssVar('accent-soft')}` : undefined,
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Apply
+            </button>
+            <button
+              type="button"
+              aria-label="OK"
+              title="Apply changes and close"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={confirmAndClose}
+              style={{
+                height: 22,
+                padding: '0 11px',
+                borderRadius: 5,
+                border: `1px solid ${cssVar('accent-border-strong')}`,
+                background: cssVar('accent-soft'),
+                color: cssVar('accent'),
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              OK
+            </button>
+          </div>
         </div>
 
         {/* Column headers (Fusion 360 style: Name | Unit | Expression | Value | Comment) */}
@@ -350,10 +586,29 @@ export function VariablesWindow() {
           ) : (
             shown.map((param) => {
               const value = variableValueLabel(param, ctx, units);
-              const name = nameDraft?.id === param.id ? nameDraft.text : param.name;
-              const expr = exprDraft?.id === param.id ? exprDraft.text : asExprString(param.expr);
-              const comment = commentDraft?.id === param.id ? commentDraft.text : (param.comment ?? '');
+              const savedExpr = asExprString(param.expr);
+              const savedComment = param.comment ?? '';
+              const name = param.id in nameDrafts ? nameDrafts[param.id] : param.name;
+              const expr = param.id in exprDrafts ? exprDrafts[param.id] : savedExpr;
+              const comment = param.id in commentDrafts ? commentDrafts[param.id] : savedComment;
+              const nameDirty = param.id in nameDrafts && nameDrafts[param.id] !== param.name;
+              const exprDirty = param.id in exprDrafts && exprDrafts[param.id] !== savedExpr;
+              const commentDirty = param.id in commentDrafts && commentDrafts[param.id] !== savedComment;
               const unitOptions = UNITS.includes(param.unitKind) ? UNITS : [...UNITS, param.unitKind];
+              const numeric = parseSimpleNumericExpr(expr, param.unitKind);
+              const sliderOpen = sliderOverrides[param.id] ?? allSlidersOpen;
+              const stepSize = numeric
+                ? autoScaleStep(numeric.value, param.unitKind, lastStepRef.current[param.id])
+                : 1;
+              const sliderRange = numeric
+                ? (dragSliderRanges[param.id] ?? computeSliderRange(numeric.value, param.unitKind))
+                : null;
+              const exprStyle: CSSProperties = value.error
+                ? { ...fieldStyle, flex: 1, border: `1px solid ${cssVar('danger')}` }
+                : exprDirty
+                  ? { ...dirtyFieldStyle, flex: 1 }
+                  : { ...fieldStyle, flex: 1 };
+
               return (
                 <div
                   key={param.id}
@@ -362,7 +617,7 @@ export function VariablesWindow() {
                     display: 'grid',
                     gridTemplateColumns: ROW_GRID,
                     gap: 6,
-                    alignItems: 'center',
+                    alignItems: 'start',
                     padding: '2px 0',
                   }}
                 >
@@ -377,17 +632,21 @@ export function VariablesWindow() {
                   </button>
                   <input
                     aria-label={`Name of ${param.name}`}
+                    data-dirty={nameDirty ? 'true' : undefined}
                     value={name}
-                    onFocus={() => setNameDraft({ id: param.id, text: param.name })}
-                    onChange={(event) => setNameDraft({ id: param.id, text: event.target.value })}
-                    onBlur={() => commitName(param)}
+                    onChange={(event) =>
+                      setNameDrafts((prev) => ({ ...prev, [param.id]: event.target.value }))
+                    }
+                    onBlur={() => {
+                      if (nameDrafts[param.id] === param.name) clearDraftKey(setNameDrafts, param.id);
+                    }}
                     onKeyDown={(event) => {
                       if (event.key === 'Enter') {
                         event.preventDefault();
-                        (event.target as HTMLInputElement).blur();
+                        commitName(param);
                       }
                     }}
-                    style={fieldStyle}
+                    style={nameDirty ? dirtyFieldStyle : fieldStyle}
                   />
                   <select
                     aria-label={`Unit of ${param.name}`}
@@ -401,25 +660,94 @@ export function VariablesWindow() {
                       </option>
                     ))}
                   </select>
-                  <VariableOfferInput
-                    aria-label={`Expression of ${param.name}`}
-                    title={expr}
-                    value={expr}
-                    onFocus={() => setExprDraft({ id: param.id, text: asExprString(param.expr) })}
-                    onChange={(event) => setExprDraft({ id: param.id, text: event.target.value })}
-                    onBlur={() => commitExpr(param)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter') {
-                        event.preventDefault();
-                        commitExpr(param);
-                      }
-                    }}
-                    style={value.error ? { ...fieldStyle, border: `1px solid ${cssVar('danger')}` } : fieldStyle}
-                  />
+                  <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
+                      <VariableOfferInput
+                        aria-label={`Expression of ${param.name}`}
+                        data-dirty={exprDirty ? 'true' : undefined}
+                        title={expr}
+                        value={expr}
+                        onChange={(event) =>
+                          setExprDrafts((prev) => ({ ...prev, [param.id]: event.target.value }))
+                        }
+                        onBlur={() => {
+                          if (exprDrafts[param.id] === savedExpr) clearDraftKey(setExprDrafts, param.id);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') {
+                            event.preventDefault();
+                            commitExpr(param);
+                          }
+                        }}
+                        style={exprStyle}
+                      />
+                      {numeric && (
+                        <>
+                          <div style={{ display: 'flex', flexDirection: 'column', height: 25, flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              aria-label={`Increase ${param.name}`}
+                              title={`+${stepSize}`}
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={() => stepParam(param, 1)}
+                              style={stepBtnTop}
+                            >
+                              <ChevronUp size={10} />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Decrease ${param.name}`}
+                              title={`-${stepSize}`}
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={() => stepParam(param, -1)}
+                              style={stepBtnBottom}
+                            >
+                              <ChevronDown size={10} />
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            aria-label={`Toggle slider for ${param.name}`}
+                            aria-pressed={sliderOpen}
+                            title={sliderOpen ? 'Hide slider' : 'Show slider'}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => toggleRowSlider(param.id, sliderOpen)}
+                            style={sliderOpen ? sliderToggleActiveBtn : sliderToggleBtn}
+                          >
+                            <SlidersHorizontal size={11} />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                    {numeric && sliderOpen && sliderRange && (
+                      <input
+                        type="range"
+                        className="kerno-var-slider"
+                        aria-label={`Slider for ${param.name}`}
+                        title={`${sliderRange.min} … ${sliderRange.max}`}
+                        min={sliderRange.min}
+                        max={sliderRange.max}
+                        step={sliderRange.step}
+                        value={numeric.value}
+                        onPointerDown={() => beginSliderDrag(param, sliderRange)}
+                        onChange={(event) =>
+                          updateSliderDrag(param, Number(event.target.value), numeric.unitSuffix, sliderRange)
+                        }
+                        onPointerUp={() => endSliderDrag(param.id)}
+                        onPointerCancel={() => endSliderDrag(param.id)}
+                        onKeyUp={() => endSliderDrag(param.id)}
+                        onBlur={() => endSliderDrag(param.id)}
+                      />
+                    )}
+                  </div>
                   <span
                     aria-label={`Value of ${param.name}`}
                     title={value.error ?? value.label}
                     style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'flex-end',
+                      height: 25,
                       fontSize: 11.5,
                       fontVariantNumeric: 'tabular-nums',
                       textAlign: 'right',
@@ -434,18 +762,26 @@ export function VariablesWindow() {
                   </span>
                   <input
                     aria-label={`Comment for ${param.name}`}
+                    data-dirty={commentDirty ? 'true' : undefined}
                     placeholder="—"
                     value={comment}
-                    onFocus={() => setCommentDraft({ id: param.id, text: param.comment ?? '' })}
-                    onChange={(event) => setCommentDraft({ id: param.id, text: event.target.value })}
-                    onBlur={() => commitComment(param)}
+                    onChange={(event) =>
+                      setCommentDrafts((prev) => ({ ...prev, [param.id]: event.target.value }))
+                    }
+                    onBlur={() => {
+                      if (commentDrafts[param.id] === savedComment) clearDraftKey(setCommentDrafts, param.id);
+                    }}
                     onKeyDown={(event) => {
                       if (event.key === 'Enter') {
                         event.preventDefault();
-                        (event.target as HTMLInputElement).blur();
+                        commitComment(param);
                       }
                     }}
-                    style={{ ...fieldStyle, color: cssVar('text-muted') }}
+                    style={
+                      commentDirty
+                        ? { ...dirtyFieldStyle, color: cssVar('text') }
+                        : { ...fieldStyle, color: cssVar('text-muted') }
+                    }
                   />
                   <button
                     type="button"
@@ -491,7 +827,7 @@ export function VariablesWindow() {
             placeholder="name"
             value={addName}
             onChange={(event) => setAddName(event.target.value)}
-            style={fieldStyle}
+            style={addName.trim() ? dirtyFieldStyle : fieldStyle}
           />
           <select aria-label="New variable unit" value={addUnit} onChange={(event) => setAddUnit(event.target.value as UnitKind)} style={selectStyle}>
             {UNITS.map((unit) => (
@@ -505,7 +841,7 @@ export function VariablesWindow() {
             placeholder="10 mm"
             value={addExpr}
             onChange={(event) => setAddExpr(event.target.value)}
-            style={fieldStyle}
+            style={addExpr.trim() ? dirtyFieldStyle : fieldStyle}
           />
           <span style={{ fontSize: 11, color: cssVar('text-disabled'), textAlign: 'right', padding: '0 4px' }}>auto</span>
           <input
@@ -519,37 +855,6 @@ export function VariablesWindow() {
             <Plus size={14} />
           </button>
         </form>
-
-        {/* Footer with OK button */}
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'flex-end',
-            padding: '6px 8px',
-            borderTop: `1px solid ${cssVar('border')}`,
-          }}
-        >
-          <button
-            type="button"
-            aria-label="OK"
-            title="Apply changes and close"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={confirmAndClose}
-            style={{
-              height: 26,
-              padding: '0 14px',
-              borderRadius: 6,
-              border: `1px solid ${cssVar('accent-border-strong')}`,
-              background: cssVar('accent-soft'),
-              color: cssVar('accent'),
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
-            OK
-          </button>
-        </div>
       </div>
     </ToolHudShell>
   );
@@ -560,7 +865,7 @@ const iconBtn: CSSProperties = {
   alignItems: 'center',
   justifyContent: 'center',
   width: 24,
-  height: 24,
+  height: 25,
   padding: 0,
   border: 'none',
   borderRadius: 6,
@@ -580,6 +885,13 @@ const fieldStyle: CSSProperties = {
   color: cssVar('text'),
   font: 'inherit',
   fontSize: 11.5,
+  transition: 'border-color 120ms ease, box-shadow 120ms ease',
+};
+
+const dirtyFieldStyle: CSSProperties = {
+  ...fieldStyle,
+  border: `1px solid ${cssVar('accent')}`,
+  boxShadow: `0 0 0 2px ${cssVar('accent-soft')}, 0 0 8px ${cssVar('accent-soft')}`,
 };
 
 const selectStyle: CSSProperties = {
@@ -593,4 +905,51 @@ const selectStyle: CSSProperties = {
   color: cssVar('text'),
   font: 'inherit',
   fontSize: 11,
+};
+
+const stepBtnBase: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  width: 16,
+  height: 12.5,
+  padding: 0,
+  border: `1px solid ${cssVar('border')}`,
+  background: cssVar('input-bg'),
+  color: cssVar('text-muted'),
+  cursor: 'pointer',
+  lineHeight: 1,
+};
+
+const stepBtnTop: CSSProperties = {
+  ...stepBtnBase,
+  borderRadius: '4px 4px 0 0',
+  borderBottom: 'none',
+};
+
+const stepBtnBottom: CSSProperties = {
+  ...stepBtnBase,
+  borderRadius: '0 0 4px 4px',
+};
+
+const sliderToggleBtn: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  width: 21,
+  height: 25,
+  padding: 0,
+  flexShrink: 0,
+  borderRadius: 5,
+  border: `1px solid ${cssVar('border')}`,
+  background: cssVar('input-bg'),
+  color: cssVar('text-muted'),
+  cursor: 'pointer',
+};
+
+const sliderToggleActiveBtn: CSSProperties = {
+  ...sliderToggleBtn,
+  border: `1px solid ${cssVar('accent-border-strong')}`,
+  background: cssVar('accent-soft'),
+  color: cssVar('accent'),
 };

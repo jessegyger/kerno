@@ -135,12 +135,30 @@ describe('Timeline feature glow & VariablesWindow Apply button', () => {
     expect(featureIdForSelection(useSelectionStore.getState().items, features, solids)).toBe('feat_sk1');
   });
 
-  it('renders an OK button in the VariablesWindow footer', () => {
+  it('renders Sliders, Apply, and OK buttons in the VariablesWindow top bar and stepper/slider controls for numeric variables', () => {
+    const origDoc = useDocumentStore.getInitialState().document;
+    useDocumentStore.getInitialState().document = {
+      ...origDoc,
+      parameters: {
+        p1: { id: 'p1', name: 'width', expr: { expr: '10 mm', unit: 'length' }, unitKind: 'length' },
+        p2: { id: 'p2', name: 'double_w', expr: { expr: 'width * 2', unit: 'length' }, unitKind: 'length' },
+      },
+    };
     useVariablesWindow.getInitialState().open = true;
     useVariablesWindow.getInitialState().focusNonce = 1;
     const html = renderToStaticMarkup(<VariablesWindow />);
+    useDocumentStore.getInitialState().document = origDoc;
+
+    expect(html).toContain('aria-label="Toggle all sliders"');
+    expect(html).toContain('aria-label="Apply variables"');
     expect(html).toContain('aria-label="OK"');
-    expect(html).toContain('>OK<');
+    // Plain numeric variable gets up/down arrows and slider toggle
+    expect(html).toContain('aria-label="Increase width"');
+    expect(html).toContain('aria-label="Decrease width"');
+    expect(html).toContain('aria-label="Toggle slider for width"');
+    // Formula variable does not get numeric stepper/slider controls
+    expect(html).not.toContain('aria-label="Increase double_w"');
+    expect(html).not.toContain('aria-label="Toggle slider for double_w"');
   });
 
   it('renders distinct registered tool icons for solid and construction features in Timeline', () => {
