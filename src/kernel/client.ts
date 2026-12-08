@@ -101,6 +101,8 @@ export interface KernelClientState {
   regenerate: (doc: DocumentModel) => void;
   /** Terminates any slow in-flight rebuild for `doc` and starts a fresh rebuild (e.g. after cloud checkpoint arrives). */
   restartRegen: (doc: DocumentModel) => void;
+  /** Rebuilds the entire document from feature #1 bypassing all prefix/checkpoint caches (cold benchmark). */
+  benchmarkRegen: (doc: DocumentModel) => void;
   cancelRegen: () => void;
   regeneratePreview: (doc: DocumentModel) => void;
   previewFacePull: (
@@ -134,6 +136,9 @@ let inFlightRegenActive = false;
 let inFlightRegenDocId: string | null = null;
 let inFlightRegenFeatureCount = 0;
 let inFlightRegenStartedAt = 0;
+let pendingRegenDoc: DocumentModel | null = null;
+let pendingRegenGen = 0;
+let pendingRegenSkipTess = false;
 let docSwitchWatchdog: ReturnType<typeof setTimeout> | null = null;
 let pendingResolvedSyncRecipeKey: string | null = null;
 
@@ -158,6 +163,9 @@ function terminateActiveWorker(): void {
   clearDocSwitchWatchdog();
   currentGeneration++;
   inFlightRegenActive = false;
+  pendingRegenDoc = null;
+  pendingRegenGen = 0;
+  pendingRegenSkipTess = false;
   regenDocsByGen.clear();
   regenPreviewGenAtDispatch.clear();
   previewWorkerBusy = false;
@@ -671,12 +679,47 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
         const previewGenAtDispatch = regenPreviewGenAtDispatch.get(data.generation) ?? currentPreviewGeneration;
         regenDocsByGen.delete(data.generation);
         regenPreviewGenAtDispatch.delete(data.generation);
-        if (data.generation !== currentGeneration) {
-          // Discard stale generation
-          return;
-        }
         clearDocSwitchWatchdog();
         inFlightRegenActive = false;
+
+        if (data.generation !== currentGeneration) {
+          // A newer edit arrived while this rebuild ran (e.g. dragging a variable slider).
+          // Show the intermediate solid for the same document so live drags animate smoothly,
+          // then immediately dispatch ONLY the latest coalesced document.
+          const sameDoc = Boolean(docForGen && pendingRegenDoc && docForGen.id === pendingRegenDoc.id);
+          if (sameDoc && !data.error && !data.reusedCachedSolids && data.solids.length > 0) {
+            set({ solids: data.solids, lastSolveTimeMs: data.solveTimeMs });
+          }
+          if (pendingRegenDoc && workerInstance && pendingRegenGen === currentGeneration) {
+            const nextDoc = pendingRegenDoc;
+            const nextGen = pendingRegenGen;
+            const nextSkipTess = pendingRegenSkipTess;
+            pendingRegenDoc = null;
+            pendingRegenGen = 0;
+            pendingRegenSkipTess = false;
+            inFlightRegenActive = true;
+            inFlightRegenDocId = nextDoc.id;
+            inFlightRegenFeatureCount = nextDoc.features.length;
+            inFlightRegenStartedAt = Date.now();
+            postToWorker(
+              {
+                type: 'REGEN_DOCUMENT',
+                document: nextDoc,
+                generation: nextGen,
+                ...(nextSkipTess ? { skipTessellateIfCacheHit: true } : {}),
+              },
+              true,
+            );
+          } else {
+            pendingRegenDoc = null;
+            pendingRegenGen = 0;
+            pendingRegenSkipTess = false;
+          }
+          return;
+        }
+        pendingRegenDoc = null;
+        pendingRegenGen = 0;
+        pendingRegenSkipTess = false;
 
         hasLoadedOnce = true;
         const reports = data.features ?? [];
@@ -718,7 +761,11 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
             .getState()
             .record(
               'kernel',
-              data.reusedCachedSolids ? 'Regen (cache hit)' : 'Full Regen',
+              data.coldBenchmark
+                ? 'Benchmark (cold)'
+                : data.reusedCachedSolids
+                  ? 'Regen (cache hit)'
+                  : 'Full Regen',
               data.solveTimeMs,
               `${backendTag}${forgeTag}${reports.length} feat`,
             );
@@ -880,10 +927,16 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       lastDisplayedFacePullGen = currentPreviewGeneration;
     }
     regenPreviewGenAtDispatch.set(gen, currentPreviewGeneration);
-    inFlightRegenActive = true;
-    inFlightRegenDocId = doc.id;
-    inFlightRegenFeatureCount = doc.features.length;
-    inFlightRegenStartedAt = Date.now();
+    const alreadyBusy = inFlightRegenActive;
+
+    const stateBefore = get();
+    const canReuseHydratedSolids =
+      stateBefore.hydratedFromCache &&
+      stateBefore.displayRecipeHash === hash &&
+      stateBefore.solids.length > 0 &&
+      stateBefore.solids.every(
+        (s) => Boolean(s.nameTable) && s.faces.length > 0 && s.faces.every((f) => Boolean(f.signature)),
+      );
 
     if (deferredDocSwitch) {
       // If the previous document's rebuild is still occupying the worker after 800ms
@@ -907,14 +960,22 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
         : {}),
     });
 
-    const stateBefore = get();
-    const canReuseHydratedSolids =
-      stateBefore.hydratedFromCache &&
-      stateBefore.displayRecipeHash === hash &&
-      stateBefore.solids.length > 0 &&
-      stateBefore.solids.every(
-        (s) => Boolean(s.nameTable) && s.faces.length > 0 && s.faces.every((f) => Boolean(f.signature)),
-      );
+    if (alreadyBusy) {
+      // Coalesce rapid edits (e.g. variable slider drags) so only the latest document
+      // runs once the current in-flight rebuild finishes instead of queuing dozens of rebuilds.
+      pendingRegenDoc = doc;
+      pendingRegenGen = gen;
+      pendingRegenSkipTess = canReuseHydratedSolids;
+      return;
+    }
+
+    inFlightRegenActive = true;
+    inFlightRegenDocId = doc.id;
+    inFlightRegenFeatureCount = doc.features.length;
+    inFlightRegenStartedAt = Date.now();
+    pendingRegenDoc = null;
+    pendingRegenGen = 0;
+    pendingRegenSkipTess = false;
 
     postToWorker(
       {
@@ -932,6 +993,57 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       terminateActiveWorker();
     }
     get().regenerate(doc);
+  },
+
+  benchmarkRegen: (doc: DocumentModel) => {
+    clearDocSwitchWatchdog();
+    if (inFlightRegenActive && workerInstance) {
+      terminateActiveWorker();
+    }
+    if (!workerInstance) {
+      get().initWorker();
+    }
+    if (!workerInstance) return;
+
+    currentGeneration++;
+    const gen = currentGeneration;
+    regenDocsByGen.set(gen, doc);
+    if (!get().previewCommitHeld) {
+      currentPreviewGeneration++;
+      pendingPreviewDoc = null;
+      pendingPreviewGen = 0;
+      pendingFacePullReq = null;
+      minAcceptedFacePullGen = currentPreviewGeneration;
+      lastDisplayedFacePullGen = currentPreviewGeneration;
+    }
+    regenPreviewGenAtDispatch.set(gen, currentPreviewGeneration);
+    inFlightRegenActive = true;
+    inFlightRegenDocId = doc.id;
+    inFlightRegenFeatureCount = doc.features.length;
+    inFlightRegenStartedAt = Date.now();
+    pendingRegenDoc = null;
+    pendingRegenGen = 0;
+    pendingRegenSkipTess = false;
+
+    set({
+      status: 'regenerating',
+      generation: gen,
+      progress: 0.08,
+      progressDetail: 'benchmark',
+      ...(!get().previewCommitHeld
+        ? { previewSolids: null, previewError: null, previewBusy: false }
+        : {}),
+    });
+
+    postToWorker(
+      {
+        type: 'REGEN_DOCUMENT',
+        document: doc,
+        generation: gen,
+        bypassCache: true,
+      },
+      true,
+    );
   },
 
   regeneratePreview: (doc: DocumentModel) => {

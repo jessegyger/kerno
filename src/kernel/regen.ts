@@ -43,6 +43,7 @@ export interface RegenOptions {
   captureCheckpoint?: boolean;
   preview?: boolean;
   skipTessellateIfCacheHit?: boolean;
+  bypassCache?: boolean;
 }
 
 const SLOW_MILESTONE_THRESHOLD_MS = 600;
@@ -53,6 +54,7 @@ export function buildDocumentBodies(
   adapter: SMLibKernelAdapter,
   onFeatureProgress?: (done: number, total: number) => void,
   onStepTiming?: (index: number, prefixKey: string, elapsedMs: number) => void,
+  bypassCache = false,
 ): {
   bodies: BuiltBody[];
   features: FeatureReport[];
@@ -71,13 +73,15 @@ export function buildDocumentBodies(
   let hitIdx = -1;
   let startBodies: BuiltBody[] = [];
   let startReports: FeatureReport[] = [];
-  for (let i = prefixKeys.length - 1; i >= 0; i -= 1) {
-    const cached = adapter.getPrefixCache(prefixKeys[i]);
-    if (cached) {
-      hitIdx = i;
-      startBodies = cached.bodies.map((b) => ({ ...b }));
-      startReports = cached.reports.map((r) => ({ ...r }));
-      break;
+  if (!bypassCache) {
+    for (let i = prefixKeys.length - 1; i >= 0; i -= 1) {
+      const cached = adapter.getPrefixCache(prefixKeys[i]);
+      if (cached) {
+        hitIdx = i;
+        startBodies = cached.bodies.map((b) => ({ ...b }));
+        startReports = cached.reports.map((r) => ({ ...r }));
+        break;
+      }
     }
   }
 
@@ -260,6 +264,7 @@ export function regenerateDocument(
           slowMilestone = { index, key: prefixKey, elapsedMs };
         }
       },
+      Boolean(options?.bypassCache),
     );
   const { bodies, features: reports, resolvedSketches, hitIndex } = options?.preview
     ? adapter.withPreviewIndexMode(runBuild)

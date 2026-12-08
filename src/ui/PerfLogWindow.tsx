@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Activity, Check, Copy, Trash2 } from 'lucide-react';
+import { Activity, Check, Copy, RefreshCw, Trash2 } from 'lucide-react';
 import { useDocumentStore } from '../core/commands/store';
+import { useKernelStore } from '../kernel/client';
 import { formatPerfLogText, formatPerfMs, usePerfLogStore } from '../session/perfLogStore';
 import { KERNEL_VERSION } from './BuildStamp';
 import { useSettingsStore } from './settingsStore';
@@ -13,9 +14,16 @@ export const PerfLogWindow: React.FC = () => {
   const entries = usePerfLogStore((s) => s.entries);
   const clear = usePerfLogStore((s) => s.clear);
   const designName = useDocumentStore((s) => s.document.name);
+  const kernelStatus = useKernelStore((s) => s.status);
   const [copied, setCopied] = useState(false);
+  const rebuilding = kernelStatus === 'regenerating' || kernelStatus === 'loading_model';
 
   if (!showPerfLog) return null;
+
+  const handleBenchmarkRebuild = () => {
+    if (rebuilding) return;
+    useKernelStore.getState().benchmarkRegen(useDocumentStore.getState().document);
+  };
 
   const handleCopy = () => {
     const text = formatPerfLogText(entries, KERNEL_VERSION, designName);
@@ -59,6 +67,29 @@ export const PerfLogWindow: React.FC = () => {
           {KERNEL_VERSION} · {entries.length} op{entries.length === 1 ? '' : 's'}
         </span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <button
+            type="button"
+            onClick={handleBenchmarkRebuild}
+            disabled={rebuilding}
+            aria-label="Rebuild design from scratch"
+            title="Rebuild entire design from scratch (cold benchmark)"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '3px 6px',
+              borderRadius: 6,
+              border: `1px solid ${cssVar('border-strong')}`,
+              background: cssVar('surface-raised'),
+              color: cssVar('accent'),
+              fontSize: 11,
+              fontWeight: 500,
+              cursor: rebuilding ? 'default' : 'pointer',
+              opacity: rebuilding ? 0.45 : 1,
+            }}
+          >
+            <RefreshCw size={11} />
+          </button>
           <button
             type="button"
             onClick={handleCopy}

@@ -64,6 +64,7 @@ export interface WorkerRegenRequest {
   generation: number;
   preview?: boolean;
   skipTessellateIfCacheHit?: boolean;
+  bypassCache?: boolean;
 }
 
 /** Rebuild feature reports only. The result is not a preview and not a committed mesh. */
@@ -175,6 +176,7 @@ export interface WorkerRegenResponse {
   checkpointBytes?: Uint8Array;
   reusedCachedSolids?: boolean;
   usedForge?: boolean;
+  coldBenchmark?: boolean;
 }
 
 export interface WorkerProbeResponse {
@@ -337,7 +339,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
       // Hydrate persisted binary B-Rep checkpoints before running the scope so restored
       // handles stay alive in prefixCache across downstream timeline edits.
-      await hydrateCheckpointsForDoc(data.document);
+      if (!data.bypassCache) {
+        await hydrateCheckpointsForDoc(data.document);
+      }
       if (!data.preview && !wasInit) {
         self.postMessage({
           type: 'REGEN_PROGRESS',
@@ -367,7 +371,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         {
           captureCheckpoint: !data.preview,
           preview: Boolean(data.preview),
-          skipTessellateIfCacheHit: Boolean(data.skipTessellateIfCacheHit && !data.preview),
+          skipTessellateIfCacheHit: Boolean(data.skipTessellateIfCacheHit && !data.preview && !data.bypassCache),
+          bypassCache: Boolean(data.bypassCache),
         },
       );
 
@@ -401,6 +406,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         ...(rebuilt.checkpointBytes ? { checkpointBytes: rebuilt.checkpointBytes } : {}),
         ...(rebuilt.reusedCachedSolids ? { reusedCachedSolids: true } : {}),
         ...(rebuilt.usedForge ? { usedForge: true } : {}),
+        ...(data.bypassCache ? { coldBenchmark: true } : {}),
       };
 
       // Collect transferable Float32Arrays / Uint32Arrays

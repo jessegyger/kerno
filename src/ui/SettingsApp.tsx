@@ -766,7 +766,7 @@ function GeneralSection() {
 
       <PlaceholderCard
         title="Default units for new designs"
-        body='Sets the default length unit for newly created designs. You can switch any open design&apos;s units anytime under Browser → Document Settings → Units. Explicit units always work in any input (e.g. 10 mm, 2.5 cm, 1", 3/4", 1 1/2", 5&apos;5").'
+        body='Sets the default length unit for newly created designs. You can switch any open design&apos;s units anytime under Browser → Design Settings → Units. Explicit units always work in any input (e.g. 10 mm, 2.5 cm, 1", 3/4", 1 1/2", 5&apos;5").'
       >
         <ModeChip
           label="Millimeters (mm)"

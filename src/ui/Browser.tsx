@@ -670,7 +670,7 @@ export function Browser() {
             onClick={() => setOpen((s) => ({ ...s, settings: !s.settings }))}
           >
             {open.settings ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-            Document Settings
+            Design Settings
           </button>
         </div>
         {open.settings && (

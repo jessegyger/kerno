@@ -14,8 +14,11 @@ $NodePath = Get-CommandPath "node"
 $NpmPath = Get-CommandPath "npm"
 $UseLocalNode = $true
 if ($NodePath -and $NpmPath) {
-  $NodeMajor = [int]((& $NodePath --version).Trim().TrimStart("v").Split(".")[0])
-  $UseLocalNode = $NodeMajor -lt 22
+  $NodeVerOut = (& $NodePath --version 2>$null)
+  if ($LASTEXITCODE -eq 0 -and $NodeVerOut) {
+    $NodeMajor = [int]($NodeVerOut.Trim().TrimStart("v").Split(".")[0])
+    $UseLocalNode = $NodeMajor -lt 20
+  }
 }
 
 if ($UseLocalNode) {
@@ -23,11 +26,14 @@ if ($UseLocalNode) {
   $ExistingNodeExe = Join-Path $ExistingLocalNode "node.exe"
   $ExistingNpmCmd = Join-Path $ExistingLocalNode "npm.cmd"
   if ((Test-Path $ExistingNodeExe) -and (Test-Path $ExistingNpmCmd)) {
-    $ExistingMajor = [int]((& $ExistingNodeExe --version).Trim().TrimStart("v").Split(".")[0])
-    if ($ExistingMajor -ge 22) {
-      $NodePath = $ExistingNodeExe
-      $NpmPath = $ExistingNpmCmd
-      $UseLocalNode = $false
+    $ExistingVerOut = (& $ExistingNodeExe --version 2>$null)
+    if ($LASTEXITCODE -eq 0 -and $ExistingVerOut) {
+      $ExistingMajor = [int]($ExistingVerOut.Trim().TrimStart("v").Split(".")[0])
+      if ($ExistingMajor -ge 20) {
+        $NodePath = $ExistingNodeExe
+        $NpmPath = $ExistingNpmCmd
+        $UseLocalNode = $false
+      }
     }
   }
 }
@@ -79,8 +85,26 @@ if (Test-Path $PnpmPath) {
   try { $CurrentPnpm = (& $PnpmPath --version 2>$null).Trim() } catch {}
 }
 if ($CurrentPnpm -ne $PnpmVersion) {
+  $GlobalPnpm = Get-CommandPath "pnpm"
+  if ($GlobalPnpm) {
+    try {
+      $GlobalVer = (& $GlobalPnpm --version 2>$null).Trim()
+      if ($GlobalVer -eq $PnpmVersion) {
+        $PnpmPath = $GlobalPnpm
+        $CurrentPnpm = $GlobalVer
+      }
+    } catch {}
+  }
+}
+if ($CurrentPnpm -ne $PnpmVersion) {
   Write-Host "Installing pnpm $PnpmVersion locally..."
-  & $NpmPath install --prefix $Runtime --no-save --no-audit --no-fund "pnpm@$PnpmVersion"
+  $NpmCache = Join-Path $Runtime "npm-cache"
+  New-Item -ItemType Directory -Force -Path $NpmCache | Out-Null
+  & $NpmPath install --prefix $Runtime --cache $NpmCache --no-save --no-audit --no-fund "pnpm@$PnpmVersion"
+  if ($LASTEXITCODE -ne 0) {
+    Start-Sleep -Seconds 1
+    & $NpmPath install --prefix $Runtime --cache $NpmCache --no-save --no-audit --no-fund "pnpm@$PnpmVersion"
+  }
   if ($LASTEXITCODE -ne 0) { throw "Could not install pnpm $PnpmVersion." }
 }
 
