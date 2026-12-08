@@ -202,4 +202,51 @@ describe('solid surface text', () => {
     });
     expect(viewGeo.getAttribute('position').count).toBeGreaterThan(0);
   });
+
+  it('centers sphere frame on camera front so horizontal wrapped text does not droop on the right', async () => {
+    const { registerActiveCameraViewReader } = await import('./surfaceText');
+    const radius = 30;
+    const positions: number[] = [];
+    const normals: number[] = [];
+    for (let i = 0; i <= 16; i += 1) {
+      const phi = (i / 16) * Math.PI;
+      for (let j = 0; j < 24; j += 1) {
+        const theta = (j / 24) * Math.PI * 2;
+        const nx = Math.sin(phi) * Math.cos(theta);
+        const ny = Math.sin(phi) * Math.sin(theta);
+        const nz = Math.cos(phi);
+        positions.push(nx * radius, ny * radius, nz * radius);
+        normals.push(nx, ny, nz);
+      }
+    }
+    registerActiveCameraViewReader(() => ({
+      uDir: [0, 1, 0],
+      vDir: [0, 0, 1],
+      normal: [1, 0, 0],
+    }));
+    try {
+      // Simulate clicking the upper-left of the sphere from RIGHT view
+      const frame = surfaceFrameFromFace(
+        {
+          faceName: 'sphere_0',
+          positions: new Float32Array(positions),
+          normals: new Float32Array(normals),
+          indices: new Uint32Array([]),
+        },
+        [24, -15, 10],
+      );
+      expect(frame.kind).toBe('sphere');
+      if (frame.kind === 'sphere') {
+        expect(frame.origin[0]).toBeCloseTo(radius, 2);
+        expect(frame.origin[1]).toBeCloseTo(0, 2);
+        expect(frame.origin[2]).toBeCloseTo(0, 2);
+        const left = uvToSurface(frame, -15, 0);
+        const right = uvToSurface(frame, 15, 0);
+        expect(left.point[2]).toBeCloseTo(0, 4);
+        expect(right.point[2]).toBeCloseTo(0, 4);
+      }
+    } finally {
+      registerActiveCameraViewReader(null);
+    }
+  });
 });

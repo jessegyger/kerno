@@ -183,7 +183,10 @@ registerFeatureEvaluator('solid.text', (adapter, _doc, feature, bodies, ctx) => 
   }
 
   const isCut = depth < 0;
-  let shape = target.shape;
+  let shape = adapter.reorientSphereSeamAway(
+    target.shape,
+    wrapMode === 'view' && viewFrame ? viewFrame.origin : frame.origin,
+  );
   const glyphErrors: string[] = [];
 
   if (wrapMode === 'view' && viewFrame) {

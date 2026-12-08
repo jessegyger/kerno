@@ -403,6 +403,49 @@ function fitSphereFromMesh(face: SurfaceFaceLike): { center: Vec3; radius: numbe
   return { center, radius };
 }
 
+function nearestDistToMesh(face: SurfaceFaceLike, pt: Vec3): number {
+  const pos = face.positions;
+  if (pos.length < 3) return Infinity;
+  let bestDist2 = Infinity;
+  for (let i = 0; i < pos.length; i += 3) {
+    const dx = pos[i]! - pt[0];
+    const dy = pos[i + 1]! - pt[1];
+    const dz = pos[i + 2]! - pt[2];
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 < bestDist2) bestDist2 = d2;
+  }
+  return Math.sqrt(bestDist2);
+}
+
+function tangentBasisAlignedToUp(n: Vec3, preferUp: Vec3 | null): { uDir: Vec3; vDir: Vec3 } {
+  if (preferUp) {
+    const uCand = norm(cross(preferUp, n));
+    if (uCand) {
+      const vCand = norm(cross(n, uCand));
+      if (vCand) return { uDir: uCand, vDir: vCand };
+    }
+  }
+  return tangentBasisFromNormal(n);
+}
+
+export function recenterSphereFrame(
+  frame: Extract<SurfaceTextFrame, { kind: 'sphere' }>,
+  newOriginWorld: Vec3,
+  preferUp?: Vec3 | null,
+): Extract<SurfaceTextFrame, { kind: 'sphere' }> {
+  const rDir = norm(sub(newOriginWorld, frame.center)) ?? [1, 0, 0];
+  const origin = add(frame.center, scale(rDir, frame.radius));
+  const nAtOrigin = scale(rDir, frame.outward);
+  const cam = readActiveCameraViewBasis();
+  const { uDir, vDir } = tangentBasisAlignedToUp(nAtOrigin, preferUp ?? cam?.vDir ?? null);
+  return {
+    ...frame,
+    origin,
+    uDir,
+    vDir,
+  };
+}
+
 export function surfaceFrameFromFace(face: SurfaceFaceLike, seedWorld: Vec3): SurfaceTextFrame {
   // 1. Planar face
   const planarNormal = isFacePlanar(face);
@@ -462,12 +505,32 @@ export function surfaceFrameFromFace(face: SurfaceFaceLike, seedWorld: Vec3): Su
   // 3. Spherical face
   const fittedSphere = fitSphereFromMesh(face);
   if (fittedSphere) {
-    const rDir = norm(sub(seedWorld, fittedSphere.center)) ?? [1, 0, 0];
-    const origin = add(fittedSphere.center, scale(rDir, fittedSphere.radius));
-    const meshN = nearestNormalOnMesh(face, origin);
-    const outward = meshN && dot(meshN, rDir) < 0 ? -1 : 1;
-    const nAtOrigin = scale(rDir, outward);
-    const { uDir, vDir } = tangentBasisFromNormal(nAtOrigin);
+    const seedRDir = norm(sub(seedWorld, fittedSphere.center)) ?? [1, 0, 0];
+    const seedOrigin = add(fittedSphere.center, scale(seedRDir, fittedSphere.radius));
+    const meshN = nearestNormalOnMesh(face, seedOrigin);
+    const outward = meshN && dot(meshN, seedRDir) < 0 ? -1 : 1;
+    const cam = readActiveCameraViewBasis();
+    let origin = seedOrigin;
+    let nAtOrigin = scale(seedRDir, outward);
+    let uDir: Vec3;
+    let vDir: Vec3;
+    if (cam) {
+      // Center the sphere frame on the camera-facing front point when it lies on this face
+      // so dragging a horizontal box across the sphere stays level instead of drooping along
+      // a tilted great circle anchored at an off-center click point.
+      const frontRDir = scale(cam.normal, outward);
+      const frontPt = add(fittedSphere.center, scale(frontRDir, fittedSphere.radius));
+      if (nearestDistToMesh(face, frontPt) <= Math.max(2, fittedSphere.radius * 0.35)) {
+        origin = frontPt;
+        nAtOrigin = cam.normal;
+        uDir = [...cam.uDir] as Vec3;
+        vDir = [...cam.vDir] as Vec3;
+      } else {
+        ({ uDir, vDir } = tangentBasisAlignedToUp(nAtOrigin, cam.vDir));
+      }
+    } else {
+      ({ uDir, vDir } = tangentBasisFromNormal(nAtOrigin));
+    }
     return {
       kind: 'sphere',
       center: fittedSphere.center,

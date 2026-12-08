@@ -5000,10 +5000,74 @@ export class SMLibKernelAdapter {
    * and batch-fuse (depth > 0) or batch-cut (depth < 0) into `shape`.
    * Returns updated shape plus per-region fallback indices for any glyph that could not wrap.
    */
+  /**
+   * For a standalone single-face NURBS sphere, rotate it around its own center so its
+   * +X seam meridian sits 180° opposite `awayFromWorld` (and its poles 90° away).
+   * Geometrically identical, but prevents wrap/split/Boolean operations across the
+   * +X seam from slicing letters in half or pinching the sphere surface.
+   */
+  public reorientSphereSeamAway(
+    shape: ShapeHandle,
+    awayFromWorld: [number, number, number],
+  ): ShapeHandle {
+    if (!this.smlib) return shape;
+    const smlib = this.smlib;
+    const part = asPart(shape);
+    const faces = [...part.faces()];
+    if (faces.length !== 1 || faces[0]!.geomType !== 'sphere') return shape;
+    const targetFace = faces[0]!;
+    try {
+      const info = (targetFace as any)._surfaceInfo?.();
+      const o = info?.placement?.origin;
+      const sCenter: [number, number, number] | null =
+        Array.isArray(o) && o.length >= 3
+          ? [Number(o[0]), Number(o[1]), Number(o[2])]
+          : null;
+      const sRadius = Number((targetFace as any).radius) || 0;
+      if (!sCenter || !(sRadius > 1e-4)) return shape;
+      const rx = awayFromWorld[0] - sCenter[0];
+      const ry = awayFromWorld[1] - sCenter[1];
+      const rz = awayFromWorld[2] - sCenter[2];
+      const rLen = Math.hypot(rx, ry, rz);
+      if (rLen < 1e-6) return shape;
+      const backX = -rx / rLen;
+      const backY = -ry / rLen;
+      const backZ = -rz / rLen;
+      let cleanSphere = smlib.Sphere(sRadius);
+      if (backX < -0.9999) {
+        cleanSphere = cleanSphere.rotate(smlib.Axis.Z, 180);
+      } else if (backX < 0.9999) {
+        const axY = -backZ;
+        const axZ = backY;
+        const axLen = Math.hypot(axY, axZ);
+        if (axLen > 1e-6) {
+          const deg = (Math.acos(Math.max(-1, Math.min(1, backX))) * 180) / Math.PI;
+          cleanSphere = cleanSphere.rotate(
+            new smlib.Axis([0, 0, 0], [0, axY / axLen, axZ / axLen]),
+            deg,
+          );
+        }
+      }
+      if (sCenter[0] !== 0 || sCenter[1] !== 0 || sCenter[2] !== 0) {
+        cleanSphere = cleanSphere.translate(sCenter[0], sCenter[1], sCenter[2]);
+      }
+      const origName = targetFace.name;
+      if (origName) {
+        cleanSphere = cleanSphere.named(origName, { faces: [...cleanSphere.faces()] });
+      }
+      return asShape(cleanSphere);
+    } catch {
+      return shape;
+    }
+  }
+
   public wrapTextRegionsOnFace(
     shape: ShapeHandle,
     faceRef: { faceName?: string; at: [number, number, number]; preferCurved?: boolean },
     frame: {
+      kind?: string;
+      center?: [number, number, number];
+      radius?: number;
       origin: [number, number, number];
       uDir: [number, number, number];
       vDir: [number, number, number];
@@ -5040,8 +5104,75 @@ export class SMLibKernelAdapter {
       }
     }
 
+    // SMLib's NURBS sphere has a seam meridian along +X and poles along ±Z. Wrapping or
+    // booleaning text across that seam slices letters in half and pinches the sphere surface.
+    // Build a geometrically identical sphere rotated so its +X seam sits 180° opposite the
+    // text origin (and its poles 90° away), use it for clean wrap/split, and for standalone
+    // spheres replace `part` (preserving its face name) so the fuse/cut never crosses the seam.
+    let wrapFace = targetFace;
+    if (targetFace.geomType === 'sphere') {
+      try {
+        const sCenter: [number, number, number] | null =
+          frame.kind === 'sphere' && frame.center
+            ? frame.center
+            : (() => {
+                const info = (targetFace as any)._surfaceInfo?.();
+                const o = info?.placement?.origin;
+                return Array.isArray(o) && o.length >= 3 ? ([Number(o[0]), Number(o[1]), Number(o[2])] as [number, number, number]) : null;
+              })();
+        const sRadius: number =
+          frame.kind === 'sphere' && typeof frame.radius === 'number' && frame.radius > 1e-4
+            ? frame.radius
+            : Number((targetFace as any).radius) || 0;
+        if (sCenter && sRadius > 1e-4) {
+          const rx = frame.origin[0] - sCenter[0];
+          const ry = frame.origin[1] - sCenter[1];
+          const rz = frame.origin[2] - sCenter[2];
+          const rLen = Math.hypot(rx, ry, rz);
+          if (rLen > 1e-6) {
+            const backX = -rx / rLen;
+            const backY = -ry / rLen;
+            const backZ = -rz / rLen;
+            let cleanSphere = smlib.Sphere(sRadius);
+            if (backX < -0.9999) {
+              cleanSphere = cleanSphere.rotate(smlib.Axis.Z, 180);
+            } else if (backX < 0.9999) {
+              const axY = -backZ;
+              const axZ = backY;
+              const axLen = Math.hypot(axY, axZ);
+              if (axLen > 1e-6) {
+                const deg = (Math.acos(Math.max(-1, Math.min(1, backX))) * 180) / Math.PI;
+                cleanSphere = cleanSphere.rotate(
+                  new smlib.Axis([0, 0, 0], [0, axY / axLen, axZ / axLen]),
+                  deg,
+                );
+              }
+            }
+            if (sCenter[0] !== 0 || sCenter[1] !== 0 || sCenter[2] !== 0) {
+              cleanSphere = cleanSphere.translate(sCenter[0], sCenter[1], sCenter[2]);
+            }
+            const cleanFaces = [...cleanSphere.faces()];
+            if (cleanFaces.length === 1) {
+              if (allFaces.length === 1) {
+                const origName = targetFace.name;
+                if (origName) {
+                  cleanSphere = cleanSphere.named(origName, { faces: cleanFaces });
+                }
+                part = cleanSphere;
+                wrapFace = [...part.faces()][0]!;
+              } else {
+                wrapFace = cleanFaces[0]!;
+              }
+            }
+          }
+        }
+      } catch {
+        // Fall back to original targetFace if sphere info is unavailable.
+      }
+    }
+
     // Verify SMLib wrap's +Y direction (cross(faceNormal, uDir)) matches our frame.vDir; flip Y if negated.
-    const fn = targetFace.normalAt(frame.origin);
+    const fn = wrapFace.normalAt(frame.origin);
     const crossX = fn.y * frame.uDir[2] - fn.z * frame.uDir[1];
     const crossY = fn.z * frame.uDir[0] - fn.x * frame.uDir[2];
     const crossZ = fn.x * frame.uDir[1] - fn.y * frame.uDir[0];
@@ -5070,7 +5201,7 @@ export class SMLibKernelAdapter {
       try {
         const directEdges: any[] = [];
         const wrapRing = (ring: [number, number][]) => {
-          const wrapped = targetFace.wrap(toWrapInput(ring), frame.origin, { direction: frame.uDir });
+          const wrapped = wrapFace.wrap(toWrapInput(ring), frame.origin, { direction: frame.uDir });
           for (const e of wrapped) directEdges.push(e);
         };
         wrapRing(region.uv);
@@ -5082,10 +5213,10 @@ export class SMLibKernelAdapter {
 
         let splitFaces: any;
         try {
-          splitFaces = targetFace.split(directEdges);
+          splitFaces = wrapFace.split(directEdges);
         } catch {
-          const projected = targetFace.project(new smlib.Wire(directEdges));
-          splitFaces = targetFace.split(projected);
+          const projected = wrapFace.project(new smlib.Wire(directEdges));
+          splitFaces = wrapFace.split(projected);
         }
 
         const count = splitFaces.length;

@@ -13,6 +13,7 @@ import { activateTool, deactivateTool, registerToolSession } from '../session/to
 import {
   projectedFitScale,
   raycastSurfaceFrame,
+  recenterSphereFrame,
   readActiveCameraViewBasis,
   surfaceFrameFromFace,
   uvToSurface,
@@ -1046,12 +1047,26 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
       );
 
       if (state.mode === 'solid') {
-        const fitted =
+        let nextTarget = state.solidTarget;
+        let fitted =
           state.wrapMode === 'view' && state.solidTarget && state.viewFrame
             ? fitProjectedText(state.solidTarget, state.viewFrame, text)
             : text;
+        // On a sphere in Wrapped / Curved Letters mode, re-center the sphere frame onto the
+        // midpoint of the drawn text box aligned with camera up so off-center boxes wrap
+        // symmetrically along a level great circle instead of drooping on one side.
+        if (state.wrapMode !== 'view' && nextTarget && nextTarget.frame.kind === 'sphere') {
+          const c = textBboxCenter(fitted.bbox);
+          if (Math.hypot(c[0], c[1]) > 1e-3) {
+            const midSurf = uvToSurface(nextTarget.frame, c[0], c[1]);
+            const centeredFrame = recenterSphereFrame(nextTarget.frame, midSurf.point);
+            nextTarget = { ...nextTarget, frame: centeredFrame };
+            fitted = translateTextUv(fitted, -c[0], -c[1]);
+          }
+        }
         if (placedGen === textSessionGen) {
           set({
+            solidTarget: nextTarget,
             sizeMmText: String(round2(fitted.sizeMm)),
             angleDeg: 0,
             content: fitted.content,
@@ -1062,7 +1077,7 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
           wrapMode: state.wrapMode,
           viewFrame: state.viewFrame,
           depthText: state.depthText,
-          target: state.solidTarget,
+          target: nextTarget,
           gen: placedGen,
         });
         return;
