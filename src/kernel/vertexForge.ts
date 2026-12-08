@@ -344,9 +344,8 @@ function buildPlanarCornerTetrahedron(
   ];
   try {
     const mesh = new smlib.Mesh(verts, tris);
-    const tetra = mesh.toPart(16);
-    if (tetra.volume > 1e-4) return tetra;
-    tetra.dispose();
+    // `toPart()` already validates closedness and `part.isValid()` (positive volume).
+    return mesh.toPart(16);
   } catch {
     // Fall back to box-trimmed clipper.
   }
@@ -596,7 +595,7 @@ function buildConvexVertexFilletSocket(
       const spherePlane = new smlib.Plane(center, cutNormal.neg(), xDir);
       const ball = smlib.Sphere(Rs).on(spherePlane);
       const socket = localClip.cut(ball);
-      if (socket.volume > 1e-5) return socket;
+      if (socket.faces().length > 0) return socket;
     } catch {
       // Try next eps inset.
     }
@@ -626,7 +625,8 @@ export function tryApplyVertexFilletsBatch(
   }
   try {
     const result = part.cut(sockets);
-    if (result.isValid() && result.volume > 1e-4) {
+    // `isValid()` already verifies watertightness and positive volume; no second `.volume` pass needed.
+    if (result.isValid()) {
       return result;
     }
   } catch {
