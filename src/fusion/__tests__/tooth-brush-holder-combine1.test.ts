@@ -3,6 +3,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { assertBrepGolden } from '../brepSignature';
 import { FusionWalkerSession } from '../walkerEngine';
 
 describe('Fusion regression: tooth-brush-holder-combine1', () => {
@@ -15,5 +16,9 @@ describe('Fusion regression: tooth-brush-holder-combine1', () => {
 
     expect(report.errors, report.firstError?.message).toBe(0);
     expect(report.solids.length).toBeGreaterThanOrEqual(2);
+    assertBrepGolden(
+      session.getSolids(),
+      new URL('../__fixtures__/tooth-brush-holder-combine1.golden.json', import.meta.url),
+    );
   }, 120_000);
 });

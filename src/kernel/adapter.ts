@@ -1156,10 +1156,23 @@ export class SMLibKernelAdapter {
     min: { x: number; y: number; z: number };
     max: { x: number; y: number; z: number };
   } {
-    const box = asPart(shape).bbox();
-    return {
+    const part = asPart(shape);
+    const cached = partBboxCache.get(part);
+    if (cached) {
+      return {
+        min: { x: cached.min.x, y: cached.min.y, z: cached.min.z },
+        max: { x: cached.max.x, y: cached.max.y, z: cached.max.z },
+      };
+    }
+    const box = part.bbox();
+    const out = {
       min: { x: box.min.x, y: box.min.y, z: box.min.z },
       max: { x: box.max.x, y: box.max.y, z: box.max.z },
+    };
+    partBboxCache.set(part, out);
+    return {
+      min: { x: out.min.x, y: out.min.y, z: out.min.z },
+      max: { x: out.max.x, y: out.max.y, z: out.max.z },
     };
   }
 
@@ -6542,6 +6555,68 @@ export class SMLibKernelAdapter {
     const placed = [...part.faces()]
       .filter((face) => !face.name)
       .map((face) => {
+        const planar = Boolean(face.isPlanar);
+        if (planar) {
+          const normal = face.normalAt();
+          const cap = Math.abs(normal.x * ux + normal.y * uy + normal.z * uz) > 0.7;
+          if (cap) {
+            const v0 = face.vertices()[0]?.point;
+            const at: [number, number, number] = v0
+              ? [v0.x, v0.y, v0.z]
+              : (() => {
+                  const c = face.center();
+                  return [c.x, c.y, c.z];
+                })();
+            return {
+              face,
+              at,
+              along: at[0] * ux + at[1] * uy + at[2] * uz,
+              cap: true,
+              planar: true,
+              normal: [normal.x, normal.y, normal.z] as [number, number, number],
+              fullCyl: null as { ox: number; oy: number; oz: number; dx: number; dy: number; dz: number; r: number } | null,
+            };
+          }
+          const center = face.center();
+          return {
+            face,
+            at: [center.x, center.y, center.z] as [number, number, number],
+            along: center.x * ux + center.y * uy + center.z * uz,
+            cap: false,
+            planar: true,
+            normal: [normal.x, normal.y, normal.z] as [number, number, number],
+            fullCyl: null as { ox: number; oy: number; oz: number; dx: number; dy: number; dz: number; r: number } | null,
+          };
+        }
+        if (face.geomType === 'cylinder') {
+          try {
+            const r = face.radius;
+            const ax = face.axis;
+            const alen = Math.hypot(ax.direction.x, ax.direction.y, ax.direction.z);
+            if (typeof r === 'number' && Number.isFinite(r) && r > 1e-6 && alen > 1e-9) {
+              const dx = ax.direction.x / alen;
+              const dy = ax.direction.y / alen;
+              const dz = ax.direction.z / alen;
+              if (Math.abs(dx * ux + dy * uy + dz * uz) > 0.999) {
+                const isFullCircle = face.edges().some((e) => e.geomType === 'circle' && e.isClosed);
+                if (isFullCircle) {
+                  const at: [number, number, number] = [ax.origin.x, ax.origin.y, ax.origin.z];
+                  return {
+                    face,
+                    at,
+                    along: at[0] * ux + at[1] * uy + at[2] * uz,
+                    cap: false,
+                    planar: false,
+                    normal: [0, 0, 0] as [number, number, number],
+                    fullCyl: { ox: ax.origin.x, oy: ax.origin.y, oz: ax.origin.z, dx, dy, dz, r },
+                  };
+                }
+              }
+            }
+          } catch {
+            // Fall through to general face.center()/normalAt() path.
+          }
+        }
         const center = face.center();
         const normal = face.normalAt();
         return {
@@ -6549,8 +6624,9 @@ export class SMLibKernelAdapter {
           at: [center.x, center.y, center.z] as [number, number, number],
           along: center.x * ux + center.y * uy + center.z * uz,
           cap: Math.abs(normal.x * ux + normal.y * uy + normal.z * uz) > 0.7,
-          planar: Boolean(face.isPlanar),
+          planar: false,
           normal: [normal.x, normal.y, normal.z] as [number, number, number],
+          fullCyl: null as { ox: number; oy: number; oz: number; dx: number; dy: number; dz: number; r: number } | null,
         };
       });
     const caps = placed.filter((item) => item.cap).sort((a, b) => a.along - b.along);
@@ -6579,6 +6655,27 @@ export class SMLibKernelAdapter {
         let matchedCurveId: string | null = null;
         if (!item.planar && curveHints && curveHints.length > 0) {
           let bestDist = 0.05;
+          let cyl = item.fullCyl;
+          if (!cyl && item.face.geomType === 'cylinder') {
+            try {
+              const r = item.face.radius;
+              const ax = item.face.axis;
+              const alen = Math.hypot(ax.direction.x, ax.direction.y, ax.direction.z);
+              if (typeof r === 'number' && Number.isFinite(r) && r > 1e-6 && alen > 1e-9) {
+                cyl = {
+                  ox: ax.origin.x,
+                  oy: ax.origin.y,
+                  oz: ax.origin.z,
+                  dx: ax.direction.x / alen,
+                  dy: ax.direction.y / alen,
+                  dz: ax.direction.z / alen,
+                  r,
+                };
+              }
+            } catch {
+              cyl = null;
+            }
+          }
           for (const hint of curveHints) {
             if (usedHintIds.has(hint.id)) continue;
             const hintAlong = hint.point[0] * ux + hint.point[1] * uy + hint.point[2] * uz;
@@ -6589,15 +6686,32 @@ export class SMLibKernelAdapter {
               hint.point[2] + uz * shift,
             ];
             let d = Infinity;
-            try {
-              const hit = item.face.closestPoint(probe);
-              d = Math.hypot(hit.x - probe[0], hit.y - probe[1], hit.z - probe[2]);
-            } catch {
-              d = Infinity;
+            if (cyl) {
+              const vx = probe[0] - cyl.ox;
+              const vy = probe[1] - cyl.oy;
+              const vz = probe[2] - cyl.oz;
+              const proj = vx * cyl.dx + vy * cyl.dy + vz * cyl.dz;
+              const px = vx - cyl.dx * proj;
+              const py = vy - cyl.dy * proj;
+              const pz = vz - cyl.dz * proj;
+              const radialDist = Math.abs(Math.hypot(px, py, pz) - cyl.r);
+              if (radialDist > bestDist) continue;
+              if (item.fullCyl) {
+                d = radialDist;
+              }
+            }
+            if (!Number.isFinite(d)) {
+              try {
+                const hit = item.face.closestPoint(probe);
+                d = Math.hypot(hit.x - probe[0], hit.y - probe[1], hit.z - probe[2]);
+              } catch {
+                d = Infinity;
+              }
             }
             if (d < bestDist) {
               bestDist = d;
               matchedCurveId = hint.id;
+              if (bestDist < 1e-4) break;
             }
           }
           if (matchedCurveId) usedHintIds.add(matchedCurveId);
@@ -6782,6 +6896,208 @@ export class SMLibKernelAdapter {
     } finally {
       for (const fm of faceMeshesData) fm.dispose();
     }
+  }
+
+  /**
+   * Zero-tessellation outline extraction for a single planar face bounded purely
+   * by straight line edges (the common case for sketches on flat faces of boxes,
+   * brackets, plates, etc.). Returns null if there are coplanar neighbor faces,
+   * curved edges, or any ambiguity — caller then falls back to tessellation.
+   */
+  public extractSinglePlanarFaceOutlineUv(
+    part: SmlibPart | ShapeHandle,
+    targetName: string,
+    centroid: [number, number, number],
+    toUv: (x: number, y: number, z: number) => [number, number],
+  ): [number, number][][] | null {
+    if (!this.smlib) return null;
+    const solidObj = asPart(part);
+    return this.withScope(() => {
+      const faces = solidObj.faces();
+      if (faces.length === 0) return null;
+      const baseName = targetName.replace(/#\d+$/, '');
+      let targetFaceIdx = -1;
+      let bestDist = Infinity;
+      for (let i = 0; i < faces.length; i += 1) {
+        const f = faces[i]!;
+        const fn = f.name || '';
+        if (targetName ? fn !== targetName && fn !== baseName : fn !== '') continue;
+        const c = f.center();
+        const d = Math.hypot(c.x - centroid[0], c.y - centroid[1], c.z - centroid[2]);
+        if (d < bestDist) {
+          bestDist = d;
+          targetFaceIdx = i;
+        }
+      }
+      if (targetFaceIdx < 0) return null;
+      const targetFace = faces[targetFaceIdx]!;
+      if (!targetFace.isPlanar) return null;
+      const tn = targetFace.normalAt();
+      const tc = targetFace.center();
+      const td = tc.x * tn.x + tc.y * tn.y + tc.z * tn.z;
+
+      // If any other planar face is coplanar, fall back so coplanarFaceGroups merges them.
+      for (let i = 0; i < faces.length; i += 1) {
+        if (i === targetFaceIdx) continue;
+        const f = faces[i]!;
+        if (!f.isPlanar) continue;
+        const n = f.normalAt();
+        if (n.x * tn.x + n.y * tn.y + n.z * tn.z <= 0.999) continue;
+        const c = f.center();
+        if (Math.abs(c.x * tn.x + c.y * tn.y + c.z * tn.z - td) <= 0.005) return null;
+      }
+
+      const wires = [targetFace.outerWire(), ...targetFace.innerWires()];
+      const loops: [number, number][][] = [];
+      for (const wire of wires) {
+        const edges = wire.edges();
+        if (edges.length < 3) return null;
+        const segs: { a: [number, number, number]; b: [number, number, number] }[] = [];
+        for (const e of edges) {
+          if (e.geomType !== 'line') return null;
+          const s = e.start;
+          const t = e.end;
+          segs.push({ a: [s.x, s.y, s.z], b: [t.x, t.y, t.z] });
+        }
+        // Chain segments in connected loop order.
+        const used = new Array<boolean>(segs.length).fill(false);
+        used[0] = true;
+        const orderedPts: [number, number, number][] = [segs[0]!.a, segs[0]!.b];
+        for (let step = 1; step < segs.length; step += 1) {
+          const tip = orderedPts[orderedPts.length - 1]!;
+          let found = -1;
+          let reverse = false;
+          for (let j = 1; j < segs.length; j += 1) {
+            if (used[j]) continue;
+            const sj = segs[j]!;
+            if (Math.hypot(sj.a[0] - tip[0], sj.a[1] - tip[1], sj.a[2] - tip[2]) < 1e-3) {
+              found = j;
+              reverse = false;
+              break;
+            }
+            if (Math.hypot(sj.b[0] - tip[0], sj.b[1] - tip[1], sj.b[2] - tip[2]) < 1e-3) {
+              found = j;
+              reverse = true;
+              break;
+            }
+          }
+          if (found < 0) return null;
+          used[found] = true;
+          const nextPt = reverse ? segs[found]!.a : segs[found]!.b;
+          if (step < segs.length - 1) {
+            orderedPts.push(nextPt);
+          } else {
+            // Verify closure back to start vertex.
+            const firstPt = orderedPts[0]!;
+            if (Math.hypot(nextPt[0] - firstPt[0], nextPt[1] - firstPt[1], nextPt[2] - firstPt[2]) > 1e-3) {
+              return null;
+            }
+          }
+        }
+        if (orderedPts.length < 3) return null;
+        loops.push(orderedPts.map((p) => toUv(p[0], p[1], p[2])));
+      }
+      return loops.length > 0 ? loops : null;
+    });
+  }
+
+  /**
+   * Fast-path tessellation of ONLY the planar faces coplanar with a target face
+   * (used by hosted-sketch outline refresh to avoid tessellating curved faces,
+   * edges, and blend recognition on intermediate solids).
+   * Returns null if the target face is non-planar or subset tessellation fails.
+   */
+  public tessellateCoplanarPlanarFaces(
+    part: SmlibPart | ShapeHandle,
+    targetName: string,
+    centroid: [number, number, number],
+  ): {
+    faces: { faceName: string; geomType: string; positions: Float32Array; normals: Float32Array; indices: Uint32Array }[];
+    targetIdx: number;
+  } | null {
+    if (!this.smlib || typeof this.smlib.faceMeshesSubset !== 'function') return null;
+    const solidObj = asPart(part);
+    return this.withScope(() => {
+      const faces = solidObj.faces();
+      if (faces.length === 0) return null;
+      const baseName = targetName.replace(/#\d+$/, '');
+      let targetFaceIdx = -1;
+      let bestDist = Infinity;
+      for (let i = 0; i < faces.length; i += 1) {
+        const f = faces[i]!;
+        const fn = f.name || '';
+        if (targetName ? fn !== targetName && fn !== baseName : fn !== '') continue;
+        const c = f.center();
+        const d = Math.hypot(c.x - centroid[0], c.y - centroid[1], c.z - centroid[2]);
+        if (d < bestDist) {
+          bestDist = d;
+          targetFaceIdx = i;
+        }
+      }
+      if (targetFaceIdx < 0) return null;
+      const targetFace = faces[targetFaceIdx]!;
+      if (!targetFace.isPlanar) return null;
+      const tn = targetFace.normalAt();
+      const tc = targetFace.center();
+      const td = tc.x * tn.x + tc.y * tn.y + tc.z * tn.z;
+
+      const coplanarIndices: number[] = [];
+      let localTargetIdx = -1;
+      for (let i = 0; i < faces.length; i += 1) {
+        const f = faces[i]!;
+        if (i === targetFaceIdx) {
+          localTargetIdx = coplanarIndices.length;
+          coplanarIndices.push(i);
+          continue;
+        }
+        if (!f.isPlanar) continue;
+        const n = f.normalAt();
+        if (n.x * tn.x + n.y * tn.y + n.z * tn.z <= 0.999) continue;
+        const c = f.center();
+        if (Math.abs(c.x * tn.x + c.y * tn.y + c.z * tn.z - td) > 0.005) continue;
+        coplanarIndices.push(i);
+      }
+      if (localTargetIdx < 0 || coplanarIndices.length === 0) return null;
+
+      let subMeshes: ReturnType<NonNullable<SMLibKernelAdapter['smlib']>['faceMeshes']> | null = null;
+      try {
+        subMeshes = this.smlib!.faceMeshesSubset(
+          solidObj,
+          coplanarIndices,
+          this.tessQuality.overallTol,
+          this.tessQuality.overallAngle,
+        );
+      } catch {
+        return null;
+      }
+      if (!subMeshes || subMeshes.length !== coplanarIndices.length) {
+        if (subMeshes) for (const fm of subMeshes) fm.dispose();
+        return null;
+      }
+      try {
+        const out: {
+          faceName: string;
+          geomType: string;
+          positions: Float32Array;
+          normals: Float32Array;
+          indices: Uint32Array;
+        }[] = [];
+        for (let k = 0; k < subMeshes.length; k += 1) {
+          const fm = subMeshes[k]!;
+          if (fm.vertices.length < 9 || fm.triangles.length < 3 || !fm.normals) return null;
+          out.push({
+            faceName: faces[coplanarIndices[k]!]?.name || '',
+            geomType: 'plane',
+            positions: new Float32Array(fm.vertices),
+            normals: new Float32Array(fm.normals),
+            indices: new Uint32Array(fm.triangles),
+          });
+        }
+        return { faces: out, targetIdx: localTargetIdx };
+      } finally {
+        for (const fm of subMeshes) fm.dispose();
+      }
+    });
   }
 
   /**
@@ -12726,10 +13042,26 @@ function installFastKernelPropsOptimization(smlib: typeof import('@classcad/smli
   }
 }
 
+const partBboxCache = new WeakMap<
+  SmlibPart,
+  { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } }
+>();
+
 export function indexPart(part: SmlibPart, fast = fastIndexDepth > 0): NameTable {
   const nameTable = createEmptyNameTable();
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
   for (const face of part.faces()) {
     const signature = fast ? fastFaceSignature(face) : faceSignature(face);
+    if (!fast) {
+      const b = signature.bbox;
+      if (b[0] < minX) minX = b[0];
+      if (b[1] < minY) minY = b[1];
+      if (b[2] < minZ) minZ = b[2];
+      if (b[3] > maxX) maxX = b[3];
+      if (b[4] > maxY) maxY = b[4];
+      if (b[5] > maxZ) maxZ = b[5];
+    }
     if (!face.name) {
       nameTable.unnamedFaces.push({ name: '', signature });
       continue;
@@ -12740,6 +13072,12 @@ export function indexPart(part: SmlibPart, fast = fastIndexDepth > 0): NameTable
       continue;
     }
     nameTable.faces.set(face.name, { name: face.name, signature });
+  }
+  if (!fast && Number.isFinite(minX) && Number.isFinite(maxX)) {
+    partBboxCache.set(part, {
+      min: { x: minX, y: minY, z: minZ },
+      max: { x: maxX, y: maxY, z: maxZ },
+    });
   }
   for (const { edge, edgeName } of clickableEdges(part)) {
     nameTable.edges.set(edgeName, {

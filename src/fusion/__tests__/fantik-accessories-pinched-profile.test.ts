@@ -3,6 +3,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { assertBrepGolden } from '../brepSignature';
 import { FusionWalkerSession } from '../walkerEngine';
 
 describe('Fusion regression: fantik-accessories-pinched-profile', () => {
@@ -15,5 +16,9 @@ describe('Fusion regression: fantik-accessories-pinched-profile', () => {
 
     expect(report.errors, report.firstError?.message).toBe(0);
     expect(report.solids.length).toBeGreaterThanOrEqual(1);
+    assertBrepGolden(
+      session.getSolids(),
+      new URL('../__fixtures__/fantik-accessories-pinched-profile.golden.json', import.meta.url),
+    );
   }, 120_000);
 });

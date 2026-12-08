@@ -3,6 +3,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { assertBrepGolden } from '../brepSignature';
 import { FusionWalkerSession } from '../walkerEngine';
 
 describe('Fusion regression: ev-mic-clip-full', () => {
@@ -52,5 +53,9 @@ describe('Fusion regression: ev-mic-clip-full', () => {
     expect(maxTopYOnFillet).toBeGreaterThan(14.5);
     expect(maxTopYOnFillet).toBeLessThanOrEqual(15.25);
     expect(hasCornerWrap).toBe(true);
+    assertBrepGolden(
+      session.getSolids(),
+      new URL('../__fixtures__/ev-mic-clip-full.golden.json', import.meta.url),
+    );
   }, 120_000);
 });

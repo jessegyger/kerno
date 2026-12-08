@@ -100,7 +100,8 @@ async function withWalkerModule(fn) {
   try {
     const mod = await server.ssrLoadModule('/src/fusion/walkerEngine.ts');
     const adapterMod = await server.ssrLoadModule('/src/kernel/adapter.ts');
-    return await fn(mod, adapterMod);
+    const sigMod = await server.ssrLoadModule('/src/fusion/brepSignature.ts');
+    return await fn(mod, adapterMod, sigMod);
   } finally {
     await server.close();
   }
@@ -149,7 +150,7 @@ async function main() {
     const stopOnError = Boolean(flags['stop-on-error']);
     const trace = Boolean(flags.trace);
 
-    await withWalkerModule(async ({ FusionWalkerSession }) => {
+    await withWalkerModule(async ({ FusionWalkerSession }, _adapterMod, sigMod) => {
       const session = await FusionWalkerSession.create(raw);
       let report;
       if (trace) {
@@ -250,7 +251,7 @@ async function main() {
     const resolved = resolveDesignSource(target, libDir);
     const raw = JSON.parse(fs.readFileSync(resolved.filePath, 'utf8'));
 
-    await withWalkerModule(async ({ FusionWalkerSession }) => {
+    await withWalkerModule(async ({ FusionWalkerSession }, _adapterMod, sigMod) => {
       const session = await FusionWalkerSession.create(raw);
       const upTo = flags['up-to'] !== undefined ? Number(flags['up-to']) : session.plan.length - 1;
       session.stepTo(upTo);
@@ -259,11 +260,16 @@ async function main() {
 
       const safeSlug = slug.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'fusion-regression';
       const fixturePath = path.join(ROOT, 'src', 'fusion', '__fixtures__', `${safeSlug}.manifest.json`);
+      const goldenPath = path.join(ROOT, 'src', 'fusion', '__fixtures__', `${safeSlug}.golden.json`);
       const testPath = path.join(ROOT, 'src', 'fusion', '__tests__', `${safeSlug}.test.ts`);
       fs.mkdirSync(path.dirname(fixturePath), { recursive: true });
       fs.mkdirSync(path.dirname(testPath), { recursive: true });
       fs.writeFileSync(fixturePath, JSON.stringify(fixture, null, 2) + '\n', 'utf8');
       fs.writeFileSync(testPath, testCode, 'utf8');
+
+      const sig = sigMod.computeBrepSignature(session.getSolids());
+      fs.writeFileSync(goldenPath, JSON.stringify(sig, null, 2) + '\n', 'utf8');
+      console.log(`Created B-Rep golden:       ${path.relative(ROOT, goldenPath)}`);
 
       console.log(`Created regression fixture: ${path.relative(ROOT, fixturePath)}`);
       console.log(`Created regression test:    ${path.relative(ROOT, testPath)}`);

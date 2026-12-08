@@ -120,25 +120,43 @@ function refreshHostedOutline(
     }
   }
 
-  let tess: ReturnType<SMLibKernelAdapter['tessellateSolid']>;
-  try {
-    tess = adapter.tessellateSolid(hostBody.bodyId, hostBody.shape, hostBody.nameTable);
-  } catch {
-    return placement && placement !== params.placement ? { ...params, placement } : params;
-  }
-
-  const targetFaceIdx = findMatchingFaceIndex(tess.faces, entity.name, entity.signature.centroid);
-  if (targetFaceIdx < 0) return placement && placement !== params.placement ? { ...params, placement } : params;
-
-  const groups = coplanarFaceGroups(tess.faces);
-  const targetGroup = groups[targetFaceIdx];
-  const groupMeshes = tess.faces.filter((_, idx) => groups[idx] === targetGroup);
-  if (groupMeshes.length === 0) return params;
-
-  const freshLoops = unifiedFaceOutlineUv(groupMeshes, (x, y, z) => {
+  const toUv = (x: number, y: number, z: number): [number, number] => {
     const uv = toPlaneUv(new THREE.Vector3(x, y, z), plane, placement);
     return [uv[0], uv[1]];
-  });
+  };
+
+  let freshLoops: [number, number][][] | null = adapter.extractSinglePlanarFaceOutlineUv(
+    hostBody.shape,
+    entity.name,
+    entity.signature.centroid,
+    toUv,
+  );
+  if (!freshLoops) {
+    let candidateFaces: { faceName: string; geomType?: string; positions: Float32Array; normals: Float32Array; indices: Uint32Array }[];
+    let targetFaceIdx: number;
+    const coplanarFast = adapter.tessellateCoplanarPlanarFaces(hostBody.shape, entity.name, entity.signature.centroid);
+    if (coplanarFast) {
+      candidateFaces = coplanarFast.faces;
+      targetFaceIdx = coplanarFast.targetIdx;
+    } else {
+      let tess: ReturnType<SMLibKernelAdapter['tessellateSolid']>;
+      try {
+        tess = adapter.tessellateSolid(hostBody.bodyId, hostBody.shape, hostBody.nameTable);
+      } catch {
+        return placement && placement !== params.placement ? { ...params, placement } : params;
+      }
+      candidateFaces = tess.faces;
+      targetFaceIdx = findMatchingFaceIndex(tess.faces, entity.name, entity.signature.centroid);
+    }
+    if (targetFaceIdx < 0) return placement && placement !== params.placement ? { ...params, placement } : params;
+
+    const groups = coplanarFaceGroups(candidateFaces);
+    const targetGroup = groups[targetFaceIdx];
+    const groupMeshes = candidateFaces.filter((_, idx) => groups[idx] === targetGroup);
+    if (groupMeshes.length === 0) return params;
+
+    freshLoops = unifiedFaceOutlineUv(groupMeshes, toUv);
+  }
   if (freshLoops.length === 0) return params;
 
   const oldOutline = Array.isArray(params.outline) ? params.outline : [];

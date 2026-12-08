@@ -3,6 +3,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { assertBrepGolden } from '../brepSignature';
 import { FusionWalkerSession } from '../walkerEngine';
 
 describe('Fusion regression: hibrew-tool-holder-full', () => {
@@ -15,5 +16,9 @@ describe('Fusion regression: hibrew-tool-holder-full', () => {
 
     expect(report.errors, report.firstError?.message).toBe(0);
     expect(report.solids.length).toBeGreaterThanOrEqual(3);
+    assertBrepGolden(
+      session.getSolids(),
+      new URL('../__fixtures__/hibrew-tool-holder-full.golden.json', import.meta.url),
+    );
   }, 120_000);
 });
