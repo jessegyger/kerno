@@ -131,6 +131,9 @@ export interface FusionExtrudeStep {
   /** Signed millimetres. Negative goes opposite the sketch normal. */
   distance: string;
   distance2?: string;
+  /** Optional taper angle in degrees (negative narrows inward, positive flares outward). */
+  taper?: string;
+  taper2?: string;
   /** Optional start-plane offset along the sketch normal (mm) for Offset / From Object starts. */
   startOffset?: number;
   span: 'one' | 'symmetric' | 'two';
@@ -702,6 +705,8 @@ function readStep(value: unknown, index: number): FusionStep {
       profiles: readProfiles(value.profiles, `${where}.profiles`),
       distance: readExpression(value.distance, `${where}.distance`),
       ...(value.distance2 !== undefined ? { distance2: readExpression(value.distance2, `${where}.distance2`) } : {}),
+      ...(value.taper !== undefined ? { taper: readExpression(value.taper, `${where}.taper`) } : {}),
+      ...(value.taper2 !== undefined ? { taper2: readExpression(value.taper2, `${where}.taper2`) } : {}),
       ...(typeof value.startOffset === 'number' && Number.isFinite(value.startOffset) ? { startOffset: value.startOffset } : {}),
       span,
       operation,

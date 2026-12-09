@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import '../commands/coreCommands';
+import '../../solid/move';
 import { useDocumentStore } from '../commands/store';
 import { createNewDocument } from '../document/types';
 import { closestFilamentColor, MATERIAL_PRESETS, COMMON_FILAMENT_COLORS } from './presets';
@@ -25,6 +26,7 @@ function boxPrintMesh(bodyId: string, w: number, d: number, h: number) {
 
 describe('Appearance & 3D Print integration', () => {
   beforeEach(() => {
+    useAppearanceStore.getState().close();
     useDocumentStore.getState().reset(createNewDocument('Appearance Test'));
     usePrintStore.getState().close();
   });
@@ -356,5 +358,99 @@ describe('Appearance & 3D Print integration', () => {
     expect(new Set(keys).size).toBe(3);
     expect(expandFaceSelection(sharedSolid, keys[1], 'single')).toEqual([keys[1]]);
     expect(expandFaceSelection(sharedSolid, keys[1], 'plane').sort()).toEqual([keys[1], keys[2]].sort());
+  });
+
+  it('clones body and face appearances independently when copying a body via solid.move', () => {
+    useDocumentStore.getState().dispatch({
+      type: 'appearance.upsertGroup',
+      version: 1,
+      params: {
+        id: 'app_src_body',
+        targetMode: 'body',
+        bodyIds: ['body_orig'],
+        faces: [],
+        appearance: { color: '#ffffff', material: 'paint-glossy', roughness: 0.14 },
+      },
+    });
+    useDocumentStore.getState().dispatch({
+      type: 'appearance.upsertGroup',
+      version: 1,
+      params: {
+        id: 'app_src_pips',
+        targetMode: 'face',
+        bodyIds: [],
+        faces: [
+          { bodyId: 'body_orig', faceKey: 'pip_1' },
+          { bodyId: 'body_orig', faceKey: 'pip_2' },
+        ],
+        appearance: { color: '#111111', material: 'solid', roughness: 0.5 },
+      },
+    });
+
+    useDocumentStore.getState().dispatch({
+      type: 'solid.move',
+      version: 1,
+      params: {
+        body: 'body_orig',
+        copy: true,
+        copyBody: 'body_copy',
+        tx: '40 mm',
+      },
+    });
+
+    const doc = useDocumentStore.getState().document;
+    expect(doc.bodies.body_copy?.appearance?.color).toBe('#ffffff');
+    expect(doc.bodies.body_copy?.appearance?.material).toBe('paint-glossy');
+    expect(doc.faceAppearances?.body_copy?.pip_1?.color).toBe('#111111');
+    expect(doc.faceAppearances?.body_copy?.pip_2?.color).toBe('#111111');
+
+    // Editing the copy's body appearance must NOT mutate the original body!
+    const copyBodyGroup = doc.appearanceAssignments?.find(
+      (a) => a.targetMode === 'body' && a.bodyIds.includes('body_copy'),
+    );
+    expect(copyBodyGroup).toBeDefined();
+    expect(copyBodyGroup?.id).not.toBe('app_src_body');
+    useDocumentStore.getState().dispatch({
+      type: 'appearance.upsertGroup',
+      version: 1,
+      params: {
+        id: copyBodyGroup!.id,
+        targetMode: 'body',
+        bodyIds: ['body_copy'],
+        faces: [],
+        appearance: { color: '#dc2626', material: 'solid', roughness: 0.4 },
+      },
+    });
+
+    const after = useDocumentStore.getState().document;
+    expect(after.bodies.body_copy?.appearance?.color).toBe('#dc2626');
+    expect(after.bodies.body_orig?.appearance?.color).toBe('#ffffff');
+  });
+
+  it('supports body-first Appearance workflow: pick body, then choose Whole Body or Faces scoped to that body', () => {
+    const app = useAppearanceStore.getState();
+    app.open();
+    expect(useAppearanceStore.getState().pickingBody).toBe(true);
+    expect(useAppearanceStore.getState().activeBodyId).toBeNull();
+
+    // Clicking a body in pickingBody mode locks it as activeBodyId and selects it for Whole Body
+    app.selectHit('body_a', ['f1']);
+    expect(useAppearanceStore.getState().pickingBody).toBe(false);
+    expect(useAppearanceStore.getState().activeBodyId).toBe('body_a');
+    expect(useAppearanceStore.getState().targetMode).toBe('body');
+    expect(useAppearanceStore.getState().selectedBodyIds).toEqual(['body_a']);
+
+    // Painting immediately paints body_a
+    app.setColor('#2563eb');
+    expect(useDocumentStore.getState().document.bodies.body_a?.appearance?.color).toBe('#2563eb');
+
+    // Switching to Faces mode scopes face picks strictly to body_a
+    app.setTargetMode('face');
+    expect(useAppearanceStore.getState().targetMode).toBe('face');
+    app.selectHit('body_b', ['other_face']);
+    expect(useAppearanceStore.getState().selectedFaces).toEqual([]);
+    app.selectHit('body_a', ['pip_1']);
+    expect(useAppearanceStore.getState().selectedFaces).toEqual([{ bodyId: 'body_a', faceKey: 'pip_1' }]);
+    app.close();
   });
 });

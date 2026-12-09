@@ -3,7 +3,7 @@ import { useDocumentStore } from '../core/commands/store';
 import { fromPlaneUv, toPlaneUv, type SnapTargetWorld } from '../viewport/planes';
 import { DocumentModel } from '../core/document/types';
 import { mintId } from '../core/document/edit';
-import { placementOnFace, SketchPlacement, type PlaneId } from './placement';
+import { placementOnFace, projectWorldOriginToPlane, SketchPlacement, type PlaneId } from './placement';
 
 export type { PlaneId };
 import { signatureFromOrigin, topoFaceRef } from '../core/naming/topoRef';
@@ -2488,7 +2488,17 @@ export const useSketchStore = create<SketchState>((set, get) => ({
   pickFace: (origin, normal, outline = [], host) => {
     detachedSketchId = null;
     resumeAtTip();
-    const built = placementOnFace(origin, normal);
+    const planeOrigin = projectWorldOriginToPlane(origin, normal);
+    const built = placementOnFace(planeOrigin, normal);
+    const dx = origin[0] - planeOrigin[0];
+    const dy = origin[1] - planeOrigin[1];
+    const dz = origin[2] - planeOrigin[2];
+    const shiftU = dx * built.placement.x[0] + dy * built.placement.x[1] + dz * built.placement.x[2];
+    const shiftV = dx * built.placement.y[0] + dy * built.placement.y[1] + dz * built.placement.y[2];
+    const shiftedOutline =
+      outline.length > 0 && (Math.abs(shiftU) > 1e-6 || Math.abs(shiftV) > 1e-6)
+        ? outline.map((loop) => loop.map(([u, v]) => [u + shiftU, v + shiftV] as [number, number]))
+        : outline;
     const id = mintId('feat_');
     dispatchSketch({
       type: 'sketch.create',
@@ -2497,7 +2507,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
         id,
         plane: built.plane,
         placement: built.placement,
-        ...(outline.length ? { outline } : {}),
+        ...(shiftedOutline.length ? { outline: shiftedOutline } : {}),
         ...(host ? { host } : {}),
       },
       meta: { source: 'ui', label: 'Sketch' },

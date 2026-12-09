@@ -4,6 +4,7 @@
 import { z } from 'zod';
 import { BodyMeta, DocumentModel, FeatureNode } from '../core/document/types';
 import { insertFeature, mintId, nextDisplayName, uniqueBodyName } from '../core/document/edit';
+import { cloneBodyAppearances } from '../core/appearance/assignments';
 import { globalCommandRegistry } from '../core/commands/registry';
 import { ExprInputSchema, toExpression } from '../core/expressions/parameters';
 
@@ -143,16 +144,22 @@ globalCommandRegistry.register({
     };
     const nextDoc =
       outBodies.length > 0
-        ? {
-            ...doc,
-            bodies: withMovedCopyBodies(
-              doc,
-              bodyIds,
-              outBodies,
-              params.copySourceNames,
-              params.takenBodyNames,
-            ),
-          }
+        ? cloneBodyAppearances(
+            {
+              ...doc,
+              bodies: withMovedCopyBodies(
+                doc,
+                bodyIds,
+                outBodies,
+                params.copySourceNames,
+                params.takenBodyNames,
+              ),
+            },
+            outBodies.map((newBodyId, idx) => ({
+              sourceBodyId: bodyIds[idx] ?? bodyIds[0] ?? '',
+              newBodyId,
+            })),
+          )
         : doc;
     return insertFeature(nextDoc, feat);
   },

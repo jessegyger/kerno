@@ -559,7 +559,8 @@ function pickPlaneMove(host: ToolGestureHost): boolean {
     } else if (choice.kind === 'datum') {
       host.previewPlaneGrid?.(datumGridTarget(choice.id));
     } else {
-      const built = placementOnFace(choice.origin, choice.normal);
+      const planeOrigin = projectWorldOriginToPlane(choice.origin, choice.normal);
+      const built = placementOnFace(planeOrigin, choice.normal);
       host.previewPlaneGrid?.({ plane: built.plane, placement: built.placement });
     }
     host.setCursor('pointer');

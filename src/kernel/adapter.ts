@@ -1481,7 +1481,7 @@ export class SMLibKernelAdapter {
       const allFaces = [...host.faces()];
       const name = typeof options.tool.faceName === 'string' ? options.tool.faceName : '';
       const namedPool = name ? allFaces.filter((f) => f.name === name) : [];
-      const pool = namedPool.length > 0 ? namedPool : allFaces.filter((f) => f.isPlanar);
+      const pool = namedPool.length > 0 ? namedPool : allFaces;
       if (pool.length === 0) {
         throw new Error('Splitting face was not found on the selected tool body.');
       }
@@ -1501,19 +1501,22 @@ export class SMLibKernelAdapter {
           }
         }
       }
-      if (!chosen.isPlanar) {
-        throw new Error('Splitting face must be planar.');
-      }
-      if (options.extendTool) {
-        const c = chosen.center();
-        const n = chosen.normalAt();
-        kernelTool = {
-          kind: 'plane',
-          origin: [c.x, c.y, c.z],
-          normal: [n.x, n.y, n.z],
-        };
+      if (chosen.isPlanar) {
+        if (options.extendTool) {
+          const c = chosen.center();
+          const n = chosen.normalAt();
+          kernelTool = {
+            kind: 'plane',
+            origin: [c.x, c.y, c.z],
+            normal: [n.x, n.y, n.z],
+          };
+        } else {
+          kernelTool = { kind: 'face', face: chosen };
+        }
       } else {
-        kernelTool = { kind: 'face', face: chosen };
+        kernelTool = options.extendTool
+          ? { kind: 'analyticFace', face: chosen }
+          : { kind: 'face', face: chosen };
       }
     } else if (options.tool.kind === 'sketchSheet') {
       kernelTool = {
@@ -4211,7 +4214,7 @@ export class SMLibKernelAdapter {
     for (const ref of faces) {
       const name = typeof ref.faceName === 'string' ? ref.faceName : '';
       const namedPool = name ? allFaces.filter((item) => item.name === name) : [];
-      const pool = namedPool.length > 0 ? namedPool : allFaces.filter((f) => f.isPlanar);
+      const pool = namedPool.length > 0 ? namedPool : allFaces;
       if (pool.length === 0) continue;
 
       let chosen: Face | null = null;
@@ -4786,7 +4789,7 @@ export class SMLibKernelAdapter {
     for (const ref of faces) {
       const name = typeof ref.faceName === 'string' ? ref.faceName : '';
       const namedPool = name ? allFaces.filter((item) => item.name === name) : [];
-      const pool = namedPool.length > 0 ? namedPool : allFaces.filter((f) => f.isPlanar);
+      const pool = namedPool.length > 0 ? namedPool : allFaces;
       if (pool.length === 0) continue;
 
       let chosen: Face | null = null;

@@ -305,7 +305,9 @@ export function documentLoops(doc: DocumentModel, includeHidden = false): Sketch
       if (spline.construction || sketch.entities[spline.id]?.construction) continue;
       if (spline.points.length < (spline.closed ? 3 : 2)) continue;
       try {
-        const poly = sampleSplinePoints(spline.points, Boolean(spline.closed), 16, spline.handles);
+        const spanCount = Math.max(1, spline.closed ? spline.points.length : spline.points.length - 1);
+        const stepsPerSpan = Math.max(2, Math.min(16, Math.floor(160 / spanCount)));
+        const poly = sampleSplinePoints(spline.points, Boolean(spline.closed), stepsPerSpan, spline.handles);
         if (!spline.closed && poly.length >= 2) {
           group.endpoints.push(into(poly[0]), into(poly[poly.length - 1]));
         }

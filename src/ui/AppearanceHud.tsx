@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Check, ChevronDown, Eraser, Eye, EyeOff, Paintbrush, Palette, Plus, RotateCcw, Trash2, X } from 'lucide-react';
-import type { AppearanceMaterialId } from '../core/document/types';
+import type { AppearanceMaterialId, AppearanceSpec } from '../core/document/types';
 import {
   deriveAppearanceAssignments,
   formatAppearanceAssignmentLabel,
@@ -11,12 +11,15 @@ import {
   materialHasTexture,
 } from '../core/appearance/presets';
 import { useDocumentStore } from '../core/commands/store';
+import { useKernelStore } from '../kernel/client';
 import { useAppearanceStore } from './appearanceSession';
 import { ToolHudShell } from './ToolHudShell';
 import { cssVar } from './theme';
 
 export function AppearanceHud() {
   const active = useAppearanceStore((s) => s.active);
+  const activeBodyId = useAppearanceStore((s) => s.activeBodyId);
+  const pickingBody = useAppearanceStore((s) => s.pickingBody);
   const editingGroupId = useAppearanceStore((s) => s.editingGroupId);
   const targetMode = useAppearanceStore((s) => s.targetMode);
   const faceSelectMode = useAppearanceStore((s) => s.faceSelectMode);
@@ -33,6 +36,8 @@ export function AppearanceHud() {
   const hiddenGroupIds = useAppearanceStore((s) => s.hiddenGroupIds);
 
   const close = useAppearanceStore((s) => s.close);
+  const selectBody = useAppearanceStore((s) => s.selectBody);
+  const startPickBody = useAppearanceStore((s) => s.startPickBody);
   const commit = useAppearanceStore((s) => s.commit);
   const commitPendingShine = useAppearanceStore((s) => s.commitPendingShine);
   const toggleHideAllAppearances = useAppearanceStore((s) => s.toggleHideAllAppearances);
@@ -56,7 +61,56 @@ export function AppearanceHud() {
   const clearAll = useAppearanceStore((s) => s.clearAll);
 
   const document = useDocumentStore((s) => s.document);
+  const solids = useKernelStore((s) => s.solids);
   const assignments = useMemo(() => deriveAppearanceAssignments(document), [document]);
+
+  const bodyAssignments = useMemo(() => {
+    if (!activeBodyId) return [];
+    return assignments.filter((a) =>
+      a.targetMode === 'body'
+        ? a.bodyIds.includes(activeBodyId)
+        : a.faces.some((f) => f.bodyId === activeBodyId),
+    );
+  }, [assignments, activeBodyId]);
+
+  const designSwatches = useMemo(() => {
+    const seen = new Set<string>();
+    const out: AppearanceSpec[] = [];
+    for (const a of assignments) {
+      const key = `${a.appearance.material}|${a.appearance.color.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(a.appearance);
+    }
+    return out;
+  }, [assignments]);
+
+  const bodyEntries = useMemo(() => {
+    const list: { id: string; name: string; color: string }[] = [];
+    const seen = new Set<string>();
+    for (const solid of solids) {
+      if (seen.has(solid.bodyId)) continue;
+      seen.add(solid.bodyId);
+      const meta = document.bodies[solid.bodyId];
+      list.push({
+        id: solid.bodyId,
+        name: meta?.name && !(meta.id.includes('#') && meta.name === meta.id) ? meta.name : solid.bodyId,
+        color: meta?.appearance?.color ?? meta?.color ?? '#ded8ce',
+      });
+    }
+    if (list.length === 0) {
+      for (const meta of Object.values(document.bodies)) {
+        if (!meta || seen.has(meta.id)) continue;
+        seen.add(meta.id);
+        list.push({
+          id: meta.id,
+          name: meta.name || meta.id,
+          color: meta.appearance?.color ?? meta.color ?? '#ded8ce',
+        });
+      }
+    }
+    return list;
+  }, [solids, document.bodies]);
 
   useEffect(() => {
     if (!active) return;
@@ -78,14 +132,18 @@ export function AppearanceHud() {
 
   if (!active) return null;
 
+  const activeBodyMeta = activeBodyId ? bodyEntries.find((b) => b.id === activeBodyId) : null;
+  const activeBodyLabel = activeBodyMeta?.name ?? activeBodyId ?? '';
+  const hasChosenBody = Boolean(activeBodyId && !pickingBody);
+
   const selectionCount =
     targetMode === 'body' ? selectedBodyIds.length : selectedFaces.length;
   const selectionLabel =
-    selectionCount === 0
-      ? `Select ${targetMode === 'body' ? 'a body' : 'faces'} in viewport`
-      : targetMode === 'body'
-        ? `${selectionCount} ${selectionCount === 1 ? 'body' : 'bodies'} selected`
-        : `${selectionCount} ${selectionCount === 1 ? 'face' : 'faces'} selected`;
+    targetMode === 'face'
+      ? selectionCount === 0
+        ? `Click faces on ${activeBodyLabel || 'body'} to select`
+        : `${selectionCount} ${selectionCount === 1 ? 'face' : 'faces'} selected`
+      : `Painting whole ${activeBodyLabel || 'body'}`;
 
   return (
     <ToolHudShell
@@ -96,50 +154,24 @@ export function AppearanceHud() {
       onClose={close}
       variant="panel"
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 9, width: 260, fontFamily: 'system-ui, -apple-system, sans-serif' }}>
-        {/* Applied Appearances List (scrollable) + Hide All + New button */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 9, width: 264, fontFamily: 'system-ui, -apple-system, sans-serif' }}>
+        {/* STEP 1: Choose a Body */}
         <div>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 }}>
-            <span style={{ ...sectionLabel, marginBottom: 0 }}>
-              Appearances{assignments.length > 0 ? ` (${assignments.length})` : ''}
-            </span>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              {assignments.length > 0 ? (
-                <button
-                  type="button"
-                  onClick={toggleHideAllAppearances}
-                  aria-label={hideAllAppearances ? 'Show all appearances' : 'Hide all appearances'}
-                  title={hideAllAppearances ? 'Show all appearances' : 'Hide all appearances'}
-                  style={{
-                    height: 20,
-                    padding: '0 6px',
-                    borderRadius: 5,
-                    border: `1px solid ${hideAllAppearances ? cssVar('accent-border') : cssVar('border')}`,
-                    background: hideAllAppearances ? cssVar('accent-soft') : cssVar('section-bg'),
-                    color: hideAllAppearances ? cssVar('accent') : cssVar('text-muted'),
-                    fontSize: 10.5,
-                    fontWeight: 600,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 3,
-                    cursor: 'pointer',
-                  }}
-                >
-                  {hideAllAppearances ? <EyeOff size={11} /> : <Eye size={11} />}
-                  {hideAllAppearances ? 'Hidden' : 'Hide all'}
-                </button>
-              ) : null}
+            <span style={{ ...sectionLabel, marginBottom: 0 }}>1. Body</span>
+            {assignments.length > 0 ? (
               <button
                 type="button"
-                onClick={startNewGroup}
-                title="Start a new appearance selection set"
+                onClick={toggleHideAllAppearances}
+                aria-label={hideAllAppearances ? 'Show all appearances' : 'Hide all appearances'}
+                title={hideAllAppearances ? 'Show all appearances' : 'Hide all appearances'}
                 style={{
                   height: 20,
-                  padding: '0 7px',
+                  padding: '0 6px',
                   borderRadius: 5,
-                  border: `1px solid ${cssVar('border')}`,
-                  background: cssVar('section-bg'),
-                  color: cssVar('text'),
+                  border: `1px solid ${hideAllAppearances ? cssVar('accent-border') : cssVar('border')}`,
+                  background: hideAllAppearances ? cssVar('accent-soft') : cssVar('section-bg'),
+                  color: hideAllAppearances ? cssVar('accent') : cssVar('text-muted'),
                   fontSize: 10.5,
                   fontWeight: 600,
                   display: 'inline-flex',
@@ -148,98 +180,447 @@ export function AppearanceHud() {
                   cursor: 'pointer',
                 }}
               >
-                <Plus size={11} />
-                New
+                {hideAllAppearances ? <EyeOff size={11} /> : <Eye size={11} />}
+                {hideAllAppearances ? 'Hidden' : 'Hide all'}
               </button>
-            </div>
+            ) : null}
           </div>
-          {(() => {
-            const hasSavedDraft = Boolean(
-              editingGroupId && assignments.some((a) => a.id === editingGroupId),
-            );
-            const showDraftRow = Boolean(editingGroupId && !hasSavedDraft);
-            const draftPreset = MATERIAL_PRESETS.find((p) => p.id === material);
-            const draftDescriptor =
-              material === 'solid' || !draftPreset ? color.toUpperCase() : draftPreset.shortLabel;
-            const draftLabel = `(0) ${targetMode === 'body' ? 'bodies' : 'faces'} - ${draftDescriptor}`;
 
-            return (
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 3,
-                  maxHeight: 118,
-                  overflowY: 'auto',
-                  paddingRight: 2,
-                }}
-                onMouseLeave={() => setHoveredGroupId(null)}
-              >
-                {assignments.map((item) => {
-                  const isEditing = item.id === editingGroupId;
-                  const isGroupHidden = hiddenGroupIds.includes(item.id);
-                  const isVisuallyHidden = hideAllAppearances || isGroupHidden;
-                  const label = formatAppearanceAssignmentLabel(item);
-                  return (
-                    <div
-                      key={item.id}
-                      onMouseEnter={() => setHoveredGroupId(item.id)}
-                      onMouseLeave={() => setHoveredGroupId(null)}
+          {!hasChosenBody ? (
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                padding: '8px 9px',
+                borderRadius: 8,
+                border: `1px solid ${cssVar('accent-border')}`,
+                background: cssVar('accent-soft'),
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <span style={{ fontSize: 11.5, fontWeight: 600, color: cssVar('accent') }}>
+                  Click a body in the viewport
+                </span>
+                {activeBodyId ? (
+                  <button
+                    type="button"
+                    onClick={() => selectBody(activeBodyId)}
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      color: cssVar('accent'),
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      padding: 0,
+                    }}
+                  >
+                    Cancel
+                  </button>
+                ) : null}
+              </div>
+              {bodyEntries.length > 0 ? (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                  {bodyEntries.map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => selectBody(b.id)}
                       style={{
-                        display: 'flex',
+                        height: 24,
+                        padding: '0 8px',
+                        borderRadius: 6,
+                        border: `1px solid ${cssVar('border-strong')}`,
+                        background: cssVar('surface'),
+                        color: cssVar('text'),
+                        fontSize: 11,
+                        fontWeight: 500,
+                        display: 'inline-flex',
                         alignItems: 'center',
                         gap: 5,
-                        padding: '4px 6px',
-                        borderRadius: 6,
-                        border: `1px solid ${isEditing ? cssVar('accent-border') : cssVar('border')}`,
-                        background: isEditing ? cssVar('accent-soft') : cssVar('section-bg'),
-                        color: isEditing ? cssVar('accent') : cssVar('text'),
-                        opacity: isVisuallyHidden && !isEditing ? 0.55 : 1,
+                        cursor: 'pointer',
                       }}
                     >
-                      <button
-                        type="button"
-                        aria-label={isGroupHidden ? `Show ${label}` : `Hide ${label}`}
-                        title={isGroupHidden ? `Show ${label}` : `Hide ${label}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleGroupHidden(item.id);
-                        }}
+                      <span
                         style={{
-                          border: 'none',
-                          background: 'transparent',
-                          color: isVisuallyHidden ? cssVar('text-muted') : 'inherit',
-                          padding: 2,
-                          borderRadius: 4,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          cursor: 'pointer',
+                          width: 9,
+                          height: 9,
+                          borderRadius: 2.5,
+                          background: b.color,
+                          border: `1px solid ${cssVar('border-strong')}`,
                           flexShrink: 0,
                         }}
-                      >
-                        {isVisuallyHidden ? <EyeOff size={11} /> : <Eye size={11} />}
-                      </button>
+                      />
+                      <span>{b.name}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 6,
+                padding: '6px 8px',
+                borderRadius: 7,
+                border: `1px solid ${cssVar('accent-border')}`,
+                background: cssVar('accent-soft'),
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                <span
+                  style={{
+                    width: 11,
+                    height: 11,
+                    borderRadius: 3,
+                    background: activeBodyMeta?.color ?? '#ded8ce',
+                    border: `1px solid ${cssVar('border-strong')}`,
+                    flexShrink: 0,
+                  }}
+                />
+                <span
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 600,
+                    color: cssVar('accent'),
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {activeBodyLabel}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={startPickBody}
+                style={{
+                  height: 22,
+                  padding: '0 8px',
+                  borderRadius: 5,
+                  border: `1px solid ${cssVar('accent-border')}`,
+                  background: cssVar('surface'),
+                  color: cssVar('accent'),
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+              >
+                Change
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* STEP 2: Big choice — Whole Body vs Faces */}
+        {hasChosenBody ? (
+          <>
+            <div>
+              <div style={sectionLabel}>2. Apply To</div>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <div style={{ ...segmentedWrap, flex: 1, display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
+                  {([
+                    ['body', 'Whole Body'],
+                    ['face', 'Faces'],
+                  ] as const).map(([id, label]) => {
+                    const on = targetMode === id;
+                    return (
                       <button
+                        key={id}
                         type="button"
-                        onClick={() => {
-                          setHoveredGroupId(null);
-                          editGroup(item.id);
-                        }}
-                        title={`Edit ${label}`}
+                        onClick={() => setTargetMode(id)}
+                        style={{ ...segmentedBtn(on), height: 28, fontSize: 11.5 }}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div style={segmentedWrap}>
+                  <button
+                    type="button"
+                    title="Paint selected body or faces"
+                    onClick={() => setAction('paint')}
+                    style={{ ...segmentedBtn(action === 'paint'), height: 28 }}
+                  >
+                    <Paintbrush size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    title="Clear appearance on selected body or faces"
+                    onClick={() => setAction('clear')}
+                    style={{ ...segmentedBtn(action === 'clear'), height: 28 }}
+                  >
+                    <Eraser size={12} />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Face Selector Mode when in Faces mode */}
+            {targetMode === 'face' ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <span style={{ ...sectionLabel, marginBottom: 0 }}>Face Select</span>
+                  <div style={segmentedWrap}>
+                    {([
+                      ['single', 'Single', 'Pick one exact face (supports 0.01 mm insets)'],
+                      ['angle', 'Angle', 'Select connected adjacent faces within edge angle'],
+                      ['plane', 'Plane', 'Select all coplanar faces at the same plane depth'],
+                    ] as const).map(([id, label, tip]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        title={tip}
+                        onClick={() => setFaceSelectMode(id)}
+                        style={{ ...segmentedBtn(faceSelectMode === id), padding: '0 8px', fontSize: 11 }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {faceSelectMode === 'angle' ? (
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }}>
+                      <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>Edge Angle Threshold</span>
+                      <span style={{ fontSize: 10.5, color: cssVar('text-muted'), fontFamily: 'ui-monospace, monospace' }}>
+                        {angleThresholdDeg}°
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Edge angle threshold"
+                      min={5}
+                      max={90}
+                      step={1}
+                      value={angleThresholdDeg}
+                      onChange={(e) => setAngleThresholdDeg(Number(e.target.value))}
+                      style={{ width: '100%', accentColor: cssVar('accent') }}
+                    />
+                  </div>
+                ) : null}
+                {/* Live Face Selection Status Pill */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 6,
+                    padding: '5px 8px',
+                    borderRadius: 7,
+                    border: `1px solid ${selectionCount > 0 ? cssVar('accent-border') : cssVar('border')}`,
+                    background: selectionCount > 0 ? cssVar('accent-soft') : cssVar('section-bg'),
+                    fontSize: 11,
+                    color: selectionCount > 0 ? cssVar('accent') : cssVar('text-muted'),
+                    fontWeight: selectionCount > 0 ? 600 : 400,
+                  }}
+                >
+                  <span>{selectionLabel}</span>
+                  {selectionCount > 0 ? (
+                    <button
+                      type="button"
+                      title="Clear selection"
+                      onClick={clearSelection}
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        color: 'inherit',
+                        padding: 0,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        cursor: 'pointer',
+                        opacity: 0.85,
+                      }}
+                    >
+                      <X size={12} />
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+
+            {/* STEP 3: Appearances on this Body */}
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 }}>
+                <span style={{ ...sectionLabel, marginBottom: 0 }}>
+                  {activeBodyLabel} Colors{bodyAssignments.length > 0 ? ` (${bodyAssignments.length})` : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={startNewGroup}
+                  title="Start a new face color group on this body"
+                  style={{
+                    height: 20,
+                    padding: '0 7px',
+                    borderRadius: 5,
+                    border: `1px solid ${cssVar('border')}`,
+                    background: cssVar('section-bg'),
+                    color: cssVar('text'),
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Plus size={11} />
+                  New Faces
+                </button>
+              </div>
+              {(() => {
+                const hasSavedDraft = Boolean(
+                  editingGroupId && bodyAssignments.some((a) => a.id === editingGroupId),
+                );
+                const showDraftRow = Boolean(editingGroupId && !hasSavedDraft && targetMode === 'face');
+                const draftPreset = MATERIAL_PRESETS.find((p) => p.id === material);
+                const draftDescriptor =
+                  material === 'solid' || !draftPreset ? color.toUpperCase() : draftPreset.shortLabel;
+                const draftLabel = `(0) faces - ${draftDescriptor}`;
+
+                return (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 3,
+                      maxHeight: 110,
+                      overflowY: 'auto',
+                      paddingRight: 2,
+                    }}
+                    onMouseLeave={() => setHoveredGroupId(null)}
+                  >
+                    {bodyAssignments.map((item) => {
+                      const isEditing = item.id === editingGroupId;
+                      const isGroupHidden = hiddenGroupIds.includes(item.id);
+                      const isVisuallyHidden = hideAllAppearances || isGroupHidden;
+                      const label = formatAppearanceAssignmentLabel(item, activeBodyId ?? undefined);
+                      return (
+                        <div
+                          key={item.id}
+                          onMouseEnter={() => setHoveredGroupId(item.id)}
+                          onMouseLeave={() => setHoveredGroupId(null)}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            padding: '4px 6px',
+                            borderRadius: 6,
+                            border: `1px solid ${isEditing ? cssVar('accent-border') : cssVar('border')}`,
+                            background: isEditing ? cssVar('accent-soft') : cssVar('section-bg'),
+                            color: isEditing ? cssVar('accent') : cssVar('text'),
+                            opacity: isVisuallyHidden && !isEditing ? 0.55 : 1,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            aria-label={isGroupHidden ? `Show ${label}` : `Hide ${label}`}
+                            title={isGroupHidden ? `Show ${label}` : `Hide ${label}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleGroupHidden(item.id);
+                            }}
+                            style={{
+                              border: 'none',
+                              background: 'transparent',
+                              color: isVisuallyHidden ? cssVar('text-muted') : 'inherit',
+                              padding: 2,
+                              borderRadius: 4,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              cursor: 'pointer',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {isVisuallyHidden ? <EyeOff size={11} /> : <Eye size={11} />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setHoveredGroupId(null);
+                              editGroup(item.id);
+                            }}
+                            title={`Edit ${label}`}
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              border: 'none',
+                              background: 'transparent',
+                              color: 'inherit',
+                              padding: 0,
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 6,
+                              cursor: 'pointer',
+                              textAlign: 'left',
+                              fontSize: 11,
+                              fontWeight: isEditing ? 600 : 500,
+                            }}
+                          >
+                            <span
+                              style={{
+                                width: 11,
+                                height: 11,
+                                borderRadius: 3,
+                                flexShrink: 0,
+                                background: item.appearance.color,
+                                border: `1px solid ${cssVar('border-strong')}`,
+                              }}
+                            />
+                            <span
+                              style={{
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {label}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Delete ${label}`}
+                            title={`Delete ${label}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              deleteGroup(item.id);
+                            }}
+                            style={{
+                              border: 'none',
+                              background: 'transparent',
+                              color: cssVar('text-muted'),
+                              padding: 2,
+                              borderRadius: 4,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              cursor: 'pointer',
+                              flexShrink: 0,
+                            }}
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                    {showDraftRow ? (
+                      <div
                         style={{
-                          flex: 1,
-                          minWidth: 0,
-                          border: 'none',
-                          background: 'transparent',
-                          color: 'inherit',
-                          padding: 0,
                           display: 'flex',
                           alignItems: 'center',
                           gap: 6,
-                          cursor: 'pointer',
-                          textAlign: 'left',
+                          padding: '4px 6px',
+                          borderRadius: 6,
+                          border: `1px dashed ${cssVar('accent-border')}`,
+                          background: cssVar('accent-soft'),
+                          color: cssVar('accent'),
                           fontSize: 11,
-                          fontWeight: isEditing ? 600 : 500,
+                          fontWeight: 600,
                         }}
                       >
                         <span
@@ -248,247 +629,100 @@ export function AppearanceHud() {
                             height: 11,
                             borderRadius: 3,
                             flexShrink: 0,
-                            background: item.appearance.color,
+                            background: color,
                             border: `1px solid ${cssVar('border-strong')}`,
                           }}
                         />
                         <span
                           style={{
+                            flex: 1,
+                            minWidth: 0,
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
                             whiteSpace: 'nowrap',
                           }}
                         >
-                          {label}
+                          {draftLabel}
                         </span>
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Delete ${label}`}
-                        title={`Delete ${label}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          deleteGroup(item.id);
-                        }}
+                        <button
+                          type="button"
+                          aria-label={`Delete ${draftLabel}`}
+                          title={`Delete ${draftLabel}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            cancelDraftGroup();
+                          }}
+                          style={{
+                            border: 'none',
+                            background: 'transparent',
+                            color: 'inherit',
+                            padding: 2,
+                            borderRadius: 4,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            cursor: 'pointer',
+                            flexShrink: 0,
+                            opacity: 0.85,
+                          }}
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      </div>
+                    ) : bodyAssignments.length === 0 ? (
+                      <div
                         style={{
-                          border: 'none',
-                          background: 'transparent',
+                          fontSize: 11,
                           color: cssVar('text-muted'),
-                          padding: 2,
-                          borderRadius: 4,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          cursor: 'pointer',
-                          flexShrink: 0,
+                          padding: '6px 8px',
+                          borderRadius: 6,
+                          border: `1px dashed ${cssVar('border')}`,
+                          background: cssVar('section-bg'),
                         }}
                       >
-                        <Trash2 size={11} />
-                      </button>
-                    </div>
-                  );
-                })}
-                {showDraftRow ? (
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      padding: '4px 6px',
-                      borderRadius: 6,
-                      border: `1px dashed ${cssVar('accent-border')}`,
-                      background: cssVar('accent-soft'),
-                      color: cssVar('accent'),
-                      fontSize: 11,
-                      fontWeight: 600,
-                    }}
-                  >
-                    <span
-                      style={{
-                        width: 11,
-                        height: 11,
-                        borderRadius: 3,
-                        flexShrink: 0,
-                        background: color,
-                        border: `1px solid ${cssVar('border-strong')}`,
-                      }}
-                    />
-                    <span
-                      style={{
-                        flex: 1,
-                        minWidth: 0,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {draftLabel}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={`Delete ${draftLabel}`}
-                      title={`Delete ${draftLabel}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        cancelDraftGroup();
-                      }}
-                      style={{
-                        border: 'none',
-                        background: 'transparent',
-                        color: 'inherit',
-                        padding: 2,
-                        borderRadius: 4,
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        cursor: 'pointer',
-                        flexShrink: 0,
-                        opacity: 0.85,
-                      }}
-                    >
-                      <Trash2 size={11} />
-                    </button>
+                        Pick a material or color below to paint {activeBodyLabel}.
+                      </div>
+                    ) : null}
                   </div>
-                ) : assignments.length === 0 ? (
-                  <div
-                    style={{
-                      fontSize: 11,
-                      color: cssVar('text-muted'),
-                      padding: '6px 8px',
-                      borderRadius: 6,
-                      border: `1px dashed ${cssVar('border')}`,
-                      background: cssVar('section-bg'),
-                    }}
-                  >
-                    No appearances yet — click + New or pick bodies/faces.
-                  </div>
-                ) : null}
-              </div>
-            );
-          })()}
-        </div>
-
-        {/* Body vs Faces + Paint vs Clear */}
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center', justifyContent: 'space-between' }}>
-          <div style={segmentedWrap}>
-            {([
-              ['body', 'Body'],
-              ['face', 'Faces'],
-            ] as const).map(([id, label]) => {
-              const on = targetMode === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setTargetMode(id)}
-                  style={segmentedBtn(on)}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </div>
-          <div style={segmentedWrap}>
-            <button
-              type="button"
-              title="Paint selected body or faces"
-              onClick={() => setAction('paint')}
-              style={segmentedBtn(action === 'paint')}
-            >
-              <Paintbrush size={12} />
-            </button>
-            <button
-              type="button"
-              title="Clear appearance on selected body or faces"
-              onClick={() => setAction('clear')}
-              style={segmentedBtn(action === 'clear')}
-            >
-              <Eraser size={12} />
-            </button>
-          </div>
-        </div>
-
-        {/* Face Selector Mode (Single / Angle Fill / Same Plane) when in Faces mode */}
-        {targetMode === 'face' ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-              <span style={{ ...sectionLabel, marginBottom: 0 }}>Face Select</span>
-              <div style={segmentedWrap}>
-                {([
-                  ['single', 'Single', 'Pick one exact face (supports 0.01 mm insets)'],
-                  ['angle', 'Angle', 'Select connected adjacent faces within edge angle'],
-                  ['plane', 'Plane', 'Select all coplanar faces at the same plane depth'],
-                ] as const).map(([id, label, tip]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    title={tip}
-                    onClick={() => setFaceSelectMode(id)}
-                    style={{ ...segmentedBtn(faceSelectMode === id), padding: '0 8px', fontSize: 11 }}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+                );
+              })()}
             </div>
-            {faceSelectMode === 'angle' ? (
+
+            {/* In This Design swatches (quick 1-click reuse across bodies) */}
+            {designSwatches.length > 0 ? (
               <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }}>
-                  <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>Edge Angle Threshold</span>
-                  <span style={{ fontSize: 10.5, color: cssVar('text-muted'), fontFamily: 'ui-monospace, monospace' }}>
-                    {angleThresholdDeg}°
-                  </span>
+                <div style={sectionLabel}>In This Design</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                  {designSwatches.map((spec, idx) => {
+                    const selected =
+                      color.toLowerCase() === spec.color.toLowerCase() &&
+                      material === spec.material &&
+                      action === 'paint';
+                    const presetLabel =
+                      MATERIAL_PRESETS.find((p) => p.id === spec.material)?.shortLabel ?? spec.material;
+                    return (
+                      <button
+                        key={`${spec.material}-${spec.color}-${idx}`}
+                        type="button"
+                        title={`${presetLabel} (${spec.color.toUpperCase()})`}
+                        onClick={() => setColor(spec.color, spec.material)}
+                        style={{
+                          width: 22,
+                          height: 22,
+                          padding: 0,
+                          borderRadius: 5,
+                          cursor: 'pointer',
+                          background: spec.color,
+                          border: selected
+                            ? `2px solid ${cssVar('accent')}`
+                            : `1px solid ${cssVar('border-strong')}`,
+                          boxShadow: selected ? `0 0 0 1px ${cssVar('surface')}` : undefined,
+                        }}
+                      />
+                    );
+                  })}
                 </div>
-                <input
-                  type="range"
-                  aria-label="Edge angle threshold"
-                  min={5}
-                  max={90}
-                  step={1}
-                  value={angleThresholdDeg}
-                  onChange={(e) => setAngleThresholdDeg(Number(e.target.value))}
-                  style={{ width: '100%', accentColor: cssVar('accent') }}
-                />
               </div>
             ) : null}
-          </div>
-        ) : null}
-
-        {/* Live Selection Status Pill */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 6,
-            padding: '5px 8px',
-            borderRadius: 7,
-            border: `1px solid ${selectionCount > 0 ? cssVar('accent-border') : cssVar('border')}`,
-            background: selectionCount > 0 ? cssVar('accent-soft') : cssVar('section-bg'),
-            fontSize: 11,
-            color: selectionCount > 0 ? cssVar('accent') : cssVar('text-muted'),
-            fontWeight: selectionCount > 0 ? 600 : 400,
-          }}
-        >
-          <span>{selectionLabel}</span>
-          {selectionCount > 0 ? (
-            <button
-              type="button"
-              title="Clear selection"
-              onClick={clearSelection}
-              style={{
-                border: 'none',
-                background: 'transparent',
-                color: 'inherit',
-                padding: 0,
-                display: 'inline-flex',
-                alignItems: 'center',
-                cursor: 'pointer',
-                opacity: 0.85,
-              }}
-            >
-              <X size={12} />
-            </button>
-          ) : null}
-        </div>
 
         {/* Material & Texture dropdown */}
         <MaterialTextureDropdown value={material} onChange={setMaterial} />
@@ -718,6 +952,8 @@ export function AppearanceHud() {
             </div>
           ) : null}
         </div>
+          </>
+        ) : null}
 
         {/* Bottom Footer: Reset All + OK */}
         <div

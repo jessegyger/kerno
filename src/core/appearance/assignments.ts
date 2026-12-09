@@ -5,6 +5,7 @@ import type {
   BodyMeta,
   DocumentModel,
 } from '../document/types';
+import { mintId } from '../document/edit';
 import { MATERIAL_PRESET_BY_ID } from './presets';
 
 function specKey(spec: AppearanceSpec): string {
@@ -160,4 +161,52 @@ export function formatAppearanceAssignmentLabel(
     ? assignment.faces.filter((f) => f.bodyId === forBodyId).length
     : assignment.faces.length;
   return `(${count}) ${count === 1 ? 'face' : 'faces'} - ${descriptor}`;
+}
+
+/**
+ * Clones body and face appearances from each source body onto its newly created
+ * copy/mirrored/patterned body as independent appearance groups so editing the
+ * copy's color later does not mutate the original body.
+ */
+export function cloneBodyAppearances(
+  doc: DocumentModel,
+  pairs: ReadonlyArray<{ sourceBodyId: BodyId; newBodyId: BodyId }>,
+): DocumentModel {
+  if (pairs.length === 0) return doc;
+  const existing = deriveAppearanceAssignments(doc);
+  if (existing.length === 0) return doc;
+
+  const added: AppearanceAssignment[] = [];
+  for (const { sourceBodyId, newBodyId } of pairs) {
+    if (!sourceBodyId || !newBodyId || sourceBodyId === newBodyId) continue;
+    for (const group of existing) {
+      if (group.targetMode === 'body') {
+        if (!group.bodyIds.includes(sourceBodyId)) continue;
+        added.push({
+          id: mintId('app_'),
+          targetMode: 'body',
+          bodyIds: [newBodyId],
+          faces: [],
+          appearance: { ...group.appearance },
+        });
+      } else {
+        const srcFaces = group.faces.filter((f) => f.bodyId === sourceBodyId);
+        if (srcFaces.length === 0) continue;
+        added.push({
+          id: mintId('app_'),
+          targetMode: 'face',
+          bodyIds: [],
+          faces: srcFaces.map((f) => ({ bodyId: newBodyId, faceKey: f.faceKey })),
+          appearance: { ...group.appearance },
+        });
+      }
+    }
+  }
+  if (added.length === 0) return doc;
+
+  const synced = syncAppearanceMapsFromAssignments(doc, [...existing, ...added]);
+  return {
+    ...doc,
+    ...synced,
+  };
 }

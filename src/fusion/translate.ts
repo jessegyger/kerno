@@ -1202,6 +1202,8 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
       profiles,
       distance,
       ...(step.span === 'two' && step.distance2 ? { distance2: step.distance2 } : {}),
+      ...(step.taper ? { taper: step.taper } : {}),
+      ...(step.span === 'two' && step.taper2 ? { taper2: step.taper2 } : {}),
       ...(typeof step.startOffset === 'number' && Math.abs(step.startOffset) > 1e-4 ? { startOffset: step.startOffset } : {}),
       span: step.span,
       operation: effectiveOperation,
@@ -1868,6 +1870,57 @@ function mirrorCommand(step: FusionMirrorStep, plan: PlannedStep, ctx: ApplyCont
 }
 
 /** Which gcad face Fusion meant, by the face's own place on the body it belongs to. */
+function pointToTriangleDistance(
+  p: readonly [number, number, number],
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+): number {
+  const abx = bx - ax, aby = by - ay, abz = bz - az;
+  const acx = cx - ax, acy = cy - ay, acz = cz - az;
+  const apx = p[0] - ax, apy = p[1] - ay, apz = p[2] - az;
+  const d1 = abx * apx + aby * apy + abz * apz;
+  const d2 = acx * apx + acy * apy + acz * apz;
+  if (d1 <= 0 && d2 <= 0) return Math.hypot(apx, apy, apz);
+
+  const bpx = p[0] - bx, bpy = p[1] - by, bpz = p[2] - bz;
+  const d3 = abx * bpx + aby * bpy + abz * bpz;
+  const d4 = acx * bpx + acy * bpy + acz * bpz;
+  if (d3 >= 0 && d4 <= d3) return Math.hypot(bpx, bpy, bpz);
+
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+    const v = d1 / (d1 - d3);
+    return Math.hypot(p[0] - (ax + v * abx), p[1] - (ay + v * aby), p[2] - (az + v * abz));
+  }
+
+  const cpx = p[0] - cx, cpy = p[1] - cy, cpz = p[2] - cz;
+  const d5 = abx * cpx + aby * cpy + abz * cpz;
+  const d6 = acx * cpx + acy * cpy + acz * cpz;
+  if (d6 >= 0 && d5 <= d6) return Math.hypot(cpx, cpy, cpz);
+
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+    const w = d2 / (d2 - d6);
+    return Math.hypot(p[0] - (ax + w * acx), p[1] - (ay + w * acy), p[2] - (az + w * acz));
+  }
+
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+    const w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+    return Math.hypot(p[0] - (bx + w * (cx - bx)), p[1] - (by + w * (cy - by)), p[2] - (bz + w * (cz - bz)));
+  }
+
+  const denom = 1 / (va + vb + vc);
+  const v = vb * denom;
+  const w = vc * denom;
+  return Math.hypot(
+    p[0] - (ax + abx * v + acx * w),
+    p[1] - (ay + aby * v + acy * w),
+    p[2] - (az + abz * v + acz * w),
+  );
+}
+
 function faceForTarget(
   solids: TessellatedSolid[],
   target: FusionFaceTarget,
@@ -1924,8 +1977,40 @@ function faceForTarget(
       if (planeDistance > 0.1) {
         score = planeDistance * 100 + distance;
       }
-    } else if (!isPlanar && distance < 0.5) {
-      flat = distance;
+    } else if (!isPlanar) {
+      let minSurfDist = distance;
+      const pos = face.positions;
+      const idx = face.indices;
+      if (pos && idx && idx.length >= 3) {
+        for (let ti = 0; ti + 2 < idx.length; ti += 3) {
+          const i0 = idx[ti] * 3;
+          const i1 = idx[ti + 1] * 3;
+          const i2 = idx[ti + 2] * 3;
+          const d = pointToTriangleDistance(
+            target.at,
+            pos[i0], pos[i0 + 1], pos[i0 + 2],
+            pos[i1], pos[i1 + 1], pos[i1 + 2],
+            pos[i2], pos[i2 + 1], pos[i2 + 2],
+          );
+          if (d < minSurfDist) minSurfDist = d;
+        }
+      } else if (pos && pos.length >= 9) {
+        for (let vi = 0; vi + 8 < pos.length; vi += 9) {
+          const d = pointToTriangleDistance(
+            target.at,
+            pos[vi], pos[vi + 1], pos[vi + 2],
+            pos[vi + 3], pos[vi + 4], pos[vi + 5],
+            pos[vi + 6], pos[vi + 7], pos[vi + 8],
+          );
+          if (d < minSurfDist) minSurfDist = d;
+        }
+      }
+      if (minSurfDist < 0.5) {
+        flat = minSurfDist;
+        score = minSurfDist * 100 + distance * 0.01;
+      } else {
+        score = Math.min(distance, minSurfDist);
+      }
     }
     const isFlat = flat < 0.5;
     const bestIsFlat = Boolean(best && best.flat < 0.5);

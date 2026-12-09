@@ -35,7 +35,7 @@ except Exception:  # pragma: no cover - Fusion ships a normal CPython
     ThreadingHTTPServer = object
 
 BRIDGE_NAME = 'Kerno Bridge'
-BRIDGE_BUILD = '2026-12-06.06 dump-v4-thumb-size'
+BRIDGE_BUILD = '2026-12-08.07 extrude-taper-math'
 PUMP_EVENT = 'KernoBridgePump'
 DEFAULT_PORT = 8765
 # The deployed app. A page from anywhere else needs the token as well.
@@ -292,14 +292,36 @@ def entity_geometry(entity):
             return None
 
     otype = str(getattr(entity, 'objectType', '') or '')
-    if 'SketchControlPointSpline' in otype or 'SketchFixedSpline' in otype:
+    if (
+        'SketchControlPointSpline' in otype
+        or 'SketchFixedSpline' in otype
+        or 'SketchEllipse' in otype
+        or 'SketchEllipticalArc' in otype
+        or 'SketchConicCurve' in otype
+    ):
         try:
-            pts = _sample_curve_2d(entity, 24) or []
+            geom = getattr(entity, 'geometry', None)
+            is_closed = bool(
+                ('SketchEllipse' in otype and 'Arc' not in otype)
+                or getattr(entity, 'isClosed', False)
+                or getattr(geom, 'isClosed', False)
+            )
+            cp_count = 0
+            try:
+                cps = getattr(geom, 'controlPoints', None)
+                if cps is not None:
+                    cp_count = len(cps)
+            except Exception:
+                pass
+            steps = max(24, min(64, cp_count)) if cp_count > 24 else 24
+            pts = _sample_curve_2d(entity, steps) or []
+            if is_closed and len(pts) >= 3 and _same_point(pts[0], pts[-1], 1e-3):
+                pts = pts[:-1]
             if len(pts) >= 2:
                 return {
                     'kind': 'spline',
                     'points': pts,
-                    'closed': bool(getattr(entity, 'isClosed', False)),
+                    'closed': is_closed,
                     'construction': bool(getattr(entity, 'isConstruction', False)),
                 }
         except Exception:
@@ -538,6 +560,9 @@ def serialize_sketch(sketch):
         ('sketchFittedSplines', 'splines', 'spline'),
         ('sketchControlPointSplines', 'splines', 'spline'),
         ('sketchFixedSplines', 'splines', 'spline'),
+        ('sketchEllipses', 'splines', 'spline'),
+        ('sketchEllipticalArcs', 'splines', 'spline'),
+        ('sketchConicCurves', 'splines', 'spline'),
     ):
         try:
             items = getattr(collection, attribute)
@@ -1391,6 +1416,70 @@ def serialize_extrude(feature, index, curves_for_sketch):
     )
     if span == 'two' and distance2:
         base['distance2'] = distance2
+    # Export taper angle(s) in degrees (Fusion stores ModelParameter angle values in radians).
+    # Note: Fusion often returns None for taperAngleOne while the timeline is rolled BEFORE the feature.
+    try:
+        import math
+        def _read_taper_deg(feat, attr_name, ext_name):
+            p = getattr(feat, attr_name, None)
+            if p is None:
+                p = getattr(getattr(feat, ext_name, None), 'taperAngle', None)
+            if p is not None:
+                return math.degrees(float(p.value))
+            return None
+
+        deg1 = _read_taper_deg(feature, 'taperAngleOne', 'extentOne')
+        deg2 = _read_taper_deg(feature, 'taperAngleTwo', 'extentTwo') if span == 'two' else None
+        if deg1 is None or abs(deg1) <= 1e-4:
+            tlo_t = getattr(feature, 'timelineObject', None)
+            if tlo_t is not None:
+                try:
+                    tlo_t.rollTo(False)
+                    d_after = _read_taper_deg(feature, 'taperAngleOne', 'extentOne')
+                    if d_after is None or abs(d_after) <= 1e-4:
+                        d_after = _read_taper_deg(feature, 'taperAngle', 'extentOne')
+                    if d_after is not None and abs(d_after) > 1e-4:
+                        deg1 = d_after
+                    if deg1 is None or abs(deg1) <= 1e-4:
+                        # Fallback: inspect sideFaces tilt relative to sketch normal
+                        try:
+                            sk_frame = _frame_of(sketch_obj) if sketch_obj is not None else None
+                            sn = (sk_frame or {}).get('normal')
+                            sf_col = getattr(feature, 'sideFaces', None)
+                            if sn and sf_col is not None and int(sf_col.count) > 0:
+                                angles = []
+                                for sfi in range(int(sf_col.count)):
+                                    sf = sf_col.item(sfi)
+                                    pt = sf.pointOnFace
+                                    ok_n, nrm = sf.evaluator.getNormalAtPoint(pt)
+                                    if ok_n and nrm is not None:
+                                        nrm.normalize()
+                                        dot = float(nrm.x) * sn[0] + float(nrm.y) * sn[1] + float(nrm.z) * sn[2]
+                                        if abs(dot) > 1e-4 and abs(dot) < 0.99:
+                                            # Positive dot with extrusion direction means face tilts inward (negative taper)
+                                            sign_dir = -1.0 if negative else 1.0
+                                            ang = -math.degrees(math.asin(max(-1.0, min(1.0, dot * sign_dir))))
+                                            angles.append(ang)
+                                if angles:
+                                    # Only apply if all tilted side faces agree on the same taper angle
+                                    med = sorted(angles)[len(angles) // 2]
+                                    if all(abs(a - med) < 0.5 for a in angles):
+                                        deg1 = round(med, 4)
+                        except Exception:
+                            pass
+                    if span == 'two' and deg2 is None:
+                        deg2 = _read_taper_deg(feature, 'taperAngleTwo', 'extentTwo')
+                finally:
+                    try:
+                        tlo_t.rollTo(True)
+                    except Exception:
+                        pass
+        if deg1 is not None and abs(deg1) > 1e-4:
+            base['taper'] = '%.6g deg' % deg1
+        if span == 'two' and deg2 is not None and abs(deg2) > 1e-4:
+            base['taper2'] = '%.6g deg' % deg2
+    except Exception:
+        pass
     # Export startOffset for OffsetStartDefinition / FromEntityStartDefinition extrudes
     try:
         se = getattr(feature, 'startExtent', None)
@@ -1950,20 +2039,39 @@ def serialize_split(feature, index):
     tool = None
     try:
         splitting = feature.splittingTool
-        described = _describe_body(getattr(splitting, 'body', None))
-        entry = {}
-        try:
-            entry['at'] = point_mm(splitting.centroid)
-        except Exception:
-            pass
-        try:
-            entry['normal'] = vec_mm(splitting.geometry.normal, 1.0)
-        except Exception:
-            pass
-        if entry.get('at') and entry.get('normal'):
-            tool = {'kind': 'face', **entry}
-            if described:
-                tool['body'] = described
+        sot = str(getattr(splitting, 'objectType', '') or '')
+        if 'ConstructionPlane' in sot:
+            geom = getattr(splitting, 'geometry', None)
+            if geom is not None:
+                tool = {
+                    'kind': 'plane',
+                    'name': str(getattr(splitting, 'name', '') or ''),
+                    'origin': point_mm(geom.origin),
+                    'normal': vec_mm(geom.normal, 1.0),
+                }
+        if tool is None:
+            described = _describe_body(getattr(splitting, 'body', None))
+            entry = {}
+            try:
+                entry['at'] = point_mm(splitting.centroid)
+            except Exception:
+                pass
+            try:
+                entry['normal'] = vec_mm(splitting.geometry.normal, 1.0)
+            except Exception:
+                pass
+            if not (entry.get('at') and entry.get('normal')):
+                try:
+                    ft = _dump_face_target(splitting)
+                    if ft and ft.get('at') and ft.get('normal'):
+                        entry['at'] = ft['at']
+                        entry['normal'] = ft['normal']
+                except Exception:
+                    pass
+            if entry.get('at') and entry.get('normal'):
+                tool = {'kind': 'face', **entry}
+                if described:
+                    tool['body'] = described
     except Exception:
         tool = None
     if not targets or tool is None:
@@ -3129,7 +3237,7 @@ def _sample_curve_2d(curve, steps=16):
         for i in range(steps + 1):
             t = sp + (ep - sp) * (float(i) / float(steps))
             res = ev.getPointAtParameter(t)
-            if isinstance(res, tuple) and res[0] and res[1] is not None:
+            if isinstance(res, (tuple, list)) and len(res) >= 2 and res[0] and res[1] is not None:
                 pts.append(_point2(res[1]))
     except Exception:
         pass
@@ -3220,7 +3328,7 @@ def _dump_sketch_curve(entity, index):
             if ok:
                 for label, p in (('start', sp), ('mid', (sp + ep) * 0.5), ('end', ep)):
                     res = ev.getPointAtParameter(p)
-                    if isinstance(res, tuple) and res[0] and res[1] is not None:
+                    if isinstance(res, (tuple, list)) and len(res) >= 2 and res[0] and res[1] is not None:
                         pts[label] = _point2(res[1])
             return {
                 **base,

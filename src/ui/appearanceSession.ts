@@ -23,6 +23,10 @@ export interface AppearanceFaceTarget {
 
 interface AppearanceSessionState {
   active: boolean;
+  /** Currently chosen body in the body-first Appearance workflow. */
+  activeBodyId: string | null;
+  /** True while choosing/switching the active body in the viewport (whole-body hover highlight). */
+  pickingBody: boolean;
   targetMode: AppearanceTargetMode;
   faceSelectMode: AppearanceFaceSelectMode;
   /** Dihedral angle threshold (degrees) for 'angle' connected-face selector. */
@@ -58,6 +62,9 @@ interface AppearanceSessionState {
 
   open: () => void;
   close: () => void;
+  selectBody: (bodyId: string, clickedFaceKey?: string) => void;
+  startPickBody: () => void;
+  clearBodyAppearances: (bodyId?: string) => void;
   undo: () => void;
   redo: () => void;
   commit: () => void;
@@ -181,6 +188,8 @@ let appearanceOpenUndoMark = 0;
 
 export const useAppearanceStore = create<AppearanceSessionState>((set, get) => ({
   active: false,
+  activeBodyId: null,
+  pickingBody: true,
   targetMode: 'body',
   faceSelectMode: 'single',
   angleThresholdDeg: 30,
@@ -233,6 +242,9 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
     appearanceOpenUndoMark = useDocumentStore.getState().undoStack.length;
     set({
       active: true,
+      activeBodyId: null,
+      pickingBody: true,
+      targetMode: 'body',
       action: 'paint',
       editingGroupId: mintId('app_'),
       hoveredGroupId: null,
@@ -245,11 +257,104 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
     });
   },
 
+  selectBody: (bodyId, clickedFaceKey) => {
+    const s = get();
+    if (s.hasPendingPreview && hasActiveTargets(s)) {
+      dispatchToTargets(
+        s.editingGroupId ?? mintId('app_'),
+        s.targetMode,
+        s.selectedBodyIds,
+        s.selectedFaces,
+        s.action,
+        s.currentSpec(),
+        s.bodyClickedFaceKeys,
+      );
+    }
+    const doc = useDocumentStore.getState().document;
+    const existingBodyGroup = deriveAppearanceAssignments(doc).find(
+      (a) => a.targetMode === 'body' && a.bodyIds.includes(bodyId),
+    );
+    const existingSpec = existingBodyGroup?.appearance ?? doc.bodies[bodyId]?.appearance;
+    const preset = existingSpec
+      ? (MATERIAL_PRESET_BY_ID[existingSpec.material] ?? defaultPreset)
+      : null;
+    set({
+      activeBodyId: bodyId,
+      pickingBody: false,
+      targetMode: 'body',
+      action: 'paint',
+      editingGroupId:
+        existingBodyGroup && existingBodyGroup.bodyIds.length === 1
+          ? existingBodyGroup.id
+          : mintId('app_'),
+      hoveredGroupId: null,
+      browserSelectedGroupId: null,
+      selectedBodyIds: [bodyId],
+      selectedFaces: [],
+      bodyClickedFaceKeys: clickedFaceKey ? { [bodyId]: clickedFaceKey } : {},
+      hasPendingPreview: false,
+      brushPrimed: false,
+      ...(existingSpec && preset
+        ? {
+            material: existingSpec.material,
+            color: normalizeHex(existingSpec.color),
+            shininess: Math.round((1 - (existingSpec.roughness ?? preset.roughness)) * 100),
+            textureScale: Math.round((existingSpec.textureScale ?? 1) * 100),
+          }
+        : {}),
+    });
+  },
+
+  startPickBody: () => {
+    const s = get();
+    if (s.hasPendingPreview && hasActiveTargets(s)) {
+      dispatchToTargets(
+        s.editingGroupId ?? mintId('app_'),
+        s.targetMode,
+        s.selectedBodyIds,
+        s.selectedFaces,
+        s.action,
+        s.currentSpec(),
+        s.bodyClickedFaceKeys,
+      );
+    }
+    set({
+      pickingBody: true,
+      hoveredGroupId: null,
+      selectedFaces: [],
+      bodyClickedFaceKeys: {},
+      hasPendingPreview: false,
+      brushPrimed: false,
+    });
+  },
+
+  clearBodyAppearances: (rawBodyId) => {
+    const s = get();
+    const bodyId = rawBodyId ?? s.activeBodyId;
+    if (!bodyId) return;
+    useDocumentStore.getState().dispatch({
+      type: 'appearance.apply',
+      version: 1,
+      params: { bodyId, appearance: null, clearFaceOverrides: true },
+      meta: { source: 'ui', label: 'Reset Body Appearance' },
+    });
+    set({
+      editingGroupId: mintId('app_'),
+      selectedBodyIds: s.targetMode === 'body' && s.activeBodyId === bodyId ? [bodyId] : [],
+      selectedFaces: [],
+      bodyClickedFaceKeys: {},
+      hasPendingPreview: false,
+      brushPrimed: false,
+    });
+  },
+
   close: () => {
     if (!get().active) return;
     deactivateTool('appearance');
     set({
       active: false,
+      activeBodyId: null,
+      pickingBody: true,
       editingGroupId: null,
       hoveredGroupId: null,
       selectedBodyIds: [],
@@ -277,6 +382,8 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
       editingGroupId: mintId('app_'),
       hoveredGroupId: null,
       browserSelectedGroupId: null,
+      pickingBody: s.activeBodyId ? false : true,
+      targetMode: s.activeBodyId ? 'face' : s.targetMode,
       action: 'paint',
       selectedBodyIds: [],
       selectedFaces: [],
@@ -319,8 +426,11 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
       appearanceOpenUndoMark = useDocumentStore.getState().undoStack.length;
     }
     const preset = MATERIAL_PRESET_BY_ID[group.appearance.material] ?? defaultPreset;
+    const ownerBodyId = group.targetMode === 'body' ? (group.bodyIds[0] ?? null) : (group.faces[0]?.bodyId ?? null);
     set({
       active: true,
+      activeBodyId: ownerBodyId ?? s.activeBodyId,
+      pickingBody: false,
       editingGroupId: group.id,
       hoveredGroupId: null,
       browserSelectedGroupId: null,
@@ -448,6 +558,8 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
     deactivateTool('appearance');
     set({
       active: false,
+      activeBodyId: null,
+      pickingBody: true,
       editingGroupId: null,
       selectedBodyIds: [],
       selectedFaces: [],
@@ -459,7 +571,7 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
 
   setTargetMode: (targetMode) => {
     const s = get();
-    if (s.targetMode === targetMode) return;
+    if (s.targetMode === targetMode && !s.pickingBody) return;
     if (s.hasPendingPreview && hasActiveTargets(s)) {
       dispatchToTargets(
         s.editingGroupId ?? mintId('app_'),
@@ -471,8 +583,41 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
         s.bodyClickedFaceKeys,
       );
     }
+    if (targetMode === 'body' && s.activeBodyId) {
+      const doc = useDocumentStore.getState().document;
+      const existingBodyGroup = deriveAppearanceAssignments(doc).find(
+        (a) => a.targetMode === 'body' && a.bodyIds.includes(s.activeBodyId!),
+      );
+      const existingSpec = existingBodyGroup?.appearance ?? doc.bodies[s.activeBodyId]?.appearance;
+      const preset = existingSpec
+        ? (MATERIAL_PRESET_BY_ID[existingSpec.material] ?? defaultPreset)
+        : null;
+      set({
+        targetMode: 'body',
+        pickingBody: false,
+        editingGroupId:
+          existingBodyGroup && existingBodyGroup.bodyIds.length === 1
+            ? existingBodyGroup.id
+            : mintId('app_'),
+        selectedBodyIds: [s.activeBodyId],
+        selectedFaces: [],
+        bodyClickedFaceKeys: {},
+        hasPendingPreview: false,
+        brushPrimed: false,
+        ...(existingSpec && preset
+          ? {
+              material: existingSpec.material,
+              color: normalizeHex(existingSpec.color),
+              shininess: Math.round((1 - (existingSpec.roughness ?? preset.roughness)) * 100),
+              textureScale: Math.round((existingSpec.textureScale ?? 1) * 100),
+            }
+          : {}),
+      });
+      return;
+    }
     set({
       targetMode,
+      ...(s.activeBodyId ? { pickingBody: false } : {}),
       editingGroupId: mintId('app_'),
       selectedBodyIds: [],
       selectedFaces: [],
@@ -649,6 +794,18 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
   selectHit: (bodyId, rawFaceKeys, additive = false) => {
     const s = get();
     if (!s.active) return;
+
+    // Step 1: when choosing a body, clicking any body locks it as the active body.
+    if (s.pickingBody && !s.brushPrimed) {
+      const firstFaceKey = Array.isArray(rawFaceKeys) ? rawFaceKeys[0] : rawFaceKeys;
+      get().selectBody(bodyId, firstFaceKey);
+      return;
+    }
+
+    // In Faces mode with an active body, only allow picking faces on that body.
+    if (s.targetMode === 'face' && s.activeBodyId && bodyId !== s.activeBodyId) {
+      return;
+    }
 
     const groupId = s.editingGroupId ?? mintId('app_');
 

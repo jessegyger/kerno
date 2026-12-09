@@ -3,6 +3,7 @@
  * Mirrors solid bodies or face features across a datum plane, planar face, or construction plane.
  */
 import { z } from 'zod';
+import { cloneBodyAppearances } from '../core/appearance/assignments';
 import { globalCommandRegistry } from '../core/commands/registry';
 import { insertFeature, mintId, nextDisplayName, uniqueBodyName } from '../core/document/edit';
 import { BodyMeta, DocumentModel, FeatureNode, GeomSignature, Ref } from '../core/document/types';
@@ -259,7 +260,15 @@ globalCommandRegistry.register({
 
     const nextDoc =
       outputBodies.length > 0
-        ? { ...doc, bodies: withMirroredOutputBodies(doc, bodies, outputBodies) }
+        ? cloneBodyAppearances(
+            { ...doc, bodies: withMirroredOutputBodies(doc, bodies, outputBodies) },
+            mirrorType === 'bodies'
+              ? outputBodies.map((newBodyId, idx) => ({
+                  sourceBodyId: bodies[idx] ?? bodies[0] ?? '',
+                  newBodyId,
+                }))
+              : [],
+          )
         : doc;
     return insertFeature(nextDoc, feat);
   },

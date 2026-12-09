@@ -16,6 +16,10 @@ export type KernelSplitTool =
       face: Face;
     }
   | {
+      kind: 'analyticFace';
+      face: Face;
+    }
+  | {
       kind: 'sketchSheet';
       chains3d: [number, number, number][][];
       normal: [number, number, number];
@@ -213,6 +217,111 @@ function buildSketchShell(
   return extruded as Shell;
 }
 
+function alignZPartToAxis(
+  smlib: typeof import('@classcad/smlibwasm'),
+  solid: Part,
+  origin: [number, number, number],
+  dirInput: [number, number, number],
+): Part {
+  const dir = normalizeVec(dirInput);
+  let out = solid;
+  const dotZ = dir[2];
+  if (dotZ < -0.999999) {
+    out = out.rotate(new smlib.Axis([0, 0, 0], [1, 0, 0]), 180);
+  } else if (dotZ < 0.999999) {
+    const rotAxis = normalizeVec(crossVec([0, 0, 1], dir));
+    const angleDeg = (Math.acos(Math.max(-1, Math.min(1, dotZ))) * 180) / Math.PI;
+    out = out.rotate(new smlib.Axis([0, 0, 0], rotAxis), angleDeg);
+  }
+  return out.moved(new smlib.Location(origin));
+}
+
+function buildExtendedAnalyticSolid(
+  smlib: typeof import('@classcad/smlibwasm'),
+  part: Part,
+  face: Face,
+): Part | null {
+  try {
+    const gt = face.geomType;
+    const ax = face.axis;
+    const r0 = face.radius;
+    if (!ax || !Number.isFinite(r0)) return null;
+    const origin: [number, number, number] = [ax.origin.x, ax.origin.y, ax.origin.z];
+    const dir = normalizeVec([ax.direction.x, ax.direction.y, ax.direction.z]);
+
+    if (gt === 'sphere') {
+      if (r0 <= 1e-6) return null;
+      return smlib.Sphere(r0).moved(new smlib.Location(origin));
+    }
+
+    const bb = part.bbox();
+    const corners: [number, number, number][] = [
+      [bb.min.x, bb.min.y, bb.min.z], [bb.max.x, bb.min.y, bb.min.z],
+      [bb.min.x, bb.max.y, bb.min.z], [bb.max.x, bb.max.y, bb.min.z],
+      [bb.min.x, bb.min.y, bb.max.z], [bb.max.x, bb.min.y, bb.max.z],
+      [bb.min.x, bb.max.y, bb.max.z], [bb.max.x, bb.max.y, bb.max.z],
+    ];
+    let minT = Infinity;
+    let maxT = -Infinity;
+    for (const c of corners) {
+      const t = (c[0] - origin[0]) * dir[0] + (c[1] - origin[1]) * dir[1] + (c[2] - origin[2]) * dir[2];
+      if (t < minT) minT = t;
+      if (t > maxT) maxT = t;
+    }
+    const pad = Math.max(20, (maxT - minT) * 0.5);
+    let t0 = minT - pad;
+    let t1 = maxT + pad;
+
+    if (gt === 'cylinder') {
+      if (r0 <= 1e-6) return null;
+      const cyl = smlib.Cylinder(r0, t1 - t0, { align: ['center', 'center', 'min'] });
+      const base: [number, number, number] = [
+        origin[0] + dir[0] * t0,
+        origin[1] + dir[1] * t0,
+        origin[2] + dir[2] * t0,
+      ];
+      return alignZPartToAxis(smlib, cyl, base, dir);
+    }
+
+    if (gt === 'cone') {
+      const halfAngleDeg = face.coneAngle;
+      if (!Number.isFinite(halfAngleDeg) || Math.abs(halfAngleDeg) < 1e-4) return null;
+      const slopeAbs = Math.tan((Math.abs(halfAngleDeg) * Math.PI) / 180);
+      // Determine whether radius grows or shrinks along `dir` by sampling face.center().
+      const fc = face.center();
+      const dx = fc.x - origin[0];
+      const dy = fc.y - origin[1];
+      const dz = fc.z - origin[2];
+      const tC = dx * dir[0] + dy * dir[1] + dz * dir[2];
+      const radialC = Math.hypot(dx - dir[0] * tC, dy - dir[1] * tC, dz - dir[2] * tC);
+      let slope = halfAngleDeg >= 0 ? slopeAbs : -slopeAbs;
+      if (Math.abs(tC) > 1e-4) {
+        const errPos = Math.abs(r0 + slopeAbs * tC - radialC);
+        const errNeg = Math.abs(r0 - slopeAbs * tC - radialC);
+        slope = errPos <= errNeg ? slopeAbs : -slopeAbs;
+      }
+      // Clamp span at apex (r = 0) if the padded range crosses it.
+      const tApex = -r0 / slope;
+      if (slope > 0 && t0 < tApex) t0 = tApex;
+      if (slope < 0 && t1 > tApex) t1 = tApex;
+      if (t1 - t0 <= 1e-4) return null;
+      const rBottom = Math.max(0, r0 + slope * t0);
+      const rTop = Math.max(0, r0 + slope * t1);
+      if (rBottom <= 1e-6 && rTop <= 1e-6) return null;
+      const cone = smlib.Cone(rBottom, rTop, t1 - t0, { align: ['center', 'center', 'min'] });
+      const base: [number, number, number] = [
+        origin[0] + dir[0] * t0,
+        origin[1] + dir[1] * t0,
+        origin[2] + dir[2] * t0,
+      ];
+      return alignZPartToAxis(smlib, cone, base, dir);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function splitSinglePart(
   smlib: typeof import('@classcad/smlibwasm'),
   part: Part,
@@ -276,6 +385,62 @@ function splitSinglePart(
         }
       } catch {
         // Ignore bbox probe error
+      }
+    }
+    if (!rawPieces) return { pieces: [part], wasSplit: false };
+  } else if (tool.kind === 'analyticFace') {
+    const solidTool = buildExtendedAnalyticSolid(smlib, part, tool.face);
+    if (solidTool) {
+      try {
+        const inside = part.intersect(solidTool);
+        const outside = part.cut(solidTool);
+        rawPieces = [inside, outside];
+      } catch {
+        rawPieces = null;
+      }
+    }
+    if (!rawPieces) {
+      const bb = part.bbox();
+      const diag = Math.hypot(bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z);
+      const trySheet = (sheet: Shell): Part[] | null => {
+        try {
+          const attempt = part.split(sheet, 'both');
+          if (attempt && expandValidLumps(attempt).length >= 2) return attempt;
+        } catch {
+          // Fall through to _sliced
+        }
+        try {
+          const slicable = part as SlicablePart;
+          const attempt = typeof slicable._sliced === 'function' ? slicable._sliced(sheet) : null;
+          if (attempt && expandValidLumps(attempt).length >= 2) return attempt;
+        } catch {
+          // Ignore
+        }
+        return null;
+      };
+      const reaches = [Math.max(10, diag * 0.6), 12, 5];
+      for (const reach of reaches) {
+        try {
+          const extended = tool.face.extend(reach);
+          let attempt = trySheet(extended);
+          // Coincident curved-face fallback (mirrors the planar shoulder-face 1-micron nudge).
+          if (!attempt && typeof extended.offset === 'function') {
+            for (const eps of [1e-3, -1e-3]) {
+              try {
+                attempt = trySheet(extended.offset(eps));
+                if (attempt) break;
+              } catch {
+                // Ignore offset error
+              }
+            }
+          }
+          if (attempt) {
+            rawPieces = attempt;
+            break;
+          }
+        } catch {
+          // Try next reach
+        }
       }
     }
     if (!rawPieces) return { pieces: [part], wasSplit: false };

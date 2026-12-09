@@ -3,6 +3,7 @@
  * Patterns solid bodies or face features along one or two 3D directions.
  */
 import { z } from 'zod';
+import { cloneBodyAppearances } from '../core/appearance/assignments';
 import { globalCommandRegistry } from '../core/commands/registry';
 import { insertFeature, mintId, nextDisplayName } from '../core/document/edit';
 import type { FeatureNode, GeomSignature, Ref } from '../core/document/types';
@@ -168,9 +169,18 @@ globalCommandRegistry.register({
       ...(outputBodies.length > 0 ? { outputs: { bodies: outputBodies } } : {}),
     };
 
+    const perSource = Math.max(1, Math.ceil(outputBodies.length / Math.max(1, bodies.length)));
     const nextDoc =
       outputBodies.length > 0
-        ? { ...doc, bodies: withPatternOutputBodies(doc, bodies, outputBodies) }
+        ? cloneBodyAppearances(
+            { ...doc, bodies: withPatternOutputBodies(doc, bodies, outputBodies) },
+            patternType === 'bodies'
+              ? outputBodies.map((newBodyId, idx) => ({
+                  sourceBodyId: bodies[Math.floor(idx / perSource)] ?? bodies[0] ?? '',
+                  newBodyId,
+                }))
+              : [],
+          )
         : doc;
     return insertFeature(nextDoc, feat);
   },

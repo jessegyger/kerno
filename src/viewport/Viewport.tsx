@@ -1458,6 +1458,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const moveActive = useMoveStore((s) => s.active);
   const moveTarget = useMoveStore((s) => s.target);
   const appearanceActive = useAppearanceStore((s) => s.active);
+  const appearanceActiveBodyId = useAppearanceStore((s) => s.activeBodyId);
+  const appearancePickingBody = useAppearanceStore((s) => s.pickingBody);
   const appearanceTargetMode = useAppearanceStore((s) => s.targetMode);
   const appearanceFaceSelectMode = useAppearanceStore((s) => s.faceSelectMode);
   const appearanceAngleThresholdDeg = useAppearanceStore((s) => s.angleThresholdDeg);
@@ -2941,6 +2943,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       const savedFaceStyles: {
         mat: THREE.MeshStandardMaterial;
         color: THREE.Color;
+        emissive: THREE.Color;
+        emissiveIntensity: number;
         opacity: number;
         transparent: boolean;
         depthWrite: boolean;
@@ -2953,16 +2957,26 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
           savedFaceStyles.push({
             mat,
             color: mat.color.clone(),
+            emissive: mat.emissive.clone(),
+            emissiveIntensity: mat.emissiveIntensity,
             opacity: mat.opacity,
             transparent: mat.transparent,
             depthWrite: mat.depthWrite,
           });
-          mat.color.set(neutralFace.color);
-          mat.opacity = neutralFace.opacity;
-          mat.transparent = neutralFace.transparent;
-          mat.depthWrite = !neutralFace.transparent;
-          if (savedFaceStyles[savedFaceStyles.length - 1].transparent !== neutralFace.transparent) {
-            mat.needsUpdate = true;
+          if (mesh.userData?.hasAppearance) {
+            // Preserve applied body/face appearances in the thumbnail; only strip hover glow.
+            mat.emissive.set('#000000');
+            mat.emissiveIntensity = 0;
+          } else {
+            mat.color.set(neutralFace.color);
+            mat.emissive.set('#000000');
+            mat.emissiveIntensity = 0;
+            mat.opacity = neutralFace.opacity;
+            mat.transparent = neutralFace.transparent;
+            mat.depthWrite = !neutralFace.transparent;
+            if (savedFaceStyles[savedFaceStyles.length - 1].transparent !== neutralFace.transparent) {
+              mat.needsUpdate = true;
+            }
           }
         }
         for (const sub of mesh.children) {
@@ -2993,6 +3007,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
         for (const saved of savedFaceStyles) {
           const changed = saved.mat.transparent !== saved.transparent;
           saved.mat.color.copy(saved.color);
+          saved.mat.emissive.copy(saved.emissive);
+          saved.mat.emissiveIntensity = saved.emissiveIntensity;
           saved.mat.opacity = saved.opacity;
           saved.mat.transparent = saved.transparent;
           saved.mat.depthWrite = saved.depthWrite;
@@ -3051,6 +3067,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       const savedFaceStyles: {
         mat: THREE.MeshStandardMaterial;
         color: THREE.Color;
+        emissive: THREE.Color;
+        emissiveIntensity: number;
         opacity: number;
         transparent: boolean;
         depthWrite: boolean;
@@ -3063,16 +3081,26 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
           savedFaceStyles.push({
             mat,
             color: mat.color.clone(),
+            emissive: mat.emissive.clone(),
+            emissiveIntensity: mat.emissiveIntensity,
             opacity: mat.opacity,
             transparent: mat.transparent,
             depthWrite: mat.depthWrite,
           });
-          mat.color.set(neutralFace.color);
-          mat.opacity = neutralFace.opacity;
-          mat.transparent = neutralFace.transparent;
-          mat.depthWrite = !neutralFace.transparent;
-          if (savedFaceStyles[savedFaceStyles.length - 1].transparent !== neutralFace.transparent) {
-            mat.needsUpdate = true;
+          if (mesh.userData?.hasAppearance) {
+            // Preserve applied body/face appearances in the thumbnail; only strip hover glow.
+            mat.emissive.set('#000000');
+            mat.emissiveIntensity = 0;
+          } else {
+            mat.color.set(neutralFace.color);
+            mat.emissive.set('#000000');
+            mat.emissiveIntensity = 0;
+            mat.opacity = neutralFace.opacity;
+            mat.transparent = neutralFace.transparent;
+            mat.depthWrite = !neutralFace.transparent;
+            if (savedFaceStyles[savedFaceStyles.length - 1].transparent !== neutralFace.transparent) {
+              mat.needsUpdate = true;
+            }
           }
         }
         for (const sub of mesh.children) {
@@ -3167,6 +3195,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
         for (const saved of savedFaceStyles) {
           const changed = saved.mat.transparent !== saved.transparent;
           saved.mat.color.copy(saved.color);
+          saved.mat.emissive.copy(saved.emissive);
+          saved.mat.emissiveIntensity = saved.emissiveIntensity;
           saved.mat.opacity = saved.opacity;
           saved.mat.transparent = saved.transparent;
           saved.mat.depthWrite = saved.depthWrite;
@@ -3437,7 +3467,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       const selectedGroup = selectedToken ? tokenGroup.get(selectedToken) : undefined;
       const solidFaceKeys = buildFaceKeyMap(solid);
       let appearanceHoverKeySet: Set<string> | null = null;
-      if (appearanceActive && appearanceTargetMode === 'face' && hoveredFace != null) {
+      if (
+        appearanceActive &&
+        !appearancePickingBody &&
+        appearanceTargetMode === 'face' &&
+        (!appearanceActiveBodyId || solid.bodyId === appearanceActiveBodyId) &&
+        hoveredFace != null
+      ) {
         // Prefer exact pickToken match first so distinct faces sharing a kernel faceName never collide!
         let hoveredIdx = solid.faces.findIndex((f) => f.pickToken === hoveredFace);
         if (hoveredIdx < 0) {
@@ -3699,8 +3735,10 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               : patCircHoveredCylinderFace.faceName === face.faceName));
         const isShellBodyHover =
           shellActive && shellTarget === 'body' && shellHoveredBodyId === solid.bodyId;
-        const isAppearanceBodyMode = appearanceActive && appearanceTargetMode === 'body';
-        const isAppearanceFaceMode = appearanceActive && appearanceTargetMode === 'face';
+        const isAppearanceBodyMode =
+          appearanceActive && (appearancePickingBody || appearanceTargetMode === 'body');
+        const isAppearanceFaceMode =
+          appearanceActive && !appearancePickingBody && appearanceTargetMode === 'face';
         const appFaceKey = solidFaceKeys[index] ?? '';
         const isAppearanceTargetSelected =
           appearanceActive &&
@@ -3888,6 +3926,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         const isAppearancePaintHover = isAppearanceFaceHover || isAppearanceBodyHover;
         const hoverHighlightOnAppearance = facePointer || (lit && !solidTextOnFace);
         const useAppearance = !faceSelected && faceStyle === baseStyle && !shellGhost;
+        mesh.userData.hasAppearance = Boolean(useAppearance && faceAppearance);
         if (useAppearance && faceAppearance) {
           applyAppearanceToMaterial(
             mat,
@@ -3950,7 +3989,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       });
     }
     applyPullHideRef.current();
-  }, [displaySolids, bodyVisibilityKey, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, extrudeActive, extrudeFace, extrudeDistance, document.bodies, document.faceAppearances, document.faceAppearanceAnchors, resolvedFaceAppsBySolid, document.appearanceAssignments, appearanceActive, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceHideAll, appearanceHiddenGroupIds, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, shellActive, shellTarget, shellBodyId, shellOpenings, shellHoveredBodyId, draftActive, draftFaces, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceEnabled, clearancePreview.pocketFaceKeys, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, splitBodyActive, splitBodyPick, splitBodyTargets, splitBodyTool, splitBodyHoveredBodyId, splitBodyHoveredFace, mirrorActive, mirrorType, mirrorBodyIds, mirrorFaces, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, sectionActive, sectionHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
+  }, [displaySolids, bodyVisibilityKey, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, extrudeActive, extrudeFace, extrudeDistance, document.bodies, document.faceAppearances, document.faceAppearanceAnchors, resolvedFaceAppsBySolid, document.appearanceAssignments, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceHideAll, appearanceHiddenGroupIds, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, shellActive, shellTarget, shellBodyId, shellOpenings, shellHoveredBodyId, draftActive, draftFaces, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceEnabled, clearancePreview.pocketFaceKeys, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, splitBodyActive, splitBodyPick, splitBodyTargets, splitBodyTool, splitBodyHoveredBodyId, splitBodyHoveredFace, mirrorActive, mirrorType, mirrorBodyIds, mirrorFaces, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, sectionActive, sectionHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
 
   /**
    * Faces picked on a solid, kept on screen through the body.
@@ -6444,7 +6483,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     applyClippingToObject(group, clipPlanesRef.current);
     applyMoveTransformRef.current();
     applyPullHideRef.current();
-  }, [displaySolids, solids, document.bodies, curveHover, curveSelected, filletActive, filletEdges, filletDragging, chamferActive, chamferEdges, chamferDragging, featureLit, bodyLit, combineActive, combineTargetBodies, combineToolBodies, combineHoveredBodyId, splitBodyActive, splitBodyTargets, splitBodyHoveredBodyId, mirrorActive, mirrorType, mirrorBodyIds, mirrorHoveredBodyId, patRectActive, patRectType, patRectBodyIds, patRectHoveredBodyId, patRectHoveredEdge, patCircActive, patCircType, patCircBodyIds, patCircAxis, patCircHoveredBodyId, patCircHoveredEdge, appearanceActive, appearanceTargetMode, appearanceSelectedBodyIds, appearanceSelectedFaces, revolveActive, revolveAxis, revolveHoveredEdge, pipeActive, pipePath, pipeHoverPath, previewSolids, previewError, themeMode, themeOverrides, measureActive, measureSelections, measureHovered]);
+  }, [displaySolids, solids, document.bodies, curveHover, curveSelected, filletActive, filletEdges, filletDragging, chamferActive, chamferEdges, chamferDragging, featureLit, bodyLit, combineActive, combineTargetBodies, combineToolBodies, combineHoveredBodyId, splitBodyActive, splitBodyTargets, splitBodyHoveredBodyId, mirrorActive, mirrorType, mirrorBodyIds, mirrorHoveredBodyId, patRectActive, patRectType, patRectBodyIds, patRectHoveredBodyId, patRectHoveredEdge, patCircActive, patCircType, patCircBodyIds, patCircAxis, patCircHoveredBodyId, patCircHoveredEdge, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceSelectedBodyIds, appearanceSelectedFaces, revolveActive, revolveAxis, revolveHoveredEdge, pipeActive, pipePath, pipeHoverPath, previewSolids, previewError, themeMode, themeOverrides, measureActive, measureSelections, measureHovered]);
 
   const profileFaces = solids.flatMap((solid) => solid.faces);
   const profilesCuts = (regions: SketchLoop[], reach: number) => {
@@ -13319,7 +13358,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               clickedKey = faceKeys[matchedIdx];
             }
           }
-          if (appState.targetMode === 'face' && clickedKey) {
+          if (appState.pickingBody) {
+            appState.selectBody(picked.bodyId);
+          } else if (appState.targetMode === 'face' && clickedKey) {
             const expandedKeys = solid
               ? expandFaceSelection(
                   solid,
