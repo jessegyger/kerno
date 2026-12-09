@@ -1725,6 +1725,25 @@ export class SMLibKernelAdapter {
     }
   }
 
+  public anyPointInside(shape: ShapeHandle, points: readonly [number, number, number][]): boolean {
+    if (points.length === 0) return false;
+    try {
+      const part = asPart(shape) as SmlibPart & {
+        _classify?: (pts: Iterable<readonly [number, number, number]>, tol?: number | null) => [string, number, number][];
+      };
+      if (typeof part._classify === 'function') {
+        const hits = part._classify(points, null);
+        return hits.some(([where]) => where === 'inside');
+      }
+      for (const pt of points) {
+        if (part.classify(pt)[0] === 'inside') return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
   public overlaps(shape: ShapeHandle, tool: ShapeHandle): boolean {
     if (!this.bboxesOverlap(shape, tool)) return false;
     try {

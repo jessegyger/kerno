@@ -664,6 +664,52 @@ function loopsMeetingSolid(
   return out;
 }
 
+function sampleInteriorPoints2D(
+  uv: readonly [number, number][],
+  holes: readonly (readonly [number, number][])[],
+): [number, number][] {
+  if (uv.length < 3) return [];
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const [, y] of uv) {
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  if (!(maxY > minY + 1e-9)) return [];
+
+  const allRings: readonly (readonly [number, number][])[] = [uv, ...holes];
+  const samples: [number, number][] = [];
+  for (const frac of [0.5, 0.3, 0.7]) {
+    const yScan = minY + (maxY - minY) * frac;
+    const xs: number[] = [];
+    for (const ring of allRings) {
+      for (let i = 0; i < ring.length; i += 1) {
+        const [x1, y1] = ring[i]!;
+        const [x2, y2] = ring[(i + 1) % ring.length]!;
+        if ((y1 <= yScan && y2 > yScan) || (y2 <= yScan && y1 > yScan)) {
+          const t = (yScan - y1) / (y2 - y1);
+          xs.push(x1 + t * (x2 - x1));
+        }
+      }
+    }
+    if (xs.length < 2) continue;
+    xs.sort((a, b) => a - b);
+    let bestSpan = 0;
+    let bestX = 0;
+    for (let i = 0; i + 1 < xs.length; i += 2) {
+      const span = xs[i + 1]! - xs[i]!;
+      if (span > bestSpan) {
+        bestSpan = span;
+        bestX = 0.5 * (xs[i]! + xs[i + 1]!);
+      }
+    }
+    if (bestSpan > 1e-6) {
+      samples.push([bestX, yScan]);
+    }
+  }
+  return samples;
+}
+
 function loopOverlapsHost(
   adapter: SMLibKernelAdapter,
   host: ShapeHandle,
@@ -674,8 +720,38 @@ function loopOverlapsHost(
 ): boolean {
   try {
     const frame = profileFrame(loop.plane, loop.placement);
-    const reach = span === 'one' ? extendThroughCut(distance, extentAlong(adapter.bbox(host), frame.origin, frame.normal)) : distance;
-    const tool = adapter.extrudeProfiles(frame, [{ uv: loop.uv, holes: loop.holes }], prismRange(span, reach, distance2));
+    const hostBox = adapter.bbox(host);
+    const reach = span === 'one' ? extendThroughCut(distance, extentAlong(hostBox, frame.origin, frame.normal)) : distance;
+    const range = prismRange(span, reach, distance2);
+
+    // Fast path: project 2D interior points of the loop into 3D along the extrude span
+    // and test point-in-solid (`classify`), avoiding an expensive 3D extrude + boolean
+    // intersect on every glyph/profile that clearly lies inside the host solid.
+    const uvSamples = sampleInteriorPoints2D(loop.uv, loop.holes);
+    if (uvSamples.length > 0) {
+      const yAxis: [number, number, number] = [
+        frame.normal[1] * frame.x[2] - frame.normal[2] * frame.x[1],
+        frame.normal[2] * frame.x[0] - frame.normal[0] * frame.x[2],
+        frame.normal[0] * frame.x[1] - frame.normal[1] * frame.x[0],
+      ];
+      const depthFracs = [0.5, 0.25, 0.75];
+      const probePts: [number, number, number][] = [];
+      for (const df of depthFracs) {
+        const along = range.both
+          ? (range.end - range.start) * (df - 0.5)
+          : range.start + (range.end - range.start) * df;
+        for (const [u, v] of uvSamples) {
+          probePts.push([
+            frame.origin[0] + frame.x[0] * u + yAxis[0] * v + frame.normal[0] * along,
+            frame.origin[1] + frame.x[1] * u + yAxis[1] * v + frame.normal[1] * along,
+            frame.origin[2] + frame.x[2] * u + yAxis[2] * v + frame.normal[2] * along,
+          ]);
+        }
+      }
+      if (adapter.anyPointInside(host, probePts)) return true;
+    }
+
+    const tool = adapter.extrudeProfiles(frame, [{ uv: loop.uv, holes: loop.holes }], range);
     return adapter.overlaps(host, tool);
   } catch {
     return false;

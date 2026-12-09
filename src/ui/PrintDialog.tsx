@@ -2,7 +2,7 @@
  * 3D Print dialog.
  *
  * A session tool: bodies go on a build plate, each can be laid on a face or
- * turned in 90Â° steps, the plate and mesh quality are adjustable, and the plate
+ * turned in 90° steps, the plate and mesh quality are adjustable, and the plate
  * exports as STL (one body) or 3MF (every body in one file). The preview is its
  * own Three.js scene, so the design viewport is untouched.
  */
@@ -1284,7 +1284,7 @@ function PrintPreview({
           gizmoDrag.startAngle;
         while (delta > Math.PI) delta -= Math.PI * 2;
         while (delta < -Math.PI) delta += Math.PI * 2;
-        // 45Â° steps are easy to hit; anywhere else still rotates freely.
+        // 45° steps are easy to hit; anywhere else still rotates freely.
         const step = Math.PI / 4;
         const snapped = Math.round(delta / step) * step;
         const finalDelta =
@@ -1316,7 +1316,7 @@ function PrintPreview({
         }
         const degrees = (finalDelta * 180) / Math.PI;
         world.gizmo.setRingAngleDeg(gizmoDrag.axis, gizmoDrag.startRingDeg + degrees);
-        showReadout(`${'XYZ'[gizmoDrag.axis]} ${degrees.toFixed(0)}Â°`);
+        showReadout(`${'XYZ'[gizmoDrag.axis]} ${degrees.toFixed(0)}°`);
         return;
       }
       if (freeDrag) {
@@ -1351,7 +1351,7 @@ function PrintPreview({
           freeDrag.startOrigin.z,
         ]);
         showReadout(
-          `X ${dx >= 0 ? '+' : ''}${dx.toFixed(1)} Â· Y ${dy >= 0 ? '+' : ''}${dy.toFixed(1)} mm`,
+          `X ${dx >= 0 ? '+' : ''}${dx.toFixed(1)} · Y ${dy >= 0 ? '+' : ''}${dy.toFixed(1)} mm`,
         );
         return;
       }
@@ -2125,7 +2125,7 @@ function PrintPreview({
                   e.stopPropagation();
                   setPlateEdit({ plateId: p.id, value: p.name, source: 'pill' });
                 }}
-                title="Click to switch plate Â· Double-click to rename"
+                title="Click to switch plate · Double-click to rename"
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -2327,7 +2327,7 @@ function PrintPreview({
             }}
           />
           <span style={{ fontSize: 11, color: cssVar('text'), opacity: 0.9 }}>
-            Preparing meshesâ€¦
+            Preparing meshes…
           </span>
         </div>
       ) : null}
@@ -2886,7 +2886,7 @@ function PrintContextMenu({
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                   <RotateCw size={14} style={{ flex: 'none', opacity: 0.9 }} />
-                  <span>Rotate 90Â°</span>
+                  <span>Rotate 90°</span>
                 </span>
                 <span style={{ display: 'inline-flex', gap: 3 }}>
                   {(['x', 'y', 'z'] as const).map((axis) => (
@@ -3531,10 +3531,10 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
             <div>
               <div style={{ fontSize: 15, fontWeight: 600 }}>3D Print</div>
               <div style={{ fontSize: 11, color: cssVar('text-muted'), marginTop: 2 }}>
-                {plates.length > 1 ? `${activePlate?.name ?? 'Plate'} Â· ` : ''}
+                {plates.length > 1 ? `${activePlate?.name ?? 'Plate'} · ` : ''}
                 {onActivePlate.length} of {bodies.length} {bodies.length === 1 ? 'body' : 'bodies'} on{' '}
                 {plates.length > 1 ? 'this plate' : 'the plate'}
-                {triangles > 0 ? ` Â· ${triangles.toLocaleString()} triangles` : ''}
+                {triangles > 0 ? ` · ${triangles.toLocaleString()} triangles` : ''}
               </div>
             </div>
             <button
@@ -3938,7 +3938,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                           ) : (
                             <span>Off plate</span>
                           )}
-                          {body.visible === false ? <span>Â· hidden</span> : null}
+                          {body.visible === false ? <span>· hidden</span> : null}
                         </span>
                       </div>
                     </div>
@@ -4017,7 +4017,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
               maxHeight: narrow ? '42vh' : undefined,
             }}
           >
-            <Section title={plates.length > 1 ? `Build plate Â· ${activePlate?.name ?? ''}` : 'Build plate'}>
+            <Section title={plates.length > 1 ? `Build plate · ${activePlate?.name ?? ''}` : 'Build plate'}>
               <select
                 aria-label="Plate preset"
                 value={presetId ?? 'custom'}
@@ -4145,9 +4145,9 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                           fontFamily: 'ui-monospace, monospace',
                         }}
                       >
-                        {selected.width.toFixed(1)} Ã— {selected.depth.toFixed(1)} mm
+                        {selected.width.toFixed(1)} × {selected.depth.toFixed(1)} mm
                         {selected.triangles
-                          ? ` Â· ${selected.triangles.toLocaleString()} tris`
+                          ? ` · ${selected.triangles.toLocaleString()} tris`
                           : ''}
                       </div>
                       {!selected.selected ? (
@@ -4176,7 +4176,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                           <ValueField
                             label="X"
                             value={rotation[0]}
-                            suffix="Â°"
+                            suffix="°"
                             disabled={!selected.selected}
                             onChange={(rx) =>
                               setBodyEuler(selected.bodyId, rx, rotation[1], rotation[2])
@@ -4185,7 +4185,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                           <ValueField
                             label="Y"
                             value={rotation[1]}
-                            suffix="Â°"
+                            suffix="°"
                             disabled={!selected.selected}
                             onChange={(ry) =>
                               setBodyEuler(selected.bodyId, rotation[0], ry, rotation[2])
@@ -4194,7 +4194,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                           <ValueField
                             label="Z"
                             value={rotation[2]}
-                            suffix="Â°"
+                            suffix="°"
                             disabled={!selected.selected}
                             onChange={(rz) =>
                               setBodyEuler(selected.bodyId, rotation[0], rotation[1], rz)
@@ -4232,7 +4232,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
               </div>
               <div style={{ fontSize: 10, color: cssVar('text-faint') }}>
                 {PRINT_QUALITIES[quality].detail}
-                {loading ? ' Â· buildingâ€¦' : ''}
+                {loading ? ' · building…' : ''}
               </div>
             </Section>
 
@@ -4291,11 +4291,11 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
             ) : note ? (
               <span style={{ color: cssVar('danger') }}>{note}</span>
             ) : loading ? (
-              <span style={{ color: cssVar('text-muted') }}>Building plate meshesâ€¦</span>
+              <span style={{ color: cssVar('text-muted') }}>Building plate meshes…</span>
             ) : (
               <span style={{ color: cssVar('text-muted') }}>
-                Left-drag empty space orbits Â· drag a part to move it Â· right-click part for options Â·
-                Ctrl+C / Ctrl+V copy &amp; paste Â· Ctrl+Z undo Â· Esc cancels Â· rings snap at 45Â° / 90Â°.
+                Left-drag empty space orbits · drag a part to move it · right-click part for options ·
+                Ctrl+C / Ctrl+V copy &amp; paste · Ctrl+Z undo · Esc cancels · rings snap at 45° / 90°.
               </span>
             )}
           </div>
@@ -4323,8 +4323,8 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
               >
                 <Download size={14} />
                 {isExportAll
-                  ? 'Export All Plates Â· 3MF'
-                  : `Export ${exportTargetPlate?.name ? `${exportTargetPlate.name} Â· ` : ''}${format === '3mf' ? '3MF' : 'STL'}`}
+                  ? 'Export All Plates · 3MF'
+                  : `Export ${exportTargetPlate?.name ? `${exportTargetPlate.name} · ` : ''}${format === '3mf' ? '3MF' : 'STL'}`}
               </button>
               <button
                 type="button"
