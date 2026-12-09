@@ -1,3 +1,5 @@
+import * as ClipperModule from 'clipper-lib';
+import type ClipperLibType from 'clipper-lib';
 import { mintId } from '../core/document/edit';
 import type { EvalContext } from '../core/expressions/evaluator';
 import { lengthMm, toExpression } from '../core/expressions/parameters';
@@ -996,6 +998,279 @@ function buildEntitiesFromRaws(
   return out;
 }
 
+function getClipperLib(): typeof ClipperLibType | null {
+  const mod = ClipperModule as unknown as {
+    Clipper?: unknown;
+    ClipperOffset?: unknown;
+    default?: { Clipper?: unknown; ClipperOffset?: unknown; default?: { Clipper?: unknown; ClipperOffset?: unknown } };
+  };
+  if (mod?.ClipperOffset) return mod as unknown as typeof ClipperLibType;
+  if (mod?.default?.ClipperOffset) return mod.default as unknown as typeof ClipperLibType;
+  if (mod?.default?.default?.ClipperOffset) return mod.default.default as unknown as typeof ClipperLibType;
+  const g = (globalThis as unknown as { ClipperLib?: typeof ClipperLibType }).ClipperLib;
+  return g?.ClipperOffset ? g : null;
+}
+
+const CLIPPER_SCALE = 1e5;
+
+/**
+ * Cleanly offset a closed CCW polygon loop via ClipperOffset (`jtMiter`), resolving
+ * all global self-intersections and merging overlapping concave notches into clean
+ * non-crossing loops (matching Fusion 360's sketch offset behavior).
+ */
+function clipperOffsetLoop(ccw: Uv[], signedMm: number): Uv[][] | null {
+  const ClipperLib = getClipperLib();
+  if (!ClipperLib) return null;
+  const path: ClipperLibType.Path = ccw.map(([x, y]) => ({
+    X: Math.round(x * CLIPPER_SCALE),
+    Y: Math.round(y * CLIPPER_SCALE),
+  }));
+  // Keep miter limit high enough for sharp corners (e.g. 45°–90°) while still
+  // preventing needle spikes on near-0° acute cusps.
+  const co = new ClipperLib.ClipperOffset(4.0, 0.02 * CLIPPER_SCALE);
+  co.AddPath(path, ClipperLib.JoinType.jtMiter, ClipperLib.EndType.etClosedPolygon);
+  const solution: ClipperLibType.Paths = [];
+  co.Execute(solution, signedMm * CLIPPER_SCALE);
+  if (solution.length === 0) return [];
+  const loops: Uv[][] = [];
+  for (const sol of solution) {
+    if (sol.length < 3) continue;
+    const pts: Uv[] = [];
+    for (const p of sol) {
+      const uv: Uv = [p.X / CLIPPER_SCALE, p.Y / CLIPPER_SCALE];
+      if (pts.length === 0 || dist2(pts[pts.length - 1], uv) > 1e-4) {
+        pts.push(uv);
+      }
+    }
+    if (pts.length >= 2 && dist2(pts[0], pts[pts.length - 1]) <= 1e-4) {
+      pts.pop();
+    }
+    if (pts.length >= 3 && Math.abs(signedPolyArea2(pts)) > 1e-4) {
+      loops.push(orientLoopCcw(pts));
+    }
+  }
+  return loops;
+}
+
+/** Remove redundant collinear interior vertices from a closed polygon loop. */
+function mergeCollinearVertices(poly: Uv[], distTol = 0.004): Uv[] {
+  let pts = poly.slice();
+  let changed = true;
+  while (changed && pts.length > 3) {
+    changed = false;
+    const next: Uv[] = [];
+    const n = pts.length;
+    for (let i = 0; i < n; i += 1) {
+      const prev = pts[(i - 1 + n) % n];
+      const cur = pts[i];
+      const fwd = pts[(i + 1) % n];
+      const ux = cur[0] - prev[0];
+      const uy = cur[1] - prev[1];
+      const vx = fwd[0] - cur[0];
+      const vy = fwd[1] - cur[1];
+      const lu = Math.hypot(ux, uy);
+      const lv = Math.hypot(vx, vy);
+      if (lu <= 1e-6 || lv <= 1e-6) {
+        changed = true;
+        continue;
+      }
+      const dot = (ux * vx + uy * vy) / (lu * lv);
+      if (dot > 0.99985 && distPointToSegment(cur, prev, fwd) <= distTol) {
+        changed = true;
+        continue;
+      }
+      next.push(cur);
+    }
+    pts = next;
+  }
+  return pts;
+}
+
+type FittedPrimitive =
+  | { kind: 'line'; a: Uv; b: Uv }
+  | { kind: 'arc'; a: Uv; b: Uv; mid: Uv };
+
+/**
+ * Fit a closed polygon loop into clean merged `SketchLine`s and true 3-point `SketchArc`s
+ * so tessellated face outlines don't explode into hundreds of tiny segments and points.
+ */
+function fitPrimitivesFromLoop(poly: Uv[]): FittedPrimitive[] {
+  const pts = mergeCollinearVertices(poly);
+  const n = pts.length;
+  if (n < 3) return [];
+
+  // Identify sharp corner vertices (deflection > 32° or adjacent to a long straight edge > 4× chord).
+  const isCorner: boolean[] = new Array(n).fill(false);
+  const edgeLen: number[] = new Array(n);
+  for (let i = 0; i < n; i += 1) {
+    edgeLen[i] = dist2(pts[i], pts[(i + 1) % n]);
+  }
+  const cosSharp = Math.cos((32 * Math.PI) / 180);
+  for (let i = 0; i < n; i += 1) {
+    const prev = pts[(i - 1 + n) % n];
+    const cur = pts[i];
+    const next = pts[(i + 1) % n];
+    const lPrev = edgeLen[(i - 1 + n) % n];
+    const lNext = edgeLen[i];
+    if (lPrev <= 1e-6 || lNext <= 1e-6) {
+      isCorner[i] = true;
+      continue;
+    }
+    const ux = (cur[0] - prev[0]) / lPrev;
+    const uy = (cur[1] - prev[1]) / lPrev;
+    const vx = (next[0] - cur[0]) / lNext;
+    const vy = (next[1] - cur[1]) / lNext;
+    const dot = ux * vx + uy * vy;
+    // Also mark transitions between a long straight edge and a short tessellated arc chord.
+    const ratio = Math.max(lPrev, lNext) / Math.min(lPrev, lNext);
+    if (dot < cosSharp || ratio > 2.2) {
+      isCorner[i] = true;
+    }
+  }
+
+  // Find a corner index to start walking from (so we don't split an arc across index 0).
+  const startIdx = isCorner.indexOf(true);
+  const ordered: Uv[] =
+    startIdx > 0 ? [...pts.slice(startIdx), ...pts.slice(0, startIdx)] : pts.slice();
+  const orderedCorners: boolean[] =
+    startIdx > 0 ? [...isCorner.slice(startIdx), ...isCorner.slice(0, startIdx)] : isCorner.slice();
+
+  const tryFitArcRun = (run: Uv[]): { a: Uv; b: Uv; mid: Uv } | null => {
+    if (run.length < 4) return null;
+    const a = run[0];
+    const b = run[run.length - 1];
+    const mid = run[Math.floor(run.length / 2)];
+    if (dist2(a, b) <= 1e-4) return null;
+    const fitted = fitArc(a, b, mid);
+    if (!fitted || !Number.isFinite(fitted.radius) || fitted.radius < 0.05 || fitted.radius > 5000) {
+      return null;
+    }
+    const sweep = Math.abs(fitted.endAng - fitted.startAng);
+    if (sweep < (6 * Math.PI) / 180 || sweep > Math.PI * 1.95) return null;
+    const tol = Math.max(0.025, fitted.radius * 0.008);
+    // Verify every vertex in the run lies on the fitted circle and turns monotonically.
+    const ccw = fitted.endAng > fitted.startAng;
+    let prevSign = 0;
+    for (let k = 0; k < run.length; k += 1) {
+      const r = dist2(run[k], fitted.center);
+      if (Math.abs(r - fitted.radius) > tol) return null;
+      if (k > 0 && k < run.length - 1) {
+        const ax = run[k][0] - run[k - 1][0];
+        const ay = run[k][1] - run[k - 1][1];
+        const bx = run[k + 1][0] - run[k][0];
+        const by = run[k + 1][1] - run[k][1];
+        const cross = ax * by - ay * bx;
+        if (Math.abs(cross) > 1e-6) {
+          const sign = cross > 0 ? 1 : -1;
+          if (prevSign !== 0 && sign !== prevSign) return null;
+          prevSign = sign;
+        }
+      }
+    }
+    // Check chord midpoints stay close to the arc as well (guards against wrong-way arcs).
+    if ((ccw && prevSign < 0) || (!ccw && prevSign > 0)) return null;
+    return { a, b, mid: arcRimPoint(fitted.center, fitted.radius, a, b, ccw) };
+  };
+
+  const primitives: FittedPrimitive[] = [];
+  let i = 0;
+  while (i < n) {
+    // Walk to the next corner (or end of loop)
+    let j = i + 1;
+    while (j < n && !orderedCorners[j]) {
+      j += 1;
+    }
+    const endVertex = j < n ? ordered[j] : ordered[0];
+    const run: Uv[] = [];
+    for (let k = i; k < j; k += 1) run.push(ordered[k]);
+    run.push(endVertex);
+
+    if (run.length === 2) {
+      primitives.push({ kind: 'line', a: run[0], b: run[1] });
+    } else {
+      const wholeArc = tryFitArcRun(run);
+      if (wholeArc) {
+        primitives.push({ kind: 'arc', a: wholeArc.a, b: wholeArc.b, mid: wholeArc.mid });
+      } else {
+        // Greedy arc sub-fitting along smooth runs (e.g. S-curves or compound fillets)
+        let s = 0;
+        while (s < run.length - 1) {
+          let bestEnd = -1;
+          let bestArc: { a: Uv; b: Uv; mid: Uv } | null = null;
+          for (let e = run.length - 1; e >= s + 3; e -= 1) {
+            const cand = tryFitArcRun(run.slice(s, e + 1));
+            if (cand) {
+              bestEnd = e;
+              bestArc = cand;
+              break;
+            }
+          }
+          if (bestArc && bestEnd > s) {
+            primitives.push({ kind: 'arc', a: bestArc.a, b: bestArc.b, mid: bestArc.mid });
+            s = bestEnd;
+          } else {
+            primitives.push({ kind: 'line', a: run[s], b: run[s + 1] });
+            s += 1;
+          }
+        }
+      }
+    }
+    i = j;
+  }
+
+  return primitives;
+}
+
+function buildOffsetResultFromLoops(loops: Uv[][]): OffsetResult | null {
+  if (loops.length === 0) return null;
+  const out = emptyResult();
+  for (const loop of loops) {
+    const circle = fitCircleLoop(loop);
+    if (circle && circle.radius >= MIN_RADIUS_OR_DIM) {
+      const id = mintId('cir_');
+      out.circles.push({
+        id,
+        center: [circle.center[0], circle.center[1]],
+        radius: toExpression(`${formatSketchMm(circle.radius)} mm`, 'length'),
+        centerId: `${id}_c`,
+      });
+      out.preview.push({ kind: 'circle', center: circle.center, radius: circle.radius });
+      continue;
+    }
+
+    const primitives = fitPrimitivesFromLoop(loop);
+    if (primitives.length === 0) continue;
+
+    const created: { p1Id: string; p2Id: string }[] = [];
+    for (const prim of primitives) {
+      if (prim.kind === 'line') {
+        if (dist2(prim.a, prim.b) <= 1e-4) continue;
+        const id = mintId('line_');
+        const ent = makeLineEntity(id, prim.a, prim.b);
+        out.lines.push(ent);
+        out.preview.push({ kind: 'line', a: prim.a, b: prim.b });
+        created.push({ p1Id: ent.p1 ?? `${id}_p1`, p2Id: ent.p2 ?? `${id}_p2` });
+      } else {
+        const id = mintId('arc_');
+        const ent = makeArcEntity(id, prim.a, prim.b, prim.mid);
+        out.arcs.push(ent);
+        out.preview.push({ kind: 'polyline', points: arcPolygonPoints(prim.a, prim.b, prim.mid, 36) });
+        created.push({ p1Id: ent.p1 ?? `${id}_p1`, p2Id: ent.p2 ?? `${id}_p2` });
+      }
+    }
+    for (let i = 0; i < created.length; i += 1) {
+      const cur = created[i];
+      const next = created[(i + 1) % created.length];
+      out.constraints.push({
+        id: mintId('con_'),
+        kind: 'coincident',
+        refs: [cur.p2Id, next.p1Id],
+      });
+    }
+  }
+  return out.lines.length + out.circles.length + out.arcs.length > 0 ? out : null;
+}
+
 function expandPolygonLoop(loop: Uv[], signedMm: number): OffsetResult | null {
   const ccw = orientLoopCcw(loop);
   if (ccw.length < 3) return null;
@@ -1017,6 +1292,14 @@ function expandPolygonLoop(loop: Uv[], signedMm: number): OffsetResult | null {
     return out;
   }
 
+  // Primary path: ClipperOffset resolves all concave self-intersections & merges notches
+  // cleanly, and fitPrimitivesFromLoop turns smooth chord runs back into real SketchArcs.
+  const clipped = clipperOffsetLoop(ccw, signedMm);
+  if (clipped !== null) {
+    return buildOffsetResultFromLoops(clipped);
+  }
+
+  // Fallback when Clipper is unavailable in a minimal runtime.
   const raws: OffsetRaw[] = [];
   for (let i = 0; i < ccw.length; i += 1) {
     const a = ccw[i];

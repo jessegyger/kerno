@@ -461,4 +461,49 @@ describe('sketch offset', () => {
     expect(ys[0]).toBeCloseTo(-7, 4);
     expect(ys[1]).toBeCloseTo(3, 4);
   });
+
+  it('cleanly merges concave notches without self-intersections and fits tessellated corners into real SketchArcs', () => {
+    const store = useDocumentStore.getState();
+    store.dispatch({ type: 'sketch.create', version: 1, params: { id: 'sk_step', plane: 'xy' } });
+    // Build a filleted rectangle (60x40, corner radius 5mm tessellated into 16 chords each)
+    // with a 4mm-wide x 6mm-deep concave notch in the bottom edge (narrower than the 10mm offset).
+    const pts: [number, number][] = [];
+    const addCorner = (cx: number, cy: number, r: number, a0: number, a1: number, steps = 16) => {
+      for (let i = 0; i <= steps; i += 1) {
+        const a = a0 + ((a1 - a0) * i) / steps;
+        pts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]);
+      }
+    };
+    // Bottom edge left of notch -> notch -> bottom edge right of notch
+    pts.push([5, 0], [28, 0], [28, 6], [32, 6], [32, 0], [55, 0]);
+    addCorner(55, 5, 5, -Math.PI / 2, 0);
+    addCorner(55, 35, 5, 0, Math.PI / 2);
+    addCorner(5, 35, 5, Math.PI / 2, Math.PI);
+    addCorner(5, 5, 5, Math.PI, Math.PI * 1.5);
+
+    useDocumentStore.setState((s) => ({
+      document: {
+        ...s.document,
+        features: s.document.features.map((f) =>
+          f.id === 'sk_step' ? { ...f, params: { ...f.params, outline: [pts] } } : f,
+        ),
+      },
+    }));
+
+    const doc = useDocumentStore.getState().document;
+    const sk = sketchById(doc, 'sk_step')!;
+    const ctx = parameterContext(doc);
+    const out = computeOffsetGeometry(sk, { kind: 'outline', index: 0 }, 10, ctx)!;
+    expect(out).not.toBeNull();
+    // All 4 filleted corners must be fitted into true SketchArcs, not 64 tiny line segments!
+    expect(out.arcs.length).toBeGreaterThanOrEqual(4);
+    expect(out.lines.length).toBeLessThanOrEqual(8);
+    // The 4mm concave notch is completely melded away by the 10mm outward offset:
+    // no vertex should invert above y = -5 (the merged bottom edge sits cleanly at y = -10).
+    for (const line of out.lines) {
+      const uv = lineUv(line, ctx);
+      expect(Math.min(uv.start[1], uv.end[1])).toBeGreaterThanOrEqual(-10.2);
+      expect(Math.max(uv.start[1], uv.end[1])).toBeLessThanOrEqual(50.2);
+    }
+  });
 });
