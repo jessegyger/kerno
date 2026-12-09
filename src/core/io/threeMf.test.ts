@@ -157,7 +157,7 @@ describe('print exports', () => {
     expect(files.get('Metadata/project_settings.config')).toBeUndefined();
   });
 
-  it('writes custom plate names, body extruder slots, and filament colors without printer overrides', () => {
+  it('writes standard 3MF colorgroup per-triangle colors without Bambu paint_color or profile overrides on single-plate exports', () => {
     const paintedCube: ThreeMfObject = {
       ...cube('Painted Letter'),
       extruder: 1,
@@ -177,20 +177,35 @@ describe('print exports', () => {
       '[Content_Types].xml',
       '_rels/.rels',
       '3D/3dmodel.model',
-      'Metadata/model_settings.config',
     ]);
     const model = files.get('3D/3dmodel.model')!;
     expect(model).not.toContain('BambuStudio-02.00.00.00');
+    expect(model).not.toContain('paint_color=');
     expect(model).toContain('transform="1 0 0 0 1 0 0 0 1 128 128 0"');
     expect(model).toContain('<m:colorgroup id="3">');
     expect(model).toContain('<m:color color="#D8D2C8FF"/>');
     expect(model).toContain('<m:color color="#E11D48FF"/>');
     expect(model).toContain('<m:color color="#2563EBFF"/>');
-    expect(model).toContain('pid="3" p1="1" paint_color="8"');
-    expect(model).toContain('pid="3" p1="2" paint_color="0C"');
-    const modelSettings = files.get('Metadata/model_settings.config')!;
-    expect(modelSettings).toContain('<metadata key="plater_name" value="Lid &amp; Letters"/>');
-    expect(modelSettings).toContain('<metadata key="extruder" value="3"/>');
+    expect(model).toContain('pid="3" p1="1" p2="1" p3="1"');
+    expect(model).toContain('pid="3" p1="2" p2="2" p3="2"');
+    expect(files.get('Metadata/model_settings.config')).toBeUndefined();
     expect(files.get('Metadata/project_settings.config')).toBeUndefined();
+  });
+
+  it('welds coincident seam vertices across separate CAD faces so exported 3MF meshes stay manifold', () => {
+    // Two triangles sharing an edge (0,0,0)-(10,0,0) with duplicated seam vertices
+    const unwelded: ThreeMfObject = {
+      name: 'Two Faces',
+      positions: new Float32Array([
+        0, 0, 0, 10, 0, 0, 0, 10, 0, // face 1
+        0, 0, 0, 10, 0, 0, 10, 0, 10, // face 2 (duplicates vertices 0 and 1)
+      ]),
+      indices: new Uint32Array([0, 1, 2, 3, 5, 4]),
+    };
+    const xml = buildThreeMfModel([unwelded]);
+    expect((xml.match(/<vertex /g) ?? []).length).toBe(4);
+    expect((xml.match(/<triangle /g) ?? []).length).toBe(2);
+    expect(xml).toContain('<triangle v1="0" v2="1" v3="2"/>');
+    expect(xml).toContain('<triangle v1="0" v2="3" v3="1"/>');
   });
 });

@@ -173,30 +173,54 @@ function objectXml(
   parts.push(
     `<object id="${id}"${uuidAttr} type="model" name="${escapeXml(object.name || `Body ${id}`)}"${objColorAttrs}>`,
   );
+
+  // Weld coincident vertices (at the 1e-4 mm XML output precision) so adjacent
+  // B-rep faces share topology and export as a watertight manifold mesh.
+  const vertCount = Math.floor(object.positions.length / 3);
+  const remap = new Uint32Array(vertCount);
+  const vertMap = new Map<string, number>();
+  const uniqueVerts: string[] = [];
+  for (let v = 0; v < vertCount; v += 1) {
+    const x = xmlNumber(object.positions[v * 3]);
+    const y = xmlNumber(object.positions[v * 3 + 1]);
+    const z = xmlNumber(object.positions[v * 3 + 2]);
+    const key = `${x},${y},${z}`;
+    let mapped = vertMap.get(key);
+    if (mapped === undefined) {
+      mapped = uniqueVerts.length;
+      vertMap.set(key, mapped);
+      uniqueVerts.push(`<vertex x="${x}" y="${y}" z="${z}"/>`);
+    }
+    remap[v] = mapped;
+  }
+
   parts.push('<mesh><vertices>');
-  for (let i = 0; i + 2 < object.positions.length; i += 3) {
-    parts.push(
-      `<vertex x="${xmlNumber(object.positions[i])}" y="${xmlNumber(object.positions[i + 1])}" z="${xmlNumber(object.positions[i + 2])}"/>`,
-    );
+  for (let i = 0; i < uniqueVerts.length; i += 1) {
+    parts.push(uniqueVerts[i]);
   }
   parts.push('</vertices><triangles>');
   const slots = object.paintSlots;
   for (let i = 0, tri = 0; i + 2 < object.indices.length; i += 3, tri += 1) {
+    const v1 = remap[object.indices[i]];
+    const v2 = remap[object.indices[i + 1]];
+    const v3 = remap[object.indices[i + 2]];
+    if (v1 === v2 || v2 === v3 || v3 === v1) continue;
     const slot = slots ? (slots[tri] ?? 0) : 0;
     const extruderIndex = slot > 0 ? (object.paintExtruders?.[slot - 1] ?? slot + 1) : 0;
     const triExtruder = extruderIndex > 0 ? extruderIndex : baseExtruder;
-    const triColorAttr =
-      colorGroup && colorGroup.count > 0
-        ? ` pid="${colorGroup.id}" p1="${Math.min(Math.max(0, triExtruder - 1), colorGroup.count - 1)}"`
-        : '';
-    if (extruderIndex > 0) {
+    if (colorGroup && colorGroup.count > 0) {
+      const colorIdx = Math.min(Math.max(0, triExtruder - 1), colorGroup.count - 1);
+      parts.push(
+        `<triangle v1="${v1}" v2="${v2}" v3="${v3}" pid="${colorGroup.id}" p1="${colorIdx}" p2="${colorIdx}" p3="${colorIdx}"/>`,
+      );
+    } else if (extruderIndex > 0) {
       const paintCode = encodeBambuPaintColor(extruderIndex);
       parts.push(
-        `<triangle v1="${object.indices[i]}" v2="${object.indices[i + 1]}" v3="${object.indices[i + 2]}"${triColorAttr} paint_color="${paintCode}"/>`,
+        `<triangle v1="${v1}" v2="${v2}" v3="${v3}" paint_color="${paintCode}"/>`,
       );
     } else {
       parts.push(
-        `<triangle v1="${object.indices[i]}" v2="${object.indices[i + 1]}" v3="${object.indices[i + 2]}"${triColorAttr}/>`,
+        `<triangle v1="${v1}" v2="${v2}" v3="${v3}"/>`,
       );
     }
   }
@@ -576,38 +600,12 @@ export function exportPlatesTo3mf(
     return exportBambuPlates(nonEmpty, title, options);
   }
   const encoder = new TextEncoder();
-  const allObjects: ThreeMfObject[] = [];
-  const plateEntries: {
-    name: string;
-    objectIds: number[];
-    objectNames: string[];
-    extruders: number[];
-    partIds: number[];
-  }[] = [];
-  for (const plate of nonEmpty) {
-    const objectIds: number[] = [];
-    const objectNames: string[] = [];
-    const extruders: number[] = [];
-    for (const obj of plate.objects) {
-      allObjects.push(obj);
-      objectIds.push(allObjects.length);
-      objectNames.push(obj.name || `Body ${allObjects.length}`);
-      extruders.push(Math.max(1, Math.floor(obj.extruder ?? 1)));
-    }
-    plateEntries.push({
-      name: plate.name,
-      objectIds,
-      objectNames,
-      extruders,
-      partIds: objectIds,
-    });
-  }
+  const allObjects: ThreeMfObject[] = nonEmpty[0]?.objects ?? [];
   const contentTypes =
     '<?xml version="1.0" encoding="UTF-8"?>' +
     '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
     '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
     '<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>' +
-    '<Default Extension="config" ContentType="text/plain"/>' +
     '</Types>';
   const relationships =
     '<?xml version="1.0" encoding="UTF-8"?>' +
@@ -616,6 +614,9 @@ export function exportPlatesTo3mf(
     '</Relationships>';
   const singleBed = bedOf(nonEmpty[0], DEFAULT_BED);
   const singleTransform = plateTransform(singleBed.width / 2, singleBed.depth / 2);
+  // Emit a clean Standard 3MF for single-plate exports (no Bambu Metadata/model_settings.config
+  // or project_settings.config) so Bambu Studio triggers its Standard 3MF Color Matching dialog
+  // without overriding the user's active printer, nozzle, process, or filament profiles.
   const entries: { name: string; data: Uint8Array }[] = [
     { name: '[Content_Types].xml', data: encoder.encode(contentTypes) },
     { name: '_rels/.rels', data: encoder.encode(relationships) },
@@ -627,10 +628,6 @@ export function exportPlatesTo3mf(
           transform: singleTransform,
         }),
       ),
-    },
-    {
-      name: 'Metadata/model_settings.config',
-      data: encoder.encode(buildModelSettingsConfig(plateEntries)),
     },
   ];
   return zipStore(entries);

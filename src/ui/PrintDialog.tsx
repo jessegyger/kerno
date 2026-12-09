@@ -4249,7 +4249,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                 <div style={{ display: 'flex', gap: 4 }}>
                   <button
                     type="button"
-                    onClick={() => setExportScope('active', exportTargetPlate?.id ?? activePlateId)}
+                    onClick={() => setExportScope('active', null)}
                     style={segStyle(exportScope === 'active' || format === 'stl')}
                   >
                     {exportTargetPlate ? exportTargetPlate.name : 'One plate'}
@@ -4259,14 +4259,14 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                     onClick={() => setExportScope('all')}
                     style={segStyle(exportScope === 'all' && format === '3mf')}
                   >
-                    All plates (3MF)
+                    All plates (ZIP)
                   </button>
                 </div>
               ) : null}
               <div style={{ fontSize: 10, color: cssVar('text-faint') }}>
                 {format === '3mf'
                   ? plates.length > 1 && exportScope === 'all'
-                    ? 'Exports every plate and object layout for Bambu Studio & OrcaSlicer.'
+                    ? 'Exports a ZIP with one standard 3MF per plate (preserves colors without touching slicer profiles).'
                     : 'Every body stays a separate object in one file.'
                   : 'One merged mesh for this plate. Use 3MF for multiple plates or bodies.'}
               </div>
@@ -4323,7 +4323,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
               >
                 <Download size={14} />
                 {isExportAll
-                  ? 'Export All Plates · 3MF'
+                  ? 'Export All Plates · ZIP'
                   : `Export ${exportTargetPlate?.name ? `${exportTargetPlate.name} · ` : ''}${format === '3mf' ? '3MF' : 'STL'}`}
               </button>
               <button
@@ -4417,7 +4417,7 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                         <span style={{ width: 14, display: 'inline-flex', justifyContent: 'center' }}>
                           {isExportAll ? <Check size={13} /> : null}
                         </span>
-                        <span style={{ flex: 1 }}>All plates (3MF)</span>
+                        <span style={{ flex: 1 }}>All plates (ZIP of 3MFs)</span>
                         <span style={{ fontSize: 10, color: cssVar('text-faint') }}>
                           {onAnyPlate.length}p
                         </span>

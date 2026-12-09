@@ -997,7 +997,7 @@ export class SMLibKernelAdapter {
     if (!this.smlib) throw new Error('Kernel is not initialized.');
     const part = asPart(shape);
     const bFaces = [...part.faces()];
-    const rawMeshes = this.smlib.faceMeshes(part, tolerance, angle);
+    const rawMeshes = this.smlib.faceMeshes(part, tolerance, angle, { watertight: true });
     const faces: TessellatedFaceMesh[] = [];
     for (let i = 0; i < rawMeshes.length; i += 1) {
       const m = rawMeshes[i]!;

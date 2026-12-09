@@ -11,7 +11,7 @@ import { create } from 'zustand';
 import { useDocumentStore } from '../core/commands/store';
 import { downloadBytes, sanitizeFileName } from '../core/io/fileActions';
 import { exportMeshBuffersToBinaryStl } from '../core/io/stl';
-import { exportPlatesTo3mf, type ThreeMfObject } from '../core/io/threeMf';
+import { exportPlatesTo3mf, zipStore, type ThreeMfObject } from '../core/io/threeMf';
 import {
   applyBrushDabsToMesh,
   createBrushSession,
@@ -35,7 +35,7 @@ import { closeAllTools } from '../session/toolCoordinator';
 import { browserBodyRows } from '../ui/browserBodies';
 import { useToastStore } from '../ui/Toast';
 import { readPrintLayout, writePrintLayout, serializePrintLayout, type PrintLayout } from './printLayout';
-import { PRINT_QUALITIES, meshCentre, mirrorMesh, printMeshesFromSolids, type MirrorPlane, type PrintFormat, type PrintMesh, type PrintQuality } from './printMesh';
+import { PRINT_QUALITIES, meshCentre, mirrorMesh, type MirrorPlane, type PrintFormat, type PrintMesh, type PrintQuality } from './printMesh';
 import {
   DEFAULT_PLATE,
   arrangeOnPlate,
@@ -902,7 +902,7 @@ export const usePrintStore = create<PrintState>((set, get) => ({
   plate: { ...DEFAULT_PLATE },
   quality: 'standard',
   format: 'stl',
-  exportScope: 'all',
+  exportScope: 'active',
   exportPlateId: null,
   formatChosen: false,
   layOnFace: false,
@@ -1047,7 +1047,7 @@ export const usePrintStore = create<PrintState>((set, get) => ({
       plate: { ...activePlate.size },
       quality: layout?.quality ?? 'standard',
       format: layout?.formatChosen ? layout.format : onActivePlate > 1 ? '3mf' : 'stl',
-      exportScope: 'all',
+      exportScope: 'active',
       exportPlateId: null,
       formatChosen: layout?.formatChosen ?? false,
       layOnFace: false,
@@ -1122,6 +1122,7 @@ export const usePrintStore = create<PrintState>((set, get) => ({
       ...historyOf(state),
       plates,
       activePlateId: id,
+      exportPlateId: null,
       plate: { ...nextPlate.size },
       selectedIds: [],
       format: state.formatChosen ? state.format : 'stl',
@@ -1150,6 +1151,7 @@ export const usePrintStore = create<PrintState>((set, get) => ({
     const onPlate = selectedCount(state.bodies, { plates: state.plates, activePlateId: plateId }, plateId);
     set({
       activePlateId: found.id,
+      exportPlateId: null,
       plate: { ...found.size },
       format: state.formatChosen ? state.format : onPlate > 1 ? '3mf' : 'stl',
       error: null,
@@ -2388,41 +2390,52 @@ export const usePrintStore = create<PrintState>((set, get) => ({
     };
 
     if (multiAll) {
-      const exportedBodies: PrintBody[] = [];
-      for (const p of state.plates) {
-        exportedBodies.push(
-          ...state.bodies.filter(
-            (body) => body.selected && plateIdOf(body, state) === p.id && state.meshes[body.bodyId],
-          ),
+      const zipFiles: { name: string; data: Uint8Array }[] = [];
+      const usedNames = new Set<string>();
+      let totalBodies = 0;
+      for (let i = 0; i < state.plates.length; i += 1) {
+        const p = state.plates[i];
+        const pSize = plateSizeFor(state, p.id);
+        const pBodies = state.bodies.filter(
+          (body) => body.selected && plateIdOf(body, state) === p.id && state.meshes[body.bodyId],
         );
+        if (pBodies.length === 0) continue;
+        totalBodies += pBodies.length;
+        const platePalette = buildPalette(pBodies);
+        const plateObjects = pBodies.map((body) => toThreeMfObject(body, pSize, platePalette));
+        const plate3mf = exportPlatesTo3mf(
+          [
+            {
+              name: p.name,
+              size: { width: pSize.width, depth: pSize.depth, height: pSize.height },
+              objects: plateObjects,
+            },
+          ],
+          p.name || doc.name,
+          { filamentColors: platePalette.filamentColors },
+        );
+        const baseName = sanitizeFileName(p.name, `Plate_${i + 1}`);
+        let entryName = `${baseName}.3mf`;
+        let suffix = 2;
+        while (usedNames.has(entryName.toLowerCase())) {
+          entryName = `${baseName}_${suffix}.3mf`;
+          suffix += 1;
+        }
+        usedNames.add(entryName.toLowerCase());
+        zipFiles.push({ name: entryName, data: plate3mf });
       }
-      if (exportedBodies.length === 0) {
+      if (zipFiles.length === 0) {
         set({ error: 'Put at least one body on a plate first.' });
         return;
       }
-      const palette = buildPalette(exportedBodies);
-      const plateEntries = state.plates
-        .map((p) => {
-          const pSize = plateSizeFor(state, p.id);
-          const pBodies = state.bodies.filter(
-            (body) => body.selected && plateIdOf(body, state) === p.id && state.meshes[body.bodyId],
-          );
-          return {
-            name: p.name,
-            size: { width: pSize.width, depth: pSize.depth, height: pSize.height },
-            objects: pBodies.map((body) => toThreeMfObject(body, pSize, palette)),
-          };
-        })
-        .filter((entry) => entry.objects.length > 0);
-      const totalBodies = exportedBodies.length;
-      const stem = buildExportStem(exportedBodies);
+      const stem = `${sanitizeFileName(doc.name, 'plates')}_plates`;
       try {
-        const bytes = exportPlatesTo3mf(plateEntries, doc.name, { filamentColors: palette.filamentColors });
-        downloadBytes(bytes, `${stem}.3mf`, 'model/3mf');
+        const bytes = zipStore(zipFiles);
+        downloadBytes(bytes, `${stem}.zip`, 'application/zip');
         useToastStore
           .getState()
           .show(
-            `Exported ${totalBodies} ${totalBodies === 1 ? 'body' : 'bodies'} across ${plateEntries.length} ${plateEntries.length === 1 ? 'plate' : 'plates'} as 3MF`,
+            `Exported ${totalBodies} ${totalBodies === 1 ? 'body' : 'bodies'} across ${zipFiles.length} ${zipFiles.length === 1 ? 'plate' : 'plates'} as ZIP of 3MFs`,
           );
         set({ error: null });
       } catch (err) {
@@ -2617,19 +2630,10 @@ export const usePrintStore = create<PrintState>((set, get) => ({
         set({ arrangePending: false, bodies: arranged.bodies, note: arranged.note });
       }
     };
-    // Standard is the display tessellation, already in the kernel store: merge it
-    // instead of rebuilding the document in the worker just to open the dialog.
+    // Always request watertight print meshes from the worker (even at Standard
+    // quality) so adjacent curved CAD faces share exact seam vertices and export
+    // as a manifold, crack-free 3MF/STL mesh.
     try {
-      const kernel = useKernelStore.getState();
-      const cacheUsable =
-        kernel.status === 'ready' || (kernel.status === 'idle' && kernel.solids.length > 0);
-      if (quality === 'standard' && cacheUsable) {
-        const cached = printMeshesFromSolids(kernel.solids, sourceIds);
-        if (cached) {
-          apply(cached);
-          return;
-        }
-      }
       const meshes = await requestPrintMeshes(doc, sourceIds, PRINT_QUALITIES[quality]);
       // A newer quality request wins; a closed dialog keeps the result out.
       if (!get().active || seq !== loadSeq || get().quality !== quality) return;
