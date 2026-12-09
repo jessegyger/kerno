@@ -1482,6 +1482,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const chamferDistance2 = useChamferStore((s) => s.distance2);
   const chamferDragging = useChamferStore((s) => s.dragging);
   const moveActive = useMoveStore((s) => s.active);
+  const moveType = useMoveStore((s) => s.moveType);
   const moveTarget = useMoveStore((s) => s.target);
   const appearanceActive = useAppearanceStore((s) => s.active);
   const appearanceActiveBodyId = useAppearanceStore((s) => s.activeBodyId);
@@ -7900,7 +7901,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     const hasTargetPick = moveTarget === 'faces' ? moveFaces.length > 0 : moveBodyIds.length > 0;
     const previewOnly = moveActive && moveTarget === 'body' && !hasTargetPick && !!moveHoverPivot;
     const planted = moveActive && hasTargetPick && !!movePivot;
-    if (!previewOnly && !planted) {
+    if (moveType === 'pointToPoint' || (!previewOnly && !planted)) {
       while (group.children.length > 0) group.remove(group.children[0]);
       if (moveGizmoRef.current) {
         moveGizmoRef.current.dispose();
@@ -7935,7 +7936,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       moveGizmoRef.current.setOrigin(origin);
     }
     moveGizmoRef.current.setAnglesDeg(rx, ry, rz);
-  }, [moveActive, moveTarget, moveBodyId, moveBodyIds, moveFaces, movePivot, moveHoverPivot, moveTx, moveTy, moveTz, moveRx, moveRy, moveRz, document]);
+  }, [moveActive, moveType, moveTarget, moveBodyId, moveBodyIds, moveFaces, movePivot, moveHoverPivot, moveTx, moveTy, moveTz, moveRx, moveRy, moveRz, document]);
 
   useEffect(() => {
     const sync = () => {

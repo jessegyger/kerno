@@ -259,7 +259,7 @@ function MoveHudBody({
                 whiteSpace: 'nowrap',
               }}
             >
-              {!hasPick ? 'Select body first' : p2pOrigin ? 'Origin point set' : '1. Click origin point'}
+              {p2pOrigin ? 'Start point set' : '1. Click start point'}
             </span>
             {p2pOrigin && (
               <button
@@ -287,7 +287,7 @@ function MoveHudBody({
                   whiteSpace: 'nowrap',
                 }}
               >
-                {p2pTargetLocked ? 'Target snapped (Enter to apply)' : '2. Hover / click target point'}
+                {p2pTargetLocked ? 'Moved (Enter to apply)' : '2. Click target point'}
               </span>
               {p2pTargetLocked && (
                 <button

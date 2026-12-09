@@ -617,6 +617,38 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
   const snapActive = !event.shiftKey;
   const targets = collectMoveSnapTargets(host.solids, true);
 
+  if (state.moveType === 'pointToPoint' && state.target === 'body') {
+    host.moveGizmo?.setHot(null);
+    state.setHoverPivot(null);
+    const frontHits = host.raycaster.intersectObjects(host.solidGroup.children, true);
+    const frontHit = frontHits.find((entry) => solidFaceUserData(entry.object.userData));
+    const maxVisibleDepth = frontHit ? frontHit.distance + 0.45 : Infinity;
+    const excludeSet = state.p2pOrigin && !state.copy ? new Set(state.bodyIds) : null;
+    const pool: MoveSnapTargets = {
+      ...targets,
+      points: targets.points.filter((p) => {
+        if (excludeSet && p.bodyId && excludeSet.has(p.bodyId)) return false;
+        return host.camera.position.distanceTo(new THREE.Vector3(...p.point)) <= maxVisibleDepth;
+      }),
+    };
+    const picked = pickBestSnapPoint(
+      event.clientX,
+      event.clientY,
+      host.camera,
+      canvasRect(host),
+      pool,
+      { snapEnabled: snapActive, maxPx: 16 },
+    );
+    host.hoverFace?.(null);
+    state.setSnapIndicator(
+      picked && picked.snapped && picked.kind
+        ? { kind: picked.kind, point: picked.point, label: picked.label, edge: picked.edge }
+        : null,
+    );
+    host.setCursor(picked?.snapped ? 'crosshair' : '');
+    return true;
+  }
+
   if (state.bodyIds.length === 0) {
     const faceHits = host.raycaster.intersectObjects(host.solidGroup.children, true);
     const faceHit = faceHits.find((entry) => solidFaceUserData(entry.object.userData));
@@ -641,75 +673,6 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
   }
 
   state.setHoverPivot(null);
-
-  if (state.moveType === 'pointToPoint' && state.target === 'body' && state.bodyIds.length > 0) {
-    host.moveGizmo?.setHot(null);
-    const frontHits = host.raycaster.intersectObjects(host.solidGroup.children, true);
-    const frontHit = frontHits.find((entry) => solidFaceUserData(entry.object.userData));
-    const maxVisibleDepth = frontHit ? frontHit.distance + 0.45 : Infinity;
-    const visibleTargets: MoveSnapTargets = {
-      ...targets,
-      points: targets.points.filter(
-        (p) => host.camera.position.distanceTo(new THREE.Vector3(...p.point)) <= maxVisibleDepth,
-      ),
-    };
-
-    if (!state.p2pOrigin) {
-      const picked = pickBestSnapPoint(
-        event.clientX,
-        event.clientY,
-        host.camera,
-        canvasRect(host),
-        visibleTargets,
-        { snapEnabled: snapActive, maxPx: 14 },
-      );
-      host.hoverFace?.(null);
-      state.setSnapIndicator(
-        picked && picked.snapped && picked.kind
-          ? { kind: picked.kind, point: picked.point, label: picked.label, edge: picked.edge }
-          : null,
-      );
-      host.setCursor(picked?.snapped ? 'crosshair' : '');
-      return true;
-    }
-
-    if (!state.p2pTargetLocked) {
-      const excludeSet = new Set(state.copy ? [] : state.bodyIds);
-      const targetPool: MoveSnapTargets = {
-        ...targets,
-        points: targets.points.filter((p) => !p.bodyId || !excludeSet.has(p.bodyId)),
-      };
-      const picked = pickBestSnapPoint(
-        event.clientX,
-        event.clientY,
-        host.camera,
-        canvasRect(host),
-        targetPool,
-        { snapEnabled: snapActive, maxPx: 16 },
-      );
-      host.hoverFace?.(null);
-      if (picked && picked.snapped && picked.kind) {
-        state.setSnapIndicator({
-          kind: picked.kind,
-          point: picked.point,
-          label: picked.label,
-          edge: picked.edge,
-        });
-        state.previewP2pTarget(picked.point);
-        host.setCursor('crosshair');
-      } else {
-        state.setSnapIndicator(null);
-        state.previewP2pTarget(null);
-        host.setCursor('');
-      }
-      return true;
-    }
-
-    state.setSnapIndicator(null);
-    host.hoverFace?.(null);
-    host.setCursor('');
-    return true;
-  }
 
   if (hasMoveStarted(state)) {
     const excludeBodyIds = state.copy ? [] : state.bodyIds;
@@ -801,11 +764,12 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
   const moveStarted = state.bodyIds.length > 0 && hasMoveStarted(state);
   const targets = collectMoveSnapTargets(host.solids, true);
 
-  if (state.moveType === 'pointToPoint' && state.target === 'body' && state.bodyIds.length > 0) {
+  if (state.moveType === 'pointToPoint' && state.target === 'body') {
+    const frontHits = host.raycaster.intersectObjects(host.solidGroup.children, true);
+    const frontHit = frontHits.find((entry) => solidFaceUserData(entry.object.userData));
+    const maxVisibleDepth = frontHit ? frontHit.distance + 0.45 : Infinity;
+
     if (!state.p2pOrigin) {
-      const frontHits = host.raycaster.intersectObjects(host.solidGroup.children, true);
-      const frontHit = frontHits.find((entry) => solidFaceUserData(entry.object.userData));
-      const maxVisibleDepth = frontHit ? frontHit.distance + 0.45 : Infinity;
       const visibleTargets: MoveSnapTargets = {
         ...targets,
         points: targets.points.filter(
@@ -820,18 +784,30 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
         visibleTargets,
         {
           snapEnabled: snapActive,
-          maxPx: 14,
+          maxPx: 16,
           fallbackPoint: frontHit ? [frontHit.point.x, frontHit.point.y, frontHit.point.z] : null,
+          fallbackBodyId: (frontHit?.object.userData?.bodyId as string | undefined) ?? null,
         },
       );
-      if (picked) state.setP2pOrigin(picked.point);
+      if (picked) {
+        if (state.bodyIds.length === 0) {
+          const hitBodyId = picked.bodyId ?? (frontHit?.object.userData?.bodyId as string | undefined) ?? null;
+          if (!hitBodyId) return true;
+          state.setBody(hitBodyId, picked.point);
+        }
+        state.setP2pOrigin(picked.point);
+      }
       return true;
     }
 
     const excludeSet = new Set(state.copy ? [] : state.bodyIds);
     const targetPool: MoveSnapTargets = {
       ...targets,
-      points: targets.points.filter((p) => !p.bodyId || !excludeSet.has(p.bodyId)),
+      points: targets.points.filter(
+        (p) =>
+          (!p.bodyId || !excludeSet.has(p.bodyId)) &&
+          host.camera.position.distanceTo(new THREE.Vector3(...p.point)) <= maxVisibleDepth,
+      ),
     };
     const picked = pickBestSnapPoint(
       event.clientX,
@@ -839,9 +815,13 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
       host.camera,
       canvasRect(host),
       targetPool,
-      { snapEnabled: snapActive, maxPx: 16 },
+      {
+        snapEnabled: snapActive,
+        maxPx: 16,
+        fallbackPoint: frontHit ? [frontHit.point.x, frontHit.point.y, frontHit.point.z] : null,
+      },
     );
-    if (picked && picked.snapped) {
+    if (picked) {
       state.commitP2pTarget(picked.point);
     }
     return true;
