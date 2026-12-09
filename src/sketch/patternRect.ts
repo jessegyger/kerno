@@ -199,10 +199,104 @@ function shiftUv(uv: [number, number], du: number, dv: number): [number, number]
   return [round6(uv[0] + du), round6(uv[1] + dv)];
 }
 
+function outlineSegmentEndpoints(
+  sketch: SketchRecord,
+  loopIndex: number,
+  segmentIndex: number,
+): [[number, number], [number, number]] | null {
+  const loop = sketch.outline?.[loopIndex];
+  if (!loop || loop.length < 2 || segmentIndex < 0 || segmentIndex >= loop.length) return null;
+  const a = loop[segmentIndex];
+  const b = loop[(segmentIndex + 1) % loop.length];
+  if (!a || !b) return null;
+  return [a, b];
+}
+
+function projectParallelLineSpan(
+  startUv: [number, number],
+  seg1: [[number, number], [number, number]],
+  seg2: [[number, number], [number, number]],
+): { start: [number, number]; end: [number, number] } | null {
+  const [a1, b1] = seg1;
+  const [a2, b2] = seg2;
+  const d1x = b1[0] - a1[0];
+  const d1y = b1[1] - a1[1];
+  const len1 = Math.hypot(d1x, d1y);
+  const d2x = b2[0] - a2[0];
+  const d2y = b2[1] - a2[1];
+  const len2 = Math.hypot(d2x, d2y);
+  if (len1 <= 1e-6 || len2 <= 1e-6) return null;
+  const u1x = d1x / len1;
+  const u1y = d1y / len1;
+  const u2x = d2x / len2;
+  const u2y = d2y / len2;
+  if (Math.abs(u1x * u2x + u1y * u2y) <= 0.998) return null;
+  const nx = -u1y;
+  const ny = u1x;
+  const t1 = (startUv[0] - a1[0]) * u1x + (startUv[1] - a1[1]) * u1y;
+  const startOnLine1: [number, number] = [
+    round6(a1[0] + u1x * t1),
+    round6(a1[1] + u1y * t1),
+  ];
+  const signedPerp = (a2[0] - startOnLine1[0]) * nx + (a2[1] - startOnLine1[1]) * ny;
+  if (Math.abs(signedPerp) <= 1e-4) return null;
+  const endPerp: [number, number] = [
+    round6(startOnLine1[0] + nx * signedPerp),
+    round6(startOnLine1[1] + ny * signedPerp),
+  ];
+  return { start: startOnLine1, end: endPerp };
+}
+
+function lineEndpointsForPick(
+  sketch: SketchRecord,
+  pick: PatternPointPick,
+  ctx: EvalContext,
+): { key: string; seg: [[number, number], [number, number]] } | null {
+  if (pick.lineId) {
+    const l = sketch.lines.find((item) => item.id === pick.lineId);
+    if (l) return { key: `line:${l.id}`, seg: liveLineEndpoints(sketch, l, ctx) };
+  }
+  const anchor = pick.anchor;
+  if (anchor?.kind === 'line') {
+    const l = sketch.lines.find((item) => item.id === anchor.lineId);
+    if (l) return { key: `line:${l.id}`, seg: liveLineEndpoints(sketch, l, ctx) };
+  }
+  if (anchor?.kind === 'outlineEdge') {
+    const seg = outlineSegmentEndpoints(sketch, anchor.loopIndex, anchor.segmentIndex);
+    if (seg) return { key: `outline:${anchor.loopIndex}:${anchor.segmentIndex}`, seg };
+  }
+  if (!pick.anchor) {
+    const loops = sketch.outline ?? [];
+    let best: { key: string; seg: [[number, number], [number, number]] } | null = null;
+    let bestDist = 5e-3;
+    for (let li = 0; li < loops.length; li += 1) {
+      const loop = loops[li]!;
+      if (loop.length < 2) continue;
+      for (let si = 0; si < loop.length; si += 1) {
+        const a = loop[si]!;
+        const b = loop[(si + 1) % loop.length]!;
+        const dx = b[0] - a[0];
+        const dy = b[1] - a[1];
+        const lenSq = dx * dx + dy * dy;
+        if (lenSq <= 1e-12) continue;
+        const t = Math.max(0, Math.min(1, ((pick.uv[0] - a[0]) * dx + (pick.uv[1] - a[1]) * dy) / lenSq));
+        const d = Math.hypot(a[0] + dx * t - pick.uv[0], a[1] + dy * t - pick.uv[1]);
+        if (d <= bestDist) {
+          bestDist = d;
+          best = { key: `outline:${li}:${si}`, seg: [a, b] };
+        }
+      }
+    }
+    if (best) return best;
+  }
+  return null;
+}
+
 /**
  * Resolves a start/end pick pair. When both picks land on two parallel straight
- * lines in the sketch, projects the end point perpendicularly from `start` onto
- * the second line so selecting opposite sides of a rectangle never tilts diagonally.
+ * lines (sketch lines or host face outline edges), projects the end point
+ * perpendicularly from `start` onto the second line so selecting opposite sides
+ * of a rectangle never tilts diagonally.
  */
 export function resolveTwoPickSpan(
   sketch: SketchRecord | null,
@@ -210,51 +304,12 @@ export function resolveTwoPickSpan(
   endPick: PatternPointPick,
   ctx: EvalContext,
 ): { start: [number, number]; end: [number, number] } {
-  if (
-    sketch &&
-    startPick.lineId &&
-    endPick.lineId &&
-    startPick.lineId !== endPick.lineId
-  ) {
-    const l1 = sketch.lines.find((l) => l.id === startPick.lineId);
-    const l2 = sketch.lines.find((l) => l.id === endPick.lineId);
-    if (l1 && l2) {
-      const [a1, b1] = liveLineEndpoints(sketch, l1, ctx);
-      const [a2, b2] = liveLineEndpoints(sketch, l2, ctx);
-      const d1x = b1[0] - a1[0];
-      const d1y = b1[1] - a1[1];
-      const len1 = Math.hypot(d1x, d1y);
-      const d2x = b2[0] - a2[0];
-      const d2y = b2[1] - a2[1];
-      const len2 = Math.hypot(d2x, d2y);
-      if (len1 > 1e-6 && len2 > 1e-6) {
-        const u1x = d1x / len1;
-        const u1y = d1y / len1;
-        const u2x = d2x / len2;
-        const u2y = d2y / len2;
-        const parallel = Math.abs(u1x * u2x + u1y * u2y) > 0.998;
-        if (parallel) {
-          // Normal perpendicular to line 1
-          const nx = -u1y;
-          const ny = u1x;
-          // Project start onto line 1 exactly (closest point on infinite line 1)
-          const t1 = (startPick.uv[0] - a1[0]) * u1x + (startPick.uv[1] - a1[1]) * u1y;
-          const startOnLine1: [number, number] = [
-            round6(a1[0] + u1x * t1),
-            round6(a1[1] + u1y * t1),
-          ];
-          // Signed perpendicular distance from line 1 to line 2
-          const signedPerp =
-            (a2[0] - startOnLine1[0]) * nx + (a2[1] - startOnLine1[1]) * ny;
-          if (Math.abs(signedPerp) > 1e-4) {
-            const endPerp: [number, number] = [
-              round6(startOnLine1[0] + nx * signedPerp),
-              round6(startOnLine1[1] + ny * signedPerp),
-            ];
-            return { start: startOnLine1, end: endPerp };
-          }
-        }
-      }
+  if (sketch) {
+    const sLine = lineEndpointsForPick(sketch, startPick, ctx);
+    const eLine = lineEndpointsForPick(sketch, endPick, ctx);
+    if (sLine && eLine && sLine.key !== eLine.key) {
+      const projected = projectParallelLineSpan(startPick.uv, sLine.seg, eLine.seg);
+      if (projected) return projected;
     }
   }
   return { start: startPick.uv, end: endPick.uv };
@@ -364,9 +419,85 @@ export function findBetweenPointAnchor(
     return bestId ? { kind: 'point', pointId: bestId } : undefined;
   };
 
-  if (preferKind === 'midpoint') return matchMidpoint() ?? matchPoint();
-  if (preferKind === 'point') return matchPoint();
-  return matchPoint() ?? matchMidpoint();
+  const outlineTol = Math.max(tol, 5e-3);
+
+  const matchOutlineVertex = (): SketchPatternAnchor | undefined => {
+    const loops = sketch.outline ?? [];
+    let best: { loopIndex: number; vertexIndex: number } | null = null;
+    let bestDist = outlineTol;
+    for (let li = 0; li < loops.length; li += 1) {
+      const loop = loops[li]!;
+      for (let vi = 0; vi < loop.length; vi += 1) {
+        const pt = loop[vi]!;
+        const d = Math.hypot(pt[0] - uv[0], pt[1] - uv[1]);
+        if (d <= bestDist) {
+          bestDist = d;
+          best = { loopIndex: li, vertexIndex: vi };
+        }
+      }
+    }
+    return best ? { kind: 'outlineVertex', loopIndex: best.loopIndex, vertexIndex: best.vertexIndex } : undefined;
+  };
+
+  const matchOutlineMidpoint = (): SketchPatternAnchor | undefined => {
+    const loops = sketch.outline ?? [];
+    let best: { loopIndex: number; segmentIndex: number } | null = null;
+    let bestDist = outlineTol;
+    for (let li = 0; li < loops.length; li += 1) {
+      const loop = loops[li]!;
+      if (loop.length < 2) continue;
+      for (let si = 0; si < loop.length; si += 1) {
+        const a = loop[si]!;
+        const b = loop[(si + 1) % loop.length]!;
+        const mx = (a[0] + b[0]) * 0.5;
+        const my = (a[1] + b[1]) * 0.5;
+        const d = Math.hypot(mx - uv[0], my - uv[1]);
+        if (d <= bestDist) {
+          bestDist = d;
+          best = { loopIndex: li, segmentIndex: si };
+        }
+      }
+    }
+    return best ? { kind: 'outlineMidpoint', loopIndex: best.loopIndex, segmentIndex: best.segmentIndex } : undefined;
+  };
+
+  const matchOutlineEdge = (): SketchPatternAnchor | undefined => {
+    const loops = sketch.outline ?? [];
+    let best: { loopIndex: number; segmentIndex: number; t: number } | null = null;
+    let bestDist = outlineTol;
+    for (let li = 0; li < loops.length; li += 1) {
+      const loop = loops[li]!;
+      if (loop.length < 2) continue;
+      for (let si = 0; si < loop.length; si += 1) {
+        const a = loop[si]!;
+        const b = loop[(si + 1) % loop.length]!;
+        const dx = b[0] - a[0];
+        const dy = b[1] - a[1];
+        const lenSq = dx * dx + dy * dy;
+        if (lenSq <= 1e-12) continue;
+        const rawT = ((uv[0] - a[0]) * dx + (uv[1] - a[1]) * dy) / lenSq;
+        const t = Math.max(0, Math.min(1, rawT));
+        const px = a[0] + dx * t;
+        const py = a[1] + dy * t;
+        const d = Math.hypot(px - uv[0], py - uv[1]);
+        if (d <= bestDist) {
+          bestDist = d;
+          best = { loopIndex: li, segmentIndex: si, t: round6(t) };
+        }
+      }
+    }
+    return best
+      ? { kind: 'outlineEdge', loopIndex: best.loopIndex, segmentIndex: best.segmentIndex, t: best.t }
+      : undefined;
+  };
+
+  if (preferKind === 'midpoint') {
+    return matchMidpoint() ?? matchOutlineMidpoint() ?? matchPoint() ?? matchOutlineVertex() ?? matchOutlineEdge();
+  }
+  if (preferKind === 'point') {
+    return matchPoint() ?? matchOutlineVertex() ?? matchOutlineEdge();
+  }
+  return matchPoint() ?? matchMidpoint() ?? matchOutlineVertex() ?? matchOutlineMidpoint() ?? matchOutlineEdge();
 }
 
 export function resolveBetweenPointsAnchor(
@@ -393,6 +524,24 @@ export function resolveBetweenPointsAnchor(
     const [a, b] = liveLineEndpoints(sketch, line, ctx);
     return [round6((a[0] + b[0]) / 2), round6((a[1] + b[1]) / 2)];
   }
+  if (anchor.kind === 'outlineVertex') {
+    const pt = sketch.outline?.[anchor.loopIndex]?.[anchor.vertexIndex];
+    return pt ? [round6(pt[0]), round6(pt[1])] : uv;
+  }
+  if (anchor.kind === 'outlineMidpoint') {
+    const seg = outlineSegmentEndpoints(sketch, anchor.loopIndex, anchor.segmentIndex);
+    if (!seg) return uv;
+    return [round6((seg[0][0] + seg[1][0]) * 0.5), round6((seg[0][1] + seg[1][1]) * 0.5)];
+  }
+  if (anchor.kind === 'outlineEdge') {
+    const seg = outlineSegmentEndpoints(sketch, anchor.loopIndex, anchor.segmentIndex);
+    if (!seg) return uv;
+    const t = typeof anchor.t === 'number' && Number.isFinite(anchor.t) ? anchor.t : 0.5;
+    return [
+      round6(seg[0][0] + (seg[1][0] - seg[0][0]) * t),
+      round6(seg[0][1] + (seg[1][1] - seg[0][1]) * t),
+    ];
+  }
   return uv;
 }
 
@@ -405,11 +554,23 @@ export function resolveBetweenAxisPair(
   ctx: EvalContext,
 ): { start: [number, number] | null; end: [number, number] | null } {
   if (!start || !end) return { start: start ?? null, end: end ?? null };
-  if (startRef?.kind === 'line' && endRef?.kind === 'line') {
+  const startIsLineLike = startRef?.kind === 'line' || startRef?.kind === 'outlineEdge';
+  const endIsLineLike = endRef?.kind === 'line' || endRef?.kind === 'outlineEdge';
+  if (startIsLineLike && endIsLineLike) {
+    const startUv = resolveBetweenPointsAnchor(sketch, start, startRef, ctx);
+    const endUv = resolveBetweenPointsAnchor(sketch, end, endRef, ctx);
     const resolved = resolveTwoPickSpan(
       sketch,
-      { uv: start, lineId: startRef.lineId },
-      { uv: end, lineId: endRef.lineId },
+      {
+        uv: startUv,
+        ...(startRef.kind === 'line' ? { lineId: startRef.lineId } : {}),
+        anchor: startRef,
+      },
+      {
+        uv: endUv,
+        ...(endRef.kind === 'line' ? { lineId: endRef.lineId } : {}),
+        anchor: endRef,
+      },
       ctx,
     );
     return { start: resolved.start, end: resolved.end };

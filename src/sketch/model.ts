@@ -105,7 +105,10 @@ export type SketchHost = TopoRef;
 export type SketchPatternAnchor =
   | { kind: 'point'; pointId: string }
   | { kind: 'midpoint'; lineId: string }
-  | { kind: 'line'; lineId: string };
+  | { kind: 'line'; lineId: string }
+  | { kind: 'outlineVertex'; loopIndex: number; vertexIndex: number }
+  | { kind: 'outlineMidpoint'; loopIndex: number; segmentIndex: number }
+  | { kind: 'outlineEdge'; loopIndex: number; segmentIndex: number; t?: number };
 
 /**
  * One sketch pattern kept as a relation.
@@ -1363,6 +1366,45 @@ function readPatterns(value: unknown): SketchPatternRelation[] {
           rec.lineId.length > 0
         ) {
           return { kind: rec.kind, lineId: rec.lineId };
+        }
+        if (
+          rec.kind === 'outlineVertex' &&
+          typeof rec.loopIndex === 'number' &&
+          Number.isInteger(rec.loopIndex) &&
+          rec.loopIndex >= 0 &&
+          typeof rec.vertexIndex === 'number' &&
+          Number.isInteger(rec.vertexIndex) &&
+          rec.vertexIndex >= 0
+        ) {
+          return { kind: 'outlineVertex', loopIndex: rec.loopIndex, vertexIndex: rec.vertexIndex };
+        }
+        if (
+          rec.kind === 'outlineMidpoint' &&
+          typeof rec.loopIndex === 'number' &&
+          Number.isInteger(rec.loopIndex) &&
+          rec.loopIndex >= 0 &&
+          typeof rec.segmentIndex === 'number' &&
+          Number.isInteger(rec.segmentIndex) &&
+          rec.segmentIndex >= 0
+        ) {
+          return { kind: 'outlineMidpoint', loopIndex: rec.loopIndex, segmentIndex: rec.segmentIndex };
+        }
+        if (
+          rec.kind === 'outlineEdge' &&
+          typeof rec.loopIndex === 'number' &&
+          Number.isInteger(rec.loopIndex) &&
+          rec.loopIndex >= 0 &&
+          typeof rec.segmentIndex === 'number' &&
+          Number.isInteger(rec.segmentIndex) &&
+          rec.segmentIndex >= 0
+        ) {
+          const t = typeof rec.t === 'number' && Number.isFinite(rec.t) ? rec.t : undefined;
+          return {
+            kind: 'outlineEdge',
+            loopIndex: rec.loopIndex,
+            segmentIndex: rec.segmentIndex,
+            ...(t !== undefined ? { t } : {}),
+          };
         }
         return undefined;
       };

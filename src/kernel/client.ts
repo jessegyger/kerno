@@ -633,6 +633,19 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
         });
         return;
       }
+      if (data.type === 'CHECKPOINT_READY') {
+        if (data.docId && data.checkpointBytes && data.checkpointBytes.byteLength > 0) {
+          const docId = data.docId;
+          void compressSidecarBytes(data.checkpointBytes)
+            .then((gz) => writeDesignCheckpoint(docId, gz))
+            .then(() => {
+              onSidecarsPersisted?.(docId);
+            })
+            .catch(() => undefined);
+        }
+        return;
+      }
+
       if (data.type === 'REGEN_RESULT') {
         if (data.preview) {
           previewWorkerBusy = false;

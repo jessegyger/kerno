@@ -8,7 +8,7 @@ import { useDocumentStore } from '../core/commands/store';
 import { parameterContext } from '../core/expressions/parameters';
 import { curvesOf, useSelectionStore } from '../session/selection';
 import { runToolPointer, type ToolGestureHost } from './gesture';
-import { sketchById, sketchInk, type SketchLine, type SketchRecord } from './model';
+import { sketchById, sketchInk, type SketchLine, type SketchParams, type SketchRecord } from './model';
 import { beginCircularCenterDrag } from './patternCircTool';
 import { computePatternCircAngles, rotateUvAround } from './patternCirc';
 import { activePatternDistanceDirs, computePatternAxisOffsets } from './patternRect';
@@ -20,6 +20,7 @@ import {
   patternKindIndex,
   patternMemberIds,
   previewLaterPatternCopies,
+  regeneratePatterns,
   selectPatternGeometry,
 } from './patternRelation';
 import { ensureSketchSolver } from './solver';
@@ -1476,6 +1477,114 @@ describe('linked sketch patterns', () => {
 
     // Now X spans 0..160 (parent at 20 => margin 15 => centers at 20, 80, 140),
     // and Y spans 0..140 (parent at 20 => margin 15 => centers at 20, 70, 120).
+    expect(resized.circles).toHaveLength(9);
+    expect(circleXs(resized)).toEqual([20, 80, 140]);
+    expect(circleYs(resized)).toEqual([20, 70, 120]);
+  });
+
+  it('tracks host-face outline edges/corners in Between Points mode when the host solid face resizes', () => {
+    // Sketch hosted on a 100x100 cube face (outline only — no rectangle lines drawn in this sketch).
+    useSketchStore.getState().startCircle();
+    useSketchStore.getState().pickPlane('xy');
+    useSketchStore.getState().addPoint([20, 20, 0]);
+    useSketchStore.getState().addPoint([25, 20, 0]);
+    const sketchId = useSketchStore.getState().sketchId!;
+
+    // Stamp a 100x100 host face outline onto the sketch feature (as refreshHostedOutline does).
+    const baseDoc = useDocumentStore.getState().document;
+    useDocumentStore.setState({
+      document: {
+        ...baseDoc,
+        features: baseDoc.features.map((f) =>
+          f.id === sketchId
+            ? {
+                ...f,
+                params: {
+                  ...f.params,
+                  outline: [
+                    [
+                      [0, 0],
+                      [100, 0],
+                      [100, 100],
+                      [0, 100],
+                    ],
+                  ],
+                },
+              }
+            : f,
+        ),
+      },
+    });
+    const doc = useDocumentStore.getState().document;
+
+    const sk = sketchById(doc, sketchId)!;
+    const circleId = sk.circles[0]!.id;
+
+    // Snap Between Points to the host face's left/right edges (not midpoints) and bottom/top midpoints.
+    useDocumentStore.getState().dispatch({
+      type: 'sketch.patternRect',
+      version: 1,
+      params: {
+        sketch: sketchId,
+        entityIds: [circleId],
+        mode: 'points',
+        count1: 3,
+        distance1: 0,
+        count2: 3,
+        distance2: 0,
+        axis1Start: [0, 30],
+        axis1End: [100, 70], // off-center along parallel host outline edges -> projects perpendicularly
+        axis2Start: [50, 0],
+        axis2End: [50, 100],
+      },
+      meta: { source: 'ui', label: 'Rectangular Pattern' },
+    });
+
+    const created = sketchById(useDocumentStore.getState().document, sketchId)!;
+    const rel = created.patterns![0]!;
+    expect(rel.axis1StartRef?.kind).toBe('outlineEdge');
+    expect(rel.axis1EndRef?.kind).toBe('outlineEdge');
+    expect(rel.axis2StartRef?.kind).toBe('outlineMidpoint');
+    expect(rel.axis2EndRef?.kind).toBe('outlineMidpoint');
+
+    const uniqueSorted = (vals: number[]) =>
+      [...new Set(vals.map((v) => Math.round(v * 100) / 100))].sort((a, b) => a - b);
+    const circleXs = (s: SketchRecord) =>
+      uniqueSorted(s.circles.map((c) => (s.solved[c.centerId ?? `${c.id}_c`] ?? c.center)[0]));
+    const circleYs = (s: SketchRecord) =>
+      uniqueSorted(s.circles.map((c) => (s.solved[c.centerId ?? `${c.id}_c`] ?? c.center)[1]));
+
+    // Initial 100x100 host face: parent at (20,20), r=5 => margin=15 => centers at 20, 50, 80.
+    expect(created.circles).toHaveLength(9);
+    expect(circleXs(created)).toEqual([20, 50, 80]);
+    expect(circleYs(created)).toEqual([20, 50, 80]);
+
+    // Simulate pulling the cube's right side +60 mm (0..160) and top side +40 mm (0..140).
+    const updatedFeat = useDocumentStore.getState().document.features.find((f) => f.id === sketchId)!;
+    const resizedParams = regeneratePatterns(
+      updatedFeat,
+      {
+        ...(updatedFeat.params as unknown as SketchParams),
+        outline: [
+          [
+            [0, 0],
+            [160, 0],
+            [160, 140],
+            [0, 140],
+          ],
+        ],
+      },
+      parameterContext(useDocumentStore.getState().document),
+    );
+    const resizedDoc = {
+      ...useDocumentStore.getState().document,
+      features: useDocumentStore.getState().document.features.map((f) =>
+        f.id === sketchId ? { ...f, params: resizedParams as unknown as Record<string, unknown> } : f,
+      ),
+    };
+    const resized = sketchById(resizedDoc, sketchId)!;
+
+    // Resized 160x140 host face: X centers at 20, 80, 140 and Y centers at 20, 70, 120!
     expect(resized.circles).toHaveLength(9);
     expect(circleXs(resized)).toEqual([20, 80, 140]);
     expect(circleYs(resized)).toEqual([20, 70, 120]);

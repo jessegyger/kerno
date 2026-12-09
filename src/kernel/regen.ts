@@ -42,6 +42,8 @@ export interface RegenResult {
   resolvedSketches?: Record<string, Record<string, unknown>>;
   checkpointBytes?: Uint8Array;
   checkpointKeys?: string[];
+  /** Lazy checkpoint encoder returned when `options.deferCheckpoint` is true. */
+  buildCheckpoint?: () => { checkpointBytes: Uint8Array; checkpointKeys: string[] } | null;
   reusedCachedSolids?: boolean;
   usedForge?: boolean;
   stepTimings?: FeatureTiming[];
@@ -50,6 +52,8 @@ export interface RegenResult {
 
 export interface RegenOptions {
   captureCheckpoint?: boolean;
+  /** Return a lazy `buildCheckpoint()` closure so the worker can post the mesh before serializing B-Rep checkpoints. */
+  deferCheckpoint?: boolean;
   preview?: boolean;
   skipTessellateIfCacheHit?: boolean;
   bypassCache?: boolean;
@@ -333,49 +337,64 @@ export function regenerateDocument(
   const solveTimeMs = performance.now() - started;
   let checkpointBytes: Uint8Array | undefined;
   let checkpointKeys: string[] | undefined;
+  let buildCheckpoint: (() => { checkpointBytes: Uint8Array; checkpointKeys: string[] } | null) | undefined;
   const hasImport = doc.features.some((f) => f && !f.suppressed && f.type === 'solid.import');
   if (
-    options?.captureCheckpoint &&
+    (options?.captureCheckpoint || options?.deferCheckpoint) &&
     computedSteps > 0 &&
     doc.rollbackIndex === null &&
     bodies.length > 0 &&
     limit > 0 &&
     (solveTimeMs >= CHECKPOINT_MIN_SOLVE_MS || hitIndex >= 0 || doc.features.length >= 4 || hasImport)
   ) {
-    const rawKeys = computePrefixKeys(doc, limit);
-    const canonicalDoc =
-      Object.keys(resolvedSketches).length > 0
-        ? (applyResolvedSketches(doc, resolvedSketches) ?? doc)
-        : doc;
-    const keys = canonicalDoc === doc ? rawKeys : computePrefixKeys(canonicalDoc, limit);
-    const tipIndex = limit - 1;
-    const tipKey = keys[tipIndex];
-    const snaps: CheckpointSnapshotData[] = [];
-    const withAliasKey = (snap: CheckpointSnapshotData, idx: number): CheckpointSnapshotData => {
-      const rawKey = rawKeys[idx];
-      if (rawKey && rawKey !== snap.prefixKey) {
-        return { ...snap, prefixKey: `${snap.prefixKey}\n${rawKey}` };
+    const runCheckpoint = (): { checkpointBytes: Uint8Array; checkpointKeys: string[] } | null => {
+      const rawKeys = computePrefixKeys(doc, limit);
+      const canonicalDoc =
+        Object.keys(resolvedSketches).length > 0
+          ? (applyResolvedSketches(doc, resolvedSketches) ?? doc)
+          : doc;
+      const keys = canonicalDoc === doc ? rawKeys : computePrefixKeys(canonicalDoc, limit);
+      const tipIndex = limit - 1;
+      const tipKey = keys[tipIndex];
+      const snaps: CheckpointSnapshotData[] = [];
+      const withAliasKey = (snap: CheckpointSnapshotData, idx: number): CheckpointSnapshotData => {
+        const rawKey = rawKeys[idx];
+        if (rawKey && rawKey !== snap.prefixKey) {
+          return { ...snap, prefixKey: `${snap.prefixKey}\n${rawKey}` };
+        }
+        return snap;
+      };
+      const milestone =
+        slowMilestone ??
+        (hitIndex >= 0 && hitIndex < tipIndex && keys[hitIndex]
+          ? { index: hitIndex, key: keys[hitIndex] }
+          : null);
+      if (milestone && milestone.key !== tipKey) {
+        const snap = adapter.exportPrefixCheckpoint(milestone.key, milestone.index);
+        if (snap) snaps.push(withAliasKey(snap, milestone.index));
       }
-      return snap;
+      if (tipKey) {
+        const tipSnap = adapter.exportPrefixCheckpoint(tipKey, tipIndex);
+        if (tipSnap) snaps.push(withAliasKey(tipSnap, tipIndex));
+      }
+      if (snaps.length > 0) {
+        const encoded = encodeBrepCheckpoint(snaps);
+        if (encoded.byteLength > 0) {
+          return {
+            checkpointBytes: encoded,
+            checkpointKeys: [...new Set(snaps.flatMap((s) => s.prefixKey.split('\n').filter(Boolean)))],
+          };
+        }
+      }
+      return null;
     };
-    const milestone =
-      slowMilestone ??
-      (hitIndex >= 0 && hitIndex < tipIndex && keys[hitIndex]
-        ? { index: hitIndex, key: keys[hitIndex] }
-        : null);
-    if (milestone && milestone.key !== tipKey) {
-      const snap = adapter.exportPrefixCheckpoint(milestone.key, milestone.index);
-      if (snap) snaps.push(withAliasKey(snap, milestone.index));
-    }
-    if (tipKey) {
-      const tipSnap = adapter.exportPrefixCheckpoint(tipKey, tipIndex);
-      if (tipSnap) snaps.push(withAliasKey(tipSnap, tipIndex));
-    }
-    if (snaps.length > 0) {
-      const encoded = encodeBrepCheckpoint(snaps);
-      if (encoded.byteLength > 0) {
-        checkpointBytes = encoded;
-        checkpointKeys = [...new Set(snaps.flatMap((s) => s.prefixKey.split('\n').filter(Boolean)))];
+    if (options?.deferCheckpoint && !options?.captureCheckpoint) {
+      buildCheckpoint = runCheckpoint;
+    } else {
+      const built = runCheckpoint();
+      if (built) {
+        checkpointBytes = built.checkpointBytes;
+        checkpointKeys = built.checkpointKeys;
       }
     }
   }
@@ -388,6 +407,7 @@ export function regenerateDocument(
     ...(Object.keys(resolvedSketches).length > 0 ? { resolvedSketches } : {}),
     ...(checkpointBytes ? { checkpointBytes } : {}),
     ...(checkpointKeys ? { checkpointKeys } : {}),
+    ...(buildCheckpoint ? { buildCheckpoint } : {}),
     ...(reusedCachedSolids ? { reusedCachedSolids: true } : {}),
     ...(usedForge ? { usedForge: true } : {}),
     ...(collectTimings ? { stepTimings, tessTimeMs } : {}),

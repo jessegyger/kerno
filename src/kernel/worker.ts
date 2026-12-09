@@ -254,8 +254,16 @@ export interface WorkerReadyResponse {
   type: 'WORKER_READY';
 }
 
+export interface WorkerCheckpointReadyResponse {
+  type: 'CHECKPOINT_READY';
+  generation: number;
+  docId: string;
+  checkpointBytes: Uint8Array;
+}
+
 export type WorkerResponse =
   | WorkerReadyResponse
+  | WorkerCheckpointReadyResponse
   | WorkerRegenResponse
   | WorkerRegenProgress
   | WorkerProbeResponse
@@ -312,10 +320,15 @@ async function hydrateCheckpointsForDoc(doc: DocumentModel): Promise<void> {
   }
 }
 
+let latestFullRegenGen = 0;
+
 self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const data = event.data;
 
   if (data.type === 'REGEN_DOCUMENT') {
+    if (!data.preview && data.generation > latestFullRegenGen) {
+      latestFullRegenGen = data.generation;
+    }
     const startTime = performance.now();
 
     try {
@@ -372,31 +385,13 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           } satisfies WorkerRegenProgress);
         },
         {
-          captureCheckpoint: !data.preview && !data.fastTess,
+          deferCheckpoint: !data.preview && !data.fastTess,
           preview: Boolean(data.preview),
           skipTessellateIfCacheHit: Boolean(data.skipTessellateIfCacheHit && !data.preview && !data.bypassCache),
           bypassCache: Boolean(data.bypassCache),
           fastTess: Boolean(data.fastTess),
         },
       );
-
-      // Persist compressed checkpoint into local content-addressed IndexedDB right away
-      // so reopening locally (or re-importing the same .gcad file) hits without cloud sync.
-      if (!data.preview && rebuilt.checkpointBytes && rebuilt.checkpointBytes.byteLength > 0 && rebuilt.checkpointKeys?.length) {
-        const ckptKeys = rebuilt.checkpointKeys;
-        const ckptBytesCopy = new Uint8Array(rebuilt.checkpointBytes.byteLength);
-        ckptBytesCopy.set(rebuilt.checkpointBytes);
-        void compressSidecarBytes(ckptBytesCopy)
-          .then((gz) => saveCachedCheckpoint(ckptKeys, gz))
-          .then(() => {
-            console.info(
-              `[gcad:checkpoint] saved local idb checkpoint (${ckptBytesCopy.byteLength} B raw, ${ckptKeys.length} key(s)) for ${data.document.id}`,
-            );
-          })
-          .catch((err) => {
-            console.warn(`[gcad:checkpoint] failed to save local idb checkpoint:`, err);
-          });
-      }
 
       const response: WorkerRegenResponse = {
         type: 'REGEN_RESULT',
@@ -407,7 +402,6 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         memoryUsedMb: rebuilt.memoryUsedMb,
         preview: data.preview,
         ...(rebuilt.resolvedSketches ? { resolvedSketches: rebuilt.resolvedSketches } : {}),
-        ...(rebuilt.checkpointBytes ? { checkpointBytes: rebuilt.checkpointBytes } : {}),
         ...(rebuilt.reusedCachedSolids ? { reusedCachedSolids: true } : {}),
         ...(rebuilt.usedForge ? { usedForge: true } : {}),
         ...(data.bypassCache ? { coldBenchmark: true } : {}),
@@ -425,11 +419,44 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           transferables.push(edge.points.buffer);
         }
       }
-      if (rebuilt.checkpointBytes) {
-        transferables.push(rebuilt.checkpointBytes.buffer);
-      }
 
       self.postMessage(response, { transfer: transferables });
+
+      // Serialize & persist B-Rep checkpoint after posting the mesh so the viewport renders first.
+      if (!data.preview && rebuilt.buildCheckpoint) {
+        const buildCkpt = rebuilt.buildCheckpoint;
+        const ckptGen = data.generation;
+        const ckptDocId = data.document.id;
+        setTimeout(() => {
+          if (ckptGen < latestFullRegenGen) return;
+          try {
+            const built = buildCkpt();
+            if (!built || built.checkpointBytes.byteLength === 0 || built.checkpointKeys.length === 0) return;
+            const ckptKeys = built.checkpointKeys;
+            const ckptBytesCopy = new Uint8Array(built.checkpointBytes.byteLength);
+            ckptBytesCopy.set(built.checkpointBytes);
+            void compressSidecarBytes(ckptBytesCopy)
+              .then((gz) => saveCachedCheckpoint(ckptKeys, gz))
+              .then(() => {
+                console.info(
+                  `[gcad:checkpoint] saved local idb checkpoint (${ckptBytesCopy.byteLength} B raw, ${ckptKeys.length} key(s)) for ${ckptDocId}`,
+                );
+              })
+              .catch((err) => {
+                console.warn(`[gcad:checkpoint] failed to save local idb checkpoint:`, err);
+              });
+            const ckptMsg: WorkerCheckpointReadyResponse = {
+              type: 'CHECKPOINT_READY',
+              generation: ckptGen,
+              docId: ckptDocId,
+              checkpointBytes: built.checkpointBytes,
+            };
+            self.postMessage(ckptMsg, { transfer: [built.checkpointBytes.buffer] });
+          } catch (err) {
+            console.warn(`[gcad:checkpoint] deferred checkpoint build failed:`, err);
+          }
+        }, 0);
+      }
     } catch (err: any) {
       self.postMessage({
         type: 'REGEN_RESULT',

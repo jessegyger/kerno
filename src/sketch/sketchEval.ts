@@ -42,7 +42,7 @@ registerFeatureEvaluator('sketch', (adapter, doc, feature, bodies, ctx) => {
   if (params && Array.isArray(params.lines)) {
     const refreshed = refreshHostedOutline(adapter, feature, params, bodies);
     const resolvedExt = resolveSketchExternalRefsInDoc(refreshed, doc, bodies, adapter, ctx);
-    if (params.preSolved && !resolvedExt.changed) {
+    if (params.preSolved && !resolvedExt.changed && refreshed === params) {
       return { kind: 'pass' };
     }
     const prepared = prepareSketchForSolve(resolvedExt.params);

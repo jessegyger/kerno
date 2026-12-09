@@ -2543,6 +2543,22 @@ const SketchPatternAnchorSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('point'), pointId: z.string() }),
   z.object({ kind: z.literal('midpoint'), lineId: z.string() }),
   z.object({ kind: z.literal('line'), lineId: z.string() }),
+  z.object({
+    kind: z.literal('outlineVertex'),
+    loopIndex: z.number().int().min(0),
+    vertexIndex: z.number().int().min(0),
+  }),
+  z.object({
+    kind: z.literal('outlineMidpoint'),
+    loopIndex: z.number().int().min(0),
+    segmentIndex: z.number().int().min(0),
+  }),
+  z.object({
+    kind: z.literal('outlineEdge'),
+    loopIndex: z.number().int().min(0),
+    segmentIndex: z.number().int().min(0),
+    t: z.number().optional(),
+  }),
 ]);
 
 const SketchPatternRectSchema = z.object({
