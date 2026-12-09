@@ -167,7 +167,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
     const picked = pickedFacesOf(useSelectionStore.getState().items);
     if (selected.length === 0 && sketchLoops.length === 0 && picked.length > 0) {
       const owningFillet = findOwningFilletFeature(picked[0].faceName, doc);
-      if (owningFillet && picked.every((pf) => pf.faceName.startsWith(`${owningFillet.id}/`))) {
+      if (owningFillet && picked.every((pf) => findOwningFilletFeature(pf.faceName, doc)?.id === owningFillet.id)) {
         useFilletStore.getState().edit(owningFillet);
         return;
       }

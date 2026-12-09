@@ -444,13 +444,29 @@ describe('Appearance & 3D Print integration', () => {
     app.setColor('#2563eb');
     expect(useDocumentStore.getState().document.bodies.body_a?.appearance?.color).toBe('#2563eb');
 
-    // Switching to Faces mode scopes face picks strictly to body_a
+    // Plain-clicking body_b paints body_b independently (does NOT link to body_a)
+    app.selectHit('body_b', ['other_face'], false);
+    expect(useAppearanceStore.getState().selectedBodyIds).toEqual(['body_b']);
+    app.setColor('#dc2626');
+    expect(useDocumentStore.getState().document.bodies.body_b?.appearance?.color).toBe('#dc2626');
+    expect(useDocumentStore.getState().document.bodies.body_a?.appearance?.color).toBe('#2563eb');
+
+    // Shift+clicking body_a explicitly links body_b and body_a into one shared group
+    app.selectHit('body_a', ['f1'], true);
+    expect(useAppearanceStore.getState().selectedBodyIds).toEqual(['body_b', 'body_a']);
+    app.setColor('#16a34a');
+    expect(useDocumentStore.getState().document.bodies.body_a?.appearance?.color).toBe('#16a34a');
+    expect(useDocumentStore.getState().document.bodies.body_b?.appearance?.color).toBe('#16a34a');
+
+    // Switching to Faces mode allows linking faces across multiple bodies
     app.setTargetMode('face');
     expect(useAppearanceStore.getState().targetMode).toBe('face');
     app.selectHit('body_b', ['other_face']);
-    expect(useAppearanceStore.getState().selectedFaces).toEqual([]);
     app.selectHit('body_a', ['pip_1']);
-    expect(useAppearanceStore.getState().selectedFaces).toEqual([{ bodyId: 'body_a', faceKey: 'pip_1' }]);
+    expect(useAppearanceStore.getState().selectedFaces).toEqual([
+      { bodyId: 'body_b', faceKey: 'other_face' },
+      { bodyId: 'body_a', faceKey: 'pip_1' },
+    ]);
     app.close();
   });
 });

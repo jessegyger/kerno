@@ -3471,7 +3471,6 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         appearanceActive &&
         !appearancePickingBody &&
         appearanceTargetMode === 'face' &&
-        (!appearanceActiveBodyId || solid.bodyId === appearanceActiveBodyId) &&
         hoveredFace != null
       ) {
         // Prefer exact pickToken match first so distinct faces sharing a kernel faceName never collide!
@@ -3759,8 +3758,16 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             : highlightedAppearanceGroup.faces.some(
                 (f) => f.bodyId === solid.bodyId && f.faceKey === appFaceKey,
               ));
+        const isAppearancePickedBody =
+          appearanceActive &&
+          appearancePickingBody &&
+          appearanceSelectedBodyIds.includes(solid.bodyId);
+        // Only fill-highlight the whole body during Step 1 (picking a body).
+        // Once a body is chosen and you are applying colors, highlight only its edge lines
+        // so the real material/color stays completely clean.
         const isAppearanceBodyHover =
-          isAppearanceBodyMode &&
+          appearanceActive &&
+          appearancePickingBody &&
           hoveredFace != null &&
           solid.faces.some((f) => f.pickToken === hoveredFace || (f.faceName.length > 0 && f.faceName === hoveredFace));
         const isAppearanceFaceHover =
@@ -3800,6 +3807,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           ? false
           : isHovered ||
             isShellBodyHover ||
+            isAppearancePickedBody ||
             isAppearanceBodyHover ||
             isAppearanceFaceHover ||
             isAppearanceGroupHighlight ||
@@ -6318,7 +6326,15 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           curveHover?.kind === 'edge' &&
           sameCurve(curveHover, { kind: 'edge', bodyId: solid.bodyId, edgeName: edge.edgeName });
         if (isHoveredEdge) hoveredEdgeDrawn = true;
+        const isAppearanceEdgeHover =
+          appearanceActive &&
+          !appearancePickingBody &&
+          appearanceTargetMode === 'body' &&
+          appearanceSelectedBodyIds.includes(solid.bodyId) &&
+          hoveredFace != null &&
+          solid.faces.some((f) => f.pickToken === hoveredFace || (f.faceName.length > 0 && f.faceName === hoveredFace));
         const directHot =
+          isAppearanceEdgeHover ||
           isFilletEdge ||
           isChamferEdge ||
           isRevolveEdge ||
@@ -6483,7 +6499,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     applyClippingToObject(group, clipPlanesRef.current);
     applyMoveTransformRef.current();
     applyPullHideRef.current();
-  }, [displaySolids, solids, document.bodies, curveHover, curveSelected, filletActive, filletEdges, filletDragging, chamferActive, chamferEdges, chamferDragging, featureLit, bodyLit, combineActive, combineTargetBodies, combineToolBodies, combineHoveredBodyId, splitBodyActive, splitBodyTargets, splitBodyHoveredBodyId, mirrorActive, mirrorType, mirrorBodyIds, mirrorHoveredBodyId, patRectActive, patRectType, patRectBodyIds, patRectHoveredBodyId, patRectHoveredEdge, patCircActive, patCircType, patCircBodyIds, patCircAxis, patCircHoveredBodyId, patCircHoveredEdge, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceSelectedBodyIds, appearanceSelectedFaces, revolveActive, revolveAxis, revolveHoveredEdge, pipeActive, pipePath, pipeHoverPath, previewSolids, previewError, themeMode, themeOverrides, measureActive, measureSelections, measureHovered]);
+  }, [displaySolids, solids, document.bodies, hoveredFace, curveHover, curveSelected, filletActive, filletEdges, filletDragging, chamferActive, chamferEdges, chamferDragging, featureLit, bodyLit, combineActive, combineTargetBodies, combineToolBodies, combineHoveredBodyId, splitBodyActive, splitBodyTargets, splitBodyHoveredBodyId, mirrorActive, mirrorType, mirrorBodyIds, mirrorHoveredBodyId, patRectActive, patRectType, patRectBodyIds, patRectHoveredBodyId, patRectHoveredEdge, patCircActive, patCircType, patCircBodyIds, patCircAxis, patCircHoveredBodyId, patCircHoveredEdge, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceSelectedBodyIds, appearanceSelectedFaces, revolveActive, revolveAxis, revolveHoveredEdge, pipeActive, pipePath, pipeHoverPath, previewSolids, previewError, themeMode, themeOverrides, measureActive, measureSelections, measureHovered]);
 
   const profileFaces = solids.flatMap((solid) => solid.faces);
   const profilesCuts = (regions: SketchLoop[], reach: number) => {
@@ -11716,7 +11732,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       cursor: () => element.style.cursor,
       loops,
       selectedLoopKeys: loopSelected,
-      solids,
+      solids: solids.filter((s) => useDocumentStore.getState().document.bodies[s.bodyId]?.visible !== false),
       solidGroup: solidGroupRef.current,
       rememberFace,
       hoverFace: (face) => {
@@ -13359,7 +13375,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             }
           }
           if (appState.pickingBody) {
-            appState.selectBody(picked.bodyId);
+            appState.selectBody(picked.bodyId, clickedKey ?? undefined, additive);
           } else if (appState.targetMode === 'face' && clickedKey) {
             const expandedKeys = solid
               ? expandFaceSelection(

@@ -279,13 +279,35 @@ function vertexStyleOf(feature: FeatureNode): VertexFilletStyle {
   return feature.params.vertexStyle === 'smooth' ? 'smooth' : 'dome';
 }
 
-/** Find the non-suppressed `solid.fillet` feature that owns `faceName`, if any. */
-export function findOwningFilletFeature(faceName: string | undefined, doc: DocumentModel): FeatureNode | null {
+/**
+ * Find the non-suppressed `solid.fillet` feature that owns `faceName`, if any.
+ * Planar faces are never fillet blends (a fillet can occasionally split or rebuild an
+ * adjacent flat face under its feature id), so pressing Q on a flat face stays
+ * Press/Pull rather than opening Edit Fillet.
+ */
+export function findOwningFilletFeature(
+  faceName: string | undefined,
+  doc: DocumentModel,
+  geomType?: string,
+): FeatureNode | null {
   if (!faceName) return null;
+  if (geomType === 'plane') return null;
   const slash = faceName.indexOf('/');
   if (slash <= 0) return null;
   const ownerId = faceName.slice(0, slash);
-  return doc.features.find((f) => f.id === ownerId && f.type === 'solid.fillet' && !f.suppressed) ?? null;
+  const feat = doc.features.find((f) => f.id === ownerId && f.type === 'solid.fillet' && !f.suppressed) ?? null;
+  if (!feat) return null;
+  if (!geomType) {
+    const solids = useKernelStore.getState().solids;
+    for (const solid of solids) {
+      const match = solid.faces.find((f) => f.faceName === faceName);
+      if (match) {
+        if (match.geomType === 'plane') return null;
+        break;
+      }
+    }
+  }
+  return feat;
 }
 
 interface FilletSession {

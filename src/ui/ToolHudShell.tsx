@@ -78,6 +78,8 @@ export interface ToolHudShellProps {
   dataTestId?: string;
   verticalWidth?: number;
   defaultHeight?: number;
+  /** Let the panel height grow and shrink automatically to fit its contents instead of pinning a saved height. */
+  autoHeight?: boolean;
   minWidth?: number;
   minHeight?: number;
   zIndex?: number;
@@ -178,6 +180,7 @@ export function ToolHudShell({
   dataTestId,
   verticalWidth,
   defaultHeight,
+  autoHeight = false,
   minWidth,
   minHeight,
   zIndex = Z_SURFACE_BASE,
@@ -530,7 +533,9 @@ export function ToolHudShell({
   const explicitHeight =
     panelMaximized && maxRect
       ? maxRect.height
-      : (resize?.height ?? savedSize?.height ?? (isVertical ? defaultHeight : undefined));
+      : autoHeight
+        ? resize?.height
+        : (resize?.height ?? savedSize?.height ?? (isVertical ? defaultHeight : undefined));
 
   const isPhoneHorizontal = !isVertical && vw < 540;
   const hasTopHeaderBar = isPanel || isVertical || isPhoneHorizontal;

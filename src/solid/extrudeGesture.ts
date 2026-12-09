@@ -207,7 +207,8 @@ function clickExtrude(event: ToolPointer, host: ToolGestureHost) {
         const reach = Math.abs(landed);
         tool.nudgeOperation(reach, profilesCut(chosenLoops, reach, host) || profilesCut(chosenLoops, -reach, host));
       } else {
-        tool.nudgeOperation(landed, faceSweepHitsOther(host.solids, pullFaces, landed) || (!tool.face && profilesCut(chosenLoops, landed, host)));
+        const hitsOther = tool.pullMode !== 'push-pull' && faceSweepHitsOther(host.solids, pullFaces, landed);
+        tool.nudgeOperation(landed, hitsOther || (!tool.face && profilesCut(chosenLoops, landed, host)));
       }
     }
     return;
@@ -274,7 +275,8 @@ export const extrudeGesture: ToolGesture = {
         const pullFaces = tool.faces.length > 0 ? tool.faces : tool.face ? [tool.face] : [];
         tool.setDistance(formatUserLength(signed));
         const chosen = host.loops.filter((loop) => host.selectedLoopKeys.includes(loop.key));
-        tool.nudgeOperation(signed, faceSweepHitsOther(host.solids, pullFaces, signed) || (!tool.face && profilesCut(chosen, signed, host)));
+        const hitsOther = tool.pullMode !== 'push-pull' && faceSweepHitsOther(host.solids, pullFaces, signed);
+        tool.nudgeOperation(signed, hitsOther || (!tool.face && profilesCut(chosen, signed, host)));
       }
       return true;
     }

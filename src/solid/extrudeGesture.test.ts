@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { useDocumentStore } from '../core/commands/store';
+import { useKernelStore } from '../kernel/client';
 import { SketchLoop } from '../sketch/loops';
 import { regionKeysOf, useSelectionStore } from '../session/selection';
 import { toolForFeature } from '../sketch/registry';
@@ -512,6 +513,57 @@ describe('extrude gesture on the tool', () => {
     expect(useFilletStore.getState().radius).toBe('7.5mm');
 
     useFilletStore.getState().close();
+  });
+
+  it('keeps Press/Pull (Q) on a planar face even if its faceName carries a fillet feature prefix', () => {
+    const doc = useDocumentStore.getState().document;
+    const filletFeature = {
+      id: 'feat_fillet_q3',
+      type: 'solid.fillet',
+      typeVersion: 1,
+      name: 'Fillet 3',
+      suppressed: false,
+      params: { radius: '3mm' },
+      refs: { edges: [] },
+    };
+    const prevSolids = useKernelStore.getState().solids;
+    useDocumentStore.setState({
+      document: { ...doc, features: [filletFeature], rollbackIndex: null },
+    });
+    useKernelStore.setState({
+      solids: [
+        {
+          bodyId: 'body_1',
+          faces: [
+            {
+              faceName: 'feat_fillet_q3/blend(flat_side)',
+              geomType: 'plane',
+              positions: new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0]),
+              normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+              indices: new Uint32Array([0, 1, 2]),
+            },
+          ],
+          edges: [],
+          volume: 1000,
+        },
+      ] as unknown as typeof prevSolids,
+    });
+    useSelectionStore.getState().setFace({
+      bodyId: 'body_1',
+      faceName: 'feat_fillet_q3/blend(flat_side)',
+      origin: [5, 5, 0],
+      normal: [0, 0, 1],
+    });
+
+    try {
+      useExtrudeStore.getState().open();
+      expect(useFilletStore.getState().active).toBe(false);
+      expect(useExtrudeStore.getState().active).toBe(true);
+    } finally {
+      useExtrudeStore.getState().close();
+      useSelectionStore.getState().setFace(null);
+      useKernelStore.setState({ solids: prevSolids });
+    }
   });
 });
 

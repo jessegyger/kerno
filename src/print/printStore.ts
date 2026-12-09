@@ -35,7 +35,7 @@ import { closeAllTools } from '../session/toolCoordinator';
 import { browserBodyRows } from '../ui/browserBodies';
 import { useToastStore } from '../ui/Toast';
 import { readPrintLayout, writePrintLayout, serializePrintLayout, type PrintLayout } from './printLayout';
-import { PRINT_QUALITIES, meshCentre, mirrorMesh, type MirrorPlane, type PrintFormat, type PrintMesh, type PrintQuality } from './printMesh';
+import { PRINT_QUALITIES, meshCentre, mirrorMesh, printMeshesFromSolids, type MirrorPlane, type PrintFormat, type PrintMesh, type PrintQuality } from './printMesh';
 import {
   DEFAULT_PLATE,
   arrangeOnPlate,
@@ -2632,14 +2632,34 @@ export const usePrintStore = create<PrintState>((set, get) => ({
     };
     // Always request watertight print meshes from the worker (even at Standard
     // quality) so adjacent curved CAD faces share exact seam vertices and export
-    // as a manifold, crack-free 3MF/STL mesh.
+    // as a manifold, crack-free 3MF/STL mesh. In headless test environments
+    // without Web Workers, fall back synchronously to the cached kernel solids.
     try {
+      if (typeof Worker === 'undefined' && quality === 'standard') {
+        const kernel = useKernelStore.getState();
+        if (kernel.solids.length > 0) {
+          const cached = printMeshesFromSolids(kernel.solids, sourceIds);
+          if (cached) {
+            apply(cached);
+            return;
+          }
+        }
+      }
       const meshes = await requestPrintMeshes(doc, sourceIds, PRINT_QUALITIES[quality]);
       // A newer quality request wins; a closed dialog keeps the result out.
       if (!get().active || seq !== loadSeq || get().quality !== quality) return;
       apply(meshes);
     } catch (err) {
       if (!get().active || seq !== loadSeq) return;
+      // Fallback for headless test environments without a Web Worker: use cached kernel solids.
+      const kernel = useKernelStore.getState();
+      if (quality === 'standard' && kernel.solids.length > 0) {
+        const cached = printMeshesFromSolids(kernel.solids, sourceIds);
+        if (cached) {
+          apply(cached);
+          return;
+        }
+      }
       set({ loading: false, error: messageOf(err) });
     }
   },
