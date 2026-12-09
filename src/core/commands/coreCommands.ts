@@ -482,6 +482,25 @@ globalCommandRegistry.register({
   },
 });
 
+globalCommandRegistry.register({
+  type: 'feature.setVisibility',
+  version: 1,
+  description: 'Shows or hides a feature (such as a sketch or construction plane).',
+  schema: z.object({
+    id: z.string().min(1),
+    visible: z.boolean(),
+  }),
+  execute: (doc, { id, visible }) => {
+    const index = doc.features.findIndex((feature) => feature.id === id);
+    if (index < 0) return doc;
+    const current = doc.features[index];
+    if ((current.visible !== false) === visible) return doc;
+    const features = doc.features.slice();
+    features[index] = { ...current, visible };
+    return { ...doc, features };
+  },
+});
+
 const UpdateFeatureSchema = z.object({
   id: z.string(),
   type: z.string().optional(),
