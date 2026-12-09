@@ -553,7 +553,7 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
       activeDrag.lastAngle = angle;
       activeDrag.accumulatedRad += step;
       const rawDeltaDeg = (activeDrag.accumulatedRad * 180) / Math.PI;
-      const snapped = snapRotationAngle(rawDeltaDeg, snapActive);
+      const snapped = snapRotationAngle(rawDeltaDeg, !event.shiftKey);
       const stepMat = new THREE.Matrix4().makeRotationAxis(
         activeDrag.axisDir,
         THREE.MathUtils.degToRad(snapped.angleDeg),
