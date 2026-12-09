@@ -29,6 +29,7 @@ import { useCombineStore } from '../solid/combineSession';
 import { useMoveStore } from '../solid/moveSession';
 import { useSplitBodyStore } from '../solid/splitBodySession';
 import { useMirrorStore } from '../solid/mirrorSession';
+import { useScaleStore } from '../solid/scaleSession';
 import { usePatternCircStore } from '../solid/patternCircSession';
 import { usePatternRectStore } from '../solid/patternRectSession';
 import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
@@ -286,6 +287,11 @@ export function Browser() {
   const splitBodyToggleBodyPick = useSplitBodyStore((s) => s.toggleBodyPick);
   const splitBodySetHoveredBody = useSplitBodyStore((s) => s.setHoveredBody);
   const mirrorActive = useMirrorStore((s) => s.active);
+  const scaleActive = useScaleStore((s) => s.active);
+  const scaleBodies = useScaleStore((s) => s.bodies);
+  const scaleHoveredBodyId = useScaleStore((s) => s.hoveredBodyId);
+  const scaleToggleBody = useScaleStore((s) => s.toggleBody);
+  const scaleSetHoveredBody = useScaleStore((s) => s.setHoveredBody);
   const mirrorType = useMirrorStore((s) => s.type);
   const mirrorPick = useMirrorStore((s) => s.pick);
   const mirrorBodyIds = useMirrorStore((s) => s.bodyIds);
@@ -1296,6 +1302,7 @@ export function Browser() {
               const isCombineTool = combineActive && combineTools.includes(body.id);
               const isSplitTarget = splitBodyActive && splitBodyTargets.includes(body.id);
               const isMirrorBody = mirrorActive && mirrorType === 'bodies' && mirrorBodyIds.includes(body.id);
+              const isScaleBody = scaleActive && scaleBodies.includes(body.id);
               const isPatternBody =
                 (patRectActive && patRectType === 'bodies' && patRectBodyIds.includes(body.id)) ||
                 (patCircActive && patCircType === 'bodies' && patCircBodyIds.includes(body.id));
@@ -1303,17 +1310,20 @@ export function Browser() {
                 ? (isCombineTarget || isCombineTool)
                 : splitBodyActive
                   ? isSplitTarget
-                  : mirrorActive && mirrorType === 'bodies'
-                    ? isMirrorBody
-                    : (patRectActive && patRectType === 'bodies') || (patCircActive && patCircType === 'bodies')
-                      ? isPatternBody
-                      : selectedBodyIds.includes(body.id) ||
-                        pickedFaceBodyId === body.id ||
-                        (moveActive && moveTarget === 'body' && moveBodyIds.includes(body.id));
+                  : scaleActive
+                    ? isScaleBody
+                    : mirrorActive && mirrorType === 'bodies'
+                      ? isMirrorBody
+                      : (patRectActive && patRectType === 'bodies') || (patCircActive && patCircType === 'bodies')
+                        ? isPatternBody
+                        : selectedBodyIds.includes(body.id) ||
+                          pickedFaceBodyId === body.id ||
+                          (moveActive && moveTarget === 'body' && moveBodyIds.includes(body.id));
               const isWorkspaceBodyHovered =
                 !isPicked &&
                 (hoveredFaceBodyId === body.id ||
                   (combineActive && combineHoveredBodyId === body.id) ||
+                  (scaleActive && scaleHoveredBodyId === body.id) ||
                   (splitBodyActive &&
                     (splitBodyHoveredBodyId === body.id || splitBodyHoveredFace?.bodyId === body.id)) ||
                   (mirrorActive &&
@@ -1473,6 +1483,7 @@ export function Browser() {
                     onClick={(event) => {
                       const additive = event.shiftKey || event.ctrlKey || event.metaKey;
                       if (combineActive) combineToggleBodyPick(body.id);
+                      else if (scaleActive) scaleToggleBody(body.id);
                       else if (splitBodyActive) {
                         if (splitBodyPick === 'bodies') splitBodyToggleBodyPick(body.id);
                       } else if (mirrorActive && mirrorType === 'bodies') mirrorToggleBodyPick(body.id);
@@ -1508,6 +1519,7 @@ export function Browser() {
                     }}
                     onMouseEnter={() => {
                       if (combineActive) combineSetHoveredBody(body.id);
+                      else if (scaleActive) scaleSetHoveredBody(body.id);
                       else if (splitBodyActive) {
                         if (splitBodyPick === 'bodies') splitBodySetHoveredBody(body.id);
                       } else if (mirrorActive && mirrorType === 'bodies') mirrorSetHoveredBody(body.id);
@@ -1517,6 +1529,7 @@ export function Browser() {
                     }}
                     onMouseLeave={() => {
                       if (combineActive) combineSetHoveredBody(null);
+                      else if (scaleActive) scaleSetHoveredBody(null);
                       else if (splitBodyActive) splitBodySetHoveredBody(null);
                       else if (mirrorActive && mirrorType === 'bodies') mirrorSetHoveredBody(null);
                       else if (patRectActive && patRectType === 'bodies') patRectSetHoveredBody(null);

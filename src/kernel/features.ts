@@ -24,6 +24,7 @@ import '../solid/removeBodyEval';
 import '../solid/removeFacesEval';
 import '../solid/revolveEval';
 import '../solid/shellEval';
+import '../solid/scaleEval';
 import '../solid/draftEval';
 import '../solid/sphereEval';
 import '../solid/cylinderEval';

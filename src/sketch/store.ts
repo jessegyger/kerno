@@ -48,8 +48,14 @@ import {
   stampPatternCopiesOfOffsets,
 } from './patternRelation';
 import { toast } from '../ui/Toast';
-import { rectangleCorners, rectangleHasArea, RectMode } from './rectangle';
-import { CircleMode, fitCircle } from './circle';
+import {
+  rectangleCorners,
+  rectangleHasArea,
+  RectMode,
+  threePointRectangleCorners,
+  threePointRectangleHasArea,
+} from './rectangle';
+import { CircleMode, fitCircle, fitThreeTangentCircle, fitTwoTangentCircle, type TangentCurve2D } from './circle';
 import { ArcMode, arcPeakPoint, fitArc } from './arc';
 import { ellipseMinorAt } from './ellipse';
 import { lengthMm, parameterContext } from '../core/expressions/parameters';
@@ -203,6 +209,7 @@ interface SketchState {
     | 'ellipse'
     | 'spline'
     | 'polygon'
+    | 'point'
     | 'trim'
     | 'extend'
     | 'mirror'
@@ -212,12 +219,18 @@ interface SketchState {
     | 'sketchMove'
     | 'patternRect'
     | 'patternCirc';
+  /** When true, newly drawn sketch geometry (lines, arcs, circles, etc.) is created as construction geometry. */
+  drawConstruction: boolean;
   /** Normal draws from point to point; symmetric grows equally in both directions from center. */
   lineMode: LineMode;
   /** Corner is two opposite corners. Center grows both ways from the first click. */
   rectMode: RectMode;
-  /** Center is center-and-rim, twoPoint is diameter ends, threePoint is perimeter points. */
+  /** Center is center-and-rim, twoPoint is diameter ends, threePoint is perimeter points, twoTangent/threeTangent pick curves. */
   circleMode: CircleMode;
+  /** Picked tangent curves for 2-Tangent and 3-Tangent circle modes. */
+  circleTangentPicks: { curveId: string; uv: [number, number] }[];
+  /** Hovered curve ID while picking tangent curves for 2-Tangent / 3-Tangent circle. */
+  circleTangentHoverCurveId: string | null;
   arcMode: ArcMode;
   /** Inscribed puts vertices on the circle; circumscribed puts edges tangent to it. */
   polygonMode: PolygonMode;
@@ -381,6 +394,10 @@ interface SketchState {
   setRectMode: (mode: RectMode) => void;
   startCircle: () => void;
   setCircleMode: (mode: CircleMode) => void;
+  addCircleTangentPick: (curveId: string, uv: [number, number]) => boolean;
+  commitTwoTangentCircle: (cursorUv: [number, number]) => boolean;
+  setCircleTangentHoverCurveId: (curveId: string | null) => void;
+  clearCircleTangentPicks: () => void;
   startArc: () => void;
   setArcMode: (mode: ArcMode) => void;
   startEllipse: () => void;
@@ -392,6 +409,9 @@ interface SketchState {
   startPolygon: () => void;
   setPolygonMode: (mode: PolygonMode) => void;
   setPolygonSides: (sides: number) => void;
+  startPoint: () => void;
+  setDrawConstruction: (on: boolean) => void;
+  toggleDrawConstruction: () => void;
   startTrim: () => void;
   startExtend: () => void;
   startMirror: () => void;
@@ -650,9 +670,12 @@ function armConstraintFlash(flash: ConstraintFlash | null) {
 export const useSketchStore = create<SketchState>((set, get) => ({
   mode: 'idle',
   tool: 'line',
+  drawConstruction: false,
   lineMode: 'normal',
   rectMode: 'corner',
   circleMode: 'center',
+  circleTangentPicks: [],
+  circleTangentHoverCurveId: null,
   arcMode: 'threePoint',
   polygonMode: 'inscribed',
   polygonSides: DEFAULT_POLYGON_SIDES,
@@ -841,7 +864,13 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     get().openSketch(id, true);
   },
 
-  startLine: () => armDraw(set, get, 'line'),
+  startLine: () => {
+    set({ lineMode: 'normal', circleTangentPicks: [], circleTangentHoverCurveId: null });
+    armDraw(set, get, 'line');
+  },
+  startPoint: () => armDraw(set, get, 'point'),
+  setDrawConstruction: (drawConstruction) => set({ drawConstruction }),
+  toggleDrawConstruction: () => set((s) => ({ drawConstruction: !s.drawConstruction })),
   setLineMode: (lineMode) => {
     clearSketchInference();
     set({
@@ -858,7 +887,10 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       snapTargets: [],
     });
   },
-  startRectangle: () => armDraw(set, get, 'rectangle'),
+  startRectangle: () => {
+    set({ rectMode: 'corner', circleTangentPicks: [], circleTangentHoverCurveId: null });
+    armDraw(set, get, 'rectangle');
+  },
   setRectMode: (rectMode) => {
     clearSketchInference();
     set({
@@ -875,11 +907,16 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       snapTargets: [],
     });
   },
-  startCircle: () => armDraw(set, get, 'circle'),
+  startCircle: () => {
+    set({ circleMode: 'center', circleTangentPicks: [], circleTangentHoverCurveId: null });
+    armDraw(set, get, 'circle');
+  },
   setCircleMode: (circleMode) => {
     clearSketchInference();
     set({
       circleMode,
+      circleTangentPicks: [],
+      circleTangentHoverCurveId: null,
       draft: [],
       draftSnaps: [],
       cursor: null,
@@ -891,6 +928,147 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       guides: [],
       snapTargets: [],
     });
+  },
+  setCircleTangentHoverCurveId: (circleTangentHoverCurveId) => set({ circleTangentHoverCurveId }),
+  clearCircleTangentPicks: () => set({ circleTangentPicks: [], circleTangentHoverCurveId: null }),
+  addCircleTangentPick: (curveId, uv) => {
+    const { mode, tool, circleMode, sketchId, plane, circleTangentPicks, drawConstruction } = get();
+    if (mode !== 'draw' || tool !== 'circle' || !sketchId || !plane) return false;
+    if (circleMode !== 'twoTangent' && circleMode !== 'threeTangent') return false;
+    if (circleTangentPicks.some((p) => p.curveId === curveId)) {
+      set({
+        circleTangentPicks: circleTangentPicks.filter((p) => p.curveId !== curveId),
+      });
+      return true;
+    }
+    const doc = useDocumentStore.getState().document;
+    const sketch = sketchById(doc, sketchId);
+    if (!sketch) return false;
+    const ctx = parameterContext(doc);
+    if (!sketchTangentCurve(sketch, curveId, ctx)) return false;
+
+    const nextPicks = [...circleTangentPicks, { curveId, uv }];
+    if (circleMode === 'twoTangent') {
+      set({
+        circleTangentPicks: nextPicks.slice(0, 2),
+        circleTangentHoverCurveId: null,
+        lockLength: null,
+        lockAngle: null,
+      });
+      return true;
+    }
+
+    // threeTangent
+    if (nextPicks.length < 3) {
+      set({
+        circleTangentPicks: nextPicks,
+        circleTangentHoverCurveId: null,
+      });
+      return true;
+    }
+    const c1 = sketchTangentCurve(sketch, nextPicks[0].curveId, ctx);
+    const c2 = sketchTangentCurve(sketch, nextPicks[1].curveId, ctx);
+    const c3 = sketchTangentCurve(sketch, nextPicks[2].curveId, ctx);
+    if (!c1 || !c2 || !c3) return false;
+    const hintUv: [number, number] = [
+      (nextPicks[0].uv[0] + nextPicks[1].uv[0] + nextPicks[2].uv[0]) / 3,
+      (nextPicks[0].uv[1] + nextPicks[1].uv[1] + nextPicks[2].uv[1]) / 3,
+    ];
+    const fitted = fitThreeTangentCircle(c1, c2, c3, hintUv);
+    if (!fitted || fitted.radius < 1e-4) return false;
+    const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
+    const circleId = mintId('cir_');
+    const constraints: InferredCon[] = [
+      { kind: 'tangent', refs: [circleId, nextPicks[0].curveId], inferred: true },
+      { kind: 'tangent', refs: [circleId, nextPicks[1].curveId], inferred: true },
+      { kind: 'tangent', refs: [circleId, nextPicks[2].curveId], inferred: true },
+    ];
+    dispatchSketch({
+      type: 'sketch.addCircle',
+      version: 1,
+      params: {
+        sketch: sketchId,
+        id: circleId,
+        plane,
+        center: [round6(fitted.center[0]), round6(fitted.center[1])],
+        radius: `${round6(fitted.radius)} mm`,
+        ...(drawConstruction ? { construction: true } : {}),
+        constraints,
+      },
+      meta: { source: 'ui', label: '3-Tangent Circle' },
+    });
+    clearSketchInference();
+    set({
+      circleTangentPicks: [],
+      circleTangentHoverCurveId: null,
+      draft: [],
+      draftSnaps: [],
+      lockLength: null,
+      lockAngle: null,
+      tracked: [],
+      guides: [],
+    });
+    return true;
+  },
+  commitTwoTangentCircle: (cursorUv) => {
+    const { mode, tool, circleMode, sketchId, plane, circleTangentPicks, lockLength, typedLengthExpr, drawConstruction } =
+      get();
+    if (mode !== 'draw' || tool !== 'circle' || circleMode !== 'twoTangent' || !sketchId || !plane) return false;
+    if (circleTangentPicks.length < 2) return false;
+    const doc = useDocumentStore.getState().document;
+    const sketch = sketchById(doc, sketchId);
+    if (!sketch) return false;
+    const ctx = parameterContext(doc);
+    const c1 = sketchTangentCurve(sketch, circleTangentPicks[0].curveId, ctx);
+    const c2 = sketchTangentCurve(sketch, circleTangentPicks[1].curveId, ctx);
+    if (!c1 || !c2) return false;
+    const fixedRadius = lockLength != null ? Math.abs(lockLength) / 2 : null;
+    const fitted = fitTwoTangentCircle(c1, c2, cursorUv, fixedRadius);
+    if (!fitted || fitted.radius < 1e-4) return false;
+    const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
+    const circleId = mintId('cir_');
+    const constraints: InferredCon[] = [
+      { kind: 'tangent', refs: [circleId, circleTangentPicks[0].curveId], inferred: true },
+      { kind: 'tangent', refs: [circleId, circleTangentPicks[1].curveId], inferred: true },
+    ];
+    const dimensions =
+      lockLength != null
+        ? [
+            {
+              kind: 'diameter' as const,
+              refs: [circleId],
+              expr: drivingExpr(typedLengthExpr, fitted.radius * 2),
+              driving: true,
+            },
+          ]
+        : undefined;
+    dispatchSketch({
+      type: 'sketch.addCircle',
+      version: 1,
+      params: {
+        sketch: sketchId,
+        id: circleId,
+        plane,
+        center: [round6(fitted.center[0]), round6(fitted.center[1])],
+        radius: `${round6(fitted.radius)} mm`,
+        ...(drawConstruction ? { construction: true } : {}),
+        constraints,
+        ...(dimensions ? { dimensions } : {}),
+      },
+      meta: { source: 'ui', label: '2-Tangent Circle' },
+    });
+    clearSketchInference();
+    set({
+      circleTangentPicks: [],
+      circleTangentHoverCurveId: null,
+      draft: [],
+      draftSnaps: [],
+      lockLength: null,
+      lockAngle: null,
+      tracked: [],
+      guides: [],
+    });
+    return true;
   },
   startArc: () => armDraw(set, get, 'arc'),
   startEllipse: () => armDraw(set, get, 'ellipse'),
@@ -2536,6 +2714,19 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     const { mode, draft, draftSnaps = [], plane, sketchId, tool, snapKind } = get();
     if (mode !== 'draw' || !plane || !sketchId) return;
     const last = draft[draft.length - 1];
+    if (tool === 'point') {
+      saveStandalonePoint(sketchId, plane, point, snapKind);
+      clearSketchInference();
+      set({
+        draft: [],
+        draftSnaps: [],
+        lockLength: null,
+        lockAngle: null,
+        tracked: [],
+        guides: [],
+      });
+      return;
+    }
     if (tool === 'circle') {
       const { circleMode } = get();
       if (circleMode === 'center' || circleMode === 'twoPoint') {
@@ -2755,6 +2946,58 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       return;
     }
     if (tool === 'rectangle') {
+      const { rectMode } = get();
+      if (rectMode === 'threePoint') {
+        if (draft.length === 0) {
+          set({
+            draft: [point],
+            draftSnaps: [snapKind],
+            lockLength: null,
+            lockAngle: null,
+            cursor: lockedCursor({ ...get(), draft: [point], lockLength: null, lockAngle: null }, get().rawCursor),
+          });
+          return;
+        }
+        if (draft.length === 1) {
+          if (Math.hypot(point[0] - draft[0][0], point[1] - draft[0][1], point[2] - draft[0][2]) < 1e-4) {
+            return;
+          }
+          const nextDraft = [draft[0], point];
+          set({
+            draft: nextDraft,
+            draftSnaps: [draftSnaps[0] ?? null, snapKind],
+            lockLength: null,
+            lockAngle: null,
+            cursor: lockedCursor({ ...get(), draft: nextDraft, lockLength: null, lockAngle: null }, get().rawCursor),
+          });
+          return;
+        }
+        if (
+          !saveThreePointRectangle(
+            sketchId,
+            plane,
+            draft[0],
+            draft[1],
+            point,
+            [draftSnaps[0] ?? null, draftSnaps[1] ?? null, snapKind],
+          )
+        ) {
+          return;
+        }
+        clearSketchInference();
+        set({
+          draft: [],
+          draftSnaps: [],
+          lockLength: null,
+          lockAngle: null,
+          tracked: [],
+          guides: [],
+          cursor: null,
+          rawCursor: null,
+          snapKind: null,
+        });
+        return;
+      }
       if (!last) {
         set({
           draft: [point],
@@ -2904,8 +3147,18 @@ export const useSketchStore = create<SketchState>((set, get) => ({
   setTypedAngleExpr: (typedAngleExpr) => set({ typedAngleExpr }),
 
   commitLockedPoint: () => {
-    const { cursor, draft, mode } = get();
-    if (mode !== 'draw' || !cursor || draft.length === 0) return;
+    const { cursor, draft, mode, tool, circleMode, circleTangentPicks, plane, placement } = get();
+    if (mode !== 'draw') return;
+    if (tool === 'circle' && circleMode === 'twoTangent' && circleTangentPicks.length >= 2 && plane) {
+      const fallbackUv: [number, number] = [
+        (circleTangentPicks[0].uv[0] + circleTangentPicks[1].uv[0]) / 2,
+        (circleTangentPicks[0].uv[1] + circleTangentPicks[1].uv[1]) / 2,
+      ];
+      const uv = cursor ? toPlaneUv(new THREE.Vector3(...cursor), plane, placement) : fallbackUv;
+      get().commitTwoTangentCircle([uv[0], uv[1]]);
+      return;
+    }
+    if (!cursor || draft.length === 0) return;
     get().addPoint(cursor);
   },
 
@@ -4293,6 +4546,12 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     }
     set({
       mode: 'sketch',
+      lineMode: 'normal',
+      rectMode: 'corner',
+      circleMode: 'center',
+      drawConstruction: false,
+      circleTangentPicks: [],
+      circleTangentHoverCurveId: null,
       draft: [],
       draftSnaps: [],
       cursor: null,
@@ -5176,6 +5435,8 @@ function ensureSketchForModifyTool(
     sketchId: null,
     draft: [],
     draftSnaps: [],
+    circleTangentPicks: [],
+    circleTangentHoverCurveId: null,
     cursor: null,
     rawCursor: null,
     snapKind: null,
@@ -5205,6 +5466,7 @@ function armDraw(
     | 'ellipse'
     | 'spline'
     | 'polygon'
+    | 'point'
     | 'trim'
     | 'extend'
     | 'mirror'
@@ -5356,6 +5618,8 @@ function armDraw(
     placement: null,
     draft: [],
     draftSnaps: [],
+    circleTangentPicks: [],
+    circleTangentHoverCurveId: null,
     cursor: null,
     rawCursor: null,
     snapKind: null,
@@ -5760,6 +6024,7 @@ function saveRectangle(
         id: lineIds[i],
         plane,
         ...params,
+        ...(useSketchStore.getState().drawConstruction ? { construction: true } : {}),
         constraints,
         ...(dimensions ? { dimensions } : {}),
       },
@@ -5773,6 +6038,121 @@ function saveRectangle(
     applyingCommand = false;
   }
   return true;
+}
+
+function saveThreePointRectangle(
+  sketchId: string,
+  plane: PlaneId,
+  p0: Pt,
+  p1: Pt,
+  p2: Pt,
+  snaps: (SnapKind | null)[] = [],
+): boolean {
+  const { placement, lockLength, typedLengthExpr, drawConstruction } = useSketchStore.getState();
+  const doc = useDocumentStore.getState().document;
+  const sketch = sketchById(doc, sketchId);
+  const ctx = parameterContext(doc);
+  const u0 = toPlaneUv(new THREE.Vector3(...p0), plane, placement);
+  const u1 = toPlaneUv(new THREE.Vector3(...p1), plane, placement);
+  const u2 = toPlaneUv(new THREE.Vector3(...p2), plane, placement);
+  const corners = threePointRectangleCorners([u0[0], u0[1]], [u1[0], u1[1]], [u2[0], u2[1]]);
+  if (!corners || !threePointRectangleHasArea([u0[0], u0[1]], [u1[0], u1[1]], [u2[0], u2[1]])) {
+    return false;
+  }
+  const lineIds = [mintId('ln_'), mintId('ln_'), mintId('ln_'), mintId('ln_')];
+  const commands = [];
+  for (let i = 0; i < 4; i += 1) {
+    const start = fromPlaneUv(corners[i], plane, placement);
+    const end = fromPlaneUv(corners[(i + 1) % 4], plane, placement);
+    const params = lineCommandParams(plane, [start.x, start.y, start.z], [end.x, end.y, end.z], placement);
+    if (!params) return false;
+    const constraints: InferredCon[] = [];
+    if (i > 0) {
+      constraints.push({
+        kind: 'coincident',
+        refs: [`${lineIds[i - 1]}_p2`, `${lineIds[i]}_p1`],
+        inferred: true,
+      });
+    }
+    if (i === 1) {
+      constraints.push({ kind: 'perpendicular', refs: [lineIds[0], lineIds[1]], inferred: true });
+    } else if (i === 2) {
+      constraints.push({ kind: 'parallel', refs: [lineIds[0], lineIds[2]], inferred: true });
+    } else if (i === 3) {
+      constraints.push({
+        kind: 'coincident',
+        refs: [`${lineIds[3]}_p2`, `${lineIds[0]}_p1`],
+        inferred: true,
+      });
+      constraints.push({ kind: 'parallel', refs: [lineIds[1], lineIds[3]], inferred: true });
+    }
+    if (i === 0) {
+      constraints.push(...inferPointConstraints(sketch, `${lineIds[0]}_p1`, corners[0], snaps[0] ?? null, ctx));
+    } else if (i === 1) {
+      constraints.push(...inferPointConstraints(sketch, `${lineIds[1]}_p1`, corners[1], snaps[1] ?? null, ctx));
+    } else if (i === 2) {
+      constraints.push(...inferPointConstraints(sketch, `${lineIds[2]}_p1`, corners[2], snaps[2] ?? null, ctx));
+    }
+    const dimensions =
+      i === 1 && lockLength != null
+        ? [{ kind: 'distance' as const, refs: [lineIds[1]], expr: drivingExpr(typedLengthExpr, lockLength), driving: true }]
+        : undefined;
+    commands.push({
+      type: 'sketch.addLine',
+      version: 1,
+      params: {
+        sketch: sketchId,
+        id: lineIds[i],
+        plane,
+        ...params,
+        ...(drawConstruction ? { construction: true } : {}),
+        constraints,
+        ...(dimensions ? { dimensions } : {}),
+      },
+      meta: { source: 'ui' as const, label: 'Line' },
+    });
+  }
+  applyingCommand = true;
+  try {
+    useDocumentStore.getState().dispatchTransaction({ label: '3-Point Rectangle', commands });
+  } finally {
+    applyingCommand = false;
+  }
+  return true;
+}
+
+/** Resolve a sketch line, circle, or arc into a 2D tangent primitive for 2/3-tangent circle solving. */
+export function sketchTangentCurve(
+  sketch: SketchRecord,
+  curveId: string,
+  ctx: ReturnType<typeof parameterContext>,
+): TangentCurve2D | null {
+  const line = sketch.lines.find((l) => l.id === curveId);
+  if (line) {
+    try {
+      const uv = lineUv(line, ctx);
+      return { kind: 'line', id: line.id, a: uv.start, b: uv.end };
+    } catch {
+      return null;
+    }
+  }
+  const circle = sketch.circles.find((c) => c.id === curveId);
+  if (circle) {
+    try {
+      const r = lengthMm(circle.radius, ctx);
+      if (r >= 1e-4) return { kind: 'circle', id: circle.id, center: circle.center, radius: r };
+    } catch {}
+    return null;
+  }
+  const arc = sketch.arcs.find((a) => a.id === curveId);
+  if (arc) {
+    const fitted = fitArc(arc.start, arc.end, arc.mid);
+    if (fitted && fitted.radius >= 1e-4) {
+      return { kind: 'circle', id: arc.id, center: fitted.center, radius: fitted.radius };
+    }
+    return null;
+  }
+  return null;
 }
 
 function saveCircle(
@@ -5823,6 +6203,7 @@ function saveCircle(
       plane,
       center: [round6(fitted.center[0]), round6(fitted.center[1])],
       radius: `${round6(fitted.radius)} mm`,
+      ...(useSketchStore.getState().drawConstruction ? { construction: true } : {}),
       ...(constraints.length ? { constraints } : {}),
       ...(dimensions ? { dimensions } : {}),
     },
@@ -5875,6 +6256,7 @@ function saveArc(
       start: [round6(uvs[0][0]), round6(uvs[0][1])],
       end: [round6(uvs[1][0]), round6(uvs[1][1])],
       mid: [round6(peak[0]), round6(peak[1])],
+      ...(useSketchStore.getState().drawConstruction ? { construction: true } : {}),
       ...(constraints.length ? { constraints } : {}),
       ...(dimensions ? { dimensions } : {}),
     },
@@ -5917,6 +6299,7 @@ function saveEllipse(
       start: [round6(uvs[0][0]), round6(uvs[0][1])],
       end: [round6(uvs[1][0]), round6(uvs[1][1])],
       minor: `${round6(minor)} mm`,
+      ...(useSketchStore.getState().drawConstruction ? { construction: true } : {}),
       ...(constraints.length ? { constraints } : {}),
     },
     meta: { source: 'ui', label: 'Ellipse' },
@@ -5958,6 +6341,7 @@ function saveSpline(
       points: uvs,
       ptIds,
       ...(closed ? { closed: true } : {}),
+      ...(useSketchStore.getState().drawConstruction ? { construction: true } : {}),
       ...(constraints.length ? { constraints } : {}),
     },
     meta: { source: 'ui', label: 'Spline' },
@@ -6008,11 +6392,42 @@ function savePolygon(
       sides,
       angle: `${round6(angleDeg)} deg`,
       mode: polygonMode,
+      ...(useSketchStore.getState().drawConstruction ? { construction: true } : {}),
       circleId,
       ...(constraints.length ? { constraints } : {}),
       ...(dimensions ? { dimensions } : {}),
     },
     meta: { source: 'ui', label: 'Polygon' },
+  });
+  return true;
+}
+
+function saveStandalonePoint(
+  sketchId: string,
+  plane: PlaneId,
+  point: Pt,
+  snapKind: SnapKind | null = null,
+): boolean {
+  const { placement, drawConstruction } = useSketchStore.getState();
+  const doc = useDocumentStore.getState().document;
+  const sketch = sketchById(doc, sketchId);
+  const ctx = parameterContext(doc);
+  const uv = toPlaneUv(new THREE.Vector3(...point), plane, placement);
+  const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
+  const ptId = mintId('pt_');
+  const constraints = inferPointConstraints(sketch, ptId, [uv[0], uv[1]], snapKind, ctx);
+  dispatchSketch({
+    type: 'sketch.addPoint',
+    version: 1,
+    params: {
+      sketch: sketchId,
+      id: ptId,
+      plane,
+      uv: [round6(uv[0]), round6(uv[1])],
+      ...(drawConstruction ? { construction: true } : {}),
+      ...(constraints.length ? { constraints } : {}),
+    },
+    meta: { source: 'ui', label: 'Point' },
   });
   return true;
 }
@@ -6052,6 +6467,7 @@ function saveLine(
       id: lineId,
       plane,
       ...params,
+      ...(state.drawConstruction ? { construction: true } : {}),
       ...(constraints.length ? { constraints } : {}),
       ...(dimensions.length ? { dimensions } : {}),
     },
@@ -6068,6 +6484,8 @@ function blankSession(): Pick<
   | 'sketchId'
   | 'draft'
   | 'draftSnaps'
+  | 'circleTangentPicks'
+  | 'circleTangentHoverCurveId'
   | 'cursor'
   | 'rawCursor'
   | 'snapKind'
@@ -6109,6 +6527,8 @@ function blankSession(): Pick<
     sketchId: null,
     draft: [],
     draftSnaps: [],
+    circleTangentPicks: [],
+    circleTangentHoverCurveId: null,
     cursor: null,
     rawCursor: null,
     snapKind: null,
@@ -6291,6 +6711,7 @@ function lockedCursor(
       | 'ellipse'
       | 'spline'
       | 'polygon'
+      | 'point'
       | 'trim'
       | 'extend'
       | 'mirror'
@@ -6353,14 +6774,37 @@ function lockedCursor(
     return raw;
   }
   if (state.tool === 'rectangle') {
-    const scale = state.rectMode === 'center' ? 0.5 : 1;
-    const signU = b[0] >= a[0] ? 1 : -1;
-    const signV = b[1] >= a[1] ? 1 : -1;
-    const u = state.lockLength != null ? a[0] + signU * Math.abs(state.lockLength) * scale : b[0];
-    const v = state.lockAngle != null ? a[1] + signV * Math.abs(state.lockAngle) * scale : b[1];
-    if (u === b[0] && v === b[1]) return raw;
-    const point = fromPlaneUv([u, v], state.plane, placement);
-    return [point.x, point.y, point.z];
+    if (state.rectMode === 'threePoint') {
+      if (state.draft.length >= 2) {
+        if (state.lockLength == null) return raw;
+        const u0 = toPlaneUv(new THREE.Vector3(...state.draft[0]), state.plane, placement);
+        const u1 = toPlaneUv(new THREE.Vector3(...state.draft[1]), state.plane, placement);
+        const du = u1[0] - u0[0];
+        const dv = u1[1] - u0[1];
+        const width = Math.hypot(du, dv);
+        if (width < 1e-6) return raw;
+        const nx = -dv / width;
+        const ny = du / width;
+        const currentH = (b[0] - u1[0]) * nx + (b[1] - u1[1]) * ny;
+        const side = currentH >= 0 ? 1 : -1;
+        const nextUv: [number, number] = [
+          u1[0] + nx * side * Math.abs(state.lockLength),
+          u1[1] + ny * side * Math.abs(state.lockLength),
+        ];
+        const point = fromPlaneUv(nextUv, state.plane, placement);
+        return [point.x, point.y, point.z];
+      }
+      // First edge of 3-point rectangle: fall through to applyLineLock (width + angle)
+    } else {
+      const scale = state.rectMode === 'center' ? 0.5 : 1;
+      const signU = b[0] >= a[0] ? 1 : -1;
+      const signV = b[1] >= a[1] ? 1 : -1;
+      const u = state.lockLength != null ? a[0] + signU * Math.abs(state.lockLength) * scale : b[0];
+      const v = state.lockAngle != null ? a[1] + signV * Math.abs(state.lockAngle) * scale : b[1];
+      if (u === b[0] && v === b[1]) return raw;
+      const point = fromPlaneUv([u, v], state.plane, placement);
+      return [point.x, point.y, point.z];
+    }
   }
   if (state.tool === 'arc' && state.draft.length >= 2) {
     if (state.lockLength == null) return raw;

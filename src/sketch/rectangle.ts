@@ -1,5 +1,5 @@
-/** Corner-to-corner, or center then a corner. Both are axis-aligned on the sketch. */
-export type RectMode = 'corner' | 'center';
+/** Corner-to-corner, center-to-corner (axis-aligned), or 3-point (arbitrary angle). */
+export type RectMode = 'corner' | 'center' | 'threePoint';
 
 /**
  * Four corners of an axis-aligned rectangle, in sketch millimeters.
@@ -29,6 +29,57 @@ export function rectangleCorners(
     [cu + halfU, cv + halfV],
     [cu - halfU, cv + halfV],
   ];
+}
+
+/**
+ * Four corners of a 3-point rotated rectangle:
+ * `p1` -> `p2` defines the first edge (width & angle);
+ * `p3` projected onto the perpendicular of `p1 -> p2` defines the height and side.
+ */
+export function threePointRectangleCorners(
+  p1: [number, number],
+  p2: [number, number],
+  p3: [number, number],
+): [number, number][] | null {
+  const du = p2[0] - p1[0];
+  const dv = p2[1] - p1[1];
+  const width = Math.hypot(du, dv);
+  if (width < 1e-4) return null;
+  const nx = -dv / width;
+  const ny = du / width;
+  const h = (p3[0] - p2[0]) * nx + (p3[1] - p2[1]) * ny;
+  return [
+    [p1[0], p1[1]],
+    [p2[0], p2[1]],
+    [p2[0] + nx * h, p2[1] + ny * h],
+    [p1[0] + nx * h, p1[1] + ny * h],
+  ];
+}
+
+/** Width (|p2 - p1|) and perpendicular height of a 3-point rectangle. */
+export function threePointRectangleSize(
+  p1: [number, number],
+  p2: [number, number],
+  p3: [number, number],
+): { width: number; height: number } {
+  const du = p2[0] - p1[0];
+  const dv = p2[1] - p1[1];
+  const width = Math.hypot(du, dv);
+  if (width < 1e-4) return { width: 0, height: 0 };
+  const nx = -dv / width;
+  const ny = du / width;
+  const height = Math.abs((p3[0] - p2[0]) * nx + (p3[1] - p2[1]) * ny);
+  return { width, height };
+}
+
+/** True when both sides of a 3-point rectangle have real length. */
+export function threePointRectangleHasArea(
+  p1: [number, number],
+  p2: [number, number],
+  p3: [number, number],
+): boolean {
+  const { width, height } = threePointRectangleSize(p1, p2, p3);
+  return width >= 1e-4 && height >= 1e-4;
 }
 
 /** Full width and height. Center mode counts both sides of the first click. */

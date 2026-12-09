@@ -2,7 +2,13 @@ import type { FeatureNode, Ref } from '../core/document/types';
 import { type ExpressionInput, lengthMm } from '../core/expressions/parameters';
 import { resolveTopoRef } from '../core/naming/names';
 import { registerFeatureEvaluator, type BuiltBody } from '../kernel/featureEval';
-import type { VertexFilletStyle, VertexTargetRef } from './fillet';
+import type {
+  FilletContinuity,
+  FilletCornerFlavor,
+  FilletType,
+  VertexFilletStyle,
+  VertexTargetRef,
+} from './fillet';
 
 function vertexTargetsOf(feature: FeatureNode): VertexTargetRef[] {
   const raw = feature.params.vertices;
@@ -50,7 +56,28 @@ registerFeatureEvaluator('solid.fillet', (adapter, _doc, feature, bodies, ctx) =
   const host = bodies.find((body) => body.bodyId === refs[0].body) ?? (bodies.length === 1 ? bodies[0] : undefined);
   if (!host) throw new Error('Fillet needs the solid that owns the edge.');
   const resolved = resolveFilletEdges(host, refs);
-  const built = adapter.filletNamedEdges(host.shape, radius, resolved.names, feature.id);
+  const filletType: FilletType =
+    feature.params.filletType === 'chordLength' || feature.params.filletType === 'variable'
+      ? feature.params.filletType
+      : 'constant';
+  const radiusEnd =
+    filletType === 'variable' && feature.params.radiusEnd !== undefined
+      ? lengthMm(feature.params.radiusEnd as ExpressionInput, ctx)
+      : undefined;
+  const continuity: FilletContinuity =
+    feature.params.continuity === 'G2' || feature.params.continuity === 'G3'
+      ? feature.params.continuity
+      : 'circular';
+  const cornerFlavor: FilletCornerFlavor =
+    feature.params.cornerFlavor === 'mitre' || feature.params.cornerFlavor === 'setback'
+      ? feature.params.cornerFlavor
+      : 'patch';
+  const built = adapter.filletNamedEdges(host.shape, radius, resolved.names, feature.id, {
+    filletType,
+    radiusEnd,
+    continuity,
+    cornerFlavor,
+  });
   const next = bodies.slice();
   const index = bodies.indexOf(host);
   next[index] = { bodyId: host.bodyId, shape: built.shape, nameTable: built.nameTable };

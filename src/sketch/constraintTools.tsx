@@ -46,6 +46,23 @@ registerSketchTool({
   section: 'Constraints',
   icon: <ConstraintIcon kind="construction" size={18} />,
   start: () => {
-    toggleSelectedConstruction();
+    const sketch = useSketchStore.getState();
+    const isDrawCurveTool =
+      sketch.mode === 'draw' &&
+      (sketch.tool === 'line' ||
+        sketch.tool === 'rectangle' ||
+        sketch.tool === 'circle' ||
+        sketch.tool === 'arc' ||
+        sketch.tool === 'ellipse' ||
+        sketch.tool === 'spline' ||
+        sketch.tool === 'polygon' ||
+        sketch.tool === 'point');
+    if (isDrawCurveTool) {
+      sketch.toggleDrawConstruction();
+      return;
+    }
+    if (!toggleSelectedConstruction() && sketch.mode === 'sketch') {
+      sketch.toggleDrawConstruction();
+    }
   },
 });

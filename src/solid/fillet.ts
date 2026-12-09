@@ -49,12 +49,19 @@ export interface VertexTargetRef {
 }
 
 export type VertexFilletStyle = 'dome' | 'smooth';
+export type FilletType = 'constant' | 'chordLength' | 'variable';
+export type FilletContinuity = 'circular' | 'G2' | 'G3';
+export type FilletCornerFlavor = 'patch' | 'mitre' | 'setback';
 
 const FilletSchema = z
   .object({
     id: z.string().optional(),
     name: z.string().optional(),
     radius: ExprInputSchema,
+    filletType: z.enum(['constant', 'chordLength', 'variable']).optional(),
+    radiusEnd: ExprInputSchema.optional(),
+    continuity: z.enum(['circular', 'G2', 'G3']).optional(),
+    cornerFlavor: z.enum(['patch', 'mitre', 'setback']).optional(),
     edges: z.array(TopoEdgeSchema).default([]),
     vertices: z.array(VertexTargetSchema).optional(),
     vertexStyle: z.enum(['dome', 'smooth']).optional(),
@@ -81,6 +88,18 @@ globalCommandRegistry.register({
       signature: edge.signature as GeomSignature,
     }));
     const featParams: Record<string, unknown> = { radius: toExpression(params.radius, 'length') };
+    if (params.filletType && params.filletType !== 'constant') {
+      featParams.filletType = params.filletType;
+    }
+    if (params.filletType === 'variable' && params.radiusEnd !== undefined) {
+      featParams.radiusEnd = toExpression(params.radiusEnd, 'length');
+    }
+    if (params.continuity && params.continuity !== 'circular') {
+      featParams.continuity = params.continuity;
+    }
+    if (params.cornerFlavor && params.cornerFlavor !== 'patch') {
+      featParams.cornerFlavor = params.cornerFlavor;
+    }
     if (params.vertices && params.vertices.length > 0) {
       featParams.vertices = params.vertices;
       featParams.vertexStyle = params.vertexStyle ?? 'dome';

@@ -27,6 +27,8 @@ export type MoveDragInputId =
 export type DragInputId =
   | 'fillet-radius'
   | 'shell-thickness'
+  | 'scale-factor'
+  | 'scale-distance'
   | 'draft-angle'
   | 'draft-angle2'
   | 'sphere-diameter'
@@ -171,6 +173,8 @@ export function grabDragArrow(
   tool:
     | 'fillet'
     | 'shell-thickness'
+    | 'scale-factor'
+    | 'scale-distance'
     | 'draft-angle'
     | 'draft-angle2'
     | 'sphere-diameter'

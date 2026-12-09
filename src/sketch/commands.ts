@@ -2386,6 +2386,7 @@ const AddPolygonSchema = z.object({
   sides: z.number().int().min(3).max(64),
   angle: ExprInputSchema.optional(),
   mode: z.enum(['inscribed', 'circumscribed']).optional(),
+  construction: z.boolean().optional(),
   circleId: z.string().optional(),
   lineIds: z.array(z.string()).optional(),
   constraints: z.array(InlineConstraintSchema).optional(),
@@ -2434,6 +2435,7 @@ globalCommandRegistry.register({
         start: [round6(a[0]), round6(a[1])],
         length: toExpression(`${round6(len)} mm`, 'length'),
         angle: toExpression(`${round6(angDeg)} deg`, 'angle'),
+        ...(params.construction ? { construction: true } : {}),
         p1: `${lineIds[i]}_p1`,
         p2: `${lineIds[i]}_p2`,
       });

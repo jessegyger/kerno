@@ -7,8 +7,11 @@ import {
   HudCheckbox,
   HudField,
   HudPair,
+  HudSegmented,
+  HudStatusPill,
   HudSteps,
   ToolHudShell,
+  adaptiveModeBtnStyle,
   useHudLayout,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
@@ -29,6 +32,9 @@ const ALL_INPUT_IDS: readonly MoveDragInputId[] = [
 export function MoveHud() {
   const active = useMoveStore((s) => s.active);
   const target = useMoveStore((s) => s.target);
+  const moveType = useMoveStore((s) => s.moveType);
+  const p2pOrigin = useMoveStore((s) => s.p2pOrigin);
+  const p2pTargetLocked = useMoveStore((s) => s.p2pTargetLocked);
   const bodyIds = useMoveStore((s) => s.bodyIds);
   const faces = useMoveStore((s) => s.faces);
   const copy = useMoveStore((s) => s.copy);
@@ -39,6 +45,9 @@ export function MoveHud() {
   const previewError = useKernelStore((s) => s.previewError);
 
   const setTarget = useMoveStore((s) => s.setTarget);
+  const setMoveType = useMoveStore((s) => s.setMoveType);
+  const clearP2pOrigin = useMoveStore((s) => s.clearP2pOrigin);
+  const clearP2pTarget = useMoveStore((s) => s.clearP2pTarget);
   const clearPicks = useMoveStore((s) => s.clearPicks);
   const setCopy = useMoveStore((s) => s.setCopy);
   const setEditText = useMoveStore((s) => s.setEditText);
@@ -73,6 +82,7 @@ export function MoveHud() {
       category="solid"
       toolId="move"
       title="Move"
+      autoHeight
       onSubmit={commit}
       onClose={close}
       closeLabel="Cancel move"
@@ -80,6 +90,9 @@ export function MoveHud() {
     >
       <MoveHudBody
         target={target}
+        moveType={moveType}
+        p2pOrigin={p2pOrigin}
+        p2pTargetLocked={p2pTargetLocked}
         bodyCount={bodyIds.length}
         faceCount={faces.length}
         copy={copy}
@@ -90,6 +103,9 @@ export function MoveHud() {
         inputRef={inputRef}
         setFieldHot={setFieldHot}
         setTarget={setTarget}
+        setMoveType={setMoveType}
+        clearP2pOrigin={clearP2pOrigin}
+        clearP2pTarget={clearP2pTarget}
         clearPicks={clearPicks}
         setCopy={setCopy}
         setEditText={setEditText}
@@ -100,6 +116,9 @@ export function MoveHud() {
 
 function MoveHudBody({
   target,
+  moveType,
+  p2pOrigin,
+  p2pTargetLocked,
   bodyCount,
   faceCount,
   copy,
@@ -110,11 +129,17 @@ function MoveHudBody({
   inputRef,
   setFieldHot,
   setTarget,
+  setMoveType,
+  clearP2pOrigin,
+  clearP2pTarget,
   clearPicks,
   setCopy,
   setEditText,
 }: {
   target: ReturnType<typeof useMoveStore.getState>['target'];
+  moveType: ReturnType<typeof useMoveStore.getState>['moveType'];
+  p2pOrigin: [number, number, number] | null;
+  p2pTargetLocked: boolean;
   bodyCount: number;
   faceCount: number;
   copy: boolean;
@@ -125,6 +150,9 @@ function MoveHudBody({
   inputRef: React.RefObject<HTMLInputElement | null>;
   setFieldHot: (hot: boolean) => void;
   setTarget: (target: ReturnType<typeof useMoveStore.getState>['target']) => void;
+  setMoveType: (moveType: ReturnType<typeof useMoveStore.getState>['moveType']) => void;
+  clearP2pOrigin: () => void;
+  clearP2pTarget: () => void;
   clearPicks: () => void;
   setCopy: (copy: boolean) => void;
   setEditText: (text: string) => void;
@@ -193,7 +221,89 @@ function MoveHudBody({
         </span>
       </HudSteps>
 
-      {isVertical ? (
+      {target === 'body' && (
+        <HudSegmented ariaLabel="Move type">
+          <button
+            type="button"
+            aria-pressed={moveType === 'free'}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => setMoveType('free')}
+            style={adaptiveModeBtnStyle('solid', moveType === 'free', layout)}
+          >
+            Free Move
+          </button>
+          <button
+            type="button"
+            aria-pressed={moveType === 'pointToPoint'}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => setMoveType('pointToPoint')}
+            style={adaptiveModeBtnStyle('solid', moveType === 'pointToPoint', layout)}
+          >
+            Point to Point
+          </button>
+        </HudSegmented>
+      )}
+
+      {target === 'body' && moveType === 'pointToPoint' ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, width: '100%', minWidth: 0 }}>
+          <HudStatusPill filled={!!p2pOrigin} active={hasPick && !p2pOrigin}>
+            <span
+              style={{
+                flex: 1,
+                minWidth: 0,
+                padding: '0 8px',
+                fontSize: 11.5,
+                color: p2pOrigin ? cssVar('text') : cssVar('text-muted'),
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {!hasPick ? 'Select body first' : p2pOrigin ? 'Origin point set' : '1. Click origin point'}
+            </span>
+            {p2pOrigin && (
+              <button
+                type="button"
+                aria-label="Clear origin point"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={clearP2pOrigin}
+                style={clearBtnStyle}
+              >
+                ×
+              </button>
+            )}
+          </HudStatusPill>
+          {p2pOrigin && (
+            <HudStatusPill filled={p2pTargetLocked} active={!p2pTargetLocked}>
+              <span
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  padding: '0 8px',
+                  fontSize: 11.5,
+                  color: p2pTargetLocked ? cssVar('text') : cssVar('accent'),
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {p2pTargetLocked ? 'Target snapped (Enter to apply)' : '2. Hover / click target point'}
+              </span>
+              {p2pTargetLocked && (
+                <button
+                  type="button"
+                  aria-label="Re-pick target point"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={clearP2pTarget}
+                  style={clearBtnStyle}
+                >
+                  ×
+                </button>
+              )}
+            </HudStatusPill>
+          )}
+        </div>
+      ) : isVertical ? (
         activeEdit ? (
           <HudField label={activeEdit.kind === 'translate' ? 'Distance' : 'Angle'}>
             <HudPair>

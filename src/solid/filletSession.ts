@@ -8,7 +8,14 @@ import { runAcceptedCommand } from '../kernel/commitGate';
 import { DocumentModel, FeatureNode } from '../core/document/types';
 import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import { formatSketchMm } from '../sketch/snaps';
-import { FilletEdgeRef, VertexFilletStyle, VertexTargetRef } from './fillet';
+import {
+  FilletContinuity,
+  FilletCornerFlavor,
+  FilletEdgeRef,
+  FilletType,
+  VertexFilletStyle,
+  VertexTargetRef,
+} from './fillet';
 import { findOwningChamferFeature, useChamferStore } from './chamferSession';
 import { cutAxisFromEdgeDistances, edgeDistancesFromAxis, sameVertexTarget } from './vertexPick';
 import { edgeWireMidpoint, filletChainRefs, projectPointToEdgeWire } from './filletGizmo';
@@ -195,6 +202,7 @@ function scheduleSettlePreview(radiusMm: number, delayMs: number): void {
     if (latest.edges.length > 0 && latest.maxRadiusMm !== null && curR > latest.maxRadiusMm + 1e-4) return;
     if (latest.settledRadiusMm !== null && Math.abs(latest.settledRadiusMm - curR) < 1e-4) return;
 
+    const radiusEndMm = latest.filletType === 'variable' ? parseRadiusMm(latest.radiusEnd) : undefined;
     requestedPreview = { ver, radiusMm: curR };
     useKernelStore
       .getState()
@@ -205,6 +213,12 @@ function scheduleSettlePreview(radiusMm: number, delayMs: number): void {
           latest.edges,
           latest.vertices.length > 0 ? latest.vertices : undefined,
           latest.vertexStyle,
+          {
+            filletType: latest.filletType,
+            radiusEndMm,
+            continuity: latest.continuity,
+            cornerFlavor: latest.cornerFlavor,
+          },
         ),
       );
   };
@@ -317,6 +331,10 @@ interface FilletSession {
   /** Millimetres, as typed. Starts at 0. A fillet is drawn only after a drag or a typed radius. */
   radius: string;
   radiusTyped: boolean;
+  filletType: FilletType;
+  radiusEnd: string;
+  continuity: FilletContinuity;
+  cornerFlavor: FilletCornerFlavor;
   edges: FilletEdgeRef[];
   vertices: VertexTargetRef[];
   vertexStyle: VertexFilletStyle;
@@ -354,6 +372,10 @@ interface FilletSession {
   beginDrag: () => void;
   endDrag: () => void;
   setRadius: (radius: string, source?: 'drag' | 'type' | 'snap') => void;
+  setFilletType: (filletType: FilletType) => void;
+  setRadiusEnd: (radiusEnd: string) => void;
+  setContinuity: (continuity: FilletContinuity) => void;
+  setCornerFlavor: (cornerFlavor: FilletCornerFlavor) => void;
   armRadius: () => void;
   toggleEdge: (edge: FilletEdgeRef, anchor?: [number, number, number]) => void;
   toggleEdgeChain: (chain: FilletEdgeRef[], anchor?: [number, number, number]) => void;
@@ -374,6 +396,10 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
   editingId: null,
   radius: '0',
   radiusTyped: false,
+  filletType: 'constant',
+  radiusEnd: '2',
+  continuity: 'circular',
+  cornerFlavor: 'patch',
   edges: [],
   vertices: [],
   vertexStyle: 'dome',
@@ -420,6 +446,10 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       editingId: null,
       radius: '0',
       radiusTyped: false,
+      filletType: 'constant',
+      radiusEnd: '2',
+      continuity: 'circular',
+      cornerFlavor: 'patch',
       edges: initial.edges,
       vertices: [],
       vertexStyle: 'dome',
@@ -453,6 +483,10 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       editingId,
       radius: radiusStr,
       radiusTyped: false,
+      filletType: 'constant',
+      radiusEnd: '2',
+      continuity: 'circular',
+      cornerFlavor: 'patch',
       edges,
       vertices,
       vertexStyle: 'dome',
@@ -488,6 +522,19 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     activateTool('fillet', 'Solid');
     resetPreviewTracking(false);
     const radius = asExprString((feature.params.radius as ExpressionInput | undefined) ?? '0');
+    const filletType: FilletType =
+      feature.params.filletType === 'chordLength' || feature.params.filletType === 'variable'
+        ? feature.params.filletType
+        : 'constant';
+    const radiusEnd = asExprString((feature.params.radiusEnd as ExpressionInput | undefined) ?? '2');
+    const continuity: FilletContinuity =
+      feature.params.continuity === 'G2' || feature.params.continuity === 'G3'
+        ? feature.params.continuity
+        : 'circular';
+    const cornerFlavor: FilletCornerFlavor =
+      feature.params.cornerFlavor === 'mitre' || feature.params.cornerFlavor === 'setback'
+        ? feature.params.cornerFlavor
+        : 'patch';
     const radiusMm = parseRadiusMm(radius);
     set({ active: false, editingId: feature.id });
     if (vertices.length > 0 && existingSolids.length > 0) {
@@ -524,6 +571,10 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       editingId: feature.id,
       radius,
       radiusTyped: false,
+      filletType,
+      radiusEnd,
+      continuity,
+      cornerFlavor,
       edges,
       vertices,
       vertexStyle,
@@ -868,6 +919,74 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     }
   },
 
+  setFilletType: (filletType) => {
+    if (get().filletType === filletType) return;
+    resetPreviewTracking(false);
+    const nextContinuity = filletType === 'variable' ? 'circular' : get().continuity;
+    const nextCorner = filletType === 'variable' && get().cornerFlavor === 'setback' ? 'patch' : get().cornerFlavor;
+    set({
+      filletType,
+      continuity: nextContinuity,
+      cornerFlavor: nextCorner,
+      error: null,
+      limitWarning: null,
+      previewSuppressed: false,
+      settledRadiusMm: null,
+    });
+    const radiusMm = parseRadiusMm(get().radius);
+    if (radiusMm > 0 && get().edges.length > 0) {
+      scheduleSettlePreview(radiusMm, 0);
+    }
+  },
+
+  setRadiusEnd: (radiusEnd) => {
+    resetPreviewTracking(false);
+    set({
+      radiusEnd,
+      error: null,
+      limitWarning: null,
+      previewSuppressed: false,
+      settledRadiusMm: null,
+    });
+    const radiusMm = parseRadiusMm(get().radius);
+    const endMm = parseRadiusMm(radiusEnd);
+    if (radiusMm > 0 && endMm > 0 && get().edges.length > 0) {
+      scheduleSettlePreview(radiusMm, TYPE_SETTLE_MS);
+    }
+  },
+
+  setContinuity: (continuity) => {
+    if (get().continuity === continuity) return;
+    resetPreviewTracking(false);
+    set({
+      continuity,
+      error: null,
+      limitWarning: null,
+      previewSuppressed: false,
+      settledRadiusMm: null,
+    });
+    const radiusMm = parseRadiusMm(get().radius);
+    if (radiusMm > 0 && get().edges.length > 0) {
+      scheduleSettlePreview(radiusMm, 0);
+    }
+  },
+
+  setCornerFlavor: (cornerFlavor) => {
+    if (get().cornerFlavor === cornerFlavor) return;
+    resetPreviewTracking(false);
+    set({
+      cornerFlavor,
+      error: null,
+      limitWarning: null,
+      previewSuppressed: false,
+      settledRadiusMm: null,
+    });
+    const radiusMm = parseRadiusMm(get().radius);
+    if (radiusMm > 0 && get().edges.length > 0) {
+      scheduleSettlePreview(radiusMm, 0);
+    }
+  },
+
   setHoveredVertex: (hoveredVertex) => {
     const cur = get().hoveredVertex;
     if (cur === hoveredVertex) return;
@@ -917,12 +1036,34 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
 
     const radiusExpr = toLengthExpression(state.radius, ctx);
     const radius = radiusExpr.expr;
+    const filletType = state.filletType;
+    const continuity = state.continuity;
+    const cornerFlavor = state.cornerFlavor;
+    let radiusEndExpr: ReturnType<typeof toLengthExpression> | undefined;
+    if (filletType === 'variable') {
+      let endMm = 0;
+      try {
+        endMm = userLengthMm(state.radiusEnd || '0', ctx);
+      } catch (err) {
+        set({ error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+      if (endMm <= 0) {
+        set({ error: 'End radius must be greater than zero.' });
+        return;
+      }
+      radiusEndExpr = toLengthExpression(state.radiusEnd, ctx);
+    }
     const edges = state.edges;
     const vertices = state.vertices;
     const vertexStyle = state.vertexStyle;
     const editingId = state.editingId;
     const editParams: Record<string, unknown> = {
       radius: radiusExpr,
+      filletType: filletType !== 'constant' ? filletType : undefined,
+      radiusEnd: filletType === 'variable' ? radiusEndExpr : undefined,
+      continuity: continuity !== 'circular' ? continuity : undefined,
+      cornerFlavor: cornerFlavor !== 'patch' ? cornerFlavor : undefined,
       // Clear chamfer-only params if converting a chamfer feature into a fillet in-place
       mode: undefined,
       distance1: undefined,
@@ -948,6 +1089,10 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
           version: 1,
           params: {
             radius,
+            ...(filletType !== 'constant' ? { filletType } : {}),
+            ...(filletType === 'variable' && radiusEndExpr ? { radiusEnd: radiusEndExpr.expr } : {}),
+            ...(continuity !== 'circular' ? { continuity } : {}),
+            ...(cornerFlavor !== 'patch' ? { cornerFlavor } : {}),
             edges,
             ...(vertices.length > 0 ? { vertices, vertexStyle } : {}),
           },

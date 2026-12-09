@@ -6,7 +6,7 @@ import { parseSketchLength, previewActiveCornerTool } from '../sketch/cornerTool
 import { isParametricExpr, sketchById } from '../sketch/model';
 import { computePatternCircAngles } from '../sketch/patternCirc';
 import { activePatternDistanceDirs, computePatternAxisOffsets } from '../sketch/patternRect';
-import { useSketchStore } from '../sketch/store';
+import { sketchTangentCurve, useSketchStore } from '../sketch/store';
 import {
   autoFocusSelect,
   bindDraggedInput,
@@ -18,8 +18,8 @@ import {
 import { VariableOfferInput } from './VariableOfferInput';
 import { formatUserLength } from '../core/expressions/units';
 import { formatSketchMm } from '../sketch/snaps';
-import { rectangleSize, RectMode } from '../sketch/rectangle';
-import { circleLiveDiameter, CircleMode } from '../sketch/circle';
+import { rectangleSize, RectMode, threePointRectangleSize } from '../sketch/rectangle';
+import { circleLiveDiameter, CircleMode, fitTwoTangentCircle } from '../sketch/circle';
 import { arcLiveHeight } from '../sketch/arc';
 import { ellipseMinorAt } from '../sketch/ellipse';
 import { clampPolygonSides, polygonLiveDiameter, PolygonMode } from '../sketch/polygon';
@@ -97,10 +97,14 @@ export function LineToolHud() {
   const sketchId = useSketchStore((s) => s.sketchId);
   const lineMode = useSketchStore((s) => s.lineMode);
   const setLineMode = useSketchStore((s) => s.setLineMode);
+  const drawConstruction = useSketchStore((s) => s.drawConstruction);
+  const setDrawConstruction = useSketchStore((s) => s.setDrawConstruction);
   const rectMode = useSketchStore((s) => s.rectMode);
   const setRectMode = useSketchStore((s) => s.setRectMode);
   const circleMode = useSketchStore((s) => s.circleMode);
   const setCircleMode = useSketchStore((s) => s.setCircleMode);
+  const circleTangentPicks = useSketchStore((s) => s.circleTangentPicks);
+  const clearCircleTangentPicks = useSketchStore((s) => s.clearCircleTangentPicks);
   const polygonMode = useSketchStore((s) => s.polygonMode);
   const setPolygonMode = useSketchStore((s) => s.setPolygonMode);
   const polygonSides = useSketchStore((s) => s.polygonSides);
@@ -265,15 +269,43 @@ export function LineToolHud() {
         liveAngle = ((Math.atan2(dv, du) * 180) / Math.PI).toFixed(1);
       }
     } else if (circle) {
-      const uvs = draft.map((p) => toPlaneUv(new THREE.Vector3(...p), plane, placement));
-      const dia = circleLiveDiameter(circleMode, uvs, b);
-      liveLength = formatUserLength(dia);
+      if (circleMode === 'twoTangent') {
+        if (circleTangentPicks.length >= 2 && sketchId) {
+          const sk = sketchById(documentState, sketchId);
+          if (sk) {
+            const ctx = parameterContext(documentState);
+            const c1 = sketchTangentCurve(sk, circleTangentPicks[0].curveId, ctx);
+            const c2 = sketchTangentCurve(sk, circleTangentPicks[1].curveId, ctx);
+            if (c1 && c2) {
+              const fitted = fitTwoTangentCircle(c1, c2, [b[0], b[1]], lockLength != null ? lockLength / 2 : null);
+              if (fitted) liveLength = formatUserLength(fitted.diameter);
+            }
+          }
+        }
+      } else {
+        const uvs = draft.map((p) => toPlaneUv(new THREE.Vector3(...p), plane, placement));
+        const dia = circleLiveDiameter(circleMode, uvs, b);
+        liveLength = formatUserLength(dia);
+      }
     } else if (polygon) {
       liveLength = formatUserLength(polygonLiveDiameter([a[0], a[1]], [b[0], b[1]]));
     } else if (rectangle) {
-      const size = rectangleSize(rectMode, a, b);
-      liveLength = formatUserLength(size.width);
-      liveAngle = formatUserLength(size.height);
+      if (rectMode === 'threePoint') {
+        if (draft.length >= 2) {
+          const uvs = draft.map((p) => toPlaneUv(new THREE.Vector3(...p), plane, placement));
+          const size = threePointRectangleSize(uvs[0], uvs[1], b);
+          liveLength = formatUserLength(size.height);
+        } else {
+          const du = b[0] - a[0];
+          const dv = b[1] - a[1];
+          liveLength = formatUserLength(Math.hypot(du, dv));
+          liveAngle = ((Math.atan2(dv, du) * 180) / Math.PI).toFixed(1);
+        }
+      } else {
+        const size = rectangleSize(rectMode, a, b);
+        liveLength = formatUserLength(size.width);
+        liveAngle = formatUserLength(size.height);
+      }
     } else {
       const du = b[0] - a[0];
       const dv = b[1] - a[1];
@@ -293,6 +325,7 @@ export function LineToolHud() {
   const trimOrExtend = tool === 'trim' || tool === 'extend';
   const noNumericHud =
     trimOrExtend ||
+    tool === 'point' ||
     tool === 'spline' ||
     tool === 'mirror' ||
     tool === 'offset' ||
@@ -1592,6 +1625,27 @@ export function LineToolHud() {
     );
   }
 
+  if (tool === 'point') {
+    return (
+      <ToolHudShell
+        as="div"
+        category="sketch"
+        toolId="point"
+        title="Point"
+        onClose={() => useSketchStore.getState().cancel()}
+        closeLabel="Cancel point tool"
+        closeTitle="Done / Close (Esc)"
+      >
+        <LineTypeToggle construction={drawConstruction} onChange={setDrawConstruction} />
+        <HudStatusPill category="sketch" active>
+          <span style={{ fontSize: 12, color: cssVar('text-faint') }}>
+            Click on sketch plane to place point
+          </span>
+        </HudStatusPill>
+      </ToolHudShell>
+    );
+  }
+
   if (tool === 'spline') {
     const canFinish = draft.length >= 2;
     const hint =
@@ -1609,6 +1663,7 @@ export function LineToolHud() {
         onClose={() => useSketchStore.getState().cancel()}
         closeLabel="Cancel spline"
       >
+        <LineTypeToggle construction={drawConstruction} onChange={setDrawConstruction} />
         <AdaptivePill on={draft.length > 0}>
           <span
             style={{
@@ -1673,25 +1728,48 @@ export function LineToolHud() {
       ? arc
         ? 'Height'
         : 'Minor'
-      : circle || polygon
-        ? 'Diameter'
-        : rectangle
-          ? 'Width'
-          : 'Distance';
+      : rectangle && rectMode === 'threePoint' && draft.length >= 2
+        ? 'Height'
+        : circle || polygon
+          ? 'Diameter'
+          : rectangle
+            ? 'Width'
+            : 'Distance';
 
-  const secondaryFieldLabel = polygon ? 'Sides' : rectangle ? 'Height' : 'Angle';
+  const secondaryFieldLabel = polygon
+    ? 'Sides'
+    : rectangle && rectMode !== 'threePoint'
+      ? 'Height'
+      : 'Angle';
 
   const firstPointPrompt = circle
-    ? circleMode === 'center'
-      ? 'Click center'
-      : 'Click first point'
+    ? circleMode === 'twoTangent'
+      ? circleTangentPicks.length === 0
+        ? 'Click 1st tangent curve'
+        : 'Click 2nd tangent curve'
+      : circleMode === 'threeTangent'
+        ? circleTangentPicks.length === 0
+          ? 'Click 1st tangent curve'
+          : circleTangentPicks.length === 1
+            ? 'Click 2nd tangent curve'
+            : 'Click 3rd tangent curve'
+        : circleMode === 'center'
+          ? 'Click center'
+          : 'Click first point'
     : polygon
       ? 'Click center'
       : rectangle
         ? rectMode === 'center'
           ? 'Click center'
-          : 'Click first corner'
+          : rectMode === 'threePoint'
+            ? 'Click first corner'
+            : 'Click first corner'
         : 'Click start point';
+
+  const effectiveHasFirstPoint =
+    circle && (circleMode === 'twoTangent' || circleMode === 'threeTangent')
+      ? circleMode === 'twoTangent' && circleTangentPicks.length >= 2
+      : hasFirstPoint;
 
   return (
     <ToolHudShell
@@ -1703,29 +1781,69 @@ export function LineToolHud() {
       closeLabel="Cancel sketch drawing tool"
     >
       {tool === 'line' ? (
-        <div role="group" aria-label="Line mode" style={{ display: 'inline-flex', gap: 4 }}>
-          <LineModeIcon mode="normal" on={lineMode === 'normal'} onPick={() => setLineMode('normal')} />
-          <LineModeIcon mode="symmetric" on={lineMode === 'symmetric'} onPick={() => setLineMode('symmetric')} />
-        </div>
+        <LabeledGroup label="Mode">
+          <div role="group" aria-label="Line mode" style={{ display: 'inline-flex', gap: 4 }}>
+            <LineModeIcon mode="normal" on={lineMode === 'normal'} onPick={() => setLineMode('normal')} />
+            <LineModeIcon mode="symmetric" on={lineMode === 'symmetric'} onPick={() => setLineMode('symmetric')} />
+          </div>
+        </LabeledGroup>
       ) : circle ? (
-        <div role="group" aria-label="Circle mode" style={{ display: 'inline-flex', gap: 4 }}>
-          <CircleModeIcon mode="center" on={circleMode === 'center'} onPick={() => setCircleMode('center')} />
-          <CircleModeIcon mode="twoPoint" on={circleMode === 'twoPoint'} onPick={() => setCircleMode('twoPoint')} />
-          <CircleModeIcon mode="threePoint" on={circleMode === 'threePoint'} onPick={() => setCircleMode('threePoint')} />
-        </div>
+        <LabeledGroup label="Mode">
+          <div role="group" aria-label="Circle mode" style={{ display: 'inline-flex', gap: 4 }}>
+            <CircleModeIcon mode="center" on={circleMode === 'center'} onPick={() => setCircleMode('center')} />
+            <CircleModeIcon mode="twoPoint" on={circleMode === 'twoPoint'} onPick={() => setCircleMode('twoPoint')} />
+            <CircleModeIcon mode="threePoint" on={circleMode === 'threePoint'} onPick={() => setCircleMode('threePoint')} />
+            <CircleModeIcon mode="twoTangent" on={circleMode === 'twoTangent'} onPick={() => setCircleMode('twoTangent')} />
+            <CircleModeIcon mode="threeTangent" on={circleMode === 'threeTangent'} onPick={() => setCircleMode('threeTangent')} />
+          </div>
+        </LabeledGroup>
       ) : polygon ? (
-        <div role="group" aria-label="Polygon mode" style={{ display: 'inline-flex', gap: 4 }}>
-          <PolygonModeIcon mode="inscribed" on={polygonMode === 'inscribed'} onPick={() => setPolygonMode('inscribed')} />
-          <PolygonModeIcon mode="circumscribed" on={polygonMode === 'circumscribed'} onPick={() => setPolygonMode('circumscribed')} />
-        </div>
+        <LabeledGroup label="Mode">
+          <div role="group" aria-label="Polygon mode" style={{ display: 'inline-flex', gap: 4 }}>
+            <PolygonModeIcon mode="inscribed" on={polygonMode === 'inscribed'} onPick={() => setPolygonMode('inscribed')} />
+            <PolygonModeIcon mode="circumscribed" on={polygonMode === 'circumscribed'} onPick={() => setPolygonMode('circumscribed')} />
+          </div>
+        </LabeledGroup>
       ) : rectangle ? (
-        <div role="group" aria-label="Rectangle mode" style={{ display: 'inline-flex', gap: 4 }}>
-          <ModeIcon mode="corner" on={rectMode === 'corner'} onPick={() => setRectMode('corner')} />
-          <ModeIcon mode="center" on={rectMode === 'center'} onPick={() => setRectMode('center')} />
-        </div>
+        <LabeledGroup label="Mode">
+          <div role="group" aria-label="Rectangle mode" style={{ display: 'inline-flex', gap: 4 }}>
+            <ModeIcon mode="corner" on={rectMode === 'corner'} onPick={() => setRectMode('corner')} />
+            <ModeIcon mode="center" on={rectMode === 'center'} onPick={() => setRectMode('center')} />
+            <ModeIcon mode="threePoint" on={rectMode === 'threePoint'} onPick={() => setRectMode('threePoint')} />
+          </div>
+        </LabeledGroup>
       ) : null}
 
-      {!hasFirstPoint ? (
+      <LineTypeToggle construction={drawConstruction} onChange={setDrawConstruction} />
+
+      {circle && (circleMode === 'twoTangent' || circleMode === 'threeTangent') ? (
+        <AdaptivePill on={circleTangentPicks.length > 0}>
+          <span
+            style={{
+              ...mirrorPillHit(circleTangentPicks.length > 0),
+              display: 'inline-flex',
+              alignItems: 'center',
+              cursor: 'default',
+            }}
+          >
+            {circleTangentPicks.length} / {circleMode === 'twoTangent' ? 2 : 3} selected
+          </span>
+          {circleTangentPicks.length > 0 ? (
+            <button
+              type="button"
+              aria-label="Clear selected tangent curves"
+              title="Clear selected curves"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={clearCircleTangentPicks}
+              style={mirrorClearBtn}
+            >
+              ×
+            </button>
+          ) : null}
+        </AdaptivePill>
+      ) : null}
+
+      {!effectiveHasFirstPoint ? (
         <span style={{ fontSize: 12, color: cssVar('text-muted'), padding: '0 4px', whiteSpace: 'nowrap' }}>
           {firstPointPrompt}
         </span>
@@ -1767,7 +1885,7 @@ export function LineToolHud() {
         </HudField>
       )}
 
-      {(hasFirstPoint || polygon) && !circle && !((arc || ellipse) && draft.length >= 2) ? (
+      {(hasFirstPoint || polygon) && !circle && !((arc || ellipse || (rectangle && rectMode === 'threePoint')) && draft.length >= 2) ? (
         <HudField label={secondaryFieldLabel} hideLabelInHorizontal>
           <SketchBoxLabel hot={focused === 'angle'}>
             <SketchOfferInput
@@ -1796,7 +1914,7 @@ export function LineToolHud() {
                   return;
                 }
                 setTypedAngleExpr(isParametricExpr(value) ? value.trim() : null);
-                setLockAngle(rectangle ? heldLength(value) : heldAngle(value));
+                setLockAngle(rectangle && rectMode !== 'threePoint' ? heldLength(value) : heldAngle(value));
               }}
               onKeyDown={(event) => {
                 if (event.key === 'Enter') {
@@ -1812,7 +1930,7 @@ export function LineToolHud() {
                 }
               }}
             />
-            <span style={unitStyle}>{polygon ? 'sides' : rectangle ? 'mm' : '°'}</span>
+            <span style={unitStyle}>{polygon ? 'sides' : rectangle && rectMode !== 'threePoint' ? 'mm' : '°'}</span>
           </SketchBoxLabel>
         </HudField>
       ) : null}
@@ -1885,7 +2003,16 @@ function CircumscribedPolygonGlyph() {
 }
 
 function CircleModeIcon({ mode, on, onPick }: { mode: CircleMode; on: boolean; onPick: () => void }) {
-  const label = mode === 'center' ? 'Center (default)' : mode === 'twoPoint' ? '2-point circle' : '3-point circle';
+  const label =
+    mode === 'center'
+      ? 'Center (default)'
+      : mode === 'twoPoint'
+        ? '2-point circle'
+        : mode === 'threePoint'
+          ? '3-point circle'
+          : mode === 'twoTangent'
+            ? '2-tangent circle'
+            : '3-tangent circle';
   return (
     <button
       type="button"
@@ -1910,10 +2037,34 @@ function CircleModeIcon({ mode, on, onPick }: { mode: CircleMode; on: boolean; o
         <CenterCircleGlyph />
       ) : mode === 'twoPoint' ? (
         <TwoPointCircleGlyph />
-      ) : (
+      ) : mode === 'threePoint' ? (
         <ThreePointCircleGlyph />
+      ) : mode === 'twoTangent' ? (
+        <TwoTangentCircleGlyph />
+      ) : (
+        <ThreeTangentCircleGlyph />
       )}
     </button>
+  );
+}
+
+function TwoTangentCircleGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M2 13.5 L14 13.5 M2.5 2 L2.5 14" fill="none" stroke="currentColor" strokeOpacity="0.65" strokeWidth="1.2" strokeLinecap="round" />
+      <circle cx="8.2" cy="7.8" r="5" fill="none" stroke="currentColor" strokeWidth="1.35" />
+      <circle cx="3.2" cy="7.8" r="1.2" fill="currentColor" />
+      <circle cx="8.2" cy="12.8" r="1.2" fill="currentColor" />
+    </svg>
+  );
+}
+
+function ThreeTangentCircleGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+      <polygon points="8,1.8 14.2,13.5 1.8,13.5" fill="none" stroke="currentColor" strokeOpacity="0.6" strokeWidth="1.15" strokeLinejoin="round" />
+      <circle cx="8" cy="9.8" r="3.4" fill="none" stroke="currentColor" strokeWidth="1.35" />
+    </svg>
   );
 }
 
@@ -1949,12 +2100,13 @@ function ThreePointCircleGlyph() {
 }
 
 function ModeIcon({ mode, on, onPick }: { mode: RectMode; on: boolean; onPick: () => void }) {
+  const label = mode === 'corner' ? '2-Point Corner' : mode === 'center' ? 'Center' : '3-Point Rectangle';
   return (
     <button
       type="button"
-      aria-label={mode === 'corner' ? 'Corner' : 'Center'}
+      aria-label={label}
       aria-pressed={on}
-      title={mode === 'corner' ? 'Corner' : 'Center'}
+      title={label}
       onMouseDown={(event) => event.preventDefault()}
       onClick={(event) => {
         event.preventDefault();
@@ -1969,8 +2121,25 @@ function ModeIcon({ mode, on, onPick }: { mode: RectMode; on: boolean; onPick: (
         justifyContent: 'center',
       }}
     >
-      {mode === 'corner' ? <CornerGlyph /> : <CenterGlyph />}
+      {mode === 'corner' ? <CornerGlyph /> : mode === 'center' ? <CenterGlyph /> : <ThreePointRectGlyph />}
     </button>
+  );
+}
+
+function ThreePointRectGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+      <polygon
+        points="2.5,10.5 9.8,13.5 13.5,5.5 6.2,2.5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+      <circle cx="2.5" cy="10.5" r="1.3" fill="currentColor" />
+      <circle cx="9.8" cy="13.5" r="1.3" fill="currentColor" />
+      <circle cx="13.5" cy="5.5" r="1.3" fill="currentColor" />
+    </svg>
   );
 }
 
@@ -1991,6 +2160,96 @@ function CenterGlyph() {
       <circle cx="8" cy="8" r="1.45" fill="currentColor" />
       <circle cx="13.4" cy="2.6" r="1.2" fill="currentColor" />
     </svg>
+  );
+}
+
+function LabeledGroup({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div style={{ display: 'inline-flex', flexDirection: 'column', gap: 2, alignItems: 'flex-start' }}>
+      <span
+        style={{
+          fontSize: 9.5,
+          fontWeight: 600,
+          letterSpacing: '0.04em',
+          textTransform: 'uppercase',
+          color: cssVar('text-muted'),
+          lineHeight: 1,
+          paddingLeft: 1,
+          userSelect: 'none',
+        }}
+      >
+        {label}
+      </span>
+      {children}
+    </div>
+  );
+}
+
+function LineTypeToggle({
+  construction,
+  onChange,
+}: {
+  construction: boolean;
+  onChange: (construction: boolean) => void;
+}) {
+  return (
+    <LabeledGroup label="Line Type">
+      <div role="group" aria-label="Line type" style={{ display: 'inline-flex', gap: 4 }}>
+        <button
+          type="button"
+          aria-label="Normal line (X)"
+          aria-pressed={!construction}
+          title="Normal geometry (X)"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => {
+            event.preventDefault();
+            onChange(false);
+          }}
+          style={{
+            ...hudModeBtnStyle('sketch', !construction),
+            width: 28,
+            padding: 0,
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M2.5 13.5 L13.5 2.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          aria-label="Construction line (X)"
+          aria-pressed={construction}
+          title="Construction geometry (X)"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => {
+            event.preventDefault();
+            onChange(true);
+          }}
+          style={{
+            ...hudModeBtnStyle('sketch', construction),
+            width: 28,
+            padding: 0,
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+            <path
+              d="M2.5 13.5 L13.5 2.5"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeDasharray="2.8 2.4"
+            />
+          </svg>
+        </button>
+      </div>
+    </LabeledGroup>
   );
 }
 

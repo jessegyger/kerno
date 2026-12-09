@@ -477,6 +477,22 @@ function drawDown(event: ToolPointer, host: ToolGestureHost): boolean {
     if (!sketch.plane) return true;
   }
   const hit = rayPointOnPlane(host.raycaster, sketch.plane, sketch.placement);
+  if (sketch.tool === 'circle' && (sketch.circleMode === 'twoTangent' || sketch.circleMode === 'threeTangent')) {
+    if (!hit) return true;
+    const uv = toPlaneUv(hit, sketch.plane, sketch.placement);
+    const needed = sketch.circleMode === 'twoTangent' ? 2 : 3;
+    if (sketch.circleTangentPicks.length < needed) {
+      const curveHit = host.sketchCurveAt?.(event) ?? null;
+      if (curveHit && curveHit.sketchId === sketch.sketchId) {
+        sketch.addCircleTangentPick(curveHit.lineId, [uv[0], uv[1]]);
+      }
+      return true;
+    }
+    if (sketch.circleMode === 'twoTangent') {
+      sketch.commitTwoTangentCircle([uv[0], uv[1]]);
+    }
+    return true;
+  }
   if (sketch.tool === 'trim' || sketch.tool === 'extend') {
     if (!hit) return true;
     const uv = toPlaneUv(hit, sketch.plane, sketch.placement);
@@ -612,6 +628,30 @@ function drawMove(event: ToolPointer, host: ToolGestureHost): boolean {
   }
   useSelectionStore.getState().hoverRegion(null);
   const hit = rayPointOnPlane(host.raycaster, sketch.plane, sketch.placement);
+  if (sketch.tool === 'circle' && (sketch.circleMode === 'twoTangent' || sketch.circleMode === 'threeTangent')) {
+    host.setArcCenter?.(null);
+    const needed = sketch.circleMode === 'twoTangent' ? 2 : 3;
+    if (sketch.circleTangentPicks.length < needed) {
+      const curveHit = host.sketchCurveAt?.(event) ?? null;
+      const hoverId =
+        curveHit && curveHit.sketchId === sketch.sketchId && !sketch.circleTangentPicks.some((p) => p.curveId === curveHit.lineId)
+          ? curveHit.lineId
+          : null;
+      if (hoverId !== sketch.circleTangentHoverCurveId) {
+        sketch.setCircleTangentHoverCurveId(hoverId);
+      }
+      host.setCursor(hoverId ? 'pointer' : '');
+    } else if (sketch.circleTangentHoverCurveId !== null) {
+      sketch.setCircleTangentHoverCurveId(null);
+      host.setCursor('');
+    }
+    if (hit) {
+      sketch.setCursor([hit.x, hit.y, hit.z], 'free', [], []);
+    } else {
+      sketch.setCursor(null, null, [], []);
+    }
+    return true;
+  }
   if (sketch.tool === 'trim' || sketch.tool === 'extend') {
     host.setArcCenter?.(null);
     if (hit) {

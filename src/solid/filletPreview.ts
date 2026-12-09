@@ -5,7 +5,14 @@
  * After Enter the preview stays up until the committed rebuild replaces it.
  */
 import { DocumentModel, FeatureNode } from '../core/document/types';
-import { FilletEdgeRef, VertexFilletStyle, VertexTargetRef } from './fillet';
+import {
+  FilletContinuity,
+  FilletCornerFlavor,
+  FilletEdgeRef,
+  FilletType,
+  VertexFilletStyle,
+  VertexTargetRef,
+} from './fillet';
 import { CHAMFER_PREVIEW_ID } from './chamferPreview';
 import { COMBINE_PREVIEW_ID } from './combinePreview';
 import { MIRROR_PREVIEW_ID } from './mirrorPreview';
@@ -31,6 +38,12 @@ export function filletPreviewDocument(
   edges: FilletEdgeRef[],
   vertices: VertexTargetRef[] = [],
   vertexStyle: VertexFilletStyle = 'dome',
+  opts?: {
+    filletType?: FilletType;
+    radiusEndMm?: number;
+    continuity?: FilletContinuity;
+    cornerFlavor?: FilletCornerFlavor;
+  },
 ): DocumentModel {
   const baseFeatures = doc.rollbackIndex !== null ? doc.features.slice(0, doc.rollbackIndex) : doc.features;
   return {
@@ -46,6 +59,12 @@ export function filletPreviewDocument(
         suppressed: false,
         params: {
           radius: `${radiusMm}mm`,
+          ...(opts?.filletType && opts.filletType !== 'constant' ? { filletType: opts.filletType } : {}),
+          ...(opts?.filletType === 'variable' && opts.radiusEndMm && opts.radiusEndMm > 0
+            ? { radiusEnd: `${opts.radiusEndMm}mm` }
+            : {}),
+          ...(opts?.continuity && opts.continuity !== 'circular' ? { continuity: opts.continuity } : {}),
+          ...(opts?.cornerFlavor && opts.cornerFlavor !== 'patch' ? { cornerFlavor: opts.cornerFlavor } : {}),
           ...(vertices.length > 0 ? { vertices, vertexStyle } : {}),
         },
         refs: { edges },

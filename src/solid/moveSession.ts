@@ -40,6 +40,7 @@ export function bodyCenterOf(solid: TessellatedSolid): [number, number, number] 
 }
 
 export type MoveTargetMode = 'body' | 'faces';
+export type MoveTypeMode = 'free' | 'pointToPoint';
 export type MoveAxisKey = 'tx' | 'ty' | 'tz' | 'rx' | 'ry' | 'rz';
 export type MoveDragKind = 'axis' | 'free' | 'rotate';
 
@@ -134,6 +135,9 @@ interface MoveSession {
   active: boolean;
   editingId: string | null;
   target: MoveTargetMode;
+  moveType: MoveTypeMode;
+  p2pOrigin: [number, number, number] | null;
+  p2pTargetLocked: boolean;
   /** Primary body id (first of `bodyIds` in Bodies mode, or first face's body in Faces mode). */
   bodyId: string | null;
   bodyIds: string[];
@@ -169,6 +173,12 @@ interface MoveSession {
   clearHoldingTransform: () => void;
   setHoverPivot: (pivot: [number, number, number] | null) => void;
   setTarget: (target: MoveTargetMode) => void;
+  setMoveType: (moveType: MoveTypeMode) => void;
+  setP2pOrigin: (pt: [number, number, number]) => void;
+  clearP2pOrigin: () => void;
+  previewP2pTarget: (targetPt: [number, number, number] | null) => void;
+  commitP2pTarget: (targetPt: [number, number, number]) => void;
+  clearP2pTarget: () => void;
   clearPicks: () => void;
   setBody: (bodyId: string, clickedPivot?: [number, number, number], source?: MoveSourcePlant) => void;
   toggleBodyPick: (
@@ -221,6 +231,9 @@ export const useMoveStore = create<MoveSession>((set, get) => ({
   active: false,
   editingId: null,
   target: 'body',
+  moveType: 'free',
+  p2pOrigin: null,
+  p2pTargetLocked: false,
   bodyId: null,
   bodyIds: [],
   faces: [],
@@ -258,6 +271,9 @@ export const useMoveStore = create<MoveSession>((set, get) => ({
     set({
       active: true,
       editingId: null,
+      moveType: 'free',
+      p2pOrigin: null,
+      p2pTargetLocked: false,
       target: 'body',
       bodyId: preselected[0] ?? null,
       bodyIds: preselected,
@@ -465,6 +481,9 @@ export const useMoveStore = create<MoveSession>((set, get) => ({
     useKernelStore.getState().clearPreview();
     set({
       target,
+      moveType: 'free',
+      p2pOrigin: null,
+      p2pTargetLocked: false,
       bodyId: null,
       bodyIds: [],
       faces: [],
@@ -476,6 +495,87 @@ export const useMoveStore = create<MoveSession>((set, get) => ({
       sourceHit: null,
       sourceSnapKind: 'free',
       ...emptyTransformState(),
+    });
+  },
+
+  setMoveType: (moveType) => {
+    if (get().moveType === moveType) return;
+    set({
+      moveType,
+      p2pOrigin: null,
+      p2pTargetLocked: false,
+      ...emptyTransformState(),
+    });
+  },
+
+  setP2pOrigin: (pt) => {
+    set({
+      p2pOrigin: pt,
+      p2pTargetLocked: false,
+      pivot: pt,
+      tx: '0',
+      ty: '0',
+      tz: '0',
+      snapIndicator: null,
+      error: null,
+    });
+  },
+
+  clearP2pOrigin: () => {
+    set({
+      p2pOrigin: null,
+      p2pTargetLocked: false,
+      tx: '0',
+      ty: '0',
+      tz: '0',
+      snapIndicator: null,
+      error: null,
+    });
+  },
+
+  previewP2pTarget: (targetPt) => {
+    const state = get();
+    if (state.moveType !== 'pointToPoint' || !state.p2pOrigin || state.p2pTargetLocked) return;
+    if (!targetPt) {
+      if (state.tx !== '0' || state.ty !== '0' || state.tz !== '0') {
+        set({ tx: '0', ty: '0', tz: '0' });
+      }
+      return;
+    }
+    const dx = cleanNumber(targetPt[0] - state.p2pOrigin[0], 3);
+    const dy = cleanNumber(targetPt[1] - state.p2pOrigin[1], 3);
+    const dz = cleanNumber(targetPt[2] - state.p2pOrigin[2], 3);
+    const nextTx = String(dx);
+    const nextTy = String(dy);
+    const nextTz = String(dz);
+    if (state.tx === nextTx && state.ty === nextTy && state.tz === nextTz) return;
+    set({ tx: nextTx, ty: nextTy, tz: nextTz, error: null });
+  },
+
+  commitP2pTarget: (targetPt) => {
+    const state = get();
+    if (state.moveType !== 'pointToPoint' || !state.p2pOrigin) return;
+    const dx = cleanNumber(targetPt[0] - state.p2pOrigin[0], 3);
+    const dy = cleanNumber(targetPt[1] - state.p2pOrigin[1], 3);
+    const dz = cleanNumber(targetPt[2] - state.p2pOrigin[2], 3);
+    set({
+      tx: String(dx),
+      ty: String(dy),
+      tz: String(dz),
+      p2pTargetLocked: true,
+      snapIndicator: null,
+      error: null,
+    });
+  },
+
+  clearP2pTarget: () => {
+    set({
+      p2pTargetLocked: false,
+      tx: '0',
+      ty: '0',
+      tz: '0',
+      snapIndicator: null,
+      error: null,
     });
   },
 

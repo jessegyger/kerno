@@ -180,6 +180,7 @@ export function FeatureMenu({
   onResetOrbit,
   onGenerateOutlines,
   onExport,
+  sketchConstructionAction,
   placement = 'up',
   ariaLabel,
 }: {
@@ -193,6 +194,7 @@ export function FeatureMenu({
   onResetOrbit?: () => void;
   onGenerateOutlines?: () => void;
   onExport?: () => void;
+  sketchConstructionAction?: { label: string; onClick: () => void };
   placement?: 'up' | 'down';
   ariaLabel?: string;
 }) {
@@ -218,11 +220,18 @@ export function FeatureMenu({
 
   const actions = feature ? featureActions(feature) : [];
   const hasTopItems = Boolean(
-    onSelectThrough || onGenerateOutlines || onCenterOrbit || onCenterHere || onResetOrbit || onExport,
+    sketchConstructionAction ||
+      onSelectThrough ||
+      onGenerateOutlines ||
+      onCenterOrbit ||
+      onCenterHere ||
+      onResetOrbit ||
+      onExport,
   );
   if (!hasTopItems && actions.length === 0) return null;
 
   const topCount =
+    (sketchConstructionAction ? 1 : 0) +
     (onSelectThrough ? 1 : 0) +
     (onGenerateOutlines ? 1 : 0) +
     (onCenterOrbit ? 1 : 0) +
@@ -251,6 +260,26 @@ export function FeatureMenu({
         zIndex: 90,
       }}
     >
+      {sketchConstructionAction && (
+        <MenuItem
+          onClick={() => {
+            sketchConstructionAction.onClick();
+            onClose();
+          }}
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" style={{ flex: 'none', opacity: 0.9 }}>
+            <path
+              d="M2.5 13.5 L13.5 2.5"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeDasharray="2.8 2.4"
+            />
+          </svg>
+          <span>{sketchConstructionAction.label}</span>
+        </MenuItem>
+      )}
       {onSelectThrough && (
         <MenuItem
           onClick={() => {

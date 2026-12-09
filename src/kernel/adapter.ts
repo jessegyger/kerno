@@ -2934,6 +2934,50 @@ export class SMLibKernelAdapter {
    * Hollow a solid. Walls grow inward. No openings leaves a closed hollow.
    * Sharp corners keep a constant wall; if the kernel refuses that, the default corners are used.
    */
+  public scaleSolid(
+    shape: ShapeHandle,
+    factor: number | [number, number, number],
+    anchor: 'center' | 'origin' | [number, number, number],
+  ): { shape: ShapeHandle; nameTable: NameTable } {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    const part = asPart(shape);
+    const center: [number, number, number] =
+      anchor === 'origin'
+        ? [0, 0, 0]
+        : anchor === 'center'
+          ? (() => {
+              const bb = part.bbox();
+              return [
+                (bb.min.x + bb.max.x) * 0.5,
+                (bb.min.y + bb.max.y) * 0.5,
+                (bb.min.z + bb.max.z) * 0.5,
+              ];
+            })()
+          : anchor;
+    if (typeof factor === 'number') {
+      if (!Number.isFinite(factor) || factor <= 1e-4) {
+        throw new Error('Scale factor must be greater than zero.');
+      }
+    } else {
+      const [sx, sy, sz] = factor;
+      if (
+        !Number.isFinite(sx) ||
+        !Number.isFinite(sy) ||
+        !Number.isFinite(sz) ||
+        sx <= 1e-4 ||
+        sy <= 1e-4 ||
+        sz <= 1e-4
+      ) {
+        throw new Error('Scale X, Y, and Z factors must all be greater than zero.');
+      }
+    }
+    const scaled = part.scale(factor, center);
+    if (!scaled.isValid()) {
+      throw new Error('Scale produced an invalid solid.');
+    }
+    return { shape: asShape(scaled), nameTable: indexPart(scaled) };
+  }
+
   public shellSolid(
     shape: ShapeHandle,
     thickness: number,
@@ -3602,6 +3646,12 @@ export class SMLibKernelAdapter {
     radius: number,
     edgeNames: string[],
     featureId?: string,
+    options?: {
+      filletType?: 'constant' | 'chordLength' | 'variable';
+      radiusEnd?: number;
+      continuity?: 'circular' | 'G2' | 'G3';
+      cornerFlavor?: 'patch' | 'mitre' | 'setback';
+    },
   ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
     if (!this.smlib) throw new Error('Kernel not initialized');
     if (edgeNames.length === 0) throw new Error('Fillet needs an edge name.');
@@ -3617,7 +3667,7 @@ export class SMLibKernelAdapter {
     if (isPreview) smlibPreview.setForgePreviewMode?.(true);
     let filleted: SmlibPart;
     try {
-      filleted = filletWithOverlapRetry(this.smlib, prepared.work, selected, radius);
+      filleted = filletWithOverlapRetry(this.smlib, prepared.work, selected, radius, options);
       filleted = restoreClosedShellVoids(filleted, prepared.voids, 'Fillet');
     } finally {
       if (isPreview) smlibPreview.setForgePreviewMode?.(false);
@@ -12187,17 +12237,63 @@ function hasUnselectedTangentNeighbor(work: SmlibPart, selected: Edge[]): boolea
   return false;
 }
 
+function chordLengthToRadius(edge: Edge, chordMm: number): number {
+  try {
+    const fs = edge.faces();
+    if (fs.length === 2) {
+      const mid = edge.pointAt(0.5);
+      const deg = fs[0].normalAt(mid).angleTo(fs[1].normalAt(mid));
+      const theta = (deg * Math.PI) / 180;
+      const denom = 2 * Math.sin(theta / 2);
+      if (Number.isFinite(denom) && denom > 1e-3) {
+        return chordMm / denom;
+      }
+    }
+  } catch {
+    // Fall back to 90-degree dihedral conversion (chord / sqrt(2))
+  }
+  return chordMm / Math.SQRT2;
+}
+
 function filletWithOverlapRetry(
   smlib: typeof import('@classcad/smlibwasm'),
   work: SmlibPart,
   selected: Edge[],
   radius: number,
+  options?: {
+    filletType?: 'constant' | 'chordLength' | 'variable';
+    radiusEnd?: number;
+    continuity?: 'circular' | 'G2' | 'G3';
+    cornerFlavor?: 'patch' | 'mitre' | 'setback';
+  },
 ): SmlibPart {
+  const filletType = options?.filletType ?? 'constant';
+  const isVariable = filletType === 'variable' && options?.radiusEnd != null && options.radiusEnd > 0;
+  const radiusArg: number | number[] | { start: number; end: number } = isVariable
+    ? { start: radius, end: options!.radiusEnd! }
+    : filletType === 'chordLength'
+      ? selected.map((e) => chordLengthToRadius(e, radius))
+      : radius;
+  const baseFilletOpts: Record<string, unknown> = {};
+  if (!isVariable && options?.continuity && options.continuity !== 'circular') {
+    baseFilletOpts.continuity = options.continuity;
+  }
+  if (options?.cornerFlavor === 'mitre') {
+    baseFilletOpts.corners = 'mitre';
+  } else if (!isVariable && options?.cornerFlavor === 'setback') {
+    const maxR = Array.isArray(radiusArg) ? Math.max(...radiusArg) : radius;
+    baseFilletOpts.setback = maxR * 1.5;
+  }
+  const hasCustomOpts = Object.keys(baseFilletOpts).length > 0;
   try {
-    return work.fillet(selected, radius);
+    return hasCustomOpts
+      ? work.fillet(selected, radiusArg as never, baseFilletOpts as never)
+      : work.fillet(selected, radiusArg as never);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (/only seam or smooth edges, nothing to fillet/i.test(msg)) return work;
+    // If non-default flavor/variable mode failed, rethrow directly so user sees the exact kernel reason
+    if (isVariable || hasCustomOpts) throw err;
     const isOverlap = OVERLAP_FILLET_ERR_RE.test(msg);
     const isCornerOrKernelFail = /fillet failed|could not build the corner|could not build the round/i.test(msg);
     if (!isOverlap && !isCornerOrKernelFail) throw err;

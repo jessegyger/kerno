@@ -68,6 +68,8 @@ export interface ToolGestureHost {
   sectionArrows?: ExtrudeArrow[];
   /** The shell thickness arrow, when Shell is open. */
   shellArrows?: ExtrudeArrow[];
+  /** The scale factor / distance arrow, when Scale is open. */
+  scaleArrows?: ExtrudeArrow[];
   draftAngleGizmo?: AngleGizmoHandle | null;
   /** The sphere diameter arrow, when Sphere is open. */
   sphereArrows?: ExtrudeArrow[];
