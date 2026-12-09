@@ -257,12 +257,14 @@ function collectOutlineSide(
   ctx: EvalContext,
 ): {
   lines: SketchLine[];
+  arcs: SketchArc[];
   circles: SketchCircle[];
   anchorId: string | null;
   textPos: Uv | null;
 } {
-  if (!res) return { lines: [], circles: [], anchorId: null, textPos: null };
+  if (!res) return { lines: [], arcs: [], circles: [], anchorId: null, textPos: null };
   const lines: SketchLine[] = [];
+  const arcs: SketchArc[] = [];
   const circles: SketchCircle[] = [];
   let anchorId: string | null = null;
   let textPos: Uv | null = null;
@@ -283,6 +285,20 @@ function collectOutlineSide(
     }
   });
 
+  res.arcs.forEach((arc, idx) => {
+    const id = `${offsetCurveId(relationId, 'outline', side)}_a_${idx}`;
+    const next = withId(arc, id) as SketchArc;
+    arcs.push(next);
+    const chord = Math.hypot(next.end[0] - next.start[0], next.end[1] - next.start[1]);
+    if (chord > bestWeight) {
+      bestWeight = chord;
+      anchorId = id;
+      const mid: Uv = next.mid;
+      const hit = outlineAnchorForPoint(loop, mid);
+      textPos = hit ? [(mid[0] + hit.nearest[0]) * 0.5, (mid[1] + hit.nearest[1]) * 0.5] : mid;
+    }
+  });
+
   res.circles.forEach((circle, idx) => {
     const id = `${offsetCurveId(relationId, 'outline', side)}_c_${idx}`;
     const next = withId(circle, id) as SketchCircle;
@@ -297,7 +313,7 @@ function collectOutlineSide(
     }
   });
 
-  return { lines, circles, anchorId, textPos };
+  return { lines, arcs, circles, anchorId, textPos };
 }
 
 /**
@@ -328,9 +344,10 @@ export function buildOffsetRelation(args: {
     if (!loop || loop.length < 3) return null;
     const part1 = computeOffsetForMode(sketch, { kind: 'outline', index: outlineIndex }, 'oneSide', args.distance1, args.distance1, ctx);
     const side1 = collectOutlineSide(relationId, 1, part1, loop, ctx);
-    if (side1.lines.length + side1.circles.length === 0 || !side1.anchorId || !side1.textPos) return null;
+    if (side1.lines.length + side1.arcs.length + side1.circles.length === 0 || !side1.anchorId || !side1.textPos) return null;
 
     const lines: SketchLine[] = [...side1.lines];
+    const arcs: SketchArc[] = [...side1.arcs];
     const circles: SketchCircle[] = [...side1.circles];
     const dimensions: SketchDimension[] = [
       {
@@ -358,6 +375,7 @@ export function buildOffsetRelation(args: {
       const part2 = computeOffsetForMode(sketch, { kind: 'outline', index: outlineIndex }, 'oneSide', signed2, signed2, ctx);
       const side2 = collectOutlineSide(relationId, 2, part2, loop, ctx);
       lines.push(...side2.lines);
+      arcs.push(...side2.arcs);
       circles.push(...side2.circles);
       if (mode === 'twoSides' && side2.anchorId && side2.textPos) {
         dimensions.push({
@@ -375,7 +393,7 @@ export function buildOffsetRelation(args: {
       }
     }
 
-    return { lines, arcs: [], circles, dimensions, relation };
+    return { lines, arcs, circles, dimensions, relation };
   }
 
   const sources = sourceMap(sketch);
@@ -1348,10 +1366,12 @@ export function regenerateOffsets(
       );
       const side1 = collectOutlineSide(relation.id, 1, part1, loop, ctx);
       const kept1Lines = side1.lines.filter((item) => !broken.has(item.id));
+      const kept1Arcs = side1.arcs.filter((item) => !broken.has(item.id));
       const kept1Circles = side1.circles.filter((item) => !broken.has(item.id));
       lines.push(...kept1Lines);
+      arcs.push(...kept1Arcs);
       circles.push(...kept1Circles);
-      if (kept1Lines.length + kept1Circles.length > 0) changed = true;
+      if (kept1Lines.length + kept1Arcs.length + kept1Circles.length > 0) changed = true;
 
       if (relation.mode === 'symmetric' || relation.mode === 'twoSides') {
         const d2 = relation.mode === 'symmetric' ? -signed1 : -signed2;
@@ -1365,10 +1385,12 @@ export function regenerateOffsets(
         );
         const side2 = collectOutlineSide(relation.id, 2, part2, loop, ctx);
         const kept2Lines = side2.lines.filter((item) => !broken.has(item.id));
+        const kept2Arcs = side2.arcs.filter((item) => !broken.has(item.id));
         const kept2Circles = side2.circles.filter((item) => !broken.has(item.id));
         lines.push(...kept2Lines);
+        arcs.push(...kept2Arcs);
         circles.push(...kept2Circles);
-        if (kept2Lines.length + kept2Circles.length > 0) changed = true;
+        if (kept2Lines.length + kept2Arcs.length + kept2Circles.length > 0) changed = true;
       }
       continue;
     }

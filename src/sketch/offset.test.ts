@@ -505,5 +505,15 @@ describe('sketch offset', () => {
       expect(Math.min(uv.start[1], uv.end[1])).toBeGreaterThanOrEqual(-10.2);
       expect(Math.max(uv.start[1], uv.end[1])).toBeLessThanOrEqual(50.2);
     }
+
+    // Committing via sketch.offset must persist ALL fitted arcs as well as lines!
+    store.dispatch({
+      type: 'sketch.offset',
+      version: 1,
+      params: { sketch: 'sk_step', target: { kind: 'outline', index: 0 }, distance: 10 },
+    });
+    const committed = sketchById(useDocumentStore.getState().document, 'sk_step')!;
+    expect(committed.arcs.length).toBeGreaterThanOrEqual(4);
+    expect(committed.lines.length).toBeLessThanOrEqual(8);
   });
 });
