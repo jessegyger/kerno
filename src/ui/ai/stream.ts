@@ -17,6 +17,10 @@ export interface StreamSnapshot {
   replay?: unknown;
   finishReason?: string;
   finishMessage?: string;
+  streamError?: string;
+  blockReason?: string;
+  chunkCount?: number;
+  partKeys?: string[];
 }
 
 interface ClaudeBlock {
@@ -76,6 +80,10 @@ export function openProviderStream(provider: AiProviderId, showThinking: boolean
   let text = '';
   let finishReason: string | undefined;
   let finishMessage: string | undefined;
+  let streamError: string | undefined;
+  let blockReason: string | undefined;
+  let chunkCount = 0;
+  const partKeySet = new Set<string>();
   const tools = new Map<number, StreamToolCall>();
   const claudeBlocks: ClaudeBlock[] = [];
   const geminiParts: Array<Record<string, unknown>> = [];
@@ -114,6 +122,10 @@ export function openProviderStream(provider: AiProviderId, showThinking: boolean
       ...(replay !== undefined ? { replay } : {}),
       ...(finishReason ? { finishReason } : {}),
       ...(finishMessage ? { finishMessage } : {}),
+      ...(streamError ? { streamError } : {}),
+      ...(blockReason ? { blockReason } : {}),
+      ...(chunkCount > 0 ? { chunkCount } : {}),
+      ...(partKeySet.size > 0 ? { partKeys: [...partKeySet] } : {}),
     };
   };
 
@@ -190,6 +202,11 @@ export function openProviderStream(provider: AiProviderId, showThinking: boolean
   };
 
   const applyGemini = (root: Record<string, unknown>) => {
+    chunkCount += 1;
+    const feedback = asRecord(root.promptFeedback);
+    if (typeof feedback?.blockReason === 'string' && feedback.blockReason) {
+      blockReason = feedback.blockReason;
+    }
     const candidates = Array.isArray(root.candidates) ? root.candidates : [];
     const first = asRecord(candidates[0]);
     if (typeof first?.finishReason === 'string' && first.finishReason) {
@@ -203,7 +220,9 @@ export function openProviderStream(provider: AiProviderId, showThinking: boolean
     for (const entry of parts) {
       const part = asRecord(entry);
       if (!part) continue;
-      if (typeof part.text === 'string') {
+      for (const k of Object.keys(part)) partKeySet.add(k);
+      const call = asRecord(part.functionCall) ?? asRecord(part.function_call);
+      if (typeof part.text === 'string' && !call) {
         if (part.thought === true) {
           if (showThinking) thinking += part.text;
         } else text += part.text;
@@ -222,15 +241,19 @@ export function openProviderStream(provider: AiProviderId, showThinking: boolean
         }
         continue;
       }
-      const call = asRecord(part.functionCall);
+      if (typeof part.text === 'string' && part.text.length > 0) {
+        if (part.thought === true) {
+          if (showThinking) thinking += part.text;
+        } else text += part.text;
+      }
       if (call && typeof call.name === 'string') {
         const index = tools.size;
         tools.set(index, {
-          id: `gem_${index}_${call.name}`,
+          id: typeof call.id === 'string' && call.id ? call.id : `gem_${index}_${call.name}`,
           name: call.name,
           arguments: JSON.stringify(call.args ?? {}),
         });
-        geminiParts.push({ ...part });
+        geminiParts.push({ ...part, functionCall: call });
       } else if (typeof part.thoughtSignature === 'string') {
         geminiParts.push({ ...part });
       }
@@ -247,6 +270,12 @@ export function openProviderStream(provider: AiProviderId, showThinking: boolean
     }
     const root = asRecord(parsed);
     if (!root) return;
+    // Capture in-stream provider errors (e.g., Gemini 503 high demand sent after HTTP 200 SSE headers)
+    const errObj = asRecord(root.error);
+    if (errObj && typeof errObj.message === 'string' && errObj.message.trim()) {
+      streamError = errObj.message.trim();
+      return;
+    }
     if (provider === 'claude') applyClaude(root);
     else if (provider === 'gemini') applyGemini(root);
     else applyOpenAi(root);

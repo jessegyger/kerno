@@ -293,6 +293,52 @@ describe('model providers', () => {
       maxTokMock,
     );
     expect(truncated.text).toContain('MAX_TOKENS');
+
+    // In-stream 503 high-demand error sent inside SSE data chunk must throw the real error, not print "Done."
+    const inStreamErrMock = (async () =>
+      new Response(
+        `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Starting...', thought: true }] } }] })}\n\n` +
+          `data: ${JSON.stringify({ error: { code: 503, message: 'This model is currently experiencing high demand.' } })}\n\n`,
+        { status: 200 },
+      )) as typeof fetch;
+
+    await expect(
+      completeWithProvider(
+        {
+          provider: 'gemini',
+          model: 'gemini-4-hydrogen',
+          apiKey: 'k',
+          system: 'Build.',
+          messages: [{ role: 'user', text: 'Make gears' }],
+          tools: [],
+          thinking: true,
+          thinkingLevel: 'medium',
+        },
+        inStreamErrMock,
+      ),
+    ).rejects.toThrow(/high demand/i);
+
+    // Prematurely dropped stream (thinking only, no finishReason) must report the drop instead of "Done."
+    const droppedMock = (async () =>
+      new Response(
+        `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Thinking...', thought: true }] } }] })}\n\n`,
+        { status: 200 },
+      )) as typeof fetch;
+
+    const dropped = await completeWithProvider(
+      {
+        provider: 'gemini',
+        model: 'gemini-4-hydrogen',
+        apiKey: 'k',
+        system: 'Build.',
+        messages: [{ role: 'user', text: 'Make gears' }],
+        tools: [],
+        thinking: true,
+        thinkingLevel: 'medium',
+      },
+      droppedMock,
+    );
+    expect(dropped.text).toMatch(/stream dropped/i);
   });
 
   it('sends thinkingBudget for Gemini 2.5, thinkingLevel for Gemini 4, and falls back gracefully on unsupported tiers', async () => {

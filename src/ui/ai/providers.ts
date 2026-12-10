@@ -64,6 +64,10 @@ export interface ModelTurn {
   replay?: unknown;
   finishReason?: string;
   finishMessage?: string;
+  streamError?: string;
+  blockReason?: string;
+  chunkCount?: number;
+  partKeys?: string[];
 }
 
 export interface ProviderRequest {
@@ -770,6 +774,10 @@ function turnFromSnapshot(
     replay?: unknown;
     finishReason?: string;
     finishMessage?: string;
+    streamError?: string;
+    blockReason?: string;
+    chunkCount?: number;
+    partKeys?: string[];
   },
   commandNames: string[],
   showThinking: boolean,
@@ -787,6 +795,10 @@ function turnFromSnapshot(
     ...(snapshot.replay !== undefined ? { replay: snapshot.replay } : {}),
     ...(snapshot.finishReason ? { finishReason: snapshot.finishReason } : {}),
     ...(snapshot.finishMessage ? { finishMessage: snapshot.finishMessage } : {}),
+    ...(snapshot.streamError ? { streamError: snapshot.streamError } : {}),
+    ...(snapshot.blockReason ? { blockReason: snapshot.blockReason } : {}),
+    ...(snapshot.chunkCount !== undefined ? { chunkCount: snapshot.chunkCount } : {}),
+    ...(snapshot.partKeys ? { partKeys: snapshot.partKeys } : {}),
   };
 }
 
@@ -922,30 +934,61 @@ export async function completeWithProvider(
     input.onDelta,
   );
 
-  // If Gemini abruptly aborted with MALFORMED_FUNCTION_CALL (no tool calls, no reply), retry once cleanly
+  // Surface in-stream provider errors (e.g. Gemini 503 high demand sent mid-stream)
+  if (turn.streamError) {
+    throw new Error(providerErrorMessage(turn.streamError, input.apiKey));
+  }
+  if (turn.blockReason && turn.toolCalls.length === 0 && !turn.text) {
+    throw new Error(`Model blocked the request (${turn.blockReason}).`);
+  }
+
+  // If Gemini abruptly aborted with MALFORMED_FUNCTION_CALL OR stopped right after thinking with zero output, retry once cleanly
   if (
     input.provider === 'gemini' &&
     turn.toolCalls.length === 0 &&
     !turn.text &&
-    turn.finishReason === 'MALFORMED_FUNCTION_CALL'
+    (turn.finishReason === 'MALFORMED_FUNCTION_CALL' || turn.finishReason === 'STOP')
   ) {
     const retryResp = await sendOnce({
-      system: `${input.system} Output tool calls strictly as valid JSON matching the declared schema; never wrap calls in code blocks.`,
+      system: `${input.system} Immediately call the modeling tools with valid JSON arguments matching the schema; do not end the turn with only thinking.`,
       temperature: 0.2,
     });
     if (retryResp.status < 400) {
-      turn = await readModelTurn(
+      const retried = await readModelTurn(
         retryResp,
         input.provider,
         input.tools.map((tool) => tool.name),
         input.thinking && activeLevel !== 'off',
         input.onDelta,
       );
+      if (retried.streamError) throw new Error(providerErrorMessage(retried.streamError, input.apiKey));
+      if (retried.toolCalls.length > 0 || retried.text) turn = retried;
     }
   }
 
-  // Never let an abnormal Gemini stop reason silently fall through to "Done."!
-  if (turn.toolCalls.length === 0 && !turn.text && turn.finishReason && turn.finishReason !== 'STOP') {
+  // Never let an empty/dropped Gemini turn silently fall through to "Done."!
+  if (input.provider === 'gemini' && turn.toolCalls.length === 0 && !turn.text) {
+    if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+      console.warn('[Kerno AI] Gemini empty turn:', {
+        model: input.model,
+        finishReason: turn.finishReason,
+        finishMessage: turn.finishMessage,
+        chunkCount: turn.chunkCount,
+        partKeys: turn.partKeys,
+      });
+    }
+    if (!turn.finishReason) {
+      return {
+        ...turn,
+        text: 'Gemini stream dropped before returning a tool call or reply (likely high server demand — please try again).',
+      };
+    }
+    if (turn.finishReason === 'STOP') {
+      return {
+        ...turn,
+        text: 'Gemini finished thinking without calling any tools or replying — try again or use a lower Thinking level (Low / Med).',
+      };
+    }
     const detail = turn.finishMessage ? `: ${turn.finishMessage}` : '';
     const hint =
       turn.finishReason === 'MAX_TOKENS'
