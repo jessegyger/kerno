@@ -20,7 +20,7 @@ import {
   ToolHudShell,
   useHudLayout,
 } from './ToolHudShell';
-import { hudCommitBtnStyle, hudModeBtnStyle } from './hudStyles';
+import { hudCancelBtnStyle, hudCommitBtnStyle, hudModeBtnStyle } from './hudStyles';
 import { cssVar } from './theme';
 
 export function PhysicsHud() {
@@ -110,6 +110,7 @@ export function PhysicsHud() {
         setSoundEnabled={setSoundEnabled}
         setStressEnabled={setStressEnabled}
         requestReset={requestReset}
+        onClose={close}
       />
     </ToolHudShell>
   );
@@ -168,6 +169,7 @@ function PhysicsHudBody({
   setSoundEnabled,
   setStressEnabled,
   requestReset,
+  onClose,
 }: {
   running: boolean;
   mode: PhysicsInteractMode;
@@ -196,6 +198,7 @@ function PhysicsHudBody({
   setSoundEnabled: (enabled: boolean) => void;
   setStressEnabled: (enabled: boolean) => void;
   requestReset: () => void;
+  onClose: () => void;
 }) {
   const layout = useHudLayout();
 
@@ -453,6 +456,14 @@ function PhysicsHudBody({
       </div>
 
       <HudActions>
+        <button
+          type="button"
+          onClick={onClose}
+          style={hudCancelBtnStyle}
+          title="Exit Simulate and return all bodies to CAD"
+        >
+          Close
+        </button>
         <button
           type="button"
           onClick={requestReset}

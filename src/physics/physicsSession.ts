@@ -15,6 +15,7 @@ export interface PhysicsRuntimeBridge {
   updateGrabTarget: (targetWorldMm: [number, number, number]) => void;
   releaseGrab: () => void;
   unlockAudio: () => void;
+  getBaseOffsetMm: () => [number, number, number];
 }
 
 let activeBridge: PhysicsRuntimeBridge | null = null;

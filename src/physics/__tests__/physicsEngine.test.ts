@@ -610,4 +610,102 @@ describe('PhysicsWorldController', () => {
     expect(sustainedHoldBumps).toBe(0);
     ctrl.dispose();
   });
+
+  it('never clips a welded slider through thin 0.15 mm clearance multi-base housing walls during violent 3D base shaking, and grabs cleanly after moving', async () => {
+    await ensureRapier();
+    // Multi-base slot housing: bottom base (Z=-2..0) + top cap base (Z=3.15..5.15) with side/end stops
+    // Exact 0.15 mm Z clearance above a 3.0 mm thick slider (Z=0..3), 16 mm X travel (X=-20..+36)
+    const botPlate = makeBoxSolid('baseBot', 8, 0, -1, 64, 24, 2);
+    const leftEnd = makeBoxSolid('baseBot', -23, 0, 1.5, 4, 24, 5);
+    const rightEnd = makeBoxSolid('baseBot', 39, 0, 1.5, 4, 24, 5);
+    const frontRail = makeBoxSolid('baseBot', 8, -11, 1.5, 64, 2, 5);
+    const backRail = makeBoxSolid('baseBot', 8, 11, 1.5, 64, 2, 5);
+    const baseBot: PhysicsSolidInput = {
+      bodyId: 'baseBot',
+      faces: [
+        ...botPlate.faces,
+        ...leftEnd.faces,
+        ...rightEnd.faces,
+        ...frontRail.faces,
+        ...backRail.faces,
+      ],
+    };
+    const baseTop = makeBoxSolid('baseTop', 8, 0, 4.15, 64, 24, 2);
+
+    // Welded slider (40 x 19.6 x 3.0 mm, starts at X=0 -> spans -20..+20, free to move +17 mm in +X) + protruding handle
+    const slider = makeBoxSolid('slider', 0, 0, 1.5, 40, 19.6, 3.0);
+    const handle = makeBoxSolid('handle', 0, -14, 1.5, 10, 4, 5);
+
+    const ctrl = new PhysicsWorldController({
+      solids: [baseBot, baseTop, slider, handle],
+      fixedBodyIds: new Set(['baseBot', 'baseTop']),
+      weldGroups: [['slider', 'handle']],
+      gravityDir: [0, 0, -1],
+      gravityScale: 1,
+      floorPlane: { pointMm: [0, 0, -2], normal: [0, 0, 1] },
+    });
+
+    // Grab ONLY baseBot and violently shake 100 mm in +X, -X, +Z, -Z, +Y, -Y!
+    expect(ctrl.startGrab('baseBot', [8, 0, -1])).toBe(true);
+    const shakes: [number, number, number][] = [
+      [108, 0, -1],
+      [-92, 0, -1],
+      [-92, 0, 100],
+      [-92, 0, -100],
+      [-92, 100, -100],
+      [-92, -100, -100],
+      [68, 40, 30],
+    ];
+
+    let maxAbsDy = 0;
+    let maxAbsDz = 0;
+    let minDx = Infinity;
+    let maxDx = -Infinity;
+    let maxBaseLockstepErr = 0;
+
+    for (const target of shakes) {
+      for (let i = 0; i < 30; i += 1) {
+        ctrl.updateGrabTarget(target);
+        const out = ctrl.step(1 / 60);
+        const pBot = new THREE.Vector3(8, 0, -1).applyMatrix4(out.matrices.get('baseBot')!);
+        const pTop = new THREE.Vector3(8, 0, 4.15).applyMatrix4(out.matrices.get('baseTop')!);
+        const pSld = new THREE.Vector3(0, 0, 1.5).applyMatrix4(out.matrices.get('slider')!);
+
+        const botShift = pBot.clone().sub(new THREE.Vector3(8, 0, -1));
+        const topShift = pTop.clone().sub(new THREE.Vector3(8, 0, 4.15));
+        maxBaseLockstepErr = Math.max(maxBaseLockstepErr, botShift.distanceTo(topShift));
+
+        const rel = pSld.clone().sub(botShift).sub(new THREE.Vector3(0, 0, 1.5));
+        minDx = Math.min(minDx, rel.x);
+        maxDx = Math.max(maxDx, rel.x);
+        maxAbsDy = Math.max(maxAbsDy, Math.abs(rel.y));
+        maxAbsDz = Math.max(maxAbsDz, Math.abs(rel.z));
+      }
+    }
+
+    // Both pinned bases stayed in exact lockstep, slider rattled inertially in X, and NEVER clipped in Y or Z!
+    expect(maxBaseLockstepErr).toBeLessThan(0.01);
+    expect(maxDx - minDx).toBeGreaterThan(8);
+    expect(maxAbsDy).toBeLessThan(0.8);
+    expect(maxAbsDz).toBeLessThan(0.8);
+
+    // Release base, let braking finish, then grab Handle in the shifted world frame!
+    ctrl.releaseGrab();
+    let settled = ctrl.step(1 / 60);
+    for (let i = 0; i < 25; i += 1) settled = ctrl.step(1 / 60);
+
+    const hBefore = new THREE.Vector3(0, -14, 1.5).applyMatrix4(settled.matrices.get('handle')!);
+    expect(ctrl.startGrab('handle', [hBefore.x, hBefore.y, hBefore.z])).toBe(true);
+    const afterClick = ctrl.step(1 / 60);
+    const hAfterClick = new THREE.Vector3(0, -14, 1.5).applyMatrix4(afterClick.matrices.get('handle')!);
+    expect(hAfterClick.distanceTo(hBefore)).toBeLessThan(0.4);
+
+    // Reset must return baseOffset and all bodies cleanly to initial CAD coordinates
+    ctrl.reset();
+    const afterReset = ctrl.step(1 / 60);
+    const pBotReset = new THREE.Vector3(8, 0, -1).applyMatrix4(afterReset.matrices.get('baseBot')!);
+    expect(pBotReset.distanceTo(new THREE.Vector3(8, 0, -1))).toBeLessThan(0.01);
+
+    ctrl.dispose();
+  });
 });

@@ -179,8 +179,8 @@ export class PhysicsAudioEngine {
     for (const imp of sorted) {
       const key = `${imp.bodyA}::${imp.bodyB ?? 'floor'}`;
       const last = this.lastImpactByPair.get(key) ?? 0;
-      // 95ms cooldown prevents any rapid "d-d-d-d" chatter while sliding
-      if (nowMs - last < 95) continue;
+      // 120ms cooldown prevents any rapid "d-d-d-d" chatter while sliding or bouncing
+      if (nowMs - last < 120) continue;
       this.lastImpactByPair.set(key, nowMs);
       this.triggerImpact(ctx, imp);
     }

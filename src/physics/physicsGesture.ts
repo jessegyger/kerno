@@ -97,8 +97,9 @@ function claimPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
     const normalWorld = new THREE.Vector3(picked.normal[0], picked.normal[1], picked.normal[2]);
     const normalMat = new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld);
     normalWorld.applyMatrix3(normalMat).normalize();
+    const baseOff = bridge?.getBaseOffsetMm() ?? [0, 0, 0];
     store.setBottomFace(
-      [hit.point.x, hit.point.y, hit.point.z],
+      [hit.point.x - baseOff[0], hit.point.y - baseOff[1], hit.point.z - baseOff[2]],
       [normalWorld.x, normalWorld.y, normalWorld.z],
     );
     return true;

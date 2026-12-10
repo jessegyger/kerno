@@ -239,6 +239,7 @@ export function usePhysicsViewport({
           updateGrabTarget: (targetWorldMm) => ctrl.updateGrabTarget(targetWorldMm),
           releaseGrab: () => ctrl.releaseGrab(),
           unlockAudio: () => audio.unlock(),
+          getBaseOffsetMm: () => ctrl.getBaseOffsetMm(),
         });
 
         physicsOverlayRef.current?.updatePinnedHighlights(
@@ -281,7 +282,7 @@ export function usePhysicsViewport({
     };
   }, [active, weldGroupsKey, solidsTopologyKey, solidGroupRef, edgeRef, curveOutlineRef, physicsOverlayRef, markSceneDirtyRef]);
 
-  // Sync live settings (pinned bodies, gravity, floor, audio mute, hover highlight) without rebuilding colliders
+  // Lightweight hover / mode highlight update (never touches physics colliders or floor position!)
   useEffect(() => {
     if (!active) return;
     physicsOverlayRef.current?.updatePinnedHighlights(
@@ -292,7 +293,12 @@ export function usePhysicsViewport({
       weldDraftIds,
       mode === 'weld',
     );
+    markSceneDirtyRef.current?.();
+  }, [active, mode, pinnedBodyIds, weldDraftIds, hoveredBodyId, physicsOverlayRef, markSceneDirtyRef]);
 
+  // Sync live physics settings (pinned bodies, gravity, floor, audio mute, stress) without rebuilding colliders
+  useEffect(() => {
+    if (!active) return;
     const ctrl = controllerRef.current;
     const audio = audioRef.current;
     if (audio) audio.setMuted(!soundEnabled);
@@ -321,7 +327,7 @@ export function usePhysicsViewport({
 
     physicsOverlayRef.current?.updateFloorAndGravity({
       visible: true,
-      floorPointMm: activeFloor?.pointMm ?? null,
+      floorPointMm: ctrl.getCurrentFloorPointMm() ?? activeFloor?.pointMm ?? null,
       floorNormal: activeFloor?.normal ?? floorNormal,
       gravityDir,
       gravityEnabled,
@@ -334,10 +340,7 @@ export function usePhysicsViewport({
     markSceneDirtyRef.current?.();
   }, [
     active,
-    mode,
     pinnedBodyIds,
-    weldDraftIds,
-    hoveredBodyId,
     gravityDir,
     gravityEnabled,
     floorEnabled,

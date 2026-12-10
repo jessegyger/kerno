@@ -358,9 +358,11 @@ interface ActiveBodyRecord {
 
 interface ActiveGrab {
   bodyId: string;
-  /** Grab anchor in the rigid body's local frame (physics units). */
+  /** True when grabbing any pinned base body (drives the non-inertial base frame instead of Rapier kinematic walls). */
+  isBaseGrab: boolean;
+  /** Dynamic grab: anchor in rigid body's local frame (phys). Base grab: click anchor in sim frame (phys). */
   localAnchorPhys: THREE.Vector3;
-  /** Desired world target in physics units. */
+  /** Desired world-space cursor target in physics units (visual CAD frame). */
   targetWorldPhys: THREE.Vector3;
 }
 
@@ -371,6 +373,8 @@ interface ActiveGrab {
  * on rail/slot edges when gravity is enabled!
  */
 const BASE_GRAVITY_PHYS = 75;
+const MAX_BASE_SPEED_PHYS = 45; // 450 mm/s responsive base shaking
+const MAX_BASE_ACCEL_PHYS = 240; // ~3.2g inertial rattle — crisp clacks, zero wall sag/clipping
 
 export class PhysicsWorldController {
   private world: RAPIER.World;
@@ -379,11 +383,17 @@ export class PhysicsWorldController {
   private floorCollider: RAPIER.Collider | null = null;
   private floorBody: RAPIER.RigidBody | null = null;
   private floorInitialPointMm: [number, number, number] | null = null;
-  private floorInitialCenterPhys: [number, number, number] | null = null;
   private grab: ActiveGrab | null = null;
   private gravityDir: [number, number, number] = [0, 0, -1];
   private gravityScale = 1;
   private disposed = false;
+
+  // Non-inertial base reference frame (D'Alembert inertial forcing):
+  // Pinned bases and floor remain 100% Fixed inside Rapier at all times so dynamic parts
+  // can NEVER tunnel or clip through thin housing walls regardless of how fast you shake!
+  private baseOffsetPhys = new THREE.Vector3();
+  private baseVelPhys = new THREE.Vector3();
+  private baseAccelPhys = new THREE.Vector3();
 
   // Track previous substep contact pairs so impacts only fire on NEW collisions or hard hits
   private prevTouchingPairs = new Set<string>();
@@ -470,8 +480,8 @@ export class PhysicsWorldController {
         czSum / totalMass,
       ];
 
-      // Keep pinned bases strictly Fixed at rest (much cleaner contact resolution against slots & bores);
-      // temporarily promote to KinematicVelocityBased only while actively grabbing & shaking a base!
+      // Keep pinned bases strictly Fixed at all times inside Rapier (base shaking uses a
+      // non-inertial reference frame so thin walls can NEVER sweep past dynamic parts).
       const rbDesc = fixed
         ? RAPIER.RigidBodyDesc.fixed()
         : RAPIER.RigidBodyDesc.dynamic()
@@ -617,7 +627,6 @@ export class PhysicsWorldController {
     }
     if (!pointMm || !normal) {
       this.floorInitialPointMm = null;
-      this.floorInitialCenterPhys = null;
       return;
     }
 
@@ -629,7 +638,6 @@ export class PhysicsWorldController {
     const cy = pointMm[1] * MM_TO_PHYS - n[1] * halfThickPhys;
     const cz = pointMm[2] * MM_TO_PHYS - n[2] * halfThickPhys;
     this.floorInitialPointMm = [pointMm[0], pointMm[1], pointMm[2]];
-    this.floorInitialCenterPhys = [cx, cy, cz];
 
     // Rotate +Y (box top) to align with `normal`
     const quat = new THREE.Quaternion().setFromUnitVectors(
@@ -680,6 +688,13 @@ export class PhysicsWorldController {
   reset(): void {
     if (this.disposed) return;
     this.grab = null;
+    this.baseOffsetPhys.set(0, 0, 0);
+    this.baseVelPhys.set(0, 0, 0);
+    this.baseAccelPhys.set(0, 0, 0);
+    const g = this.computeGravityVec();
+    this.world.gravity.x = g.x;
+    this.world.gravity.y = g.y;
+    this.world.gravity.z = g.z;
     this.prevTouchingPairs.clear();
     const resetRbs = new Set<number>();
     for (const rec of this.bodies.values()) {
@@ -697,58 +712,63 @@ export class PhysicsWorldController {
         rec.rigidBody.setBodyType(RAPIER.RigidBodyType.Fixed, true);
       }
     }
-    if (this.floorBody && this.floorInitialCenterPhys) {
-      this.floorBody.setBodyType(RAPIER.RigidBodyType.Fixed, true);
-      this.floorBody.setTranslation(
-        {
-          x: this.floorInitialCenterPhys[0],
-          y: this.floorInitialCenterPhys[1],
-          z: this.floorInitialCenterPhys[2],
-        },
-        true,
-      );
-      this.floorBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
-      this.floorBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
-    }
   }
 
-  /** Start grabbing any body (dynamic OR pinned base) at a CAD world-space point (mm). */
+  /** Current visual world-space base-shake offset in CAD mm. */
+  getBaseOffsetMm(): [number, number, number] {
+    return [
+      this.baseOffsetPhys.x * PHYS_TO_MM,
+      this.baseOffsetPhys.y * PHYS_TO_MM,
+      this.baseOffsetPhys.z * PHYS_TO_MM,
+    ];
+  }
+
+  /** Current visual world-space floor center in CAD mm (includes base-shake offset). */
+  getCurrentFloorPointMm(): [number, number, number] | null {
+    if (!this.floorInitialPointMm) return null;
+    return [
+      this.floorInitialPointMm[0] + this.baseOffsetPhys.x * PHYS_TO_MM,
+      this.floorInitialPointMm[1] + this.baseOffsetPhys.y * PHYS_TO_MM,
+      this.floorInitialPointMm[2] + this.baseOffsetPhys.z * PHYS_TO_MM,
+    ];
+  }
+
+  /** Start grabbing any body (dynamic OR pinned base) at a visual CAD world-space point (mm). */
   startGrab(bodyId: string, hitWorldMm: [number, number, number]): boolean {
     if (this.disposed) return false;
     const rec = this.bodies.get(bodyId);
     if (!rec) return false;
 
-    const t = rec.rigidBody.translation();
-    const r = rec.rigidBody.rotation();
-    const pos = new THREE.Vector3(t.x, t.y, t.z);
-    const quat = new THREE.Quaternion(r.x, r.y, r.z, r.w);
-    const hitPhys = new THREE.Vector3(
+    const hitWorldPhys = new THREE.Vector3(
       hitWorldMm[0] * MM_TO_PHYS,
       hitWorldMm[1] * MM_TO_PHYS,
       hitWorldMm[2] * MM_TO_PHYS,
     );
-    const localAnchorPhys = hitPhys.clone().sub(pos).applyQuaternion(quat.clone().invert());
+    const hitSimPhys = hitWorldPhys.clone().sub(this.baseOffsetPhys);
+
+    if (rec.meta.fixed) {
+      // Base grab: keep all pinned bases + floor strictly Fixed in Rapier and move the virtual base frame
+      this.grab = {
+        bodyId,
+        isBaseGrab: true,
+        localAnchorPhys: hitSimPhys,
+        targetWorldPhys: hitWorldPhys,
+      };
+      return true;
+    }
+
+    const t = rec.rigidBody.translation();
+    const r = rec.rigidBody.rotation();
+    const pos = new THREE.Vector3(t.x, t.y, t.z);
+    const quat = new THREE.Quaternion(r.x, r.y, r.z, r.w);
+    const localAnchorPhys = hitSimPhys.clone().sub(pos).applyQuaternion(quat.clone().invert());
 
     this.grab = {
       bodyId,
+      isBaseGrab: false,
       localAnchorPhys,
-      targetWorldPhys: hitPhys,
+      targetWorldPhys: hitWorldPhys,
     };
-    if (rec.meta.fixed) {
-      // Promote ALL pinned bases + floor to KinematicVelocityBased so the entire base assembly
-      // shakes together as one rigid unit while imparting real momentum to dynamic parts!
-      const seen = new Set<number>();
-      for (const b of this.bodies.values()) {
-        if (!b.meta.fixed || seen.has(b.rigidBody.handle)) continue;
-        seen.add(b.rigidBody.handle);
-        b.rigidBody.setBodyType(RAPIER.RigidBodyType.KinematicVelocityBased, true);
-        b.rigidBody.wakeUp();
-      }
-      if (this.floorBody) {
-        this.floorBody.setBodyType(RAPIER.RigidBodyType.KinematicVelocityBased, true);
-        this.floorBody.wakeUp();
-      }
-    }
     rec.rigidBody.wakeUp();
     return true;
   }
@@ -763,25 +783,6 @@ export class PhysicsWorldController {
   }
 
   releaseGrab(): void {
-    if (this.grab) {
-      const rec = this.bodies.get(this.grab.bodyId);
-      if (rec && rec.meta.fixed) {
-        // Return ALL pinned bases + floor cleanly back to Fixed on release
-        const seen = new Set<number>();
-        for (const b of this.bodies.values()) {
-          if (!b.meta.fixed || seen.has(b.rigidBody.handle)) continue;
-          seen.add(b.rigidBody.handle);
-          b.rigidBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
-          b.rigidBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
-          b.rigidBody.setBodyType(RAPIER.RigidBodyType.Fixed, true);
-        }
-        if (this.floorBody) {
-          this.floorBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
-          this.floorBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
-          this.floorBody.setBodyType(RAPIER.RigidBodyType.Fixed, true);
-        }
-      }
-    }
     this.grab = null;
   }
 
@@ -818,46 +819,65 @@ export class PhysicsWorldController {
     }
 
     const clampedDt = Math.min(Math.max(frameDt, 1 / 240), 1 / 30);
-    // Use 8 micro-substeps whenever shaking a pinned base so kinematic walls move < 0.2 mm/substep
-    // and ALWAYS push dynamic parts cleanly without ever passing through them!
-    const isShakingBase = Boolean(this.grab && this.bodies.get(this.grab.bodyId)?.meta.fixed);
-    const substeps = isShakingBase ? 8 : 4;
+    const substeps = 4;
     const subDt = clampedDt / substeps;
     this.world.integrationParameters.dt = subDt;
 
-    const frameBodyPeakImpactSpeedMmS = new Map<string, { speedMmS: number; otherId: string | null }>();
-    const gx = this.world.gravity.x;
-    const gy = this.world.gravity.y;
-    const gz = this.world.gravity.z;
+    const frameBodyPeakImpactSpeedMmS = new Map<
+      number,
+      { bodyId: string; speedMmS: number; otherId: string | null }
+    >();
+    const baseG = this.computeGravityVec();
 
     for (let s = 0; s < substeps; s += 1) {
-      // Snapshot pre-step velocities BEFORE applyGrabSpring so pressing a motionless body
-      // into a wall has preSpeedMmS ~ 0 and can NEVER trigger phantom bump noises!
-      const preVel = new Map<number, [number, number, number]>();
+      // Advance virtual non-inertial base frame and compute exact D'Alembert inertial acceleration (-baseAccelPhys)
+      this.stepBaseFrame(subDt);
+      const effGx = baseG.x - this.baseAccelPhys.x;
+      const effGy = baseG.y - this.baseAccelPhys.y;
+      const effGz = baseG.z - this.baseAccelPhys.z;
+      this.world.gravity.x = effGx;
+      this.world.gravity.y = effGy;
+      this.world.gravity.z = effGz;
+
+      // Snapshot velocities BEFORE applyGrabSpring (real motion before hand force -> prevents hold-wall clicks)
+      const preGrabVel = new Map<number, [number, number, number]>();
       for (const rec of this.bodies.values()) {
-        if (rec.meta.fixed || preVel.has(rec.rigidBody.handle)) continue;
+        if (rec.meta.fixed || preGrabVel.has(rec.rigidBody.handle)) continue;
         const lv = rec.rigidBody.linvel();
-        preVel.set(rec.rigidBody.handle, [lv.x, lv.y, lv.z]);
+        preGrabVel.set(rec.rigidBody.handle, [lv.x, lv.y, lv.z]);
       }
 
       this.applyGrabSpring(subDt);
+
+      // Snapshot velocities AFTER applyGrabSpring (right before Rapier step) so dvContact measures
+      // PURE collision impulse from walls/floor — NEVER our own mouse grab-spring reversing mid-slide!
+      const preStepVel = new Map<number, [number, number, number]>();
+      for (const rec of this.bodies.values()) {
+        if (rec.meta.fixed || preStepVel.has(rec.rigidBody.handle)) continue;
+        const lv = rec.rigidBody.linvel();
+        preStepVel.set(rec.rigidBody.handle, [lv.x, lv.y, lv.z]);
+      }
+
       this.world.step();
 
-      // Emit a bump clack ONLY when a genuinely MOVING body (incoming speed > 55 mm/s)
-      // abruptly decelerates on collision — NEVER while holding/pressing a stationary part
-      // against an edge or wall!
+      // Emit a bump clack ONLY when a genuinely fast-moving body abruptly stops/bounces
+      // from a real collision impulse (never from gentle touches, mid-slide mouse reversals, or holding against a wall).
       const currentTouching = new Set<string>();
       for (const [bodyId, rec] of this.bodies) {
         if (rec.meta.fixed) continue;
-        const prev = preVel.get(rec.rigidBody.handle);
-        if (!prev) continue;
-        const preSpeedMmS = Math.hypot(prev[0], prev[1], prev[2]) * PHYS_TO_MM;
+        const rbHandle = rec.rigidBody.handle;
+        const prevGrab = preGrabVel.get(rbHandle);
+        const prevStep = preStepVel.get(rbHandle);
+        if (!prevGrab || !prevStep) continue;
+
+        const preGrabSpeedMmS = Math.hypot(prevGrab[0], prevGrab[1], prevGrab[2]) * PHYS_TO_MM;
         const lv = rec.rigidBody.linvel();
         const postSpeedMmS = Math.hypot(lv.x, lv.y, lv.z) * PHYS_TO_MM;
-        const dvx = lv.x - (prev[0] + gx * subDt);
-        const dvy = lv.y - (prev[1] + gy * subDt);
-        const dvz = lv.z - (prev[2] + gz * subDt);
-        const dvMmS = Math.hypot(dvx, dvy, dvz) * PHYS_TO_MM;
+        // Pure collision impulse velocity change (excludes both grab spring and gravity/inertial forcing)
+        const dvx = lv.x - (prevStep[0] + effGx * subDt);
+        const dvy = lv.y - (prevStep[1] + effGy * subDt);
+        const dvz = lv.z - (prevStep[2] + effGz * subDt);
+        const dvContactMmS = Math.hypot(dvx, dvy, dvz) * PHYS_TO_MM;
 
         for (const myCol of rec.colliders) {
           this.world.contactPairsWith(myCol, (otherCollider) => {
@@ -871,14 +891,21 @@ export class PhysicsWorldController {
                   : `${otherId}::${bodyId}`;
             currentTouching.add(pairKey);
 
-            // Must actually be moving BEFORE the hit (preSpeedMmS > 55) AND slow down / bounce!
+            // Require genuine incoming speed BEFORE the hit, strong pure-contact impulse, AND real hard stop/bounce!
+            // For already-touching sliding pairs, glancing side-rail taps keep sliding (postSpeed > 58% preSpeed)
+            // so only genuine end-stop slams emit a clack.
             const isNewContact = !this.prevTouchingPairs.has(pairKey);
-            const minPreSpeed = isNewContact ? 55 : 95;
-            const minDv = isNewContact ? 45 : 95;
-            if (preSpeedMmS > minPreSpeed && dvMmS > minDv && postSpeedMmS < preSpeedMmS * 0.95) {
-              const existing = frameBodyPeakImpactSpeedMmS.get(bodyId);
-              if (!existing || dvMmS > existing.speedMmS) {
-                frameBodyPeakImpactSpeedMmS.set(bodyId, { speedMmS: dvMmS, otherId });
+            const minPreSpeed = isNewContact ? 85 : 120;
+            const minDv = isNewContact ? 75 : 110;
+            const maxPostRatio = isNewContact ? 0.8 : 0.58;
+            if (
+              preGrabSpeedMmS > minPreSpeed &&
+              dvContactMmS > minDv &&
+              postSpeedMmS < preGrabSpeedMmS * maxPostRatio
+            ) {
+              const existing = frameBodyPeakImpactSpeedMmS.get(rbHandle);
+              if (!existing || dvContactMmS > existing.speedMmS) {
+                frameBodyPeakImpactSpeedMmS.set(rbHandle, { bodyId, speedMmS: dvContactMmS, otherId });
               }
             }
           });
@@ -887,13 +914,95 @@ export class PhysicsWorldController {
       this.prevTouchingPairs = currentTouching;
     }
 
+    // Restore base gravity after substep loop
+    this.world.gravity.x = baseG.x;
+    this.world.gravity.y = baseG.y;
+    this.world.gravity.z = baseG.z;
+
     return this.collectOutput(frameBodyPeakImpactSpeedMmS);
   }
 
+  /**
+   * Advances the virtual non-inertial base frame smoothly toward the cursor when grabbing
+   * any pinned base, or brakes smoothly to rest when released. Because Rapier's pinned bases
+   * stay 100% Fixed and dynamic bodies experience exact D'Alembert acceleration (-baseAccelPhys),
+   * parts rattle & slide inertially inside tight slots with mathematically ZERO wall clipping.
+   */
+  private stepBaseFrame(subDt: number): void {
+    if (this.grab?.isBaseGrab) {
+      const rec = this.bodies.get(this.grab.bodyId);
+      if (!rec || !rec.meta.fixed) {
+        this.grab = null;
+      } else {
+        const errX = this.grab.targetWorldPhys.x - (this.grab.localAnchorPhys.x + this.baseOffsetPhys.x);
+        const errY = this.grab.targetWorldPhys.y - (this.grab.localAnchorPhys.y + this.baseOffsetPhys.y);
+        const errZ = this.grab.targetWorldPhys.z - (this.grab.localAnchorPhys.z + this.baseOffsetPhys.z);
+
+        const gain = 18;
+        let desVx = errX * gain;
+        let desVy = errY * gain;
+        let desVz = errZ * gain;
+        const desSpd = Math.hypot(desVx, desVy, desVz);
+        if (desSpd > MAX_BASE_SPEED_PHYS) {
+          const s = MAX_BASE_SPEED_PHYS / desSpd;
+          desVx *= s;
+          desVy *= s;
+          desVz *= s;
+        }
+
+        const tau = 0.028;
+        let ax = (desVx - this.baseVelPhys.x) / tau;
+        let ay = (desVy - this.baseVelPhys.y) / tau;
+        let az = (desVz - this.baseVelPhys.z) / tau;
+        const aMag = Math.hypot(ax, ay, az);
+        if (aMag > MAX_BASE_ACCEL_PHYS) {
+          const s = MAX_BASE_ACCEL_PHYS / aMag;
+          ax *= s;
+          ay *= s;
+          az *= s;
+        }
+
+        this.baseAccelPhys.set(ax, ay, az);
+        this.baseVelPhys.x += ax * subDt;
+        this.baseVelPhys.y += ay * subDt;
+        this.baseVelPhys.z += az * subDt;
+        this.baseOffsetPhys.x += this.baseVelPhys.x * subDt;
+        this.baseOffsetPhys.y += this.baseVelPhys.y * subDt;
+        this.baseOffsetPhys.z += this.baseVelPhys.z * subDt;
+        return;
+      }
+    }
+
+    // Not grabbing a base -> smoothly brake residual base velocity to rest (gives a realistic stop jolt!)
+    const spd = this.baseVelPhys.length();
+    if (spd < 1e-3) {
+      this.baseVelPhys.set(0, 0, 0);
+      this.baseAccelPhys.set(0, 0, 0);
+      return;
+    }
+
+    const tauBrake = 0.03;
+    let decel = Math.min(MAX_BASE_ACCEL_PHYS, spd / tauBrake);
+    if (decel * subDt >= spd) {
+      // Exact stop in this substep
+      this.baseAccelPhys.copy(this.baseVelPhys).multiplyScalar(-1 / subDt);
+      this.baseVelPhys.set(0, 0, 0);
+      return;
+    }
+    const scale = -decel / spd;
+    this.baseAccelPhys.set(
+      this.baseVelPhys.x * scale,
+      this.baseVelPhys.y * scale,
+      this.baseVelPhys.z * scale,
+    );
+    this.baseVelPhys.addScaledVector(this.baseAccelPhys, subDt);
+    this.baseOffsetPhys.addScaledVector(this.baseVelPhys, subDt);
+  }
+
   private applyGrabSpring(subDt: number): void {
-    if (!this.grab) return;
+    if (!this.grab || this.grab.isBaseGrab) return;
     const rec = this.bodies.get(this.grab.bodyId);
-    if (!rec) {
+    if (!rec || rec.meta.fixed) {
       this.grab = null;
       return;
     }
@@ -902,43 +1011,15 @@ export class PhysicsWorldController {
     const r = rec.rigidBody.rotation();
     const pos = new THREE.Vector3(t.x, t.y, t.z);
     const quat = new THREE.Quaternion(r.x, r.y, r.z, r.w);
-    const anchorWorld = this.grab.localAnchorPhys.clone().applyQuaternion(quat).add(pos);
-    const err = this.grab.targetWorldPhys.clone().sub(anchorWorld);
-
-    // Pinned base grabbed -> drive ALL pinned bases + floor together kinematically in lockstep!
-    // Speed capped at 90 mm/s (with 8 substeps => < 0.19 mm/substep) so kinematic base walls
-    // ALWAYS carry & rattle dynamic parts cleanly without EVER clipping through them!
-    if (rec.meta.fixed) {
-      const gain = 10;
-      const maxSpeedPhys = 9; // 90 mm/s max base shake speed
-      let vx = err.x * gain;
-      let vy = err.y * gain;
-      let vz = err.z * gain;
-      const spd = Math.hypot(vx, vy, vz);
-      if (spd > maxSpeedPhys) {
-        const s = maxSpeedPhys / spd;
-        vx *= s;
-        vy *= s;
-        vz *= s;
-      }
-      const seen = new Set<number>();
-      for (const b of this.bodies.values()) {
-        if (!b.meta.fixed || seen.has(b.rigidBody.handle)) continue;
-        seen.add(b.rigidBody.handle);
-        b.rigidBody.setLinvel({ x: vx, y: vy, z: vz }, true);
-        b.rigidBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
-      }
-      if (this.floorBody) {
-        this.floorBody.setLinvel({ x: vx, y: vy, z: vz }, true);
-        this.floorBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
-      }
-      return;
-    }
+    const anchorSim = this.grab.localAnchorPhys.clone().applyQuaternion(quat).add(pos);
+    // Convert visual world-space cursor target into the base-local sim frame
+    const targetSim = this.grab.targetWorldPhys.clone().sub(this.baseOffsetPhys);
+    const err = targetSim.sub(anchorSim);
 
     const ptVel = rec.rigidBody.velocityAtPoint({
-      x: anchorWorld.x,
-      y: anchorWorld.y,
-      z: anchorWorld.z,
+      x: anchorSim.x,
+      y: anchorSim.y,
+      z: anchorSim.z,
     });
 
     const mass = rec.groupMassKg;
@@ -967,7 +1048,7 @@ export class PhysicsWorldController {
     rec.rigidBody.applyImpulse({ x: jx * 0.8, y: jy * 0.8, z: jz * 0.8 }, true);
     rec.rigidBody.applyImpulseAtPoint(
       { x: jx * 0.2, y: jy * 0.2, z: jz * 0.2 },
-      { x: anchorWorld.x, y: anchorWorld.y, z: anchorWorld.z },
+      { x: anchorSim.x, y: anchorSim.y, z: anchorSim.z },
       true,
     );
 
@@ -982,7 +1063,7 @@ export class PhysicsWorldController {
   }
 
   private collectOutput(
-    frameBodyPeakImpactSpeedMmS: Map<string, { speedMmS: number; otherId: string | null }>,
+    frameBodyPeakImpactSpeedMmS: Map<number, { bodyId: string; speedMmS: number; otherId: string | null }>,
   ): PhysicsStepOutput {
     const matrices = new Map<string, THREE.Matrix4>();
     const hotspots: ContactHotspot[] = [];
@@ -992,8 +1073,12 @@ export class PhysicsWorldController {
     let isBinding = false;
 
     const seenPairs = new Set<string>();
+    const offX = this.baseOffsetPhys.x * PHYS_TO_MM;
+    const offY = this.baseOffsetPhys.y * PHYS_TO_MM;
+    const offZ = this.baseOffsetPhys.z * PHYS_TO_MM;
 
-    // Collect body world transforms (welded members share their group's rigidBody + groupInitialComMm)
+    // Collect body world transforms (welded members share their group's rigidBody + groupInitialComMm,
+    // shifted into visual world space by the non-inertial base offset)
     for (const [bodyId, rec] of this.bodies) {
       const t = rec.rigidBody.translation();
       const r = rec.rigidBody.rotation();
@@ -1001,9 +1086,9 @@ export class PhysicsWorldController {
 
       const mat = new THREE.Matrix4();
       const tPos = new THREE.Matrix4().makeTranslation(
-        t.x * PHYS_TO_MM,
-        t.y * PHYS_TO_MM,
-        t.z * PHYS_TO_MM,
+        t.x * PHYS_TO_MM + offX,
+        t.y * PHYS_TO_MM + offY,
+        t.z * PHYS_TO_MM + offZ,
       );
       const rot = new THREE.Matrix4().makeRotationFromQuaternion(
         new THREE.Quaternion(r.x, r.y, r.z, r.w),
@@ -1092,7 +1177,11 @@ export class PhysicsWorldController {
                 if (stress > 0.1) {
                   if (stress > maxStress) maxStress = stress;
                   hotspots.push({
-                    pointMm: [pt.x * PHYS_TO_MM, pt.y * PHYS_TO_MM, pt.z * PHYS_TO_MM],
+                    pointMm: [
+                      pt.x * PHYS_TO_MM + offX,
+                      pt.y * PHYS_TO_MM + offY,
+                      pt.z * PHYS_TO_MM + offZ,
+                    ],
                     stress,
                     penetrationMm: penMm,
                     slideSpeedMmS: slideMmS,
@@ -1148,13 +1237,13 @@ export class PhysicsWorldController {
       }
     }
 
-    // Emit impact clacks ONLY for fresh collisions or hard hits
-    for (const [bodyId, hit] of frameBodyPeakImpactSpeedMmS) {
-      const rec = this.bodies.get(bodyId);
+    // Emit impact clacks ONLY for genuine hard hits (deduplicated per rigid body / weld group)
+    for (const hit of frameBodyPeakImpactSpeedMmS.values()) {
+      const rec = this.bodies.get(hit.bodyId);
       if (!rec) continue;
       const [sx, sy, sz] = rec.meta.bboxSizeMm;
       impacts.push({
-        bodyA: bodyId,
+        bodyA: hit.bodyId,
         bodyB: hit.otherId,
         intensity: Math.min(1, hit.speedMmS / 420),
         sizeMm: Math.cbrt(sx * sy * sz),
@@ -1163,19 +1252,33 @@ export class PhysicsWorldController {
       });
     }
 
-    // Grab tether endpoints for 3D visual feedback
+    // Grab tether endpoints for 3D visual feedback (in visual world CAD mm)
     let grabLineMm: { from: [number, number, number]; to: [number, number, number] } | null = null;
     if (this.grab) {
       const rec = this.bodies.get(this.grab.bodyId);
       if (rec) {
-        const t = rec.rigidBody.translation();
-        const r = rec.rigidBody.rotation();
-        const anchorWorld = this.grab.localAnchorPhys
-          .clone()
-          .applyQuaternion(new THREE.Quaternion(r.x, r.y, r.z, r.w))
-          .add(new THREE.Vector3(t.x, t.y, t.z));
+        let fromMm: [number, number, number];
+        if (this.grab.isBaseGrab) {
+          fromMm = [
+            this.grab.localAnchorPhys.x * PHYS_TO_MM + offX,
+            this.grab.localAnchorPhys.y * PHYS_TO_MM + offY,
+            this.grab.localAnchorPhys.z * PHYS_TO_MM + offZ,
+          ];
+        } else {
+          const t = rec.rigidBody.translation();
+          const r = rec.rigidBody.rotation();
+          const anchorSim = this.grab.localAnchorPhys
+            .clone()
+            .applyQuaternion(new THREE.Quaternion(r.x, r.y, r.z, r.w))
+            .add(new THREE.Vector3(t.x, t.y, t.z));
+          fromMm = [
+            anchorSim.x * PHYS_TO_MM + offX,
+            anchorSim.y * PHYS_TO_MM + offY,
+            anchorSim.z * PHYS_TO_MM + offZ,
+          ];
+        }
         grabLineMm = {
-          from: [anchorWorld.x * PHYS_TO_MM, anchorWorld.y * PHYS_TO_MM, anchorWorld.z * PHYS_TO_MM],
+          from: fromMm,
           to: [
             this.grab.targetWorldPhys.x * PHYS_TO_MM,
             this.grab.targetWorldPhys.y * PHYS_TO_MM,
@@ -1185,15 +1288,7 @@ export class PhysicsWorldController {
       }
     }
 
-    let floorPointMm: [number, number, number] | null = null;
-    if (this.floorBody && this.floorInitialPointMm && this.floorInitialCenterPhys) {
-      const ft = this.floorBody.translation();
-      floorPointMm = [
-        this.floorInitialPointMm[0] + (ft.x - this.floorInitialCenterPhys[0]) * PHYS_TO_MM,
-        this.floorInitialPointMm[1] + (ft.y - this.floorInitialCenterPhys[1]) * PHYS_TO_MM,
-        this.floorInitialPointMm[2] + (ft.z - this.floorInitialCenterPhys[2]) * PHYS_TO_MM,
-      ];
-    }
+    const floorPointMm = this.getCurrentFloorPointMm();
 
     return {
       matrices,
