@@ -196,8 +196,9 @@ export function emptyLibraryIndex(): LibraryIndex {
  * so already-exported designs are flagged in orange ("Needs update") for 1-click re-export.
  *   v2: initial full timeline dump
  *   v3: MirrorFeature BRepFace targets (at/normal/body)
+ *   v4: MoveFace diff reconstruction (`type: 'moveface'` faces + translation/rotation)
  */
-export const CURRENT_DUMP_VERSION = 3;
+export const CURRENT_DUMP_VERSION = 4;
 
 export function isDumpOutdated(entry: {
   hasDump?: boolean;

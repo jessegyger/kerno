@@ -119,6 +119,21 @@ export function saveWalkResult(
   return next;
 }
 
+export function clearWalkResult(key: string): Record<string, LibraryWalkRecord> {
+  const next = { ...loadWalkResults() };
+  delete next[key];
+  writeLocalWalkResults(next);
+  notifyWalkResultsUpdated({ key });
+  if (typeof fetch === 'function') {
+    void fetch(SHARED_RESULTS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deleteKey: key }),
+    }).catch(() => {});
+  }
+  return next;
+}
+
 export function summarizeWalkSteps(
   steps: readonly ImportStep[],
   cursor: number,

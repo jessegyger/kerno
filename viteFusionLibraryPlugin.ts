@@ -545,6 +545,14 @@ export function localFusionLibraryPlugin(rootDir = process.cwd()): Plugin {
                   current[k] = incoming;
                 }
               };
+              if (typeof body.deleteKey === 'string' && body.deleteKey) {
+                delete current[body.deleteKey];
+              }
+              if (Array.isArray(body.deleteKeys)) {
+                for (const k of body.deleteKeys) {
+                  if (typeof k === 'string' && k) delete current[k];
+                }
+              }
               if (typeof body.key === 'string' && body.record) {
                 mergeOne(body.key, body.record);
               }

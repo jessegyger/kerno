@@ -58,6 +58,7 @@ import {
   type LibraryDesignMeta,
 } from '../fusion/bridge';
 import { CURRENT_DUMP_VERSION, isDumpOutdated } from '../fusion/fusionLibraryStorage';
+import { clearWalkResult } from '../fusion/walkResultsStore';
 import {
   buildMergedFusionDesigns,
   sortAndFilterLibraryDesigns,
@@ -3584,7 +3585,7 @@ export function FusionLibraryPage() {
                       padding: '0 4px',
                     }}
                   >
-                    Also in Fusion 360 (not exported yet — {matchingUnexportedDesigns.length})
+                    Also in Fusion 360 (not imported yet — {matchingUnexportedDesigns.length})
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                     {matchingUnexportedDesigns.map((entry) => (
@@ -3626,16 +3627,50 @@ export function FusionLibraryPage() {
                             {[entry.project, entry.folderPath || entry.folder].filter(Boolean).join(' / ') || 'Fusion 360'}
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          disabled={!connected || isJobRunning}
-                          style={{ ...btnStyle(true), padding: '3px 8px', fontSize: 11, flex: 'none' }}
-                          onClick={() => void exportKeys([entry.key])}
-                          title={connected ? `Export "${entry.name}" from Fusion 360 now` : 'Connect Kerno Bridge to export'}
-                        >
-                          <Download size={11} />
-                          Export
-                        </button>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flex: 'none' }}>
+                          <button
+                            type="button"
+                            aria-label={`Open ${entry.name} in Fusion 360`}
+                            disabled={!connected || isJobRunning}
+                            onClick={() => void openInFusionApp(entry.key)}
+                            title={
+                              connected
+                                ? `Open "${entry.name}" in Fusion 360`
+                                : 'Connect Kerno Bridge to open in Fusion 360'
+                            }
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              width: 24,
+                              height: 24,
+                              borderRadius: 5,
+                              border: `1px solid ${cssVar('border')}`,
+                              background: cssVar('chrome'),
+                              color: cssVar('text-muted'),
+                              cursor: !connected || isJobRunning ? 'not-allowed' : 'pointer',
+                              opacity: !connected || isJobRunning ? 0.45 : 1,
+                              padding: 0,
+                              flex: 'none',
+                            }}
+                          >
+                            <ExternalLink size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!connected || isJobRunning}
+                            style={{ ...btnStyle(true), padding: '3px 8px', fontSize: 11, flex: 'none' }}
+                            onClick={() => void exportKeys([entry.key])}
+                            title={
+                              connected
+                                ? `Import "${entry.name}" from Fusion 360 into Kerno`
+                                : 'Connect Kerno Bridge to import'
+                            }
+                          >
+                            <Download size={11} />
+                            Import
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -5354,6 +5389,21 @@ export function FusionLibraryPage() {
                 >
                   <GitBranch size={13} />
                   Walk in New Design
+                </button>
+              )}
+
+              {walkResults[target.key] && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  style={{ ...btnStyle(false), border: 'none', justifyContent: 'flex-start', width: '100%' }}
+                  onClick={() => {
+                    setContextMenu(null);
+                    clearWalkResult(target.key);
+                  }}
+                >
+                  <X size={13} />
+                  Clear Walk Score
                 </button>
               )}
 

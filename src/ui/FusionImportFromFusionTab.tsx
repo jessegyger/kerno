@@ -20,6 +20,7 @@ import {
   type LibraryExportFormat,
 } from '../fusion/bridge';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
+import { CURRENT_DUMP_VERSION, isDumpOutdated } from '../fusion/fusionLibraryStorage';
 import { formatBytes } from '../cloud/plans';
 import { cssVar } from './theme';
 
@@ -112,7 +113,7 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
     for (const d of allEntries) {
       if (d.hasStep || d.hasDump || d.hasManifest) exported += 1;
       else missing += 1;
-      if (d.needsUpdate) outdated += 1;
+      if (d.needsUpdate || isDumpOutdated(d)) outdated += 1;
       if (d.isOpen) openCount += 1;
     }
     return { total: allEntries.length, exported, outdated, missing, openCount };
@@ -127,7 +128,7 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
         if (statusFilter === 'open' && !d.isOpen) return false;
         if (statusFilter === 'missing' && isExported) return false;
         if (statusFilter === 'exported' && !isExported) return false;
-        if (statusFilter === 'outdated' && !d.needsUpdate) return false;
+        if (statusFilter === 'outdated' && !(d.needsUpdate || isDumpOutdated(d))) return false;
         if (q) {
           const hay = `${d.name} ${d.project ?? ''} ${d.folderPath ?? d.folder ?? ''}`.toLowerCase();
           if (!hay.includes(q)) return false;
@@ -167,7 +168,7 @@ export const FusionImportFromFusionTab: React.FC<Props> = ({ onOpenSettings, onO
   };
 
   const selectOutdated = () => {
-    selectKeys(filtered.filter((d) => d.needsUpdate).map((d) => d.key));
+    selectKeys(filtered.filter((d) => d.needsUpdate || isDumpOutdated(d)).map((d) => d.key));
   };
 
   const selectedExportedCount = useMemo(
@@ -848,7 +849,9 @@ const ImportRow: React.FC<{
   onContextMenu: (e: React.MouseEvent<HTMLDivElement>) => void;
 }> = ({ entry, checked, onToggle, onOpen, onContextMenu }) => {
   const isExported = Boolean(entry.hasStep || entry.hasDump || entry.hasManifest);
-  const isCleanExported = isExported && !entry.needsUpdate && !entry.lastError;
+  const dumpOutdated = isDumpOutdated(entry);
+  const needsUpdate = Boolean(entry.needsUpdate || dumpOutdated);
+  const isCleanExported = isExported && !needsUpdate && !entry.lastError;
   return (
     <div
       onContextMenu={onContextMenu}
@@ -947,8 +950,13 @@ const ImportRow: React.FC<{
             Error
           </span>
         )}
-        {entry.needsUpdate ? (
+        {needsUpdate ? (
           <span
+            title={
+              dumpOutdated
+                ? `Export schema outdated — re-export for v${CURRENT_DUMP_VERSION}`
+                : 'Updated in Fusion — re-export to refresh'
+            }
             style={{
               fontSize: 11,
               fontWeight: 600,
@@ -958,7 +966,7 @@ const ImportRow: React.FC<{
               borderRadius: 99,
             }}
           >
-            Needs Update
+            {dumpOutdated ? `Needs Update (v${CURRENT_DUMP_VERSION})` : 'Needs Update'}
           </span>
         ) : isExported ? (
           <span
