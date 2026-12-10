@@ -275,6 +275,17 @@ export type WorkerResponse =
   | WorkerMaxFilletResponse
   | WorkerPreviewFacePullResponse;
 
+interface NodeCheckpointStore {
+  loadByDocId: (docId: string) => Uint8Array | null;
+  loadByPrefixKeys: (prefixKeys: readonly string[]) => Uint8Array | null;
+  save: (docId: string, prefixKeys: readonly string[], bytes: Uint8Array) => void;
+}
+
+function getNodeCheckpointStore(): NodeCheckpointStore | null {
+  const g = globalThis as unknown as { __KERNO_NODE_CHECKPOINT_STORE__?: NodeCheckpointStore };
+  return g.__KERNO_NODE_CHECKPOINT_STORE__ ?? null;
+}
+
 async function hydrateCheckpointsForDoc(doc: DocumentModel): Promise<void> {
   const limit = doc.rollbackIndex !== null ? doc.rollbackIndex : doc.features.length;
   const prefixKeys = computePrefixKeys(doc, limit);
@@ -307,6 +318,15 @@ async function hydrateCheckpointsForDoc(doc: DocumentModel): Promise<void> {
   };
 
   try {
+    const nodeStore = getNodeCheckpointStore();
+    if (nodeStore && doc.id && (!tipKey || !adapter.getPrefixCache(tipKey))) {
+      const rawNodeDoc = nodeStore.loadByDocId(doc.id);
+      await tryHydrateBytes(rawNodeDoc, 'node-doc');
+    }
+    if (nodeStore && prefixKeys.length > 0 && (!tipKey || !adapter.getPrefixCache(tipKey))) {
+      const rawNodePk = nodeStore.loadByPrefixKeys(prefixKeys);
+      await tryHydrateBytes(rawNodePk, 'node-pk');
+    }
     if (doc.id && (!tipKey || !adapter.getPrefixCache(tipKey))) {
       const rawOpfs = await readDesignCheckpoint(doc.id);
       await tryHydrateBytes(rawOpfs, 'opfs');
@@ -431,27 +451,45 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           if (ckptGen < latestFullRegenGen) return;
           try {
             const built = buildCkpt();
-            if (!built || built.checkpointBytes.byteLength === 0 || built.checkpointKeys.length === 0) return;
+            if (!built || built.checkpointBytes.byteLength === 0 || built.checkpointKeys.length === 0) {
+              console.warn(`[gcad:checkpoint] skipped saving checkpoint for ${ckptDocId} (no serializable snapshot)`);
+              return;
+            }
             const ckptKeys = built.checkpointKeys;
-            const ckptBytesCopy = new Uint8Array(built.checkpointBytes.byteLength);
-            ckptBytesCopy.set(built.checkpointBytes);
-            void compressSidecarBytes(ckptBytesCopy)
-              .then((gz) => saveCachedCheckpoint(ckptKeys, gz))
-              .then(() => {
-                console.info(
-                  `[gcad:checkpoint] saved local idb checkpoint (${ckptBytesCopy.byteLength} B raw, ${ckptKeys.length} key(s)) for ${ckptDocId}`,
-                );
+            const rawLen = built.checkpointBytes.byteLength;
+            void compressSidecarBytes(built.checkpointBytes)
+              .then((gz) => {
+                const nodeStore = getNodeCheckpointStore();
+                if (nodeStore) {
+                  nodeStore.save(ckptDocId, ckptKeys, gz);
+                  console.info(
+                    `[gcad:checkpoint] saved host disk checkpoint (${rawLen} B raw -> ${gz.byteLength} B gz, ${ckptKeys.length} key(s)) for ${ckptDocId}`,
+                  );
+                }
+                const idbCopy = new Uint8Array(gz.byteLength);
+                idbCopy.set(gz);
+                void saveCachedCheckpoint(ckptKeys, idbCopy)
+                  .then(() => {
+                    if (!nodeStore) {
+                      console.info(
+                        `[gcad:checkpoint] saved local idb checkpoint (${rawLen} B raw -> ${gz.byteLength} B gz, ${ckptKeys.length} key(s)) for ${ckptDocId}`,
+                      );
+                    }
+                  })
+                  .catch((err) => {
+                    console.warn(`[gcad:checkpoint] failed to save local idb checkpoint:`, err);
+                  });
+                const ckptMsg: WorkerCheckpointReadyResponse = {
+                  type: 'CHECKPOINT_READY',
+                  generation: ckptGen,
+                  docId: ckptDocId,
+                  checkpointBytes: gz,
+                };
+                self.postMessage(ckptMsg, { transfer: [gz.buffer] });
               })
               .catch((err) => {
-                console.warn(`[gcad:checkpoint] failed to save local idb checkpoint:`, err);
+                console.warn(`[gcad:checkpoint] failed to compress/save checkpoint:`, err);
               });
-            const ckptMsg: WorkerCheckpointReadyResponse = {
-              type: 'CHECKPOINT_READY',
-              generation: ckptGen,
-              docId: ckptDocId,
-              checkpointBytes: built.checkpointBytes,
-            };
-            self.postMessage(ckptMsg, { transfer: [built.checkpointBytes.buffer] });
           } catch (err) {
             console.warn(`[gcad:checkpoint] deferred checkpoint build failed:`, err);
           }

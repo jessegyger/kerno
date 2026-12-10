@@ -9,8 +9,8 @@ import type { FeatureReport } from '../../kernel/regen';
 
 const MAGIC = [0x47, 0x43, 0x42, 0x31]; // GCB1
 const VERSION = 2;
-const MAX_MULTI_SNAPSHOT_RAW_BYTES = 12 * 1024 * 1024;
-const MAX_CHECKPOINT_RAW_BYTES = 24 * 1024 * 1024;
+const MAX_MULTI_SNAPSHOT_RAW_BYTES = 32 * 1024 * 1024;
+const MAX_CHECKPOINT_RAW_BYTES = 96 * 1024 * 1024;
 
 export interface CheckpointBodyData {
   bodyId: string;
@@ -53,12 +53,16 @@ export function encodeBrepCheckpoint(snapshots: readonly CheckpointSnapshotData[
   if (candidates.length === 0) return new Uint8Array(0);
 
   let encoded = encodeSnapshots(candidates);
-  // If multiple snapshots exceed the size threshold, drop earlier milestones and keep only the latest (tip).
-  if (candidates.length > 1 && encoded.byteLength > MAX_MULTI_SNAPSHOT_RAW_BYTES) {
-    candidates = [candidates[candidates.length - 1]];
+  // If multiple snapshots exceed the multi-snapshot budget, progressively drop the earliest
+  // milestones while keeping the latest milestones + tip.
+  while (candidates.length > 1 && encoded.byteLength > MAX_MULTI_SNAPSHOT_RAW_BYTES) {
+    candidates = candidates.slice(1);
     encoded = encodeSnapshots(candidates);
   }
   if (encoded.byteLength > MAX_CHECKPOINT_RAW_BYTES) {
+    console.warn(
+      `[gcad:checkpoint] tip checkpoint (${(encoded.byteLength / (1024 * 1024)).toFixed(1)} MB raw) exceeded ${(MAX_CHECKPOINT_RAW_BYTES / (1024 * 1024)).toFixed(0)} MB cap — skipping disk save`,
+    );
     return new Uint8Array(0);
   }
   return encoded;

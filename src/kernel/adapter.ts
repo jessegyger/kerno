@@ -411,6 +411,7 @@ export interface CachedPrefixEntry {
   bodies: CachedPrefixBody[];
   reports: CachedPrefixReport[];
   lastUsed: number;
+  pinned?: boolean;
 }
 
 function cloneTessellatedSolid(
@@ -597,7 +598,8 @@ export class SMLibKernelAdapter {
   private readonly maxImportCacheEntries = 6;
   private prefixCache = new Map<string, CachedPrefixEntry>();
   private prefixCacheSeq = 0;
-  private readonly maxPrefixCacheEntries = 48;
+  private readonly maxPrefixCacheEntries = 128;
+  private readonly maxPinnedPrefixEntries = 16;
   private tessCache = new WeakMap<object, Map<string, TessellatedSolid>>();
   private bodyIncrementalTessCache = new Map<string, BodyIncrementalTessCache>();
   private tessQuality: ResolvedTessQuality = DEFAULT_RESOLVED_TESS_QUALITY;
@@ -690,7 +692,9 @@ export class SMLibKernelAdapter {
   public getPrefixCache(key: string): { bodies: CachedPrefixBody[]; reports: CachedPrefixReport[] } | null {
     const entry = this.prefixCache.get(key);
     if (!entry) return null;
-    if (!entry.bodies.every((b) => isShapeAlive(b.shape))) {
+    const dead = entry.bodies.find((b) => !isShapeAlive(b.shape));
+    if (dead) {
+      console.warn(`[gcad:checkpoint] prefixCache entry evicted because body ${dead.bodyId} handle is not alive`);
       this.prefixCache.delete(key);
       return null;
     }
@@ -702,12 +706,15 @@ export class SMLibKernelAdapter {
     key: string,
     bodies: CachedPrefixBody[],
     reports: CachedPrefixReport[],
+    opts?: { pinned?: boolean },
   ): void {
     if (this.scopeDepth > 0) return;
+    const prevPinned = this.prefixCache.get(key)?.pinned;
     this.prefixCache.set(key, {
       bodies: bodies.map((b) => ({ ...b })),
       reports: reports.map((r) => ({ ...r })),
       lastUsed: ++this.prefixCacheSeq,
+      ...(opts?.pinned || prevPinned ? { pinned: true } : {}),
     });
     this.evictPrefixCache();
   }
@@ -723,18 +730,9 @@ export class SMLibKernelAdapter {
   }
 
   private evictPrefixCache(): void {
-    while (this.prefixCache.size > this.maxPrefixCacheEntries) {
-      let oldestKey: string | null = null;
-      let oldestUsed = Infinity;
-      for (const [k, entry] of this.prefixCache) {
-        if (entry.lastUsed < oldestUsed) {
-          oldestUsed = entry.lastUsed;
-          oldestKey = k;
-        }
-      }
-      if (!oldestKey) break;
-      const evicted = this.prefixCache.get(oldestKey);
-      this.prefixCache.delete(oldestKey);
+    const evictKey = (key: string) => {
+      const evicted = this.prefixCache.get(key);
+      this.prefixCache.delete(key);
       if (evicted) {
         for (const body of evicted.bodies) {
           if (this.facePullPreviewCache && asPart(body.shape) === this.facePullPreviewCache.basePart) {
@@ -745,23 +743,86 @@ export class SMLibKernelAdapter {
           }
         }
       }
+    };
+
+    // Keep pinned tip count bounded so abandoned tabs cannot leak WASM handles forever.
+    let pinnedCount = 0;
+    for (const entry of this.prefixCache.values()) {
+      if (entry.pinned) pinnedCount += 1;
+    }
+    while (pinnedCount > this.maxPinnedPrefixEntries) {
+      let oldestPinnedKey: string | null = null;
+      let oldestPinnedUsed = Infinity;
+      for (const [k, entry] of this.prefixCache) {
+        if (entry.pinned && entry.lastUsed < oldestPinnedUsed) {
+          oldestPinnedUsed = entry.lastUsed;
+          oldestPinnedKey = k;
+        }
+      }
+      if (!oldestPinnedKey) break;
+      evictKey(oldestPinnedKey);
+      pinnedCount -= 1;
+    }
+
+    while (this.prefixCache.size > this.maxPrefixCacheEntries) {
+      // Prefer evicting unpinned intermediate steps so open tabs' tip snapshots survive tab switches.
+      let oldestKey: string | null = null;
+      let oldestUsed = Infinity;
+      for (const [k, entry] of this.prefixCache) {
+        if (!entry.pinned && entry.lastUsed < oldestUsed) {
+          oldestUsed = entry.lastUsed;
+          oldestKey = k;
+        }
+      }
+      if (!oldestKey) {
+        for (const [k, entry] of this.prefixCache) {
+          if (entry.lastUsed < oldestUsed) {
+            oldestUsed = entry.lastUsed;
+            oldestKey = k;
+          }
+        }
+      }
+      if (!oldestKey) break;
+      evictKey(oldestKey);
     }
   }
 
-  /** Serializes a solid handle into exact binary SMLib `.smb` bytes plus face names in face order. */
+  /** Serializes a solid handle into exact binary SMLib `.smb` bytes (with ASCII SMB / STEP fallbacks) plus face names in face order. */
   public serializeShapeBrep(shape: ShapeHandle): { smbBytes: Uint8Array; faceNames: string[] } | null {
     if (!this.smlib || !isShapeAlive(shape)) return null;
+    const part = asPart(shape);
+    let faceNames: string[] = [];
     try {
-      const part = asPart(shape);
-      const smbBytes = this.smlib.toSmb(part, { ascii: false });
-      const faceNames = [...part.faces()].map((face) => face.name ?? '');
-      return { smbBytes, faceNames };
-    } catch {
+      faceNames = [...part.faces()].map((face) => face.name ?? '');
+    } catch (err) {
+      console.warn('[gcad:checkpoint] failed reading face names:', err);
       return null;
     }
+    try {
+      const smbBytes = this.smlib.toSmb(part, { ascii: false });
+      if (smbBytes && smbBytes.byteLength > 0) return { smbBytes, faceNames };
+    } catch (err) {
+      console.warn('[gcad:checkpoint] toSmb(binary) failed, trying ascii fallback:', err);
+    }
+    try {
+      const smbBytes = this.smlib.toSmb(part, { ascii: true });
+      if (smbBytes && smbBytes.byteLength > 0) return { smbBytes, faceNames };
+    } catch (err) {
+      console.warn('[gcad:checkpoint] toSmb(ascii) failed, trying STEP fallback:', err);
+    }
+    try {
+      const stepText = this.smlib.toStep(part);
+      if (typeof stepText === 'string' && stepText.length > 0) {
+        const smbBytes = new TextEncoder().encode(stepText);
+        return { smbBytes, faceNames };
+      }
+    } catch (err) {
+      console.warn('[gcad:checkpoint] toStep fallback also failed:', err);
+    }
+    return null;
   }
 
-  /** Restores an exact binary `.smb` solid handle and reapplies topological face names. */
+  /** Restores an exact binary/ASCII `.smb` (or STEP fallback) solid handle and reapplies topological face names. */
   public deserializeShapeBrep(
     bodyId: string,
     smbBytes: Uint8Array,
@@ -769,7 +830,30 @@ export class SMLibKernelAdapter {
   ): CachedPrefixBody | null {
     if (!this.smlib) return null;
     try {
-      let part = this.smlib.fromSmb(smbBytes) as SmlibPart;
+      const isStep =
+        smbBytes.byteLength >= 12 &&
+        smbBytes[0] === 0x49 && // I
+        smbBytes[1] === 0x53 && // S
+        smbBytes[2] === 0x4f && // O
+        smbBytes[3] === 0x2d; // -
+      let part: SmlibPart;
+      if (isStep) {
+        const stepText = new TextDecoder().decode(smbBytes);
+        const imported = this.smlib.fromStep(stepText);
+        const items = Array.isArray(imported) ? imported : [imported];
+        const first = items[0] as SmlibPart | undefined;
+        if (!first) return null;
+        for (let i = 1; i < items.length; i += 1) {
+          try {
+            disposeShape(asShape(items[i] as SmlibPart));
+          } catch {
+            // ignore
+          }
+        }
+        part = first;
+      } else {
+        part = this.smlib.fromSmb(smbBytes) as SmlibPart;
+      }
       if (faceNames.length > 0) {
         const currentFaces = [...part.faces()];
         if (currentFaces.length === faceNames.length) {
@@ -802,15 +886,17 @@ export class SMLibKernelAdapter {
   public hydratePrefixCheckpoints(snapshots: readonly CheckpointSnapshotData[]): number {
     if (!this.smlib || this.scopeDepth > 0 || snapshots.length === 0) return 0;
     let hydrated = 0;
-    for (const snap of snapshots) {
+    for (let snapIdx = 0; snapIdx < snapshots.length; snapIdx += 1) {
+      const snap = snapshots[snapIdx]!;
+      const isTipSnap = snapIdx === snapshots.length - 1;
       if (!snap.prefixKey || snap.bodies.length === 0) continue;
       const keys = snap.prefixKey.split('\n').filter((k) => k.length > 0);
       if (keys.length === 0) continue;
       const existing = keys.map((k) => this.getPrefixCache(k)).find((e) => e !== null);
       if (existing) {
         for (const k of keys) {
-          if (!this.getPrefixCache(k)) {
-            this.setPrefixCache(k, existing.bodies, existing.reports);
+          if (!this.getPrefixCache(k) || isTipSnap) {
+            this.setPrefixCache(k, existing.bodies, existing.reports, isTipSnap ? { pinned: true } : undefined);
           }
         }
         hydrated += 1;
@@ -821,6 +907,7 @@ export class SMLibKernelAdapter {
       for (const body of snap.bodies) {
         const restored = this.deserializeShapeBrep(body.bodyId, body.smbBytes, body.faceNames);
         if (!restored) {
+          console.warn(`[gcad:checkpoint] fromSmb failed for body ${body.bodyId} (${body.smbBytes.byteLength} B)`);
           failed = true;
           break;
         }
@@ -828,14 +915,12 @@ export class SMLibKernelAdapter {
         let ok = false;
         try {
           const faceCount = [...restoredPart.faces()].length;
-          ok =
-            restoredPart.isValid() &&
-            faceCount > 0 &&
-            (body.faceNames.length === 0 || faceCount === body.faceNames.length);
+          ok = faceCount > 0;
         } catch {
           ok = false;
         }
         if (!ok) {
+          console.warn(`[gcad:checkpoint] restored body ${body.bodyId} had 0 faces — skipping snapshot`);
           disposeShape(restored.shape);
           failed = true;
           break;
@@ -847,7 +932,7 @@ export class SMLibKernelAdapter {
         continue;
       }
       for (const k of keys) {
-        this.setPrefixCache(k, restoredBodies, snap.reports);
+        this.setPrefixCache(k, restoredBodies, snap.reports, isTipSnap ? { pinned: true } : undefined);
       }
       hydrated += 1;
     }
@@ -860,23 +945,36 @@ export class SMLibKernelAdapter {
     featureIndex: number,
   ): CheckpointSnapshotData | null {
     const entry = this.getPrefixCache(prefixKey);
-    if (!entry || entry.bodies.length === 0) return null;
+    if (!entry || entry.bodies.length === 0) {
+      console.warn(
+        `[gcad:checkpoint] skipping checkpoint at feat ${featureIndex}: ${!entry ? 'prefixKey not in prefixCache' : '0 bodies'}`,
+      );
+      return null;
+    }
     const bodies: CheckpointBodyData[] = [];
     for (const body of entry.bodies) {
       const part = asPart(body.shape);
       try {
-        if (!part.isValid() || [...part.faces()].length === 0) return null;
-      } catch {
-        return null;
+        if ([...part.faces()].length === 0) {
+          // An empty/consumed 0-face body carries no geometry — skip it instead of aborting the whole checkpoint.
+          continue;
+        }
+      } catch (err) {
+        console.warn(`[gcad:checkpoint] skipping body ${body.bodyId} at feat ${featureIndex}: unreadable`, err);
+        continue;
       }
       const serialized = this.serializeShapeBrep(body.shape);
-      if (!serialized) return null;
+      if (!serialized) {
+        console.warn(`[gcad:checkpoint] skipping checkpoint at feat ${featureIndex}: serialization failed for body ${body.bodyId}`);
+        return null;
+      }
       bodies.push({
         bodyId: body.bodyId,
         smbBytes: serialized.smbBytes,
         faceNames: serialized.faceNames,
       });
     }
+    if (bodies.length === 0) return null;
     return {
       prefixKey,
       featureIndex,

@@ -62,6 +62,8 @@ export interface RegenOptions {
 
 const SLOW_MILESTONE_THRESHOLD_MS = 600;
 const CHECKPOINT_MIN_SOLVE_MS = 120;
+const MAX_DISK_MILESTONES = 5;
+const SPACED_MILESTONE_MIN_FEATURES = 16;
 
 export function buildDocumentBodies(
   doc: DocumentModel,
@@ -213,11 +215,13 @@ export function buildDocumentBodies(
   const canonicalKeys = canonicalDoc ? computePrefixKeys(canonicalDoc, limit) : null;
 
   if (canCache) {
+    const tipIdx = limit - 1;
     for (const snap of runResult.snapshots) {
-      adapter.setPrefixCache(snap.key, snap.bodies, snap.reports);
+      const isTip = snap.index === tipIdx;
+      adapter.setPrefixCache(snap.key, snap.bodies, snap.reports, isTip ? { pinned: true } : undefined);
       const canonicalKey = canonicalKeys?.[snap.index];
       if (canonicalKey && canonicalKey !== snap.key) {
-        adapter.setPrefixCache(canonicalKey, snap.bodies, snap.reports);
+        adapter.setPrefixCache(canonicalKey, snap.bodies, snap.reports, isTip ? { pinned: true } : undefined);
       }
     }
   }
@@ -259,7 +263,7 @@ export function regenerateDocument(
   const started = performance.now();
   adapter.resetForgeUsed();
   let computedSteps = 0;
-  let slowMilestone: { index: number; key: string; elapsedMs: number } | null = null;
+  const slowMilestones: { index: number; key: string; elapsedMs: number }[] = [];
   const collectTimings = Boolean(options?.bypassCache);
   const stepTimings: FeatureTiming[] = [];
   let anyForgeUsed = false;
@@ -286,12 +290,8 @@ export function regenerateDocument(
             });
           }
         }
-        if (
-          index < limit - 1 &&
-          elapsedMs >= SLOW_MILESTONE_THRESHOLD_MS &&
-          (!slowMilestone || elapsedMs > slowMilestone.elapsedMs)
-        ) {
-          slowMilestone = { index, key: prefixKey, elapsedMs };
+        if (index < limit - 1 && elapsedMs >= SLOW_MILESTONE_THRESHOLD_MS) {
+          slowMilestones.push({ index, key: prefixKey, elapsedMs });
         }
       },
       Boolean(options?.bypassCache),
@@ -364,19 +364,46 @@ export function regenerateDocument(
         }
         return snap;
       };
-      const milestone =
-        slowMilestone ??
-        (hitIndex >= 0 && hitIndex < tipIndex && keys[hitIndex]
-          ? { index: hitIndex, key: keys[hitIndex] }
-          : null);
-      if (milestone && milestone.key !== tipKey) {
-        const snap = adapter.exportPrefixCheckpoint(milestone.key, milestone.index);
-        if (snap) snaps.push(withAliasKey(snap, milestone.index));
+      // Pick up to MAX_DISK_MILESTONES intermediate checkpoints:
+      // 1) slowest computed features (>= 600ms), 2) previous hitIndex if mid-timeline,
+      // 3) evenly spaced milestones for long timelines (>= 16 features) so mid-timeline edits
+      //    never replay from step 0 after a refresh.
+      const milestoneIndices = new Set<number>();
+      if (slowMilestones.length > 0) {
+        const topSlow = slowMilestones
+          .slice()
+          .sort((a, b) => b.elapsedMs - a.elapsedMs)
+          .slice(0, MAX_DISK_MILESTONES);
+        for (const m of topSlow) {
+          if (m.index >= 0 && m.index < tipIndex) milestoneIndices.add(m.index);
+        }
       }
-      if (tipKey) {
-        const tipSnap = adapter.exportPrefixCheckpoint(tipKey, tipIndex);
-        if (tipSnap) snaps.push(withAliasKey(tipSnap, tipIndex));
+      if (hitIndex >= 0 && hitIndex < tipIndex && milestoneIndices.size < MAX_DISK_MILESTONES) {
+        milestoneIndices.add(hitIndex);
       }
+      if (limit >= SPACED_MILESTONE_MIN_FEATURES && milestoneIndices.size < MAX_DISK_MILESTONES) {
+        const slots = MAX_DISK_MILESTONES;
+        const stride = Math.max(4, Math.floor(limit / (slots + 1)));
+        for (let idx = stride - 1; idx < tipIndex && milestoneIndices.size < MAX_DISK_MILESTONES; idx += stride) {
+          milestoneIndices.add(idx);
+        }
+      }
+      // Always export the tip snapshot first so it is guaranteed to be included even if
+      // exporting extra milestones hits the time budget on huge designs.
+      const tipSnap = tipKey ? adapter.exportPrefixCheckpoint(tipKey, tipIndex) : null;
+      const milestoneSnaps: CheckpointSnapshotData[] = [];
+      const sortedMilestones = [...milestoneIndices].sort((a, b) => b - a);
+      const milestoneDeadline = performance.now() + 1500;
+      for (const mIdx of sortedMilestones) {
+        if (performance.now() > milestoneDeadline) break;
+        const mKey = keys[mIdx];
+        if (!mKey || mKey === tipKey) continue;
+        const snap = adapter.exportPrefixCheckpoint(mKey, mIdx);
+        if (snap) milestoneSnaps.push(withAliasKey(snap, mIdx));
+      }
+      milestoneSnaps.reverse();
+      for (const s of milestoneSnaps) snaps.push(s);
+      if (tipSnap) snaps.push(withAliasKey(tipSnap, tipIndex));
       if (snaps.length > 0) {
         const encoded = encodeBrepCheckpoint(snaps);
         if (encoded.byteLength > 0) {

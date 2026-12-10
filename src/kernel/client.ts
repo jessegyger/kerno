@@ -636,7 +636,10 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       if (data.type === 'CHECKPOINT_READY') {
         if (data.docId && data.checkpointBytes && data.checkpointBytes.byteLength > 0) {
           const docId = data.docId;
-          void compressSidecarBytes(data.checkpointBytes)
+          const bytes = data.checkpointBytes;
+          const alreadyGzip = bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+          const ready = alreadyGzip ? Promise.resolve(bytes) : compressSidecarBytes(bytes);
+          void ready
             .then((gz) => writeDesignCheckpoint(docId, gz))
             .then(() => {
               onSidecarsPersisted?.(docId);

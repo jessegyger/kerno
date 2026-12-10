@@ -63,20 +63,21 @@ describe('B-Rep checkpoint format (GCB1)', () => {
     expect(decodeBrepCheckpoint(raw.subarray(0, 18))).toBeNull();
   });
 
-  it('keeps multi-body milestone + tip up to 12 MB raw and drops earlier milestones above 12 MB', () => {
+  it('keeps multi-body milestones + tip up to 32 MB raw and progressively trims earliest milestones above 32 MB', () => {
     const kept = decodeBrepCheckpoint(
-      encodeBrepCheckpoint([makeSnapshot('early', 2, 2_700_000), makeSnapshot('tip', 10, 2_700_000)]),
+      encodeBrepCheckpoint([makeSnapshot('early', 2, 6_500_000), makeSnapshot('tip', 10, 6_500_000)]),
     );
     expect(kept).not.toBeNull();
     expect(kept).toHaveLength(2);
 
-    const early = makeSnapshot('early', 2, 6_500_000);
-    const tip = makeSnapshot('tip', 10, 6_500_000);
-    const raw = encodeBrepCheckpoint([early, tip]);
+    const early = makeSnapshot('early', 2, 12_000_000);
+    const mid = makeSnapshot('mid', 6, 12_000_000);
+    const tip = makeSnapshot('tip', 10, 12_000_000);
+    const raw = encodeBrepCheckpoint([early, mid, tip]);
     const decoded = decodeBrepCheckpoint(raw);
 
     expect(decoded).not.toBeNull();
-    expect(decoded).toHaveLength(1);
-    expect(decoded![0].prefixKey).toBe('tip');
+    expect(decoded).toHaveLength(2);
+    expect(decoded!.map((s) => s.prefixKey)).toEqual(['mid', 'tip']);
   });
 });
