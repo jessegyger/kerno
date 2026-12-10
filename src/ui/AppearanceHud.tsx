@@ -25,6 +25,7 @@ export function AppearanceHud() {
   const targetMode = useAppearanceStore((s) => s.targetMode);
   const faceSelectMode = useAppearanceStore((s) => s.faceSelectMode);
   const angleThresholdDeg = useAppearanceStore((s) => s.angleThresholdDeg);
+  const angleMaxHops = useAppearanceStore((s) => s.angleMaxHops);
   const action = useAppearanceStore((s) => s.action);
   const material = useAppearanceStore((s) => s.material);
   const color = useAppearanceStore((s) => s.color);
@@ -53,6 +54,7 @@ export function AppearanceHud() {
   const setTargetMode = useAppearanceStore((s) => s.setTargetMode);
   const setFaceSelectMode = useAppearanceStore((s) => s.setFaceSelectMode);
   const setAngleThresholdDeg = useAppearanceStore((s) => s.setAngleThresholdDeg);
+  const setAngleMaxHops = useAppearanceStore((s) => s.setAngleMaxHops);
   const setAction = useAppearanceStore((s) => s.setAction);
   const setMaterial = useAppearanceStore((s) => s.setMaterial);
   const setColor = useAppearanceStore((s) => s.setColor);
@@ -490,23 +492,43 @@ export function AppearanceHud() {
                   </div>
                 </div>
                 {faceSelectMode === 'angle' ? (
-                  <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }}>
-                      <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>Edge Angle Threshold</span>
-                      <span style={{ fontSize: 10.5, color: cssVar('text-muted'), fontFamily: 'ui-monospace, monospace' }}>
-                        {angleThresholdDeg}°
-                      </span>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }}>
+                        <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>Adjacent Depth</span>
+                        <span style={{ fontSize: 10.5, color: cssVar('text-muted'), fontFamily: 'ui-monospace, monospace' }}>
+                          {angleMaxHops} {angleMaxHops === 1 ? 'face' : 'faces'}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Adjacent depth"
+                        min={1}
+                        max={6}
+                        step={1}
+                        value={angleMaxHops}
+                        onChange={(e) => setAngleMaxHops(Number(e.target.value))}
+                        style={{ width: '100%', accentColor: cssVar('accent') }}
+                      />
                     </div>
-                    <input
-                      type="range"
-                      aria-label="Edge angle threshold"
-                      min={5}
-                      max={90}
-                      step={1}
-                      value={angleThresholdDeg}
-                      onChange={(e) => setAngleThresholdDeg(Number(e.target.value))}
-                      style={{ width: '100%', accentColor: cssVar('accent') }}
-                    />
+                    <div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 }}>
+                        <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>Edge Angle</span>
+                        <span style={{ fontSize: 10.5, color: cssVar('text-muted'), fontFamily: 'ui-monospace, monospace' }}>
+                          ≤ {angleThresholdDeg}°
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Edge angle threshold"
+                        min={5}
+                        max={180}
+                        step={1}
+                        value={angleThresholdDeg}
+                        onChange={(e) => setAngleThresholdDeg(Number(e.target.value))}
+                        style={{ width: '100%', accentColor: cssVar('accent') }}
+                      />
+                    </div>
                   </div>
                 ) : null}
                 {/* Live Face Selection Status Pill */}

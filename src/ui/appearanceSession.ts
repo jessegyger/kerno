@@ -2,8 +2,13 @@ import { create } from 'zustand';
 import type { AppearanceMaterialId, AppearanceSpec } from '../core/document/types';
 import { mintId } from '../core/document/edit';
 import { deriveAppearanceAssignments } from '../core/appearance/assignments';
-import { resolveFaceAppearance, type AppearanceFaceSelectMode } from '../core/appearance/faceSelect';
+import {
+  expandFaceSelection,
+  resolveFaceAppearance,
+  type AppearanceFaceSelectMode,
+} from '../core/appearance/faceSelect';
 import { useDocumentStore } from '../core/commands/store';
+import { useKernelStore } from '../kernel/client';
 import {
   COMMON_FILAMENT_COLORS,
   MATERIAL_PRESET_BY_ID,
@@ -33,6 +38,10 @@ interface AppearanceSessionState {
   faceSelectMode: AppearanceFaceSelectMode;
   /** Dihedral angle threshold (degrees) for 'angle' connected-face selector. */
   angleThresholdDeg: number;
+  /** Max adjacent face hops (1..6) for 'angle' connected-face selector. */
+  angleMaxHops: number;
+  /** Seed face(s) clicked while in Angle mode so adjusting Depth / Angle sliders live-updates colored faces. */
+  angleSeedFaces: AppearanceFaceTarget[];
   action: AppearanceBrushAction;
   material: AppearanceMaterialId;
   color: string;
@@ -84,6 +93,7 @@ interface AppearanceSessionState {
   setTargetMode: (mode: AppearanceTargetMode) => void;
   setFaceSelectMode: (mode: AppearanceFaceSelectMode) => void;
   setAngleThresholdDeg: (deg: number) => void;
+  setAngleMaxHops: (hops: number) => void;
   setAction: (action: AppearanceBrushAction) => void;
   setMaterial: (material: AppearanceMaterialId) => void;
   setColor: (color: string, materialOverride?: AppearanceMaterialId) => void;
@@ -198,7 +208,9 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
   pickingBody: true,
   targetMode: 'body',
   faceSelectMode: 'single',
-  angleThresholdDeg: 30,
+  angleThresholdDeg: 90,
+  angleMaxHops: 1,
+  angleSeedFaces: [],
   action: 'paint',
   material: 'solid',
   color: COMMON_FILAMENT_COLORS[0]?.color ?? '#18181b',
@@ -215,7 +227,7 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
   selectedFaces: [],
   bodyClickedFaceKeys: {},
   hasPendingPreview: false,
-  brushPrimed: false,
+  brushPrimed: true,
 
   setHoveredGroupId: (hoveredGroupId) => {
     if (get().hoveredGroupId === hoveredGroupId) return;
@@ -286,20 +298,25 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
       });
       return;
     }
+    const projectAssignments = deriveAppearanceAssignments(useDocumentStore.getState().document);
+    const defaultColor =
+      projectAssignments[0]?.appearance.color ?? COMMON_FILAMENT_COLORS[0]?.color ?? '#18181b';
     set({
       active: true,
       activeBodyId: null,
       pickingBody: true,
       targetMode: 'body',
       action: 'paint',
+      color: defaultColor,
       editingGroupId: mintId('app_'),
       hoveredGroupId: null,
       browserSelectedGroupId: null,
       selectedBodyIds: [],
       selectedFaces: [],
+      angleSeedFaces: [],
       bodyClickedFaceKeys: {},
       hasPendingPreview: false,
-      brushPrimed: false,
+      brushPrimed: true,
     });
   },
 
@@ -471,7 +488,7 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
       selectedFaces: [],
       bodyClickedFaceKeys: {},
       hasPendingPreview: false,
-      brushPrimed: false,
+      brushPrimed: true,
     });
   },
 
@@ -491,7 +508,7 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
       selectedFaces: [],
       bodyClickedFaceKeys: {},
       hasPendingPreview: false,
-      brushPrimed: false,
+      brushPrimed: true,
     });
   },
 
@@ -508,7 +525,7 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
       selectedFaces: [],
       bodyClickedFaceKeys: {},
       hasPendingPreview: false,
-      brushPrimed: false,
+      brushPrimed: true,
     });
   },
 
@@ -548,7 +565,7 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
       selectedFaces: [],
       bodyClickedFaceKeys: {},
       hasPendingPreview: false,
-      brushPrimed: false,
+      brushPrimed: true,
     });
   },
 
@@ -712,7 +729,7 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
       selectedFaces: [],
       bodyClickedFaceKeys: {},
       hasPendingPreview: false,
-      brushPrimed: false,
+      brushPrimed: true,
     });
   },
 
@@ -750,7 +767,7 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
         selectedFaces: [],
         bodyClickedFaceKeys: {},
         hasPendingPreview: false,
-        brushPrimed: false,
+        brushPrimed: true,
         ...(existingSpec && preset
           ? {
               material: existingSpec.material,
@@ -770,14 +787,71 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
       selectedFaces: [],
       bodyClickedFaceKeys: {},
       hasPendingPreview: false,
-      brushPrimed: false,
+      brushPrimed: true,
     });
   },
 
-  setFaceSelectMode: (faceSelectMode) => set({ faceSelectMode }),
+  setFaceSelectMode: (faceSelectMode) =>
+    set((s) => ({
+      faceSelectMode,
+      angleSeedFaces: faceSelectMode === 'angle' ? s.angleSeedFaces : [],
+    })),
 
-  setAngleThresholdDeg: (deg) =>
-    set({ angleThresholdDeg: Math.round(Math.max(5, Math.min(90, deg))) }),
+  setAngleThresholdDeg: (deg) => {
+    const nextDeg = Math.round(Math.max(5, Math.min(180, deg)));
+    set({ angleThresholdDeg: nextDeg });
+    const s = get();
+    if (s.active && s.targetMode === 'face' && s.faceSelectMode === 'angle' && s.angleSeedFaces.length > 0) {
+      const solids = useKernelStore.getState().solids;
+      const nextFaces: AppearanceFaceTarget[] = [];
+      const seen = new Set<string>();
+      for (const seed of s.angleSeedFaces) {
+        const solid = solids.find((item) => item.bodyId === seed.bodyId);
+        const expanded = solid
+          ? expandFaceSelection(solid, seed.faceKey, 'angle', nextDeg, 0.005, s.angleMaxHops)
+          : [seed.faceKey];
+        for (const fk of expanded) {
+          const id = `${seed.bodyId}:${fk}`;
+          if (seen.has(id)) continue;
+          seen.add(id);
+          nextFaces.push({ bodyId: seed.bodyId, faceKey: fk });
+        }
+      }
+      const groupId = s.editingGroupId ?? mintId('app_');
+      set({ selectedFaces: nextFaces, editingGroupId: groupId });
+      if (nextFaces.length > 0) {
+        dispatchToTargets(groupId, 'face', [], nextFaces, s.action, s.currentSpec());
+      }
+    }
+  },
+
+  setAngleMaxHops: (hops) => {
+    const nextHops = Math.round(Math.max(1, Math.min(6, hops)));
+    set({ angleMaxHops: nextHops });
+    const s = get();
+    if (s.active && s.targetMode === 'face' && s.faceSelectMode === 'angle' && s.angleSeedFaces.length > 0) {
+      const solids = useKernelStore.getState().solids;
+      const nextFaces: AppearanceFaceTarget[] = [];
+      const seen = new Set<string>();
+      for (const seed of s.angleSeedFaces) {
+        const solid = solids.find((item) => item.bodyId === seed.bodyId);
+        const expanded = solid
+          ? expandFaceSelection(solid, seed.faceKey, 'angle', s.angleThresholdDeg, 0.005, nextHops)
+          : [seed.faceKey];
+        for (const fk of expanded) {
+          const id = `${seed.bodyId}:${fk}`;
+          if (seen.has(id)) continue;
+          seen.add(id);
+          nextFaces.push({ bodyId: seed.bodyId, faceKey: fk });
+        }
+      }
+      const groupId = s.editingGroupId ?? mintId('app_');
+      set({ selectedFaces: nextFaces, editingGroupId: groupId });
+      if (nextFaces.length > 0) {
+        dispatchToTargets(groupId, 'face', [], nextFaces, s.action, s.currentSpec());
+      }
+    }
+  },
 
   setAction: (action) => {
     const s = get();
@@ -980,11 +1054,18 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
       );
 
       let nextFaces: AppearanceFaceTarget[];
+      let nextAngleSeeds = s.angleSeedFaces;
+      const clickedSeedKey = faceKeys[0];
       if (allAlreadySelected && s.action === 'paint') {
         const drop = new Set(faceKeys);
         nextFaces = s.selectedFaces.filter(
           (f) => !(f.bodyId === bodyId && drop.has(f.faceKey)),
         );
+        if (s.faceSelectMode === 'angle' && clickedSeedKey) {
+          nextAngleSeeds = s.angleSeedFaces.filter(
+            (seed) => !(seed.bodyId === bodyId && seed.faceKey === clickedSeedKey),
+          );
+        }
       } else {
         const merged = [...s.selectedFaces];
         for (const fk of faceKeys) {
@@ -993,7 +1074,13 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
           }
         }
         nextFaces = merged;
+        if (s.faceSelectMode === 'angle' && clickedSeedKey) {
+          if (!nextAngleSeeds.some((seed) => seed.bodyId === bodyId && seed.faceKey === clickedSeedKey)) {
+            nextAngleSeeds = [...nextAngleSeeds, { bodyId, faceKey: clickedSeedKey }];
+          }
+        }
       }
+      set({ angleSeedFaces: nextAngleSeeds });
 
       if (s.action === 'clear') {
         const newlyHitTargets = faceKeys.map((faceKey) => ({ bodyId, faceKey }));
@@ -1174,7 +1261,7 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
   clearAll: () => {
     set({
       hasPendingPreview: false,
-      brushPrimed: false,
+      brushPrimed: true,
     });
     useDocumentStore.getState().dispatch({
       type: 'appearance.clearAll',

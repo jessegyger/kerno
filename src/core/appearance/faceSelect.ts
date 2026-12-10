@@ -408,8 +408,9 @@ export function expandFaceSelection(
   solid: TessellatedSolid,
   startFaceKey: string,
   mode: AppearanceFaceSelectMode,
-  angleThresholdDeg = 30,
+  angleThresholdDeg = 90,
   planeToleranceMm = 0.005,
+  maxHops = 1,
 ): string[] {
   if (!startFaceKey) return [];
   if (mode === 'single') return [startFaceKey];
@@ -491,12 +492,16 @@ export function expandFaceSelection(
     }
   }
 
-  const cosLimit = Math.cos((Math.max(1, Math.min(180, angleThresholdDeg)) * Math.PI) / 180);
+  // Add a small 0.5 deg tolerance so exact 90-degree pocket walls are reliably included at 90 deg.
+  const effectiveDeg = Math.max(1, Math.min(180, angleThresholdDeg + 0.5));
+  const cosLimit = Math.cos((effectiveDeg * Math.PI) / 180);
+  const hopLimit = Math.max(1, Math.round(maxHops));
   const visited = new Set<string>([startFaceKey]);
-  const queue: string[] = [startFaceKey];
+  const queue: Array<{ key: string; depth: number }> = [{ key: startFaceKey, depth: 0 }];
 
   while (queue.length > 0) {
-    const cur = queue.shift()!;
+    const { key: cur, depth } = queue.shift()!;
+    if (depth >= hopLimit) continue;
     const curInfo = infos.get(cur);
     const neighbors = adj.get(cur);
     if (!curInfo || !neighbors) continue;
@@ -510,7 +515,7 @@ export function expandFaceSelection(
         curInfo.normal[2] * nbInfo.normal[2];
       if (dot >= cosLimit) {
         visited.add(nb);
-        queue.push(nb);
+        queue.push({ key: nb, depth: depth + 1 });
       }
     }
   }
