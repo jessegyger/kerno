@@ -5,6 +5,7 @@
  * request is relayed and the key is not stored.
  */
 import { AI_PROVIDER_IDS, AI_RELAY_HOSTS, type AiProviderId } from '../../cloud/aiRelay';
+import type { AiThinkingLevel } from '../../cloud/plans';
 import { openProviderStream } from './stream';
 import { toolAliases } from './toolNames';
 
@@ -24,7 +25,14 @@ const NON_CHAT = /embed|whisper|dall-e|dalle|tts|transcribe|moderation|imagen|im
 export function modelChoices(listed: string[] | null): string[] {
   if (!listed) return [];
   const live = listed.map((id) => id.trim()).filter((id) => id.length > 0 && !id.includes('/'));
-  return live.filter((id) => !NON_CHAT.test(id)).slice(0, 80);
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const id of live) {
+    if (NON_CHAT.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    unique.push(id);
+  }
+  return unique.slice(0, 200);
 }
 
 export interface ToolCall {
@@ -81,7 +89,7 @@ export function providerHeaders(provider: AiProviderId, apiKey: string, hasBody:
 
 export function modelListPath(provider: AiProviderId): string {
   if (provider === 'claude') return '/v1/models?limit=100';
-  if (provider === 'gemini') return '/v1beta/models?pageSize=100';
+  if (provider === 'gemini') return '/v1beta/models?pageSize=1000';
   if (provider === 'deepseek') return '/models';
   if (provider === 'grok') return '/v1/models';
   return '/v1/models';
@@ -251,42 +259,254 @@ function claudeAssistantContent(message: TranscriptMessage): unknown[] {
   return content;
 }
 
-function geminiContents(messages: TranscriptMessage[]): unknown[] {
-  const contents: { role: string; parts: unknown[] }[] = [];
-  for (const message of messages) {
-    if (message.role === 'user') {
-      contents.push({ role: 'user', parts: [{ text: message.text }] });
-    } else if (message.role === 'assistant') {
-      const parts: unknown[] = [];
-      if (message.text) parts.push({ text: message.text });
-      for (const call of message.toolCalls ?? []) {
-        parts.push({ functionCall: { name: call.name, args: call.arguments ?? {} } });
+/**
+ * Converts JSON Schema 2020-12 (from zodToJsonSchema) into strict Gemini OpenAPI 3.0 Schema.
+ * Strips unsupported fields like `prefixItems`, `const`, `additionalProperties`, `propertyNames`,
+ * and `{ type: 'null' }` branches so Gemini function declarations never reject valid CAD tool schemas.
+ */
+export function sanitizeGeminiSchema(schema: unknown): Record<string, unknown> {
+  const src = asRecord(schema);
+  if (!src) return { type: 'string' };
+
+  const description = typeof src.description === 'string' ? src.description : undefined;
+  const format = typeof src.format === 'string' ? src.format : undefined;
+  const baseMeta = {
+    ...(description ? { description } : {}),
+    ...(format ? { format } : {}),
+  };
+
+  // ZodLiteral: { const: val, type } -> Gemini enum (string) or primitive type
+  if ('const' in src) {
+    const val = src.const;
+    if (typeof val === 'string') return { type: 'string', enum: [val], ...baseMeta };
+    if (typeof val === 'number') return { type: 'number', ...baseMeta };
+    if (typeof val === 'boolean') return { type: 'boolean', ...baseMeta };
+    return { type: 'string', ...baseMeta };
+  }
+
+  // ZodUnion / ZodNullable / ZodAny: { anyOf: [...] }
+  if (Array.isArray(src.anyOf)) {
+    let nullable = src.nullable === true;
+    const branches: Record<string, unknown>[] = [];
+    const seen = new Set<string>();
+    for (const rawBranch of src.anyOf) {
+      const b = asRecord(rawBranch);
+      if (b && b.type === 'null') {
+        nullable = true;
+        continue;
       }
-      if (parts.length === 0) parts.push({ text: '' });
-      contents.push({ role: 'model', parts });
+      const clean = sanitizeGeminiSchema(rawBranch);
+      const key = JSON.stringify(clean);
+      if (!seen.has(key)) {
+        seen.add(key);
+        branches.push(clean);
+      }
+    }
+    if (branches.length === 0) {
+      return { type: 'string', ...(nullable ? { nullable: true } : {}), ...baseMeta };
+    }
+    if (branches.length === 1) {
+      return { ...branches[0], ...(nullable ? { nullable: true } : {}), ...baseMeta };
+    }
+    return { anyOf: branches, ...(nullable ? { nullable: true } : {}), ...baseMeta };
+  }
+
+  // ZodEnum / ZodNativeEnum
+  if (Array.isArray(src.enum)) {
+    const allStrings = src.enum.every((v) => typeof v === 'string');
+    if (allStrings && src.enum.length > 0) {
+      return { type: 'string', enum: [...src.enum], ...baseMeta };
+    }
+    const allNumbers = src.enum.every((v) => typeof v === 'number');
+    if (allNumbers) return { type: 'number', ...baseMeta };
+    return { type: 'string', enum: src.enum.map(String), ...baseMeta };
+  }
+
+  const rawType = typeof src.type === 'string' ? src.type : undefined;
+
+  // ZodTuple / ZodArray
+  if (rawType === 'array' || Array.isArray(src.prefixItems)) {
+    let items: Record<string, unknown>;
+    if (Array.isArray(src.prefixItems) && src.prefixItems.length > 0) {
+      const uniq: Record<string, unknown>[] = [];
+      const seen = new Set<string>();
+      for (const entry of src.prefixItems) {
+        const clean = sanitizeGeminiSchema(entry);
+        const key = JSON.stringify(clean);
+        if (!seen.has(key)) {
+          seen.add(key);
+          uniq.push(clean);
+        }
+      }
+      items = uniq.length === 1 ? uniq[0]! : { anyOf: uniq };
+    } else if (src.items) {
+      items = sanitizeGeminiSchema(src.items);
     } else {
-      contents.push({
-        role: 'user',
-        parts: [
-          {
-            functionResponse: {
-              name: message.toolName ?? 'tool',
-              response: { result: message.text },
-            },
-          },
-        ],
+      items = { type: 'string' };
+    }
+    return {
+      type: 'array',
+      items,
+      ...(typeof src.minItems === 'number' ? { minItems: src.minItems } : {}),
+      ...(typeof src.maxItems === 'number' ? { maxItems: src.maxItems } : {}),
+      ...(src.nullable === true ? { nullable: true } : {}),
+      ...baseMeta,
+    };
+  }
+
+  // ZodObject / ZodRecord
+  if (rawType === 'object' || asRecord(src.properties)) {
+    const rawProps = asRecord(src.properties);
+    const properties: Record<string, unknown> = {};
+    if (rawProps) {
+      for (const [k, v] of Object.entries(rawProps)) {
+        properties[k] = sanitizeGeminiSchema(v);
+      }
+    }
+    const propKeys = Object.keys(properties);
+    const required = Array.isArray(src.required)
+      ? src.required.filter((k): k is string => typeof k === 'string' && propKeys.includes(k))
+      : [];
+    return {
+      type: 'object',
+      ...(propKeys.length > 0 ? { properties } : {}),
+      ...(required.length > 0 ? { required } : {}),
+      ...(src.nullable === true ? { nullable: true } : {}),
+      ...baseMeta,
+    };
+  }
+
+  if (rawType === 'string' || rawType === 'number' || rawType === 'integer' || rawType === 'boolean') {
+    return {
+      type: rawType,
+      ...(typeof src.minimum === 'number' ? { minimum: src.minimum } : {}),
+      ...(typeof src.maximum === 'number' ? { maximum: src.maximum } : {}),
+      ...(src.nullable === true ? { nullable: true } : {}),
+      ...baseMeta,
+    };
+  }
+
+  if (rawType === 'null') {
+    return { type: 'string', nullable: true, ...baseMeta };
+  }
+
+  return { type: 'string', ...baseMeta };
+}
+
+function geminiReplayParts(replay: unknown, toProviderName: (name: string) => string): unknown[] | null {
+  if (!Array.isArray(replay) || replay.length === 0) return null;
+  const out: unknown[] = [];
+  for (const entry of replay) {
+    const part = asRecord(entry);
+    if (!part) continue;
+    const call = asRecord(part.functionCall);
+    if (call && typeof call.name === 'string') {
+      out.push({
+        ...part,
+        functionCall: { ...call, name: toProviderName(call.name) },
       });
+    } else if (typeof part.text === 'string' || typeof part.thoughtSignature === 'string') {
+      out.push({ ...part });
     }
   }
+  return out.length > 0 ? out : null;
+}
+
+function geminiContents(messages: TranscriptMessage[], toProviderName: (name: string) => string): unknown[] {
+  const contents: { role: string; parts: unknown[] }[] = [];
+  let index = 0;
+  while (index < messages.length) {
+    const message = messages[index]!;
+    if (message.role === 'user') {
+      contents.push({ role: 'user', parts: [{ text: message.text }] });
+      index += 1;
+      continue;
+    }
+    if (message.role === 'assistant') {
+      const replayed = geminiReplayParts(message.replay, toProviderName);
+      if (replayed) {
+        contents.push({ role: 'model', parts: replayed });
+      } else {
+        const parts: unknown[] = [];
+        if (message.text) parts.push({ text: message.text });
+        for (const call of message.toolCalls ?? []) {
+          parts.push({ functionCall: { name: call.name, args: call.arguments ?? {} } });
+        }
+        if (parts.length === 0) parts.push({ text: '' });
+        contents.push({ role: 'model', parts });
+      }
+      index += 1;
+      continue;
+    }
+    // Group consecutive tool responses into a single 'user' turn (required by Gemini API for parallel calls)
+    const parts: unknown[] = [];
+    while (index < messages.length && messages[index]!.role === 'tool') {
+      const tool = messages[index]!;
+      parts.push({
+        functionResponse: {
+          name: tool.toolName ?? 'tool',
+          response: { result: tool.text },
+        },
+      });
+      index += 1;
+    }
+    contents.push({ role: 'user', parts });
+  }
   return contents;
+}
+
+function effectiveThinkingLevel(thinking: boolean, level?: AiThinkingLevel): AiThinkingLevel {
+  if (!thinking || level === 'off') return 'off';
+  return level ?? 'medium';
+}
+
+function geminiThinkingConfig(model: string, level: AiThinkingLevel): Record<string, unknown> | null {
+  if (level === 'off') return null;
+  // Legacy Gemini 1.x and 2.0 (non-thinking) do not accept thinkingConfig
+  if (/^gemini-(1\.|2\.0)/i.test(model) && !/thinking/i.test(model)) return null;
+  // Gemini 2.5 uses numeric thinkingBudget
+  if (/^gemini-2\.5/i.test(model)) {
+    const budgetMap: Record<Exclude<AiThinkingLevel, 'off'>, number> = {
+      minimal: 512,
+      low: 1024,
+      medium: 4096,
+      high: 12288,
+      xhigh: 24576,
+    };
+    return { thinkingBudget: budgetMap[level], includeThoughts: true };
+  }
+  // Gemini 3, Gemini 4 (e.g. gemini-4-hydrogen), and newer use thinkingLevel
+  return { thinkingLevel: level.toUpperCase(), includeThoughts: true };
+}
+
+function claudeThinkingBudget(level: Exclude<AiThinkingLevel, 'off'>): { budget_tokens: number; max_tokens: number } {
+  switch (level) {
+    case 'minimal':
+    case 'low':
+      return { budget_tokens: 1024, max_tokens: 6000 };
+    case 'medium':
+      return { budget_tokens: 4096, max_tokens: 10000 };
+    case 'high':
+      return { budget_tokens: 10240, max_tokens: 16000 };
+    case 'xhigh':
+      return { budget_tokens: 20480, max_tokens: 28000 };
+  }
+}
+
+function openAiReasoningEffort(level: Exclude<AiThinkingLevel, 'off'>): 'low' | 'medium' | 'high' {
+  if (level === 'minimal' || level === 'low') return 'low';
+  if (level === 'high' || level === 'xhigh') return 'high';
+  return 'medium';
 }
 
 function providerFacing(tools: ChatTool[], messages: TranscriptMessage[]): {
   tools: ChatTool[];
   messages: TranscriptMessage[];
+  toProviderName: (name: string) => string;
 } {
   const aliases = toolAliases(tools.map((tool) => tool.name));
   return {
+    toProviderName: aliases.toProvider,
     tools: tools.map((tool) => ({ ...tool, name: aliases.toProvider(tool.name) })),
     messages: messages.map((message) => ({
       ...message,
@@ -308,14 +528,18 @@ export function buildChatRequest(input: {
   messages: TranscriptMessage[];
   tools: ChatTool[];
   thinking: boolean;
+  thinkingLevel?: AiThinkingLevel;
 }): ProviderRequest {
-  const { provider, model, apiKey, system, thinking } = input;
-  const { tools, messages } = providerFacing(input.tools, pairedTranscript(input.messages));
+  const { provider, model, apiKey, system } = input;
+  const level = effectiveThinkingLevel(input.thinking, input.thinkingLevel);
+  const thinking = level !== 'off';
+  const { tools, messages, toProviderName } = providerFacing(input.tools, pairedTranscript(input.messages));
   let body: unknown;
   if (provider === 'claude') {
+    const claudeBudget = level !== 'off' ? claudeThinkingBudget(level) : null;
     body = {
       model,
-      max_tokens: thinking ? 8000 : 4096,
+      max_tokens: claudeBudget ? claudeBudget.max_tokens : 4096,
       system,
       messages: claudeMessages(messages, thinking),
       tools: tools.map((tool) => ({
@@ -324,22 +548,31 @@ export function buildChatRequest(input: {
         input_schema: tool.parameters,
       })),
       stream: true,
-      ...(thinking ? { thinking: { type: 'enabled', budget_tokens: 2048 } } : {}),
+      ...(claudeBudget ? { thinking: { type: 'enabled', budget_tokens: claudeBudget.budget_tokens } } : {}),
     };
   } else if (provider === 'gemini') {
+    const thinkingConfig = geminiThinkingConfig(model, level);
     body = {
       systemInstruction: { parts: [{ text: system }] },
-      contents: geminiContents(messages),
-      tools: [
-        {
-          functionDeclarations: tools.map((tool) => ({
-            name: tool.name,
-            description: tool.description,
-            parameters: tool.parameters,
-          })),
-        },
-      ],
-      ...(thinking ? { generationConfig: { thinkingConfig: { thinkingBudget: 2048 } } } : {}),
+      contents: geminiContents(messages, toProviderName),
+      ...(tools.length > 0
+        ? {
+            tools: [
+              {
+                functionDeclarations: tools.map((tool) => {
+                  const params = sanitizeGeminiSchema(tool.parameters);
+                  const hasProps = Boolean(asRecord(params.properties) && Object.keys(asRecord(params.properties)!).length > 0);
+                  return {
+                    name: tool.name,
+                    description: tool.description,
+                    ...(hasProps ? { parameters: params } : {}),
+                  };
+                }),
+              },
+            ],
+          }
+        : {}),
+      ...(thinkingConfig ? { generationConfig: { thinkingConfig } } : {}),
     };
   } else {
     const payload: Record<string, unknown> = {
@@ -355,7 +588,9 @@ export function buildChatRequest(input: {
         },
       })),
     };
-    if (thinking && provider === 'chatgpt' && /^(o\d|gpt-5)/.test(model)) payload.reasoning_effort = 'medium';
+    if (level !== 'off' && provider === 'chatgpt' && /^(o\d|gpt-5)/.test(model)) {
+      payload.reasoning_effort = openAiReasoningEffort(level);
+    }
     if (provider === 'deepseek') payload.thinking = { type: thinking ? 'enabled' : 'disabled' };
     body = payload;
   }
@@ -434,6 +669,7 @@ export function parseModelTurn(provider: AiProviderId, payload: unknown): ModelT
       text: texts.join('\n').trim(),
       ...(thoughts.length > 0 ? { thinking: thoughts.join('\n').trim() } : {}),
       toolCalls,
+      ...(parts.length > 0 ? { replay: parts } : {}),
     };
   }
   const choices = Array.isArray(root.choices) ? root.choices : [];
@@ -590,20 +826,43 @@ export async function completeWithProvider(
     messages: TranscriptMessage[];
     tools: ChatTool[];
     thinking: boolean;
+    thinkingLevel?: AiThinkingLevel;
     onDelta?: (partial: { thinking: string; text: string }) => void;
     signal?: AbortSignal;
   },
   fetchImpl: typeof fetch = fetch,
 ): Promise<ModelTurn> {
-  const run = async (thinking: boolean) => {
-    const request = buildChatRequest({ ...input, thinking });
+  const run = async (thinking: boolean, thinkingLevel?: AiThinkingLevel) => {
+    const request = buildChatRequest({ ...input, thinking, thinkingLevel });
     return fetchProviderResponse(request, fetchImpl, input.signal);
   };
-  let response = await run(input.thinking);
-  if (response.status >= 400 && input.thinking) {
-    const errText = await response.text();
-    if (/thinking|reasoning/i.test(errText)) response = await run(false);
-    else throw new Error(providerErrorMessage(errText, input.apiKey));
+  let activeLevel = effectiveThinkingLevel(input.thinking, input.thinkingLevel);
+  let response = await run(activeLevel !== 'off', activeLevel);
+  if (response.status >= 400 && activeLevel !== 'off') {
+    let errText = await response.text();
+    if (/thinking|reasoning/i.test(errText)) {
+      // If a tier like XHIGH or MINIMAL is rejected by a model, step gracefully to HIGH / LOW first
+      const fallbackLevel: AiThinkingLevel | null =
+        activeLevel === 'xhigh' ? 'high' : activeLevel === 'minimal' ? 'low' : null;
+      if (fallbackLevel) {
+        activeLevel = fallbackLevel;
+        response = await run(true, activeLevel);
+        if (response.status >= 400) {
+          errText = await response.text();
+          if (/thinking|reasoning/i.test(errText)) {
+            activeLevel = 'off';
+            response = await run(false, 'off');
+          } else {
+            throw new Error(providerErrorMessage(errText, input.apiKey));
+          }
+        }
+      } else {
+        activeLevel = 'off';
+        response = await run(false, 'off');
+      }
+    } else {
+      throw new Error(providerErrorMessage(errText, input.apiKey));
+    }
   }
   if (response.status >= 400) {
     throw new Error(providerErrorMessage(await response.text(), input.apiKey));
@@ -612,7 +871,7 @@ export async function completeWithProvider(
     response,
     input.provider,
     input.tools.map((tool) => tool.name),
-    input.thinking,
+    input.thinking && activeLevel !== 'off',
     input.onDelta,
   );
 }
@@ -622,23 +881,37 @@ export async function listProviderModels(
   apiKey: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<string[]> {
-  const response = await sendToProvider(
-    {
-      provider,
-      path: modelListPath(provider),
-      method: 'GET',
-      headers: providerHeaders(provider, apiKey, false),
-    },
-    fetchImpl,
-  );
-  if (response.status >= 400) throw new Error(providerErrorMessage(response.text, apiKey));
-  let payload: unknown;
-  try {
-    payload = JSON.parse(response.text) as unknown;
-  } catch {
-    throw new Error('The model list could not be read.');
+  const all: string[] = [];
+  let pageToken = '';
+  const maxPages = provider === 'gemini' ? 5 : 1;
+  for (let page = 0; page < maxPages; page += 1) {
+    const basePath = modelListPath(provider);
+    const path = pageToken ? `${basePath}&pageToken=${encodeURIComponent(pageToken)}` : basePath;
+    const response = await sendToProvider(
+      {
+        provider,
+        path,
+        method: 'GET',
+        headers: providerHeaders(provider, apiKey, false),
+      },
+      fetchImpl,
+    );
+    if (response.status >= 400) throw new Error(providerErrorMessage(response.text, apiKey));
+    let payload: unknown;
+    try {
+      payload = JSON.parse(response.text) as unknown;
+    } catch {
+      throw new Error('The model list could not be read.');
+    }
+    all.push(...parseListedModels(provider, payload));
+    const nextToken = asRecord(payload)?.nextPageToken;
+    if (typeof nextToken === 'string' && nextToken.trim()) {
+      pageToken = nextToken.trim();
+    } else {
+      break;
+    }
   }
-  return parseListedModels(provider, payload);
+  return all;
 }
 
 export { AI_PROVIDER_IDS };

@@ -12,6 +12,16 @@ import { useSettingsStore } from '../settingsStore';
 import { cssVar } from '../theme';
 import { raiseSurface, releaseSurface, useSurfaceZIndex } from '../windowFocus';
 import { useAiStore } from './aiStore';
+import { AI_THINKING_LEVELS, type AiThinkingLevel } from './settings';
+
+const SHORT_THINKING_LABEL: Record<AiThinkingLevel, string> = {
+  off: 'Off',
+  minimal: 'Min',
+  low: 'Low',
+  medium: 'Med',
+  high: 'High',
+  xhigh: 'Max',
+};
 import {
   chatSticks,
   thinkingTailOffset,
@@ -73,6 +83,7 @@ export function AiChat() {
   const clearChat = useAiStore((s) => s.clearChat);
   const stop = useAiStore((s) => s.stop);
   const setThinking = useAiStore((s) => s.setThinking);
+  const setThinkingLevel = useAiStore((s) => s.setThinkingLevel);
   const picking = settings.picking;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -339,12 +350,36 @@ export function AiChat() {
               type="button"
               aria-label={settings.thinking ? 'Thinking on' : 'Thinking off'}
               aria-pressed={settings.thinking}
-              title={settings.thinking ? 'Thinking on' : 'Thinking off'}
+              title={settings.thinking ? `Thinking: ${SHORT_THINKING_LABEL[settings.thinkingLevel]}` : 'Thinking off'}
               onClick={() => setThinking(!settings.thinking)}
               style={{ ...iconBtn, color: settings.thinking ? cssVar('accent') : cssVar('text-muted') }}
             >
               <Brain size={14} />
             </button>
+            <select
+              aria-label="Thinking level"
+              title="Thinking level"
+              value={settings.thinkingLevel}
+              onPointerDown={(event) => event.stopPropagation()}
+              onChange={(event) => setThinkingLevel(event.target.value as AiThinkingLevel)}
+              style={{
+                height: 22,
+                padding: '0 4px',
+                borderRadius: 5,
+                border: `1px solid ${cssVar('border')}`,
+                background: cssVar('input-bg'),
+                color: settings.thinking ? cssVar('accent') : cssVar('text-muted'),
+                fontSize: 11,
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
+            >
+              {AI_THINKING_LEVELS.map((level) => (
+                <option key={level} value={level}>
+                  {SHORT_THINKING_LABEL[level]}
+                </option>
+              ))}
+            </select>
             <button
               type="button"
               aria-label="Clear chat"

@@ -1,14 +1,35 @@
 import { describe, expect, it } from 'vitest';
 import { aiRelayTarget } from '../../cloud/aiRelay';
+import { globalCommandRegistry } from '../../core/commands/registry';
+import { globalObservationRegistry, globalQueryRegistry } from '../../core/commands/queries';
+import '../../core/commands/coreCommands';
+import '../../sketch/commands';
+import '../../solid/extrude';
+import '../../solid/revolve';
+import '../../solid/fillet';
+import '../../solid/chamfer';
+import '../../solid/shell';
+import '../../solid/hole';
+import '../../solid/combine';
+import '../../solid/splitBody';
+import '../../solid/mirror';
+import '../../solid/patternRect';
+import '../../solid/patternCirc';
+import '../../solid/removeFaces';
+import '../../construction/planes';
 import {
   buildChatRequest,
+  completeWithProvider,
+  listProviderModels,
   modelChoices,
   pairedTranscript,
   parseListedModels,
   parseModelTurn,
   providerErrorMessage,
+  sanitizeGeminiSchema,
   sendToProvider,
 } from './providers';
+import { openProviderStream } from './stream';
 
 describe('model providers', () => {
   it('uses only the models that key returned', () => {
@@ -107,5 +128,206 @@ describe('model providers', () => {
     });
     expect(aiRelayTarget('chatgpt', 'https://example.com')).toBeNull();
     expect(aiRelayTarget('chatgpt', '/v1/../../secret')).toBeNull();
+  });
+
+  it('sanitizes every registered CAD tool schema for Gemini without prefixItems, const, or unsupported keys', () => {
+    const FORBIDDEN = new Set(['prefixItems', 'const', 'additionalProperties', 'propertyNames', '$schema']);
+    const assertClean = (node: unknown, path: string): void => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) {
+        node.forEach((entry, i) => assertClean(entry, `${path}[${i}]`));
+        return;
+      }
+      const rec = node as Record<string, unknown>;
+      for (const [key, val] of Object.entries(rec)) {
+        expect(FORBIDDEN.has(key), `Forbidden key "${key}" at ${path}`).toBe(false);
+        if (key === 'type') expect(val, `Null type at ${path}`).not.toBe('null');
+        assertClean(val, `${path}.${key}`);
+      }
+      if (rec.type === 'array') {
+        expect(rec.items, `Array missing items at ${path}`).toBeTruthy();
+      }
+    };
+
+    const tupleSchema = sanitizeGeminiSchema({
+      type: 'object',
+      properties: {
+        pt: { type: 'array', prefixItems: [{ type: 'number' }, { type: 'number' }], minItems: 2, maxItems: 2 },
+        kind: { const: 'rect', type: 'string' },
+        opt: { anyOf: [{ type: 'number' }, { type: 'null' }] },
+        bag: { type: 'object', propertyNames: { type: 'string' }, additionalProperties: { type: 'number' } },
+      },
+      required: ['pt'],
+    });
+    assertClean(tupleSchema, 'tupleSchema');
+    const props = tupleSchema.properties as Record<string, Record<string, unknown>>;
+    expect(props.pt).toEqual({ type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 });
+    expect(props.kind).toEqual({ type: 'string', enum: ['rect'] });
+    expect(props.opt).toEqual({ type: 'number', nullable: true });
+    expect(props.bag).toEqual({ type: 'object' });
+
+    const allTools = [
+      ...globalCommandRegistry.exportToolSchemas(),
+      ...globalQueryRegistry.exportSchemas(),
+      ...globalObservationRegistry.exportSchemas(),
+    ];
+    expect(allTools.length).toBeGreaterThan(10);
+    const req = buildChatRequest({
+      provider: 'gemini',
+      model: 'gemini-4-hydrogen',
+      apiKey: 'test-key',
+      system: 'Build.',
+      messages: [{ role: 'user', text: 'Make a box' }],
+      tools: allTools,
+      thinking: true,
+      thinkingLevel: 'high',
+    });
+    const body = JSON.parse(req.body ?? '{}') as {
+      tools?: Array<{ functionDeclarations?: Array<{ name: string; parameters?: unknown }> }>;
+      generationConfig?: { thinkingConfig?: Record<string, unknown> };
+    };
+    const decls = body.tools?.[0]?.functionDeclarations ?? [];
+    expect(decls.length).toBe(allTools.length);
+    for (const decl of decls) {
+      if (decl.parameters) assertClean(decl.parameters, decl.name);
+    }
+    expect(body.generationConfig?.thinkingConfig).toEqual({
+      thinkingLevel: 'HIGH',
+      includeThoughts: true,
+    });
+  });
+
+  it('sends thinkingBudget for Gemini 2.5, thinkingLevel for Gemini 4, and falls back gracefully on unsupported tiers', async () => {
+    const req25 = buildChatRequest({
+      provider: 'gemini',
+      model: 'gemini-2.5-pro',
+      apiKey: 'k',
+      system: 's',
+      messages: [{ role: 'user', text: 'hi' }],
+      tools: [],
+      thinking: true,
+      thinkingLevel: 'high',
+    });
+    const body25 = JSON.parse(req25.body ?? '{}') as { generationConfig?: { thinkingConfig?: Record<string, unknown> } };
+    expect(body25.generationConfig?.thinkingConfig).toEqual({ thinkingBudget: 12288, includeThoughts: true });
+
+    const seenLevels: Array<string | undefined> = [];
+    const fetchMock = (async (_url: string, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+        generationConfig?: { thinkingConfig?: { thinkingLevel?: string } };
+      };
+      const lvl = parsed.generationConfig?.thinkingConfig?.thinkingLevel;
+      seenLevels.push(lvl);
+      if (lvl === 'XHIGH') {
+        return new Response(JSON.stringify({ error: { message: 'thinkingLevel XHIGH not supported' } }), { status: 400 });
+      }
+      return new Response(
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Ready.' }] } }] }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    const turn = await completeWithProvider(
+      {
+        provider: 'gemini',
+        model: 'gemini-4-hydrogen',
+        apiKey: 'k',
+        system: 's',
+        messages: [{ role: 'user', text: 'hi' }],
+        tools: [],
+        thinking: true,
+        thinkingLevel: 'xhigh',
+      },
+      fetchMock,
+    );
+    expect(seenLevels).toEqual(['XHIGH', 'HIGH']);
+    expect(turn.text).toBe('Ready.');
+  });
+
+  it('preserves Gemini thoughtSignature on streamed tool calls and groups parallel tool results', () => {
+    const parser = openProviderStream('gemini', true);
+    parser.push(
+      `data: ${JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                { text: 'Planning sketch.', thought: true },
+                { functionCall: { name: 'sketch_create', args: { plane: 'XY' } }, thoughtSignature: 'sig_abc123' },
+              ],
+            },
+          },
+        ],
+      })}\n\n`,
+    );
+    const snap = parser.finish();
+    expect(snap.thinking).toBe('Planning sketch.');
+    expect(snap.toolCalls).toHaveLength(1);
+    expect(snap.replay).toBeTruthy();
+
+    const req = buildChatRequest({
+      provider: 'gemini',
+      model: 'gemini-4-hydrogen',
+      apiKey: 'k',
+      system: 's',
+      messages: [
+        { role: 'user', text: 'Start' },
+        {
+          role: 'assistant',
+          text: '',
+          thinking: 'Planning sketch.',
+          toolCalls: [
+            { id: 'c1', name: 'sketch.create', arguments: { plane: 'XY' } },
+            { id: 'c2', name: 'model.summary', arguments: {} },
+          ],
+          replay: [
+            { text: 'Planning sketch.', thought: true },
+            { functionCall: { name: 'sketch_create', args: { plane: 'XY' } }, thoughtSignature: 'sig_abc123' },
+            { functionCall: { name: 'model_summary', args: {} } },
+          ],
+        },
+        { role: 'tool', text: 'sk1', toolCallId: 'c1', toolName: 'sketch.create' },
+        { role: 'tool', text: '{}', toolCallId: 'c2', toolName: 'model.summary' },
+      ],
+      tools: [
+        { name: 'sketch.create', description: 'Create sketch', parameters: { type: 'object', properties: { plane: { type: 'string' } } } },
+        { name: 'model.summary', description: 'Summary', parameters: { type: 'object', properties: {} } },
+      ],
+      thinking: true,
+      thinkingLevel: 'medium',
+    });
+    const body = JSON.parse(req.body ?? '{}') as { contents: Array<{ role: string; parts: Array<Record<string, unknown>> }> };
+    // Model turn preserves thoughtSignature verbatim
+    expect(body.contents[1]?.role).toBe('model');
+    expect(body.contents[1]?.parts[1]?.thoughtSignature).toBe('sig_abc123');
+    // Both parallel tool results are grouped into ONE single user turn
+    expect(body.contents[2]?.role).toBe('user');
+    expect(body.contents[2]?.parts).toHaveLength(2);
+  });
+
+  it('follows Gemini nextPageToken pagination to fetch all available models', async () => {
+    const urls: string[] = [];
+    const fetchMock = (async (url: string) => {
+      urls.push(String(url));
+      if (String(url).includes('pageToken=page2')) {
+        return new Response(
+          JSON.stringify({
+            models: [{ name: 'models/gemini-4-hydrogen', supportedGenerationMethods: ['generateContent'] }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          models: [{ name: 'models/gemini-2.5-pro', supportedGenerationMethods: ['generateContent'] }],
+          nextPageToken: 'page2',
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    const listed = await listProviderModels('gemini', 'k', fetchMock);
+    expect(listed).toEqual(['gemini-2.5-pro', 'gemini-4-hydrogen']);
+    expect(urls).toHaveLength(2);
   });
 });

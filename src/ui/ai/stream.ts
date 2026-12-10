@@ -74,32 +74,36 @@ export function openProviderStream(provider: AiProviderId, showThinking: boolean
   let text = '';
   const tools = new Map<number, StreamToolCall>();
   const claudeBlocks: ClaudeBlock[] = [];
+  const geminiParts: Array<Record<string, unknown>> = [];
 
   const snapshot = (): StreamSnapshot => {
     const toolCalls = [...tools.entries()]
       .sort((a, b) => a[0] - b[0])
       .map(([, call]) => call)
       .filter((call) => call.name.length > 0);
-    const replay = claudeBlocks.some((block) => block.type === 'thinking')
-      ? claudeBlocks.map((block) => {
-          if (block.type === 'thinking') {
-            return {
-              type: 'thinking',
-              thinking: block.thinking,
-              ...(block.signature ? { signature: block.signature } : {}),
-            };
-          }
-          if (block.type === 'text') return { type: 'text', text: block.text };
-          let input: unknown = {};
-          try {
-            input = block.inputJson ? (JSON.parse(block.inputJson) as unknown) : {};
-          } catch {
-            input = {};
-          }
-          return { type: 'tool_use', id: block.id, name: block.name, input };
-        })
-      : undefined;
-    return { thinking, text, toolCalls, ...(replay ? { replay } : {}) };
+    let replay: unknown;
+    if (provider === 'claude' && claudeBlocks.some((block) => block.type === 'thinking')) {
+      replay = claudeBlocks.map((block) => {
+        if (block.type === 'thinking') {
+          return {
+            type: 'thinking',
+            thinking: block.thinking,
+            ...(block.signature ? { signature: block.signature } : {}),
+          };
+        }
+        if (block.type === 'text') return { type: 'text', text: block.text };
+        let input: unknown = {};
+        try {
+          input = block.inputJson ? (JSON.parse(block.inputJson) as unknown) : {};
+        } catch {
+          input = {};
+        }
+        return { type: 'tool_use', id: block.id, name: block.name, input };
+      });
+    } else if (provider === 'gemini' && geminiParts.length > 0) {
+      replay = geminiParts.map((part) => ({ ...part }));
+    }
+    return { thinking, text, toolCalls, ...(replay !== undefined ? { replay } : {}) };
   };
 
   const ensureTool = (index: number): StreamToolCall => {
@@ -185,6 +189,20 @@ export function openProviderStream(provider: AiProviderId, showThinking: boolean
         if (part.thought === true) {
           if (showThinking) thinking += part.text;
         } else text += part.text;
+        const prev = geminiParts[geminiParts.length - 1];
+        if (
+          prev &&
+          typeof prev.text === 'string' &&
+          !prev.functionCall &&
+          Boolean(prev.thought) === Boolean(part.thought) &&
+          !prev.thoughtSignature
+        ) {
+          prev.text = `${prev.text}${part.text}`;
+          if (typeof part.thoughtSignature === 'string') prev.thoughtSignature = part.thoughtSignature;
+        } else {
+          geminiParts.push({ ...part });
+        }
+        continue;
       }
       const call = asRecord(part.functionCall);
       if (call && typeof call.name === 'string') {
@@ -194,6 +212,9 @@ export function openProviderStream(provider: AiProviderId, showThinking: boolean
           name: call.name,
           arguments: JSON.stringify(call.args ?? {}),
         });
+        geminiParts.push({ ...part });
+      } else if (typeof part.thoughtSignature === 'string') {
+        geminiParts.push({ ...part });
       }
     }
   };

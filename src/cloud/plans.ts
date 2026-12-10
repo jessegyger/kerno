@@ -188,10 +188,14 @@ export interface CloudDesignVersionSummary {
 /** Open-source Kerno builds run 100% locally with no cloud sync, login, or billing UI. */
 export const CLOUD_SYNC_BUILD_ENABLED = false;
 
+export const AI_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const;
+export type AiThinkingLevel = (typeof AI_THINKING_LEVELS)[number];
+
 export interface AiPreferenceSync {
   provider?: string;
   models?: Record<string, string>;
   thinking?: boolean;
+  thinkingLevel?: AiThinkingLevel;
   syncApiKeys?: boolean;
   apiKeys?: Record<string, string>;
 }
@@ -260,6 +264,9 @@ function sanitizeAiPreference(incoming: AiPreferenceSync | undefined): AiPrefere
     if (Object.keys(models).length > 0) ai.models = models;
   }
   if (typeof incoming.thinking === 'boolean') ai.thinking = incoming.thinking;
+  if (typeof incoming.thinkingLevel === 'string' && (AI_THINKING_LEVELS as readonly string[]).includes(incoming.thinkingLevel)) {
+    ai.thinkingLevel = incoming.thinkingLevel as AiThinkingLevel;
+  }
   if (typeof incoming.syncApiKeys === 'boolean') ai.syncApiKeys = incoming.syncApiKeys;
   if (incoming.syncApiKeys === true && incoming.apiKeys && typeof incoming.apiKeys === 'object') {
     const apiKeys: Record<string, string> = {};

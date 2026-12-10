@@ -3,8 +3,14 @@
  * Cloud preference sync receives provider, model, and thinking choices.
  * API keys are included only after sync is turned on.
  */
-import type { AiPreferenceSync } from '../../cloud/plans';
+import { AI_THINKING_LEVELS, type AiPreferenceSync, type AiThinkingLevel } from '../../cloud/plans';
 import { AI_PROVIDER_IDS, type AiProviderId, isAiProviderId } from '../../cloud/aiRelay';
+
+export { AI_THINKING_LEVELS, type AiThinkingLevel };
+
+export function isAiThinkingLevel(value: unknown): value is AiThinkingLevel {
+  return typeof value === 'string' && (AI_THINKING_LEVELS as readonly string[]).includes(value);
+}
 
 export interface AiSettings {
   enabled: boolean;
@@ -12,6 +18,7 @@ export interface AiSettings {
   models: Record<AiProviderId, string>;
   keys: Record<AiProviderId, string>;
   thinking: boolean;
+  thinkingLevel: AiThinkingLevel;
   syncApiKeys: boolean;
   picking: boolean;
 }
@@ -33,6 +40,7 @@ export function defaultAiSettings(): AiSettings {
     models,
     keys: emptyKeys(),
     thinking: true,
+    thinkingLevel: 'medium',
     syncApiKeys: false,
     picking: true,
   };
@@ -91,7 +99,14 @@ export function parseAiSettings(raw: string | null): AiSettings {
     const parsed = JSON.parse(raw) as Partial<AiSettings> & { models?: Record<string, unknown>; keys?: Record<string, unknown> };
     if (typeof parsed.enabled === 'boolean') base.enabled = parsed.enabled;
     if (typeof parsed.provider === 'string' && isAiProviderId(parsed.provider)) base.provider = parsed.provider;
-    if (typeof parsed.thinking === 'boolean') base.thinking = parsed.thinking;
+    if (typeof parsed.thinking === 'boolean') {
+      base.thinking = parsed.thinking;
+      base.thinkingLevel = parsed.thinking ? 'medium' : 'off';
+    }
+    if (isAiThinkingLevel(parsed.thinkingLevel)) {
+      base.thinkingLevel = parsed.thinkingLevel;
+      base.thinking = parsed.thinkingLevel !== 'off';
+    }
     if (typeof parsed.syncApiKeys === 'boolean') base.syncApiKeys = parsed.syncApiKeys;
     if (typeof parsed.picking === 'boolean') base.picking = parsed.picking;
     for (const id of AI_PROVIDER_IDS) {
@@ -135,6 +150,7 @@ export function aiSyncSlice(settings: AiSettings): AiPreferenceSync {
     provider: settings.provider,
     models,
     thinking: settings.thinking,
+    thinkingLevel: settings.thinkingLevel,
     syncApiKeys: settings.syncApiKeys,
   };
   if (settings.syncApiKeys) {
@@ -161,7 +177,16 @@ export function mergeAiSync(local: AiSettings, incoming: AiPreferenceSync): AiSe
     if (keyed.length === 0 || next.keys[cloudProvider].trim()) next.provider = cloudProvider;
     else if (!next.keys[next.provider].trim()) next.provider = keyed[0];
   }
-  if (typeof incoming.thinking === 'boolean') next.thinking = incoming.thinking;
+  if (typeof incoming.thinking === 'boolean') {
+    next.thinking = incoming.thinking;
+    if (!isAiThinkingLevel(incoming.thinkingLevel)) {
+      next.thinkingLevel = incoming.thinking ? (next.thinkingLevel === 'off' ? 'medium' : next.thinkingLevel) : 'off';
+    }
+  }
+  if (isAiThinkingLevel(incoming.thinkingLevel)) {
+    next.thinkingLevel = incoming.thinkingLevel;
+    next.thinking = incoming.thinkingLevel !== 'off';
+  }
   if (typeof incoming.syncApiKeys === 'boolean') next.syncApiKeys = incoming.syncApiKeys;
   if (incoming.models) {
     for (const id of AI_PROVIDER_IDS) {

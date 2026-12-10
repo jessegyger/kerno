@@ -2,12 +2,22 @@
  * AI keys, model, thinking, and key sync. This is a tab in the app Settings dialog.
  * The chat itself does not contain these controls.
  */
-import { useEffect, type CSSProperties } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
+import { RefreshCw } from 'lucide-react';
 import { cssVar } from '../theme';
 import { useAiStore } from './aiStore';
-import { chatTarget } from './settings';
+import { AI_THINKING_LEVELS, chatTarget, type AiThinkingLevel } from './settings';
 import { AI_PROVIDER_IDS, PROVIDER_LABEL } from './providers';
 import type { AiProviderId } from '../../cloud/aiRelay';
+
+const THINKING_LABEL: Record<AiThinkingLevel, string> = {
+  off: 'Off',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Max (XHigh)',
+};
 
 export function AiSettingsPanel() {
   const settings = useAiStore((s) => s.settings);
@@ -17,7 +27,7 @@ export function AiSettingsPanel() {
   const setEnabled = useAiStore((s) => s.setEnabled);
   const setModel = useAiStore((s) => s.setModel);
   const setKey = useAiStore((s) => s.setKey);
-  const setThinking = useAiStore((s) => s.setThinking);
+  const setThinkingLevel = useAiStore((s) => s.setThinkingLevel);
   const setSyncApiKeys = useAiStore((s) => s.setSyncApiKeys);
   const refreshModels = useAiStore((s) => s.refreshModels);
 
@@ -28,6 +38,12 @@ export function AiSettingsPanel() {
     if (target && target.provider !== current.provider) setProvider(target.provider);
     if (current.keys[provider].trim()) void refreshModels(provider);
   }, [refreshModels, setProvider]);
+
+  // Also fetch live models whenever switching to a provider that already has a saved key
+  useEffect(() => {
+    const key = useAiStore.getState().settings.keys[settings.provider].trim();
+    if (key) void refreshModels(settings.provider);
+  }, [settings.provider, refreshModels]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -42,13 +58,20 @@ export function AiSettingsPanel() {
       <p style={{ margin: '-8px 0 0 0', fontSize: 12, lineHeight: 1.45, color: cssVar('text-muted') }}>
         Shows the AI sparkle button in the lower-left corner. Keys stay on this device until you turn on cloud sync.
       </p>
-      <label style={row}>
-        <input
-          type="checkbox"
-          checked={settings.thinking}
-          onChange={(event) => setThinking(event.target.checked)}
-        />
-        Thinking
+      <label style={field}>
+        Thinking level
+        <select
+          aria-label="Thinking level"
+          value={settings.thinkingLevel}
+          onChange={(event) => setThinkingLevel(event.target.value as AiThinkingLevel)}
+          style={input}
+        >
+          {AI_THINKING_LEVELS.map((level) => (
+            <option key={level} value={level}>
+              {THINKING_LABEL[level]}
+            </option>
+          ))}
+        </select>
       </label>
       <label style={field}>
         Provider
@@ -95,11 +118,14 @@ export function AiSettingsPanel() {
           note={listNote[settings.provider] ?? ''}
           hasKey={settings.keys[settings.provider].trim().length > 0}
           onModel={(model) => setModel(settings.provider, model)}
+          onRefresh={() => void refreshModels(settings.provider)}
         />
       </fieldset>
     </div>
   );
 }
+
+const CUSTOM_SENTINEL = '__custom__';
 
 function ModelField({
   provider,
@@ -108,6 +134,7 @@ function ModelField({
   note,
   hasKey,
   onModel,
+  onRefresh,
 }: {
   provider: AiProviderId;
   model: string;
@@ -115,22 +142,54 @@ function ModelField({
   note: string;
   hasKey: boolean;
   onModel: (model: string) => void;
+  onRefresh: () => void;
 }) {
   const label = PROVIDER_LABEL[provider];
-  const failed = hasKey && models.length === 0 && note !== '' && note !== 'Checking models…';
-  const catalog = models.join('|');
+  const loading = note === 'Checking models…';
+  const failed = hasKey && models.length === 0 && note !== '' && !loading;
+  const trimmed = model.trim();
+  const isCustomSaved = models.length > 0 && trimmed.length > 0 && !models.includes(trimmed);
+  const [customMode, setCustomMode] = useState(false);
+  const showCustomInput = models.length === 0 || customMode || isCustomSaved;
+
   useEffect(() => {
-    if (models.length === 0 || models.includes(model)) return;
-    onModel(models[0]);
-  }, [catalog, model, models, onModel]);
+    setCustomMode(false);
+  }, [provider]);
+
+  useEffect(() => {
+    if (models.length === 0 || trimmed.length > 0) return;
+    onModel(models[0]!);
+  }, [models, trimmed, onModel]);
+
   return (
-    <label style={field}>
-      Model
+    <div style={field}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+        <span>Model</span>
+        {hasKey ? (
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={loading}
+            style={refreshBtn}
+            title={`Fetch available ${label} models from API`}
+          >
+            <RefreshCw size={11} />
+            {loading ? 'Loading…' : 'Refresh'}
+          </button>
+        ) : null}
+      </div>
       {models.length > 0 ? (
         <select
           aria-label={`${label} model`}
-          value={models.includes(model) ? model : models[0]}
-          onChange={(event) => onModel(event.target.value)}
+          value={showCustomInput ? CUSTOM_SENTINEL : trimmed || models[0]}
+          onChange={(event) => {
+            if (event.target.value === CUSTOM_SENTINEL) {
+              setCustomMode(true);
+            } else {
+              setCustomMode(false);
+              onModel(event.target.value);
+            }
+          }}
           style={input}
         >
           {models.map((id) => (
@@ -138,19 +197,21 @@ function ModelField({
               {id}
             </option>
           ))}
+          <option value={CUSTOM_SENTINEL}>Custom model id…</option>
         </select>
-      ) : (
+      ) : null}
+      {showCustomInput ? (
         <input
-          aria-label={`${label} model`}
+          aria-label={models.length > 0 ? `${label} custom model` : `${label} model`}
           value={model}
-          placeholder="Model id"
+          placeholder="Model id (e.g. gemini-4-hydrogen)"
           spellCheck={false}
           onChange={(event) => onModel(event.target.value)}
           style={input}
         />
-      )}
-      {!hasKey ? <span style={noteStyle}>Paste this provider’s key to load its models.</span> : null}
-      {hasKey && note === 'Checking models…' ? (
+      ) : null}
+      {!hasKey ? <span style={noteStyle}>Paste this provider’s key to load its models automatically.</span> : null}
+      {hasKey && loading ? (
         <span role="status" style={noteStyle}>
           Checking models…
         </span>
@@ -160,7 +221,7 @@ function ModelField({
           {note} Type a model id if the list stays empty.
         </span>
       ) : null}
-    </label>
+    </div>
   );
 }
 
@@ -213,4 +274,18 @@ const noteStyle: CSSProperties = {
   fontSize: 12,
   lineHeight: 1.4,
   color: cssVar('text-muted'),
+};
+
+const refreshBtn: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 4,
+  height: 22,
+  padding: '0 7px',
+  borderRadius: 5,
+  border: `1px solid ${cssVar('border')}`,
+  background: 'transparent',
+  color: cssVar('text-muted'),
+  fontSize: 11,
+  cursor: 'pointer',
 };

@@ -4,7 +4,7 @@
 import { create } from 'zustand';
 import { useCloudStore } from '../../cloud/cloudStore';
 import { useSettingsStore } from '../settingsStore';
-import type { AiPreferenceSync } from '../../cloud/plans';
+import type { AiPreferenceSync, AiThinkingLevel } from '../../cloud/plans';
 import { gcadBridge } from '../../core/commands/bridge';
 import { globalObservationRegistry, globalQueryRegistry } from '../../core/commands/queries';
 import { globalCommandRegistry } from '../../core/commands/registry';
@@ -83,6 +83,7 @@ interface AiState {
   setModel: (provider: AiProviderId, model: string) => void;
   setKey: (provider: AiProviderId, key: string) => void;
   setThinking: (thinking: boolean) => void;
+  setThinkingLevel: (level: AiThinkingLevel) => void;
   setSyncApiKeys: (syncApiKeys: boolean) => void;
   setPicking: (picking: boolean) => void;
   refreshModels: (provider: AiProviderId) => Promise<void>;
@@ -357,7 +358,15 @@ export const useAiStore = create<AiState>((set, get) => ({
     get().updateSettings({ keys, provider: key.trim() ? provider : current.provider }, { keysChanged: true });
   },
 
-  setThinking: (thinking) => get().updateSettings({ thinking }),
+  setThinking: (thinking) => {
+    const cur = get().settings.thinkingLevel;
+    const thinkingLevel: AiThinkingLevel = thinking ? (cur === 'off' ? 'medium' : cur) : 'off';
+    get().updateSettings({ thinking, thinkingLevel });
+  },
+
+  setThinkingLevel: (thinkingLevel) => {
+    get().updateSettings({ thinking: thinkingLevel !== 'off', thinkingLevel });
+  },
 
   setSyncApiKeys: (syncApiKeys) => get().updateSettings({ syncApiKeys }),
 
@@ -382,8 +391,8 @@ export const useAiStore = create<AiState>((set, get) => ({
         }));
         return;
       }
-      const current = get().settings.models[provider];
-      if (!models.includes(current)) get().setModel(provider, models[0]);
+      const current = get().settings.models[provider].trim();
+      if (!current) get().setModel(provider, models[0]);
       set((state) => ({
         listed: { ...state.listed, [provider]: models },
         listNote: { ...state.listNote, [provider]: '' },
@@ -477,6 +486,7 @@ export const useAiStore = create<AiState>((set, get) => ({
             messages,
             tools,
             thinking: get().settings.thinking,
+            thinkingLevel: get().settings.thinkingLevel,
             signal: control.signal,
             onDelta: ({ thinking, text }) => {
               if (!thinking && !text) return;
