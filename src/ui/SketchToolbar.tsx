@@ -65,6 +65,7 @@ import '../solid/moveTool';
 import '../solid/headlessFeatureTools';
 import '../construction/constructionPlaneTools';
 import '../solid/sectionAnalysisTool';
+import '../physics/physicsTool';
 import '../measure/measureTool';
 import { exportGcadFile, newGcadDocument } from '../core/io/fileActions';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
@@ -324,10 +325,15 @@ export function SketchToolbar() {
       ...rawConstructionGroup,
       tools: [
         ...rawConstructionGroup.tools.filter(
-          (t) => t.id !== 'sectionAnalysis' && t.id !== 'measure' && t.id !== 'comparator',
+          (t) =>
+            t.id !== 'sectionAnalysis' &&
+            t.id !== 'measure' &&
+            t.id !== 'comparator' &&
+            t.id !== 'physics',
         ),
         ...rawConstructionGroup.tools.filter((t) => t.id === 'measure'),
         ...rawConstructionGroup.tools.filter((t) => t.id === 'sectionAnalysis'),
+        ...rawConstructionGroup.tools.filter((t) => t.id === 'physics'),
         ...rawConstructionGroup.tools.filter((t) => t.id === 'comparator'),
       ],
     };
@@ -336,7 +342,10 @@ export function SketchToolbar() {
     const registerGroup = (grp: { section: string; tools: SketchToolDef[] }) => {
       for (const tool of grp.tools) {
         const color =
-          tool.id === 'sectionAnalysis' || tool.id === 'measure' || tool.id === 'comparator'
+          tool.id === 'sectionAnalysis' ||
+          tool.id === 'measure' ||
+          tool.id === 'comparator' ||
+          tool.id === 'physics'
             ? cssVar('palette-analysis')
             : grp.section === 'Construction'
               ? cssVar('palette-construction')

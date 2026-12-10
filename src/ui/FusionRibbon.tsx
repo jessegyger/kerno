@@ -96,7 +96,7 @@ const CONSTRAINT_PRIMARY = [
   'constraint.tangent',
 ];
 
-const INSPECT_IDS = new Set(['measure', 'sectionAnalysis', 'comparator']);
+const INSPECT_IDS = new Set(['measure', 'sectionAnalysis', 'comparator', 'physics']);
 
 function shortLabel(label: string): string {
   const map: Record<string, string> = {

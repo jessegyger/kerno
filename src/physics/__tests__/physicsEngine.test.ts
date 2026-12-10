@@ -1,0 +1,613 @@
+import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import {
+  buildMergedBodyGeometry,
+  ensureRapier,
+  PhysicsWorldController,
+  type PhysicsSolidInput,
+} from '../physicsEngine';
+
+function makeBoxSolid(
+  bodyId: string,
+  cx: number,
+  cy: number,
+  cz: number,
+  sx: number,
+  sy: number,
+  sz: number,
+): PhysicsSolidInput {
+  const geo = new THREE.BoxGeometry(sx, sy, sz);
+  geo.translate(cx, cy, cz);
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  const norm = geo.getAttribute('normal') as THREE.BufferAttribute;
+  const idx = geo.getIndex()!;
+  return {
+    bodyId,
+    faces: [
+      {
+        faceName: `${bodyId}/face`,
+        geomType: 'plane',
+        positions: new Float32Array(pos.array as Float32Array),
+        normals: new Float32Array(norm.array as Float32Array),
+        indices: new Uint32Array(idx.array as Uint16Array),
+      },
+    ],
+  };
+}
+
+/**
+ * Builds a hollow ring/bearing block (outer square with cylindrical bore along Z)
+ * as a closed triangle mesh for realistic shaft-in-hole clearance testing.
+ */
+function makeBearingBlockSolid(
+  bodyId: string,
+  boreRadius: number,
+  outerHalf: number,
+  height: number,
+  segments = 48,
+): PhysicsSolidInput {
+  const shape = new THREE.Shape();
+  shape.moveTo(-outerHalf, -outerHalf);
+  shape.lineTo(outerHalf, -outerHalf);
+  shape.lineTo(outerHalf, outerHalf);
+  shape.lineTo(-outerHalf, outerHalf);
+  shape.closePath();
+
+  const hole = new THREE.Path();
+  hole.absarc(0, 0, boreRadius, 0, Math.PI * 2, true);
+  shape.holes.push(hole);
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: height,
+    bevelEnabled: false,
+    curveSegments: segments,
+  });
+  geo.translate(0, 0, -height / 2);
+
+  // Convert non-indexed ExtrudeGeometry to indexed
+  const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
+  const normAttr = geo.getAttribute('normal') as THREE.BufferAttribute;
+  const count = posAttr.count;
+  const indices = new Uint32Array(count);
+  for (let i = 0; i < count; i += 1) indices[i] = i;
+
+  return {
+    bodyId,
+    faces: [
+      {
+        faceName: `${bodyId}/shell`,
+        geomType: 'other',
+        positions: new Float32Array(posAttr.array as Float32Array),
+        normals: new Float32Array(normAttr.array as Float32Array),
+        indices,
+      },
+    ],
+  };
+}
+
+function makeShaftSolid(
+  bodyId: string,
+  radius: number,
+  length: number,
+  segments = 48,
+): PhysicsSolidInput {
+  const geo = new THREE.CylinderGeometry(radius, radius, length, segments, 1, false);
+  // Rotate cylinder axis from Y to Z
+  geo.rotateX(Math.PI / 2);
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  const norm = geo.getAttribute('normal') as THREE.BufferAttribute;
+  const idx = geo.getIndex()!;
+  return {
+    bodyId,
+    faces: [
+      {
+        faceName: `${bodyId}/shaft`,
+        geomType: 'cylinder',
+        positions: new Float32Array(pos.array as Float32Array),
+        normals: new Float32Array(norm.array as Float32Array),
+        indices: new Uint32Array(idx.array as Uint16Array),
+      },
+    ],
+  };
+}
+
+describe('PhysicsWorldController', () => {
+  it('computes accurate volume and COM from SolidMesh geometry', () => {
+    const box = makeBoxSolid('b1', 10, -5, 20, 20, 10, 4);
+    const merged = buildMergedBodyGeometry(box);
+    expect(merged).not.toBeNull();
+    expect(merged!.volumeMm3).toBeCloseTo(800, 1);
+    expect(merged!.comMm[0]).toBeCloseTo(10, 3);
+    expect(merged!.comMm[1]).toBeCloseTo(-5, 3);
+    expect(merged!.comMm[2]).toBeCloseTo(20, 3);
+  });
+
+  it('drops an unpinned body under gravity onto the floor and emits impact audio events', async () => {
+    await ensureRapier();
+    const box = makeBoxSolid('box1', 0, 0, 25, 20, 20, 10);
+    const ctrl = new PhysicsWorldController({
+      solids: [box],
+      fixedBodyIds: new Set(),
+      gravityDir: [0, 0, -1],
+      gravityScale: 1,
+      floorPlane: { pointMm: [0, 0, 0], normal: [0, 0, 1] },
+    });
+
+    let totalImpacts = 0;
+    let lastZ = 25;
+    for (let i = 0; i < 90; i += 1) {
+      const out = ctrl.step(1 / 60);
+      totalImpacts += out.impacts.length;
+      const mat = out.matrices.get('box1')!;
+      const com = new THREE.Vector3(0, 0, 25).applyMatrix4(mat);
+      lastZ = com.z;
+    }
+
+    // 10mm tall box resting on Z=0 floor has COM near Z=5mm
+    expect(lastZ).toBeGreaterThan(4.2);
+    expect(lastZ).toBeLessThan(6.5);
+    expect(totalImpacts).toBeGreaterThan(0);
+
+    // Reset snaps cleanly back to initial pose
+    ctrl.reset();
+    const afterReset = ctrl.step(1 / 240);
+    const resetCom = new THREE.Vector3(0, 0, 25).applyMatrix4(afterReset.matrices.get('box1')!);
+    expect(resetCom.z).toBeCloseTo(25, 0);
+
+    ctrl.dispose();
+  });
+
+  it('allows a shaft with 0.15 mm radial clearance to rotate inside a pinned bearing bore without binding', async () => {
+    await ensureRapier();
+    const bore = makeBearingBlockSolid('base', 5.15, 15, 12, 48);
+    const shaft = makeShaftSolid('crank', 5.0, 24, 48);
+
+    const ctrl = new PhysicsWorldController({
+      solids: [bore, shaft],
+      fixedBodyIds: new Set(['base']),
+      gravityDir: [0, 0, -1],
+      gravityScale: 0, // isolate pure rotational fit
+      floorPlane: null,
+    });
+
+    // Grab the outer edge of the shaft at (5, 0, 8) and pull tangentially in +Y to spin it
+    expect(ctrl.startGrab('crank', [5, 0, 8])).toBe(true);
+    let maxRotDeg = 0;
+    for (let i = 0; i < 40; i += 1) {
+      const angle = (i / 40) * Math.PI * 0.8;
+      ctrl.updateGrabTarget([Math.cos(angle) * 6, Math.sin(angle) * 6, 8]);
+      const out = ctrl.step(1 / 60);
+      const mat = out.matrices.get('crank')!;
+      const q = new THREE.Quaternion().setFromRotationMatrix(mat);
+      const deg = (2 * Math.acos(Math.min(1, Math.abs(q.w))) * 180) / Math.PI;
+      if (deg > maxRotDeg) maxRotDeg = deg;
+    }
+
+    // Shaft rotated smoothly inside the 0.15 mm clearance bore
+    expect(maxRotDeg).toBeGreaterThan(25);
+    ctrl.dispose();
+  });
+
+  it('detects tight/interfering fit stress hotspots when shaft overlaps bore', async () => {
+    await ensureRapier();
+    // Shaft radius 5.2 mm inside 5.0 mm bore -> 0.2 mm interference!
+    const bore = makeBearingBlockSolid('base', 5.0, 15, 12, 36);
+    const tightShaft = makeShaftSolid('crank', 5.2, 24, 36);
+
+    const ctrl = new PhysicsWorldController({
+      solids: [bore, tightShaft],
+      fixedBodyIds: new Set(['base']),
+      gravityDir: [0, 0, -1],
+      gravityScale: 0,
+      floorPlane: null,
+    });
+
+    let sawStress = false;
+    let sawBinding = false;
+    for (let i = 0; i < 15; i += 1) {
+      const out = ctrl.step(1 / 60);
+      if (out.hotspots.length > 0 && out.maxStress > 0.2) sawStress = true;
+      if (out.isBinding) sawBinding = true;
+    }
+
+    expect(sawStress).toBe(true);
+    expect(sawBinding).toBe(true);
+    ctrl.dispose();
+  });
+
+  it('allows a body that starts pinned (fixed) to become dynamic and fall when unpinned', async () => {
+    await ensureRapier();
+    const box = makeBoxSolid('b1', 0, 0, 30, 16, 16, 10);
+    const ctrl = new PhysicsWorldController({
+      solids: [box],
+      fixedBodyIds: new Set(['b1']),
+      gravityDir: [0, 0, -1],
+      gravityScale: 1,
+      floorPlane: { pointMm: [0, 0, 0], normal: [0, 0, 1] },
+    });
+
+    // While pinned, it stays put at Z=30
+    for (let i = 0; i < 15; i += 1) ctrl.step(1 / 60);
+    const pinnedOut = ctrl.step(1 / 60);
+    const pinnedZ = new THREE.Vector3(0, 0, 30).applyMatrix4(pinnedOut.matrices.get('b1')!).z;
+    expect(pinnedZ).toBeCloseTo(30, 2);
+
+    // Unpin -> must acquire full mass/inertia and fall to the floor (Z ~ 5mm)
+    ctrl.setBodyFixed('b1', false);
+    let finalZ = 30;
+    for (let i = 0; i < 90; i += 1) {
+      const out = ctrl.step(1 / 60);
+      finalZ = new THREE.Vector3(0, 0, 30).applyMatrix4(out.matrices.get('b1')!).z;
+    }
+    expect(finalZ).toBeGreaterThan(4.2);
+    expect(finalZ).toBeLessThan(6.5);
+    ctrl.dispose();
+  });
+
+  it('swings a horizontal crank arm downward under gravity in a 0.5 mm clearance bore without binding', async () => {
+    await ensureRapier();
+    // Horizontal bore along Y axis (matching Jesse's crank setup: bore along Y, gravity -Z)
+    const boreZ = makeBearingBlockSolid('base', 5.5, 18, 14, 36);
+    // Rotate bore so its axis is along Y instead of Z
+    const rotToY = new THREE.Matrix4().makeRotationX(Math.PI / 2);
+    const rotateSolid = (s: PhysicsSolidInput): PhysicsSolidInput => ({
+      bodyId: s.bodyId,
+      faces: s.faces.map((f) => {
+        const pos = new Float32Array(f.positions.length);
+        const v = new THREE.Vector3();
+        for (let i = 0; i < f.positions.length; i += 3) {
+          v.set(f.positions[i]!, f.positions[i + 1]!, f.positions[i + 2]!).applyMatrix4(rotToY);
+          pos[i] = v.x;
+          pos[i + 1] = v.y;
+          pos[i + 2] = v.z;
+        }
+        return { ...f, positions: pos };
+      }),
+    });
+
+    const bore = rotateSolid(boreZ);
+    const shaft = rotateSolid(makeShaftSolid('crank', 5.0, 26, 36));
+    // Add a heavy horizontal crank arm sticking out along +X at Y=14
+    const arm = makeBoxSolid('crank', 18, 14, 0, 32, 4, 6);
+    const crank: PhysicsSolidInput = {
+      bodyId: 'crank',
+      faces: [...shaft.faces, ...arm.faces],
+    };
+
+    const ctrl = new PhysicsWorldController({
+      solids: [bore, crank],
+      fixedBodyIds: new Set(['base']),
+      gravityDir: [0, 0, -1],
+      gravityScale: 1,
+      floorPlane: null,
+    });
+
+    let maxSwingDeg = 0;
+    let sawBinding = false;
+    for (let i = 0; i < 60; i += 1) {
+      const out = ctrl.step(1 / 60);
+      if (out.isBinding) sawBinding = true;
+      const mat = out.matrices.get('crank')!;
+      const tip = new THREE.Vector3(34, 14, 0).applyMatrix4(mat);
+      const deg = (Math.atan2(-tip.z, tip.x) * 180) / Math.PI;
+      if (deg > maxSwingDeg) maxSwingDeg = deg;
+    }
+
+    expect(sawBinding).toBe(false);
+    // Horizontal crank handle should freely swing down under gravity!
+    expect(maxSwingDeg).toBeGreaterThan(45);
+    ctrl.dispose();
+  });
+
+  it('slides freely in a 0.12 mm clearance slot without wedging or chatter impacts', async () => {
+    await ensureRapier();
+    // Single watertight U-channel slot along X: floor at Z=0, walls at Y = -5.12 and Y = +5.12
+    // Channel width = 10.24 mm -> 0.12 mm clearance on each side of a 10 mm wide slider
+    const uShape = new THREE.Shape();
+    uShape.moveTo(-10.12, -4);
+    uShape.lineTo(10.12, -4);
+    uShape.lineTo(10.12, 10);
+    uShape.lineTo(5.12, 10);
+    uShape.lineTo(5.12, 0);
+    uShape.lineTo(-5.12, 0);
+    uShape.lineTo(-5.12, 10);
+    uShape.lineTo(-10.12, 10);
+    uShape.closePath();
+    const uGeo = new THREE.ExtrudeGeometry(uShape, { depth: 80, bevelEnabled: false });
+    // ExtrudeGeometry extrudes along +Z with shape in XY; map shape X->Y, shape Y->Z, depth Z->X
+    uGeo.rotateY(Math.PI / 2);
+    uGeo.rotateX(Math.PI / 2);
+    uGeo.translate(-40, 0, 0);
+    const posAttr = uGeo.getAttribute('position') as THREE.BufferAttribute;
+    const normAttr = uGeo.getAttribute('normal') as THREE.BufferAttribute;
+    const idx = new Uint32Array(posAttr.count);
+    for (let i = 0; i < posAttr.count; i += 1) idx[i] = i;
+    const track: PhysicsSolidInput = {
+      bodyId: 'track',
+      faces: [
+        {
+          faceName: 'track/channel',
+          geomType: 'plane',
+          positions: new Float32Array(posAttr.array as Float32Array),
+          normals: new Float32Array(normAttr.array as Float32Array),
+          indices: idx,
+        },
+      ],
+    };
+    const slider = makeBoxSolid('slider', -20, 0, 5.1, 14, 10, 10);
+
+    const ctrl = new PhysicsWorldController({
+      solids: [track, slider],
+      fixedBodyIds: new Set(['track']),
+      gravityDir: [0, 0, -1],
+      gravityScale: 1,
+      floorPlane: null,
+    });
+
+    // Pull slider from its TOP face (Z=10.1, above COM!) along +X and slightly off-axis in +Y
+    // to verify anti-cocking keeps it sliding effortlessly without nose-diving or wedging!
+    expect(ctrl.startGrab('slider', [-20, 0, 10.1])).toBe(true);
+    let sawBinding = false;
+    let slideImpacts = 0;
+    let finalX = -20;
+    for (let i = 0; i < 45; i += 1) {
+      ctrl.updateGrabTarget([-20 + i * 0.9, 1.5, 10.1]);
+      const out = ctrl.step(1 / 60);
+      if (out.isBinding) sawBinding = true;
+      if (i > 5) slideImpacts += out.impacts.length;
+      const mat = out.matrices.get('slider')!;
+      finalX = new THREE.Vector3(-20, 0, 5.1).applyMatrix4(mat).x;
+    }
+
+    expect(sawBinding).toBe(false);
+    expect(finalX - -20).toBeGreaterThan(22);
+    // Should slide smoothly without machine-gun impact chatter
+    expect(slideImpacts).toBeLessThanOrEqual(2);
+    ctrl.dispose();
+  });
+
+  it('keeps a flat part resting solidly on the floor with realistic friction (no ice sliding)', async () => {
+    await ensureRapier();
+    const block = makeBoxSolid('flat', 0, 0, 5, 30, 30, 10);
+    const ctrl = new PhysicsWorldController({
+      solids: [block],
+      fixedBodyIds: new Set(),
+      gravityDir: [0, 0, -1],
+      gravityScale: 1,
+      floorPlane: { pointMm: [0, 0, 0], normal: [0, 0, 1] },
+    });
+
+    // Give a small nudge and let friction bring it cleanly to rest
+    ctrl.shake(45);
+    let prevPos = new THREE.Vector3(0, 0, 5);
+    let lastDelta = 1;
+    for (let i = 0; i < 90; i += 1) {
+      const out = ctrl.step(1 / 60);
+      const pos = new THREE.Vector3(0, 0, 5).applyMatrix4(out.matrices.get('flat')!);
+      lastDelta = pos.distanceTo(prevPos);
+      prevPos = pos;
+    }
+    // Realistic friction brings the flat block to a clean stop (< 0.05 mm/frame)
+    expect(lastDelta).toBeLessThan(0.05);
+    ctrl.dispose();
+  });
+
+  it('locks two welded bodies rigidly together so moving one carries the other', async () => {
+    await ensureRapier();
+    const partA = makeBoxSolid('partA', 0, 0, 10, 10, 10, 10);
+    const partB = makeBoxSolid('partB', 15, 0, 10, 10, 10, 10);
+
+    const ctrl = new PhysicsWorldController({
+      solids: [partA, partB],
+      fixedBodyIds: new Set(),
+      weldGroups: [['partA', 'partB']],
+      gravityDir: [0, 0, -1],
+      gravityScale: 0,
+      floorPlane: null,
+    });
+
+    expect(ctrl.startGrab('partA', [0, 0, 10])).toBe(true);
+    ctrl.updateGrabTarget([25, 10, 20]);
+    let lastMatA = new THREE.Matrix4();
+    let lastMatB = new THREE.Matrix4();
+    for (let i = 0; i < 30; i += 1) {
+      const out = ctrl.step(1 / 60);
+      lastMatA = out.matrices.get('partA')!;
+      lastMatB = out.matrices.get('partB')!;
+    }
+
+    const posA = new THREE.Vector3(0, 0, 10).applyMatrix4(lastMatA);
+    const posB = new THREE.Vector3(15, 0, 10).applyMatrix4(lastMatB);
+    // partA moved toward target, and distance between partA and partB stayed exactly 15 mm!
+    expect(posA.x).toBeGreaterThan(10);
+    expect(posA.distanceTo(posB)).toBeCloseTo(15, 2);
+    ctrl.dispose();
+  });
+
+  it('never clips a grabbed body through a thin 2 mm solid wall even when yanked hard past it', async () => {
+    await ensureRapier();
+    // Thin 2 mm fixed wall centered at X = 0 (spans X = -1..+1)
+    const wall = makeBoxSolid('wall', 0, 0, 10, 2, 40, 20);
+    // Dynamic 10 mm cube starting at X = -12 (front face at X = -7)
+    const slider = makeBoxSolid('slider', -12, 0, 10, 10, 10, 10);
+
+    const ctrl = new PhysicsWorldController({
+      solids: [wall, slider],
+      fixedBodyIds: new Set(['wall']),
+      gravityDir: [0, 0, -1],
+      gravityScale: 0,
+      floorPlane: null,
+    });
+
+    // Yank cursor 60 mm straight through the wall to X = +60!
+    expect(ctrl.startGrab('slider', [-12, 0, 10])).toBe(true);
+    ctrl.updateGrabTarget([60, 0, 10]);
+
+    let maxX = -12;
+    for (let i = 0; i < 60; i += 1) {
+      const out = ctrl.step(1 / 60);
+      const mat = out.matrices.get('slider')!;
+      const comX = new THREE.Vector3(-12, 0, 10).applyMatrix4(mat).x;
+      if (comX > maxX) maxX = comX;
+    }
+
+    // Cube COM must stop at X = -6 mm (front face touching wall at X = -1 mm) and NEVER clip through!
+    expect(maxX).toBeLessThan(-4.5);
+    expect(maxX).toBeGreaterThan(-8.0);
+    ctrl.dispose();
+  });
+
+  it('decomposes a concave slotted 2.5D plate into exact solid prisms and slides back and forth cleanly', async () => {
+    await ensureRapier();
+    // Build a concave slotted plate (extruded rectangle with 3 rectangular vent cutouts)
+    const plateShape = new THREE.Shape();
+    plateShape.moveTo(-40, -10);
+    plateShape.lineTo(40, -10);
+    plateShape.lineTo(40, 10);
+    plateShape.lineTo(-40, 10);
+    plateShape.closePath();
+    for (const cx of [-22, 0, 22]) {
+      const hole = new THREE.Path();
+      hole.moveTo(cx - 5, -5);
+      hole.lineTo(cx - 5, 5);
+      hole.lineTo(cx + 5, 5);
+      hole.lineTo(cx + 5, -5);
+      hole.closePath();
+      plateShape.holes.push(hole);
+    }
+    const pGeo = new THREE.ExtrudeGeometry(plateShape, { depth: 3, bevelEnabled: false });
+    const posA = pGeo.getAttribute('position') as THREE.BufferAttribute;
+    const normA = pGeo.getAttribute('normal') as THREE.BufferAttribute;
+    const pIdx = new Uint32Array(posA.count);
+    for (let i = 0; i < posA.count; i += 1) pIdx[i] = i;
+    const plate: PhysicsSolidInput = {
+      bodyId: 'plate',
+      faces: [
+        {
+          faceName: 'plate/all',
+          geomType: 'plane',
+          positions: new Float32Array(posA.array as Float32Array),
+          normals: new Float32Array(normA.array as Float32Array),
+          indices: pIdx,
+        },
+      ],
+    };
+
+    // Enclosing U-track with end-stops at X = -40.2 and X = +55.2 (15 mm exact travel!)
+    const floorWall = makeBoxSolid('frame', 7.5, 0, -2.15, 110, 26, 4);
+    const leftStop = makeBoxSolid('frame', -45.2, 0, 2, 10, 26, 10);
+    const rightStop = makeBoxSolid('frame', 60.2, 0, 2, 10, 26, 10);
+    const frame: PhysicsSolidInput = {
+      bodyId: 'frame',
+      faces: [...floorWall.faces, ...leftStop.faces, ...rightStop.faces],
+    };
+
+    const ctrl = new PhysicsWorldController({
+      solids: [frame, plate],
+      fixedBodyIds: new Set(['frame']),
+      gravityDir: [0, 0, -1],
+      gravityScale: 1,
+      floorPlane: null,
+    });
+
+    expect(ctrl.startGrab('plate', [0, 0, 1.5])).toBe(true);
+    const moveTo = (tx: number) => {
+      let x = 0;
+      for (let i = 0; i < 35; i += 1) {
+        ctrl.updateGrabTarget([tx, 0, -20]); // diagonal downward pull into floor!
+        const out = ctrl.step(1 / 60);
+        x = new THREE.Vector3(0, 0, 1.5).applyMatrix4(out.matrices.get('plate')!).x;
+      }
+      return x;
+    };
+
+    const fwd = moveTo(40);
+    const back = moveTo(-40);
+    expect(fwd).toBeGreaterThan(13.5);
+    expect(fwd).toBeLessThan(16.0);
+    expect(back).toBeLessThan(1.0);
+    expect(back).toBeGreaterThan(-1.5);
+    ctrl.dispose();
+  });
+
+  it('moves all pinned base bodies and the floor together when grabbing any base, pushing dynamic parts physically', async () => {
+    await ensureRapier();
+    // Two separate pinned base walls enclosing a dynamic ball/cube between them
+    const leftBase = makeBoxSolid('baseL', -12, 0, 10, 4, 20, 20);
+    const rightBase = makeBoxSolid('baseR', 12, 0, 10, 4, 20, 20);
+    const loosePart = makeBoxSolid('loose', 0, 0, 6, 10, 10, 10);
+
+    const ctrl = new PhysicsWorldController({
+      solids: [leftBase, rightBase, loosePart],
+      fixedBodyIds: new Set(['baseL', 'baseR']),
+      gravityDir: [0, 0, -1],
+      gravityScale: 1,
+      floorPlane: { pointMm: [0, 0, 0], normal: [0, 0, 1] },
+    });
+
+    // Grab ONLY leftBase and shake the whole assembly rapidly +30 mm -> -30 mm -> +30 mm!
+    expect(ctrl.startGrab('baseL', [-12, 0, 10])).toBe(true);
+    let lastOut = ctrl.step(1 / 60);
+    const targets = [
+      { tx: 18, frames: 35 },
+      { tx: -35, frames: 45 },
+      { tx: 18, frames: 45 },
+    ];
+    for (const seg of targets) {
+      for (let i = 0; i < seg.frames; i += 1) {
+        ctrl.updateGrabTarget([seg.tx, 0, 10]);
+        lastOut = ctrl.step(1 / 60);
+        const pL = new THREE.Vector3(-12, 0, 10).applyMatrix4(lastOut.matrices.get('baseL')!);
+        const pR = new THREE.Vector3(12, 0, 10).applyMatrix4(lastOut.matrices.get('baseR')!);
+        const pLoose = new THREE.Vector3(0, 0, 6).applyMatrix4(lastOut.matrices.get('loose')!);
+        // Dynamic part must NEVER clip outside the left or right base walls on ANY frame!
+        expect(pLoose.x).toBeGreaterThan(pL.x + 2);
+        expect(pLoose.x).toBeLessThan(pR.x - 2);
+      }
+    }
+
+    const posL = new THREE.Vector3(-12, 0, 10).applyMatrix4(lastOut.matrices.get('baseL')!);
+    const posR = new THREE.Vector3(12, 0, 10).applyMatrix4(lastOut.matrices.get('baseR')!);
+    const posLoose = new THREE.Vector3(0, 0, 6).applyMatrix4(lastOut.matrices.get('loose')!);
+
+    // Both pinned bases moved together in lockstep (exact 24 mm separation preserved!)
+    expect(posL.x - -12).toBeGreaterThan(15);
+    expect(posR.x - posL.x).toBeCloseTo(24, 2);
+    // Floor moved along with the base assembly
+    expect(lastOut.floorPointMm).not.toBeNull();
+    expect(lastOut.floorPointMm![0]).toBeCloseTo(posL.x - -12, 1);
+    // Dynamic loose part inside was physically carried/pushed by the moving base!
+    expect(posLoose.x).toBeGreaterThan(10);
+
+    ctrl.releaseGrab();
+    ctrl.dispose();
+  });
+
+  it('stays completely silent while continuously holding a grabbed part pressed against a wall', async () => {
+    await ensureRapier();
+    const wall = makeBoxSolid('wall', 0, 0, 10, 4, 40, 20);
+    const block = makeBoxSolid('block', -12, 0, 10, 10, 10, 10);
+
+    const ctrl = new PhysicsWorldController({
+      solids: [wall, block],
+      fixedBodyIds: new Set(['wall']),
+      gravityDir: [0, 0, -1],
+      gravityScale: 0,
+      floorPlane: null,
+    });
+
+    expect(ctrl.startGrab('block', [-12, 0, 10])).toBe(true);
+    let sustainedHoldBumps = 0;
+    for (let i = 0; i < 60; i += 1) {
+      ctrl.updateGrabTarget([60, 0, 10]); // continuously pressing hard against wall
+      const out = ctrl.step(1 / 60);
+      // After initial impact settles (frame 20+), holding against the wall must emit ZERO bumps!
+      if (i >= 20) {
+        sustainedHoldBumps += out.impacts.length;
+      }
+    }
+
+    expect(sustainedHoldBumps).toBe(0);
+    ctrl.dispose();
+  });
+});

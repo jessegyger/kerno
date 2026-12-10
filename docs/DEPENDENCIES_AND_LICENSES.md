@@ -49,6 +49,7 @@ GPL (any version), AGPL, SSPL, BUSL / Business Source, Elastic License, Commons 
 | Solver internals | Boost (if used by PlaneGCS build) | BSL-1.0 | ✅ | 🔍 | |
 | 3D rendering | `three` | MIT | ✅ | ✅ | |
 | Picking acceleration | `three-mesh-bvh` | MIT | ✅ | ✅ | |
+| Rigid-body physics | `@dimforge/rapier3d-compat` | Apache-2.0 | ✅ | ✅ | Interactive Physics / Fit Test mode (concave rigid bodies, contacts) |
 | UI | `react`, `react-dom` | MIT | ✅ | ✅ | |
 | Styling | `tailwindcss` | MIT | ✅ | ✅ | |
 | State | `zustand`, `immer` | MIT | ✅ | ✅ | |

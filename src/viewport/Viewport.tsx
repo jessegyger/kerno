@@ -194,6 +194,9 @@ import {
 } from './solidPatternPreview';
 import { createMoveGizmo, type MoveGizmoHandle } from '../solid/moveGizmo';
 import { useSectionAnalysisStore, parseSectionOffsetMm } from '../solid/sectionAnalysisSession';
+import { usePhysicsStore } from '../physics/physicsSession';
+import { usePhysicsViewport } from '../physics/usePhysicsViewport';
+import { PhysicsViewportOverlay } from './physicsOverlay';
 import { useMeasureStore } from '../measure/measureSession';
 import { MeasureOverlay } from './MeasureOverlay';
 import {
@@ -1403,6 +1406,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   };
   const moveGroupRef = useRef<THREE.Group>(new THREE.Group());
   const moveCopyGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const physicsOverlayRef = useRef<PhysicsViewportOverlay | null>(null);
+  const applyPhysicsTransformRef = useRef<() => void>(() => {});
   const moveGizmoRef = useRef<MoveGizmoHandle | null>(null);
   const sketchMoveGroupRef = useRef<THREE.Group>(new THREE.Group());
   const textOverlayGroupRef = useRef<THREE.Group>(new THREE.Group());
@@ -2183,6 +2188,9 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     scene.add(assetPlaceOverlayGroupRef.current);
     scene.add(sketchCanvasGroupRef.current);
     scene.add(moveCopyGroupRef.current);
+    const physicsOverlay = new PhysicsViewportOverlay();
+    physicsOverlayRef.current = physicsOverlay;
+    scene.add(physicsOverlay.group);
     scene.add(combineOverlayGroupRef.current);
     scene.add(splitBodyOverlayGroupRef.current);
     scene.add(mirrorOverlayGroupRef.current);
@@ -2430,6 +2438,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
         revolveOverlayGroupRef.current,
         loftAngleGizmoGroupRef.current,
         moveCopyGroupRef.current,
+      ...(physicsOverlayRef.current ? [physicsOverlayRef.current.group] : []),
         previewRef.current,
         filletPreviewRef.current,
         chamferPreviewRef.current,
@@ -2812,6 +2821,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       sketchMoveGroupRef.current,
       patternCircAngleGroupRef.current,
       moveCopyGroupRef.current,
+      ...(physicsOverlayRef.current ? [physicsOverlayRef.current.group] : []),
       combineOverlayGroupRef.current,
       splitBodyOverlayGroupRef.current,
       mirrorOverlayGroupRef.current,
@@ -11867,6 +11877,10 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       }
 
       resetObj(moveCopyGroupRef.current);
+      if (!moveMat && usePhysicsStore.getState().active) {
+        applyPhysicsTransformRef.current();
+        return;
+      }
       if (!moveMat && (useScaleStore.getState().active || useScaleStore.getState().holdingTransform)) {
         applyScaleTransformRef.current();
         return;
@@ -11907,7 +11921,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       const activeScaling = scaleActive && scaleBodies.length > 0;
       const hold = !activeScaling ? scaleHoldingTransform : null;
       if (!activeScaling && !hold) {
-        if (!moveActive) {
+        if (!moveActive && !usePhysicsStore.getState().active) {
           for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current]) {
             for (const child of container.children) resetObj(child);
           }
@@ -11957,6 +11971,17 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     applyScaleTransformRef.current = applyScale;
     applyScale();
   }, [scaleActive, scaleBodies, scaleMode, scaleFactor, scaleSx, scaleSy, scaleSz, scaleAnchor, scaleAnchorPoint, scaleHoldingTransform, moveActive, displaySolids]);
+
+  usePhysicsViewport({
+    displaySolids,
+    document,
+    solidGroupRef,
+    edgeRef,
+    curveOutlineRef,
+    physicsOverlayRef,
+    markSceneDirtyRef,
+    applyPhysicsTransformRef,
+  });
 
   // Raycasting for Face Picking
   const toolPointer = (e: {
@@ -12610,6 +12635,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     useMoveStore.getState().active ||
     useMeasureStore.getState().active ||
     useSectionAnalysisStore.getState().active ||
+    usePhysicsStore.getState().active ||
     useTextSession.getState().active ||
     useAssetPlaceStore.getState().active ||
     useShellStore.getState().active ||
@@ -12746,6 +12772,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       usePatternCircStore.getState().active ||
       useMoveStore.getState().active ||
       useSectionAnalysisStore.getState().active ||
+      usePhysicsStore.getState().active ||
       useMeasureStore.getState().active ||
       useShellStore.getState().active ||
       useDraftStore.getState().active ||
@@ -12779,6 +12806,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         toolRunning &&
         !useFilletStore.getState().active &&
         !useChamferStore.getState().active &&
+        !usePhysicsStore.getState().active &&
         !(useExtrudeStore.getState().active && loops.length > 0) &&
         !(textNow.active && (textNow.mode === 'sketch' || Boolean(textNow.solidTarget))) &&
         !(assetPlaceNow.active && assetPlaceNow.step === 'adjust');

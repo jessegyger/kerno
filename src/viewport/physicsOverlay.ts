@@ -1,0 +1,474 @@
+import * as THREE from 'three';
+import type { ContactHotspot, PhysicsSolidInput } from '../physics/physicsEngine';
+import { buildMergedBodyGeometry } from '../physics/physicsEngine';
+
+const MAX_SHADER_HOTSPOTS = 24;
+
+const STRESS_VERTEX_SHADER = /* glsl */ `
+varying vec3 vWorldPos;
+void main() {
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vWorldPos = wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+
+const STRESS_FRAGMENT_SHADER = /* glsl */ `
+uniform vec4 uHotspots[${MAX_SHADER_HOTSPOTS}];
+uniform int uHotspotCount;
+uniform float uRadiusMm;
+varying vec3 vWorldPos;
+
+void main() {
+  float glow = 0.0;
+  float peakStress = 0.0;
+  float sigma = uRadiusMm * 0.42;
+  float invTwoSigmaSq = 1.0 / max(2.0 * sigma * sigma, 0.0001);
+
+  for (int i = 0; i < ${MAX_SHADER_HOTSPOTS}; i++) {
+    if (i >= uHotspotCount) break;
+    vec4 h = uHotspots[i];
+    vec3 diff = vWorldPos - h.xyz;
+    float d2 = dot(diff, diff);
+    if (d2 > uRadiusMm * uRadiusMm) continue;
+    float f = h.w * exp(-d2 * invTwoSigmaSq);
+    if (f > glow) {
+      glow = f;
+      peakStress = max(peakStress, h.w);
+    }
+  }
+
+  if (glow < 0.025) discard;
+
+  float s = clamp(peakStress, 0.0, 1.0);
+  vec3 col = vec3(1.0, mix(0.42, 0.04, s), 0.02);
+  float alpha = clamp(glow * 0.95, 0.0, 0.92);
+  gl_FragColor = vec4(col * alpha, alpha);
+}
+`;
+
+interface BodySurfaceOverlay {
+  bodyId: string;
+  geometry: THREE.BufferGeometry;
+  stressMaterial: THREE.ShaderMaterial;
+  stressUniforms: {
+    uHotspots: { value: THREE.Vector4[] };
+    uHotspotCount: { value: number };
+    uRadiusMm: { value: number };
+  };
+  stressMesh: THREE.Mesh;
+  pinMesh: THREE.Mesh;
+}
+
+/**
+ * Renders 3D visual overlays for Simulate mode right inside the main viewport:
+ * - Per-pixel glowing stress/friction patches directly ON the actual body surfaces (x-ray visible)
+ * - Subtle base highlight on pinned bodies so you can see what is anchored
+ * - 3D spring grab tether when dragging/spinning a body
+ * - Floor plane & gravity direction arrow
+ */
+export class PhysicsViewportOverlay {
+  readonly group = new THREE.Group();
+
+  private surfaceGroup = new THREE.Group();
+  private bodyOverlays = new Map<string, BodySurfaceOverlay>();
+
+  private pinMaterial: THREE.MeshBasicMaterial;
+  private hoverPinMaterial: THREE.MeshBasicMaterial;
+  private weldMaterial: THREE.MeshBasicMaterial;
+
+  private grabLine: THREE.Line;
+  private grabLineGeo: THREE.BufferGeometry;
+  private grabLineMat: THREE.LineBasicMaterial;
+  private grabAnchorDot: THREE.Mesh;
+  private grabTargetDot: THREE.Mesh;
+
+  private floorGroup = new THREE.Group();
+  private floorDisc: THREE.Mesh;
+  private floorRing: THREE.LineLoop;
+  private gravityArrow: THREE.ArrowHelper;
+
+  constructor() {
+    this.group.name = 'physicsOverlay';
+    this.group.renderOrder = 25;
+
+    this.surfaceGroup.name = 'physicsSurfaceOverlays';
+    this.group.add(this.surfaceGroup);
+
+    this.pinMaterial = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+
+    this.hoverPinMaterial = new THREE.MeshBasicMaterial({
+      color: 0x7dd3fc,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+
+    this.weldMaterial = new THREE.MeshBasicMaterial({
+      color: 0x34d399,
+      transparent: true,
+      opacity: 0.26,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+
+    // Grab spring tether
+    this.grabLineGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(),
+      new THREE.Vector3(),
+    ]);
+    this.grabLineMat = new THREE.LineBasicMaterial({
+      color: 0xf59e0b,
+      depthTest: false,
+      transparent: true,
+      opacity: 0.95,
+    });
+    this.grabLine = new THREE.Line(this.grabLineGeo, this.grabLineMat);
+    this.grabLine.visible = false;
+    this.grabLine.renderOrder = 30;
+    this.group.add(this.grabLine);
+
+    const dotGeo = new THREE.SphereGeometry(1, 14, 10);
+    const anchorMat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      depthTest: false,
+      transparent: true,
+      opacity: 0.95,
+    });
+    const targetMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      depthTest: false,
+      transparent: true,
+      opacity: 0.9,
+    });
+    this.grabAnchorDot = new THREE.Mesh(dotGeo, anchorMat);
+    this.grabAnchorDot.visible = false;
+    this.grabAnchorDot.renderOrder = 31;
+    this.grabTargetDot = new THREE.Mesh(dotGeo, targetMat);
+    this.grabTargetDot.visible = false;
+    this.grabTargetDot.renderOrder = 31;
+    this.group.add(this.grabAnchorDot, this.grabTargetDot);
+
+    // Subtle floor disc + gravity arrow
+    const discGeo = new THREE.CircleGeometry(1, 48);
+    const discMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.06,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.floorDisc = new THREE.Mesh(discGeo, discMat);
+    this.floorGroup.add(this.floorDisc);
+
+    const ringPts: THREE.Vector3[] = [];
+    for (let i = 0; i < 48; i += 1) {
+      const a = (i / 48) * Math.PI * 2;
+      ringPts.push(new THREE.Vector3(Math.cos(a), Math.sin(a), 0));
+    }
+    const ringGeo = new THREE.BufferGeometry().setFromPoints(ringPts);
+    const ringMat = new THREE.LineBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+    });
+    this.floorRing = new THREE.LineLoop(ringGeo, ringMat);
+    this.floorGroup.add(this.floorRing);
+
+    this.gravityArrow = new THREE.ArrowHelper(
+      new THREE.Vector3(0, 0, -1),
+      new THREE.Vector3(0, 0, 0),
+      15,
+      0x38bdf8,
+      4,
+      2.5,
+    );
+    this.floorGroup.visible = false;
+    this.group.add(this.floorGroup);
+    this.group.add(this.gravityArrow);
+    this.gravityArrow.visible = false;
+  }
+
+  /** Build per-body surface meshes for per-pixel stress glow and pinned-base tinting. */
+  setSolids(solids: PhysicsSolidInput[]): void {
+    this.disposeSurfaces();
+    for (const solid of solids) {
+      const merged = buildMergedBodyGeometry(solid);
+      if (!merged) continue;
+
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(merged.verticesMm, 3));
+      geo.setIndex(new THREE.BufferAttribute(merged.indices, 1));
+
+      const hotspotVecs: THREE.Vector4[] = [];
+      for (let i = 0; i < MAX_SHADER_HOTSPOTS; i += 1) {
+        hotspotVecs.push(new THREE.Vector4(0, 0, 0, 0));
+      }
+      const stressUniforms = {
+        uHotspots: { value: hotspotVecs },
+        uHotspotCount: { value: 0 },
+        uRadiusMm: { value: 3.0 },
+      };
+      const stressMaterial = new THREE.ShaderMaterial({
+        vertexShader: STRESS_VERTEX_SHADER,
+        fragmentShader: STRESS_FRAGMENT_SHADER,
+        uniforms: stressUniforms,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+      });
+
+      const stressMesh = new THREE.Mesh(geo, stressMaterial);
+      stressMesh.visible = false;
+      stressMesh.renderOrder = 28;
+      stressMesh.frustumCulled = false;
+
+      const pinMesh = new THREE.Mesh(geo, this.pinMaterial);
+      pinMesh.visible = false;
+      pinMesh.renderOrder = 26;
+      pinMesh.frustumCulled = false;
+
+      this.surfaceGroup.add(pinMesh, stressMesh);
+      this.bodyOverlays.set(solid.bodyId, {
+        bodyId: solid.bodyId,
+        geometry: geo,
+        stressMaterial,
+        stressUniforms,
+        stressMesh,
+        pinMesh,
+      });
+    }
+  }
+
+  updatePinnedHighlights(
+    pinnedBodyIds: string[],
+    hoveredBodyId: string | null,
+    showPinTints: boolean,
+    matrices?: Map<string, THREE.Matrix4>,
+    weldDraftIds: string[] = [],
+    showWeldTints = false,
+  ): void {
+    const pinnedSet = new Set(pinnedBodyIds);
+    const weldSet = new Set(weldDraftIds);
+    // Brighter blue tint while selecting/editing bases so selection is unmistakable; subtle while running
+    this.pinMaterial.opacity = showPinTints ? 0.28 : 0.09;
+    for (const [bodyId, rec] of this.bodyOverlays) {
+      const mat = matrices?.get(bodyId);
+      if (mat) {
+        rec.pinMesh.matrixAutoUpdate = false;
+        rec.pinMesh.matrix.copy(mat);
+        rec.pinMesh.matrixWorldNeedsUpdate = true;
+      } else if (!rec.pinMesh.matrixAutoUpdate) {
+        rec.pinMesh.matrixAutoUpdate = true;
+        rec.pinMesh.position.set(0, 0, 0);
+        rec.pinMesh.rotation.set(0, 0, 0);
+        rec.pinMesh.scale.set(1, 1, 1);
+        rec.pinMesh.updateMatrix();
+        rec.pinMesh.matrixWorldNeedsUpdate = true;
+      }
+
+      const isWeld = showWeldTints && weldSet.has(bodyId);
+      const isWeldHover = showWeldTints && hoveredBodyId === bodyId;
+      const isPinned = pinnedSet.has(bodyId);
+      const isPinHover = showPinTints && hoveredBodyId === bodyId;
+
+      if (isWeld || isWeldHover) {
+        rec.pinMesh.visible = true;
+        rec.pinMesh.material = this.weldMaterial;
+      } else if (isPinned || isPinHover) {
+        rec.pinMesh.visible = true;
+        rec.pinMesh.material = isPinHover && !isPinned ? this.hoverPinMaterial : this.pinMaterial;
+      } else {
+        rec.pinMesh.visible = false;
+      }
+    }
+  }
+
+  /**
+   * Renders localized per-pixel glowing stress patches directly ON the actual body surfaces
+   * around each active body-to-body contact point, visible right through outer walls.
+   */
+  updateSurfaceStress(
+    hotspots: ContactHotspot[],
+    matrices: Map<string, THREE.Matrix4>,
+    enabled: boolean,
+    sceneScaleMm: number,
+  ): void {
+    if (!enabled || hotspots.length === 0) {
+      for (const rec of this.bodyOverlays.values()) {
+        rec.stressMesh.visible = false;
+        rec.stressUniforms.uHotspotCount.value = 0;
+      }
+      return;
+    }
+
+    const byBody = new Map<string, ContactHotspot[]>();
+    for (const h of hotspots) {
+      const listA = byBody.get(h.bodyA);
+      if (listA) listA.push(h);
+      else byBody.set(h.bodyA, [h]);
+      if (h.bodyB) {
+        const listB = byBody.get(h.bodyB);
+        if (listB) listB.push(h);
+        else byBody.set(h.bodyB, [h]);
+      }
+    }
+
+    // Tight localized radius (2.0–4.2 mm) so ONLY the exact rubbing/pinching spot glows
+    const radiusMm = Math.max(2.0, Math.min(4.2, sceneScaleMm * 0.055));
+
+    for (const [bodyId, rec] of this.bodyOverlays) {
+      const list = byBody.get(bodyId);
+      if (!list || list.length === 0) {
+        rec.stressMesh.visible = false;
+        rec.stressUniforms.uHotspotCount.value = 0;
+        continue;
+      }
+
+      const mat = matrices.get(bodyId);
+      if (mat) {
+        rec.stressMesh.matrixAutoUpdate = false;
+        rec.stressMesh.matrix.copy(mat);
+        rec.stressMesh.matrixWorldNeedsUpdate = true;
+      }
+
+      const top =
+        list.length > MAX_SHADER_HOTSPOTS
+          ? [...list].sort((a, b) => b.stress - a.stress).slice(0, MAX_SHADER_HOTSPOTS)
+          : list;
+      const vecs = rec.stressUniforms.uHotspots.value;
+      for (let i = 0; i < top.length; i += 1) {
+        const h = top[i]!;
+        vecs[i]!.set(h.pointMm[0], h.pointMm[1], h.pointMm[2], h.stress);
+      }
+      rec.stressUniforms.uHotspotCount.value = top.length;
+      rec.stressUniforms.uRadiusMm.value = radiusMm;
+      rec.stressMesh.visible = true;
+    }
+  }
+
+  updateGrabLine(
+    grabLineMm: { from: [number, number, number]; to: [number, number, number] } | null,
+    isBinding: boolean,
+    sceneScaleMm: number,
+  ): void {
+    if (!grabLineMm) {
+      this.grabLine.visible = false;
+      this.grabAnchorDot.visible = false;
+      this.grabTargetDot.visible = false;
+      return;
+    }
+    const { from, to } = grabLineMm;
+    const posAttr = this.grabLineGeo.getAttribute('position') as THREE.BufferAttribute;
+    posAttr.setXYZ(0, from[0], from[1], from[2]);
+    posAttr.setXYZ(1, to[0], to[1], to[2]);
+    posAttr.needsUpdate = true;
+
+    const dotR = Math.max(0.6, Math.min(3.0, sceneScaleMm * 0.015));
+    this.grabAnchorDot.position.set(from[0], from[1], from[2]);
+    this.grabAnchorDot.scale.setScalar(dotR);
+    this.grabTargetDot.position.set(to[0], to[1], to[2]);
+    this.grabTargetDot.scale.setScalar(dotR * 0.85);
+
+    this.grabLineMat.color.setHex(isBinding ? 0xef4444 : 0xf59e0b);
+    this.grabLine.visible = true;
+    this.grabAnchorDot.visible = true;
+    this.grabTargetDot.visible = true;
+  }
+
+  updateFloorAndGravity(opts: {
+    visible: boolean;
+    floorPointMm: [number, number, number] | null;
+    floorNormal: [number, number, number];
+    gravityDir: [number, number, number];
+    gravityEnabled: boolean;
+    sceneCenterMm: [number, number, number];
+    sceneRadiusMm: number;
+  }): void {
+    if (!opts.visible) {
+      this.floorGroup.visible = false;
+      this.gravityArrow.visible = false;
+      return;
+    }
+
+    const r = Math.max(25, opts.sceneRadiusMm * 1.45);
+    if (opts.floorPointMm) {
+      const n = new THREE.Vector3(...opts.floorNormal).normalize();
+      const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
+      this.floorGroup.position.set(opts.floorPointMm[0], opts.floorPointMm[1], opts.floorPointMm[2]);
+      this.floorGroup.quaternion.copy(quat);
+      this.floorDisc.scale.setScalar(r);
+      this.floorRing.scale.setScalar(r);
+      this.floorGroup.visible = true;
+    } else {
+      this.floorGroup.visible = false;
+    }
+
+    if (opts.gravityEnabled) {
+      const g = new THREE.Vector3(...opts.gravityDir).normalize();
+      const arrowLen = Math.max(10, Math.min(45, opts.sceneRadiusMm * 0.45));
+      const refAxis = Math.abs(g.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+      const side = new THREE.Vector3().crossVectors(g, refAxis).normalize();
+      const origin = new THREE.Vector3(...opts.sceneCenterMm)
+        .addScaledVector(side, r * 0.82)
+        .addScaledVector(g, -arrowLen * 0.5);
+      this.gravityArrow.position.copy(origin);
+      this.gravityArrow.setDirection(g);
+      this.gravityArrow.setLength(arrowLen, arrowLen * 0.28, arrowLen * 0.16);
+      this.gravityArrow.visible = true;
+    } else {
+      this.gravityArrow.visible = false;
+    }
+  }
+
+  private disposeSurfaces(): void {
+    for (const rec of this.bodyOverlays.values()) {
+      this.surfaceGroup.remove(rec.pinMesh, rec.stressMesh);
+      rec.geometry.dispose();
+      rec.stressMaterial.dispose();
+    }
+    this.bodyOverlays.clear();
+  }
+
+  clear(): void {
+    this.disposeSurfaces();
+    this.grabLine.visible = false;
+    this.grabAnchorDot.visible = false;
+    this.grabTargetDot.visible = false;
+    this.floorGroup.visible = false;
+    this.gravityArrow.visible = false;
+  }
+
+  dispose(): void {
+    this.disposeSurfaces();
+    this.pinMaterial.dispose();
+    this.hoverPinMaterial.dispose();
+    this.weldMaterial.dispose();
+    this.grabLineGeo.dispose();
+    this.grabLineMat.dispose();
+    (this.grabAnchorDot.geometry as THREE.BufferGeometry).dispose();
+    (this.grabAnchorDot.material as THREE.Material).dispose();
+    (this.grabTargetDot.geometry as THREE.BufferGeometry).dispose();
+    (this.grabTargetDot.material as THREE.Material).dispose();
+    (this.floorDisc.geometry as THREE.BufferGeometry).dispose();
+    (this.floorDisc.material as THREE.Material).dispose();
+    (this.floorRing.geometry as THREE.BufferGeometry).dispose();
+    (this.floorRing.material as THREE.Material).dispose();
+  }
+}

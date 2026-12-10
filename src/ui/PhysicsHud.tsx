@@ -1,0 +1,486 @@
+import {
+  Anchor,
+  ArrowDownToLine,
+  Check,
+  Flame,
+  Link2,
+  Pause,
+  Play,
+  RotateCcw,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import { useDocumentStore } from '../core/commands/store';
+import { useKernelStore } from '../kernel/client';
+import { usePhysicsStore, type PhysicsInteractMode } from '../physics/physicsSession';
+import {
+  HudActions,
+  HudStatusPill,
+  ToolHudShell,
+  useHudLayout,
+} from './ToolHudShell';
+import { hudCommitBtnStyle, hudModeBtnStyle } from './hudStyles';
+import { cssVar } from './theme';
+
+export function PhysicsHud() {
+  const active = usePhysicsStore((s) => s.active);
+  const running = usePhysicsStore((s) => s.running);
+  const mode = usePhysicsStore((s) => s.mode);
+  const pinnedBodyIds = usePhysicsStore((s) => s.pinnedBodyIds);
+  const weldGroups = usePhysicsStore((s) => s.weldGroups);
+  const weldDraftIds = usePhysicsStore((s) => s.weldDraftIds);
+  const gravityEnabled = usePhysicsStore((s) => s.gravityEnabled);
+  const floorEnabled = usePhysicsStore((s) => s.floorEnabled);
+  const floorPlane = usePhysicsStore((s) => s.floorPlane);
+  const soundEnabled = usePhysicsStore((s) => s.soundEnabled);
+  const stressEnabled = usePhysicsStore((s) => s.stressEnabled);
+  const isBinding = usePhysicsStore((s) => s.isBinding);
+  const maxStress = usePhysicsStore((s) => s.maxStress);
+  const error = usePhysicsStore((s) => s.error);
+
+  const toggleRunning = usePhysicsStore((s) => s.toggleRunning);
+  const setMode = usePhysicsStore((s) => s.setMode);
+  const togglePinnedBody = usePhysicsStore((s) => s.togglePinnedBody);
+  const clearPinnedBodies = usePhysicsStore((s) => s.clearPinnedBodies);
+  const startWeld = usePhysicsStore((s) => s.startWeld);
+  const commitWeld = usePhysicsStore((s) => s.commitWeld);
+  const cancelWeld = usePhysicsStore((s) => s.cancelWeld);
+  const removeWeldGroup = usePhysicsStore((s) => s.removeWeldGroup);
+  const clearBottomFace = usePhysicsStore((s) => s.clearBottomFace);
+  const setGravityEnabled = usePhysicsStore((s) => s.setGravityEnabled);
+  const setFloorEnabled = usePhysicsStore((s) => s.setFloorEnabled);
+  const setSoundEnabled = usePhysicsStore((s) => s.setSoundEnabled);
+  const setStressEnabled = usePhysicsStore((s) => s.setStressEnabled);
+  const requestReset = usePhysicsStore((s) => s.requestReset);
+  const close = usePhysicsStore((s) => s.close);
+
+  const bodies = useDocumentStore((s) => s.document.bodies);
+  const solids = useKernelStore((s) => s.solids);
+  const bodyLabel = (id: string): string => {
+    const named = bodies[id]?.name?.trim();
+    if (named) return named;
+    const idx = solids.findIndex((s) => s.bodyId === id);
+    return idx >= 0 ? `Body${idx + 1}` : 'Body';
+  };
+
+  if (!active) return null;
+
+  return (
+    <ToolHudShell
+      category="analysis"
+      toolId="physics"
+      title="Simulate"
+      onSubmit={() => {
+        if (mode === 'weld') {
+          if (weldDraftIds.length >= 2) commitWeld();
+        } else {
+          toggleRunning();
+        }
+      }}
+      onClose={close}
+      closeLabel="Exit Simulate"
+      error={error}
+    >
+      <PhysicsHudBody
+        running={running}
+        mode={mode}
+        pinnedBodyIds={pinnedBodyIds}
+        weldGroups={weldGroups}
+        weldDraftIds={weldDraftIds}
+        bodyLabel={bodyLabel}
+        gravityEnabled={gravityEnabled}
+        floorEnabled={floorEnabled}
+        hasCustomFloor={Boolean(floorPlane)}
+        soundEnabled={soundEnabled}
+        stressEnabled={stressEnabled}
+        isBinding={isBinding}
+        maxStress={maxStress}
+        toggleRunning={toggleRunning}
+        setMode={setMode}
+        togglePinnedBody={togglePinnedBody}
+        clearPinnedBodies={clearPinnedBodies}
+        startWeld={startWeld}
+        commitWeld={commitWeld}
+        cancelWeld={cancelWeld}
+        removeWeldGroup={removeWeldGroup}
+        clearBottomFace={clearBottomFace}
+        setGravityEnabled={setGravityEnabled}
+        setFloorEnabled={setFloorEnabled}
+        setSoundEnabled={setSoundEnabled}
+        setStressEnabled={setStressEnabled}
+        requestReset={requestReset}
+      />
+    </ToolHudShell>
+  );
+}
+
+const sectionCardStyle = {
+  display: 'flex',
+  flexDirection: 'column' as const,
+  gap: 5,
+  padding: '6px 8px',
+  borderRadius: 7,
+  background: 'rgba(255,255,255,0.03)',
+  border: '1px solid rgba(255,255,255,0.07)',
+};
+
+const clearXBtnStyle = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  width: 24,
+  height: 24,
+  borderRadius: 5,
+  border: '1px solid rgba(255,255,255,0.12)',
+  background: 'rgba(255,255,255,0.04)',
+  color: cssVar('text-muted'),
+  cursor: 'pointer',
+  padding: 0,
+  flexShrink: 0,
+};
+
+function PhysicsHudBody({
+  running,
+  mode,
+  pinnedBodyIds,
+  weldGroups,
+  weldDraftIds,
+  bodyLabel,
+  gravityEnabled,
+  floorEnabled,
+  hasCustomFloor,
+  soundEnabled,
+  stressEnabled,
+  isBinding,
+  maxStress,
+  toggleRunning,
+  setMode,
+  togglePinnedBody,
+  clearPinnedBodies,
+  startWeld,
+  commitWeld,
+  cancelWeld,
+  removeWeldGroup,
+  clearBottomFace,
+  setGravityEnabled,
+  setFloorEnabled,
+  setSoundEnabled,
+  setStressEnabled,
+  requestReset,
+}: {
+  running: boolean;
+  mode: PhysicsInteractMode;
+  pinnedBodyIds: string[];
+  weldGroups: string[][];
+  weldDraftIds: string[];
+  bodyLabel: (id: string) => string;
+  gravityEnabled: boolean;
+  floorEnabled: boolean;
+  hasCustomFloor: boolean;
+  soundEnabled: boolean;
+  stressEnabled: boolean;
+  isBinding: boolean;
+  maxStress: number;
+  toggleRunning: () => void;
+  setMode: (mode: PhysicsInteractMode) => void;
+  togglePinnedBody: (id: string) => void;
+  clearPinnedBodies: () => void;
+  startWeld: () => void;
+  commitWeld: () => void;
+  cancelWeld: () => void;
+  removeWeldGroup: (index: number) => void;
+  clearBottomFace: () => void;
+  setGravityEnabled: (enabled: boolean) => void;
+  setFloorEnabled: (enabled: boolean) => void;
+  setSoundEnabled: (enabled: boolean) => void;
+  setStressEnabled: (enabled: boolean) => void;
+  requestReset: () => void;
+}) {
+  const layout = useHudLayout();
+
+  let statusText: string;
+  if (mode === 'weld') {
+    statusText =
+      weldDraftIds.length >= 2
+        ? `${weldDraftIds.length} bodies picked · hit OK or Simulate`
+        : `Click 2+ bodies to lock together (${weldDraftIds.length})`;
+  } else if (mode === 'floor') {
+    statusText = hasCustomFloor
+      ? 'Bottom face set · click another planar face'
+      : 'Click a planar bottom face for gravity';
+  } else if (running && mode === 'grab') {
+    statusText = isBinding
+      ? `Tight fit / Overlap (${Math.round(maxStress * 100)}%)`
+      : 'Drag any part to move, spin, or shake';
+  } else {
+    statusText =
+      pinnedBodyIds.length > 0
+        ? 'Click more bases or hit Simulate'
+        : 'Click base body(ies), then hit Simulate';
+  }
+
+  return (
+    <>
+      <HudStatusPill filled={running || pinnedBodyIds.length > 0 || weldDraftIds.length > 0}>
+        <span
+          style={{
+            padding: layout === 'vertical' ? 0 : '0 6px',
+            fontSize: 12,
+            color:
+              mode === 'weld'
+                ? '#34d399'
+                : running && isBinding
+                  ? '#f87171'
+                  : cssVar('text'),
+            fontWeight: mode === 'weld' || (running && isBinding) ? 600 : 400,
+          }}
+        >
+          {statusText}
+        </span>
+      </HudStatusPill>
+
+      {/* 1. Base section — button + clear X + selected base chips right underneath */}
+      <div style={sectionCardStyle}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          <button
+            type="button"
+            onClick={() => setMode(mode === 'pin' && running ? 'grab' : 'pin')}
+            style={{
+              ...hudModeBtnStyle('analysis', mode === 'pin'),
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              flex: 1,
+              justifyContent: 'center',
+            }}
+            title="Click bodies in the viewport to pin/unpin as stationary base"
+          >
+            <Anchor size={13} />
+            Base {pinnedBodyIds.length > 0 ? `(${pinnedBodyIds.length})` : ''}
+          </button>
+          {pinnedBodyIds.length > 0 ? (
+            <button
+              type="button"
+              onClick={clearPinnedBodies}
+              style={clearXBtnStyle}
+              title="Clear all pinned bases"
+              aria-label="Clear all pinned bases"
+            >
+              <X size={13} />
+            </button>
+          ) : null}
+        </div>
+        {pinnedBodyIds.length > 0 ? (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+            {pinnedBodyIds.map((id) => (
+              <button
+                key={`pin-${id}`}
+                type="button"
+                onClick={() => togglePinnedBody(id)}
+                title="Click to remove from Base"
+                style={{
+                  ...hudModeBtnStyle('analysis', false),
+                  fontSize: 11,
+                  padding: '2px 7px',
+                  borderColor: 'rgba(56, 189, 248, 0.45)',
+                  color: '#bae6fd',
+                }}
+              >
+                {bodyLabel(id)} ×
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
+
+      {/* 2. Weld section — button + inline OK/Cancel when picking + welded groups right underneath */}
+      <div style={sectionCardStyle}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          <button
+            type="button"
+            onClick={() => (mode === 'weld' ? cancelWeld() : startWeld())}
+            style={{
+              ...hudModeBtnStyle('analysis', mode === 'weld'),
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              flex: 1,
+              justifyContent: 'center',
+            }}
+            title="Lock 2 or more bodies rigidly together in the simulation"
+          >
+            <Link2 size={13} />
+            Weld {weldGroups.length > 0 ? `(${weldGroups.length})` : ''}
+          </button>
+          {mode === 'weld' ? (
+            <>
+              <button
+                type="button"
+                disabled={weldDraftIds.length < 2}
+                onClick={commitWeld}
+                style={{
+                  ...hudCommitBtnStyle('analysis', weldDraftIds.length < 2),
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 3,
+                  padding: '3px 8px',
+                }}
+                title="Confirm weld"
+              >
+                <Check size={12} />
+                OK
+              </button>
+              <button
+                type="button"
+                onClick={cancelWeld}
+                style={clearXBtnStyle}
+                title="Cancel weld"
+                aria-label="Cancel weld"
+              >
+                <X size={13} />
+              </button>
+            </>
+          ) : null}
+        </div>
+        {mode === 'weld' && weldDraftIds.length > 0 ? (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, fontSize: 11, color: '#6ee7b7' }}>
+            Picking: {weldDraftIds.map((id) => bodyLabel(id)).join(' + ')}
+          </div>
+        ) : null}
+        {weldGroups.length > 0 ? (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+            {weldGroups.map((grp, idx) => (
+              <button
+                key={`weld-${idx}`}
+                type="button"
+                onClick={() => removeWeldGroup(idx)}
+                title="Click to unweld"
+                style={{
+                  ...hudModeBtnStyle('analysis', false),
+                  fontSize: 11,
+                  padding: '2px 7px',
+                  borderColor: 'rgba(52, 211, 153, 0.5)',
+                  color: '#a7f3d0',
+                }}
+              >
+                {grp.map((id) => bodyLabel(id)).join(' + ')} ×
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
+
+      {/* 3. Bottom / Gravity direction section */}
+      <div style={sectionCardStyle}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          <button
+            type="button"
+            onClick={() => setMode(mode === 'floor' ? (running ? 'grab' : 'pin') : 'floor')}
+            style={{
+              ...hudModeBtnStyle('analysis', mode === 'floor'),
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              flex: 1,
+              justifyContent: 'center',
+            }}
+            title="Pick a planar bottom face to orient gravity and floor"
+          >
+            <ArrowDownToLine size={13} />
+            {hasCustomFloor ? 'Bottom Face (Set)' : 'Pick Bottom Face'}
+          </button>
+          {hasCustomFloor ? (
+            <button
+              type="button"
+              onClick={clearBottomFace}
+              style={clearXBtnStyle}
+              title="Reset gravity & floor to default"
+              aria-label="Reset bottom face"
+            >
+              <X size={13} />
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {/* 4. Options row cleanly at the bottom */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', paddingTop: 2 }}>
+        <button
+          type="button"
+          onClick={() => setGravityEnabled(!gravityEnabled)}
+          style={hudModeBtnStyle('analysis', gravityEnabled)}
+          title="Toggle gravity"
+        >
+          Gravity
+        </button>
+        <button
+          type="button"
+          onClick={() => setFloorEnabled(!floorEnabled)}
+          style={hudModeBtnStyle('analysis', floorEnabled)}
+          title="Toggle floor collider"
+        >
+          Floor
+        </button>
+        <button
+          type="button"
+          onClick={() => setStressEnabled(!stressEnabled)}
+          style={{
+            ...hudModeBtnStyle('analysis', stressEnabled),
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+          }}
+          title="Highlight rubbing & overlap zones in red"
+        >
+          <Flame size={12} />
+          Stress
+        </button>
+        <button
+          type="button"
+          onClick={() => setSoundEnabled(!soundEnabled)}
+          style={{
+            ...hudModeBtnStyle('analysis', soundEnabled),
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+          }}
+          title="Smooth slide & impact sound"
+        >
+          {soundEnabled ? <Volume2 size={12} /> : <VolumeX size={12} />}
+          Sound
+        </button>
+      </div>
+
+      <HudActions>
+        <button
+          type="button"
+          onClick={requestReset}
+          style={{
+            ...hudModeBtnStyle('analysis', false),
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+          }}
+          title="Reset all bodies to their CAD positions"
+        >
+          <RotateCcw size={13} />
+          Reset
+        </button>
+        <button
+          type="button"
+          onClick={toggleRunning}
+          style={{
+            ...hudCommitBtnStyle('analysis', false),
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+          }}
+        >
+          {running ? <Pause size={13} /> : <Play size={13} />}
+          {running ? 'Pause' : 'Simulate'}
+        </button>
+      </HudActions>
+    </>
+  );
+}

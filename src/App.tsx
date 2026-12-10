@@ -49,6 +49,7 @@ import { MoveHud } from './ui/MoveHud';
 import { AppearanceHud } from './ui/AppearanceHud';
 import './ui/appearanceTool';
 import { SectionAnalysisHud } from './ui/SectionAnalysisHud';
+import { PhysicsHud } from './ui/PhysicsHud';
 import { ConstructionPlaneHud } from './ui/ConstructionPlaneHud';
 import { MeasureHud } from './ui/MeasureHud';
 import { ErrorCopy } from './ui/ErrorCopy';
@@ -125,6 +126,7 @@ import './solid/moveTool';
 import './solid/removeFaces';
 import './construction/constructionPlaneTools';
 import './solid/sectionAnalysisTool';
+import './physics/physicsTool';
 import './measure/measureTool';
 import './measure/comparatorTool';
 import './solid/import';
@@ -532,6 +534,7 @@ export const App: React.FC = () => {
       <MoveHud />
       <AppearanceHud />
       <SectionAnalysisHud />
+      <PhysicsHud />
       <ConstructionPlaneHud />
       <MeasureHud />
       <ErrorCopy />
