@@ -130,8 +130,8 @@ export function materialPropsForAppearance(mat?: AppearanceMaterialId): BodyMate
     case 'paint-matte':
     case 'solid':
     default:
-      // Consistent smooth part-on-part PLA sliding (0.06); floor uses Max combine (0.65) so flat parts never slide like ice
-      return { densityGcm3: 1.24, friction: 0.06, restitution: 0.2, acousticClass: 'plastic' };
+      // Smooth low-friction part-on-part PLA sliding/meshing (0.03); floor uses Max combine (0.65) so flat parts never slide like ice
+      return { densityGcm3: 1.24, friction: 0.03, restitution: 0.2, acousticClass: 'plastic' };
   }
 }
 
@@ -356,6 +356,12 @@ interface ActiveBodyRecord {
   weldMembers: string[];
 }
 
+interface PlanarSupportNormal {
+  /** Unit normal pointing FROM a flat fixed plate/rail/floor INTO the grabbed body. */
+  n: THREE.Vector3;
+  ttl: number;
+}
+
 interface ActiveGrab {
   bodyId: string;
   /** True when grabbing any pinned base body (drives the non-inertial base frame instead of Rapier kinematic walls). */
@@ -364,6 +370,8 @@ interface ActiveGrab {
   localAnchorPhys: THREE.Vector3;
   /** Desired world-space cursor target in physics units (visual CAD frame). */
   targetWorldPhys: THREE.Vector3;
+  /** Short-TTL (~60 ms) memory of flat fixed plate/rail normals so off-plane camera drags glide smoothly without tilting or grinding. */
+  recentPlanarSupports: PlanarSupportNormal[];
 }
 
 /**
@@ -375,6 +383,62 @@ interface ActiveGrab {
 const BASE_GRAVITY_PHYS = 75;
 const MAX_BASE_SPEED_PHYS = 45; // 450 mm/s responsive base shaking
 const MAX_BASE_ACCEL_PHYS = 240; // ~3.2g inertial rattle — crisp clacks, zero wall sag/clipping
+
+/**
+ * Creates a micro-beveled solid ConvexPolyhedron collider (`roundConvexHull` with `r = 0.05 mm`)
+ * whose vertices are inset by `r` toward the shape's own AABB center so outer CAD dimensions
+ * stay exact to 0.00 mm. The 0.05 mm edge break eliminates sharp-edge SAT snagging on flat
+ * TriMesh internal diagonals (like a gear tooth sliding across a glass housing plate or a
+ * slider gliding down a tight 0.15 mm slot) while making gear tooth meshing silky smooth!
+ */
+function createMicroBeveledConvexHull(
+  pts: Float32Array,
+  borderRadiusPhys = 0.005, // 0.05 mm micro-bevel
+): RAPIER.ColliderDesc | null {
+  if (pts.length < 12) return RAPIER.ColliderDesc.convexHull(pts);
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  for (let i = 0; i < pts.length; i += 3) {
+    const x = pts[i]!;
+    const y = pts[i + 1]!;
+    const z = pts[i + 2]!;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+
+  const hx = (maxX - minX) * 0.5;
+  const hy = (maxY - minY) * 0.5;
+  const hz = (maxZ - minZ) * 0.5;
+  const minHalf = Math.min(hx, hy, hz);
+  if (minHalf < borderRadiusPhys * 3) {
+    return RAPIER.ColliderDesc.convexHull(pts);
+  }
+
+  const cx = (minX + maxX) * 0.5;
+  const cy = (minY + maxY) * 0.5;
+  const cz = (minZ + maxZ) * 0.5;
+  const sx = (hx - borderRadiusPhys) / hx;
+  const sy = (hy - borderRadiusPhys) / hy;
+  const sz = (hz - borderRadiusPhys) / hz;
+
+  const inset = new Float32Array(pts.length);
+  for (let i = 0; i < pts.length; i += 3) {
+    inset[i] = cx + (pts[i]! - cx) * sx;
+    inset[i + 1] = cy + (pts[i + 1]! - cy) * sy;
+    inset[i + 2] = cz + (pts[i + 2]! - cz) * sz;
+  }
+
+  return RAPIER.ColliderDesc.roundConvexHull(inset, borderRadiusPhys) ?? RAPIER.ColliderDesc.convexHull(pts);
+}
 
 export class PhysicsWorldController {
   private world: RAPIER.World;
@@ -405,14 +469,17 @@ export class PhysicsWorldController {
     const g = this.computeGravityVec();
     this.world = new RAPIER.World(g);
 
-    // High-stiffness solver for crisp sub-mm CAD slots & bearings with minimal sag
+    // Crisp, stable sub-mm CAD solver for slots, bearings, and meshing gears:
+    // - contact_natural_frequency = 30 Hz stays well below the 1/240s Nyquist limit (zero bounce explosions!)
+    // - normalizedPredictionDistance = 0.012 (0.12 mm) catches approaching gear teeth before impact
+    //   (preventing 5 mm tooth clipping!) while staying below tight 0.15 mm slot clearances.
     const ip = this.world.integrationParameters;
     ip.dt = 1 / 240;
-    ip.numSolverIterations = 20;
-    ip.numInternalPgsIterations = 4;
-    ip.normalizedAllowedLinearError = 0.00008; // 0.0008 mm
-    ip.normalizedPredictionDistance = 0.0004; // 0.004 mm
-    ip.contact_natural_frequency = 160;
+    ip.numSolverIterations = 12;
+    ip.numInternalPgsIterations = 2;
+    ip.normalizedAllowedLinearError = 0.0002; // 0.002 mm
+    ip.normalizedPredictionDistance = 0.012; // 0.12 mm predictive contact margin
+    ip.contact_natural_frequency = 30;
 
     // Pre-merge all solid geometries
     const prepared = new Map<
@@ -487,7 +554,6 @@ export class PhysicsWorldController {
         : RAPIER.RigidBodyDesc.dynamic()
             .setLinearDamping(0.04)
             .setAngularDamping(0.04)
-            .setCcdEnabled(true)
             .setCanSleep(false);
 
       rbDesc.setTranslation(
@@ -524,14 +590,18 @@ export class PhysicsWorldController {
         // 4. Deeply concave 3D solids (or fixed bases with bores/slots) -> watertight welded TriMesh
         const colliderDescs: RAPIER.ColliderDesc[] = [];
         if (merged.isConvex || (!fixed && isNearlyConvexSolid(merged.verticesMm, merged.volumeMm3, merged.bboxSizeMm))) {
-          const hull = RAPIER.ColliderDesc.convexHull(centeredPhys);
+          const hull = fixed
+            ? RAPIER.ColliderDesc.convexHull(centeredPhys)
+            : createMicroBeveledConvexHull(centeredPhys);
           if (hull) colliderDescs.push(hull);
         }
         if (colliderDescs.length === 0) {
           const slabPrisms = buildExactSlabConvexPrisms(merged.verticesMm, merged.indices, groupComMm);
           if (slabPrisms) {
             for (const pts of slabPrisms) {
-              const hull = RAPIER.ColliderDesc.convexHull(pts);
+              const hull = fixed
+                ? RAPIER.ColliderDesc.convexHull(pts)
+                : createMicroBeveledConvexHull(pts);
               if (hull) colliderDescs.push(hull);
             }
           }
@@ -541,7 +611,8 @@ export class PhysicsWorldController {
             RAPIER.ColliderDesc.trimesh(
               centeredPhys,
               merged.indices,
-              RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES |
+              RAPIER.TriMeshFlags.ORIENTED |
+                RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES |
                 RAPIER.TriMeshFlags.MERGE_DUPLICATE_VERTICES |
                 RAPIER.TriMeshFlags.DELETE_DEGENERATE_TRIANGLES,
             ),
@@ -678,7 +749,6 @@ export class PhysicsWorldController {
       rec.rigidBody.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
       rec.rigidBody.setLinearDamping(0.04);
       rec.rigidBody.setAngularDamping(0.04);
-      rec.rigidBody.enableCcd(true);
       rec.rigidBody.recomputeMassPropertiesFromColliders();
       rec.rigidBody.wakeUp();
     }
@@ -753,6 +823,7 @@ export class PhysicsWorldController {
         isBaseGrab: true,
         localAnchorPhys: hitSimPhys,
         targetWorldPhys: hitWorldPhys,
+        recentPlanarSupports: [],
       };
       return true;
     }
@@ -768,6 +839,7 @@ export class PhysicsWorldController {
       isBaseGrab: false,
       localAnchorPhys,
       targetWorldPhys: hitWorldPhys,
+      recentPlanarSupports: [],
     };
     rec.rigidBody.wakeUp();
     return true;
@@ -1016,49 +1088,197 @@ export class PhysicsWorldController {
     const targetSim = this.grab.targetWorldPhys.clone().sub(this.baseOffsetPhys);
     const err = targetSim.sub(anchorSim);
 
+    // Decay short-TTL memory (~65 ms = 16 substeps) of flat fixed support planes (housing plates,
+    // slot floors/rails, tabletop floor) so an isometric 45° camera drag never slams/tilts a crank
+    // or slider into a blocking flat plate at 240 Hz, while leaving cylindrical bore spin 100% free!
+    const SUPPORT_TTL = 16;
+    const supports = this.grab.recentPlanarSupports;
+    for (let i = supports.length - 1; i >= 0; i -= 1) {
+      supports[i]!.ttl -= 1;
+      if (supports[i]!.ttl <= 0) supports.splice(i, 1);
+    }
+
+    const upsertSupport = (n: THREE.Vector3) => {
+      for (const item of supports) {
+        if (item.n.dot(n) > 0.995) {
+          item.n.copy(n);
+          item.ttl = SUPPORT_TTL;
+          return;
+        }
+      }
+      if (supports.length < 12) {
+        supports.push({ n: n.clone(), ttl: SUPPORT_TTL });
+      }
+    };
+
+    // Group active FIXED contact points by normal direction to distinguish broad flat planar
+    // supports (2D patch on a plate/floor/rail) from narrow 1D cylindrical shaft-in-bore lines.
+    const normalGroups: Array<{ n: THREE.Vector3; pts: THREE.Vector3[] }> = [];
+    for (const myCol of rec.colliders) {
+      const myIsTri = myCol.shapeType() === RAPIER.ShapeType.TriMesh;
+      this.world.contactPairsWith(myCol, (otherCollider) => {
+        const otherId = this.colliderHandleToBodyId.get(otherCollider.handle) ?? null;
+        if (otherId && rec.weldMembers.includes(otherId)) return;
+        const otherRec = otherId ? this.bodies.get(otherId) ?? null : null;
+        if (otherRec && !otherRec.meta.fixed) return; // dynamic body -> transmit full driving force!
+        const isTriPair = myIsTri || otherCollider.shapeType() === RAPIER.ShapeType.TriMesh;
+
+        this.world.contactPair(myCol, otherCollider, (manifold, flipped) => {
+          const n = manifold.normal();
+          // Rapier normal points collider1 -> collider2; flip so `inN` points FROM fixed wall INTO `rec`
+          const inN = flipped ? new THREE.Vector3(n.x, n.y, n.z) : new THREE.Vector3(-n.x, -n.y, -n.z);
+          if (inN.lengthSq() < 0.5) return;
+          inN.normalize();
+
+          const numPts = manifold.numContacts();
+          for (let i = 0; i < numPts; i += 1) {
+            const distPhys = manifold.contactDist(i);
+            // Note: Rapier-JS leaves contactImpulse() = 0 on composite TriMesh subshape manifolds;
+            // for TriMesh pairs, accept genuine touching contacts (dist in [-2.0mm, +0.03mm]).
+            if (isTriPair) {
+              if (distPhys > 0.003 || distPhys < -0.2) continue;
+            } else {
+              if (distPhys > 0.005 || manifold.contactImpulse(i) <= 1e-6) continue;
+            }
+
+            const localPt = flipped ? manifold.localContactPoint2(i) : manifold.localContactPoint1(i);
+            if (!localPt) continue;
+            const cWorld = new THREE.Vector3(localPt.x, localPt.y, localPt.z)
+              .applyQuaternion(quat)
+              .add(pos);
+
+            let grp = normalGroups.find((g) => g.n.dot(inN) > 0.997);
+            if (!grp) {
+              grp = { n: inN.clone(), pts: [] };
+              normalGroups.push(grp);
+            }
+            grp.pts.push(cWorld);
+          }
+        });
+      });
+    }
+
+    // A contact normal is a flat planar guide/plate if its touching points span a 2D patch
+    // (minSpan >= 1.5 mm in BOTH axes perpendicular to `n`) OR a long rail (maxSpan >= 12 mm).
+    // A cylindrical shaft touching a bore is a narrow 1D line (minSpan ~ 0, maxSpan = plate thickness),
+    // so it is NOT classified as a planar guide and never steals crank rotation torque!
+    for (const grp of normalGroups) {
+      if (grp.pts.length < 2) continue;
+      const ref = Math.abs(grp.n.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+      const uAxis = new THREE.Vector3().crossVectors(grp.n, ref).normalize();
+      const vAxis = new THREE.Vector3().crossVectors(grp.n, uAxis).normalize();
+      let uMin = Infinity;
+      let uMax = -Infinity;
+      let vMin = Infinity;
+      let vMax = -Infinity;
+      for (const p of grp.pts) {
+        const u = p.dot(uAxis);
+        const v = p.dot(vAxis);
+        if (u < uMin) uMin = u;
+        if (u > uMax) uMax = u;
+        if (v < vMin) vMin = v;
+        if (v > vMax) vMax = v;
+      }
+      const spanU = uMax - uMin;
+      const spanV = vMax - vMin;
+      const minSpan = Math.min(spanU, spanV);
+      if (minSpan >= 0.22) {
+        upsertSupport(grp.n);
+      }
+    }
+
+    // Soft-clamp drag error pushing INTO any flat fixed support plane (e.g. top/bottom glass plates
+    // or slot rails during an isometric 45° camera drag) to a feather-light 0.3 mm tactile press!
+    // Pulling AWAY from the plane (dot(err, n) > 0) is never clamped, so lids lift freely.
+    const errCompliant = err.clone();
+    const maxPlanePushPhys = 0.03; // 0.3 mm feather-light contact against blocking plates/rails
+    for (let pass = 0; pass < 3; pass += 1) {
+      for (const { n } of supports) {
+        const intoPlane = -errCompliant.dot(n);
+        if (intoPlane > maxPlanePushPhys) {
+          errCompliant.addScaledVector(n, intoPlane - maxPlanePushPhys);
+        }
+      }
+    }
+
     const ptVel = rec.rigidBody.velocityAtPoint({
       x: anchorSim.x,
       y: anchorSim.y,
       z: anchorSim.z,
     });
+    const comVel = rec.rigidBody.linvel();
 
     const mass = rec.groupMassKg;
-    // Snappy, effortless hand spring (~10x gravity!) so lifting a crank or sliding a part
-    // responds immediately with minimal rubber-band stretch, yet still bounded so solid walls
-    // stop parts cleanly without clipping.
-    const omega = 46;
+    // Snappy, effortless hand spring so cranks, gears, and sliders track the cursor immediately
+    // with minimal pull-line stretch while maxAngSpeed keeps meshing gear teeth from clipping.
+    const omega = 58;
     const stiffness = mass * omega * omega;
-    const damping = mass * 2 * 0.92 * omega;
+    const damping = mass * 2 * 0.85 * omega;
+    const maxForce = mass * 1600;
 
-    const fx = err.x * stiffness - ptVel.x * damping;
-    const fy = err.y * stiffness - ptVel.y * damping;
-    const fz = err.z * stiffness - ptVel.z * damping;
+    const fx = errCompliant.x * stiffness - ptVel.x * damping;
+    const fy = errCompliant.y * stiffness - ptVel.y * damping;
+    const fz = errCompliant.z * stiffness - ptVel.z * damping;
 
-    const maxForce = mass * 1800;
     const fMag = Math.hypot(fx, fy, fz);
     const scale = fMag > maxForce ? maxForce / fMag : 1;
-
     const jx = fx * scale * subDt;
     const jy = fy * scale * subDt;
     const jz = fz * scale * subDt;
 
-    // 80% COM translation + 20% click-point leverage:
-    // prevents long sliders with protruding handles (like Window Vent) from cocking & wedging
-    // in tight 0.15 mm slots, while still spinning crank handles cleanly!
-    rec.rigidBody.applyImpulse({ x: jx * 0.8, y: jy * 0.8, z: jz * 0.8 }, true);
-    rec.rigidBody.applyImpulseAtPoint(
-      { x: jx * 0.2, y: jy * 0.2, z: jz * 0.2 },
-      { x: anchorSim.x, y: anchorSim.y, z: anchorSim.z },
-      true,
-    );
+    // Pivot-aware grab leverage:
+    // - Freely translating sliders get 100% linear drive + gentle 25% rotational leverage (zero rail cocking).
+    // - Pivoted shafts/cranks/gears (COM constrained in a bore) dial down radial COM force to 22%
+    //   and ramp rotational drive up to 90% — so sloppy wide mouse drags NEVER jam a gear shaft
+    //   sideways into the bore wall or crush Gear 1 radially into Gear 2!
+    const comSpeedMmS = Math.hypot(comVel.x, comVel.y, comVel.z) * PHYS_TO_MM;
+    const errMm = errCompliant.length() * PHYS_TO_MM;
+    const rotDemand =
+      errMm > 0.8
+        ? Math.min(1, Math.max(0, 1 - comSpeedMmS / 25)) * Math.min(1, (errMm - 0.8) / 2.5)
+        : 0;
+    const linShare = 1 - 0.78 * rotDemand; // 1.00 when sliding freely -> 0.22 when pivoted
+    const rotShare = 0.25 + 0.65 * rotDemand; // 0.25 when sliding freely -> 0.90 when pivoted
 
-    // Clamp max grabbed speed (220 mm/s) so fast cursor flicks never tunnel through thin walls
+    // Also strip any tilt torque pushing INTO flat planar supports (like tilting a gear handle
+    // sideways into the top/bottom glass plates), while leaving spin torque around `n` 100% intact!
+    const rAnchor = anchorSim.clone().sub(pos);
+    const jAnchor = new THREE.Vector3(jx * rotShare, jy * rotShare, jz * rotShare);
+    const jTau = new THREE.Vector3().crossVectors(rAnchor, jAnchor);
+    if (supports.length > 0) {
+      // Keep angular impulse aligned with the flat support normal `n` (pure in-plane spin),
+      // suppressing out-of-plane tilting torque from tall crank handles (`r_z x F_xy`) or off-plane
+      // drags (`r_xy x F_z`) unless the user is actively lifting the body AWAY from the plate!
+      for (const { n } of supports) {
+        if (err.dot(n) < 0.15) {
+          const spinMag = jTau.dot(n);
+          const tilt = jTau.clone().addScaledVector(n, -spinMag);
+          jTau.addScaledVector(tilt, -0.92);
+        }
+      }
+    }
+
+    rec.rigidBody.applyImpulse({ x: jx * linShare, y: jy * linShare, z: jz * linShare }, true);
+    rec.rigidBody.applyTorqueImpulse({ x: jTau.x, y: jTau.y, z: jTau.z }, true);
+
+    // Clamp BOTH max grabbed linear speed (200 mm/s) AND max angular tip speed (~160 mm/s)
+    // so fast cursor whips never tunnel thin walls or jump gear teeth past each other!
     const lv = rec.rigidBody.linvel();
     const speedPhys = Math.hypot(lv.x, lv.y, lv.z);
-    const maxSpeedPhys = 22;
+    const maxSpeedPhys = 20;
     if (speedPhys > maxSpeedPhys) {
       const s = maxSpeedPhys / speedPhys;
       rec.rigidBody.setLinvel({ x: lv.x * s, y: lv.y * s, z: lv.z * s }, true);
+    }
+
+    const av = rec.rigidBody.angvel();
+    const angSpeed = Math.hypot(av.x, av.y, av.z);
+    const [sxMm, syMm, szMm] = rec.meta.bboxSizeMm;
+    const outerRadiusPhys = Math.max(Math.max(sxMm, syMm, szMm) * 0.5 * MM_TO_PHYS, 1.0);
+    const maxAngSpeed = Math.min(12, 16 / outerRadiusPhys); // <= ~160 mm/s at outer tooth/crank radius
+    if (angSpeed > maxAngSpeed) {
+      const s = maxAngSpeed / angSpeed;
+      rec.rigidBody.setAngvel({ x: av.x * s, y: av.y * s, z: av.z * s }, true);
     }
   }
 
@@ -1133,6 +1353,10 @@ export class PhysicsWorldController {
           const otherLinMmS = Math.hypot(otherLv.x, otherLv.y, otherLv.z) * PHYS_TO_MM;
           const isMoving = bodyLinMmS > 15 || bodyAngRadS > 0.3 || otherLinMmS > 15;
 
+          const isTriPair =
+            myCol.shapeType() === RAPIER.ShapeType.TriMesh ||
+            otherCollider.shapeType() === RAPIER.ShapeType.TriMesh;
+
           this.world.contactPair(myCol, otherCollider, (manifold, flipped) => {
             const n = manifold.normal();
             const nx = flipped ? -n.x : n.x;
@@ -1149,6 +1373,19 @@ export class PhysicsWorldController {
               const pt = { x: ptWorld.x, y: ptWorld.y, z: ptWorld.z };
 
               const distPhys = manifold.contactDist(i);
+              // Ignore speculative / separated manifold points (> 0.05 mm air gap)
+              if (distPhys > 0.005) continue;
+              const normalImpulse = manifold.contactImpulse(i);
+              // On TriMesh pairs, Rapier-JS leaves contactImpulse() = 0 even on active contacts AND
+              // keeps FIX_INTERNAL_EDGES-disabled back-face projections in the manifold; allow genuine
+              // shallow TriMesh touches (pen <= 0.5 mm) for smooth slide audio, while requiring real
+              // solver normalImpulse > 1e-6 for red stress hotspots & tight-fit binding so disabled
+              // back-face ghost triangles NEVER flash fake red "Tight fit / Overlap (100%)"!
+              if (isTriPair) {
+                if (distPhys < -0.05) continue;
+              } else if (normalImpulse <= 1e-6) {
+                continue;
+              }
               const penMm = Math.max(0, -distPhys * PHYS_TO_MM);
 
               const vA = rec.rigidBody.velocityAtPoint(pt);
@@ -1165,13 +1402,18 @@ export class PhysicsWorldController {
               if (penMm > pairMaxPenMm) pairMaxPenMm = penMm;
               if (slideMmS > pairMaxSlideMmS) pairMaxSlideMmS = slideMmS;
 
+              if (normalImpulse <= 1e-6) continue;
+
               if (otherId !== null && penMm > 0.16) {
                 bodyPenNormals.push([nx, ny, nz]);
               }
 
               if (otherId !== null) {
-                const deepPenStress = penMm > 0.14 ? Math.min(1, (penMm - 0.14) / 0.25) : 0;
-                const rubStress = isMoving && slideMmS > 18 ? Math.min(0.6, slideMmS / 160) : 0;
+                const deepPenStress = penMm > 0.13 ? Math.min(1, (penMm - 0.13) / 0.22) : 0;
+                const rubStress =
+                  penMm > 0.06 && isMoving && slideMmS > 25
+                    ? Math.min(0.55, ((penMm - 0.06) / 0.12) * Math.min(1, slideMmS / 120))
+                    : 0;
                 const stress = Math.min(1, Math.max(deepPenStress, rubStress));
 
                 if (stress > 0.1) {

@@ -4,8 +4,10 @@ import {
   buildMergedBodyGeometry,
   ensureRapier,
   PhysicsWorldController,
+  PHYS_TO_MM,
   type PhysicsSolidInput,
 } from '../physicsEngine';
+import { buildExactSlabConvexPrisms } from '../solidPrismDecomp';
 
 function makeBoxSolid(
   bodyId: string,
@@ -705,6 +707,219 @@ describe('PhysicsWorldController', () => {
     const afterReset = ctrl.step(1 / 60);
     const pBotReset = new THREE.Vector3(8, 0, -1).applyMatrix4(afterReset.matrices.get('baseBot')!);
     expect(pBotReset.distanceTo(new THREE.Vector3(8, 0, -1))).toBeLessThan(0.01);
+
+    ctrl.dispose();
+  });
+
+  it('decomposes a multi-layer 2.5D gear+shaft solid with exact volume conservation and meshes smoothly without phantom stress', async () => {
+    await ensureRapier();
+
+    // Build a realistic 3-layer 2.5D stepped spur gear + shaft solid (Z = 0..6 shaft, 6..14 8-tooth gear, 14..20 shaft)
+    const makeGearLayer = (
+      cx: number,
+      z0: number,
+      z1: number,
+      teeth: number,
+      rRoot: number,
+      rTip: number,
+      phaseRad: number,
+    ): THREE.BufferGeometry => {
+      const shape = new THREE.Shape();
+      const step = (Math.PI * 2) / teeth;
+      for (let t = 0; t < teeth; t += 1) {
+        const a0 = phaseRad + t * step;
+        const a1 = a0 + step * 0.28;
+        const a2 = a0 + step * 0.40;
+        const a3 = a0 + step * 0.50;
+        const a4 = a0 + step * 0.62;
+        const pts: [number, number][] = [
+          [cx + Math.cos(a0) * rRoot, Math.sin(a0) * rRoot],
+          [cx + Math.cos(a1) * rRoot, Math.sin(a1) * rRoot],
+          [cx + Math.cos(a2) * rTip, Math.sin(a2) * rTip],
+          [cx + Math.cos(a3) * rTip, Math.sin(a3) * rTip],
+          [cx + Math.cos(a4) * rRoot, Math.sin(a4) * rRoot],
+        ];
+        if (t === 0) shape.moveTo(pts[0]![0], pts[0]![1]);
+        for (let k = t === 0 ? 1 : 0; k < pts.length; k += 1) {
+          shape.lineTo(pts[k]![0], pts[k]![1]);
+        }
+      }
+      shape.closePath();
+      const geo = new THREE.ExtrudeGeometry(shape, { depth: z1 - z0, bevelEnabled: false });
+      geo.translate(0, 0, z0);
+      return geo;
+    };
+
+    const makeCylLayer = (cx: number, z0: number, z1: number, r: number, segs = 24): THREE.BufferGeometry => {
+      const shape = new THREE.Shape();
+      for (let i = 0; i < segs; i += 1) {
+        const a = (i / segs) * Math.PI * 2;
+        const x = cx + Math.cos(a) * r;
+        const y = Math.sin(a) * r;
+        if (i === 0) shape.moveTo(x, y);
+        else shape.lineTo(x, y);
+      }
+      shape.closePath();
+      const geo = new THREE.ExtrudeGeometry(shape, { depth: z1 - z0, bevelEnabled: false });
+      geo.translate(0, 0, z0);
+      return geo;
+    };
+
+    const geoToFace = (geo: THREE.BufferGeometry, name: string) => {
+      const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
+      const normAttr = geo.getAttribute('normal') as THREE.BufferAttribute;
+      const idxAttr = geo.getIndex();
+      let indices: Uint32Array;
+      if (idxAttr) {
+        indices = new Uint32Array(idxAttr.array as Uint16Array);
+      } else {
+        indices = new Uint32Array(posAttr.count);
+        for (let i = 0; i < posAttr.count; i += 1) indices[i] = i;
+      }
+      return {
+        faceName: name,
+        geomType: 'other' as const,
+        positions: new Float32Array(posAttr.array as Float32Array),
+        normals: new Float32Array(normAttr.array as Float32Array),
+        indices,
+      };
+    };
+
+    // Two 8-tooth gears (rRoot=12, rTip=17.5 -> centerDist=31.2 mm for clean ~0.4 mm tooth-flank clearance)
+    const centerDist = 31.2;
+    const gear1: PhysicsSolidInput = {
+      bodyId: 'gear1',
+      faces: [
+        geoToFace(makeCylLayer(0, 0, 6.3, 5.0), 'g1/botShaft'),
+        geoToFace(makeGearLayer(0, 6.3, 14.3, 8, 12.0, 17.5, -0.04), 'g1/teeth'),
+        geoToFace(makeCylLayer(0, 14.3, 21.0, 5.0), 'g1/topShaft'),
+      ],
+    };
+    const gear2: PhysicsSolidInput = {
+      bodyId: 'gear2',
+      faces: [
+        geoToFace(makeCylLayer(centerDist, 0, 6.3, 5.0), 'g2/botShaft'),
+        geoToFace(makeGearLayer(centerDist, 6.3, 14.3, 8, 12.0, 17.5, Math.PI / 8 - 0.04), 'g2/teeth'),
+        geoToFace(makeCylLayer(centerDist, 14.3, 21.0, 5.0), 'g2/topShaft'),
+      ],
+    };
+
+    // 1. Verify exact multi-layer 2.5D convex prism decomposition & volume conservation (< 0.5% error)
+    const merged1 = buildMergedBodyGeometry(gear1)!;
+    const prisms1 = buildExactSlabConvexPrisms(merged1.verticesMm, merged1.indices, merged1.comMm);
+    expect(prisms1).not.toBeNull();
+    expect(prisms1!.length).toBeGreaterThanOrEqual(10); // shaft + hub + 8 teeth + top shaft
+    expect(prisms1!.length).toBeLessThanOrEqual(24);
+
+    let prismVolMm3 = 0;
+    for (const pts of prisms1!) {
+      const n = pts.length / 6;
+      let zMin = Infinity;
+      let zMax = -Infinity;
+      let area2 = 0;
+      for (let k = 0; k < n; k += 1) {
+        const x0 = pts[k * 3]! * PHYS_TO_MM;
+        const y0 = pts[k * 3 + 1]! * PHYS_TO_MM;
+        const x1 = pts[((k + 1) % n) * 3]! * PHYS_TO_MM;
+        const y1 = pts[((k + 1) % n) * 3 + 1]! * PHYS_TO_MM;
+        area2 += x0 * y1 - x1 * y0;
+        const zt = pts[k * 3 + 2]! * PHYS_TO_MM;
+        const zb = pts[(k + n) * 3 + 2]! * PHYS_TO_MM;
+        if (zt < zMin) zMin = zt;
+        if (zb < zMin) zMin = zb;
+        if (zt > zMax) zMax = zt;
+        if (zb > zMax) zMax = zb;
+      }
+      prismVolMm3 += Math.abs(area2 * 0.5) * (zMax - zMin);
+    }
+    expect(Math.abs(prismVolMm3 - merged1.volumeMm3) / merged1.volumeMm3).toBeLessThan(0.005);
+
+    // 2. Build pinned bearing plates with 5.3 mm bores (0.3 mm radial clearance) at (0,0) and (centerDist,0)
+    const makeFramePlate = (z0: number, z1: number) => {
+      const plate = new THREE.Shape();
+      plate.moveTo(-22, -22);
+      plate.lineTo(centerDist + 22, -22);
+      plate.lineTo(centerDist + 22, 22);
+      plate.lineTo(-22, 22);
+      plate.closePath();
+      const h1 = new THREE.Path();
+      h1.absarc(0, 0, 5.3, 0, Math.PI * 2, true);
+      const h2 = new THREE.Path();
+      h2.absarc(centerDist, 0, 5.3, 0, Math.PI * 2, true);
+      plate.holes.push(h1, h2);
+      const geo = new THREE.ExtrudeGeometry(plate, { depth: z1 - z0, bevelEnabled: false, curveSegments: 32 });
+      geo.translate(0, 0, z0);
+      return geo;
+    };
+    const frame: PhysicsSolidInput = {
+      bodyId: 'frame',
+      faces: [
+        geoToFace(makeFramePlate(0, 6.0), 'frame/bot'),
+        geoToFace(makeFramePlate(14.6, 20.6), 'frame/top'),
+      ],
+    };
+
+    const ctrl = new PhysicsWorldController({
+      solids: [frame, gear1, gear2],
+      fixedBodyIds: new Set(['frame']),
+      gravityDir: [0, 0, -1],
+      gravityScale: 1,
+      floorPlane: null,
+    });
+
+    // Spin gear1 by 240 deg on a 45-degree tilted isometric camera drag plane (Z shifts by +0.7*Y!)
+    // to verify planar-support compliance keeps the gear flat & smooth with minimal pull-line lag.
+    expect(ctrl.startGrab('gear1', [-16, 0, 10])).toBe(true);
+    let g1Angle = 0;
+    let g2Angle = 0;
+    let prevG1 = 0;
+    let prevG2 = 0;
+    let bindingFrames = 0;
+    let sumXyStretch = 0;
+
+    for (let f = 0; f < 90; f += 1) {
+      const a = ((f + 1) / 90) * ((240 * Math.PI) / 180);
+      const tx = -16 * Math.cos(a);
+      const ty = -16 * Math.sin(a);
+      const tz = 10 + ty * 0.7;
+      ctrl.updateGrabTarget([tx, ty, tz]);
+      const out = ctrl.step(1 / 60);
+      if (out.isBinding) bindingFrames += 1;
+      if (out.grabLineMm) {
+        sumXyStretch += Math.hypot(
+          out.grabLineMm.to[0] - out.grabLineMm.from[0],
+          out.grabLineMm.to[1] - out.grabLineMm.from[1],
+        );
+      }
+
+      const m1 = out.matrices.get('gear1')!;
+      const m2 = out.matrices.get('gear2')!;
+      const p1 = new THREE.Vector3(10, 0, 10).applyMatrix4(m1).sub(new THREE.Vector3(0, 0, 10).applyMatrix4(m1));
+      const p2 = new THREE.Vector3(centerDist + 10, 0, 10)
+        .applyMatrix4(m2)
+        .sub(new THREE.Vector3(centerDist, 0, 10).applyMatrix4(m2));
+      const a1 = Math.atan2(p1.y, p1.x);
+      const a2 = Math.atan2(p2.y, p2.x);
+      let d1 = a1 - prevG1;
+      if (d1 > Math.PI) d1 -= Math.PI * 2;
+      if (d1 < -Math.PI) d1 += Math.PI * 2;
+      let d2 = a2 - prevG2;
+      if (d2 > Math.PI) d2 -= Math.PI * 2;
+      if (d2 < -Math.PI) d2 += Math.PI * 2;
+      g1Angle += d1;
+      g2Angle += d2;
+      prevG1 = a1;
+      prevG2 = a2;
+    }
+
+    const g1Deg = (g1Angle * 180) / Math.PI;
+    const g2Deg = (g2Angle * 180) / Math.PI;
+    expect(bindingFrames).toBe(0);
+    expect(sumXyStretch / 90).toBeLessThan(8.0);
+    expect(g1Deg).toBeGreaterThan(180);
+    // Gear 2 must be driven in the opposite direction at ~1:1 ratio!
+    expect(g2Deg).toBeLessThan(-160);
+    expect(Math.abs(g1Deg + g2Deg)).toBeLessThan(30);
 
     ctrl.dispose();
   });

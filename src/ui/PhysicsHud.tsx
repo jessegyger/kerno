@@ -459,7 +459,7 @@ function PhysicsHudBody({
         <button
           type="button"
           onClick={onClose}
-          style={hudCancelBtnStyle}
+          style={{ ...hudCancelBtnStyle, marginRight: 'auto' }}
           title="Exit Simulate and return all bodies to CAD"
         >
           Close
