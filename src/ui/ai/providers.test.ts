@@ -183,18 +183,116 @@ describe('model providers', () => {
       thinkingLevel: 'high',
     });
     const body = JSON.parse(req.body ?? '{}') as {
-      tools?: Array<{ functionDeclarations?: Array<{ name: string; parameters?: unknown }> }>;
-      generationConfig?: { thinkingConfig?: Record<string, unknown> };
+      tools?: Array<{ functionDeclarations?: Array<{ name: string; parameters?: unknown; parametersJsonSchema?: unknown }> }>;
+      generationConfig?: { maxOutputTokens?: number; thinkingConfig?: Record<string, unknown> };
     };
     const decls = body.tools?.[0]?.functionDeclarations ?? [];
     expect(decls.length).toBe(allTools.length);
-    for (const decl of decls) {
-      if (decl.parameters) assertClean(decl.parameters, decl.name);
-    }
+    // Modern Gemini uses parametersJsonSchema (native JSON Schema 2020-12) and high maxOutputTokens
+    expect(decls.some((d) => d.parametersJsonSchema !== undefined)).toBe(true);
+    expect(decls.every((d) => d.parameters === undefined)).toBe(true);
+    expect(body.generationConfig?.maxOutputTokens).toBe(65536);
     expect(body.generationConfig?.thinkingConfig).toEqual({
       thinkingLevel: 'HIGH',
       includeThoughts: true,
     });
+
+    // Legacy schema fallback mode sanitizes EVERY registered tool cleanly under `parameters`
+    const legacyReq = buildChatRequest({
+      provider: 'gemini',
+      model: 'gemini-4-hydrogen',
+      apiKey: 'test-key',
+      system: 'Build.',
+      messages: [{ role: 'user', text: 'Make a box' }],
+      tools: allTools,
+      thinking: true,
+      thinkingLevel: 'high',
+      geminiLegacySchema: true,
+    });
+    const legacyBody = JSON.parse(legacyReq.body ?? '{}') as {
+      tools?: Array<{ functionDeclarations?: Array<{ name: string; parameters?: unknown }> }>;
+    };
+    for (const decl of legacyBody.tools?.[0]?.functionDeclarations ?? []) {
+      if (decl.parameters) assertClean(decl.parameters, decl.name);
+    }
+  });
+
+  it('retries Gemini MALFORMED_FUNCTION_CALL once and surfaces MAX_TOKENS instead of silent Done', async () => {
+    let calls = 0;
+    const retryMock = (async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(
+          `data: ${JSON.stringify({
+            candidates: [
+              {
+                content: { parts: [{ text: 'Designing gears.', thought: true }] },
+                finishReason: 'MALFORMED_FUNCTION_CALL',
+              },
+            ],
+          })}\n\n`,
+          { status: 200 },
+        );
+      }
+      return new Response(
+        `data: ${JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ functionCall: { name: 'sketch_create', args: { plane: 'XY' } } }],
+              },
+              finishReason: 'STOP',
+            },
+          ],
+        })}\n\n`,
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    const recovered = await completeWithProvider(
+      {
+        provider: 'gemini',
+        model: 'gemini-4-hydrogen',
+        apiKey: 'k',
+        system: 'Build.',
+        messages: [{ role: 'user', text: 'Make gears' }],
+        tools: [{ name: 'sketch.create', description: 'Create sketch', parameters: { type: 'object', properties: { plane: { type: 'string' } } } }],
+        thinking: true,
+        thinkingLevel: 'medium',
+      },
+      retryMock,
+    );
+    expect(calls).toBe(2);
+    expect(recovered.toolCalls).toHaveLength(1);
+    expect(recovered.toolCalls[0]?.name).toBe('sketch.create');
+
+    const maxTokMock = (async () =>
+      new Response(
+        `data: ${JSON.stringify({
+          candidates: [
+            {
+              content: { parts: [{ text: 'Still thinking...', thought: true }] },
+              finishReason: 'MAX_TOKENS',
+            },
+          ],
+        })}\n\n`,
+        { status: 200 },
+      )) as typeof fetch;
+
+    const truncated = await completeWithProvider(
+      {
+        provider: 'gemini',
+        model: 'gemini-4-hydrogen',
+        apiKey: 'k',
+        system: 'Build.',
+        messages: [{ role: 'user', text: 'Make gears' }],
+        tools: [],
+        thinking: true,
+        thinkingLevel: 'high',
+      },
+      maxTokMock,
+    );
+    expect(truncated.text).toContain('MAX_TOKENS');
   });
 
   it('sends thinkingBudget for Gemini 2.5, thinkingLevel for Gemini 4, and falls back gracefully on unsupported tiers', async () => {

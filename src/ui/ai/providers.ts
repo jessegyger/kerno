@@ -62,6 +62,8 @@ export interface ModelTurn {
   thinking?: string;
   toolCalls: ToolCall[];
   replay?: unknown;
+  finishReason?: string;
+  finishMessage?: string;
 }
 
 export interface ProviderRequest {
@@ -529,6 +531,9 @@ export function buildChatRequest(input: {
   tools: ChatTool[];
   thinking: boolean;
   thinkingLevel?: AiThinkingLevel;
+  geminiLegacySchema?: boolean;
+  temperature?: number;
+  omitMaxOutputTokens?: boolean;
 }): ProviderRequest {
   const { provider, model, apiKey, system } = input;
   const level = effectiveThinkingLevel(input.thinking, input.thinkingLevel);
@@ -552,6 +557,12 @@ export function buildChatRequest(input: {
     };
   } else if (provider === 'gemini') {
     const thinkingConfig = geminiThinkingConfig(model, level);
+    const useLegacyParams = input.geminiLegacySchema === true || /^gemini-1\./i.test(model);
+    const generationConfig: Record<string, unknown> = {
+      ...(!input.omitMaxOutputTokens ? { maxOutputTokens: 65536 } : {}),
+      ...(typeof input.temperature === 'number' ? { temperature: input.temperature } : {}),
+      ...(thinkingConfig ? { thinkingConfig } : {}),
+    };
     body = {
       systemInstruction: { parts: [{ text: system }] },
       contents: geminiContents(messages, toProviderName),
@@ -560,19 +571,33 @@ export function buildChatRequest(input: {
             tools: [
               {
                 functionDeclarations: tools.map((tool) => {
-                  const params = sanitizeGeminiSchema(tool.parameters);
-                  const hasProps = Boolean(asRecord(params.properties) && Object.keys(asRecord(params.properties)!).length > 0);
+                  if (useLegacyParams) {
+                    const params = sanitizeGeminiSchema(tool.parameters);
+                    const hasProps = Boolean(
+                      asRecord(params.properties) && Object.keys(asRecord(params.properties)!).length > 0,
+                    );
+                    return {
+                      name: tool.name,
+                      description: tool.description,
+                      ...(hasProps ? { parameters: params } : {}),
+                    };
+                  }
+                  // Gemini v1beta parametersJsonSchema natively supports JSON Schema 2020-12
+                  // (prefixItems tuples, anyOf unions, additionalProperties, nullability) with zero loss!
+                  const rawObj = asRecord(tool.parameters);
+                  const rawProps = asRecord(rawObj?.properties);
+                  const hasProps = Boolean(rawProps && Object.keys(rawProps).length > 0);
                   return {
                     name: tool.name,
                     description: tool.description,
-                    ...(hasProps ? { parameters: params } : {}),
+                    ...(hasProps ? { parametersJsonSchema: tool.parameters } : {}),
                   };
                 }),
               },
             ],
           }
         : {}),
-      ...(thinkingConfig ? { generationConfig: { thinkingConfig } } : {}),
+      ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
     };
   } else {
     const payload: Record<string, unknown> = {
@@ -665,11 +690,15 @@ export function parseModelTurn(provider: AiProviderId, payload: unknown): ModelT
         });
       }
     }
+    const finishReason = typeof first?.finishReason === 'string' && first.finishReason ? first.finishReason : undefined;
+    const finishMessage = typeof first?.finishMessage === 'string' && first.finishMessage ? first.finishMessage : undefined;
     return {
       text: texts.join('\n').trim(),
       ...(thoughts.length > 0 ? { thinking: thoughts.join('\n').trim() } : {}),
       toolCalls,
       ...(parts.length > 0 ? { replay: parts } : {}),
+      ...(finishReason ? { finishReason } : {}),
+      ...(finishMessage ? { finishMessage } : {}),
     };
   }
   const choices = Array.isArray(root.choices) ? root.choices : [];
@@ -734,7 +763,14 @@ export async function sendToProvider(
 }
 
 function turnFromSnapshot(
-  snapshot: { thinking: string; text: string; toolCalls: Array<{ id: string; name: string; arguments: string }>; replay?: unknown },
+  snapshot: {
+    thinking: string;
+    text: string;
+    toolCalls: Array<{ id: string; name: string; arguments: string }>;
+    replay?: unknown;
+    finishReason?: string;
+    finishMessage?: string;
+  },
   commandNames: string[],
   showThinking: boolean,
 ): ModelTurn {
@@ -749,6 +785,8 @@ function turnFromSnapshot(
       arguments: parseArguments(call.arguments),
     })),
     ...(snapshot.replay !== undefined ? { replay: snapshot.replay } : {}),
+    ...(snapshot.finishReason ? { finishReason: snapshot.finishReason } : {}),
+    ...(snapshot.finishMessage ? { finishMessage: snapshot.finishMessage } : {}),
   };
 }
 
@@ -810,6 +848,8 @@ async function readModelTurn(
       ...(visible.thinking ? { thinking: visible.thinking } : {}),
       toolCalls: turn.toolCalls.map((call) => ({ ...call, name: aliases.toCommand(call.name) })),
       ...(turn.replay !== undefined ? { replay: turn.replay } : {}),
+      ...(turn.finishReason ? { finishReason: turn.finishReason } : {}),
+      ...(turn.finishMessage ? { finishMessage: turn.finishMessage } : {}),
     };
   }
   const snapshot = parser.finish();
@@ -832,48 +872,94 @@ export async function completeWithProvider(
   },
   fetchImpl: typeof fetch = fetch,
 ): Promise<ModelTurn> {
-  const run = async (thinking: boolean, thinkingLevel?: AiThinkingLevel) => {
-    const request = buildChatRequest({ ...input, thinking, thinkingLevel });
+  let activeLevel = effectiveThinkingLevel(input.thinking, input.thinkingLevel);
+  let geminiLegacySchema = false;
+  let omitMaxOutputTokens = false;
+
+  const sendOnce = async (overrides?: { system?: string; temperature?: number }) => {
+    const request = buildChatRequest({
+      ...input,
+      system: overrides?.system ?? input.system,
+      thinking: activeLevel !== 'off',
+      thinkingLevel: activeLevel,
+      geminiLegacySchema,
+      omitMaxOutputTokens,
+      temperature: overrides?.temperature,
+    });
     return fetchProviderResponse(request, fetchImpl, input.signal);
   };
-  let activeLevel = effectiveThinkingLevel(input.thinking, input.thinkingLevel);
-  let response = await run(activeLevel !== 'off', activeLevel);
-  if (response.status >= 400 && activeLevel !== 'off') {
-    let errText = await response.text();
-    if (/thinking|reasoning/i.test(errText)) {
-      // If a tier like XHIGH or MINIMAL is rejected by a model, step gracefully to HIGH / LOW first
-      const fallbackLevel: AiThinkingLevel | null =
-        activeLevel === 'xhigh' ? 'high' : activeLevel === 'minimal' ? 'low' : null;
-      if (fallbackLevel) {
-        activeLevel = fallbackLevel;
-        response = await run(true, activeLevel);
-        if (response.status >= 400) {
-          errText = await response.text();
-          if (/thinking|reasoning/i.test(errText)) {
-            activeLevel = 'off';
-            response = await run(false, 'off');
-          } else {
-            throw new Error(providerErrorMessage(errText, input.apiKey));
-          }
-        }
-      } else {
-        activeLevel = 'off';
-        response = await run(false, 'off');
-      }
-    } else {
-      throw new Error(providerErrorMessage(errText, input.apiKey));
+
+  let response = await sendOnce();
+  // Graceful automatic fallback on 400 validation errors (parametersJsonSchema, maxOutputTokens, thinkingLevel)
+  for (let attempt = 0; attempt < 3 && response.status >= 400; attempt += 1) {
+    const errText = await response.text();
+    if (input.provider === 'gemini' && !geminiLegacySchema && /parametersJsonSchema|parameters_json_schema/i.test(errText)) {
+      geminiLegacySchema = true;
+      response = await sendOnce();
+      continue;
     }
+    if (input.provider === 'gemini' && !omitMaxOutputTokens && /maxOutputTokens|max_output_tokens/i.test(errText)) {
+      omitMaxOutputTokens = true;
+      response = await sendOnce();
+      continue;
+    }
+    if (activeLevel !== 'off' && /thinking|reasoning/i.test(errText)) {
+      activeLevel = activeLevel === 'xhigh' ? 'high' : activeLevel === 'minimal' ? 'low' : 'off';
+      response = await sendOnce();
+      continue;
+    }
+    throw new Error(providerErrorMessage(errText, input.apiKey));
   }
   if (response.status >= 400) {
     throw new Error(providerErrorMessage(await response.text(), input.apiKey));
   }
-  return readModelTurn(
+
+  let turn = await readModelTurn(
     response,
     input.provider,
     input.tools.map((tool) => tool.name),
     input.thinking && activeLevel !== 'off',
     input.onDelta,
   );
+
+  // If Gemini abruptly aborted with MALFORMED_FUNCTION_CALL (no tool calls, no reply), retry once cleanly
+  if (
+    input.provider === 'gemini' &&
+    turn.toolCalls.length === 0 &&
+    !turn.text &&
+    turn.finishReason === 'MALFORMED_FUNCTION_CALL'
+  ) {
+    const retryResp = await sendOnce({
+      system: `${input.system} Output tool calls strictly as valid JSON matching the declared schema; never wrap calls in code blocks.`,
+      temperature: 0.2,
+    });
+    if (retryResp.status < 400) {
+      turn = await readModelTurn(
+        retryResp,
+        input.provider,
+        input.tools.map((tool) => tool.name),
+        input.thinking && activeLevel !== 'off',
+        input.onDelta,
+      );
+    }
+  }
+
+  // Never let an abnormal Gemini stop reason silently fall through to "Done."!
+  if (turn.toolCalls.length === 0 && !turn.text && turn.finishReason && turn.finishReason !== 'STOP') {
+    const detail = turn.finishMessage ? `: ${turn.finishMessage}` : '';
+    const hint =
+      turn.finishReason === 'MAX_TOKENS'
+        ? ' (thinking ran out of output tokens — try a lower Thinking level)'
+        : turn.finishReason === 'MALFORMED_FUNCTION_CALL'
+          ? ' (the model produced an invalid tool call — try again or lower Thinking level)'
+          : '';
+    return {
+      ...turn,
+      text: `Model stopped early (${turn.finishReason}${detail})${hint}.`,
+    };
+  }
+
+  return turn;
 }
 
 export async function listProviderModels(

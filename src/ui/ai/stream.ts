@@ -15,6 +15,8 @@ export interface StreamSnapshot {
   text: string;
   toolCalls: StreamToolCall[];
   replay?: unknown;
+  finishReason?: string;
+  finishMessage?: string;
 }
 
 interface ClaudeBlock {
@@ -72,6 +74,8 @@ export function openProviderStream(provider: AiProviderId, showThinking: boolean
   let mode: 'unknown' | 'sse' | 'json' = 'unknown';
   let thinking = '';
   let text = '';
+  let finishReason: string | undefined;
+  let finishMessage: string | undefined;
   const tools = new Map<number, StreamToolCall>();
   const claudeBlocks: ClaudeBlock[] = [];
   const geminiParts: Array<Record<string, unknown>> = [];
@@ -103,7 +107,14 @@ export function openProviderStream(provider: AiProviderId, showThinking: boolean
     } else if (provider === 'gemini' && geminiParts.length > 0) {
       replay = geminiParts.map((part) => ({ ...part }));
     }
-    return { thinking, text, toolCalls, ...(replay !== undefined ? { replay } : {}) };
+    return {
+      thinking,
+      text,
+      toolCalls,
+      ...(replay !== undefined ? { replay } : {}),
+      ...(finishReason ? { finishReason } : {}),
+      ...(finishMessage ? { finishMessage } : {}),
+    };
   };
 
   const ensureTool = (index: number): StreamToolCall => {
@@ -180,7 +191,14 @@ export function openProviderStream(provider: AiProviderId, showThinking: boolean
 
   const applyGemini = (root: Record<string, unknown>) => {
     const candidates = Array.isArray(root.candidates) ? root.candidates : [];
-    const content = asRecord(asRecord(candidates[0])?.content);
+    const first = asRecord(candidates[0]);
+    if (typeof first?.finishReason === 'string' && first.finishReason) {
+      finishReason = first.finishReason;
+    }
+    if (typeof first?.finishMessage === 'string' && first.finishMessage) {
+      finishMessage = first.finishMessage;
+    }
+    const content = asRecord(first?.content);
     const parts = Array.isArray(content?.parts) ? content.parts : [];
     for (const entry of parts) {
       const part = asRecord(entry);

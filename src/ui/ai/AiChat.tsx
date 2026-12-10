@@ -448,13 +448,21 @@ export function AiChat() {
                 </div>
               );
             })}
-            {running && !activity && !lines.some((line) => line.role === 'assistant' && (line.thinking || line.text)) && (
-              <div style={assistantRow}>
-                <div role="status" aria-label="Waiting for the model" style={activityBubble}>
-                  <span style={spinner} />
+            {(() => {
+              const lastLine = lines[lines.length - 1];
+              const waitingForReply =
+                running &&
+                !activity &&
+                (!lastLine || lastLine.role === 'user' || (!lastLine.thinking && !lastLine.text));
+              if (!waitingForReply) return null;
+              return (
+                <div style={assistantRow}>
+                  <div role="status" aria-label="Waiting for the model" style={activityBubble}>
+                    <span style={spinner} />
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
             {activity && (
               <div style={assistantRow}>
                 <div role="status" style={activityBubble}>
@@ -583,7 +591,10 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
     <div style={thinkingBlock}>
       <div style={thinkingTitleRow}>
         {live && <span aria-hidden className="gcad-think-swipe" />}
-        <span style={thinkingTitle}>Thinking</span>
+        <span style={thinkingTitle}>
+          {live && <span aria-hidden style={thinkingSpinner} />}
+          {live ? 'Thinking…' : 'Thinking'}
+        </span>
         {long && (
           <button
             type="button"
@@ -924,6 +935,19 @@ const thinkingTitleRow: CSSProperties = {
 
 const thinkingTitle: CSSProperties = {
   position: 'relative',
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 5,
+};
+
+const thinkingSpinner: CSSProperties = {
+  width: 9,
+  height: 9,
+  borderRadius: '50%',
+  border: `1.5px solid ${cssVar('border-strong')}`,
+  borderTopColor: thinkingInk,
+  animation: 'gcad-spin 0.8s linear infinite',
+  flexShrink: 0,
 };
 
 const thinkingToggle: CSSProperties = {
