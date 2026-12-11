@@ -15,10 +15,10 @@ import { mirrorDisplayTitle, mirrorIndex, mirrorMemberIds, selectMirrorGeometry 
 import { offsetDisplayTitle, offsetMemberIds, selectOffsetGeometry } from '../sketch/offsetRelation';
 import { patternDisplayTitle, patternKindIndex, patternMemberIds, selectPatternGeometry } from '../sketch/patternRelation';
 import { resetSvgGroupFromAsset, useAssetPlaceStore } from '../sketch/assetPlaceSession';
-import { duplicateSketchText, duplicateSolidText, useTextSession } from '../sketch/textSession';
+import { duplicateSketchText, duplicateSolidText, stepTextUndo, useTextSession } from '../sketch/textSession';
 import { sketchesAtPlayhead } from '../sketch/visibility';
 import { sketchIsFullyConstrained } from '../sketch/dragLock';
-import { Box, ChevronDown, ChevronRight, Download, Eye, EyeOff, FileCode2, FilePlus2, Focus, Image as ImageIcon, Lock, Orbit, Palette, Printer, Type } from 'lucide-react';
+import { Box, ChevronDown, ChevronRight, Download, Eye, EyeOff, FileCode2, FilePlus2, Focus, Image as ImageIcon, Lock, Orbit, Palette, Printer, Redo2, Type, Undo2 } from 'lucide-react';
 import { newDesignFromBody } from '../core/io/fileActions';
 import { useSettingsStore } from './settingsStore';
 import { toggleFeatureRepresentation } from './featureMenu';
@@ -226,6 +226,11 @@ export function Browser() {
   }, [surfaceId]);
 
   const document = useDocumentStore((s) => s.document);
+  const undo = useDocumentStore((s) => s.undo);
+  const redo = useDocumentStore((s) => s.redo);
+  const canUndo = useDocumentStore((s) => s.canUndo);
+  const canRedo = useDocumentStore((s) => s.canRedo);
+  const waiting = useKernelStore((s) => s.hydratedFromCache);
   const features = document.features;
   const rollbackIndex = document.rollbackIndex;
   const bodies = document.bodies;
@@ -677,6 +682,29 @@ export function Browser() {
           >
             {open.settings ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
             Design Settings
+          </button>
+          <button
+            type="button"
+            aria-label="Undo"
+            disabled={waiting || !canUndo}
+            title={waiting ? 'Waiting for the model' : 'Undo (Ctrl+Z)'}
+            onClick={() => {
+              if (useTextSession.getState().active) void stepTextUndo();
+              else undo();
+            }}
+            style={historyBtn(!waiting && canUndo)}
+          >
+            <Undo2 size={12} />
+          </button>
+          <button
+            type="button"
+            aria-label="Redo"
+            disabled={waiting || !canRedo}
+            title={waiting ? 'Waiting for the model' : 'Redo (Ctrl+Shift+Z, Ctrl+Y)'}
+            onClick={redo}
+            style={historyBtn(!waiting && canRedo)}
+          >
+            <Redo2 size={12} />
           </button>
         </div>
         {open.settings && (
@@ -2610,6 +2638,24 @@ const headerRow: CSSProperties = {
   alignItems: 'center',
   gap: 2,
 };
+
+function historyBtn(enabled: boolean): CSSProperties {
+  return {
+    width: 20,
+    height: 22,
+    padding: 0,
+    border: 'none',
+    borderRadius: 5,
+    background: cssVar('chrome-inset'),
+    color: cssVar('text-muted'),
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    opacity: enabled ? 1 : 0.35,
+    cursor: enabled ? 'pointer' : 'default',
+    flex: 'none',
+  };
+}
 
 function GroupEye({ label, hidden, onClick }: { label: string; hidden: boolean; onClick: () => void }) {
   const text = hidden ? `Show all ${label}` : `Hide all ${label}`;

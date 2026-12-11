@@ -20,6 +20,7 @@ import {
 } from './fingerGesture';
 import { boundsOfImportFrame, boundsOfSolids, isBoundsWellFramed, nextImportFrame, type ImportFitWatch } from './frameView';
 import { ViewCubeHUD } from './ViewCubeHUD';
+import { ViewCubeAdjuster, type ViewCubeAdjustAnchor } from '../ui/ViewCubeAdjuster';
 import { drawnModelEdge, type RefinedRegionPatch } from '../kernel/adapter';
 import { expandCutPocketInSolids } from './clearanceMesh';
 import { syncCurveOutlines } from './curveOutline';
@@ -1095,6 +1096,19 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     lastTangent: [number, number] | null;
   } | null>(null);
   const viewCubeHudRef = useRef<ViewCubeHUD | null>(null);
+  const viewCubePrefs = useSettingsStore((s) => s.viewCube);
+  const [viewCubeMenu, setViewCubeMenu] = useState<{ x: number; y: number } | null>(null);
+  const [viewCubeAdjustOpen, setViewCubeAdjustOpen] = useState(false);
+  const [viewCubeAnchor, setViewCubeAnchor] = useState<ViewCubeAdjustAnchor | null>(null);
+
+  useEffect(() => {
+    viewCubeHudRef.current?.setPrefs(viewCubePrefs);
+  }, [viewCubePrefs]);
+
+  useEffect(() => {
+    viewCubeHudRef.current?.setAdjustMode(viewCubeAdjustOpen);
+    if (!viewCubeAdjustOpen) setViewCubeAnchor(null);
+  }, [viewCubeAdjustOpen]);
   const gridRef = useRef<SketchGrid | null>(null);
   const inkRef = useRef<THREE.Group>(new THREE.Group());
   const inkOverlayRef = useRef<THREE.Group>(new THREE.Group());
@@ -2354,6 +2368,23 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     // ViewCube HUD (Authentic 3D Chamfered ViewCube in Upper Right)
     const viewCubeHUD = new ViewCubeHUD(controller, container, width, height);
     viewCubeHudRef.current = viewCubeHUD;
+    viewCubeHUD.setPrefs(useSettingsStore.getState().viewCube);
+    viewCubeHUD.onContextMenu = (pos) => {
+      setViewCubeMenu(pos);
+    };
+    viewCubeHUD.onPositionCommit = ({ right, top, isMobile }) => {
+      useSettingsStore
+        .getState()
+        .setViewCube(isMobile ? { mobileRight: right, mobileTop: top } : { right, top });
+    };
+    viewCubeHUD.onSizeCommit = ({ size, isMobile }) => {
+      useSettingsStore
+        .getState()
+        .setViewCube(isMobile ? { mobileSize: size } : { size });
+    };
+    viewCubeHUD.onAdjustLayout = (info) => {
+      setViewCubeAnchor(info);
+    };
 
     // Demand-driven render loop: sleeps at 0% CPU/GPU whenever scene, camera, and HUD animations are settled.
     let animId = 0;
@@ -15366,6 +15397,16 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           rendererRef={rendererRef}
         />
       ) : null}
+
+      <ViewCubeAdjuster
+        menu={viewCubeMenu}
+        adjustOpen={viewCubeAdjustOpen}
+        anchor={viewCubeAnchor}
+        isMobile={viewCubeHudRef.current?.getCenterScreen().isMobile ?? (typeof window !== 'undefined' && window.innerWidth <= 640)}
+        onCloseMenu={() => setViewCubeMenu(null)}
+        onOpenAdjust={() => setViewCubeAdjustOpen(true)}
+        onCloseAdjust={() => setViewCubeAdjustOpen(false)}
+      />
     </div>
   );
 };

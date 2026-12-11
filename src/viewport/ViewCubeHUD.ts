@@ -5,9 +5,14 @@
  */
 import * as THREE from 'three';
 import { CadCameraController } from './camera';
-import { chromeInsets, toolbarClearance } from '../ui/chromeLayout';
+import { chromeInsets, TIMELINE_HEIGHT_PX, toolbarClearance } from '../ui/chromeLayout';
+import type { ViewCubePrefs } from '../ui/settingsStore';
 
 const VIEWCUBE_HALF = 0.5;
+export const DEFAULT_VIEWCUBE_DESKTOP_SIZE = 68;
+export const DEFAULT_VIEWCUBE_MOBILE_SIZE = 44;
+export const VIEWCUBE_MIN_SIZE = 36;
+export const VIEWCUBE_MAX_SIZE = 110;
 
 /**
  * Face quads of the origin view cube.
@@ -43,7 +48,12 @@ export class ViewCubeHUD {
   private wasFaceAligned = false;
 
   private navOverlay: HTMLElement | null = null;
-  private cubeScale = 54;
+  private adjustRing: HTMLElement | null = null;
+  private cubeScale = DEFAULT_VIEWCUBE_DESKTOP_SIZE;
+  private prefs: ViewCubePrefs = {};
+  private currentRight = 84;
+  private currentTop = 82;
+  private adjustMode = false;
   private flashStart = 0;
   private static readonly FLASH_DURATION_MS = 560;
 
@@ -51,6 +61,14 @@ export class ViewCubeHUD {
   public onSketchPlane: ((normal: THREE.Vector3) => boolean) | null = null;
   /** Invoked whenever hover/click/flash visual state changes and needs a viewport redraw. */
   public onDirty: (() => void) | null = null;
+  /** Invoked when the user right-clicks directly on the ViewCube. */
+  public onContextMenu: ((pos: { x: number; y: number }) => void) | null = null;
+  /** Invoked when the user finishes dragging the ViewCube to a new position in Adjust mode. */
+  public onPositionCommit: ((pos: { right: number; top: number; isMobile: boolean }) => void) | null = null;
+  /** Invoked when the user finishes resizing the ViewCube by dragging the circle rim in Adjust mode. */
+  public onSizeCommit: ((info: { size: number; isMobile: boolean }) => void) | null = null;
+  /** Invoked while Adjust mode is active whenever the cube center/radius/size changes so attached controls track it. */
+  public onAdjustLayout: ((info: { x: number; y: number; radius: number; size: number; isMobile: boolean; resizing: boolean }) => void) | null = null;
 
   public get isFlashing(): boolean {
     return this.flashStart > 0;
@@ -84,34 +102,76 @@ export class ViewCubeHUD {
     );
     this.hudCamera.position.z = 500;
 
-    const CUBE_SIZE = 54;
+    const CUBE_SIZE = DEFAULT_VIEWCUBE_DESKTOP_SIZE;
     this.viewCubeRoot = new THREE.Group();
     this.viewCubeRoot.scale.setScalar(CUBE_SIZE);
     this.hudScene.add(this.viewCubeRoot);
 
     this.buildGeometry();
     this.createNavOverlay();
+    this.createAdjustRing();
     this.updateLayout(width, height);
     this.bindEvents();
   }
 
+  public setPrefs(prefs: ViewCubePrefs): void {
+    this.prefs = { ...prefs };
+    this.updateLayout(this.width, this.height);
+    this.onDirty?.();
+  }
+
+  public setAdjustMode(active: boolean): void {
+    this.adjustMode = active;
+    if (this.adjustRing) {
+      this.adjustRing.style.display = active ? 'block' : 'none';
+    }
+    if (this.navOverlay && active) {
+      this.navOverlay.style.display = 'none';
+    } else if (this.navOverlay && !active && this.wasFaceAligned) {
+      this.navOverlay.style.display = 'block';
+    }
+    this.resetHighlights();
+    this.updateLayout(this.width, this.height);
+    this.onDirty?.();
+  }
+
+  public getCenterScreen(): { x: number; y: number; radius: number; size: number; isMobile: boolean } {
+    const rect = this.container.getBoundingClientRect();
+    const isMobile = chromeInsets(this.width).phone;
+    return {
+      x: rect.left + (this.width - this.currentRight),
+      y: rect.top + this.currentTop,
+      radius: Math.round(this.cubeScale * 0.76),
+      size: this.cubeScale,
+      isMobile,
+    };
+  }
+
   private createFaceCanvas(label: string, textRotation: number): THREE.CanvasTexture {
+    const size = 256;
     const cv = document.createElement('canvas');
-    cv.width = 128;
-    cv.height = 128;
+    cv.width = size;
+    cv.height = size;
     const ctx = cv.getContext('2d')!;
-    ctx.fillStyle = '#ded8ce';
-    ctx.fillRect(0, 0, 128, 128);
+    ctx.fillStyle = '#e5e0d7';
+    ctx.fillRect(0, 0, size, size);
+    ctx.strokeStyle = '#b6afa2';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(4, 4, size - 8, size - 8);
     ctx.save();
-    ctx.translate(64, 64);
+    ctx.translate(size / 2, size / 2);
     ctx.rotate(textRotation);
-    ctx.font = "bold 24px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    const upper = label.toUpperCase();
+    const fontSize = upper.length >= 6 ? 52 : 58;
+    ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#2c2a26';
-    ctx.fillText(label.toUpperCase(), 0, 0);
+    ctx.fillStyle = '#181613';
+    ctx.fillText(upper, 0, 1);
     ctx.restore();
     const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
     tex.needsUpdate = true;
     return tex;
   }
@@ -236,6 +296,16 @@ export class ViewCubeHUD {
     });
   }
 
+  private clampMargins(right: number, top: number): { right: number; top: number } {
+    const pad = Math.max(36, Math.round(this.cubeScale * 0.72));
+    const maxRight = Math.max(pad, this.width - pad);
+    const maxTop = Math.max(pad, this.height - TIMELINE_HEIGHT_PX - pad);
+    return {
+      right: Math.round(Math.min(maxRight, Math.max(pad, right))),
+      top: Math.round(Math.min(maxTop, Math.max(pad, top))),
+    };
+  }
+
   public updateLayout(width: number, height: number): void {
     this.width = width;
     this.height = height;
@@ -247,20 +317,88 @@ export class ViewCubeHUD {
     this.hudCamera.updateProjectionMatrix();
 
     const chrome = chromeInsets(width);
-    this.cubeScale = chrome.phone ? 44 : 54;
+    const isMobile = chrome.phone;
+    this.cubeScale = isMobile
+      ? (this.prefs.mobileSize ?? DEFAULT_VIEWCUBE_MOBILE_SIZE)
+      : (this.prefs.size ?? DEFAULT_VIEWCUBE_DESKTOP_SIZE);
     if (this.flashStart === 0) {
       this.viewCubeRoot.scale.setScalar(this.cubeScale);
     }
-    const marginX = chrome.phone ? 58 : chrome.viewCubeMarginX;
-    const marginY = chrome.phone
+    const defaultRight = isMobile ? 58 : chrome.viewCubeMarginX;
+    const defaultTop = isMobile
       ? Math.max(chrome.viewCubeMarginY, toolbarClearance(chrome.viewCubeMarginY) + 48)
       : chrome.viewCubeMarginY;
-    this.viewCubeRoot.position.set(width / 2 - marginX, height / 2 - marginY, 0);
+    const desiredRight = isMobile
+      ? (this.prefs.mobileRight ?? defaultRight)
+      : (this.prefs.right ?? defaultRight);
+    const desiredTop = isMobile
+      ? (this.prefs.mobileTop ?? defaultTop)
+      : (this.prefs.top ?? defaultTop);
+    const clamped = this.clampMargins(desiredRight, desiredTop);
+    this.currentRight = clamped.right;
+    this.currentTop = clamped.top;
+    this.viewCubeRoot.position.set(width / 2 - clamped.right, height / 2 - clamped.top, 0);
 
     if (this.navOverlay) {
-      this.navOverlay.style.top = `${marginY}px`;
-      this.navOverlay.style.right = `${marginX}px`;
+      this.navOverlay.style.top = `${clamped.top}px`;
+      this.navOverlay.style.right = `${clamped.right}px`;
+      this.navOverlay.style.transform = `scale(${(this.cubeScale / 54).toFixed(3)})`;
     }
+    if (this.adjustRing) {
+      const ringSize = Math.round(this.cubeScale * 1.52);
+      this.adjustRing.style.width = `${ringSize}px`;
+      this.adjustRing.style.height = `${ringSize}px`;
+      this.adjustRing.style.top = `${clamped.top - ringSize / 2}px`;
+      this.adjustRing.style.right = `${clamped.right - ringSize / 2}px`;
+    }
+    if (this.adjustMode) {
+      const center = this.getCenterScreen();
+      this.onAdjustLayout?.({ ...center, resizing: this.dragState?.resize === true });
+    }
+  }
+
+  private createAdjustRing(): void {
+    const existing = document.getElementById('viewcube-adjust-ring');
+    if (existing) existing.remove();
+    const ring = document.createElement('div');
+    ring.id = 'viewcube-adjust-ring';
+    ring.title = 'Drag center to move · Drag circle edge to resize';
+    ring.style.cssText = `
+      position: absolute;
+      display: none;
+      border-radius: 50%;
+      border: 2px dashed var(--gcad-accent, #f3dca2);
+      background: color-mix(in srgb, var(--gcad-accent, #f3dca2) 8%, transparent);
+      box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.35);
+      cursor: move;
+      touch-action: none;
+      z-index: 15;
+      pointer-events: auto;
+      box-sizing: border-box;
+    `;
+    const dotStyle = `
+      position: absolute;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--gcad-accent, #f3dca2);
+      border: 1.5px solid rgba(0, 0, 0, 0.55);
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+    `;
+    const corners = [
+      { left: '14.6%', top: '14.6%' },
+      { left: '85.4%', top: '14.6%' },
+      { left: '14.6%', top: '85.4%' },
+      { left: '85.4%', top: '85.4%' },
+    ];
+    for (const c of corners) {
+      const dot = document.createElement('span');
+      dot.style.cssText = `${dotStyle} left: ${c.left}; top: ${c.top};`;
+      ring.appendChild(dot);
+    }
+    this.container.appendChild(ring);
+    this.adjustRing = ring;
   }
 
   private createNavOverlay(): void {
@@ -419,8 +557,40 @@ export class ViewCubeHUD {
     lastY: number;
     normal: THREE.Vector3;
     dragging: boolean;
+    reposition?: boolean;
+    resize?: boolean;
+    startRight?: number;
+    startTop?: number;
+    centerX?: number;
+    centerY?: number;
   } | null = null;
   private static readonly DRAG_SLOP_PX = 5;
+
+  private isAdjustRingEvent(e: Event): boolean {
+    const t = e.target;
+    return t instanceof Element && !!t.closest('#viewcube-adjust-ring');
+  }
+
+  private adjustHitKind(clientX: number, clientY: number): 'resize' | 'move' | null {
+    const center = this.getCenterScreen();
+    const dx = clientX - center.x;
+    const dy = clientY - center.y;
+    const dist = Math.hypot(dx, dy);
+    const rimBand = 13;
+    if (dist >= center.radius - rimBand && dist <= center.radius + rimBand) return 'resize';
+    if (dist < center.radius - rimBand) return 'move';
+    return null;
+  }
+
+  private resizeCursorFor(clientX: number, clientY: number): string {
+    const center = this.getCenterScreen();
+    const angle = Math.atan2(clientY - center.y, clientX - center.x);
+    const deg = ((angle * 180) / Math.PI + 360) % 180;
+    if (deg < 22.5 || deg >= 157.5) return 'ew-resize';
+    if (deg < 67.5) return 'nwse-resize';
+    if (deg < 112.5) return 'ns-resize';
+    return 'nesw-resize';
+  }
 
   private resetHighlights(): void {
     this.faceMaterials.forEach((m) => m.color.set('#ffffff'));
@@ -428,9 +598,45 @@ export class ViewCubeHUD {
     this.cornerChamferMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.set('#ded8ce'));
   }
 
+  private onContextMenuEvent = (e: MouseEvent): void => {
+    if (this.isNavEvent(e)) return;
+    const hit = this.isAdjustRingEvent(e) || !!this.checkIntersection(e.clientX, e.clientY);
+    if (!hit) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    this.onContextMenu?.({ x: e.clientX, y: e.clientY });
+  };
+
   private onPointerDown = (e: PointerEvent): void => {
     // Nav arrows sit near cube corners; don't let cube raycast steal their hits.
     if (this.isNavEvent(e)) return;
+    if (this.adjustMode && e.button === 0) {
+      const kind = this.adjustHitKind(e.clientX, e.clientY);
+      if (kind) {
+        const center = this.getCenterScreen();
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        this.dragState = {
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          lastX: e.clientX,
+          lastY: e.clientY,
+          normal: new THREE.Vector3(0, 0, 1),
+          dragging: true,
+          reposition: kind === 'move',
+          resize: kind === 'resize',
+          startRight: this.currentRight,
+          startTop: this.currentTop,
+          centerX: center.x,
+          centerY: center.y,
+        };
+        this.container.style.cursor = kind === 'resize' ? this.resizeCursorFor(e.clientX, e.clientY) : 'grabbing';
+        return;
+      }
+    }
     const hit = this.checkIntersection(e.clientX, e.clientY);
     if (hit && e.button === 0) {
       const obj = hit.object as THREE.Mesh;
@@ -457,6 +663,39 @@ export class ViewCubeHUD {
     e.preventDefault();
     e.stopPropagation();
     e.stopImmediatePropagation();
+
+    if (state.resize) {
+      const cx = state.centerX ?? this.getCenterScreen().x;
+      const cy = state.centerY ?? this.getCenterScreen().y;
+      const dist = Math.hypot(e.clientX - cx, e.clientY - cy);
+      const isMobile = chromeInsets(this.width).phone;
+      const minSize = isMobile ? 32 : VIEWCUBE_MIN_SIZE;
+      const maxSize = isMobile ? 80 : VIEWCUBE_MAX_SIZE;
+      const nextSize = Math.round(Math.min(maxSize, Math.max(minSize, dist / 0.76)));
+      if (isMobile) {
+        this.prefs = { ...this.prefs, mobileSize: nextSize };
+      } else {
+        this.prefs = { ...this.prefs, size: nextSize };
+      }
+      this.updateLayout(this.width, this.height);
+      this.onDirty?.();
+      return;
+    }
+
+    if (state.reposition) {
+      const dx = e.clientX - state.startX;
+      const dy = e.clientY - state.startY;
+      const clamped = this.clampMargins((state.startRight ?? this.currentRight) - dx, (state.startTop ?? this.currentTop) + dy);
+      const isMobile = chromeInsets(this.width).phone;
+      if (isMobile) {
+        this.prefs = { ...this.prefs, mobileRight: clamped.right, mobileTop: clamped.top };
+      } else {
+        this.prefs = { ...this.prefs, right: clamped.right, top: clamped.top };
+      }
+      this.updateLayout(this.width, this.height);
+      this.onDirty?.();
+      return;
+    }
 
     if (!state.dragging) {
       if (Math.hypot(e.clientX - state.startX, e.clientY - state.startY) < ViewCubeHUD.DRAG_SLOP_PX) {
@@ -486,6 +725,21 @@ export class ViewCubeHUD {
     e.stopImmediatePropagation();
     this.container.style.cursor = 'default';
 
+    if (state.resize) {
+      const isMobile = chromeInsets(this.width).phone;
+      this.onSizeCommit?.({ size: this.cubeScale, isMobile });
+      this.onAdjustLayout?.({ ...this.getCenterScreen(), resizing: false });
+      this.onDirty?.();
+      return;
+    }
+
+    if (state.reposition) {
+      const isMobile = chromeInsets(this.width).phone;
+      this.onPositionCommit?.({ right: this.currentRight, top: this.currentTop, isMobile });
+      this.onDirty?.();
+      return;
+    }
+
     if (!state.dragging && e.type === 'pointerup') {
       if (this.onSketchPlane?.(state.normal)) {
         this.onDirty?.();
@@ -501,12 +755,27 @@ export class ViewCubeHUD {
 
   private onPointerMove = (e: PointerEvent): void => {
     if (this.dragState) return;
+    if (this.adjustMode) {
+      const kind = this.adjustHitKind(e.clientX, e.clientY);
+      if (kind) {
+        const cur = kind === 'resize' ? this.resizeCursorFor(e.clientX, e.clientY) : 'move';
+        if (this.adjustRing) this.adjustRing.style.cursor = cur;
+        this.container.style.cursor = cur;
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        return;
+      }
+      if (this.container.style.cursor) this.container.style.cursor = '';
+      return;
+    }
     if (this.isNavEvent(e)) return;
     const hit = this.checkIntersection(e.clientX, e.clientY);
     this.resetHighlights();
 
     if (hit) {
       this.container.style.cursor = 'pointer';
+      e.stopPropagation();
+      e.stopImmediatePropagation();
       const obj = hit.object as THREE.Mesh;
       if (obj.userData.isCubeFace && typeof obj.userData.faceIndex === 'number') {
         this.faceMaterials[obj.userData.faceIndex].color.set('#c9c2b6');
@@ -516,7 +785,7 @@ export class ViewCubeHUD {
       this.onDirty?.();
     } else {
       if (this.container.style.cursor === 'pointer') {
-        this.container.style.cursor = 'default';
+        this.container.style.cursor = '';
         this.onDirty?.();
       }
     }
@@ -525,6 +794,7 @@ export class ViewCubeHUD {
   private bindEvents(): void {
     this.container.addEventListener('pointerdown', this.onPointerDown, { capture: true });
     this.container.addEventListener('pointermove', this.onPointerMove, { capture: true });
+    this.container.addEventListener('contextmenu', this.onContextMenuEvent, { capture: true });
     window.addEventListener('pointermove', this.onWindowPointerMove, { capture: true });
     window.addEventListener('pointerup', this.onWindowPointerUp, { capture: true });
     window.addEventListener('pointercancel', this.onWindowPointerUp, { capture: true });
@@ -541,7 +811,7 @@ export class ViewCubeHUD {
     if (isAligned !== this.wasFaceAligned) {
       this.wasFaceAligned = isAligned;
       if (this.navOverlay) {
-        this.navOverlay.style.display = isAligned ? 'block' : 'none';
+        this.navOverlay.style.display = isAligned && !this.adjustMode ? 'block' : 'none';
       }
     }
 
@@ -574,11 +844,15 @@ export class ViewCubeHUD {
   public dispose(): void {
     this.container.removeEventListener('pointerdown', this.onPointerDown, { capture: true });
     this.container.removeEventListener('pointermove', this.onPointerMove, { capture: true });
+    this.container.removeEventListener('contextmenu', this.onContextMenuEvent, { capture: true });
     window.removeEventListener('pointermove', this.onWindowPointerMove, { capture: true });
     window.removeEventListener('pointerup', this.onWindowPointerUp, { capture: true });
     window.removeEventListener('pointercancel', this.onWindowPointerUp, { capture: true });
     if (this.navOverlay && this.container.contains(this.navOverlay)) {
       this.container.removeChild(this.navOverlay);
+    }
+    if (this.adjustRing && this.container.contains(this.adjustRing)) {
+      this.container.removeChild(this.adjustRing);
     }
   }
 }

@@ -200,6 +200,21 @@ export interface AiPreferenceSync {
   apiKeys?: Record<string, string>;
 }
 
+export interface ViewCubePreferenceSync {
+  /** Custom desktop cube size in px (36..110). */
+  size?: number;
+  /** Custom desktop center distance from right edge in px. */
+  right?: number;
+  /** Custom desktop center distance from top edge in px. */
+  top?: number;
+  /** Custom mobile/compact cube size in px (32..80). */
+  mobileSize?: number;
+  /** Custom mobile/compact center distance from right edge in px. */
+  mobileRight?: number;
+  /** Custom mobile/compact center distance from top edge in px. */
+  mobileTop?: number;
+}
+
 export interface CloudPreferencesPayload {
   updatedAt: string;
   theme?: { mode: string; overrides: Record<string, string> };
@@ -210,6 +225,7 @@ export interface CloudPreferencesPayload {
   ai?: AiPreferenceSync;
   workspace?: unknown;
   savedAppearanceColors?: string[];
+  viewCube?: ViewCubePreferenceSync;
 }
 
 const AI_PROVIDER_IDS = ['claude', 'gemini', 'deepseek', 'grok', 'chatgpt'] as const;
@@ -223,6 +239,7 @@ export function preferenceSyncBody(prefs: CloudPreferencesPayload): {
   ai?: AiPreferenceSync;
   workspace?: unknown;
   savedAppearanceColors?: string[];
+  viewCube?: ViewCubePreferenceSync;
 } {
   const body: {
     theme: CloudPreferencesPayload['theme'];
@@ -233,6 +250,7 @@ export function preferenceSyncBody(prefs: CloudPreferencesPayload): {
     ai?: AiPreferenceSync;
     workspace?: unknown;
     savedAppearanceColors?: string[];
+    viewCube?: ViewCubePreferenceSync;
   } = {
     theme: prefs.theme,
     projection: prefs.projection,
@@ -246,7 +264,31 @@ export function preferenceSyncBody(prefs: CloudPreferencesPayload): {
   if (Array.isArray(prefs.savedAppearanceColors) && prefs.savedAppearanceColors.length > 0) {
     body.savedAppearanceColors = prefs.savedAppearanceColors.filter((c): c is string => typeof c === 'string').slice(0, 24);
   }
+  const vc = sanitizeViewCubePreference(prefs.viewCube);
+  if (vc) body.viewCube = vc;
   return body;
+}
+
+export function sanitizeViewCubePreference(incoming: ViewCubePreferenceSync | undefined): ViewCubePreferenceSync | undefined {
+  if (!incoming || typeof incoming !== 'object') return undefined;
+  const out: ViewCubePreferenceSync = {};
+  const clampNum = (val: unknown, min: number, max: number): number | undefined => {
+    if (typeof val !== 'number' || !Number.isFinite(val)) return undefined;
+    return Math.round(Math.min(max, Math.max(min, val)));
+  };
+  const size = clampNum(incoming.size, 36, 110);
+  if (size !== undefined) out.size = size;
+  const right = clampNum(incoming.right, 24, 4000);
+  if (right !== undefined) out.right = right;
+  const top = clampNum(incoming.top, 24, 4000);
+  if (top !== undefined) out.top = top;
+  const mobileSize = clampNum(incoming.mobileSize, 32, 80);
+  if (mobileSize !== undefined) out.mobileSize = mobileSize;
+  const mobileRight = clampNum(incoming.mobileRight, 24, 2000);
+  if (mobileRight !== undefined) out.mobileRight = mobileRight;
+  const mobileTop = clampNum(incoming.mobileTop, 24, 2000);
+  if (mobileTop !== undefined) out.mobileTop = mobileTop;
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function sanitizeAiPreference(incoming: AiPreferenceSync | undefined): AiPreferenceSync | undefined {

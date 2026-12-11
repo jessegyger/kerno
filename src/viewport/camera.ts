@@ -83,10 +83,12 @@ function nearestSnapUp(
   const look = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   for (const axis of SNAP_UP_AXES) {
-    if (Math.abs(axis.dot(viewDir)) > 0.2) continue;
+    // Only skip axes collinear with viewDir; 45° edges (|dot|=0.707) and corners (|dot|=0.577)
+    // must keep all non-collinear cardinal axes so clicking an edge/corner never twists 90°/180°.
+    if (Math.abs(axis.dot(viewDir)) > 0.95) continue;
     look.lookAt(eye, target, axis);
     q.setFromRotationMatrix(look);
-    const ang = quaternionAngle(current, q) - (axis.dot(preferredUp) > 0.9 ? 0.05 : 0);
+    const ang = quaternionAngle(current, q) - (axis.dot(preferredUp) > 0.9 ? 1e-3 : 0);
     if (ang < bestAng) {
       bestAng = ang;
       best = axis;

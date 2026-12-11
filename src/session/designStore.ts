@@ -1476,6 +1476,7 @@ function registerDesignCloudBridge(): void {
         ai: readAiSyncSlice(),
         workspace: readWorkspaceSyncSlice(),
         savedAppearanceColors: useAppearanceStore.getState().savedColors,
+        viewCube: settings.viewCube,
       };
     },
 
@@ -1509,6 +1510,9 @@ function registerDesignCloudBridge(): void {
       }
       if (Array.isArray(prefs.savedAppearanceColors)) {
         useAppearanceStore.getState().setSavedColorsFromCloud(prefs.savedAppearanceColors);
+      }
+      if (prefs.viewCube) {
+        useSettingsStore.getState().applyViewCube(prefs.viewCube);
       }
     },
 

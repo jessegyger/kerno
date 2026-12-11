@@ -7,7 +7,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useDocumentStore } from '../core/commands/store';
 import { useKernelStore } from '../kernel/client';
-import { Box, Undo2, Redo2 } from 'lucide-react';
+import { Box, ChevronLeft, ChevronRight, Pause, Play, SkipBack, SkipForward } from 'lucide-react';
 import { useSketchStore } from '../sketch/store';
 import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
 import {
@@ -38,7 +38,6 @@ import '../solid/patternCircTool';
 import '../solid/moveTool';
 import '../solid/headlessFeatureTools';
 import '../sketch/textTool';
-import { stepTextUndo, useTextSession } from '../sketch/textSession';
 import '../construction/constructionPlaneTools';
 import { ConstructionMark, SketchMark } from './marks';
 import { FeatureMenu, featureForFace } from './featureMenu';
@@ -137,10 +136,11 @@ export const Timeline: React.FC = () => {
     raiseSurface(surfaceId);
     return () => releaseSurface(surfaceId);
   }, [surfaceId]);
-  const { document, movePlayhead, undo, redo, canUndo, canRedo } = useDocumentStore();
+  const { document, movePlayhead } = useDocumentStore();
   const reports = useKernelStore((s) => s.features);
   const solids = useKernelStore((s) => s.solids);
   const waiting = useKernelStore((s) => s.hydratedFromCache);
+  const kernelStatus = useKernelStore((s) => s.status);
   const hover = useSelectionStore((s) => s.hoverFeature);
   const select = useSelectionStore((s) => s.selectFeature);
   const selectionItems = useSelectionStore((s) => s.items);
@@ -168,6 +168,7 @@ export const Timeline: React.FC = () => {
   } | null>(null);
   const [metrics, setMetrics] = useState({ scrollLeft: 0, scrollWidth: 0, clientWidth: 0 });
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [playing, setPlaying] = useState(false);
 
   const count = document.features.length;
   const playIndex = document.rollbackIndex ?? count;
@@ -176,7 +177,55 @@ export const Timeline: React.FC = () => {
 
   const rollTo = (index: number) => {
     if (waiting) return;
-    movePlayhead(index >= count ? null : index);
+    const clamped = Math.max(0, Math.min(count, index));
+    movePlayhead(clamped >= count ? null : clamped);
+  };
+
+  useEffect(() => {
+    if (!playing) return;
+    if (waiting || count === 0 || playIndex >= count) {
+      setPlaying(false);
+      return;
+    }
+    if (kernelStatus === 'regenerating' || kernelStatus === 'loading_worker' || kernelStatus === 'loading_model') return;
+    const timer = window.setTimeout(() => {
+      rollTo(playIndex + 1);
+    }, 550);
+    return () => window.clearTimeout(timer);
+  }, [playing, waiting, count, playIndex, kernelStatus]);
+
+  const jumpStart = () => {
+    if (waiting || count === 0) return;
+    setPlaying(false);
+    rollTo(0);
+  };
+
+  const stepBack = () => {
+    if (waiting || count === 0 || playIndex <= 0) return;
+    setPlaying(false);
+    rollTo(playIndex - 1);
+  };
+
+  const togglePlay = () => {
+    if (waiting || count === 0) return;
+    if (playing) {
+      setPlaying(false);
+      return;
+    }
+    if (playIndex >= count) rollTo(0);
+    setPlaying(true);
+  };
+
+  const stepForward = () => {
+    if (waiting || count === 0 || playIndex >= count) return;
+    setPlaying(false);
+    rollTo(playIndex + 1);
+  };
+
+  const jumpEnd = () => {
+    if (waiting || count === 0) return;
+    setPlaying(false);
+    rollTo(count);
   };
 
   const indexAt = (clientX: number) => {
@@ -187,6 +236,7 @@ export const Timeline: React.FC = () => {
   };
 
   const onPlayDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    setPlaying(false);
     dragging.current = true;
     event.currentTarget.setPointerCapture(event.pointerId);
     rollTo(indexAt(event.clientX));
@@ -323,6 +373,12 @@ export const Timeline: React.FC = () => {
       scroller.scrollLeft = Math.max(0, playX - scroller.clientWidth + margin);
     }
   };
+
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller || scroller.clientWidth === 0) return;
+    showPlayhead(scroller);
+  }, [playIndex]);
 
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
@@ -479,12 +535,62 @@ export const Timeline: React.FC = () => {
         }
         .gcad-timeline-thumb:active { cursor: grabbing; }
       `}</style>
-      <button type="button" onClick={() => { if (useTextSession.getState().active) void stepTextUndo(); else undo(); }} disabled={waiting || !canUndo} title={waiting ? 'Waiting for the model' : 'Undo (Ctrl+Z)'} style={navBtn(!waiting && canUndo)}>
-        <Undo2 size={13} />
-      </button>
-      <button type="button" onClick={redo} disabled={waiting || !canRedo} title={waiting ? 'Waiting for the model' : 'Redo (Ctrl+Shift+Z, Ctrl+Y)'} style={navBtn(!waiting && canRedo)}>
-        <Redo2 size={13} />
-      </button>
+      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 1, flex: 'none' }}>
+        <button
+          type="button"
+          aria-label="Move to beginning"
+          onClick={jumpStart}
+          disabled={waiting || count === 0 || playIndex === 0}
+          title={waiting ? 'Waiting for the model' : 'Move to beginning'}
+          style={navBtn(!waiting && count > 0 && playIndex > 0)}
+        >
+          <SkipBack size={12} />
+        </button>
+        <button
+          type="button"
+          aria-label="Previous step"
+          onClick={stepBack}
+          disabled={waiting || count === 0 || playIndex === 0}
+          title={waiting ? 'Waiting for the model' : 'Previous step'}
+          style={navBtn(!waiting && count > 0 && playIndex > 0)}
+        >
+          <ChevronLeft size={13} />
+        </button>
+        <button
+          type="button"
+          aria-label={playing ? 'Pause timeline' : 'Play timeline'}
+          aria-pressed={playing}
+          onClick={togglePlay}
+          disabled={waiting || count === 0}
+          title={waiting ? 'Waiting for the model' : playing ? 'Pause' : 'Play timeline'}
+          style={{
+            ...navBtn(!waiting && count > 0),
+            ...(playing ? { color: cssVar('accent') } : {}),
+          }}
+        >
+          {playing ? <Pause size={12} /> : <Play size={12} />}
+        </button>
+        <button
+          type="button"
+          aria-label="Next step"
+          onClick={stepForward}
+          disabled={waiting || count === 0 || playIndex >= count}
+          title={waiting ? 'Waiting for the model' : 'Next step'}
+          style={navBtn(!waiting && count > 0 && playIndex < count)}
+        >
+          <ChevronRight size={13} />
+        </button>
+        <button
+          type="button"
+          aria-label="Move to end"
+          onClick={jumpEnd}
+          disabled={waiting || count === 0 || playIndex >= count}
+          title={waiting ? 'Waiting for the model' : 'Move to end'}
+          style={navBtn(!waiting && count > 0 && playIndex < count)}
+        >
+          <SkipForward size={12} />
+        </button>
+      </div>
       <div style={{ width: 1, height: 16, background: cssVar('divider'), margin: '0 2px', flex: 'none' }} />
       <div
         style={{
@@ -747,8 +853,8 @@ export const Timeline: React.FC = () => {
 
 function navBtn(on: boolean): React.CSSProperties {
   return {
-    width: 24,
-    height: 24,
+    width: 20,
+    height: 22,
     padding: 0,
     flex: 'none',
     display: 'inline-flex',

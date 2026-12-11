@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { useCloudStore } from '../cloud/cloudStore';
+import { sanitizeViewCubePreference, type ViewCubePreferenceSync } from '../cloud/plans';
 import { setActiveLengthUnit, type DisplayLengthUnit } from '../core/expressions/units';
 import {
   DEFAULT_GRAPHICS_QUALITY,
@@ -29,6 +30,31 @@ const AUTO_LOOK_AT_SKETCH_KEY = 'gcad:autoLookAtSketch:v1';
 const DISPLAY_UNIT_KEY = 'gcad:displayUnit:v1';
 const GRAPHICS_QUALITY_KEY = 'gcad:graphicsQuality:v1';
 const NAVIGATION_KEY = 'gcad:navigation:v1';
+const VIEWCUBE_KEY = 'gcad:viewCube:v1';
+
+export type ViewCubePrefs = ViewCubePreferenceSync;
+
+function loadViewCube(): ViewCubePrefs {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(VIEWCUBE_KEY);
+    if (!raw) return {};
+    return sanitizeViewCubePreference(JSON.parse(raw) as ViewCubePrefs) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+function saveViewCube(prefs: ViewCubePrefs): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const clean = sanitizeViewCubePreference(prefs);
+    if (!clean) window.localStorage.removeItem(VIEWCUBE_KEY);
+    else window.localStorage.setItem(VIEWCUBE_KEY, JSON.stringify(clean));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
 
 function loadNavigation(): NavigationSettings {
   if (typeof window === 'undefined' || !window.localStorage) return { ...DEFAULT_NAVIGATION_SETTINGS };
@@ -187,6 +213,7 @@ interface SettingsState {
   displayUnit: DisplayLengthUnit;
   graphicsQuality: GraphicsQualitySettings;
   navigation: NavigationSettings;
+  viewCube: ViewCubePrefs;
   openSettings: (section?: SettingsSection, ioMode?: SettingsIoMode, exportBodyId?: string | null) => void;
   closeSettings: () => void;
   setSection: (section: SettingsSection) => void;
@@ -203,6 +230,9 @@ interface SettingsState {
   setNavigation: (patch: Partial<NavigationSettings>) => void;
   applyNavigationPreset: (preset: NavigationPresetId) => void;
   resetNavigation: () => void;
+  setViewCube: (patch: Partial<ViewCubePrefs>) => void;
+  resetViewCube: (scope?: 'desktop' | 'mobile' | 'all') => void;
+  applyViewCube: (prefs: ViewCubePrefs) => void;
 }
 
 export const useSettingsStore = create<SettingsState>((set) => ({
@@ -217,6 +247,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   displayUnit: loadDisplayUnit(),
   graphicsQuality: loadGraphicsQuality(),
   navigation: loadNavigation(),
+  viewCube: loadViewCube(),
   openSettings: (section = 'general', ioMode, exportBodyId) =>
     set((state) => ({
       open: true,
@@ -236,6 +267,37 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   applyProjection: (projection) => {
     saveProjection(projection);
     set({ projection });
+  },
+  setViewCube: (patch) =>
+    set((state) => {
+      const merged: ViewCubePrefs = { ...state.viewCube, ...patch };
+      const clean = sanitizeViewCubePreference(merged) ?? {};
+      saveViewCube(clean);
+      useCloudStore.getState().schedulePrefsSync();
+      return { viewCube: clean };
+    }),
+  resetViewCube: (scope = 'all') =>
+    set((state) => {
+      const next: ViewCubePrefs = { ...state.viewCube };
+      if (scope === 'all' || scope === 'desktop') {
+        delete next.size;
+        delete next.right;
+        delete next.top;
+      }
+      if (scope === 'all' || scope === 'mobile') {
+        delete next.mobileSize;
+        delete next.mobileRight;
+        delete next.mobileTop;
+      }
+      const clean = sanitizeViewCubePreference(next) ?? {};
+      saveViewCube(clean);
+      useCloudStore.getState().schedulePrefsSync();
+      return { viewCube: clean };
+    }),
+  applyViewCube: (prefs) => {
+    const clean = sanitizeViewCubePreference(prefs) ?? {};
+    saveViewCube(clean);
+    set({ viewCube: clean });
   },
   // Intentionally local-only: do NOT sync touchKeys to cloud across devices.
   setTouchKeys: (touchKeys) => {

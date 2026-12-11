@@ -89,6 +89,39 @@ describe('plane picker view', () => {
     expect(controller.target.distanceTo(bodyCenter)).toBeLessThan(1e-4);
   });
 
+  it('snaps 45-degree ViewCube edges and corners to the closest orientation without twisting', () => {
+    // 1. From near-upright Front-Top view, clicking the Front-Top 45° edge must stay upright (Z-up), NOT roll 90° sideways to ±X
+    const cam1 = new THREE.PerspectiveCamera(45, 1, 0.1, 10000);
+    cam1.up.set(0, 0, 1);
+    cam1.position.set(5, -140, 110);
+    cam1.lookAt(0, 0, 0);
+    const ctrl1 = new CadCameraController(cam1, fakeElement());
+    ctrl1.alignCamera(new THREE.Vector3(0, -1, 1).normalize());
+    settle(ctrl1);
+    expect(cam1.up.z).toBeGreaterThan(0.65);
+    expect(Math.abs(cam1.up.x)).toBeLessThan(0.05);
+
+    // 2. From a sideways-rolled orientation (X-up), clicking the same Front-Top 45° edge stays closest (X-up)
+    const cam2 = new THREE.PerspectiveCamera(45, 1, 0.1, 10000);
+    cam2.up.set(1, 0, 0);
+    cam2.position.set(0, -130, 120);
+    cam2.lookAt(0, 0, 0);
+    const ctrl2 = new CadCameraController(cam2, fakeElement());
+    ctrl2.alignCamera(new THREE.Vector3(0, -1, 1).normalize());
+    settle(ctrl2);
+    expect(cam2.up.x).toBeGreaterThan(0.95);
+
+    // 3. From underneath (-Z up), clicking a bottom corner stays -Z up instead of flipping 180° to +Z up
+    const cam3 = new THREE.PerspectiveCamera(45, 1, 0.1, 10000);
+    cam3.up.set(0, 0, -1);
+    cam3.position.set(110, -100, -90);
+    cam3.lookAt(0, 0, 0);
+    const ctrl3 = new CadCameraController(cam3, fakeElement());
+    ctrl3.alignCamera(new THREE.Vector3(1, -1, -1).normalize());
+    settle(ctrl3);
+    expect(cam3.up.z).toBeLessThan(-0.7);
+  });
+
   it('keeps a shift-click as a click until the pointer travels', () => {
     const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 10000);
     camera.position.set(80, -80, 80);
