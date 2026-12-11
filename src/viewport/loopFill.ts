@@ -526,6 +526,8 @@ export function syncMultiArrows(
     normal: THREE.Vector3;
     travel: number;
     convex?: boolean;
+    color?: string;
+    hotColor?: string;
   }>,
 ): ExtrudeArrow[] {
   clearGroup(group);
@@ -533,6 +535,13 @@ export function syncMultiArrows(
   for (const spec of specs) {
     const arrow = flatArrow(group, null, spec.origin, spec.normal, spec.direction, spec.travel, spec.id);
     arrow.convex = Boolean(spec.convex);
+    if (spec.color) {
+      arrow.root.userData.arrowColor = spec.color;
+      arrow.root.userData.arrowHotColor = spec.hotColor ?? ARROW_HOT;
+      const fill = arrow.root.children[0]?.children[1] as THREE.Mesh | undefined;
+      const mat = fill?.material as THREE.MeshBasicMaterial | undefined;
+      if (mat) mat.color.set(spec.color);
+    }
     arrows.push(arrow);
   }
   return arrows;
@@ -542,7 +551,17 @@ export function setExtrudeArrowHot(arrows: ExtrudeArrow[], hot: ExtrudeArrow | n
   for (const arrow of arrows) {
     const fill = arrow.root.children[0]?.children[1] as THREE.Mesh | undefined;
     const mat = fill?.material as THREE.MeshBasicMaterial | undefined;
-    if (mat) mat.color.set(arrow.root.userData.holeSize ? holeSizeHotColor(arrow === hot) : arrow === hot ? ARROW_HOT : ARROW_FILL);
+    if (mat) {
+      const customIdle = arrow.root.userData.arrowColor as string | undefined;
+      const customHot = arrow.root.userData.arrowHotColor as string | undefined;
+      mat.color.set(
+        arrow.root.userData.holeSize
+          ? holeSizeHotColor(arrow === hot)
+          : arrow === hot
+            ? (customHot ?? ARROW_HOT)
+            : (customIdle ?? ARROW_FILL),
+      );
+    }
   }
 }
 

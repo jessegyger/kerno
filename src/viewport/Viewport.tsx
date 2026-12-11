@@ -127,7 +127,7 @@ import { useChamferStore } from '../solid/chamferSession';
 import { activeVertexEdgeDistances, pickSelectedVertexBall, pickSelectedVertexEdgeDot, pickSolidCornerVertex, sameVertexTarget, VERTEX_BALL_STEM_PX, VERTEX_EDGE_COLORS } from '../solid/vertexPick';
 import { useShellStore } from '../solid/shellSession';
 import {
-  computeScaleArrowSpec,
+  computeScaleArrowSpecs,
   resolveScaleAnchorPoint,
   resolveScaleFactors,
   useScaleStore,
@@ -6328,6 +6328,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       }
     } else if (cornerToolActive && cornerHover?.kind === 'node' && sketchPlane) {
       hoveredPointWorld = fromPlaneUv(cornerHover.pointUv, sketchPlane, sketchPlacement);
+    } else if (scaleActive && scaleHoveredSnap) {
+      hoveredPointWorld = new THREE.Vector3(...scaleHoveredSnap.point);
+      extraVertices.push(hoveredPointWorld);
     }
     let selectedPointWorld: THREE.Vector3 | null = null;
     if (scaleActive && scaleAnchor === 'point' && scaleAnchorPoint) {
@@ -9392,16 +9395,18 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     };
   }, [shellActive, shellAnchor, draftActive, draftAnchor, draftPickStep, holeActive, holeArrow, holeDiameterArrow, cameraController]);
 
-  // Dedicated Scale 3D drag arrow sync (never tears down the live arrow during drag!).
+  // Dedicated Scale 3D drag arrow sync (never tears down live arrows during drag!).
   useEffect(() => {
     const scaleGroup = scaleArrowGroupRef.current;
-    const scaleArrowComputed = scaleActive
-      ? computeScaleArrowSpec(
+    const scaleArrowSpecs = scaleActive
+      ? computeScaleArrowSpecs(
           {
             active: scaleActive,
             bodies: scaleBodies,
             mode: scaleMode,
             factor: scaleFactor,
+            sx: scaleSx,
+            sy: scaleSy,
             sz: scaleSz,
             anchor: scaleAnchor,
             anchorPoint: scaleAnchorPoint,
@@ -9410,29 +9415,40 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           },
           solids,
         )
-      : null;
-    if (!scaleArrowComputed) {
+      : [];
+    const canPatchInPlace =
+      useScaleStore.getState().dragging &&
+      scaleArrowsRef.current.length === scaleArrowSpecs.length &&
+      scaleArrowSpecs.every((spec, idx) => scaleArrowsRef.current[idx]?.side === spec.id);
+    if (scaleArrowSpecs.length === 0) {
       scaleArrowsRef.current = syncMultiArrows(scaleGroup, []);
-    } else if (useScaleStore.getState().dragging && scaleArrowsRef.current.length === 1) {
-      // Update travel in-place during active drag without disposing the arrow mesh.
-      scaleArrowsRef.current[0].travel = scaleArrowComputed.travel;
+    } else if (canPatchInPlace) {
+      // Update origin/travel in-place during active drag without disposing the arrow meshes.
+      for (let i = 0; i < scaleArrowSpecs.length; i += 1) {
+        const spec = scaleArrowSpecs[i];
+        const arrow = scaleArrowsRef.current[i];
+        arrow.origin.set(...spec.origin);
+        arrow.travel = spec.travel;
+      }
     } else {
-      scaleArrowsRef.current = syncMultiArrows(scaleGroup, [
-        {
-          id: 1 as const,
-          origin: new THREE.Vector3(...scaleArrowComputed.origin),
-          direction: new THREE.Vector3(...scaleArrowComputed.direction),
-          normal: new THREE.Vector3(...scaleArrowComputed.direction),
-          travel: scaleArrowComputed.travel,
+      scaleArrowsRef.current = syncMultiArrows(
+        scaleGroup,
+        scaleArrowSpecs.map((spec) => ({
+          id: spec.id,
+          origin: new THREE.Vector3(...spec.origin),
+          direction: new THREE.Vector3(...spec.direction),
+          normal: new THREE.Vector3(...spec.normal),
+          travel: spec.travel,
           convex: false,
-        },
-      ]);
+          ...(spec.color ? { color: spec.color, hotColor: spec.hotColor } : {}),
+        })),
+      );
     }
     if (cameraController && rendererRef.current && scaleArrowsRef.current.length) {
       poseExtrudeArrows(scaleArrowsRef.current, cameraController.camera, rendererRef.current.domElement.clientHeight);
     }
     markSceneDirtyRef.current?.();
-  }, [scaleActive, scaleBodies, scalePickStep, scaleMode, scaleFactor, scaleSz, scaleAnchor, scaleAnchorPoint, scaleRefFace, scaleDeltaDistance, solids, cameraController]);
+  }, [scaleActive, scaleBodies, scalePickStep, scaleMode, scaleFactor, scaleSx, scaleSy, scaleSz, scaleAnchor, scaleAnchorPoint, scaleRefFace, scaleDeltaDistance, solids, cameraController]);
 
   useEffect(() => {
     if (!scaleActive) {

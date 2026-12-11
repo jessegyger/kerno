@@ -33,12 +33,16 @@ export interface ScaleRefFace {
 }
 
 export interface ScaleArrowSpec {
+  id: number;
   origin: [number, number, number];
   direction: [number, number, number];
+  normal: [number, number, number];
   travel: number;
-  /** Half-extent used to map default arrow drag distance to scale factor. */
+  /** Extent used to map arrow drag distance to scale factor. */
   baseExtent: number;
-  kind: 'factor' | 'distance';
+  kind: 'factor' | 'distance' | 'sx' | 'sy' | 'sz';
+  color?: string;
+  hotColor?: string;
 }
 
 export interface ScaleHoldTransform {
@@ -82,7 +86,7 @@ interface ScaleSession {
   setHoveredFace: (face: { bodyId: string; faceName: string; pickToken?: string } | null) => void;
   setMode: (mode: ScaleMode) => void;
   setFactor: (val: string, source?: 'type' | 'drag') => void;
-  setAxisFactor: (axis: 'sx' | 'sy' | 'sz', val: string) => void;
+  setAxisFactor: (axis: 'sx' | 'sy' | 'sz', val: string, source?: 'type' | 'drag') => void;
   setAnchor: (anchor: ScaleAnchor) => void;
   setAnchorPoint: (pt: [number, number, number]) => void;
   clearAnchorPoint: () => void;
@@ -172,38 +176,123 @@ export function resolveScaleAnchorPoint(
   ];
 }
 
-/** Compute the 3D drag arrow placement for the active Scale session. */
-export function computeScaleArrowSpec(
-  state: Pick<ScaleSession, 'active' | 'bodies' | 'mode' | 'factor' | 'sz' | 'anchor' | 'anchorPoint' | 'refFace' | 'deltaDistance'>,
+/** Compute all 3D drag arrow placements for the active Scale session. */
+export function computeScaleArrowSpecs(
+  state: Pick<
+    ScaleSession,
+    'active' | 'bodies' | 'mode' | 'factor' | 'sx' | 'sy' | 'sz' | 'anchor' | 'anchorPoint' | 'refFace' | 'deltaDistance'
+  >,
   solids: readonly ScaleSolidLike[],
-): ScaleArrowSpec | null {
-  if (!state.active || state.bodies.length === 0) return null;
+): ScaleArrowSpec[] {
+  if (!state.active || state.bodies.length === 0) return [];
+  const [sx, sy, sz] = resolveScaleFactors(state);
+  const anchorPt = resolveScaleAnchorPoint(state, solids);
+
   if (state.refFace) {
     const rf = state.refFace;
     const delta = parseSignedMm(state.deltaDistance);
-    return {
-      origin: rf.point,
-      direction: rf.normal,
-      travel: delta,
-      baseExtent: Math.max(1, Math.abs(rf.baseDist)),
-      kind: 'distance',
-    };
+    // Keep the arrow riding on the scaled face laterally while keeping its base plane exact along rf.normal.
+    const scaledPt: [number, number, number] = [
+      anchorPt[0] + sx * (rf.point[0] - anchorPt[0]),
+      anchorPt[1] + sy * (rf.point[1] - anchorPt[1]),
+      anchorPt[2] + sz * (rf.point[2] - anchorPt[2]),
+    ];
+    const shiftAlongN =
+      (scaledPt[0] - rf.point[0]) * rf.normal[0] +
+      (scaledPt[1] - rf.point[1]) * rf.normal[1] +
+      (scaledPt[2] - rf.point[2]) * rf.normal[2];
+    const origin: [number, number, number] = [
+      scaledPt[0] - shiftAlongN * rf.normal[0],
+      scaledPt[1] - shiftAlongN * rf.normal[1],
+      scaledPt[2] - shiftAlongN * rf.normal[2],
+    ];
+    return [
+      {
+        id: 1,
+        origin,
+        direction: rf.normal,
+        normal: rf.normal,
+        travel: delta,
+        baseExtent: Math.max(1, Math.abs(rf.baseDist)),
+        kind: 'distance',
+      },
+    ];
   }
+
   const box = selectedBodiesBbox(state.bodies, solids);
-  if (!box) return null;
-  const cx = (box.min[0] + box.max[0]) * 0.5;
-  const cy = (box.min[1] + box.max[1]) * 0.5;
-  const anchorPt = resolveScaleAnchorPoint(state, solids);
-  const halfZ = Math.max(5, Math.abs(box.max[2] - anchorPt[2]));
-  const f = Number(state.mode === 'uniform' ? state.factor : state.sz);
-  const validF = Number.isFinite(f) && f > 0 ? f : 1;
-  return {
-    origin: [cx, cy, box.max[2]],
-    direction: [0, 0, 1],
-    travel: (validF - 1) * halfZ,
-    baseExtent: halfZ,
-    kind: 'factor',
-  };
+  if (!box) return [];
+  const rawCx = (box.min[0] + box.max[0]) * 0.5;
+  const rawCy = (box.min[1] + box.max[1]) * 0.5;
+  const rawCz = (box.min[2] + box.max[2]) * 0.5;
+  const scaledCx = anchorPt[0] + sx * (rawCx - anchorPt[0]);
+  const scaledCy = anchorPt[1] + sy * (rawCy - anchorPt[1]);
+  const scaledCz = anchorPt[2] + sz * (rawCz - anchorPt[2]);
+
+  if (state.mode === 'nonUniform') {
+    const axes: Array<{
+      id: number;
+      idx: 0 | 1 | 2;
+      kind: 'sx' | 'sy' | 'sz';
+      scale: number;
+      color: string;
+      hotColor: string;
+    }> = [
+      { id: 1, idx: 0, kind: 'sx', scale: sx, color: '#ef4444', hotColor: '#f87171' },
+      { id: 2, idx: 1, kind: 'sy', scale: sy, color: '#22c55e', hotColor: '#4ade80' },
+      { id: 3, idx: 2, kind: 'sz', scale: sz, color: '#3b82f6', hotColor: '#60a5fa' },
+    ];
+    const centers: [number, number, number] = [scaledCx, scaledCy, scaledCz];
+    return axes.map(({ id, idx, kind, scale, color, hotColor }) => {
+      const posDist = box.max[idx] - anchorPt[idx];
+      const negDist = anchorPt[idx] - box.min[idx];
+      const dirSign = posDist >= negDist ? 1 : -1;
+      const faceDist = Math.max(posDist, negDist);
+      const baseExtent = Math.max(1, faceDist);
+      const origin: [number, number, number] = [centers[0], centers[1], centers[2]];
+      origin[idx] = dirSign > 0 ? box.max[idx] : box.min[idx];
+      const direction: [number, number, number] = [0, 0, 0];
+      direction[idx] = dirSign;
+      return {
+        id,
+        origin,
+        direction,
+        normal: direction,
+        travel: (scale - 1) * baseExtent,
+        baseExtent,
+        kind,
+        color,
+        hotColor,
+      };
+    });
+  }
+
+  const posZ = box.max[2] - anchorPt[2];
+  const negZ = anchorPt[2] - box.min[2];
+  const dirZ = posZ >= negZ ? 1 : -1;
+  const baseZ = Math.max(1, Math.max(posZ, negZ));
+  const dirVec: [number, number, number] = [0, 0, dirZ];
+  return [
+    {
+      id: 1,
+      origin: [scaledCx, scaledCy, dirZ > 0 ? box.max[2] : box.min[2]],
+      direction: dirVec,
+      normal: dirVec,
+      travel: (sz - 1) * baseZ,
+      baseExtent: baseZ,
+      kind: 'factor',
+    },
+  ];
+}
+
+/** Compute the primary 3D drag arrow placement for the active Scale session. */
+export function computeScaleArrowSpec(
+  state: Pick<
+    ScaleSession,
+    'active' | 'bodies' | 'mode' | 'factor' | 'sx' | 'sy' | 'sz' | 'anchor' | 'anchorPoint' | 'refFace' | 'deltaDistance'
+  >,
+  solids: readonly ScaleSolidLike[],
+): ScaleArrowSpec | null {
+  return computeScaleArrowSpecs(state, solids)[0] ?? null;
 }
 
 function parseSignedMm(raw: string): number {
@@ -379,8 +468,25 @@ export const useScaleStore = create<ScaleSession>((set, get) => ({
     }
   },
 
-  setPickStep: (pickStep) =>
-    set({ pickStep, hoveredBodyId: null, hoveredFace: null, hoveredSnap: null, error: null }),
+  setPickStep: (pickStep) => {
+    if (pickStep === 'anchorPoint') {
+      // Reset scale back to 1 when entering point-pick mode so the user always picks on the true unscaled body.
+      set({
+        pickStep,
+        factor: '1',
+        sx: '1',
+        sy: '1',
+        sz: '1',
+        deltaDistance: '0',
+        hoveredBodyId: null,
+        hoveredFace: null,
+        hoveredSnap: null,
+        error: null,
+      });
+      return;
+    }
+    set({ pickStep, hoveredBodyId: null, hoveredFace: null, hoveredSnap: null, error: null });
+  },
 
   toggleBody: (bodyId) => {
     const prev = get().bodies;
@@ -434,17 +540,43 @@ export const useScaleStore = create<ScaleSession>((set, get) => ({
     schedulePreview(get(), source === 'drag');
   },
 
-  setAxisFactor: (axis, val) => {
-    set({ [axis]: val, error: null } as Partial<ScaleSession>);
-    schedulePreview(get());
+  setAxisFactor: (axis, val, source = 'type') => {
+    const rf = get().refFace;
+    let deltaDistance = get().deltaDistance;
+    if (rf && get().mode === 'nonUniform' && dominantAxis(rf.normal) === axis) {
+      const f = Number(val);
+      if (Number.isFinite(f) && f > 0) {
+        deltaDistance = String(round3((f - 1) * rf.baseDist));
+      }
+    }
+    set({ [axis]: val, deltaDistance, error: null } as Partial<ScaleSession>);
+    schedulePreview(get(), source === 'drag');
   },
 
   setAnchor: (anchor) => {
     const nextPickStep: ScalePickStep = anchor === 'point' ? 'anchorPoint' : 'bodies';
+    if (anchor === 'point') {
+      // Reset scale to 1 when switching to Point origin so the user picks on the unscaled body.
+      set({
+        anchor,
+        pickStep: nextPickStep,
+        factor: '1',
+        sx: '1',
+        sy: '1',
+        sz: '1',
+        deltaDistance: '0',
+        hoveredBodyId: null,
+        hoveredFace: null,
+        hoveredSnap: null,
+        error: null,
+      });
+      schedulePreview(get());
+      return;
+    }
     set({ anchor, pickStep: nextPickStep, error: null });
     // Recompute refFace baseDist if a reference face is active
     const rf = get().refFace;
-    if (rf && anchor !== 'point') {
+    if (rf) {
       const anchorPt = resolveScaleAnchorPoint(get(), useKernelStore.getState().solids);
       const baseDist =
         (rf.point[0] - anchorPt[0]) * rf.normal[0] +
@@ -512,8 +644,9 @@ export const useScaleStore = create<ScaleSession>((set, get) => ({
       });
       return;
     }
-    const f = Number(state.factor);
-    const curDelta = Number.isFinite(f) && f > 0 ? round3((f - 1) * baseDist) : 0;
+    const axis = state.mode === 'nonUniform' ? dominantAxis(face.normal) : null;
+    const rawScale = axis ? Number(state[axis]) : Number(state.factor);
+    const curDelta = Number.isFinite(rawScale) && rawScale > 0 ? round3((rawScale - 1) * baseDist) : 0;
     set({
       bodies: nextBodies,
       refFace: { ...face, baseDist },

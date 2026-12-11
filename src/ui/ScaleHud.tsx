@@ -54,14 +54,23 @@ function ScaleHudInner() {
 
   const factorRef = useRef<HTMLInputElement>(null);
   const distRef = useRef<HTMLInputElement>(null);
+  const sxRef = useRef<HTMLInputElement>(null);
+  const syRef = useRef<HTMLInputElement>(null);
+  const szRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!active) return;
     const unbindFactor = bindDraggedInput('scale-factor', () => factorRef.current);
     const unbindDist = bindDraggedInput('scale-distance', () => distRef.current);
+    const unbindSx = bindDraggedInput('scale-sx', () => sxRef.current);
+    const unbindSy = bindDraggedInput('scale-sy', () => syRef.current);
+    const unbindSz = bindDraggedInput('scale-sz', () => szRef.current);
     return () => {
       unbindFactor();
       unbindDist();
+      unbindSx();
+      unbindSy();
+      unbindSz();
     };
   }, [active]);
 
@@ -95,6 +104,9 @@ function ScaleHudInner() {
         deltaDistance={deltaDistance}
         factorRef={factorRef}
         distRef={distRef}
+        sxRef={sxRef}
+        syRef={syRef}
+        szRef={szRef}
         setPickStep={setPickStep}
         clearBodies={clearBodies}
         setMode={setMode}
@@ -123,6 +135,9 @@ function ScaleHudBody({
   deltaDistance,
   factorRef,
   distRef,
+  sxRef,
+  syRef,
+  szRef,
   setPickStep,
   clearBodies,
   setMode,
@@ -146,11 +161,14 @@ function ScaleHudBody({
   deltaDistance: string;
   factorRef: React.RefObject<HTMLInputElement | null>;
   distRef: React.RefObject<HTMLInputElement | null>;
+  sxRef: React.RefObject<HTMLInputElement | null>;
+  syRef: React.RefObject<HTMLInputElement | null>;
+  szRef: React.RefObject<HTMLInputElement | null>;
   setPickStep: (step: 'bodies' | 'anchorPoint' | 'refFace' | 'snapTarget') => void;
   clearBodies: () => void;
   setMode: (mode: 'uniform' | 'nonUniform') => void;
   setFactor: (val: string, source?: 'type' | 'drag') => void;
-  setAxisFactor: (axis: 'sx' | 'sy' | 'sz', val: string) => void;
+  setAxisFactor: (axis: 'sx' | 'sy' | 'sz', val: string, source?: 'type' | 'drag') => void;
   setAnchor: (anchor: 'center' | 'origin' | 'point') => void;
   clearAnchorPoint: () => void;
   clearRefFace: () => void;
@@ -398,14 +416,25 @@ function ScaleHudBody({
         <>
           {(
             [
-              ['sx', 'Scale X', sx],
-              ['sy', 'Scale Y', sy],
-              ['sz', 'Scale Z', sz],
+              ['sx', 'Scale X', sx, sxRef, '#ef4444'],
+              ['sy', 'Scale Y', sy, syRef, '#22c55e'],
+              ['sz', 'Scale Z', sz, szRef, '#3b82f6'],
             ] as const
-          ).map(([axis, label, val]) => (
+          ).map(([axis, label, val, refObj, axisColor]) => (
             <HudField key={axis} label={label} hideLabelInHorizontal>
               <label style={adaptiveFieldBoxStyle('solid', hotField === axis, layout)}>
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: '50%',
+                    background: axisColor,
+                    flexShrink: 0,
+                  }}
+                />
                 <input
+                  ref={refObj}
                   value={val}
                   placeholder="1"
                   aria-label={label}
@@ -414,7 +443,7 @@ function ScaleHudBody({
                   spellCheck={false}
                   onFocus={() => setHotField(axis)}
                   onBlur={() => setHotField(null)}
-                  onChange={(e) => setAxisFactor(axis, e.target.value)}
+                  onChange={(e) => setAxisFactor(axis, e.target.value, 'type')}
                   style={adaptiveInputStyle(layout, 52, val)}
                 />
                 <span style={hudUnitStyle}>×</span>
