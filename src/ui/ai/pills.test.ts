@@ -23,7 +23,7 @@ function edge(name: string): SelectionItem {
 }
 
 describe('AI selection pills', () => {
-  it('keeps faces, edges, and sketch lines and drops bodies and features', () => {
+  it('keeps bodies, faces, edges, and sketch lines and drops features', () => {
     const items: SelectionItem[] = [
       face('box/cap.end'),
       edge('box/edge.0'),
@@ -31,14 +31,19 @@ describe('AI selection pills', () => {
       { kind: 'body', bodyId: 'body_main' },
       { kind: 'feature', id: 'extrude_1' },
     ];
-    const pills = pillsFromSelection(items);
-    expect(pills.map((pill) => pill.kind)).toEqual(['face', 'edge', 'line']);
-    expect(describePill(pills[0])).toContain('body=body_main');
-    expect(describePill(pills[2])).toContain('sketch=sk_1');
+    const pills = pillsFromSelection(items, { body_main: 'Gear1_Crank' });
+    expect(pills.map((pill) => pill.kind)).toEqual(['body', 'face', 'edge', 'line']);
+    expect(displayPill(pills[0])).toBe('Body Gear1_Crank');
+    expect(describePill(pills[0])).toBe('body id=body_main name=Gear1_Crank');
+    expect(describePill(pills[1])).toContain('body=body_main');
+    expect(describePill(pills[3])).toContain('sketch=sk_1');
     const text = userTurnText('fillet these', pills);
     expect(text).toContain('fillet these');
     expect(text).toContain('Selected:');
+    expect(text).toContain('body id=body_main name=Gear1_Crank');
     expect(text).toContain('line=line_a');
+    const withoutBody = selectionWithoutPill(items, pills[0]);
+    expect(withoutBody.some((item) => item.kind === 'body')).toBe(false);
   });
 
   it('removes one pill and leaves the rest of the selection', () => {

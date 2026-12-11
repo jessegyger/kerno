@@ -474,4 +474,31 @@ describe('model providers', () => {
     expect(listed).toEqual(['gemini-2.5-pro', 'gemini-4-hydrogen']);
     expect(urls).toHaveLength(2);
   });
+
+  it('filters out unusable Gemini models (nano-banana, gemma, image, tts, live, robotics) and sorts newest first', () => {
+    const raw = parseListedModels('gemini', {
+      models: [
+        { name: 'models/gemini-1.5-flash-001', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-2.5-pro', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-4-hydrogen', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/nano-banana-pro-preview', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemma-3-27b-it', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/learnlm-2.0-flash-experimental', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-2.5-flash-image-preview', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-2.5-flash-preview-tts', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-2.0-flash-live-001', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-robotics-er-1.5-preview', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-2.5-computer-use-preview', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/deep-research-pro-preview-12-2025', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-1.0-pro-vision-latest', supportedGenerationMethods: ['generateContent'] },
+      ],
+    });
+    expect(modelChoices(raw)).toEqual([
+      'gemini-4-hydrogen',
+      'gemini-2.5-pro',
+      'gemini-2.5-flash',
+      'gemini-1.5-flash-001',
+    ]);
+  });
 });

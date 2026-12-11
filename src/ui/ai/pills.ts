@@ -4,6 +4,7 @@
 import { curvesOf, pickedFacesOf, type SelectionItem } from '../../session/selection';
 
 export type AiPill =
+  | { kind: 'body'; bodyId: string; bodyName?: string; label: string }
   | { kind: 'face'; bodyId: string; faceName: string; token?: string; label: string }
   | { kind: 'edge'; bodyId: string; edgeName: string; label: string }
   | { kind: 'line'; sketchId: string; lineId: string; label: string };
@@ -17,6 +18,10 @@ export function readablePillName(name: string): string {
 }
 
 export function displayPill(pill: AiPill): string {
+  if (pill.kind === 'body') {
+    const name = readablePillName(pill.bodyName || pill.bodyId);
+    return name ? `Body ${name}` : 'Body';
+  }
   const raw = pill.kind === 'face' ? pill.faceName : pill.kind === 'edge' ? pill.edgeName : pill.lineId;
   const name = readablePillName(raw);
   if (pill.kind === 'face') return name ? `Face ${name}` : 'Face';
@@ -31,8 +36,8 @@ export function holdComposerSelection(pills: AiPill[]): void {
   heldSelection = pills.length > 0 ? pills.map(pillStamp).sort().join('|') : '';
 }
 
-export function pillsForComposer(items: SelectionItem[]): AiPill[] {
-  const pills = pillsFromSelection(items);
+export function pillsForComposer(items: SelectionItem[], bodyNames?: Record<string, string>): AiPill[] {
+  const pills = pillsFromSelection(items, bodyNames);
   const stamp = pills.map(pillStamp).sort().join('|');
   if (heldSelection && stamp === heldSelection) return [];
   if (heldSelection) heldSelection = '';
@@ -40,13 +45,26 @@ export function pillsForComposer(items: SelectionItem[]): AiPill[] {
 }
 
 function pillStamp(pill: AiPill): string {
+  if (pill.kind === 'body') return `body:${pill.bodyId}`;
   if (pill.kind === 'face') return `face:${pill.bodyId}:${pill.faceName}:${pill.token ?? ''}`;
   if (pill.kind === 'edge') return `edge:${pill.bodyId}:${pill.edgeName}`;
   return `line:${pill.sketchId}:${pill.lineId}`;
 }
 
-export function pillsFromSelection(items: SelectionItem[]): AiPill[] {
+export function pillsFromSelection(items: SelectionItem[], bodyNames?: Record<string, string>): AiPill[] {
   const pills: AiPill[] = [];
+  const seenBodies = new Set<string>();
+  for (const item of items) {
+    if (item.kind !== 'body' || !item.bodyId || seenBodies.has(item.bodyId)) continue;
+    seenBodies.add(item.bodyId);
+    const bodyName = bodyNames?.[item.bodyId];
+    pills.push({
+      kind: 'body',
+      bodyId: item.bodyId,
+      ...(bodyName ? { bodyName } : {}),
+      label: '',
+    });
+  }
   for (const face of pickedFacesOf(items)) {
     if (!face.bodyId) continue;
     pills.push({
@@ -79,6 +97,7 @@ export function pillsFromSelection(items: SelectionItem[]): AiPill[] {
 
 export function samePill(a: AiPill, b: AiPill): boolean {
   if (a.kind !== b.kind) return false;
+  if (a.kind === 'body' && b.kind === 'body') return a.bodyId === b.bodyId;
   if (a.kind === 'face' && b.kind === 'face') {
     return a.bodyId === b.bodyId && a.faceName === b.faceName && (a.token ?? '') === (b.token ?? '');
   }
@@ -89,6 +108,9 @@ export function samePill(a: AiPill, b: AiPill): boolean {
 
 export function selectionWithoutPill(items: SelectionItem[], pill: AiPill): SelectionItem[] {
   return items.filter((item) => {
+    if (pill.kind === 'body') {
+      return item.kind !== 'body' || item.bodyId !== pill.bodyId;
+    }
     if (pill.kind === 'face') {
       if (item.kind !== 'topo' || item.ref.signature.entity !== 'face') return true;
       if (item.ref.body !== pill.bodyId || item.ref.name !== pill.faceName) return true;
@@ -105,6 +127,9 @@ export function selectionWithoutPill(items: SelectionItem[], pill: AiPill): Sele
 }
 
 export function describePill(pill: AiPill): string {
+  if (pill.kind === 'body') {
+    return `body id=${pill.bodyId}${pill.bodyName ? ` name=${pill.bodyName}` : ''}`;
+  }
   if (pill.kind === 'face') {
     return `face body=${pill.bodyId} face=${pill.faceName || '(unnamed)'}${pill.token ? ` token=${pill.token}` : ''}`;
   }

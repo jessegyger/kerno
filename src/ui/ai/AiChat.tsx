@@ -5,14 +5,18 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { Brain, ChevronDown, ChevronUp, CircleStop, Crosshair, Eraser, Settings2, Sparkles, X } from 'lucide-react';
+import { useDocumentStore } from '../../core/commands/store';
+import { useKernelStore } from '../../kernel/client';
 import { useDesignStore } from '../../session/designStore';
 import { useSelectionStore } from '../../session/selection';
 import { useSketchStore } from '../../sketch/store';
+import { browserBodyRows } from '../browserBodies';
 import { useSettingsStore } from '../settingsStore';
 import { cssVar } from '../theme';
-import { raiseSurface, releaseSurface, useSurfaceZIndex } from '../windowFocus';
+import { Z_SURFACE_BASE, raiseSurface, releaseSurface, useSurfaceZIndex } from '../windowFocus';
 import { useAiStore } from './aiStore';
-import { AI_THINKING_LEVELS, type AiThinkingLevel } from './settings';
+import { AI_PROVIDER_IDS, PROVIDER_LABEL, type AiProviderId } from './providers';
+import { AI_THINKING_LEVELS, chatTarget, type AiThinkingLevel } from './settings';
 
 const SHORT_THINKING_LABEL: Record<AiThinkingLevel, string> = {
   off: 'Off',
@@ -44,7 +48,7 @@ function measureChrome(): { width: number; height: number; timelineTop: number; 
   const top = timeline?.getBoundingClientRect().top;
   const timelineTop = top && top > 0 ? top : height - 32;
   const obstacles: Box[] = [];
-  for (const selector of ['[aria-label="Browser"]', '[aria-label="CAD tools"]', '[aria-label="Designs"]']) {
+  for (const selector of ['[aria-label="CAD tools"]', '[aria-label="Designs"]']) {
     const el = document.querySelector(selector);
     if (!el) continue;
     const rect = el.getBoundingClientRect();
@@ -57,7 +61,7 @@ function measureChrome(): { width: number; height: number; timelineTop: number; 
 export function AiChat() {
   const open = useAiStore((s) => s.open);
   const surfaceId = 'window:ai-chat';
-  const surfaceZ = useSurfaceZIndex(surfaceId);
+  const surfaceZ = useSurfaceZIndex(surfaceId, Z_SURFACE_BASE + 20);
   const raiseAi = () => raiseSurface(surfaceId);
   useLayoutEffect(() => {
     if (!open) {
@@ -68,6 +72,8 @@ export function AiChat() {
     return () => releaseSurface(surfaceId);
   }, [open, surfaceId]);
   const settings = useAiStore((s) => s.settings);
+  const listed = useAiStore((s) => s.listed);
+  const listNote = useAiStore((s) => s.listNote);
   const lines = useAiStore((s) => s.lines);
   const draft = useAiStore((s) => s.draft);
   const running = useAiStore((s) => s.running);
@@ -79,12 +85,50 @@ export function AiChat() {
   const setDraft = useAiStore((s) => s.setDraft);
   const setContextPills = useAiStore((s) => s.setContextPills);
   const setPicking = useAiStore((s) => s.setPicking);
+  const setProvider = useAiStore((s) => s.setProvider);
+  const setModel = useAiStore((s) => s.setModel);
+  const refreshModels = useAiStore((s) => s.refreshModels);
   const send = useAiStore((s) => s.send);
   const clearChat = useAiStore((s) => s.clearChat);
   const stop = useAiStore((s) => s.stop);
   const setThinking = useAiStore((s) => s.setThinking);
   const setThinkingLevel = useAiStore((s) => s.setThinkingLevel);
   const picking = settings.picking;
+  const activeTarget = chatTarget(settings);
+  const activeProvider: AiProviderId = activeTarget?.provider ?? settings.provider;
+  const activeModel = settings.models[activeProvider]?.trim() ?? '';
+  const configuredProviders = AI_PROVIDER_IDS.filter((id) => settings.keys[id].trim().length > 0);
+
+  useEffect(() => {
+    if (!open) return;
+    const state = useAiStore.getState();
+    for (const pid of AI_PROVIDER_IDS) {
+      if (!state.settings.keys[pid].trim()) continue;
+      if (state.listed[pid] === undefined && state.listNote[pid] !== 'Checking models…') {
+        void refreshModels(pid);
+      }
+    }
+  }, [open, activeProvider, refreshModels]);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const menuBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (menuRef.current?.contains(target) || menuBtnRef.current?.contains(target)) return;
+      setMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onPointerDown, true);
+  }, [menuOpen]);
+
+  useEffect(() => {
+    if (!open) setMenuOpen(false);
+  }, [open]);
+
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!running || startedAt == null) return;
@@ -142,7 +186,15 @@ export function AiChat() {
 
   useEffect(() => {
     if (!open || !picking) return;
-    const sync = () => setContextPills(pillsForComposer(useSelectionStore.getState().items));
+    const sync = () => {
+      const doc = useDocumentStore.getState().document;
+      const kernel = useKernelStore.getState();
+      const bodyNames: Record<string, string> = {};
+      for (const row of browserBodyRows(doc.bodies, kernel.solids, kernel.generation, doc.bodyOrder)) {
+        bodyNames[row.id] = row.name;
+      }
+      setContextPills(pillsForComposer(useSelectionStore.getState().items, bodyNames));
+    };
     sync();
     return useSelectionStore.subscribe(sync);
   }, [open, picking, setContextPills]);
@@ -163,8 +215,8 @@ export function AiChat() {
     const field = inputRef.current;
     if (!field) return;
     field.style.height = '0px';
-    const limit = open ? Math.max(36, Math.min(160, frame.h - 96)) : 160;
-    const next = Math.min(limit, Math.max(36, field.scrollHeight));
+    const limit = open ? Math.max(30, Math.min(140, frame.h - 110)) : 140;
+    const next = Math.min(limit, Math.max(30, field.scrollHeight));
     field.style.height = `${next}px`;
     field.style.overflowY = field.scrollHeight > limit ? 'auto' : 'hidden';
   }, [draft, open, frame.h]);
@@ -224,7 +276,8 @@ export function AiChat() {
     if (!field || event.key === 'Enter' || event.key === 'Escape') event.stopPropagation();
     if (event.key === 'Escape') {
       event.preventDefault();
-      collapse();
+      if (menuOpen) setMenuOpen(false);
+      else collapse();
     }
   };
 
@@ -233,7 +286,7 @@ export function AiChat() {
     mode: 'move' | 'resize',
     edges: { right: boolean; bottom: boolean } = { right: true, bottom: true },
   ) => {
-    if (mode === 'move' && (event.target as HTMLElement).closest('button')) return;
+    if (mode === 'move' && (event.target as HTMLElement).closest('button, select, input')) return;
     event.preventDefault();
     event.stopPropagation();
     const startX = event.clientX;
@@ -332,30 +385,79 @@ export function AiChat() {
             title="Drag to move"
           >
             <span style={running ? sparkPulse : sparkIdle} aria-hidden>
-              <Sparkles size={14} />
+              <Sparkles size={13} />
             </span>
-            <strong style={{ fontSize: 13, fontWeight: 600 }}>AI</strong>
-            {elapsed && (
-              <span role="timer" aria-label={`Elapsed ${elapsed}`} style={headerElapsed}>
-                {elapsed}
-              </span>
-            )}
-            <span style={{ flex: 1 }} />
-            {running && (
-              <button type="button" aria-label="Stop" title="Stop" onClick={() => stop()} style={stopBtn}>
-                <CircleStop size={14} />
-              </button>
-            )}
-            <button
-              type="button"
-              aria-label={settings.thinking ? 'Thinking on' : 'Thinking off'}
-              aria-pressed={settings.thinking}
-              title={settings.thinking ? `Thinking: ${SHORT_THINKING_LABEL[settings.thinkingLevel]}` : 'Thinking off'}
-              onClick={() => setThinking(!settings.thinking)}
-              style={{ ...iconBtn, color: settings.thinking ? cssVar('accent') : cssVar('text-muted') }}
-            >
-              <Brain size={14} />
-            </button>
+            {(() => {
+              const providersToShow = configuredProviders.length > 0 ? configuredProviders : [activeProvider];
+              const multi = providersToShow.length > 1;
+              const optionsFor = (pid: AiProviderId): string[] => {
+                const raw = listed[pid] ?? [];
+                const saved = settings.models[pid]?.trim() ?? '';
+                if (saved && !raw.includes(saved)) return [saved, ...raw];
+                return raw;
+              };
+              const activeOpts = optionsFor(activeProvider);
+              const isLoading = listNote[activeProvider] === 'Checking models…';
+              const hasAnyOption = providersToShow.some((pid) => optionsFor(pid).length > 0);
+              const selectValue = multi
+                ? `${activeProvider}::${activeModel || activeOpts[0] || ''}`
+                : activeModel || activeOpts[0] || '';
+              return (
+                <select
+                  aria-label="AI model"
+                  title={activeModel ? `${PROVIDER_LABEL[activeProvider]} · ${activeModel}` : `Select ${PROVIDER_LABEL[activeProvider]} model`}
+                  disabled={running || !hasAnyOption}
+                  value={selectValue}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onChange={(event) => {
+                    const val = event.target.value;
+                    if (!val) return;
+                    if (multi) {
+                      const sep = val.indexOf('::');
+                      if (sep <= 0) return;
+                      const pid = val.slice(0, sep) as AiProviderId;
+                      const mid = val.slice(sep + 2);
+                      if (pid !== settings.provider) setProvider(pid);
+                      if (mid) setModel(pid, mid);
+                    } else {
+                      setModel(activeProvider, val);
+                    }
+                  }}
+                  style={headerModelSelect}
+                >
+                  {!hasAnyOption ? (
+                    <option value="">{isLoading ? 'Loading models…' : `${PROVIDER_LABEL[activeProvider]} (no model)`}</option>
+                  ) : multi ? (
+                    <>
+                      {activeOpts.length === 0 && (
+                        <option value={`${activeProvider}::`} disabled>
+                          {isLoading ? `Loading ${PROVIDER_LABEL[activeProvider]}…` : `${PROVIDER_LABEL[activeProvider]} (no model)`}
+                        </option>
+                      )}
+                      {providersToShow.map((pid) => {
+                        const opts = optionsFor(pid);
+                        if (opts.length === 0) return null;
+                        return (
+                          <optgroup key={pid} label={PROVIDER_LABEL[pid]}>
+                            {opts.map((id) => (
+                              <option key={`${pid}::${id}`} value={`${pid}::${id}`}>
+                                {id}
+                              </option>
+                            ))}
+                          </optgroup>
+                        );
+                      })}
+                    </>
+                  ) : (
+                    activeOpts.map((id) => (
+                      <option key={id} value={id}>
+                        {id}
+                      </option>
+                    ))
+                  )}
+                </select>
+              );
+            })()}
             <select
               aria-label="Thinking level"
               title="Thinking level"
@@ -363,15 +465,9 @@ export function AiChat() {
               onPointerDown={(event) => event.stopPropagation()}
               onChange={(event) => setThinkingLevel(event.target.value as AiThinkingLevel)}
               style={{
-                height: 22,
-                padding: '0 4px',
-                borderRadius: 5,
-                border: `1px solid ${cssVar('border')}`,
-                background: cssVar('input-bg'),
+                ...thinkingSelect,
+                height: 24,
                 color: settings.thinking ? cssVar('accent') : cssVar('text-muted'),
-                fontSize: 11,
-                fontWeight: 500,
-                cursor: 'pointer',
               }}
             >
               {AI_THINKING_LEVELS.map((level) => (
@@ -380,35 +476,24 @@ export function AiChat() {
                 </option>
               ))}
             </select>
+            {elapsed && (
+              <span role="timer" aria-label={`Elapsed ${elapsed}`} style={headerElapsed}>
+                {elapsed}
+              </span>
+            )}
             <button
+              ref={menuBtnRef}
               type="button"
-              aria-label="Clear chat"
-              title="Clear this chat"
-              disabled={running}
-              onClick={() => {
-                clearChat();
-                useSelectionStore.getState().clear();
+              aria-label="AI options"
+              aria-expanded={menuOpen}
+              aria-haspopup="menu"
+              title="Options (Pick, Thinking, Clear, Settings)"
+              onClick={() => setMenuOpen((v) => !v)}
+              style={{
+                ...iconBtn,
+                color: menuOpen ? cssVar('accent') : cssVar('text'),
+                background: menuOpen ? `color-mix(in srgb, ${cssVar('accent')} 14%, transparent)` : 'transparent',
               }}
-              style={{ ...iconBtn, opacity: running ? 0.4 : 1 }}
-            >
-              <Eraser size={14} />
-            </button>
-            <button
-              type="button"
-              aria-label="Pick faces, edges, and sketch lines"
-              aria-pressed={picking}
-              title="Pick faces, edges, and sketch lines. Shift or Ctrl adds. Drag to marquee."
-              onClick={() => setPicking(!picking)}
-              style={{ ...iconBtn, color: picking ? cssVar('accent') : cssVar('text-muted') }}
-            >
-              <Crosshair size={14} />
-            </button>
-            <button
-              type="button"
-              aria-label="AI settings"
-              title="Settings"
-              onClick={() => useSettingsStore.getState().openSettings('ai')}
-              style={iconBtn}
             >
               <Settings2 size={14} />
             </button>
@@ -416,6 +501,59 @@ export function AiChat() {
               <X size={14} />
             </button>
           </header>
+          {menuOpen && (
+            <div ref={menuRef} role="menu" aria-label="AI options" style={headerMenu}>
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={picking}
+                onClick={() => setPicking(!picking)}
+                style={menuRowBtn}
+              >
+                <Crosshair size={13} style={{ color: picking ? cssVar('accent') : cssVar('text-muted'), flexShrink: 0 }} />
+                <span style={{ flex: 1, textAlign: 'left' }}>Pick objects</span>
+                <span style={menuBadge(picking)}>{picking ? 'On' : 'Off'}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={settings.thinking}
+                onClick={() => setThinking(!settings.thinking)}
+                style={menuRowBtn}
+              >
+                <Brain size={13} style={{ color: settings.thinking ? cssVar('accent') : cssVar('text-muted'), flexShrink: 0 }} />
+                <span style={{ flex: 1, textAlign: 'left' }}>Thinking</span>
+                <span style={menuBadge(settings.thinking)}>{settings.thinking ? 'On' : 'Off'}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={running}
+                onClick={() => {
+                  clearChat();
+                  useSelectionStore.getState().clear();
+                  setMenuOpen(false);
+                }}
+                style={{ ...menuRowBtn, opacity: running ? 0.45 : 1 }}
+              >
+                <Eraser size={13} style={{ color: cssVar('text-muted'), flexShrink: 0 }} />
+                <span style={{ flex: 1, textAlign: 'left' }}>Clear chat</span>
+              </button>
+              <div style={menuDivider} />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  useSettingsStore.getState().openSettings('ai');
+                }}
+                style={menuRowBtn}
+              >
+                <Settings2 size={13} style={{ color: cssVar('text-muted'), flexShrink: 0 }} />
+                <span style={{ flex: 1, textAlign: 'left' }}>AI Settings…</span>
+              </button>
+            </div>
+          )}
           <div
             ref={scroller}
             className="gcad-scroll"
@@ -497,24 +635,31 @@ export function AiChat() {
               </div>
             )}
             <div style={composerRow}>
-            <textarea
-              ref={inputRef}
-              aria-label="Message"
-              rows={1}
-              value={draft}
-              placeholder="Ask for a design or a change"
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault();
-                  void send();
-                }
-              }}
-              style={textareaStyle}
-            />
-            <button type="submit" aria-label="Send" disabled={running || draft.trim().length === 0} style={sendBtn}>
-              Send
-            </button>
+              <textarea
+                ref={inputRef}
+                className="gcad-scroll"
+                aria-label="Message"
+                rows={1}
+                value={draft}
+                placeholder="Ask for a design or a change"
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey) {
+                    event.preventDefault();
+                    void send();
+                  }
+                }}
+                style={textareaStyle}
+              />
+              {running ? (
+                <button type="button" aria-label="Stop" title="Stop" onClick={() => stop()} style={stopActionBtn}>
+                  <CircleStop size={14} />
+                </button>
+              ) : (
+                <button type="submit" aria-label="Send" disabled={draft.trim().length === 0} style={sendBtn}>
+                  Send
+                </button>
+              )}
             </div>
           </form>
           <div
@@ -534,8 +679,8 @@ export function AiChat() {
             onPointerDown={(event) => dragFrame(event, 'resize', { right: true, bottom: true })}
             style={resizeHandle}
           >
-            <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden>
-              <path d="M12 2 L2 12 M12 6 L6 12 M12 10 L10 12" fill="none" stroke="currentColor" strokeWidth="1.4" />
+            <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden>
+              <path d="M10.5 2 L2 10.5 M10.5 6 L6 10.5 M10.5 9.5 L9.5 10.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
             </svg>
           </div>
         </section>
@@ -609,6 +754,7 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
       </div>
       <div
         ref={bodyRef}
+        className="gcad-scroll"
         onScroll={open ? onBodyScroll : undefined}
         style={!long ? thinkingFull : open ? thinkingOpen : thinkingClamp}
       >
@@ -625,7 +771,11 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
 
 function pillChrome(kind: AiPill['kind']): CSSProperties {
   const tone =
-    kind === 'face' ? cssVar('palette-solid') : kind === 'edge' ? cssVar('palette-construction') : cssVar('palette-sketch');
+    kind === 'body' || kind === 'face'
+      ? cssVar('palette-solid')
+      : kind === 'edge'
+        ? cssVar('palette-construction')
+        : cssVar('palette-sketch');
   return {
     display: 'inline-flex',
     alignItems: 'center',
@@ -643,6 +793,7 @@ function pillChrome(kind: AiPill['kind']): CSSProperties {
 }
 
 function pillKey(pill: AiPill): string {
+  if (pill.kind === 'body') return `body:${pill.bodyId}`;
   if (pill.kind === 'face') return `face:${pill.bodyId}:${pill.faceName}:${pill.token ?? ''}`;
   if (pill.kind === 'edge') return `edge:${pill.bodyId}:${pill.edgeName}`;
   return `line:${pill.sketchId}:${pill.lineId}`;
@@ -658,24 +809,92 @@ const sparkPulse: CSSProperties = {
 };
 
 const headerElapsed: CSSProperties = {
-  fontSize: 12,
+  fontSize: 11.5,
   fontVariantNumeric: 'tabular-nums',
   color: cssVar('text-muted'),
+  flexShrink: 0,
 };
 
-const stopBtn: CSSProperties = {
+const headerModelSelect: CSSProperties = {
+  flex: 1,
+  minWidth: 0,
+  height: 24,
+  padding: '0 6px',
+  borderRadius: 6,
+  border: `1px solid ${cssVar('border')}`,
+  background: cssVar('input-bg'),
+  color: cssVar('text'),
+  font: 'inherit',
+  fontSize: 12,
+  fontWeight: 500,
+  textOverflow: 'ellipsis',
+  overflow: 'hidden',
+  cursor: 'pointer',
+};
+
+const stopActionBtn: CSSProperties = {
   display: 'inline-flex',
   alignItems: 'center',
   justifyContent: 'center',
-  width: 26,
-  height: 26,
+  width: 30,
+  height: 30,
   padding: 0,
-  borderRadius: 6,
+  borderRadius: 7,
   border: `1px solid ${cssVar('border-strong')}`,
   background: cssVar('section-bg'),
   color: cssVar('text'),
   cursor: 'pointer',
+  flexShrink: 0,
 };
+
+const headerMenu: CSSProperties = {
+  position: 'absolute',
+  top: 34,
+  right: 6,
+  minWidth: 190,
+  padding: 4,
+  borderRadius: 8,
+  border: `1px solid ${cssVar('border-strong')}`,
+  background: cssVar('chrome'),
+  boxShadow: cssVar('shadow'),
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 2,
+  zIndex: 10,
+};
+
+const menuRowBtn: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 8,
+  width: '100%',
+  height: 28,
+  padding: '0 8px',
+  border: 'none',
+  borderRadius: 6,
+  background: 'transparent',
+  color: cssVar('text'),
+  font: 'inherit',
+  fontSize: 12,
+  cursor: 'pointer',
+};
+
+const menuDivider: CSSProperties = {
+  height: 1,
+  margin: '2px 4px',
+  background: cssVar('border'),
+};
+
+function menuBadge(active: boolean): CSSProperties {
+  return {
+    fontSize: 10.5,
+    fontWeight: 600,
+    padding: '1px 6px',
+    borderRadius: 999,
+    background: active ? `color-mix(in srgb, ${cssVar('accent')} 18%, transparent)` : cssVar('section-bg'),
+    color: active ? cssVar('accent') : cssVar('text-muted'),
+  };
+}
 
 function closedChip(box: Box): CSSProperties {
   return {
@@ -800,9 +1019,9 @@ const spinner: CSSProperties = {
 const headerStyle: CSSProperties = {
   display: 'flex',
   alignItems: 'center',
-  gap: 6,
-  height: 36,
-  padding: '0 6px 0 10px',
+  gap: 5,
+  height: 34,
+  padding: '0 5px 0 8px',
   borderBottom: `1px solid ${cssVar('border')}`,
   flex: 'none',
   zIndex: 2,
@@ -813,10 +1032,10 @@ const headerStyle: CSSProperties = {
 
 const edgeRight: CSSProperties = {
   position: 'absolute',
-  top: 36,
+  top: 34,
   right: 0,
   width: 8,
-  bottom: 18,
+  bottom: 16,
   cursor: 'ew-resize',
   touchAction: 'none',
   zIndex: 2,
@@ -825,9 +1044,9 @@ const edgeRight: CSSProperties = {
 const edgeBottom: CSSProperties = {
   position: 'absolute',
   left: 0,
-  right: 18,
+  right: 16,
   bottom: 0,
-  height: 8,
+  height: 6,
   cursor: 'ns-resize',
   touchAction: 'none',
   zIndex: 2,
@@ -837,8 +1056,8 @@ const resizeHandle: CSSProperties = {
   position: 'absolute',
   right: 2,
   bottom: 2,
-  width: 22,
-  height: 22,
+  width: 16,
+  height: 16,
   display: 'inline-flex',
   alignItems: 'flex-end',
   justifyContent: 'flex-end',
@@ -851,11 +1070,11 @@ const resizeHandle: CSSProperties = {
 const messageScroll: CSSProperties = {
   flex: 1,
   overflow: 'auto',
-  marginRight: 12,
-  padding: '10px 4px 8px 10px',
+  marginRight: 6,
+  padding: '8px 4px 6px 8px',
   display: 'flex',
   flexDirection: 'column',
-  gap: 8,
+  gap: 6,
   userSelect: 'text',
   WebkitUserSelect: 'text',
   minHeight: 0,
@@ -1026,42 +1245,56 @@ const composer: CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
   alignItems: 'stretch',
-  gap: 6,
+  gap: 4,
   flex: 'none',
   zIndex: 1,
-  padding: '8px 22px 12px 8px',
+  padding: '4px 16px 4px 6px',
   borderTop: `1px solid ${cssVar('border')}`,
 };
 
 const composerRow: CSSProperties = {
   display: 'flex',
   alignItems: 'flex-end',
-  gap: 6,
+  gap: 5,
   width: '100%',
+};
+
+const thinkingSelect: CSSProperties = {
+  height: 22,
+  padding: '0 4px',
+  borderRadius: 5,
+  border: `1px solid ${cssVar('border')}`,
+  background: cssVar('input-bg'),
+  font: 'inherit',
+  fontSize: 11,
+  fontWeight: 500,
+  cursor: 'pointer',
 };
 
 const textareaStyle: CSSProperties = {
   flex: 1,
+  minWidth: 0,
+  boxSizing: 'border-box',
   resize: 'none',
-  minHeight: 36,
-  maxHeight: 160,
+  minHeight: 30,
+  maxHeight: 140,
   overflow: 'hidden',
-  borderRadius: 8,
+  borderRadius: 7,
   border: `1px solid ${cssVar('border')}`,
   background: cssVar('input-bg'),
   color: cssVar('text'),
   font: 'inherit',
-  fontSize: 13,
+  fontSize: 12.5,
   lineHeight: 1.35,
-  padding: '6px 8px',
+  padding: '5px 8px',
   userSelect: 'text',
   WebkitUserSelect: 'text',
 };
 
 const sendBtn: CSSProperties = {
-  height: 32,
+  height: 30,
   padding: '0 10px',
-  borderRadius: 8,
+  borderRadius: 7,
   border: `1px solid ${cssVar('border-strong')}`,
   background: cssVar('accent'),
   color: cssVar('accent-text'),
@@ -1069,4 +1302,5 @@ const sendBtn: CSSProperties = {
   fontSize: 12,
   fontWeight: 600,
   cursor: 'pointer',
+  flexShrink: 0,
 };

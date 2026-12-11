@@ -19,7 +19,23 @@ export const PROVIDER_LABEL: Record<AiProviderId, string> = {
   chatgpt: 'ChatGPT',
 };
 
-const NON_CHAT = /embed|whisper|dall-e|dalle|tts|transcribe|moderation|imagen|image|audio|realtime|\baqa\b|veo/i;
+const NON_CHAT = /embed|whisper|dall-e|dalle|tts|transcribe|moderation|imagen|image|audio|realtime|\baqa\b|veo|lyria|nano-banana|robotics|computer-use|deep-research|sora|\blive(?:-|$)/i;
+
+const GEMINI_UNUSABLE = /^(?:gemma|learnlm|imagen|veo|lyria|nano-banana|text-|chat-|embedding-|aqa|deep-research)|^gemini-1\.0|vision/i;
+
+function geminiModelRank(id: string): [number, number, number] {
+  const ver = /^gemini-(\d+)(?:\.(\d+))?/i.exec(id);
+  const majorMinor = ver
+    ? Number(ver[1]) * 100 + (ver[2] ? Number(ver[2]) * 10 : 0)
+    : /latest/i.test(id)
+      ? 255
+      : 0;
+  // Prefer primary aliases over dated snapshots (-001, -05-06, -exp-)
+  const isDated = /-\d{3}$|-\d{2}-\d{2}|-exp\b/i.test(id) ? 0 : 1;
+  // Prefer flagship/pro/hydrogen over flash-lite
+  const tier = /pro|hydrogen|ultra/i.test(id) ? 3 : /flash-lite|lite/i.test(id) ? 1 : 2;
+  return [majorMinor, isDated, tier];
+}
 
 /** Models returned for this key. A failed or empty query yields nothing. */
 export function modelChoices(listed: string[] | null): string[] {
@@ -31,6 +47,17 @@ export function modelChoices(listed: string[] | null): string[] {
     if (NON_CHAT.test(id) || seen.has(id)) continue;
     seen.add(id);
     unique.push(id);
+  }
+  const allGemini = unique.length > 1 && unique.every((id) => /^gemini-/i.test(id));
+  if (allGemini) {
+    unique.sort((a, b) => {
+      const ra = geminiModelRank(a);
+      const rb = geminiModelRank(b);
+      if (ra[0] !== rb[0]) return rb[0] - ra[0];
+      if (ra[1] !== rb[1]) return rb[1] - ra[1];
+      if (ra[2] !== rb[2]) return rb[2] - ra[2];
+      return a.localeCompare(b);
+    });
   }
   return unique.slice(0, 200);
 }
@@ -139,7 +166,9 @@ export function parseListedModels(provider: AiProviderId, payload: unknown): str
       const methods = Array.isArray(row.supportedGenerationMethods) ? row.supportedGenerationMethods : null;
       if (methods && !methods.includes('generateContent')) continue;
       const name = row.name.replace(/^models\//, '');
-      if (name && !name.includes('/')) ids.push(name);
+      if (!name || name.includes('/')) continue;
+      if (GEMINI_UNUSABLE.test(name) || NON_CHAT.test(name)) continue;
+      ids.push(name);
     }
     return ids;
   }
