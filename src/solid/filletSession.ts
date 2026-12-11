@@ -299,10 +299,37 @@ function vertexStyleOf(feature: FeatureNode): VertexFilletStyle {
  * adjacent flat face under its feature id), so pressing Q on a flat face stays
  * Press/Pull rather than opening Edit Fillet.
  */
+function filletTargetsBody(feat: FeatureNode, bodyId: string): boolean {
+  const bodies = new Set<string>();
+  const rawEdges = feat.refs?.edges;
+  if (Array.isArray(rawEdges)) {
+    for (const ref of rawEdges) {
+      if (ref && ref.kind === 'topo' && typeof ref.body === 'string' && ref.body) bodies.add(ref.body);
+    }
+  }
+  const rawVerts = feat.params?.vertices;
+  if (Array.isArray(rawVerts)) {
+    for (const v of rawVerts) {
+      if (v && typeof v === 'object' && typeof (v as { body?: unknown }).body === 'string') {
+        bodies.add((v as { body: string }).body);
+      }
+    }
+  }
+  if (typeof feat.params?.body === 'string' && feat.params.body) bodies.add(feat.params.body);
+  return bodies.size === 0 || bodies.has(bodyId);
+}
+
+/**
+ * Find the non-suppressed `solid.fillet` feature that actually created this rounded fillet face.
+ * Planar faces whose name merely inherits the fillet's feature prefix (e.g. side/cap faces split by
+ * the fillet) are NOT fillet rounds — clicking them must not hijack `F`/`Q` into editing the fillet.
+ * When `bodyId` is provided, faces imprinted onto a different body (e.g. via Combine cut) are ignored.
+ */
 export function findOwningFilletFeature(
   faceName: string | undefined,
   doc: DocumentModel,
   geomType?: string,
+  bodyId?: string,
 ): FeatureNode | null {
   if (!faceName) return null;
   if (geomType === 'plane') return null;
@@ -311,6 +338,7 @@ export function findOwningFilletFeature(
   const ownerId = faceName.slice(0, slash);
   const feat = doc.features.find((f) => f.id === ownerId && f.type === 'solid.fillet' && !f.suppressed) ?? null;
   if (!feat) return null;
+  if (bodyId && !filletTargetsBody(feat, bodyId)) return null;
   if (!geomType) {
     const solids = useKernelStore.getState().solids;
     for (const solid of solids) {
@@ -340,7 +368,7 @@ interface FilletSession {
   vertexStyle: VertexFilletStyle;
   hoveredVertex: VertexTargetRef | null;
   vertexSnapEnabled: boolean;
-  snappedVertexDot: [number, number, number] | null;
+  snappedVertexDot: { point: [number, number, number]; kind: 'endpoint' | 'midpoint' } | null;
   anchor: [number, number, number] | null;
   anchorEdge: FilletEdgeRef | null;
   error: string | null;
@@ -386,7 +414,7 @@ interface FilletSession {
   setVertexStyle: (style: VertexFilletStyle) => void;
   setHoveredVertex: (vertex: VertexTargetRef | null) => void;
   toggleVertexSnap: () => void;
-  setSnappedVertexDot: (pt: [number, number, number] | null) => void;
+  setSnappedVertexDot: (dot: { point: [number, number, number]; kind: 'endpoint' | 'midpoint' } | null) => void;
   clearVertices: () => void;
   commit: () => void;
 }
@@ -426,13 +454,19 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       const pickedFaces = pickedFacesOf(useSelectionStore.getState().items);
       if (pickedFaces.length > 0) {
         const doc = useDocumentStore.getState().document;
-        const owningFillet = findOwningFilletFeature(pickedFaces[0].faceName, doc);
-        if (owningFillet && pickedFaces.every((pf) => pf.faceName.startsWith(`${owningFillet.id}/`))) {
+        const owningFillet = findOwningFilletFeature(pickedFaces[0].faceName, doc, undefined, pickedFaces[0].bodyId);
+        if (
+          owningFillet &&
+          pickedFaces.every((pf) => findOwningFilletFeature(pf.faceName, doc, undefined, pf.bodyId)?.id === owningFillet.id)
+        ) {
           get().edit(owningFillet);
           return;
         }
-        const owningChamfer = findOwningChamferFeature(pickedFaces[0].faceName, doc);
-        if (owningChamfer && pickedFaces.every((pf) => pf.faceName.startsWith(`${owningChamfer.id}/`))) {
+        const owningChamfer = findOwningChamferFeature(pickedFaces[0].faceName, doc, pickedFaces[0].bodyId);
+        if (
+          owningChamfer &&
+          pickedFaces.every((pf) => findOwningChamferFeature(pf.faceName, doc, pf.bodyId)?.id === owningChamfer.id)
+        ) {
           useChamferStore.getState().edit(owningChamfer);
           return;
         }
@@ -1002,7 +1036,12 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     if (
       cur &&
       snappedVertexDot &&
-      Math.hypot(cur[0] - snappedVertexDot[0], cur[1] - snappedVertexDot[1], cur[2] - snappedVertexDot[2]) < 1e-4
+      cur.kind === snappedVertexDot.kind &&
+      Math.hypot(
+        cur.point[0] - snappedVertexDot.point[0],
+        cur.point[1] - snappedVertexDot.point[1],
+        cur.point[2] - snappedVertexDot.point[2],
+      ) < 1e-4
     ) {
       return;
     }

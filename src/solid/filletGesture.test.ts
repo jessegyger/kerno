@@ -276,9 +276,15 @@ describe('fillet gesture on the tool', () => {
     filletMesh.updateMatrixWorld();
 
     useFilletStore.setState({ active: true, editingId: null, edges: [edgeRef], radius: '2' });
-    const h = { ...host(rayThrough(0), cameraAt(0)), solidGroup };
+    const h = {
+      ...host(rayThrough(0), cameraAt(0)),
+      solidGroup,
+      // Even when edgeAt hits the existing fillet's tangent seam edge, clicking the fillet face matches its radius.
+      edgeAt: () => ({ bodyId: 'body_1', edgeName: 'E{feat_fil1/blend | box/top}', point: [8, 0, 10] as [number, number, number] }),
+    };
     expect(filletGesture.fallbackPointerDown?.(down, h)).toBe(true);
     expect(useFilletStore.getState().editingId).toBeNull();
     expect(useFilletStore.getState().radius).toBe('8');
+    expect(useFilletStore.getState().edges).toEqual([edgeRef]);
   });
 });

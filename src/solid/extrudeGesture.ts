@@ -216,13 +216,14 @@ function clickExtrude(event: ToolPointer, host: ToolGestureHost) {
   if (faceHit) {
     const picked = faceFromHit(faceHit);
     if (picked) {
-      const owningFillet = findOwningFilletFeature(picked.faceName, useDocumentStore.getState().document);
+      const doc = useDocumentStore.getState().document;
+      const owningFillet = findOwningFilletFeature(picked.faceName, doc, undefined, picked.bodyId);
       if (owningFillet) {
         useExtrudeStore.getState().close();
         useFilletStore.getState().edit(owningFillet);
         return;
       }
-      const owningChamfer = findOwningChamferFeature(picked.faceName, useDocumentStore.getState().document);
+      const owningChamfer = findOwningChamferFeature(picked.faceName, doc, picked.bodyId);
       if (owningChamfer) {
         useExtrudeStore.getState().close();
         useChamferStore.getState().edit(owningChamfer);

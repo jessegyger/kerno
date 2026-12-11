@@ -149,23 +149,36 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
     const along = dragDistance(host.raycaster.ray, edgeDotDrag.origin, edgeDotDrag.edgeDir, host.camera);
     if (along != null && edgeDotDrag.grabAlong != null) {
       let nextDist = Math.max(0.2, edgeDotDrag.startDist + (along - edgeDotDrag.grabAlong));
-      let snappedPt: [number, number, number] | null = null;
+      let snappedDot: { point: [number, number, number]; kind: 'endpoint' | 'midpoint' } | null = null;
       const snapOn = useChamferStore.getState().vertexSnapEnabled && !event.altKey;
       if (snapOn && edgeDotDrag.edgeLength != null && edgeDotDrag.edgeLength > 0.5) {
-        const endPt = edgeDotDrag.origin.clone().addScaledVector(edgeDotDrag.edgeDir, edgeDotDrag.edgeLength);
-        const wpp = worldUnitsPerPixel(
-          host.camera,
-          host.viewHeight,
-          Math.max(host.camera.position.distanceTo(endPt), 1),
-        );
-        if (Math.abs(nextDist - edgeDotDrag.edgeLength) <= wpp * 10) {
-          nextDist = edgeDotDrag.edgeLength;
-          snappedPt = [endPt.x, endPt.y, endPt.z];
+        const candidates: Array<{ dist: number; kind: 'endpoint' | 'midpoint' }> = [
+          { dist: edgeDotDrag.edgeLength, kind: 'endpoint' },
+          { dist: edgeDotDrag.edgeLength * 0.5, kind: 'midpoint' },
+        ];
+        let bestSnapDist: number | null = null;
+        let bestDelta = Infinity;
+        for (const cand of candidates) {
+          const pt = edgeDotDrag.origin.clone().addScaledVector(edgeDotDrag.edgeDir, cand.dist);
+          const wpp = worldUnitsPerPixel(
+            host.camera,
+            host.viewHeight,
+            Math.max(host.camera.position.distanceTo(pt), 1),
+          );
+          const delta = Math.abs(nextDist - cand.dist);
+          if (delta <= wpp * 10 && delta < bestDelta) {
+            bestDelta = delta;
+            bestSnapDist = cand.dist;
+            snappedDot = { point: [pt.x, pt.y, pt.z], kind: cand.kind };
+          }
+        }
+        if (bestSnapDist != null) {
+          nextDist = bestSnapDist;
         }
       }
       const nextDists = [...edgeDotDrag.baseDistances];
       nextDists[edgeDotDrag.edgeIndex] = Number(nextDist.toFixed(3));
-      useChamferStore.getState().setSnappedVertexDot(snappedPt);
+      useChamferStore.getState().setSnappedVertexDot(snappedDot);
       useChamferStore.getState().setVertexEdgeDistances(edgeDotDrag.vertexIndex, nextDists);
     }
     host.setCursor('grabbing');
@@ -292,12 +305,12 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
   const faceData = faceHit?.object.userData as { bodyId?: string; faceName?: string } | undefined;
   if (state.edges.length === 0 && state.vertices.length === 0 && !state.editingId && faceData) {
     const doc = useDocumentStore.getState().document;
-    const owningChamfer = findOwningChamferFeature(faceData.faceName, doc);
+    const owningChamfer = findOwningChamferFeature(faceData.faceName, doc, faceData.bodyId);
     if (owningChamfer) {
       state.edit(owningChamfer);
       return true;
     }
-    const owningFillet = findOwningFilletFeature(faceData.faceName, doc);
+    const owningFillet = findOwningFilletFeature(faceData.faceName, doc, undefined, faceData.bodyId);
     if (owningFillet) {
       state.close();
       useFilletStore.getState().edit(owningFillet);

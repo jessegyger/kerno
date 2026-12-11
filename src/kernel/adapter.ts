@@ -10763,6 +10763,145 @@ function pullSlantedFaceViaCollar(
   return null;
 }
 
+/**
+ * Exact half-space wedge offset for a convex planar face bordered by planar neighbors
+ * (works identically for concave pockets, convex bevels, 4-way valence corners, and
+ * both inward push `distance < 0` and outward pull `distance > 0` when SMLib's native
+ * `offsetFaces` fails to close the corner).
+ */
+function pullPlanarFaceByHalfspaces(
+  smlib: typeof import('@classcad/smlibwasm'),
+  part: SmlibPart,
+  face: Face,
+  distance: number,
+): SmlibPart | null {
+  try {
+    if (!face.isPlanar || Math.abs(distance) < 1e-6) return null;
+    const n = face.normalAt();
+    const orig = facePoint(face);
+    const neighbors = [...face.neighbors()];
+    if (neighbors.length < 3) return null;
+
+    // Collect every vertex of `face` to verify convexity against each neighbor plane,
+    // and also include any planar face touching a 4+ valence corner vertex of `face`
+    // so the cut/fuse overshoot (`eps`) never nibbles micro-slivers at multi-face corners.
+    const faceVerts: { x: number; y: number; z: number }[] = [];
+    for (const edge of face.edges()) {
+      faceVerts.push(edge.start, edge.end);
+    }
+    if (faceVerts.length < 3) return null;
+
+    const clipPlanes: Array<{ point: [number, number, number]; cutNormal: [number, number, number] }> = [];
+    const addClipPlane = (nb: Face, required: boolean): boolean => {
+      if (!nb.isPlanar) return !required;
+      const mn = nb.normalAt();
+      const dotN = Math.abs(mn.x * n.x + mn.y * n.y + mn.z * n.z);
+      if (dotN > 0.999) return true;
+      const mp = facePoint(nb);
+      const side = (orig.x - mp.x) * mn.x + (orig.y - mp.y) * mn.y + (orig.z - mp.z) * mn.z;
+      if (Math.abs(side) < 1e-5) return true;
+      const s = side > 0 ? 1 : -1;
+      for (const v of faceVerts) {
+        const vs = ((v.x - mp.x) * mn.x + (v.y - mp.y) * mn.y + (v.z - mp.z) * mn.z) * s;
+        if (vs < -0.05) return !required;
+      }
+      clipPlanes.push({
+        point: [mp.x, mp.y, mp.z],
+        cutNormal: [-mn.x * s, -mn.y * s, -mn.z * s],
+      });
+      return true;
+    };
+
+    for (const nb of neighbors) {
+      if (!addClipPlane(nb, true)) return null;
+    }
+    if (clipPlanes.length < 3) return null;
+
+    // Also include planar faces sharing a corner vertex with `face` (4+ valence corners)
+    const vertexPeers: Face[] = [];
+    for (const candidate of part.faces()) {
+      if (candidate.equals(face) || !candidate.isPlanar) continue;
+      if (neighbors.some((nb) => nb.equals(candidate))) continue;
+      let touches = false;
+      for (const edge of candidate.edges()) {
+        for (const v of faceVerts) {
+          if (
+            Math.hypot(edge.start.x - v.x, edge.start.y - v.y, edge.start.z - v.z) < 1e-3 ||
+            Math.hypot(edge.end.x - v.x, edge.end.y - v.y, edge.end.z - v.z) < 1e-3
+          ) {
+            touches = true;
+            break;
+          }
+        }
+        if (touches) break;
+      }
+      if (touches) vertexPeers.push(candidate);
+    }
+    for (const peer of vertexPeers) {
+      addClipPlane(peer, false);
+    }
+
+    const makePlane = (p: [number, number, number], nz: [number, number, number]) => {
+      const len = Math.hypot(nz[0], nz[1], nz[2]);
+      const z: [number, number, number] = [nz[0] / len, nz[1] / len, nz[2] / len];
+      const ref: [number, number, number] = Math.abs(z[2]) < 0.9 ? [0, 0, 1] : [0, 1, 0];
+      const xx = ref[1] * z[2] - ref[2] * z[1];
+      const xy = ref[2] * z[0] - ref[0] * z[2];
+      const xz = ref[0] * z[1] - ref[1] * z[0];
+      const xl = Math.hypot(xx, xy, xz);
+      return new smlib.Plane(p, [xx / xl, xy / xl, xz / xl], z);
+    };
+
+    const bb = face.bbox();
+    const faceSpan = Math.max(bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z, 1);
+    const span = Math.max(faceSpan, Math.abs(distance) * 4, 20) * 3;
+    const eps = Math.min(0.02, Math.abs(distance) * 0.25);
+    const zMin = distance < 0 ? distance : -eps;
+    const zMax = distance < 0 ? eps : distance;
+    const slabH = zMax - zMin;
+    const slabPlane = makePlane(
+      [orig.x + n.x * zMin, orig.y + n.y * zMin, orig.z + n.z * zMin],
+      [n.x, n.y, n.z],
+    );
+    let wedge = smlib.Rectangle(span, span).on(slabPlane).extrude(slabH);
+
+    for (const cp of clipPlanes) {
+      const cutPlane = makePlane(cp.point, cp.cutNormal);
+      const halfCut = smlib.Rectangle(span * 2, span * 2).on(cutPlane).extrude(span * 2);
+      wedge = wedge.cut(halfCut);
+      if (!wedge.isValid() || wedge.volume < 1e-9) return null;
+    }
+
+    const beforeSolids = [...part.solids()].length;
+    const beforeVol = part.volume;
+    const inputStrict = part.isValid({ strict: true });
+    let out = distance < 0 ? part.cut(wedge) : part.fuse(wedge);
+    if (!out.isValid() || [...out.solids()].length !== beforeSolids) return null;
+    if (inputStrict && !out.isValid({ strict: true })) return null;
+    if (distance < 0 ? out.volume >= beforeVol - 1e-5 : out.volume <= beforeVol + 1e-5) return null;
+
+    // Preserve the original face name on the moved plane so downstream refs stay stable.
+    const origName = face.name;
+    if (origName) {
+      const targetC = n.x * orig.x + n.y * orig.y + n.z * orig.z + distance;
+      const movedFaces = [...out.faces()].filter((f) => {
+        if (!f.isPlanar) return false;
+        const fn = f.normalAt();
+        if (fn.x * n.x + fn.y * n.y + fn.z * n.z < 0.999) return false;
+        const fc = facePoint(f);
+        const c = fn.x * fc.x + fn.y * fc.y + fn.z * fc.z;
+        return Math.abs(c - targetC) < 0.05;
+      });
+      if (movedFaces.length > 0) {
+        out = out.named(origName, { faces: movedFaces });
+      }
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 function pullSharpFace(
   smlib: typeof import('@classcad/smlibwasm'),
   part: SmlibPart,
@@ -10787,18 +10926,31 @@ function pullSharpFace(
       }
     }
     if (distance > 0) {
-      // Non-orthogonal (drafted/slanted) walls use offsetFaces so they slide along the slant.
-      if (!ortho && canDirectOffsetPositive(part, group, face, distance)) {
+      // Non-orthogonal (drafted/slanted/pocket) walls use offsetFaces so pulling outward
+      // is the exact geometric mirror opposite of pushing inward (sliding cleanly along
+      // adjacent slanted/chamfered walls instead of extruding a straight rectangular step).
+      if (!ortho) {
+        const beforeSolids = [...part.solids()].length;
         try {
           const direct = part.offsetFaces(group, distance);
-          if (Number.isFinite(direct.volume) && direct.faces().length <= part.faces().length) {
+          if (
+            direct.isValid() &&
+            Number.isFinite(direct.volume) &&
+            direct.volume > part.volume + 1e-4 &&
+            direct.faces().length <= part.faces().length &&
+            [...direct.solids()].length === beforeSolids
+          ) {
             return direct;
           }
         } catch {
-          // Fall through to collar-slice slanted pull, then extrude + fuse
+          // Fall through to collar-slice slanted pull (when unobstructed), then extrude + fuse
         }
-        const viaCollar = pullSlantedFaceViaCollar(smlib, part, face, distance);
-        if (viaCollar) return viaCollar;
+        if (canDirectOffsetPositive(part, group, face, distance)) {
+          const viaCollar = pullSlantedFaceViaCollar(smlib, part, face, distance);
+          if (viaCollar) return viaCollar;
+        }
+        const viaHalfspaces = pullPlanarFaceByHalfspaces(smlib, part, face, distance);
+        if (viaHalfspaces) return viaHalfspaces;
       }
       try {
         let tool = group[0].extrude(distance);
@@ -10825,7 +10977,15 @@ function pullSharpFace(
     try {
       return part.offsetFaces(group, distance);
     } catch {
-      return part.offsetFaces([face], distance);
+      try {
+        return part.offsetFaces([face], distance);
+      } catch (offsetErr) {
+        if (!ortho) {
+          const viaHalfspaces = pullPlanarFaceByHalfspaces(smlib, part, face, distance);
+          if (viaHalfspaces) return viaHalfspaces;
+        }
+        throw offsetErr;
+      }
     }
   }
   return part.offsetFaces([face], distance);
@@ -12031,6 +12191,30 @@ function boundaryCap(part: SmlibPart, face: Face): Face[] | null {
     }
     return false;
   };
+  const isConvexToFace = (item: Face) => {
+    let sawShared = false;
+    for (const edge of face.edges()) {
+      let touches = false;
+      for (const owner of edge.faces()) {
+        if (owner.equals(item)) {
+          touches = true;
+          break;
+        }
+      }
+      if (!touches) continue;
+      sawShared = true;
+      try {
+        if (edge.convexity === 'concave') return false;
+      } catch {
+        // Fall through to geometric convexity check below
+      }
+      // Geometric check: for a convex outer rim chamfer, the neighbor's interior lies
+      // BEHIND `face` along `face`'s outward normal (signedAlong < 0). For a concave
+      // pocket/cutout wall, the neighbor's interior lies IN FRONT of `face` (signedAlong > 0).
+      if (signedAlong(normal, facePoint(item), origin) > 1e-4) return false;
+    }
+    return sawShared;
+  };
   const isCornerBlend = (item: Face) => {
     if (isRound(item)) return alignOf(item) > 0.2;
     const sa = signedAlignOf(item);
@@ -12039,7 +12223,7 @@ function boundaryCap(part: SmlibPart, face: Face): Face[] | null {
   const isCapBlend = (item: Face) => {
     if (isRound(item)) return alignOf(item) > 0.2 && isSmoothToFace(item);
     const sa = signedAlignOf(item);
-    return item.isPlanar && sa > 0.2 && sa < 0.98 && meetsBeveledWall(item);
+    return item.isPlanar && sa > 0.2 && sa < 0.98 && isConvexToFace(item) && meetsBeveledWall(item);
   };
   const edgeBlends = [...face.neighbors()].filter(isCapBlend);
   if (edgeBlends.length === 0) return null;

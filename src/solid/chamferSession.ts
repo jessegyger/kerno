@@ -200,13 +200,43 @@ function verticesOf(feature: FeatureNode): VertexTargetRef[] {
   );
 }
 
-/** Find the non-suppressed `solid.chamfer` feature that owns `faceName`, if any. */
-export function findOwningChamferFeature(faceName: string | undefined, doc: DocumentModel): FeatureNode | null {
+function chamferTargetsBody(feat: FeatureNode, bodyId: string): boolean {
+  const bodies = new Set<string>();
+  const rawEdges = feat.refs?.edges;
+  if (Array.isArray(rawEdges)) {
+    for (const ref of rawEdges) {
+      if (ref && ref.kind === 'topo' && typeof ref.body === 'string' && ref.body) bodies.add(ref.body);
+    }
+  }
+  const rawVerts = feat.params?.vertices;
+  if (Array.isArray(rawVerts)) {
+    for (const v of rawVerts) {
+      if (v && typeof v === 'object' && typeof (v as { body?: unknown }).body === 'string') {
+        bodies.add((v as { body: string }).body);
+      }
+    }
+  }
+  if (typeof feat.params?.body === 'string' && feat.params.body) bodies.add(feat.params.body);
+  return bodies.size === 0 || bodies.has(bodyId);
+}
+
+/**
+ * Find the non-suppressed `solid.chamfer` feature that owns `faceName`, if any.
+ * When `bodyId` is provided, faces imprinted onto a different body (e.g. via Combine cut) are ignored.
+ */
+export function findOwningChamferFeature(
+  faceName: string | undefined,
+  doc: DocumentModel,
+  bodyId?: string,
+): FeatureNode | null {
   if (!faceName) return null;
   const slash = faceName.indexOf('/');
   if (slash <= 0) return null;
   const ownerId = faceName.slice(0, slash);
-  return doc.features.find((f) => f.id === ownerId && f.type === 'solid.chamfer' && !f.suppressed) ?? null;
+  const feat = doc.features.find((f) => f.id === ownerId && f.type === 'solid.chamfer' && !f.suppressed) ?? null;
+  if (!feat) return null;
+  if (bodyId && !chamferTargetsBody(feat, bodyId)) return null;
+  return feat;
 }
 
 interface ChamferSession {
@@ -222,7 +252,7 @@ interface ChamferSession {
   vertices: VertexTargetRef[];
   hoveredVertex: VertexTargetRef | null;
   vertexSnapEnabled: boolean;
-  snappedVertexDot: [number, number, number] | null;
+  snappedVertexDot: { point: [number, number, number]; kind: 'endpoint' | 'midpoint' } | null;
   swapped: boolean[];
   anchor: [number, number, number] | null;
   anchorEdge: ChamferEdgeRef | null;
@@ -258,7 +288,7 @@ interface ChamferSession {
   setVertexEdgeDistances: (index: number, distances: number[] | undefined) => void;
   setHoveredVertex: (vertex: VertexTargetRef | null) => void;
   toggleVertexSnap: () => void;
-  setSnappedVertexDot: (pt: [number, number, number] | null) => void;
+  setSnappedVertexDot: (dot: { point: [number, number, number]; kind: 'endpoint' | 'midpoint' } | null) => void;
   clearVertices: () => void;
   commit: () => void;
 }
@@ -293,13 +323,19 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       const pickedFaces = pickedFacesOf(useSelectionStore.getState().items);
       if (pickedFaces.length > 0) {
         const doc = useDocumentStore.getState().document;
-        const owningChamfer = findOwningChamferFeature(pickedFaces[0].faceName, doc);
-        if (owningChamfer && pickedFaces.every((pf) => pf.faceName.startsWith(`${owningChamfer.id}/`))) {
+        const owningChamfer = findOwningChamferFeature(pickedFaces[0].faceName, doc, pickedFaces[0].bodyId);
+        if (
+          owningChamfer &&
+          pickedFaces.every((pf) => findOwningChamferFeature(pf.faceName, doc, pf.bodyId)?.id === owningChamfer.id)
+        ) {
           get().edit(owningChamfer);
           return;
         }
-        const owningFillet = findOwningFilletFeature(pickedFaces[0].faceName, doc);
-        if (owningFillet && pickedFaces.every((pf) => pf.faceName.startsWith(`${owningFillet.id}/`))) {
+        const owningFillet = findOwningFilletFeature(pickedFaces[0].faceName, doc, undefined, pickedFaces[0].bodyId);
+        if (
+          owningFillet &&
+          pickedFaces.every((pf) => findOwningFilletFeature(pf.faceName, doc, undefined, pf.bodyId)?.id === owningFillet.id)
+        ) {
           useFilletStore.getState().edit(owningFillet);
           return;
         }
@@ -685,7 +721,12 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     if (
       cur &&
       snappedVertexDot &&
-      Math.hypot(cur[0] - snappedVertexDot[0], cur[1] - snappedVertexDot[1], cur[2] - snappedVertexDot[2]) < 1e-4
+      cur.kind === snappedVertexDot.kind &&
+      Math.hypot(
+        cur.point[0] - snappedVertexDot.point[0],
+        cur.point[1] - snappedVertexDot.point[1],
+        cur.point[2] - snappedVertexDot.point[2],
+      ) < 1e-4
     ) {
       return;
     }

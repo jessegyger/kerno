@@ -105,7 +105,7 @@ import { registerActiveCameraViewReader } from '../solid/surfaceText';
 import { syncTextOverlay } from './textOverlay';
 import { syncAssetPlaceOverlay } from './assetPlaceOverlay';
 import { syncSketchCanvasesOverlay } from './sketchCanvasOverlay';
-import { effectiveFaceBinding, useExtrudeStore } from '../solid/session';
+import { effectiveFaceBinding, featureTouchesBody, useExtrudeStore } from '../solid/session';
 import { ExtrudeProfile, loopsForProfiles } from '../solid/extrude';
 import { useRevolveStore } from '../solid/revolveSession';
 import {
@@ -6766,7 +6766,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     if (!useExtrudeStore.getState().operationLocked && Math.abs(distance) > 1e-6) {
       const pullFaces = profiles.length === 0 ? (extrudeFaces.length > 0 ? extrudeFaces : extrudeFace ? [extrudeFace] : []) : [];
       const cuts =
-        (profiles.length > 0 && profilesCuts(profiles, distance)) || faceSweepHitsOther(solids, pullFaces, distance);
+        (profiles.length > 0 && profilesCuts(profiles, distance)) ||
+        (extrudePullMode !== 'push-pull' && faceSweepHitsOther(solids, pullFaces, distance));
       useExtrudeStore.getState().nudgeOperation(distance, cuts);
     }
     const operationNow = useExtrudeStore.getState().operation;
@@ -6870,22 +6871,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         : -1;
       const featuresUpToTip =
         document.rollbackIndex !== null && document.rollbackIndex !== undefined
-          ? document.features.slice(0, document.rollbackIndex + 1)
+          ? document.features.slice(0, document.rollbackIndex)
           : document.features;
       const laterBodyFeatures =
         featureIdx >= 0
           ? featuresUpToTip.slice(featureIdx + 1).filter((f) => {
               if (!f || f.suppressed) return false;
-              if (f.outputs?.bodies?.includes(extrudeFace.bodyId)) return true;
-              if (f.params?.body === extrudeFace.bodyId) return true;
-              if (Array.isArray(f.params?.bodies) && f.params.bodies.includes(extrudeFace.bodyId)) return true;
-              const edgesRef = f.refs?.edges as { body?: string }[] | undefined;
-              if (Array.isArray(edgesRef) && edgesRef.some((e) => e?.body === extrudeFace.bodyId)) return true;
-              const faceRef = f.params?.face as { body?: string } | undefined;
-              if (faceRef?.body === extrudeFace.bodyId) return true;
-              const facesRef = f.params?.faces as { body?: string }[] | undefined;
-              if (Array.isArray(facesRef) && facesRef.some((x) => x?.body === extrudeFace.bodyId)) return true;
-              return false;
+              return featureTouchesBody(f, extrudeFace.bodyId);
             })
           : [];
       const hasLaterBodyFeatures = laterBodyFeatures.length > 0;
@@ -7422,6 +7414,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         addStem(v.point, stemDir, tilted ? 0xf59e0b : 0x60a5fa);
         addDot(v.point, 0xffffff, 7.8, 0.42, stemDir, 22);
         addDot(v.point, tilted ? 0xf59e0b : 0x2563eb, 5.8, 0.55, stemDir, 23);
+      } else {
+        // Before dragging starts, keep a clear dot directly on every selected vertex
+        // so multi-selecting vertices shows exactly which corners are picked.
+        addDot(v.point, 0xffffff, 7.0, 0.95, undefined, 22);
+        addDot(v.point, 0x2563eb, 5.0, 1.0, undefined, 23);
       }
 
       // Show grabbable setback dots on the 3 meeting edges:
@@ -7438,7 +7435,10 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             v.point[1] + dir[1] * d,
             v.point[2] + dir[2] * d,
           ];
-          const isSnapped = v.edgeLengths?.[i] != null && Math.abs(d - v.edgeLengths[i]!) < 1e-2;
+          const edgeLen = v.edgeLengths?.[i];
+          const isSnapped =
+            edgeLen != null &&
+            (Math.abs(d - edgeLen) < 1e-2 || Math.abs(d - edgeLen * 0.5) < 1e-2);
           if (isCustom) {
             addDot(pt, isSnapped ? 0x22c55e : 0xffffff, isSnapped ? 8.2 : 7.2, 0.98, undefined, 22);
             addDot(pt, VERTEX_EDGE_COLORS[i]!, 5.0, 1.0, undefined, 23);
@@ -7453,13 +7453,25 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       addDot(hovered.point, 0xffffff, 6.8, 0.85, undefined, 22);
       addDot(hovered.point, 0x38bdf8, 4.8, 0.95, undefined, 23);
     }
-    // Bold bright green X snap glyph (two thick crossed quads + dark backing) on top of the snapped dot
+    // Bright green CAD snap glyph on top of the snapped dot:
+    // triangle for midpoint snap, square for endpoint snap.
     if (snappedDot) {
-      const snapPos = new THREE.Vector3(snappedDot[0], snappedDot[1], snappedDot[2]);
+      const snapPos = new THREE.Vector3(snappedDot.point[0], snappedDot.point[1], snappedDot.point[2]);
       const snapGroup = new THREE.Group();
       snapGroup.position.copy(snapPos);
       snapGroup.userData = { isSnapX: true };
-      const addBar = (rotZ: number, len: number, thick: number, color: number, order: number) => {
+      const addSeg = (
+        ax: number,
+        ay: number,
+        bx: number,
+        by: number,
+        thick: number,
+        color: number,
+        order: number,
+      ) => {
+        const dx = bx - ax;
+        const dy = by - ay;
+        const len = Math.hypot(dx, dy) + thick * 0.65;
         const geo = new THREE.PlaneGeometry(len, thick);
         const mat = new THREE.MeshBasicMaterial({
           color,
@@ -7471,17 +7483,36 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           toneMapped: false,
         });
         const bar = new THREE.Mesh(geo, mat);
-        bar.rotation.z = rotZ;
+        bar.position.set((ax + bx) * 0.5, (ay + by) * 0.5, 0);
+        bar.rotation.z = Math.atan2(dy, dx);
         bar.renderOrder = order;
         bar.frustumCulled = false;
         bar.raycast = () => null;
         snapGroup.add(bar);
       };
-      // Dark outline behind + bright green X on top (unit size scaled to 14px in viewport)
-      addBar(Math.PI / 4, 1.25, 0.34, 0x052e16, 25);
-      addBar(-Math.PI / 4, 1.25, 0.34, 0x052e16, 25);
-      addBar(Math.PI / 4, 1.15, 0.2, 0x22c55e, 26);
-      addBar(-Math.PI / 4, 1.15, 0.2, 0x22c55e, 26);
+      const pts: Array<[number, number]> =
+        snappedDot.kind === 'midpoint'
+          ? [
+              [0, 0.72],
+              [-0.64, -0.44],
+              [0.64, -0.44],
+            ]
+          : [
+              [-0.54, -0.54],
+              [0.54, -0.54],
+              [0.54, 0.54],
+              [-0.54, 0.54],
+            ];
+      for (let i = 0; i < pts.length; i += 1) {
+        const [ax, ay] = pts[i]!;
+        const [bx, by] = pts[(i + 1) % pts.length]!;
+        addSeg(ax, ay, bx, by, 0.28, 0x052e16, 25);
+      }
+      for (let i = 0; i < pts.length; i += 1) {
+        const [ax, ay] = pts[i]!;
+        const [bx, by] = pts[(i + 1) % pts.length]!;
+        addSeg(ax, ay, bx, by, 0.16, 0x22c55e, 26);
+      }
       if (cameraController) {
         const dist = Math.max(cameraController.camera.position.distanceTo(snapPos), 1e-3);
         const wpp = worldUnitsPerPixel(

@@ -42,6 +42,26 @@ export interface ExtrudeCapFaceBinding {
 
 export type ExtrudeFaceBinding = ExtrudeSketchFaceBinding | ExtrudeCapFaceBinding;
 
+function featureBelongsToBody(feature: FeatureNode, bodyId: string): boolean {
+  if (!bodyId) return true;
+  const paramBody = typeof feature.params?.body === 'string' ? feature.params.body : '';
+  const outBodies = feature.outputs?.bodies ?? [];
+  if (paramBody === bodyId || outBodies.includes(bodyId)) return true;
+  if (paramBody || outBodies.length > 0) return false;
+  return true;
+}
+
+function transformTouchesBody(feature: FeatureNode, bodyId: string): boolean {
+  if (!bodyId) return false;
+  if (feature.params?.body === bodyId) return true;
+  const bodies = feature.params?.bodies;
+  if (Array.isArray(bodies) && bodies.includes(bodyId)) return true;
+  const targets = feature.params?.targetBodies;
+  if (Array.isArray(targets) && targets.includes(bodyId)) return true;
+  if (feature.outputs?.bodies?.includes(bodyId)) return true;
+  return false;
+}
+
 /**
  * Inspect a picked solid face and determine if it originated from an Extrude feature,
  * mapping it to either a sketch curve (for side faces) or an extrude depth (for cap faces).
@@ -50,14 +70,37 @@ export function findFaceBinding(doc: DocumentModel, face: PickedFace): ExtrudeFa
   // 1. Identify which feature produced this face
   const featureId = face.faceName ? face.faceName.split('/')[0] : '';
   let feature = doc.features.find((f) => f.id === featureId);
-  if (!feature) {
+  if (feature) {
+    // Faces imprinted from another body (e.g. a Boolean Combine tool body cut out of this body)
+    // must NEVER bind back to the tool body's sketch or extrude.
+    if (!featureBelongsToBody(feature, face.bodyId)) return null;
+  } else {
     feature = doc.features.find(
-      (f) =>
-        f.type === 'solid.extrude' &&
-        (f.params?.body === face.bodyId || f.outputs?.bodies?.includes(face.bodyId)),
+      (f) => f.type === 'solid.extrude' && featureBelongsToBody(f, face.bodyId),
     );
   }
   if (!feature || feature.type !== 'solid.extrude') return null;
+
+  // If a subsequent move/scale/mirror/split transformed this body after the extrude,
+  // the originating sketch's 2D plane no longer aligns with this face — use tip-level Offset Face.
+  const featIdx = doc.features.findIndex((f) => f.id === feature!.id);
+  const limit =
+    doc.rollbackIndex !== null && doc.rollbackIndex !== undefined
+      ? Math.min(doc.rollbackIndex, doc.features.length)
+      : doc.features.length;
+  for (let i = featIdx + 1; i < limit; i += 1) {
+    const later = doc.features[i];
+    if (!later || later.suppressed) continue;
+    if (
+      (later.type === 'solid.move' ||
+        later.type === 'solid.scale' ||
+        later.type === 'solid.mirror' ||
+        later.type === 'solid.splitBody') &&
+      transformTouchesBody(later, face.bodyId)
+    ) {
+      return null;
+    }
+  }
 
   const profiles = (feature.params.profiles as any[]) ?? [];
   if (profiles.length === 0) return null; // Direct face pull or box

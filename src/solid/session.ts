@@ -166,13 +166,19 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
     }
     const picked = pickedFacesOf(useSelectionStore.getState().items);
     if (selected.length === 0 && sketchLoops.length === 0 && picked.length > 0) {
-      const owningFillet = findOwningFilletFeature(picked[0].faceName, doc);
-      if (owningFillet && picked.every((pf) => findOwningFilletFeature(pf.faceName, doc)?.id === owningFillet.id)) {
+      const owningFillet = findOwningFilletFeature(picked[0].faceName, doc, undefined, picked[0].bodyId);
+      if (
+        owningFillet &&
+        picked.every((pf) => findOwningFilletFeature(pf.faceName, doc, undefined, pf.bodyId)?.id === owningFillet.id)
+      ) {
         useFilletStore.getState().edit(owningFillet);
         return;
       }
-      const owningChamfer = findOwningChamferFeature(picked[0].faceName, doc);
-      if (owningChamfer && picked.every((pf) => pf.faceName.startsWith(`${owningChamfer.id}/`))) {
+      const owningChamfer = findOwningChamferFeature(picked[0].faceName, doc, picked[0].bodyId);
+      if (
+        owningChamfer &&
+        picked.every((pf) => findOwningChamferFeature(pf.faceName, doc, pf.bodyId)?.id === owningChamfer.id)
+      ) {
         useChamferStore.getState().edit(owningChamfer);
         return;
       }
@@ -368,10 +374,30 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
   armDistance: () => set({ distanceTyped: false }),
 
   setDistance: (distance, source = 'drag', snapTarget) => {
-    if (source === 'drag' && get().distanceTyped) return;
+    const prev = get();
+    if (source === 'drag' && prev.distanceTyped) return;
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     const nextToFace = source === 'snap' ? (snapTarget ? copyFace(snapTarget) : null) : null;
-    set({ distance, reversed: false, error: null, distanceTyped: source === 'type', toFace: nextToFace });
+    let nextOp = prev.operation;
+    if (source === 'type' && prev.face && !prev.operationLocked) {
+      try {
+        const signed = userLengthMm(distance, parameterContext(useDocumentStore.getState().document));
+        if (Math.abs(signed) > 1e-6) {
+          const hasBody = !!lastSolidBodyId(useDocumentStore.getState().document);
+          nextOp = inferExtrudeOperation(hasBody, true, signed, false);
+        }
+      } catch {
+        // Incomplete typed expression (e.g. "-") keeps current operation until valid.
+      }
+    }
+    set({
+      distance,
+      operation: nextOp,
+      reversed: false,
+      error: null,
+      distanceTyped: source === 'type',
+      toFace: nextToFace,
+    });
   },
   setDistance2: (distance2) => {
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
@@ -1087,22 +1113,57 @@ function faceFromFeature(feature: FeatureNode): PickedFace | null {
   };
 }
 
-function featureTouchesBody(feature: FeatureNode, bodyId: string): boolean {
+function refTouchesBody(ref: unknown, bodyId: string): boolean {
+  if (!ref || typeof ref !== 'object') return false;
+  if (Array.isArray(ref)) return ref.some((item) => refTouchesBody(item, bodyId));
+  const rec = ref as { kind?: unknown; id?: unknown; body?: unknown };
+  if (rec.kind === 'body' && rec.id === bodyId) return true;
+  if (rec.kind === 'topo' && rec.body === bodyId) return true;
+  return false;
+}
+
+export function featureTouchesBody(feature: FeatureNode, bodyId: string): boolean {
+  if (!bodyId) return false;
+  if (feature.type === 'sketch' || feature.type.startsWith('construction.')) return false;
   if (feature.outputs?.bodies?.includes(bodyId)) return true;
-  if (feature.params?.body === bodyId || feature.params?.copyBody === bodyId) return true;
+  if (
+    feature.params?.body === bodyId ||
+    feature.params?.bodyId === bodyId ||
+    feature.params?.copyBody === bodyId ||
+    feature.params?.targetBody === bodyId
+  ) {
+    return true;
+  }
   if (Array.isArray(feature.params?.bodies) && feature.params.bodies.includes(bodyId)) return true;
   if (Array.isArray(feature.params?.targetBodies) && feature.params.targetBodies.includes(bodyId)) return true;
   if (Array.isArray(feature.params?.toolBodies) && feature.params.toolBodies.includes(bodyId)) return true;
   const faceParam = feature.params?.face as { body?: unknown } | undefined;
   if (faceParam?.body === bodyId) return true;
-  const faceRef = feature.refs?.face as { body?: unknown } | undefined;
-  if (faceRef && !Array.isArray(faceRef) && faceRef.body === bodyId) return true;
   const facesParam = feature.params?.faces as { body?: unknown }[] | undefined;
   if (Array.isArray(facesParam) && facesParam.some((item) => item?.body === bodyId)) return true;
   const edgesParam = feature.params?.edges as { body?: unknown; bodyId?: unknown }[] | undefined;
   if (Array.isArray(edgesParam) && edgesParam.some((item) => item?.body === bodyId || item?.bodyId === bodyId)) return true;
-  const edgesRef = feature.refs?.edges as { body?: unknown }[] | undefined;
-  if (Array.isArray(edgesRef) && edgesRef.some((item) => item?.body === bodyId)) return true;
+  const verticesParam = feature.params?.vertices as { body?: unknown; bodyId?: unknown }[] | undefined;
+  if (Array.isArray(verticesParam) && verticesParam.some((item) => item?.body === bodyId || item?.bodyId === bodyId)) return true;
+  const spotsParam = feature.params?.spots as { body?: unknown }[] | undefined;
+  if (Array.isArray(spotsParam) && spotsParam.some((item) => item?.body === bodyId)) return true;
+  if (feature.refs) {
+    for (const refVal of Object.values(feature.refs)) {
+      if (refTouchesBody(refVal, bodyId)) return true;
+    }
+  }
+  // Boolean-capable solid features (cut/join/intersect) without an explicit target body
+  // can modify any existing solid they overlap.
+  const op = feature.params?.operation;
+  if (
+    feature.type.startsWith('solid.') &&
+    (op === 'cut' || op === 'join' || op === 'intersect') &&
+    !feature.params?.body &&
+    !(Array.isArray(feature.params?.targetBodies) && feature.params.targetBodies.length > 0) &&
+    !(feature.outputs?.bodies && feature.outputs.bodies.length > 0)
+  ) {
+    return true;
+  }
   return false;
 }
 

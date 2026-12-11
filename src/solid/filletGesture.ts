@@ -140,23 +140,36 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
     const along = dragDistance(host.raycaster.ray, edgeDotDrag.origin, edgeDotDrag.edgeDir, host.camera);
     if (along != null && edgeDotDrag.grabAlong != null) {
       let nextDist = Math.max(0.2, edgeDotDrag.startDist + (along - edgeDotDrag.grabAlong));
-      let snappedPt: [number, number, number] | null = null;
+      let snappedDot: { point: [number, number, number]; kind: 'endpoint' | 'midpoint' } | null = null;
       const snapOn = useFilletStore.getState().vertexSnapEnabled && !event.altKey;
       if (snapOn && edgeDotDrag.edgeLength != null && edgeDotDrag.edgeLength > 0.5) {
-        const endPt = edgeDotDrag.origin.clone().addScaledVector(edgeDotDrag.edgeDir, edgeDotDrag.edgeLength);
-        const wpp = worldUnitsPerPixel(
-          host.camera,
-          host.viewHeight,
-          Math.max(host.camera.position.distanceTo(endPt), 1),
-        );
-        if (Math.abs(nextDist - edgeDotDrag.edgeLength) <= wpp * 10) {
-          nextDist = edgeDotDrag.edgeLength;
-          snappedPt = [endPt.x, endPt.y, endPt.z];
+        const candidates: Array<{ dist: number; kind: 'endpoint' | 'midpoint' }> = [
+          { dist: edgeDotDrag.edgeLength, kind: 'endpoint' },
+          { dist: edgeDotDrag.edgeLength * 0.5, kind: 'midpoint' },
+        ];
+        let bestSnapDist: number | null = null;
+        let bestDelta = Infinity;
+        for (const cand of candidates) {
+          const pt = edgeDotDrag.origin.clone().addScaledVector(edgeDotDrag.edgeDir, cand.dist);
+          const wpp = worldUnitsPerPixel(
+            host.camera,
+            host.viewHeight,
+            Math.max(host.camera.position.distanceTo(pt), 1),
+          );
+          const delta = Math.abs(nextDist - cand.dist);
+          if (delta <= wpp * 10 && delta < bestDelta) {
+            bestDelta = delta;
+            bestSnapDist = cand.dist;
+            snappedDot = { point: [pt.x, pt.y, pt.z], kind: cand.kind };
+          }
+        }
+        if (bestSnapDist != null) {
+          nextDist = bestSnapDist;
         }
       }
       const nextDists = [...edgeDotDrag.baseDistances];
       nextDists[edgeDotDrag.edgeIndex] = Number(nextDist.toFixed(3));
-      useFilletStore.getState().setSnappedVertexDot(snappedPt);
+      useFilletStore.getState().setSnappedVertexDot(snappedDot);
       useFilletStore.getState().setVertexEdgeDistances(edgeDotDrag.vertexIndex, nextDists);
     }
     host.setCursor('grabbing');
@@ -289,19 +302,46 @@ function distPointToEdge(
   return Infinity;
 }
 
+function existingFilletRadius(
+  faceData: { bodyId?: string; faceName?: string; filletRadius?: number } | undefined,
+  editingId: string | null,
+  doc: ReturnType<typeof useDocumentStore.getState>['document'],
+): number | null {
+  if (!faceData) return null;
+  if (faceData.faceName?.startsWith('preview_fillet/')) return null;
+  const direct = filletFaceRadius(faceData);
+  if (direct != null) return direct;
+  const owner = findOwningFilletFeature(faceData.faceName, doc);
+  if (!owner || owner.id === editingId) return null;
+  const raw = owner.params?.radius;
+  const expr =
+    typeof raw === 'string'
+      ? raw
+      : raw && typeof raw === 'object' && 'expr' in raw && typeof (raw as { expr?: unknown }).expr === 'string'
+        ? (raw as { expr: string }).expr
+        : '';
+  if (!expr) return null;
+  try {
+    const val = userLengthMm(expr, parameterContext(doc));
+    return val > 0 ? val : null;
+  } catch {
+    return null;
+  }
+}
+
 function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
   const state = useFilletStore.getState();
   if (!state.active) return false;
+  const doc = useDocumentStore.getState().document;
   const faceHit = host.raycaster.intersectObjects(host.solidGroup.children, true).find((hit) => solidFaceUserData(hit.object.userData));
   const faceData = faceHit?.object.userData as { bodyId?: string; faceName?: string; filletRadius?: number } | undefined;
   if (state.edges.length === 0 && state.vertices.length === 0 && !state.editingId && faceData) {
-    const doc = useDocumentStore.getState().document;
-    const owningFillet = findOwningFilletFeature(faceData.faceName, doc);
+    const owningFillet = findOwningFilletFeature(faceData.faceName, doc, undefined, faceData.bodyId);
     if (owningFillet) {
       state.edit(owningFillet);
       return true;
     }
-    const owningChamfer = findOwningChamferFeature(faceData.faceName, doc);
+    const owningChamfer = findOwningChamferFeature(faceData.faceName, doc, faceData.bodyId);
     if (owningChamfer) {
       state.close();
       useChamferStore.getState().edit(owningChamfer);
@@ -313,9 +353,35 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
     state.toggleVertex(vertex);
     return true;
   }
-  // In Vertex mode (one or more corners selected), only allow picking additional corners, not edges.
-  if (state.vertices.length > 0) return true;
+  const matchedRadius = existingFilletRadius(faceData, state.editingId, doc);
+  // In Vertex mode (one or more corners selected), allow snapping radius from an existing fillet face,
+  // otherwise only allow picking additional corners, not edges.
+  if (state.vertices.length > 0) {
+    if (matchedRadius != null) snapFilletRadius(matchedRadius);
+    return true;
+  }
   const curve = host.edgeAt?.(event) ?? null;
+  // When edges are already selected and the user clicks directly on an existing fillet face,
+  // match its radius instead of picking one of the fillet's smooth/tangent boundary edges.
+  if (state.edges.length > 0 && matchedRadius != null) {
+    const curveWire = curve
+      ? (host.solids
+          .find((item) => item.bodyId === curve.bodyId)
+          ?.edges?.find((item) => item.edgeName === curve.edgeName) as
+          | { isSmooth?: boolean; isFilletTangent?: boolean }
+          | undefined)
+      : undefined;
+    const facePrefix = faceData?.faceName ? faceData.faceName.split('/')[0] : '';
+    const curveIsFilletBoundary =
+      !curve ||
+      Boolean(curveWire?.isSmooth) ||
+      Boolean(curveWire?.isFilletTangent) ||
+      (Boolean(facePrefix) && curve.edgeName.includes(`${facePrefix}/`));
+    if (curveIsFilletBoundary) {
+      snapFilletRadius(matchedRadius);
+      return true;
+    }
+  }
   const curveAlreadySelected = Boolean(
     curve && state.edges.some((e) => e.body === curve.bodyId && e.name === curve.edgeName),
   );
@@ -382,7 +448,7 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
     state.toggleEdgeChain(chain, anchor);
     return true;
   }
-  const snapped = filletFaceRadius(faceData);
+  const snapped = matchedRadius ?? filletFaceRadius(faceData);
   if (snapped != null) snapFilletRadius(snapped);
   return true;
 }

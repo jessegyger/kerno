@@ -78,11 +78,12 @@ export function sketchFacePreviewDocument(
   sketchId: string,
   solvedParams: Record<string, unknown>,
 ): DocumentModel {
+  const baseFeatures = doc.rollbackIndex !== null ? doc.features.slice(0, doc.rollbackIndex) : doc.features;
   return {
     ...doc,
     rollbackIndex: null,
     features: [
-      ...doc.features.map((feature) => {
+      ...baseFeatures.map((feature) => {
         const clean = withoutKernelStatus(feature);
         if (clean.id === sketchId) {
           return { ...clean, params: { ...clean.params, ...solvedParams } };

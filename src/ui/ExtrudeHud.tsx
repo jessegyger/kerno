@@ -1,6 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useDocumentStore } from '../core/commands/store';
+import { parameterContext, userLengthMm } from '../core/expressions/parameters';
+import { formatLengthNumber } from '../core/expressions/units';
+import { useKernelStore } from '../kernel/client';
 import { regionKeysOf, useSelectionStore } from '../session/selection';
+import { computeFacePinchLimit } from '../solid/facePinchLimit';
 import { type FaceOffsetType, type FacePullMode, useExtrudeStore } from '../solid/session';
 import { ExtrudeOperation, ExtrudeSpan } from '../solid/span';
 import { bindDraggedInput, autoFocusSelect } from './dragInput';
@@ -19,7 +23,7 @@ import {
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
-import { LengthUnitLabel } from './UnitLabel';
+import { LengthUnitLabel, useDisplayLengthUnit } from './UnitLabel';
 
 /**
  * Extrude HUD bar.
@@ -70,16 +74,53 @@ export function ExtrudeHud() {
   const [taperHot, setTaperHot] = useState(false);
   const [taper2Hot, setTaper2Hot] = useState(false);
   const pendingFocus = useExtrudeStore((s) => s.pendingFocus);
-  const hasBody = useDocumentStore((s) =>
-    s.document.features.some(
-      (feature) =>
-        feature.type === 'solid.box' ||
-        feature.type === 'solid.extrude' ||
-        feature.type === 'solid.revolve' ||
-        feature.type === 'solid.loft' ||
-        feature.type === 'solid.import',
-    ),
+  const solids = useKernelStore((s) => s.solids);
+  const unit = useDisplayLengthUnit();
+  const doc = useDocumentStore((s) => s.document);
+  const hasBody = doc.features.some(
+    (feature) =>
+      feature.type === 'solid.box' ||
+      feature.type === 'solid.extrude' ||
+      feature.type === 'solid.revolve' ||
+      feature.type === 'solid.loft' ||
+      feature.type === 'solid.import',
   );
+
+  const currentDistanceMm = useMemo(() => {
+    if (!active || !distance.trim()) return 0;
+    try {
+      const val = userLengthMm(distance, parameterContext(doc));
+      return Number.isFinite(val) ? val : 0;
+    } catch {
+      return 0;
+    }
+  }, [active, distance, doc]);
+
+  const pinchDir: 1 | -1 | null =
+    active && isFacePull && pullMode === 'push-pull' && faces.length <= 1 && face && Math.abs(currentDistanceMm) > 1e-4
+      ? currentDistanceMm < 0
+        ? -1
+        : 1
+      : null;
+
+  const pinchLimitMm = useMemo(() => {
+    if (!pinchDir || !face) return null;
+    const solid = solids.find((s) => s.bodyId === face.bodyId);
+    return computeFacePinchLimit(solid, face, pinchDir);
+  }, [solids, face, pinchDir]);
+
+  const maxSuggestion = useMemo(() => {
+    if (pinchLimitMm === null) return null;
+    if (Math.abs(currentDistanceMm) < Math.abs(pinchLimitMm) - 0.02) return null;
+    const precision = unit === 'mm' ? 3 : 4;
+    const valueText = formatLengthNumber(pinchLimitMm, unit, precision);
+    const atMax = Math.abs(currentDistanceMm - pinchLimitMm) <= 0.005;
+    return {
+      valueText,
+      label: `${valueText} ${unit}`,
+      atMax,
+    };
+  }, [pinchLimitMm, currentDistanceMm, unit]);
 
   useEffect(() => {
     if (!active) return;
@@ -142,6 +183,12 @@ export function ExtrudeHud() {
         setTaperHot={setTaperHot}
         setTaper2Hot={setTaper2Hot}
         setDistance={setDistance}
+        maxSuggestion={maxSuggestion}
+        onSnapMax={() => {
+          if (!maxSuggestion) return;
+          setDistance(maxSuggestion.valueText, 'type');
+          autoFocusSelect(distanceRef.current);
+        }}
         setDistance2={setDistance2}
         setTaper={setTaper}
         setTaper2={setTaper2}
@@ -186,6 +233,8 @@ function ExtrudeHudBody({
   setTaperHot,
   setTaper2Hot,
   setDistance,
+  maxSuggestion,
+  onSnapMax,
   setDistance2,
   setTaper,
   setTaper2,
@@ -225,6 +274,8 @@ function ExtrudeHudBody({
   setTaperHot: (hot: boolean) => void;
   setTaper2Hot: (hot: boolean) => void;
   setDistance: (value: string, source: 'type' | 'drag') => void;
+  maxSuggestion: { valueText: string; label: string; atMax: boolean } | null;
+  onSnapMax: () => void;
   setDistance2: (value: string) => void;
   setTaper: (value: string) => void;
   setTaper2: (value: string) => void;
@@ -387,8 +438,39 @@ function ExtrudeHudBody({
           >
             Flip
           </button>
+          {layout === 'horizontal' && maxSuggestion ? (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onSnapMax}
+              title={`Face pinches to zero at ${maxSuggestion.label} — click to snap`}
+              style={maxSuggestionPillStyle(maxSuggestion.atMax)}
+            >
+              {maxSuggestion.atMax ? `At max ${maxSuggestion.label}` : `Max ${maxSuggestion.label}`}
+            </button>
+          ) : null}
         </HudPair>
       </HudField>
+
+      {layout === 'vertical' && maxSuggestion ? (
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'flex-end',
+            marginTop: -2,
+          }}
+        >
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={onSnapMax}
+            title={`Face pinches to zero at ${maxSuggestion.label} — click to snap`}
+            style={maxSuggestionPillStyle(maxSuggestion.atMax)}
+          >
+            {maxSuggestion.atMax ? `At max · ${maxSuggestion.label}` : `Max · ${maxSuggestion.label}`}
+          </button>
+        </div>
+      ) : null}
 
       {!isFacePull ? (
         <HudField label="Taper" hideLabelInHorizontal>
@@ -511,3 +593,22 @@ function ExtrudeHudBody({
 const unitStyle: React.CSSProperties = hudUnitStyle;
 
 const commitBtn: React.CSSProperties = hudCommitBtnStyle('solid');
+
+function maxSuggestionPillStyle(atMax: boolean): React.CSSProperties {
+  return {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    padding: '2px 8px',
+    borderRadius: 999,
+    border: `1px solid ${atMax ? 'rgba(34, 197, 94, 0.55)' : 'rgba(245, 158, 11, 0.55)'}`,
+    background: atMax ? 'rgba(34, 197, 94, 0.14)' : 'rgba(245, 158, 11, 0.14)',
+    color: atMax ? '#4ade80' : '#fbbf24',
+    fontSize: 11,
+    fontWeight: 600,
+    lineHeight: 1.35,
+    fontVariantNumeric: 'tabular-nums',
+    whiteSpace: 'nowrap',
+    cursor: 'pointer',
+  };
+}
