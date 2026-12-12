@@ -13,8 +13,12 @@ function getClipperLib(): typeof ClipperLibType | null {
   if (mod?.Clipper) return mod as unknown as typeof ClipperLibType;
   if (mod?.default?.Clipper) return mod.default as unknown as typeof ClipperLibType;
   if (mod?.default?.default?.Clipper) return mod.default.default as unknown as typeof ClipperLibType;
-  const g = (globalThis as unknown as { ClipperLib?: typeof ClipperLibType }).ClipperLib;
-  if (g?.Clipper) return g;
+  const g = globalThis as unknown as {
+    ClipperLib?: typeof ClipperLibType;
+    self?: { ClipperLib?: typeof ClipperLibType };
+  };
+  if (g.ClipperLib?.Clipper) return g.ClipperLib;
+  if (g.self?.ClipperLib?.Clipper) return g.self.ClipperLib;
   return null;
 }
 

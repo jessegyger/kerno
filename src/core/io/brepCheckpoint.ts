@@ -90,6 +90,54 @@ function encodeSnapshots(snapshots: readonly CheckpointSnapshotData[]): Uint8Arr
   return w.finish();
 }
 
+/**
+ * Fast header/index scan that extracts all prefix keys stored in a decoded `GCB1`
+ * checkpoint without copying any B-Rep `.smb` buffers.
+ */
+export function readCheckpointPrefixKeys(bytes: Uint8Array): Set<string> | null {
+  try {
+    if (bytes.byteLength < 12) return null;
+    const r = new Reader(bytes);
+    const magic = r.raw(4);
+    if (
+      magic.length !== 4 ||
+      magic[0] !== MAGIC[0] ||
+      magic[1] !== MAGIC[1] ||
+      magic[2] !== MAGIC[2] ||
+      magic[3] !== MAGIC[3]
+    ) {
+      return null;
+    }
+    if (r.u32() !== VERSION) return null;
+    const snapCount = r.u32();
+    if (snapCount === 0 || snapCount > 32) return null;
+    const keys = new Set<string>();
+    for (let s = 0; s < snapCount; s += 1) {
+      const prefixKey = r.str();
+      for (const k of prefixKey.split('\n')) {
+        if (k.length > 0) keys.add(k);
+      }
+      r.u32(); // featureIndex
+      r.skipStr(); // reportsRaw
+      const bodyCount = r.u32();
+      if (bodyCount > 2000) return null;
+      for (let b = 0; b < bodyCount; b += 1) {
+        r.skipStr(); // bodyId
+        r.skipBytes(); // smbBytes
+        const faceCount = r.u32();
+        if (faceCount > 200_000) return null;
+        for (let f = 0; f < faceCount; f += 1) {
+          r.skipStr(); // faceName
+        }
+      }
+    }
+    if (r.remaining() !== 0) return null;
+    return keys;
+  } catch {
+    return null;
+  }
+}
+
 export function decodeBrepCheckpoint(bytes: Uint8Array): CheckpointSnapshotData[] | null {
   try {
     if (bytes.byteLength < 12) return null;
@@ -204,6 +252,22 @@ class Reader {
     const length = this.u32();
     if (length > 10_000_000) throw new Error('checkpoint string too large');
     return new TextDecoder().decode(this.raw(length));
+  }
+
+  skipStr(): void {
+    const length = this.u32();
+    if (length > 10_000_000 || length < 0 || this.remaining() < length) {
+      throw new Error('short checkpoint');
+    }
+    this.offset += length;
+  }
+
+  skipBytes(): void {
+    const length = this.u32();
+    if (length > MAX_CHECKPOINT_RAW_BYTES || length < 0 || this.remaining() < length) {
+      throw new Error('short checkpoint');
+    }
+    this.offset += length;
   }
 
   u8Array(): Uint8Array {

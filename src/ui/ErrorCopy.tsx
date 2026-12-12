@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, Copy, X } from 'lucide-react';
 import { useKernelStore } from '../kernel/client';
 import { useDesignStore } from '../session/designStore';
@@ -7,7 +7,7 @@ import { cssVar } from './theme';
 import { ERROR_BOTTOM } from './chromeLayout';
 
 /**
- * A short error line in the lower left, clear of the browser and the timeline.
+ * A short error line in the lower left, clear of the browser, AI button, and timeline.
  * The words can be selected. Copy and Dismiss are tiny icons beside it.
  */
 export function ErrorCopy() {
@@ -19,6 +19,8 @@ export function ErrorCopy() {
   const features = useKernelStore((s) => s.features);
   const [copied, setCopied] = useState(false);
   const [dismissed, setDismissed] = useState<string | null>(null);
+  const [browserClearLeft, setBrowserClearLeft] = useState<number>(0);
+  const rootRef = useRef<HTMLParagraphElement | null>(null);
 
   const featureError = [...features].reverse().find((feature) => feature.status === 'error' && feature.statusMessage);
   // A cancelled edit keeps its message after the tool closes and the feature is gone.
@@ -34,6 +36,44 @@ export function ErrorCopy() {
     if (!message || (dismissed && dismissed !== message)) {
       setDismissed(null);
     }
+  }, [message, dismissed]);
+
+  // Push the error message to the right of the Browser panel whenever the Browser extends
+  // down into the error banner's vertical zone.
+  useLayoutEffect(() => {
+    if (!message || dismissed === message) {
+      setBrowserClearLeft(0);
+      return;
+    }
+    const measure = () => {
+      const browserEl = document.querySelector<HTMLElement>('aside[aria-label="Browser"]');
+      const errEl = rootRef.current;
+      if (!browserEl || !errEl) {
+        setBrowserClearLeft(0);
+        return;
+      }
+      const bRect = browserEl.getBoundingClientRect();
+      const eRect = errEl.getBoundingClientRect();
+      const overlapsVertically = bRect.bottom + 6 > eRect.top && bRect.top < eRect.bottom;
+      if (overlapsVertically && bRect.width > 0) {
+        const needed = Math.ceil(bRect.right) + 12;
+        setBrowserClearLeft((prev) => (Math.abs(prev - needed) >= 1 ? needed : prev));
+      } else {
+        setBrowserClearLeft((prev) => (prev !== 0 ? 0 : prev));
+      }
+    };
+    measure();
+    const browserEl = document.querySelector<HTMLElement>('aside[aria-label="Browser"]');
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    if (ro && browserEl) ro.observe(browserEl);
+    if (ro && rootRef.current) ro.observe(rootRef.current);
+    window.addEventListener('resize', measure);
+    window.addEventListener('gcad:chrome', measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('gcad:chrome', measure);
+    };
   }, [message, dismissed]);
 
   if (!message || dismissed === message) return null;
@@ -72,22 +112,33 @@ export function ErrorCopy() {
     verticalAlign: '-2px',
   } as const;
 
+  const leftExpr =
+    browserClearLeft > 0
+      ? `max(var(--gcad-ai-error-left, 10px), ${browserClearLeft}px)`
+      : 'var(--gcad-ai-error-left, 10px)';
+
   return (
     <p
+      ref={rootRef}
       aria-label="Error"
       style={{
         position: 'absolute',
-        left: 'var(--gcad-ai-error-left, 10px)',
+        left: leftExpr,
         bottom: `var(--gcad-ai-error-bottom, ${ERROR_BOTTOM})`,
-        zIndex: 46,
-        maxWidth: 280,
+        zIndex: 60,
+        maxWidth: 320,
         margin: 0,
+        padding: '4px 8px',
+        borderRadius: 6,
+        background: cssVar('chrome'),
+        border: `1px solid ${cssVar('danger-border')}`,
         fontSize: 11,
         lineHeight: 1.35,
         color: cssVar('danger'),
         userSelect: 'text',
         WebkitUserSelect: 'text',
         cursor: 'text',
+        transition: 'left 140ms ease',
       }}
     >
       {message}{' '}

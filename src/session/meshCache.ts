@@ -14,7 +14,7 @@ const DB_VERSION = 2;
 const STORE_NAME = 'regen';
 const CKPT_STORE_NAME = 'checkpoints';
 const CACHE_KEY = 'latest-v2';
-const MAX_CACHED_CHECKPOINTS = 12;
+const MAX_CACHED_CHECKPOINTS = 64;
 
 interface CachedRegenPayload {
   recipeHash: string;
@@ -217,8 +217,11 @@ export async function saveCachedCheckpoint(keys: readonly string[], bytes: Uint8
         const now = Date.now();
         const copy = new Uint8Array(bytes.byteLength);
         copy.set(bytes);
-        for (const key of uniqueKeys) {
-          store.put({ bytes: copy, savedAt: now } satisfies CachedCheckpointPayload, key);
+        for (let i = 0; i < uniqueKeys.length; i += 1) {
+          const key = uniqueKeys[i]!;
+          // Assign monotonically increasing timestamps so tip keys (which come last)
+          // are never evicted before older intermediate milestone keys.
+          store.put({ bytes: copy, savedAt: now + i } satisfies CachedCheckpointPayload, key);
         }
         const allKeysReq = store.getAllKeys();
         const allValsReq = store.getAll();

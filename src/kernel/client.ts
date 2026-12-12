@@ -785,6 +785,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
         } else {
           const backendTag = get().computeBackend === 'remote' ? 'Host PC · ' : '';
           const forgeTag = data.usedForge ? 'Forge · ' : '';
+          const ckptTag = data.checkpointStatus ? ` · ${data.checkpointStatus}` : '';
           const breakdown = data.coldBenchmark
             ? [
                 ...(data.stepTimings ?? []).map((s) => ({
@@ -807,7 +808,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
                   ? 'Regen (cache hit)'
                   : 'Full Regen',
               data.solveTimeMs,
-              `${backendTag}${forgeTag}${reports.length} feat`,
+              `${backendTag}${forgeTag}${reports.length} feat${ckptTag}`,
               breakdown,
             );
           const incomingSolids =

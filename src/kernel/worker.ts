@@ -180,6 +180,7 @@ export interface WorkerRegenResponse {
   coldBenchmark?: boolean;
   stepTimings?: Array<{ name: string; type: string; ms: number; forge?: boolean }>;
   tessTimeMs?: number;
+  checkpointStatus?: string;
 }
 
 export interface WorkerProbeResponse {
@@ -286,61 +287,112 @@ function getNodeCheckpointStore(): NodeCheckpointStore | null {
   return g.__KERNO_NODE_CHECKPOINT_STORE__ ?? null;
 }
 
-async function hydrateCheckpointsForDoc(doc: DocumentModel): Promise<void> {
+type HydrationOutcome =
+  | { kind: 'ram-hit' }
+  | { kind: 'restored'; source: string; matchedTip: boolean; hydrated: number; total: number }
+  | { kind: 'miss'; reason: 'no-file' | 'key-mismatch' | 'corrupt' | 'deserialize-failed' };
+
+/** Tip prefix keys already persisted to durable storage (OPFS / host disk) in this worker session. */
+const persistedTipKeys = new Set<string>();
+
+async function hydrateCheckpointsForDoc(
+  doc: DocumentModel,
+  onRestoring?: () => void,
+): Promise<HydrationOutcome> {
   const limit = doc.rollbackIndex !== null ? doc.rollbackIndex : doc.features.length;
   const prefixKeys = computePrefixKeys(doc, limit);
   const tipKey = limit > 0 ? prefixKeys[limit - 1] : undefined;
-  if (tipKey && adapter.getPrefixCache(tipKey)) return;
+  if (tipKey && adapter.getPrefixCache(tipKey)) return { kind: 'ram-hit' };
   // When the immediate parent prefix is already hot in memory (e.g. adding/editing/probing
   // the tip feature), OPFS/IDB cannot have a newer snapshot than RAM — skip disk I/O and decompression.
   const parentKey = limit >= 2 ? prefixKeys[limit - 2] : undefined;
-  if (parentKey && adapter.getPrefixCache(parentKey)) return;
+  if (parentKey && adapter.getPrefixCache(parentKey)) return { kind: 'ram-hit' };
 
-  const tryHydrateBytes = async (rawCkpt: Uint8Array | null, source: string): Promise<boolean> => {
-    if (!rawCkpt || rawCkpt.byteLength === 0) return false;
+  const prefixKeySet = new Set(prefixKeys);
+  let lastMissReason: 'no-file' | 'key-mismatch' | 'corrupt' | 'deserialize-failed' = 'no-file';
+  let notifiedRestoring = false;
+
+  const tryHydrateBytes = async (
+    rawCkpt: Uint8Array | null,
+    source: string,
+    durableForDoc: boolean,
+  ): Promise<HydrationOutcome | null> => {
+    if (!rawCkpt || rawCkpt.byteLength === 0) return null;
     const plain = await maybeDecompressSidecarBytes(rawCkpt);
     const snaps = decodeBrepCheckpoint(plain);
-    if (snaps && snaps.length > 0) {
-      const hydrated = adapter.hydratePrefixCheckpoints(snaps);
-      if (hydrated > 0) {
-        console.info(
-          `[gcad:checkpoint] hydrated ${hydrated}/${snaps.length} snapshot(s) from ${source} for ${doc.id}`,
-        );
-        return true;
-      }
-      console.warn(
-        `[gcad:checkpoint] failed to deserialize ${snaps.length} snapshot(s) from ${source} for ${doc.id}`,
-      );
-    } else {
+    if (!snaps || snaps.length === 0) {
       console.warn(`[gcad:checkpoint] corrupt/unreadable checkpoint from ${source} for ${doc.id}`);
+      if (lastMissReason === 'no-file') lastMissReason = 'corrupt';
+      return null;
     }
-    return false;
+    const matchingSnaps = snaps.filter(
+      (snap) =>
+        !snap.reports.some((r) => r.status === 'error') &&
+        snap.prefixKey.split('\n').some((k) => k.length > 0 && prefixKeySet.has(k)),
+    );
+    if (matchingSnaps.length === 0) {
+      console.info(
+        `[gcad:checkpoint] stale/mismatched checkpoint from ${source} for ${doc.id} (${snaps.length} snap(s), 0 key matches)`,
+      );
+      lastMissReason = 'key-mismatch';
+      return null;
+    }
+    if (!notifiedRestoring) {
+      notifiedRestoring = true;
+      onRestoring?.();
+    }
+    const hydrated = adapter.hydratePrefixCheckpoints(matchingSnaps);
+    if (hydrated > 0) {
+      const matchedTip = Boolean(tipKey && adapter.getPrefixCache(tipKey));
+      if (matchedTip && tipKey && durableForDoc) {
+        persistedTipKeys.add(tipKey);
+      }
+      console.info(
+        `[gcad:checkpoint] hydrated ${hydrated}/${matchingSnaps.length} matching snapshot(s) from ${source} for ${doc.id}${matchedTip ? ' (tip hit)' : ' (milestone)'}`,
+      );
+      return { kind: 'restored', source, matchedTip, hydrated, total: matchingSnaps.length };
+    }
+    console.warn(
+      `[gcad:checkpoint] failed to deserialize ${matchingSnaps.length} matching snapshot(s) from ${source} for ${doc.id}`,
+    );
+    lastMissReason = 'deserialize-failed';
+    return null;
   };
 
+  let bestPartial: HydrationOutcome | null = null;
   try {
     const nodeStore = getNodeCheckpointStore();
-    if (nodeStore && doc.id && (!tipKey || !adapter.getPrefixCache(tipKey))) {
-      const rawNodeDoc = nodeStore.loadByDocId(doc.id);
-      await tryHydrateBytes(rawNodeDoc, 'node-doc');
+    const sources: Array<{ load: () => Promise<Uint8Array | null>; name: string; durable: boolean }> = [];
+    if (nodeStore && doc.id) {
+      sources.push({ load: async () => nodeStore.loadByDocId(doc.id), name: 'node-doc', durable: true });
     }
-    if (nodeStore && prefixKeys.length > 0 && (!tipKey || !adapter.getPrefixCache(tipKey))) {
-      const rawNodePk = nodeStore.loadByPrefixKeys(prefixKeys);
-      await tryHydrateBytes(rawNodePk, 'node-pk');
+    if (nodeStore && prefixKeys.length > 0) {
+      sources.push({ load: async () => nodeStore.loadByPrefixKeys(prefixKeys), name: 'node-pk', durable: true });
     }
-    if (doc.id && (!tipKey || !adapter.getPrefixCache(tipKey))) {
-      const rawOpfs = await readDesignCheckpoint(doc.id);
-      await tryHydrateBytes(rawOpfs, 'opfs');
+    if (doc.id) {
+      sources.push({ load: () => readDesignCheckpoint(doc.id), name: 'opfs', durable: true });
     }
-    if (prefixKeys.length > 0 && (!tipKey || !adapter.getPrefixCache(tipKey))) {
-      const rawIdb = await loadCachedCheckpoint(prefixKeys);
-      await tryHydrateBytes(rawIdb, 'idb');
+    if (prefixKeys.length > 0) {
+      sources.push({ load: () => loadCachedCheckpoint(prefixKeys), name: 'idb', durable: false });
+    }
+
+    for (const src of sources) {
+      if (tipKey && adapter.getPrefixCache(tipKey)) break;
+      const raw = await src.load();
+      const outcome = await tryHydrateBytes(raw, src.name, src.durable);
+      if (outcome && outcome.kind === 'restored') {
+        if (outcome.matchedTip) return outcome;
+        if (!bestPartial) bestPartial = outcome;
+      }
     }
   } catch (err) {
     console.warn(`[gcad:checkpoint] hydration error for ${doc.id}:`, err);
   }
+  return bestPartial ?? { kind: 'miss', reason: lastMissReason };
 }
 
 let latestFullRegenGen = 0;
+let latestFullRegenDocId: string | null = null;
 
 self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const data = event.data;
@@ -348,6 +400,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   if (data.type === 'REGEN_DOCUMENT') {
     if (!data.preview && data.generation > latestFullRegenGen) {
       latestFullRegenGen = data.generation;
+      latestFullRegenDocId = data.document.id;
     }
     const startTime = performance.now();
 
@@ -363,20 +416,22 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           } satisfies WorkerRegenProgress);
         }
         await ensureWorkerInitialized();
-        if (!data.preview) {
-          self.postMessage({
-            type: 'REGEN_PROGRESS',
-            generation: data.generation,
-            progress: 0.25,
-            detail: 'Restoring',
-          } satisfies WorkerRegenProgress);
-        }
       }
 
       // Hydrate persisted binary B-Rep checkpoints before running the scope so restored
       // handles stay alive in prefixCache across downstream timeline edits.
+      let hydration: HydrationOutcome = { kind: 'ram-hit' };
       if (!data.bypassCache) {
-        await hydrateCheckpointsForDoc(data.document);
+        hydration = await hydrateCheckpointsForDoc(data.document, () => {
+          if (!data.preview) {
+            self.postMessage({
+              type: 'REGEN_PROGRESS',
+              generation: data.generation,
+              progress: 0.25,
+              detail: 'Restoring',
+            } satisfies WorkerRegenProgress);
+          }
+        });
       }
       if (!data.preview && !wasInit) {
         self.postMessage({
@@ -386,6 +441,18 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           detail: 'Rebuilding',
         } satisfies WorkerRegenProgress);
       }
+
+      const docLimit =
+        data.document.rollbackIndex !== null ? data.document.rollbackIndex : data.document.features.length;
+      const docPrefixKeys = docLimit > 0 ? computePrefixKeys(data.document, docLimit) : [];
+      const docTipKey = docLimit > 0 ? docPrefixKeys[docLimit - 1] : undefined;
+      const needsDurableCheckpoint = Boolean(
+        !data.preview &&
+          !data.fastTess &&
+          data.document.rollbackIndex === null &&
+          docTipKey &&
+          !persistedTipKeys.has(docTipKey),
+      );
 
       const base = wasInit ? 0.1 : 0.65;
       let lastProgressPost = 0;
@@ -406,12 +473,25 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         },
         {
           deferCheckpoint: !data.preview && !data.fastTess,
+          forceCheckpoint: needsDurableCheckpoint,
           preview: Boolean(data.preview),
           skipTessellateIfCacheHit: Boolean(data.skipTessellateIfCacheHit && !data.preview && !data.bypassCache),
           bypassCache: Boolean(data.bypassCache),
           fastTess: Boolean(data.fastTess),
         },
       );
+
+      let checkpointStatus: string | undefined;
+      if (!data.preview && !data.bypassCache && docLimit > 0) {
+        if (hydration.kind === 'restored') {
+          checkpointStatus =
+            rebuilt.hitIndex === docLimit - 1
+              ? `Checkpoint hit (${hydration.source})`
+              : `Checkpoint ${(rebuilt.hitIndex ?? 0) + 1}/${docLimit} (${hydration.source})`;
+        } else if (hydration.kind === 'miss' && (rebuilt.computedSteps ?? 0) > 0) {
+          checkpointStatus = `Checkpoint miss (${hydration.reason})`;
+        }
+      }
 
       const response: WorkerRegenResponse = {
         type: 'REGEN_RESULT',
@@ -427,6 +507,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         ...(data.bypassCache ? { coldBenchmark: true } : {}),
         ...(rebuilt.stepTimings ? { stepTimings: rebuilt.stepTimings } : {}),
         ...(rebuilt.tessTimeMs !== undefined ? { tessTimeMs: rebuilt.tessTimeMs } : {}),
+        ...(checkpointStatus ? { checkpointStatus } : {}),
       };
 
       // Collect transferable Float32Arrays / Uint32Arrays
@@ -448,7 +529,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         const ckptGen = data.generation;
         const ckptDocId = data.document.id;
         setTimeout(() => {
-          if (ckptGen < latestFullRegenGen) return;
+          // Only skip if a newer regen for the SAME document superseded this one; never drop
+          // a finished checkpoint just because the user switched to a different design tab.
+          if (ckptGen < latestFullRegenGen && latestFullRegenDocId === ckptDocId) return;
           try {
             const built = buildCkpt();
             if (!built || built.checkpointBytes.byteLength === 0 || built.checkpointKeys.length === 0) {
@@ -456,6 +539,10 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
               return;
             }
             const ckptKeys = built.checkpointKeys;
+            if (docTipKey) persistedTipKeys.add(docTipKey);
+            for (const k of ckptKeys) {
+              if (k === docTipKey) persistedTipKeys.add(k);
+            }
             const rawLen = built.checkpointBytes.byteLength;
             void compressSidecarBytes(built.checkpointBytes)
               .then((gz) => {

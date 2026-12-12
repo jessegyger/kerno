@@ -892,6 +892,14 @@ export class SMLibKernelAdapter {
       const snap = snapshots[snapIdx]!;
       const isTipSnap = snapIdx === snapshots.length - 1;
       if (!snap.prefixKey || snap.bodies.length === 0) continue;
+      // Never hydrate a checkpoint that froze a failed feature: code/kernel fixes must be
+      // allowed to re-run and heal previously failing features instead of replaying stale errors.
+      if (snap.reports.some((r) => r.status === 'error')) {
+        console.info(
+          `[gcad:checkpoint] skipping snapshot at feat ${snap.featureIndex} (contains error report)`,
+        );
+        continue;
+      }
       const keys = snap.prefixKey.split('\n').filter((k) => k.length > 0);
       if (keys.length === 0) continue;
       const existing = keys.map((k) => this.getPrefixCache(k)).find((e) => e !== null);
@@ -950,6 +958,12 @@ export class SMLibKernelAdapter {
     if (!entry || entry.bodies.length === 0) {
       console.warn(
         `[gcad:checkpoint] skipping checkpoint at feat ${featureIndex}: ${!entry ? 'prefixKey not in prefixCache' : '0 bodies'}`,
+      );
+      return null;
+    }
+    if (entry.reports.some((r) => r.status === 'error')) {
+      console.info(
+        `[gcad:checkpoint] skipping checkpoint at feat ${featureIndex}: feature errors present`,
       );
       return null;
     }

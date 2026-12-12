@@ -6,7 +6,7 @@ import '../solid/fillet';
 import '../kernel/features';
 import { useDocumentStore } from '../core/commands/store';
 import { createNewDocument } from '../core/document/types';
-import { decodeBrepCheckpoint, encodeBrepCheckpoint } from '../core/io/brepCheckpoint';
+import { decodeBrepCheckpoint, encodeBrepCheckpoint, readCheckpointPrefixKeys } from '../core/io/brepCheckpoint';
 import { topoEdgeRef } from '../solid/fillet';
 import { SMLibKernelAdapter } from './adapter';
 import { computePrefixKeys, regenerateDocument } from './regen';
@@ -295,6 +295,67 @@ describe('B-Rep checkpoint hydration in SMLibKernelAdapter', () => {
     expect(res.solids).toEqual([]);
     expect(res.checkpointBytes).toBeUndefined();
     expect(res.features.length).toBe(doc.features.length);
+  });
+
+  it('produces identical prefix keys regardless of JSON property order across cloud/export round-trips', () => {
+    const doc = buildBoxWithStore();
+    const reversedDoc = {
+      ...doc,
+      parameters: Object.fromEntries(Object.entries(doc.parameters).reverse()),
+      datums: Object.fromEntries(Object.entries(doc.datums).reverse()),
+      features: doc.features.map((f) => ({
+        ...f,
+        params: Object.fromEntries(Object.entries(f.params).reverse()),
+      })),
+    };
+    expect(computePrefixKeys(doc, doc.features.length)).toEqual(
+      computePrefixKeys(reversedDoc, reversedDoc.features.length),
+    );
+  });
+
+  it('extracts checkpoint prefix keys via fast header scan and honors forceCheckpoint on RAM hits', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const doc = buildBoxWithStore();
+
+    // First regen populates RAM prefixCache without capturing a checkpoint.
+    const res1 = regenerateDocument(doc, adapter, undefined, { captureCheckpoint: false });
+    expect(res1.checkpointBytes).toBeUndefined();
+
+    // Second regen hits RAM cache (computedSteps === 0), yet forceCheckpoint still persists tip.
+    const res2 = regenerateDocument(doc, adapter, undefined, {
+      captureCheckpoint: true,
+      forceCheckpoint: true,
+    });
+    expect(res2.computedSteps).toBe(0);
+    expect(res2.checkpointBytes?.byteLength).toBeGreaterThan(0);
+
+    const keys = computePrefixKeys(doc, doc.features.length);
+    const tipKey = keys[keys.length - 1]!;
+    const scannedKeys = readCheckpointPrefixKeys(res2.checkpointBytes!);
+    expect(scannedKeys).not.toBeNull();
+    expect(scannedKeys!.has(tipKey)).toBe(true);
+  });
+
+  it('refuses to hydrate checkpoints that contain feature error reports', async () => {
+    const adapter1 = new SMLibKernelAdapter();
+    await adapter1.init();
+    const doc = buildBoxWithStore();
+    regenerateDocument(doc, adapter1);
+    const keys = computePrefixKeys(doc, doc.features.length);
+    const tipKey = keys[keys.length - 1]!;
+    const snap = adapter1.exportPrefixCheckpoint(tipKey, doc.features.length - 1)!;
+    const erroredSnap = {
+      ...snap,
+      reports: snap.reports.map((r, i) =>
+        i === snap.reports.length - 1 ? { ...r, status: 'error' as const, statusMessage: 'stale error' } : r,
+      ),
+    };
+
+    const adapter2 = new SMLibKernelAdapter();
+    await adapter2.init();
+    expect(adapter2.hydratePrefixCheckpoints([erroredSnap])).toBe(0);
+    expect(adapter2.getPrefixCache(tipKey)).toBeNull();
   });
 });
 

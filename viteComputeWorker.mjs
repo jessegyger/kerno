@@ -140,11 +140,13 @@ if (typeof globalThis.navigator === 'undefined') {
 let onMessageHandler = null;
 const earlyMessages = [];
 
-const selfShim = {
-  get onmessage() {
+// Match real Web Worker globals where `self === globalThis` so UMD libraries
+// (such as `clipper-lib`) that attach to `self.*` are visible on `globalThis.*`.
+Object.defineProperty(globalThis, 'onmessage', {
+  get() {
     return onMessageHandler;
   },
-  set onmessage(fn) {
+  set(fn) {
     onMessageHandler = typeof fn === 'function' ? fn : null;
     if (onMessageHandler && earlyMessages.length > 0) {
       const queued = earlyMessages.splice(0, earlyMessages.length);
@@ -153,12 +155,14 @@ const selfShim = {
       }
     }
   },
-  postMessage(msg) {
-    parentPort.postMessage(msg);
-  },
+  configurable: true,
+});
+
+globalThis.postMessage = (msg) => {
+  parentPort.postMessage(msg);
 };
 
-globalThis.self = selfShim;
+globalThis.self = globalThis;
 
 parentPort.on('message', (msg) => {
   if (onMessageHandler) {

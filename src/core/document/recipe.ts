@@ -28,6 +28,39 @@ export function recipeFeatureParams(feature: FeatureNode): Record<string, unknow
   return { ...params, dimensions: cleanDims };
 }
 
+/**
+ * Deterministic JSON serializer that sorts object keys recursively so hashes
+ * (`computePrefixKeys`, checkpoint matching) never diverge due to property order
+ * differences between in-memory documents, cloud sync JSON, and `.krno` exports.
+ */
+export function canonicalJsonStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    const parts: string[] = [];
+    for (let i = 0; i < value.length; i += 1) {
+      const el = value[i];
+      if (el === undefined || typeof el === 'function' || typeof el === 'symbol') {
+        parts.push('null');
+      } else {
+        parts.push(canonicalJsonStringify(el));
+      }
+    }
+    return `[${parts.join(',')}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  const parts: string[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i]!;
+    const v = obj[k];
+    if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+    parts.push(`${JSON.stringify(k)}:${canonicalJsonStringify(v)}`);
+  }
+  return `{${parts.join(',')}}`;
+}
+
 export function documentRecipeKey(doc: DocumentModel): string {
   return JSON.stringify({
     units: doc.units,
@@ -42,4 +75,46 @@ export function documentRecipeKey(doc: DocumentModel): string {
       refs: feature.refs,
     })),
   });
+}
+
+function hashString64(text: string): string {
+  if (text.length <= 256) return text;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `#${text.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+}
+
+export function computePrefixKeys(doc: DocumentModel, limit: number): string[] {
+  let acc = hashString64(canonicalJsonStringify({ parameters: doc.parameters, datums: doc.datums }));
+  const keys: string[] = [];
+  for (let i = 0; i < doc.features.length; i += 1) {
+    const f = doc.features[i];
+    if (!f) {
+      acc = hashString64(`${acc}|missing:${i}`);
+      keys.push(acc);
+      continue;
+    }
+    const active = i < limit && !f.suppressed;
+    const step = active
+      ? hashString64(
+          canonicalJsonStringify({
+            id: f.id,
+            type: f.type,
+            typeVersion: f.typeVersion,
+            params: recipeFeatureParams(f),
+            refs: f.refs,
+          }),
+        )
+      : `suppressed:${f.id}`;
+    acc = hashString64(`${acc}|${step}`);
+    keys.push(acc);
+  }
+  return keys;
 }

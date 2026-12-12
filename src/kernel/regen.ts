@@ -6,7 +6,8 @@
  * The kernel stays in the adapter. Each feature type registers an evaluator.
  */
 import { DocumentModel, FeatureNode, FeatureStatus } from '../core/document/types';
-import { recipeFeatureParams } from '../core/document/recipe';
+import { computePrefixKeys } from '../core/document/recipe';
+export { computePrefixKeys };
 import { applyResolvedSketches } from '../core/document/resolvedSketches';
 import { parameterContext } from '../core/expressions/parameters';
 import { browserBodyRows } from '../ui/browserBodies';
@@ -48,12 +49,16 @@ export interface RegenResult {
   usedForge?: boolean;
   stepTimings?: FeatureTiming[];
   tessTimeMs?: number;
+  hitIndex?: number;
+  computedSteps?: number;
 }
 
 export interface RegenOptions {
   captureCheckpoint?: boolean;
   /** Return a lazy `buildCheckpoint()` closure so the worker can post the mesh before serializing B-Rep checkpoints. */
   deferCheckpoint?: boolean;
+  /** Persist a checkpoint even on a RAM cache hit (`computedSteps === 0`) when no disk checkpoint is recorded yet. */
+  forceCheckpoint?: boolean;
   preview?: boolean;
   skipTessellateIfCacheHit?: boolean;
   bypassCache?: boolean;
@@ -348,11 +353,11 @@ export function regenerateDocument(
   const hasImport = doc.features.some((f) => f && !f.suppressed && f.type === 'solid.import');
   if (
     (options?.captureCheckpoint || options?.deferCheckpoint) &&
-    computedSteps > 0 &&
+    (computedSteps > 0 || options?.forceCheckpoint) &&
     doc.rollbackIndex === null &&
     bodies.length > 0 &&
     limit > 0 &&
-    (solveTimeMs >= CHECKPOINT_MIN_SOLVE_MS || hitIndex >= 0 || doc.features.length >= 4 || hasImport)
+    (options?.forceCheckpoint || solveTimeMs >= CHECKPOINT_MIN_SOLVE_MS || hitIndex >= 0 || doc.features.length >= 4 || hasImport)
   ) {
     const runCheckpoint = (): { checkpointBytes: Uint8Array; checkpointKeys: string[] } | null => {
       const rawKeys = computePrefixKeys(doc, limit);
@@ -397,7 +402,11 @@ export function regenerateDocument(
       }
       // Always export the tip snapshot first so it is guaranteed to be included even if
       // exporting extra milestones hits the time budget on huge designs.
-      const tipSnap = tipKey ? adapter.exportPrefixCheckpoint(tipKey, tipIndex) : null;
+      const tipSnap =
+        (tipKey ? adapter.exportPrefixCheckpoint(tipKey, tipIndex) : null) ??
+        (rawKeys[tipIndex] && rawKeys[tipIndex] !== tipKey
+          ? adapter.exportPrefixCheckpoint(rawKeys[tipIndex], tipIndex)
+          : null);
       const milestoneSnaps: CheckpointSnapshotData[] = [];
       const sortedMilestones = [...milestoneIndices].sort((a, b) => b - a);
       const milestoneDeadline = performance.now() + 1500;
@@ -445,49 +454,9 @@ export function regenerateDocument(
     ...(reusedCachedSolids ? { reusedCachedSolids: true } : {}),
     ...(usedForge ? { usedForge: true } : {}),
     ...(collectTimings ? { stepTimings, tessTimeMs } : {}),
+    hitIndex,
+    computedSteps,
   };
-}
-
-function hashString64(text: string): string {
-  if (text.length <= 256) return text;
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b9;
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text.charCodeAt(i);
-    h1 ^= c;
-    h1 = Math.imul(h1, 0x01000193);
-    h2 ^= c + (i & 0xff);
-    h2 = Math.imul(h2, 0x85ebca6b);
-  }
-  return `#${text.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
-}
-
-export function computePrefixKeys(doc: DocumentModel, limit: number): string[] {
-  let acc = hashString64(JSON.stringify({ parameters: doc.parameters, datums: doc.datums }));
-  const keys: string[] = [];
-  for (let i = 0; i < doc.features.length; i += 1) {
-    const f = doc.features[i];
-    if (!f) {
-      acc = hashString64(`${acc}|missing:${i}`);
-      keys.push(acc);
-      continue;
-    }
-    const active = i < limit && !f.suppressed;
-    const step = active
-      ? hashString64(
-          JSON.stringify({
-            id: f.id,
-            type: f.type,
-            typeVersion: f.typeVersion,
-            params: recipeFeatureParams(f),
-            refs: f.refs,
-          }),
-        )
-      : `suppressed:${f.id}`;
-    acc = hashString64(`${acc}|${step}`);
-    keys.push(acc);
-  }
-  return keys;
 }
 
 function failedReport(feature: FeatureNode, message: string, bodies: BuiltBody[]): FeatureReport {

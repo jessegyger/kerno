@@ -20,7 +20,12 @@ import { parseGcad, serializeGcad } from '../core/document/format';
 import {
   writeDocumentDisplayMesh,
 } from '../core/io/displayMesh';
-import { compressSidecarBytes, maybeDecompressSidecarBytes } from '../core/io/brepCheckpoint';
+import {
+  compressSidecarBytes,
+  maybeDecompressSidecarBytes,
+  readCheckpointPrefixKeys,
+} from '../core/io/brepCheckpoint';
+import { computePrefixKeys } from '../core/document/recipe';
 import { mintId } from '../core/document/edit';
 import { createNewDocument, type DocumentModel } from '../core/document/types';
 import {
@@ -1321,9 +1326,33 @@ function registerDesignCloudBridge(): void {
         readDesignDisplayMesh(id).catch(() => null),
         readDesignCheckpoint(id).catch(() => null),
       ]);
+      let hasCheckpoint = Boolean(ckpt && ckpt.byteLength > 0);
+      if (hasCheckpoint && ckpt) {
+        try {
+          const liveDoc = useDocumentStore.getState().document;
+          let targetDoc: DocumentModel | null = liveDoc.id === id ? liveDoc : null;
+          if (!targetDoc) {
+            const json = await readDesignJson(id).catch(() => null);
+            targetDoc = json ? safeParse(json) : null;
+          }
+          if (targetDoc && targetDoc.features.length > 0 && targetDoc.rollbackIndex === null) {
+            const keys = computePrefixKeys(targetDoc, targetDoc.features.length);
+            const tipKey = keys[keys.length - 1];
+            if (tipKey) {
+              const plain = await maybeDecompressSidecarBytes(ckpt);
+              const ckptKeys = readCheckpointPrefixKeys(plain);
+              // Treat a stale/corrupt local checkpoint that does not cover the current tip
+              // as missing so cloud sync can pull a fresher checkpoint if one exists.
+              hasCheckpoint = Boolean(ckptKeys && ckptKeys.has(tipKey));
+            }
+          }
+        } catch {
+          hasCheckpoint = false;
+        }
+      }
       return {
         hasMesh: Boolean(mesh && mesh.byteLength > 0),
-        hasCheckpoint: Boolean(ckpt && ckpt.byteLength > 0),
+        hasCheckpoint,
       };
     },
 

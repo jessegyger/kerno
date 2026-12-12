@@ -1007,8 +1007,13 @@ function getClipperLib(): typeof ClipperLibType | null {
   if (mod?.ClipperOffset) return mod as unknown as typeof ClipperLibType;
   if (mod?.default?.ClipperOffset) return mod.default as unknown as typeof ClipperLibType;
   if (mod?.default?.default?.ClipperOffset) return mod.default.default as unknown as typeof ClipperLibType;
-  const g = (globalThis as unknown as { ClipperLib?: typeof ClipperLibType }).ClipperLib;
-  return g?.ClipperOffset ? g : null;
+  const g = (globalThis as unknown as {
+    ClipperLib?: typeof ClipperLibType;
+    self?: { ClipperLib?: typeof ClipperLibType };
+  });
+  if (g.ClipperLib?.ClipperOffset) return g.ClipperLib;
+  if (g.self?.ClipperLib?.ClipperOffset) return g.self.ClipperLib;
+  return null;
 }
 
 const CLIPPER_SCALE = 1e5;
