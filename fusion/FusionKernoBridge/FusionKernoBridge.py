@@ -35,7 +35,7 @@ except Exception:  # pragma: no cover - Fusion ships a normal CPython
     ThreadingHTTPServer = object
 
 BRIDGE_NAME = 'Kerno Bridge'
-BRIDGE_BUILD = '2026-12-08.07 extrude-taper-math'
+BRIDGE_BUILD = '2026-12-12.02 revolve-scale-symhalf'
 PUMP_EVENT = 'KernoBridgePump'
 DEFAULT_PORT = 8765
 # The deployed app. A page from anywhere else needs the token as well.
@@ -921,6 +921,7 @@ FEATURE_NAMES = {
     'CombineFeature': 'combine',
     'SplitBodyFeature': 'splitBody',
     'MoveFeature': 'move',
+    'ScaleFeature': 'scale',
     'DraftFeature': 'draft',
     'RibFeature': 'rib',
     'WebFeature': 'web',
@@ -1532,7 +1533,16 @@ def serialize_extrude(feature, index, curves_for_sketch):
     except Exception:
         pass
     if span == 'symmetric':
-        base['note'] = 'Fusion symmetric extrudes are measured across the whole width.'
+        sym_full = True
+        try:
+            ext1 = getattr(feature, 'extentOne', None)
+            if ext1 is not None and hasattr(ext1, 'isFullLength'):
+                sym_full = bool(ext1.isFullLength)
+        except Exception:
+            pass
+        base['symmetricFullLength'] = sym_full
+        if sym_full:
+            base['note'] = 'Fusion symmetric extrudes are measured across the whole width.'
     # A join or cut lands in a particular body. Kerno would otherwise pick whichever body
     # it made last, which is how a join ended up cutting into nothing.
     if operation in ('join', 'cut'):
@@ -1540,6 +1550,433 @@ def serialize_extrude(feature, index, curves_for_sketch):
         if participants:
             base['targets'] = participants
     return base
+
+
+def _extract_axis_world(axis_ent, curves_for_sketch):
+    """Extract a revolve axis in world mm: { origin, end, direction, datum?, sketchName?, curveIndex? }."""
+    import math
+    if axis_ent is None:
+        return None
+    out = {}
+    # 1. Datum / ConstructionAxis
+    try:
+        caxis = adsk.fusion.ConstructionAxis.cast(axis_ent)
+    except Exception:
+        caxis = None
+    if caxis is not None:
+        try:
+            nm = (caxis.name or '').strip().lower()
+            if nm in ('x axis', 'xaxis', 'x'):
+                out['datum'] = 'x'
+            elif nm in ('y axis', 'yaxis', 'y'):
+                out['datum'] = 'y'
+            elif nm in ('z axis', 'zaxis', 'z'):
+                out['datum'] = 'z'
+            g = caxis.geometry
+            orig = point_mm(g.origin)
+            d = g.direction
+            dlen = math.sqrt(float(d.x) ** 2 + float(d.y) ** 2 + float(d.z) ** 2) or 1.0
+            direction = [round(float(d.x) / dlen, 8), round(float(d.y) / dlen, 8), round(float(d.z) / dlen, 8)]
+            out['origin'] = orig
+            out['direction'] = direction
+            out['end'] = [round(orig[0] + direction[0] * 10.0, 6), round(orig[1] + direction[1] * 10.0, 6), round(orig[2] + direction[2] * 10.0, 6)]
+            return out
+        except Exception:
+            pass
+
+    # 2. SketchLine (use worldGeometry for world mm coordinates; also match sketch curve index)
+    try:
+        sline = adsk.fusion.SketchLine.cast(axis_ent)
+    except Exception:
+        sline = None
+    if sline is not None:
+        try:
+            wg = sline.worldGeometry
+            p0 = point_mm(wg.startPoint)
+            p1 = point_mm(wg.endPoint)
+            dx, dy, dz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+            dlen = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if dlen > 1e-7:
+                out['origin'] = p0
+                out['end'] = p1
+                out['direction'] = [round(dx / dlen, 8), round(dy / dlen, 8), round(dz / dlen, 8)]
+                try:
+                    sk_name = sline.parentSketch.name
+                    if sk_name in curves_for_sketch:
+                        out['sketchName'] = sk_name
+                        out['sketchStepId'] = 'sketch:%s' % sk_name
+                        ci = curve_index_for(entity_geometry(sline), curves_for_sketch[sk_name])
+                        if ci >= 0:
+                            out['curveIndex'] = ci
+                except Exception:
+                    pass
+                return out
+        except Exception:
+            pass
+
+    # 3. BRepEdge (linear)
+    try:
+        bedge = adsk.fusion.BRepEdge.cast(axis_ent)
+    except Exception:
+        bedge = None
+    if bedge is not None:
+        try:
+            g = bedge.geometry
+            p0 = point_mm(g.startPoint)
+            p1 = point_mm(g.endPoint)
+            dx, dy, dz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+            dlen = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if dlen > 1e-7:
+                out['origin'] = p0
+                out['end'] = p1
+                out['direction'] = [round(dx / dlen, 8), round(dy / dlen, 8), round(dz / dlen, 8)]
+                return out
+        except Exception:
+            pass
+
+    # 4. Generic fallback (worldGeometry or geometry with origin+direction or startPoint+endPoint)
+    for attr in ('worldGeometry', 'geometry'):
+        g = getattr(axis_ent, attr, None)
+        if g is None:
+            continue
+        try:
+            if hasattr(g, 'startPoint') and hasattr(g, 'endPoint'):
+                p0 = point_mm(g.startPoint)
+                p1 = point_mm(g.endPoint)
+                dx, dy, dz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+                dlen = math.sqrt(dx * dx + dy * dy + dz * dz)
+                if dlen > 1e-7:
+                    return {'origin': p0, 'end': p1, 'direction': [round(dx / dlen, 8), round(dy / dlen, 8), round(dz / dlen, 8)]}
+            if hasattr(g, 'origin') and hasattr(g, 'direction'):
+                p0 = point_mm(g.origin)
+                d = g.direction
+                dlen = math.sqrt(float(d.x) ** 2 + float(d.y) ** 2 + float(d.z) ** 2)
+                if dlen > 1e-7:
+                    direction = [round(float(d.x) / dlen, 8), round(float(d.y) / dlen, 8), round(float(d.z) / dlen, 8)]
+                    return {
+                        'origin': p0,
+                        'end': [round(p0[0] + direction[0] * 10.0, 6), round(p0[1] + direction[1] * 10.0, 6), round(p0[2] + direction[2] * 10.0, 6)],
+                        'direction': direction,
+                    }
+        except Exception:
+            continue
+    return None
+
+
+def serialize_revolve(feature, index, curves_for_sketch):
+    """Serialize a Fusion RevolveFeature into a manifest step."""
+    import math
+    profile_objects = _profiles_of(feature)
+    sketch_name = None
+    try:
+        sketch_name = feature.profile.parentSketch.name
+    except Exception:
+        sketch_name = None
+    if not sketch_name or sketch_name not in curves_for_sketch:
+        for profile in profile_objects:
+            for name in _profile_sketch_names(profile):
+                if name in curves_for_sketch:
+                    sketch_name = name
+                    break
+            if sketch_name in curves_for_sketch:
+                break
+    if not profile_objects:
+        return unsupported(feature, index, 'Revolve %s: Kerno could not read its profile.' % (feature.name or ''))
+    if not sketch_name or sketch_name not in curves_for_sketch:
+        return unsupported(feature, index, 'Revolve %s: profile sketch could not be matched.' % (feature.name or ''))
+
+    curves = curves_for_sketch[sketch_name]
+    profiles = []
+    for item in profile_objects:
+        indexes = profile_curves(item, curves)
+        if indexes is None:
+            return unsupported(feature, index, 'Revolve %s: could not match profile curves to sketch.' % (feature.name or ''))
+        entry = {'curves': indexes}
+        try:
+            area = float(item.areaProperties().area)
+            if area > 0:
+                entry['area'] = round(area * 100.0, 3)
+        except Exception:
+            pass
+        profiles.append(entry)
+
+    axis_info = None
+    try:
+        axis_info = _extract_axis_world(feature.axis, curves_for_sketch)
+    except Exception:
+        axis_info = None
+    if not axis_info:
+        return unsupported(feature, index, 'Revolve %s: Kerno could not read its axis.' % (feature.name or ''))
+
+    def _angle_deg_str(param):
+        if param is None:
+            return None
+        try:
+            return '%.6g deg' % math.degrees(float(param.value))
+        except Exception:
+            pass
+        try:
+            expr = param.expression
+            if expr:
+                return expr
+        except Exception:
+            pass
+        return None
+
+    span = 'one'
+    angle = None
+    angle2 = None
+    negative = False
+    is_symmetric = False
+
+    def _read_extents():
+        nonlocal span, angle, angle2, negative, is_symmetric
+        ext = getattr(feature, 'extentDefinition', None)
+        ext_name = (getattr(ext, 'objectType', '') or type(ext).__name__) if ext is not None else ''
+        if 'FullExtent' in ext_name:
+            span = 'one'
+            angle = '360 deg'
+            return
+        if 'AngleExtent' in ext_name and ext is not None:
+            a = _angle_deg_str(getattr(ext, 'angle', None))
+            if a is not None:
+                angle = a
+            try:
+                is_symmetric = bool(getattr(ext, 'isSymmetric', False))
+            except Exception:
+                is_symmetric = False
+            try:
+                if ext.direction == adsk.fusion.ExtentDirections.NegativeExtentDirection:
+                    negative = True
+            except Exception:
+                pass
+            if is_symmetric:
+                span = 'two'
+                angle2 = angle
+            return
+        ext1 = getattr(feature, 'extentOne', None)
+        ext2 = getattr(feature, 'extentTwo', None)
+        if ext1 is not None and ext2 is not None:
+            a1 = _angle_deg_str(getattr(ext1, 'angle', None))
+            a2 = _angle_deg_str(getattr(ext2, 'angle', None))
+            if a1 is not None and a2 is not None:
+                span = 'two'
+                angle = a1
+                angle2 = a2
+                return
+        if ext1 is not None:
+            a1 = _angle_deg_str(getattr(ext1, 'angle', None))
+            if a1 is not None:
+                angle = a1
+
+    _read_extents()
+    if angle is None:
+        tlo = getattr(feature, 'timelineObject', None)
+        if tlo is not None:
+            try:
+                tlo.rollTo(False)
+                _read_extents()
+            except Exception:
+                pass
+            finally:
+                try:
+                    tlo.rollTo(True)
+                except Exception:
+                    pass
+    if angle is None:
+        angle = '360 deg'
+
+    if negative and span == 'one' and not str(angle).strip().startswith('-'):
+        angle = '-(%s)' % angle
+
+    operation = 'new'
+    try:
+        fop = feature.operation
+        if fop == adsk.fusion.FeatureOperations.JoinFeatureOperation:
+            operation = 'join'
+        elif fop == adsk.fusion.FeatureOperations.CutFeatureOperation:
+            operation = 'cut'
+        elif fop == adsk.fusion.FeatureOperations.IntersectFeatureOperation:
+            operation = 'intersect'
+    except Exception:
+        pass
+
+    step = {
+        'kind': 'feature',
+        'type': 'revolve',
+        'id': feature_id(feature, index),
+        'name': feature.name or 'Revolve',
+        'sketchStepId': 'sketch:%s' % sketch_name,
+        'sketchName': sketch_name,
+        'profiles': profiles,
+        'axis': axis_info,
+        'angle': angle,
+        'span': span,
+        'operation': operation,
+    }
+    if span == 'two' and angle2:
+        step['angle2'] = angle2
+    if operation in ('join', 'cut', 'intersect'):
+        participants = _bodies_of(feature)
+        if participants:
+            step['targets'] = participants
+    return step
+
+
+def serialize_scale(design, feature, index):
+    """Serialize a Fusion ScaleFeature into a manifest step (with pre/post bbox algebra fallback)."""
+    targets = []
+    try:
+        inp = getattr(feature, 'inputEntities', None)
+        if inp is not None:
+            for b in _unwrap_bodies(inp):
+                d = _describe_body(b)
+                if d:
+                    targets.append(d)
+    except Exception:
+        pass
+    if not targets:
+        targets = _bodies_of(feature)
+
+    mode = 'uniform'
+    factor = None
+    sx = sy = sz = None
+    anchor_pt = None
+
+    def _read_scale_props():
+        nonlocal mode, factor, sx, sy, sz, anchor_pt
+        try:
+            is_uni = bool(getattr(feature, 'isUniform', True))
+            mode = 'uniform' if is_uni else 'nonUniform'
+        except Exception:
+            pass
+        if mode == 'uniform':
+            try:
+                p = getattr(feature, 'scaleFactor', None)
+                if p is not None:
+                    factor = float(p.value)
+            except Exception:
+                pass
+        else:
+            try:
+                px = getattr(feature, 'xScale', None)
+                py = getattr(feature, 'yScale', None)
+                pz = getattr(feature, 'zScale', None)
+                if px is not None:
+                    sx = float(px.value)
+                if py is not None:
+                    sy = float(py.value)
+                if pz is not None:
+                    sz = float(pz.value)
+            except Exception:
+                pass
+        try:
+            pt_ent = getattr(feature, 'point', None)
+            if pt_ent is not None:
+                for attr in ('worldGeometry', 'geometry'):
+                    g = getattr(pt_ent, attr, None)
+                    if g is not None and hasattr(g, 'x') and hasattr(g, 'y') and hasattr(g, 'z'):
+                        anchor_pt = point_mm(g)
+                        break
+        except Exception:
+            pass
+
+    _read_scale_props()
+
+    tlo = getattr(feature, 'timelineObject', None)
+    if (not targets or (mode == 'uniform' and factor is None) or (mode == 'nonUniform' and (sx is None or sy is None or sz is None)) or anchor_pt is None) and tlo is not None:
+        pre_bodies = []
+        try:
+            for b in design.rootComponent.bRepBodies:
+                if b.isSolid:
+                    d = _describe_body(b)
+                    if d:
+                        pre_bodies.append(d)
+        except Exception:
+            pass
+        try:
+            tlo.rollTo(False)
+            _read_scale_props()
+            post_bodies = []
+            for b in design.rootComponent.bRepBodies:
+                if b.isSolid:
+                    d = _describe_body(b)
+                    if d:
+                        post_bodies.append(d)
+            if not targets and pre_bodies:
+                for pre in pre_bodies:
+                    post = next((pb for pb in post_bodies if pb.get('name') == pre.get('name')), None)
+                    if post and post.get('bbox') != pre.get('bbox'):
+                        targets.append(pre)
+            if targets and post_bodies:
+                ref_pre = targets[0]
+                ref_post = next((pb for pb in post_bodies if pb.get('name') == ref_pre.get('name')), None)
+                if ref_post is None and len(post_bodies) == 1:
+                    ref_post = post_bodies[0]
+                if ref_post and ref_pre.get('bbox') and ref_post.get('bbox'):
+                    b0 = ref_pre['bbox']
+                    b1 = ref_post['bbox']
+                    d0 = [b0[3] - b0[0], b0[4] - b0[1], b0[5] - b0[2]]
+                    d1 = [b1[3] - b1[0], b1[4] - b1[1], b1[5] - b1[2]]
+                    ratios = [d1[k] / d0[k] if d0[k] > 1e-6 else 1.0 for k in range(3)]
+                    if mode == 'uniform' and factor is None:
+                        factor = round(sum(ratios) / 3.0, 8)
+                    elif mode == 'nonUniform':
+                        if sx is None:
+                            sx = round(ratios[0], 8)
+                        if sy is None:
+                            sy = round(ratios[1], 8)
+                        if sz is None:
+                            sz = round(ratios[2], 8)
+                    if anchor_pt is None:
+                        s_vec = [factor, factor, factor] if mode == 'uniform' else [sx or 1.0, sy or 1.0, sz or 1.0]
+                        calc = []
+                        ok_anchor = True
+                        for k in range(3):
+                            sk = s_vec[k]
+                            if sk is None or abs(1.0 - sk) < 1e-6:
+                                calc.append(round((b0[k] + b0[k + 3]) * 0.5, 6))
+                            else:
+                                p_lo = (b1[k] - sk * b0[k]) / (1.0 - sk)
+                                p_hi = (b1[k + 3] - sk * b0[k + 3]) / (1.0 - sk)
+                                if abs(p_lo - p_hi) > 0.5:
+                                    ok_anchor = False
+                                calc.append(round((p_lo + p_hi) * 0.5, 6))
+                        if ok_anchor:
+                            anchor_pt = calc
+        except Exception:
+            pass
+        finally:
+            try:
+                tlo.rollTo(True)
+            except Exception:
+                pass
+
+    if not targets:
+        return unsupported(feature, index, 'Scale %s: Kerno could not read the bodies it scales.' % (feature.name or ''))
+    if mode == 'uniform' and factor is None:
+        return unsupported(feature, index, 'Scale %s: Kerno could not read its scale factor.' % (feature.name or ''))
+
+    step = {
+        'kind': 'feature',
+        'type': 'scale',
+        'id': feature_id(feature, index),
+        'name': feature.name or 'Scale',
+        'targets': targets,
+        'mode': mode,
+    }
+    if mode == 'uniform':
+        step['factor'] = '%.8g' % factor
+    else:
+        step['sx'] = '%.8g' % (sx if sx is not None else 1.0)
+        step['sy'] = '%.8g' % (sy if sy is not None else 1.0)
+        step['sz'] = '%.8g' % (sz if sz is not None else 1.0)
+    if anchor_pt is not None:
+        step['anchor'] = 'point'
+        step['point'] = anchor_pt
+    else:
+        step['anchor'] = 'center'
+    return step
 
 
 def _expression_of_parameter(param):
@@ -2637,6 +3074,10 @@ def build_manifest(document):
         kind = short_type(feature)
         if kind == 'extrude':
             steps.append(serialize_extrude(feature, order, curves_for_sketch))
+        elif kind == 'revolve':
+            steps.append(serialize_revolve(feature, order, curves_for_sketch))
+        elif kind == 'scale':
+            steps.append(serialize_scale(design, feature, order))
         elif kind == 'fillet':
             steps.append(serialize_edges_feature(feature, order, 'fillet'))
         elif kind == 'chamfer':

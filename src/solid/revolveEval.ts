@@ -281,11 +281,25 @@ registerFeatureEvaluator('solid.revolve', (adapter, doc, feature, bodies, ctx) =
       byPlane.set(key, group);
     }
 
+    const cutTargets = operation === 'cut' ? bodies.map((b) => b.shape) : [];
     for (const group of byPlane.values()) {
+      const frame = profileFrame(group.plane, group.placement);
+      const axisSpec = { origin: liveAxis.origin, dir: liveAxis.dir };
+      const prepared =
+        cutTargets.length > 0
+          ? adapter.prepareCutRevolve(
+              cutTargets,
+              frame,
+              group.profiles,
+              axisSpec,
+              startAngleDeg,
+              sweepAngleDeg,
+            )
+          : group.profiles;
       const piece = adapter.revolveProfiles(
-        profileFrame(group.plane, group.placement),
-        group.profiles,
-        { origin: liveAxis.origin, dir: liveAxis.dir },
+        frame,
+        prepared,
+        axisSpec,
         startAngleDeg,
         sweepAngleDeg,
         { featureId: feature.id, planeTag: group.plane },
@@ -312,7 +326,7 @@ registerFeatureEvaluator('solid.revolve', (adapter, doc, feature, bodies, ctx) =
   if (operation === 'cut') {
     for (let i = 0; i < next.length; i += 1) {
       if (!adapter.overlaps(next[i].shape, revolvedTool)) continue;
-      const cut = adapter.cut(next[i].shape, revolvedTool);
+      const cut = adapter.cutFlush(next[i].shape, revolvedTool);
       next[i] = {
         bodyId: next[i].bodyId,
         shape: cut,
@@ -322,7 +336,7 @@ registerFeatureEvaluator('solid.revolve', (adapter, doc, feature, bodies, ctx) =
     }
     if (touched.length === 0) {
       if (hostIndex >= 0) {
-        const cut = adapter.cut(next[hostIndex].shape, revolvedTool);
+        const cut = adapter.cutFlush(next[hostIndex].shape, revolvedTool);
         next[hostIndex] = {
           bodyId: next[hostIndex].bodyId,
           shape: cut,

@@ -21,6 +21,8 @@ import {
   type FusionCurve,
   type FusionEdgeTarget,
   type FusionExtrudeStep,
+  type FusionRevolveStep,
+  type FusionScaleStep,
   type FusionCombineStep,
   type FusionSplitStep,
   type FusionMirrorStep,
@@ -817,7 +819,7 @@ export function planManifest(manifest: FusionManifest): PlannedStep[] {
     if (step.type === 'extrude') {
       const notes = [
         ...(step.note ? [step.note] : []),
-        ...(step.span === 'symmetric'
+        ...(step.span === 'symmetric' && step.symmetricFullLength !== false
           ? ['Fusion measures a symmetric distance as the whole width. gcad reaches half of it each way.']
           : []),
       ];
@@ -1155,18 +1157,26 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
         .filter((index): index is number => index !== null && index !== sketchIndex),
     )].map((index) => sketchGcadId(index));
 
+    // Keep every curve belonging to `loop` when all of them live on `sketchId` (or when
+    // foreign sketches are explicitly listed in `sketches`). Stripping a same-sketch curve
+    // (e.g. when Fusion's profile curve list missed a collinear/split segment) leaves an
+    // under-constrained subset of IDs that can match an adjacent sibling region.
+    const sameSketchOnly = foreign.length === 0 && loop.lineIds.every((id) => !/^fus_s\d+_c\d+$/.test(id) || id.startsWith(`fus_s${sketchIndex}_`));
     return [{
       sketch: sketchId,
-      lines: foreign.length > 0 ? [...loop.lineIds] : own.length >= 3 ? own : [...loop.lineIds],
+      lines: foreign.length > 0 || sameSketchOnly ? [...loop.lineIds] : own.length >= 3 ? own : [...loop.lineIds],
       ...(foreign.length > 0 ? { sketches: foreign } : {}),
       plane: loop.plane,
       ...(loop.placement ? { placement: loop.placement } : {}),
     }];
   });
 
-  // Fusion's symmetric distance is the total width. gcad's is the reach each way.
+  // Fusion symmetric extrudes can be either Whole Length (isFullLength=true -> halve for Kerno)
+  // or Half Length (isFullLength=false -> already per-side distance).
   const distance =
-    step.span === 'symmetric' ? `(${step.distance}) / 2` : step.distance;
+    step.span === 'symmetric' && step.symmetricFullLength !== false
+      ? `(${step.distance}) / 2`
+      : step.distance;
 
   // A join or cut belongs to the body (or bodies) Fusion put it in, not to whichever body
   // gcad happened to make last. Multi-body cuts pass all target body IDs so every target is cut.
@@ -2303,6 +2313,135 @@ function moveCommand(step: FusionMoveStep, plan: PlannedStep, ctx: ApplyContext)
   };
 }
 
+function revolveCommand(step: FusionRevolveStep, plan: PlannedStep, manifest: FusionManifest, ctx: ApplyContext): Command {
+  const sketchIndex = manifest.steps.findIndex((item) => item.id === step.sketchStepId);
+  if (sketchIndex < 0) {
+    throw new Error(`${step.name}: sketch ${step.sketchName} was not in the manifest.`);
+  }
+  const sketchId = sketchGcadId(sketchIndex);
+  const usedLoops = new Set<string>();
+  const profiles = step.profiles.map((profile, at) => {
+    const want = profile.curves.map((curve) => curveGcadId(sketchIndex, curve));
+    const sketchLoops = ctx.loops.filter((item) => item.sketchId === sketchId);
+    const ownExact = sketchLoops.find(
+      (item) => !usedLoops.has(item.key) && want.every((id) => item.lineIds.includes(id)) && item.lineIds.length === want.length,
+    );
+    const ownByArea =
+      !ownExact && profile.area !== undefined
+        ? sketchLoops
+            .filter((item) => !usedLoops.has(item.key))
+            .map((item) => {
+              let area2 = 0;
+              for (let i = 0; i < item.uv.length; i += 1) {
+                const a = item.uv[i];
+                const b = item.uv[(i + 1) % item.uv.length];
+                area2 += a[0] * b[1] - b[0] * a[1];
+              }
+              return { item, err: Math.abs(Math.abs(area2) * 0.5 - profile.area!) };
+            })
+            .sort((a, b) => a.err - b.err)
+            .find((c) => c.err <= Math.max(0.05 * profile.area!, 0.05))?.item
+        : undefined;
+    const loop = ownExact ?? ownByArea ?? loopForProfile(ctx.loops, sketchId, want, profile.area, usedLoops);
+    if (loop) usedLoops.add(loop.key);
+    if (!loop) {
+      throw new Error(`${step.name}: profile ${at + 1} is not a closed loop in Kerno on ${step.sketchName}.`);
+    }
+    const own = [...loop.lineIds].filter((id) => want.includes(id));
+    const foreign = [...new Set(
+      loop.lineIds
+        .map((id) => {
+          const match = id.match(/^fus_s(\d+)_c\d+$/);
+          return match ? Number(match[1]) : null;
+        })
+        .filter((index): index is number => index !== null && index !== sketchIndex),
+    )].map((index) => sketchGcadId(index));
+    return {
+      sketch: sketchId,
+      lines: foreign.length > 0 ? [...loop.lineIds] : own.length >= 2 ? own : [...loop.lineIds],
+      ...(foreign.length > 0 ? { sketches: foreign } : {}),
+      plane: loop.plane,
+      ...(loop.placement ? { placement: loop.placement } : {}),
+    };
+  });
+
+  // Resolve revolve axis (datum, sketch line, or generic 3D axis line via edge ref)
+  let axis: Record<string, unknown>;
+  if (step.axis.datum) {
+    axis = { kind: 'datum', id: `dat_axis_${step.axis.datum}` };
+  } else if (step.axis.sketchStepId && step.axis.curveIndex !== undefined) {
+    const axSkIdx = manifest.steps.findIndex((item) => item.id === step.axis.sketchStepId);
+    if (axSkIdx >= 0) {
+      axis = {
+        kind: 'sketchLine',
+        sketchId: sketchGcadId(axSkIdx),
+        lineId: curveGcadId(axSkIdx, step.axis.curveIndex),
+        start: step.axis.origin,
+        end: step.axis.end,
+      };
+    } else {
+      axis = { kind: 'edge', body: '', edgeName: '', start: step.axis.origin, end: step.axis.end };
+    }
+  } else {
+    axis = { kind: 'edge', body: '', edgeName: '', start: step.axis.origin, end: step.axis.end };
+  }
+
+  let effectiveOperation = step.operation;
+  let body: string | undefined;
+  if (effectiveOperation === 'join' && ctx.solids.length === 0) {
+    effectiveOperation = 'new';
+  }
+  if (effectiveOperation !== 'new' && step.targets && step.targets.length > 0) {
+    try {
+      body = bodyForTarget(ctx.solids, step.targets[0], step.name, 'oldest');
+    } catch (err) {
+      if (effectiveOperation === 'join') {
+        effectiveOperation = 'new';
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  return {
+    type: 'solid.revolve',
+    version: 1,
+    params: {
+      profiles,
+      axis,
+      angle: step.angle,
+      ...(step.span === 'two' && step.angle2 ? { angle2: step.angle2 } : {}),
+      span: step.span,
+      operation: effectiveOperation,
+      ...(body ? { body } : {}),
+      id: featureGcadId(plan.index),
+      name: step.name,
+    },
+  };
+}
+
+function scaleCommand(step: FusionScaleStep, plan: PlannedStep, ctx: ApplyContext): Command {
+  if (ctx.solids.length === 0) {
+    throw new Error(`${step.name}: there is no body to scale yet. Run the steps before it first.`);
+  }
+  const bodies = [...new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name, 'oldest')))];
+  return {
+    type: 'solid.scale',
+    version: 1,
+    params: {
+      id: featureGcadId(plan.index),
+      name: step.name,
+      bodies,
+      mode: step.mode,
+      ...(step.mode === 'uniform'
+        ? { factor: step.factor ?? '1' }
+        : { sx: step.sx ?? '1', sy: step.sy ?? '1', sz: step.sz ?? '1' }),
+      anchor: step.anchor,
+      ...(step.anchor === 'point' && step.point ? { point: step.point } : {}),
+    },
+  };
+}
+
 function constructionPlaneCommands(step: FusionConstructionPlaneStep, plan: PlannedStep): Command[] {
   const id = featureGcadId(plan.index);
   const originDatum =
@@ -2367,6 +2506,8 @@ export function commandsFor(
     if (step.kind === 'sketch') throw new Error(`${step.name}: a sketch needs no resolve.`);
     if (isUnsupportedStep(step)) throw new Error(step.reason);
     if (step.type === 'extrude') return [extrudeCommand(step, planned, manifest, ctx)];
+    if (step.type === 'revolve') return [revolveCommand(step, planned, manifest, ctx)];
+    if (step.type === 'scale') return [scaleCommand(step, planned, ctx)];
     if (step.type === 'fillet') return filletCommands(step, planned, ctx);
     if (step.type === 'move' || step.type === 'moveface') return [moveCommand(step, planned, ctx)];
     if (step.type === 'copypastebody') return [copyBodyCommand(step, planned, ctx)];

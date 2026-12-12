@@ -10,7 +10,7 @@ import type {
   MemoryUsage,
 } from '@classcad/smlibwasm';
 import { NameTable, createEmptyNameTable, makeEdgeName, makeFaceName, sideRole } from '../core/naming/names';
-import { inflatePolygon } from './polygonInflate';
+import { inflatePolygon, unionProfiles2D } from './polygonInflate';
 import { DEFAULT_RESOLVED_TESS_QUALITY, type ResolvedTessQuality } from './tessQuality';
 import { GeomSignature, type DocumentModel } from '../core/document/types';
 import type { CheckpointBodyData, CheckpointSnapshotData } from '../core/io/brepCheckpoint';
@@ -170,7 +170,9 @@ function isFlushRefusal(error: unknown): boolean {
     /touches a face of the part tangentially/i.test(message) ||
     /runs beside a parallel hole or boss/i.test(message) ||
     /touch only along an edge/i.test(message) ||
-    /SmApiFaceInternalPoint failed/i.test(message)
+    /touch only in a degenerate way/i.test(message) ||
+    /SmApiFaceInternalPoint failed/i.test(message) ||
+    /tessellate failed/i.test(message)
   );
 }
 
@@ -1430,16 +1432,32 @@ export class SMLibKernelAdapter {
             ? [Math.max(1e-5, minToolDim * 0.25), Math.max(1e-5, minToolDim * 0.1)]
             : rawEps;
         const retryStart = performance.now();
-        outerShift: for (const eps of epsList) {
-          for (const [dx, dy, dz] of [
-            [0, 0, -eps],
-            [0, 0, eps],
-            [0, -eps, 0],
-            [0, eps, 0],
-            [-eps, 0, 0],
-            [eps, 0, 0],
-          ]) {
-            if (performance.now() - retryStart > 2500) break outerShift;
+        const retryBudgetMs = baseFaceCount > 80 ? 12000 : 2500;
+        const sb = shapePart.bbox();
+        const scx = (sb.min.x + sb.max.x) * 0.5 - (tb.min.x + tb.max.x) * 0.5;
+        const scy = (sb.min.y + sb.max.y) * 0.5 - (tb.min.y + tb.max.y) * 0.5;
+        const scz = (sb.min.z + sb.max.z) * 0.5 - (tb.min.z + tb.max.z) * 0.5;
+        const unitDirs: [number, number, number][] = [
+          [0, 0, -1],
+          [0, 0, 1],
+          [0, -1, 0],
+          [0, 1, 0],
+          [-1, 0, 0],
+          [1, 0, 0],
+        ];
+        // Try shifts that push the tool toward the host body's centroid first so flush
+        // walls overlap on the very first attempt instead of burning budget on pulling away.
+        unitDirs.sort(
+          (a, b) =>
+            b[0] * scx + b[1] * scy + b[2] * scz - (a[0] * scx + a[1] * scy + a[2] * scz),
+        );
+        outerShift: for (let epsIdx = 0; epsIdx < epsList.length; epsIdx += 1) {
+          const eps = epsList[epsIdx]!;
+          for (const [ux, uy, uz] of unitDirs) {
+            if (epsIdx > 0 && performance.now() - retryStart > retryBudgetMs) break outerShift;
+            const dx = ux * eps;
+            const dy = uy * eps;
+            const dz = uz * eps;
             try {
               const shiftedTool = asShape(toolPart.translate(dx, dy, dz));
               const fused = lumpCount > 2 ? this.fuse(shape, shiftedTool) : (smooth ? this.fuseSmooth(shape, shiftedTool) : this.fuse(shape, shiftedTool));
@@ -4428,6 +4446,12 @@ export class SMLibKernelAdapter {
     // Always include smooth-connected cylinder/cone halves (e.g. split hole halves).
     const initialGroup = expandSmooth(selected, true);
 
+    // Moving every face of a solid (e.g. a 1-face sphere or all faces of a body) is a rigid-body
+    // transform; SMLib's local moveFaces requires neighboring unmoved faces to extend/trim.
+    if (initialGroup.length === allFaces.length) {
+      return this.transformBody(part, { ...delta, copy: false });
+    }
+
     const applyTransformToPart = (p: SmlibPart): SmlibPart => {
       if (!hasRot) return p.translate(tx, ty, tz);
       let loc = new this.smlib!.Location();
@@ -5221,43 +5245,92 @@ export class SMLibKernelAdapter {
       let region = sketchOf(loops[0]);
       for (let i = 1; i < loops.length; i++) region = region.fuse(sketchOf(loops[i]));
       part = extrudeSketchRegion(region);
+      if (loops.length > 1 && !part.isValid()) {
+        throw new Error('extrude: multi-profile 2D fuse produced an invalid solid');
+      }
     } catch (extrudeErr) {
-      // Fallback for profiles where an inner hole touches the outer boundary at a tangent pinch
-      // vertex (SMLib rejects non-manifold pinch faces on 2D extrude): extrude outer solid(s)
-      // and boolean-subtract the extruded hole solid(s) in 3D.
-      const decomposedLoops = loops.map((l) => {
-        const { outers, innerHoles } = decomposePinchedPolygon(l.uv);
-        return { outers, allHoles: [...(l.holes ?? []), ...innerHoles] };
-      });
-      const hasAnyHole = decomposedLoops.some((d) => d.allHoles.length > 0 || d.outers.length > 1);
-      if (!hasAnyHole || hasTaper) throw extrudeErr;
-      let built: SmlibPart | null = null;
-      const n = host.normal;
-      for (const { outers, allHoles } of decomposedLoops) {
-        const holeClusters = clusterOverlappingPolys2D(allHoles);
-        for (const outer of outers) {
-          let piece = extrudeSketchRegion(buildRegion(this.smlib, host, outer));
-          for (const cluster of holeClusters) {
-            // Slightly over-extend the hole prism along the extrude normal so coplanar cap cuts are clean.
-            // Combine overlapping holes in each cluster BEFORE cutting so SMLib never cuts parallel overlapping tools.
-            const pad = 0.05;
-            const shift = (range.both ? -depth / 2 : range.start) - pad;
-            let clusterSolid: SmlibPart | null = null;
-            for (const hole of cluster) {
-              const holeRegion = buildRegion(this.smlib, host, hole);
-              let holeSolid = holeRegion.extrude(depth + pad * 2);
-              holeSolid = holeSolid.translate(n.x * shift, n.y * shift, n.z * shift);
-              clusterSolid = clusterSolid ? clusterSolid.fuse(holeSolid) : holeSolid;
+      let recovered: SmlibPart | null = null;
+      // Fallback 1a: when multiple 2D profiles fail SMLib 2D sheet-fuse / multi-region extrude
+      // (e.g. many adjacent edge-sharing or tangent sketch regions), boolean-union them in 2D
+      // first to dissolve internal shared edges and extrude the resulting clean region(s).
+      if (loops.length > 1) {
+        try {
+          const unioned = unionProfiles2D(loops);
+          if (unioned && unioned.length > 0) {
+            let builtUnion: SmlibPart | null = null;
+            for (const uLoop of unioned) {
+              const piece = extrudeSketchRegion(buildRegionWithHoles(this.smlib, host, uLoop.uv, uLoop.holes));
+              builtUnion = builtUnion ? builtUnion.fuse(piece) : piece;
             }
-            if (clusterSolid) {
-              piece = piece.cut(clusterSolid);
+            if (builtUnion && builtUnion.isValid()) {
+              recovered = builtUnion;
             }
           }
-          built = built ? built.fuse(piece) : piece;
+        } catch {
+          recovered = null;
         }
       }
-      if (!built) throw extrudeErr;
-      part = built;
+      // Fallback 1b: extrude each profile individually and union the resulting 3D prisms.
+      if (!recovered && loops.length > 1) {
+        try {
+          let builtMulti: SmlibPart | null = null;
+          for (const loop of loops) {
+            const piece = extrudeSketchRegion(sketchOf(loop));
+            if (!builtMulti) {
+              builtMulti = piece;
+            } else {
+              try {
+                builtMulti = builtMulti.fuse(piece);
+              } catch {
+                builtMulti = asPart(this.fuseFlush(asShape(builtMulti), asShape(piece), false));
+              }
+            }
+          }
+          recovered = builtMulti;
+        } catch {
+          recovered = null;
+        }
+      }
+      if (recovered) {
+        part = recovered;
+      } else {
+        // Fallback 2: for profiles where an inner hole touches the outer boundary at a tangent pinch
+        // vertex (SMLib rejects non-manifold pinch faces on 2D extrude): extrude outer solid(s)
+        // and boolean-subtract the extruded hole solid(s) in 3D.
+        const decomposedLoops = loops.map((l) => {
+          const { outers, innerHoles } = decomposePinchedPolygon(l.uv);
+          return { outers, allHoles: [...(l.holes ?? []), ...innerHoles] };
+        });
+        const hasAnyHole = decomposedLoops.some((d) => d.allHoles.length > 0 || d.outers.length > 1);
+        if (!hasAnyHole || hasTaper) throw extrudeErr;
+        let built: SmlibPart | null = null;
+        const n = host.normal;
+        for (const { outers, allHoles } of decomposedLoops) {
+          const holeClusters = clusterOverlappingPolys2D(allHoles);
+          for (const outer of outers) {
+            let piece = extrudeSketchRegion(buildRegion(this.smlib, host, outer));
+            for (const cluster of holeClusters) {
+              // Slightly over-extend the hole prism along the extrude normal so coplanar cap cuts are clean.
+              // Combine overlapping holes in each cluster BEFORE cutting so SMLib never cuts parallel overlapping tools.
+              const pad = 0.05;
+              const shift = (range.both ? -depth / 2 : range.start) - pad;
+              let clusterSolid: SmlibPart | null = null;
+              for (const hole of cluster) {
+                const holeRegion = buildRegion(this.smlib, host, hole);
+                let holeSolid = holeRegion.extrude(depth + pad * 2);
+                holeSolid = holeSolid.translate(n.x * shift, n.y * shift, n.z * shift);
+                clusterSolid = clusterSolid ? clusterSolid.fuse(holeSolid) : holeSolid;
+              }
+              if (clusterSolid) {
+                piece = piece.cut(clusterSolid);
+              }
+            }
+            built = built ? built.fuse(piece) : piece;
+          }
+        }
+        if (!built) throw extrudeErr;
+        part = built;
+      }
     }
     if (naming) {
       const n = host.normal;
@@ -5793,6 +5866,8 @@ export class SMLibKernelAdapter {
     const before = { faces: beforeFaceCount, box: fastBox(solid) };
     const inputValid = solid.isValid();
     const inputStrict = solid.isValid({ strict: true });
+    const isSevereCheck = (c: { message: string }) => /bad orientation|zero area/i.test(c.message);
+    const inputSevereCount = inputStrict ? 0 : solid.check().filter(isSevereCheck).length;
     const fb = face.bbox();
     let focus: MergeFocusBox = {
       min: [fb.min.x, fb.min.y, fb.min.z],
@@ -5824,7 +5899,7 @@ export class SMLibKernelAdapter {
       if (inputStrict) {
         return heavyPart && checks.every((c) => /EvalSTEP|EvalNurb/i.test(c.message));
       }
-      return !checks.some((c) => /bad orientation|zero area/i.test(c.message));
+      return checks.filter(isSevereCheck).length <= inputSevereCount;
     };
     if (inputValid && !isCleanSolid(moved) && isCleanSolid(pulled)) {
       moved = pulled;
@@ -5911,6 +5986,8 @@ export class SMLibKernelAdapter {
         const cc = cand.center();
         return resolvedCenters.some((rc) => Math.hypot(cc.x - rc.x, cc.y - rc.y, cc.z - rc.z) < 1e-4);
       };
+      const hasHeavyCylinderCrashRisk =
+        allFaces.length > 80 && !solid.isValid({ strict: true }) && resolved.some((f) => f.geomType === 'cylinder');
       const hasTangentLeakRisk = resolved.some((f) => {
         if (!f.isPlanar) return false;
         const fn = f.normalAt();
@@ -6102,7 +6179,10 @@ export class SMLibKernelAdapter {
         }
         return null;
       };
-      if (hasTangentLeakRisk) {
+      if (hasHeavyCylinderCrashRisk) {
+        // Avoid SMLib `face_edit.edit_faces` WASM out-of-bounds crash on heavy bodies:
+        // run sequential per-face offsets (which use the exact cylindrical Boolean first).
+      } else if (hasTangentLeakRisk) {
         deferredSimultaneous = trySimultaneous;
       } else {
         const res = trySimultaneous();
@@ -6861,6 +6941,234 @@ export class SMLibKernelAdapter {
     });
 
     return { frame: nextFrame, profiles: nextProfilesWithCleanHoles, range: nextRange };
+  }
+
+  /**
+   * Shift straight outer boundary edges of a cut-revolve profile slightly into verified open air
+   * (0.05 mm) when they lie flush with the host solid around the entire revolve sweep, while
+   * keeping curved arc runs and axis-adjacent edges exact. Eliminates flush-cap SM_ERR without
+   * falling back to 3D `cutFlush` tool inflation (which can distort adjacent curved/side faces).
+   */
+  public prepareCutRevolve(
+    targets: ShapeHandle[],
+    frame: ProfileFrame,
+    profiles: { uv: [number, number][]; holes?: [number, number][][] }[],
+    axis: { origin: [number, number, number]; dir: [number, number, number] },
+    startAngleDeg: number,
+    sweepAngleDeg: number,
+  ): { uv: [number, number][]; holes?: [number, number][][] }[] {
+    if (!this.smlib || targets.length === 0 || profiles.length === 0) return profiles;
+    const parts = targets.map((t) => asPart(t));
+    const host = hostPlane(this.smlib, frame);
+    const snapped = snapRevolveToPlane(frame, profiles, axis);
+    const axOrig = snapped.axis.origin;
+    const axLen = Math.hypot(snapped.axis.dir[0], snapped.axis.dir[1], snapped.axis.dir[2]);
+    if (axLen < 1e-9) return profiles;
+    const kx = snapped.axis.dir[0] / axLen;
+    const ky = snapped.axis.dir[1] / axLen;
+    const kz = snapped.axis.dir[2] / axLen;
+
+    // Project axis into sketch 2D coordinates to guard axis-adjacent edges.
+    const relX = axOrig[0] - host.origin.x;
+    const relY = axOrig[1] - host.origin.y;
+    const relZ = axOrig[2] - host.origin.z;
+    const axOu = relX * host.xDir.x + relY * host.xDir.y + relZ * host.xDir.z;
+    const axOv = relX * host.yDir.x + relY * host.yDir.y + relZ * host.yDir.z;
+    let axDu = kx * host.xDir.x + ky * host.xDir.y + kz * host.xDir.z;
+    let axDv = kx * host.yDir.x + ky * host.yDir.y + kz * host.yDir.z;
+    const axD2 = Math.hypot(axDu, axDv);
+    if (axD2 < 1e-9) return profiles;
+    axDu /= axD2;
+    axDv /= axD2;
+    const signedAxisDist = (pt: [number, number]) => (pt[0] - axOu) * -axDv + (pt[1] - axOv) * axDu;
+
+    const fullTurn = Math.abs(Math.abs(sweepAngleDeg) - 360) < 0.01;
+    const sweepAngles: number[] = [];
+    if (fullTurn) {
+      const steps = 16;
+      for (let k = 0; k < steps; k += 1) sweepAngles.push((k * 2 * Math.PI) / steps);
+    } else {
+      const startRad = (startAngleDeg * Math.PI) / 180;
+      const totalRad = (sweepAngleDeg * Math.PI) / 180;
+      const steps = Math.max(5, Math.ceil(Math.abs(sweepAngleDeg) / 22.5));
+      for (let k = 0; k <= steps; k += 1) sweepAngles.push(startRad + (totalRad * k) / steps);
+    }
+    const trig = sweepAngles.map((a) => ({ c: Math.cos(a), s: Math.sin(a) }));
+
+    const toWorldRotated = (uv: [number, number], c: number, s: number): [number, number, number] => {
+      const px = host.origin.x + host.xDir.x * uv[0] + host.yDir.x * uv[1] - axOrig[0];
+      const py = host.origin.y + host.xDir.y * uv[0] + host.yDir.y * uv[1] - axOrig[1];
+      const pz = host.origin.z + host.xDir.z * uv[0] + host.yDir.z * uv[1] - axOrig[2];
+      const dot = kx * px + ky * py + kz * pz;
+      const cx = ky * pz - kz * py;
+      const cy = kz * px - kx * pz;
+      const cz = kx * py - ky * px;
+      const oneMinusC = 1 - c;
+      return [
+        axOrig[0] + px * c + cx * s + kx * dot * oneMinusC,
+        axOrig[1] + py * c + cy * s + ky * dot * oneMinusC,
+        axOrig[2] + pz * c + cz * s + kz * dot * oneMinusC,
+      ];
+    };
+
+    const isPointInAnyPart = (pt: [number, number, number]): boolean => {
+      for (const part of parts) {
+        try {
+          if (part.contains(pt)) return true;
+        } catch {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    return snapped.loops.map((p) => {
+      const baseUv = p.uv;
+      const nPts = baseUv.length;
+      if (nPts < 3 || detectCircle(baseUv) != null) return p;
+      const curvedProfile = hasArcsOrCircle(baseUv);
+      const isArcChord = new Array<boolean>(nPts).fill(false);
+      if (curvedProfile && nPts >= 4) {
+        for (let i = 0; i < nPts; i += 1) {
+          const p0 = baseUv[i];
+          const p1 = baseUv[(i + 1) % nPts];
+          const p2 = baseUv[(i + 2) % nPts];
+          const p3 = baseUv[(i + 3) % nPts];
+          const seg1 = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+          const seg2 = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+          const seg3 = Math.hypot(p3[0] - p2[0], p3[1] - p2[1]);
+          const c1 = circumcircle(p0, p1, p2);
+          const c2 = circumcircle(p1, p2, p3);
+          if (
+            c1 &&
+            c2 &&
+            c1.r >= 0.2 &&
+            c1.r <= 1e5 &&
+            seg1 <= 0.45 * c1.r &&
+            seg2 <= 0.45 * c1.r &&
+            seg3 <= 0.45 * c2.r &&
+            Math.abs(c1.r - c2.r) <= Math.max(0.05 * c1.r, 0.1) &&
+            Math.hypot(c1.center[0] - c2.center[0], c1.center[1] - c2.center[1]) <= Math.max(0.05 * c1.r, 0.1) &&
+            Math.abs(seg1 - seg2) <= Math.max(0.35 * seg1, 0.1) &&
+            Math.abs(seg2 - seg3) <= Math.max(0.35 * seg2, 0.1)
+          ) {
+            isArcChord[i] = true;
+            isArcChord[(i + 1) % nPts] = true;
+            isArcChord[(i + 2) % nPts] = true;
+          }
+        }
+      }
+
+      let area2 = 0;
+      for (let i = 0; i < nPts; i += 1) {
+        const a = baseUv[i];
+        const b = baseUv[(i + 1) % nPts];
+        area2 += a[0] * b[1] - b[0] * a[1];
+      }
+      if (Math.abs(area2) < 1e-8) return p;
+      const ccw = area2 > 0 ? 1 : -1;
+
+      const edgeLines: { a: [number, number]; dx: number; dy: number; len: number; nx: number; ny: number; off: number }[] = [];
+      let anyShifted = false;
+      const SHIFT_MM = 0.05;
+      for (let i = 0; i < nPts; i += 1) {
+        const a = baseUv[i];
+        const b = baseUv[(i + 1) % nPts];
+        const dx = b[0] - a[0];
+        const dy = b[1] - a[1];
+        const len = Math.hypot(dx, dy);
+        if (len < 1e-9) {
+          edgeLines.push({ a, dx, dy, len: 0, nx: 0, ny: 0, off: 0 });
+          continue;
+        }
+        const nx = (ccw * dy) / len;
+        const ny = (-ccw * dx) / len;
+        let off = 0;
+        const rA = signedAxisDist(a);
+        const rB = signedAxisDist(b);
+        const onAxis = Math.abs(rA) < 1e-3 && Math.abs(rB) < 1e-3;
+        const rAShift = signedAxisDist([a[0] + nx * SHIFT_MM, a[1] + ny * SHIFT_MM]);
+        const rBShift = signedAxisDist([b[0] + nx * SHIFT_MM, b[1] + ny * SHIFT_MM]);
+        const crossesAxis =
+          (Math.abs(rA) > 1e-3 && (rA * rAShift <= 0 || Math.abs(rAShift) < 1e-3)) ||
+          (Math.abs(rB) > 1e-3 && (rB * rBShift <= 0 || Math.abs(rBShift) < 1e-3));
+
+        if (!isArcChord[i] && !onAxis && !crossesAxis && (!curvedProfile || len > 0.2)) {
+          let openAir = true;
+          outerProbe: for (const dist of [0.01, 0.05, 0.12]) {
+            for (const frac of [0.15, 0.5, 0.85]) {
+              const probeUv: [number, number] = [
+                a[0] + dx * frac + nx * dist,
+                a[1] + dy * frac + ny * dist,
+              ];
+              for (const { c, s } of trig) {
+                if (isPointInAnyPart(toWorldRotated(probeUv, c, s))) {
+                  openAir = false;
+                  break outerProbe;
+                }
+              }
+            }
+          }
+          if (openAir) {
+            off = SHIFT_MM;
+            anyShifted = true;
+          }
+        }
+        edgeLines.push({
+          a: [a[0] + nx * off, a[1] + ny * off],
+          dx,
+          dy,
+          len,
+          nx,
+          ny,
+          off,
+        });
+      }
+      if (!anyShifted) return p;
+
+      const shiftedUv: [number, number][] = [];
+      for (let i = 0; i < nPts; i += 1) {
+        const orig = baseUv[i];
+        const prevIdx = (i + nPts - 1) % nPts;
+        const prev = edgeLines[prevIdx];
+        const curr = edgeLines[i];
+        if (prev.off === 0 && curr.off === 0) {
+          shiftedUv.push(orig);
+          continue;
+        }
+        if (prev.off === 0 && curr.off > 0 && isArcChord[prevIdx]) {
+          shiftedUv.push(orig);
+          shiftedUv.push([orig[0] + curr.nx * curr.off, orig[1] + curr.ny * curr.off]);
+          continue;
+        }
+        if (prev.off > 0 && curr.off === 0 && isArcChord[i]) {
+          shiftedUv.push([orig[0] + prev.nx * prev.off, orig[1] + prev.ny * prev.off]);
+          shiftedUv.push(orig);
+          continue;
+        }
+        if (prev.len < 1e-9 || curr.len < 1e-9) {
+          shiftedUv.push(orig);
+          continue;
+        }
+        const det = prev.dx * curr.dy - prev.dy * curr.dx;
+        if (Math.abs(det) <= 1e-4 * prev.len * curr.len) {
+          const mx = (prev.nx * prev.off + curr.nx * prev.off) * 0.5;
+          const my = (prev.ny * prev.off + curr.ny * prev.off) * 0.5;
+          shiftedUv.push([orig[0] + mx, orig[1] + my]);
+          continue;
+        }
+        const rx = curr.a[0] - prev.a[0];
+        const ry = curr.a[1] - prev.a[1];
+        const t = (rx * curr.dy - ry * curr.dx) / det;
+        const cand: [number, number] = [prev.a[0] + prev.dx * t, prev.a[1] + prev.dy * t];
+        const maxMove = Math.max(0.05, Math.max(prev.off, curr.off) * 3);
+        shiftedUv.push(Math.hypot(cand[0] - orig[0], cand[1] - orig[1]) > maxMove ? orig : cand);
+      }
+      return {
+        uv: shiftedUv,
+        ...(p.holes ? { holes: p.holes } : {}),
+      };
+    });
   }
 
   /**
@@ -10796,11 +11104,43 @@ function orderAroundAxis<T extends { at: [number, number, number] }>(
  * A pull that comes within the meeting snap of another face lands on that face.
  * The other face may point back at the pull, or the same way, so either side of a part joins.
  */
+function safeFaceCenter(face: Face): { x: number; y: number; z: number } {
+  try {
+    return face.center();
+  } catch {
+    try {
+      const b = face.bbox();
+      return {
+        x: (b.min.x + b.max.x) * 0.5,
+        y: (b.min.y + b.max.y) * 0.5,
+        z: (b.min.z + b.max.z) * 0.5,
+      };
+    } catch {
+      return { x: 0, y: 0, z: 0 };
+    }
+  }
+}
+
+function safeFaceNormal(face: Face, at?: { x: number; y: number; z: number }): { x: number; y: number; z: number } {
+  try {
+    return face.normalAt();
+  } catch {
+    if (at) {
+      try {
+        return face.normalAt([at.x, at.y, at.z]);
+      } catch {
+        // fall through
+      }
+    }
+    return { x: 0, y: 0, z: 1 };
+  }
+}
+
 function facePoint(face: Face): { x: number; y: number; z: number } {
   try {
     return face.interiorPoint();
   } catch {
-    return face.center();
+    return safeFaceCenter(face);
   }
 }
 
@@ -11276,8 +11616,58 @@ function pullPlanarFaceByHalfspaces(
     if (faceVerts.length < 3) return null;
 
     const clipPlanes: Array<{ point: [number, number, number]; cutNormal: [number, number, number] }> = [];
+    const clipCylinders: Array<{
+      origin: [number, number, number];
+      dir: [number, number, number];
+      radius: number;
+      outside: boolean;
+    }> = [];
     const addClipPlane = (nb: Face, required: boolean): boolean => {
-      if (!nb.isPlanar) return !required;
+      if (!nb.isPlanar) {
+        if (distance > 0 && required && nb.geomType === 'cylinder') {
+          try {
+            const ax = nb.axis;
+            const rad = nb.radius;
+            if (ax && rad > 1e-4) {
+              const dLen = Math.hypot(ax.direction.x, ax.direction.y, ax.direction.z);
+              if (dLen > 1e-8) {
+                const dx = ax.direction.x / dLen;
+                const dy = ax.direction.y / dLen;
+                const dz = ax.direction.z / dLen;
+                const dotAxis = Math.abs(dx * n.x + dy * n.y + dz * n.z);
+                if (dotAxis < 0.01) {
+                  // Cylinder axis is parallel to `face` (perpendicular to `n`): clip wedge against cylinder.
+                  const rx = orig.x - ax.origin.x;
+                  const ry = orig.y - ax.origin.y;
+                  const rz = orig.z - ax.origin.z;
+                  const proj = rx * dx + ry * dy + rz * dz;
+                  const radDist = Math.hypot(rx - dx * proj, ry - dy * proj, rz - dz * proj);
+                  if (Math.abs(radDist - rad) > 1e-4) {
+                    clipCylinders.push({
+                      origin: [ax.origin.x, ax.origin.y, ax.origin.z],
+                      dir: [dx, dy, dz],
+                      radius: rad,
+                      outside: radDist > rad,
+                    });
+                    return true;
+                  }
+                } else {
+                  // Small tangent blend cylinder (e.g. a fillet along an adjacent planar wall):
+                  // allow it when its two planar neighbors are already bounding `face`.
+                  const planarNbs = [...nb.neighbors()].filter((n2) => n2.isPlanar && !n2.equals(face));
+                  if (planarNbs.length >= 2) {
+                    for (const pnb of planarNbs) addClipPlane(pnb, false);
+                    return true;
+                  }
+                }
+              }
+            }
+          } catch {
+            // fall through
+          }
+        }
+        return !required;
+      }
       const mn = nb.normalAt();
       const dotN = Math.abs(mn.x * n.x + mn.y * n.y + mn.z * n.z);
       if (dotN > 0.999) return true;
@@ -11287,11 +11677,29 @@ function pullPlanarFaceByHalfspaces(
       const s = side > 0 ? 1 : -1;
       for (const v of faceVerts) {
         const vs = ((v.x - mp.x) * mn.x + (v.y - mp.y) * mn.y + (v.z - mp.z) * mn.z) * s;
-        if (vs < -0.05) return !required;
+        if (vs < -0.05) {
+          // On outward pulls (distance > 0), a small concave-corner blend/notch cap (e.g. from
+          // an adjacent fillet ending on `face`) can be non-convex relative to `face` without
+          // being an outer bounding wall; skip it so the outer planes/cylinders trim the wedge.
+          // Never skip bounding neighbors on inward cuts (distance < 0) or the cut wedge could
+          // chew past an unclipped side into the rest of the solid.
+          if (distance > 0 && required && nb.area < face.area * 0.25) {
+            return true;
+          }
+          return !required;
+        }
+      }
+      const cn: [number, number, number] = [-mn.x * s, -mn.y * s, -mn.z * s];
+      if (!required) {
+        // A vertex-only peer (does not share an edge with `face`, e.g. an adjacent fillet end-cap)
+        // must never clip off the forward travel direction of the pulled face.
+        const pullSign = distance > 0 ? 1 : -1;
+        const cutDotPull = (cn[0] * n.x + cn[1] * n.y + cn[2] * n.z) * pullSign;
+        if (cutDotPull > 0.05) return true;
       }
       clipPlanes.push({
         point: [mp.x, mp.y, mp.z],
-        cutNormal: [-mn.x * s, -mn.y * s, -mn.z * s],
+        cutNormal: cn,
       });
       return true;
     };
@@ -11299,7 +11707,7 @@ function pullPlanarFaceByHalfspaces(
     for (const nb of neighbors) {
       if (!addClipPlane(nb, true)) return null;
     }
-    if (clipPlanes.length < 3) return null;
+    if (clipPlanes.length + clipCylinders.length < 3) return null;
 
     // Also include planar faces sharing a corner vertex with `face` (4+ valence corners)
     const vertexPeers: Face[] = [];
@@ -11355,6 +11763,17 @@ function pullPlanarFaceByHalfspaces(
       wedge = wedge.cut(halfCut);
       if (!wedge.isValid() || wedge.volume < 1e-9) return null;
     }
+    for (const cc of clipCylinders) {
+      const cylStart: [number, number, number] = [
+        cc.origin[0] - cc.dir[0] * span,
+        cc.origin[1] - cc.dir[1] * span,
+        cc.origin[2] - cc.dir[2] * span,
+      ];
+      const cylPlane = makePlane(cylStart, cc.dir);
+      const cylSolid = smlib.Circle(cc.radius).on(cylPlane).extrude(span * 2);
+      wedge = cc.outside ? wedge.cut(cylSolid) : wedge.intersect(cylSolid);
+      if (!wedge.isValid() || wedge.volume < 1e-9) return null;
+    }
 
     const beforeSolids = [...part.solids()].length;
     const beforeVol = part.volume;
@@ -11398,8 +11817,14 @@ function pullSharpFace(
     const ortho = allAdjacentWallsOrthogonal(group, normal);
     // Kernos 0.6.4+ implements a zero-boolean C++ fast path in offsetFaces for orthogonal
     // planar pulls when no non-moved vertex lies in the swept slab. Prefer it on heavy
-    // solids (>24 faces) where a 3D boolean fuse/cut would intersect hundreds of faces.
-    if (ortho && part.faces().length > 24 && (distance < 0 || canDirectOffsetPositive(part, group, face, distance))) {
+    // strictly-valid solids (>24 faces) where a 3D boolean fuse/cut would intersect many faces;
+    // on large non-strict multi-body solids (>80 faces), skip edit_faces to avoid WASM OOB crashes.
+    if (
+      ortho &&
+      part.faces().length > 24 &&
+      (part.faces().length <= 80 || part.isValid({ strict: true })) &&
+      (distance < 0 || canDirectOffsetPositive(part, group, face, distance))
+    ) {
       try {
         const direct = part.offsetFaces(group, distance);
         if (direct.faces().length === part.faces().length) {
@@ -11414,20 +11839,22 @@ function pullSharpFace(
       // is the exact geometric mirror opposite of pushing inward (sliding cleanly along
       // adjacent slanted/chamfered walls instead of extruding a straight rectangular step).
       if (!ortho) {
-        const beforeSolids = [...part.solids()].length;
-        try {
-          const direct = part.offsetFaces(group, distance);
-          if (
-            direct.isValid() &&
-            Number.isFinite(direct.volume) &&
-            direct.volume > part.volume + 1e-4 &&
-            direct.faces().length <= part.faces().length &&
-            [...direct.solids()].length === beforeSolids
-          ) {
-            return direct;
+        if (part.faces().length <= 80 || part.isValid({ strict: true })) {
+          const beforeSolids = [...part.solids()].length;
+          try {
+            const direct = part.offsetFaces(group, distance);
+            if (
+              direct.isValid() &&
+              Number.isFinite(direct.volume) &&
+              direct.volume > part.volume + 1e-4 &&
+              direct.faces().length <= part.faces().length &&
+              [...direct.solids()].length === beforeSolids
+            ) {
+              return direct;
+            }
+          } catch {
+            // Fall through to collar-slice slanted pull (when unobstructed), then extrude + fuse
           }
-        } catch {
-          // Fall through to collar-slice slanted pull (when unobstructed), then extrude + fuse
         }
         if (canDirectOffsetPositive(part, group, face, distance)) {
           const viaCollar = pullSlantedFaceViaCollar(smlib, part, face, distance);
@@ -11539,9 +11966,9 @@ function offsetCylindricalFaceBoolean(
   let tMax = -Infinity;
   const angles: number[] = [];
   for (const e of face.edges()) {
-    for (let k = 0; k <= 10; k++) {
+    for (let k = 0; k <= 64; k++) {
       try {
-        const pt = e.pointAt(k / 10);
+        const pt = e.pointAt(k / 64);
         const rx = pt.x - axOrig.x;
         const ry = pt.y - axOrig.y;
         const rz = pt.z - axOrig.z;
@@ -11573,7 +12000,7 @@ function offsetCylindricalFaceBoolean(
       gapAfterIdx = i;
     }
   }
-  const isFullCircle = maxGap < 0.05;
+  const isFullCircle = maxGap < 0.12;
   const thetaStart = isFullCircle ? 0 : angles[(gapAfterIdx + 1) % angles.length];
   const span = isFullCircle ? 2 * Math.PI : 2 * Math.PI - maxGap;
   if (!(span > 1e-4)) return null;
@@ -11602,16 +12029,45 @@ function offsetCylindricalFaceBoolean(
       return false;
     }
   };
+  const isInside = (pt: [number, number, number]): boolean => {
+    try {
+      return solid.classify(pt)[0] === 'inside';
+    } catch {
+      return false;
+    }
+  };
 
-  const padMin = isOutside(ptAt(tMin - 0.05, midAngle, rMid)) ? 0.5 : 0;
-  const padMax = isOutside(ptAt(tMax + 0.05, midAngle, rMid)) ? 0.5 : 0;
+  const sampleAngles: number[] = isFullCircle
+    ? [0, 1, 2, 3, 4, 5, 6, 7].map((k) => (k * Math.PI) / 4)
+    : [thetaStart + span * 0.15, midAngle, thetaEnd - span * 0.15];
+
+  const allOutsideAt = (tVal: number, rad: number) =>
+    sampleAngles.every((ang) => isOutside(ptAt(tVal, ang, rad)));
+  const allInsideAt = (tVal: number, rad: number) =>
+    sampleAngles.every((ang) => isInside(ptAt(tVal, ang, rad)));
+
+  let padMin = 0;
+  let padMax = 0;
+  if (distance < 0) {
+    // Cut: extend open-air ends past the solid to avoid coplanar end-cap failures.
+    padMin = allOutsideAt(tMin - 0.05, rMid) ? 0.5 : 0;
+    padMax = allOutsideAt(tMax + 0.05, rMid) ? 0.5 : 0;
+  } else {
+    // Fuse: never pad into open air (that would extrude extra material outside the body).
+    // Instead, nudge an interior end slightly into the solid to avoid coplanar floor-cap failures.
+    const inPad = Math.min(0.05, (tMax - tMin) * 0.25);
+    if (inPad > 1e-4) {
+      if (allInsideAt(tMin - inPad, rMid) && allInsideAt(tMin - inPad, r1)) padMin = inPad;
+      if (allInsideAt(tMax + inPad, rMid) && allInsideAt(tMax + inPad, r1)) padMax = inPad;
+    }
+  }
   const extrudeStart = tMin - padMin;
   const extrudeLen = tMax + padMax - extrudeStart;
   if (!(extrudeLen > 1e-4)) return null;
 
   let angPadLo = 0;
   let angPadHi = 0;
-  if (!isFullCircle) {
+  if (!isFullCircle && distance < 0) {
     const padMaxRad = Math.min(0.25, maxGap * 0.35);
     if (padMaxRad > 1e-3) {
       if (isOutside(ptAt(tMid, thetaStart - 0.03, r0))) angPadLo = padMaxRad;
@@ -11663,28 +12119,167 @@ function offsetCylindricalFaceBoolean(
       if (s === -1 && distance < 0) {
         tools.push(smlib.Circle(rOut).on(plane).extrude(extrudeLen));
       } else {
+        const innerOrigin: [number, number, number] = [
+          originAtStart[0] - d.x * 0.5,
+          originAtStart[1] - d.y * 0.5,
+          originAtStart[2] - d.z * 0.5,
+        ];
+        const innerPlane = new smlib.Plane(innerOrigin, [u.x, u.y, u.z], [d.x, d.y, d.z]);
         const outer = smlib.Circle(rOut).on(plane).extrude(extrudeLen);
-        const inner = smlib.Circle(rIn).on(plane).extrude(extrudeLen);
+        const inner = smlib.Circle(rIn).on(innerPlane).extrude(extrudeLen + 1.0);
         tools.push(outer.cut(inner));
       }
     } catch {
       // ignore tool build error
     }
   } else {
+    const pushArc = (edges: Edge[], startA: number, endA: number, rad: number) => {
+      if (Math.abs(endA - startA) > Math.PI * 1.5) {
+        const m = 0.5 * (startA + endA);
+        edges.push(smlib.ThreePointArc(pt2(rad, startA), pt2(rad, 0.5 * (startA + m)), pt2(rad, m)));
+        edges.push(smlib.ThreePointArc(pt2(rad, m), pt2(rad, 0.5 * (m + endA)), pt2(rad, endA)));
+      } else {
+        edges.push(smlib.ThreePointArc(pt2(rad, startA), pt2(rad, 0.5 * (startA + endA)), pt2(rad, endA)));
+      }
+    };
+
+    // When a partial cylinder meets axial planar side walls (e.g. ribs or flat sides
+    // parallel to the cylinder axis), trim the offset sector directly against those exact
+    // side planes so the fused/cut result extends the planar walls cleanly with zero step faces.
+    if (distance > 0) {
+      try {
+        interface SideLine2D {
+          nu: number;
+          nv: number;
+          c: number;
+        }
+        const pStart2 = [r0 * Math.cos(thetaStart), r0 * Math.sin(thetaStart)];
+        const pEnd2 = [r0 * Math.cos(thetaEnd), r0 * Math.sin(thetaEnd)];
+        const pStartMid = ptAt(tMid, thetaStart, r0);
+        const pEndMid = ptAt(tMid, thetaEnd, r0);
+        const boxContains = (
+          bb: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } },
+          pt: [number, number, number],
+          tol: number,
+        ) =>
+          pt[0] >= bb.min.x - tol &&
+          pt[0] <= bb.max.x + tol &&
+          pt[1] >= bb.min.y - tol &&
+          pt[1] <= bb.max.y + tol &&
+          pt[2] >= bb.min.z - tol &&
+          pt[2] <= bb.max.z + tol;
+        let startLine: SideLine2D | null = null;
+        let endLine: SideLine2D | null = null;
+        let bestStartDist = 0.025;
+        let bestEndDist = 0.025;
+        // Collect 1-hop neighbors, stepping across degenerate zero-area sliver faces
+        // (e.g. from micro-steps between extruded walls) so we find the true bounding planar wall.
+        const candidateNeighbors: Face[] = [];
+        const visitedNb = new Set<Face>([face]);
+        for (const nb of face.neighbors()) {
+          if (visitedNb.has(nb)) continue;
+          visitedNb.add(nb);
+          if (nb.area < 1e-2) {
+            for (const nb2 of nb.neighbors()) {
+              if (visitedNb.has(nb2) || nb2.area < 1e-2) continue;
+              visitedNb.add(nb2);
+              candidateNeighbors.push(nb2);
+            }
+          } else {
+            candidateNeighbors.push(nb);
+          }
+        }
+        for (const nb of candidateNeighbors) {
+          if (!nb.isPlanar) continue;
+          const nn = nb.normalAt();
+          if (Math.abs(nn.x * d.x + nn.y * d.y + nn.z * d.z) > 0.01) continue;
+          const nbBox = nb.bbox();
+          const nearStartEdge = boxContains(nbBox, pStartMid, 0.05);
+          const nearEndEdge = boxContains(nbBox, pEndMid, 0.05);
+          if (!nearStartEdge && !nearEndEdge) continue;
+          const nuRaw = nn.x * u.x + nn.y * u.y + nn.z * u.z;
+          const nvRaw = nn.x * v.x + nn.y * v.y + nn.z * v.z;
+          const nLen = Math.hypot(nuRaw, nvRaw);
+          if (nLen < 1e-6) continue;
+          const nu = nuRaw / nLen;
+          const nv = nvRaw / nLen;
+          const np = facePoint(nb);
+          const rx = np.x - axOrig.x;
+          const ry = np.y - axOrig.y;
+          const rz = np.z - axOrig.z;
+          const pu = rx * u.x + ry * u.y + rz * u.z;
+          const pv = rx * v.x + ry * v.y + rz * v.z;
+          const c = nu * pu + nv * pv;
+          if (nearStartEdge) {
+            const dStart = Math.abs(nu * pStart2[0] + nv * pStart2[1] - c);
+            if (dStart < bestStartDist) {
+              bestStartDist = dStart;
+              startLine = { nu, nv, c };
+            }
+          }
+          if (nearEndEdge) {
+            const dEnd = Math.abs(nu * pEnd2[0] + nv * pEnd2[1] - c);
+            if (dEnd < bestEndDist) {
+              bestEndDist = dEnd;
+              endLine = { nu, nv, c };
+            }
+          }
+        }
+        const angDiff = (a: number, b: number) => {
+          let diff = (a - b) % (2 * Math.PI);
+          if (diff > Math.PI) diff -= 2 * Math.PI;
+          if (diff < -Math.PI) diff += 2 * Math.PI;
+          return Math.abs(diff);
+        };
+        const lineCircleAngle = (line: SideLine2D, rad: number, refAng: number): number | null => {
+          if (Math.abs(line.c) >= rad - 1e-4) return null;
+          const h = Math.sqrt(Math.max(0, rad * rad - line.c * line.c));
+          const x0 = line.nu * line.c;
+          const y0 = line.nv * line.c;
+          const tx = -line.nv;
+          const ty = line.nu;
+          const aPlus = Math.atan2(y0 + h * ty, x0 + h * tx);
+          const aMinus = Math.atan2(y0 - h * ty, x0 - h * tx);
+          return angDiff(aPlus, refAng) <= angDiff(aMinus, refAng) ? aPlus : aMinus;
+        };
+        const unwrapNear = (ang: number, ref: number) => {
+          let out = ang;
+          while (out - ref > Math.PI) out -= 2 * Math.PI;
+          while (out - ref < -Math.PI) out += 2 * Math.PI;
+          return out;
+        };
+        if (startLine || endLine) {
+          const sOutRaw = startLine ? lineCircleAngle(startLine, rOut, thetaStart) : thetaStart;
+          const sInRaw = startLine ? lineCircleAngle(startLine, rIn, thetaStart) : thetaStart;
+          const eOutRaw = endLine ? lineCircleAngle(endLine, rOut, thetaEnd) : thetaEnd;
+          const eInRaw = endLine ? lineCircleAngle(endLine, rIn, thetaEnd) : thetaEnd;
+          if (sOutRaw !== null && sInRaw !== null && eOutRaw !== null && eInRaw !== null) {
+            const sOut = unwrapNear(sOutRaw, thetaStart);
+            const sIn = unwrapNear(sInRaw, thetaStart);
+            let eOut = unwrapNear(eOutRaw, thetaEnd);
+            let eIn = unwrapNear(eInRaw, thetaEnd);
+            while (eOut <= sOut) eOut += 2 * Math.PI;
+            while (eIn <= sIn) eIn += 2 * Math.PI;
+            if (eOut - sOut > 1e-3 && eOut - sOut < 2 * Math.PI - 1e-3 && eIn - sIn > 1e-3 && eIn - sIn < 2 * Math.PI - 1e-3) {
+              const edges: Edge[] = [];
+              pushArc(edges, sOut, eOut, rOut);
+              edges.push(smlib.Line(pt2(rOut, eOut), pt2(rIn, eIn)));
+              pushArc(edges, eIn, sIn, rIn);
+              edges.push(smlib.Line(pt2(rIn, sIn), pt2(rOut, sOut)));
+              tools.push(new smlib.Wire(edges).toSketch().on(plane).extrude(extrudeLen));
+            }
+          }
+        }
+      } catch {
+        // fall through to radial annular sector
+      }
+    }
+
     try {
       const edges: Edge[] = [];
-      const pushArc = (startA: number, endA: number, rad: number) => {
-        if (Math.abs(endA - startA) > Math.PI * 1.5) {
-          const m = 0.5 * (startA + endA);
-          edges.push(smlib.ThreePointArc(pt2(rad, startA), pt2(rad, 0.5 * (startA + m)), pt2(rad, m)));
-          edges.push(smlib.ThreePointArc(pt2(rad, m), pt2(rad, 0.5 * (m + endA)), pt2(rad, endA)));
-        } else {
-          edges.push(smlib.ThreePointArc(pt2(rad, startA), pt2(rad, 0.5 * (startA + endA)), pt2(rad, endA)));
-        }
-      };
-      pushArc(a0, a1, rOut);
+      pushArc(edges, a0, a1, rOut);
       edges.push(smlib.Line(pt2(rOut, a1), pt2(rIn, a1)));
-      pushArc(a1, a0, rIn);
+      pushArc(edges, a1, a0, rIn);
       edges.push(smlib.Line(pt2(rIn, a0), pt2(rOut, a0)));
       tools.push(new smlib.Wire(edges).toSketch().on(plane).extrude(extrudeLen));
     } catch {
@@ -11710,11 +12305,21 @@ function offsetCylindricalFaceBoolean(
     inputSolidsCount = 1;
   }
   const beforeVol = solid.volume;
+  const inputStrict = solid.isValid({ strict: true });
+  const isSevereCheck = (c: { message: string }) => /bad orientation|zero area/i.test(c.message);
+  const inputSevereCount = inputStrict ? 0 : solid.check().filter(isSevereCheck).length;
 
   for (const tool of tools) {
     try {
       const candidate = distance < 0 ? solid.cut(tool) : solid.fuse(tool);
-      if (!candidate.isValid({ strict: true }) || candidate.check().length > 0) continue;
+      const strict = candidate.isValid({ strict: true });
+      const chk = strict ? [] : candidate.check();
+      const candOk =
+        strict ||
+        (!inputStrict &&
+          candidate.isValid() &&
+          chk.filter(isSevereCheck).length <= inputSevereCount);
+      if (!candOk) continue;
       if ([...candidate.solids()].length !== inputSolidsCount) continue;
       const afterVol = candidate.volume;
       if (distance < 0 ? afterVol < beforeVol - 1e-6 : afterVol > beforeVol + 1e-6) {
@@ -11744,6 +12349,13 @@ function pullFaceWithBlends(
   distance = snapPullToMeetingFace(part, face, origin, normal, distance);
   if (Math.abs(distance) < 1e-6) return part;
   if (!face.isPlanar) {
+    // On large multi-body/high-face-count parts, SMLib's `face_edit.edit_faces` can crash
+    // WASM with out-of-bounds memory access on partial cylindrical walls, corrupting the
+    // heap for all subsequent operations. Try the exact Boolean cylinder offset first.
+    if (face.geomType === 'cylinder' && part.faces().length > 80 && !part.isValid({ strict: true })) {
+      const healed = offsetCylindricalFaceBoolean(smlib, part, face, distance);
+      if (healed) return healed;
+    }
     const inputValid = part.isValid();
     let offsetErr: unknown = null;
     try {
@@ -11963,6 +12575,7 @@ function moveBoundaryCap(
       }
     }
     const beforeFaces = part.faces().length;
+    if (beforeFaces > 80 && !part.isValid({ strict: true })) return null;
     const moved = part.moveFaces(group, [
       normal.x * distance,
       normal.y * distance,
@@ -12069,7 +12682,9 @@ function defeatureAndRefilletBoundaryCap(
     if (!grownFace) return null;
 
     let offset: SmlibPart;
+    const skipDirectOffset = defeatured.faces().length > 80 && !defeatured.isValid({ strict: true });
     try {
+      if (skipDirectOffset) throw new Error('skip edit_faces on non-strict heavy solid');
       offset = defeatured.offsetFaces([grownFace], distance);
     } catch {
       if (distance > 0) {
@@ -13057,10 +13672,30 @@ function filletWithOverlapRetry(
     baseFilletOpts.setback = maxR * 1.5;
   }
   const hasCustomOpts = Object.keys(baseFilletOpts).length > 0;
+  const bboxOvershoots = (before: SmlibPart, after: SmlibPart, tol = 0.05): boolean => {
+    const b0 = before.bbox();
+    const b1 = after.bbox();
+    return (
+      b1.min.x < b0.min.x - tol ||
+      b1.max.x > b0.max.x + tol ||
+      b1.min.y < b0.min.y - tol ||
+      b1.max.y > b0.max.y + tol ||
+      b1.min.z < b0.min.z - tol ||
+      b1.max.z > b0.max.z + tol
+    );
+  };
   try {
-    return hasCustomOpts
+    const built = hasCustomOpts
       ? work.fillet(selected, radiusArg as never, baseFilletOpts as never)
       : work.fillet(selected, radiusArg as never);
+    // A valid fillet (convex or concave) can never expand the solid's bounding box beyond the
+    // input solid. If SMLib silently extruded a shallow pocket/step wall out into open air instead
+    // of rolling over onto the outer boundary, fall back to exact rollover construction.
+    if (!isVariable && !hasCustomOpts && typeof radiusArg === 'number' && bboxOvershoots(work, built)) {
+      const rolled = tryConcaveCircularPocketRolloverFillet(smlib, work, selected, radiusArg);
+      if (rolled) return rolled;
+    }
+    return built;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (/only seam or smooth edges, nothing to fillet/i.test(msg)) return work;
@@ -13085,15 +13720,158 @@ function filletWithOverlapRetry(
         // Fall through to concave Boolean fallback.
       }
     }
-    if (isCornerOrKernelFail && !isOverlap && canPropagate) {
+    if (isCornerOrKernelFail && !isOverlap) {
       try {
         const nonProp = work.fillet(selected, radius, { propagate: false });
-        if (nonProp.isValid() && nonProp.check().length === 0) return nonProp;
+        if (nonProp.isValid() && nonProp.check().length === 0 && !bboxOvershoots(work, nonProp)) return nonProp;
       } catch {
-        // Fall through to concave Boolean fallback or original error.
+        // Fall through to connected-component / concave Boolean fallback or original error.
       }
     }
     if (isCornerOrKernelFail && selected.length > 1) {
+      // Connected-component fallback: when a multi-edge fillet spans disjoint edge chains
+      // (or chains that only interact across a thin wall/tangent pinch), applying one
+      // vertex-connected group at a time preserves 3-way corner patches and tangent chains
+      // while avoiding cross-chain corner solver failures.
+      try {
+        const edgeMeta = selected.map((e) => {
+          const mid = e.pointAt(0.5);
+          const s = e.start;
+          const en = e.end;
+          const dx = en.x - s.x;
+          const dy = en.y - s.y;
+          const dz = en.z - s.z;
+          const len = Math.hypot(dx, dy, dz) || 1;
+          return {
+            s,
+            en,
+            mx: mid.x,
+            my: mid.y,
+            mz: mid.z,
+            dir: [dx / len, dy / len, dz / len] as [number, number, number],
+          };
+        });
+        const parent = edgeMeta.map((_, idx) => idx);
+        const find = (x: number): number => (parent[x] === x ? x : (parent[x] = find(parent[x]!)));
+        const unite = (a: number, b: number) => {
+          const ra = find(a);
+          const rb = find(b);
+          if (ra !== rb) parent[ra] = rb;
+        };
+        const ptNear = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) =>
+          Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) < 1e-2;
+        for (let i = 0; i < edgeMeta.length; i += 1) {
+          for (let j = i + 1; j < edgeMeta.length; j += 1) {
+            const a = edgeMeta[i]!;
+            const b = edgeMeta[j]!;
+            if (ptNear(a.s, b.s) || ptNear(a.s, b.en) || ptNear(a.en, b.s) || ptNear(a.en, b.en)) {
+              unite(i, j);
+            }
+          }
+        }
+        const compMap = new Map<number, typeof edgeMeta>();
+        for (let i = 0; i < edgeMeta.length; i += 1) {
+          const r = find(i);
+          const list = compMap.get(r) ?? [];
+          list.push(edgeMeta[i]!);
+          compMap.set(r, list);
+        }
+        const descComponents = [...compMap.values()].sort((a, b) => b.length - a.length);
+        const ascComponents = [...compMap.values()].sort((a, b) => a.length - b.length);
+        const orders =
+          descComponents.length > 1 && descComponents[0]!.length !== descComponents[descComponents.length - 1]!.length
+            ? [descComponents, ascComponents]
+            : [descComponents];
+        if (descComponents.length > 1) {
+          for (const components of orders) {
+            try {
+              let cur = work;
+              let allOk = true;
+              for (let ci = 0; ci < components.length; ci += 1) {
+                const comp = components[ci]!;
+                const matched: Edge[] = [];
+                for (const sp of comp) {
+                  let bestEdge: Edge | null = null;
+                  let bestDist = Infinity;
+                  for (const cand of cur.edges()) {
+                    const cm = cand.pointAt(0.5);
+                    const d = Math.hypot(cm.x - sp.mx, cm.y - sp.my, cm.z - sp.mz);
+                    const cs = cand.start;
+                    const ce = cand.end;
+                    const cdx = ce.x - cs.x;
+                    const cdy = ce.y - cs.y;
+                    const cdz = ce.z - cs.z;
+                    const clen = Math.hypot(cdx, cdy, cdz) || 1;
+                    const dot = Math.abs((cdx / clen) * sp.dir[0] + (cdy / clen) * sp.dir[1] + (cdz / clen) * sp.dir[2]);
+                    if (dot > 0.9 && d < Math.max(radius * 0.75, 1.5) && d < bestDist) {
+                      bestDist = d;
+                      bestEdge = cand;
+                    }
+                  }
+                  if (bestEdge) matched.push(bestEdge);
+                }
+                if (matched.length === 0) {
+                  allOk = false;
+                  break;
+                }
+                try {
+                  cur = cur.fillet(matched, radius, { propagate: false });
+                } catch (cErr) {
+                  const cMsg = cErr instanceof Error ? cErr.message : String(cErr);
+                  if (/only seam or smooth edges, nothing to fillet/i.test(cMsg)) continue;
+                  if (matched.length <= 1) throw new Error('single-edge component failed');
+                  // If a multi-edge chain fails together (e.g. a curved fillet edge meeting a
+                  // tangent cusp), try filleting its curved edges first and then straight edges.
+                  const orderedSpecs = comp
+                    .map((sp, idx) => ({ sp, isLine: matched[idx]?.geomType === 'line' }))
+                    .sort((a, b) => Number(a.isLine) - Number(b.isLine));
+                  for (const item of orderedSpecs) {
+                    const sp = item.sp;
+                    let bestEdge: Edge | null = null;
+                    let bestDist = Infinity;
+                    for (const cand of cur.edges()) {
+                      const cm = cand.pointAt(0.5);
+                      const d = Math.hypot(cm.x - sp.mx, cm.y - sp.my, cm.z - sp.mz);
+                      const cs = cand.start;
+                      const ce = cand.end;
+                      const cdx = ce.x - cs.x;
+                      const cdy = ce.y - cs.y;
+                      const cdz = ce.z - cs.z;
+                      const clen = Math.hypot(cdx, cdy, cdz) || 1;
+                      const dot = Math.abs((cdx / clen) * sp.dir[0] + (cdy / clen) * sp.dir[1] + (cdz / clen) * sp.dir[2]);
+                      if (dot > 0.9 && d < Math.max(radius * 0.75, 1.5) && d < bestDist) {
+                        bestDist = d;
+                        bestEdge = cand;
+                      }
+                    }
+                    if (!bestEdge) continue;
+                    try {
+                      cur = cur.fillet([bestEdge], radius, { propagate: false });
+                    } catch (sErr1) {
+                      const sMsg1 = sErr1 instanceof Error ? sErr1.message : String(sErr1);
+                      if (/only seam or smooth edges, nothing to fillet/i.test(sMsg1)) continue;
+                      try {
+                        cur = cur.fillet([bestEdge], radius);
+                      } catch (sErr2) {
+                        const sMsg2 = sErr2 instanceof Error ? sErr2.message : String(sErr2);
+                        if (/only seam or smooth edges, nothing to fillet/i.test(sMsg2)) continue;
+                        throw sErr2;
+                      }
+                    }
+                  }
+                }
+              }
+              if (allOk && cur.isValid() && !bboxOvershoots(work, cur)) {
+                return cur;
+              }
+            } catch {
+              // Try next component ordering
+            }
+          }
+        }
+      } catch {
+        // Fall through to sequential per-edge fallback
+      }
       // Sequential per-edge fallback: when SMLib's simultaneous multi-edge corner
       // solver fails at a tangent pinch, applying the edges one at a time often
       // produces a clean, valid solid where each round blends smoothly into the last.
@@ -13144,10 +13922,166 @@ function filletWithOverlapRetry(
         // Fall through to concave Boolean fallback or original error.
       }
     }
-    const fallback = tryConcaveLinearFillet(smlib, work, selected, radius);
+    const fallback =
+      tryConcaveCircularPocketRolloverFillet(smlib, work, selected, radius) ??
+      tryConcaveLinearFillet(smlib, work, selected, radius);
     if (fallback) return fallback;
     throw err;
   }
+}
+
+/**
+ * Exact concave rollover fillet for a circular pocket floor edge when `radius` exceeds the pocket
+ * depth `h`: SMLib's native fillet extends the short cylindrical pocket wall out into open air
+ * instead of rolling onto the outer rim edge. Revolve the exact circular-arc fillet tangent to
+ * the pocket floor and pinned at the outer rim `(u = h, r = rCyl)` and fuse it into the solid.
+ */
+function tryConcaveCircularPocketRolloverFillet(
+  smlib: typeof import('@classcad/smlibwasm'),
+  solid: SmlibPart,
+  selected: Edge[],
+  radius: number,
+): SmlibPart | null {
+  if (selected.length === 0 || !(radius > 1e-4)) return null;
+  let current = solid;
+  for (let idx = 0; idx < selected.length; idx += 1) {
+    const edge =
+      idx === 0
+        ? selected[0]
+        : [...current.edges()].find(
+            (cand) =>
+              cand.geomType === 'circle' &&
+              cand.center().distanceTo(selected[idx].center()) < 1e-2 &&
+              Math.abs(cand.length - selected[idx].length) < 1e-2,
+          );
+    if (!edge || edge.geomType !== 'circle') return null;
+    try {
+      if (edge.convexity !== 'concave') return null;
+    } catch {
+      return null;
+    }
+    const adjFaces = [...edge.faces()];
+    if (adjFaces.length !== 2) return null;
+    const faceP = adjFaces.find((f) => f.geomType === 'plane');
+    const faceC = adjFaces.find((f) => f.geomType === 'cylinder');
+    if (!faceP || !faceC) return null;
+
+    let rCyl: number;
+    let axO: { x: number; y: number; z: number };
+    let axD: { x: number; y: number; z: number };
+    try {
+      rCyl = faceC.radius;
+      const ax = faceC.axis;
+      axO = ax.origin;
+      const lenD = Math.hypot(ax.direction.x, ax.direction.y, ax.direction.z);
+      if (!(lenD > 1e-9) || !(rCyl > 1e-3)) return null;
+      axD = { x: ax.direction.x / lenD, y: ax.direction.y / lenD, z: ax.direction.z / lenD };
+    } catch {
+      return null;
+    }
+
+    const nP = faceP.normalAt();
+    const dotAx = nP.x * axD.x + nP.y * axD.y + nP.z * axD.z;
+    if (Math.abs(dotAx) < 0.999) return null;
+    // uAxis points from pocket floor out toward pocket opening (along floor outward normal).
+    const uAxis = { x: nP.x, y: nP.y, z: nP.z };
+    const pOnFloor = facePoint(faceP);
+    const floorU = pOnFloor.x * uAxis.x + pOnFloor.y * uAxis.y + pOnFloor.z * uAxis.z;
+    // Project cylinder origin onto floor plane so center sits at (u = 0, r = 0).
+    const axShift = floorU - (axO.x * uAxis.x + axO.y * uAxis.y + axO.z * uAxis.z);
+    const center = {
+      x: axO.x + uAxis.x * axShift,
+      y: axO.y + uAxis.y * axShift,
+      z: axO.z + uAxis.z * axShift,
+    };
+
+    // Determine pocket wall height `h` along uAxis from the cylinder face bbox.
+    const cb = faceC.bbox();
+    let maxU = -Infinity;
+    for (const bx of [cb.min.x, cb.max.x]) {
+      for (const by of [cb.min.y, cb.max.y]) {
+        for (const bz of [cb.min.z, cb.max.z]) {
+          const u = (bx - center.x) * uAxis.x + (by - center.y) * uAxis.y + (bz - center.z) * uAxis.z;
+          if (u > maxU) maxU = u;
+        }
+      }
+    }
+    const h = maxU;
+    if (!(h > 1e-4) || !(radius > h + 1e-4)) return null;
+
+    // Pick a radial unit vector perpendicular to uAxis and verify internal pocket wall (solid at r > rCyl).
+    const refVec = Math.abs(uAxis.x) < 0.9 ? { x: 1, y: 0, z: 0 } : { x: 0, y: 1, z: 0 };
+    const rxRaw = uAxis.y * refVec.z - uAxis.z * refVec.y;
+    const ryRaw = uAxis.z * refVec.x - uAxis.x * refVec.z;
+    const rzRaw = uAxis.x * refVec.y - uAxis.y * refVec.x;
+    const rLen = Math.hypot(rxRaw, ryRaw, rzRaw);
+    if (!(rLen > 1e-9)) return null;
+    const rAxis = { x: rxRaw / rLen, y: ryRaw / rLen, z: rzRaw / rLen };
+
+    const pt3 = (u: number, r: number): [number, number, number] => [
+      center.x + uAxis.x * u + rAxis.x * r,
+      center.y + uAxis.y * u + rAxis.y * r,
+      center.z + uAxis.z * u + rAxis.z * r,
+    ];
+    // Confirm internal cylindrical recess (solid outside rCyl at mid-depth, open air inside rCyl).
+    const probeEps = Math.min(0.05, h * 0.25, rCyl * 0.1);
+    if (!current.contains(pt3(h * 0.5, rCyl + probeEps)) || current.contains(pt3(h * 0.5, rCyl - probeEps))) {
+      return null;
+    }
+
+    const drSq = radius * radius - (radius - h) * (radius - h);
+    if (!(drSq > 1e-8)) return null;
+    const dr = Math.sqrt(drSq);
+    const r0 = rCyl - dr;
+    if (!(r0 > 1e-3)) return null;
+
+    const theta = Math.asin(Math.min(1, dr / radius));
+    const uMid = radius - radius * Math.cos(theta * 0.5);
+    const rMid = r0 + radius * Math.sin(theta * 0.5);
+    const sink = Math.min(0.05, h * 0.25, r0 * 0.25);
+
+    try {
+      const pFloor = pt3(0, r0);
+      const pArcMid = pt3(uMid, rMid);
+      const pRim = pt3(h, rCyl);
+      const pRimIn = pt3(h - sink * 0.5, rCyl + sink);
+      const pBaseOut = pt3(-sink, rCyl + sink);
+      const pBaseIn = pt3(-sink, r0);
+      const wire = new smlib.Wire([
+        smlib.ThreePointArc(pFloor, pArcMid, pRim),
+        smlib.Line(pRim, pRimIn),
+        smlib.Line(pRimIn, pBaseOut),
+        smlib.Line(pBaseOut, pBaseIn),
+        smlib.Line(pBaseIn, pFloor),
+      ]);
+      const ring = wire
+        .toSketch()
+        .revolve(new smlib.Axis([center.x, center.y, center.z], [uAxis.x, uAxis.y, uAxis.z]), 360);
+      const rb = ring.bbox();
+      const focus = expandFocusBox(
+        { min: [rb.min.x, rb.min.y, rb.min.z], max: [rb.max.x, rb.max.y, rb.max.z] },
+        1,
+      );
+      const fused = mergeSmoothSplits(current.fuse(ring), focus);
+      if (!fused.isValid() || !(fused.volume > current.volume)) return null;
+      const b0 = current.bbox();
+      const b1 = fused.bbox();
+      if (
+        b1.min.x < b0.min.x - 0.05 ||
+        b1.max.x > b0.max.x + 0.05 ||
+        b1.min.y < b0.min.y - 0.05 ||
+        b1.max.y > b0.max.y + 0.05 ||
+        b1.min.z < b0.min.z - 0.05 ||
+        b1.max.z > b0.max.z + 0.05
+      ) {
+        return null;
+      }
+      current = fused;
+    } catch {
+      return null;
+    }
+  }
+  return current;
 }
 
 function tryConcaveLinearFillet(
@@ -13979,7 +14913,7 @@ export function indexPart(part: SmlibPart, fast = fastIndexDepth > 0): NameTable
 }
 
 function fastFaceSignature(face: Face): GeomSignature {
-  const c = face.center();
+  const c = safeFaceCenter(face);
   return {
     entity: 'face',
     geomType: face.geomType as GeomSignature['geomType'],
@@ -14088,14 +15022,20 @@ function faceSignature(face: Face): GeomSignature {
       };
     }
   }
-  const c = face.center();
-  const n = face.normalAt();
+  const c = safeFaceCenter(face);
+  const n = safeFaceNormal(face, c);
+  let area = 0;
+  try {
+    area = face.area;
+  } catch {
+    area = 0;
+  }
   const geom: CachedFaceSigGeom = {
     entity: 'face',
     geomType: face.geomType as GeomSignature['geomType'],
     frame: [c.x, c.y, c.z, n.x, n.y, n.z],
     centroid: [c.x, c.y, c.z],
-    size: face.area,
+    size: area,
     bbox: faceBox(face, c),
   };
   if (fp) {

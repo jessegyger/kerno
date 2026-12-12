@@ -427,15 +427,31 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
 
   const prism = buildTool(distance, true);
   if (operation === 'join' && hostIndex >= 0) {
-    let fused = adapter.fuseFlush(next[hostIndex].shape, prism, true);
+    let fused: ShapeHandle;
     const mergedIds = new Set<string>();
     if (explicitBodies && explicitBodies.size > 1) {
+      // Combine disjoint target bodies first so the extruded prism is the tool passed to
+      // `fuseFlush` — offsetting or nudging the simple bridging prism bridges every target
+      // body cleanly without trying to 3D-offset complex target bodies.
+      let combinedTargets = next[hostIndex].shape;
+      const deferred: { bodyId: string; shape: ShapeHandle }[] = [];
       for (let i = 0; i < next.length; i += 1) {
         if (i === hostIndex) continue;
         if (!explicitBodies.has(next[i].bodyId)) continue;
-        fused = adapter.fuseFlush(fused, next[i].shape, true);
-        mergedIds.add(next[i].bodyId);
+        try {
+          combinedTargets = adapter.fuse(combinedTargets, next[i].shape);
+          mergedIds.add(next[i].bodyId);
+        } catch {
+          deferred.push(next[i]);
+        }
       }
+      fused = adapter.fuseFlush(combinedTargets, prism, true);
+      for (const item of deferred) {
+        fused = adapter.fuseFlush(fused, item.shape, true);
+        mergedIds.add(item.bodyId);
+      }
+    } else {
+      fused = adapter.fuseFlush(next[hostIndex].shape, prism, true);
     }
     const hostId = next[hostIndex].bodyId;
     next[hostIndex] = { bodyId: hostId, shape: fused, nameTable: adapter.index(fused) };

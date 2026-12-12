@@ -331,7 +331,7 @@ export function documentLoops(doc: DocumentModel, includeHidden = false): Sketch
   for (const group of groups.values()) {
     const straightSegs = group.segs.slice();
     for (const arc of group.arcs) {
-      emitSplitArcSegments(arc, group.endpoints, group.segs);
+      emitSplitArcSegments(arc, group.endpoints, straightSegs, group.segs);
     }
     loops.push(...closedLoopsFromGroup(group.plane, group.segs, group.circles, group.placement, group.endpoints, straightSegs, group.arcs));
   }
@@ -677,6 +677,7 @@ function emitSplitCircleSegments(
 function emitSplitArcSegments(
   arc: DeferredArc,
   endpoints: readonly [number, number][],
+  straightSegs: readonly Seg[],
   outSegs: Seg[],
 ): void {
   const pushPoly = (poly: [number, number][]) => {
@@ -701,25 +702,66 @@ function emitSplitArcSegments(
     const { center, radius, startAng, endAng } = fitted;
     const sweep = endAng - startAng;
     const splits: { ang: number; pt: [number, number] }[] = [];
-    for (const pt of endpoints) {
+    const tryAddSplit = (pt: [number, number]) => {
       if (
         Math.hypot(pt[0] - arc.start[0], pt[1] - arc.start[1]) <= 1e-3 ||
         Math.hypot(pt[0] - arc.end[0], pt[1] - arc.end[1]) <= 1e-3
       ) {
-        continue;
+        return;
       }
-      if (Math.abs(Math.hypot(pt[0] - center[0], pt[1] - center[1]) - radius) > 0.01) continue;
       let ang = Math.atan2(pt[1] - center[1], pt[0] - center[0]);
       if (sweep > 0) {
         while (ang < startAng - 1e-6) ang += Math.PI * 2;
         while (ang > startAng + Math.PI * 2) ang -= Math.PI * 2;
-        if (ang <= startAng + 1e-3 || ang >= endAng - 1e-3) continue;
+        if (ang <= startAng + 1e-3 || ang >= endAng - 1e-3) return;
       } else {
         while (ang > startAng + 1e-6) ang -= Math.PI * 2;
         while (ang < startAng - Math.PI * 2) ang += Math.PI * 2;
-        if (ang >= startAng - 1e-3 || ang <= endAng + 1e-3) continue;
+        if (ang >= startAng - 1e-3 || ang <= endAng + 1e-3) return;
       }
       splits.push({ ang, pt });
+    };
+    for (const pt of endpoints) {
+      if (Math.abs(Math.hypot(pt[0] - center[0], pt[1] - center[1]) - radius) <= 0.01) {
+        tryAddSplit(pt);
+      }
+    }
+    // Also split at exact analytical line-arc intersections when a straight segment has an
+    // endpoint near the arc (within 0.05 mm, e.g. just inside the arc's chord sagitta),
+    // radiates from the arc's center, or passes through the arc's center as a same-sketch
+    // centerline/diameter divider.
+    const [cx, cy] = center;
+    const centerTol = Math.max(0.25, radius * 0.05);
+    for (const seg of straightSegs) {
+      if (seg.aInterior || seg.bInterior) continue;
+      const dx = seg.b[0] - seg.a[0];
+      const dy = seg.b[1] - seg.a[1];
+      const lenSq = dx * dx + dy * dy;
+      if (!(lenSq > 1e-8)) continue;
+      const fx = seg.a[0] - cx;
+      const fy = seg.a[1] - cy;
+      const distA = Math.hypot(fx, fy);
+      const distB = Math.hypot(seg.b[0] - cx, seg.b[1] - cy);
+      const nearArc = Math.abs(distA - radius) <= 0.05 || Math.abs(distB - radius) <= 0.05;
+      const fromCenter = distA <= centerTol || distB <= centerTol;
+      const tClose = Math.max(0, Math.min(1, -(fx * dx + fy * dy) / lenSq));
+      const throughCenter =
+        seg.sketchId === arc.sketchId &&
+        Math.hypot(fx + tClose * dx, fy + tClose * dy) <= centerTol;
+      if (!nearArc && !fromCenter && !throughCenter) continue;
+      const bCoef = 2 * (fx * dx + fy * dy);
+      const cCoef = fx * fx + fy * fy - radius * radius;
+      const disc = bCoef * bCoef - 4 * lenSq * cCoef;
+      if (disc >= 0) {
+        const s = Math.sqrt(disc);
+        const tTol = nearArc || fromCenter ? 1e-4 : 0;
+        for (const tRaw of [(-bCoef - s) / (2 * lenSq), (-bCoef + s) / (2 * lenSq)]) {
+          if (tRaw >= -tTol && tRaw <= 1 + tTol) {
+            const t = Math.max(0, Math.min(1, tRaw));
+            tryAddSplit([seg.a[0] + t * dx, seg.a[1] + t * dy]);
+          }
+        }
+      }
     }
 
     if (splits.length === 0) {

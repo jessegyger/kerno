@@ -137,6 +137,8 @@ export interface FusionExtrudeStep {
   /** Optional start-plane offset along the sketch normal (mm) for Offset / From Object starts. */
   startOffset?: number;
   span: 'one' | 'symmetric' | 'two';
+  /** For symmetric extrudes: true = Fusion Whole Length (halved in Kerno), false = Fusion Half Length (per-side). */
+  symmetricFullLength?: boolean;
   operation: 'new' | 'join' | 'cut';
   /** The bodies a join or cut lands in, so gcad does not have to guess. */
   targets?: FusionMoveTarget[];
@@ -330,9 +332,52 @@ export interface FusionUnsupportedStep {
   reason: string;
 }
 
+export interface FusionRevolveAxis {
+  origin: Vec3;
+  end: Vec3;
+  direction: Vec3;
+  datum?: 'x' | 'y' | 'z';
+  sketchName?: string;
+  sketchStepId?: string;
+  curveIndex?: number;
+}
+
+export interface FusionRevolveStep {
+  kind: 'feature';
+  type: 'revolve';
+  id: string;
+  name: string;
+  sketchStepId: string;
+  sketchName: string;
+  profiles: FusionProfile[];
+  axis: FusionRevolveAxis;
+  angle: string;
+  angle2?: string;
+  span: 'one' | 'two';
+  operation: 'new' | 'join' | 'cut' | 'intersect';
+  targets?: FusionMoveTarget[];
+}
+
+export interface FusionScaleStep {
+  kind: 'feature';
+  type: 'scale';
+  id: string;
+  name: string;
+  targets: FusionMoveTarget[];
+  mode: 'uniform' | 'nonUniform';
+  factor?: string;
+  sx?: string;
+  sy?: string;
+  sz?: string;
+  anchor: 'center' | 'origin' | 'point';
+  point?: Vec3;
+}
+
 export type FusionSupportableStep =
   | FusionSketchStep
   | FusionExtrudeStep
+  | FusionRevolveStep
+  | FusionScaleStep
   | FusionFilletStep
   | FusionChamferStep
   | FusionMoveStep
@@ -709,6 +754,7 @@ function readStep(value: unknown, index: number): FusionStep {
       ...(value.taper2 !== undefined ? { taper2: readExpression(value.taper2, `${where}.taper2`) } : {}),
       ...(typeof value.startOffset === 'number' && Number.isFinite(value.startOffset) ? { startOffset: value.startOffset } : {}),
       span,
+      ...(typeof value.symmetricFullLength === 'boolean' ? { symmetricFullLength: value.symmetricFullLength } : {}),
       operation,
       ...(Array.isArray(value.targets) ? { targets: readBodyTargets(value.targets, `${where}.targets`) } : {}),
       ...(value.note ? { note: String(value.note) } : {}),
@@ -1007,6 +1053,85 @@ function readStep(value: unknown, index: number): FusionStep {
     };
   }
 
+  if (type === 'revolve' && typeof value.sketchStepId === 'string' && Array.isArray(value.profiles) && isObject(value.axis)) {
+    const profiles = readProfiles(value.profiles, `${where}.profiles`);
+    const axObj = value.axis;
+    const origin = readVec3(axObj.origin, `${where}.axis.origin`);
+    const end = readVec3(axObj.end, `${where}.axis.end`);
+    const direction = readVec3(axObj.direction, `${where}.axis.direction`);
+    const datum =
+      axObj.datum === 'x' || axObj.datum === 'y' || axObj.datum === 'z' ? axObj.datum : undefined;
+    const axis: FusionRevolveAxis = {
+      origin,
+      end,
+      direction,
+      ...(datum ? { datum } : {}),
+      ...(typeof axObj.sketchName === 'string' && axObj.sketchName ? { sketchName: axObj.sketchName } : {}),
+      ...(typeof axObj.sketchStepId === 'string' && axObj.sketchStepId ? { sketchStepId: axObj.sketchStepId } : {}),
+      ...(typeof axObj.curveIndex === 'number' && Number.isInteger(axObj.curveIndex) ? { curveIndex: axObj.curveIndex } : {}),
+    };
+    const span = value.span === 'two' ? 'two' : 'one';
+    const opRaw = value.operation;
+    const operation =
+      opRaw === 'join' || opRaw === 'cut' || opRaw === 'intersect' ? opRaw : 'new';
+    const targets = Array.isArray(value.targets)
+      ? value.targets.map((item, at) => {
+          if (!isObject(item)) fail(`${where}.targets[${at}]`, 'must be an object');
+          const bbox = readBbox(item.bbox, `${where}.targets[${at}].bbox`);
+          return {
+            centroid: readVec3(item.centroid, `${where}.targets[${at}].centroid`),
+            ...(typeof item.name === 'string' && item.name ? { name: item.name } : {}),
+            ...(bbox ? { bbox } : {}),
+          };
+        })
+      : undefined;
+    return {
+      kind: 'feature',
+      type: 'revolve',
+      id,
+      name,
+      sketchStepId: value.sketchStepId,
+      sketchName: typeof value.sketchName === 'string' ? value.sketchName : value.sketchStepId,
+      profiles,
+      axis,
+      angle: readExpression(value.angle ?? '360 deg', `${where}.angle`),
+      ...(value.angle2 !== undefined ? { angle2: readExpression(value.angle2, `${where}.angle2`) } : {}),
+      span,
+      ...(typeof value.symmetricFullLength === 'boolean' ? { symmetricFullLength: value.symmetricFullLength } : {}),
+      operation,
+      ...(targets && targets.length > 0 ? { targets } : {}),
+    };
+  }
+
+  if (type === 'scale' && Array.isArray(value.targets)) {
+    const targets: FusionMoveTarget[] = value.targets.map((item, at) => {
+      if (!isObject(item)) fail(`${where}.targets[${at}]`, 'must be an object');
+      const bbox = readBbox(item.bbox, `${where}.targets[${at}].bbox`);
+      return {
+        centroid: readVec3(item.centroid, `${where}.targets[${at}].centroid`),
+        ...(typeof item.name === 'string' && item.name ? { name: item.name } : {}),
+        ...(bbox ? { bbox } : {}),
+      };
+    });
+    const mode = value.mode === 'nonUniform' ? 'nonUniform' : 'uniform';
+    const anchor =
+      value.anchor === 'point' || value.anchor === 'origin' ? value.anchor : 'center';
+    return {
+      kind: 'feature',
+      type: 'scale',
+      id,
+      name,
+      targets,
+      mode,
+      ...(value.factor !== undefined ? { factor: readExpression(value.factor, `${where}.factor`) } : {}),
+      ...(value.sx !== undefined ? { sx: readExpression(value.sx, `${where}.sx`) } : {}),
+      ...(value.sy !== undefined ? { sy: readExpression(value.sy, `${where}.sy`) } : {}),
+      ...(value.sz !== undefined ? { sz: readExpression(value.sz, `${where}.sz`) } : {}),
+      anchor,
+      ...(anchor === 'point' && Array.isArray(value.point) ? { point: readVec3(value.point, `${where}.point`) } : {}),
+    };
+  }
+
   if (type === 'constructionPlane' && Array.isArray(value.origin) && Array.isArray(value.normal)) {
     return {
       kind: 'feature',
@@ -1040,6 +1165,8 @@ export function isUnsupportedStep(step: FusionStep): step is FusionUnsupportedSt
   if (typeof (step as { reason?: unknown }).reason === 'string') return true;
   return (
     step.type !== 'extrude' &&
+    step.type !== 'revolve' &&
+    step.type !== 'scale' &&
     step.type !== 'fillet' &&
     step.type !== 'chamfer' &&
     step.type !== 'move' &&
@@ -1374,7 +1501,7 @@ export function readExportManifest(raw: unknown): FusionManifest {
     }
     const usedCurveIndicesBySketch = new Map<string, Set<number>>();
     for (const step of manifest.steps) {
-      if (step.kind === 'feature' && step.type === 'extrude' && 'sketchStepId' in step) {
+      if (step.kind === 'feature' && (step.type === 'extrude' || step.type === 'revolve') && 'sketchStepId' in step) {
         let set = usedCurveIndicesBySketch.get(step.sketchStepId);
         if (!set) {
           set = new Set<number>();
@@ -1382,6 +1509,14 @@ export function readExportManifest(raw: unknown): FusionManifest {
         }
         for (const p of step.profiles) {
           for (const ci of p.curves) set.add(ci);
+        }
+        if (step.type === 'revolve' && step.axis.sketchStepId && step.axis.curveIndex !== undefined) {
+          let axSet = usedCurveIndicesBySketch.get(step.axis.sketchStepId);
+          if (!axSet) {
+            axSet = new Set<number>();
+            usedCurveIndicesBySketch.set(step.axis.sketchStepId, axSet);
+          }
+          axSet.add(step.axis.curveIndex);
         }
       }
     }
@@ -1542,12 +1677,17 @@ export function readExportManifest(raw: unknown): FusionManifest {
         }
         step.curves = keptCurves;
         for (const s of manifest.steps) {
-          if (s.kind === 'feature' && s.type === 'extrude' && 'sketchStepId' in s && s.sketchStepId === step.id) {
+          if (s.kind === 'feature' && (s.type === 'extrude' || s.type === 'revolve') && 'sketchStepId' in s && s.sketchStepId === step.id) {
             for (const p of s.profiles) {
               p.curves = p.curves
                 .map((ci) => indexMap.get(ci))
                 .filter((ci): ci is number => ci !== undefined);
             }
+          }
+          if (s.kind === 'feature' && s.type === 'revolve' && 'axis' in s && s.axis.sketchStepId === step.id && s.axis.curveIndex !== undefined) {
+            const remapped = indexMap.get(s.axis.curveIndex);
+            if (remapped !== undefined) s.axis.curveIndex = remapped;
+            else delete s.axis.curveIndex;
           }
         }
       }
