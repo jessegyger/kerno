@@ -515,10 +515,10 @@ function edgeCurveFingerprint(edge: Edge): string | null {
     const e = edge.end;
     if (gt === 'circle') {
       const r = edge.radius;
-      const len = edge.length;
+      const len = edgeLengthFast(edge);
       if (!Number.isFinite(r) || !Number.isFinite(len)) return null;
-      const c = (edge as unknown as { center?: { x: number; y: number; z: number } }).center;
-      const cTag = c ? `|${quant3(c.x)},${quant3(c.y)},${quant3(c.z)}` : '';
+      const c = edgeMidpointFast(edge);
+      const cTag = `|${quant3(c.x)},${quant3(c.y)},${quant3(c.z)}`;
       return `circle|${quant3(r)}|${quant3(len)}${cTag}|${quant3(s.x)},${quant3(s.y)},${quant3(s.z)}|${quant3(e.x)},${quant3(e.y)},${quant3(e.z)}`;
     }
     const nurbsFn = (edge as unknown as { nurbs?: () => EdgeNurbsData }).nurbs;
@@ -3749,6 +3749,7 @@ export class SMLibKernelAdapter {
       radiusEnd?: number;
       continuity?: 'circular' | 'G2' | 'G3';
       cornerFlavor?: 'patch' | 'mitre' | 'setback';
+      exactPreview?: boolean;
     },
   ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
     if (!this.smlib) throw new Error('Kernel not initialized');
@@ -3761,14 +3762,15 @@ export class SMLibKernelAdapter {
     const sources = resolved.map((r) => r.source);
 
     const isPreview = fastIndexDepth > 0 && Boolean(featureId?.startsWith('preview_'));
+    const useFastForgePreview = isPreview && !options?.exactPreview;
     const smlibPreview = this.smlib as typeof this.smlib & { setForgePreviewMode?: (enabled: boolean) => void };
-    if (isPreview) smlibPreview.setForgePreviewMode?.(true);
+    if (useFastForgePreview) smlibPreview.setForgePreviewMode?.(true);
     let filleted: SmlibPart;
     try {
       filleted = filletWithOverlapRetry(this.smlib, prepared.work, selected, radius, options);
       filleted = restoreClosedShellVoids(filleted, prepared.voids, 'Fillet');
     } finally {
-      if (isPreview) smlibPreview.setForgePreviewMode?.(false);
+      if (useFastForgePreview) smlibPreview.setForgePreviewMode?.(false);
     }
     if (isPreview) {
       // Throwaway live drag preview: skip blend face naming and full topology indexing.
@@ -6475,24 +6477,73 @@ export class SMLibKernelAdapter {
         if (typeof partWithContains.contains === 'function') {
           const dMid = cutNeg ? 0.05 : -0.05;
           let hitSolid = false;
+          let sampledAll = true;
           for (const p of profiles) {
             const uv = p.uv;
-            if (uv.length === 0) continue;
+            const nUv = uv.length;
+            if (nUv < 3) continue;
             let cu = 0;
             let cv = 0;
-            for (const [u, v] of uv) {
-              cu += u;
-              cv += v;
+            let area2 = 0;
+            for (let k = 0; k < nUv; k += 1) {
+              const a = uv[k]!;
+              const b = uv[(k + 1) % nUv]!;
+              cu += a[0];
+              cv += a[1];
+              area2 += a[0] * b[1] - b[0] * a[1];
             }
-            cu /= uv.length;
-            cv /= uv.length;
-            const samples: [number, number][] = [[cu, cv]];
-            const step = Math.max(1, Math.floor(uv.length / 4));
-            for (let k = 0; k < uv.length && samples.length < 5; k += step) {
-              samples.push([
-                cu + (uv[k]![0] - cu) * 0.85,
-                cv + (uv[k]![1] - cv) * 0.85,
-              ]);
+            cu /= nUv;
+            cv /= nUv;
+            const ccw = area2 >= 0 ? 1 : -1;
+            const isInsideProfile = (cand: [number, number]): boolean => {
+              if (!pointInPoly2D(cand, uv)) return false;
+              if (p.holes) {
+                for (const hole of p.holes) {
+                  if (hole.length >= 3 && pointInPoly2D(cand, hole)) return false;
+                }
+              }
+              return true;
+            };
+            const samples: [number, number][] = [];
+            if (isInsideProfile([cu, cv])) {
+              samples.push([cu, cv]);
+              const step = Math.max(1, Math.floor(nUv / 4));
+              for (let k = 0; k < nUv && samples.length < 5; k += step) {
+                const cand: [number, number] = [
+                  cu + (uv[k]![0] - cu) * 0.85,
+                  cv + (uv[k]![1] - cv) * 0.85,
+                ];
+                if (isInsideProfile(cand)) samples.push(cand);
+              }
+            }
+            // Concave profiles (e.g. fillet spandrels, L/U/C shapes) can have their vertex-average
+            // outside the polygon. Probe inward from edge midpoints so we always test true interior points.
+            if (samples.length < 3) {
+              const edgeStep = Math.max(1, Math.floor(nUv / 8));
+              for (let k = 0; k < nUv && samples.length < 6; k += edgeStep) {
+                const a = uv[k]!;
+                const b = uv[(k + 1) % nUv]!;
+                const dx = b[0] - a[0];
+                const dy = b[1] - a[1];
+                const len = Math.hypot(dx, dy);
+                if (len < 1e-4) continue;
+                // Inward unit normal (opposite of outward normal (ccw*dy, -ccw*dx)/len)
+                const inx = (-ccw * dy) / len;
+                const iny = (ccw * dx) / len;
+                const mx = (a[0] + b[0]) * 0.5;
+                const my = (a[1] + b[1]) * 0.5;
+                for (const inset of [Math.min(len * 0.25, 0.25), Math.min(len * 0.1, 0.05)]) {
+                  const cand: [number, number] = [mx + inx * inset, my + iny * inset];
+                  if (isInsideProfile(cand)) {
+                    samples.push(cand);
+                    break;
+                  }
+                }
+              }
+            }
+            if (samples.length === 0) {
+              sampledAll = false;
+              break;
             }
             for (const [u, v] of samples) {
               const pt: [number, number, number] = [
@@ -6507,7 +6558,15 @@ export class SMLibKernelAdapter {
             }
             if (hitSolid) break;
           }
-          airAbove = !hitSolid;
+          if (sampledAll) {
+            airAbove = !hitSolid;
+          } else {
+            const capRange: ExtrudeRange = cutNeg
+              ? { start: 0.01, end: 0.1, both: false }
+              : { start: -0.1, end: -0.01, both: false };
+            const capTest = this.extrudeProfiles(frame, profiles.map(strip), capRange);
+            airAbove = !this.overlaps(shape, capTest);
+          }
         } else {
           const capRange: ExtrudeRange = cutNeg
             ? { start: 0.01, end: 0.1, both: false }
@@ -6541,17 +6600,75 @@ export class SMLibKernelAdapter {
       nextHost.origin.y + nextHost.xDir.y * uv[0] + nextHost.yDir.y * uv[1] + nextHost.normal.y * depthOffset,
       nextHost.origin.z + nextHost.xDir.z * uv[0] + nextHost.yDir.z * uv[1] + nextHost.normal.z * depthOffset,
     ];
+    // Collect perpendicular host side walls overlapping the cut span so Float32-quantized
+    // curved-profile endpoints (e.g. fillet spandrel arc tangents) snap to exact Float64 walls
+    // instead of overhanging by ~1e-6 mm and triggering tangent-contact SM_ERR.
+    const nextOriginAlongN =
+      nextHost.origin.x * nextHost.normal.x +
+      nextHost.origin.y * nextHost.normal.y +
+      nextHost.origin.z * nextHost.normal.z;
+    const cutSideLines = this.collectPerpSideLines(
+      part,
+      nextHost,
+      Math.min(nextOriginAlongN, nextOriginAlongN + cutSign * cutSpan),
+      Math.max(nextOriginAlongN, nextOriginAlongN + cutSign * cutSpan),
+    );
+    const CUT_SNAP_MM = 2e-5;
 
     const nextProfiles = profiles.map((p) => {
       const edgeIds = p.edgeIds;
       const nPts = p.uv.length;
-      if (nPts < 3 || hasArcsOrCircle(p.uv)) {
+      if (nPts < 3 || detectCircle(p.uv) != null) {
         return strip(p);
+      }
+      const curvedProfile = hasArcsOrCircle(p.uv);
+      let baseUv = p.uv;
+      let snappedAny = false;
+      if (curvedProfile && cutSideLines.length > 0) {
+        baseUv = p.uv.map((pt) => {
+          const snapped = this.snapUvToSideLines(pt, cutSideLines, CUT_SNAP_MM);
+          if (snapped !== pt) snappedAny = true;
+          return snapped;
+        });
+      }
+      // Mark chord edges belonging to circular arc runs so curved cut boundaries stay exact
+      // while straight open-air boundary edges (e.g. fillet spandrel outer walls) can clear
+      // flush/tangent faces cleanly into open air.
+      const isArcChord = new Array<boolean>(nPts).fill(false);
+      if (curvedProfile && nPts >= 4) {
+        for (let i = 0; i < nPts; i += 1) {
+          const p0 = baseUv[i];
+          const p1 = baseUv[(i + 1) % nPts];
+          const p2 = baseUv[(i + 2) % nPts];
+          const p3 = baseUv[(i + 3) % nPts];
+          const seg1 = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+          const seg2 = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+          const seg3 = Math.hypot(p3[0] - p2[0], p3[1] - p2[1]);
+          const c1 = circumcircle(p0, p1, p2);
+          const c2 = circumcircle(p1, p2, p3);
+          if (
+            c1 &&
+            c2 &&
+            c1.r >= 0.2 &&
+            c1.r <= 1e5 &&
+            seg1 <= 0.45 * c1.r &&
+            seg2 <= 0.45 * c1.r &&
+            seg3 <= 0.45 * c2.r &&
+            Math.abs(c1.r - c2.r) <= Math.max(0.05 * c1.r, 0.1) &&
+            Math.hypot(c1.center[0] - c2.center[0], c1.center[1] - c2.center[1]) <= Math.max(0.05 * c1.r, 0.1) &&
+            Math.abs(seg1 - seg2) <= Math.max(0.35 * seg1, 0.1) &&
+            Math.abs(seg2 - seg3) <= Math.max(0.35 * seg2, 0.1)
+          ) {
+            isArcChord[i] = true;
+            isArcChord[(i + 1) % nPts] = true;
+            isArcChord[(i + 2) % nPts] = true;
+          }
+        }
       }
       let area2 = 0;
       for (let i = 0; i < nPts; i += 1) {
-        const a = p.uv[i];
-        const b = p.uv[(i + 1) % nPts];
+        const a = baseUv[i];
+        const b = baseUv[(i + 1) % nPts];
         area2 += a[0] * b[1] - b[0] * a[1];
       }
       if (Math.abs(area2) < 1e-8) return strip(p);
@@ -6560,8 +6677,8 @@ export class SMLibKernelAdapter {
       const edgeLines: { a: [number, number]; dx: number; dy: number; len: number; nx: number; ny: number; off: number }[] = [];
       let anyShifted = false;
       for (let i = 0; i < nPts; i += 1) {
-        const a = p.uv[i];
-        const b = p.uv[(i + 1) % nPts];
+        const a = baseUv[i];
+        const b = baseUv[(i + 1) % nPts];
         const dx = b[0] - a[0];
         const dy = b[1] - a[1];
         const len = Math.hypot(dx, dy);
@@ -6572,36 +6689,47 @@ export class SMLibKernelAdapter {
         const nx = (ccw * dy) / len;
         const ny = (-ccw * dx) / len;
         let off = 0;
-        const isFaceEdge = Boolean(edgeIds && edgeIds.length === nPts && edgeIds[i]?.startsWith('face:'));
-        const midX = (a[0] + b[0]) * 0.5;
-        const midY = (a[1] + b[1]) * 0.5;
-        try {
-          const isOpenAirAt = (dist: number) => {
-            const probeUv: [number, number] = [midX + nx * dist, midY + ny * dist];
-            const pAbove = toWorldAt(probeUv, entrySign * 0.05);
-            const pShallow = toWorldAt(probeUv, cutSign * Math.min(0.1, cutSpan * 0.25));
-            const pMid = toWorldAt(probeUv, cutSign * cutSpan * 0.5);
-            if (part.contains(pAbove) || part.contains(pShallow) || part.contains(pMid)) return false;
-            if (!isFaceEdge) {
-              const pDeep = toWorldAt(probeUv, cutSign * Math.max(cutSpan - 0.1, cutSpan * 0.9));
-              if (part.contains(pDeep)) return false;
-            }
-            return true;
-          };
-          if (isFaceEdge) {
-            if (isOpenAirAt(0.025)) {
-              off = 0.01;
+        if (!isArcChord[i] && (!curvedProfile || len > 0.2)) {
+          const isFaceEdge = Boolean(edgeIds && edgeIds.length === nPts && edgeIds[i]?.startsWith('face:'));
+          const fracs = curvedProfile ? [0.2, 0.5, 0.8] : [0.5];
+          try {
+            const isOpenAirAt = (dist: number) => {
+              for (const frac of fracs) {
+                const probeUv: [number, number] = [a[0] + dx * frac + nx * dist, a[1] + dy * frac + ny * dist];
+                const pAbove = toWorldAt(probeUv, entrySign * 0.05);
+                const pShallow = toWorldAt(probeUv, cutSign * Math.min(0.1, cutSpan * 0.25));
+                const pMid = toWorldAt(probeUv, cutSign * cutSpan * 0.5);
+                if (part.contains(pAbove) || part.contains(pShallow) || part.contains(pMid)) return false;
+                if (!isFaceEdge || curvedProfile) {
+                  const pDeep = toWorldAt(probeUv, cutSign * Math.max(cutSpan - 0.1, cutSpan * 0.9));
+                  if (part.contains(pDeep)) return false;
+                }
+              }
+              return true;
+            };
+            if (curvedProfile) {
+              if (isOpenAirAt(0.05) && isOpenAirAt(0.12)) {
+                // Step straight open-air boundary edges outward into verified open air so
+                // curved/tangent junctions (e.g. fillet spandrel cusps) never lie flush on
+                // or touch the part's side walls tangentially during boolean cut.
+                off = 0.05;
+                anyShifted = true;
+              }
+            } else if (isFaceEdge) {
+              if (isOpenAirAt(0.025)) {
+                off = 0.01;
+                anyShifted = true;
+              }
+            } else if (isOpenAirAt(0.025) && isOpenAirAt(0.08)) {
+              // Sketched boundary flush with open air (including tessellated circle chords whose sagitta
+              // sits slightly inside a curved cylinder wall): nudge into verified open air so boolean cut
+              // never leaves paper-thin non-manifold slivers.
+              off = 0.04;
               anyShifted = true;
             }
-          } else if (isOpenAirAt(0.025) && isOpenAirAt(0.08)) {
-            // Sketched boundary flush with open air (including tessellated circle chords whose sagitta
-            // sits slightly inside a curved cylinder wall): nudge into verified open air so boolean cut
-            // never leaves paper-thin non-manifold slivers.
-            off = 0.04;
-            anyShifted = true;
+          } catch {
+            // Leave edge unshifted if containment query fails
           }
-        } catch {
-          // Leave edge unshifted if containment query fails
         }
         edgeLines.push({
           a: [a[0] + nx * off, a[1] + ny * off],
@@ -6613,26 +6741,53 @@ export class SMLibKernelAdapter {
           off,
         });
       }
-      if (!anyShifted) return strip(p);
+      if (!anyShifted) {
+        return snappedAny
+          ? { uv: baseUv, ...(p.holes ? { holes: p.holes } : {}) }
+          : strip(p);
+      }
 
-      const shiftedUv: [number, number][] = p.uv.map((orig, i) => {
+      const shiftedUv: [number, number][] = [];
+      for (let i = 0; i < nPts; i += 1) {
+        const orig = baseUv[i];
         const prev = edgeLines[(i + nPts - 1) % nPts];
         const curr = edgeLines[i];
-        if (prev.off === 0 && curr.off === 0) return orig;
-        if (prev.len < 1e-9 || curr.len < 1e-9) return orig;
+        if (prev.off === 0 && curr.off === 0) {
+          shiftedUv.push(orig);
+          continue;
+        }
+        if (curvedProfile && prev.off === 0 && curr.off > 0) {
+          // Arc/fixed edge meeting a shifted open-air straight edge: keep exact arc endpoint
+          // and step perpendicularly out into open air to eliminate zero-degree tangent cusps.
+          shiftedUv.push(orig);
+          shiftedUv.push([orig[0] + curr.nx * curr.off, orig[1] + curr.ny * curr.off]);
+          continue;
+        }
+        if (curvedProfile && prev.off > 0 && curr.off === 0) {
+          // Shifted open-air straight edge meeting an arc/fixed edge: step perpendicularly back
+          // from open air onto the exact arc start point.
+          shiftedUv.push([orig[0] + prev.nx * prev.off, orig[1] + prev.ny * prev.off]);
+          shiftedUv.push(orig);
+          continue;
+        }
+        if (prev.len < 1e-9 || curr.len < 1e-9) {
+          shiftedUv.push(orig);
+          continue;
+        }
         const det = prev.dx * curr.dy - prev.dy * curr.dx;
         if (Math.abs(det) <= 1e-4 * prev.len * curr.len) {
           const mx = (prev.nx * prev.off + curr.nx * prev.off) * 0.5;
           const my = (prev.ny * prev.off + curr.ny * prev.off) * 0.5;
-          return [orig[0] + mx, orig[1] + my];
+          shiftedUv.push([orig[0] + mx, orig[1] + my]);
+          continue;
         }
         const rx = curr.a[0] - prev.a[0];
         const ry = curr.a[1] - prev.a[1];
         const t = (rx * curr.dy - ry * curr.dx) / det;
         const cand: [number, number] = [prev.a[0] + prev.dx * t, prev.a[1] + prev.dy * t];
-        if (Math.hypot(cand[0] - orig[0], cand[1] - orig[1]) > 0.05) return orig;
-        return cand;
-      });
+        const maxMove = Math.max(0.05, Math.max(prev.off, curr.off) * 3);
+        shiftedUv.push(Math.hypot(cand[0] - orig[0], cand[1] - orig[1]) > maxMove ? orig : cand);
+      }
       return {
         uv: shiftedUv,
         ...(p.holes ? { holes: p.holes } : {}),
@@ -6706,6 +6861,174 @@ export class SMLibKernelAdapter {
     });
 
     return { frame: nextFrame, profiles: nextProfilesWithCleanHoles, range: nextRange };
+  }
+
+  /**
+   * Align a join-extrude's frame origin and 2D profile vertices onto the host body's exact
+   * Float64 planar faces when they sit within sub-20-micron Float32/6-decimal snap drift
+   * (e.g. a sketch hosted on a face whose outline came from Float32 tessellation).
+   * Eliminates 1e-6 mm flush steps that leave split faces, break native fillets at matching
+   * radii, and produce coaxial cylinder seams.
+   */
+  public prepareJoinExtrusion<
+    P extends {
+      uv: [number, number][];
+      holes?: [number, number][][];
+      edgeIds?: string[];
+      splineIds?: ReadonlySet<string>;
+    },
+  >(
+    shape: ShapeHandle,
+    frame: ProfileFrame,
+    profiles: P[],
+  ): { frame: ProfileFrame; profiles: P[] } {
+    if (!this.smlib || profiles.length === 0) return { frame, profiles };
+    const SNAP_MM = 2e-5;
+    const part = asPart(shape);
+    const host = hostPlane(this.smlib, frame);
+    const n = host.normal;
+
+    // 1. Snap frame origin onto a coplanar host face within SNAP_MM along extrusion normal.
+    let nextFrame = frame;
+    let bestEntryGap: number | null = null;
+    let bestEntryAbs = SNAP_MM;
+    for (const face of part.faces()) {
+      if (!face.isPlanar) continue;
+      const fn = face.normalAt();
+      if (Math.abs(fn.x * n.x + fn.y * n.y + fn.z * n.z) < 0.9999) continue;
+      const at = facePoint(face);
+      const gap = (at.x - host.origin.x) * n.x + (at.y - host.origin.y) * n.y + (at.z - host.origin.z) * n.z;
+      if (Math.abs(gap) <= bestEntryAbs) {
+        bestEntryAbs = Math.abs(gap);
+        bestEntryGap = gap;
+      }
+    }
+    if (bestEntryGap !== null && Math.abs(bestEntryGap) > 1e-12) {
+      nextFrame = {
+        ...frame,
+        origin: [
+          frame.origin[0] + n.x * bestEntryGap,
+          frame.origin[1] + n.y * bestEntryGap,
+          frame.origin[2] + n.z * bestEntryGap,
+        ],
+      };
+    }
+
+    // 2. Collect host planar side walls perpendicular to the extrusion normal that meet this plane.
+    const nextHost = hostPlane(this.smlib, nextFrame);
+    const originAlongN =
+      nextHost.origin.x * nextHost.normal.x +
+      nextHost.origin.y * nextHost.normal.y +
+      nextHost.origin.z * nextHost.normal.z;
+    const sideLines = this.collectPerpSideLines(part, nextHost, originAlongN, originAlongN);
+    if (sideLines.length === 0) return { frame: nextFrame, profiles };
+
+    const nextProfiles = profiles.map((p) => {
+      let changed = false;
+      const nextUv = p.uv.map((pt) => {
+        const snapped = this.snapUvToSideLines(pt, sideLines, SNAP_MM);
+        if (snapped !== pt) changed = true;
+        return snapped;
+      });
+      const nextHoles = p.holes?.map((ring) =>
+        ring.map((pt) => {
+          const snapped = this.snapUvToSideLines(pt, sideLines, SNAP_MM);
+          if (snapped !== pt) changed = true;
+          return snapped;
+        }),
+      );
+      if (!changed) return p;
+      return {
+        ...p,
+        uv: nextUv,
+        ...(nextHoles ? { holes: nextHoles } : {}),
+      };
+    });
+
+    return { frame: nextFrame, profiles: nextProfiles };
+  }
+
+  /** Project host planar side walls perpendicular to `host.normal` into 2D sketch UV lines `ax*u + ay*v = c`. */
+  private collectPerpSideLines(
+    part: SmlibPart,
+    host: ReturnType<typeof hostPlane>,
+    minAlongN: number,
+    maxAlongN: number,
+  ): { ax: number; ay: number; c: number }[] {
+    const nn = host.normal;
+    const ox = host.origin.x;
+    const oy = host.origin.y;
+    const oz = host.origin.z;
+    const sideLines: { ax: number; ay: number; c: number }[] = [];
+    for (const face of part.faces()) {
+      if (!face.isPlanar) continue;
+      const fn = face.normalAt();
+      if (Math.abs(fn.x * nn.x + fn.y * nn.y + fn.z * nn.z) > 1e-4) continue;
+      const fb = face.bbox();
+      const minN =
+        (nn.x >= 0 ? fb.min.x : fb.max.x) * nn.x +
+        (nn.y >= 0 ? fb.min.y : fb.max.y) * nn.y +
+        (nn.z >= 0 ? fb.min.z : fb.max.z) * nn.z;
+      const maxN =
+        (nn.x >= 0 ? fb.max.x : fb.min.x) * nn.x +
+        (nn.y >= 0 ? fb.max.y : fb.min.y) * nn.y +
+        (nn.z >= 0 ? fb.max.z : fb.min.z) * nn.z;
+      if (maxAlongN < minN - 0.1 || minAlongN > maxN + 0.1) continue;
+      const rawAx = fn.x * host.xDir.x + fn.y * host.xDir.y + fn.z * host.xDir.z;
+      const rawAy = fn.x * host.yDir.x + fn.y * host.yDir.y + fn.z * host.yDir.z;
+      const len = Math.hypot(rawAx, rawAy);
+      if (len < 0.999) continue;
+      const ax = rawAx / len;
+      const ay = rawAy / len;
+      const at = facePoint(face);
+      const c = ((at.x - ox) * fn.x + (at.y - oy) * fn.y + (at.z - oz) * fn.z) / len;
+      const duplicate = sideLines.some(
+        (existing) =>
+          Math.abs(existing.ax * ax + existing.ay * ay) > 0.999999 &&
+          Math.abs(existing.c - (existing.ax * ax + existing.ay * ay > 0 ? c : -c)) < 1e-7,
+      );
+      if (!duplicate) sideLines.push({ ax, ay, c });
+    }
+    return sideLines;
+  }
+
+  /** Snap a 2D sketch UV point onto up to two intersecting perpendicular host side walls within `snapMm`. */
+  private snapUvToSideLines(
+    pt: [number, number],
+    sideLines: { ax: number; ay: number; c: number }[],
+    snapMm: number,
+  ): [number, number] {
+    const [u, v] = pt;
+    let best0: { ax: number; ay: number; c: number; err: number } | null = null;
+    let best1: { ax: number; ay: number; c: number; err: number } | null = null;
+    for (const line of sideLines) {
+      const err = line.ax * u + line.ay * v - line.c;
+      const absErr = Math.abs(err);
+      if (absErr > snapMm) continue;
+      if (!best0 || absErr < Math.abs(best0.err)) {
+        if (best0 && Math.abs(best0.ax * line.ay - best0.ay * line.ax) > 0.1) {
+          best1 = best0;
+        }
+        best0 = { ...line, err };
+      } else if (
+        Math.abs(best0.ax * line.ay - best0.ay * line.ax) > 0.1 &&
+        (!best1 || absErr < Math.abs(best1.err))
+      ) {
+        best1 = { ...line, err };
+      }
+    }
+    if (!best0) return pt;
+    if (best1) {
+      const det = best0.ax * best1.ay - best0.ay * best1.ax;
+      if (Math.abs(det) > 0.1) {
+        const nu = (best0.c * best1.ay - best0.ay * best1.c) / det;
+        const nv = (best0.ax * best1.c - best0.c * best1.ax) / det;
+        if (Math.hypot(nu - u, nv - v) <= snapMm * 4) {
+          return [nu, nv];
+        }
+      }
+    }
+    return [u - best0.ax * best0.err, v - best0.ay * best0.err];
   }
 
   /** Stamp unnamed faces so a later click can pull the cap or a side. */
@@ -7353,8 +7676,13 @@ export class SMLibKernelAdapter {
         const fObj = faces[i];
         const faceName = faceNames[i];
 
+        const isNamedBlend = !!(fObj?.name && /\/blend(?:\.\d+)?\b/.test(fObj.name));
         const isFillet =
-          !!(fObj && fObj.geomType !== 'plane' && rounds.length > 0 && rounds.some((round) => round.equals(fObj)));
+          !!(
+            fObj &&
+            fObj.geomType !== 'plane' &&
+            ((rounds.length > 0 && rounds.some((round) => round.equals(fObj))) || isNamedBlend)
+          );
         let filletRadius: number | undefined;
         if (isFillet && fObj) {
           try {
@@ -7364,6 +7692,43 @@ export class SMLibKernelAdapter {
             }
           } catch {
             filletRadius = undefined;
+          }
+          // Curved corner blends (e.g. 'revolution' or 'bspline' faces joining straight fillet faces)
+          // throw on `fObj.radius`: infer the exact blend radius from smooth-connected neighbors of the
+          // same fillet feature (never inheriting an unrelated larger cylinder wall from another feature),
+          // falling back to `fObj.minRadius()` (exact tube radius for circular revolution blends).
+          if (filletRadius == null) {
+            try {
+              const rawFaceLabel = fObj.name ?? '';
+              const rawOwnerSlash = rawFaceLabel.indexOf('/');
+              const ownerPrefix = rawOwnerSlash > 0 ? rawFaceLabel.slice(0, rawOwnerSlash + 1) : '';
+              const neighborRadii: number[] = [];
+              for (const nb of fObj.neighbors()) {
+                if (ownerPrefix) {
+                  if (!nb.name || !nb.name.startsWith(ownerPrefix)) continue;
+                } else if (!rounds.some((round) => round.equals(nb))) {
+                  continue;
+                }
+                try {
+                  const nr = nb.radius;
+                  if (typeof nr === 'number' && Number.isFinite(nr) && nr > 1e-6) {
+                    neighborRadii.push(nr);
+                  }
+                } catch {
+                  // ignore non-analytic neighbor
+                }
+              }
+              if (neighborRadii.length > 0) {
+                filletRadius = Math.min(...neighborRadii);
+              } else {
+                const mr = fObj.minRadius();
+                if (typeof mr === 'number' && Number.isFinite(mr) && mr > 1e-6) {
+                  filletRadius = mr;
+                }
+              }
+            } catch {
+              filletRadius = undefined;
+            }
           }
         }
         let cylinder: TessellatedFaceMesh['cylinder'];
@@ -7827,7 +8192,7 @@ export function clickableEdges(part: SmlibPart): { edge: Edge; edgeName: string 
   const used = new Map<string, number>();
   let index = 0;
   for (const edge of part.edges()) {
-    if (edge.length < 1e-6) continue;
+    if (edgeLengthFast(edge) < 1e-6) continue;
     const raw = edgeNameFromFaces(edge) || `edge_${index}`;
     const count = (used.get(raw) ?? 0) + 1;
     used.set(raw, count);
@@ -8769,15 +9134,7 @@ function evaluateNurbsPoint(nurbs: EdgeNurbsData, uParam: number): { x: number; 
   return { x: dx[p]! / wOut, y: dy[p]! / wOut, z: dz[p]! / wOut };
 }
 
-function trySampleBsplineNurbs(
-  edge: Edge,
-  start: { x: number; y: number; z: number },
-  end: { x: number; y: number; z: number },
-  angleRad = EDGE_ANGLE_RAD,
-  maxSteps = EDGE_MAX_CURVED_STEPS,
-  maxDepth = 5,
-): Float32Array | null {
-  let nurbs: EdgeNurbsData;
+function edgeNurbsData(edge: Edge): EdgeNurbsData | null {
   try {
     const maybeNurbs = (edge as unknown as { nurbs?: () => EdgeNurbsData }).nurbs?.();
     if (
@@ -8789,10 +9146,132 @@ function trySampleBsplineNurbs(
     ) {
       return null;
     }
-    nurbs = maybeNurbs;
+    return maybeNurbs;
   } catch {
     return null;
   }
+}
+
+function nurbsArcLength(nurbs: EdgeNurbsData, geomType: string, radius?: number): number {
+  const u0 = nurbs.knots[nurbs.degree]!;
+  const u1 = nurbs.knots[nurbs.points.length]!;
+  const STEPS = 16;
+  let prev = evaluateNurbsPoint(nurbs, u0);
+  let total = 0;
+  const useExactCircle = geomType === 'circle' && radius !== undefined && Number.isFinite(radius) && radius > 1e-9;
+  for (let i = 1; i <= STEPS; i += 1) {
+    const u = u0 + (u1 - u0) * (i / STEPS);
+    const cur = evaluateNurbsPoint(nurbs, u);
+    const chord = Math.hypot(cur.x - prev.x, cur.y - prev.y, cur.z - prev.z);
+    if (useExactCircle) {
+      total += 2 * radius! * Math.asin(Math.min(1, chord / (2 * radius!)));
+    } else {
+      total += chord;
+    }
+    prev = cur;
+  }
+  return total;
+}
+
+/**
+ * Fast arc-length computation avoiding SMLib's `curve_length` integrator, which can
+ * take ~500 ms on sub-micron circular arcs produced by rolling-ball Booleans.
+ */
+function edgeLengthFast(edge: Edge): number {
+  let gt: string;
+  try {
+    gt = edge.geomType;
+  } catch {
+    return edge.length;
+  }
+  if (gt === 'line') {
+    const s = edge.start;
+    const e = edge.end;
+    return Math.hypot(e.x - s.x, e.y - s.y, e.z - s.z);
+  }
+  if (gt === 'circle' || gt === 'bspline') {
+    const nurbs = edgeNurbsData(edge);
+    if (nurbs) {
+      try {
+        const r = gt === 'circle' ? edge.radius : undefined;
+        const len = nurbsArcLength(nurbs, gt, r);
+        if (Number.isFinite(len)) return len;
+      } catch {
+        // Fall through to bbox/WASM fallback.
+      }
+    }
+  }
+  try {
+    const bb = edge.bbox();
+    const diag = Math.hypot(bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z);
+    if (diag < 1e-4) return diag;
+  } catch {
+    // Fall through to WASM length.
+  }
+  return edge.length;
+}
+
+function trySampleCircleNurbs(
+  edge: Edge,
+  start: { x: number; y: number; z: number },
+  end: { x: number; y: number; z: number },
+  angleRad = EDGE_ANGLE_RAD,
+  maxSteps = EDGE_MAX_CURVED_STEPS,
+): Float32Array | null {
+  const nurbs = edgeNurbsData(edge);
+  if (!nurbs) return null;
+  let r: number;
+  try {
+    r = edge.radius;
+  } catch {
+    return null;
+  }
+  if (!Number.isFinite(r) || r <= 1e-9) return null;
+  const len = nurbsArcLength(nurbs, 'circle', r);
+  if (!Number.isFinite(len) || len <= 1e-9) return null;
+  if (len < 1e-3) {
+    return new Float32Array([start.x, start.y, start.z, end.x, end.y, end.z]);
+  }
+  const sweep = len / r;
+  const steps = Math.max(
+    EDGE_MIN_CURVED_STEPS,
+    Math.min(maxSteps, Math.ceil(sweep / angleRad)),
+  );
+  const p0 = evaluateNurbsPoint(nurbs, nurbs.knots[nurbs.degree]!);
+  const pLast = evaluateNurbsPoint(nurbs, nurbs.knots[nurbs.points.length]!);
+  const dStart0 = Math.hypot(p0.x - start.x, p0.y - start.y, p0.z - start.z);
+  const dStart1 = Math.hypot(pLast.x - start.x, pLast.y - start.y, pLast.z - start.z);
+  const reversed = dStart1 < dStart0;
+  const uStart = reversed ? nurbs.knots[nurbs.points.length]! : nurbs.knots[nurbs.degree]!;
+  const uEnd = reversed ? nurbs.knots[nurbs.degree]! : nurbs.knots[nurbs.points.length]!;
+
+  const pts = new Float32Array((steps + 1) * 3);
+  pts[0] = start.x;
+  pts[1] = start.y;
+  pts[2] = start.z;
+  for (let i = 1; i < steps; i += 1) {
+    const u = uStart + (uEnd - uStart) * (i / steps);
+    const p = evaluateNurbsPoint(nurbs, u);
+    pts[i * 3] = p.x;
+    pts[i * 3 + 1] = p.y;
+    pts[i * 3 + 2] = p.z;
+  }
+  pts[steps * 3] = end.x;
+  pts[steps * 3 + 1] = end.y;
+  pts[steps * 3 + 2] = end.z;
+  return pts;
+}
+
+function trySampleBsplineNurbs(
+  edge: Edge,
+  start: { x: number; y: number; z: number },
+  end: { x: number; y: number; z: number },
+  angleRad = EDGE_ANGLE_RAD,
+  maxSteps = EDGE_MAX_CURVED_STEPS,
+  maxDepth = 5,
+): Float32Array | null {
+  const nurbs = edgeNurbsData(edge);
+  if (!nurbs) return null;
 
   const p0 = evaluateNurbsPoint(nurbs, nurbs.knots[nurbs.degree]!);
   const pLast = evaluateNurbsPoint(nurbs, nurbs.knots[nurbs.points.length]!);
@@ -8802,7 +9281,7 @@ function trySampleBsplineNurbs(
   const uStart = reversed ? nurbs.knots[nurbs.points.length]! : nurbs.knots[nurbs.degree]!;
   const uEnd = reversed ? nurbs.knots[nurbs.degree]! : nurbs.knots[nurbs.points.length]!;
 
-  const len = edge.length;
+  const len = nurbsArcLength(nurbs, 'bspline');
   const chord = { x: end.x - start.x, y: end.y - start.y, z: end.z - start.z };
   const chordLen = Math.hypot(chord.x, chord.y, chord.z);
   const INITIAL_STEPS = 8;
@@ -8974,9 +9453,14 @@ function sampleEdge(
   }
   try {
     if (edge.geomType === 'circle') {
+      const fastCircle = trySampleCircleNurbs(edge, start, end, angleRad, maxSteps);
+      if (fastCircle) return fastCircle;
       const r = edge.radius;
-      const len = edge.length;
+      const len = edgeLengthFast(edge);
       if (Number.isFinite(r) && r > 1e-9 && Number.isFinite(len) && len > 1e-9) {
+        if (len < 1e-3) {
+          return new Float32Array([start.x, start.y, start.z, end.x, end.y, end.z]);
+        }
         const sweep = len / r;
         const steps = Math.max(
           EDGE_MIN_CURVED_STEPS,
@@ -12465,11 +12949,17 @@ const OVERLAP_FILLET_ERR_RE = /the radius is too large; the rounds on edges .* a
 function hasUnselectedTangentNeighbor(work: SmlibPart, selected: Edge[]): boolean {
   const openSelected = selected.filter((e) => !e.isClosed);
   if (openSelected.length === 0) return false;
-  const selCenters = selected.map((e) => e.center());
+  const selCenters = selected.map((e) => edgeMidpointFast(e));
+  const selLengths = selected.map((e) => edgeLengthFast(e));
   const isSelectedEdge = (cand: Edge): boolean => {
-    const c = cand.center();
+    const c = edgeMidpointFast(cand);
+    const candLen = edgeLengthFast(cand);
     for (let i = 0; i < selected.length; i += 1) {
-      if (c.distanceTo(selCenters[i]!) < 1e-3 && Math.abs(cand.length - selected[i]!.length) < 1e-3) {
+      const sc = selCenters[i]!;
+      if (
+        Math.hypot(c.x - sc.x, c.y - sc.y, c.z - sc.z) < 1e-3 &&
+        Math.abs(candLen - selLengths[i]!) < 1e-3
+      ) {
         return true;
       }
     }
@@ -13621,27 +14111,53 @@ function faceSignature(face: Face): GeomSignature {
 }
 
 function edgeMidpointFast(edge: Edge): { x: number; y: number; z: number } {
-  if (edge.geomType === 'line') {
+  const gt = edge.geomType;
+  if (gt === 'line') {
     const s = edge.start;
     const e = edge.end;
     return { x: 0.5 * (s.x + e.x), y: 0.5 * (s.y + e.y), z: 0.5 * (s.z + e.z) };
   }
-  if (edge.geomType === 'bspline') {
-    try {
-      const nurbs = (edge as unknown as { nurbs?: () => EdgeNurbsData }).nurbs?.();
-      if (
-        nurbs &&
-        Array.isArray(nurbs.points) &&
-        nurbs.points.length >= 2 &&
-        Array.isArray(nurbs.knots) &&
-        nurbs.knots.length >= nurbs.points.length + nurbs.degree + 1
-      ) {
-        const uMid = 0.5 * (nurbs.knots[nurbs.degree]! + nurbs.knots[nurbs.points.length]!);
-        return evaluateNurbsPoint(nurbs, uMid);
+  if (gt === 'bspline' || gt === 'circle') {
+    const nurbs = edgeNurbsData(edge);
+    if (nurbs) {
+      const u0 = nurbs.knots[nurbs.degree]!;
+      const u1 = nurbs.knots[nurbs.points.length]!;
+      const STEPS = 16;
+      const cumLen = new Float64Array(STEPS + 1);
+      let prev = evaluateNurbsPoint(nurbs, u0);
+      for (let i = 1; i <= STEPS; i += 1) {
+        const u = u0 + (u1 - u0) * (i / STEPS);
+        const cur = evaluateNurbsPoint(nurbs, u);
+        cumLen[i] = cumLen[i - 1]! + Math.hypot(cur.x - prev.x, cur.y - prev.y, cur.z - prev.z);
+        prev = cur;
       }
-    } catch {
-      // fall through
+      const total = cumLen[STEPS]!;
+      if (total > 1e-12) {
+        const half = total * 0.5;
+        for (let i = 1; i <= STEPS; i += 1) {
+          if (cumLen[i]! >= half) {
+            const seg = cumLen[i]! - cumLen[i - 1]!;
+            const frac = seg > 1e-12 ? (half - cumLen[i - 1]!) / seg : 0.5;
+            const uHalf = u0 + (u1 - u0) * ((i - 1 + frac) / STEPS);
+            return evaluateNurbsPoint(nurbs, uHalf);
+          }
+        }
+      }
+      return evaluateNurbsPoint(nurbs, 0.5 * (u0 + u1));
     }
+  }
+  try {
+    const bb = edge.bbox();
+    const diag = Math.hypot(bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z);
+    if (diag < 1e-4) {
+      return {
+        x: 0.5 * (bb.min.x + bb.max.x),
+        y: 0.5 * (bb.min.y + bb.max.y),
+        z: 0.5 * (bb.min.z + bb.max.z),
+      };
+    }
+  } catch {
+    // Fall through to WASM center.
   }
   return edge.center();
 }
@@ -13667,7 +14183,7 @@ function edgeSignature(edge: Edge): GeomSignature {
     geomType: edge.geomType as GeomSignature['geomType'],
     frame: [c.x, c.y, c.z],
     centroid: [c.x, c.y, c.z],
-    size: edge.length,
+    size: edgeLengthFast(edge),
     bbox: [c.x - 1, c.y - 1, c.z - 1, c.x + 1, c.y + 1, c.z + 1],
   };
   if (fp) {

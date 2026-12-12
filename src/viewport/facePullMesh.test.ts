@@ -686,7 +686,7 @@ describe('facePullMesh', () => {
     const seqStep2 = regenerateDocument(docSeq, adapter).solids[0];
     const revCorner = seqStep2.faces.find((f) => f.geomType === 'revolution')!;
     expect(revCorner).toBeTruthy();
-    expect(revCorner.filletRadius).toBeUndefined();
+    expect(revCorner.filletRadius).toBeCloseTo(3, 3);
     expect(revCorner.isFillet).toBe(true);
     const revPull = buildFilletOffsetPullMesh(
       seqStep2,

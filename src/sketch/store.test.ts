@@ -551,7 +551,8 @@ describe('line tool session', () => {
     expect(next.mode).toBe('draw');
     expect(next.showOrigin).toBe(false);
     expect(next.plane).toBe('xy');
-    expect(next.placement?.origin).toEqual([4, 5, 12]);
+    // Face-hosted sketches project world origin (0,0,0) onto the face plane instead of using the click point.
+    expect(next.placement?.origin).toEqual([0, 0, 12]);
     expect(next.placement?.normal[2]).toBeCloseTo(1);
     next.addPoint([4, 5, 12]);
     next.addPoint([14, 5, 12]);

@@ -136,7 +136,7 @@ import { editShortcut } from './ui/editKeys';
 import { useToolbarStore } from './ui/toolbarStore';
 import { findToolForShortcutEvent } from './ui/keybindings';
 import { deferSolidTextBrep, takeAcceptedSolidRecipe } from './sketch/solidTextPreview';
-import { stepTextUndo, useTextSession } from './sketch/textSession';
+import { stepTextRedo, stepTextUndo, useTextSession } from './sketch/textSession';
 import { spaceAction, targetOwnsSpace } from './ui/spaceRepeat';
 
 export const App: React.FC = () => {
@@ -307,7 +307,7 @@ export const App: React.FC = () => {
         }
         if (useTextSession.getState().active) {
           if (shortcut.action === 'redo') {
-            if (canRedo) redo();
+            void stepTextRedo();
           } else if (shortcut.action === 'undo') void stepTextUndo();
           return;
         }
@@ -423,7 +423,7 @@ export const App: React.FC = () => {
               sketch.selectedSplinePoint.pointId,
             )) ||
           deleteSelectedLines() ||
-          deleteSelectedFillet() ||
+          deleteSelectedFillet(useKernelStore.getState().solids) ||
           deleteSelectedHole(useKernelStore.getState().solids) ||
           (kernelAcceptsModelEdits() && deleteSelectedBodiesAndFeatures())
         ) {

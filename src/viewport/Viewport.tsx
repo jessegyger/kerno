@@ -240,7 +240,7 @@ import {
   type SwipeLoopPlane,
   type SwipePlane,
 } from './swipeSelect';
-import { kernelSolidsWhileSolidText, withoutSolidTextFaces } from '../sketch/solidTextPreview';
+import { kernelSolidsWhileSolidText } from '../sketch/solidTextPreview';
 import { solveSketchForFaceDrag } from '../solid/sketchFaceLink';
 import { multiFacePullPreview } from './multiFacePreview';
 import { angleDeg, type ExpressionInput, lengthMm, parameterContext, userLengthMm } from '../core/expressions/parameters';
@@ -546,7 +546,6 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const solidTextOnFace = solidTextActive && solidTextMode === 'solid' && solidTextHasTarget;
   const solidTextBrepPreview = useTextSession((s) => s.brepPreview);
   const solidTextExisting = useTextSession((s) => s.editingExisting);
-  const solidTextFeatureId = useTextSession((s) => s.editingFeatureId);
   const solidTextDropped = useTextSession((s) => s.droppedSolids);
   const solidTextPlacing = useTextSession(
     (s) => Boolean(s.solidText || s.liveText || s.editingFeatureId || s.boxDraftStart),
@@ -565,24 +564,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     solidTextDropped,
   );
   solidBrepHoldRef.current = solidTextPicture.hold;
-  const solidTextShown = useMemo(() => {
-    if (
-      solidTextExisting &&
-      !solidTextBrepPreview &&
-      solidTextPlacing &&
-      !(solidTextDropped && solidTextDropped.length > 0)
-    ) {
-      return withoutSolidTextFaces(solidTextPicture.solids, solidTextFeatureId);
-    }
-    return solidTextPicture.solids;
-  }, [
-    solidTextExisting,
-    solidTextBrepPreview,
-    solidTextPlacing,
-    solidTextDropped,
-    solidTextPicture.solids,
-    solidTextFeatureId,
-  ]);
+  const solidTextShown = solidTextPicture.solids;
   const deferSolidTextBrep = solidTextActive && solidTextMode === 'solid' && !solidTextBrepPreview;
   const kernelStatus = useKernelStore((s) => s.status);
   const kernelHydratedFromCache = useKernelStore((s) => s.hydratedFromCache);

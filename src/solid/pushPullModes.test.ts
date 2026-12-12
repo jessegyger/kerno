@@ -292,4 +292,63 @@ describe('Push / Pull modes (Auto, Constrained, New Offset) and Extrude switch',
     expect(docAfterNew.features[2].params.faceMode).toBe('extrude');
     expect(docAfterNew.features[2].params.operation).toBe('new');
   });
+
+  it('does NOT open Edit Extrude or bind cap when pressing Q on the fixed sketch-plane cap (e.g. spandrel .cap.start)', () => {
+    const { doc, bodyId, extrudeFeat } = buildKDocument();
+    // Positive one-sided extrude (distance = +20 along +Z):
+    // .cap.start sits on the fixed sketch plane (z = 0, normal = -Z) and does not move when Extrude distance changes.
+    const fixedStartCap = {
+      bodyId,
+      faceName: `${extrudeFeat.id}/xy.cap.start`,
+      origin: [10, 50, 0] as [number, number, number],
+      normal: [0, 0, -1] as [number, number, number],
+    };
+    expect(findFaceBinding(doc, fixedStartCap)).toBeNull();
+
+    useSelectionStore.getState().clickFace(fixedStartCap, false);
+    useExtrudeStore.getState().open();
+
+    const s = useExtrudeStore.getState();
+    expect(s.active).toBe(true);
+    expect(s.editingId).toBeNull();
+    expect(s.faceBinding).toBeNull();
+    expect(s.face?.faceName).toBe(fixedStartCap.faceName);
+  });
+
+  it('matches .cap.start (not .cap.end) as the moving cap when a one-sided extrude has negative distance', () => {
+    const { bodyId, extrudeFeat } = buildKDocument();
+    // Flip extrude to negative distance (-20 along -Z): .cap.start is now the moving end cap, .cap.end is fixed at z=0.
+    useDocumentStore.getState().dispatch({
+      type: 'feature.update',
+      version: 1,
+      params: { id: extrudeFeat.id, params: { distance: '-20' } },
+      meta: { source: 'test' },
+    });
+    const doc = useDocumentStore.getState().document;
+
+    const fixedEndCap = {
+      bodyId,
+      faceName: `${extrudeFeat.id}/xy.cap.end`,
+      origin: [10, 50, 0] as [number, number, number],
+      normal: [0, 0, 1] as [number, number, number],
+    };
+    expect(findFaceBinding(doc, fixedEndCap)).toBeNull();
+    useSelectionStore.getState().clickFace(fixedEndCap, false);
+    useExtrudeStore.getState().open();
+    expect(useExtrudeStore.getState().editingId).toBeNull();
+    expect(useExtrudeStore.getState().face?.faceName).toBe(fixedEndCap.faceName);
+    useExtrudeStore.getState().close();
+
+    const movingStartCap = {
+      bodyId,
+      faceName: `${extrudeFeat.id}/xy.cap.start`,
+      origin: [10, 50, -20] as [number, number, number],
+      normal: [0, 0, -1] as [number, number, number],
+    };
+    expect(findFaceBinding(doc, movingStartCap)?.kind).toBe('cap');
+    useSelectionStore.getState().clickFace(movingStartCap, false);
+    useExtrudeStore.getState().open();
+    expect(useExtrudeStore.getState().editingId).toBe(extrudeFeat.id);
+    expect(useExtrudeStore.getState().distance).toBe('-20');
+  });
 });

@@ -316,13 +316,18 @@ describe('extrude arrow', () => {
     expect(lifted).toBe(0);
   });
 
-  it('still lifts a new solid off the sketch', () => {
-    const group = new THREE.Group();
-    syncExtrudePreview(group, [square], 'one', 8, 0, 'new', 1, null);
-    const mesh = group.children.find((child) => child instanceof THREE.Mesh) as THREE.Mesh;
-    const mat = mesh.material as THREE.MeshStandardMaterial;
-    expect(mat.transparent).toBe(false);
-    expect(mat.polygonOffsetFactor).toBe(-1);
+  it('lifts a face-hosted solid off the host face and keeps a standalone solid flush with edge-safe depth bias', () => {
+    const standalone = new THREE.Group();
+    syncExtrudePreview(standalone, [square], 'one', 8, 0, 'new', 1, null);
+    const sMesh = standalone.children.find((child) => child instanceof THREE.Mesh) as THREE.Mesh;
+    const sMat = sMesh.material as THREE.MeshStandardMaterial;
+    expect(sMat.transparent).toBe(false);
+    expect(sMat.polygonOffsetFactor).toBe(1);
+
+    const hostedLoop: SketchLoop = { ...square, lineIds: ['face:top'] };
+    const hosted = new THREE.Group();
+    syncExtrudePreview(hosted, [hostedLoop], 'one', 8, 0, 'new', 1, null);
+    const mesh = hosted.children.find((child) => child instanceof THREE.Mesh) as THREE.Mesh;
     const pos = mesh.geometry.getAttribute('position');
     let lifted = 0;
     for (let i = 0; i < pos.count; i += 1) {

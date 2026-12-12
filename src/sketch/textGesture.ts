@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { useDocumentStore } from '../core/commands/store';
-import { uvToMappedSurface, uvToSurface, worldToMappedUv, type Vec3 } from '../solid/surfaceText';
+import {
+  reorientSurfaceFrameToView,
+  usesBodySurfaceWrap,
+  uvToMappedSurface,
+  uvToSurface,
+  worldToMappedUv,
+  type Vec3,
+} from '../solid/surfaceText';
 import { faceFromHit, solidFaceUserData } from '../viewport/pointerMath';
 import { fromPlaneUv, toPlaneUv } from '../viewport/planes';
 import type { ToolGesture, ToolGestureHost, ToolPointer } from './gesture';
@@ -20,7 +27,7 @@ import {
 } from './text';
 import { findActiveTextItem, registerBeforeTextUndo, useTextSession, type TextSessionState } from './textSession';
 
-export type TextHandleKind = 'corner' | 'right' | 'rotate' | 'move';
+export type TextHandleKind = 'corner' | 'right' | 'rotate' | 'moveU' | 'moveV' | 'move';
 
 export interface TextHandlePoint {
   kind: TextHandleKind;
@@ -79,8 +86,6 @@ interface BoxPlacementDrag {
 
 let activeDrag: ActiveDrag | null = null;
 let boxDrag: BoxPlacementDrag | null = null;
-/** Press on an unpicked face. A click only selects it. A drag also starts the text rectangle. */
-let facePickDrag: BoxPlacementDrag | null = null;
 let dragSeq = 0;
 
 function wppAtPoint(host: ToolGestureHost, pt: THREE.Vector3): number {
@@ -105,7 +110,7 @@ function setRayFromEvent(event: ToolPointer, host: ToolGestureHost): boolean {
   return true;
 }
 
-function uvToWorldForSession(session: TextSessionState, uv: Uv): THREE.Vector3 | null {
+function uvToWorldForSession(session: TextSessionState, uv: Uv, anchorUv?: Uv | null): THREE.Vector3 | null {
   if (session.mode === 'solid') {
     const target = session.solidTarget;
     if (!target) return null;
@@ -115,6 +120,7 @@ function uvToWorldForSession(session: TextSessionState, uv: Uv): THREE.Vector3 |
       uv[1],
       session.wrapMode,
       session.viewFrame,
+      anchorUv,
     );
     return new THREE.Vector3(
       point[0] + depthDir[0] * 0.06,
@@ -173,9 +179,13 @@ function rayToActiveUv(
       }
     }
 
-    if (target.frame.kind === 'plane') {
+    if (session.wrapMode === 'plane' || (target.frame.kind === 'plane' && !usesBodySurfaceWrap(target.frame, session.wrapMode))) {
       const origin = new THREE.Vector3(...target.frame.origin);
-      const normal = new THREE.Vector3(...target.frame.normal).normalize();
+      const normalVec =
+        target.frame.kind === 'plane' || target.frame.kind === 'mesh'
+          ? target.frame.normal
+          : uvToSurface(target.frame, 0, 0).normal;
+      const normal = new THREE.Vector3(...normalVec).normalize();
       const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, origin);
       const hit = host.raycaster.ray.intersectPlane(plane, new THREE.Vector3());
       if (!hit) return null;
@@ -186,14 +196,32 @@ function rayToActiveUv(
     }
 
     if (options?.tangentAnchorUv) {
-      const anchor = uvToSurface(target.frame, options.tangentAnchorUv[0], options.tangentAnchorUv[1]);
+      const anchor = uvToMappedSurface(
+        target.frame,
+        options.tangentAnchorUv[0],
+        options.tangentAnchorUv[1],
+        session.wrapMode,
+        session.viewFrame,
+      );
       const origin = new THREE.Vector3(...anchor.point);
       const normal = new THREE.Vector3(...anchor.normal).normalize();
       const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, origin);
       const hit = host.raycaster.ray.intersectPlane(plane, new THREE.Vector3());
       if (hit) {
-        const aheadU = uvToSurface(target.frame, options.tangentAnchorUv[0] + 0.1, options.tangentAnchorUv[1]);
-        const aheadV = uvToSurface(target.frame, options.tangentAnchorUv[0], options.tangentAnchorUv[1] + 0.1);
+        const aheadU = uvToMappedSurface(
+          target.frame,
+          options.tangentAnchorUv[0] + 0.1,
+          options.tangentAnchorUv[1],
+          session.wrapMode,
+          session.viewFrame,
+        );
+        const aheadV = uvToMappedSurface(
+          target.frame,
+          options.tangentAnchorUv[0],
+          options.tangentAnchorUv[1] + 0.1,
+          session.wrapMode,
+          session.viewFrame,
+        );
         const uAxis = new THREE.Vector3(
           aheadU.point[0] - anchor.point[0],
           aheadU.point[1] - anchor.point[1],
@@ -215,25 +243,36 @@ function rayToActiveUv(
       }
     }
 
+    const bodyWrapping = usesBodySurfaceWrap(target.frame, session.wrapMode);
     const hits = host.raycaster.intersectObjects(host.solidGroup.children, true);
     const sameFaceHit = hits.find((h) => {
       if (!solidFaceUserData(h.object.userData)) return false;
       const ud = h.object.userData as { bodyId?: string; faceName?: string; pickToken?: string };
       if (ud.bodyId !== target.bodyId) return false;
+      // In multi-face Wrapped mode, allow raycasting onto ANY face of the body so boxes and drags wrap across edges!
+      if (bodyWrapping) return true;
       if (target.pickToken && ud.pickToken) return ud.pickToken === target.pickToken;
       return !target.faceName || ud.faceName === target.faceName;
     });
     if (sameFaceHit) {
       const pt: Vec3 = [sameFaceHit.point.x, sameFaceHit.point.y, sameFaceHit.point.z];
+      const hitNormal = bodyWrapping ? (faceFromHit(sameFaceHit)?.normal ?? null) : null;
       return {
-        uv: worldToMappedUv(target.frame, pt, session.wrapMode, session.viewFrame, options?.refUv),
+        uv: worldToMappedUv(
+          target.frame,
+          pt,
+          session.wrapMode,
+          session.viewFrame,
+          options?.refUv,
+          hitNormal,
+        ),
         wpp: wppAtPoint(host, sameFaceHit.point),
       };
     }
 
-    // Fallback onto tangent plane at refUv or frame.origin if ray misses the solid face
+    // Fallback onto tangent plane at refUv or frame.origin if ray misses the solid body
     const fallbackSurf = options?.refUv
-      ? uvToSurface(target.frame, options.refUv[0], options.refUv[1])
+      ? uvToMappedSurface(target.frame, options.refUv[0], options.refUv[1], session.wrapMode, session.viewFrame)
       : null;
     const origin = new THREE.Vector3(...(fallbackSurf ? fallbackSurf.point : target.frame.origin));
     const uVec = new THREE.Vector3(...target.frame.uDir);
@@ -244,6 +283,37 @@ function rayToActiveUv(
     const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, origin);
     const hit = host.raycaster.ray.intersectPlane(plane, new THREE.Vector3());
     if (!hit) return null;
+    if (bodyWrapping && options?.refUv && fallbackSurf) {
+      const aheadU = uvToMappedSurface(
+        target.frame,
+        options.refUv[0] + 0.1,
+        options.refUv[1],
+        session.wrapMode,
+        session.viewFrame,
+      );
+      const aheadV = uvToMappedSurface(
+        target.frame,
+        options.refUv[0],
+        options.refUv[1] + 0.1,
+        session.wrapMode,
+        session.viewFrame,
+      );
+      const localU = new THREE.Vector3(
+        aheadU.point[0] - fallbackSurf.point[0],
+        aheadU.point[1] - fallbackSurf.point[1],
+        aheadU.point[2] - fallbackSurf.point[2],
+      ).normalize();
+      const localV = new THREE.Vector3(
+        aheadV.point[0] - fallbackSurf.point[0],
+        aheadV.point[1] - fallbackSurf.point[1],
+        aheadV.point[2] - fallbackSurf.point[2],
+      ).normalize();
+      const delta = hit.clone().sub(origin);
+      return {
+        uv: [options.refUv[0] + delta.dot(localU), options.refUv[1] + delta.dot(localV)],
+        wpp: wppAtPoint(host, hit),
+      };
+    }
     return {
       uv: worldToMappedUv(target.frame, [hit.x, hit.y, hit.z], session.wrapMode, session.viewFrame, options?.refUv),
       wpp: wppAtPoint(host, hit),
@@ -272,6 +342,15 @@ function rayToActiveUv(
   };
 }
 
+function distPointToSeg2D(px: number, py: number, ax: number, ay: number, bx: number, by: number): { dist: number; t: number } {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  if (len2 < 1e-6) return { dist: Math.hypot(px - ax, py - ay), t: 0 };
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
+  return { dist: Math.hypot(px - (ax + dx * t), py - (ay + dy * t)), t };
+}
+
 /** Screen-space pixel hit-testing so handles grab cleanly at any zoom and on any curve. */
 function hitHandleScreen(
   event: ToolPointer,
@@ -281,16 +360,17 @@ function hitHandleScreen(
   wpp: number,
   uv: Uv | null,
 ): TextHandleKind | null {
-  const { handles } = handlesForTextBbox(text.bbox.min, text.bbox.max, wpp);
+  const center = textBboxCenter(text.bbox);
+  const { handles, moveArrows } = handlesForTextBbox(text.bbox.min, text.bbox.max, wpp);
   let bestKind: TextHandleKind | null = null;
   let bestDist = 18; // px radius
 
-  // Check rotate -> corner -> right -> move center in screen pixels
-  const priority: TextHandleKind[] = ['rotate', 'corner', 'right', 'move'];
+  // 1. Check rotate -> corner -> right in screen pixels
+  const priority: TextHandleKind[] = ['rotate', 'corner', 'right'];
   for (const kind of priority) {
     for (const h of handles) {
       if (h.kind !== kind) continue;
-      const world = uvToWorldForSession(session, h.uv);
+      const world = uvToWorldForSession(session, h.uv, center);
       if (!world) continue;
       const scr = worldToScreen(world, host);
       if (!scr) continue;
@@ -304,7 +384,28 @@ function hitHandleScreen(
     if (bestKind) return bestKind;
   }
 
-  // Clicking anywhere on or slightly around the text bbox moves it smoothly
+  // 2. Check axis-constrained center move arrows (U = horizontal right/left, V = vertical up/down)
+  let bestAxisKind: 'moveU' | 'moveV' | null = null;
+  let bestAxisDist = 14;
+  for (const arrow of moveArrows) {
+    const fromW = uvToWorldForSession(session, arrow.from, center);
+    const toW = uvToWorldForSession(session, arrow.to, center);
+    if (!fromW || !toW) continue;
+    const fromS = worldToScreen(fromW, host);
+    const toS = worldToScreen(toW, host);
+    if (!fromS || !toS) continue;
+    const tipDist = Math.hypot(event.clientX - toS.x, event.clientY - toS.y);
+    const seg = distPointToSeg2D(event.clientX, event.clientY, fromS.x, fromS.y, toS.x, toS.y);
+    // Require pointer to be on the arrow tip OR along the shaft past the center origin (t >= 0.2)
+    const d = tipDist <= 14 ? tipDist : seg.t >= 0.2 ? seg.dist : Infinity;
+    if (d <= 14 && d < bestAxisDist) {
+      bestAxisDist = d;
+      bestAxisKind = arrow.dir[0] !== 0 ? 'moveU' : 'moveV';
+    }
+  }
+  if (bestAxisKind) return bestAxisKind;
+
+  // 3. Clicking anywhere else on or slightly around the text bbox moves it freely in 2D
   const movePad = Math.max(wpp * 10, 1.0);
   if (
     uv &&
@@ -325,16 +426,16 @@ export const textGesture: ToolGesture = {
     const active = findActiveTextItem(session);
     if (!active) return false;
     const center = textBboxCenter(active.bbox);
-    const centerWorld = uvToWorldForSession(session, center);
+    const centerWorld = uvToWorldForSession(session, center, center);
     const wpp = centerWorld ? wppAtPoint(host, centerWorld) : 0.1;
     const hit = rayToActiveUv(event, host, { refUv: center });
     const kind = hitHandleScreen(event, host, session, active, wpp, hit?.uv ?? null);
     if (!kind) return false;
 
-    const dragUv =
-      kind === 'move'
-        ? (hit?.uv ?? center)
-        : (rayToActiveUv(event, host, { tangentAnchorUv: center })?.uv ?? hit?.uv ?? center);
+    const isAxisOrFreeMove = kind === 'move' || kind === 'moveU' || kind === 'moveV';
+    const dragUv = isAxisOrFreeMove
+      ? (hit?.uv ?? center)
+      : (rayToActiveUv(event, host, { tangentAnchorUv: center })?.uv ?? hit?.uv ?? center);
     const cached = getCachedFont(active.fontUrl);
     activeDrag = {
       kind,
@@ -345,12 +446,24 @@ export const textGesture: ToolGesture = {
       center,
       lastFont: cached,
     };
+    const nextAxis: 'u' | 'v' | null = kind === 'moveU' ? 'u' : kind === 'moveV' ? 'v' : null;
+    if (session.activeMoveAxis !== nextAxis) {
+      useTextSession.setState({ activeMoveAxis: nextAxis });
+    }
     if (!cached) {
       void loadFontFromUrl(active.fontUrl).then((font) => {
         if (activeDrag) activeDrag.lastFont = font;
       });
     }
-    host.setCursor(kind === 'move' ? 'grabbing' : kind === 'rotate' ? 'grabbing' : 'nwse-resize');
+    host.setCursor(
+      kind === 'moveU'
+        ? 'ew-resize'
+        : kind === 'moveV'
+          ? 'ns-resize'
+          : kind === 'move' || kind === 'rotate'
+            ? 'grabbing'
+            : 'nwse-resize',
+    );
     return true;
   },
 
@@ -361,16 +474,16 @@ export const textGesture: ToolGesture = {
     if (activeDrag) {
       const drag = activeDrag;
       const base = drag.startText;
-      const hit =
-        drag.kind === 'move'
-          ? rayToActiveUv(event, host, { refUv: drag.lastUv })
-          : rayToActiveUv(event, host, { tangentAnchorUv: drag.center });
+      const isAxisOrFreeMove = drag.kind === 'move' || drag.kind === 'moveU' || drag.kind === 'moveV';
+      const hit = isAxisOrFreeMove
+        ? rayToActiveUv(event, host, { refUv: drag.lastUv })
+        : rayToActiveUv(event, host, { tangentAnchorUv: drag.center });
       if (!hit) return true;
       drag.lastUv = hit.uv;
 
-      if (drag.kind === 'move') {
-        const dx = hit.uv[0] - drag.startUv[0];
-        const dy = hit.uv[1] - drag.startUv[1];
+      if (isAxisOrFreeMove) {
+        const dx = drag.kind === 'moveV' ? 0 : hit.uv[0] - drag.startUv[0];
+        const dy = drag.kind === 'moveU' ? 0 : hit.uv[1] - drag.startUv[1];
         const shift = (p: Uv): Uv => [p[0] + dx, p[1] + dy];
         session.previewLive({
           ...base,
@@ -456,14 +569,22 @@ export const textGesture: ToolGesture = {
       }
     }
 
-    if (facePickDrag) {
-      const drag = facePickDrag;
-      if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 6) {
-        drag.moved = true;
+    if (boxDrag || session.boxDraftStart) {
+      const hit = rayToActiveUv(event, host, {
+        refUv: boxDrag?.lastUv ?? session.boxDraftEnd ?? session.boxDraftStart ?? undefined,
+      });
+      if (hit) {
+        if (boxDrag) {
+          boxDrag.lastUv = hit.uv;
+          if (Math.hypot(event.clientX - boxDrag.startX, event.clientY - boxDrag.startY) > 6) {
+            boxDrag.moved = true;
+          }
+        }
+        if (session.boxDraftStart) {
+          session.setBoxDraft(session.boxDraftStart, hit.uv);
+        }
       }
-      const hit = rayToActiveUv(event, host, { refUv: drag.lastUv });
-      if (hit) drag.lastUv = hit.uv;
-      if (drag.moved) session.setBoxDraft(drag.startUv, drag.lastUv);
+      host.hoverFace?.(null);
       host.setCursor('crosshair');
       return true;
     }
@@ -486,17 +607,33 @@ export const textGesture: ToolGesture = {
     const active = findActiveTextItem(session);
     if (active) {
       const center = textBboxCenter(active.bbox);
-      const centerWorld = uvToWorldForSession(session, center);
+      const centerWorld = uvToWorldForSession(session, center, center);
       const wpp = centerWorld ? wppAtPoint(host, centerWorld) : 0.1;
       const hit = rayToActiveUv(event, host, { refUv: center });
       const kind = hitHandleScreen(event, host, session, active, wpp, hit?.uv ?? null);
+      const nextAxis: 'u' | 'v' | null = kind === 'moveU' ? 'u' : kind === 'moveV' ? 'v' : null;
+      if (session.activeMoveAxis !== nextAxis) {
+        useTextSession.setState({ activeMoveAxis: nextAxis });
+      }
       if (kind) {
         host.hoverFace?.(null);
         host.setCursor(
-          kind === 'move' ? 'move' : kind === 'rotate' ? 'grab' : kind === 'right' ? 'ew-resize' : 'nwse-resize',
+          kind === 'moveU'
+            ? 'ew-resize'
+            : kind === 'moveV'
+              ? 'ns-resize'
+              : kind === 'move'
+                ? 'move'
+                : kind === 'rotate'
+                  ? 'grab'
+                  : kind === 'right'
+                    ? 'ew-resize'
+                    : 'nwse-resize',
         );
         return true;
       }
+    } else if (session.activeMoveAxis !== null) {
+      useTextSession.setState({ activeMoveAxis: null });
     }
     if (session.mode === 'solid' && session.solidTarget) {
       host.hoverFace?.(null);
@@ -510,7 +647,7 @@ export const textGesture: ToolGesture = {
     const session = useTextSession.getState();
     if (!session.active) return false;
 
-    // Solid mode, waiting for a face pick (planar or curved)
+    // Step 1 (Solid mode): click any face strictly to select the starting face — never start an accidental text box!
     if (session.mode === 'solid' && !session.solidTarget) {
       if (!setRayFromEvent(event, host)) return false;
       const hit = host.raycaster
@@ -527,18 +664,20 @@ export const textGesture: ToolGesture = {
         picked.ref,
         picked.pickToken,
       );
-      const uvHit = rayToActiveUv(event, host);
-      const startUv = uvHit?.uv ?? [0, 0];
-      facePickDrag = {
-        startUv,
-        lastUv: startUv,
-        startX: event.clientX,
-        startY: event.clientY,
-        moved: false,
-      };
       host.hoverFace?.(null);
       host.setCursor('crosshair');
       return true;
+    }
+
+    // If the user orbited after picking the solid face and before drawing the box,
+    // re-align the surface frame so placed text is always right-side up in the current view.
+    if (session.mode === 'solid' && session.solidTarget && !session.solidText && !session.boxDraftStart) {
+      const aligned = reorientSurfaceFrameToView(session.solidTarget.frame);
+      if (aligned !== session.solidTarget.frame) {
+        useTextSession.setState({
+          solidTarget: { ...session.solidTarget, frame: aligned },
+        });
+      }
     }
 
     const hit = rayToActiveUv(event, host, {
@@ -621,28 +760,18 @@ export const textGesture: ToolGesture = {
   },
 
   pointerUp(event, host) {
-    if (facePickDrag) {
-      const drag = facePickDrag;
-      facePickDrag = null;
-      if (!drag.moved) {
-        useTextSession.getState().setBoxDraft(null, null);
-        return;
-      }
-      const hit = rayToActiveUv(event, host, { refUv: drag.lastUv });
-      const endUv = hit?.uv ?? useTextSession.getState().boxDraftEnd ?? drag.lastUv;
-      const span = Math.hypot(endUv[0] - drag.startUv[0], endUv[1] - drag.startUv[1]);
-      if (span >= 0.5) void useTextSession.getState().placeBox(drag.startUv, endUv);
-      else useTextSession.getState().setBoxDraft(null, null);
-      return;
-    }
     if (activeDrag) {
       const kind = activeDrag.kind;
       activeDrag = null;
-      const noun = useTextSession.getState().mode === 'solid' ? 'Solid Text' : 'Sketch Text';
+      const st = useTextSession.getState();
+      if (st.activeMoveAxis !== null) {
+        useTextSession.setState({ activeMoveAxis: null });
+      }
+      const noun = st.mode === 'solid' ? 'Solid Text' : 'Sketch Text';
       const label =
         kind === 'corner'
           ? `Resize ${noun}`
-          : kind === 'move'
+          : kind === 'move' || kind === 'moveU' || kind === 'moveV'
             ? `Move ${noun}`
             : kind === 'rotate'
               ? `Rotate ${noun}`
@@ -658,7 +787,7 @@ export const textGesture: ToolGesture = {
         const hit = rayToActiveUv(event, host, { refUv: drag.lastUv });
         const endUv = hit?.uv ?? useTextSession.getState().boxDraftEnd ?? drag.lastUv;
         const span = Math.hypot(endUv[0] - drag.startUv[0], endUv[1] - drag.startUv[1]);
-        if (span >= 0.5) {
+        if (span >= 1.0) {
           void useTextSession.getState().placeBox(drag.startUv, endUv);
         } else {
           useTextSession.getState().setBoxDraft(null, null);
@@ -698,10 +827,9 @@ export const textGesture: ToolGesture = {
 
 registerBeforeTextUndo(() => {
   const session = useTextSession.getState();
-  const hadPlacement = activeDrag != null || boxDrag != null || facePickDrag != null || session.boxDraftStart != null;
+  const hadPlacement = activeDrag != null || boxDrag != null || session.boxDraftStart != null;
   activeDrag = null;
   boxDrag = null;
-  facePickDrag = null;
   dragSeq += 1;
   if (hadPlacement) {
     useTextSession.setState({ liveText: null, boxDraftStart: null, boxDraftEnd: null });

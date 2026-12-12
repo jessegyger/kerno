@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { arcPeakPoint, fitArc, arcPolygonPoints, arcLiveHeight, arcRadiusHandleUv } from './arc';
+import { arcPeakPoint, fitArc, arcPolygonPoints, arcLiveHeight, arcRadiusHandleUv, snapArcPeakTangent } from './arc';
 
 describe('arc math', () => {
   it('fits an arc through three points', () => {
@@ -62,5 +62,41 @@ describe('arc math', () => {
     const cwUnwrapped = arcRadiusHandleUv([0, 0, 10, Math.PI / 2, Math.PI / 2 - Math.PI / 2]);
     expect(cwUnwrapped![0]).toBeCloseTo(cw![0], 6);
     expect(cwUnwrapped![1]).toBeCloseTo(cw![1], 6);
+  });
+
+  it('snaps 3-point arc peak to exact tangency on vertical cube edges and angled edges', () => {
+    // Rectangle top edge from (-50, 50) to (50, 50) with vertical side edges going down
+    const cubeEdges = [
+      { a: [-50, -50] as [number, number], b: [-50, 50] as [number, number] },
+      { a: [50, -50] as [number, number], b: [50, 50] as [number, number] },
+      { a: [-50, 50] as [number, number], b: [50, 50] as [number, number] }, // chord itself (ignored)
+    ];
+    // Cursor slightly off-center and 1.2 mm above true semicircle peak (y = 100)
+    const snap = snapArcPeakTangent([-50, 50], [50, 50], [8, 101.2], cubeEdges, [], 3);
+    expect(snap).not.toBeNull();
+    expect(snap!.uv[0]).toBeCloseTo(0, 4);
+    expect(snap!.uv[1]).toBeCloseTo(100, 4);
+    expect(snap!.radius).toBeCloseTo(50, 4);
+    // Highlights BOTH left and right tangent edges
+    expect(snap!.targets.length).toBe(2);
+
+    // Outside tolerance -> no snap
+    expect(snapArcPeakTangent([-50, 50], [50, 50], [0, 112], cubeEdges, [], 3)).toBeNull();
+
+    // Angled trapezoid side (30° inward from vertical): radius = 50 / cos(30°), center y = 50 - 50*tan(30°)
+    const rad30 = Math.PI / 6;
+    const angled = [
+      {
+        a: [-50, 50] as [number, number],
+        b: [-50 - Math.sin(rad30) * 40, 50 - Math.cos(rad30) * 40] as [number, number],
+      },
+    ];
+    const expectedT = -50 * Math.tan(rad30);
+    const expectedR = 50 / Math.cos(rad30);
+    const expectedH = expectedT + expectedR;
+    const angledSnap = snapArcPeakTangent([-50, 50], [50, 50], [0, 50 + expectedH + 0.5], angled, [], 3);
+    expect(angledSnap).not.toBeNull();
+    expect(angledSnap!.radius).toBeCloseTo(expectedR, 3);
+    expect(angledSnap!.uv[1]).toBeCloseTo(50 + expectedH, 3);
   });
 });

@@ -398,4 +398,106 @@ describe('solid.move', () => {
       useMoveStore.getState().close();
     }
   });
+
+  it('fillets and chamfers edges across an original cube and its copy in a single operation', async () => {
+    const { SMLibKernelAdapter } = await import('../kernel/adapter');
+    const { regenerateDocument } = await import('../kernel/regen');
+    const { completeTopoRef } = await import('../core/naming/topoRef');
+    await import('./fillet');
+    await import('./chamfer');
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    const doc = createNewDocument('CopyFilletChamferTest');
+    doc.features = [
+      {
+        id: 'sk',
+        type: 'sketch',
+        typeVersion: 1,
+        name: 'Sketch1',
+        suppressed: false,
+        params: {
+          plane: 'xy',
+          lines: [
+            { id: 'a', start: [0, 0], length: '10', angle: '0 deg' },
+            { id: 'b', start: [10, 0], length: '10', angle: '90 deg' },
+            { id: 'c', start: [10, 10], length: '10', angle: '180 deg' },
+            { id: 'd', start: [0, 10], length: '10', angle: '270 deg' },
+          ],
+        },
+        refs: {},
+      },
+      {
+        id: 'box',
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'Extrude1',
+        suppressed: false,
+        params: {
+          profiles: [{ sketch: 'sk', lines: ['a', 'b', 'c', 'd'] }],
+          distance: '10',
+          distance2: '0',
+          span: 'one',
+          operation: 'new',
+          reversed: false,
+        },
+        refs: {},
+      },
+    ];
+
+    const base = regenerateDocument(doc, adapter);
+    const body1 = base.solids[0]!.bodyId;
+
+    const copyCmd = globalCommandRegistry.get('solid.move')!;
+    const copiedDoc = copyCmd.execute(doc, {
+      body: body1,
+      tx: '25',
+      ty: '0',
+      tz: '0',
+      rx: '0',
+      ry: '0',
+      rz: '0',
+      pivot: [0, 0, 0],
+      copy: true,
+    });
+    const copyBodyId = copiedDoc.features.at(-1)!.params.copyBody as string;
+    const copiedRegen = regenerateDocument(copiedDoc, adapter);
+    const s1 = copiedRegen.solids.find((s) => s.bodyId === body1)!;
+    const s2 = copiedRegen.solids.find((s) => s.bodyId === copyBodyId)!;
+
+    // Pick edge[0] on Body 1 and a DIFFERENT edge[1] on Body 2 (the copy, which shares edge names with Body 1!)
+    const e1Entry = Array.from(s1.nameTable.edges.values())[0]!;
+    const e2Entry = Array.from(s2.nameTable.edges.values())[1]!;
+    const ref1 = completeTopoRef({ kind: 'topo', body: body1, name: e1Entry.name, signature: e1Entry.signature });
+    const ref2 = completeTopoRef({ kind: 'topo', body: copyBodyId, name: e2Entry.name, signature: e2Entry.signature });
+
+    // 1. Single multi-body Fillet across original + copy
+    const filletCmd = globalCommandRegistry.get('solid.fillet')!;
+    const filletedDoc = filletCmd.execute(copiedDoc, { radius: '1.5 mm', edges: [ref1, ref2] });
+    const filleted = regenerateDocument(filletedDoc, adapter);
+    const filletReport = filleted.features.at(-1)!;
+    expect(filletReport.status).toBe('ok');
+    expect(filletReport.bodyIds).toEqual(expect.arrayContaining([body1, copyBodyId]));
+    const f1 = filleted.solids.find((s) => s.bodyId === body1)!;
+    const f2 = filleted.solids.find((s) => s.bodyId === copyBodyId)!;
+    // Each body should have 7 faces (6 box faces + 1 fillet face) — NOT 8 on Body 1 and 6 on Body 2!
+    expect(f1.faces).toHaveLength(7);
+    expect(f2.faces).toHaveLength(7);
+    expect(f1.volume).toBeCloseTo(f2.volume, 2);
+    expect(f1.volume).toBeLessThan(1000);
+
+    // 2. Single multi-body Chamfer across original + copy
+    const chamferCmd = globalCommandRegistry.get('solid.chamfer')!;
+    const chamferedDoc = chamferCmd.execute(copiedDoc, { distance1: '1.5 mm', edges: [ref1, ref2] });
+    const chamfered = regenerateDocument(chamferedDoc, adapter);
+    const chamferReport = chamfered.features.at(-1)!;
+    expect(chamferReport.status).toBe('ok');
+    expect(chamferReport.bodyIds).toEqual(expect.arrayContaining([body1, copyBodyId]));
+    const c1 = chamfered.solids.find((s) => s.bodyId === body1)!;
+    const c2 = chamfered.solids.find((s) => s.bodyId === copyBodyId)!;
+    expect(c1.faces).toHaveLength(7);
+    expect(c2.faces).toHaveLength(7);
+    expect(c1.volume).toBeCloseTo(c2.volume, 2);
+    expect(c1.volume).toBeLessThan(1000);
+  });
 });

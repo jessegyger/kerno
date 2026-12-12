@@ -642,8 +642,104 @@ export function deleteSelectedLines(): boolean {
   return true;
 }
 
-/** Delete the selected fillet or chamfer face (or just its edge/vertex when a feature owns multiple). */
-export function deleteSelectedFillet(): boolean {
+/**
+ * Find all non-corner faces owned by `ownerId` that form a smooth G1-tangent fillet chain
+ * with `clickedFace` (e.g. straight + curved corner + straight tangent run).
+ * Never crosses sharp miter seams or 3-way corner spheres/junctions so independent box edges
+ * still delete one at a time.
+ */
+function smoothOwnedFilletChain(
+  solid: TessellatedSolid | undefined,
+  ownerId: string,
+  clickedFace: PickedFace,
+): TessellatedFaceMesh[] {
+  if (!solid) return [];
+  const prefix = `${ownerId}/`;
+  const group = solid.faces.filter(
+    (f) => f.faceName.startsWith(prefix) && f.geomType !== 'plane' && f.geomType !== 'sphere',
+  );
+  if (group.length <= 1) return group;
+
+  const seedMesh = matchFaceMesh(solid, clickedFace);
+  const seedIdx = seedMesh ? group.findIndex((f) => f === seedMesh) : -1;
+  if (seedIdx < 0) return [];
+
+  // Map welded 3D vertex key -> faces & normals touching that vertex
+  const vertMap = new Map<string, Array<{ fi: number; nx: number; ny: number; nz: number }>>();
+  for (let fi = 0; fi < group.length; fi += 1) {
+    const f = group[fi]!;
+    const pos = f.positions;
+    const nrm = f.normals;
+    const seen = new Set<string>();
+    for (let i = 0; i + 2 < pos.length; i += 3) {
+      const k = `${Math.round(pos[i]! * 10)},${Math.round(pos[i + 1]! * 10)},${Math.round(pos[i + 2]! * 10)}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      let list = vertMap.get(k);
+      if (!list) {
+        list = [];
+        vertMap.set(k, list);
+      }
+      list.push({
+        fi,
+        nx: i < nrm.length ? nrm[i]! : 0,
+        ny: i + 1 < nrm.length ? nrm[i + 1]! : 0,
+        nz: i + 2 < nrm.length ? nrm[i + 2]! : 0,
+      });
+    }
+  }
+
+  // Pair faces that share >= 2 boundary vertices with G1-tangent aligned normals (dot > 0.94)
+  const pairDots = new Map<string, { count: number; dotSum: number; a: number; b: number }>();
+  for (const entries of vertMap.values()) {
+    if (entries.length < 2) continue;
+    for (let i = 0; i < entries.length; i += 1) {
+      const ea = entries[i]!;
+      for (let j = i + 1; j < entries.length; j += 1) {
+        const eb = entries[j]!;
+        if (ea.fi === eb.fi) continue;
+        const a = Math.min(ea.fi, eb.fi);
+        const b = Math.max(ea.fi, eb.fi);
+        const pk = `${a}:${b}`;
+        const d = ea.nx * eb.nx + ea.ny * eb.ny + ea.nz * eb.nz;
+        let rec = pairDots.get(pk);
+        if (!rec) {
+          rec = { count: 0, dotSum: 0, a, b };
+          pairDots.set(pk, rec);
+        }
+        rec.count += 1;
+        rec.dotSum += d;
+      }
+    }
+  }
+
+  const adj: number[][] = Array.from({ length: group.length }, () => []);
+  for (const rec of pairDots.values()) {
+    if (rec.count >= 2 && rec.dotSum / rec.count > 0.94) {
+      adj[rec.a]!.push(rec.b);
+      adj[rec.b]!.push(rec.a);
+    }
+  }
+
+  // Traverse only linear tangent-chain nodes (degree <= 2) so 3-way corner patches never merge distinct sharp runs
+  const visited = new Set<number>([seedIdx]);
+  const queue: number[] = [seedIdx];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (adj[cur]!.length > 2) continue;
+    for (const nb of adj[cur]!) {
+      if (visited.has(nb)) continue;
+      if (adj[nb]!.length > 2) continue;
+      visited.add(nb);
+      queue.push(nb);
+    }
+  }
+
+  return [...visited].map((idx) => group[idx]!);
+}
+
+/** Delete the selected fillet or chamfer face (removing its tangent chain when a feature owns multiple). */
+export function deleteSelectedFillet(solids?: TessellatedSolid[]): boolean {
   const face = pickedFaceOf(useSelectionStore.getState().items);
   if (!face?.faceName) return false;
   const ownerId = face.faceName.split('/')[0];
@@ -662,20 +758,25 @@ export function deleteSelectedFillet(): boolean {
     : [];
 
   if (edges.length + vertices.length > 1) {
-    let bestEdgeIndex = -1;
-    let bestEdgeDist = Infinity;
-    edges.forEach((edge, index) => {
-      const box = edge.signature?.bbox;
-      if (!box) return;
-      const dx = Math.max(box[0] - face.origin[0], 0, face.origin[0] - box[3]);
-      const dy = Math.max(box[1] - face.origin[1], 0, face.origin[1] - box[4]);
-      const dz = Math.max(box[2] - face.origin[2], 0, face.origin[2] - box[5]);
-      const d = Math.hypot(dx, dy, dz);
-      if (d < bestEdgeDist) {
-        bestEdgeDist = d;
-        bestEdgeIndex = index;
-      }
-    });
+    const nearestEdgeIndexForPoint = (pt: readonly [number, number, number]): { index: number; dist: number } => {
+      let bestIdx = -1;
+      let bestDist = Infinity;
+      edges.forEach((edge, index) => {
+        const box = edge.signature?.bbox;
+        if (!box) return;
+        const dx = Math.max(box[0] - pt[0], 0, pt[0] - box[3]);
+        const dy = Math.max(box[1] - pt[1], 0, pt[1] - box[4]);
+        const dz = Math.max(box[2] - pt[2], 0, pt[2] - box[5]);
+        const d = Math.hypot(dx, dy, dz);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = index;
+        }
+      });
+      return { index: bestIdx, dist: bestDist };
+    };
+
+    const { index: bestEdgeIndex, dist: bestEdgeDist } = nearestEdgeIndexForPoint(face.origin);
 
     let bestVertexIndex = -1;
     let bestVertexDist = Infinity;
@@ -710,10 +811,35 @@ export function deleteSelectedFillet(): boolean {
     }
 
     if (bestEdgeIndex >= 0) {
-      const remaining = edges.filter((_, index) => index !== bestEdgeIndex);
+      const removeIndices = new Set<number>([bestEdgeIndex]);
+      // For fillets on a smooth tangent chain (e.g. straight + curved corner + straight), SMLib propagates
+      // across the whole tangent run whenever any edge in the chain remains. Remove the full tangent chain
+      // in one Delete press so clicking ANY face in the chain works immediately!
+      if (!isChamfer && solids && solids.length > 0) {
+        const solid = solids.find((s) => s.bodyId === face.bodyId);
+        const chainFaces = smoothOwnedFilletChain(solid, ownerId, face);
+        for (const cf of chainFaces) {
+          const pt = cf.signature?.centroid ?? centroidOf(cf.positions);
+          const match = nearestEdgeIndexForPoint(pt);
+          if (match.index >= 0) removeIndices.add(match.index);
+        }
+      }
+
+      const remaining = edges.filter((_, index) => !removeIndices.has(index));
+      if (remaining.length === 0 && vertices.length === 0) {
+        useDocumentStore.getState().dispatch({
+          type: 'feature.delete',
+          version: 1,
+          params: { id: feature.id },
+          meta: { source: 'ui', label },
+        });
+        useSelectionStore.getState().setFace(null);
+        return true;
+      }
+
       const rawSwapped = isChamfer && Array.isArray(feature.params?.swapped) ? feature.params.swapped : null;
       const nextParams = rawSwapped
-        ? { swapped: rawSwapped.filter((_, index) => index !== bestEdgeIndex) }
+        ? { swapped: rawSwapped.filter((_, index) => !removeIndices.has(index)) }
         : undefined;
       useDocumentStore.getState().dispatch({
         type: 'feature.update',

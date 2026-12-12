@@ -549,25 +549,39 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         } satisfies WorkerMaxFilletResponse);
         return;
       }
-      const host =
-        bodies.find((b) => b.bodyId === data.edges[0].body) ??
-        (bodies.length === 1 ? bodies[0] : undefined);
-      if (!host) {
-        self.postMessage({
-          type: 'MAX_FILLET_RESULT',
-          requestId: data.requestId,
-          maxRadiusMm: 0,
-          error: 'Fillet needs the solid that owns the edge.',
-        } satisfies WorkerMaxFilletResponse);
-        return;
+      const edgesByBody = new Map<string, typeof data.edges>();
+      for (const ref of data.edges) {
+        const host =
+          bodies.find((b) => b.bodyId === ref.body) ??
+          (bodies.length === 1 ? bodies[0] : undefined);
+        if (!host) {
+          self.postMessage({
+            type: 'MAX_FILLET_RESULT',
+            requestId: data.requestId,
+            maxRadiusMm: 0,
+            error: 'Fillet needs the solid that owns the edge.',
+          } satisfies WorkerMaxFilletResponse);
+          return;
+        }
+        const list = edgesByBody.get(host.bodyId) ?? [];
+        list.push(ref);
+        edgesByBody.set(host.bodyId, list);
       }
-      const resolved = resolveFilletEdges(host, data.edges);
-      const found = adapter.findMaxFilletRadius(host.shape, resolved.names, 450);
+      let minMaxRadius = Infinity;
+      let firstError: string | undefined;
+      for (const [bodyId, group] of edgesByBody) {
+        const host = bodies.find((b) => b.bodyId === bodyId)!;
+        const resolved = resolveFilletEdges(host, group);
+        const found = adapter.findMaxFilletRadius(host.shape, resolved.names, 450);
+        if (found.error && !firstError) firstError = found.error;
+        if (found.maxRadiusMm < minMaxRadius) minMaxRadius = found.maxRadiusMm;
+      }
+      const maxRadiusMm = Number.isFinite(minMaxRadius) ? minMaxRadius : 0;
       self.postMessage({
         type: 'MAX_FILLET_RESULT',
         requestId: data.requestId,
-        maxRadiusMm: found.maxRadiusMm,
-        ...(found.error ? { error: found.error } : {}),
+        maxRadiusMm,
+        ...(firstError ? { error: firstError } : {}),
       } satisfies WorkerMaxFilletResponse);
     } catch (err: any) {
       self.postMessage({
@@ -817,12 +831,26 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         await ensureWorkerInitialized();
       }
       await hydrateCheckpointsForDoc(data.document);
-      const solids = adapter.withScope(() => {
-        const { bodies } = buildDocumentBodies(data.document, adapter);
-        return bodies.map((body) =>
-          adapter.tessellateSolid(body.bodyId, body.shape, body.nameTable),
-        );
+      const { solids, reports, resolvedSketches } = adapter.withScope(() => {
+        const built = buildDocumentBodies(data.document, adapter);
+        return {
+          solids: built.bodies.map((body) =>
+            adapter.tessellateSolid(body.bodyId, body.shape, body.nameTable),
+          ),
+          reports: built.features,
+          resolvedSketches: built.resolvedSketches,
+        };
       });
+      const M = getManifold();
+      if (M) {
+        const limit =
+          data.document.rollbackIndex !== null ? data.document.rollbackIndex : data.document.features.length;
+        const resolvedDoc =
+          Object.keys(resolvedSketches).length > 0
+            ? (applyResolvedSketches(data.document, resolvedSketches) ?? data.document)
+            : data.document;
+        applyMeshFeaturesToSolids(M, resolvedDoc, limit, parameterContext(resolvedDoc), solids, reports);
+      }
       const response: WorkerTessellateDocResponse = {
         type: 'TESSELLATE_DOC_RESULT',
         requestId: data.requestId,

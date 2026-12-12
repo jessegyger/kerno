@@ -3,7 +3,8 @@ import { useDocumentStore } from '../core/commands/store';
 import type { DocumentModel } from '../core/document/types';
 import { lengthMm, parameterContext } from '../core/expressions/parameters';
 import { useKernelStore } from '../kernel/client';
-import { fitArc } from '../sketch/arc';
+import { arcPolygonPoints, fitArc, snapArcPeakTangent } from '../sketch/arc';
+import { circlePolygonPoints } from '../sketch/circle';
 import { curvesOnPlane, faceEdgesOnPlane, HostArc, projectedWireEdges, UvSeg, wireEdgesOnPlane } from '../sketch/hostEdges';
 import { lineUv, sketchById, sketchInk } from '../sketch/model';
 import { sketchShownAtPlayhead } from '../sketch/visibility';
@@ -285,8 +286,10 @@ export function placeOnPlane(hit: THREE.Vector3, plane: PlaneId, camera: THREE.C
   const host = hostGeometry(plane, camera);
   for (const edge of host.lines) segments.push({ ...edge, host: true });
   const from = sketch.draft.length ? sketch.draft[sketch.draft.length - 1] : null;
-  // Ortho would collapse one side of a live rectangle to zero; keep both axes free.
-  const allowOrtho = !(sketch.tool === 'rectangle' && sketch.draft.length > 0);
+  // Ortho would collapse one side of a live rectangle or pull an arc's 3rd peak point off-center; keep both axes free.
+  const allowOrtho =
+    !(sketch.tool === 'rectangle' && sketch.draft.length > 0) &&
+    !(sketch.tool === 'arc' && sketch.draft.length === 2);
   // A locked line angle pins the direction. Snapping then happens along that ray,
   // so the endpoint can catch a line it crosses without the pointer leaving it.
   const lockedDir: [number, number] | null =
@@ -302,7 +305,8 @@ export function placeOnPlane(hit: THREE.Vector3, plane: PlaneId, camera: THREE.C
   const guided = sketch.tracked
     .map((ref) => ref.line)
     .filter((line): line is Seg => Boolean(line));
-  return snapSketchPoint(
+  const allArcs = [...sketchCurves.arcs, ...host.arcs];
+  const snapped = snapSketchPoint(
     hit,
     plane,
     camera,
@@ -313,7 +317,7 @@ export function placeOnPlane(hit: THREE.Vector3, plane: PlaneId, camera: THREE.C
     segments,
     sketch.tracked,
     sketch.placement,
-    [...sketchCurves.arcs, ...host.arcs],
+    allArcs,
     true,
     allowOrtho,
     guided,
@@ -322,6 +326,61 @@ export function placeOnPlane(hit: THREE.Vector3, plane: PlaneId, camera: THREE.C
     // Line tool: a point near a circle's top, bottom, left, or right snaps there.
     sketch.tool === 'line',
   );
+
+  // 3-point Arc bulge/peak tangent snap: snaps smoothly when the arc becomes tangent to
+  // an adjacent sketch line, solid body edge, or arc meeting either endpoint (e.g. arch on a cube).
+  if (
+    sketch.tool === 'arc' &&
+    sketch.draft.length === 2 &&
+    (snapped.kind === 'free' ||
+      snapped.kind === 'ortho' ||
+      snapped.kind === 'infer' ||
+      snapped.kind === 'onCurve')
+  ) {
+    const toUvPt = (p: Pt): Uv => toPlaneUv(new THREE.Vector3(...p), plane, sketch.placement);
+    const aUv = toUvPt(sketch.draft[0]!);
+    const bUv = toUvPt(sketch.draft[1]!);
+    const segUvs = segments.map((s) => ({ a: toUvPt(s.a), b: toUvPt(s.b) }));
+    const arcUvs = allArcs.map((a) => ({
+      center: toUvPt(a.center),
+      a: toUvPt(a.a),
+      b: toUvPt(a.b),
+      mid: toUvPt(a.mid),
+      radius: a.radius,
+      closed: a.closed,
+    }));
+    const tan = snapArcPeakTangent(aUv, bUv, snapped.raw, segUvs, arcUvs, snapped.wpp * 12);
+    if (tan) {
+      const toW = (u: Uv): Pt => {
+        const v = fromPlaneUv(u, plane, sketch.placement);
+        return [v.x, v.y, v.z];
+      };
+      const worldTargets: typeof snapped.targets = [];
+      for (const target of tan.targets) {
+        if (target.kind === 'line') {
+          worldTargets.push({ kind: 'line', a: toW(target.a), b: toW(target.b) });
+        } else if (target.closed) {
+          const poly = circlePolygonPoints(target.center, target.radius, 64);
+          if (poly.length >= 3) {
+            const pts = poly.map(toW);
+            pts.push(pts[0]!);
+            worldTargets.push({ kind: 'polyline', points: pts });
+          }
+        } else {
+          const poly = arcPolygonPoints(target.a, target.b, target.mid, 48);
+          if (poly.length >= 2) worldTargets.push({ kind: 'polyline', points: poly.map(toW) });
+        }
+      }
+      return {
+        ...snapped,
+        point: fromPlaneUv(tan.uv, plane, sketch.placement),
+        uv: tan.uv,
+        kind: 'tangent' as const,
+        targets: worldTargets,
+      };
+    }
+  }
+  return snapped;
 }
 
 /**

@@ -31,31 +31,40 @@ registerFeatureEvaluator('solid.fillet', (adapter, _doc, feature, bodies, ctx) =
   const vertices = vertexTargetsOf(feature);
   if (vertices.length > 0) {
     const style: VertexFilletStyle = feature.params.vertexStyle === 'smooth' ? 'smooth' : 'dome';
-    const host = bodies.find((body) => body.bodyId === vertices[0]!.body) ?? (bodies.length === 1 ? bodies[0] : undefined);
-    if (!host) throw new Error('Fillet needs the solid that owns the vertex.');
-    const built = adapter.filletVertices(
-      host.shape,
-      radius,
-      vertices.map((v) => ({
-        point: v.point,
-        cutAxis: v.cutAxis,
-        edgeDirs: v.edgeDirs,
-        edgeDistances: v.edgeDistances,
-      })),
-      style,
-      feature.id,
-    );
+    const byBody = new Map<string, VertexTargetRef[]>();
+    for (const v of vertices) {
+      const host = bodies.find((body) => body.bodyId === v.body) ?? (bodies.length === 1 ? bodies[0] : undefined);
+      if (!host) throw new Error('Fillet needs the solid that owns the vertex.');
+      const list = byBody.get(host.bodyId) ?? [];
+      list.push(v);
+      byBody.set(host.bodyId, list);
+    }
     const next = bodies.slice();
-    const index = bodies.indexOf(host);
-    next[index] = { bodyId: host.bodyId, shape: built.shape, nameTable: built.nameTable };
-    return { kind: 'solid', bodies: next, touched: [host.bodyId] };
+    const touched: string[] = [];
+    for (const [bodyId, group] of byBody) {
+      const index = next.findIndex((body) => body.bodyId === bodyId);
+      if (index < 0) throw new Error('Fillet needs the solid that owns the vertex.');
+      const host = next[index]!;
+      const built = adapter.filletVertices(
+        host.shape,
+        radius,
+        group.map((v) => ({
+          point: v.point,
+          cutAxis: v.cutAxis,
+          edgeDirs: v.edgeDirs,
+          edgeDistances: v.edgeDistances,
+        })),
+        style,
+        feature.id,
+      );
+      next[index] = { bodyId: host.bodyId, shape: built.shape, nameTable: built.nameTable };
+      touched.push(host.bodyId);
+    }
+    return { kind: 'solid', bodies: next, touched };
   }
 
   const refs = topoEdgeRefs(feature);
   if (refs.length === 0) throw new Error('Fillet needs an edge.');
-  const host = bodies.find((body) => body.bodyId === refs[0].body) ?? (bodies.length === 1 ? bodies[0] : undefined);
-  if (!host) throw new Error('Fillet needs the solid that owns the edge.');
-  const resolved = resolveFilletEdges(host, refs);
   const filletType: FilletType =
     feature.params.filletType === 'chordLength' || feature.params.filletType === 'variable'
       ? feature.params.filletType
@@ -72,20 +81,40 @@ registerFeatureEvaluator('solid.fillet', (adapter, _doc, feature, bodies, ctx) =
     feature.params.cornerFlavor === 'mitre' || feature.params.cornerFlavor === 'setback'
       ? feature.params.cornerFlavor
       : 'patch';
-  const built = adapter.filletNamedEdges(host.shape, radius, resolved.names, feature.id, {
-    filletType,
-    radiusEnd,
-    continuity,
-    cornerFlavor,
-  });
+
+  const refsByBody = new Map<string, Extract<Ref, { kind: 'topo' }>[]>();
+  for (const ref of refs) {
+    const host = bodies.find((body) => body.bodyId === ref.body) ?? (bodies.length === 1 ? bodies[0] : undefined);
+    if (!host) throw new Error('Fillet needs the solid that owns the edge.');
+    const list = refsByBody.get(host.bodyId) ?? [];
+    list.push(ref);
+    refsByBody.set(host.bodyId, list);
+  }
+
   const next = bodies.slice();
-  const index = bodies.indexOf(host);
-  next[index] = { bodyId: host.bodyId, shape: built.shape, nameTable: built.nameTable };
+  const touched: string[] = [];
+  let warning: string | undefined;
+  for (const [bodyId, group] of refsByBody) {
+    const index = next.findIndex((body) => body.bodyId === bodyId);
+    if (index < 0) throw new Error('Fillet needs the solid that owns the edge.');
+    const host = next[index]!;
+    const resolved = resolveFilletEdges(host, group);
+    if (resolved.warning) warning = resolved.warning;
+    const built = adapter.filletNamedEdges(host.shape, radius, resolved.names, feature.id, {
+      filletType,
+      radiusEnd,
+      continuity,
+      cornerFlavor,
+      exactPreview: feature.params.exactPreview === true,
+    });
+    next[index] = { bodyId: host.bodyId, shape: built.shape, nameTable: built.nameTable };
+    touched.push(host.bodyId);
+  }
   return {
     kind: 'solid',
     bodies: next,
-    touched: [host.bodyId],
-    ...(resolved.warning ? { status: 'warning' as const, statusMessage: resolved.warning } : {}),
+    touched,
+    ...(warning ? { status: 'warning' as const, statusMessage: warning } : {}),
   };
 });
 

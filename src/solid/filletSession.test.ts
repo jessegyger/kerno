@@ -411,5 +411,57 @@ describe('filletSession store', () => {
       useKernelStore.setState({ regeneratePreview: origRegen, clearPreview: origClear });
     }
   });
+
+  it('uses exactPreview on click-to-snap and never teleports a snapped radius to a larger maxRadiusMm', async () => {
+    const requested: Array<{ radius: string; exactPreview: boolean }> = [];
+    const origRegen = useKernelStore.getState().regeneratePreview;
+    const origClear = useKernelStore.getState().clearPreview;
+    const regenMock = vi.fn((doc: { features: Array<{ params: Record<string, unknown> }> }) => {
+      const f = doc.features[doc.features.length - 1];
+      requested.push({
+        radius: String(f.params.radius),
+        exactPreview: f.params.exactPreview === true,
+      });
+    });
+    const origWorker = (globalThis as { Worker?: unknown }).Worker;
+    (globalThis as { Worker?: unknown }).Worker = function MockWorker() {};
+    useKernelStore.setState({
+      regeneratePreview: regenMock,
+      clearPreview: vi.fn(),
+      previewSolids: null,
+      previewError: null,
+      previewBusy: false,
+      previewCommitHeld: false,
+    });
+
+    try {
+      setMaxFilletFinder(async () => ({ maxRadiusMm: 50 }));
+      useFilletStore.getState().open();
+      useFilletStore.getState().toggleEdge(topoEdgeRef('body_a', 'E{box/top | box/right}', blank));
+
+      // Active drag uses fast preview (exactPreview: false)
+      useFilletStore.getState().beginDrag();
+      useFilletStore.getState().setRadius('1.5', 'drag');
+      expect(requested[requested.length - 1]).toEqual({ radius: '1.5mm', exactPreview: false });
+      useKernelStore.setState({ previewSolids: [{ bodyId: 'body_a' }] as never, previewError: null, previewBusy: false });
+      useFilletStore.getState().endDrag();
+
+      // Click-to-snap (not dragging) requests exactPreview: true so flush/coincident radii match commit
+      useFilletStore.getState().setRadius('18.5971', 'snap');
+      expect(requested[requested.length - 1]).toEqual({ radius: '18.5971mm', exactPreview: true });
+      expect(useFilletStore.getState().radius).toBe('18.5971');
+
+      // Even if a transient error occurred at 18.5971 while maxRadiusMm is 50, must NOT revert to 1.5 or jump to 50!
+      useKernelStore.setState({ previewError: 'fillet failed', previewBusy: false });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(useFilletStore.getState().radius).toBe('18.5971');
+      expect(useFilletStore.getState().atMaxLimit).toBe(false);
+    } finally {
+      (globalThis as { Worker?: unknown }).Worker = origWorker;
+      setMaxFilletFinder(null);
+      useKernelStore.setState({ regeneratePreview: origRegen, clearPreview: origClear });
+    }
+  });
 });
 

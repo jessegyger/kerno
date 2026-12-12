@@ -19,7 +19,18 @@ import type { PlaneId, SketchPlacement } from '../sketch/placement';
 import { loopsForProfiles, type ExtrudeProfile } from '../solid/extrude';
 import { extrudeSpanRange, type ExtrudeOperation, type ExtrudeSpan } from '../solid/span';
 import {
+  buildCornerFillMesh,
+  buildSmoothGeodesicGrid,
+  buildUnfoldedFaceCharts,
+  mergeIntervals1D,
+  polyArea2D,
+  ringsStayOnSeedChart,
+} from '../solid/bodySurfaceWrap';
+import {
+  buildConformalCurvedGlyphMeshes,
   buildSurfaceTextPreviewGeometry,
+  seedFrameNormal,
+  usesBodySurfaceWrap,
   uvToSurface,
   type SolidWrapMode,
   type SurfaceTextFrame,
@@ -153,7 +164,7 @@ export function collectMeshSolidTextSpecs(
     if (!Number.isFinite(depth) || Math.abs(depth) < 1e-5) continue;
     const rawMode = f.params.wrapMode;
     const wrapMode: SolidWrapMode =
-      rawMode === 'view' || rawMode === 'flat' || rawMode === 'curved' ? rawMode : 'flat';
+      rawMode === 'view' || rawMode === 'flat' || rawMode === 'curved' || rawMode === 'plane' ? rawMode : 'flat';
     const viewFrame = f.params.viewFrame as ViewPlaneFrame | undefined;
     specs.push({
       kind: 'solid.text',
@@ -193,7 +204,7 @@ export function collectMeshFeatureSpecs(
       if (!Number.isFinite(depth) || Math.abs(depth) < 1e-5) continue;
       const rawMode = f.params.wrapMode;
       const wrapMode: SolidWrapMode =
-        rawMode === 'view' || rawMode === 'flat' || rawMode === 'curved' ? rawMode : 'flat';
+        rawMode === 'view' || rawMode === 'flat' || rawMode === 'curved' || rawMode === 'plane' ? rawMode : 'flat';
       const viewFrame = f.params.viewFrame as ViewPlaneFrame | undefined;
       specs.push({
         kind: 'solid.text',
@@ -415,13 +426,239 @@ function buildWeldedManifold(
 export function buildSolidTextManifold(
   M: ManifoldToplevel,
   spec: MeshTextFeatureSpec,
+  hostManifold?: Manifold | null,
 ): Manifold | null {
   const { frame, text, depth, wrapMode, viewFrame } = spec;
   const isCut = depth < 0;
   const simplified = simplifyTextContours(text.contours);
 
-  // Fast path 1: Planar face — use Clipper2-backed CrossSection.extrude (handles overlapping cursive cleanly).
-  if (frame.kind === 'plane' && wrapMode !== 'view') {
+  // Exact CSG Projected path (`wrapMode === 'view'`):
+  // - Emboss (depth > 0): TextBeam ∩ translate(host, +depth * viewNormal)
+  // - Cut    (depth < 0): TextBeam \ translate(host,  depth * viewNormal)
+  // Guaranteed watertight, razor-sharp across 90° edges, 3-way corners, cylinders, spheres, and organic meshes!
+  if (wrapMode === 'view' && viewFrame && hostManifold) {
+    const polygons = simplified
+      .filter((ring) => ring.length >= 3)
+      .map((ring) => ring.map(([u, v]) => [u, v] as [number, number]));
+    if (polygons.length === 0) return null;
+    const bb = hostManifold.boundingBox();
+    const vn = viewFrame.normal;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const cx of [bb.min[0], bb.max[0]]) {
+      for (const cy of [bb.min[1], bb.max[1]]) {
+        for (const cz of [bb.min[2], bb.max[2]]) {
+          const z =
+            (cx - viewFrame.origin[0]) * vn[0] +
+            (cy - viewFrame.origin[1]) * vn[1] +
+            (cz - viewFrame.origin[2]) * vn[2];
+          if (z < minZ) minZ = z;
+          if (z > maxZ) maxZ = z;
+        }
+      }
+    }
+    if (!Number.isFinite(minZ) || !Number.isFinite(maxZ)) return null;
+    const pad = Math.max(2, Math.abs(depth) + 2);
+    const zStart = isCut ? minZ + depth - pad : minZ - 1;
+    const zEnd = isCut ? maxZ + pad : maxZ + depth + pad;
+    const height = zEnd - zStart;
+    if (!(height > 1e-4)) return null;
+
+    const cs = new M.CrossSection(polygons, 'EvenOdd');
+    try {
+      if (cs.isEmpty()) return null;
+      const extruded = cs.extrude(height);
+      try {
+        const shiftedOrigin: Vec3 = [
+          viewFrame.origin[0] + vn[0] * zStart,
+          viewFrame.origin[1] + vn[1] * zStart,
+          viewFrame.origin[2] + vn[2] * zStart,
+        ];
+        const vOrtho = norm3(cross3(vn, viewFrame.uDir)) ?? viewFrame.vDir;
+        const flipV = dot3(vOrtho, viewFrame.vDir) < 0;
+        const m4 = frameMat4(
+          shiftedOrigin,
+          viewFrame.uDir,
+          flipV ? scale3(vOrtho, -1) : vOrtho,
+          vn,
+        );
+        const beam = extruded.transform(m4);
+        try {
+          if (beam.status() !== 'NoError' || beam.isEmpty()) return null;
+          const shiftedHost = hostManifold.translate([vn[0] * depth, vn[1] * depth, vn[2] * depth]);
+          try {
+            const raw = isCut ? beam.subtract(shiftedHost) : beam.intersect(shiftedHost);
+            try {
+              if (raw.status() !== 'NoError' || raw.isEmpty()) return null;
+              return raw.asOriginal();
+            } finally {
+              raw.delete();
+            }
+          } finally {
+            shiftedHost.delete();
+          }
+        } finally {
+          beam.delete();
+        }
+      } finally {
+        extruded.delete();
+      }
+    } finally {
+      cs.delete();
+    }
+  }
+
+  // Fast path 1: Smooth curved / compound-fillet / curved↔flat geodesic wrap (zero splits, zero flat facets!)
+  const isBodyWrap = usesBodySurfaceWrap(frame, wrapMode) && Boolean(frame.bodyMesh);
+  const seedN = seedFrameNormal(frame);
+  if (isBodyWrap && frame.bodyMesh) {
+    const smoothGrid = buildSmoothGeodesicGrid(
+      frame.bodyMesh,
+      frame.origin,
+      frame.uDir,
+      frame.vDir,
+      seedN,
+      text.bbox.min[0],
+      text.bbox.max[0],
+      text.bbox.min[1],
+      text.bbox.max[1],
+    );
+    if (smoothGrid) {
+      const regions = classifyTextContours(simplified).filter((r) => r.uv.length >= 3);
+      if (regions.length > 0) {
+        const parts: Manifold[] = [];
+        try {
+          if (wrapMode === 'curved') {
+            const maxEdge = Math.max(0.8, Math.min(1.8, (text.bbox.max[1] - text.bbox.min[1]) * 0.08));
+            const zStart = isCut ? depth : -Math.min(1.0, Math.max(0.25, Math.abs(depth) * 0.4));
+            const zEnd = isCut ? 0.35 : depth;
+            const glyphMeshes = buildConformalCurvedGlyphMeshes(regions, smoothGrid.sample, zStart, zEnd, maxEdge);
+            for (const gm of glyphMeshes) {
+              const allIdx = new Uint32Array(gm.capIndices.length + gm.wallIndices.length);
+              allIdx.set(gm.capIndices, 0);
+              allIdx.set(gm.wallIndices, gm.capIndices.length);
+              try {
+                const gMesh = new M.Mesh({
+                  numProp: 3,
+                  vertProperties: new Float32Array(gm.positions),
+                  triVerts: allIdx,
+                });
+                const gMan = new M.Manifold(gMesh);
+                if (gMan.status() === 'NoError' && !gMan.isEmpty()) parts.push(gMan);
+                else gMan.delete();
+              } catch {
+                // fallback if a degenerate glyph fails direct manifold construction
+              }
+            }
+          } else {
+            // Flat letters (`wrapMode === 'flat'`) on curved / compound surface: per-glyph tangent extrusion
+            for (const region of regions) {
+              let gMinU = Infinity,
+                gMaxU = -Infinity,
+                gMinV = Infinity,
+                gMaxV = -Infinity;
+              for (const [u, v] of region.uv) {
+                if (u < gMinU) gMinU = u;
+                if (u > gMaxU) gMaxU = u;
+                if (v < gMinV) gMinV = v;
+                if (v > gMaxV) gMaxV = v;
+              }
+              const cu = (gMinU + gMaxU) * 0.5;
+              const cv = (gMinV + gMaxV) * 0.5;
+              const at = smoothGrid.sample(cu, cv);
+              let sag = 0.25;
+              for (const [u, v] of [
+                [gMinU, gMinV],
+                [gMaxU, gMinV],
+                [gMaxU, gMaxV],
+                [gMinU, gMaxV],
+              ] as [number, number][]) {
+                const sp = smoothGrid.sample(u, v).point;
+                const drop = dot3(sub3(at.point, sp), at.normal);
+                if (drop > sag) sag = drop;
+              }
+              const sagitta = Math.min(3.5, sag + 0.3);
+              const zStart = isCut ? depth : -sagitta;
+              const zEnd = isCut ? sagitta : depth;
+              const height = zEnd - zStart;
+              if (!(height > 1e-5)) continue;
+              const rings: [number, number][][] = [
+                region.uv.map(([u, v]) => [u - cu, v - cv] as [number, number]),
+                ...region.holes
+                  .filter((h) => h.length >= 3)
+                  .map((h) => h.map(([u, v]) => [u - cu, v - cv] as [number, number])),
+              ];
+              const cs = new M.CrossSection(rings, 'EvenOdd');
+              try {
+                if (cs.isEmpty()) continue;
+                const extruded = cs.extrude(height);
+                try {
+                  const shiftedOrigin: Vec3 = [
+                    at.point[0] + at.normal[0] * zStart,
+                    at.point[1] + at.normal[1] * zStart,
+                    at.point[2] + at.normal[2] * zStart,
+                  ];
+                  const vOrtho = norm3(cross3(at.normal, at.uDir)) ?? at.vDir;
+                  const flipV = dot3(vOrtho, at.vDir) < 0;
+                  const m4 = frameMat4(
+                    shiftedOrigin,
+                    at.uDir,
+                    flipV ? scale3(vOrtho, -1) : vOrtho,
+                    at.normal,
+                  );
+                  const transformed = extruded.transform(m4);
+                  if (transformed.status() === 'NoError' && !transformed.isEmpty()) parts.push(transformed);
+                  else transformed.delete();
+                } finally {
+                  extruded.delete();
+                }
+              } finally {
+                cs.delete();
+              }
+            }
+          }
+
+          if (parts.length > 0) {
+            const combined = parts.length === 1 ? parts[0]! : M.Manifold.union(parts);
+            if (parts.length > 1) {
+              for (const p of parts) p.delete();
+            }
+            if (combined.status() === 'NoError' && !combined.isEmpty()) {
+              const orig = combined.asOriginal();
+              combined.delete();
+              return orig;
+            }
+            combined.delete();
+          }
+        } catch {
+          for (const p of parts) p.delete();
+        }
+      }
+    }
+  }
+
+  // Fast path 1a: Single planar face (Plane mode, or Wrapped text that fits completely on the starting face).
+  const textAnchorUv: [number, number] = [
+    (text.bbox.min[0] + text.bbox.max[0]) * 0.5,
+    (text.bbox.min[1] + text.bbox.max[1]) * 0.5,
+  ];
+  const bodyCharts =
+    isBodyWrap && frame.bodyMesh
+      ? buildUnfoldedFaceCharts(frame.bodyMesh, frame.origin, frame.uDir, frame.vDir, seedN, textAnchorUv)
+      : null;
+  const seedWasRerooted = Boolean(
+    bodyCharts && bodyCharts[0] && dot3(bodyCharts[0].normal, seedN) < 0.999,
+  );
+  const multiFaceWrap = Boolean(
+    bodyCharts &&
+      bodyCharts.length > 1 &&
+      (seedWasRerooted || !ringsStayOnSeedChart(bodyCharts, simplified)),
+  );
+
+  if (
+    wrapMode === 'plane' ||
+    (frame.kind === 'plane' && wrapMode !== 'view' && !multiFaceWrap)
+  ) {
     const polygons = simplified
       .filter((ring) => ring.length >= 3)
       .map((ring) => ring.map(([u, v]) => [u, v] as [number, number]));
@@ -436,19 +673,21 @@ export function buildSolidTextManifold(
       if (cs.isEmpty()) return null;
       const extruded = cs.extrude(height);
       try {
+        const baseN: Vec3 =
+          frame.kind === 'plane' || frame.kind === 'mesh' ? frame.normal : uvToSurface(frame, 0, 0).normal;
         const shiftedOrigin: Vec3 = [
-          frame.origin[0] + frame.normal[0] * zStart,
-          frame.origin[1] + frame.normal[1] * zStart,
-          frame.origin[2] + frame.normal[2] * zStart,
+          frame.origin[0] + baseN[0] * zStart,
+          frame.origin[1] + baseN[1] * zStart,
+          frame.origin[2] + baseN[2] * zStart,
         ];
         // Ensure right-handed frame so Manifold winding stays positive.
-        const vOrtho = norm3(cross3(frame.normal, frame.uDir)) ?? frame.vDir;
+        const vOrtho = norm3(cross3(baseN, frame.uDir)) ?? frame.vDir;
         const flipV = dot3(vOrtho, frame.vDir) < 0;
         const m4 = frameMat4(
           shiftedOrigin,
           frame.uDir,
           flipV ? scale3(vOrtho, -1) : vOrtho,
-          frame.normal,
+          baseN,
         );
         const transformed = extruded.transform(m4);
         if (transformed.status() !== 'NoError' || transformed.isEmpty()) {
@@ -463,6 +702,259 @@ export function buildSolidTextManifold(
       }
     } finally {
       cs.delete();
+    }
+  }
+
+  // Fast path 1b: Multi-face polyhedral body wrap (cubes, chamfers, angled faces, 3-way corners).
+  // Unfolds on the body surface, extrudes each clipped face piece along its face normal,
+  // bridges every convex crease with a sharp miter (default) or radius-`depth` fillet (`Curved letters`),
+  // and fills covered 3-way corner vertices cleanly.
+  if (multiFaceWrap && bodyCharts) {
+    const polygons = simplified
+      .filter((ring) => ring.length >= 3)
+      .map((ring) => ring.map(([u, v]) => [u, v] as [number, number]));
+    if (polygons.length === 0) return null;
+    const zStart = isCut ? depth : -0.25;
+    const zEnd = isCut ? 0.25 : depth;
+    const height = zEnd - zStart;
+    if (!(height > 1e-5)) return null;
+
+    const textCS = new M.CrossSection(polygons, 'EvenOdd');
+    if (textCS.isEmpty()) {
+      textCS.delete();
+      return null;
+    }
+
+    const clipCreaseAgainstPolygons = (
+      a2D: [number, number],
+      b2D: [number, number],
+    ): Array<[number, number]> => {
+      const dx = b2D[0] - a2D[0];
+      const dy = b2D[1] - a2D[1];
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-5) return [];
+      const ex = dx / len;
+      const ey = dy / len;
+      const spans: Array<[number, number]> = [];
+      for (const yOff of [-1e-3, 1e-3]) {
+        const xs: number[] = [];
+        for (const ring of polygons) {
+          const rn = ring.length;
+          for (let i = 0; i < rn; i += 1) {
+            const p0 = ring[i]!;
+            const p1 = ring[(i + 1) % rn]!;
+            const r0x = p0[0] - a2D[0];
+            const r0y = p0[1] - a2D[1];
+            const r1x = p1[0] - a2D[0];
+            const r1y = p1[1] - a2D[1];
+            const y0 = -r0x * ey + r0y * ex - yOff;
+            const y1 = -r1x * ey + r1y * ex - yOff;
+            if ((y0 > 0) !== (y1 > 0)) {
+              const s = -y0 / (y1 - y0);
+              const x0 = r0x * ex + r0y * ey;
+              const x1 = r1x * ex + r1y * ey;
+              xs.push((x0 + (x1 - x0) * s) / len);
+            }
+          }
+        }
+        xs.sort((u, v) => u - v);
+        for (let k = 0; k + 1 < xs.length; k += 2) {
+          const t0 = Math.max(0, xs[k]!);
+          const t1 = Math.min(1, xs[k + 1]!);
+          if (t1 - t0 > 1e-4) spans.push([t0, t1]);
+        }
+      }
+      return mergeIntervals1D(spans);
+    };
+
+    const parts: Manifold[] = [];
+    try {
+      for (const chart of bodyCharts) {
+        const triPolys: [number, number][][] = [];
+        for (const t of chart.triangles2D) {
+          const ccw = polyArea2D(t) >= 0 ? t : ([t[0], t[2], t[1]] as typeof t);
+          triPolys.push([
+            [ccw[0][0], ccw[0][1]],
+            [ccw[1][0], ccw[1][1]],
+            [ccw[2][0], ccw[2][1]],
+          ]);
+        }
+        if (triPolys.length === 0) continue;
+        const chartCS = new M.CrossSection(triPolys, 'NonZero');
+        let clipped: ReturnType<typeof textCS.intersect> | null = null;
+        try {
+          if (chartCS.isEmpty()) continue;
+          clipped = textCS.intersect(chartCS);
+          if (clipped.isEmpty()) continue;
+          const extruded = clipped.extrude(height);
+          try {
+            const shiftedOrigin: Vec3 = [
+              chart.worldOriginAtUv0[0] + chart.normal[0] * zStart,
+              chart.worldOriginAtUv0[1] + chart.normal[1] * zStart,
+              chart.worldOriginAtUv0[2] + chart.normal[2] * zStart,
+            ];
+            const vOrtho = norm3(cross3(chart.normal, chart.uDir)) ?? chart.vDir;
+            const flipV = dot3(vOrtho, chart.vDir) < 0;
+            const m4 = frameMat4(
+              shiftedOrigin,
+              chart.uDir,
+              flipV ? scale3(vOrtho, -1) : vOrtho,
+              chart.normal,
+            );
+            const transformed = extruded.transform(m4);
+            if (transformed.status() === 'NoError' && !transformed.isEmpty()) {
+              parts.push(transformed);
+            } else {
+              transformed.delete();
+            }
+          } finally {
+            extruded.delete();
+          }
+        } finally {
+          clipped?.delete();
+          chartCS.delete();
+        }
+      }
+
+      // Add convex 2-face crease bridges + 3-way corner vertex fills (emboss only)
+      if (!isCut && depth > 1e-4) {
+        const curvedCorners = wrapMode === 'curved';
+        const ptKey = (p: Vec3) =>
+          `${Math.round(p[0] * 100)},${Math.round(p[1] * 100)},${Math.round(p[2] * 100)}`;
+        const seenCrease = new Set<string>();
+        const cornerMap = new Map<string, { pos: Vec3; normals: Vec3[]; touchCount: number }>();
+        const recordCornerTouch = (pos: Vec3, nA: Vec3, nB: Vec3) => {
+          const k = ptKey(pos);
+          let entry = cornerMap.get(k);
+          if (!entry) {
+            entry = { pos, normals: [nA], touchCount: 0 };
+            cornerMap.set(k, entry);
+          } else if (entry.normals.every((e) => dot3(e, nA) < 0.985)) {
+            entry.normals.push(nA);
+          }
+          if (entry.normals.every((e) => dot3(e, nB) < 0.985)) {
+            entry.normals.push(nB);
+          }
+          entry.touchCount += 1;
+        };
+
+        for (const chart of bodyCharts) {
+          for (const crease of chart.creaseEdges) {
+            if (!crease.convex) continue;
+            const kA = ptKey(crease.a3D);
+            const kB = ptKey(crease.b3D);
+            const ck = kA < kB ? `${kA}|${kB}` : `${kB}|${kA}`;
+            if (seenCrease.has(ck)) continue;
+            seenCrease.add(ck);
+
+            const spans = clipCreaseAgainstPolygons(crease.a2D, crease.b2D);
+            if (spans.length === 0) continue;
+
+            const edgeVec = sub3(crease.b3D, crease.a3D);
+            const fullLen = Math.hypot(edgeVec[0], edgeVec[1], edgeVec[2]);
+            if (fullLen < 1e-4) continue;
+            const zAxis = scale3(edgeVec, 1 / fullLen);
+            const nA = chart.normal;
+            const nB = crease.neighborNormal;
+            const xAxis = norm3(sub3(nA, scale3(zAxis, dot3(nA, zAxis))));
+            if (!xAxis) continue;
+            const yAxis = norm3(cross3(zAxis, xAxis));
+            if (!yAxis) continue;
+            const bx = dot3(nB, xAxis) * depth;
+            const by = dot3(nB, yAxis) * depth;
+            if (Math.abs(by) < 1e-4) continue;
+
+            // Tiny inward embed along the inward bisector so union with host & face pieces is non-coplanar
+            const embed = 0.02;
+            const bis = norm3([nA[0] + nB[0], nA[1] + nB[1], nA[2] + nB[2]]) ?? xAxis;
+            const ox = -dot3(bis, xAxis) * embed;
+            const oy = -dot3(bis, yAxis) * embed;
+
+            let section: [number, number][];
+            if (!curvedCorners) {
+              // Crisp 45° chamfer connecting depth*nA straight to depth*nB (starts right at the plane!)
+              section = [
+                [ox, oy],
+                [depth, 0],
+                [bx, by],
+              ];
+            } else {
+              const endAng = Math.atan2(by, bx);
+              const arcSteps = 12;
+              section = [[ox, oy]];
+              for (let k = 0; k <= arcSteps; k += 1) {
+                const a = (endAng * k) / arcSteps;
+                section.push([Math.cos(a) * depth, Math.sin(a) * depth]);
+              }
+            }
+            if (polyArea2D(section) < 0) section.reverse();
+
+            const secCS = new M.CrossSection([section], 'NonZero');
+            try {
+              if (secCS.isEmpty()) continue;
+              for (const [t0, t1] of spans) {
+                const segLen = (t1 - t0) * fullLen;
+                if (segLen < 1e-4) continue;
+                const ext = secCS.extrude(segLen);
+                try {
+                  const start3D: Vec3 = [
+                    crease.a3D[0] + edgeVec[0] * t0,
+                    crease.a3D[1] + edgeVec[1] * t0,
+                    crease.a3D[2] + edgeVec[2] * t0,
+                  ];
+                  const t = ext.transform(frameMat4(start3D, xAxis, yAxis, zAxis));
+                  if (t.status() === 'NoError' && !t.isEmpty()) parts.push(t);
+                  else t.delete();
+                } finally {
+                  ext.delete();
+                }
+                if (t0 <= 0.02) recordCornerTouch(crease.a3D, nA, nB);
+                if (t1 >= 0.98) recordCornerTouch(crease.b3D, nA, nB);
+              }
+            } finally {
+              secCS.delete();
+            }
+          }
+        }
+
+        // Fill every 3-way corner vertex where >= 2 convex crease bridges meet
+        for (const entry of cornerMap.values()) {
+          if (entry.touchCount < 2 || entry.normals.length < 3) continue;
+          const fill = buildCornerFillMesh(entry.pos, entry.normals, depth, curvedCorners, 0.02);
+          if (!fill) continue;
+          try {
+            const cMesh = new M.Mesh({
+              numProp: 3,
+              vertProperties: new Float32Array(fill.positions),
+              triVerts: new Uint32Array(fill.indices),
+            });
+            const cMan = new M.Manifold(cMesh);
+            if (cMan.status() === 'NoError' && !cMan.isEmpty()) parts.push(cMan);
+            else cMan.delete();
+          } catch {
+            // ignore degenerate corner
+          }
+        }
+      }
+
+      if (parts.length === 0) return null;
+      const combined: Manifold = parts.length === 1 ? parts[0]! : M.Manifold.union(parts);
+      if (parts.length > 1) {
+        for (const p of parts) p.delete();
+      }
+      if (combined.status() !== 'NoError' || combined.isEmpty()) {
+        combined.delete();
+        return null;
+      }
+
+      const orig = combined.asOriginal();
+      combined.delete();
+      return orig;
+    } catch {
+      for (const p of parts) p.delete();
+      return null;
+    } finally {
+      textCS.delete();
     }
   }
 
@@ -1090,7 +1582,7 @@ export function applyMeshSolidTextToSolid(
 
   try {
     for (const spec of specs) {
-      const tool = buildSolidTextManifold(M, spec);
+      const tool = buildSolidTextManifold(M, spec, current);
       if (!tool) {
         errors.set(spec.featureId, 'Could not build watertight mesh for text contours.');
         continue;
@@ -1259,7 +1751,7 @@ export function applyMeshSolidTextToPrintMesh(
   let appliedAny = false;
   try {
     for (const spec of specs) {
-      const tool = buildSolidTextManifold(M, spec);
+      const tool = buildSolidTextManifold(M, spec, current);
       if (!tool) continue;
       try {
         const next = spec.depth < 0 ? current.subtract(tool) : current.add(tool);

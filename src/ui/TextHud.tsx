@@ -155,9 +155,9 @@ export function TextHud() {
       category={category}
       toolId="text"
       title={isSolid ? 'Solid Text' : 'Text'}
-      onClose={close}
-      closeLabel={isSolid ? 'Cancel solid text' : 'Close text tool'}
-      closeTitle={isSolid ? 'Close (Esc)' : 'Done / Close (Esc)'}
+      onClose={cancel}
+      closeLabel={isSolid ? 'Cancel solid text' : 'Cancel text tool'}
+      closeTitle="Cancel (Esc)"
       error={error}
       verticalWidth={292}
     >
@@ -234,7 +234,7 @@ function TextHudBody({
   category: 'solid' | 'sketch';
   solidTarget: boolean;
   solidOrLiveText: boolean;
-  wrapMode: 'flat' | 'curved' | 'view';
+  wrapMode: 'flat' | 'curved' | 'view' | 'plane';
   depthText: string;
   content: string;
   fontId: string;
@@ -257,7 +257,7 @@ function TextHudBody({
   }) => Promise<void>;
   setSizeMmText: (text: string) => void;
   setDepthText: (text: string) => void;
-  setWrapMode: (mode: 'flat' | 'curved' | 'view') => void;
+  setWrapMode: (mode: 'flat' | 'curved' | 'view' | 'plane') => void;
   aimViewFromCamera: () => void;
   clearSolidFace: () => void;
   redrawSolidBox: () => void;
@@ -270,35 +270,39 @@ function TextHudBody({
 }) {
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
-  const brepPreview = useTextSession((s) => s.brepPreview);
-  const setBrepPreview = useTextSession((s) => s.setBrepPreview);
   const meshMode = useTextSession((s) => s.meshMode);
   const setMeshMode = useTextSession((s) => s.setMeshMode);
+  const isWrappedMapping = wrapMode === 'flat' || wrapMode === 'curved';
 
   const mappingGroup = (
     <HudSection title="Mapping" divided={false}>
       <HudSegmented ariaLabel="Text mapping mode">
         <button
           type="button"
-          onClick={() => setWrapMode('flat')}
-          style={adaptiveModeBtnStyle('solid', wrapMode === 'flat', layout)}
-          title="Fast default: flat-topped letters rotated around the curved surface"
+          aria-pressed={isWrappedMapping}
+          onClick={() => {
+            if (!isWrappedMapping) setWrapMode('curved');
+          }}
+          style={adaptiveModeBtnStyle('solid', isWrappedMapping, layout)}
+          title="Wraps text around curved surfaces, box edges, angled faces, and corners"
         >
           Wrapped
         </button>
         <button
           type="button"
-          onClick={() => setWrapMode('curved')}
-          style={adaptiveModeBtnStyle('solid', wrapMode === 'curved', layout)}
-          title="Bends every letter and its top surface to match the curve (slower on long words)"
+          aria-pressed={wrapMode === 'plane'}
+          onClick={() => setWrapMode('plane')}
+          style={adaptiveModeBtnStyle('solid', wrapMode === 'plane', layout)}
+          title="Keeps text flat on the single picked face plane"
         >
-          Curved Letters
+          Plane
         </button>
         <button
           type="button"
+          aria-pressed={wrapMode === 'view'}
           onClick={() => setWrapMode('view')}
           style={adaptiveModeBtnStyle('solid', wrapMode === 'view', layout)}
-          title="Projects straight from the current view angle so it reads flat from this view only"
+          title="Projects straight from the current view angle onto visible faces"
         >
           Projected
         </button>
@@ -435,6 +439,9 @@ function TextHudBody({
                   } else if (e.key === 'Enter') {
                     e.preventDefault();
                     commitHeight();
+                    if (isSolid && solidTarget && solidOrLiveText) {
+                      commitSolidText();
+                    }
                   }
                 }}
                 style={adaptiveInputStyle(layout, 68, sizeMmText)}
@@ -665,9 +672,11 @@ function TextHudBody({
               {isSolid
                 ? solidTarget
                   ? wrapMode === 'view'
-                    ? 'Drag a rectangle in this view to project onto the face'
-                    : 'Drag a curved rectangle on the face'
-                  : 'Click any solid face (flat or curved)'
+                    ? 'Drag a rectangle in this view to project onto the body'
+                    : wrapMode === 'plane'
+                      ? 'Drag a rectangle on the plane'
+                      : 'Drag a rectangle on the body (wraps around edges & curves)'
+                  : 'Click a solid face to start'
                 : 'Drag a box or click two corners on the sketch'}
             </span>
           </HudStatusPill>
@@ -676,20 +685,20 @@ function TextHudBody({
 
       {isSolid ? (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
-          <HudCheckbox
-            checked={meshMode}
-            onChange={setMeshMode}
-            label="Mesh mode"
-            title="Keep this text as a fast watertight mesh instead of SMLib B-Rep (switchable anytime)"
-          />
-          {!meshMode ? (
+          {isWrappedMapping ? (
             <HudCheckbox
-              checked={brepPreview}
-              onChange={setBrepPreview}
-              label="B-rep preview"
-              title="Show the exact solid while selecting or placing text"
+              checked={wrapMode === 'curved'}
+              onChange={(on) => setWrapMode(on ? 'curved' : 'flat')}
+              label="Curved letters"
+              title="Bend every letter stroke and top surface to match smooth curves"
             />
           ) : null}
+          <HudCheckbox
+            checked={!meshMode}
+            onChange={(on) => setMeshMode(!on)}
+            label="Modeled"
+            title="Build full NURBS B-Rep modeled text instead of fast watertight mesh text"
+          />
         </div>
       ) : null}
 
@@ -697,7 +706,7 @@ function TextHudBody({
         <HudActions>
           <button
             type="button"
-            onClick={close}
+            onClick={cancel}
             style={hudCancelBtnStyle}
           >
             Cancel

@@ -186,13 +186,20 @@ export function buildDocumentBodies(
           for (const piece of pieces) touched.push(piece.bodyId);
           return pieces;
         });
-        const names = touched.length ? bodies.find((body) => body.bodyId === touched[0])?.nameTable : undefined;
+        const faceNameSet = new Set<string>();
+        const edgeNameSet = new Set<string>();
+        for (const tid of touched) {
+          const nt = bodies.find((body) => body.bodyId === tid)?.nameTable;
+          if (!nt) continue;
+          for (const f of nt.faces.keys()) faceNameSet.add(f);
+          for (const e of nt.edges.keys()) edgeNameSet.add(e);
+        }
         reports.push({
           id: feature.id,
           status: built.status ?? 'ok',
           ...(built.statusMessage ? { statusMessage: built.statusMessage } : {}),
-          faceNames: names ? [...names.faces.keys()] : [],
-          edgeNames: names ? [...names.edges.keys()] : [],
+          faceNames: [...faceNameSet],
+          edgeNames: [...edgeNameSet],
           bodyIds: touched,
         });
       } catch (err) {

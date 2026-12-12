@@ -30,47 +30,76 @@ registerFeatureEvaluator('solid.chamfer', (adapter, _doc, feature, bodies, ctx) 
 
   const vertices = vertexTargetsOf(feature);
   if (vertices.length > 0) {
-    const host = bodies.find((body) => body.bodyId === vertices[0]!.body) ?? (bodies.length === 1 ? bodies[0] : undefined);
-    if (!host) throw new Error('Chamfer needs the solid that owns the vertex.');
-    const built = adapter.chamferVertices(
-      host.shape,
-      distance1,
-      vertices.map((v) => ({
-        point: v.point,
-        cutAxis: v.cutAxis,
-        edgeDirs: v.edgeDirs,
-        edgeDistances: v.edgeDistances,
-      })),
-      feature.id,
-    );
+    const byBody = new Map<string, VertexTargetRef[]>();
+    for (const v of vertices) {
+      const host = bodies.find((body) => body.bodyId === v.body) ?? (bodies.length === 1 ? bodies[0] : undefined);
+      if (!host) throw new Error('Chamfer needs the solid that owns the vertex.');
+      const list = byBody.get(host.bodyId) ?? [];
+      list.push(v);
+      byBody.set(host.bodyId, list);
+    }
     const next = bodies.slice();
-    const index = bodies.indexOf(host);
-    next[index] = { bodyId: host.bodyId, shape: built.shape, nameTable: built.nameTable };
-    return { kind: 'solid', bodies: next, touched: [host.bodyId] };
+    const touched: string[] = [];
+    for (const [bodyId, group] of byBody) {
+      const index = next.findIndex((body) => body.bodyId === bodyId);
+      if (index < 0) throw new Error('Chamfer needs the solid that owns the vertex.');
+      const host = next[index]!;
+      const built = adapter.chamferVertices(
+        host.shape,
+        distance1,
+        group.map((v) => ({
+          point: v.point,
+          cutAxis: v.cutAxis,
+          edgeDirs: v.edgeDirs,
+          edgeDistances: v.edgeDistances,
+        })),
+        feature.id,
+      );
+      next[index] = { bodyId: host.bodyId, shape: built.shape, nameTable: built.nameTable };
+      touched.push(host.bodyId);
+    }
+    return { kind: 'solid', bodies: next, touched };
   }
 
   const refs = topoEdgeRefs(feature);
   if (refs.length === 0) throw new Error('Chamfer needs an edge.');
-  const host = bodies.find((body) => body.bodyId === refs[0].body) ?? (bodies.length === 1 ? bodies[0] : undefined);
-  if (!host) throw new Error('Chamfer needs the solid that owns the edge.');
   const rawSwapped = Array.isArray(feature.params.swapped) ? feature.params.swapped : [];
-  const resolved = resolveChamferEdges(host, refs, rawSwapped);
-  const built = adapter.chamferNamedEdges(host.shape, {
-    distance1,
-    distance2,
-    mode,
-    edgeNames: resolved.names,
-    swapped: resolved.swapped,
-    featureId: feature.id,
-  });
+  const grouped = new Map<string, { refs: Extract<Ref, { kind: 'topo' }>[]; swapped: unknown[] }>();
+  for (let i = 0; i < refs.length; i += 1) {
+    const ref = refs[i]!;
+    const host = bodies.find((body) => body.bodyId === ref.body) ?? (bodies.length === 1 ? bodies[0] : undefined);
+    if (!host) throw new Error('Chamfer needs the solid that owns the edge.');
+    const entry = grouped.get(host.bodyId) ?? { refs: [], swapped: [] };
+    entry.refs.push(ref);
+    entry.swapped.push(rawSwapped[i]);
+    grouped.set(host.bodyId, entry);
+  }
+
   const next = bodies.slice();
-  const index = bodies.indexOf(host);
-  next[index] = { bodyId: host.bodyId, shape: built.shape, nameTable: built.nameTable };
+  const touched: string[] = [];
+  let warning: string | undefined;
+  for (const [bodyId, entry] of grouped) {
+    const index = next.findIndex((body) => body.bodyId === bodyId);
+    if (index < 0) throw new Error('Chamfer needs the solid that owns the edge.');
+    const host = next[index]!;
+    const resolved = resolveChamferEdges(host, entry.refs, entry.swapped);
+    if (resolved.warning) warning = resolved.warning;
+    const built = adapter.chamferNamedEdges(host.shape, {
+      distance1,
+      distance2,
+      mode,
+      edgeNames: resolved.names,
+      swapped: resolved.swapped,
+      featureId: feature.id,
+    });
+    next[index] = { bodyId: host.bodyId, shape: built.shape, nameTable: built.nameTable };
+    touched.push(host.bodyId);
+  }
   return {
     kind: 'solid',
     bodies: next,
-    touched: [host.bodyId],
-    ...(resolved.warning ? { status: 'warning' as const, statusMessage: resolved.warning } : {}),
+    touched,
+    ...(warning ? { status: 'warning' as const, statusMessage: warning } : {}),
   };
 });
 

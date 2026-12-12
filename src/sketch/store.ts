@@ -6234,6 +6234,45 @@ function saveArc(
     ...inferPointConstraints(sketch, `${arcId}_p1`, uvs[0], snaps[0] ?? null, ctx),
     ...inferPointConstraints(sketch, `${arcId}_p2`, uvs[1], snaps[1] ?? null, ctx),
   ];
+  if (snaps[2] === 'tangent' && sketch) {
+    const endTol = 1e-2;
+    const isNear = (p: [number, number], q: [number, number]) =>
+      Math.hypot(p[0] - q[0], p[1] - q[1]) <= endTol;
+    for (const line of sketch.lines) {
+      let uv: { start: [number, number]; end: [number, number] };
+      try {
+        uv = lineUv(line, ctx);
+      } catch {
+        continue;
+      }
+      const ldx = uv.end[0] - uv.start[0];
+      const ldy = uv.end[1] - uv.start[1];
+      const lLen = Math.hypot(ldx, ldy);
+      if (lLen < 1e-5) continue;
+      if (
+        (isNear(uv.start, uvs[0]) && isNear(uv.end, uvs[1])) ||
+        (isNear(uv.start, uvs[1]) && isNear(uv.end, uvs[0]))
+      ) {
+        continue;
+      }
+      const endPt =
+        isNear(uv.start, uvs[0]) || isNear(uv.end, uvs[0])
+          ? uvs[0]
+          : isNear(uv.start, uvs[1]) || isNear(uv.end, uvs[1])
+            ? uvs[1]
+            : null;
+      if (!endPt) continue;
+      const rx = fitted.center[0] - endPt[0];
+      const ry = fitted.center[1] - endPt[1];
+      const rLen = Math.hypot(rx, ry);
+      if (rLen < 1e-5) continue;
+      const dotCos = Math.abs((rx * ldx + ry * ldy) / (rLen * lLen));
+      if (dotCos <= 5e-3) {
+        constraints.push({ kind: 'tangent', refs: [arcId, line.id] });
+        break;
+      }
+    }
+  }
   const dimensions =
     lockLength != null
       ? [

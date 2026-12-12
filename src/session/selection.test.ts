@@ -389,4 +389,131 @@ describe('a selected face survives a dimension edit', () => {
     // Preserves other params like radius and vertexStyle.
     expect(updated!.params.vertexStyle).toBe('dome');
   });
+
+  it('infers exact filletRadius on curved revolution corner blends, respects cm units on snapFilletRadius, and deletes a full 3-face tangent chain from ANY clicked face', async () => {
+    await import('../core/commands/coreCommands');
+    await import('../sketch/commands');
+    await import('../solid/extrude');
+    await import('../solid/extrudeEval');
+    await import('../solid/fillet');
+    await import('../solid/filletEval');
+    const { SMLibKernelAdapter } = await import('../kernel/adapter');
+    const { regenerateDocument } = await import('../kernel/regen');
+    const { outlineSketchFeature, outlineProfileRef } = await import('../sketch/loops');
+    const { snapFilletRadius } = await import('../ui/dragInput');
+    const { useFilletStore } = await import('../solid/filletSession');
+
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    // 1. Build 100x80x60 box -> R=25 vertical corner fillet -> R=10 3-edge tangent top fillet chain
+    const doc = createNewDocument();
+    doc.features.push(
+      outlineSketchFeature(
+        'sk_box',
+        [[[-50, -40], [50, -40], [50, 40], [-50, 40]]],
+        'xy',
+      ),
+    );
+    useDocumentStore.setState({ document: doc });
+    useDocumentStore.getState().dispatch({
+      type: 'solid.extrude',
+      version: 1,
+      params: {
+        id: 'ext_box',
+        profiles: [outlineProfileRef('sk_box', 0, 4, 'xy')],
+        distance: '60 mm',
+        span: 'one',
+        operation: 'new',
+      },
+      meta: { source: 'test', label: 'Extrude' },
+    });
+    const r0 = regenerateDocument(useDocumentStore.getState().document, adapter);
+    const boxSolid = r0.solids[0]!;
+    const vertEdge = [...boxSolid.nameTable.edges.entries()].find(([, entry]) => {
+      const c = entry.signature.centroid;
+      return c[0] > 49 && c[1] > 39 && Math.abs(c[2] - 30) < 2;
+    })!;
+    expect(vertEdge).toBeDefined();
+
+    useDocumentStore.getState().dispatch({
+      type: 'solid.fillet',
+      version: 1,
+      params: {
+        id: 'fillet_vert',
+        radius: '25 mm',
+        edges: [{ kind: 'topo', body: boxSolid.bodyId, name: vertEdge[0], signature: vertEdge[1].signature, policy: 'best' }],
+      },
+      meta: { source: 'test', label: 'Fillet Vert' },
+    });
+    const r1 = regenerateDocument(useDocumentStore.getState().document, adapter);
+    const roundedSolid = r1.solids[0]!;
+    const topChainEdges = [...roundedSolid.nameTable.edges.entries()].filter(([, entry]) => {
+      const c = entry.signature.centroid;
+      return c[2] > 59.5 && (c[1] > 39.5 || c[0] > 49.5 || (c[0] > 25 && c[1] > 15));
+    });
+    expect(topChainEdges).toHaveLength(3);
+
+    useDocumentStore.getState().dispatch({
+      type: 'solid.fillet',
+      version: 1,
+      params: {
+        id: 'fillet_top3',
+        radius: '10 mm',
+        edges: topChainEdges.map(([name, entry]) => ({
+          kind: 'topo',
+          body: roundedSolid.bodyId,
+          name,
+          signature: entry.signature,
+          policy: 'best',
+        })),
+      },
+      meta: { source: 'test', label: 'Fillet Top 3' },
+    });
+    const r2 = regenerateDocument(useDocumentStore.getState().document, adapter);
+    const topSolid = r2.solids[0]!;
+    const topFilletFaces = topSolid.faces.filter((f) => f.faceName.startsWith('fillet_top3/'));
+    expect(topFilletFaces).toHaveLength(3);
+
+    // Every single face of the 3-face top fillet (including the curved 'revolution' corner!) must report filletRadius ≈ 10mm (NEVER 25mm or undefined!)
+    const revFace = topFilletFaces.find((f) => f.geomType === 'revolution');
+    expect(revFace).toBeDefined();
+    for (const ff of topFilletFaces) {
+      expect(ff.filletRadius).toBeDefined();
+      expect(ff.filletRadius!).toBeCloseTo(10, 1);
+    }
+
+    // snapFilletRadius must convert mm to the document's active units (cm -> "1", NEVER "10" = 100mm!)
+    const { setActiveLengthUnit } = await import('../core/expressions/units');
+    const docCm = { ...useDocumentStore.getState().document, units: { length: 'cm' as const, angle: 'deg' as const } };
+    useDocumentStore.setState({ document: docCm });
+    setActiveLengthUnit('cm');
+    try {
+      useFilletStore.setState({ active: true, radius: '0.2' });
+      snapFilletRadius(10);
+      expect(useFilletStore.getState().radius).toBe('1');
+      useFilletStore.setState({ active: false });
+    } finally {
+      setActiveLengthUnit('mm');
+    }
+
+    // Clicking ANY of the 3 faces (Front cylinder, Curved revolution, OR Back cylinder) and hitting Delete
+    // removes the entire 3-edge tangent chain on the VERY FIRST press!
+    const snapshotDoc = { ...useDocumentStore.getState().document, units: { length: 'mm' as const, angle: 'deg' as const } };
+    for (const clicked of topFilletFaces) {
+      useDocumentStore.setState({ document: structuredClone(snapshotDoc) });
+      const c = clicked.signature?.centroid ?? [0, 0, 0];
+      useSelectionStore.getState().setFace({
+        bodyId: topSolid.bodyId,
+        faceName: clicked.faceName,
+        origin: [c[0], c[1], c[2]],
+        normal: [0, 0, 1],
+        pickToken: clicked.pickToken,
+      });
+      expect(deleteSelectedFillet(r2.solids)).toBe(true);
+      expect(
+        useDocumentStore.getState().document.features.some((f) => f.id === 'fillet_top3'),
+      ).toBe(false);
+    }
+  });
 });

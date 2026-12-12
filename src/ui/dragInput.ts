@@ -2,7 +2,7 @@
  * Dragging an arrow focuses and selects the input that arrow changes,
  * so the next key replaces the value.
  */
-import { formatSketchMm } from '../sketch/snaps';
+import { formatUserLength } from '../core/expressions/units';
 import { useExtrudeStore } from '../solid/session';
 import { useFilletStore } from '../solid/filletSession';
 import { useHoleStore } from '../solid/holeSession';
@@ -168,7 +168,7 @@ export function snapFilletRadius(radiusMm: number) {
   if (!(radiusMm > 0) || !useFilletStore.getState().active) return;
   useFilletStore.getState().armRadius();
   requestDragFocus('fillet-radius');
-  useFilletStore.getState().setRadius(formatSketchMm(radiusMm), 'snap');
+  useFilletStore.getState().setRadius(formatUserLength(radiusMm), 'snap');
 }
 
 /** Pointer down on a fillet, extrude, offset, sketch fillet/chamfer, pattern, or move arrow. The id is the input that arrow changes. */

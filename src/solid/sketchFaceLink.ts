@@ -125,8 +125,21 @@ export function findFaceBinding(doc: DocumentModel, face: PickedFace): ExtrudeFa
     extrudeDepth = 10;
   }
 
-  // Cap Face: Normal is parallel to the extrude axis
+  // Cap Face: Normal is parallel to the extrude axis.
+  // For a one-sided extrude, only the moving far cap (whose outward normal points in the
+  // extrusion direction) is driven by the extrude's distance; the fixed sketch-plane cap
+  // (e.g. spandrels left on a join extrude's start face) does not move when distance changes,
+  // so Push/Pull on it must stay a direct face offset rather than editing the extrude.
   if (Math.abs(dotWithAxis) > 0.8) {
+    if (span === 'one') {
+      const op = typeof feature.params.operation === 'string' ? feature.params.operation : 'new';
+      if (op === 'cut') return null;
+      const isMovingNormal = extrudeDepth >= 0 ? dotWithAxis > 0 : dotWithAxis < 0;
+      const fixedCapSuffix = extrudeDepth < 0 ? '.cap.end' : '.cap.start';
+      if (!isMovingNormal || face.faceName.includes(fixedCapSuffix)) {
+        return null;
+      }
+    }
     return {
       kind: 'cap',
       featureId: feature.id,

@@ -11,27 +11,37 @@ registerFeatureEvaluator('solid.removeFaces', (adapter, _doc, feature, bodies) =
   const rawFaces = Array.isArray(feature.params.faces) ? (feature.params.faces as RemoveFaceRefParam[]) : [];
   if (rawFaces.length === 0) throw new Error('Delete hole needs at least one face.');
 
-  const primaryBody =
+  const fallbackBody =
     typeof feature.params.body === 'string' && feature.params.body
       ? feature.params.body
       : rawFaces[0]?.body || bodies[0].bodyId;
 
-  const idx = bodies.findIndex((b) => b.bodyId === primaryBody);
-  const hostIdx = idx >= 0 ? idx : bodies.length === 1 ? 0 : -1;
-  if (hostIdx < 0) throw new Error(`Target body '${primaryBody}' was not found.`);
+  const byBody = new Map<string, { faceName: string; at?: [number, number, number] }[]>();
+  for (const item of rawFaces) {
+    if (!item || typeof item !== 'object') continue;
+    const bId = typeof item.body === 'string' && item.body ? item.body : fallbackBody;
+    const list = byBody.get(bId) ?? [];
+    list.push({
+      faceName: typeof item.faceName === 'string' ? item.faceName : '',
+      at: Array.isArray(item.at) && item.at.length === 3 ? item.at : undefined,
+    });
+    byBody.set(bId, list);
+  }
 
-  const host = bodies[hostIdx];
-  const faceRefs = rawFaces.map((item) => ({
-    faceName: typeof item.faceName === 'string' ? item.faceName : '',
-    at: Array.isArray(item.at) && item.at.length === 3 ? item.at : undefined,
-  }));
-
-  const built = adapter.removeNamedFaces(host.shape, faceRefs);
   const next = bodies.slice();
-  next[hostIdx] = { bodyId: host.bodyId, shape: built.shape, nameTable: built.nameTable };
+  const touched: string[] = [];
+  for (const [bId, faceRefs] of byBody) {
+    const idx = next.findIndex((b) => b.bodyId === bId);
+    const hostIdx = idx >= 0 ? idx : bodies.length === 1 ? 0 : -1;
+    if (hostIdx < 0) throw new Error(`Target body '${bId}' was not found.`);
+    const host = next[hostIdx]!;
+    const built = adapter.removeNamedFaces(host.shape, faceRefs);
+    next[hostIdx] = { bodyId: host.bodyId, shape: built.shape, nameTable: built.nameTable };
+    touched.push(host.bodyId);
+  }
   return {
     kind: 'solid',
     bodies: next,
-    touched: [host.bodyId],
+    touched,
   };
 });

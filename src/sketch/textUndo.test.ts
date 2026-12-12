@@ -5,7 +5,7 @@ import './commands';
 import { useDocumentStore } from '../core/commands/store';
 import { completeTopoRef } from '../core/naming/topoRef';
 import { readSketch } from './model';
-import { flushTextEdits, stepTextUndo, useTextSession } from './textSession';
+import { flushTextEdits, stepTextRedo, stepTextUndo, useTextSession } from './textSession';
 import { textGesture } from './textGesture';
 import { useSketchStore } from './store';
 import type { SketchText } from './text';
@@ -156,7 +156,7 @@ describe('sketch text undo', () => {
     expect(useTextSession.getState().content).toBe('A');
   });
 
-  it('puts each wrapped solid text edit, including a resize, on the undo stack', async () => {
+  it('keeps solid text edits in draft with local undo/redo and commits ONE undoable feature on OK', async () => {
     useTextSession.setState({
       active: true,
       mode: 'solid',
@@ -189,11 +189,10 @@ describe('sketch text undo', () => {
     void useTextSession.getState().applyStylePatch({ content: 'A' });
     void useTextSession.getState().applyStylePatch({ content: 'AB' });
     await flushTextEdits();
-    const featureId = useTextSession.getState().editingFeatureId;
-    expect(featureId).toBeTruthy();
+    // Document has NOT been mutated yet before OK!
+    expect(useDocumentStore.getState().document.features.some((item) => item.type === 'solid.text')).toBe(false);
 
-    const placed = useDocumentStore.getState().document.features.find((item) => item.id === featureId);
-    const placedText = placed?.params.text as SketchText;
+    const placedText = useTextSession.getState().solidText!;
     useTextSession.getState().previewLive({
       ...placedText,
       sizeMm: 18,
@@ -207,41 +206,35 @@ describe('sketch text undo', () => {
       bbox: { min: [0, 0], max: [18, 18] },
     });
     useTextSession.getState().commitLive('Resize Solid Text');
-    await flushTextEdits();
     useTextSession.getState().setDepthText('4');
     await flushTextEdits();
 
-    expect(useDocumentStore.getState().undoStack.slice(-4).map((step) => step.label)).toEqual([
-      'Solid Text',
-      'Edit Solid Text',
-      'Resize Solid Text',
-      'Edit Solid Text',
-    ]);
+    // Local Ctrl+Z steps back through draft edits cleanly
+    await stepTextUndo();
+    expect(useTextSession.getState().depthText).toBe('2');
+    expect(useTextSession.getState().solidText?.sizeMm).toBeCloseTo(18);
 
     await stepTextUndo();
-    let feature = useDocumentStore.getState().document.features.find((item) => item.id === featureId);
-    expect(feature).toBeTruthy();
-    expect(String(feature?.params.depth)).toBe('2');
-    expect((feature?.params.text as SketchText).sizeMm).toBeCloseTo(18);
-
-    await stepTextUndo();
-    feature = useDocumentStore.getState().document.features.find((item) => item.id === featureId);
-    expect(feature).toBeTruthy();
-    expect((feature?.params.text as SketchText).content).toBe('AB');
-    expect((feature?.params.text as SketchText).sizeMm).toBeCloseTo(10);
-    expect(useTextSession.getState().content).toBe('AB');
     expect(useTextSession.getState().solidText?.content).toBe('AB');
+    expect(useTextSession.getState().solidText?.sizeMm).toBeCloseTo(10);
 
-    await stepTextUndo();
-    feature = useDocumentStore.getState().document.features.find((item) => item.id === featureId);
-    expect((feature?.params.text as SketchText).content).toBe('A');
+    // Local Ctrl+Shift+Z redoes draft edit
+    await stepTextRedo();
+    expect(useTextSession.getState().solidText?.sizeMm).toBeCloseTo(18);
 
-    await stepTextUndo();
-    expect(useDocumentStore.getState().document.features.some((item) => item.id === featureId)).toBe(false);
-    expect(useTextSession.getState().solidText).toBeNull();
+    // Clicking OK / pressing Enter commits EXACTLY ONE undoable feature to the document
+    useTextSession.getState().commitSolidText();
+    await flushTextEdits();
+    expect(useTextSession.getState().active).toBe(false);
+    expect(useDocumentStore.getState().document.features.filter((f) => f.type === 'solid.text')).toHaveLength(1);
+    expect(useDocumentStore.getState().undoStack).toHaveLength(1);
+
+    // A single Ctrl+Z after finalizing removes the entire Solid Text feature in one step!
+    useDocumentStore.getState().undo();
+    expect(useDocumentStore.getState().document.features.some((f) => f.type === 'solid.text')).toBe(false);
   });
 
-  it('keeps wrapped text edits after close, including a keystroke still in flight', async () => {
+  it('discards unsubmitted solid text cleanly on Cancel / Escape without touching the document', async () => {
     useTextSession.setState({
       active: true,
       mode: 'solid',
@@ -272,23 +265,13 @@ describe('sketch text undo', () => {
     });
 
     void useTextSession.getState().applyStylePatch({ content: 'A' });
-    await flushTextEdits();
-    const featureId = useTextSession.getState().editingFeatureId;
     void useTextSession.getState().applyStylePatch({ content: 'AB' });
-    useTextSession.getState().close();
+    useTextSession.getState().cancel();
 
     await flushTextEdits();
-    const feature = useDocumentStore.getState().document.features.find((item) => item.id === featureId);
-    expect(feature).toBeTruthy();
-    expect((feature?.params.text as SketchText).content).toBe('AB');
-    expect(useDocumentStore.getState().undoStack.slice(-2).map((step) => step.label)).toEqual([
-      'Solid Text',
-      'Edit Solid Text',
-    ]);
-
-    useDocumentStore.getState().undo();
-    const undone = useDocumentStore.getState().document.features.find((item) => item.id === featureId);
-    expect((undone?.params.text as SketchText).content).toBe('A');
+    expect(useTextSession.getState().active).toBe(false);
+    expect(useDocumentStore.getState().document.features.some((item) => item.type === 'solid.text')).toBe(false);
+    expect(useDocumentStore.getState().undoStack).toHaveLength(0);
   });
 
   it('undoes solid text placement before the text tool, and the solid only after that', async () => {
@@ -326,23 +309,21 @@ describe('sketch text undo', () => {
 
     void useTextSession.getState().applyStylePatch({ content: 'A' });
     await flushTextEdits();
-    const current = useDocumentStore
-      .getState()
-      .document.features.find((item) => item.type === 'solid.text')?.params.text as SketchText;
+    const current = useTextSession.getState().solidText!;
     useTextSession.getState().previewLive({ ...current, sizeMm: 18, bbox: { min: [0, 0], max: [18, 18] }, contours: current.contours });
     useTextSession.getState().commitLive('Resize Solid Text');
     await flushTextEdits();
 
     await stepTextUndo();
     expect(useTextSession.getState().active).toBe(true);
-    const afterResize = useDocumentStore.getState().document.features.find((item) => item.type === 'solid.text');
-    expect((afterResize?.params.text as SketchText).sizeMm).toBeCloseTo(10);
+    expect(useTextSession.getState().solidText?.sizeMm).toBeCloseTo(10);
 
     await stepTextUndo();
     expect(useTextSession.getState().active).toBe(true);
-    expect(useDocumentStore.getState().document.features.some((item) => item.type === 'solid.text')).toBe(false);
+    expect(useTextSession.getState().solidText?.content).toBe('Hi');
     expect(useDocumentStore.getState().document.features.some((item) => item.id === 'sk_body')).toBe(true);
 
+    // One more Ctrl+Z closes/cancels solid text tool without deleting the sketch underneath
     await stepTextUndo();
     expect(useTextSession.getState().active).toBe(false);
     expect(useDocumentStore.getState().document.features.some((item) => item.id === 'sk_body')).toBe(true);
@@ -417,7 +398,7 @@ describe('solid text face drag', () => {
     });
   });
 
-  it('selects a face on click and draws the rectangle on the next drag', async () => {
+  it('selects a face on click and draws the rectangle cleanly via claimPointerMove on the next drag', async () => {
     const pointer = { clientX: 100, clientY: 100, shiftKey: false, ctrlKey: false, metaKey: false, buttons: 1 };
     const view = host();
     textGesture.pointerDown!(pointer, view);
@@ -427,23 +408,29 @@ describe('solid text face drag', () => {
     expect(useDocumentStore.getState().document.features.some((item) => item.type === 'solid.text')).toBe(false);
 
     textGesture.pointerDown!(pointer, view);
-    textGesture.pointerMove!({ ...pointer, clientX: 150, clientY: 140, buttons: 1 }, view);
+    textGesture.claimPointerMove!({ ...pointer, clientX: 150, clientY: 140, buttons: 1 }, view);
+    expect(useTextSession.getState().boxDraftStart).not.toBeNull();
+    expect(useTextSession.getState().boxDraftEnd).not.toEqual(useTextSession.getState().boxDraftStart);
     textGesture.pointerUp!({ ...pointer, clientX: 150, clientY: 140, buttons: 0 }, view);
     await flushTextEdits();
     expect(useTextSession.getState().boxDraftStart).toBeNull();
+    expect(useTextSession.getState().solidText).not.toBeNull();
+    // Stays in draft until OK / Enter is pressed
+    expect(useDocumentStore.getState().document.features.some((item) => item.type === 'solid.text')).toBe(false);
+    useTextSession.getState().commitSolidText();
+    await flushTextEdits();
     expect(useDocumentStore.getState().document.features.some((item) => item.type === 'solid.text')).toBe(true);
   });
 
-  it('selects the face and starts the rectangle in one drag', async () => {
+  it('never creates an accidental text box when the pointer drifts during the initial face pick', async () => {
     const pointer = { clientX: 80, clientY: 80, shiftKey: false, ctrlKey: false, metaKey: false, buttons: 1 };
     const view = host();
     textGesture.pointerDown!(pointer, view);
     expect(useTextSession.getState().solidTarget?.faceName).toBe('top');
     textGesture.claimPointerMove!({ ...pointer, clientX: 150, clientY: 150, buttons: 1 }, view);
-    expect(useTextSession.getState().boxDraftStart).not.toBeNull();
-    expect(useTextSession.getState().boxDraftEnd).not.toBeNull();
+    expect(useTextSession.getState().boxDraftStart).toBeNull();
     textGesture.pointerUp!({ ...pointer, clientX: 150, clientY: 150, buttons: 0 }, view);
     await flushTextEdits();
-    expect(useDocumentStore.getState().document.features.some((item) => item.type === 'solid.text')).toBe(true);
+    expect(useDocumentStore.getState().document.features.some((item) => item.type === 'solid.text')).toBe(false);
   });
 });

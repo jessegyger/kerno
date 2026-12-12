@@ -5,19 +5,24 @@ import type { DocumentModel, FeatureNode } from '../core/document/types';
 import { lengthMm, parameterContext } from '../core/expressions/parameters';
 import { signatureFromOrigin, topoFaceRef, type TopoRef } from '../core/naming/topoRef';
 import type { TessellatedSolid } from '../kernel/adapter';
-import { useKernelStore } from '../kernel/client';
+import { tessellateDocumentSolids, useKernelStore } from '../kernel/client';
 import { documentRecipeKey } from '../core/document/recipe';
 import { noteAcceptedSolidRecipe } from './solidTextPreview';
 import { pickedFaceOf, useSelectionStore } from '../session/selection';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
+import {
+  buildBodySurfaceMeshFromFaces,
+  raycastBodySurfaceMesh,
+} from '../solid/bodySurfaceWrap';
 import {
   projectedFitScale,
   raycastSurfaceFrame,
   recenterSphereFrame,
   readActiveCameraViewBasis,
   surfaceFrameFromFace,
+  uvToMappedSurface,
   uvToSurface,
-  worldToSurfaceUv,
+  worldToMappedUv,
   type SolidWrapMode,
   type SurfaceTextFrame,
   type Vec3,
@@ -92,6 +97,8 @@ export interface TextSessionState {
   editingExisting: boolean;
   /** Body with that feature suppressed, so re-edit shows the mesh instead of the old solid. */
   droppedSolids: TessellatedSolid[] | null;
+  /** Hovered or actively-dragged center move axis arrow ('u' = horizontal, 'v' = vertical). */
+  activeMoveAxis: 'u' | 'v' | null;
 
   open: () => void;
   close: () => void;
@@ -212,6 +219,13 @@ function matchTextFace<
   return nearestFace(unnamed.length > 0 ? unnamed : faces, seed);
 }
 
+function attachBodyMesh(frame: SurfaceTextFrame, solid: TessellatedSolid): SurfaceTextFrame {
+  if (solid.faces.length <= 1) return frame;
+  const bodyMesh = buildBodySurfaceMeshFromFaces(solid.faces);
+  if (!bodyMesh || bodyMesh.indices.length > 60000) return frame;
+  return { ...frame, bodyMesh };
+}
+
 function resolveSolidTargetFromFace(
   bodyId: string,
   faceName: string,
@@ -224,7 +238,7 @@ function resolveSolidTargetFromFace(
   if (!solid) return null;
   const face = matchTextFace(solid.faces, faceName, seedWorld, pickToken);
   if (!face) return null;
-  const frame = surfaceFrameFromFace(face, seedWorld);
+  const frame = attachBodyMesh(surfaceFrameFromFace(face, seedWorld), solid);
   const ref: TopoRef =
     explicitRef ?? topoFaceRef(bodyId, face.faceName, face.signature ?? signatureFromOrigin(seedWorld));
   const token = pickToken || face.pickToken;
@@ -327,43 +341,97 @@ let editEpoch = 0;
 let editQueue: Promise<void> = Promise.resolve();
 let pendingEdits = 0;
 let beforeTextUndo: () => boolean = () => false;
-/** Undo length when solid text editing started. Ctrl+Z closes the tool here instead of removing the solid. */
-let textToolMark: number | null = null;
 let sketchCancelUndoMark: number | null = null;
 let undoChain: Promise<void> = Promise.resolve();
-/** Feature whose B-rep we are removing while it is edited again. */
+/** Feature whose B-rep/mesh we are removing while it is edited again. */
 let dropSolidTextRequest: string | null = null;
+
+interface SolidDraftSnapshot {
+  solidTarget: SolidTextTarget | null;
+  solidText: SketchText | null;
+  wrapMode: SolidWrapMode;
+  viewFrame: ViewPlaneFrame | null;
+  depthText: string;
+  meshMode: boolean;
+}
+
+let solidDraftUndo: SolidDraftSnapshot[] = [];
+let solidDraftRedo: SolidDraftSnapshot[] = [];
+
+function captureSolidDraftSnapshot(state: TextSessionState = useTextSession.getState()): SolidDraftSnapshot {
+  return {
+    solidTarget: state.solidTarget,
+    solidText: state.solidText,
+    wrapMode: state.wrapMode,
+    viewFrame: state.viewFrame,
+    depthText: state.depthText,
+    meshMode: state.meshMode,
+  };
+}
+
+function sameSolidDraft(a: SolidDraftSnapshot, b: SolidDraftSnapshot): boolean {
+  return (
+    a.solidTarget === b.solidTarget &&
+    a.wrapMode === b.wrapMode &&
+    a.depthText === b.depthText &&
+    a.meshMode === b.meshMode &&
+    JSON.stringify(a.viewFrame ?? null) === JSON.stringify(b.viewFrame ?? null) &&
+    ((a.solidText === null && b.solidText === null) ||
+      (a.solidText !== null && b.solidText !== null && sameText(a.solidText, b.solidText)))
+  );
+}
+
+function pushSolidDraftUndo(prev?: SolidDraftSnapshot): void {
+  const snap = prev ?? captureSolidDraftSnapshot();
+  const last = solidDraftUndo[solidDraftUndo.length - 1];
+  if (last && sameSolidDraft(last, snap)) return;
+  solidDraftUndo.push(snap);
+  if (solidDraftUndo.length > 64) solidDraftUndo.shift();
+  solidDraftRedo = [];
+}
+
+function applySolidDraftSnapshot(snap: SolidDraftSnapshot): void {
+  const fields = snap.solidText ? sessionFieldsFromText(snap.solidText) : null;
+  useTextSession.setState({
+    solidTarget: snap.solidTarget,
+    solidText: snap.solidText,
+    liveText: null,
+    wrapMode: snap.wrapMode,
+    viewFrame: snap.viewFrame,
+    depthText: snap.depthText,
+    meshMode: snap.meshMode,
+    boxDraftStart: null,
+    boxDraftEnd: null,
+    loading: false,
+    error: null,
+    ...(fields ?? {}),
+  });
+}
 
 function requestDroppedSolidText(featureId: string): void {
   dropSolidTextRequest = featureId;
+  const gen = textSessionGen;
   const doc = useDocumentStore.getState().document;
-  useKernelStore.getState().regeneratePreview({
+  const suppressedDoc: DocumentModel = {
     ...doc,
     features: doc.features.map((feature) =>
       feature.id === featureId ? { ...feature, suppressed: true } : feature,
     ),
-  });
+  };
+  void tessellateDocumentSolids(suppressedDoc)
+    .then((cleanSolids) => {
+      if (gen !== textSessionGen || dropSolidTextRequest !== featureId) return;
+      dropSolidTextRequest = null;
+      const session = useTextSession.getState();
+      if (!session.active || session.mode !== 'solid' || !session.editingExisting || session.editingFeatureId !== featureId) {
+        return;
+      }
+      useTextSession.setState({ droppedSolids: cleanSolids });
+    })
+    .catch(() => {
+      if (dropSolidTextRequest === featureId) dropSolidTextRequest = null;
+    });
 }
-
-useKernelStore.subscribe((state, prev) => {
-  if (!dropSolidTextRequest) return;
-  if (state.previewBusy || state.previewSolids === prev.previewSolids || !state.previewSolids) return;
-  const featureId = dropSolidTextRequest;
-  const session = useTextSession.getState();
-  dropSolidTextRequest = null;
-  if (
-    !session.active ||
-    session.mode !== 'solid' ||
-    !session.editingExisting ||
-    session.editingFeatureId !== featureId ||
-    session.brepPreview
-  ) {
-    useKernelStore.getState().clearPreview();
-    return;
-  }
-  useTextSession.setState({ droppedSolids: state.previewSolids });
-  useKernelStore.getState().clearPreview();
-});
 
 export function registerBeforeTextUndo(fn: () => boolean): void {
   beforeTextUndo = fn;
@@ -409,9 +477,10 @@ function enqueueTextEdit(job: (epoch: number) => Promise<void> | void): void {
 
 /**
  * Ctrl+Z while text is open.
- * A placement drag still in progress is cancelled, and that is the step.
- * A committed placement change is one document step.
- * Once those are gone, solid text closes the tool. The solid underneath stays until the next undo.
+ * - A placement drag still in progress is cancelled, and that is the step.
+ * - In solid text mode, undoes local draft edits cleanly without touching the document;
+ *   once back at the beginning, cancels and closes the tool without modifying the body.
+ * - In sketch text mode, steps back one document command.
  */
 export function stepTextUndo(): Promise<void> {
   const run = undoChain.then(async () => {
@@ -419,13 +488,40 @@ export function stepTextUndo(): Promise<void> {
     if (cancelledPlacement) return;
     await flushTextEdits();
     const session = useTextSession.getState();
-    if (session.active && session.mode === 'solid' && textToolMark !== null) {
-      if (useDocumentStore.getState().undoStack.length <= textToolMark) {
-        session.close();
+    if (session.active && session.mode === 'solid') {
+      if (solidDraftUndo.length > 0) {
+        const prev = solidDraftUndo.pop()!;
+        solidDraftRedo.push(captureSolidDraftSnapshot(session));
+        applySolidDraftSnapshot(prev);
         return;
       }
+      session.cancel();
+      return;
     }
     useDocumentStore.getState().undo();
+  });
+  undoChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+/** Ctrl+Shift+Z / Ctrl+Y while text is open. */
+export function stepTextRedo(): Promise<void> {
+  const run = undoChain.then(async () => {
+    await flushTextEdits();
+    const session = useTextSession.getState();
+    if (session.active && session.mode === 'solid') {
+      if (solidDraftRedo.length > 0) {
+        const next = solidDraftRedo.pop()!;
+        solidDraftUndo.push(captureSolidDraftSnapshot(session));
+        applySolidDraftSnapshot(next);
+      }
+      return;
+    }
+    const store = useDocumentStore.getState();
+    if (store.canRedo) store.redo();
   });
   undoChain = run.then(
     () => undefined,
@@ -556,6 +652,7 @@ function commitWrapped(
     wrapMode?: SolidWrapMode;
     viewFrame?: ViewPlaneFrame | null;
     depthText?: string;
+    meshMode?: boolean;
     target?: SolidTextTarget | null;
     featureId?: string | null;
     gen?: number;
@@ -587,7 +684,14 @@ function commitWrapped(
   const existingWrap = existing?.params.wrapMode ?? 'flat';
   const existingView = existing ? JSON.stringify(existing.params.viewFrame ?? null) : null;
   const nextView = JSON.stringify(wrapMode === 'view' ? viewFrame : null);
-  const nextRep: 'brep' | 'mesh' = session.meshMode ? 'mesh' : 'brep';
+  const nextRep: 'brep' | 'mesh' =
+    captured?.meshMode !== undefined
+      ? captured.meshMode
+        ? 'mesh'
+        : 'brep'
+      : session.meshMode
+        ? 'mesh'
+        : 'brep';
   const existingRep: 'brep' | 'mesh' = existing?.params.representation === 'mesh' ? 'mesh' : 'brep';
   if (
     existing &&
@@ -622,35 +726,6 @@ function commitWrapped(
   if (session.active && same) {
     useTextSession.setState({ editingFeatureId: id, solidText: text, liveText: null, loading: false });
   }
-}
-
-function queueWrapped(
-  text: SketchText | null,
-  label: string,
-  captured: { wrapMode: SolidWrapMode; viewFrame: ViewPlaneFrame | null; depthText?: string },
-): void {
-  if (!text) return;
-  const snapshot = text;
-  const session = useTextSession.getState();
-  const frozen = {
-    ...captured,
-    target: session.solidTarget,
-    featureId: session.editingFeatureId ?? trackedSolidTextId,
-    gen: textSessionGen,
-  };
-  enqueueTextEdit(() => {
-    commitWrapped(snapshot, label, frozen);
-  });
-}
-
-function deleteWrappedFeature(id = useTextSession.getState().editingFeatureId ?? trackedSolidTextId): void {
-  if (!id || !solidTextFeature(id)) return;
-  useDocumentStore.getState().dispatch({
-    type: 'feature.delete',
-    version: 1,
-    params: { id },
-    meta: { source: 'ui', label: 'Delete Solid Text' },
-  });
 }
 
 function syncTextSession(doc: DocumentModel): void {
@@ -699,7 +774,7 @@ function syncTextSession(doc: DocumentModel): void {
   const text = feature.params.text as SketchText;
   const rawMode = feature.params.wrapMode;
   const wrapMode: SolidWrapMode =
-    rawMode === 'view' || rawMode === 'flat' || rawMode === 'curved' ? rawMode : 'flat';
+    rawMode === 'view' || rawMode === 'flat' || rawMode === 'curved' || rawMode === 'plane' ? rawMode : 'flat';
   const viewFrame = (feature.params.viewFrame as ViewPlaneFrame | undefined) ?? null;
   const depthText = depthKey(feature.params.depth) || '2';
   const face = feature.params.face as TopoRef;
@@ -731,7 +806,7 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
   solidTarget: null,
   solidText: null,
   pendingSolidPreview: null,
-  wrapMode: 'flat',
+  wrapMode: 'curved',
   viewFrame: null,
   depthText: '2',
   editingFeatureId: null,
@@ -747,17 +822,19 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
   loading: false,
   error: null,
   brepPreview: false,
-  meshMode: false,
+  meshMode: true,
   editingExisting: false,
   droppedSolids: null,
+  activeMoveAxis: null,
 
   open: () => {
     activateTool('text', 'Draw');
     textSessionGen += 1;
     const sketchId = currentActiveSketchId();
     if (sketchId) {
-      textToolMark = null;
       trackedSketchTextId = null;
+      solidDraftUndo = [];
+      solidDraftRedo = [];
       sketchCancelUndoMark = useDocumentStore.getState().undoStack.length;
       useSelectionStore.getState().clearRegions();
       useSelectionStore.getState().hoverRegion(null);
@@ -785,7 +862,8 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
     }
 
     trackedSolidTextId = null;
-    textToolMark = useDocumentStore.getState().undoStack.length;
+    solidDraftUndo = [];
+    solidDraftRedo = [];
     // Solid mode: use an already-selected face if present, otherwise wait for face pick.
     const picked = pickedFaceOf(useSelectionStore.getState().items);
     const solidTarget = picked
@@ -807,7 +885,7 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
       solidTarget,
       solidText: null,
       pendingSolidPreview: null,
-      wrapMode: 'flat',
+      wrapMode: 'curved',
       viewFrame: captureViewFrame(solidTarget),
       depthText: '2',
       editingFeatureId: null,
@@ -815,7 +893,7 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
       boxDraftEnd: null,
       error: null,
       brepPreview: false,
-      meshMode: false,
+      meshMode: true,
       editingExisting: false,
       droppedSolids: null,
     });
@@ -823,9 +901,11 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
 
   close: () => {
     deactivateTool('text');
-    textToolMark = null;
     trackedSketchTextId = null;
+    trackedSolidTextId = null;
     sketchCancelUndoMark = null;
+    solidDraftUndo = [];
+    solidDraftRedo = [];
     set({
       active: false,
       activeTextId: null,
@@ -842,12 +922,15 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
       meshMode: false,
       editingExisting: false,
       droppedSolids: null,
+      activeMoveAxis: null,
     });
     dropSolidTextRequest = null;
   },
 
   cancel: () => {
     const { mode } = get();
+    invalidateQueuedTextEdits();
+    textSessionGen += 1;
     const mark = sketchCancelUndoMark;
     sketchCancelUndoMark = null;
     if (mode === 'sketch' && mark !== null) {
@@ -880,46 +963,38 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
   },
 
   clearSolidFace: () => {
-    const id = get().editingFeatureId ?? trackedSolidTextId;
-    const gen = textSessionGen;
-    enqueueTextEdit(() => {
-      deleteWrappedFeature(id);
-      if (gen !== textSessionGen) return;
-      useTextSession.setState({
-        mode: 'solid',
-        solidTarget: null,
-        solidText: null,
-        liveText: null,
-        viewFrame: null,
-        boxDraftStart: null,
-        boxDraftEnd: null,
-        error: null,
-      });
+    pushSolidDraftUndo();
+    set({
+      mode: 'solid',
+      solidTarget: null,
+      solidText: null,
+      liveText: null,
+      viewFrame: null,
+      boxDraftStart: null,
+      boxDraftEnd: null,
+      error: null,
     });
   },
 
   redrawSolidBox: () => {
-    const id = get().editingFeatureId ?? trackedSolidTextId;
-    const gen = textSessionGen;
-    enqueueTextEdit(() => {
-      deleteWrappedFeature(id);
-      if (gen !== textSessionGen) return;
-      useTextSession.setState({
-        solidText: null,
-        liveText: null,
-        boxDraftStart: null,
-        boxDraftEnd: null,
-        error: null,
-      });
+    pushSolidDraftUndo();
+    set({
+      solidText: null,
+      liveText: null,
+      boxDraftStart: null,
+      boxDraftEnd: null,
+      error: null,
     });
   },
 
   setWrapMode: (nextMode) => {
     const { wrapMode: prevMode, solidTarget, viewFrame, solidText, liveText } = get();
+    if (prevMode === nextMode) return;
     if (!solidTarget) {
       set({ wrapMode: nextMode });
       return;
     }
+    pushSolidDraftUndo();
     const activeText = liveText ?? solidText;
 
     if (nextMode === 'view') {
@@ -933,10 +1008,23 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
             viewFrame.origin[1] + viewFrame.uDir[1] * c[0] + viewFrame.vDir[1] * c[1],
             viewFrame.origin[2] + viewFrame.uDir[2] * c[0] + viewFrame.vDir[2] * c[1],
           ];
-          const hit = raycastSurfaceFrame(solidTarget.frame, rayPt, [-viewFrame.normal[0], -viewFrame.normal[1], -viewFrame.normal[2]], viewFrame.origin);
+          const hit = solidTarget.frame.bodyMesh
+            ? raycastBodySurfaceMesh(
+                solidTarget.frame.bodyMesh,
+                rayPt,
+                [-viewFrame.normal[0], -viewFrame.normal[1], -viewFrame.normal[2]],
+                viewFrame.origin,
+                viewFrame.normal,
+              )
+            : raycastSurfaceFrame(
+                solidTarget.frame,
+                rayPt,
+                [-viewFrame.normal[0], -viewFrame.normal[1], -viewFrame.normal[2]],
+                viewFrame.origin,
+              );
           anchorWorld = hit ? hit.point : rayPt;
         } else {
-          anchorWorld = uvToSurface(solidTarget.frame, c[0], c[1]).point;
+          anchorWorld = uvToMappedSurface(solidTarget.frame, c[0], c[1], prevMode, viewFrame).point;
         }
         nextText = translateTextUv(activeText, -c[0], -c[1]);
       }
@@ -951,11 +1039,10 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
           ? { solidText: nextText, liveText: null, sizeMmText: String(round2(nextText.sizeMm)) }
           : {}),
       });
-      queueWrapped(nextText, 'Edit Solid Text', { wrapMode: 'view', viewFrame: nextView, depthText: get().depthText });
       return;
     }
 
-    // Switching from Projected back to Wrapped ('flat') or Curved Letters ('curved')
+    // Switching from Projected back to Wrapped ('flat' / 'curved') or Plane ('plane')
     if (prevMode === 'view' && activeText && viewFrame) {
       const c = textBboxCenter(activeText.bbox);
       const rayPt: Vec3 = [
@@ -963,26 +1050,33 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
         viewFrame.origin[1] + viewFrame.uDir[1] * c[0] + viewFrame.vDir[1] * c[1],
         viewFrame.origin[2] + viewFrame.uDir[2] * c[0] + viewFrame.vDir[2] * c[1],
       ];
-      const hit = raycastSurfaceFrame(
-        solidTarget.frame,
-        rayPt,
-        [-viewFrame.normal[0], -viewFrame.normal[1], -viewFrame.normal[2]],
-        viewFrame.origin,
-      );
-      const targetUv = worldToSurfaceUv(solidTarget.frame, hit ? hit.point : rayPt);
+      const hit = solidTarget.frame.bodyMesh
+        ? raycastBodySurfaceMesh(
+            solidTarget.frame.bodyMesh,
+            rayPt,
+            [-viewFrame.normal[0], -viewFrame.normal[1], -viewFrame.normal[2]],
+            viewFrame.origin,
+            viewFrame.normal,
+          )
+        : raycastSurfaceFrame(
+            solidTarget.frame,
+            rayPt,
+            [-viewFrame.normal[0], -viewFrame.normal[1], -viewFrame.normal[2]],
+            viewFrame.origin,
+          );
+      const targetUv = worldToMappedUv(solidTarget.frame, hit ? hit.point : rayPt, nextMode, viewFrame);
       const shifted = translateTextUv(activeText, targetUv[0] - c[0], targetUv[1] - c[1]);
       set({ wrapMode: nextMode, solidText: shifted, liveText: null });
-      queueWrapped(shifted, 'Edit Solid Text', { wrapMode: nextMode, viewFrame, depthText: get().depthText });
       return;
     }
 
     set({ wrapMode: nextMode });
-    queueWrapped(activeText, 'Edit Solid Text', { wrapMode: nextMode, viewFrame, depthText: get().depthText });
   },
 
   aimViewFromCamera: () => {
     const { solidTarget, viewFrame, solidText, liveText } = get();
     if (!solidTarget) return;
+    pushSolidDraftUndo();
     const activeText = liveText ?? solidText;
     let anchorWorld: Vec3 | undefined;
     let nextText = activeText;
@@ -993,12 +1087,20 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
         viewFrame.origin[1] + viewFrame.uDir[1] * c[0] + viewFrame.vDir[1] * c[1],
         viewFrame.origin[2] + viewFrame.uDir[2] * c[0] + viewFrame.vDir[2] * c[1],
       ];
-      const hit = raycastSurfaceFrame(
-        solidTarget.frame,
-        rayPt,
-        [-viewFrame.normal[0], -viewFrame.normal[1], -viewFrame.normal[2]],
-        viewFrame.origin,
-      );
+      const hit = solidTarget.frame.bodyMesh
+        ? raycastBodySurfaceMesh(
+            solidTarget.frame.bodyMesh,
+            rayPt,
+            [-viewFrame.normal[0], -viewFrame.normal[1], -viewFrame.normal[2]],
+            viewFrame.origin,
+            viewFrame.normal,
+          )
+        : raycastSurfaceFrame(
+            solidTarget.frame,
+            rayPt,
+            [-viewFrame.normal[0], -viewFrame.normal[1], -viewFrame.normal[2]],
+            viewFrame.origin,
+          );
       anchorWorld = hit ? hit.point : rayPt;
       nextText = translateTextUv(activeText, -c[0], -c[1]);
     }
@@ -1013,7 +1115,6 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
         ? { solidText: nextText, liveText: null, sizeMmText: String(round2(nextText.sizeMm)) }
         : {}),
     });
-    queueWrapped(nextText, 'Edit Solid Text', { wrapMode: 'view', viewFrame: nextView, depthText: get().depthText });
   },
 
   placeBox: (a, b) => {
@@ -1065,21 +1166,17 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
           }
         }
         if (placedGen === textSessionGen) {
+          pushSolidDraftUndo();
           set({
             solidTarget: nextTarget,
+            solidText: fitted,
+            liveText: null,
             sizeMmText: String(round2(fitted.sizeMm)),
             angleDeg: 0,
             content: fitted.content,
             loading: false,
           });
         }
-        commitWrapped(fitted, 'Solid Text', {
-          wrapMode: state.wrapMode,
-          viewFrame: state.viewFrame,
-          depthText: state.depthText,
-          target: nextTarget,
-          gen: placedGen,
-        });
         return;
       }
 
@@ -1126,7 +1223,8 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
     textSessionGen += 1;
     trackedSketchTextId = text.id;
     trackedSolidTextId = null;
-    textToolMark = null;
+    solidDraftUndo = [];
+    solidDraftRedo = [];
     sketchCancelUndoMark = useDocumentStore.getState().undoStack.length;
     void loadFontFromUrl(text.fontUrl).catch(() => undefined);
     set({
@@ -1149,7 +1247,7 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
       sizeMmText: String(round2(text.sizeMm)),
       error: null,
       brepPreview: false,
-      meshMode: false,
+      meshMode: true,
       editingExisting: false,
       droppedSolids: null,
     });
@@ -1166,7 +1264,8 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
     textSessionGen += 1;
     trackedSolidTextId = feature.id;
     solidIdByGen.set(textSessionGen, feature.id);
-    textToolMark = useDocumentStore.getState().undoStack.length;
+    solidDraftUndo = [];
+    solidDraftRedo = [];
     trackedSketchTextId = null;
     void loadFontFromUrl(text.fontUrl).catch(() => undefined);
     const faceName = face.kind === 'topo' ? face.name : '';
@@ -1178,16 +1277,18 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
           : '2';
     const rawMode = feature.params.wrapMode;
     const wrapMode: SolidWrapMode =
-      rawMode === 'view' || rawMode === 'flat' || rawMode === 'curved' ? rawMode : 'flat';
+      rawMode === 'view' || rawMode === 'flat' || rawMode === 'curved' || rawMode === 'plane' ? rawMode : 'flat';
+    const liveSolid = useKernelStore.getState().solids.find((s) => s.bodyId === bodyId);
+    const hydratedFrame = !frame.bodyMesh && liveSolid ? attachBodyMesh(frame, liveSolid) : frame;
     const rawView = feature.params.viewFrame as ViewPlaneFrame | undefined;
-    const viewFrame = rawView ?? captureViewFrame({ bodyId, faceName, face, frame });
+    const viewFrame = rawView ?? captureViewFrame({ bodyId, faceName, face, frame: hydratedFrame });
     set({
       active: true,
       mode: 'solid',
       sketchId: null,
       activeTextId: null,
       liveText: null,
-      solidTarget: { bodyId, faceName, face, frame },
+      solidTarget: { bodyId, faceName, face, frame: hydratedFrame },
       solidText: text,
       wrapMode,
       viewFrame,
@@ -1224,7 +1325,18 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
     const { liveText, mode } = get();
     if (!liveText) return;
     const snapshot = liveText;
-    const stepLabel = label ?? (mode === 'solid' ? 'Edit Solid Text' : 'Edit Sketch Text');
+    if (mode === 'solid') {
+      pushSolidDraftUndo();
+      set({
+        solidText: snapshot,
+        liveText: null,
+        sizeMmText: String(round2(snapshot.sizeMm)),
+        tracking: round2(snapshot.tracking),
+        angleDeg: round2(((snapshot.angle ?? 0) * 180) / Math.PI),
+      });
+      return;
+    }
+    const stepLabel = label ?? 'Edit Sketch Text';
     const captured = {
       wrapMode: get().wrapMode,
       viewFrame: get().viewFrame,
@@ -1235,8 +1347,7 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
       sketchId: get().sketchId,
     };
     enqueueTextEdit(() => {
-      if (mode === 'solid') commitWrapped(snapshot, stepLabel, captured);
-      else commitSketch(snapshot, stepLabel, captured);
+      commitSketch(snapshot, stepLabel, captured);
     });
   },
 
@@ -1312,8 +1423,14 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
         : await recomputeText(style, current.origin);
       if (epoch !== editEpoch) return;
       const updated: SketchText = { ...current, ...style, contours: geometry.contours, bbox: geometry.bbox };
-      if (mode === 'solid') commitWrapped(updated, label, captured);
-      else commitSketch(updated, label, captured);
+      if (mode === 'solid') {
+        if (captured.gen === textSessionGen && useTextSession.getState().active) {
+          pushSolidDraftUndo();
+          useTextSession.setState({ solidText: updated, liveText: null, loading: false });
+        }
+      } else {
+        commitSketch(updated, label, captured);
+      }
     });
   },
 
@@ -1331,58 +1448,50 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
     }
   },
   setMeshMode: (on) => {
+    if (get().meshMode === on) return;
+    if (get().mode === 'solid') pushSolidDraftUndo();
     set({ meshMode: on });
   },
   setDepthText: (value) => {
+    const prev = get();
+    if (prev.mode === 'solid' && prev.solidTarget && prev.depthText !== value && depthIsCommittable(value)) {
+      pushSolidDraftUndo(captureSolidDraftSnapshot(prev));
+    }
     set({ depthText: value });
-    const session = get();
-    if (session.mode !== 'solid' || !session.solidTarget) return;
-    const text = session.liveText ?? session.solidText;
-    if (!text || !depthIsCommittable(value)) return;
-    const snapshot = text;
-    const captured = {
-      wrapMode: session.wrapMode,
-      viewFrame: session.viewFrame,
-      depthText: value.trim() || '2',
-      target: session.solidTarget,
-      featureId: session.editingFeatureId ?? trackedSolidTextId,
-      gen: textSessionGen,
-    };
-    enqueueTextEdit(() => {
-      const latest = findActiveTextItem(useTextSession.getState()) ?? textForWrappedCommit(captured) ?? snapshot;
-      commitWrapped(latest, 'Edit Solid Text', captured);
-    });
   },
 
   commitSolidText: () => {
-    const session = get();
-    const text = session.liveText ?? session.solidText;
-    const target = session.solidTarget;
-    const captured = {
-      wrapMode: session.wrapMode,
-      viewFrame: session.viewFrame,
-      depthText: session.depthText,
-      target,
-      featureId: session.editingFeatureId ?? trackedSolidTextId,
-      gen: textSessionGen,
-    };
+    const gen = textSessionGen;
     enqueueTextEdit(() => {
-      if (target && text) commitWrapped(text, 'Edit Solid Text', captured);
-      if (captured.gen !== textSessionGen) return;
+      if (gen !== textSessionGen) return;
       const latest = useTextSession.getState();
-      const shown = latest.solidText ?? text;
-      if (target && shown) {
-        useTextSession.setState({
-          pendingSolidPreview: {
-            target,
-            text: shown,
-            depthText: (latest.depthText || captured.depthText).trim() || '2',
-            wrapMode: latest.wrapMode,
-            viewFrame: latest.viewFrame,
-            prevGen: useKernelStore.getState().generation,
-          },
-        });
+      const target = latest.solidTarget;
+      const text = latest.liveText ?? latest.solidText;
+      if (!target || !text) {
+        useTextSession.getState().close();
+        return;
       }
+      const captured = {
+        wrapMode: latest.wrapMode,
+        viewFrame: latest.viewFrame,
+        depthText: latest.depthText,
+        meshMode: latest.meshMode,
+        target,
+        featureId: latest.editingFeatureId ?? trackedSolidTextId,
+        gen,
+      };
+      commitWrapped(text, latest.editingExisting ? 'Edit Solid Text' : 'Solid Text', captured);
+      if (gen !== textSessionGen) return;
+      useTextSession.setState({
+        pendingSolidPreview: {
+          target,
+          text,
+          depthText: latest.depthText.trim() || '2',
+          wrapMode: latest.wrapMode,
+          viewFrame: latest.viewFrame,
+          prevGen: useKernelStore.getState().generation,
+        },
+      });
       const doc = useDocumentStore.getState().document;
       noteAcceptedSolidRecipe(documentRecipeKey(doc));
       dropSolidTextRequest = null;
@@ -1395,13 +1504,8 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
   deleteActive: () => {
     const { mode, sketchId, activeTextId } = get();
     if (mode === 'solid') {
-      const id = get().editingFeatureId ?? trackedSolidTextId;
-      const gen = textSessionGen;
-      enqueueTextEdit(() => {
-        deleteWrappedFeature(id);
-        if (gen !== textSessionGen) return;
-        useTextSession.setState({ solidText: null, liveText: null });
-      });
+      pushSolidDraftUndo();
+      set({ solidText: null, liveText: null });
       return;
     }
     if (!sketchId || !activeTextId) return;
@@ -1419,7 +1523,7 @@ registerToolSession({
   id: 'text',
   section: 'Draw',
   isActive: () => useTextSession.getState().active,
-  close: () => useTextSession.getState().close(),
+  close: () => useTextSession.getState().cancel(),
 });
 
 useDocumentStore.subscribe((state, prev) => {

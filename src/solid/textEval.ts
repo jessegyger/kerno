@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 import { lengthMm, type ExpressionInput } from '../core/expressions/parameters';
 import type { TopoRef } from '../core/naming/topoRef';
 import type { ShapeHandle } from '../kernel/adapter';
@@ -6,6 +7,13 @@ import { classifyTextContours, type SketchText } from '../sketch/text';
 import { simplifyTextContours } from '../sketch/textSimplify';
 import type { Uv } from '../sketch/snaps';
 import {
+  buildUnfoldedFaceCharts,
+  clipPolyToTriangle2D,
+  polyArea2D,
+  ringsStayOnSeedChart,
+} from './bodySurfaceWrap';
+import {
+  usesBodySurfaceWrap,
   uvToSurface,
   type SolidWrapMode,
   type SurfaceTextFrame,
@@ -149,7 +157,7 @@ registerFeatureEvaluator('solid.text', (adapter, _doc, feature, bodies, ctx) => 
   const text = feature.params.text as SketchText | undefined;
   const rawMode = feature.params.wrapMode;
   const wrapMode: SolidWrapMode =
-    rawMode === 'view' || rawMode === 'flat' || rawMode === 'curved' ? rawMode : 'flat';
+    rawMode === 'view' || rawMode === 'flat' || rawMode === 'curved' || rawMode === 'plane' ? rawMode : 'flat';
   const viewFrame = feature.params.viewFrame as ViewPlaneFrame | undefined;
   const faceRef = feature.params.face as TopoRef | undefined;
   const faceName = faceRef?.kind === 'topo' ? faceRef.name : undefined;
@@ -239,37 +247,105 @@ registerFeatureEvaluator('solid.text', (adapter, _doc, feature, bodies, ctx) => 
     if (!fusedAny && glyphErrors.length > 0) {
       throw new Error(glyphErrors[0]!);
     }
-  } else if (frame.kind === 'plane') {
+  } else if (wrapMode === 'plane' || frame.kind === 'plane') {
     const range = isCut
       ? { start: depth, end: 0.25, both: false }
       : { start: -0.25, end: depth, both: false };
-    try {
-      const tool = adapter.extrudeProfiles(
-        { origin: frame.origin, x: frame.uDir, normal: frame.normal },
-        regions,
-        range,
-        { featureId: feature.id, planeTag: 'text' },
-      );
-      shape = isCut ? adapter.cut(shape, tool) : adapter.fuse(shape, tool);
-    } catch {
+
+    const textAnchorUv: Uv = [
+      (text.bbox.min[0] + text.bbox.max[0]) * 0.5,
+      (text.bbox.min[1] + text.bbox.max[1]) * 0.5,
+    ];
+    const charts =
+      usesBodySurfaceWrap(frame, wrapMode) && frame.kind === 'plane' && frame.bodyMesh
+        ? buildUnfoldedFaceCharts(frame.bodyMesh, frame.origin, frame.uDir, frame.vDir, frame.normal, textAnchorUv)
+        : null;
+    const allRings = regions.flatMap((r) => [r.uv, ...r.holes]);
+    const seedWasRerooted = Boolean(
+      charts &&
+        charts[0] &&
+        frame.kind === 'plane' &&
+        charts[0].normal[0] * frame.normal[0] +
+          charts[0].normal[1] * frame.normal[1] +
+          charts[0].normal[2] * frame.normal[2] <
+          0.999,
+    );
+    const multiFaceWrap = Boolean(
+      charts && charts.length > 1 && (seedWasRerooted || !ringsStayOnSeedChart(charts, allRings)),
+    );
+
+    if (multiFaceWrap && charts) {
+      const glyphTris: [Uv, Uv, Uv][] = [];
+      for (const region of regions) {
+        const outerV2 = region.uv.map(([u, v]) => new THREE.Vector2(u, v));
+        const holesV2 = region.holes.map((hole) => hole.map(([u, v]) => new THREE.Vector2(u, v)));
+        const faces = THREE.ShapeUtils.triangulateShape(outerV2, holesV2);
+        const allPts: Uv[] = [...region.uv, ...region.holes.flat()];
+        for (const [a, b, c] of faces) {
+          glyphTris.push([allPts[a]!, allPts[b]!, allPts[c]!]);
+        }
+      }
       let fusedAny = false;
-      for (let idx = 0; idx < regions.length; idx += 1) {
-        const region = regions[idx]!;
-        try {
-          const tool = adapter.extrudeProfiles(
-            { origin: frame.origin, x: frame.uDir, normal: frame.normal },
-            [region],
-            range,
-            { featureId: feature.id, planeTag: 'text' },
-          );
-          shape = isCut ? adapter.cut(shape, tool) : adapter.fuse(shape, tool);
-          fusedAny = true;
-        } catch (err) {
-          glyphErrors.push(err instanceof Error ? err.message : String(err));
+      for (const chart of charts) {
+        const clippedPolys: { uv: Uv[]; holes: Uv[][] }[] = [];
+        for (const gTri of glyphTris) {
+          for (const fTri of chart.triangles2D) {
+            const clipped = clipPolyToTriangle2D(gTri, fTri);
+            if (clipped.length >= 3 && Math.abs(polyArea2D(clipped)) > 1e-4) {
+              const cleaned = cleanRingForKernel(clipped);
+              if (cleaned.length >= 3) clippedPolys.push({ uv: cleaned, holes: [] });
+            }
+          }
+        }
+        for (const poly of clippedPolys) {
+          try {
+            const tool = adapter.extrudeProfiles(
+              { origin: chart.worldOriginAtUv0, x: chart.uDir, normal: chart.normal },
+              [poly],
+              range,
+              { featureId: feature.id, planeTag: 'text' },
+            );
+            shape = isCut ? adapter.cut(shape, tool) : adapter.fuse(shape, tool);
+            fusedAny = true;
+          } catch (err) {
+            glyphErrors.push(err instanceof Error ? err.message : String(err));
+          }
         }
       }
       if (!fusedAny && glyphErrors.length > 0) {
         throw new Error(glyphErrors[0]!);
+      }
+    } else {
+      const planeNormal: Vec3 =
+        frame.kind === 'plane' || frame.kind === 'mesh' ? frame.normal : uvToSurface(frame, 0, 0).normal;
+      try {
+        const tool = adapter.extrudeProfiles(
+          { origin: frame.origin, x: frame.uDir, normal: planeNormal },
+          regions,
+          range,
+          { featureId: feature.id, planeTag: 'text' },
+        );
+        shape = isCut ? adapter.cut(shape, tool) : adapter.fuse(shape, tool);
+      } catch {
+        let fusedAny = false;
+        for (let idx = 0; idx < regions.length; idx += 1) {
+          const region = regions[idx]!;
+          try {
+            const tool = adapter.extrudeProfiles(
+              { origin: frame.origin, x: frame.uDir, normal: planeNormal },
+              [region],
+              range,
+              { featureId: feature.id, planeTag: 'text' },
+            );
+            shape = isCut ? adapter.cut(shape, tool) : adapter.fuse(shape, tool);
+            fusedAny = true;
+          } catch (err) {
+            glyphErrors.push(err instanceof Error ? err.message : String(err));
+          }
+        }
+        if (!fusedAny && glyphErrors.length > 0) {
+          throw new Error(glyphErrors[0]!);
+        }
       }
     }
   } else {

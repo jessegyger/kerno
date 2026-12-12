@@ -28,11 +28,25 @@ registerSketchTool({
   edit: (feature) => useTextSession.getState().editSolidFeature(feature),
   highlight: (feature, solids) => geometryOwnedBy(feature.id, solids),
   gesture: textGesture,
+  enterOrder: 20,
+  enter: () => {
+    const store = useTextSession.getState();
+    if (!store.active) return false;
+    if (store.mode === 'solid') {
+      if (store.solidTarget && (store.solidText || store.liveText)) {
+        store.commitSolidText();
+        return true;
+      }
+      return false;
+    }
+    store.close();
+    return true;
+  },
   dismissOrder: 20,
   dismiss: () => {
     const store = useTextSession.getState();
     if (!store.active) return false;
-    store.close();
+    store.cancel();
     return true;
   },
 });

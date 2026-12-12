@@ -6,10 +6,29 @@
 import * as THREE from 'three';
 import { classifyTextContours, type SketchText } from '../sketch/text';
 import type { Uv } from '../sketch/snaps';
+import {
+  buildCornerFillMesh,
+  buildProjectedFaceCharts,
+  buildSmoothGeodesicGrid,
+  buildUnfoldedFaceCharts,
+  chartUvToWorld,
+  clipPolyToTriangle2D,
+  clipSegmentToTriangle2D,
+  mergeIntervals1D,
+  polyArea2D,
+  raycastBodySurfaceMesh,
+  ringsStayOnSeedChart,
+  unfoldedUvToBodySurface,
+  worldToBodyUv,
+  type BodySurfaceMesh,
+  type SmoothGeodesicSample,
+  type UnfoldedFaceChart,
+} from './bodySurfaceWrap';
 
+export type { BodySurfaceMesh, UnfoldedFaceChart };
 export type Vec3 = [number, number, number];
 
-export type SolidWrapMode = 'curved' | 'view' | 'flat';
+export type SolidWrapMode = 'curved' | 'view' | 'flat' | 'plane';
 
 export interface ViewPlaneFrame {
   origin: Vec3;
@@ -36,6 +55,8 @@ export type SurfaceTextFrame =
       uDir: Vec3;
       vDir: Vec3;
       normal: Vec3;
+      /** Full body surface mesh enabling multi-face wrapping around box edges, chamfers, and corners. */
+      bodyMesh?: BodySurfaceMesh;
     }
   | {
       kind: 'cylinder';
@@ -47,6 +68,7 @@ export type SurfaceTextFrame =
       vDir: Vec3;
       /** +1 when normal points away from axis (convex); -1 for concave hole. */
       outward: number;
+      bodyMesh?: BodySurfaceMesh;
     }
   | {
       kind: 'sphere';
@@ -57,6 +79,7 @@ export type SurfaceTextFrame =
       vDir: Vec3;
       /** +1 convex outside, -1 concave inside. */
       outward: number;
+      bodyMesh?: BodySurfaceMesh;
     }
   | {
       kind: 'mesh';
@@ -67,7 +90,24 @@ export type SurfaceTextFrame =
       positions: number[];
       normals: number[];
       indices: number[];
+      bodyMesh?: BodySurfaceMesh;
     };
+
+/** True when `frame` should unwrap across the full multi-face body mesh rather than a single analytic surface. */
+export function usesBodySurfaceWrap(frame: SurfaceTextFrame, wrapMode: SolidWrapMode): boolean {
+  return (
+    wrapMode !== 'plane' &&
+    wrapMode !== 'view' &&
+    (frame.kind === 'plane' || frame.kind === 'cylinder' || frame.kind === 'mesh') &&
+    Boolean(frame.bodyMesh && frame.bodyMesh.indices.length >= 3)
+  );
+}
+
+/** Outward unit normal at UV (0, 0) for any surface frame. */
+export function seedFrameNormal(frame: SurfaceTextFrame): Vec3 {
+  if (frame.kind === 'plane' || frame.kind === 'mesh') return frame.normal;
+  return uvToSurface(frame, 0, 0).normal;
+}
 
 export interface SurfaceFaceLike {
   faceName?: string;
@@ -417,7 +457,11 @@ function nearestDistToMesh(face: SurfaceFaceLike, pt: Vec3): number {
   return Math.sqrt(bestDist2);
 }
 
-function tangentBasisAlignedToUp(n: Vec3, preferUp: Vec3 | null): { uDir: Vec3; vDir: Vec3 } {
+function tangentBasisAlignedToUp(
+  n: Vec3,
+  preferUp: Vec3 | null,
+  preferRight?: Vec3 | null,
+): { uDir: Vec3; vDir: Vec3 } {
   if (preferUp) {
     const uCand = norm(cross(preferUp, n));
     if (uCand) {
@@ -425,7 +469,62 @@ function tangentBasisAlignedToUp(n: Vec3, preferUp: Vec3 | null): { uDir: Vec3; 
       if (vCand) return { uDir: uCand, vDir: vCand };
     }
   }
+  if (preferRight) {
+    const vCand = norm(cross(n, preferRight));
+    if (vCand) {
+      const uCand = norm(cross(vCand, n));
+      if (uCand) return { uDir: uCand, vDir: vCand };
+    }
+  }
   return tangentBasisFromNormal(n);
+}
+
+/**
+ * Pick whichever of the 4 right-handed 90° orientations around the face normal aligns
+ * closest to the active camera's right (`cam.uDir`) and up (`cam.vDir`) vectors so
+ * placed text is always right-side up in the current viewport while staying aligned to
+ * the face's natural axes.
+ */
+function orientBasisToCameraView(
+  baseU: Vec3,
+  baseV: Vec3,
+  cam: CameraViewBasis | null,
+): { uDir: Vec3; vDir: Vec3 } {
+  if (!cam) return { uDir: baseU, vDir: baseV };
+  const candidates: Array<{ uDir: Vec3; vDir: Vec3 }> = [
+    { uDir: baseU, vDir: baseV },
+    { uDir: baseV, vDir: scale(baseU, -1) },
+    { uDir: scale(baseU, -1), vDir: scale(baseV, -1) },
+    { uDir: scale(baseV, -1), vDir: baseU },
+  ];
+  let best = candidates[0]!;
+  let bestScore = -Infinity;
+  for (const c of candidates) {
+    const score = dot(c.uDir, cam.uDir) + dot(c.vDir, cam.vDir);
+    if (score > bestScore + 1e-6) {
+      bestScore = score;
+      best = c;
+    }
+  }
+  return best;
+}
+
+/** Re-orient an existing surface frame so its U/V axes are right-side up in the active camera view. */
+export function reorientSurfaceFrameToView(frame: SurfaceTextFrame): SurfaceTextFrame {
+  const cam = readActiveCameraViewBasis();
+  if (!cam) return frame;
+  if (frame.kind === 'plane' || frame.kind === 'cylinder') {
+    const { uDir, vDir } = orientBasisToCameraView(frame.uDir, frame.vDir, cam);
+    return { ...frame, uDir, vDir };
+  }
+  if (frame.kind === 'sphere') {
+    const rDir = norm(sub(frame.origin, frame.center)) ?? [1, 0, 0];
+    const nAtOrigin = scale(rDir, frame.outward);
+    const { uDir, vDir } = tangentBasisAlignedToUp(nAtOrigin, cam.vDir, cam.uDir);
+    return { ...frame, uDir, vDir };
+  }
+  const { uDir, vDir } = tangentBasisAlignedToUp(frame.normal, cam.vDir, cam.uDir);
+  return { ...frame, uDir, vDir };
 }
 
 export function recenterSphereFrame(
@@ -437,7 +536,7 @@ export function recenterSphereFrame(
   const origin = add(frame.center, scale(rDir, frame.radius));
   const nAtOrigin = scale(rDir, frame.outward);
   const cam = readActiveCameraViewBasis();
-  const { uDir, vDir } = tangentBasisAlignedToUp(nAtOrigin, preferUp ?? cam?.vDir ?? null);
+  const { uDir, vDir } = tangentBasisAlignedToUp(nAtOrigin, preferUp ?? cam?.vDir ?? null, cam?.uDir ?? null);
   return {
     ...frame,
     origin,
@@ -447,10 +546,13 @@ export function recenterSphereFrame(
 }
 
 export function surfaceFrameFromFace(face: SurfaceFaceLike, seedWorld: Vec3): SurfaceTextFrame {
+  const cam = readActiveCameraViewBasis();
+
   // 1. Planar face
   const planarNormal = isFacePlanar(face);
   if (planarNormal) {
-    const { uDir, vDir } = tangentBasisFromNormal(planarNormal);
+    const base = tangentBasisFromNormal(planarNormal);
+    const { uDir, vDir } = orientBasisToCameraView(base.uDir, base.vDir, cam);
     return {
       kind: 'plane',
       origin: [...seedWorld] as Vec3,
@@ -484,11 +586,12 @@ export function surfaceFrameFromFace(face: SurfaceFaceLike, seedWorld: Vec3): Su
       const origin = add(fittedCyl.center, add(along, scale(rDir, radius)));
       const meshN = nearestNormalOnMesh(face, origin);
       const outward = meshN && dot(meshN, rDir) < 0 ? -1 : 1;
-      // Keep text upright when cylinder axis has a vertical component; otherwise use right-handed tangent
+      // Keep text upright when cylinder axis has a vertical component; orient to camera view when available
       const axisFlip = axis[2] < -0.5 ? -1 : 1;
-      const vDir: Vec3 = scale(axis, axisFlip);
+      const baseV: Vec3 = scale(axis, axisFlip);
       const nAtOrigin = scale(rDir, outward);
-      const uDir = norm(cross(vDir, nAtOrigin)) ?? [1, 0, 0];
+      const baseU = norm(cross(baseV, nAtOrigin)) ?? [1, 0, 0];
+      const { uDir, vDir } = orientBasisToCameraView(baseU, baseV, cam);
       return {
         kind: 'cylinder',
         center: [...fittedCyl.center] as Vec3,
@@ -509,7 +612,6 @@ export function surfaceFrameFromFace(face: SurfaceFaceLike, seedWorld: Vec3): Su
     const seedOrigin = add(fittedSphere.center, scale(seedRDir, fittedSphere.radius));
     const meshN = nearestNormalOnMesh(face, seedOrigin);
     const outward = meshN && dot(meshN, seedRDir) < 0 ? -1 : 1;
-    const cam = readActiveCameraViewBasis();
     let origin = seedOrigin;
     let nAtOrigin = scale(seedRDir, outward);
     let uDir: Vec3;
@@ -526,7 +628,7 @@ export function surfaceFrameFromFace(face: SurfaceFaceLike, seedWorld: Vec3): Su
         uDir = [...cam.uDir] as Vec3;
         vDir = [...cam.vDir] as Vec3;
       } else {
-        ({ uDir, vDir } = tangentBasisAlignedToUp(nAtOrigin, cam.vDir));
+        ({ uDir, vDir } = tangentBasisAlignedToUp(nAtOrigin, cam.vDir, cam.uDir));
       }
     } else {
       ({ uDir, vDir } = tangentBasisFromNormal(nAtOrigin));
@@ -544,7 +646,9 @@ export function surfaceFrameFromFace(face: SurfaceFaceLike, seedWorld: Vec3): Su
 
   // 4. General curved surface (cone, torus, loft, freeform NURBS)
   const normal = nearestNormalOnMesh(face, seedWorld) ?? [0, 0, 1];
-  const { uDir, vDir } = tangentBasisFromNormal(normal);
+  const { uDir, vDir } = cam
+    ? tangentBasisAlignedToUp(normal, cam.vDir, cam.uDir)
+    : tangentBasisFromNormal(normal);
   return {
     kind: 'mesh',
     origin: [...seedWorld] as Vec3,
@@ -670,10 +774,14 @@ export function uvToSurface(frame: SurfaceTextFrame, u: number, v: number): { po
     const radial0 = sub(w0, scale(frame.axis, along0));
     const r0 = norm(radial0) ?? [1, 0, 0];
     const tangentPlus = cross(frame.axis, r0);
-    const sign = dot(tangentPlus, frame.uDir) >= 0 ? 1 : -1;
-    const theta = (sign * u) / frame.radius;
+    const dUAx = dot(frame.uDir, frame.axis);
+    const dUTan = dot(frame.uDir, tangentPlus);
+    const dVAx = dot(frame.vDir, frame.axis);
+    const dVTan = dot(frame.vDir, tangentPlus);
+    const arcDist = u * dUTan + v * dVTan;
+    const theta = arcDist / frame.radius;
     const rRot = rotateAround(r0, frame.axis, theta);
-    const along = along0 + v * dot(frame.vDir, frame.axis);
+    const along = along0 + u * dUAx + v * dVAx;
     const point = add(frame.center, add(scale(frame.axis, along), scale(rRot, frame.radius)));
     const normal = scale(rRot, frame.outward);
     return { point, normal };
@@ -732,17 +840,23 @@ export function worldToSurfaceUv(frame: SurfaceTextFrame, pt: Vec3, refUv?: Uv):
     const r = norm(sub(w, scale(frame.axis, along))) ?? r0;
 
     const tangentPlus = cross(frame.axis, r0);
-    const sign = dot(tangentPlus, frame.uDir) >= 0 ? 1 : -1;
+    const dUAx = dot(frame.uDir, frame.axis);
+    const dUTan = dot(frame.uDir, tangentPlus);
+    const dVAx = dot(frame.vDir, frame.axis);
+    const dVTan = dot(frame.vDir, tangentPlus);
     const cosT = Math.max(-1, Math.min(1, dot(r0, r)));
     const sinT = dot(cross(r0, r), frame.axis);
     const theta = Math.atan2(sinT, cosT);
-    let u = sign * theta * frame.radius;
+    let tanDelta = theta * frame.radius;
     if (refUv) {
+      const refTan = refUv[0] * dUTan + refUv[1] * dVTan;
       const circ = 2 * Math.PI * frame.radius;
-      while (u - refUv[0] > circ * 0.5) u -= circ;
-      while (refUv[0] - u > circ * 0.5) u += circ;
+      while (tanDelta - refTan > circ * 0.5) tanDelta -= circ;
+      while (refTan - tanDelta > circ * 0.5) tanDelta += circ;
     }
-    const v = (along - along0) * (dot(frame.vDir, frame.axis) >= 0 ? 1 : -1);
+    const axDelta = along - along0;
+    const u = axDelta * dUAx + tanDelta * dUTan;
+    const v = axDelta * dVAx + tanDelta * dVTan;
     return [u, v];
   }
   if (frame.kind === 'sphere') {
@@ -920,17 +1034,41 @@ export function uvToMappedSurface(
   v: number,
   wrapMode: SolidWrapMode = 'flat',
   viewFrame?: ViewPlaneFrame | null,
+  anchorUv?: Uv | null,
 ): { point: Vec3; normal: Vec3; depthDir: Vec3 } {
+  if (wrapMode === 'plane') {
+    const baseN = frame.kind === 'plane' || frame.kind === 'mesh' ? frame.normal : uvToSurface(frame, 0, 0).normal;
+    return {
+      point: add(frame.origin, add(scale(frame.uDir, u), scale(frame.vDir, v))),
+      normal: baseN,
+      depthDir: baseN,
+    };
+  }
   if (wrapMode === 'view' && viewFrame) {
     const rayPt = add(viewFrame.origin, add(scale(viewFrame.uDir, u), scale(viewFrame.vDir, v)));
     const projDir = scale(viewFrame.normal, -1);
-    const hit = raycastSurfaceFrame(frame, rayPt, projDir, viewFrame.origin);
+    const hit = frame.bodyMesh
+      ? raycastBodySurfaceMesh(frame.bodyMesh, rayPt, projDir, viewFrame.origin, viewFrame.normal)
+      : raycastSurfaceFrame(frame, rayPt, projDir, viewFrame.origin);
     if (hit) {
       return { point: hit.point, normal: hit.normal, depthDir: viewFrame.normal };
     }
     return { point: rayPt, normal: viewFrame.normal, depthDir: viewFrame.normal };
   }
-  // Both 'flat' (Wrapped) and 'curved' (Curved Letters) follow the curved surface frame!
+  if (usesBodySurfaceWrap(frame, wrapMode) && frame.bodyMesh) {
+    const mapped = unfoldedUvToBodySurface(
+      frame.bodyMesh,
+      frame.origin,
+      frame.uDir,
+      frame.vDir,
+      seedFrameNormal(frame),
+      u,
+      v,
+      anchorUv,
+    );
+    return { point: mapped.point, normal: mapped.normal, depthDir: mapped.normal };
+  }
+  // Curved analytic / mesh surfaces follow their surface frame.
   const surf = uvToSurface(frame, u, v);
   return { ...surf, depthDir: surf.normal };
 }
@@ -941,10 +1079,18 @@ export function worldToMappedUv(
   wrapMode: SolidWrapMode = 'flat',
   viewFrame?: ViewPlaneFrame | null,
   refUv?: Uv,
+  hitNormal?: Vec3 | null,
 ): Uv {
+  if (wrapMode === 'plane') {
+    const rel = sub(pt, frame.origin);
+    return [dot(rel, frame.uDir), dot(rel, frame.vDir)];
+  }
   if (wrapMode === 'view' && viewFrame) {
     const rel = sub(pt, viewFrame.origin);
     return [dot(rel, viewFrame.uDir), dot(rel, viewFrame.vDir)];
+  }
+  if (usesBodySurfaceWrap(frame, wrapMode) && frame.bodyMesh) {
+    return worldToBodyUv(frame.bodyMesh, frame.origin, frame.uDir, frame.vDir, seedFrameNormal(frame), pt, hitNormal, refUv);
   }
   return worldToSurfaceUv(frame, pt, refUv);
 }
@@ -1018,11 +1164,405 @@ function subdivideClosedRing(ring: Uv[], maxSegLen: number): Uv[] {
   return out;
 }
 
+/** Emit ONLY top (+hi) and bottom (+lo) cap triangles of a clipped convex 2D polygon (no internal walls!). */
+function pushConvexPolyCaps(
+  positions: number[],
+  indices: number[],
+  chart: UnfoldedFaceChart,
+  poly2D: Uv[],
+  lo: number,
+  hi: number,
+): void {
+  if (poly2D.length < 3) return;
+  const ccw = polyArea2D(poly2D) >= 0 ? poly2D : poly2D.slice().reverse();
+  const n = ccw.length;
+  const base = positions.length / 3;
+  const nrm = chart.normal;
+  const worldPts = ccw.map((uv) => chartUvToWorld(chart, uv));
+  for (const p of worldPts) {
+    positions.push(p[0] + nrm[0] * lo, p[1] + nrm[1] * lo, p[2] + nrm[2] * lo);
+  }
+  for (const p of worldPts) {
+    positions.push(p[0] + nrm[0] * hi, p[1] + nrm[1] * hi, p[2] + nrm[2] * hi);
+  }
+  for (let i = 1; i + 1 < n; i += 1) {
+    indices.push(base + n, base + n + i, base + n + i + 1);
+    indices.push(base, base + i + 1, base + i);
+  }
+}
+
+/** Emit ONE clean vertical side wall quad from `lo` to `hi` along a directed boundary segment `a -> b`. */
+function pushChartWallQuad(
+  positions: number[],
+  indices: number[],
+  chart: UnfoldedFaceChart,
+  a: Uv,
+  b: Uv,
+  lo: number,
+  hi: number,
+): void {
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (len < 1e-5) return;
+  const pA = chartUvToWorld(chart, a);
+  const pB = chartUvToWorld(chart, b);
+  const nrm = chart.normal;
+  const base = positions.length / 3;
+  positions.push(
+    pA[0] + nrm[0] * lo,
+    pA[1] + nrm[1] * lo,
+    pA[2] + nrm[2] * lo,
+    pB[0] + nrm[0] * lo,
+    pB[1] + nrm[1] * lo,
+    pB[2] + nrm[2] * lo,
+    pB[0] + nrm[0] * hi,
+    pB[1] + nrm[1] * hi,
+    pB[2] + nrm[2] * hi,
+    pA[0] + nrm[0] * hi,
+    pA[1] + nrm[1] * hi,
+    pA[2] + nrm[2] * hi,
+  );
+  indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+}
+
+/** Subtract a list of covered intervals from `[0, 1]` and return the remaining uncovered intervals. */
+function subtractIntervals(covered: Array<[number, number]>, base: Array<[number, number]>): Array<[number, number]> {
+  const mergedCov = mergeIntervals1D(covered);
+  if (mergedCov.length === 0) return base;
+  const out: Array<[number, number]> = [];
+  for (const [s0, s1] of base) {
+    let cur = s0;
+    for (const [c0, c1] of mergedCov) {
+      if (c1 <= cur + 1e-4) continue;
+      if (c0 >= s1 - 1e-4) break;
+      if (c0 > cur + 1e-4) out.push([cur, Math.min(c0, s1)]);
+      cur = Math.max(cur, c1);
+      if (cur >= s1 - 1e-4) break;
+    }
+    if (cur < s1 - 1e-4) out.push([cur, s1]);
+  }
+  return out;
+}
+
+/** Check whether a 2D segment `(a, b)` is collinear with and overlaps a crease segment `(c, d)`, returning `[t0, t1]` along `a->b`. */
+function collinearSegmentOverlap(a: Uv, b: Uv, c: Uv, d: Uv, tol = 0.05): [number, number] | null {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-5) return null;
+  const ux = dx / len;
+  const uy = dy / len;
+  const distC = Math.abs((c[0] - a[0]) * uy - (c[1] - a[1]) * ux);
+  const distD = Math.abs((d[0] - a[0]) * uy - (d[1] - a[1]) * ux);
+  if (distC > tol || distD > tol) return null;
+  const tc = ((c[0] - a[0]) * ux + (c[1] - a[1]) * uy) / len;
+  const td = ((d[0] - a[0]) * ux + (d[1] - a[1]) * uy) / len;
+  const t0 = Math.max(0, Math.min(tc, td));
+  const t1 = Math.min(1, Math.max(tc, td));
+  return t1 - t0 > 1e-4 ? [t0, t1] : null;
+}
+
+/**
+ * Emit an outward-oriented preview prism bridging a convex crease segment `wA -> wB`
+ * between two adjacent planar faces (`nA`, `nB`) for an outward emboss of `depth`:
+ * - `curved === false`: crisp 45° chamfer connecting `depth*nA` straight to `depth*nB`
+ *   (starts chamfering right at the plane with zero protruding miter corner).
+ * - `curved === true`: smooth radius-`depth` cylindrical fillet arc cross-section.
+ *
+ * Omits the two internal side walls buried inside the adjacent face extrusions so
+ * `EdgesGeometry` never renders stray seam lines down letter strokes.
+ */
+function pushConvexCornerBridge(
+  positions: number[],
+  indices: number[],
+  wA: Vec3,
+  wB: Vec3,
+  nA: Vec3,
+  nB: Vec3,
+  depth: number,
+  curved: boolean,
+  capStart = true,
+  capEnd = true,
+): void {
+  const eVec = sub(wB, wA);
+  const eLen = Math.hypot(eVec[0], eVec[1], eVec[2]);
+  if (eLen < 1e-4 || !(depth > 1e-4)) return;
+  const eDir = scale(eVec, 1 / eLen);
+  const xAxis = norm(sub(nA, scale(eDir, dot(nA, eDir))));
+  if (!xAxis) return;
+  const yAxis = norm(cross(eDir, xAxis));
+  if (!yAxis) return;
+
+  const bx = dot(nB, xAxis) * depth;
+  const by = dot(nB, yAxis) * depth;
+  if (Math.abs(by) < 1e-4) return;
+
+  let section: [number, number][];
+  if (!curved) {
+    section = [
+      [0, 0],
+      [depth, 0],
+      [bx, by],
+    ];
+  } else {
+    const endAng = Math.atan2(by, bx);
+    const arcSteps = 12;
+    section = [[0, 0]];
+    for (let k = 0; k <= arcSteps; k += 1) {
+      const a = (endAng * k) / arcSteps;
+      section.push([Math.cos(a) * depth, Math.sin(a) * depth]);
+    }
+  }
+  let originIdx = 0;
+  if (polyArea2D(section) < 0) {
+    section.reverse();
+    originIdx = section.length - 1;
+  }
+
+  const n = section.length;
+  const base = positions.length / 3;
+  for (const [sx, sy] of section) {
+    positions.push(
+      wA[0] + xAxis[0] * sx + yAxis[0] * sy,
+      wA[1] + xAxis[1] * sx + yAxis[1] * sy,
+      wA[2] + xAxis[2] * sx + yAxis[2] * sy,
+    );
+  }
+  for (const [sx, sy] of section) {
+    positions.push(
+      wB[0] + xAxis[0] * sx + yAxis[0] * sy,
+      wB[1] + xAxis[1] * sx + yAxis[1] * sy,
+      wB[2] + xAxis[2] * sx + yAxis[2] * sy,
+    );
+  }
+  // End caps (-eDir at wA, +eDir at wB) only at outer glyph boundaries (not internal split seams)
+  for (let i = 1; i + 1 < n; i += 1) {
+    if (capStart) indices.push(base, base + i + 1, base + i);
+    if (capEnd) indices.push(base + n, base + n + i, base + n + i + 1);
+  }
+  // Outer bevel / fillet walls ONLY (skip the 2 buried internal walls incident to origin [0, 0])
+  for (let i = 0; i < n; i += 1) {
+    const next = (i + 1) % n;
+    if (i === originIdx || next === originIdx) continue;
+    indices.push(base + i, base + next, base + n + next, base + i, base + n + next, base + n + i);
+  }
+}
+
+export interface ConformalGlyphMesh {
+  /** Shared indexed vertices: `[0..vertCount-1]` bottom cap (`lo`), `[vertCount..2*vertCount-1]` top cap (`hi`). */
+  positions: number[];
+  /** Smooth outward Phong normal at each vertex (`-N` on bottom, `+N` on top). */
+  smoothNormals: number[];
+  /** Outward-wound top and bottom cap triangle indices. */
+  capIndices: number[];
+  /** Outward-wound side wall triangle indices along outer + hole boundaries. */
+  wallIndices: number[];
+}
+
+/**
+ * Conformally subdivide 2D letter polygons (red-green longest-edge bisection with shared edge midpoints,
+ * zero T-junctions) and map every vertex smoothly onto `(u, v) -> P(u, v) + t * N(u, v)`.
+ *
+ * Guarantees a closed, strictly outward-oriented 2-manifold per glyph for BOTH 60fps Three.js preview
+ * (silky smooth curved tops + crisp walls) and `manifold-3d` CSG booleans on curved/compound surfaces.
+ */
+export function buildConformalCurvedGlyphMeshes(
+  regions: readonly { uv: Uv[]; holes: Uv[][] }[],
+  sample: (u: number, v: number) => SmoothGeodesicSample,
+  lo: number,
+  hi: number,
+  maxEdgeMm = 1.6,
+): ConformalGlyphMesh[] {
+  const out: ConformalGlyphMesh[] = [];
+  if (regions.length === 0 || !(hi > lo + 1e-6)) return out;
+
+  // Check surface frame handedness once at the first region centroid
+  const firstPt = regions[0]!.uv[0] ?? [0, 0];
+  const refS = sample(firstPt[0], firstPt[1]);
+  const flipHand = dot(cross(refS.uDir, refS.vDir), refS.normal) < 0;
+
+  for (const region of regions) {
+    if (region.uv.length < 3) continue;
+    const rawOuter = polyArea2D(region.uv) >= 0 ? region.uv : region.uv.slice().reverse();
+    const outerRing = subdivideClosedRing(rawOuter, maxEdgeMm);
+    const holeRings = region.holes
+      .filter((h) => h.length >= 3)
+      .map((h) => {
+        const cw = polyArea2D(h) <= 0 ? h : h.slice().reverse();
+        return subdivideClosedRing(cw, maxEdgeMm);
+      });
+
+    const outerV2 = outerRing.map(([u, v]) => new THREE.Vector2(u, v));
+    const holesV2 = holeRings.map((hole) => hole.map(([u, v]) => new THREE.Vector2(u, v)));
+    const rawFaces = THREE.ShapeUtils.triangulateShape(outerV2, holesV2);
+    if (rawFaces.length === 0) continue;
+
+    const pts: Uv[] = [...outerRing, ...holeRings.flat()];
+    let tris: [number, number, number][] = [];
+    for (const [a, b, c] of rawFaces) {
+      const pa = pts[a]!;
+      const pb = pts[b]!;
+      const pc = pts[c]!;
+      const area2 = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
+      if (Math.abs(area2) < 1e-9) continue;
+      tris.push(area2 >= 0 ? [a, b, c] : [a, c, b]);
+    }
+
+    let boundaryEdges: [number, number][] = [];
+    let ringStart = 0;
+    for (const ring of [outerRing, ...holeRings]) {
+      const len = ring.length;
+      for (let i = 0; i < len; i += 1) {
+        boundaryEdges.push([ringStart + i, ringStart + ((i + 1) % len)]);
+      }
+      ringStart += len;
+    }
+
+    // Up to 4 conformal red-green refinement passes so wide interior letter bars bend smoothly too
+    const maxEdgeSq = maxEdgeMm * maxEdgeMm;
+    const maxVertsPerGlyph = 1600;
+    for (let pass = 0; pass < 4 && pts.length < maxVertsPerGlyph; pass += 1) {
+      const edgeMid = new Map<string, number>();
+      const eKey = (i: number, j: number) => (i < j ? `${i}_${j}` : `${j}_${i}`);
+      const ensureSplit = (i: number, j: number): number => {
+        const k = eKey(i, j);
+        let mid = edgeMid.get(k);
+        if (mid !== undefined) return mid;
+        const pA = pts[i]!;
+        const pB = pts[j]!;
+        mid = pts.length;
+        pts.push([(pA[0] + pB[0]) * 0.5, (pA[1] + pB[1]) * 0.5]);
+        edgeMid.set(k, mid);
+        return mid;
+      };
+
+      let anySplit = false;
+      for (const [a, b, c] of tris) {
+        const dAB = (pts[b]![0] - pts[a]![0]) ** 2 + (pts[b]![1] - pts[a]![1]) ** 2;
+        const dBC = (pts[c]![0] - pts[b]![0]) ** 2 + (pts[c]![1] - pts[b]![1]) ** 2;
+        const dCA = (pts[a]![0] - pts[c]![0]) ** 2 + (pts[a]![1] - pts[c]![1]) ** 2;
+        if (dAB > maxEdgeSq) {
+          ensureSplit(a, b);
+          anySplit = true;
+        }
+        if (dBC > maxEdgeSq) {
+          ensureSplit(b, c);
+          anySplit = true;
+        }
+        if (dCA > maxEdgeSq) {
+          ensureSplit(c, a);
+          anySplit = true;
+        }
+      }
+      if (!anySplit) break;
+
+      const nextTris: [number, number, number][] = [];
+      for (const [a, b, c] of tris) {
+        const mAB = edgeMid.get(eKey(a, b));
+        const mBC = edgeMid.get(eKey(b, c));
+        const mCA = edgeMid.get(eKey(c, a));
+        const cnt = (mAB !== undefined ? 1 : 0) + (mBC !== undefined ? 1 : 0) + (mCA !== undefined ? 1 : 0);
+        if (cnt === 0) {
+          nextTris.push([a, b, c]);
+        } else if (cnt === 3) {
+          nextTris.push([a, mAB!, mCA!], [mAB!, b, mBC!], [mCA!, mBC!, c], [mAB!, mBC!, mCA!]);
+        } else if (cnt === 1) {
+          if (mAB !== undefined) nextTris.push([a, mAB, c], [mAB, b, c]);
+          else if (mBC !== undefined) nextTris.push([a, b, mBC], [a, mBC, c]);
+          else nextTris.push([a, b, mCA!], [mCA!, b, c]);
+        } else {
+          // 2 edges split: rotate so the unsplit edge is (c -> a)
+          let r0 = a,
+            r1 = b,
+            r2 = c,
+            s01 = mAB,
+            s12 = mBC;
+          if (mAB === undefined) {
+            r0 = b;
+            r1 = c;
+            r2 = a;
+            s01 = mBC;
+            s12 = mCA;
+          } else if (mBC === undefined) {
+            r0 = c;
+            r1 = a;
+            r2 = b;
+            s01 = mCA;
+            s12 = mAB;
+          }
+          nextTris.push([r0, s01!, r2], [s01!, r1, s12!], [s01!, s12!, r2]);
+        }
+      }
+      tris = nextTris;
+
+      const nextBoundary: [number, number][] = [];
+      for (const [uIdx, vIdx] of boundaryEdges) {
+        const m = edgeMid.get(eKey(uIdx, vIdx));
+        if (m !== undefined) {
+          nextBoundary.push([uIdx, m], [m, vIdx]);
+        } else {
+          nextBoundary.push([uIdx, vIdx]);
+        }
+      }
+      boundaryEdges = nextBoundary;
+    }
+
+    const vertCount = pts.length;
+    const positions = new Array<number>(vertCount * 2 * 3);
+    const smoothNormals = new Array<number>(vertCount * 2 * 3);
+    for (let i = 0; i < vertCount; i += 1) {
+      const [u, v] = pts[i]!;
+      const s = sample(u, v);
+      const bi = i * 3;
+      const ti = (vertCount + i) * 3;
+      positions[bi] = s.point[0] + s.normal[0] * lo;
+      positions[bi + 1] = s.point[1] + s.normal[1] * lo;
+      positions[bi + 2] = s.point[2] + s.normal[2] * lo;
+      positions[ti] = s.point[0] + s.normal[0] * hi;
+      positions[ti + 1] = s.point[1] + s.normal[1] * hi;
+      positions[ti + 2] = s.point[2] + s.normal[2] * hi;
+
+      smoothNormals[bi] = -s.normal[0];
+      smoothNormals[bi + 1] = -s.normal[1];
+      smoothNormals[bi + 2] = -s.normal[2];
+      smoothNormals[ti] = s.normal[0];
+      smoothNormals[ti + 1] = s.normal[1];
+      smoothNormals[ti + 2] = s.normal[2];
+    }
+
+    const capIndices: number[] = [];
+    for (const [a, b, c] of tris) {
+      if (!flipHand) {
+        capIndices.push(vertCount + a, vertCount + b, vertCount + c);
+        capIndices.push(c, b, a);
+      } else {
+        capIndices.push(vertCount + a, vertCount + c, vertCount + b);
+        capIndices.push(a, b, c);
+      }
+    }
+
+    const wallIndices: number[] = [];
+    for (const [uIdx, vIdx] of boundaryEdges) {
+      const tU = vertCount + uIdx;
+      const tV = vertCount + vIdx;
+      if (!flipHand) {
+        wallIndices.push(uIdx, vIdx, tV, uIdx, tV, tU);
+      } else {
+        wallIndices.push(uIdx, tV, vIdx, uIdx, tU, tV);
+      }
+    }
+
+    out.push({ positions, smoothNormals, capIndices, wallIndices });
+  }
+
+  return out;
+}
+
 /**
  * Build a fast 60fps 3D extruded mesh preview of text mapped onto `frame`.
- * - `'flat'` (Wrapped default): fast flat-topped glyphs extruded along each letter's local surface normal.
- * - `'curved'` (Curved Letters): subdivides strokes and bends every letter & top face to match the curve.
- * - `'view'` (Projected): straight ray-projection from `viewFrame` onto the curved surface & offset shell.
+ * - `'curved'` (Wrapped default): bends letters smoothly across curves/compound fillets & fillets sharp corners.
+ * - `'flat'` (Wrapped, Curved letters OFF): flat letters per tangent plane on curves & 45° chamfer on sharp corners.
+ * - `'plane'`: locks strictly flat onto the single picked plane.
+ * - `'view'` (Projected): straight ray-projection from `viewFrame` onto all visible faces of the body.
  */
 export function buildSurfaceTextPreviewGeometry(
   frame: SurfaceTextFrame,
@@ -1030,7 +1570,7 @@ export function buildSurfaceTextPreviewGeometry(
   depth: number,
   options?: { wrapMode?: SolidWrapMode; viewFrame?: ViewPlaneFrame | null },
 ): THREE.BufferGeometry {
-  const wrapMode = options?.wrapMode ?? 'flat';
+  const wrapMode = options?.wrapMode ?? 'curved';
   const viewFrame = options?.viewFrame ?? null;
   const regions = classifyTextContours(text.contours);
   const positions: number[] = [];
@@ -1038,14 +1578,548 @@ export function buildSurfaceTextPreviewGeometry(
 
   const loBase = depth >= 0 ? -0.04 : depth;
   const hiBase = depth >= 0 ? Math.max(depth, 0.05) : 0.04;
-  const isCurvedShape = frame.kind !== 'plane';
-  const shouldSubdivide = isCurvedShape && wrapMode !== 'flat';
+
+  // Exact per-face clipped Projected preview on multi-face bodies (cubes, angled faces, 3-way corners):
+  // clips each glyph cleanly against every camera-facing face's 2D projection so triangles NEVER span across box edges!
+  if (wrapMode === 'view' && viewFrame && frame.bodyMesh && frame.bodyMesh.indices.length >= 3) {
+    const pCharts = buildProjectedFaceCharts(
+      frame.bodyMesh,
+      viewFrame.origin,
+      viewFrame.uDir,
+      viewFrame.vDir,
+      viewFrame.normal,
+    );
+    if (pCharts.length > 0) {
+      const glyphTris: [Uv, Uv, Uv][] = [];
+      const glyphWallRings: Uv[][] = [];
+      for (const region of regions) {
+        if (region.uv.length < 3) continue;
+        const outerCCW = polyArea2D(region.uv) >= 0 ? region.uv : region.uv.slice().reverse();
+        glyphWallRings.push(outerCCW);
+        for (const hole of region.holes) {
+          if (hole.length < 3) continue;
+          const holeCW = polyArea2D(hole) <= 0 ? hole : hole.slice().reverse();
+          glyphWallRings.push(holeCW);
+        }
+        const outerV2 = region.uv.map(([u, v]) => new THREE.Vector2(u, v));
+        const holesV2 = region.holes.map((hole) => hole.map(([u, v]) => new THREE.Vector2(u, v)));
+        const faces = THREE.ShapeUtils.triangulateShape(outerV2, holesV2);
+        const allPts: Uv[] = [...region.uv, ...region.holes.flat()];
+        for (const [a, b, c] of faces) {
+          glyphTris.push([allPts[a]!, allPts[b]!, allPts[c]!]);
+        }
+      }
+      const lo = depth >= 0 ? -0.12 : depth;
+      const hi = depth >= 0 ? Math.max(depth, 0.05) : 0.12;
+      const vn = viewFrame.normal;
+      const projDir = scale(vn, -1);
+
+      for (const pChart of pCharts) {
+        const denom = dot(vn, pChart.normal);
+        if (Math.abs(denom) < 1e-4) continue;
+        const uvToSurfPt = (uv: Uv): Vec3 => {
+          const vp = add(viewFrame.origin, add(scale(viewFrame.uDir, uv[0]), scale(viewFrame.vDir, uv[1])));
+          const z = dot(sub(pChart.planePoint, vp), pChart.normal) / denom;
+          return add(vp, scale(vn, z));
+        };
+        const isOccluded = (uv: Uv, pt: Vec3): boolean => {
+          if (pCharts.length <= 1) return false;
+          const vp = add(viewFrame.origin, add(scale(viewFrame.uDir, uv[0]), scale(viewFrame.vDir, uv[1])));
+          const hit = raycastBodySurfaceMesh(frame.bodyMesh!, vp, projDir, viewFrame.origin, vn);
+          if (!hit) return false;
+          return dot(sub(hit.point, pt), vn) > 0.25;
+        };
+
+        // 1. Coplanar top & bottom caps clipped strictly to this visible face
+        for (const gTri of glyphTris) {
+          const gMinU = Math.min(gTri[0][0], gTri[1][0], gTri[2][0]);
+          const gMaxU = Math.max(gTri[0][0], gTri[1][0], gTri[2][0]);
+          const gMinV = Math.min(gTri[0][1], gTri[1][1], gTri[2][1]);
+          const gMaxV = Math.max(gTri[0][1], gTri[1][1], gTri[2][1]);
+          if (
+            gMaxU < pChart.bbox.minU - 1e-4 ||
+            gMinU > pChart.bbox.maxU + 1e-4 ||
+            gMaxV < pChart.bbox.minV - 1e-4 ||
+            gMinV > pChart.bbox.maxV + 1e-4
+          ) {
+            continue;
+          }
+          for (const fTri of pChart.triangles2D) {
+            const clipped = clipPolyToTriangle2D(gTri, fTri);
+            if (clipped.length < 3 || Math.abs(polyArea2D(clipped)) <= 1e-6) continue;
+            const ccw = polyArea2D(clipped) >= 0 ? clipped : clipped.slice().reverse();
+            let cu = 0;
+            let cv = 0;
+            for (const q of ccw) {
+              cu += q[0];
+              cv += q[1];
+            }
+            const midUv: Uv = [cu / ccw.length, cv / ccw.length];
+            const midPt = uvToSurfPt(midUv);
+            if (isOccluded(midUv, midPt)) continue;
+
+            const base = positions.length / 3;
+            const surfPts = ccw.map(uvToSurfPt);
+            for (const p of surfPts) {
+              positions.push(p[0] + vn[0] * lo, p[1] + vn[1] * lo, p[2] + vn[2] * lo);
+            }
+            for (const p of surfPts) {
+              positions.push(p[0] + vn[0] * hi, p[1] + vn[1] * hi, p[2] + vn[2] * hi);
+            }
+            const n = ccw.length;
+            for (let i = 1; i + 1 < n; i += 1) {
+              indices.push(base + n, base + n + i, base + n + i + 1);
+              indices.push(base, base + i + 1, base + i);
+            }
+          }
+        }
+
+        // 2. Clean outer & hole glyph walls extruded along viewFrame.normal
+        for (const ring of glyphWallRings) {
+          for (let i = 0; i < ring.length; i += 1) {
+            const pA = ring[i]!;
+            const pB = ring[(i + 1) % ring.length]!;
+            const sMinU = Math.min(pA[0], pB[0]);
+            const sMaxU = Math.max(pA[0], pB[0]);
+            const sMinV = Math.min(pA[1], pB[1]);
+            const sMaxV = Math.max(pA[1], pB[1]);
+            if (
+              sMaxU < pChart.bbox.minU - 1e-4 ||
+              sMinU > pChart.bbox.maxU + 1e-4 ||
+              sMaxV < pChart.bbox.minV - 1e-4 ||
+              sMinV > pChart.bbox.maxV + 1e-4
+            ) {
+              continue;
+            }
+            const spans: Array<[number, number]> = [];
+            for (const fTri of pChart.triangles2D) {
+              const hit = clipSegmentToTriangle2D(pA, pB, fTri);
+              if (hit) spans.push(hit);
+            }
+            for (const [t0, t1] of mergeIntervals1D(spans)) {
+              const q0: Uv = [pA[0] + (pB[0] - pA[0]) * t0, pA[1] + (pB[1] - pA[1]) * t0];
+              const q1: Uv = [pA[0] + (pB[0] - pA[0]) * t1, pA[1] + (pB[1] - pA[1]) * t1];
+              const midUv: Uv = [(q0[0] + q1[0]) * 0.5, (q0[1] + q1[1]) * 0.5];
+              const midPt = uvToSurfPt(midUv);
+              if (isOccluded(midUv, midPt)) continue;
+              const wA = uvToSurfPt(q0);
+              const wB = uvToSurfPt(q1);
+              const base = positions.length / 3;
+              positions.push(
+                wA[0] + vn[0] * lo,
+                wA[1] + vn[1] * lo,
+                wA[2] + vn[2] * lo,
+                wB[0] + vn[0] * lo,
+                wB[1] + vn[1] * lo,
+                wB[2] + vn[2] * lo,
+                wB[0] + vn[0] * hi,
+                wB[1] + vn[1] * hi,
+                wB[2] + vn[2] * hi,
+                wA[0] + vn[0] * hi,
+                wA[1] + vn[1] * hi,
+                wA[2] + vn[2] * hi,
+              );
+              indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+            }
+          }
+        }
+      }
+
+      if (positions.length > 0 && indices.length > 0) {
+        const geom = new THREE.BufferGeometry();
+        geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        geom.setIndex(indices);
+        const crisp = geom.toNonIndexed();
+        geom.dispose();
+        crisp.computeVertexNormals();
+        return crisp;
+      }
+    }
+  }
+
+  // Smooth curved / compound-fillet / curved↔flat geodesic path:
+  // When the text bbox stays on smooth curved surfaces (no sharp > 35° creases crossed),
+  // use the Phong-smoothed geodesic grid so letters curve cleanly in ALL axes with ZERO splits or flat facets!
+  if (usesBodySurfaceWrap(frame, wrapMode) && frame.bodyMesh) {
+    const seedNormal = seedFrameNormal(frame);
+    const smoothGrid = buildSmoothGeodesicGrid(
+      frame.bodyMesh,
+      frame.origin,
+      frame.uDir,
+      frame.vDir,
+      seedNormal,
+      text.bbox.min[0],
+      text.bbox.max[0],
+      text.bbox.min[1],
+      text.bbox.max[1],
+    );
+    if (smoothGrid) {
+      if (wrapMode === 'curved') {
+        const maxEdge = Math.max(0.8, Math.min(1.8, (text.bbox.max[1] - text.bbox.min[1]) * 0.08));
+        const lo = depth >= 0 ? -Math.min(0.45, Math.max(0.12, depth * 0.25)) : depth;
+        const hi = depth >= 0 ? Math.max(depth, 0.05) : 0.12;
+        const glyphMeshes = buildConformalCurvedGlyphMeshes(regions, smoothGrid.sample, lo, hi, maxEdge);
+        const outPos: number[] = [];
+        const outNrm: number[] = [];
+        for (const gm of glyphMeshes) {
+          // Top & bottom curved caps with smooth Phong vertex normals
+          for (let i = 0; i + 2 < gm.capIndices.length; i += 3) {
+            for (let k = 0; k < 3; k += 1) {
+              const vi = gm.capIndices[i + k]! * 3;
+              outPos.push(gm.positions[vi]!, gm.positions[vi + 1]!, gm.positions[vi + 2]!);
+              outNrm.push(gm.smoothNormals[vi]!, gm.smoothNormals[vi + 1]!, gm.smoothNormals[vi + 2]!);
+            }
+          }
+          // Side walls with crisp flat normals
+          for (let i = 0; i + 2 < gm.wallIndices.length; i += 3) {
+            const i0 = gm.wallIndices[i]! * 3;
+            const i1 = gm.wallIndices[i + 1]! * 3;
+            const i2 = gm.wallIndices[i + 2]! * 3;
+            const p0: Vec3 = [gm.positions[i0]!, gm.positions[i0 + 1]!, gm.positions[i0 + 2]!];
+            const p1: Vec3 = [gm.positions[i1]!, gm.positions[i1 + 1]!, gm.positions[i1 + 2]!];
+            const p2: Vec3 = [gm.positions[i2]!, gm.positions[i2 + 1]!, gm.positions[i2 + 2]!];
+            const fn = norm(cross(sub(p1, p0), sub(p2, p0))) ?? [0, 0, 1];
+            outPos.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2]);
+            outNrm.push(fn[0], fn[1], fn[2], fn[0], fn[1], fn[2], fn[0], fn[1], fn[2]);
+          }
+        }
+        const geom = new THREE.BufferGeometry();
+        geom.setAttribute('position', new THREE.Float32BufferAttribute(outPos, 3));
+        geom.setAttribute('normal', new THREE.Float32BufferAttribute(outNrm, 3));
+        return geom;
+      }
+
+      // Flat letters (`wrapMode === 'flat'`) on curved / compound surface:
+      // each individual glyph sits rigidly flat on its local smooth tangent plane, rooting into the curve cleanly.
+      for (const region of regions) {
+        if (region.uv.length < 3) continue;
+        let gMinU = Infinity,
+          gMaxU = -Infinity,
+          gMinV = Infinity,
+          gMaxV = -Infinity;
+        for (const [u, v] of region.uv) {
+          if (u < gMinU) gMinU = u;
+          if (u > gMaxU) gMaxU = u;
+          if (v < gMinV) gMinV = v;
+          if (v > gMaxV) gMaxV = v;
+        }
+        const cu = (gMinU + gMaxU) * 0.5;
+        const cv = (gMinV + gMaxV) * 0.5;
+        const at = smoothGrid.sample(cu, cv);
+        let sag = 0.25;
+        for (const [u, v] of [
+          [gMinU, gMinV],
+          [gMaxU, gMinV],
+          [gMaxU, gMaxV],
+          [gMinU, gMaxV],
+        ] as Uv[]) {
+          const sp = smoothGrid.sample(u, v).point;
+          const drop = dot(sub(at.point, sp), at.normal);
+          if (drop > sag) sag = drop;
+        }
+        const sagitta = Math.min(3.0, sag + 0.25);
+        const lo = depth >= 0 ? -sagitta : depth;
+        const hi = depth >= 0 ? Math.max(depth, 0.05) : sagitta;
+
+        const outerRing = polyArea2D(region.uv) >= 0 ? region.uv : region.uv.slice().reverse();
+        const holeRings = region.holes
+          .filter((h) => h.length >= 3)
+          .map((h) => (polyArea2D(h) <= 0 ? h : h.slice().reverse()));
+        const outerV2 = outerRing.map(([u, v]) => new THREE.Vector2(u, v));
+        const holesV2 = holeRings.map((hole) => hole.map(([u, v]) => new THREE.Vector2(u, v)));
+        const faces = THREE.ShapeUtils.triangulateShape(outerV2, holesV2);
+        const allPts: Uv[] = [...outerRing, ...holeRings.flat()];
+        if (allPts.length < 3 || faces.length === 0) continue;
+
+        const baseOffset = positions.length / 3;
+        const basePts = allPts.map(([u, v]) =>
+          add(at.point, add(scale(at.uDir, u - cu), scale(at.vDir, v - cv))),
+        );
+        for (const p of basePts) {
+          positions.push(p[0] + at.normal[0] * lo, p[1] + at.normal[1] * lo, p[2] + at.normal[2] * lo);
+        }
+        for (const p of basePts) {
+          positions.push(p[0] + at.normal[0] * hi, p[1] + at.normal[1] * hi, p[2] + at.normal[2] * hi);
+        }
+        const n = allPts.length;
+        for (const [a, b, c] of faces) {
+          indices.push(baseOffset + n + a, baseOffset + n + b, baseOffset + n + c);
+          indices.push(baseOffset + c, baseOffset + b, baseOffset + a);
+        }
+        let ringStart = 0;
+        for (const ring of [outerRing, ...holeRings]) {
+          const len = ring.length;
+          for (let i = 0; i < len; i += 1) {
+            const i0 = baseOffset + ringStart + i;
+            const i1 = baseOffset + ringStart + ((i + 1) % len);
+            indices.push(i0, i1, i1 + n, i0, i1 + n, i0 + n);
+          }
+          ringStart += len;
+        }
+      }
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geom.setIndex(indices);
+      const crisp = geom.toNonIndexed();
+      geom.dispose();
+      crisp.computeVertexNormals();
+      return crisp;
+    }
+
+    // Multi-face sharp-corner wrap path (cubes, angled faces, chamfers, 3-way corners):
+    const anchorUv: Uv = [
+      (text.bbox.min[0] + text.bbox.max[0]) * 0.5,
+      (text.bbox.min[1] + text.bbox.max[1]) * 0.5,
+    ];
+    const charts = buildUnfoldedFaceCharts(
+      frame.bodyMesh,
+      frame.origin,
+      frame.uDir,
+      frame.vDir,
+      seedNormal,
+      anchorUv,
+    );
+    const allRings = regions.flatMap((r) => [r.uv, ...r.holes]);
+    const seedWasRerooted = Boolean(charts[0] && dot(charts[0].normal, seedNormal) < 0.999);
+    const needsMultiChart =
+      charts.length > 1 && (seedWasRerooted || !ringsStayOnSeedChart(charts, allRings));
+
+    if (needsMultiChart) {
+      const isEmboss = depth > 1e-4;
+      const curvedCorners = wrapMode === 'curved';
+      const glyphTris: [Uv, Uv, Uv][] = [];
+      const glyphWallRings: Uv[][] = [];
+      for (const region of regions) {
+        if (region.uv.length < 3) continue;
+        const outerCCW = polyArea2D(region.uv) >= 0 ? region.uv : region.uv.slice().reverse();
+        glyphWallRings.push(outerCCW);
+        for (const hole of region.holes) {
+          if (hole.length < 3) continue;
+          const holeCW = polyArea2D(hole) <= 0 ? hole : hole.slice().reverse();
+          glyphWallRings.push(holeCW);
+        }
+        const outerV2 = region.uv.map(([u, v]) => new THREE.Vector2(u, v));
+        const holesV2 = region.holes.map((hole) => hole.map(([u, v]) => new THREE.Vector2(u, v)));
+        const faces = THREE.ShapeUtils.triangulateShape(outerV2, holesV2);
+        const allPts: Uv[] = [...region.uv, ...region.holes.flat()];
+        for (const [a, b, c] of faces) {
+          glyphTris.push([allPts[a]!, allPts[b]!, allPts[c]!]);
+        }
+      }
+      const lo = isEmboss ? -0.05 : depth;
+      const hi = isEmboss ? depth : 0.12;
+      const sharedConvexCreases2D: Array<[Uv, Uv]> = [];
+      if (isEmboss) {
+        for (const c of charts) {
+          for (const cr of c.creaseEdges) {
+            if (cr.convex) sharedConvexCreases2D.push([cr.a2D, cr.b2D]);
+          }
+        }
+      }
+
+      for (const chart of charts) {
+        // 1. Coplanar top & bottom caps ONLY (zero internal triangle walls!)
+        for (const gTri of glyphTris) {
+          const gMinU = Math.min(gTri[0][0], gTri[1][0], gTri[2][0]);
+          const gMaxU = Math.max(gTri[0][0], gTri[1][0], gTri[2][0]);
+          const gMinV = Math.min(gTri[0][1], gTri[1][1], gTri[2][1]);
+          const gMaxV = Math.max(gTri[0][1], gTri[1][1], gTri[2][1]);
+          if (
+            gMaxU < chart.bbox.minU - 1e-4 ||
+            gMinU > chart.bbox.maxU + 1e-4 ||
+            gMaxV < chart.bbox.minV - 1e-4 ||
+            gMinV > chart.bbox.maxV + 1e-4
+          ) {
+            continue;
+          }
+          for (const fTri of chart.triangles2D) {
+            const clipped = clipPolyToTriangle2D(gTri, fTri);
+            if (clipped.length >= 3 && Math.abs(polyArea2D(clipped)) > 1e-6) {
+              pushConvexPolyCaps(positions, indices, chart, clipped, lo, hi);
+            }
+          }
+        }
+
+        // 2. True outer + hole glyph walls clipped cleanly onto this chart
+        for (const ring of glyphWallRings) {
+          for (let i = 0; i < ring.length; i += 1) {
+            const pA = ring[i]!;
+            const pB = ring[(i + 1) % ring.length]!;
+            const sMinU = Math.min(pA[0], pB[0]);
+            const sMaxU = Math.max(pA[0], pB[0]);
+            const sMinV = Math.min(pA[1], pB[1]);
+            const sMaxV = Math.max(pA[1], pB[1]);
+            if (
+              sMaxU < chart.bbox.minU - 1e-4 ||
+              sMinU > chart.bbox.maxU + 1e-4 ||
+              sMaxV < chart.bbox.minV - 1e-4 ||
+              sMinV > chart.bbox.maxV + 1e-4
+            ) {
+              continue;
+            }
+            const spans: Array<[number, number]> = [];
+            for (const fTri of chart.triangles2D) {
+              const hit = clipSegmentToTriangle2D(pA, pB, fTri);
+              if (hit) spans.push(hit);
+            }
+            for (const [t0, t1] of mergeIntervals1D(spans)) {
+              const q0: Uv = [pA[0] + (pB[0] - pA[0]) * t0, pA[1] + (pB[1] - pA[1]) * t0];
+              const q1: Uv = [pA[0] + (pB[0] - pA[0]) * t1, pA[1] + (pB[1] - pA[1]) * t1];
+              pushChartWallQuad(positions, indices, chart, q0, q1, lo, hi);
+            }
+          }
+        }
+
+        // 3. Chart boundary walls where glyph ends at an outer/non-convex boundary
+        for (const [eA, eB] of chart.boundaryEdges2D) {
+          const eMinU = Math.min(eA[0], eB[0]);
+          const eMaxU = Math.max(eA[0], eB[0]);
+          const eMinV = Math.min(eA[1], eB[1]);
+          const eMaxV = Math.max(eA[1], eB[1]);
+          const glyphSpans: Array<[number, number]> = [];
+          for (const gTri of glyphTris) {
+            const gMinU = Math.min(gTri[0][0], gTri[1][0], gTri[2][0]);
+            const gMaxU = Math.max(gTri[0][0], gTri[1][0], gTri[2][0]);
+            const gMinV = Math.min(gTri[0][1], gTri[1][1], gTri[2][1]);
+            const gMaxV = Math.max(gTri[0][1], gTri[1][1], gTri[2][1]);
+            if (
+              gMaxU < eMinU - 1e-3 ||
+              gMinU > eMaxU + 1e-3 ||
+              gMaxV < eMinV - 1e-3 ||
+              gMinV > eMaxV + 1e-3
+            ) {
+              continue;
+            }
+            const hit = clipSegmentToTriangle2D(eA, eB, gTri);
+            if (hit) glyphSpans.push(hit);
+          }
+          if (glyphSpans.length === 0) continue;
+          const mergedGlyph = mergeIntervals1D(glyphSpans);
+          const shared: Array<[number, number]> = [];
+          for (const [cA, cB] of sharedConvexCreases2D) {
+            const cov = collinearSegmentOverlap(eA, eB, cA, cB);
+            if (cov) shared.push(cov);
+          }
+          for (const [t0, t1] of subtractIntervals(shared, mergedGlyph)) {
+            const q0: Uv = [eA[0] + (eB[0] - eA[0]) * t0, eA[1] + (eB[1] - eA[1]) * t0];
+            const q1: Uv = [eA[0] + (eB[0] - eA[0]) * t1, eA[1] + (eB[1] - eA[1]) * t1];
+            pushChartWallQuad(positions, indices, chart, q0, q1, lo, hi);
+          }
+        }
+      }
+
+      // 4. Convex 2-face crease bridges + 3-way corner vertex fills (emboss only)
+      if (isEmboss) {
+        const ptKey = (p: Vec3) =>
+          `${Math.round(p[0] * 100)},${Math.round(p[1] * 100)},${Math.round(p[2] * 100)}`;
+        const seenCrease = new Set<string>();
+        const cornerMap = new Map<string, { pos: Vec3; normals: Vec3[]; touchCount: number }>();
+        const recordCornerTouch = (pos: Vec3, nA: Vec3, nB: Vec3) => {
+          const k = ptKey(pos);
+          let entry = cornerMap.get(k);
+          if (!entry) {
+            entry = { pos, normals: [nA], touchCount: 0 };
+            cornerMap.set(k, entry);
+          } else if (entry.normals.every((e) => dot(e, nA) < 0.985)) {
+            entry.normals.push(nA);
+          }
+          if (entry.normals.every((e) => dot(e, nB) < 0.985)) {
+            entry.normals.push(nB);
+          }
+          entry.touchCount += 1;
+        };
+
+        for (const chart of charts) {
+          for (const cr of chart.creaseEdges) {
+            if (!cr.convex) continue;
+            const kA = ptKey(cr.a3D);
+            const kB = ptKey(cr.b3D);
+            const ck = kA < kB ? `${kA}|${kB}` : `${kB}|${kA}`;
+            if (seenCrease.has(ck)) continue;
+            seenCrease.add(ck);
+
+            const spans: Array<[number, number]> = [];
+            for (const gTri of glyphTris) {
+              const hit = clipSegmentToTriangle2D(cr.a2D, cr.b2D, gTri);
+              if (hit) spans.push(hit);
+            }
+            if (spans.length === 0) continue;
+            // Collect unique interior split vertices from glyph triangles so bridge edges match cap triangles 1-to-1 (zero T-junctions)
+            const splitPts: number[] = [];
+            for (const [s0, s1] of spans) {
+              splitPts.push(s0, s1);
+            }
+            splitPts.sort((a, b) => a - b);
+            for (const [t0, t1] of mergeIntervals1D(spans)) {
+              const knots: number[] = [t0];
+              for (const sp of splitPts) {
+                if (sp > t0 + 1e-4 && sp < t1 - 1e-4 && sp - knots[knots.length - 1]! > 1e-4) {
+                  knots.push(sp);
+                }
+              }
+              knots.push(t1);
+              for (let k = 0; k + 1 < knots.length; k += 1) {
+                const k0 = knots[k]!;
+                const k1 = knots[k + 1]!;
+                const wA: Vec3 = [
+                  cr.a3D[0] + (cr.b3D[0] - cr.a3D[0]) * k0,
+                  cr.a3D[1] + (cr.b3D[1] - cr.a3D[1]) * k0,
+                  cr.a3D[2] + (cr.b3D[2] - cr.a3D[2]) * k0,
+                ];
+                const wB: Vec3 = [
+                  cr.a3D[0] + (cr.b3D[0] - cr.a3D[0]) * k1,
+                  cr.a3D[1] + (cr.b3D[1] - cr.a3D[1]) * k1,
+                  cr.a3D[2] + (cr.b3D[2] - cr.a3D[2]) * k1,
+                ];
+                pushConvexCornerBridge(
+                  positions,
+                  indices,
+                  wA,
+                  wB,
+                  chart.normal,
+                  cr.neighborNormal,
+                  depth,
+                  curvedCorners,
+                  k === 0,
+                  k + 2 === knots.length,
+                );
+              }
+              if (t0 <= 0.02) recordCornerTouch(cr.a3D, chart.normal, cr.neighborNormal);
+              if (t1 >= 0.98) recordCornerTouch(cr.b3D, chart.normal, cr.neighborNormal);
+            }
+          }
+        }
+
+        // Fill every 3-way corner vertex where >= 2 convex crease bridges meet (outer bevel / sphere cap only in preview!)
+        for (const entry of cornerMap.values()) {
+          if (entry.touchCount < 2 || entry.normals.length < 3) continue;
+          const fill = buildCornerFillMesh(entry.pos, entry.normals, depth, curvedCorners, 0, true);
+          if (!fill) continue;
+          const base = positions.length / 3;
+          for (const v of fill.positions) positions.push(v);
+          for (const idx of fill.indices) indices.push(base + idx);
+        }
+      }
+
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geom.setIndex(indices);
+      const crisp = geom.toNonIndexed();
+      geom.dispose();
+      crisp.computeVertexNormals();
+      return crisp;
+    }
+  }
+
+  const isCurvedShape = frame.kind !== 'plane' && wrapMode !== 'plane';
+  const isViewMultiFace = wrapMode === 'view' && Boolean(frame.bodyMesh);
+  const shouldSubdivide = (isCurvedShape && wrapMode !== 'flat') || isViewMultiFace;
   const offHiFrame =
-    wrapMode === 'view' && viewFrame && isCurvedShape && frame.kind !== 'mesh'
+    wrapMode === 'view' && viewFrame && isCurvedShape && frame.kind !== 'mesh' && !frame.bodyMesh
       ? offsetFrameRadius(frame, hiBase)
       : null;
   const offLoFrame =
-    wrapMode === 'view' && viewFrame && isCurvedShape && frame.kind !== 'mesh'
+    wrapMode === 'view' && viewFrame && isCurvedShape && frame.kind !== 'mesh' && !frame.bodyMesh
       ? offsetFrameRadius(frame, loBase)
       : null;
 
@@ -1069,7 +2143,9 @@ export function buildSurfaceTextPreviewGeometry(
       const hiPts: Vec3[] = [];
       for (const [u, v] of allPts) {
         const rayPt = add(viewFrame.origin, add(scale(viewFrame.uDir, u), scale(viewFrame.vDir, v)));
-        const baseHit = raycastSurfaceFrame(frame, rayPt, projDir, viewFrame.origin);
+        const baseHit = frame.bodyMesh
+          ? raycastBodySurfaceMesh(frame.bodyMesh, rayPt, projDir, viewFrame.origin, viewFrame.normal)
+          : raycastSurfaceFrame(frame, rayPt, projDir, viewFrame.origin);
         const hiHit = offHiFrame ? raycastSurfaceFrame(offHiFrame, rayPt, projDir, viewFrame.origin) : null;
         const loHit = offLoFrame ? raycastSurfaceFrame(offLoFrame, rayPt, projDir, viewFrame.origin) : null;
         const baseP = baseHit ? baseHit.point : rayPt;
@@ -1128,7 +2204,9 @@ export function buildSurfaceTextPreviewGeometry(
         );
       }
     } else {
-      const mapped = allPts.map(([u, v]) => uvToMappedSurface(frame, u, v, wrapMode, viewFrame));
+      const effectiveMode: SolidWrapMode =
+        usesBodySurfaceWrap(frame, wrapMode) && frame.kind === 'plane' ? 'plane' : wrapMode;
+      const mapped = allPts.map(([u, v]) => uvToMappedSurface(frame, u, v, effectiveMode, viewFrame));
       for (const { point, normal } of mapped) {
         positions.push(
           point[0] + normal[0] * loBase,

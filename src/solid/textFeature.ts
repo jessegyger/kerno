@@ -8,6 +8,12 @@ import { completeTopoRef, TopoRefSchema } from '../core/naming/topoRef';
 const Vec3Schema = z.tuple([z.number(), z.number(), z.number()]);
 const UvSchema = z.tuple([z.number(), z.number()]);
 
+const BodySurfaceMeshSchema = z.object({
+  positions: z.array(z.number()),
+  normals: z.array(z.number()),
+  indices: z.array(z.number()),
+});
+
 const SurfaceTextFrameSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('plane'),
@@ -15,6 +21,7 @@ const SurfaceTextFrameSchema = z.discriminatedUnion('kind', [
     uDir: Vec3Schema,
     vDir: Vec3Schema,
     normal: Vec3Schema,
+    bodyMesh: BodySurfaceMeshSchema.optional(),
   }),
   z.object({
     kind: z.literal('cylinder'),
@@ -25,6 +32,7 @@ const SurfaceTextFrameSchema = z.discriminatedUnion('kind', [
     uDir: Vec3Schema,
     vDir: Vec3Schema,
     outward: z.number(),
+    bodyMesh: BodySurfaceMeshSchema.optional(),
   }),
   z.object({
     kind: z.literal('sphere'),
@@ -34,6 +42,7 @@ const SurfaceTextFrameSchema = z.discriminatedUnion('kind', [
     uDir: Vec3Schema,
     vDir: Vec3Schema,
     outward: z.number(),
+    bodyMesh: BodySurfaceMeshSchema.optional(),
   }),
   z.object({
     kind: z.literal('mesh'),
@@ -44,6 +53,7 @@ const SurfaceTextFrameSchema = z.discriminatedUnion('kind', [
     positions: z.array(z.number()),
     normals: z.array(z.number()),
     indices: z.array(z.number()),
+    bodyMesh: BodySurfaceMeshSchema.optional(),
   }),
 ]);
 
@@ -77,7 +87,7 @@ const SolidTextSchema = z.object({
   bodyId: z.string().min(1),
   face: TopoRefSchema,
   frame: SurfaceTextFrameSchema,
-  wrapMode: z.enum(['curved', 'view', 'flat']).default('flat'),
+  wrapMode: z.enum(['curved', 'view', 'flat', 'plane']).default('flat'),
   viewFrame: ViewPlaneFrameSchema.optional(),
   text: SolidTextPayloadSchema,
   depth: ExprInputSchema,

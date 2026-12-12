@@ -346,10 +346,18 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
 
   const buildTool = (depth: number, nameFaces: boolean): ShapeHandle => {
     let prism: ShapeHandle | null = null;
+    const alignHost =
+      !hasTaper && operation === 'join' && hostIndex >= 0 && Math.abs(startOffset) <= 1e-4
+        ? next[hostIndex].shape
+        : null;
     for (const group of byPlane.values()) {
+      const rawFrame = shiftedFrame(group.plane, group.placement);
+      const prepped = alignHost
+        ? adapter.prepareJoinExtrusion(alignHost, rawFrame, group.profiles)
+        : { frame: rawFrame, profiles: group.profiles };
       const piece = adapter.extrudeProfiles(
-        shiftedFrame(group.plane, group.placement),
-        group.profiles,
+        prepped.frame,
+        prepped.profiles,
         withTaper(prismRange(span, depth, distance2)),
         nameFaces ? { featureId: feature.id, planeTag: group.plane, curveHints: group.curveHints } : undefined,
       );

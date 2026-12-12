@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { useDocumentStore } from '../core/commands/store';
-import { parameterContext, userLengthMm } from '../core/expressions/parameters';
+import { asExprString, lengthMm, parameterContext, userLengthMm } from '../core/expressions/parameters';
 import { formatUserLength } from '../core/expressions/units';
-import { filletFaceRadius, type TessellatedSolid } from '../kernel/adapter';
+import { filletFaceRadius, type TessellatedFaceMesh, type TessellatedSolid } from '../kernel/adapter';
+import { useKernelStore } from '../kernel/client';
 import { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
 import { grabDragArrow, requestDragFocus, snapFilletRadius } from '../ui/dragInput';
 import type { ExtrudeArrow } from '../viewport/loopFill';
@@ -302,41 +303,168 @@ function distPointToEdge(
   return Infinity;
 }
 
+function minDistSqPointToFaceMesh(point: THREE.Vector3, face: TessellatedFaceMesh): number {
+  const pos = face.positions;
+  const idx = face.indices;
+  if (!pos || pos.length < 9 || !idx || idx.length < 3) return Infinity;
+  const tri = new THREE.Triangle();
+  const closest = new THREE.Vector3();
+  let bestSq = Infinity;
+  for (let i = 0; i + 2 < idx.length; i += 3) {
+    const ia = idx[i]! * 3;
+    const ib = idx[i + 1]! * 3;
+    const ic = idx[i + 2]! * 3;
+    if (ia + 2 >= pos.length || ib + 2 >= pos.length || ic + 2 >= pos.length) continue;
+    tri.a.set(pos[ia]!, pos[ia + 1]!, pos[ia + 2]!);
+    tri.b.set(pos[ib]!, pos[ib + 1]!, pos[ib + 2]!);
+    tri.c.set(pos[ic]!, pos[ic + 1]!, pos[ic + 2]!);
+    tri.closestPointToPoint(point, closest);
+    const dSq = closest.distanceToSquared(point);
+    if (dSq < bestSq) bestSq = dSq;
+    if (bestSq < 1e-6) break;
+  }
+  return bestSq;
+}
+
+function findCommittedFaceForHit(
+  faceData: { bodyId?: string; faceName?: string; geomType?: string },
+  hitPoint: THREE.Vector3 | undefined,
+): TessellatedFaceMesh | undefined {
+  const committedSolids = useKernelStore.getState().solids;
+  if (committedSolids.length === 0) return undefined;
+  const solid = faceData.bodyId
+    ? committedSolids.find((s) => s.bodyId === faceData.bodyId)
+    : undefined;
+
+  const rawName = faceData.faceName;
+  const isUnnamed = !rawName || rawName.startsWith('face_') || rawName.startsWith('preview_fillet/');
+  if (!isUnnamed && rawName) {
+    const searchSolids = solid ? [solid] : committedSolids;
+    for (const s of searchSolids) {
+      const exact = s.faces.find((f) => f.faceName === rawName);
+      if (exact) return exact;
+    }
+    // `tessellateDragPreviewSolid` omits `#2` disambiguation suffixes that `uniqueFaceLabels` adds.
+    const baseName = rawName.replace(/#\d+$/, '');
+    const candidates: TessellatedFaceMesh[] = [];
+    for (const s of searchSolids) {
+      for (const f of s.faces) {
+        if (f.faceName === baseName || f.faceName.startsWith(`${baseName}#`)) {
+          candidates.push(f);
+        }
+      }
+    }
+    if (candidates.length === 1) return candidates[0];
+    if (candidates.length > 1 && hitPoint) {
+      let best: TessellatedFaceMesh | undefined;
+      let bestSq = Infinity;
+      for (const cand of candidates) {
+        const dSq = minDistSqPointToFaceMesh(hitPoint, cand);
+        if (dSq < bestSq) {
+          bestSq = dSq;
+          best = cand;
+        }
+      }
+      if (best) return best;
+    }
+    return undefined;
+  }
+
+  // Never match unnamed `face_N` preview faces by index name against committed solids (indices shift
+  // when the preview adds faces and can collide with an unrelated large cylinder!). Match by 3D point instead.
+  if (!hitPoint || !solid) return undefined;
+  let best: TessellatedFaceMesh | undefined;
+  let bestSq = 0.25 * 0.25;
+  for (const f of solid.faces) {
+    if (f.geomType === 'plane') continue;
+    const dSq = minDistSqPointToFaceMesh(hitPoint, f);
+    if (dSq < bestSq) {
+      bestSq = dSq;
+      best = f;
+    }
+  }
+  return best;
+}
+
+function hasScaleAfterFeature(
+  doc: ReturnType<typeof useDocumentStore.getState>['document'],
+  featureId: string,
+): boolean {
+  const limit = doc.rollbackIndex !== null ? doc.rollbackIndex : doc.features.length;
+  let seen = false;
+  for (let i = 0; i < limit; i += 1) {
+    const f = doc.features[i];
+    if (!f) continue;
+    if (f.id === featureId) {
+      seen = true;
+      continue;
+    }
+    if (seen && !f.suppressed && f.type === 'solid.scale') return true;
+  }
+  return false;
+}
+
 function existingFilletRadius(
-  faceData: { bodyId?: string; faceName?: string; filletRadius?: number } | undefined,
+  faceData: { bodyId?: string; faceName?: string; geomType?: string; filletRadius?: number } | undefined,
   editingId: string | null,
   doc: ReturnType<typeof useDocumentStore.getState>['document'],
-): number | null {
+  hitPoint?: THREE.Vector3,
+): { radiusMm: number; faceName?: string } | null {
   if (!faceData) return null;
   if (faceData.faceName?.startsWith('preview_fillet/')) return null;
-  const direct = filletFaceRadius(faceData);
-  if (direct != null) return direct;
-  const owner = findOwningFilletFeature(faceData.faceName, doc);
-  if (!owner || owner.id === editingId) return null;
-  const raw = owner.params?.radius;
-  const expr =
-    typeof raw === 'string'
-      ? raw
-      : raw && typeof raw === 'object' && 'expr' in raw && typeof (raw as { expr?: unknown }).expr === 'string'
-        ? (raw as { expr: string }).expr
-        : '';
-  if (!expr) return null;
-  try {
-    const val = userLengthMm(expr, parameterContext(doc));
-    return val > 0 ? val : null;
-  } catch {
-    return null;
+  if (faceData.geomType === 'plane') return null;
+
+  const committedFace = findCommittedFaceForHit(faceData, hitPoint);
+  const resolvedFaceName = committedFace?.faceName ?? faceData.faceName;
+  const resolvedGeomType = committedFace?.geomType ?? faceData.geomType;
+  if (resolvedGeomType === 'plane') return null;
+
+  // Prefer the owning `solid.fillet` feature's exact parametric radius whenever no subsequent
+  // `solid.scale` changed the body's physical size — this is exact even on curved `revolution`
+  // or G2/G3 `bspline` blends, heavy solids, and live drag previews.
+  const owner = findOwningFilletFeature(resolvedFaceName, doc, resolvedGeomType, faceData.bodyId);
+  const ownerRadiusMm = (() => {
+    if (!owner || owner.id === editingId) return null;
+    const expr = asExprString(owner.params?.radius as Parameters<typeof asExprString>[0]);
+    if (!expr) return null;
+    try {
+      const val = lengthMm(expr, parameterContext(doc));
+      return val > 0 ? val : null;
+    } catch {
+      return null;
+    }
+  })();
+
+  if (owner && ownerRadiusMm != null && !hasScaleAfterFeature(doc, owner.id)) {
+    return { radiusMm: ownerRadiusMm, faceName: resolvedFaceName };
   }
+
+  // Scaled fillets or imported STEP/BREP fillets without an owning feature use the geometric radius.
+  const direct = filletFaceRadius(faceData);
+  if (direct != null) return { radiusMm: direct, faceName: resolvedFaceName };
+  const committedR = filletFaceRadius(committedFace);
+  if (committedR != null) return { radiusMm: committedR, faceName: resolvedFaceName };
+  if (ownerRadiusMm != null) return { radiusMm: ownerRadiusMm, faceName: resolvedFaceName };
+  return null;
 }
 
 function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
   const state = useFilletStore.getState();
   if (!state.active) return false;
   const doc = useDocumentStore.getState().document;
-  const faceHit = host.raycaster.intersectObjects(host.solidGroup.children, true).find((hit) => solidFaceUserData(hit.object.userData));
-  const faceData = faceHit?.object.userData as { bodyId?: string; faceName?: string; filletRadius?: number } | undefined;
+  const faceHit = host.raycaster
+    .intersectObjects(host.solidGroup.children, true)
+    .find(
+      (hit) =>
+        hit.object.visible &&
+        solidFaceUserData(hit.object.userData) &&
+        !host.clipPlanes?.some((plane) => plane.distanceToPoint(hit.point) < -1e-4),
+    );
+  const faceData = faceHit?.object.userData as
+    | { bodyId?: string; faceName?: string; geomType?: string; filletRadius?: number }
+    | undefined;
   if (state.edges.length === 0 && state.vertices.length === 0 && !state.editingId && faceData) {
-    const owningFillet = findOwningFilletFeature(faceData.faceName, doc, undefined, faceData.bodyId);
+    const owningFillet = findOwningFilletFeature(faceData.faceName, doc, faceData.geomType, faceData.bodyId);
     if (owningFillet) {
       state.edit(owningFillet);
       return true;
@@ -353,7 +481,8 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
     state.toggleVertex(vertex);
     return true;
   }
-  const matchedRadius = existingFilletRadius(faceData, state.editingId, doc);
+  const matched = existingFilletRadius(faceData, state.editingId, doc, faceHit?.point);
+  const matchedRadius = matched?.radiusMm ?? null;
   // In Vertex mode (one or more corners selected), allow snapping radius from an existing fillet face,
   // otherwise only allow picking additional corners, not edges.
   if (state.vertices.length > 0) {
@@ -362,7 +491,8 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
   }
   const curve = host.edgeAt?.(event) ?? null;
   // When edges are already selected and the user clicks directly on an existing fillet face,
-  // match its radius instead of picking one of the fillet's smooth/tangent boundary edges.
+  // match its radius instead of picking one of the fillet's smooth/tangent boundary edges
+  // or a sharp edge buried behind the clicked fillet face.
   if (state.edges.length > 0 && matchedRadius != null) {
     const curveWire = curve
       ? (host.solids
@@ -371,9 +501,16 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
           | { isSmooth?: boolean; isFilletTangent?: boolean }
           | undefined)
       : undefined;
-    const facePrefix = faceData?.faceName ? faceData.faceName.split('/')[0] : '';
+    const resolvedFaceName = matched?.faceName ?? faceData?.faceName ?? '';
+    const facePrefix = resolvedFaceName.includes('/') ? resolvedFaceName.split('/')[0] : '';
+    const curveOccludedByFace = Boolean(
+      curve?.point &&
+        faceHit &&
+        host.camera.position.distanceTo(new THREE.Vector3(...curve.point)) > faceHit.distance + 0.5,
+    );
     const curveIsFilletBoundary =
       !curve ||
+      curveOccludedByFace ||
       Boolean(curveWire?.isSmooth) ||
       Boolean(curveWire?.isFilletTangent) ||
       (Boolean(facePrefix) && curve.edgeName.includes(`${facePrefix}/`));
@@ -448,8 +585,7 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
     state.toggleEdgeChain(chain, anchor);
     return true;
   }
-  const snapped = matchedRadius ?? filletFaceRadius(faceData);
-  if (snapped != null) snapFilletRadius(snapped);
+  if (matchedRadius != null) snapFilletRadius(matchedRadius);
   return true;
 }
 

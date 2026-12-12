@@ -8,8 +8,100 @@ import { handlesForTextBbox } from '../sketch/textGesture';
 import { useKernelStore } from '../kernel/client';
 import { showSolidTextMeshPreview } from '../sketch/solidTextPreview';
 import { findActiveTextItem, useTextSession } from '../sketch/textSession';
-import { buildSurfaceTextPreviewGeometry, uvToMappedSurface } from '../solid/surfaceText';
+import {
+  buildSurfaceTextPreviewGeometry,
+  usesBodySurfaceWrap,
+  uvToMappedSurface,
+} from '../solid/surfaceText';
+import { themeColor } from '../ui/theme';
+import { applyAppearanceToMaterial, ensureBoxProjectedUvs } from './appearanceTextures';
 import { fromPlaneUv } from './planes';
+
+function addSolidTextPreviewMeshes(
+  group: THREE.Group,
+  doc: DocumentModel,
+  bodyId: string,
+  previewGeo: THREE.BufferGeometry,
+  depth: number,
+): void {
+  const isCut = depth < 0;
+  if (isCut) {
+    const cutMat = new THREE.MeshStandardMaterial({
+      color: '#e03e36',
+      transparent: false,
+      opacity: 1,
+      roughness: 0.38,
+      metalness: 0.06,
+      side: THREE.DoubleSide,
+      depthTest: true,
+      depthWrite: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const mesh = new THREE.Mesh(previewGeo, cutMat);
+    mesh.renderOrder = 60;
+    group.add(mesh);
+
+    // Subtle X-ray pass so the cut depth into the body stays legible from outside
+    const xrayMat = new THREE.MeshBasicMaterial({
+      color: '#e03e36',
+      transparent: true,
+      opacity: 0.18,
+      side: THREE.DoubleSide,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const xrayMesh = new THREE.Mesh(previewGeo.clone(), xrayMat);
+    xrayMesh.renderOrder = 61;
+    group.add(xrayMesh);
+
+    const edgeGeo = new THREE.EdgesGeometry(previewGeo, 28);
+    const edgeMat = new THREE.LineBasicMaterial({
+      color: '#ff5247',
+      transparent: false,
+      opacity: 1,
+    });
+    const edges = new THREE.LineSegments(edgeGeo, edgeMat);
+    edges.renderOrder = 62;
+    group.add(edges);
+    return;
+  }
+
+  const faceColor = themeColor('solid-face');
+  const bodyApp = doc.bodies?.[bodyId]?.appearance;
+  ensureBoxProjectedUvs(previewGeo);
+  const previewMat = new THREE.MeshStandardMaterial({
+    color: faceColor,
+    transparent: false,
+    opacity: 1,
+    roughness: 0.34,
+    metalness: 0.12,
+    envMapIntensity: 0.22,
+    side: THREE.DoubleSide,
+    depthTest: true,
+    depthWrite: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  if (bodyApp) {
+    applyAppearanceToMaterial(previewMat, bodyApp, faceColor, 0.34, 0.12, 1);
+  }
+  const mesh = new THREE.Mesh(previewGeo, previewMat);
+  mesh.renderOrder = 60;
+  group.add(mesh);
+
+  const edgeGeo = new THREE.EdgesGeometry(previewGeo, 28);
+  const edgeMat = new THREE.LineBasicMaterial({
+    color: themeColor('solid-edge'),
+    transparent: false,
+    opacity: 1,
+  });
+  const edges = new THREE.LineSegments(edgeGeo, edgeMat);
+  edges.renderOrder = 61;
+  group.add(edges);
+}
 
 function disposeGroup(group: THREE.Group) {
   while (group.children.length > 0) {
@@ -22,13 +114,51 @@ function disposeGroup(group: THREE.Group) {
   }
 }
 
-function sampleEdge(toWorld: (uv: Uv) => THREE.Vector3, a: Uv, b: Uv, steps: number): THREE.Vector3[] {
-  const out: THREE.Vector3[] = [];
+/**
+ * Sample an edge from `a` to `b` in UV space, splitting into separate polyline chunks whenever
+ * consecutive samples jump across a 3-way corner chart discontinuity so the bounding box never
+ * draws a folded diagonal line across a corner.
+ */
+function sampleEdgeChunks(toWorld: (uv: Uv) => THREE.Vector3, a: Uv, b: Uv, steps: number): THREE.Vector3[][] {
+  const stepUvLen = Math.hypot(b[0] - a[0], b[1] - a[1]) / Math.max(steps, 1);
+  const jumpLimit = Math.max(stepUvLen * 2.4, 1.5);
+  const chunks: THREE.Vector3[][] = [];
+  let cur: THREE.Vector3[] = [];
   for (let i = 0; i <= steps; i += 1) {
     const t = i / steps;
-    out.push(toWorld([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]));
+    const pt = toWorld([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    if (cur.length > 0 && pt.distanceTo(cur[cur.length - 1]!) > jumpLimit) {
+      if (cur.length >= 2) chunks.push(cur);
+      cur = [pt];
+    } else {
+      cur.push(pt);
+    }
   }
-  return out;
+  if (cur.length >= 2) chunks.push(cur);
+  return chunks;
+}
+
+function addDashedBoxEdge(
+  group: THREE.Group,
+  pts: THREE.Vector3[],
+  wpp: number,
+  color = 0x9ec5fe,
+  dashed = true,
+): void {
+  if (pts.length < 2) return;
+  const geo = new THREE.BufferGeometry().setFromPoints(pts);
+  const mat = dashed
+    ? new THREE.LineDashedMaterial({
+        color,
+        dashSize: Math.max(wpp * 6, 0.5),
+        gapSize: Math.max(wpp * 4, 0.35),
+        depthTest: false,
+      })
+    : new THREE.LineBasicMaterial({ color, depthTest: false });
+  const line = new THREE.Line(geo, mat);
+  if (dashed) line.computeLineDistances();
+  line.renderOrder = dashed ? 89 : 90;
+  group.add(line);
 }
 
 export function syncTextOverlay(
@@ -91,22 +221,15 @@ export function syncTextOverlay(
         wrapMode: pending.wrapMode,
         viewFrame: pending.viewFrame,
       });
-      const isCut = depth < 0;
-      const previewMat = new THREE.MeshStandardMaterial({
-        color: isCut ? 0xe06c75 : 0xf3dca2,
-        transparent: true,
-        opacity: isCut ? 0.55 : 0.72,
-        roughness: 0.45,
-        metalness: 0.08,
-        side: THREE.DoubleSide,
-        depthWrite: !isCut,
-      });
-      const mesh = new THREE.Mesh(previewGeo, previewMat);
-      mesh.renderOrder = 60;
-      group.add(mesh);
+      addSolidTextPreviewMeshes(group, doc, pending.target.bodyId, previewGeo, depth);
     }
     return;
   }
+
+  const active = findActiveTextItem(session);
+  const activeAnchorUv: Uv | null = active
+    ? [(active.bbox.min[0] + active.bbox.max[0]) * 0.5, (active.bbox.min[1] + active.bbox.max[1]) * 0.5]
+    : null;
 
   let toWorld: ((uv: Uv) => THREE.Vector3) | null = null;
   let isCurved = false;
@@ -114,7 +237,11 @@ export function syncTextOverlay(
   if (session.mode === 'solid') {
     const target = session.solidTarget;
     if (!target) return;
-    isCurved = target.frame.kind !== 'plane';
+    isCurved =
+      session.wrapMode !== 'plane' &&
+      (target.frame.kind !== 'plane' ||
+        usesBodySurfaceWrap(target.frame, session.wrapMode) ||
+        (session.wrapMode === 'view' && Boolean(target.frame.bodyMesh)));
     toWorld = (uv: Uv) => {
       const { point, depthDir } = uvToMappedSurface(
         target.frame,
@@ -122,6 +249,7 @@ export function syncTextOverlay(
         uv[1],
         session.wrapMode,
         session.viewFrame,
+        activeAnchorUv,
       );
       return new THREE.Vector3(
         point[0] + depthDir[0] * 0.06,
@@ -141,29 +269,7 @@ export function syncTextOverlay(
 
   const segSteps = isCurved ? 20 : 1;
 
-  // 0. Locked solid face indicator before box is drawn
-  if (session.mode === 'solid' && session.solidTarget && !session.boxDraftStart && !findActiveTextItem(session)) {
-    const c = toWorld([0, 0]);
-    const dist = Math.max(camera.position.distanceTo(c), 0.1);
-    const wpp =
-      camera instanceof THREE.PerspectiveCamera
-        ? (2 * dist * Math.tan((camera.fov * Math.PI) / 360)) / Math.max(viewHeight, 1)
-        : 0.1;
-    const arm = Math.max(wpp * 14, 1.5);
-    const uLine = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints(sampleEdge(toWorld, [-arm, 0], [arm, 0], segSteps)),
-      new THREE.LineBasicMaterial({ color: 0x4da3ff, depthTest: false }),
-    );
-    const vLine = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints(sampleEdge(toWorld, [0, -arm], [0, arm], segSteps)),
-      new THREE.LineBasicMaterial({ color: 0x4da3ff, depthTest: false }),
-    );
-    uLine.renderOrder = 90;
-    vLine.renderOrder = 90;
-    group.add(uLine, vLine);
-  }
-
-  // 1. Box placement rubber-band rectangle (hugs curved surfaces!)
+  // 1. Box placement rubber-band rectangle (hugs curved surfaces & wraps around corners!)
   if (session.boxDraftStart && session.boxDraftEnd) {
     const a = session.boxDraftStart;
     const b = session.boxDraftEnd;
@@ -171,22 +277,21 @@ export function syncTextOverlay(
     const maxX = Math.max(a[0], b[0]);
     const minY = Math.min(a[1], b[1]);
     const maxY = Math.max(a[1], b[1]);
-    const pts = [
-      ...sampleEdge(toWorld, [minX, minY], [maxX, minY], segSteps),
-      ...sampleEdge(toWorld, [maxX, minY], [maxX, maxY], segSteps).slice(1),
-      ...sampleEdge(toWorld, [maxX, maxY], [minX, maxY], segSteps).slice(1),
-      ...sampleEdge(toWorld, [minX, maxY], [minX, minY], segSteps).slice(1),
+    const rectEdges: Array<[Uv, Uv]> = [
+      [[minX, minY], [maxX, minY]],
+      [[maxX, minY], [maxX, maxY]],
+      [[maxX, maxY], [minX, maxY]],
+      [[minX, maxY], [minX, minY]],
     ];
-    const geo = new THREE.BufferGeometry().setFromPoints(pts);
-    const mat = new THREE.LineBasicMaterial({ color: 0x4da3ff, depthTest: false });
-    const line = new THREE.Line(geo, mat);
-    line.renderOrder = 90;
-    group.add(line);
+    for (const [ea, eb] of rectEdges) {
+      for (const chunk of sampleEdgeChunks(toWorld, ea, eb, segSteps)) {
+        addDashedBoxEdge(group, chunk, 0.1, 0x4da3ff, false);
+      }
+    }
     return;
   }
 
   // 2. Active text bounding box, handles, rotate knob, move arrows, and live contours / 3D preview
-  const active = findActiveTextItem(session);
   if (!active) return;
 
   const centerWorld = toWorld([
@@ -201,9 +306,8 @@ export function syncTextOverlay(
         ? (camera.top - camera.bottom) / (camera.zoom * Math.max(viewHeight, 1))
         : 0.1;
 
-  // Solid mode: live 3D extruded mesh preview (outward emboss or negative cut).
-  // The exact B-rep stays off unless the user turns B-rep preview on. With that
-  // on, the mesh stays for a drag and while the kernel rebuilds, then the solid is the picture.
+  // Solid mode: live 3D opaque extruded mesh preview (outward emboss or negative cut).
+  let drewSolidMeshPreview = false;
   if (session.mode === 'solid' && session.solidTarget) {
     let depth = 2;
     try {
@@ -228,24 +332,13 @@ export function syncTextOverlay(
         wrapMode: session.wrapMode,
         viewFrame: session.viewFrame,
       });
-      const isCut = depth < 0;
-      const previewMat = new THREE.MeshStandardMaterial({
-        color: isCut ? 0xe06c75 : 0xf3dca2,
-        transparent: true,
-        opacity: isCut ? 0.55 : 0.72,
-        roughness: 0.45,
-        metalness: 0.08,
-        side: THREE.DoubleSide,
-        depthWrite: !isCut,
-      });
-      const mesh = new THREE.Mesh(previewGeo, previewMat);
-      mesh.renderOrder = 60;
-      group.add(mesh);
+      addSolidTextPreviewMeshes(group, doc, session.solidTarget.bodyId, previewGeo, depth);
+      drewSolidMeshPreview = true;
     }
   }
 
-  // Projected contours on surface (in solid mode always, in sketch mode during live drag)
-  if (session.mode === 'solid' || session.liveText) {
+  // Projected contours on surface (in sketch mode during live drag, or solid mode when 3D solid mesh preview is off)
+  if ((session.mode === 'solid' && !drewSolidMeshPreview) || (session.mode === 'sketch' && session.liveText)) {
     for (const ring of active.contours) {
       if (ring.length < 3) continue;
       const pts = ring.map((uv) => toWorld!(uv));
@@ -259,23 +352,17 @@ export function syncTextOverlay(
   }
 
   const { min, max } = active.bbox;
-  const boxPts = [
-    ...sampleEdge(toWorld, [min[0], min[1]], [max[0], min[1]], segSteps),
-    ...sampleEdge(toWorld, [max[0], min[1]], [max[0], max[1]], segSteps).slice(1),
-    ...sampleEdge(toWorld, [max[0], max[1]], [min[0], max[1]], segSteps).slice(1),
-    ...sampleEdge(toWorld, [min[0], max[1]], [min[0], min[1]], segSteps).slice(1),
+  const boxEdges: Array<[Uv, Uv]> = [
+    [[min[0], min[1]], [max[0], min[1]]],
+    [[max[0], min[1]], [max[0], max[1]]],
+    [[max[0], max[1]], [min[0], max[1]]],
+    [[min[0], max[1]], [min[0], min[1]]],
   ];
-  const boxGeo = new THREE.BufferGeometry().setFromPoints(boxPts);
-  const boxMat = new THREE.LineDashedMaterial({
-    color: 0x9ec5fe,
-    dashSize: Math.max(wpp * 6, 0.5),
-    gapSize: Math.max(wpp * 4, 0.35),
-    depthTest: false,
-  });
-  const boxLine = new THREE.Line(boxGeo, boxMat);
-  boxLine.computeLineDistances();
-  boxLine.renderOrder = 89;
-  group.add(boxLine);
+  for (const [ea, eb] of boxEdges) {
+    for (const chunk of sampleEdgeChunks(toWorld, ea, eb, segSteps)) {
+      addDashedBoxEdge(group, chunk, wpp, 0x9ec5fe, true);
+    }
+  }
 
   const { handles, rotateStem, moveArrows } = handlesForTextBbox(min, max, wpp);
 
@@ -286,21 +373,24 @@ export function syncTextOverlay(
   stemLine.renderOrder = 89;
   group.add(stemLine);
 
-  // Center move arrows
+  // Center axis-constrained move arrows (U = horizontal right/left, V = vertical up/down)
   for (const arrow of moveArrows) {
+    const axis: 'u' | 'v' = arrow.dir[0] !== 0 ? 'u' : 'v';
+    const isActiveAxis = session.activeMoveAxis === axis;
+    const arrowColor = isActiveAxis ? 0xfbbf24 : 0x6ea8fe;
     const aGeo = new THREE.BufferGeometry().setFromPoints([toWorld(arrow.from), toWorld(arrow.to)]);
-    const aMat = new THREE.LineBasicMaterial({ color: 0x6ea8fe, depthTest: false });
+    const aMat = new THREE.LineBasicMaterial({ color: arrowColor, depthTest: false });
     const aLine = new THREE.Line(aGeo, aMat);
-    aLine.renderOrder = 90;
+    aLine.renderOrder = isActiveAxis ? 93 : 90;
     group.add(aLine);
 
     const tipPos = toWorld(arrow.to);
-    const tipGeo = new THREE.CircleGeometry(Math.max(wpp * 3.5, 0.35), 12);
-    const tipMat = new THREE.MeshBasicMaterial({ color: 0x6ea8fe, depthTest: false, side: THREE.DoubleSide });
+    const tipGeo = new THREE.CircleGeometry(Math.max(wpp * (isActiveAxis ? 5.0 : 3.5), isActiveAxis ? 0.5 : 0.35), 14);
+    const tipMat = new THREE.MeshBasicMaterial({ color: arrowColor, depthTest: false, side: THREE.DoubleSide });
     const tip = new THREE.Mesh(tipGeo, tipMat);
     tip.position.copy(tipPos);
     tip.quaternion.copy(camera.quaternion);
-    tip.renderOrder = 91;
+    tip.renderOrder = isActiveAxis ? 94 : 91;
     group.add(tip);
   }
 

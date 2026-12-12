@@ -3,7 +3,8 @@ import type { Part } from '@classcad/smlibwasm';
 import { createNewDocument } from '../../core/document/types';
 import { resolveTopoRef } from '../../core/naming/names';
 import { outlineProfileRef, outlineSketchFeature } from '../../sketch/loops';
-import { placementOnFace } from '../../sketch/placement';
+import { placementOnFace, type SketchPlacement } from '../../sketch/placement';
+import { faceOutlineUv } from '../../viewport/faceOutline';
 import { SMLibKernelAdapter, TessellatedSolid, indexPart } from '../adapter';
 import { mergeCoplanarFaces } from '../mergeCoplanar';
 import { regenerateDocument } from '../regen';
@@ -298,6 +299,380 @@ describe('two collinear extrudes', () => {
     for (const other of vertical.slice(1)) {
       const there = short.solids[0].nameTable.edges.get(other.edgeName)!.signature.centroid;
       expect(Math.hypot(at[0] - pickedAt[0], at[1] - pickedAt[1])).toBeLessThan(Math.hypot(at[0] - there[0], at[1] - there[1]));
+    }
+  });
+
+  it('never inverts a coplanar wall normal when joining a 1e-6-offset extrude onto a filleted block', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const sm = await import('@classcad/smlibwasm');
+    const { Box, Pos } = sm;
+
+    // Reproduce a filleted block extended along -Y by a flush join whose -X wall sits 1e-6 mm off.
+    let base = Box(72.043782, 74.051195, 89.0894, { align: ['min', 'min', 'max'] })
+      .moved(Pos(-34.980594, -51.696062, 0));
+    const frontVerts = [...base.edges()].filter(
+      (e) => Math.abs(e.start.y - 22.355133) < 0.01 && Math.abs(e.end.y - 22.355133) < 0.01 && Math.abs(e.start.z - e.end.z) > 80,
+    );
+    base = base.fillet(frontVerts, 20.5608);
+    const topFrontLoop = [...base.edges()].filter(
+      (e) => Math.abs(e.start.z) < 0.01 && Math.abs(e.end.z) < 0.01 && e.center().y > -51.6,
+    );
+    base = base.fillet(topFrontLoop, 13.5014);
+
+    // Join a flush extension whose -X face is 1e-6 mm beyond base's -X face.
+    const ext = Box(72.043783, 39.727, 89.0894, { align: ['min', 'max', 'max'] })
+      .moved(Pos(-34.980595, -51.69606018, 0));
+    const fused = base.fuse(ext);
+    expect(fused.isValid({ strict: true })).toBe(true);
+
+    const merged = mergeCoplanarFaces(fused);
+    expect(merged.isValid({ strict: true })).toBe(true);
+    expect(merged.check()).toHaveLength(0);
+
+    // Every planar face on the -X side must keep its outward normal (-1, 0, 0).
+    const negXFaces = [...merged.faces()].filter((f) => f.isPlanar && f.center().x < -34);
+    expect(negXFaces.length).toBeGreaterThan(0);
+    for (const f of negXFaces) {
+      expect(f.normalAt().x).toBeLessThan(-0.99);
+    }
+
+    // All 3 top-back convex edges must fillet cleanly at both partial and matching (13.5014) radius.
+    const topBack3 = [...merged.edges()].filter((e) => {
+      if (Math.abs(e.start.z) > 0.01 || Math.abs(e.end.z) > 0.01) return false;
+      return e.length > 30 && (e.start.y < -90 || e.end.y < -90);
+    });
+    expect(topBack3).toHaveLength(3);
+    for (const e of topBack3) {
+      expect(e.convexity).toBe('convex');
+    }
+    for (const r of [2.8978, 13.5014]) {
+      const filleted = merged.fillet(topBack3, r);
+      expect(filleted.isValid({ strict: true })).toBe(true);
+    }
+  });
+
+  it('indexes and tessellates sub-micron circular arc edges quickly', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const sm = await import('@classcad/smlibwasm');
+    const { Box, Pos } = sm;
+
+    // Build a filleted block + slightly narrower (+0.006 mm) flush extension so matching the
+    // existing 18.6 mm fillet radius invokes Forge and leaves a sub-micron circular arc edge.
+    let base = Box(57.3184, 56.4747, 70.6074, { align: ['min', 'min', 'max'] })
+      .moved(Pos(-22.4218, -34.9808, 0));
+    const posYVerts = [...base.edges()].filter(
+      (e) => Math.abs(e.start.y - 21.4939) < 0.01 && Math.abs(e.end.y - 21.4939) < 0.01 && Math.abs(e.start.z - e.end.z) > 60,
+    );
+    base = base.fillet(posYVerts, 18.5971);
+    const ext = Box(57.3184, 56.4747, 64.886, { align: ['min', 'min', 'min'] })
+      .moved(Pos(-22.4218, -34.9808, 0));
+    const fused = mergeCoplanarFaces(base.fuse(ext));
+    const posYTop3 = [...fused.edges()].filter(
+      (e) =>
+        Math.abs(e.start.y - 21.4939) < 0.01 &&
+        Math.abs(e.end.y - 21.4939) < 0.01 &&
+        Math.min(e.start.z, e.end.z) >= -0.01 &&
+        e.convexity === 'convex' &&
+        e.length > 20,
+    );
+    expect(posYTop3).toHaveLength(3);
+
+    const fil = fused.fillet(posYTop3, 18.5971);
+    expect(fil.isValid({ strict: true })).toBe(true);
+
+    const t0 = performance.now();
+    const table = indexPart(fil);
+    const solid = adapter.tessellateSolid('body_fast', fil, table);
+    const preview = adapter.tessellateDragPreview('body_fast', fil as never);
+    const elapsedMs = performance.now() - t0;
+
+    expect(solid.faces.length).toBeGreaterThan(0);
+    expect(solid.edges.length).toBeGreaterThan(0);
+    expect(preview.faces.length).toBeGreaterThan(0);
+    // Previously took ~15,500 ms when edge.pointAt/center/length hit SMLib's arc-length integrator on a sub-micron arc.
+    expect(elapsedMs).toBeLessThan(1500);
+  });
+
+  it('snaps Float32-drifted (1e-6 mm) join-extrude profiles onto host Float64 side walls for seamless matching fillets', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const doc = createNewDocument('Float32 drift join');
+    const baseUv = [
+      [-22.421797, -34.980843],
+      [34.896552, -34.980843],
+      [34.896552, 21.493897],
+      [-22.421797, 21.493897],
+    ] as [number, number][];
+    // Simulate Float32 quantization drift (+1e-6 on max X, -1e-6 on max Y, -5e-13 on Z origin)
+    const driftedUv = [
+      [-22.421797, -34.980843],
+      [34.896553, -34.980843],
+      [34.896553, 21.493896],
+      [-22.421797, 21.493896],
+    ] as [number, number][];
+    const place = {
+      origin: [0, 0, -5e-13] as [number, number, number],
+      x: [1, 0, 0] as [number, number, number],
+      y: [0, 1, 0] as [number, number, number],
+      normal: [0, 0, 1] as [number, number, number],
+    };
+
+    doc.features = [
+      outlineSketchFeature('sk1', [baseUv], 'xy'),
+      {
+        id: 'ex1',
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'Extrude1',
+        suppressed: false,
+        params: {
+          profiles: [outlineProfileRef('sk1', 0, baseUv.length, 'xy')],
+          distance: '-70.6074',
+          distance2: '0',
+          span: 'one',
+          operation: 'new',
+          body: 'body_1',
+        },
+        refs: {},
+      },
+    ];
+    const baseReg = regenerateDocument(doc, adapter);
+    const baseSolid = baseReg.solids[0]!;
+    const posYEdgeRefs = baseSolid.edges
+      .filter((e) => e.edgeName.includes('side.posY') && (e.edgeName.includes('side.posX') || e.edgeName.includes('side.negX')))
+      .map((e) => ({
+        kind: 'topo' as const,
+        body: baseSolid.bodyId,
+        name: e.edgeName,
+        signature: baseSolid.nameTable.edges.get(e.edgeName)!.signature,
+        policy: 'best' as const,
+      }));
+    expect(posYEdgeRefs).toHaveLength(2);
+
+    doc.features.push(
+      {
+        id: 'fil1',
+        type: 'solid.fillet',
+        typeVersion: 1,
+        name: 'Fillet1',
+        suppressed: false,
+        params: { radius: '18.5971mm' },
+        refs: { edges: posYEdgeRefs },
+      },
+      outlineSketchFeature('sk2', [driftedUv], 'xy', place),
+      {
+        id: 'ex2',
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'Extrude2',
+        suppressed: false,
+        params: {
+          profiles: [outlineProfileRef('sk2', 0, driftedUv.length, 'xy', place)],
+          distance: '64.886',
+          distance2: '0',
+          span: 'one',
+          operation: 'join',
+          body: 'body_1',
+        },
+        refs: {},
+      },
+    );
+
+    const joined = regenerateDocument(doc, adapter);
+    expect(joined.features.every((f) => f.status === 'ok')).toBe(true);
+    const joinedSolid = joined.solids[0]!;
+    // All +Y planar faces merge cleanly into ONE face (no split seam across the top).
+    const posYFaces = joinedSolid.faces.filter((f) => f.geomType === 'plane' && f.normals[1]! > 0.99);
+    expect(posYFaces).toHaveLength(1);
+
+    // Matching the existing 18.5971 mm fillet radius across the 3 new top edges succeeds natively
+    // and merges both rounded sides seamlessly into 1 cylinder per side (zero center seam).
+    const top3Refs = joinedSolid.edges
+      .filter((e) => {
+        const p0 = [e.points[0]!, e.points[1]!, e.points[2]!];
+        const p1 = [e.points[e.points.length - 3]!, e.points[e.points.length - 2]!, e.points[e.points.length - 1]!];
+        if (Math.abs(p0[1]! - 21.493897) > 0.05 || Math.abs(p1[1]! - 21.493897) > 0.05) return false;
+        if (Math.min(p0[2]!, p1[2]!) < -0.01) return false;
+        const len = Math.hypot(p1[0]! - p0[0]!, p1[1]! - p0[1]!, p1[2]! - p0[2]!);
+        return len > 20 && !e.isSmooth;
+      })
+      .map((e) => ({
+        kind: 'topo' as const,
+        body: joinedSolid.bodyId,
+        name: e.edgeName,
+        signature: joinedSolid.nameTable.edges.get(e.edgeName)!.signature,
+        policy: 'best' as const,
+      }));
+    expect(top3Refs).toHaveLength(3);
+
+    doc.features.push({
+      id: 'fil2',
+      type: 'solid.fillet',
+      typeVersion: 1,
+      name: 'Fillet2',
+      suppressed: false,
+      params: { radius: '18.5971mm' },
+      refs: { edges: top3Refs },
+    });
+    const finalReg = regenerateDocument(doc, adapter);
+    expect(finalReg.features.at(-1)?.status).toBe('ok');
+    const finalSolid = finalReg.solids[0]!;
+    // Only 3 cylindrical faces total (left, right, and end cap — NO split seam cylinders!).
+    const cylFaces = finalSolid.faces.filter((f) => f.geomType === 'cylinder');
+    expect(cylFaces).toHaveLength(3);
+  });
+
+  it('cuts a sketch hosted on a curved fillet spandrel face cleanly without tangent SM_ERR', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    // Base block on XY extruded in -Z, with top (+Z) left & right edges filleted (R = 13.5014),
+    // then a flush extension extruded in -Y leaving concave triangular spandrel faces on y = -51.696.
+    const doc = createNewDocument('SpandrelCut');
+    const baseUv = [
+      [-34.980594, -51.696062],
+      [37.063188, -51.696062],
+      [37.063188, 22.355453],
+      [-34.980594, 22.355453],
+    ] as [number, number][];
+    doc.features = [
+      outlineSketchFeature('sk1', [baseUv], 'xy'),
+      {
+        id: 'ex1',
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'Extrude1',
+        suppressed: false,
+        params: {
+          profiles: [outlineProfileRef('sk1', 0, baseUv.length, 'xy')],
+          distance: '-89.0894',
+          distance2: '0',
+          span: 'one',
+          operation: 'new',
+          body: 'body_1',
+        },
+        refs: {},
+      },
+    ];
+    const baseReg = regenerateDocument(doc, adapter);
+    const baseSolid = baseReg.solids[0]!;
+    const topSideEdgeRefs = baseSolid.edges
+      .filter((e) => {
+        const p0 = [e.points[0]!, e.points[1]!, e.points[2]!];
+        const p1 = [e.points[e.points.length - 3]!, e.points[e.points.length - 2]!, e.points[e.points.length - 1]!];
+        return (
+          Math.abs(p0[2]!) < 0.05 &&
+          Math.abs(p1[2]!) < 0.05 &&
+          Math.abs(p0[0]! - p1[0]!) < 0.05 &&
+          Math.abs(p0[1]! - p1[1]!) > 50
+        );
+      })
+      .map((e) => ({
+        kind: 'topo' as const,
+        body: baseSolid.bodyId,
+        name: e.edgeName,
+        signature: baseSolid.nameTable.edges.get(e.edgeName)!.signature,
+        policy: 'best' as const,
+      }));
+    expect(topSideEdgeRefs).toHaveLength(2);
+
+    const extPlace = placementOnFace([1.041297, -51.696062, -44.5447], [0, -1, 0]).placement;
+    const extUv = [
+      [-36.021891, -44.5447],
+      [36.021891, -44.5447],
+      [36.021891, 44.5447],
+      [-36.021891, 44.5447],
+    ] as [number, number][];
+    doc.features.push(
+      {
+        id: 'fil1',
+        type: 'solid.fillet',
+        typeVersion: 1,
+        name: 'Fillet1',
+        suppressed: false,
+        params: { radius: '13.5014mm' },
+        refs: { edges: topSideEdgeRefs },
+      },
+      outlineSketchFeature('sk2', [extUv], 'xy', extPlace),
+      {
+        id: 'ex2',
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'Extrude2',
+        suppressed: false,
+        params: {
+          profiles: [outlineProfileRef('sk2', 0, extUv.length, 'xy', extPlace)],
+          distance: '39.727',
+          distance2: '0',
+          span: 'one',
+          operation: 'join',
+          body: 'body_1',
+        },
+        refs: {},
+      },
+    );
+
+    const extReg = regenerateDocument(doc, adapter);
+    expect(extReg.features.every((f) => f.status === 'ok')).toBe(true);
+    const solid0 = extReg.solids[0]!;
+    const vol0 = solid0.volume;
+
+    // Both left and right concave spandrel faces on y = -51.696 (normal = +Y)
+    const spandrels = solid0.faces.filter(
+      (f) => f.geomType === 'plane' && f.normals[1]! > 0.99 && Math.abs(faceCentroid(f)[1] - -51.696) < 0.2,
+    );
+    expect(spandrels).toHaveLength(2);
+
+    const toUv = (p: [number, number, number], place: SketchPlacement): [number, number] => {
+      const dx = p[0] - place.origin[0];
+      const dy = p[1] - place.origin[1];
+      const dz = p[2] - place.origin[2];
+      return [
+        dx * place.x[0] + dy * place.x[1] + dz * place.x[2],
+        dx * place.y[0] + dy * place.y[1] + dz * place.y[2],
+      ];
+    };
+
+    const r = 13.5014;
+    const spandrelArea = r * r * (1 - Math.PI / 4);
+    for (const spandrel of spandrels) {
+      const origin = faceCentroid(spandrel);
+      const normal: [number, number, number] = [spandrel.normals[0]!, spandrel.normals[1]!, spandrel.normals[2]!];
+      const place = placementOnFace(origin, normal).placement;
+      const loops = faceOutlineUv(spandrel.positions, spandrel.indices, (x, y, z) => toUv([x, y, z], place));
+      expect(loops.length).toBeGreaterThan(0);
+
+      for (const [dist, expectedCutLen] of [
+        ['-20.0935', 20.0935],
+        ['-50', 39.727],
+      ] as const) {
+        const clone = JSON.parse(JSON.stringify(doc));
+        clone.features.push(outlineSketchFeature('sk3', loops, 'xy', place), {
+          id: 'ex3',
+          type: 'solid.extrude',
+          typeVersion: 1,
+          name: 'Extrude3',
+          suppressed: false,
+          params: {
+            profiles: [outlineProfileRef('sk3', 0, loops[0]!.length, 'xy', place)],
+            distance: dist,
+            distance2: '0',
+            span: 'one',
+            operation: 'cut',
+            body: 'body_1',
+          },
+          refs: {},
+        });
+        const cutReg = regenerateDocument(clone, adapter);
+        expect(cutReg.features.at(-1)?.status).toBe('ok');
+        const cutSolid = cutReg.solids[0]!;
+        // Cut cylinder merges seamlessly into the existing fillet cylinder (no faceted extrusion faces).
+        expect(cutSolid.faces.filter((f) => f.geomType === 'cylinder')).toHaveLength(2);
+        expect(cutSolid.faces.filter((f) => f.geomType === 'extrusion')).toHaveLength(0);
+        expect(Math.abs(vol0 - cutSolid.volume - spandrelArea * expectedCutLen)).toBeLessThan(0.1);
+      }
     }
   });
 });

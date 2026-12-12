@@ -7,6 +7,7 @@ import { findMaxFilletRadius, useKernelStore } from '../kernel/client';
 import { runAcceptedCommand } from '../kernel/commitGate';
 import { DocumentModel, FeatureNode } from '../core/document/types';
 import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
+import { formatUserLength } from '../core/expressions/units';
 import { formatSketchMm } from '../sketch/snaps';
 import {
   FilletContinuity,
@@ -143,11 +144,18 @@ function startMaxRadiusSearch(edges: FilletEdgeRef[], force = false): void {
       }
 
       const curR = parseRadiusMm(state.radius);
-      if (curR > maxR + 1e-4 || (state.atMaxLimit && !state.radiusTyped && Math.abs(curR - maxR) > 1e-3)) {
+      const shouldClampToMax =
+        curR > maxR + 1e-4 ||
+        (state.atMaxLimit &&
+          state.dragging &&
+          !state.radiusTyped &&
+          Math.abs(curR - maxR) > 1e-3 &&
+          maxR <= curR + 1.5);
+      if (shouldClampToMax) {
         if (!state.radiusTyped) {
           // User dragged past the true limit before the background max finished:
           // snap cleanly onto the exact max detent so the fillet never disappears.
-          const clamped = formatSketchMm(maxR);
+          const clamped = formatUserLength(maxR);
           useFilletStore.setState({
             maxRadiusMm: maxR,
             radius: clamped,
@@ -218,6 +226,7 @@ function scheduleSettlePreview(radiusMm: number, delayMs: number): void {
             radiusEndMm,
             continuity: latest.continuity,
             cornerFlavor: latest.cornerFlavor,
+            exactPreview: !latest.dragging,
           },
         ),
       );
@@ -700,7 +709,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     let atMaxLimit = false;
     if (source === 'drag' && maxR !== null && maxR > 0 && radiusMm >= maxR - 1e-4) {
       radiusMm = maxR;
-      effectiveRadiusStr = formatSketchMm(maxR);
+      effectiveRadiusStr = formatUserLength(maxR);
       atMaxLimit = true;
     }
 
@@ -927,7 +936,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       distances && distances.length > 0 && distances.every((d) => d > 0)
         ? distances.reduce((a, b) => a + b, 0) / distances.length
         : curR;
-    const nextRadiusStr = curR <= 0 && avg > 0 ? formatSketchMm(avg) : radius;
+    const nextRadiusStr = curR <= 0 && avg > 0 ? formatUserLength(avg) : radius;
     requestedPreview = null;
     set({
       vertices: next,
@@ -1230,7 +1239,7 @@ useKernelStore.subscribe((state, prev) => {
       // commits cleanly instead of failing, and lazily find the exact max radius in the background.
       if (!fillet.radiusTyped && lastGoodDragRadiusMm !== null && lastGoodDragRadiusMm > 0 && curR > lastGoodDragRadiusMm + 1e-4) {
         useFilletStore.setState({
-          radius: formatSketchMm(lastGoodDragRadiusMm),
+          radius: formatUserLength(lastGoodDragRadiusMm),
           atMaxLimit: true,
           previewSuppressed: false,
           limitWarning: null,
@@ -1242,21 +1251,11 @@ useKernelStore.subscribe((state, prev) => {
       return;
     }
     if (Math.abs(curR - req.radiusMm) < 1e-4) {
-      if (!fillet.radiusTyped && lastGoodDragRadiusMm !== null && lastGoodDragRadiusMm > 0 && curR > lastGoodDragRadiusMm + 1e-4) {
-        useKernelStore.setState({ previewError: null });
-        useFilletStore.setState({
-          radius: formatSketchMm(lastGoodDragRadiusMm),
-          atMaxLimit: true,
-          previewSuppressed: false,
-          limitWarning: null,
-        });
-      } else {
-        useFilletStore.setState({
-          previewSuppressed: true,
-          limitWarning: state.previewError,
-          settledRadiusMm: null,
-        });
-      }
+      useFilletStore.setState({
+        previewSuppressed: true,
+        limitWarning: state.previewError,
+        settledRadiusMm: null,
+      });
       if (fillet.maxRadiusMm === null && fillet.edges.length > 0 && maxSearchTimer === null) {
         startMaxRadiusSearch(fillet.edges, true);
       }

@@ -728,12 +728,13 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       !(state.operation === 'cut' && distance > 0)
     ) {
       const originFeat = doc.features.find((f) => f.id === activeBinding.featureId);
+      const movingCapSuffix = activeBinding.initialDistance < 0 ? '.cap.start' : '.cap.end';
       const isOriginMovingCap =
         originFeat &&
         originFeat.type === 'solid.extrude' &&
         asOperation(originFeat.params.operation) !== 'cut' &&
         face.faceName.startsWith(`${originFeat.id}/`) &&
-        face.faceName.includes('.cap.end');
+        face.faceName.includes(movingCapSuffix);
       if (isOriginMovingCap) {
         const nextDist =
           activeBinding.initialDistance >= 0
@@ -1184,11 +1185,18 @@ function findEditableExtrudeForFace(doc: DocumentModel, face: PickedFace): Featu
     if (profiles.length > 0) {
       const span = asSpan(f.params.span);
       const op = asOperation(f.params.operation);
+      let depth = 0;
+      try {
+        depth = lengthMm(f.params.distance as ExpressionInput, parameterContext(doc));
+      } catch {
+        depth = 0;
+      }
+      const movingCapSuffix = depth < 0 ? '.cap.start' : '.cap.end';
       if (
         span === 'one' &&
         op !== 'cut' &&
         face.faceName.startsWith(`${f.id}/`) &&
-        face.faceName.includes('.cap.')
+        face.faceName.includes(movingCapSuffix)
       ) {
         return f;
       }

@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { useDocumentStore } from '../core/commands/store';
+import { setActiveLengthUnit } from '../core/expressions/units';
+import { useKernelStore } from '../kernel/client';
 import { useSelectionStore } from '../session/selection';
 import { runToolPointer } from '../sketch/gesture';
 import { toolForFeature } from '../sketch/registry';
@@ -286,5 +288,198 @@ describe('fillet gesture on the tool', () => {
     expect(useFilletStore.getState().editingId).toBeNull();
     expect(useFilletStore.getState().radius).toBe('8');
     expect(useFilletStore.getState().edges).toEqual([edgeRef]);
+  });
+
+  it('prefers owning fillet radius (11.9419 mm) over a wrong geometric radius from an adjacent larger cylinder', () => {
+    const edgeRef = {
+      kind: 'topo' as const,
+      body: 'body_1',
+      name: 'E{box/top | box/left}',
+      signature: {
+        entity: 'edge' as const,
+        geomType: 'line' as const,
+        frame: [0, 0, 0] as [number, number, number],
+        centroid: [-10, 0, 10] as [number, number, number],
+        size: 10,
+        bbox: [-10, -5, 10, -10, 5, 10] as [number, number, number, number, number, number],
+        neighborNames: [],
+      },
+      policy: 'best' as const,
+    };
+    useDocumentStore.setState({
+      document: {
+        ...useDocumentStore.getState().document,
+        features: [
+          { id: 'box_1', type: 'solid.extrude', typeVersion: 1, name: 'Extrude 1', suppressed: false, params: {}, refs: {} },
+          {
+            id: 'feat_fil_big',
+            type: 'solid.fillet',
+            typeVersion: 1,
+            name: 'Fillet 1',
+            suppressed: false,
+            params: { radius: { expr: '11.9419', unit: 'length' } },
+            refs: { edges: [edgeRef] },
+          },
+        ],
+      },
+    });
+    const solidGroup = new THREE.Group();
+    const cornerFilletMesh = new THREE.Mesh(new THREE.BoxGeometry(20, 20, 20));
+    // Simulate a revolution/bspline corner blend whose geometric filletRadius was polluted by a 35mm vertical wall.
+    cornerFilletMesh.userData = {
+      bodyId: 'body_1',
+      faceName: 'feat_fil_big/blend.1(box/top+box/right)',
+      geomType: 'revolution',
+      filletRadius: 35,
+    };
+    solidGroup.add(cornerFilletMesh);
+    cornerFilletMesh.updateMatrixWorld();
+
+    useFilletStore.setState({ active: true, editingId: null, edges: [edgeRef], radius: '2' });
+    const h = {
+      ...host(rayThrough(0), cameraAt(0)),
+      solidGroup,
+    };
+    expect(filletGesture.fallbackPointerDown?.(down, h)).toBe(true);
+    expect(useFilletStore.getState().radius).toBe('11.9419');
+  });
+
+  it('matches an unnamed preview face_N by 3D point instead of colliding with an unrelated committed face_N', () => {
+    const edgeRef = {
+      kind: 'topo' as const,
+      body: 'body_1',
+      name: 'E{box/top | box/left}',
+      signature: {
+        entity: 'edge' as const,
+        geomType: 'line' as const,
+        frame: [0, 0, 0] as [number, number, number],
+        centroid: [-10, 0, 10] as [number, number, number],
+        size: 10,
+        bbox: [-10, -5, 10, -10, 5, 10] as [number, number, number, number, number, number],
+        neighborNames: [],
+      },
+      policy: 'best' as const,
+    };
+    useDocumentStore.setState({
+      document: {
+        ...useDocumentStore.getState().document,
+        features: [
+          { id: 'box_1', type: 'solid.extrude', typeVersion: 1, name: 'Extrude 1', suppressed: false, params: {}, refs: {} },
+          {
+            id: 'feat_fil_big',
+            type: 'solid.fillet',
+            typeVersion: 1,
+            name: 'Fillet 1',
+            suppressed: false,
+            params: { radius: { expr: '11.9419', unit: 'length' } },
+            refs: { edges: [edgeRef] },
+          },
+        ],
+      },
+    });
+    const prevSolids = useKernelStore.getState().solids;
+    try {
+      // Committed solid has an unrelated 40mm cylinder at faceName='face_3' far away,
+      // and the real 11.9419mm fillet face at z=10 (where rayThrough(0) hits the BoxGeometry(20,20,20)).
+      useKernelStore.setState({
+        solids: [
+          {
+            bodyId: 'body_1',
+            volume: 1000,
+            memory: { usedMb: 1, peakMb: 1, allocCount: 1 },
+            nameTable: { faces: new Map(), edges: new Map(), unnamedFaces: [], unnamedEdges: [] },
+            edges: [],
+            faces: [
+              {
+                faceName: 'face_3',
+                geomType: 'cylinder',
+                filletRadius: 40,
+                positions: new Float32Array([100, 100, 100, 110, 100, 100, 100, 110, 100]),
+                normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+                indices: new Uint32Array([0, 1, 2]),
+              },
+              {
+                faceName: 'feat_fil_big/blend(box/top+box/front)',
+                geomType: 'cylinder',
+                filletRadius: 11.9419,
+                positions: new Float32Array([-10, -10, -10, 10, -10, -10, 10, -10, 10, -10, -10, 10]),
+                normals: new Float32Array([0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0]),
+                indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+              },
+            ],
+          },
+        ] as unknown as typeof prevSolids,
+      });
+
+      const solidGroup = new THREE.Group();
+      const previewFaceMesh = new THREE.Mesh(new THREE.BoxGeometry(20, 20, 20));
+      previewFaceMesh.userData = { bodyId: 'body_1', faceName: 'face_3', geomType: 'cylinder' };
+      solidGroup.add(previewFaceMesh);
+      previewFaceMesh.updateMatrixWorld();
+
+      useFilletStore.setState({ active: true, editingId: null, edges: [edgeRef], radius: '2' });
+      const h = {
+        ...host(rayThrough(0), cameraAt(0)),
+        solidGroup,
+      };
+      expect(filletGesture.fallbackPointerDown?.(down, h)).toBe(true);
+      expect(useFilletStore.getState().radius).toBe('11.9419');
+    } finally {
+      useKernelStore.setState({ solids: prevSolids });
+    }
+  });
+
+  it('evaluates stored mm fillet radius accurately when display units are cm (never multiplies by 10x)', () => {
+    const edgeRef = {
+      kind: 'topo' as const,
+      body: 'body_1',
+      name: 'E{box/top | box/left}',
+      signature: {
+        entity: 'edge' as const,
+        geomType: 'line' as const,
+        frame: [0, 0, 0] as [number, number, number],
+        centroid: [-10, 0, 10] as [number, number, number],
+        size: 10,
+        bbox: [-10, -5, 10, -10, 5, 10] as [number, number, number, number, number, number],
+        neighborNames: [],
+      },
+      policy: 'best' as const,
+    };
+    useDocumentStore.setState({
+      document: {
+        ...useDocumentStore.getState().document,
+        features: [
+          { id: 'box_1', type: 'solid.extrude', typeVersion: 1, name: 'Extrude 1', suppressed: false, params: {}, refs: {} },
+          {
+            id: 'feat_fil_cm',
+            type: 'solid.fillet',
+            typeVersion: 1,
+            name: 'Fillet 1',
+            suppressed: false,
+            params: { radius: { expr: '11.9419', unit: 'length' } },
+            refs: { edges: [edgeRef] },
+          },
+        ],
+      },
+    });
+    const solidGroup = new THREE.Group();
+    const filletMesh = new THREE.Mesh(new THREE.BoxGeometry(20, 20, 20));
+    filletMesh.userData = { bodyId: 'body_1', faceName: 'feat_fil_cm/blend(box/top+box/front)', geomType: 'cylinder' };
+    solidGroup.add(filletMesh);
+    filletMesh.updateMatrixWorld();
+
+    setActiveLengthUnit('cm');
+    try {
+      useFilletStore.setState({ active: true, editingId: null, edges: [edgeRef], radius: '0.2' });
+      const h = {
+        ...host(rayThrough(0), cameraAt(0)),
+        solidGroup,
+      };
+      expect(filletGesture.fallbackPointerDown?.(down, h)).toBe(true);
+      // 11.9419 mm formatted in cm is 1.194 (NOT 11.942 cm = 119.4 mm!)
+      expect(useFilletStore.getState().radius).toBe('1.194');
+    } finally {
+      setActiveLengthUnit('mm');
+    }
   });
 });

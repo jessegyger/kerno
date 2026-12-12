@@ -153,3 +153,148 @@ export function arcLiveHeight(
   const my = (a[1] + b[1]) / 2;
   return (cursor[0] - mx) * nx + (cursor[1] - my) * ny;
 }
+
+export interface ArcTangentSeg {
+  a: [number, number];
+  b: [number, number];
+}
+
+export interface ArcTangentCurve {
+  center: [number, number];
+  a: [number, number];
+  b: [number, number];
+  mid: [number, number];
+  radius: number;
+  closed?: boolean;
+}
+
+export interface ArcPeakTangentSnap {
+  uv: [number, number];
+  radius: number;
+  height: number;
+  targets: Array<
+    | { kind: 'line'; a: [number, number]; b: [number, number] }
+    | {
+        kind: 'arc';
+        center: [number, number];
+        a: [number, number];
+        b: [number, number];
+        mid: [number, number];
+        radius: number;
+        closed?: boolean;
+      }
+  >;
+}
+
+/**
+ * Snap the 3rd (bulge/peak) point of a 3-point arc to exact tangency against any
+ * sketch line, host body edge, or arc/circle meeting endpoint `a` or `b`.
+ */
+export function snapArcPeakTangent(
+  a: [number, number],
+  b: [number, number],
+  cursor: [number, number],
+  segments: readonly ArcTangentSeg[],
+  arcs: readonly ArcTangentCurve[],
+  tol: number,
+): ArcPeakTangentSnap | null {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const chord = Math.hypot(dx, dy);
+  if (chord < 1e-5 || !(tol > 0)) return null;
+
+  const mx = (a[0] + b[0]) * 0.5;
+  const my = (a[1] + b[1]) * 0.5;
+  const nx = -dy / chord;
+  const ny = dx / chord;
+  const hCur = (cursor[0] - mx) * nx + (cursor[1] - my) * ny;
+  const side = hCur >= 0 ? 1 : -1;
+  const endTol = Math.max(1e-2, chord * 1e-4);
+
+  const nearPt = (p: [number, number], q: [number, number]) =>
+    Math.hypot(p[0] - q[0], p[1] - q[1]) <= endTol;
+
+  interface Candidate {
+    hTan: number;
+    radius: number;
+    err: number;
+    target: ArcPeakTangentSnap['targets'][number];
+  }
+  const candidates: Candidate[] = [];
+
+  const testDirection = (
+    endPt: [number, number],
+    dirX: number,
+    dirY: number,
+    target: ArcPeakTangentSnap['targets'][number],
+  ) => {
+    const len = Math.hypot(dirX, dirY);
+    if (len < 1e-6) return;
+    const ux = dirX / len;
+    const uy = dirY / len;
+    // Circle center C(t) = M + t*n is tangent to direction u at endPt iff (C(t) - endPt) · u = 0
+    const denom = nx * ux + ny * uy;
+    if (Math.abs(denom) < 1e-3) return;
+    const t = -((mx - endPt[0]) * ux + (my - endPt[1]) * uy) / denom;
+    const radius = Math.hypot(chord * 0.5, t);
+    if (!Number.isFinite(radius) || radius < 1e-4 || radius > chord * 20) return;
+    const hTan = t + side * radius;
+    if (hTan * side <= 1e-4) return;
+    const err = Math.abs(hCur - hTan);
+    if (err <= tol) {
+      candidates.push({ hTan, radius, err, target });
+    }
+  };
+
+  for (const seg of segments) {
+    const sLen = Math.hypot(seg.b[0] - seg.a[0], seg.b[1] - seg.a[1]);
+    if (sLen < 1e-5) continue;
+    // Skip the chord itself if an existing edge connects a <-> b directly
+    if ((nearPt(seg.a, a) && nearPt(seg.b, b)) || (nearPt(seg.a, b) && nearPt(seg.b, a))) continue;
+    const target: ArcPeakTangentSnap['targets'][number] = { kind: 'line', a: seg.a, b: seg.b };
+    if (nearPt(seg.a, a) || nearPt(seg.b, a)) {
+      testDirection(a, seg.b[0] - seg.a[0], seg.b[1] - seg.a[1], target);
+    }
+    if (nearPt(seg.a, b) || nearPt(seg.b, b)) {
+      testDirection(b, seg.b[0] - seg.a[0], seg.b[1] - seg.a[1], target);
+    }
+  }
+
+  for (const arc of arcs) {
+    if (arc.radius < 1e-4) continue;
+    const target: ArcPeakTangentSnap['targets'][number] = {
+      kind: 'arc',
+      center: arc.center,
+      a: arc.a,
+      b: arc.b,
+      mid: arc.mid,
+      radius: arc.radius,
+      closed: arc.closed,
+    };
+    const testArcEnd = (endPt: [number, number]) => {
+      const rx = endPt[0] - arc.center[0];
+      const ry = endPt[1] - arc.center[1];
+      if (Math.abs(Math.hypot(rx, ry) - arc.radius) > endTol) return;
+      if (!arc.closed && !nearPt(endPt, arc.a) && !nearPt(endPt, arc.b)) return;
+      testDirection(endPt, -ry, rx, target);
+    };
+    testArcEnd(a);
+    testArcEnd(b);
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((c1, c2) => c1.err - c2.err);
+  const best = candidates[0]!;
+  const targets: ArcPeakTangentSnap['targets'] = [];
+  for (const c of candidates) {
+    if (Math.abs(c.hTan - best.hTan) <= Math.max(1e-2, tol * 0.15)) {
+      targets.push(c.target);
+    }
+  }
+  return {
+    uv: [mx + nx * best.hTan, my + ny * best.hTan],
+    radius: best.radius,
+    height: best.hTan,
+    targets,
+  };
+}

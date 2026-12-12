@@ -23,7 +23,7 @@ describe('sweep command, tool registration, and kernel evaluation', () => {
     const tool = toolForFeature('solid.sweep');
     expect(tool).toBeDefined();
     expect(tool!.id).toBe('sweep');
-    expect(tool!.section).toBe('Create');
+    expect(tool!.section).toBe('Solid');
     expect(toolFamily(tool!)).toBe('solid');
     expect(typeof tool!.edit).toBe('function');
     expect(typeof tool!.highlight).toBe('function');

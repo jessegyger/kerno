@@ -34,6 +34,18 @@ function bboxOverlapsFocus(bb: BoundBox, focus: MergeFocusBox | undefined, pad =
   );
 }
 
+/** Never let cosmetic coplanar/coaxial face merging introduce inverted face loops or invalid topology. */
+function preservesStrictValidity(before: Part, after: Part): boolean {
+  try {
+    if (!after.isValid()) return false;
+    if (after.isValid({ strict: true })) return true;
+    if (before.isValid({ strict: true })) return false;
+    return after.check().length <= before.check().length;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * One smooth side is one face: coplanar walls, and pieces of one cylinder.
  * Hover, click, and selection then hit that whole side.
@@ -99,7 +111,8 @@ export function mergeCoplanarFaces(part: Part, focusBox?: MergeFocusBox, maxStep
           if (
             Number.isFinite(next.volume) &&
             Math.abs(next.volume - current.volume) <= allowance &&
-            (next.faces().length < current.faces().length || facesOnPlane(next, origin, normal) < before)
+            (next.faces().length < current.faces().length || facesOnPlane(next, origin, normal) < before) &&
+            preservesStrictValidity(current, next)
           ) {
             current = next;
             changed = true;
@@ -210,7 +223,8 @@ function closeHairlineGaps(part: Part, focusBox?: MergeFocusBox): Part {
           Number.isFinite(next.volume) &&
           next.volume + 0.05 >= current.volume &&
           next.volume - current.volume <= allowance &&
-          next.faces().length < current.faces().length
+          next.faces().length < current.faces().length &&
+          preservesStrictValidity(current, next)
         ) {
           current = next;
           changed = true;
@@ -228,9 +242,20 @@ function closeHairlineGaps(part: Part, focusBox?: MergeFocusBox): Part {
 /** Replace faces that already share a plane with one face. */
 function flattenSplit(part: Part, group: Face[]): Part | null {
   try {
+    const expectedNormal = group[0].normalAt();
     let sketch: Shell = group[0].toSketch();
     for (const face of group.slice(1)) sketch = sketch.fuse(face.toSketch());
     if (sketch.faces().length >= group.length) return null;
+    const mergedNormal = sketch.faces()[0]?.normalAt();
+    if (
+      mergedNormal &&
+      expectedNormal.x * mergedNormal.x +
+        expectedNormal.y * mergedNormal.y +
+        expectedNormal.z * mergedNormal.z <
+        0
+    ) {
+      sketch = sketch.flipped();
+    }
 
     const groupBoxes = group.map((f) => f.bbox());
     const isGrouped = (face: Face, bb: BoundBox) =>
@@ -247,6 +272,7 @@ function flattenSplit(part: Part, group: Face[]): Part | null {
     if (!('volume' in healed) || !Number.isFinite(healed.volume)) return null;
     if (healed.faces().length >= part.faces().length) return null;
     if (Math.abs(healed.volume - part.volume) > 1) return null;
+    if (!preservesStrictValidity(part, healed)) return null;
     return healed;
   } catch {
     return null;
@@ -317,6 +343,7 @@ function nudgeCoplanar(
       const restored = sunk.fuse(moved.extrude(sink));
       if (!Number.isFinite(restored.volume) || Math.abs(restored.volume - current.volume) > 1) break;
       if (facesOnPlane(restored, origin, normal) >= facesOnPlane(current, origin, normal)) break;
+      if (!preservesStrictValidity(current, restored)) break;
       current = restored;
       const hostBox = host.bbox();
       const nextGroup = planeGroups(current, {
@@ -569,8 +596,9 @@ function mergeCoaxialCylinderGroup(part: Part, group: Face[]): Part | null {
 
     const healed = sheet.heal();
     if (!('volume' in healed) || !Number.isFinite(healed.volume)) return null;
-    if (!healed.isValid() || healed.faces().length >= part.faces().length) return null;
+    if (healed.faces().length >= part.faces().length) return null;
     if (Math.abs(healed.volume - part.volume) > 1) return null;
+    if (!preservesStrictValidity(part, healed)) return null;
 
     const srcName = group.find((g) => g.name)?.name;
     if (srcName) {

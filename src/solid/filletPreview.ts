@@ -43,6 +43,7 @@ export function filletPreviewDocument(
     radiusEndMm?: number;
     continuity?: FilletContinuity;
     cornerFlavor?: FilletCornerFlavor;
+    exactPreview?: boolean;
   },
 ): DocumentModel {
   const baseFeatures = doc.rollbackIndex !== null ? doc.features.slice(0, doc.rollbackIndex) : doc.features;
@@ -65,6 +66,7 @@ export function filletPreviewDocument(
             : {}),
           ...(opts?.continuity && opts.continuity !== 'circular' ? { continuity: opts.continuity } : {}),
           ...(opts?.cornerFlavor && opts.cornerFlavor !== 'patch' ? { cornerFlavor: opts.cornerFlavor } : {}),
+          ...(opts?.exactPreview ? { exactPreview: true } : {}),
           ...(vertices.length > 0 ? { vertices, vertexStyle } : {}),
         },
         refs: { edges },
