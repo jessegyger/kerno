@@ -1,12 +1,13 @@
 import type * as THREE from 'three';
 import type { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
 import { faceFromHit, solidFaceUserData } from '../viewport/pointerMath';
+import { intersectUnclipped } from '../viewport/sectionMesh';
 import { useSplitBodyStore } from './splitBodySession';
 
 function hitBodyId(host: ToolGestureHost): string | null {
   const group = host.splitBodyPickGroup ?? host.solidGroup;
   if (!group) return null;
-  const hits = host.raycaster.intersectObjects(group.children, true);
+  const hits = intersectUnclipped(host.raycaster, group.children, host.clipPlanes, true);
   for (const hit of hits) {
     const bodyId = hit.object.userData?.bodyId;
     if (typeof bodyId === 'string' && bodyId.length > 0) {
@@ -19,7 +20,7 @@ function hitBodyId(host: ToolGestureHost): string | null {
 function hitSolidFace(host: ToolGestureHost): { hit: THREE.Intersection; isPlanar: boolean } | null {
   const group = host.splitBodyPickGroup ?? host.solidGroup;
   if (!group) return null;
-  const faceHits = host.raycaster.intersectObjects(group.children, true);
+  const faceHits = intersectUnclipped(host.raycaster, group.children, host.clipPlanes, true);
   const faceHit = faceHits.find((h) => solidFaceUserData(h.object.userData)) ?? null;
   if (!faceHit) return null;
   const geomType = faceHit.object.userData?.geomType;

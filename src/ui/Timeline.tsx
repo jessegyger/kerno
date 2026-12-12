@@ -698,7 +698,11 @@ export const Timeline: React.FC = () => {
               onDoubleClick={() => {
                 if (waiting) return;
                 if (feature.type === 'sketch') editSketch(feature.id);
-                else toolForFeature(feature.type)?.edit?.(feature);
+                else {
+                  useSelectionStore.getState().clearFeature();
+                  useSelectionStore.getState().hoverFeature(null);
+                  toolForFeature(feature.type)?.edit?.(feature);
+                }
               }}
               style={{
                 width: 24,

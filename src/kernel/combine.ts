@@ -342,19 +342,14 @@ function cutWithTranslateOffsets(
   return current;
 }
 function tryWholeSolidOffset(part: Part, clearance: number): Part | null {
-  const attempts: Array<() => Part> = [
-    () => part.offset(clearance, { corners: 'sharp' }),
-    () => part.offset(clearance, { corners: 'round' }),
-  ];
-  for (const run of attempts) {
-    try {
-      const offset = run();
-      if (Number.isFinite(offset.volume) && [...offset.faces()].length > 0) {
-        return offset;
-      }
-    } catch {
-      // Try next strategy
+  // Always use sharp corners so clearance never silently adds unwanted fillets at 90-degree corners.
+  try {
+    const offset = part.offset(clearance, { corners: 'sharp' });
+    if (Number.isFinite(offset.volume) && [...offset.faces()].length > 0) {
+      return offset;
     }
+  } catch {
+    // Fall through to face-level offset strategies
   }
   return null;
 }
@@ -392,6 +387,175 @@ function cutWithPerFaceSlabs(
     }
   }
   return { part: current, applied };
+}
+
+type BoxLike = {
+  min: { x: number; y: number; z: number };
+  max: { x: number; y: number; z: number };
+};
+
+interface CachedFaceInfo {
+  face: Face;
+  bbox: BoxLike;
+  isPlanar: boolean;
+  center: { x: number; y: number; z: number } | null;
+  normal: { x: number; y: number; z: number } | null;
+}
+
+function cacheFaces(part: Part): CachedFaceInfo[] {
+  return [...part.faces()].map((face) => {
+    const bbox = face.bbox();
+    const isPlanar = face.isPlanar;
+    let center: { x: number; y: number; z: number } | null = null;
+    let normal: { x: number; y: number; z: number } | null = null;
+    try {
+      const c = face.center();
+      const n = face.normalAt(c);
+      center = { x: c.x, y: c.y, z: c.z };
+      normal = { x: n.x, y: n.y, z: n.z };
+    } catch {
+      // Degenerate/singular face
+    }
+    return { face, bbox, isPlanar, center, normal };
+  });
+}
+
+function boxContainedIn(inner: BoxLike, outer: BoxLike, pad: number): boolean {
+  return (
+    inner.min.x >= outer.min.x - pad &&
+    inner.max.x <= outer.max.x + pad &&
+    inner.min.y >= outer.min.y - pad &&
+    inner.max.y <= outer.max.y + pad &&
+    inner.min.z >= outer.min.z - pad &&
+    inner.max.z <= outer.max.z + pad
+  );
+}
+
+/**
+ * Find tool faces that actually contact or penetrate `target` (within `clearance`),
+ * excluding internal cavities/slots on the tool that merely sit inside `target`'s
+ * outer bounding box or touch a target face perpendicularly along an edge.
+ */
+function findContactToolFaces(
+  target: Part,
+  targetFaces: CachedFaceInfo[],
+  toolFaces: CachedFaceInfo[],
+  targetBox: BoxLike,
+  clearance: number,
+  pad: number,
+): Face[] {
+  const result: Face[] = [];
+  for (const tf of toolFaces) {
+    if (!boxesNear(tf.bbox, targetBox, pad)) continue;
+
+    // 1. Direct interior/pushed-point containment check
+    if (tf.center && tf.normal) {
+      const { x, y, z } = tf.center;
+      const { x: nx, y: ny, z: nz } = tf.normal;
+      const probe = [x + nx * clearance * 0.5, y + ny * clearance * 0.5, z + nz * clearance * 0.5] as [
+        number,
+        number,
+        number,
+      ];
+      try {
+        if (target.contains(probe, 1e-4)) {
+          result.push(tf.face);
+          continue;
+        }
+      } catch {
+        // Fall through to face-to-face proximity check
+      }
+    }
+
+    // 2. Face-to-face opposing / curved proximity check (handles tall faces whose center
+    //    sticks out above the target, e.g. a tall insert sitting in a shallow pocket)
+    let matched = false;
+    for (const sf of targetFaces) {
+      if (!boxesNear(tf.bbox, sf.bbox, pad)) continue;
+      if (tf.isPlanar && sf.isPlanar && tf.center && tf.normal && sf.center && sf.normal) {
+        const dot =
+          tf.normal.x * sf.normal.x + tf.normal.y * sf.normal.y + tf.normal.z * sf.normal.z;
+        if (dot > -0.5) continue;
+        const planeDist = Math.abs(
+          (tf.center.x - sf.center.x) * sf.normal.x +
+            (tf.center.y - sf.center.y) * sf.normal.y +
+            (tf.center.z - sf.center.z) * sf.normal.z,
+        );
+        if (planeDist <= pad) {
+          matched = true;
+          break;
+        }
+        continue;
+      }
+      if (!tf.isPlanar && sf.isPlanar && tf.normal && sf.normal) {
+        // Skip vertical cylindrical faces touching a horizontal plane only along an end rim
+        const dot = Math.abs(
+          tf.normal.x * sf.normal.x + tf.normal.y * sf.normal.y + tf.normal.z * sf.normal.z,
+        );
+        if (dot < 0.15) continue;
+      }
+      try {
+        if (tf.face.distanceTo(sf.face) <= pad) {
+          matched = true;
+          break;
+        }
+      } catch {
+        // Ignore distance errors on degenerate faces
+      }
+    }
+    if (matched) result.push(tf.face);
+  }
+  return result;
+}
+
+/**
+ * Detect pre-existing target faces on `baseCut` that are flush-contacting with an opposing
+ * face of `tool` and bounded within `toolBox` (so large exterior faces like a tabletop are
+ * never accidentally offset).
+ */
+function isFlushPocketFace(
+  face: Face,
+  toolFaces: CachedFaceInfo[],
+  toolBox: BoxLike,
+  pad: number,
+): boolean {
+  const fb = face.bbox();
+  if (!boxContainedIn(fb, toolBox, pad)) return false;
+  if (face.isPlanar) {
+    let fc: { x: number; y: number; z: number };
+    let fn: { x: number; y: number; z: number };
+    try {
+      const c = face.center();
+      const n = face.normalAt(c);
+      fc = { x: c.x, y: c.y, z: c.z };
+      fn = { x: n.x, y: n.y, z: n.z };
+    } catch {
+      return false;
+    }
+    for (const tf of toolFaces) {
+      if (!tf.isPlanar || !tf.center || !tf.normal) continue;
+      if (!boxesNear(fb, tf.bbox, pad)) continue;
+      const dot = fn.x * tf.normal.x + fn.y * tf.normal.y + fn.z * tf.normal.z;
+      if (dot > -0.99) continue;
+      const dist = Math.abs(
+        (fc.x - tf.center.x) * tf.normal.x +
+          (fc.y - tf.center.y) * tf.normal.y +
+          (fc.z - tf.center.z) * tf.normal.z,
+      );
+      if (dist < 1e-2) return true;
+    }
+    return false;
+  }
+  for (const tf of toolFaces) {
+    if (tf.isPlanar) continue;
+    if (!boxesNear(fb, tf.bbox, pad)) continue;
+    try {
+      if (face.distanceTo(tf.face) < 1e-2) return true;
+    } catch {
+      // Ignore
+    }
+  }
+  return false;
 }
 
 export function cutPartsWithClearance(
@@ -468,7 +632,8 @@ export function cutPartsWithClearance(
       }
 
       // All-faces clearance:
-      // 1. Whole-solid offset (sharp, then round)
+      // 1. Whole-solid sharp offset
+      const targetBox = current.bbox();
       const whole = tryWholeSolidOffset(tool.part, clearance);
       if (whole) {
         const res = current.cut(whole);
@@ -480,8 +645,7 @@ export function cutPartsWithClearance(
         continue;
       }
 
-      // 2. Offset only tool faces whose bbox overlaps the target body
-      const targetBox = current.bbox();
+      // 2a. Offset only tool faces whose bbox overlaps the target body
       const overlapFaces = [...tool.part.faces()].filter((f) =>
         boxesNear(f.bbox(), targetBox, pad),
       );
@@ -498,11 +662,41 @@ export function cutPartsWithClearance(
             continue;
           }
         } catch {
+          // Fall through to contact-only tool faces
+        }
+      }
+
+      // 2b. Offset only tool faces that actually contact/penetrate the target body
+      //     (excludes internal tool cavities/slots whose bbox happens to sit inside targetBox)
+      const targetFaceInfos = cacheFaces(current);
+      const toolFaceInfos = cacheFaces(tool.part);
+      const contactToolFaces = findContactToolFaces(
+        current,
+        targetFaceInfos,
+        toolFaceInfos,
+        targetBox,
+        clearance,
+        pad,
+      );
+      if (contactToolFaces.length > 0 && contactToolFaces.length < overlapFaces.length) {
+        try {
+          const partial = tool.part.offsetFaces(contactToolFaces, clearance);
+          if (Number.isFinite(partial.volume) && [...partial.faces()].length > 0) {
+            const res = current.cut(partial);
+            if ([...res.faces()].length === 0 || res.volume < MIN_OVERLAP_VOL) {
+              empty = true;
+              break;
+            }
+            current = res;
+            continue;
+          }
+        } catch {
           // Fall through to pocket-side offset / per-face slabs
         }
       }
 
-      // 3. Cut with nominal tool, then offset newly created pocket faces on the target by -clearance
+      // 3. Cut with nominal tool, then offset newly created AND flush-contacting pocket faces
+      //    on the target by -clearance
       const beforeFaceNames = new Set(
         [...current.faces()].map((f) => f.name).filter((n): n is string => n !== null),
       );
@@ -516,8 +710,9 @@ export function cutPartsWithClearance(
       }
       const toolBox = tool.part.bbox();
       const pocketFaces = [...baseCut.faces()].filter((f) => {
-        if (f.name !== null && beforeFaceNames.has(f.name)) return false;
         if (!boxesNear(f.bbox(), toolBox, 0.05)) return false;
+        if (isFlushPocketFace(f, toolFaceInfos, toolBox, pad)) return true;
+        if (f.name !== null && beforeFaceNames.has(f.name)) return false;
         if (f.isPlanar) {
           const fc = f.center();
           const fn = f.normalAt();

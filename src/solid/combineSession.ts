@@ -557,3 +557,23 @@ registerToolSession({
   isActive: () => useCombineStore.getState().active || !!useCombineStore.getState().editingId,
   close: () => useCombineStore.getState().close(),
 });
+
+// When editing an existing Combine from the timeline, `rollBeforeFeature` triggers an async
+// committed rebuild whose completion clears `previewSolids`. Re-engage the Combine preview as
+// soon as the rollback rebuild finishes so the preview shows and bodies don't stay highlighted blue.
+useKernelStore.subscribe((state, prev) => {
+  if (state.status !== 'ready') return;
+  if (state.previewSolids !== null || state.previewBusy || state.previewError) return;
+  const justFinishedRegen = prev.status !== 'ready' || prev.solids !== state.solids;
+  if (!justFinishedRegen) return;
+  const combine = useCombineStore.getState();
+  if (
+    !combine.active ||
+    combine.committing ||
+    combine.targetBodies.length === 0 ||
+    combine.toolBodies.length === 0
+  ) {
+    return;
+  }
+  combine.syncPreview();
+});

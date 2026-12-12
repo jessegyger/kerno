@@ -525,7 +525,24 @@ export function resolveBetweenPointsAnchor(
     return [round6((a[0] + b[0]) / 2), round6((a[1] + b[1]) / 2)];
   }
   if (anchor.kind === 'outlineVertex') {
-    const pt = sketch.outline?.[anchor.loopIndex]?.[anchor.vertexIndex];
+    const loop = sketch.outline?.[anchor.loopIndex];
+    if (!loop || loop.length === 0) return uv;
+    const pt = loop[anchor.vertexIndex];
+    // Guard against tessellation vertex-count shifts (e.g. changing display mesh quality):
+    // if the indexed vertex jumped away from `uv` while another vertex still sits right at `uv`,
+    // keep the geometric vertex instead of jumping to an unrelated arc sample.
+    if (!pt || Math.hypot(pt[0] - uv[0], pt[1] - uv[1]) > 0.5) {
+      let best: [number, number] | null = null;
+      let bestDist = 0.05;
+      for (let i = 0; i < loop.length; i += 1) {
+        const d = Math.hypot(loop[i][0] - uv[0], loop[i][1] - uv[1]);
+        if (d < bestDist) {
+          bestDist = d;
+          best = loop[i];
+        }
+      }
+      if (best) return [round6(best[0]), round6(best[1])];
+    }
     return pt ? [round6(pt[0]), round6(pt[1])] : uv;
   }
   if (anchor.kind === 'outlineMidpoint') {

@@ -148,11 +148,13 @@ export function featureForFace(faceName: string, features: FeatureNode[], solids
 export function runFeatureAction(feature: FeatureNode, id: FeatureActionId) {
   if (!kernelAcceptsModelEdits()) return;
   if (id === 'edit') {
-    useSelectionStore.getState().selectFeature(feature.id);
     if (feature.type === 'sketch') {
+      useSelectionStore.getState().selectFeature(feature.id);
       useSketchStore.getState().openSketch(feature.id, true);
       return;
     }
+    useSelectionStore.getState().clearFeature();
+    useSelectionStore.getState().hoverFeature(null);
     toolForFeature(feature.type)?.edit?.(feature);
     return;
   }

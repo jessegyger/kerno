@@ -8,7 +8,7 @@ import { coplanarFaceGroups } from '../viewport/coplanarFaces';
 import { unifiedFaceOutlineUv } from '../viewport/faceOutline';
 import { toPlaneUv } from '../viewport/planes';
 import { resolveSketchExternalRefsInDoc } from './externalRefs';
-import type { SketchParams } from './model';
+import type { SketchParams, SketchPatternAnchor, SketchPatternRelation } from './model';
 import { regenerateOffsets } from './offsetRelation';
 import { regenerateCornerRelations } from './cornerRelation';
 import { withRegeneratedMirrors } from './mirrorRelation';
@@ -161,11 +161,121 @@ function refreshHostedOutline(
 
   const oldOutline = Array.isArray(params.outline) ? params.outline : [];
   const nextOutline = alignOutlineLoops(oldOutline, freshLoops);
+  const nextPatterns =
+    params.patterns && params.patterns.length > 0
+      ? remapPatternOutlineAnchors(params.patterns, oldOutline, nextOutline)
+      : params.patterns;
   return {
     ...params,
     ...(placement ? { placement } : {}),
     outline: nextOutline,
+    ...(nextPatterns !== params.patterns ? { patterns: nextPatterns } : {}),
   };
+}
+
+function remapOutlineAnchor(
+  anchor: SketchPatternAnchor | undefined,
+  fallbackUv: [number, number] | null | undefined,
+  oldOutline: [number, number][][],
+  nextOutline: [number, number][][],
+): SketchPatternAnchor | undefined {
+  if (!anchor) return anchor;
+  if (
+    anchor.kind !== 'outlineVertex' &&
+    anchor.kind !== 'outlineMidpoint' &&
+    anchor.kind !== 'outlineEdge'
+  ) {
+    return anchor;
+  }
+  const oldLoop = oldOutline[anchor.loopIndex];
+  const nextLoop = nextOutline[anchor.loopIndex];
+  if (!nextLoop || nextLoop.length < 2) return anchor;
+  // If vertex count didn't change, the aligned index already tracks parametric resizes.
+  if (oldLoop && oldLoop.length === nextLoop.length) return anchor;
+
+  if (anchor.kind === 'outlineVertex') {
+    const refPt = oldLoop?.[anchor.vertexIndex] ?? fallbackUv;
+    if (!refPt) return anchor;
+    let bestIdx = anchor.vertexIndex;
+    let bestDist = Infinity;
+    for (let i = 0; i < nextLoop.length; i += 1) {
+      const d = Math.hypot(nextLoop[i][0] - refPt[0], nextLoop[i][1] - refPt[1]);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    return bestIdx === anchor.vertexIndex ? anchor : { ...anchor, vertexIndex: bestIdx };
+  }
+
+  const oldA = oldLoop?.[anchor.segmentIndex];
+  const oldB = oldLoop ? oldLoop[(anchor.segmentIndex + 1) % oldLoop.length] : undefined;
+  const t = anchor.kind === 'outlineEdge' && typeof anchor.t === 'number' ? anchor.t : 0.5;
+  const refPt: [number, number] | null =
+    oldA && oldB
+      ? [oldA[0] + (oldB[0] - oldA[0]) * t, oldA[1] + (oldB[1] - oldA[1]) * t]
+      : (fallbackUv ?? null);
+  if (!refPt) return anchor;
+
+  let bestSeg = anchor.segmentIndex;
+  let bestT = t;
+  let bestDist = Infinity;
+  for (let i = 0; i < nextLoop.length; i += 1) {
+    const a = nextLoop[i];
+    const b = nextLoop[(i + 1) % nextLoop.length];
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const lenSq = dx * dx + dy * dy;
+    const projT =
+      lenSq > 1e-12
+        ? Math.max(0, Math.min(1, ((refPt[0] - a[0]) * dx + (refPt[1] - a[1]) * dy) / lenSq))
+        : 0.5;
+    const px = a[0] + dx * projT;
+    const py = a[1] + dy * projT;
+    const d = Math.hypot(refPt[0] - px, refPt[1] - py);
+    if (d < bestDist) {
+      bestDist = d;
+      bestSeg = i;
+      bestT = projT;
+    }
+  }
+  if (anchor.kind === 'outlineMidpoint') {
+    return bestSeg === anchor.segmentIndex ? anchor : { ...anchor, segmentIndex: bestSeg };
+  }
+  return bestSeg === anchor.segmentIndex && Math.abs(bestT - t) < 1e-6
+    ? anchor
+    : { ...anchor, segmentIndex: bestSeg, t: bestT };
+}
+
+function remapPatternOutlineAnchors(
+  patterns: SketchPatternRelation[],
+  oldOutline: [number, number][][],
+  nextOutline: [number, number][][],
+): SketchPatternRelation[] {
+  let changed = false;
+  const out = patterns.map((pat) => {
+    const a1s = remapOutlineAnchor(pat.axis1StartRef, pat.axis1Start, oldOutline, nextOutline);
+    const a1e = remapOutlineAnchor(pat.axis1EndRef, pat.axis1End, oldOutline, nextOutline);
+    const a2s = remapOutlineAnchor(pat.axis2StartRef, pat.axis2Start, oldOutline, nextOutline);
+    const a2e = remapOutlineAnchor(pat.axis2EndRef, pat.axis2End, oldOutline, nextOutline);
+    if (
+      a1s === pat.axis1StartRef &&
+      a1e === pat.axis1EndRef &&
+      a2s === pat.axis2StartRef &&
+      a2e === pat.axis2EndRef
+    ) {
+      return pat;
+    }
+    changed = true;
+    return {
+      ...pat,
+      ...(a1s !== undefined ? { axis1StartRef: a1s } : {}),
+      ...(a1e !== undefined ? { axis1EndRef: a1e } : {}),
+      ...(a2s !== undefined ? { axis2StartRef: a2s } : {}),
+      ...(a2e !== undefined ? { axis2EndRef: a2e } : {}),
+    };
+  });
+  return changed ? out : patterns;
 }
 
 function findMatchingFaceIndex(

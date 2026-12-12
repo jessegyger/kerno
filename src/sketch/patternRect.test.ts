@@ -13,6 +13,7 @@ import {
   computePatternAxisOffsets,
   computePatternRectPreview,
   curveExtentsAlongAxis,
+  resolveBetweenPointsAnchor,
   resolveTwoPickSpan,
 } from './patternRect';
 import { sketchTools } from './registry';
@@ -681,6 +682,38 @@ describe('2D Sketch Rectangular Pattern Tool', () => {
     expect(linesOnly.lines.length).toBeGreaterThan(1);
     expect(linesOnly.texts).toHaveLength(1);
     expect(linesOnly.texts?.[0]?.id).toBe(text.id);
+  });
+
+  it('keeps outlineVertex Between Points anchors stable when outline tessellation vertex count changes', () => {
+    useSketchStore.getState().pickPlane('xy');
+    const sketchId = useSketchStore.getState().sketchId!;
+    const sk = sketchById(useDocumentStore.getState().document, sketchId)!;
+    const ctx = parameterContext(useDocumentStore.getState().document);
+
+    // Simulated finer tessellation of a rounded rectangle: vertex index 2 is now an arc point
+    // at (10, 0.5), while the true corner vertex (-60, 0) shifted to index 5.
+    const refinedSketch = {
+      ...sk,
+      outline: [
+        [
+          [10, 0],
+          [10, 0.25],
+          [10, 0.5],
+          [10, 1],
+          [0, 1],
+          [-60, 0],
+          [-60, 10],
+        ] as [number, number][],
+      ],
+    };
+    const resolved = resolveBetweenPointsAnchor(
+      refinedSketch,
+      [-60, 0],
+      { kind: 'outlineVertex', loopIndex: 0, vertexIndex: 2 },
+      ctx,
+    );
+    expect(resolved[0]).toBeCloseTo(-60, 5);
+    expect(resolved[1]).toBeCloseTo(0, 5);
   });
 });
 

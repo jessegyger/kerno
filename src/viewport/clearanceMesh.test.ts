@@ -132,4 +132,106 @@ describe('expandCutPocketInSolids', () => {
     expect(wallPos[0]).toBeCloseTo(6.9, 5);
     expect(wallPos[2]).toBeCloseTo(5, 5);
   });
+
+  it('expands pre-existing flush-contacting pocket faces when nominal cut creates no new faces', () => {
+    // Target already has a pocket with side wall at x=7 (+X normal) and floor at z=5 (+Z normal),
+    // so the nominal 0 mm cut leaves all target face names unchanged.
+    const preTarget: Pick<TessellatedSolid, 'bodyId' | 'faces' | 'edges'> = {
+      bodyId: 'body_holder',
+      faces: [
+        {
+          faceName: 'holder_top',
+          geomType: 'plane',
+          positions: new Float32Array([0, 0, 10, 20, 0, 10, 20, 20, 10, 0, 20, 10]),
+          normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+          indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+        },
+        {
+          faceName: 'holder_wall',
+          geomType: 'plane',
+          positions: new Float32Array([7, 7, 5, 7, 13, 5, 7, 13, 10, 7, 7, 10]),
+          normals: new Float32Array([1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0]),
+          indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+        },
+        {
+          faceName: 'holder_floor',
+          geomType: 'plane',
+          positions: new Float32Array([7, 7, 5, 13, 7, 5, 13, 13, 5, 7, 13, 5]),
+          normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+          indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+        },
+      ],
+      edges: [],
+    };
+    // Tool sits flush inside the pocket: outer left wall at x=7 (-X normal) and bottom at z=5 (-Z normal)
+    const tool: Pick<TessellatedSolid, 'bodyId' | 'faces' | 'edges'> = {
+      bodyId: 'body_insert',
+      faces: [
+        {
+          faceName: 'insert_left',
+          geomType: 'plane',
+          positions: new Float32Array([7, 7, 5, 7, 13, 5, 7, 13, 15, 7, 7, 15]),
+          normals: new Float32Array([-1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0]),
+          indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+        },
+        {
+          faceName: 'insert_bottom',
+          geomType: 'plane',
+          positions: new Float32Array([7, 7, 5, 13, 7, 5, 13, 13, 5, 7, 13, 5]),
+          normals: new Float32Array([0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1]),
+          indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+        },
+      ],
+      edges: [],
+    };
+
+    const { solids, pocketFaceKeys } = expandCutPocketInSolids(
+      [preTarget] as unknown as TessellatedSolid[],
+      [preTarget, tool] as unknown as TessellatedSolid[],
+      ['body_holder'],
+      ['body_insert'],
+      0.2,
+      'all',
+      [],
+    );
+
+    expect(pocketFaceKeys.has('body_holder:holder_wall')).toBe(true);
+    expect(pocketFaceKeys.has('body_holder:holder_floor')).toBe(true);
+    expect(pocketFaceKeys.has('body_holder:holder_top')).toBe(false);
+    // Floor at (7, 7, 5) moved down by 0.2 mm to z = 4.8 AND wall moved left to x = 6.8
+    expect(solids[0].faces[2].positions[0]).toBeCloseTo(6.8, 5);
+    expect(solids[0].faces[2].positions[2]).toBeCloseTo(4.8, 5);
+  });
+
+  it('never highlights or moves unrelated target faces far from the tool body even if their name changed', () => {
+    const { preCutSolids, previewSolids } = makeCutTargetAndTool();
+    // Add an unrelated fillet face at x in [40, 45] whose name was not in preTargetFaceNames
+    const withRemoteFillet = [
+      {
+        ...previewSolids[0],
+        faces: [
+          ...previewSolids[0].faces,
+          {
+            faceName: 'remote_outer_fillet_renamed',
+            geomType: 'cylinder',
+            positions: new Float32Array([40, 0, 0, 45, 0, 0, 45, 5, 0]),
+            normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+            indices: new Uint32Array([0, 1, 2]),
+          },
+        ],
+      },
+    ] as unknown as TessellatedSolid[];
+
+    const { pocketFaceKeys } = expandCutPocketInSolids(
+      withRemoteFillet,
+      preCutSolids,
+      ['body_base'],
+      ['body_leg'],
+      0.1,
+      'all',
+      [],
+    );
+    expect(pocketFaceKeys.has('body_base:remote_outer_fillet_renamed')).toBe(false);
+    expect(pocketFaceKeys.has('body_base:leg_left')).toBe(true);
+  });
 });

@@ -1,11 +1,12 @@
 import type { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
+import { intersectUnclipped } from '../viewport/sectionMesh';
 import type { CombineClearanceFaceRef } from './combine';
 import { useCombineStore } from './combineSession';
 
 function hitFace(host: ToolGestureHost): { bodyId: string; faceName: string } | null {
   const group = host.combinePickGroup ?? host.solidGroup;
   if (!group) return null;
-  const hits = host.raycaster.intersectObjects(group.children, true);
+  const hits = intersectUnclipped(host.raycaster, group.children, host.clipPlanes, true);
   for (const hit of hits) {
     const bodyId = hit.object.userData?.bodyId;
     const faceName = hit.object.userData?.faceName;

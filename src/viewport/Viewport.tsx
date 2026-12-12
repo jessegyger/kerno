@@ -8676,6 +8676,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       drawGhost(combineHoveredBodyId, '#c2d3e4', '#f3dca2', 0.22);
     }
 
+    applyClippingToObject(group, clipPlanesRef.current);
+
     return clear;
   }, [combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, previewSolids, solids, document.bodies]);
 
@@ -9096,6 +9098,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       }
     }
 
+    applyClippingToObject(group, clipPlanesRef.current);
+
     return clear;
   }, [mirrorActive, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, previewSolids, displaySolids, solids, document.bodies, document.datums]);
 
@@ -9103,6 +9107,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     applyClippingToObject(solidGroupRef.current, activeClipPlanes);
     applyClippingToObject(edgeRef.current, activeClipPlanes);
     applyClippingToObject(curveOutlineRef.current, activeClipPlanes);
+    applyClippingToObject(combineOverlayGroupRef.current, activeClipPlanes);
+    applyClippingToObject(mirrorOverlayGroupRef.current, activeClipPlanes);
   }, [activeClipPlanes]);
 
   useEffect(() => {

@@ -805,4 +805,110 @@ describe('SMLib solid.combine kernel evaluation', () => {
     expect(m165.maxY).toBeGreaterThan(m60.maxY);
     expect(m300.maxY).toBeGreaterThan(m165.maxY);
   });
+
+  it('cuts with all-faces clearance on both sides AND bottom when tool sits flush in an existing pocket with 0 overlap', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    // Target: 30x30x10 block with a 10x10 pocket cut down to z=2 (x in [10,20], y in [10,20], z in [2,10]).
+    // Tool: 10x10x18 insert sitting flush inside that exact pocket (x in [10,20], y in [10,20], z in [2,20]),
+    // with an internal hollow cavity cut into it so whole-solid / all-overlapping-face offset is exercised.
+    const doc = createNewDocument('FlushPocketClearance');
+    doc.features.push(
+      ...boxFeatures('sk_outer', 'ext_outer', 'body_holder', 0, 0, 30, 30, 10),
+      ...boxFeatures('sk_pocket', 'ext_pocket', 'body_pocket_cutter', 10, 10, 10, 10, 8),
+      moveFeature('mv_pocket', 'body_pocket_cutter', '0 mm', '0 mm', '2 mm'),
+      combineFeature('cmb_pocket', 'cut', ['body_holder'], ['body_pocket_cutter'], false),
+      ...boxFeatures('sk_insert', 'ext_insert', 'body_insert', 10, 10, 10, 10, 18),
+      moveFeature('mv_insert', 'body_insert', '0 mm', '0 mm', '2 mm'),
+      ...boxFeatures('sk_slot', 'ext_slot', 'body_slot_cutter', 12, 12, 6, 6, 17),
+      moveFeature('mv_slot', 'body_slot_cutter', '0 mm', '0 mm', '3 mm'),
+      combineFeature('cmb_slot', 'cut', ['body_insert'], ['body_slot_cutter'], false),
+      {
+        id: 'cmb_clearance',
+        type: 'solid.combine',
+        typeVersion: 1,
+        name: 'Combine Clearance',
+        suppressed: false,
+        params: {
+          operation: 'cut',
+          targetBodies: ['body_holder'],
+          toolBodies: ['body_insert'],
+          keepTools: true,
+          clearance: '0.2 mm',
+          clearanceScope: 'all',
+        },
+        refs: {
+          targetBodies: [{ kind: 'body', id: 'body_holder' }],
+          toolBodies: [{ kind: 'body', id: 'body_insert' }],
+        },
+      },
+    );
+
+    const result = regenerateDocument(doc, adapter);
+    const holder = result.solids.find((s) => s.bodyId === 'body_holder');
+    expect(holder).toBeDefined();
+
+    // Pocket floor should have lowered from z = 2.0 to z = 1.8
+    const floorFace = holder!.faces.find((f) => {
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (let i = 0; i < f.positions.length; i += 3) {
+        const z = f.positions[i + 2];
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+      return maxZ - minZ < 1e-3 && Math.abs(minZ - 1.8) < 1e-2;
+    });
+    expect(floorFace).toBeDefined();
+
+    // Pocket X side wall should have widened from x = 10.0 to x = 9.8
+    const sideFace = holder!.faces.find((f) => {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      for (let i = 0; i < f.positions.length; i += 3) {
+        const x = f.positions[i];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+      }
+      return maxX - minX < 1e-3 && Math.abs(minX - 9.8) < 1e-2;
+    });
+    expect(sideFace).toBeDefined();
+  });
+
+  it('keeps 90-degree clearance pocket corners sharp without silently rounding them', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    const doc = createNewDocument('SharpClearanceCorners');
+    doc.features.push(
+      ...boxFeatures('sk_base', 'ext_base', 'body_base', 0, 0, 20, 20, 10),
+      ...boxFeatures('sk_peg', 'ext_peg', 'body_peg', 5, 5, 10, 10, 12),
+      moveFeature('mv_peg', 'body_peg', '0 mm', '0 mm', '3 mm'),
+      {
+        id: 'cmb_cut',
+        type: 'solid.combine',
+        typeVersion: 1,
+        name: 'Combine Cut',
+        suppressed: false,
+        params: {
+          operation: 'cut',
+          targetBodies: ['body_base'],
+          toolBodies: ['body_peg'],
+          keepTools: false,
+          clearance: '0.5 mm',
+          clearanceScope: 'all',
+        },
+        refs: {
+          targetBodies: [{ kind: 'body', id: 'body_base' }],
+          toolBodies: [{ kind: 'body', id: 'body_peg' }],
+        },
+      },
+    );
+
+    const res = regenerateDocument(doc, adapter);
+    const base = res.solids.find((s) => s.bodyId === 'body_base')!;
+    // All faces remain strictly planar (sharp 90-degree pocket corners, no unwanted round fillet)
+    expect(base.faces.every((f) => f.geomType === 'plane')).toBe(true);
+  });
 });
