@@ -2,7 +2,7 @@ import type { Face, Part } from '@classcad/smlibwasm';
 import { makeFaceName } from '../core/naming/names';
 import { MEET_PLANE_MM } from '../solid/meet';
 import { fuseTouchingParts } from './combine';
-import { mergeSmoothSplits } from './mergeCoplanar';
+import { batchNameFacesOnPart, mergeSmoothSplits } from './mergeCoplanar';
 import { resolveFaceOnPart } from './mirror';
 
 export type PatternObjectType = 'bodies' | 'faces';
@@ -197,10 +197,12 @@ function boxesNear(
 }
 
 function namePatternFaces(part: Part, featureId: string, prefix: string, tag: string): Part {
-  const entries = [...part.faces()]
+  const allFaces = [...part.faces()];
+  const entries = allFaces
     .map((face, index) => {
       const c = face.center();
       return {
+        face,
         index,
         at: [c.x, c.y, c.z] as Vec3,
         area: face.area,
@@ -218,14 +220,13 @@ function namePatternFaces(part: Part, featureId: string, prefix: string, tag: st
       return a.geomType.localeCompare(b.geomType);
     });
 
-  let next = part;
+  const faces: Face[] = [];
+  const names: string[] = [];
   for (let i = 0; i < entries.length; i += 1) {
-    const entry = entries[i];
-    const live = [...next.faces()][entry.index];
-    if (!live) continue;
-    next = next.named(makeFaceName(featureId, `${prefix}.${tag}.${i}`), { faces: [live] });
+    faces.push(entries[i].face);
+    names.push(makeFaceName(featureId, `${prefix}.${tag}.${i}`));
   }
-  return next;
+  return batchNameFacesOnPart(part, faces, names);
 }
 
 function removeFeatureFaces(part: Part, selected: Face[]): Part {

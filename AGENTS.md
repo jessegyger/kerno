@@ -70,8 +70,7 @@ When debugging or fixing Fusion 360 parametric timeline walks (Sketch Walker):
 
 1. **Run walks headlessly first** using `tools/fusion-walk.mjs` (reads exported `dump.json` v2 / `manifest.json` from the user's shared local library configured in `~/.kerno-fusion-library.json`):
    - `node tools/fusion-walk.mjs list` — list exported Fusion designs in the local library.
-   - `node tools/fusion-walk.mjs walk "<Design Name or key>"` — replay the design step by step against the real WASM kernel and report applied/warning/error steps.
-   - `node tools/fusion-walk.mjs walk-all` — batch-check all exported designs to catch regressions.
+   - `node tools/fusion-walk.mjs walk "<Design Name or key>"` — replay a single design step by step against the real WASM kernel and report applied/warning/error steps.
    - `node tools/fusion-walk.mjs make-test "<Design Name>" --to <step> --name <slug>` — slice a minimal fixture and generate a Vitest regression test under `src/fusion/`.
    - In a live browser session, `window.__KERNO_FUSION_WALKER__` exposes the same walk/step/reset/report controls.
 2. **Triage every failure by layer:**
@@ -81,9 +80,9 @@ When debugging or fixing Fusion 360 parametric timeline walks (Sketch Walker):
    - **Mode:** During step-by-step debugging, tell the user which layer a failure is in before editing core Kerno or `kernos`. When the user asks to work through and fix an entire design autonomously (e.g. "fix this whole design"), go ahead and fix translator and core Kerno issues without pausing for permission on each step, then summarize every layer changed at the end.
 3. **Lock in every fix with a regression test & run scoped tests:**
    - Add a minimal fixture + Vitest test in `src/fusion/` (`make-test`) so fixing one design never breaks earlier designs.
-   - **Translator-only changes (`src/fusion/`):** run `npx vitest run src/fusion/` + `npx tsc --noEmit` + `node tools/fusion-walk.mjs walk-all` locally (GitHub CI runs the full suite on push).
+   - **Translator-only changes (`src/fusion/`):** run `npx vitest run src/fusion/` + `npx tsc --noEmit` locally (golden Fusion regression suite only; GitHub CI runs the full suite on push).
    - **Core Kerno changes (`src/sketch/`, `src/solid/`, `src/kernel/`):** run the full `Kerno` test suite (`npx vitest run`) + `npx tsc --noEmit` locally before committing.
-   - **Kernel (`kernos`) changes:** run `kernos` tests + full `Kerno` test suite + `walk-all`.
+   - **Kernel (`kernos`) changes:** run `kernos` tests + full `Kerno` test suite (which includes all Fusion golden tests).
 4. **Inspect & drive the user's live browser Sketch Walker (works on localhost AND over LAN from another device like a MacBook):**
    - **Preferred (dev/LAN via Vite):** `GET http://127.0.0.1:5173/__kerno_fusion_lib/walker/live` and `POST http://127.0.0.1:5173/__kerno_fusion_lib/walker/cmd` (also writes `<libraryDir>/walker-live.json`). Same-origin on Vite, so it works seamlessly when the user tests from `http://<lan-ip>:5173` on a MacBook/iPad with zero CORS issues.
    - **Production / Bridge fallback:** `GET http://127.0.0.1:8766/walker/live` and `POST http://127.0.0.1:8766/walker/cmd` (for `https://mycad.space` on the Windows PC).

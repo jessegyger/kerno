@@ -2,7 +2,7 @@ import type { Face, Part, Plane } from '@classcad/smlibwasm';
 import { makeFaceName } from '../core/naming/names';
 import { MEET_PLANE_MM } from '../solid/meet';
 import { fuseTouchingParts } from './combine';
-import { mergeSmoothSplits } from './mergeCoplanar';
+import { batchNameFacesOnPart, mergeSmoothSplits } from './mergeCoplanar';
 
 export type MirrorType = 'bodies' | 'faces';
 export type MirrorOperation = 'join' | 'newBody';
@@ -139,10 +139,12 @@ export function resolveMirrorPlane(
 }
 
 export function nameMirroredFaces(part: Part, featureId: string, tag: string): Part {
-  const entries = [...part.faces()]
+  const allFaces = [...part.faces()];
+  const entries = allFaces
     .map((face, index) => {
       const c = face.center();
       return {
+        face,
         index,
         at: [c.x, c.y, c.z] as [number, number, number],
         area: face.area,
@@ -160,14 +162,13 @@ export function nameMirroredFaces(part: Part, featureId: string, tag: string): P
       return a.geomType.localeCompare(b.geomType);
     });
 
-  let next = part;
+  const faces: Face[] = [];
+  const names: string[] = [];
   for (let i = 0; i < entries.length; i += 1) {
-    const entry = entries[i];
-    const live = [...next.faces()][entry.index];
-    if (!live) continue;
-    next = next.named(makeFaceName(featureId, `mirror.${tag}.${i}`), { faces: [live] });
+    faces.push(entries[i].face);
+    names.push(makeFaceName(featureId, `mirror.${tag}.${i}`));
   }
-  return next;
+  return batchNameFacesOnPart(part, faces, names);
 }
 
 function removeFeatureFaces(part: Part, selected: Face[]): Part {

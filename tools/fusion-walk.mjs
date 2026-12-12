@@ -5,7 +5,6 @@
  * Commands:
  *   node tools/fusion-walk.mjs list [--json]
  *   node tools/fusion-walk.mjs walk <name|key|path> [--limit N] [--stop-on-error] [--json]
- *   node tools/fusion-walk.mjs walk-all [--limit N] [--stop-on-error] [--json]
  *   node tools/fusion-walk.mjs make-test <name|key|path> --name <slug> [--up-to N]
  */
 import fs from 'node:fs';
@@ -184,64 +183,6 @@ async function main() {
     process.exit(process.exitCode ?? 0);
   }
 
-  if (cmd === 'walk-all') {
-    const { designs } = loadLibraryIndex(libDir);
-    const candidates = Object.values(designs).filter((d) => {
-      const folder = path.join(libDir, 'designs', d.key);
-      return fs.existsSync(path.join(folder, 'dump.json')) || fs.existsSync(path.join(folder, 'manifest.json'));
-    });
-    const limit = flags.limit !== undefined ? Number(flags.limit) : undefined;
-    const stopOnError = Boolean(flags['stop-on-error']);
-
-    await withWalkerModule(async ({ FusionWalkerSession }, { SMLibKernelAdapter }) => {
-      const adapter = new SMLibKernelAdapter();
-      await adapter.init();
-      const summary = [];
-      for (const entry of candidates) {
-        const folder = path.join(libDir, 'designs', entry.key);
-        const fpath = fs.existsSync(path.join(folder, 'dump.json'))
-          ? path.join(folder, 'dump.json')
-          : path.join(folder, 'manifest.json');
-        try {
-          const raw = JSON.parse(fs.readFileSync(fpath, 'utf8'));
-          const session = await FusionWalkerSession.create(raw, adapter);
-          const report = session.run({ limit, stopOnError });
-          summary.push({
-            key: entry.key,
-            name: report.designName,
-            totalSteps: report.totalSteps,
-            applied: report.applied,
-            errors: report.errors,
-            unsupported: report.unsupported,
-            firstError: report.firstError ? { index: report.firstError.index, name: report.firstError.name, message: report.firstError.message } : null,
-          });
-        } catch (err) {
-          summary.push({
-            key: entry.key,
-            name: entry.name || entry.key,
-            totalSteps: 0,
-            applied: 0,
-            errors: 1,
-            unsupported: 0,
-            firstError: { index: -1, name: 'load', message: err instanceof Error ? err.message : String(err) },
-          });
-        }
-      }
-      if (asJson) {
-        console.log(JSON.stringify({ libraryDir: libDir, totalDesigns: summary.length, results: summary }, null, 2));
-      } else {
-        const clean = summary.filter((r) => r.errors === 0).length;
-        console.log(`Batch walk: ${clean}/${summary.length} designs clean (${summary.length - clean} with errors)`);
-        for (const r of summary) {
-          const mark = r.errors === 0 ? 'PASS' : 'FAIL';
-          const errText = r.firstError ? ` — step ${r.firstError.index} (${r.firstError.name}): ${r.firstError.message}` : '';
-          console.log(`  [${mark}] ${r.name} (${r.applied}/${r.totalSteps} applied, ${r.errors} err)${errText}`);
-        }
-      }
-    });
-    return;
-  }
-
   if (cmd === 'make-test') {
     const target = positional[1];
     const slug = typeof flags.name === 'string' ? flags.name.trim() : '';
@@ -280,7 +221,6 @@ async function main() {
   console.log(`Kerno Fusion Sketch Walker CLI
   node tools/fusion-walk.mjs list [--json]
   node tools/fusion-walk.mjs walk <name|key|path> [--limit N] [--stop-on-error] [--json]
-  node tools/fusion-walk.mjs walk-all [--limit N] [--stop-on-error] [--json]
   node tools/fusion-walk.mjs make-test <name|key|path> --name <slug> [--up-to N]`);
 }
 

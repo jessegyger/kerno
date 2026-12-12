@@ -7,6 +7,28 @@ export type CombineOperation = 'join' | 'cut' | 'intersect';
 const BRIDGE_PAD_MM = 5e-4;
 const MIN_OVERLAP_VOL = 1e-9;
 
+function fastPartBox(p: Part): { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } } {
+  const anyP = p as unknown as {
+    _looseBox?: () => { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } };
+  };
+  return typeof anyP._looseBox === 'function' ? anyP._looseBox() : p.bbox();
+}
+
+function isPartEmpty(p: Part): boolean {
+  const faceCount = [...p.faces()].length;
+  if (faceCount === 0) return true;
+  const bb = fastPartBox(p);
+  const spanVol =
+    Math.max(0, bb.max.x - bb.min.x) *
+    Math.max(0, bb.max.y - bb.min.y) *
+    Math.max(0, bb.max.z - bb.min.z);
+  if (spanVol < MIN_OVERLAP_VOL) return true;
+  if (faceCount <= 6 || spanVol < 1e-3) {
+    return p.volume < MIN_OVERLAP_VOL;
+  }
+  return false;
+}
+
 function boxesNear(
   a: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } },
   b: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } },
@@ -558,6 +580,31 @@ function isFlushPocketFace(
   return false;
 }
 
+function toolTranslationSignature(
+  part: Part,
+): { sig: string; origin: [number, number, number] } | null {
+  try {
+    const bb = part.bbox();
+    const ox = bb.min.x;
+    const oy = bb.min.y;
+    const oz = bb.min.z;
+    const faces = [...part.faces()];
+    const rows: string[] = [];
+    for (const f of faces) {
+      const c = f.center();
+      const n = f.normalAt(c);
+      rows.push(
+        `${f.geomType}|${Math.round((c.x - ox) * 1000)},${Math.round((c.y - oy) * 1000)},${Math.round((c.z - oz) * 1000)}|${Math.round(n.x * 1000)},${Math.round(n.y * 1000)},${Math.round(n.z * 1000)}|${Math.round(f.area * 100)}`,
+      );
+    }
+    rows.sort();
+    const spanKey = `${faces.length}|${Math.round((bb.max.x - ox) * 1000)},${Math.round((bb.max.y - oy) * 1000)},${Math.round((bb.max.z - oz) * 1000)}`;
+    return { sig: `${spanKey}::${rows.join(';')}`, origin: [ox, oy, oz] };
+  } catch {
+    return null;
+  }
+}
+
 export function cutPartsWithClearance(
   smlib: typeof import('@classcad/smlibwasm'),
   targets: { id: string; part: Part }[],
@@ -569,6 +616,13 @@ export function cutPartsWithClearance(
   }[],
 ): { id: string; part: Part }[] {
   const survivingTargets: { id: string; part: Part }[] = [];
+  // Cache whole-solid sharp offset results across congruent translated tools (e.g. patterned
+  // inserts/cups) so N identical tools only pay for `Part.offset` once instead of N times.
+  const wholeOffsetCache = new Map<
+    string,
+    { origin: [number, number, number]; offsetPart: Part | null }
+  >();
+  const useCongruenceCache = tools.length > 1;
 
   for (const target of targets) {
     let current = target.part;
@@ -577,11 +631,13 @@ export function cutPartsWithClearance(
     for (const tool of tools) {
       const clearance = tool.clearance;
       const pad = Math.abs(clearance) + 0.1;
-      if (!boxesNear(current.bbox(), tool.part.bbox(), pad)) continue;
+      const targetBox = current.bbox();
+      const toolBox = fastPartBox(tool.part);
+      if (!boxesNear(targetBox, toolBox, pad)) continue;
 
       if (Math.abs(clearance) <= 1e-6) {
         const res = current.cut(tool.part);
-        if ([...res.faces()].length === 0 || res.volume < MIN_OVERLAP_VOL) {
+        if (isPartEmpty(res)) {
           empty = true;
           break;
         }
@@ -595,7 +651,7 @@ export function cutPartsWithClearance(
         );
         if (picked.length === 0) {
           const res = current.cut(tool.part);
-          if ([...res.faces()].length === 0 || res.volume < MIN_OVERLAP_VOL) {
+          if (isPartEmpty(res)) {
             empty = true;
             break;
           }
@@ -604,9 +660,9 @@ export function cutPartsWithClearance(
         }
         try {
           const offsetTool = tool.part.offsetFaces(picked, clearance);
-          if (Number.isFinite(offsetTool.volume) && [...offsetTool.faces()].length > 0) {
+          if ([...offsetTool.faces()].length > 0 && offsetTool.isValid()) {
             const res = current.cut(offsetTool);
-            if ([...res.faces()].length === 0 || res.volume < MIN_OVERLAP_VOL) {
+            if (isPartEmpty(res)) {
               empty = true;
               break;
             }
@@ -617,7 +673,7 @@ export function cutPartsWithClearance(
           // Fall back to cutting with nominal tool + per-face clearance slabs
         }
         const baseCut = current.cut(tool.part);
-        if ([...baseCut.faces()].length === 0 || baseCut.volume < MIN_OVERLAP_VOL) {
+        if (isPartEmpty(baseCut)) {
           empty = true;
           break;
         }
@@ -632,12 +688,30 @@ export function cutPartsWithClearance(
       }
 
       // All-faces clearance:
-      // 1. Whole-solid sharp offset
-      const targetBox = current.bbox();
-      const whole = tryWholeSolidOffset(tool.part, clearance);
+      // 1. Whole-solid sharp offset (reusing translated result for congruent patterned tools)
+      let whole: Part | null = null;
+      const toolSig = useCongruenceCache ? toolTranslationSignature(tool.part) : null;
+      const cacheKey = toolSig ? `${Math.round(clearance * 1e6)}|${toolSig.sig}` : null;
+      const cachedWhole = cacheKey ? wholeOffsetCache.get(cacheKey) : undefined;
+      if (cachedWhole !== undefined && toolSig) {
+        if (cachedWhole.offsetPart) {
+          const dx = toolSig.origin[0] - cachedWhole.origin[0];
+          const dy = toolSig.origin[1] - cachedWhole.origin[1];
+          const dz = toolSig.origin[2] - cachedWhole.origin[2];
+          whole =
+            Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9 && Math.abs(dz) < 1e-9
+              ? cachedWhole.offsetPart
+              : cachedWhole.offsetPart.translate(dx, dy, dz);
+        }
+      } else {
+        whole = tryWholeSolidOffset(tool.part, clearance);
+        if (cacheKey && toolSig) {
+          wholeOffsetCache.set(cacheKey, { origin: toolSig.origin, offsetPart: whole });
+        }
+      }
       if (whole) {
         const res = current.cut(whole);
-        if ([...res.faces()].length === 0 || res.volume < MIN_OVERLAP_VOL) {
+        if (isPartEmpty(res)) {
           empty = true;
           break;
         }
@@ -652,9 +726,9 @@ export function cutPartsWithClearance(
       if (overlapFaces.length > 0) {
         try {
           const partial = tool.part.offsetFaces(overlapFaces, clearance);
-          if (Number.isFinite(partial.volume) && [...partial.faces()].length > 0) {
+          if ([...partial.faces()].length > 0 && partial.isValid()) {
             const res = current.cut(partial);
-            if ([...res.faces()].length === 0 || res.volume < MIN_OVERLAP_VOL) {
+            if (isPartEmpty(res)) {
               empty = true;
               break;
             }
@@ -681,9 +755,9 @@ export function cutPartsWithClearance(
       if (contactToolFaces.length > 0 && contactToolFaces.length < overlapFaces.length) {
         try {
           const partial = tool.part.offsetFaces(contactToolFaces, clearance);
-          if (Number.isFinite(partial.volume) && [...partial.faces()].length > 0) {
+          if ([...partial.faces()].length > 0 && partial.isValid()) {
             const res = current.cut(partial);
-            if ([...res.faces()].length === 0 || res.volume < MIN_OVERLAP_VOL) {
+            if (isPartEmpty(res)) {
               empty = true;
               break;
             }
@@ -704,11 +778,10 @@ export function cutPartsWithClearance(
         .filter((f) => f.isPlanar)
         .map((f) => ({ c: f.center(), n: f.normalAt() }));
       const baseCut = current.cut(tool.part);
-      if ([...baseCut.faces()].length === 0 || baseCut.volume < MIN_OVERLAP_VOL) {
+      if (isPartEmpty(baseCut)) {
         empty = true;
         break;
       }
-      const toolBox = tool.part.bbox();
       const pocketFaces = [...baseCut.faces()].filter((f) => {
         if (!boxesNear(f.bbox(), toolBox, 0.05)) return false;
         if (isFlushPocketFace(f, toolFaceInfos, toolBox, pad)) return true;

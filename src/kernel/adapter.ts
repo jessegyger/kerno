@@ -54,6 +54,7 @@ import {
 import {
   connectedPlanarFaces,
   expandFocusBox,
+  mergeCoplanarFaces,
   mergeFocusBoxes,
   mergeSmoothSplits,
   type MergeFocusBox,
@@ -584,6 +585,123 @@ function alignSubsetFaceOrientation(
     }
   } catch {
     // Keep original orientation if normal evaluation fails
+  }
+}
+
+const coarseOverlapMeshCache = new WeakMap<
+  object,
+  { triBoxes: Float32Array; triVerts: Float32Array; triPads: Float32Array; triCount: number } | null
+>();
+
+/** Exact 3D triangle vs AABB intersection test (Akenine-Möller SAT). */
+function triangleIntersectsBox(
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+  minX: number, minY: number, minZ: number,
+  maxX: number, maxY: number, maxZ: number,
+): boolean {
+  const hx = 0.5 * (maxX - minX);
+  const hy = 0.5 * (maxY - minY);
+  const hz = 0.5 * (maxZ - minZ);
+  const mx = 0.5 * (minX + maxX);
+  const my = 0.5 * (minY + maxY);
+  const mz = 0.5 * (minZ + maxZ);
+
+  const v0x = ax - mx, v0y = ay - my, v0z = az - mz;
+  const v1x = bx - mx, v1y = by - my, v1z = bz - mz;
+  const v2x = cx - mx, v2y = cy - my, v2z = cz - mz;
+
+  const e0x = v1x - v0x, e0y = v1y - v0y, e0z = v1z - v0z;
+  const e1x = v2x - v1x, e1y = v2y - v1y, e1z = v2z - v1z;
+  const e2x = v0x - v2x, e2y = v0y - v2y, e2z = v0z - v2z;
+
+  // Test the 9 cross-product axes (e_i × {X, Y, Z})
+  const testAxis = (nx: number, ny: number, nz: number): boolean => {
+    const p0 = v0x * nx + v0y * ny + v0z * nz;
+    const p1 = v1x * nx + v1y * ny + v1z * nz;
+    const p2 = v2x * nx + v2y * ny + v2z * nz;
+    const r = hx * Math.abs(nx) + hy * Math.abs(ny) + hz * Math.abs(nz);
+    return !(Math.max(-Math.max(p0, p1, p2), Math.min(p0, p1, p2)) > r);
+  };
+
+  if (!testAxis(0, -e0z, e0y)) return false;
+  if (!testAxis(0, -e1z, e1y)) return false;
+  if (!testAxis(0, -e2z, e2y)) return false;
+  if (!testAxis(e0z, 0, -e0x)) return false;
+  if (!testAxis(e1z, 0, -e1x)) return false;
+  if (!testAxis(e2z, 0, -e2x)) return false;
+  if (!testAxis(-e0y, e0x, 0)) return false;
+  if (!testAxis(-e1y, e1x, 0)) return false;
+  if (!testAxis(-e2y, e2x, 0)) return false;
+
+  // Test triangle normal axis
+  const nx = e0y * e1z - e0z * e1y;
+  const ny = e0z * e1x - e0x * e1z;
+  const nz = e0x * e1y - e0y * e1x;
+  const d = nx * v0x + ny * v0y + nz * v0z;
+  const r = hx * Math.abs(nx) + hy * Math.abs(ny) + hz * Math.abs(nz);
+  return Math.abs(d) <= r;
+}
+
+function getCoarseTriBoxes(
+  part: SmlibPart,
+): { triBoxes: Float32Array; triVerts: Float32Array; triPads: Float32Array; triCount: number } | null {
+  if (coarseOverlapMeshCache.has(part)) return coarseOverlapMeshCache.get(part) ?? null;
+  let m: ReturnType<SmlibPart['mesh']> | null = null;
+  try {
+    m = part.mesh(0.08, 15);
+    const verts = m.vertices;
+    const tris = m.triangles;
+    const triCount = Math.floor(tris.length / 3);
+    if (triCount === 0) {
+      coarseOverlapMeshCache.set(part, null);
+      return null;
+    }
+    const triBoxes = new Float32Array(triCount * 6);
+    const triVerts = new Float32Array(triCount * 9);
+    const triPads = new Float32Array(triCount * 3);
+    const CURVED_PAD = 0.1;
+    const FLAT_PAD = 0;
+    for (let t = 0; t < triCount; t += 1) {
+      const i0 = tris[t * 3]! * 3;
+      const i1 = tris[t * 3 + 1]! * 3;
+      const i2 = tris[t * 3 + 2]! * 3;
+      const x0 = verts[i0]!, y0 = verts[i0 + 1]!, z0 = verts[i0 + 2]!;
+      const x1 = verts[i1]!, y1 = verts[i1 + 1]!, z1 = verts[i1 + 2]!;
+      const x2 = verts[i2]!, y2 = verts[i2 + 1]!, z2 = verts[i2 + 2]!;
+      const minX = Math.min(x0, x1, x2);
+      const maxX = Math.max(x0, x1, x2);
+      const minY = Math.min(y0, y1, y2);
+      const maxY = Math.max(y0, y1, y2);
+      const minZ = Math.min(z0, z1, z2);
+      const maxZ = Math.max(z0, z1, z2);
+      // A flat triangle lying on an axis-aligned plane has zero chordal sag normal to that plane.
+      const padX = maxX - minX < 1e-5 ? FLAT_PAD : CURVED_PAD;
+      const padY = maxY - minY < 1e-5 ? FLAT_PAD : CURVED_PAD;
+      const padZ = maxZ - minZ < 1e-5 ? FLAT_PAD : CURVED_PAD;
+      const o = t * 6;
+      triBoxes[o] = minX - padX;
+      triBoxes[o + 1] = minY - padY;
+      triBoxes[o + 2] = minZ - padZ;
+      triBoxes[o + 3] = maxX + padX;
+      triBoxes[o + 4] = maxY + padY;
+      triBoxes[o + 5] = maxZ + padZ;
+      const vo = t * 9;
+      triVerts[vo] = x0; triVerts[vo + 1] = y0; triVerts[vo + 2] = z0;
+      triVerts[vo + 3] = x1; triVerts[vo + 4] = y1; triVerts[vo + 5] = z1;
+      triVerts[vo + 6] = x2; triVerts[vo + 7] = y2; triVerts[vo + 8] = z2;
+      const po = t * 3;
+      triPads[po] = padX; triPads[po + 1] = padY; triPads[po + 2] = padZ;
+    }
+    const entry = { triBoxes, triVerts, triPads, triCount };
+    coarseOverlapMeshCache.set(part, entry);
+    return entry;
+  } catch {
+    coarseOverlapMeshCache.set(part, null);
+    return null;
+  } finally {
+    m?.dispose?.();
   }
 }
 
@@ -1880,7 +1998,233 @@ export class SMLibKernelAdapter {
   public overlaps(shape: ShapeHandle, tool: ShapeHandle): boolean {
     if (!this.bboxesOverlap(shape, tool)) return false;
     try {
-      return asPart(shape).intersect(asPart(tool)).volume > 0.05;
+      const partA = asPart(shape);
+      const partB = asPart(tool);
+      const fastBox = (p: SmlibPart) => {
+        const anyP = p as unknown as {
+          _looseBox?: () => { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } };
+        };
+        return typeof anyP._looseBox === 'function' ? anyP._looseBox() : p.bbox();
+      };
+      const boxA = fastBox(partA);
+      const boxB = fastBox(partB);
+      const boxesOverlap = (
+        a: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } },
+        b: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } },
+        tol: number,
+      ) =>
+        !(
+          a.max.x < b.min.x - tol ||
+          b.max.x < a.min.x - tol ||
+          a.max.y < b.min.y - tol ||
+          b.max.y < a.min.y - tol ||
+          a.max.z < b.min.z - tol ||
+          b.max.z < a.min.z - tol
+        );
+
+      const classifyAll = (p: SmlibPart, pts: readonly [number, number, number][]): string[] => {
+        const anyP = p as SmlibPart & {
+          _classify?: (points: Iterable<readonly [number, number, number]>, tol?: number | null) => [string, number, number][];
+        };
+        if (typeof anyP._classify === 'function') {
+          return anyP._classify(pts, null).map(([w]) => w);
+        }
+        return pts.map((pt) => p.classify(pt)[0]);
+      };
+
+      const sampleInteriorPoints = (p: SmlibPart, clipBox: typeof boxA, maxSamples = 12): [number, number, number][] => {
+        const candidates: [number, number, number][] = [];
+        const bb = fastBox(p);
+        const cx = 0.5 * (Math.max(bb.min.x, clipBox.min.x) + Math.min(bb.max.x, clipBox.max.x));
+        const cy = 0.5 * (Math.max(bb.min.y, clipBox.min.y) + Math.min(bb.max.y, clipBox.max.y));
+        const cz = 0.5 * (Math.max(bb.min.z, clipBox.min.z) + Math.min(bb.max.z, clipBox.max.z));
+        if (Number.isFinite(cx) && Number.isFinite(cy) && Number.isFinite(cz)) {
+          candidates.push([cx, cy, cz]);
+        }
+        const faces = [...p.faces()];
+        const stride = Math.max(1, Math.floor(faces.length / maxSamples));
+        for (let i = 0; i < faces.length && candidates.length < maxSamples + 1; i += stride) {
+          const f = faces[i]!;
+          try {
+            const fbb = f.bbox();
+            if (!boxesOverlap(fbb, clipBox, 0.5)) continue;
+            const pt = f.interiorPoint();
+            const n = f.normalAt(pt);
+            for (const step of [0.4, 0.12]) {
+              candidates.push([pt.x - n.x * step, pt.y - n.y * step, pt.z - n.z * step]);
+            }
+          } catch {
+            // Skip degenerate face
+          }
+        }
+        if (candidates.length === 0) return [];
+        const cls = classifyAll(p, candidates);
+        const inside: [number, number, number][] = [];
+        for (let i = 0; i < candidates.length; i += 1) {
+          if (cls[i] === 'inside') inside.push(candidates[i]!);
+        }
+        return inside;
+      };
+
+      // 1. Exact fast-negative / full-containment check when no surface of A enters the strict
+      //    interior of B's bbox: then ∂A ∩ int(B) = ∅, so each lump of B is either 100% inside A
+      //    or 100% outside A.
+      let anySurfaceAInB = false;
+      const facesA = [...partA.faces()];
+      for (const f of facesA) {
+        if (boxesOverlap(f.bbox(), boxB, 1e-3)) {
+          anySurfaceAInB = true;
+          break;
+        }
+      }
+      if (anySurfaceAInB && facesA.length >= 16) {
+        // Large planar faces with holes (e.g. a housing top rim) have huge bboxes even when B
+        // sits cleanly inside an open pocket. Refine the boundary test against A's cached coarse
+        // mesh (padded by chord tolerance) before paying for a full 3D Boolean intersect().
+        const triCacheA = getCoarseTriBoxes(partA);
+        if (triCacheA) {
+          const tbA = triCacheA.triBoxes;
+          const tvA = triCacheA.triVerts;
+          const tpA = triCacheA.triPads;
+          const bMinX = boxB.min.x + 1e-3;
+          const bMaxX = boxB.max.x - 1e-3;
+          const bMinY = boxB.min.y + 1e-3;
+          const bMaxY = boxB.max.y - 1e-3;
+          const bMinZ = boxB.min.z + 1e-3;
+          const bMaxZ = boxB.max.z - 1e-3;
+          if (bMaxX > bMinX && bMaxY > bMinY && bMaxZ > bMinZ) {
+            const hitTrisA: number[] = [];
+            for (let t = 0; t < triCacheA.triCount; t += 1) {
+              const o = t * 6;
+              if (
+                tbA[o + 3]! > bMinX &&
+                tbA[o]! < bMaxX &&
+                tbA[o + 4]! > bMinY &&
+                tbA[o + 1]! < bMaxY &&
+                tbA[o + 5]! > bMinZ &&
+                tbA[o + 2]! < bMaxZ
+              ) {
+                const vo = t * 9;
+                const po = t * 3;
+                const px = tpA[po]!;
+                const py = tpA[po + 1]!;
+                const pz = tpA[po + 2]!;
+                if (
+                  triangleIntersectsBox(
+                    tvA[vo]!, tvA[vo + 1]!, tvA[vo + 2]!,
+                    tvA[vo + 3]!, tvA[vo + 4]!, tvA[vo + 5]!,
+                    tvA[vo + 6]!, tvA[vo + 7]!, tvA[vo + 8]!,
+                    bMinX - px, bMinY - py, bMinZ - pz,
+                    bMaxX + px, bMaxY + py, bMaxZ + pz,
+                  )
+                ) {
+                  hitTrisA.push(t);
+                }
+              }
+            }
+            if (hitTrisA.length === 0) {
+              anySurfaceAInB = false;
+            } else {
+              // Box B is rectangular, so a circular/rounded cutter's bbox corners can enter A's
+              // walls even when ∂A and ∂B are disjoint. Check hitting triangles of A directly
+              // against B's padded coarse mesh: if no (triA, triB) pair intersects, ∂A ∩ ∂B = ∅.
+              const triCacheB = getCoarseTriBoxes(partB);
+              if (triCacheB) {
+                const tbB = triCacheB.triBoxes;
+                const tvB = triCacheB.triVerts;
+                const tpB = triCacheB.triPads;
+                let pairHit = false;
+                outerTri: for (let ai = 0; ai < hitTrisA.length; ai += 1) {
+                  const ta = hitTrisA[ai]!;
+                  const oa = ta * 6;
+                  const aMinX = tbA[oa]!, aMinY = tbA[oa + 1]!, aMinZ = tbA[oa + 2]!;
+                  const aMaxX = tbA[oa + 3]!, aMaxY = tbA[oa + 4]!, aMaxZ = tbA[oa + 5]!;
+                  const voA = ta * 9;
+                  const poA = ta * 3;
+                  const pAx = tpA[poA]!, pAy = tpA[poA + 1]!, pAz = tpA[poA + 2]!;
+                  for (let tb = 0; tb < triCacheB.triCount; tb += 1) {
+                    const ob = tb * 6;
+                    if (
+                      aMaxX > tbB[ob]! + 1e-3 &&
+                      aMinX < tbB[ob + 3]! - 1e-3 &&
+                      aMaxY > tbB[ob + 1]! + 1e-3 &&
+                      aMinY < tbB[ob + 4]! - 1e-3 &&
+                      aMaxZ > tbB[ob + 2]! + 1e-3 &&
+                      aMinZ < tbB[ob + 5]! - 1e-3
+                    ) {
+                      const voB = tb * 9;
+                      if (
+                        triangleIntersectsBox(
+                          tvA[voA]!, tvA[voA + 1]!, tvA[voA + 2]!,
+                          tvA[voA + 3]!, tvA[voA + 4]!, tvA[voA + 5]!,
+                          tvA[voA + 6]!, tvA[voA + 7]!, tvA[voA + 8]!,
+                          tbB[ob]! - pAx, tbB[ob + 1]! - pAy, tbB[ob + 2]! - pAz,
+                          tbB[ob + 3]! + pAx, tbB[ob + 4]! + pAy, tbB[ob + 5]! + pAz,
+                        ) &&
+                        triangleIntersectsBox(
+                          tvB[voB]!, tvB[voB + 1]!, tvB[voB + 2]!,
+                          tvB[voB + 3]!, tvB[voB + 4]!, tvB[voB + 5]!,
+                          tvB[voB + 6]!, tvB[voB + 7]!, tvB[voB + 8]!,
+                          aMinX - tpB[tb * 3]!, aMinY - tpB[tb * 3 + 1]!, aMinZ - tpB[tb * 3 + 2]!,
+                          aMaxX + tpB[tb * 3]!, aMaxY + tpB[tb * 3 + 1]!, aMaxZ + tpB[tb * 3 + 2]!,
+                        )
+                      ) {
+                        pairHit = true;
+                        break outerTri;
+                      }
+                    }
+                  }
+                }
+                if (!pairHit) anySurfaceAInB = false;
+              }
+            }
+          }
+        }
+      }
+      if (!anySurfaceAInB) {
+        const lumpsB = [...partB.solids()];
+        if (lumpsB.length === 0) return false;
+        let allTested = true;
+        for (const lump of lumpsB) {
+          const pts = sampleInteriorPoints(lump, boxA, 4);
+          if (pts.length === 0) {
+            allTested = false;
+            break;
+          }
+          if (classifyAll(partA, [pts[0]!])[0] === 'inside') {
+            if (lump.volume > 0.05) return true;
+          }
+        }
+        if (allTested) return false;
+      }
+
+      // 2. Fast-positive check: if a point deep inside B is also deep inside A (a 0.35 mm
+      //    cross around it sits strictly inside both solids), overlap volume exceeds 0.05 mm³.
+      const insideB = sampleInteriorPoints(partB, boxA, 12);
+      if (insideB.length > 0) {
+        const clsA = classifyAll(partA, insideB);
+        const r = 0.35;
+        for (let i = 0; i < insideB.length; i += 1) {
+          if (clsA[i] !== 'inside') continue;
+          const [x, y, z] = insideB[i]!;
+          const cross: [number, number, number][] = [
+            [x + r, y, z],
+            [x - r, y, z],
+            [x, y + r, z],
+            [x, y - r, z],
+            [x, y, z + r],
+            [x, y, z - r],
+          ];
+          if (
+            classifyAll(partA, cross).every((w) => w === 'inside') &&
+            classifyAll(partB, cross).every((w) => w === 'inside')
+          ) {
+            return true;
+          }
+        }
+      }
+
+      return partA.intersect(partB).volume > 0.05;
     } catch {
       return false;
     }
@@ -5901,11 +6245,14 @@ export class SMLibKernelAdapter {
       }
     }
     focus = expandFocusBox(focus, Math.abs(distance) + 4);
-    const pulled = pullFaceWithBlends(this.smlib, solid, face, distance);
-    // On heavy high-face-count parts (>80 faces), skip mergeSmoothSplits when the pull
-    // did not introduce any extra split faces. Never let cosmetic face-merging turn a
-    // strictly valid pull result into an invalid solid.
-    let moved = heavyPart && pulled.faces().length <= before.faces ? pulled : mergeSmoothSplits(pulled, focus);
+    const pullMeta: { directSharpPlanar?: boolean } = {};
+    const pulled = pullFaceWithBlends(this.smlib, solid, face, distance, pullMeta);
+    let moved =
+      heavyPart && pulled.faces().length <= before.faces
+        ? pulled
+        : pullMeta.directSharpPlanar && pulled.faces().length === before.faces
+          ? mergeCoplanarFaces(pulled, focus)
+          : mergeSmoothSplits(pulled, focus);
     const isCleanSolid = (p: SmlibPart) => {
       if (p.isValid({ strict: true })) return true;
       if (requireStrict || !p.isValid()) return false;
@@ -11832,6 +12179,7 @@ function pullSharpFace(
   part: SmlibPart,
   face: Face,
   distance: number,
+  meta?: { directSharpPlanar?: boolean },
 ): SmlibPart {
   if (face.isPlanar) {
     const group = connectedPlanarFaces(part, face);
@@ -11850,6 +12198,7 @@ function pullSharpFace(
       try {
         const direct = part.offsetFaces(group, distance);
         if (direct.faces().length === part.faces().length) {
+          if (meta) meta.directSharpPlanar = true;
           return direct;
         }
       } catch {
@@ -12365,6 +12714,7 @@ function pullFaceWithBlends(
   part: SmlibPart,
   face: Face,
   distance: number,
+  meta?: { directSharpPlanar?: boolean },
 ): SmlibPart {
   const normal = face.normalAt();
   const origin = facePoint(face);
@@ -12398,7 +12748,7 @@ function pullFaceWithBlends(
 
   const cap = boundaryCap(part, face);
   if (!cap) {
-    return pullSharpFace(smlib, part, face, distance);
+    return pullSharpFace(smlib, part, face, distance, meta);
   }
   const seat = capSeat(cap, face, normal, origin);
   if (seat >= -1e-4) {

@@ -8,6 +8,29 @@ export interface MergeFocusBox {
   max: [number, number, number];
 }
 
+/** Apply per-face names in a single B-Rep copy instead of O(F) deep copies. */
+export function batchNameFacesOnPart(part: Part, faces: Face[], names: string[]): Part {
+  if (faces.length === 0) return part;
+  const withAttrs = (
+    part as unknown as {
+      _withFaceAttrs?: (what: string, faces: Face[], colors: null, names: string[]) => Part;
+    }
+  )._withFaceAttrs;
+  if (typeof withAttrs === 'function') {
+    return withAttrs.call(part, 'named', faces, null, names);
+  }
+  const allOrig = [...part.faces()];
+  const indices = faces.map((f) => allOrig.findIndex((o) => o.equals(f)));
+  let next = part;
+  for (let i = 0; i < faces.length; i += 1) {
+    const idx = indices[i]!;
+    const live = idx >= 0 ? [...next.faces()][idx] : faces[i];
+    if (!live) continue;
+    next = next.named(names[i]!, { faces: [live] });
+  }
+  return next;
+}
+
 export function expandFocusBox(box: MergeFocusBox, pad: number): MergeFocusBox {
   return {
     min: [box.min[0] - pad, box.min[1] - pad, box.min[2] - pad],
@@ -815,7 +838,8 @@ function restoreNames(before: Part, after: Part): Part {
       };
     });
   if (named.length === 0) return after;
-  let next = after;
+  const facesToName: Face[] = [];
+  const namesToApply: string[] = [];
   const taken = new Set<string>();
   for (const face of [...after.faces()]) {
     const bb = face.bbox();
@@ -829,9 +853,10 @@ function restoreNames(before: Part, after: Part): Part {
     if (hits.length === 0) continue;
     hits.sort((a, b) => b.area - a.area || a.name.localeCompare(b.name));
     for (const old of hits) taken.add(old.name);
-    next = next.named(hits[0].name, { faces: face });
+    facesToName.push(face);
+    namesToApply.push(hits[0].name);
   }
-  return next;
+  return batchNameFacesOnPart(after, facesToName, namesToApply);
 }
 
 function liesOn(
