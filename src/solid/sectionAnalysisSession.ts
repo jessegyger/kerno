@@ -44,6 +44,7 @@ interface SectionAnalysisSession {
   arrowAtClick: boolean;
   hoveredFace: SectionHoveredFace | null;
   hoveredConstructionId: string | null;
+  hoveredDatum: 'xy' | 'xz' | 'yz' | null;
   error: string | null;
 
   open: () => void;
@@ -55,11 +56,13 @@ interface SectionAnalysisSession {
     options?: { atClick?: boolean },
   ) => void;
   setWorldPlane: (plane: 'xy' | 'xz' | 'yz') => void;
+  moveArrowAnchor: (pointOnCutPlane: [number, number, number]) => void;
   setOffset: (offset: string, source?: 'drag' | 'type' | 'snap') => void;
   armOffset: () => void;
   flip: () => void;
   setHoveredFace: (face: SectionHoveredFace | null) => void;
   setHoveredConstructionId: (id: string | null) => void;
+  setHoveredDatum: (plane: 'xy' | 'xz' | 'yz' | null) => void;
   commit: () => void;
 }
 
@@ -75,6 +78,7 @@ function resetState() {
     arrowAtClick: false,
     hoveredFace: null as SectionHoveredFace | null,
     hoveredConstructionId: null as string | null,
+    hoveredDatum: null as 'xy' | 'xz' | 'yz' | null,
     error: null as string | null,
   };
 }
@@ -130,6 +134,7 @@ export const useSectionAnalysisStore = create<SectionAnalysisSession>((set, get)
       offset: formatSketchMm(analysis.offset),
       offsetTyped: false,
       flipped: analysis.flipped,
+      arrowAtClick: true,
     });
   },
 
@@ -147,6 +152,7 @@ export const useSectionAnalysisStore = create<SectionAnalysisSession>((set, get)
       offsetTyped: false,
       flipped: false,
       arrowAtClick: options?.atClick === true,
+      hoveredDatum: null,
       error: null,
     });
   },
@@ -160,6 +166,26 @@ export const useSectionAnalysisStore = create<SectionAnalysisSession>((set, get)
       offsetTyped: false,
       flipped: false,
       arrowAtClick: false,
+      hoveredDatum: null,
+      error: null,
+    });
+  },
+
+  moveArrowAnchor: (pointOnCutPlane) => {
+    const state = get();
+    if (!state.normal) return;
+    const len = Math.hypot(state.normal[0], state.normal[1], state.normal[2]) || 1;
+    const nx = state.normal[0] / len;
+    const ny = state.normal[1] / len;
+    const nz = state.normal[2] / len;
+    const offsetMm = parseSectionOffsetMm(state.offset);
+    set({
+      origin: [
+        pointOnCutPlane[0] - nx * offsetMm,
+        pointOnCutPlane[1] - ny * offsetMm,
+        pointOnCutPlane[2] - nz * offsetMm,
+      ],
+      arrowAtClick: true,
       error: null,
     });
   },
@@ -188,6 +214,11 @@ export const useSectionAnalysisStore = create<SectionAnalysisSession>((set, get)
   setHoveredConstructionId: (hoveredConstructionId) => {
     if (get().hoveredConstructionId === hoveredConstructionId) return;
     set({ hoveredConstructionId });
+  },
+
+  setHoveredDatum: (hoveredDatum) => {
+    if (get().hoveredDatum === hoveredDatum) return;
+    set({ hoveredDatum });
   },
 
   commit: () => {

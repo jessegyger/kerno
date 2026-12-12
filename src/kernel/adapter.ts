@@ -8326,12 +8326,20 @@ export class SMLibKernelAdapter {
     }
 
     const faces = solid.faces();
+    // When crispDragEdges is enabled, keep curved preview faces close enough to the crisp edge
+    // polylines so conical chamfers and fillets never show mismatched jagged double silhouettes.
+    const dragFaceTol = this.tessQuality.crispDragEdges
+      ? Math.min(this.tessQuality.dragTol ?? 0.08, 0.08)
+      : this.tessQuality.dragTol;
+    const dragFaceAngle = this.tessQuality.crispDragEdges
+      ? Math.min(this.tessQuality.dragAngle, 10)
+      : this.tessQuality.dragAngle;
     const faceGeoms = this.tessellateFacesIncremental(
       solid,
       faces,
       [
-        [this.tessQuality.dragTol, this.tessQuality.dragAngle],
-        [Math.max(0.25, (this.tessQuality.dragTol ?? 0.08) * 2), Math.max(18, this.tessQuality.dragAngle + 6)],
+        [dragFaceTol, dragFaceAngle],
+        [Math.max(0.25, (dragFaceTol ?? 0.08) * 2), Math.max(18, dragFaceAngle + 6)],
         [0.75, 30],
       ],
       prevBodyCache?.faces,

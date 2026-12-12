@@ -13,9 +13,9 @@ import { themeColor } from '../ui/theme';
 import { MODEL_EDGE_DEPTH_BIAS, solidFaceDepthBias } from './faceStyle';
 import { holeSizeHotColor } from './holeSizeGrabber';
 
-const ARROW_FILL = '#ffffff';
-const ARROW_HOT = '#3b82f6';
-const ARROW_STROKE = '#121418';
+export const ARROW_FILL = '#ffffff';
+export const ARROW_HOT = '#3b82f6';
+export const ARROW_STROKE = '#121418';
 /** Arrow length in pixels. The pull never changes it. */
 const ARROW_SCREEN_PX = 70;
 const UP = new THREE.Vector3(0, 1, 0);
@@ -37,6 +37,8 @@ export interface ExtrudeArrow {
   b: THREE.Vector3;
   root: THREE.Group;
   convex?: boolean;
+  /** Optional screen-space pixel gap pushing the arrow tail away from its origin (e.g. around a center ball). */
+  tailGapPx?: number;
 }
 
 export interface FacePull {
@@ -474,8 +476,9 @@ export function poseExtrudeArrows(arrows: ExtrudeArrow[], camera: THREE.Camera, 
     const tipLocal = (twist?.position.y ?? 0) + (box?.max.y ?? 0.81);
     const spanLocal = Math.max(tipLocal - tailLocal, 0.2);
     const dist = Math.max(camera.position.distanceTo(arrow.origin), 1);
-    const scale = worldUnitsPerPixel(camera, viewHeight, dist) * ARROW_SCREEN_PX;
-    const ride = arrow.travel;
+    const wpp = worldUnitsPerPixel(camera, viewHeight, dist);
+    const scale = wpp * ARROW_SCREEN_PX;
+    const ride = arrow.travel + (arrow.tailGapPx ?? 0) * wpp;
     const rootAt = arrow.convex
       ? arrow.origin.clone().addScaledVector(arrow.direction, ride - tipLocal * scale)
       : arrow.origin.clone().addScaledVector(arrow.direction, ride - tailLocal * scale);
@@ -526,6 +529,7 @@ export function syncMultiArrows(
     normal: THREE.Vector3;
     travel: number;
     convex?: boolean;
+    tailGapPx?: number;
     color?: string;
     hotColor?: string;
   }>,
@@ -535,6 +539,7 @@ export function syncMultiArrows(
   for (const spec of specs) {
     const arrow = flatArrow(group, null, spec.origin, spec.normal, spec.direction, spec.travel, spec.id);
     arrow.convex = Boolean(spec.convex);
+    if (spec.tailGapPx !== undefined) arrow.tailGapPx = spec.tailGapPx;
     if (spec.color) {
       arrow.root.userData.arrowColor = spec.color;
       arrow.root.userData.arrowHotColor = spec.hotColor ?? ARROW_HOT;

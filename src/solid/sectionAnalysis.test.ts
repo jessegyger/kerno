@@ -441,4 +441,41 @@ describe('Section Analysis tool and geometry', () => {
     const hudHtml = renderToString(React.createElement(SectionAnalysisHud));
     expect(hudHtml).toBe('');
   });
+
+  it('slides the arrow anchor along the section plane without moving the cut plane', () => {
+    useSectionAnalysisStore.getState().open();
+    useSectionAnalysisStore.getState().setPlane([0, 0, 10], [0, 0, 1], { atClick: true });
+    useSectionAnalysisStore.getState().setOffset('-4', 'drag');
+
+    // Cut plane is currently at z = 6; slide the white ball to (25, -12, 6)
+    useSectionAnalysisStore.getState().moveArrowAnchor([25, -12, 6]);
+    const st = useSectionAnalysisStore.getState();
+    expect(st.arrowAtClick).toBe(true);
+    expect(st.offset).toBe('-4');
+    expect(st.origin![0]).toBeCloseTo(25, 5);
+    expect(st.origin![1]).toBeCloseTo(-12, 5);
+    // origin.z = 6 - (-4) = 10, so origin + normal * offset still equals z = 6
+    expect(st.origin![2]).toBeCloseTo(10, 5);
+  });
+
+  it('closes section cap across independent-face tessellation chord gaps up to 0.6 mm', () => {
+    // Simulate a coarse cylinder/chamfer mesh where one face's chord sits 0.2 mm off the mating face.
+    const box = makeBoxSolid('body_gap', [0, 0, 0], [10, 10, 10]);
+    // Nudge one face's X vertices by 0.2 mm to mimic mismatched curved-face tessellation chords.
+    const pos = box.faces[0].positions;
+    for (let i = 0; i < pos.length; i += 3) {
+      if (Math.abs(pos[i] - 10) < 1e-4 && Math.abs(pos[i + 1] - 10) < 1e-4) {
+        pos[i] += 0.2;
+      }
+    }
+    const sliced = buildSectionCapAndContour([box], {}, {
+      origin: [0, 0, 5],
+      normal: [0, 0, 1],
+      offset: 0,
+      flipped: false,
+    });
+    expect(sliced.capGeometry).not.toBeNull();
+    expect(sliced.capGeometry!.getIndex()!.count).toBeGreaterThanOrEqual(6);
+    sliced.capGeometry?.dispose();
+  });
 });

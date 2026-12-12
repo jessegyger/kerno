@@ -278,22 +278,27 @@ function ChamferHudBody({
 
       {effectiveMode === 'twoDistance' ? (
         <HudField label="Dist 2" hideLabelInHorizontal>
-          <label style={adaptiveFieldBoxStyle('solid', hot === 'd2', layout)}>
-            <VariableOfferInput
-              ref={d2Ref}
-              value={distance2.replace(/mm$/i, '')}
-              placeholder="0"
-              aria-label="Chamfer distance 2 in millimeters"
-              inputMode="decimal"
-              autoComplete="off"
-              spellCheck={false}
-              onFocus={() => setHot('d2')}
-              onBlur={() => setHot(null)}
-              onChange={(event) => setDistance2(event.target.value, 'type')}
-              style={adaptiveInputStyle(layout, 52, distance2.replace(/mm$/i, ''))}
-            />
-            <LengthUnitLabel style={unitStyle} />
-          </label>
+          <HudPair>
+            <label style={adaptiveFieldBoxStyle('solid', hot === 'd2', layout)}>
+              <VariableOfferInput
+                ref={d2Ref}
+                value={distance2.replace(/mm$/i, '')}
+                placeholder="0"
+                aria-label="Chamfer distance 2 in millimeters"
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
+                onFocus={() => setHot('d2')}
+                onBlur={() => setHot(null)}
+                onChange={(event) => setDistance2(event.target.value, 'type')}
+                style={adaptiveInputStyle(layout, 52, distance2.replace(/mm$/i, ''))}
+              />
+              <LengthUnitLabel style={unitStyle} />
+            </label>
+            {layout === 'vertical' ? (
+              <span aria-hidden="true" style={swapSpacer} />
+            ) : null}
+          </HudPair>
         </HudField>
       ) : null}
 
@@ -344,6 +349,12 @@ const swapBtn: React.CSSProperties = {
   color: cssVar('text'),
   cursor: 'pointer',
   outline: 'none',
+};
+
+const swapSpacer: React.CSSProperties = {
+  width: 28,
+  height: 28,
+  flexShrink: 0,
 };
 
 const unitStyle: React.CSSProperties = hudUnitStyle;

@@ -24,7 +24,13 @@ import { ViewCubeAdjuster, type ViewCubeAdjustAnchor } from '../ui/ViewCubeAdjus
 import { drawnModelEdge, type RefinedRegionPatch } from '../kernel/adapter';
 import { expandCutPocketInSolids } from './clearanceMesh';
 import { syncCurveOutlines } from './curveOutline';
-import { selectVisibleRefinementTargets, zoomLodForView } from './zoomRefine';
+import {
+  evictRefinedLru,
+  MAX_REFINED_EDGE_POINTS,
+  MAX_REFINED_FACE_VERTICES,
+  selectVisibleRefinementTargets,
+  zoomLodForView,
+} from './zoomRefine';
 import { guardModelRaycast, kernelAcceptsModelEdits, refineViewportRegion, useKernelStore } from '../kernel/client';
 import { applyAppearanceToMaterial, createStudioEnvironment, ensureBoxProjectedUvs } from './appearanceTextures';
 import { buildFaceKeyMap, expandFaceSelection, positionsBbox, resolveFaceAppearance } from '../core/appearance/faceSelect';
@@ -574,6 +580,9 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const zoomRefinedEdgeTiersRef = useRef<Map<string, number>>(new Map());
   const activeRefinedFacesRef = useRef<Map<string, { bodyId: string; kernelFaceIndex: number }>>(new Map());
   const activeRefinedEdgesRef = useRef<Map<string, { bodyId: string; edgeName: string }>>(new Map());
+  const refinedFaceDataRef = useRef<Map<string, { positions: Float32Array; normals: Float32Array; indices: Uint32Array }>>(new Map());
+  const refinedEdgeDataRef = useRef<Map<string, Float32Array>>(new Map());
+  const [zoomRefineTick, setZoomRefineTick] = useState(0);
   const solidKernelFaceMapRef = useRef<Map<string, { mesh: THREE.Mesh; faceIndex: number }>>(new Map());
   const solidEdgeLineMapRef = useRef<Map<string, Line2>>(new Map());
   const zoomRefineTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -811,6 +820,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const sectionOffset = useSectionAnalysisStore((s) => s.offset);
   const sectionFlipped = useSectionAnalysisStore((s) => s.flipped);
   const sectionArrowAtClick = useSectionAnalysisStore((s) => s.arrowAtClick);
+  const sectionHoveredDatum = useSectionAnalysisStore((s) => s.hoveredDatum);
   const sectionHoveredFace = useSectionAnalysisStore((s) => s.hoveredFace);
   const sectionHoveredConstructionId = useSectionAnalysisStore((s) => s.hoveredConstructionId);
   const measureActive = useMeasureStore((s) => s.active);
@@ -932,27 +942,40 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       oldGeom.dispose();
     };
 
-    const restoreBaseLod = () => {
-      if (activeRefinedFacesRef.current.size === 0 && activeRefinedEdgesRef.current.size === 0) return;
+    const evictOverBudget = (protectedFaces: ReadonlySet<string>, protectedEdges: ReadonlySet<string>) => {
+      const evictedFaceKeys = evictRefinedLru(
+        refinedFaceDataRef.current,
+        (entry) => entry.positions.length / 3,
+        MAX_REFINED_FACE_VERTICES,
+        protectedFaces,
+      );
+      const evictedEdgeKeys = evictRefinedLru(
+        refinedEdgeDataRef.current,
+        (points) => points.length / 3,
+        MAX_REFINED_EDGE_POINTS,
+        protectedEdges,
+      );
+      if (evictedFaceKeys.length === 0 && evictedEdgeKeys.length === 0) return;
+
       const currentSolids = useKernelStore.getState().solids;
       const solidMap = new Map(currentSolids.map((s) => [s.bodyId, s] as const));
 
-      for (const { bodyId, kernelFaceIndex } of activeRefinedFacesRef.current.values()) {
-        const solid = solidMap.get(bodyId);
-        const face = solid?.faces.find((f) => f.kernelFaceIndex === kernelFaceIndex);
-        if (face) swapFaceGeometry(bodyId, kernelFaceIndex, face.positions, face.normals, face.indices);
+      for (const fKey of evictedFaceKeys) {
+        const meta = activeRefinedFacesRef.current.get(fKey);
+        activeRefinedFacesRef.current.delete(fKey);
+        zoomRefinedFaceTiersRef.current.delete(fKey);
+        if (!meta) continue;
+        const face = solidMap.get(meta.bodyId)?.faces.find((f) => f.kernelFaceIndex === meta.kernelFaceIndex);
+        if (face) swapFaceGeometry(meta.bodyId, meta.kernelFaceIndex, face.positions, face.normals, face.indices);
       }
-      for (const { bodyId, edgeName } of activeRefinedEdgesRef.current.values()) {
-        const solid = solidMap.get(bodyId);
-        const edge = solid?.edges.find((e) => e.edgeName === edgeName);
-        if (edge) swapEdgeGeometry(bodyId, edgeName, edge.points);
+      for (const eKey of evictedEdgeKeys) {
+        const meta = activeRefinedEdgesRef.current.get(eKey);
+        activeRefinedEdgesRef.current.delete(eKey);
+        zoomRefinedEdgeTiersRef.current.delete(eKey);
+        if (!meta) continue;
+        const edge = solidMap.get(meta.bodyId)?.edges.find((e) => e.edgeName === meta.edgeName);
+        if (edge) swapEdgeGeometry(meta.bodyId, meta.edgeName, edge.points);
       }
-      activeRefinedFacesRef.current.clear();
-      activeRefinedEdgesRef.current.clear();
-      zoomRefinedFaceTiersRef.current.clear();
-      zoomRefinedEdgeTiersRef.current.clear();
-      zoomRefineVersionRef.current += 1;
-      markSceneDirtyRef.current();
     };
 
     if (zoomRefineGenerationRef.current !== kernelGeneration) {
@@ -961,6 +984,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       zoomRefinedEdgeTiersRef.current.clear();
       activeRefinedFacesRef.current.clear();
       activeRefinedEdgesRef.current.clear();
+      refinedFaceDataRef.current.clear();
+      refinedEdgeDataRef.current.clear();
     }
 
     const runRefine = () => {
@@ -987,7 +1012,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
 
       const spec = zoomLodForView(visibleHeightMm, modelSpan);
       if (!spec) {
-        restoreBaseLod();
+        // Keep already-refined faces and edges smooth when zooming back out;
+        // memory stays bounded by the LRU cap in evictOverBudget().
         return;
       }
 
@@ -1010,29 +1036,36 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
           schedule();
           return;
         }
-        const camNow = activeCameraRef.current;
-        const ctrlNow = cameraController;
-        if (camNow && ctrlNow) {
-          const hNow = isOrthographicCamera(camNow)
-            ? Math.abs(camNow.top - camNow.bottom) / Math.max(camNow.zoom, 1e-4)
-            : 2 * Math.max(camNow.position.distanceTo(ctrlNow.target), 1e-3) * Math.tan((camNow.fov * Math.PI) / 360);
-          if (!zoomLodForView(hNow, modelSpan)) return;
-        }
+        const protectedFaces = new Set<string>();
+        const protectedEdges = new Set<string>();
         for (const p of patches) {
           for (const f of p.faces) {
             const fKey = `${p.bodyId}|${f.kernelFaceIndex}`;
+            protectedFaces.add(fKey);
             zoomRefinedFaceTiersRef.current.set(fKey, spec.tier);
             activeRefinedFacesRef.current.set(fKey, { bodyId: p.bodyId, kernelFaceIndex: f.kernelFaceIndex });
+            // Re-insert so this key moves to the most-recently-used end of the Map.
+            refinedFaceDataRef.current.delete(fKey);
+            refinedFaceDataRef.current.set(fKey, {
+              positions: f.positions,
+              normals: f.normals,
+              indices: f.indices,
+            });
             swapFaceGeometry(p.bodyId, f.kernelFaceIndex, f.positions, f.normals, f.indices);
           }
           for (const e of p.edges) {
             const eKey = `${p.bodyId}|${e.edgeName}`;
+            protectedEdges.add(eKey);
             zoomRefinedEdgeTiersRef.current.set(eKey, spec.tier);
             activeRefinedEdgesRef.current.set(eKey, { bodyId: p.bodyId, edgeName: e.edgeName });
+            refinedEdgeDataRef.current.delete(eKey);
+            refinedEdgeDataRef.current.set(eKey, e.points);
             swapEdgeGeometry(p.bodyId, e.edgeName, e.points);
           }
         }
+        evictOverBudget(protectedFaces, protectedEdges);
         zoomRefineVersionRef.current += 1;
+        setZoomRefineTick((v) => v + 1);
         markSceneDirtyRef.current();
       });
     };
@@ -1183,6 +1216,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const sectionOverlayGroupRef = useRef<THREE.Group>(new THREE.Group());
   const sectionArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
   const sectionArrowsRef = useRef<ExtrudeArrow[]>([]);
+  const sectionBallRef = useRef<THREE.Group | null>(null);
   const shellArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
   const shellArrowsRef = useRef<ExtrudeArrow[]>([]);
   const scaleArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
@@ -2659,6 +2693,15 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       if (offsetArrowsRef.current.length) poseExtrudeArrows(offsetArrowsRef.current, camera, container.clientHeight);
       if (sketchToolArrowsRef.current.length) poseExtrudeArrows(sketchToolArrowsRef.current, camera, container.clientHeight);
       if (sectionArrowsRef.current.length) poseExtrudeArrows(sectionArrowsRef.current, camera, container.clientHeight);
+      if (sectionBallRef.current) {
+        const anchor = sectionBallRef.current.userData.anchor as THREE.Vector3 | undefined;
+        if (anchor) {
+          const dist = Math.max(camera.position.distanceTo(anchor), 1);
+          const radius = worldUnitsPerPixel(camera, container.clientHeight, dist) * 6;
+          sectionBallRef.current.position.copy(anchor);
+          sectionBallRef.current.scale.setScalar(radius);
+        }
+      }
       if (shellArrowsRef.current.length) poseExtrudeArrows(shellArrowsRef.current, camera, container.clientHeight);
       if (scaleArrowsRef.current.length) poseExtrudeArrows(scaleArrowsRef.current, camera, container.clientHeight);
       if (draftAngleGizmoRef.current) draftAngleGizmoRef.current.pose(camera, container.clientHeight);
@@ -3428,11 +3471,18 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     for (const solid of displaySolids) {
       if (document.bodies[solid.bodyId]?.visible === false) continue;
       solid.faces.forEach((face, index) => {
+        const refFace =
+          !previewSolids && face.kernelFaceIndex !== undefined
+            ? refinedFaceDataRef.current.get(`${solid.bodyId}|${face.kernelFaceIndex}`)
+            : undefined;
+        const posBuf = refFace ? refFace.positions : face.positions;
+        const normBuf = refFace ? refFace.normals : face.normals;
+        const idxBuf = refFace ? refFace.indices : face.indices;
         const geom = new THREE.BufferGeometry();
-        geom.setAttribute('position', new THREE.BufferAttribute(face.positions, 3));
-        geom.setAttribute('normal', new THREE.BufferAttribute(face.normals, 3));
-        geom.setIndex(new THREE.BufferAttribute(face.indices, 1));
-        if (!hasKernelNormals(face.normals, face.positions.length)) {
+        geom.setAttribute('position', new THREE.BufferAttribute(posBuf, 3));
+        geom.setAttribute('normal', new THREE.BufferAttribute(normBuf, 3));
+        geom.setIndex(new THREE.BufferAttribute(idxBuf, 1));
+        if (!hasKernelNormals(normBuf, posBuf.length)) {
           geom.computeVertexNormals();
         }
         ensureBoxProjectedUvs(geom);
@@ -4525,6 +4575,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       origin.visible = false;
       return;
     }
+    if (sectionActive && !sectionOrigin) {
+      origin.visible = true;
+      hoverOriginPlane(origin, sectionHoveredDatum);
+      return;
+    }
     if (
       constructionActive &&
       constructionShowOriginPicker &&
@@ -4571,7 +4626,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     }
     const sk = useSketchStore.getState();
     origin.visible = sk.mode === 'pick-plane' && sk.showOrigin;
-  }, [splitBodyActive, constructionActive, constructionTool, constructionAngleRefPicking, constructionHoveredDatum, constructionShowOriginPicker, patCircActive, patCircShowOriginAxes, assetPlaceActive, assetPlaceStep, assetPlaceShowOrigin, sphereActive, sphereShowOriginPicker, sphereHoverPlane, cylinderActive, cylinderShowOriginPicker, cylinderHoverPlane, torusActive, torusShowOriginPicker, torusHoverPlane, boxActive, boxShowOriginPicker, boxHoverPlane, coilActive, coilShowOriginPicker, coilHoverPlane]);
+  }, [splitBodyActive, sectionActive, sectionOrigin, sectionHoveredDatum, constructionActive, constructionTool, constructionAngleRefPicking, constructionHoveredDatum, constructionShowOriginPicker, patCircActive, patCircShowOriginAxes, assetPlaceActive, assetPlaceStep, assetPlaceShowOrigin, sphereActive, sphereShowOriginPicker, sphereHoverPlane, cylinderActive, cylinderShowOriginPicker, cylinderHoverPlane, torusActive, torusShowOriginPicker, torusHoverPlane, boxActive, boxShowOriginPicker, boxHoverPlane, coilActive, coilShowOriginPicker, coilHoverPlane]);
 
   useEffect(() => {
     if (!cameraController) return;
@@ -6547,8 +6602,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               : hot
                 ? sketchHighlightColor()
                 : themeColor('solid-edge');
+        const refEdgePts = !previewSolids
+          ? refinedEdgeDataRef.current.get(`${solid.bodyId}|${edge.edgeName}`)
+          : undefined;
+        const edgePts = refEdgePts && refEdgePts.length >= 6 ? refEdgePts : edge.points;
         const geo = new LineGeometry();
-        geo.setPositions(Array.from(edge.points));
+        geo.setPositions(Array.from(edgePts));
         const isFeatureLitEdge = featureLit.edges.has(edge.edgeName);
         const edgeStyle = modelEdgeStyle({ through: throughEdges || isFeatureLitEdge, hot });
         const mat = new LineMaterial({
@@ -8523,8 +8582,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
 
       for (const edge of solid.edges) {
         if (edge.points.length < 6 || edge.splitsCoplanar || !drawnModelEdge(edge)) continue;
+        const refEdgePts = !previewSolids
+          ? refinedEdgeDataRef.current.get(`${solid.bodyId}|${edge.edgeName}`)
+          : undefined;
+        const edgePts = refEdgePts && refEdgePts.length >= 6 ? refEdgePts : edge.points;
         const geo = new LineGeometry();
-        geo.setPositions(Array.from(edge.points));
+        geo.setPositions(Array.from(edgePts));
         const mat = new LineMaterial({
           color: '#4a463e',
           linewidth: 2.25,
@@ -8639,8 +8702,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       }
       for (const edge of solid.edges) {
         if (edge.points.length < 6 || edge.splitsCoplanar || !drawnModelEdge(edge)) continue;
+        const refEdgePts = !previewSolids
+          ? refinedEdgeDataRef.current.get(`${solid.bodyId}|${edge.edgeName}`)
+          : undefined;
+        const edgePts = refEdgePts && refEdgePts.length >= 6 ? refEdgePts : edge.points;
         const geo = new LineGeometry();
-        geo.setPositions(Array.from(edge.points));
+        geo.setPositions(Array.from(edgePts));
         const mat = new LineMaterial({
           color: edgeColor,
           linewidth: 1.75,
@@ -9132,9 +9199,29 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     rendererRef.current?.getSize(size);
     const edgeColor = themeColor('solid-edge');
 
+    const capSolids =
+      !previewSolids && refinedFaceDataRef.current.size > 0
+        ? displaySolids.map((solid) => {
+            let changed = false;
+            const faces = solid.faces.map((face) => {
+              if (face.kernelFaceIndex === undefined) return face;
+              const refFace = refinedFaceDataRef.current.get(`${solid.bodyId}|${face.kernelFaceIndex}`);
+              if (!refFace) return face;
+              changed = true;
+              return {
+                ...face,
+                positions: refFace.positions,
+                normals: refFace.normals,
+                indices: refFace.indices,
+              };
+            });
+            return changed ? { ...solid, faces } : solid;
+          })
+        : displaySolids;
+
     activeSectionEntries.forEach((entry, entryIdx) => {
       const { capGeometry, contourPositions } = buildSectionCapAndContour(
-        displaySolids,
+        capSolids,
         document.bodies,
         entry.spec,
       );
@@ -9185,7 +9272,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     });
 
     return clear;
-  }, [activeSectionEntries, activeClipPlanes, displaySolids, document.bodies, themeMode, themeOverrides]);
+  }, [activeSectionEntries, activeClipPlanes, displaySolids, previewSolids, zoomRefineTick, document.bodies, themeMode, themeOverrides]);
 
   useEffect(() => {
     const overlayGroup = sectionOverlayGroupRef.current;
@@ -9204,6 +9291,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
 
     if (!sectionActive || !sectionOrigin || !sectionNormal) {
       sectionArrowsRef.current = syncMultiArrows(arrowGroup, []);
+      sectionBallRef.current = null;
       return clearOverlay;
     }
 
@@ -9211,6 +9299,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     const normalVec = new THREE.Vector3(...sectionNormal);
     if (normalVec.lengthSq() < 1e-10) {
       sectionArrowsRef.current = syncMultiArrows(arrowGroup, []);
+      sectionBallRef.current = null;
       return clearOverlay;
     }
     normalVec.normalize();
@@ -9278,6 +9367,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         normal: normalVec.clone(),
         travel: offsetMm,
         convex: false,
+        tailGapPx: 11,
       },
       {
         id: 2,
@@ -9286,10 +9376,58 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         normal: normalVec.clone(),
         travel: -offsetMm,
         convex: false,
+        tailGapPx: 11,
       },
     ]);
+
+    // Grabbable white dot with crisp black outline (matching the arrows) centered between the two arrows.
+    const ballAnchor = arrowBaseOrigin.clone().addScaledVector(normalVec, offsetMm);
+    const ballGroup = new THREE.Group();
+    const ballVisGeo = new THREE.SphereGeometry(1, 24, 16);
+    const ballVisMat = new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const ballVis = new THREE.Mesh(ballVisGeo, ballVisMat);
+    ballVis.renderOrder = 22;
+    ballVis.raycast = () => null;
+    ballGroup.add(ballVis);
+
+    const ballRimGeo = new THREE.SphereGeometry(1.28, 24, 16);
+    const ballRimMat = new THREE.MeshBasicMaterial({
+      color: '#121418',
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+      side: THREE.BackSide,
+    });
+    const ballRim = new THREE.Mesh(ballRimGeo, ballRimMat);
+    ballRim.renderOrder = 21;
+    ballRim.raycast = () => null;
+    ballGroup.add(ballRim);
+
+    const ballHitGeo = new THREE.SphereGeometry(2.2, 12, 8);
+    const ballHitMat = new THREE.MeshBasicMaterial({ visible: false });
+    const ballHit = new THREE.Mesh(ballHitGeo, ballHitMat);
+    ballGroup.add(ballHit);
+
+    ballGroup.userData.anchor = ballAnchor;
+    ballGroup.userData.setHot = (hot: boolean) => {
+      ballVisMat.color.set(hot ? '#3b82f6' : '#ffffff');
+      markSceneDirtyRef.current();
+    };
+    arrowGroup.add(ballGroup);
+    sectionBallRef.current = ballGroup;
+
     if (cameraController && rendererRef.current && arrows.length > 0) {
-      poseExtrudeArrows(arrows, cameraController.camera, rendererRef.current.domElement.clientHeight);
+      const vh = rendererRef.current.domElement.clientHeight;
+      poseExtrudeArrows(arrows, cameraController.camera, vh);
+      const dist = Math.max(cameraController.camera.position.distanceTo(ballAnchor), 1);
+      const radius = worldUnitsPerPixel(cameraController.camera, vh, dist) * 6;
+      ballGroup.position.copy(ballAnchor);
+      ballGroup.scale.setScalar(radius);
     }
     sectionArrowsRef.current = arrows;
 
@@ -12111,6 +12249,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       offsetArrows: offsetArrowsRef.current,
       sketchEditArrows: sketchToolArrowsRef.current,
       sectionArrows: sectionArrowsRef.current,
+      sectionBall: sectionBallRef.current,
       shellArrows: shellArrowsRef.current,
       scaleArrows: scaleArrowsRef.current,
       draftAngleGizmo: draftAngleGizmoRef.current,

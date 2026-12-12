@@ -109,7 +109,7 @@ function SectionAnalysisHudBody({
             color: hasPlane ? cssVar('text') : cssVar('text-muted'),
           }}
         >
-          {hasPlane ? 'Plane active (click face to change)' : 'Click a planar face'}
+          {hasPlane ? 'Plane active (click face to change)' : 'Click a planar face or origin plane'}
         </span>
       </HudStatusPill>
 

@@ -99,7 +99,16 @@ function chainSegments2D(segments: Seg2D[]): [number, number][][] {
   const nodeIds = new Map<string, number>();
   const coords: [number, number][] = [];
 
+  let minU = Infinity;
+  let maxU = -Infinity;
+  let minV = Infinity;
+  let maxV = -Infinity;
+
   const getNode = (u: number, v: number): number => {
+    if (u < minU) minU = u;
+    if (u > maxU) maxU = u;
+    if (v < minV) minV = v;
+    if (v > maxV) maxV = v;
     const key = `${Math.round(u * scale)}:${Math.round(v * scale)}`;
     const existing = nodeIds.get(key);
     if (existing !== undefined) return existing;
@@ -109,25 +118,33 @@ function chainSegments2D(segments: Seg2D[]): [number, number][][] {
     return id;
   };
 
-  interface DirectedEdge {
-    from: number;
-    to: number;
+  interface UndirectedEdge {
+    a: number;
+    b: number;
     used: boolean;
   }
 
-  const edges: DirectedEdge[] = [];
-  const outgoing = new Map<number, number[]>();
+  const edges: UndirectedEdge[] = [];
+  const incident = new Map<number, number[]>();
+
+  const addIncident = (node: number, ei: number) => {
+    const list = incident.get(node);
+    if (list) list.push(ei);
+    else incident.set(node, [ei]);
+  };
 
   for (const seg of segments) {
-    const from = getNode(seg.u1, seg.v1);
-    const to = getNode(seg.u2, seg.v2);
-    if (from === to) continue;
+    const a = getNode(seg.u1, seg.v1);
+    const b = getNode(seg.u2, seg.v2);
+    if (a === b) continue;
     const ei = edges.length;
-    edges.push({ from, to, used: false });
-    const list = outgoing.get(from) ?? [];
-    list.push(ei);
-    outgoing.set(from, list);
+    edges.push({ a, b, used: false });
+    addIncident(a, ei);
+    addIncident(b, ei);
   }
+
+  const diag = Math.hypot(maxU - minU, maxV - minV);
+  const wideTol = Math.max(0.6, Math.min(4.0, diag * 0.025));
 
   const loops: [number, number][][] = [];
 
@@ -135,46 +152,90 @@ function chainSegments2D(segments: Seg2D[]): [number, number][][] {
     const startEdge = edges[startEdgeIdx];
     if (startEdge.used) continue;
     startEdge.used = true;
-    const startNode = startEdge.from;
+    const startNode = startEdge.a;
     const ring: [number, number][] = [coords[startNode]];
-    let curr = startEdge.to;
+    let curr = startEdge.b;
     let guard = 0;
 
     while (curr !== startNode && guard < edges.length + 2) {
       guard += 1;
       ring.push(coords[curr]);
-      const candidates = outgoing.get(curr);
+
+      // 1. Exact node match (undirected: accepts either endpoint of an unused edge so a
+      //    grazing/inverted triangle can never break a loop).
       let nextEdgeIdx = -1;
+      let nextNode = -1;
+      const candidates = incident.get(curr);
       if (candidates) {
         for (const cand of candidates) {
-          if (!edges[cand].used) {
-            nextEdgeIdx = cand;
+          if (edges[cand].used) continue;
+          nextEdgeIdx = cand;
+          nextNode = edges[cand].a === curr ? edges[cand].b : edges[cand].a;
+          break;
+        }
+      }
+
+      // 2. Progressive gap-bridging for independent-face tessellation chord mismatches
+      //    (e.g. a conical chamfer meeting a cylindrical wall under Performance/Balanced presets).
+      if (nextEdgeIdx < 0) {
+        const currPt = coords[curr];
+        const startPt = coords[startNode];
+        const distToStartSq =
+          (startPt[0] - currPt[0]) ** 2 + (startPt[1] - currPt[1]) ** 2;
+
+        const findBestEndpoint = (
+          maxDist: number,
+        ): { idx: number; next: number; distSq: number } => {
+          let bestIdx = -1;
+          let bestNext = -1;
+          let bestDistSq = maxDist * maxDist;
+          for (let k = 0; k < edges.length; k += 1) {
+            if (edges[k].used) continue;
+            const e = edges[k];
+            const pa = coords[e.a];
+            const dASq = (pa[0] - currPt[0]) ** 2 + (pa[1] - currPt[1]) ** 2;
+            if (dASq < bestDistSq) {
+              bestDistSq = dASq;
+              bestIdx = k;
+              bestNext = e.b;
+            }
+            const pb = coords[e.b];
+            const dBSq = (pb[0] - currPt[0]) ** 2 + (pb[1] - currPt[1]) ** 2;
+            if (dBSq < bestDistSq) {
+              bestDistSq = dBSq;
+              bestIdx = k;
+              bestNext = e.a;
+            }
+          }
+          return { idx: bestIdx, next: bestNext, distSq: bestDistSq };
+        };
+
+        const tight = findBestEndpoint(0.05);
+        if (tight.idx >= 0) {
+          nextEdgeIdx = tight.idx;
+          nextNode = tight.next;
+        } else if (ring.length >= 3 && distToStartSq < 0.05 * 0.05) {
+          break;
+        } else {
+          const wide = findBestEndpoint(wideTol);
+          if (wide.idx >= 0 && (ring.length < 3 || wide.distSq < distToStartSq)) {
+            nextEdgeIdx = wide.idx;
+            nextNode = wide.next;
+          } else if (ring.length >= 3 && distToStartSq < wideTol * wideTol) {
             break;
           }
         }
       }
-      if (nextEdgeIdx < 0) {
-        // Fallback: bridge tiny floating-point gaps (< 0.05 mm)
-        const currPt = coords[curr];
-        let bestDistSq = 0.05 * 0.05;
-        for (let k = 0; k < edges.length; k += 1) {
-          if (edges[k].used) continue;
-          const pt = coords[edges[k].from];
-          const dSq = (pt[0] - currPt[0]) ** 2 + (pt[1] - currPt[1]) ** 2;
-          if (dSq < bestDistSq) {
-            bestDistSq = dSq;
-            nextEdgeIdx = k;
-          }
-        }
-      }
+
       if (nextEdgeIdx < 0) break;
       edges[nextEdgeIdx].used = true;
-      curr = edges[nextEdgeIdx].to;
+      curr = nextNode;
     }
 
     const endPt = coords[curr];
     const startPt = coords[startNode];
-    const closed = curr === startNode || Math.hypot(endPt[0] - startPt[0], endPt[1] - startPt[1]) < 0.05;
+    const closed =
+      curr === startNode || Math.hypot(endPt[0] - startPt[0], endPt[1] - startPt[1]) < wideTol;
     if (closed && ring.length >= 3 && Math.abs(signedArea2D(ring)) > 1e-4) {
       loops.push(ring);
     }

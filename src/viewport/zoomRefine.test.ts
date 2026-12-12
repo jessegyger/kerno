@@ -7,7 +7,7 @@ import { globalCommandRegistry } from '../core/commands/registry';
 import { SMLibKernelAdapter } from '../kernel/adapter';
 import { buildDocumentBodies, regenerateDocument } from '../kernel/regen';
 import { outlineProfileRef, outlineSketchFeature } from '../sketch/loops';
-import { applyRefinedPatches, selectVisibleRefinementTargets, zoomLodForView } from './zoomRefine';
+import { applyRefinedPatches, evictRefinedLru, selectVisibleRefinementTargets, zoomLodForView } from './zoomRefine';
 
 describe('viewport zoom-in curve & mesh LOD refinement', () => {
   it('returns null when zoomed out and progressively tighter tolerances when zoomed in', () => {
@@ -121,5 +121,25 @@ describe('viewport zoom-in curve & mesh LOD refinement', () => {
     const mergedFillet = merged[0].faces.find((f) => f.kernelFaceIndex === filletFace!.kernelFaceIndex)!;
     expect(mergedFillet.positions.length).toBe(refinedFillet.positions.length);
     expect(mergedFillet.pickToken).toBe(filletFace!.pickToken);
+  });
+
+  it('evicts oldest refined entries via LRU when vertex budget is exceeded while sparing protected keys', () => {
+    const cache = new Map<string, number>([
+      ['body_1|0', 100],
+      ['body_1|1', 120],
+      ['body_1|2', 90],
+      ['body_1|3', 80],
+    ]);
+
+    // Total is 390; cap is 200; protect the oldest key ('body_1|0') and newest ('body_1|3').
+    const evicted = evictRefinedLru(
+      cache,
+      (cost) => cost,
+      200,
+      new Set(['body_1|0', 'body_1|3']),
+    );
+
+    expect(evicted).toEqual(['body_1|1', 'body_1|2']);
+    expect(Array.from(cache.keys())).toEqual(['body_1|0', 'body_1|3']);
   });
 });

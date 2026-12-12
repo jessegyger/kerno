@@ -10,7 +10,8 @@ export interface ZoomLodSpec {
 /**
  * Compute desired tessellation tier & chord/angular tolerance from viewport world span (`visibleHeightMm`)
  * relative to the visible model bounding diagonal (`modelSpan`). Returns null when zoomed out enough
- * that base tessellation already stays crisp (signaling any zoomed-in patches should revert to base).
+ * that no new refinement pass needs to be dispatched (already-refined faces/edges stay cached until
+ * the model regenerates or the LRU vertex budget evicts the oldest entries).
  */
 export function zoomLodForView(visibleHeightMm: number, modelSpan: number): ZoomLodSpec | null {
   if (!(visibleHeightMm > 0) || !(modelSpan > 0)) return null;
@@ -125,6 +126,42 @@ export function selectVisibleRefinementTargets(
     ensure(ec.bodyId).edgeNames.push(ec.edgeName);
   }
   return Array.from(byBody.values());
+}
+
+/**
+ * Memory/GPU budget caps for cached zoom-refined geometry. Once a face or edge has been refined
+ * on zoom-in, it stays smooth even after zooming out; only if total cached geometry exceeds these
+ * caps are the least-recently-used entries evicted back to their base tessellation.
+ */
+export const MAX_REFINED_FACE_VERTICES = 250_000;
+export const MAX_REFINED_EDGE_POINTS = 150_000;
+
+/**
+ * Evict oldest entries from an insertion-ordered LRU map until the summed cost is within `maxCost`.
+ * Keys in `protectedKeys` (e.g. just-refined visible entries) are skipped during eviction.
+ * Returns the evicted keys so callers can restore their base geometry and clear tier tracking.
+ */
+export function evictRefinedLru<T>(
+  cache: Map<string, T>,
+  getCost: (entry: T) => number,
+  maxCost: number,
+  protectedKeys?: ReadonlySet<string>,
+): string[] {
+  let total = 0;
+  for (const entry of cache.values()) {
+    total += Math.max(0, getCost(entry));
+  }
+  if (total <= maxCost) return [];
+
+  const evicted: string[] = [];
+  for (const [key, entry] of cache.entries()) {
+    if (total <= maxCost) break;
+    if (protectedKeys?.has(key)) continue;
+    cache.delete(key);
+    total -= Math.max(0, getCost(entry));
+    evicted.push(key);
+  }
+  return evicted;
 }
 
 /** Merge zoom-refined face & edge buffers cleanly into `solids` without disturbing identity or pick tokens. */

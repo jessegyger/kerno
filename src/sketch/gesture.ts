@@ -235,6 +235,8 @@ export interface ToolGestureHost {
   clearPress?: () => void;
   /** A click that selected a construction plane should not leave a face selected. */
   clearPickedFace?: () => void;
+  /** Grabbable white handle ball between Section Analysis arrows for sliding along the plane. */
+  sectionBall?: THREE.Group | null;
 }
 
 export interface ToolGesture {
