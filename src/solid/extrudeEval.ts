@@ -23,12 +23,13 @@ function pullBodyFaces(
   targets: { name: string; at?: [number, number, number] }[],
   distance: number,
   shrink: boolean,
+  slideWall = false,
 ): { shape: ShapeHandle; nameTable: ReturnType<SMLibKernelAdapter['index']> } {
   try {
     const moved =
       targets.length === 1
         ? adapter.offsetNamedFace(shape, targets[0].name, distance, targets[0].at)
-        : adapter.offsetNamedFaces(shape, targets, distance);
+        : adapter.offsetNamedFaces(shape, targets, distance, slideWall ? { slideWall: true } : undefined);
     return { shape: moved.shape, nameTable: moved.nameTable };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -54,7 +55,12 @@ const DATUM_FRAME: Record<PlaneId, ProfileFrame> = {
 
 registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) => {
   const many = resolvePulledFaces(feature, bodies);
-  const faceMode = feature.params.faceMode === 'extrude' ? 'extrude' : 'offset';
+  const faceMode =
+    feature.params.faceMode === 'extrude'
+      ? 'extrude'
+      : feature.params.faceMode === 'slide'
+        ? 'slide'
+        : 'offset';
   if (many.length > 1) {
     const distance = lengthMm((feature.params.distance as ExpressionInput | undefined) ?? '0', ctx);
     if (Math.abs(distance) < 1e-9) throw new Error('Extrude distance must not be zero.');
@@ -89,6 +95,11 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
       group.push(item);
       byBody.set(item.body, group);
     }
+    const pulledCache: {
+      before: ShapeHandle;
+      after: ShapeHandle;
+      targets: { name: string; at?: [number, number, number] }[];
+    }[] = [];
     for (const [bodyId, group] of byBody) {
       const index = next.findIndex((body) => body.bodyId === bodyId);
       if (index < 0) throw new Error('Face needs a body.');
@@ -100,13 +111,27 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
         }
         next[index] = { bodyId, shape: cur, nameTable: adapter.index(cur) };
       } else {
-        const moved = pullBodyFaces(
-          adapter,
-          next[index].shape,
-          group.map((item) => ({ name: item.name, at: item.at })),
-          distance,
-          shrink,
-        );
+        const targets = group.map((item) => ({ name: item.name, at: item.at }));
+        const beforeShape = next[index].shape;
+        let moved: { shape: ShapeHandle; nameTable: ReturnType<SMLibKernelAdapter['index']> } | null = null;
+        if (byBody.size > 2 && pulledCache.length > 0) {
+          for (const prev of pulledCache) {
+            moved = adapter.tryTranslateCongruentFacePull(
+              prev.before,
+              prev.after,
+              prev.targets,
+              beforeShape,
+              targets,
+            );
+            if (moved) break;
+          }
+        }
+        if (!moved) {
+          moved = pullBodyFaces(adapter, beforeShape, targets, distance, shrink, faceMode === 'slide');
+          if (byBody.size > 2) {
+            pulledCache.push({ before: beforeShape, after: moved.shape, targets });
+          }
+        }
         next[index] = { bodyId, shape: moved.shape, nameTable: moved.nameTable };
       }
     }

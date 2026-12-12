@@ -4197,9 +4197,17 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     if (xrayKeys.size === 0) return;
     const color = themeColor('solid-face-selected');
 
-    // During Push / Pull, always draw the starting face highlight from the original `solids`
-    // so it stays locked in place shining through the extruding solid even when a B-Rep preview settles.
+    // During Push / Pull, draw the starting face highlight from the original `solids`
+    // so it stays locked in place shining through the extruding solid — EXCEPT in Move Wall
+    // (`slide`) mode once the wall moves away from its starting plane, where leaving stale
+    // blue planes behind would float inside the widened cavity.
     if (extrudeActive && extrudeFace) {
+      const movedWallAway =
+        extrudePullMode === 'slide' &&
+        extrudeDistance.trim().length > 0 &&
+        extrudeDistance.trim() !== '0' &&
+        extrudeDistance.trim() !== '-0';
+      if (movedWallAway) return;
       for (const s of solids) {
         if (document.bodies[s.bodyId]?.visible === false) continue;
         for (const face of s.faces) {
@@ -4256,7 +4264,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       overlay.renderOrder = 12;
       group.add(overlay);
     }
-  }, [xrayKeys, displaySolids, solids, bodyVisibilityKey, document.bodies, extrudeActive, extrudeFace, themeMode, themeOverrides, moveActive]);
+  }, [xrayKeys, displaySolids, solids, bodyVisibilityKey, document.bodies, extrudeActive, extrudeFace, extrudePullMode, extrudeDistance, themeMode, themeOverrides, moveActive]);
 
   useEffect(() => {
     if (!cameraController) return;
@@ -6811,7 +6819,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       const pullFaces = profiles.length === 0 ? (extrudeFaces.length > 0 ? extrudeFaces : extrudeFace ? [extrudeFace] : []) : [];
       const cuts =
         (profiles.length > 0 && profilesCuts(profiles, distance)) ||
-        (extrudePullMode !== 'push-pull' && faceSweepHitsOther(solids, pullFaces, distance));
+        (extrudePullMode === 'extrude' && faceSweepHitsOther(solids, pullFaces, distance));
       useExtrudeStore.getState().nudgeOperation(distance, cuts);
     }
     const operationNow = useExtrudeStore.getState().operation;
@@ -6819,14 +6827,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     pullHideRef.current = null;
 
     if (profiles.length === 0 && extrudeFaces.length > 1) {
-      if (extrudePullMode === 'push-pull' && !(operationNow === 'cut' && distance > 0)) {
+      if ((extrudePullMode === 'push-pull' || extrudePullMode === 'slide') && !(operationNow === 'cut' && distance > 0)) {
         const firstFace = extrudeFaces[0]!;
         const originVec = new THREE.Vector3(...firstFace.origin);
         const normalVec = new THREE.Vector3(...firstFace.normal);
         pull = { origin: originVec, normal: normalVec };
         pullHideRef.current = null;
         if (Math.abs(distance) > 1e-4 && useExtrudeStore.getState().active) {
-          const settleKey = `multi|${extrudeFaces.map((f) => `${f.bodyId}:${f.faceName}`).join(',')}|${distance.toFixed(4)}|${operationNow}`;
+          const settleKey = `multi|${extrudePullMode}|${extrudeFaces.map((f) => `${f.bodyId}:${f.faceName}`).join(',')}|${distance.toFixed(4)}|${operationNow}`;
           if (facePullSettleKeyRef.current !== settleKey) {
             if (facePullSettleTimerRef.current !== null) {
               clearTimeout(facePullSettleTimerRef.current);
@@ -6855,7 +6863,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
                       span: 'one',
                       operation: operationNow,
                       body: firstFace.bodyId,
-                      pullMode: 'push-pull',
+                      pullMode: extrudePullMode,
+                      ...(extrudePullMode === 'slide' ? { faceMode: 'slide' as const } : {}),
                     },
                     refs: {
                       faces: extrudeFaces.map((f) => f.ref).filter((r): r is NonNullable<typeof r> => Boolean(r)),

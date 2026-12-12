@@ -566,4 +566,710 @@ describe('Tier-1 kernel optimization regression tests', () => {
     expect(afterEdit.solids.find((s) => s.bodyId === 'body_copy1')!.volume).toBeCloseTo(copy1VolWithChamfer, 1);
     expect(afterEdit.solids.find((s) => s.bodyId === 'body_copy2')!.volume).toBeCloseTo(copy2VolWithPull, 1);
   });
+
+  it('5. Combine batched multi-tool cut with contact-offset cache handles mixed-depth slotted tools accurately', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    // Base housing: 110x30x12 block (z=0..12) with a stepped floor on the right side (x=72..110, z=0..12)
+    // Tool 0: 16x16x22 cup at x=[8,24], y=[7,23], z=[3,25] with a narrow 0.8 mm internal drain slot
+    //   at its center (slot is < 2*clearance = 1.0 mm wide, so whole-solid 0.5 mm offset fails and
+    //   Step 2b contactToolFaces is exercised!).
+    // Patterned copy 1 at +32 mm X (x=[40,56], z=[3,25]) -> identical contact subset (cache hit!).
+    // Separate copy 2 at x=[76,92], z=[7,29] -> shallower depth, different contact geometry ->
+    //   still gets exact 0.5 mm side AND bottom clearance (z=[6.5, 12])!
+    let doc: DocumentModel = createNewDocument('BatchedContactClearance');
+    doc.features = [
+      ...boxFeatures('sk_base', 'ex_base', 'body_base', 0, 0, 110, 30, 12),
+      outlineSketchFeature(
+        'sk_cup0',
+        [[[8, 7], [24, 7], [24, 23], [8, 23]]],
+        'xy',
+        { origin: [0, 0, 3], x: [1, 0, 0], y: [0, 1, 0], normal: [0, 0, 1] },
+      ),
+      {
+        id: 'ex_cup0',
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'Cup0',
+        suppressed: false,
+        params: {
+          profiles: [outlineProfileRef('sk_cup0', 0, 4, 'xy')],
+          distance: '22',
+          distance2: '0',
+          span: 'one',
+          operation: 'new',
+          body: 'body_cup0',
+        },
+        refs: {},
+      },
+      // Cut a narrow 0.8 mm through-slot inside Cup0 so 0.5 mm whole-solid offset self-intersects
+      outlineSketchFeature(
+        'sk_slot0',
+        [[[15.6, 11], [16.4, 11], [16.4, 19], [15.6, 19]]],
+        'xy',
+        { origin: [0, 0, 25], x: [1, 0, 0], y: [0, 1, 0], normal: [0, 0, 1] },
+      ),
+      {
+        id: 'ex_slot0',
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'Slot0',
+        suppressed: false,
+        params: {
+          profiles: [outlineProfileRef('sk_slot0', 0, 4, 'xy')],
+          distance: '-22',
+          distance2: '0',
+          span: 'one',
+          operation: 'cut',
+          body: 'body_cup0',
+          bodies: ['body_cup0'],
+        },
+        refs: {},
+      },
+      // Shallower slotted cup at x=[76,92], z=[7,29] (different depth in housing)
+      outlineSketchFeature(
+        'sk_cup2',
+        [[[76, 7], [92, 7], [92, 23], [76, 23]]],
+        'xy',
+        { origin: [0, 0, 7], x: [1, 0, 0], y: [0, 1, 0], normal: [0, 0, 1] },
+      ),
+      {
+        id: 'ex_cup2',
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'Cup2',
+        suppressed: false,
+        params: {
+          profiles: [outlineProfileRef('sk_cup2', 0, 4, 'xy')],
+          distance: '22',
+          distance2: '0',
+          span: 'one',
+          operation: 'new',
+          body: 'body_cup2',
+        },
+        refs: {},
+      },
+      outlineSketchFeature(
+        'sk_slot2',
+        [[[83.6, 11], [84.4, 11], [84.4, 19], [83.6, 19]]],
+        'xy',
+        { origin: [0, 0, 29], x: [1, 0, 0], y: [0, 1, 0], normal: [0, 0, 1] },
+      ),
+      {
+        id: 'ex_slot2',
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'Slot2',
+        suppressed: false,
+        params: {
+          profiles: [outlineProfileRef('sk_slot2', 0, 4, 'xy')],
+          distance: '-22',
+          distance2: '0',
+          span: 'one',
+          operation: 'cut',
+          body: 'body_cup2',
+          bodies: ['body_cup2'],
+        },
+        refs: {},
+      },
+    ];
+
+    doc = globalCommandRegistry.execute(doc, {
+      type: 'solid.patternRect',
+      version: 1,
+      params: {
+        id: 'pat_cups',
+        type: 'bodies',
+        bodies: ['body_cup0'],
+        axis1: { kind: 'datum', axis: 'x' },
+        count1: 2,
+        distance1: '32 mm',
+        spacingType1: 'spacing',
+        directionType1: 'oneSide',
+        operation: 'newBody',
+        outputBodies: ['body_cup1'],
+      },
+    });
+
+    const clearance = 0.5;
+    doc.features.push({
+      id: 'feat_combine_slots',
+      type: 'solid.combine',
+      typeVersion: 1,
+      name: 'CombineSlotted',
+      suppressed: false,
+      params: {
+        targetBodies: ['body_base'],
+        toolBodies: ['body_cup0', 'body_cup1', 'body_cup2'],
+        operation: 'cut',
+        keepTools: true,
+        clearance: String(clearance),
+      },
+      refs: {},
+    });
+
+    const built = buildDocumentBodies(doc, adapter);
+    expect(built.features.filter((r) => r.status === 'error')).toEqual([]);
+    const baseBody = built.bodies.find((b) => b.bodyId === 'body_base')!;
+    const basePart = baseBody.shape as unknown as { classify: (pt: [number, number, number]) => [string] };
+
+    // Verify side clearance (at x0 - 0.25) AND bottom clearance (at z0 - 0.25) on ALL 3 pockets
+    const expectedPockets = [
+      { x0: 8, x1: 24, z0: 3 },
+      { x0: 40, x1: 56, z0: 3 },
+      { x0: 76, x1: 92, z0: 7 },
+    ];
+    for (const p of expectedPockets) {
+      expect(basePart.classify([p.x0 - 0.25, 15, p.z0 + 2])[0]).toBe('outside');
+      expect(basePart.classify([p.x1 + 0.25, 15, p.z0 + 2])[0]).toBe('outside');
+      expect(basePart.classify([(p.x0 + p.x1) / 2, 9, p.z0 - 0.25])[0]).toBe('outside');
+      // Just outside the 0.5 mm clearance boundary must still be solid housing
+      expect(basePart.classify([p.x0 - 0.85, 15, p.z0 + 2])[0]).toBe('inside');
+      expect(basePart.classify([(p.x0 + p.x1) / 2, 9, p.z0 - 0.85])[0]).toBe('inside');
+    }
+  });
+
+  it('6. Multi-body congruent face pull preserves unique per-body face names and handles mixed non-congruent bodies', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    let doc: DocumentModel = createNewDocument('MultiBodyCongruentPull');
+    // 3 identical 12x12x25 blocks (via Rect Pattern) + 1 wider 18x12x25 block
+    doc.features = [
+      ...boxFeatures('sk_b0', 'ex_b0', 'body_0', 0, 0, 12, 12, 25),
+      ...boxFeatures('sk_wide', 'ex_wide', 'body_wide', 80, 0, 18, 12, 25),
+    ];
+    doc = globalCommandRegistry.execute(doc, {
+      type: 'solid.patternRect',
+      version: 1,
+      params: {
+        id: 'pat_blocks',
+        type: 'bodies',
+        bodies: ['body_0'],
+        axis1: { kind: 'datum', axis: 'x' },
+        count1: 3,
+        distance1: '24 mm',
+        spacingType1: 'spacing',
+        directionType1: 'oneSide',
+        operation: 'newBody',
+        outputBodies: ['body_1', 'body_2'],
+      },
+    });
+
+    const pre = regenerateDocument(doc, adapter);
+    expect(pre.features.filter((f) => f.status === 'error')).toEqual([]);
+
+    const topFaceOf = (bodyId: string) => {
+      const solid = pre.solids.find((s) => s.bodyId === bodyId)!;
+      const f = solid.faces.find(
+        (face) => face.geomType === 'plane' && face.positions.length >= 3 && Math.abs(face.positions[2]! - 25) < 0.05,
+      )!;
+      return { solid, face: f };
+    };
+    const b0 = topFaceOf('body_0');
+    const b1 = topFaceOf('body_1');
+    const b2 = topFaceOf('body_2');
+    const bw = topFaceOf('body_wide');
+
+    // Pull all 4 top faces down by -10 mm in ONE multi-body extrude feature
+    doc.features.push({
+      id: 'ex_pull_all',
+      type: 'solid.extrude',
+      typeVersion: 1,
+      name: 'PullAll4',
+      suppressed: false,
+      params: {
+        body: 'body_0',
+        face: { body: 'body_0', face: b0.face.faceName, at: [6, 6, 25] },
+        faces: [
+          { body: 'body_0', face: b0.face.faceName, at: [6, 6, 25] },
+          { body: 'body_1', face: b1.face.faceName, at: [30, 6, 25] },
+          { body: 'body_2', face: b2.face.faceName, at: [54, 6, 25] },
+          { body: 'body_wide', face: bw.face.faceName, at: [89, 6, 25] },
+        ],
+        distance: '-10',
+        distance2: '0',
+        span: 'one',
+        operation: 'cut',
+      },
+      refs: {
+        faces: [
+          { kind: 'topo', body: 'body_0', name: b0.face.faceName, signature: b0.solid.nameTable.faces.get(b0.face.faceName)!.signature, policy: 'best' },
+          { kind: 'topo', body: 'body_1', name: b1.face.faceName, signature: b1.solid.nameTable.faces.get(b1.face.faceName)!.signature, policy: 'best' },
+          { kind: 'topo', body: 'body_2', name: b2.face.faceName, signature: b2.solid.nameTable.faces.get(b2.face.faceName)!.signature, policy: 'best' },
+          { kind: 'topo', body: 'body_wide', name: bw.face.faceName, signature: bw.solid.nameTable.faces.get(bw.face.faceName)!.signature, policy: 'best' },
+        ],
+      },
+    });
+
+    const post = regenerateDocument(doc, adapter);
+    expect(post.features.filter((f) => f.status === 'error')).toEqual([]);
+
+    const s0 = post.solids.find((s) => s.bodyId === 'body_0')!;
+    const s1 = post.solids.find((s) => s.bodyId === 'body_1')!;
+    const s2 = post.solids.find((s) => s.bodyId === 'body_2')!;
+    const sw = post.solids.find((s) => s.bodyId === 'body_wide')!;
+
+    // Exact volumes after -10 mm pull (height 25 -> 15)
+    expect(s0.volume).toBeCloseTo(12 * 12 * 15, 1);
+    expect(s1.volume).toBeCloseTo(12 * 12 * 15, 1);
+    expect(s2.volume).toBeCloseTo(12 * 12 * 15, 1);
+    expect(sw.volume).toBeCloseTo(18 * 12 * 15, 1);
+
+    // Every patterned copy MUST keep its own distinct patRect face names (never body_0's names!)
+    expect(s1.faces.every((f) => f.faceName.includes('patRect.0.0.'))).toBe(true);
+    expect(s2.faces.every((f) => f.faceName.includes('patRect.0.1.'))).toBe(true);
+    expect(new Set(s1.faces.map((f) => f.faceName)).size).toBe(6);
+    expect(new Set(s2.faces.map((f) => f.faceName)).size).toBe(6);
+  });
+
+  it('7. Combine batched zero-clearance multi-tool cut handles disjoint and overlapping tools accurately', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    // 80x30x15 target block; 4 cut tools:
+    //   Tool A: x=[5,15], y=[5,25], z=[0,20] (disjoint, vol = 10*20*15 = 3000)
+    //   Tool B: x=[25,40], y=[5,25], z=[0,20] (overlaps Tool C!)
+    //   Tool C: x=[35,50], y=[5,25], z=[0,20] (union B∪C spans x=[25,50], vol = 25*20*15 = 7500)
+    //   Tool D: x=[60,70], y=[5,25], z=[5,20] (blind pocket, vol = 10*20*10 = 2000)
+    const doc = createNewDocument('BatchedMultiToolCut');
+    doc.features = [
+      ...boxFeatures('sk_t', 'ex_t', 'body_target', 0, 0, 80, 30, 15),
+      ...boxFeatures('sk_a', 'ex_a', 'tool_a', 5, 5, 10, 20, 20),
+      ...boxFeatures('sk_b', 'ex_b', 'tool_b', 25, 5, 15, 20, 20),
+      ...boxFeatures('sk_c', 'ex_c', 'tool_c', 35, 5, 15, 20, 20),
+      outlineSketchFeature(
+        'sk_d',
+        [[[60, 5], [70, 5], [70, 25], [60, 25]]],
+        'xy',
+        { origin: [0, 0, 5], x: [1, 0, 0], y: [0, 1, 0], normal: [0, 0, 1] },
+      ),
+      {
+        id: 'ex_d',
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'ToolD',
+        suppressed: false,
+        params: {
+          profiles: [outlineProfileRef('sk_d', 0, 4, 'xy')],
+          distance: '15',
+          distance2: '0',
+          span: 'one',
+          operation: 'new',
+          body: 'tool_d',
+        },
+        refs: {},
+      },
+      {
+        id: 'feat_combine_batch',
+        type: 'solid.combine',
+        typeVersion: 1,
+        name: 'CombineBatch',
+        suppressed: false,
+        params: {
+          targetBodies: ['body_target'],
+          toolBodies: ['tool_a', 'tool_b', 'tool_c', 'tool_d'],
+          operation: 'cut',
+          keepTools: false,
+        },
+        refs: {},
+      },
+    ];
+
+    const res = regenerateDocument(doc, adapter);
+    expect(res.features.filter((f) => f.status === 'error')).toEqual([]);
+    expect(res.solids.length).toBe(1);
+    const target = res.solids[0]!;
+    // Expected volume: 80*30*15 (36000) - 3000 - 7500 - 2000 = 23500 mm³
+    expect(target.volume).toBeCloseTo(23500, 1);
+  });
+
+  it('8. Pulling the outer wall of a thin-walled filleted hollow cup outward leaves zero corner holes in top rim', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    // 40x30x30 outer box, vertical corners filleted with R=5 mm (radius > wall thickness!),
+    // hollowed out with a 1.5 mm thin wall (inner cavity 37x27, inner corners R=3.5 mm, floor z=3).
+    // Pull the +X outer wall outward by +2 mm and verify the top rim stays a single solid ring
+    // (2 wires: outer loop + inner cavity, zero crescent corner holes!) and exact volume growth.
+    let doc: DocumentModel = createNewDocument('ThinFilletedCupWallPull');
+    doc.features = [...boxFeatures('sk_outer', 'ex_outer', 'body_cup', 0, 0, 40, 30, 30)];
+
+    const step1 = regenerateDocument(doc, adapter);
+    const cup1 = step1.solids[0]!;
+    const verticalOuterEdges = cup1.edges.filter((e) => {
+      if (e.points.length < 6) return false;
+      const dx = Math.abs(e.points[3]! - e.points[0]!);
+      const dy = Math.abs(e.points[4]! - e.points[1]!);
+      const dz = Math.abs(e.points[5]! - e.points[2]!);
+      return dx < 1e-3 && dy < 1e-3 && dz > 20;
+    });
+    expect(verticalOuterEdges.length).toBe(4);
+
+    doc = globalCommandRegistry.execute(doc, {
+      type: 'solid.fillet',
+      version: 1,
+      params: {
+        id: 'fil_outer',
+        radius: '5 mm',
+        edges: verticalOuterEdges.map((e) => ({
+          kind: 'topo',
+          body: 'body_cup',
+          name: e.edgeName,
+          signature: cup1.nameTable.edges.get(e.edgeName)!.signature,
+          policy: 'best',
+        })),
+      },
+    });
+
+    // Cut inner cavity (x=[1.5,38.5], y=[1.5,28.5], z=[3,30]) and fillet its 4 vertical corners with R=3.5 mm
+    doc.features.push(
+      outlineSketchFeature(
+        'sk_inner',
+        [[[1.5, 1.5], [38.5, 1.5], [38.5, 28.5], [1.5, 28.5]]],
+        'xy',
+        { origin: [0, 0, 30], x: [1, 0, 0], y: [0, 1, 0], normal: [0, 0, 1] },
+      ),
+      {
+        id: 'ex_inner',
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'HollowCup',
+        suppressed: false,
+        params: {
+          profiles: [outlineProfileRef('sk_inner', 0, 4, 'xy')],
+          distance: '-27',
+          distance2: '0',
+          span: 'one',
+          operation: 'cut',
+          body: 'body_cup',
+        },
+        refs: {},
+      },
+    );
+
+    const step2 = regenerateDocument(doc, adapter);
+    expect(step2.features.filter((f) => f.status === 'error')).toEqual([]);
+    const cup2 = step2.solids[0]!;
+    const innerVertEdges = cup2.edges.filter((e) => {
+      if (e.points.length < 6) return false;
+      const x0 = e.points[0]!;
+      const y0 = e.points[1]!;
+      const dx = Math.abs(e.points[3]! - x0);
+      const dy = Math.abs(e.points[4]! - y0);
+      const dz = Math.abs(e.points[5]! - e.points[2]!);
+      return dx < 1e-3 && dy < 1e-3 && dz > 20 && x0 > 0.5 && x0 < 39.5 && y0 > 0.5 && y0 < 29.5;
+    });
+    expect(innerVertEdges.length).toBe(4);
+
+    doc = globalCommandRegistry.execute(doc, {
+      type: 'solid.fillet',
+      version: 1,
+      params: {
+        id: 'fil_inner',
+        radius: '3.5 mm',
+        edges: innerVertEdges.map((e) => ({
+          kind: 'topo',
+          body: 'body_cup',
+          name: e.edgeName,
+          signature: cup2.nameTable.edges.get(e.edgeName)!.signature,
+          policy: 'best',
+        })),
+      },
+    });
+
+    const beforePull = buildDocumentBodies(doc, adapter);
+    expect(beforePull.features.filter((f) => f.status === 'error')).toEqual([]);
+    const cupShape = beforePull.bodies[0]!.shape;
+    const cupPart = cupShape as unknown as {
+      volume: number;
+      faces: () => Iterable<{
+        name: string | null;
+        isPlanar: boolean;
+        normalAt: () => { x: number; y: number; z: number };
+        center: () => { x: number; y: number; z: number };
+        wires: () => Iterable<unknown>;
+      }>;
+    };
+    const posXFace = [...cupPart.faces()]
+      .filter((f) => f.isPlanar && f.normalAt().x > 0.99)
+      .sort((a, b) => b.center().x - a.center().x)[0]!;
+    expect(posXFace).toBeTruthy();
+
+    const pulled = adapter.offsetNamedFace(cupShape, posXFace.name ?? '', 2, [
+      posXFace.center().x,
+      posXFace.center().y,
+      posXFace.center().z,
+    ]);
+    // Adding +2 mm along +X across the full 30x30 side adds exactly 2 * 30 * 30 = 1800 mm³
+    expect(pulled.part.volume - cupPart.volume).toBeCloseTo(1800, 0);
+    // Top rim MUST have exactly 2 wires (outer loop + inner cavity) — ZERO crescent corner holes!
+    const topRimFaces = [...pulled.part.faces()].filter(
+      (f) => f.isPlanar && f.normalAt().z > 0.99 && Math.abs(f.center().z - 30) < 0.1,
+    );
+    expect(topRimFaces.length).toBe(1);
+    expect([...topRimFaces[0]!.wires()].length).toBe(2);
+  });
+
+  it('9. Selecting outer + inner wall of a thin-walled filleted cup slides the whole wall cleanly (widen & narrow) while solid-cube opposite faces still grow symmetrically', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    // Build a 40x30x30 filleted hollow cup (outer R=5, wall=1.5 mm, inner R=3.5, floor z=3)
+    let doc: DocumentModel = createNewDocument('OpposingThinWallSlide');
+    doc.features = [...boxFeatures('sk_o', 'ex_o', 'body_cup', 0, 0, 40, 30, 30)];
+    const s1 = regenerateDocument(doc, adapter);
+    const vertOuter = s1.solids[0]!.edges.filter((e) => {
+      if (e.points.length < 6) return false;
+      return (
+        Math.abs(e.points[3]! - e.points[0]!) < 1e-3 &&
+        Math.abs(e.points[4]! - e.points[1]!) < 1e-3 &&
+        Math.abs(e.points[5]! - e.points[2]!) > 20
+      );
+    });
+    doc = globalCommandRegistry.execute(doc, {
+      type: 'solid.fillet',
+      version: 1,
+      params: {
+        id: 'fil_o',
+        radius: '5 mm',
+        edges: vertOuter.map((e) => ({
+          kind: 'topo',
+          body: 'body_cup',
+          name: e.edgeName,
+          signature: s1.solids[0]!.nameTable.edges.get(e.edgeName)!.signature,
+          policy: 'best',
+        })),
+      },
+    });
+    doc.features.push(
+      outlineSketchFeature(
+        'sk_i',
+        [[[1.5, 1.5], [38.5, 1.5], [38.5, 28.5], [1.5, 28.5]]],
+        'xy',
+        { origin: [0, 0, 30], x: [1, 0, 0], y: [0, 1, 0], normal: [0, 0, 1] },
+      ),
+      {
+        id: 'ex_i',
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'Hollow',
+        suppressed: false,
+        params: {
+          profiles: [outlineProfileRef('sk_i', 0, 4, 'xy')],
+          distance: '-27',
+          distance2: '0',
+          span: 'one',
+          operation: 'cut',
+          body: 'body_cup',
+        },
+        refs: {},
+      },
+    );
+    const s2 = regenerateDocument(doc, adapter);
+    const vertInner = s2.solids[0]!.edges.filter((e) => {
+      if (e.points.length < 6) return false;
+      const x0 = e.points[0]!;
+      const y0 = e.points[1]!;
+      return (
+        Math.abs(e.points[3]! - x0) < 1e-3 &&
+        Math.abs(e.points[4]! - y0) < 1e-3 &&
+        Math.abs(e.points[5]! - e.points[2]!) > 20 &&
+        x0 > 0.5 &&
+        x0 < 39.5 &&
+        y0 > 0.5 &&
+        y0 < 29.5
+      );
+    });
+    doc = globalCommandRegistry.execute(doc, {
+      type: 'solid.fillet',
+      version: 1,
+      params: {
+        id: 'fil_i',
+        radius: '3.5 mm',
+        edges: vertInner.map((e) => ({
+          kind: 'topo',
+          body: 'body_cup',
+          name: e.edgeName,
+          signature: s2.solids[0]!.nameTable.edges.get(e.edgeName)!.signature,
+          policy: 'best',
+        })),
+      },
+    });
+
+    const built = buildDocumentBodies(doc, adapter);
+    const cupShape = built.bodies[0]!.shape;
+    type FaceLike = {
+      name: string | null;
+      isPlanar: boolean;
+      normalAt: () => { x: number; y: number; z: number };
+      center: () => { x: number; y: number; z: number };
+      wires: () => Iterable<unknown>;
+    };
+    const cupPart = cupShape as unknown as {
+      volume: number;
+      faces: () => Iterable<FaceLike>;
+    };
+    const outer = [...cupPart.faces()]
+      .filter((f) => f.isPlanar && f.normalAt().x > 0.99)
+      .sort((a, b) => b.center().x - a.center().x)[0]!;
+    const inner = [...cupPart.faces()]
+      .filter((f) => f.isPlanar && f.normalAt().x < -0.99 && f.center().x > 30)
+      .sort((a, b) => b.center().x - a.center().x)[0]!;
+    const tOuter = { name: outer.name ?? '', at: [outer.center().x, outer.center().y, outer.center().z] as [number, number, number] };
+    const tInner = { name: inner.name ?? '', at: [inner.center().x, inner.center().y, inner.center().z] as [number, number, number] };
+
+    // 1. Widen by +6 mm (outerX 40 -> 46, innerX 38.5 -> 44.5, wall thickness stays 1.5 mm)
+    const widened = adapter.offsetNamedFaces(cupShape, [tOuter, tInner], 6, { slideWall: true });
+    expect(widened.part.bbox().max.x).toBeCloseTo(46, 2);
+    const wideInner = [...widened.part.faces()]
+      .filter((f) => f.isPlanar && f.normalAt().x < -0.99 && f.center().x > 30)
+      .sort((a, b) => b.center().x - a.center().x)[0]!;
+    expect(wideInner.center().x).toBeCloseTo(44.5, 2);
+    const wideRim = [...widened.part.faces()].filter(
+      (f) => f.isPlanar && f.normalAt().z > 0.99 && Math.abs(f.center().z - 30) < 0.1,
+    );
+    expect([...wideRim[0]!.wires()].length).toBe(2);
+
+    // 2. Narrow by -6 mm (outerX 40 -> 34, innerX 38.5 -> 32.5, wall thickness stays 1.5 mm)
+    const narrowed = adapter.offsetNamedFaces(cupShape, [tOuter, tInner], -6, { slideWall: true });
+    expect(narrowed.part.bbox().max.x).toBeCloseTo(34, 2);
+    const narrowInner = [...narrowed.part.faces()]
+      .filter((f) => f.isPlanar && f.normalAt().x < -0.99 && f.center().x > 25)
+      .sort((a, b) => b.center().x - a.center().x)[0]!;
+    expect(narrowInner.center().x).toBeCloseTo(32.5, 2);
+    // Symmetric volume delta: widening adds the exact same volume that narrowing removes!
+    const deltaWide = widened.part.volume - cupPart.volume;
+    const deltaNarrow = cupPart.volume - narrowed.part.volume;
+    expect(deltaWide).toBeCloseTo(deltaNarrow, 0);
+
+    // 3. Reversed selection order [inner, outer] with -6 mm also widens to x=46 cleanly!
+    const reversed = adapter.offsetNamedFaces(cupShape, [tInner, tOuter], -6, { slideWall: true });
+    expect(reversed.part.bbox().max.x).toBeCloseTo(46, 2);
+    expect(reversed.part.volume).toBeCloseTo(widened.part.volume, 0);
+
+    // 3b. Full command pipeline (`solid.extrude` with `faceMode: 'slide'`) preserves `faceMode: 'slide'`
+    //     on the stored feature and produces the exact widened cup on full document regen!
+    const cmdDoc = globalCommandRegistry.execute(doc, {
+      type: 'solid.extrude',
+      version: 1,
+      params: {
+        id: 'ex_slide_wall',
+        faces: [
+          { body: 'body_cup', face: tOuter.name, at: tOuter.at },
+          { body: 'body_cup', face: tInner.name, at: tInner.at },
+        ],
+        distance: '6 mm',
+        distance2: '0',
+        span: 'one',
+        operation: 'join',
+        faceMode: 'slide',
+        body: 'body_cup',
+      },
+    });
+    const storedSlide = cmdDoc.features.find((f) => f.id === 'ex_slide_wall');
+    expect(storedSlide?.params.faceMode).toBe('slide');
+    const cmdRes = regenerateDocument(cmdDoc, adapter);
+    expect(cmdRes.features.filter((f) => f.status === 'error')).toEqual([]);
+    expect(cmdRes.solids[0]!.volume).toBeCloseTo(widened.part.volume, 0);
+
+    // 4. Control: opposite outer faces of a solid 20x20x20 cube STILL grow symmetrically (+4 on both sides -> 28x20x20)
+    const cubeDoc = createNewDocument('SolidCubeSymGrow');
+    cubeDoc.features = [...boxFeatures('sk_c', 'ex_c', 'body_c', 0, 0, 20, 20, 20)];
+    const cubeBuilt = buildDocumentBodies(cubeDoc, adapter);
+    const cubeShape = cubeBuilt.bodies[0]!.shape;
+    const cubePart = cubeShape as unknown as { faces: () => Iterable<FaceLike> };
+    const posX = [...cubePart.faces()].find((f) => f.isPlanar && f.normalAt().x > 0.99)!;
+    const negX = [...cubePart.faces()].find((f) => f.isPlanar && f.normalAt().x < -0.99)!;
+    const grownCube = adapter.offsetNamedFaces(
+      cubeShape,
+      [
+        { name: posX.name ?? '', at: [20, 10, 10] },
+        { name: negX.name ?? '', at: [0, 10, 10] },
+      ],
+      4,
+    );
+    expect(grownCube.part.volume).toBeCloseTo(28 * 20 * 20, 1);
+  });
+
+  it('10. Move Wall widens a thin-walled cup cleanly without leaving a vertical seam on inner side walls even when corner arcs slightly over-bulge', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    // Outer 60x40x30 rounded-rect box (R=4), inner pocket offset with slight 0.0003 mm corner-arc
+    // over-bulge past the straight inner side walls (mirroring Sketch5 / Offset 1 on Tooth Brush Holder).
+    const sampleArc = (cx: number, cy: number, r: number, a0: number, a1: number, n = 13): [number, number][] =>
+      Array.from({ length: n + 1 }, (_, i) => {
+        const a = a0 + ((a1 - a0) * i) / n;
+        return [cx + r * Math.cos(a), cy + r * Math.sin(a)];
+      });
+    const outerUv: [number, number][] = [
+      ...sampleArc(56, 4, 4, -Math.PI / 2, 0, 10),
+      ...sampleArc(56, 36, 4, 0, Math.PI / 2, 10),
+      ...sampleArc(4, 36, 4, Math.PI / 2, Math.PI, 10),
+      ...sampleArc(4, 4, 4, Math.PI, (3 * Math.PI) / 2, 10),
+    ];
+    // Slightly shifted centers (+0.039 mm inward in X, -0.039 mm in Y) with R=2.8164 so arc
+    // peaks ~0.0003 mm past the straight inner side walls y=1.2 and y=38.8.
+    const epsA = 0.014;
+    const rIn = 2.8164;
+    const innerUv: [number, number][] = [
+      ...sampleArc(55.98, 4.016, rIn, -Math.PI / 2 - epsA, epsA, 13),
+      ...sampleArc(55.98, 35.984, rIn, -epsA, Math.PI / 2 + epsA, 13),
+      ...sampleArc(4.02, 35.984, rIn, Math.PI / 2 - epsA, Math.PI + epsA, 13),
+      ...sampleArc(4.02, 4.016, rIn, Math.PI - epsA, (3 * Math.PI) / 2 + epsA, 13),
+    ];
+    const outer = adapter.extrudeProfiles(
+      { origin: [0, 0, 0], x: [1, 0, 0], normal: [0, 0, 1] },
+      [{ uv: outerUv, holes: [] }],
+      { start: 0, end: 30, both: false },
+    );
+    const pocket = adapter.extrudeProfiles(
+      { origin: [0, 0, 2], x: [1, 0, 0], normal: [0, 0, 1] },
+      [{ uv: innerUv, holes: [] }],
+      { start: 0, end: 30, both: false },
+    );
+    const cupShape = adapter.cut(outer, pocket);
+    type FaceLike = {
+      name: string | null;
+      isPlanar: boolean;
+      area: number;
+      normalAt: () => { x: number; y: number; z: number };
+      center: () => { x: number; y: number; z: number };
+      bbox: () => { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } };
+    };
+    const cupPart = cupShape as unknown as { faces: () => FaceLike[] };
+    const beforeFaces = [...cupPart.faces()];
+    const outerFace = beforeFaces
+      .filter((f) => f.isPlanar && f.normalAt().x > 0.99)
+      .sort((a, b) => b.center().x - a.center().x)[0]!;
+    const innerFace = beforeFaces
+      .filter((f) => f.isPlanar && f.normalAt().x < -0.99 && f.center().x > 40)
+      .sort((a, b) => b.center().x - a.center().x)[0]!;
+
+    const widened = adapter.offsetNamedFaces(
+      cupShape,
+      [
+        { name: outerFace.name ?? '', at: [outerFace.center().x, outerFace.center().y, outerFace.center().z] },
+        { name: innerFace.name ?? '', at: [innerFace.center().x, innerFace.center().y, innerFace.center().z] },
+      ],
+      6,
+      { slideWall: true },
+    );
+    const afterFaces = [...widened.part.faces()];
+    expect(widened.part.isValid({ strict: true })).toBe(true);
+    expect(afterFaces.length).toBeLessThanOrEqual(beforeFaces.length);
+
+    // Each inner side wall (ny ≈ +1 near y=1.2 and ny ≈ -1 near y=38.8) must remain ONE single
+    // seamless planar face spanning the full widened cavity — zero vertical seam at the old fillet!
+    const innerBotWalls = afterFaces.filter(
+      (f) => f.isPlanar && f.normalAt().y > 0.99 && f.center().y < 5 && f.area > 50,
+    );
+    const innerTopWalls = afterFaces.filter(
+      (f) => f.isPlanar && f.normalAt().y < -0.99 && f.center().y > 35 && f.area > 50,
+    );
+    expect(innerBotWalls).toHaveLength(1);
+    expect(innerTopWalls).toHaveLength(1);
+  });
 });

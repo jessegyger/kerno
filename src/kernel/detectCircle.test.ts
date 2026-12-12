@@ -143,4 +143,26 @@ describe('loopToEdges', () => {
     expect(arcs[0]!.end.x).toBeCloseTo(clipEnd[0], 3);
     expect(arcs[0]!.end.y).toBeCloseTo(clipEnd[1], 3);
   });
+
+  it('does not strand the first arc chord when a rounded rectangle starts on a straight wall flanked by symmetric corner arcs', () => {
+    // Mirrors Sketch5 / Offset 1 in Tooth Brush Holder: uv[0]->uv[1] is a 35.18 mm straight wall
+    // flanked by two symmetric 13-chord R≈2.816 corner arcs so circumcircle(uv[55],uv[0],uv[1])
+    // and circumcircle(uv[0],uv[1],uv[2]) form giant matching circles unless chord consistency is checked.
+    const r = 2.8164;
+    const uv: [number, number][] = [
+      ...sampleArcUv(-9.5178, 35.7168, r, -0.0138, Math.PI / 2 + 0.0138, 13),
+      ...sampleArcUv(-66.2129, 35.7168, r, Math.PI / 2 - 0.0138, Math.PI + 0.0138, 13),
+      ...sampleArcUv(-66.2129, 0.4588, r, Math.PI - 0.0138, (3 * Math.PI) / 2 + 0.0138, 13),
+      ...sampleArcUv(-9.5178, 0.4588, r, (3 * Math.PI) / 2 - 0.0138, 2 * Math.PI + 0.0138, 13),
+    ];
+    // Rotate so uv[0] is the end of arc 3 / start of the 35.18 mm right straight wall.
+    const rotated = [...uv.slice(-1), ...uv.slice(0, -1)];
+    const edges = loopToEdges(smlib, rotated);
+    expect(edges).not.toBeNull();
+    const arcs = edges!.filter((e) => e.geomType === 'circle');
+    const lines = edges!.filter((e) => e.geomType === 'line');
+    expect(arcs).toHaveLength(4);
+    expect(lines).toHaveLength(4);
+    expect(lines.every((l) => l.length > 30)).toBe(true);
+  });
 });

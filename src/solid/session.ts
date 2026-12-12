@@ -16,8 +16,49 @@ import { inferExtrudeOperation } from './infer';
 import { ExtrudeOperation, ExtrudeSpan } from './span';
 import { canSketchEdgeMove, ExtrudeFaceBinding, findFaceBinding, solveSketchForFaceDrag } from './sketchFaceLink';
 
-export type FacePullMode = 'push-pull' | 'extrude';
+export type FacePullMode = 'push-pull' | 'extrude' | 'slide';
 export type FaceOffsetType = 'auto' | 'constrained' | 'new-offset';
+
+/**
+ * True when exactly two planar faces on the same body are opposing outer/inner walls
+ * of a thin shell or rib (`wallThickness < 45%` of the body's span along their normal),
+ * so Push/Pull can default to `Move Wall` (`faceMode: 'slide'`) instead of thickening
+ * both sides in opposite directions.
+ */
+export function isOpposingThinWallPair(
+  faces: readonly PickedFace[],
+  solids: readonly {
+    bodyId: string;
+    faces: readonly { positions: Float32Array }[];
+  }[],
+): boolean {
+  if (faces.length !== 2) return false;
+  const f0 = faces[0]!;
+  const f1 = faces[1]!;
+  if (f0.bodyId !== f1.bodyId) return false;
+  const [n0x, n0y, n0z] = f0.normal;
+  const [n1x, n1y, n1z] = f1.normal;
+  if (n0x * n1x + n0y * n1y + n0z * n1z > -0.98) return false;
+  const wallThickness =
+    (f0.origin[0] - f1.origin[0]) * n0x +
+    (f0.origin[1] - f1.origin[1]) * n0y +
+    (f0.origin[2] - f1.origin[2]) * n0z;
+  if (wallThickness <= 0.05) return false;
+  const solid = solids.find((s) => s.bodyId === f0.bodyId);
+  if (!solid) return false;
+  let minAlong = Infinity;
+  let maxAlong = -Infinity;
+  for (const sf of solid.faces) {
+    const pos = sf.positions;
+    for (let i = 0; i < pos.length; i += 3) {
+      const a = pos[i]! * n0x + pos[i + 1]! * n0y + pos[i + 2]! * n0z;
+      if (a < minAlong) minAlong = a;
+      if (a > maxAlong) maxAlong = a;
+    }
+  }
+  const span = maxAlong - minAlong;
+  return Number.isFinite(span) && wallThickness < span * 0.45;
+}
 
 /**
  * Resolve which face binding is actively driving the current face pull:
@@ -33,7 +74,7 @@ export function effectiveFaceBinding(state: {
   faceBinding: ExtrudeFaceBinding | null;
   sketchFreeToMove: boolean;
 }): ExtrudeFaceBinding | null {
-  if (state.pullMode === 'extrude') return null;
+  if (state.pullMode === 'extrude' || state.pullMode === 'slide') return null;
   if (state.offsetType === 'new-offset') return null;
   const binding = state.faceBinding;
   if (!binding) return null;
@@ -200,6 +241,9 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       }
     }
     const { faceBinding, sketchFreeToMove } = resolveFaceBindingState(doc, faces);
+    const autoSlide =
+      initialPullMode === 'push-pull' &&
+      isOpposingThinWallPair(faces, useKernelStore.getState().solids);
     set({
       active: true,
       editingId: null,
@@ -219,7 +263,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       toFace: null,
       pendingFocus: null,
       faceBinding,
-      pullMode: initialPullMode,
+      pullMode: autoSlide ? 'slide' : initialPullMode,
       offsetType: 'auto',
       sketchFreeToMove,
       editOriginFace: null,
@@ -365,7 +409,12 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       toFace: restoredToFace,
       pendingFocus: null,
       ...resolveFaceBindingState(useDocumentStore.getState().document, pulled),
-      pullMode: feature.params.faceMode === 'extrude' ? 'extrude' : 'push-pull',
+      pullMode:
+        feature.params.faceMode === 'extrude'
+          ? 'extrude'
+          : feature.params.faceMode === 'slide'
+            ? 'slide'
+            : 'push-pull',
       offsetType: 'new-offset',
       error: null,
     });
@@ -443,15 +492,32 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
     set({ face: next[0] ?? null, faces: next, toFace: null, faceBinding, sketchFreeToMove, error: null });
   },
   toggleFace: (face) => {
-    const current = sessionFaces(get());
+    const prev = get();
+    const current = sessionFaces(prev);
     const next = current.some((item) => samePickedFace(item, face))
       ? current.filter((item) => !samePickedFace(item, face))
       : [...current, copyFace(face)];
     const doc = useDocumentStore.getState().document;
     const { faceBinding, sketchFreeToMove } = resolveFaceBindingState(doc, next);
+    const wallPair = isOpposingThinWallPair(next, useKernelStore.getState().solids);
+    const nextPullMode: FacePullMode = wallPair
+      ? prev.pullMode === 'extrude'
+        ? 'extrude'
+        : 'slide'
+      : prev.pullMode === 'slide'
+        ? 'push-pull'
+        : prev.pullMode;
     useSelectionStore.getState().setFace(null);
     for (const item of next) useSelectionStore.getState().clickFace(item, true);
-    set({ face: next[0] ?? null, faces: next, toFace: null, faceBinding, sketchFreeToMove, error: null });
+    set({
+      face: next[0] ?? null,
+      faces: next,
+      toFace: null,
+      faceBinding,
+      sketchFreeToMove,
+      pullMode: nextPullMode,
+      error: null,
+    });
   },
   setSpan: (span) => {
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
@@ -611,7 +677,12 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
                   : undefined,
             }
           : {
-              faceMode: state.pullMode === 'extrude' ? 'extrude' : undefined,
+              faceMode:
+                state.pullMode === 'extrude'
+                  ? 'extrude'
+                  : state.pullMode === 'slide'
+                    ? 'slide'
+                    : undefined,
             }),
         span: state.span,
         operation: state.operation,
@@ -786,7 +857,12 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
     const toFaceActive = state.span === 'one' && profiles.length > 0 && state.toFace?.ref ? state.toFace : null;
     const faceOperation: ExtrudeOperation =
       state.pullMode === 'extrude' ? state.operation : state.operation === 'cut' ? 'cut' : 'join';
-    const faceModeParam = state.pullMode === 'extrude' ? { faceMode: 'extrude' as const } : {};
+    const faceModeParam =
+      state.pullMode === 'extrude'
+        ? { faceMode: 'extrude' as const }
+        : state.pullMode === 'slide'
+          ? { faceMode: 'slide' as const }
+          : {};
     const cmd = {
       type: 'solid.extrude' as const,
       version: 1,

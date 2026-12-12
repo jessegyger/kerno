@@ -302,8 +302,40 @@ export function cutParts(
   for (const target of targets) {
     let current = target.part;
     let empty = false;
-    for (const tool of tools) {
-      if (!boxesNear(current.bbox(), tool.bbox(), 1e-4)) continue;
+    const targetBox = fastPartBox(current);
+    const activeTools = tools.filter((tool) => boxesNear(targetBox, fastPartBox(tool), 1e-4));
+    // Batch-cut multi-tool sets (3+ disjoint tools, e.g. patterned pins/cups/slots);
+    // 2-tool or overlapping cuts stay sequential for exact coplanar face merging.
+    let toolsPairwiseDisjoint = activeTools.length > 2;
+    if (toolsPairwiseDisjoint) {
+      const toolBoxes = activeTools.map((t) => fastPartBox(t));
+      for (let i = 0; i < toolBoxes.length && toolsPairwiseDisjoint; i += 1) {
+        for (let j = i + 1; j < toolBoxes.length; j += 1) {
+          if (boxesNear(toolBoxes[i]!, toolBoxes[j]!, 1e-4)) {
+            toolsPairwiseDisjoint = false;
+            break;
+          }
+        }
+      }
+    }
+    if (toolsPairwiseDisjoint) {
+      try {
+        const batched = current.cut(activeTools);
+        if (isPartEmpty(batched)) {
+          empty = true;
+        } else {
+          current = batched;
+        }
+        if (!empty) {
+          survivingTargets.push({ id: target.id, part: current });
+        }
+        continue;
+      } catch {
+        // Fall back to sequential per-tool cut (with clipped-tool recovery)
+      }
+    }
+    for (const tool of activeTools) {
+      if (!boxesNear(fastPartBox(current), fastPartBox(tool), 1e-4)) continue;
       let res: Part;
       try {
         res = current.cut(tool);
@@ -319,7 +351,7 @@ export function cutParts(
         if (!fallback) throw err;
         res = fallback;
       }
-      if ([...res.faces()].length === 0 || res.volume < MIN_OVERLAP_VOL) {
+      if (isPartEmpty(res)) {
         empty = true;
         break;
       }
@@ -470,22 +502,60 @@ function findContactToolFaces(
   for (const tf of toolFaces) {
     if (!boxesNear(tf.bbox, targetBox, pad)) continue;
 
-    // 1. Direct interior/pushed-point containment check
+    // 1. Direct interior/pushed-point containment check (at both face center and the
+    //    clamped overlap midpoint projected onto planar faces, so tall vertical walls that
+    //    stick far out of the target still probe inside the overlapping Z/X/Y span).
     if (tf.center && tf.normal) {
       const { x, y, z } = tf.center;
       const { x: nx, y: ny, z: nz } = tf.normal;
-      const probe = [x + nx * clearance * 0.5, y + ny * clearance * 0.5, z + nz * clearance * 0.5] as [
-        number,
-        number,
-        number,
+      const probes: [number, number, number][] = [
+        [x + nx * clearance * 0.5, y + ny * clearance * 0.5, z + nz * clearance * 0.5],
       ];
-      try {
-        if (target.contains(probe, 1e-4)) {
-          result.push(tf.face);
-          continue;
+      if (tf.isPlanar) {
+        const ovMinX = Math.max(tf.bbox.min.x, targetBox.min.x);
+        const ovMaxX = Math.min(tf.bbox.max.x, targetBox.max.x);
+        const ovMinY = Math.max(tf.bbox.min.y, targetBox.min.y);
+        const ovMaxY = Math.min(tf.bbox.max.y, targetBox.max.y);
+        const ovMinZ = Math.max(tf.bbox.min.z, targetBox.min.z);
+        const ovMaxZ = Math.min(tf.bbox.max.z, targetBox.max.z);
+        if (ovMaxX >= ovMinX - 1e-4 && ovMaxY >= ovMinY - 1e-4 && ovMaxZ >= ovMinZ - 1e-4) {
+          const mx = 0.5 * (ovMinX + ovMaxX);
+          const my = 0.5 * (ovMinY + ovMaxY);
+          const mz = 0.5 * (ovMinZ + ovMaxZ);
+          const dPlane = (mx - x) * nx + (my - y) * ny + (mz - z) * nz;
+          const px = mx - dPlane * nx;
+          const py = my - dPlane * ny;
+          const pz = mz - dPlane * nz;
+          if (
+            px >= tf.bbox.min.x - 1e-3 &&
+            px <= tf.bbox.max.x + 1e-3 &&
+            py >= tf.bbox.min.y - 1e-3 &&
+            py <= tf.bbox.max.y + 1e-3 &&
+            pz >= tf.bbox.min.z - 1e-3 &&
+            pz <= tf.bbox.max.z + 1e-3
+          ) {
+            probes.push([
+              px + nx * clearance * 0.5,
+              py + ny * clearance * 0.5,
+              pz + nz * clearance * 0.5,
+            ]);
+          }
         }
-      } catch {
-        // Fall through to face-to-face proximity check
+      }
+      let hitProbe = false;
+      for (const probe of probes) {
+        try {
+          if (target.contains(probe, 1e-4)) {
+            hitProbe = true;
+            break;
+          }
+        } catch {
+          // Fall through to face-to-face proximity check
+        }
+      }
+      if (hitProbe) {
+        result.push(tf.face);
+        continue;
       }
     }
 
@@ -584,25 +654,85 @@ function toolTranslationSignature(
   part: Part,
 ): { sig: string; origin: [number, number, number] } | null {
   try {
-    const bb = part.bbox();
-    const ox = bb.min.x;
-    const oy = bb.min.y;
-    const oz = bb.min.z;
     const faces = [...part.faces()];
-    const rows: string[] = [];
+    if (faces.length === 0) return null;
+    const samples: { geomType: string; cx: number; cy: number; cz: number; nx: number; ny: number; nz: number; area: number }[] = [];
+    let ox = Infinity;
+    let oy = Infinity;
+    let oz = Infinity;
     for (const f of faces) {
       const c = f.center();
       const n = f.normalAt(c);
-      rows.push(
-        `${f.geomType}|${Math.round((c.x - ox) * 1000)},${Math.round((c.y - oy) * 1000)},${Math.round((c.z - oz) * 1000)}|${Math.round(n.x * 1000)},${Math.round(n.y * 1000)},${Math.round(n.z * 1000)}|${Math.round(f.area * 100)}`,
-      );
+      if (c.x < ox) ox = c.x;
+      if (c.y < oy) oy = c.y;
+      if (c.z < oz) oz = c.z;
+      samples.push({
+        geomType: f.geomType,
+        cx: c.x,
+        cy: c.y,
+        cz: c.z,
+        nx: n.x,
+        ny: n.y,
+        nz: n.z,
+        area: f.area,
+      });
     }
+    const rows = samples.map(
+      (s) =>
+        `${s.geomType}|${Math.round((s.cx - ox) * 1000)},${Math.round((s.cy - oy) * 1000)},${Math.round((s.cz - oz) * 1000)}|${Math.round(s.nx * 1000)},${Math.round(s.ny * 1000)},${Math.round(s.nz * 1000)}|${Math.round(s.area * 100)}`,
+    );
     rows.sort();
-    const spanKey = `${faces.length}|${Math.round((bb.max.x - ox) * 1000)},${Math.round((bb.max.y - oy) * 1000)},${Math.round((bb.max.z - oz) * 1000)}`;
-    return { sig: `${spanKey}::${rows.join(';')}`, origin: [ox, oy, oz] };
+    return { sig: `${faces.length}::${rows.join(';')}`, origin: [ox, oy, oz] };
   } catch {
     return null;
   }
+}
+
+function faceSubsetSignature(
+  faces: readonly Face[],
+  origin: [number, number, number],
+): string {
+  const [ox, oy, oz] = origin;
+  const rows: string[] = [];
+  for (const f of faces) {
+    const c = f.center();
+    const n = f.normalAt(c);
+    rows.push(
+      `${f.geomType}|${Math.round((c.x - ox) * 1000)},${Math.round((c.y - oy) * 1000)},${Math.round((c.z - oz) * 1000)}|${Math.round(n.x * 1000)},${Math.round(n.y * 1000)},${Math.round(n.z * 1000)}|${Math.round(f.area * 100)}`,
+    );
+  }
+  rows.sort();
+  return `${faces.length}::${rows.join(';')}`;
+}
+
+function translatePart(part: Part, dx: number, dy: number, dz: number): Part {
+  return Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9 && Math.abs(dz) < 1e-9
+    ? part
+    : part.translate(dx, dy, dz);
+}
+
+function cutBatchWithFallback(
+  current: Part,
+  tools: Part[],
+): { part: Part; empty: boolean } {
+  if (tools.length === 0) return { part: current, empty: false };
+  if (tools.length > 1) {
+    try {
+      const batched = current.cut(tools);
+      return isPartEmpty(batched)
+        ? { part: batched, empty: true }
+        : { part: batched, empty: false };
+    } catch {
+      // Fall back to sequential per-tool cuts so worst-case behavior equals single-tool cuts
+    }
+  }
+  let res = current;
+  for (const tool of tools) {
+    const next = res.cut(tool);
+    if (isPartEmpty(next)) return { part: next, empty: true };
+    res = next;
+  }
+  return { part: res, empty: false };
 }
 
 export function cutPartsWithClearance(
@@ -616,32 +746,51 @@ export function cutPartsWithClearance(
   }[],
 ): { id: string; part: Part }[] {
   const survivingTargets: { id: string; part: Part }[] = [];
-  // Cache whole-solid sharp offset results across congruent translated tools (e.g. patterned
-  // inserts/cups) so N identical tools only pay for `Part.offset` once instead of N times.
+  // Cache whole-solid and contact-face offset results across congruent translated tools
+  // (e.g. patterned inserts/cups) so N identical tools only pay for `Part.offset` /
+  // `Part.offsetFaces` once instead of N times.
   const wholeOffsetCache = new Map<
     string,
     { origin: [number, number, number]; offsetPart: Part | null }
   >();
+  const contactOffsetCache = new Map<
+    string,
+    { origin: [number, number, number]; contactSig: string; offsetPart: Part }[]
+  >();
   const useCongruenceCache = tools.length > 1;
+
+  type DeferredFallback =
+    | { kind: 'pickedSlabs'; tool: (typeof tools)[number]; picked: Face[] }
+    | {
+        kind: 'pocketFallback';
+        tool: (typeof tools)[number];
+        toolBox: BoxLike;
+        pad: number;
+        toolFaceInfos: CachedFaceInfo[];
+      };
 
   for (const target of targets) {
     let current = target.part;
     let empty = false;
+    const targetBox = fastPartBox(current);
+    let cachedTargetFaceInfos: CachedFaceInfo[] | null = null;
+    const getTargetFaceInfos = () => {
+      if (!cachedTargetFaceInfos) cachedTargetFaceInfos = cacheFaces(current);
+      return cachedTargetFaceInfos;
+    };
 
+    const batchCutTools: Part[] = [];
+    const deferredFallbacks: DeferredFallback[] = [];
+
+    // Phase A: prepare expanded tool solids (reusing congruent whole/contact offsets)
     for (const tool of tools) {
       const clearance = tool.clearance;
       const pad = Math.abs(clearance) + 0.1;
-      const targetBox = current.bbox();
       const toolBox = fastPartBox(tool.part);
       if (!boxesNear(targetBox, toolBox, pad)) continue;
 
       if (Math.abs(clearance) <= 1e-6) {
-        const res = current.cut(tool.part);
-        if (isPartEmpty(res)) {
-          empty = true;
-          break;
-        }
-        current = res;
+        batchCutTools.push(tool.part);
         continue;
       }
 
@@ -650,40 +799,23 @@ export function cutPartsWithClearance(
           (f) => f.name !== null && tool.clearanceFaceNames!.includes(f.name),
         );
         if (picked.length === 0) {
-          const res = current.cut(tool.part);
-          if (isPartEmpty(res)) {
-            empty = true;
-            break;
-          }
-          current = res;
+          batchCutTools.push(tool.part);
           continue;
         }
+        let preparedPicked: Part | null = null;
         try {
           const offsetTool = tool.part.offsetFaces(picked, clearance);
           if ([...offsetTool.faces()].length > 0 && offsetTool.isValid()) {
-            const res = current.cut(offsetTool);
-            if (isPartEmpty(res)) {
-              empty = true;
-              break;
-            }
-            current = res;
-            continue;
+            preparedPicked = offsetTool;
           }
         } catch {
           // Fall back to cutting with nominal tool + per-face clearance slabs
         }
-        const baseCut = current.cut(tool.part);
-        if (isPartEmpty(baseCut)) {
-          empty = true;
-          break;
+        if (preparedPicked) {
+          batchCutTools.push(preparedPicked);
+        } else {
+          deferredFallbacks.push({ kind: 'pickedSlabs', tool, picked });
         }
-        const slabbed = cutWithPerFaceSlabs(smlib, baseCut, picked, clearance);
-        if (slabbed.applied === 0) {
-          throw new Error(
-            `Could not apply ${clearance} mm cut clearance to picked faces on tool body '${tool.id}'.`,
-          );
-        }
-        current = slabbed.part;
         continue;
       }
 
@@ -695,13 +827,12 @@ export function cutPartsWithClearance(
       const cachedWhole = cacheKey ? wholeOffsetCache.get(cacheKey) : undefined;
       if (cachedWhole !== undefined && toolSig) {
         if (cachedWhole.offsetPart) {
-          const dx = toolSig.origin[0] - cachedWhole.origin[0];
-          const dy = toolSig.origin[1] - cachedWhole.origin[1];
-          const dz = toolSig.origin[2] - cachedWhole.origin[2];
-          whole =
-            Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9 && Math.abs(dz) < 1e-9
-              ? cachedWhole.offsetPart
-              : cachedWhole.offsetPart.translate(dx, dy, dz);
+          whole = translatePart(
+            cachedWhole.offsetPart,
+            toolSig.origin[0] - cachedWhole.origin[0],
+            toolSig.origin[1] - cachedWhole.origin[1],
+            toolSig.origin[2] - cachedWhole.origin[2],
+          );
         }
       } else {
         whole = tryWholeSolidOffset(tool.part, clearance);
@@ -710,29 +841,53 @@ export function cutPartsWithClearance(
         }
       }
       if (whole) {
-        const res = current.cut(whole);
-        if (isPartEmpty(res)) {
-          empty = true;
-          break;
-        }
-        current = res;
+        batchCutTools.push(whole);
         continue;
       }
 
+      // If an earlier congruent tool already succeeded via Step 2b (contact-face offset),
+      // check whether this tool contacts the target on the exact same face subset before
+      // spending time on Step 2a.
+      const cachedContacts = cacheKey ? contactOffsetCache.get(cacheKey) : undefined;
+      let toolFaceInfos: CachedFaceInfo[] | null = null;
+      let contactToolFaces: Face[] | null = null;
+      let contactSig: string | null = null;
+      if (cachedContacts && cachedContacts.length > 0 && toolSig) {
+        toolFaceInfos = cacheFaces(tool.part);
+        contactToolFaces = findContactToolFaces(
+          current,
+          getTargetFaceInfos(),
+          toolFaceInfos,
+          targetBox,
+          clearance,
+          pad,
+        );
+        if (contactToolFaces.length > 0) {
+          contactSig = faceSubsetSignature(contactToolFaces, toolSig.origin);
+          const match = cachedContacts.find((c) => c.contactSig === contactSig);
+          if (match) {
+            batchCutTools.push(
+              translatePart(
+                match.offsetPart,
+                toolSig.origin[0] - match.origin[0],
+                toolSig.origin[1] - match.origin[1],
+                toolSig.origin[2] - match.origin[2],
+              ),
+            );
+            continue;
+          }
+        }
+      }
+
       // 2a. Offset only tool faces whose bbox overlaps the target body
-      const overlapFaces = [...tool.part.faces()].filter((f) =>
-        boxesNear(f.bbox(), targetBox, pad),
-      );
-      if (overlapFaces.length > 0) {
+      //     (skip when all tool faces overlap, since Step 1 already failed on all faces)
+      const allToolFaces = [...tool.part.faces()];
+      const overlapFaces = allToolFaces.filter((f) => boxesNear(f.bbox(), targetBox, pad));
+      if (overlapFaces.length > 0 && overlapFaces.length < allToolFaces.length) {
         try {
           const partial = tool.part.offsetFaces(overlapFaces, clearance);
           if ([...partial.faces()].length > 0 && partial.isValid()) {
-            const res = current.cut(partial);
-            if (isPartEmpty(res)) {
-              empty = true;
-              break;
-            }
-            current = res;
+            batchCutTools.push(partial);
             continue;
           }
         } catch {
@@ -742,26 +897,28 @@ export function cutPartsWithClearance(
 
       // 2b. Offset only tool faces that actually contact/penetrate the target body
       //     (excludes internal tool cavities/slots whose bbox happens to sit inside targetBox)
-      const targetFaceInfos = cacheFaces(current);
-      const toolFaceInfos = cacheFaces(tool.part);
-      const contactToolFaces = findContactToolFaces(
-        current,
-        targetFaceInfos,
-        toolFaceInfos,
-        targetBox,
-        clearance,
-        pad,
-      );
+      if (!toolFaceInfos) toolFaceInfos = cacheFaces(tool.part);
+      if (!contactToolFaces) {
+        contactToolFaces = findContactToolFaces(
+          current,
+          getTargetFaceInfos(),
+          toolFaceInfos,
+          targetBox,
+          clearance,
+          pad,
+        );
+      }
       if (contactToolFaces.length > 0 && contactToolFaces.length < overlapFaces.length) {
         try {
           const partial = tool.part.offsetFaces(contactToolFaces, clearance);
           if ([...partial.faces()].length > 0 && partial.isValid()) {
-            const res = current.cut(partial);
-            if (isPartEmpty(res)) {
-              empty = true;
-              break;
+            if (cacheKey && toolSig) {
+              const sig = contactSig ?? faceSubsetSignature(contactToolFaces, toolSig.origin);
+              const list = contactOffsetCache.get(cacheKey) ?? [];
+              list.push({ origin: toolSig.origin, contactSig: sig, offsetPart: partial });
+              contactOffsetCache.set(cacheKey, list);
             }
-            current = res;
+            batchCutTools.push(partial);
             continue;
           }
         } catch {
@@ -769,65 +926,103 @@ export function cutPartsWithClearance(
         }
       }
 
-      // 3. Cut with nominal tool, then offset newly created AND flush-contacting pocket faces
-      //    on the target by -clearance
-      const beforeFaceNames = new Set(
-        [...current.faces()].map((f) => f.name).filter((n): n is string => n !== null),
-      );
-      const beforePlanes = [...current.faces()]
-        .filter((f) => f.isPlanar)
-        .map((f) => ({ c: f.center(), n: f.normalAt() }));
-      const baseCut = current.cut(tool.part);
-      if (isPartEmpty(baseCut)) {
-        empty = true;
-        break;
-      }
-      const pocketFaces = [...baseCut.faces()].filter((f) => {
-        if (!boxesNear(f.bbox(), toolBox, 0.05)) return false;
-        if (isFlushPocketFace(f, toolFaceInfos, toolBox, pad)) return true;
-        if (f.name !== null && beforeFaceNames.has(f.name)) return false;
-        if (f.isPlanar) {
-          const fc = f.center();
-          const fn = f.normalAt();
-          const onOriginalPlane = beforePlanes.some((bp) => {
-            const dot = bp.n.x * fn.x + bp.n.y * fn.y + bp.n.z * fn.z;
-            if (dot < 0.999) return false;
-            const dist = Math.abs(
-              (fc.x - bp.c.x) * bp.n.x + (fc.y - bp.c.y) * bp.n.y + (fc.z - bp.c.z) * bp.n.z,
-            );
-            return dist < 1e-3;
-          });
-          if (onOriginalPlane) return false;
-        }
-        return true;
+      deferredFallbacks.push({
+        kind: 'pocketFallback',
+        tool,
+        toolBox,
+        pad,
+        toolFaceInfos,
       });
-      if (pocketFaces.length > 0) {
-        const pocketAttempts = [
-          pocketFaces,
-          pocketFaces.filter((f) => f.isPlanar),
-        ];
-        let pocketOk = false;
-        for (const candidateFaces of pocketAttempts) {
-          if (candidateFaces.length === 0) continue;
-          try {
-            const expandedPocket = baseCut.offsetFaces(candidateFaces, -clearance);
-            if (
-              Number.isFinite(expandedPocket.volume) &&
-              [...expandedPocket.faces()].length > 0
-            ) {
-              current = expandedPocket;
-              pocketOk = true;
-              break;
-            }
-          } catch {
-            // Try next pocket face subset
-          }
-        }
-        if (pocketOk) continue;
-      }
+    }
 
-      // 4. Corner-safe rigid-translate cuts (+/-d in X/Y diagonals and +/-d in Z)
-      current = cutWithTranslateOffsets(baseCut, tool.part, clearance);
+    // Phase B: execute all prepared expanded tool cuts in one batched call (with sequential fallback)
+    if (batchCutTools.length > 0) {
+      const batchRes = cutBatchWithFallback(current, batchCutTools);
+      current = batchRes.part;
+      empty = batchRes.empty;
+    }
+
+    // Phase C: apply any tools that needed target-side pocket offset / slab fallbacks
+    if (!empty) {
+      for (const item of deferredFallbacks) {
+        if (item.kind === 'pickedSlabs') {
+          const baseCut = current.cut(item.tool.part);
+          if (isPartEmpty(baseCut)) {
+            empty = true;
+            break;
+          }
+          const slabbed = cutWithPerFaceSlabs(smlib, baseCut, item.picked, item.tool.clearance);
+          if (slabbed.applied === 0) {
+            throw new Error(
+              `Could not apply ${item.tool.clearance} mm cut clearance to picked faces on tool body '${item.tool.id}'.`,
+            );
+          }
+          current = slabbed.part;
+          continue;
+        }
+
+        const { tool, toolBox, pad, toolFaceInfos } = item;
+        const clearance = tool.clearance;
+        // 3. Cut with nominal tool, then offset newly created AND flush-contacting pocket faces
+        //    on the target by -clearance
+        const beforeFaceNames = new Set(
+          [...current.faces()].map((f) => f.name).filter((n): n is string => n !== null),
+        );
+        const beforePlanes = [...current.faces()]
+          .filter((f) => f.isPlanar)
+          .map((f) => ({ c: f.center(), n: f.normalAt() }));
+        const baseCut = current.cut(tool.part);
+        if (isPartEmpty(baseCut)) {
+          empty = true;
+          break;
+        }
+        const pocketFaces = [...baseCut.faces()].filter((f) => {
+          if (!boxesNear(f.bbox(), toolBox, 0.05)) return false;
+          if (isFlushPocketFace(f, toolFaceInfos, toolBox, pad)) return true;
+          if (f.name !== null && beforeFaceNames.has(f.name)) return false;
+          if (f.isPlanar) {
+            const fc = f.center();
+            const fn = f.normalAt();
+            const onOriginalPlane = beforePlanes.some((bp) => {
+              const dot = bp.n.x * fn.x + bp.n.y * fn.y + bp.n.z * fn.z;
+              if (dot < 0.999) return false;
+              const dist = Math.abs(
+                (fc.x - bp.c.x) * bp.n.x + (fc.y - bp.c.y) * bp.n.y + (fc.z - bp.c.z) * bp.n.z,
+              );
+              return dist < 1e-3;
+            });
+            if (onOriginalPlane) return false;
+          }
+          return true;
+        });
+        if (pocketFaces.length > 0) {
+          const pocketAttempts = [
+            pocketFaces,
+            pocketFaces.filter((f) => f.isPlanar),
+          ];
+          let pocketOk = false;
+          for (const candidateFaces of pocketAttempts) {
+            if (candidateFaces.length === 0) continue;
+            try {
+              const expandedPocket = baseCut.offsetFaces(candidateFaces, -clearance);
+              if (
+                Number.isFinite(expandedPocket.volume) &&
+                [...expandedPocket.faces()].length > 0
+              ) {
+                current = expandedPocket;
+                pocketOk = true;
+                break;
+              }
+            } catch {
+              // Try next pocket face subset
+            }
+          }
+          if (pocketOk) continue;
+        }
+
+        // 4. Corner-safe rigid-translate cuts (+/-d in X/Y diagonals and +/-d in Z)
+        current = cutWithTranslateOffsets(baseCut, tool.part, clearance);
+      }
     }
 
     if (!empty) {

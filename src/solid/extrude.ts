@@ -68,8 +68,8 @@ const ExtrudeSchema = z
     taper2: ExprInputSchema.optional(),
     span: z.enum(['one', 'symmetric', 'two']),
     operation: z.enum(['join', 'cut', 'new']),
-    /** For face operations: 'offset' (Push/Pull, default) extends adjacent walls; 'extrude' pulls straight along the face normal. */
-    faceMode: z.enum(['offset', 'extrude']).optional(),
+    /** For face operations: 'offset' (Push/Pull, default) extends adjacent walls; 'slide' moves an opposing thin-wall pair together; 'extrude' pulls straight along the face normal. */
+    faceMode: z.enum(['offset', 'extrude', 'slide']).optional(),
     body: z.string().optional(),
     /** Cut only these named bodies when multiple targets are explicitly specified (e.g. Fusion Objects to Cut). */
     bodies: z.array(z.string()).optional(),
@@ -383,7 +383,12 @@ globalCommandRegistry.register({
     const existing = lastSolidBodyId(doc);
     if (faceList.length === 0 && operation === 'cut' && !existing && !params.body) throw new Error('Cut needs a body.');
     const minted = mintId('body_');
-    const faceMode = params.faceMode === 'extrude' ? 'extrude' : 'offset';
+    const faceMode =
+      params.faceMode === 'extrude'
+        ? 'extrude'
+        : params.faceMode === 'slide'
+          ? 'slide'
+          : 'offset';
     const body = faceList.length
       ? faceMode === 'extrude' && operation === 'new'
         ? params.body || minted
@@ -432,7 +437,7 @@ globalCommandRegistry.register({
         ...(params.taper2 !== undefined ? { taper2: toExpression(params.taper2, 'angle') } : {}),
         span,
         operation,
-        ...(faceMode === 'extrude' ? { faceMode: 'extrude' } : {}),
+        ...(faceMode !== 'offset' ? { faceMode } : {}),
         body,
         ...(params.bodies && params.bodies.length > 0 ? { bodies: params.bodies } : {}),
         ...(params.onlyBody ? { onlyBody: true } : {}),

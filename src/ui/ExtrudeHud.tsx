@@ -5,7 +5,7 @@ import { formatLengthNumber } from '../core/expressions/units';
 import { useKernelStore } from '../kernel/client';
 import { regionKeysOf, useSelectionStore } from '../session/selection';
 import { computeFacePinchLimit } from '../solid/facePinchLimit';
-import { type FaceOffsetType, type FacePullMode, useExtrudeStore } from '../solid/session';
+import { isOpposingThinWallPair, type FaceOffsetType, type FacePullMode, useExtrudeStore } from '../solid/session';
 import { ExtrudeOperation, ExtrudeSpan } from '../solid/span';
 import { bindDraggedInput, autoFocusSelect } from './dragInput';
 import {
@@ -144,20 +144,23 @@ export function ExtrudeHud() {
     useExtrudeStore.setState({ pendingFocus: null });
   }, [active, span, pendingFocus]);
 
+  const hasOpposingWallPair = isOpposingThinWallPair(faces, solids);
+
   if (!active) return null;
 
   return (
     <ToolHudShell
       category="solid"
       toolId="extrude"
-      title={isFacePull ? (pullMode === 'extrude' ? 'Extrude' : 'Push / Pull') : 'Extrude'}
+      title={isFacePull ? (pullMode === 'extrude' ? 'Extrude' : pullMode === 'slide' ? 'Move Wall' : 'Push / Pull') : 'Extrude'}
       onSubmit={commit}
       onClose={close}
-      closeLabel={isFacePull && pullMode === 'push-pull' ? 'Cancel push / pull' : 'Cancel extrude'}
+      closeLabel={isFacePull && pullMode !== 'extrude' ? 'Cancel push / pull' : 'Cancel extrude'}
       error={error}
     >
       <ExtrudeHudBody
         isFacePull={isFacePull}
+        hasOpposingWallPair={hasOpposingWallPair}
         pullMode={pullMode}
         offsetType={offsetType}
         hasSketchBinding={hasBoundFeature}
@@ -208,6 +211,7 @@ export function ExtrudeHud() {
 
 function ExtrudeHudBody({
   isFacePull,
+  hasOpposingWallPair,
   pullMode,
   offsetType,
   hasSketchBinding,
@@ -249,6 +253,7 @@ function ExtrudeHudBody({
   disabled,
 }: {
   isFacePull: boolean;
+  hasOpposingWallPair: boolean;
   pullMode: FacePullMode;
   offsetType: FaceOffsetType;
   hasSketchBinding: boolean;
@@ -291,7 +296,7 @@ function ExtrudeHudBody({
 }) {
   const layout = useHudLayout();
   const opChoices =
-    isFacePull && pullMode === 'push-pull'
+    isFacePull && (pullMode === 'push-pull' || pullMode === 'slide')
       ? ([
           ['join', 'Join'],
           ['cut', 'Cut'],
@@ -343,8 +348,9 @@ function ExtrudeHudBody({
           <HudSegmented ariaLabel="Face pull or extrude">
             {([
               ['push-pull', 'Push / Pull'],
+              ...(hasOpposingWallPair || pullMode === 'slide' ? ([['slide', 'Move Wall']] as const) : []),
               ['extrude', 'Extrude'],
-            ] as const).map(([id, label]) => (
+            ] as readonly (readonly [FacePullMode, string])[]).map(([id, label]) => (
               <button
                 key={id}
                 type="button"
@@ -353,9 +359,11 @@ function ExtrudeHudBody({
                 onClick={() => setPullMode(id)}
                 style={adaptiveModeBtnStyle('solid', pullMode === id, layout)}
                 title={
-                  id === 'push-pull'
-                    ? 'Offset face along adjacent slanted or curved walls'
-                    : 'Extrude straight along the face normal'
+                  id === 'slide'
+                    ? 'Move both faces of a thin wall together while keeping wall thickness constant'
+                    : id === 'push-pull'
+                      ? 'Offset face along adjacent slanted or curved walls'
+                      : 'Extrude straight along the face normal'
                 }
               >
                 {label}

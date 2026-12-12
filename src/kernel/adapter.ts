@@ -52,6 +52,7 @@ import {
   type Vec3 as PatternVec3,
 } from './pattern';
 import {
+  batchNameFacesOnPart,
   connectedPlanarFaces,
   expandFocusBox,
   mergeCoplanarFaces,
@@ -6301,6 +6302,7 @@ export class SMLibKernelAdapter {
     part: SmlibPart | ShapeHandle,
     targets: { name: string; at?: [number, number, number] }[],
     distance: number,
+    options?: { slideWall?: boolean },
   ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
     if (!this.smlib) throw new Error('Kernel not initialized');
     if (targets.length === 1) {
@@ -6332,6 +6334,129 @@ export class SMLibKernelAdapter {
       if (!seen.has(face)) {
         seen.add(face);
         resolved.push(face);
+      }
+    }
+    if (
+      options?.slideWall &&
+      resolved.length === 2 &&
+      targets.length === 2 &&
+      resolved[0]!.isPlanar &&
+      resolved[1]!.isPlanar
+    ) {
+      const f0 = resolved[0]!;
+      const f1 = resolved[1]!;
+      const n0 = f0.normalAt();
+      const n1 = f1.normalAt();
+      if (n0.x * n1.x + n0.y * n1.y + n0.z * n1.z < -0.99) {
+        const c0 = f0.center();
+        const c1 = f1.center();
+        const wallThickness = (c0.x - c1.x) * n0.x + (c0.y - c1.y) * n0.y + (c0.z - c1.z) * n0.z;
+        const solidBox = solid.bbox();
+        let minAlong = Infinity;
+        let maxAlong = -Infinity;
+        for (const x of [solidBox.min.x, solidBox.max.x]) {
+          for (const y of [solidBox.min.y, solidBox.max.y]) {
+            for (const z of [solidBox.min.z, solidBox.max.z]) {
+              const a = x * n0.x + y * n0.y + z * n0.z;
+              if (a < minAlong) minAlong = a;
+              if (a > maxAlong) maxAlong = a;
+            }
+          }
+        }
+        const span = maxAlong - minAlong;
+        if (wallThickness > 0.05 && wallThickness < span * 0.45) {
+          const bb0 = f0.bbox();
+          const bb1 = f1.bbox();
+          const p0On1 = [
+            c0.x - wallThickness * n0.x,
+            c0.y - wallThickness * n0.y,
+            c0.z - wallThickness * n0.z,
+          ] as const;
+          const p1On0 = [
+            c1.x + wallThickness * n0.x,
+            c1.y + wallThickness * n0.y,
+            c1.z + wallThickness * n0.z,
+          ] as const;
+          const inBox = (pt: readonly [number, number, number], bb: typeof bb0) =>
+            pt[0] >= bb.min.x - 1 &&
+            pt[0] <= bb.max.x + 1 &&
+            pt[1] >= bb.min.y - 1 &&
+            pt[1] <= bb.max.y + 1 &&
+            pt[2] >= bb.min.z - 1 &&
+            pt[2] <= bb.max.z + 1;
+          const mid01: [number, number, number] = [
+            c0.x - 0.5 * wallThickness * n0.x,
+            c0.y - 0.5 * wallThickness * n0.y,
+            c0.z - 0.5 * wallThickness * n0.z,
+          ];
+          const mid10: [number, number, number] = [
+            c1.x + 0.5 * wallThickness * n0.x,
+            c1.y + 0.5 * wallThickness * n0.y,
+            c1.z + 0.5 * wallThickness * n0.z,
+          ];
+          const solidWallBetween =
+            (inBox(p0On1, bb1) && solid.contains(mid01, 1e-3)) ||
+            (inBox(p1On0, bb0) && solid.contains(mid10, 1e-3));
+          if (solidWallBetween) {
+            // Slide the entire thin wall along `distance * n0` while keeping wall thickness
+            // constant: always expand the leading face first (+|distance|), then trim the
+            // trailing face (-|distance|) so the opposing faces never cross each other.
+            const absDist = Math.abs(distance);
+            const growIdx = distance > 0 ? 0 : 1;
+            const shrinkIdx = 1 - growIdx;
+            const growTarget = targets[growIdx]!;
+            const shrinkTarget = targets[shrinkIdx]!;
+            const growCenter = growIdx === 0 ? c0 : c1;
+            const shrinkNormal = shrinkIdx === 0 ? n0 : n1;
+            const shrinkCenter = shrinkIdx === 0 ? c0 : c1;
+            const expanded = this.offsetNamedFace(
+              solid,
+              growTarget.name,
+              absDist,
+              growTarget.at ?? [growCenter.x, growCenter.y, growCenter.z],
+            );
+            const expFaces = [...expanded.part.faces()];
+            const matchesTrailing = (cand: Face) => {
+              if (!cand.isPlanar) return false;
+              const cn = cand.normalAt();
+              if (cn.x * shrinkNormal.x + cn.y * shrinkNormal.y + cn.z * shrinkNormal.z < 0.99) return false;
+              const cc = cand.center();
+              const planeDist = Math.abs(
+                (cc.x - shrinkCenter.x) * shrinkNormal.x +
+                  (cc.y - shrinkCenter.y) * shrinkNormal.y +
+                  (cc.z - shrinkCenter.z) * shrinkNormal.z,
+              );
+              return planeDist < 0.05;
+            };
+            const namedMatches = shrinkTarget.name
+              ? expFaces.filter((cand) => cand.name === shrinkTarget.name && matchesTrailing(cand))
+              : [];
+            const pool = namedMatches.length > 0 ? namedMatches : expFaces.filter(matchesTrailing);
+            if (pool.length > 0) {
+              let best = pool[0]!;
+              let bestDist = Infinity;
+              for (const cand of pool) {
+                const cc = cand.center();
+                const d = Math.hypot(cc.x - shrinkCenter.x, cc.y - shrinkCenter.y, cc.z - shrinkCenter.z);
+                if (d < bestDist) {
+                  bestDist = d;
+                  best = cand;
+                }
+              }
+              const bc = best.center();
+              const trailingName = best.name ?? '';
+              const trailingAt: [number, number, number] = [bc.x, bc.y, bc.z];
+              try {
+                return this.offsetNamedFace(expanded.shape, trailingName, -absDist, trailingAt);
+              } catch {
+                const tool = this.extrudeNamedFace(expanded.shape, trailingName, -absDist, trailingAt);
+                const cut = this.cutFlush(expanded.shape, tool);
+                const cutPart = asPart(cut);
+                return { part: cutPart, shape: cut, nameTable: indexPart(cutPart) };
+              }
+            }
+          }
+        }
       }
     }
     let deferredSimultaneous: (() => { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } | null) | null = null;
@@ -6571,6 +6696,223 @@ export class SMLibKernelAdapter {
         if (res) return res;
       }
       throw seqErr;
+    }
+  }
+
+  /**
+   * When a multi-body direct face pull moves the exact same relative face(s) by the same
+   * distance on rigid-translated congruent copies (e.g. patterned/copied bodies), translate
+   * the already-pulled result and remap face names 1-to-1 from the destination body instead
+   * of repeating `offsetNamedFace` + strict `isValid` on every copy.
+   * Returns `null` on any geometric, target, or face-name ambiguity so the caller runs
+   * the normal pull path.
+   */
+  public tryTranslateCongruentFacePull(
+    srcBeforeShape: ShapeHandle,
+    srcAfterShape: ShapeHandle,
+    srcTargets: { name: string; at?: [number, number, number] }[],
+    dstBeforeShape: ShapeHandle,
+    dstTargets: { name: string; at?: [number, number, number] }[],
+  ): { shape: ShapeHandle; nameTable: NameTable } | null {
+    try {
+      if (srcTargets.length === 0 || srcTargets.length !== dstTargets.length) return null;
+      const srcBefore = asPart(srcBeforeShape);
+      const srcAfter = asPart(srcAfterShape);
+      const dstBefore = asPart(dstBeforeShape);
+      const srcFaces = [...srcBefore.faces()];
+      const dstFaces = [...dstBefore.faces()];
+      if (
+        srcFaces.length === 0 ||
+        srcFaces.length !== dstFaces.length ||
+        srcAfter.faces().length !== srcFaces.length
+      ) {
+        return null;
+      }
+
+      type FaceDesc = {
+        geomType: string;
+        cx: number; cy: number; cz: number;
+        nx: number; ny: number; nz: number;
+        area: number;
+        minX: number; minY: number; minZ: number;
+        maxX: number; maxY: number; maxZ: number;
+        name: string | null;
+      };
+      const collect = (faces: Face[]): { origin: [number, number, number]; list: FaceDesc[] } => {
+        let ox = Infinity;
+        let oy = Infinity;
+        let oz = Infinity;
+        const list: FaceDesc[] = [];
+        for (const f of faces) {
+          const c = f.center();
+          const n = f.normalAt(c);
+          const bb = f.bbox();
+          if (c.x < ox) ox = c.x;
+          if (c.y < oy) oy = c.y;
+          if (c.z < oz) oz = c.z;
+          list.push({
+            geomType: f.geomType,
+            cx: c.x, cy: c.y, cz: c.z,
+            nx: n.x, ny: n.y, nz: n.z,
+            area: f.area,
+            minX: bb.min.x, minY: bb.min.y, minZ: bb.min.z,
+            maxX: bb.max.x, maxY: bb.max.y, maxZ: bb.max.z,
+            name: f.name,
+          });
+        }
+        return { origin: [ox, oy, oz], list };
+      };
+      const keyOf = (d: FaceDesc, origin: [number, number, number]): string => {
+        const [ox, oy, oz] = origin;
+        return `${d.geomType}|${Math.round((d.cx - ox) * 1000)},${Math.round((d.cy - oy) * 1000)},${Math.round((d.cz - oz) * 1000)}|${Math.round(d.nx * 1000)},${Math.round(d.ny * 1000)},${Math.round(d.nz * 1000)}|${Math.round(d.area * 100)}|${Math.round((d.minX - ox) * 1000)},${Math.round((d.minY - oy) * 1000)},${Math.round((d.minZ - oz) * 1000)},${Math.round((d.maxX - ox) * 1000)},${Math.round((d.maxY - oy) * 1000)},${Math.round((d.maxZ - oz) * 1000)}`;
+      };
+
+      const srcInfo = collect(srcFaces);
+      const dstInfo = collect(dstFaces);
+
+      const srcKeyMap = new Map<string, FaceDesc[]>();
+      const srcKeys: string[] = [];
+      for (const d of srcInfo.list) {
+        const k = keyOf(d, srcInfo.origin);
+        srcKeys.push(k);
+        const arr = srcKeyMap.get(k) ?? [];
+        arr.push(d);
+        srcKeyMap.set(k, arr);
+      }
+      const dstKeyMap = new Map<string, FaceDesc[]>();
+      const dstKeys: string[] = [];
+      for (const d of dstInfo.list) {
+        const k = keyOf(d, dstInfo.origin);
+        dstKeys.push(k);
+        const arr = dstKeyMap.get(k) ?? [];
+        arr.push(d);
+        dstKeyMap.set(k, arr);
+      }
+      srcKeys.sort();
+      dstKeys.sort();
+      for (let i = 0; i < srcKeys.length; i += 1) {
+        if (srcKeys[i] !== dstKeys[i]) return null;
+      }
+
+      const resolveTargetKeys = (
+        info: { origin: [number, number, number]; list: FaceDesc[] },
+        targets: { name: string; at?: [number, number, number] }[],
+      ): string[] | null => {
+        const out: string[] = [];
+        for (const t of targets) {
+          const pool = t.name
+            ? info.list.filter((d) => d.name === t.name)
+            : t.at
+              ? info.list
+              : info.list.filter((d) => !d.name);
+          if (pool.length === 0) return null;
+          let chosen = pool[0]!;
+          if (t.at && pool.length > 1) {
+            let best = Infinity;
+            for (const cand of pool) {
+              const dist = Math.hypot(cand.cx - t.at[0], cand.cy - t.at[1], cand.cz - t.at[2]);
+              if (dist < best) {
+                best = dist;
+                chosen = cand;
+              }
+            }
+          }
+          if (chosen.geomType !== 'plane') return null;
+          out.push(keyOf(chosen, info.origin));
+        }
+        out.sort();
+        return out;
+      };
+      const srcTargetKeys = resolveTargetKeys(srcInfo, srcTargets);
+      const dstTargetKeys = resolveTargetKeys(dstInfo, dstTargets);
+      if (!srcTargetKeys || !dstTargetKeys) return null;
+      for (let i = 0; i < srcTargetKeys.length; i += 1) {
+        if (srcTargetKeys[i] !== dstTargetKeys[i]) return null;
+      }
+
+      const srcNameToTwins = new Map<string, { src: FaceDesc; dstName: string | null }[]>();
+      for (const [k, sList] of srcKeyMap) {
+        const dList = dstKeyMap.get(k);
+        if (!dList || dList.length !== sList.length) return null;
+        if (sList.length > 1) {
+          const distinctDst = new Set(dList.map((d) => d.name));
+          if (distinctDst.size > 1) return null;
+        }
+        for (let i = 0; i < sList.length; i += 1) {
+          const s = sList[i]!;
+          const dName = dList[i]!.name;
+          if (s.name) {
+            const arr = srcNameToTwins.get(s.name) ?? [];
+            arr.push({ src: s, dstName: dName });
+            srcNameToTwins.set(s.name, arr);
+          }
+        }
+      }
+
+      const dx = dstInfo.origin[0] - srcInfo.origin[0];
+      const dy = dstInfo.origin[1] - srcInfo.origin[1];
+      const dz = dstInfo.origin[2] - srcInfo.origin[2];
+      const translated =
+        Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9 && Math.abs(dz) < 1e-9
+          ? srcAfter
+          : srcAfter.translate(dx, dy, dz);
+
+      const movedFaces = [...translated.faces()];
+      const renameFaces: Face[] = [];
+      const renameNames: string[] = [];
+      let needsRename = false;
+      for (const mf of movedFaces) {
+        const srcName = mf.name;
+        if (!srcName) continue;
+        const twins = srcNameToTwins.get(srcName);
+        if (!twins || twins.length === 0) {
+          renameFaces.push(mf);
+          renameNames.push(srcName);
+          continue;
+        }
+        let targetName: string | null = null;
+        if (twins.length === 1) {
+          targetName = twins[0]!.dstName;
+        } else {
+          const uniqueDst = new Set(twins.map((tw) => tw.dstName));
+          if (uniqueDst.size === 1) {
+            targetName = twins[0]!.dstName;
+          } else {
+            const mc = mf.center();
+            const mn = mf.normalAt(mc);
+            let best: { src: FaceDesc; dstName: string | null } | null = null;
+            let bestScore = Infinity;
+            for (const tw of twins) {
+              if (tw.src.geomType !== mf.geomType) continue;
+              const dot = tw.src.nx * mn.x + tw.src.ny * mn.y + tw.src.nz * mn.z;
+              if (dot < 0.99) continue;
+              const dist = Math.hypot(
+                mc.x - (tw.src.cx + dx),
+                mc.y - (tw.src.cy + dy),
+                mc.z - (tw.src.cz + dz),
+              );
+              if (dist < bestScore) {
+                bestScore = dist;
+                best = tw;
+              }
+            }
+            if (!best) return null;
+            targetName = best.dstName;
+          }
+        }
+        if (targetName) {
+          if (targetName !== srcName) needsRename = true;
+          renameFaces.push(mf);
+          renameNames.push(targetName);
+        } else {
+          return null;
+        }
+      }
+
+      const finalPart = needsRename ? batchNameFacesOnPart(translated, renameFaces, renameNames) : translated;
+      return { shape: asShape(finalPart), nameTable: indexPart(finalPart) };
+    } catch {
+      return null;
     }
   }
 
@@ -10332,8 +10674,9 @@ export function loopToEdges(
     const c1 = circumcircle(p0, p1, p2);
     const c2 = circumcircle(p1, p2, p3);
     if (!c1 || !c2 || Math.abs(c1.r - c2.r) > 0.05 * c1.r || Math.hypot(c1.center[0] - c2.center[0], c1.center[1] - c2.center[1]) > 0.05 * c1.r) {
-      // If pPrev..p2 are still on the same arc and p3 broke off, start at corner p2 (not p1)
-      // so we don't strand the final chord of the arc at ordered[0].
+      // If pPrev..p2 are genuinely on the same arc (not a long straight wall flanked by
+      // two symmetric corner arcs forming giant matching circumcircles) and p3 broke off,
+      // start at corner p2 (not p1) so we don't strand the final chord of the arc at ordered[0].
       const cPrev = circumcircle(pPrev, p0, p1);
       const prevOnC1 =
         cPrev && c1 &&
@@ -10352,6 +10695,7 @@ export function loopToEdges(
   const edges: Edge[] = [];
   let i = 0;
   let hasArcs = false;
+  let firstArcInfo: { endIndex: number; circle: { center: [number, number]; r: number }; chordLen: number } | null = null;
 
   while (i < N) {
     let foundArc = false;
@@ -10447,6 +10791,9 @@ export function loopToEdges(
           const pEnd: [number, number, number] = [ordered[endIndex % N][0], ordered[endIndex % N][1], 0];
           try {
             edges.push(ThreePointArc(pStart, pMid, pEnd));
+            if (edges.length === 1 && startIdx === 0) {
+              firstArcInfo = { endIndex, circle, chordLen: seg2 };
+            }
             hasArcs = true;
             foundArc = true;
             i = endIndex;
@@ -10466,6 +10813,57 @@ export function loopToEdges(
   }
 
   if (!hasArcs) return null;
+
+  // If startOffset landed 1 chord inside a tangent corner fillet arc (e.g. a symmetric straight
+  // wall caused prevOnC1 to skip to the 2nd arc vertex), the arc's true first chord
+  // `ordered[N-1] -> ordered[0]` was emitted as a trailing flat Line tangent to the preceding
+  // straight wall. Fold it cleanly back into `edges[0]`.
+  if (firstArcInfo && edges.length >= 3) {
+    const lastEdge = edges[edges.length - 1]!;
+    const prevEdge = edges[edges.length - 2]!;
+    if (lastEdge.geomType === 'line' && prevEdge.geomType === 'line') {
+      const prev2Pt = ordered[N - 2]!;
+      const prevPt = ordered[N - 1]!;
+      const firstPt = ordered[0]!;
+      const segLen = Math.hypot(firstPt[0] - prevPt[0], firstPt[1] - prevPt[1]);
+      const wallLen = Math.hypot(prevPt[0] - prev2Pt[0], prevPt[1] - prev2Pt[1]);
+      const tangentDot =
+        segLen > 1e-6 && wallLen > 1e-6
+          ? ((prevPt[0] - prev2Pt[0]) * (firstPt[0] - prevPt[0]) +
+              (prevPt[1] - prev2Pt[1]) * (firstPt[1] - prevPt[1])) /
+            (wallLen * segLen)
+          : 0;
+      const { circle, chordLen, endIndex } = firstArcInfo;
+      const radErr = Math.abs(
+        Math.hypot(prevPt[0] - circle.center[0], prevPt[1] - circle.center[1]) - circle.r,
+      );
+      const dx = prevPt[0] - firstPt[0];
+      const dy = prevPt[1] - firstPt[1];
+      const expectedDrop = (segLen * segLen) / (2 * circle.r);
+      const actualDrop =
+        ((circle.center[0] - firstPt[0]) * dx + (circle.center[1] - firstPt[1]) * dy) / circle.r;
+      if (
+        tangentDot > 0.95 &&
+        wallLen > 2 * segLen &&
+        segLen > 1e-4 &&
+        segLen <= 0.45 * circle.r &&
+        Math.abs(segLen - chordLen) <= Math.max(0.2 * chordLen, 0.05) &&
+        radErr <= Math.min(0.01, 0.005 * circle.r) &&
+        actualDrop >= 0.5 * expectedDrop - 2e-6 &&
+        endIndex < N - 1
+      ) {
+        const midIndex = Math.floor(endIndex / 2);
+        const pStart: [number, number, number] = [prevPt[0], prevPt[1], 0];
+        const pMid: [number, number, number] = [ordered[midIndex]![0], ordered[midIndex]![1], 0];
+        const pEnd: [number, number, number] = [ordered[endIndex % N]![0], ordered[endIndex % N]![1], 0];
+        try {
+          edges[0] = ThreePointArc(pStart, pMid, pEnd);
+          edges.pop();
+        } catch {}
+      }
+    }
+  }
+
   return edges;
 }
 
@@ -12189,6 +12587,24 @@ function pullSharpFace(
     // planar pulls when no non-moved vertex lies in the swept slab. Prefer it on heavy
     // strictly-valid solids (>24 faces) where a 3D boolean fuse/cut would intersect many faces;
     // on large non-strict multi-body solids (>80 faces), skip edit_faces to avoid WASM OOB crashes.
+    const sdx = normal.x * distance;
+    const sdy = normal.y * distance;
+    const sdz = normal.z * distance;
+    const withinPullBox = (cand: SmlibPart): boolean => {
+      const beforeBox = part.bbox();
+      const cb = cand.bbox();
+      const px = Math.abs(normal.x) > 0.99 ? 0.5 : Math.max(15.0, Math.abs(distance) * 5);
+      const py = Math.abs(normal.y) > 0.99 ? 0.5 : Math.max(15.0, Math.abs(distance) * 5);
+      const pz = Math.abs(normal.z) > 0.99 ? 0.5 : Math.max(15.0, Math.abs(distance) * 5);
+      return !(
+        cb.min.x < beforeBox.min.x + Math.min(0, sdx) - px ||
+        cb.max.x > beforeBox.max.x + Math.max(0, sdx) + px ||
+        cb.min.y < beforeBox.min.y + Math.min(0, sdy) - py ||
+        cb.max.y > beforeBox.max.y + Math.max(0, sdy) + py ||
+        cb.min.z < beforeBox.min.z + Math.min(0, sdz) - pz ||
+        cb.max.z > beforeBox.max.z + Math.max(0, sdz) + pz
+      );
+    };
     if (
       ortho &&
       part.faces().length > 24 &&
@@ -12197,7 +12613,7 @@ function pullSharpFace(
     ) {
       try {
         const direct = part.offsetFaces(group, distance);
-        if (direct.faces().length === part.faces().length) {
+        if (direct.faces().length === part.faces().length && withinPullBox(direct)) {
           if (meta) meta.directSharpPlanar = true;
           return direct;
         }
@@ -12216,6 +12632,7 @@ function pullSharpFace(
             const direct = part.offsetFaces(group, distance);
             if (
               direct.isValid() &&
+              withinPullBox(direct) &&
               Number.isFinite(direct.volume) &&
               direct.volume > part.volume + 1e-4 &&
               direct.faces().length <= part.faces().length &&
@@ -12794,59 +13211,143 @@ function pullConcaveBoundaryCap(
       p.z <= bb.max.z + tol;
 
     if (distance < 0) {
-      const pocketBox = localCapBox(smlib, cap, normal, origin, 0, forwardReach);
-      const allVoids = pocketBox.cut(part);
-      const voids = [...allVoids.solids()];
-      if (voids.length === 0) return null;
-      voids.sort((a, b) => {
-        const aHit = pointInBox(origin, a.bbox(), 0.2) ? 1 : 0;
-        const bHit = pointInBox(origin, b.bbox(), 0.2) ? 1 : 0;
-        if (aHit !== bHit) return bHit - aHit;
-        return b.volume - a.volume;
-      });
-      const mainVoid = voids[0]!;
-      const backCaps = [...mainVoid.faces()].filter((item) => {
-        if (!item.isPlanar) return false;
-        const fn = item.normalAt();
-        if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z < 0.999) return false;
-        return Math.abs(signedAlong(normal, item.center(), origin) - forwardReach) < 0.05;
-      });
-      let tool = mainVoid;
-      for (const bc of backCaps) {
+      const buildPocketVoid = (reach: number) => {
+        const pocketBox = localCapBox(smlib, cap, normal, origin, 0, reach);
+        const allVoids = pocketBox.cut(part);
+        const voids = [...allVoids.solids()];
+        if (voids.length === 0) return null;
+        voids.sort((a, b) => {
+          const aHit = pointInBox(origin, a.bbox(), 0.2) ? 1 : 0;
+          const bHit = pointInBox(origin, b.bbox(), 0.2) ? 1 : 0;
+          if (aHit !== bHit) return bHit - aHit;
+          return b.volume - a.volume;
+        });
+        const mv = voids[0]!;
+        const caps = [...mv.faces()].filter((item) => {
+          if (!item.isPlanar) return false;
+          const fn = item.normalAt();
+          if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z < 0.999) return false;
+          return Math.abs(signedAlong(normal, item.center(), origin) - reach) < 0.05;
+        });
+        return { mainVoid: mv, backCaps: caps };
+      };
+
+      const baseVoid = buildPocketVoid(forwardReach);
+      if (!baseVoid) return null;
+      let tool = baseVoid.mainVoid;
+      for (const bc of baseVoid.backCaps) {
         tool = tool.fuse(smlib.extrude(bc, -distance, { direction: [normal.x, normal.y, normal.z] }));
       }
-      const res = mergeSmoothSplits(
-        part.cut(tool.translate(normal.x * distance, normal.y * distance, normal.z * distance)),
-      );
-      if (!res.isValid() || res.volume <= 1e-6 || res.volume >= baseVol - 1e-4) return null;
+      const baseFaceCount = part.faces().length;
+      let res: SmlibPart | null = null;
+      try {
+        const direct = mergeSmoothSplits(
+          part.cut(tool.translate(normal.x * distance, normal.y * distance, normal.z * distance)),
+        );
+        if (direct.isValid() && direct.volume > 1e-6 && direct.volume < baseVol - 1e-4) {
+          res = direct;
+        }
+      } catch {}
+
+      // If the direct cut split a side wall (e.g. a sub-micron over-bulging corner arc left
+      // a tiny dimple sliver), sample slightly past `forwardReach` into the straight-walled
+      // cavity, plug the old corner void first, and accept only if it strictly reduces faces.
+      if (!res || res.faces().length > baseFaceCount) {
+        try {
+          const healVoid = buildPocketVoid(forwardReach + 0.2);
+          if (healVoid && healVoid.backCaps.length > 0) {
+            let healTool = healVoid.mainVoid;
+            for (const bc of healVoid.backCaps) {
+              healTool = healTool.fuse(
+                smlib.extrude(bc, -distance + 0.1, { direction: [normal.x, normal.y, normal.z] }),
+              );
+            }
+            const healed = mergeSmoothSplits(
+              part
+                .fuse(healVoid.mainVoid)
+                .cut(healTool.translate(normal.x * distance, normal.y * distance, normal.z * distance)),
+            );
+            if (
+              healed.isValid() &&
+              healed.volume > 1e-6 &&
+              healed.volume < baseVol - 1e-4 &&
+              (!res || healed.faces().length < res.faces().length)
+            ) {
+              res = healed;
+            }
+          }
+        } catch {}
+      }
+
+      if (!res || !res.isValid() || res.volume <= 1e-6 || res.volume >= baseVol - 1e-4) return null;
       return res;
     }
 
-    const sliceBox = localCapBox(smlib, cap, normal, origin, -0.5, forwardReach + 0.05);
-    const sliceAll = part.intersect(sliceBox);
-    const sliceSolids = [...sliceAll.solids()];
-    if (sliceSolids.length === 0) return null;
-    sliceSolids.sort((a, b) => {
+    try {
+      const sliceBox = localCapBox(smlib, cap, normal, origin, -0.5, forwardReach + 0.05);
+      const sliceAll = part.intersect(sliceBox);
+      const sliceSolids = [...sliceAll.solids()];
+      if (sliceSolids.length > 0) {
+        sliceSolids.sort((a, b) => {
+          const aHit = pointInBox(origin, a.bbox(), 0.2) ? 1 : 0;
+          const bHit = pointInBox(origin, b.bbox(), 0.2) ? 1 : 0;
+          if (aHit !== bHit) return bHit - aHit;
+          return b.volume - a.volume;
+        });
+        const capWall = sliceSolids[0]!;
+        const backFaces = [...capWall.faces()].filter((item) => {
+          if (!item.isPlanar) return false;
+          const fn = item.normalAt();
+          if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z > -0.999) return false;
+          return Math.abs(signedAlong(normal, item.center(), origin) - -0.5) < 0.05;
+        });
+        if (backFaces.length > 0) {
+          let out = part;
+          for (const bf of backFaces) {
+            out = out.fuse(smlib.extrude(bf, distance, { direction: [normal.x, normal.y, normal.z] }));
+          }
+          out = out.fuse(capWall.translate(normal.x * distance, normal.y * distance, normal.z * distance));
+          const res = mergeSmoothSplits(out);
+          if (res.isValid() && res.volume > baseVol + 1e-4) return res;
+        }
+      }
+    } catch {
+      // Tangent corner rounds can make `part.intersect(sliceBox)` fail; fall through to the
+      // exact void-plug construction below (`part ∪ fillBox \ shiftedVoid`).
+    }
+
+    // Void-plug fallback for advancing a concave filleted pocket wall inward (distance > 0):
+    // isolate the pocket air `mainVoid = pocketBox \ part`, fill the swept cavity slab with
+    // `fillBox`, and cut back `mainVoid` shifted forward by `+distance` (with its open front
+    // extended slightly into air so it never sits coplanar on `fillBox`).
+    const pocketBox = localCapBox(smlib, cap, normal, origin, 0, forwardReach);
+    const allVoids = pocketBox.cut(part);
+    const voids = [...allVoids.solids()];
+    if (voids.length === 0) return null;
+    voids.sort((a, b) => {
       const aHit = pointInBox(origin, a.bbox(), 0.2) ? 1 : 0;
       const bHit = pointInBox(origin, b.bbox(), 0.2) ? 1 : 0;
       if (aHit !== bHit) return bHit - aHit;
       return b.volume - a.volume;
     });
-    const capWall = sliceSolids[0]!;
-    const backFaces = [...capWall.faces()].filter((item) => {
+    const mainVoid = voids[0]!;
+    const openCaps = [...mainVoid.faces()].filter((item) => {
       if (!item.isPlanar) return false;
       const fn = item.normalAt();
-      if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z > -0.999) return false;
-      return Math.abs(signedAlong(normal, item.center(), origin) - -0.5) < 0.05;
+      if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z < 0.999) return false;
+      return Math.abs(signedAlong(normal, item.center(), origin) - forwardReach) < 0.05;
     });
-    if (backFaces.length === 0) return null;
-
-    let out = part;
-    for (const bf of backFaces) {
-      out = out.fuse(smlib.extrude(bf, distance, { direction: [normal.x, normal.y, normal.z] }));
+    let voidTool = mainVoid;
+    for (const oc of openCaps) {
+      voidTool = voidTool.fuse(smlib.extrude(oc, 0.2, { direction: [normal.x, normal.y, normal.z] }));
     }
-    out = out.fuse(capWall.translate(normal.x * distance, normal.y * distance, normal.z * distance));
-    const res = mergeSmoothSplits(out);
+    const fillBox = localCapBox(smlib, cap, normal, origin, 0, forwardReach + distance);
+    // Cut `voidTool` from `fillBox` first (rather than from `part.fuse(fillBox)`) so the
+    // 0.2 mm clean-cut extension on `openCaps` never carves into an opposite wall of `part`.
+    const plug = fillBox.cut(
+      voidTool.translate(normal.x * distance, normal.y * distance, normal.z * distance),
+    );
+    const res = mergeSmoothSplits(part.fuse(plug));
     if (!res.isValid() || res.volume <= baseVol + 1e-4) return null;
     return res;
   } catch {
@@ -12948,15 +13449,29 @@ function moveBoundaryCap(
     }
     const beforeFaces = part.faces().length;
     if (beforeFaces > 80 && !part.isValid({ strict: true })) return null;
-    const moved = part.moveFaces(group, [
-      normal.x * distance,
-      normal.y * distance,
-      normal.z * distance,
-    ]);
+    const dx = normal.x * distance;
+    const dy = normal.y * distance;
+    const dz = normal.z * distance;
+    const moved = part.moveFaces(group, [dx, dy, dz]);
     // Moving a boundary cap must not silently delete unrelated features (e.g. embossed text
-    // or pockets on a perpendicular face pulled into `group`).
+    // or pockets on a perpendicular face pulled into `group`) or explode the bounding box.
     const afterFaces = moved.faces().length;
     if (beforeFaces - afterFaces > Math.max(8, group.length * 2)) return null;
+    const beforeBox = part.bbox();
+    const movedBox = moved.bbox();
+    const padX = Math.abs(normal.x) > 0.99 ? 0.5 : Math.max(15.0, Math.abs(distance) * 5);
+    const padY = Math.abs(normal.y) > 0.99 ? 0.5 : Math.max(15.0, Math.abs(distance) * 5);
+    const padZ = Math.abs(normal.z) > 0.99 ? 0.5 : Math.max(15.0, Math.abs(distance) * 5);
+    if (
+      movedBox.min.x < beforeBox.min.x + Math.min(0, dx) - padX ||
+      movedBox.max.x > beforeBox.max.x + Math.max(0, dx) + padX ||
+      movedBox.min.y < beforeBox.min.y + Math.min(0, dy) - padY ||
+      movedBox.max.y > beforeBox.max.y + Math.max(0, dy) + padY ||
+      movedBox.min.z < beforeBox.min.z + Math.min(0, dz) - padZ ||
+      movedBox.max.z > beforeBox.max.z + Math.max(0, dz) + padZ
+    ) {
+      return null;
+    }
     const movedVol = moved.volume;
     if (!Number.isFinite(movedVol) || movedVol <= 0) return null;
     const delta = movedVol - baseVolume;
@@ -13230,17 +13745,39 @@ function pullBoundaryCap(
   const refilleted = defeatureAndRefilletBoundaryCap(smlib, part, face, normal, origin, distance, cap);
   if (refilleted) return refilleted;
   const ext = capUvExtents(cap, normal, origin);
-  const isOutermost = [...part.faces()].every((item) => signedAlong(normal, item.center(), origin) <= 0.05);
-  const hasOpposingWallInSlice = [...part.faces()].some((item) => {
+  const allPartFaces = [...part.faces()];
+  const isOutermost = allPartFaces.every((item) => signedAlong(normal, item.center(), origin) <= 0.05);
+  const hasOpposingWallInSlice = allPartFaces.some((item) => {
     if (!item.isPlanar || cap.some((kept) => kept.equals(item))) return false;
     const fn = item.normalAt();
     if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z > -0.99) return false;
     const along = signedAlong(normal, item.center(), origin);
     return along < -0.1 && along > seat + 0.1;
   });
+  let hasInnerWallInNegSweep = false;
+  if (distance < 0 && isOutermost && !hasOpposingWallInSlice) {
+    let minPartAlong = Infinity;
+    const partBb = part.bbox();
+    for (const x of [partBb.min.x, partBb.max.x]) {
+      for (const y of [partBb.min.y, partBb.max.y]) {
+        for (const z of [partBb.min.z, partBb.max.z]) {
+          const a = (x - origin.x) * normal.x + (y - origin.y) * normal.y + (z - origin.z) * normal.z;
+          if (a < minPartAlong) minPartAlong = a;
+        }
+      }
+    }
+    hasInnerWallInNegSweep = allPartFaces.some((item) => {
+      if (!item.isPlanar || cap.some((kept) => kept.equals(item))) return false;
+      const fn = item.normalAt();
+      if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z > -0.99) return false;
+      const along = signedAlong(normal, item.center(), origin);
+      return along <= seat + 0.1 && along > seat + distance + 0.1 && along > minPartAlong + 0.5;
+    });
+  }
   const canSplitGlobal =
     isOutermost &&
     !hasOpposingWallInSlice &&
+    !hasInnerWallInNegSweep &&
     [...part.faces()].every((item) => {
       if (cap.some((kept) => kept.equals(item))) return true;
       const bb = item.bbox();
@@ -13378,7 +13915,6 @@ function pullBoundaryCap(
     } catch {
       // Fall back below if pocket sealing fails
     }
-
     // Thin-walled shell fallback for inward pull (distance < 0):
     // fill the cavity behind `pocketSeed` along `-normal` so `capBox.cut(filled)` isolates
     // ONLY the outer air bounded by `face` and its boundary rounds (never touching the inner
@@ -13412,12 +13948,85 @@ function pullBoundaryCap(
         // Fall through to generic cap cut below
       }
     }
+  }
 
-    // Thin-walled shell fallback (e.g. open scoop/box where inner wall cannot be removed):
-    // keep the original `part` (and its inner wall) untouched, extrude the cap's outer/rim
-    // faces and inner pocket wall outward, fuse with the translated outer cap, and heal any
-    // tiny residual corner-fillet notches left inside the thickened wall.
+  // Outermost thin-walled cup inward pull when an interior cavity wall lies inside `[seat + distance, seat]`:
+  // isolate only the outer air in front of `capPart`, extend it back past the original wall, and trim.
+  if (hasInnerWallInNegSweep && distance < 0) {
+    try {
+      const frontPos = ext.front + capFrontMargin;
+      const maxAlongPart = (p: SmlibPart): number => {
+        const bb = p.bbox();
+        let best = -Infinity;
+        for (const x of [bb.min.x, bb.max.x]) {
+          for (const y of [bb.min.y, bb.max.y]) {
+            for (const z of [bb.min.z, bb.max.z]) {
+              const a =
+                (x - origin.x) * normal.x +
+                (y - origin.y) * normal.y +
+                (z - origin.z) * normal.z;
+              if (a > best) best = a;
+            }
+          }
+        }
+        return best;
+      };
+      const voids = [...capBox.cut(capPart).solids()].filter(
+        (v) => maxAlongPart(v) >= frontPos - 0.05,
+      );
+      if (voids.length > 0) {
+        let outerAir = voids[0]!;
+        for (let i = 1; i < voids.length; i += 1) outerAir = outerAir.fuse(voids[i]!);
+        const frontFaces = [...outerAir.faces()].filter((item) => {
+          if (!item.isPlanar) return false;
+          const fn = item.normalAt();
+          if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z < 0.999) return false;
+          return Math.abs(signedAlong(normal, item.center(), origin) - frontPos) < 0.05;
+        });
+        let extAir = outerAir;
+        for (const ff of frontFaces) {
+          extAir = extAir.fuse(
+            smlib.extrude(ff, Math.abs(distance) + 0.5, {
+              direction: [normal.x, normal.y, normal.z],
+            }),
+          );
+        }
+        const cutter = extAir.translate(
+          normal.x * distance,
+          normal.y * distance,
+          normal.z * distance,
+        );
+        const cutRes = mergeSmoothSplits(part.cut(cutter));
+        if (
+          cutRes.isValid({ strict: true }) &&
+          cutRes.check().length === 0 &&
+          [...cutRes.solids()].length === [...part.solids()].length &&
+          cutRes.volume < part.volume - 1e-4
+        ) {
+          return cutRes;
+        }
+      }
+    } catch {
+      // Fall through to generic cap cut below
+    }
+  }
+
+  if (pocketSeed.length > 0) {
+    // Thin-walled shell fallback (e.g. open scoop/cup/box where inner wall opens to a rim
+    // and cannot be removed with `removeFaces`).
     if (distance > 0) {
+      const totalPlanarWires = (p: SmlibPart): number => {
+        let total = 0;
+        for (const f of p.faces()) {
+          if (!f.isPlanar) continue;
+          total += [...f.wires()].length;
+        }
+        return total;
+      };
+      let beforeTotalWires = -1;
+      const getBeforeTotalWires = () =>
+        beforeTotalWires < 0 ? (beforeTotalWires = totalPlanarWires(part)) : beforeTotalWires;
+      let legacyThickened: SmlibPart | null = null;
       try {
         const movedCap = capPart.translate(normal.x * distance, normal.y * distance, normal.z * distance);
         let out = part;
@@ -13562,11 +14171,82 @@ function pullBoundaryCap(
               }
             }
           }
-          return thickened;
+          if (totalPlanarWires(thickened) <= getBeforeTotalWires()) {
+            return thickened;
+          }
+          legacyThickened = thickened;
         }
       } catch {
-        // Fall through to standard capPart below
+        // Fall through to cavity-free solidCap recovery below
       }
+      // If the legacy thickening left crescent corner holes in a rim face (more wires than before)
+      // or failed, build a cavity-free `solidCap = capBox \ outerAir`, bridge & fuse it, then cut
+      // back only the original `innerCavity`.
+      try {
+        const frontPos = ext.front + capFrontMargin;
+        const maxAlongPart = (p: SmlibPart): number => {
+          const bb = p.bbox();
+          let best = -Infinity;
+          for (const x of [bb.min.x, bb.max.x]) {
+            for (const y of [bb.min.y, bb.max.y]) {
+              for (const z of [bb.min.z, bb.max.z]) {
+                const a =
+                  (x - origin.x) * normal.x +
+                  (y - origin.y) * normal.y +
+                  (z - origin.z) * normal.z;
+                if (a > best) best = a;
+              }
+            }
+          }
+          return best;
+        };
+        const voids = [...capBox.cut(capPart).solids()];
+        const outerAir: SmlibPart[] = [];
+        const innerCavity: SmlibPart[] = [];
+        for (const v of voids) {
+          if (maxAlongPart(v) >= frontPos - 0.05) outerAir.push(v);
+          else innerCavity.push(v);
+        }
+        if (outerAir.length > 0 && innerCavity.length > 0) {
+          let solidCap = capBox;
+          for (const oa of outerAir) solidCap = solidCap.cut(oa);
+          if (solidCap.isValid() && solidCap.volume > capPart.volume + 1e-4) {
+            const movedSolidCap = solidCap.translate(
+              normal.x * distance,
+              normal.y * distance,
+              normal.z * distance,
+            );
+            const backFaces = [...solidCap.faces()].filter((item) => {
+              if (!item.isPlanar) return false;
+              const fn = item.normalAt();
+              if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z > -0.999) return false;
+              return Math.abs(signedAlong(normal, item.center(), origin) - seat) < 0.05;
+            });
+            let out = part;
+            for (const bf of backFaces) {
+              out = out.fuse(
+                smlib.extrude(bf, distance, { direction: [normal.x, normal.y, normal.z] }),
+              );
+            }
+            out = out.fuse(movedSolidCap);
+            for (const ic of innerCavity) {
+              out = out.cut(ic);
+            }
+            const healed = mergeSmoothSplits(out);
+            if (
+              healed.isValid() &&
+              healed.volume > part.volume + 1e-4 &&
+              [...healed.solids()].length === [...part.solids()].length &&
+              totalPlanarWires(healed) <= getBeforeTotalWires()
+            ) {
+              return healed;
+            }
+          }
+        }
+      } catch {
+        // Fall through to legacyThickened or standard capPart below
+      }
+      if (legacyThickened) return legacyThickened;
     }
   }
 
