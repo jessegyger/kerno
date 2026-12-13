@@ -15,35 +15,35 @@
       "name": "Sketch1",
       "frame": {
         "origin": [
-          0,
-          0,
-          0
+          0.0,
+          0.0,
+          0.0
         ],
         "xAxis": [
-          1,
-          0,
-          0
+          1.0,
+          0.0,
+          0.0
         ],
         "yAxis": [
-          0,
-          1,
-          0
+          0.0,
+          1.0,
+          0.0
         ],
         "normal": [
-          0,
-          0,
-          1
+          0.0,
+          0.0,
+          1.0
         ]
       },
       "curves": [
         {
           "kind": "line",
           "start": [
-            0,
-            0
+            0.0,
+            0.0
           ],
           "end": [
-            0,
+            0.0,
             -12.75
           ],
           "construction": true
@@ -51,25 +51,26 @@
         {
           "kind": "line",
           "start": [
-            0,
-            0
+            0.0,
+            0.0
           ],
           "end": [
             12.75,
-            0
+            0.0
           ],
           "construction": true
         },
         {
           "kind": "line",
           "start": [
-            0,
+            0.0,
             -12.75
           ],
           "end": [
             12.75,
             -12.75
-          ]
+          ],
+          "construction": false
         },
         {
           "kind": "line",
@@ -79,18 +80,18 @@
           ],
           "end": [
             12.75,
-            0
+            0.0
           ],
           "construction": true
         },
         {
           "kind": "line",
           "start": [
-            0,
-            0
+            0.0,
+            0.0
           ],
           "end": [
-            0,
+            0.0,
             12.75
           ],
           "construction": true
@@ -98,13 +99,14 @@
         {
           "kind": "line",
           "start": [
-            0,
+            0.0,
             12.75
           ],
           "end": [
             12.75,
             12.75
-          ]
+          ],
+          "construction": false
         },
         {
           "kind": "line",
@@ -114,7 +116,7 @@
           ],
           "end": [
             12.75,
-            0
+            0.0
           ],
           "construction": true
         },
@@ -127,7 +129,8 @@
           "end": [
             37.25,
             12.75
-          ]
+          ],
+          "construction": false
         },
         {
           "kind": "line",
@@ -138,7 +141,8 @@
           "end": [
             37.25,
             -12.75
-          ]
+          ],
+          "construction": false
         },
         {
           "kind": "line",
@@ -149,52 +153,58 @@
           "end": [
             12.75,
             -12.75
-          ]
+          ],
+          "construction": false
         },
         {
           "kind": "arc",
           "start": [
-            0,
+            0.0,
             12.75
           ],
           "mid": [
             -12.75,
-            0
+            0.0
           ],
           "end": [
-            0,
+            -0.0,
             -12.75
-          ]
+          ],
+          "construction": false
         }
       ],
+      "found": {
+        "lines": 10,
+        "arcs": 1
+      },
       "constraints": [
         {
           "kind": "CoincidentConstraint",
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                0,
-                -12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 0,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                0.0,
+                -12.75
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                0,
-                -12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 2,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                0.0,
+                -12.75
               ]
             }
           }
@@ -204,28 +214,28 @@
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                0,
-                -12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 0,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                0.0,
+                -12.75
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                0,
-                -12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 10,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                0.0,
+                -12.75
               ]
             }
           }
@@ -235,28 +245,28 @@
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                12.75,
-                0
-              ],
               "owners": [
                 {
                   "curveIndex": 1,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                12.75,
+                0.0
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                12.75,
-                0
-              ],
               "owners": [
                 {
                   "curveIndex": 3,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                12.75,
+                0.0
               ]
             }
           }
@@ -266,28 +276,28 @@
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                12.75,
-                0
-              ],
               "owners": [
                 {
                   "curveIndex": 1,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                12.75,
+                0.0
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                12.75,
-                0
-              ],
               "owners": [
                 {
                   "curveIndex": 6,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                12.75,
+                0.0
               ]
             }
           }
@@ -297,28 +307,28 @@
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                12.75,
-                -12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 2,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                12.75,
+                -12.75
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                12.75,
-                -12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 3,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                12.75,
+                -12.75
               ]
             }
           }
@@ -328,28 +338,28 @@
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                12.75,
-                -12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 2,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                12.75,
+                -12.75
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                12.75,
-                -12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 9,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                12.75,
+                -12.75
               ]
             }
           }
@@ -359,28 +369,28 @@
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                0,
-                12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 4,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                0.0,
+                12.75
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                0,
-                12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 5,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                0.0,
+                12.75
               ]
             }
           }
@@ -390,28 +400,28 @@
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                0,
-                12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 4,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                0.0,
+                12.75
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                0,
-                12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 10,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                0.0,
+                12.75
               ]
             }
           }
@@ -421,28 +431,28 @@
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                12.75,
-                12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 5,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                12.75,
+                12.75
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                12.75,
-                12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 6,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                12.75,
+                12.75
               ]
             }
           }
@@ -452,28 +462,28 @@
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                12.75,
-                12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 5,
                   "role": "p2"
                 }
-              ]
-            },
-            "point": {
-              "kind": "point",
+              ],
               "coords": [
                 12.75,
                 12.75
-              ],
+              ]
+            },
+            "point": {
+              "kind": "point",
               "owners": [
                 {
                   "curveIndex": 7,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                12.75,
+                12.75
               ]
             }
           }
@@ -483,28 +493,28 @@
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                37.25,
-                12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 7,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                37.25,
+                12.75
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                37.25,
-                12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 8,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                37.25,
+                12.75
               ]
             }
           }
@@ -514,28 +524,28 @@
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                37.25,
-                -12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 8,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                37.25,
+                -12.75
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                37.25,
-                -12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 9,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                37.25,
+                -12.75
               ]
             }
           }
@@ -547,21 +557,21 @@
               "kind": "point",
               "isOrigin": true,
               "coords": [
-                0,
-                0
+                0.0,
+                0.0
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                0,
-                0
-              ],
               "owners": [
                 {
                   "curveIndex": 10,
                   "role": "c"
                 }
+              ],
+              "coords": [
+                0.0,
+                0.0
               ]
             }
           }
@@ -571,28 +581,28 @@
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                0,
-                0
-              ],
               "owners": [
                 {
                   "curveIndex": 10,
                   "role": "c"
                 }
+              ],
+              "coords": [
+                0.0,
+                0.0
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                0,
-                0
-              ],
               "owners": [
                 {
                   "curveIndex": 0,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                0.0,
+                0.0
               ]
             }
           }
@@ -612,21 +622,21 @@
               "kind": "point",
               "isOrigin": true,
               "coords": [
-                0,
-                0
+                0.0,
+                0.0
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                0,
-                0
-              ],
               "owners": [
                 {
                   "curveIndex": 1,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                0.0,
+                0.0
               ]
             }
           }
@@ -666,28 +676,28 @@
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                0,
-                0
-              ],
               "owners": [
                 {
                   "curveIndex": 10,
                   "role": "c"
                 }
+              ],
+              "coords": [
+                0.0,
+                0.0
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                0,
-                0
-              ],
               "owners": [
                 {
                   "curveIndex": 4,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                0.0,
+                0.0
               ]
             }
           }
@@ -779,7 +789,7 @@
           "valueMm": 25.5,
           "textPosition": [
             6.375,
-            0
+            0.0
           ],
           "refs": {
             "entity": {
@@ -789,21 +799,17 @@
         },
         {
           "kind": "SketchLinearDimension",
-          "orientation": "aligned",
           "isDriving": true,
           "expression": "24.5 mm",
           "valueMm": 24.5,
+          "orientation": "aligned",
           "textPosition": [
-            25,
+            25.0,
             21.273213
           ],
           "refs": {
             "entityOne": {
               "kind": "point",
-              "coords": [
-                12.75,
-                12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 5,
@@ -817,14 +823,14 @@
                   "curveIndex": 7,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                12.75,
+                12.75
               ]
             },
             "entityTwo": {
               "kind": "point",
-              "coords": [
-                37.25,
-                12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 7,
@@ -834,6 +840,10 @@
                   "curveIndex": 8,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                37.25,
+                12.75
               ]
             }
           }
@@ -870,64 +880,122 @@
       "name": "Sketch2",
       "frame": {
         "origin": [
-          0,
-          0,
+          0.0,
+          0.0,
           7.5
         ],
         "xAxis": [
-          1,
-          0,
-          0
+          1.0,
+          0.0,
+          0.0
         ],
         "yAxis": [
-          0,
-          1,
-          0
+          0.0,
+          1.0,
+          0.0
         ],
         "normal": [
-          0,
-          0,
-          1
+          0.0,
+          0.0,
+          1.0
         ]
       },
       "curves": [
         {
+          "kind": "line",
+          "start": [
+            37.25,
+            12.75
+          ],
+          "end": [
+            0.0,
+            12.75
+          ],
+          "construction": false
+        },
+        {
+          "kind": "line",
+          "start": [
+            -0.0,
+            -12.75
+          ],
+          "end": [
+            37.25,
+            -12.75
+          ],
+          "construction": false
+        },
+        {
+          "kind": "line",
+          "start": [
+            37.25,
+            -12.75
+          ],
+          "end": [
+            37.25,
+            12.75
+          ],
+          "construction": false
+        },
+        {
+          "kind": "arc",
+          "start": [
+            0.0,
+            12.75
+          ],
+          "mid": [
+            -12.75,
+            0.0
+          ],
+          "end": [
+            -0.0,
+            -12.75
+          ],
+          "construction": false
+        },
+        {
           "kind": "circle",
           "center": [
-            0,
-            0
+            0.0,
+            0.0
           ],
-          "radius": 2.6
+          "radius": 2.6,
+          "construction": false
         }
       ],
+      "found": {
+        "lines": 3,
+        "arcs": 1,
+        "circles": 1
+      },
       "constraints": [
         {
           "kind": "CoincidentConstraint",
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                37.25,
-                12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 0,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                37.25,
+                12.75
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                37.25,
-                12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 2,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                37.25,
+                12.75
               ]
             }
           }
@@ -937,28 +1005,28 @@
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                0,
-                12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 0,
                   "role": "p2"
                 }
-              ]
-            },
-            "point": {
-              "kind": "point",
+              ],
               "coords": [
-                0,
+                0.0,
                 12.75
-              ],
+              ]
+            },
+            "point": {
+              "kind": "point",
               "owners": [
                 {
                   "curveIndex": 3,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                0.0,
+                12.75
               ]
             }
           }
@@ -968,28 +1036,28 @@
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                0,
-                -12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 1,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                -0.0,
+                -12.75
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                0,
-                -12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 3,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                -0.0,
+                -12.75
               ]
             }
           }
@@ -999,28 +1067,28 @@
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                37.25,
-                -12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 1,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                37.25,
+                -12.75
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                37.25,
-                -12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 2,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                37.25,
+                -12.75
               ]
             }
           }
@@ -1045,7 +1113,7 @@
           "valueMm": 5.2,
           "textPosition": [
             1.3,
-            0
+            0.0
           ],
           "refs": {
             "entity": {
@@ -1065,7 +1133,7 @@
       "profiles": [
         {
           "curves": [
-            0
+            4
           ],
           "area": 21.237
         }
@@ -1075,16 +1143,16 @@
       "operation": "cut",
       "targets": [
         {
+          "name": "Body1",
           "centroid": [
             12.25,
-            0,
+            0.0,
             3.75
           ],
-          "name": "Body1",
           "bbox": [
             -12.75,
             -12.75,
-            0,
+            0.0,
             37.25,
             12.75,
             7.5
@@ -1099,54 +1167,106 @@
       "frame": {
         "origin": [
           37.25,
-          0,
-          0
+          0.0,
+          0.0
         ],
         "xAxis": [
-          0,
-          0,
-          -1
+          0.0,
+          0.0,
+          -1.0
         ],
         "yAxis": [
-          0,
-          1,
-          0
+          0.0,
+          1.0,
+          0.0
         ],
         "normal": [
-          1,
-          0,
-          0
+          1.0,
+          0.0,
+          0.0
         ]
       },
-      "curves": [],
+      "curves": [
+        {
+          "kind": "line",
+          "start": [
+            0.0,
+            -12.75
+          ],
+          "end": [
+            0.0,
+            12.75
+          ],
+          "construction": false
+        },
+        {
+          "kind": "line",
+          "start": [
+            0.0,
+            12.75
+          ],
+          "end": [
+            -7.5,
+            12.75
+          ],
+          "construction": false
+        },
+        {
+          "kind": "line",
+          "start": [
+            -7.5,
+            12.75
+          ],
+          "end": [
+            -7.5,
+            -12.75
+          ],
+          "construction": false
+        },
+        {
+          "kind": "line",
+          "start": [
+            -7.5,
+            -12.75
+          ],
+          "end": [
+            0.0,
+            -12.75
+          ],
+          "construction": false
+        }
+      ],
+      "found": {
+        "lines": 4
+      },
       "constraints": [
         {
           "kind": "CoincidentConstraint",
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                0,
-                -12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 0,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                0.0,
+                -12.75
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                0,
-                -12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 3,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                0.0,
+                -12.75
               ]
             }
           }
@@ -1156,28 +1276,28 @@
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                0,
-                12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 0,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                0.0,
+                12.75
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                0,
-                12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 1,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                0.0,
+                12.75
               ]
             }
           }
@@ -1187,28 +1307,28 @@
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                -7.5,
-                12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 1,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                -7.5,
+                12.75
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                -7.5,
-                12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 2,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                -7.5,
+                12.75
               ]
             }
           }
@@ -1218,28 +1338,28 @@
           "refs": {
             "entity": {
               "kind": "point",
-              "coords": [
-                -7.5,
-                -12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 2,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                -7.5,
+                -12.75
               ]
             },
             "point": {
               "kind": "point",
-              "coords": [
-                -7.5,
-                -12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 3,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                -7.5,
+                -12.75
               ]
             }
           }
@@ -1252,37 +1372,38 @@
       "name": "Sketch4",
       "frame": {
         "origin": [
-          0,
-          0,
-          0
+          0.0,
+          0.0,
+          0.0
         ],
         "xAxis": [
-          0,
-          0,
-          -1
+          0.0,
+          0.0,
+          -1.0
         ],
         "yAxis": [
-          0,
-          1,
-          0
+          0.0,
+          1.0,
+          0.0
         ],
         "normal": [
-          1,
-          0,
-          0
+          1.0,
+          0.0,
+          0.0
         ]
       },
       "curves": [
         {
           "kind": "line",
           "start": [
-            0,
+            0.0,
             12.75
           ],
           "end": [
             -7.5,
             12.75
-          ]
+          ],
+          "construction": false
         },
         {
           "kind": "line",
@@ -1391,7 +1512,9 @@
               -3.75,
               15.19969
             ]
-          ]
+          ],
+          "closed": false,
+          "construction": false
         },
         {
           "kind": "spline",
@@ -1401,7 +1524,7 @@
               12.75
             ],
             [
-              0,
+              0.0,
               12.75
             ],
             [
@@ -1481,31 +1604,37 @@
               16.17027
             ],
             [
-              0,
+              0.0,
               15.451322
             ],
             [
               -3.75,
               15.19969
             ]
-          ]
+          ],
+          "closed": false,
+          "construction": false
         }
       ],
+      "found": {
+        "lines": 2,
+        "splines": 2
+      },
       "constraints": [
         {
           "kind": "MidPointConstraint",
           "refs": {
             "point": {
               "kind": "point",
-              "coords": [
-                -3.75,
-                12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 1,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                -3.75,
+                12.75
               ]
             },
             "midPointCurve": {
@@ -1551,15 +1680,15 @@
           "refs": {
             "point": {
               "kind": "point",
-              "coords": [
-                -3.75,
-                12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 1,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                -3.75,
+                12.75
               ]
             }
           }
@@ -1569,15 +1698,15 @@
           "refs": {
             "point": {
               "kind": "point",
-              "coords": [
-                -3.75,
-                15.19969
-              ],
               "owners": [
                 {
                   "curveIndex": 1,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                -3.75,
+                15.19969
               ]
             }
           }
@@ -1587,15 +1716,15 @@
           "refs": {
             "entityOne": {
               "kind": "point",
-              "coords": [
-                -3.75,
-                12.75
-              ],
               "owners": [
                 {
                   "curveIndex": 1,
                   "role": "p2"
                 }
+              ],
+              "coords": [
+                -3.75,
+                12.75
               ]
             },
             "entityTwo": {
@@ -1623,7 +1752,7 @@
             "entityTwo": {
               "kind": "point",
               "coords": [
-                0,
+                0.0,
                 12.75
               ]
             },
@@ -2063,7 +2192,7 @@
             "entityTwo": {
               "kind": "point",
               "coords": [
-                0,
+                0.0,
                 15.451322
               ]
             },
@@ -2077,15 +2206,15 @@
           "refs": {
             "entityOne": {
               "kind": "point",
-              "coords": [
-                -3.75,
-                15.19969
-              ],
               "owners": [
                 {
                   "curveIndex": 1,
                   "role": "p1"
                 }
+              ],
+              "coords": [
+                -3.75,
+                15.19969
               ]
             },
             "entityTwo": {
@@ -2218,14 +2347,14 @@
       "name": "Move1",
       "targets": [
         {
+          "name": "EV RE200 Mic Clip",
           "centroid": [
             12.25,
             22.487529,
             3.75
           ],
-          "name": "EV RE200 Mic Clip",
           "bbox": [
-            0,
+            0.0,
             12.75,
             -7.275131,
             24.5,
@@ -2236,13 +2365,13 @@
       ],
       "translation": [
         12.75,
-        0,
-        0
+        0.0,
+        0.0
       ],
       "rotation": [
         1.5902773407317584e-15,
-        0,
-        0
+        -0.0,
+        0.0
       ]
     },
     {
@@ -2252,12 +2381,12 @@
       "name": "Combine1",
       "operation": "join",
       "target": {
+        "name": "EV RE200 Mic Clip",
         "centroid": [
-          25,
+          25.0,
           22.487529,
           3.75
         ],
-        "name": "EV RE200 Mic Clip",
         "bbox": [
           12.75,
           12.75,
@@ -2269,16 +2398,16 @@
       },
       "tools": [
         {
+          "name": "Body1",
           "centroid": [
             12.25,
-            0,
+            0.0,
             3.75
           ],
-          "name": "Body1",
           "bbox": [
             -12.75,
             -12.75,
-            0,
+            0.0,
             37.25,
             12.75,
             7.5
@@ -2292,30 +2421,29 @@
       "type": "fillet",
       "id": "tl-10",
       "name": "Fillet1",
-      "radius": "24.5 mm",
       "edges": [
         {
           "midpoint": [
-            25,
+            25.0,
             12.75,
             7.5
           ]
         },
         {
           "midpoint": [
-            25,
+            25.0,
             12.75,
-            0
+            0.0
           ]
         }
-      ]
+      ],
+      "radius": "24.5 mm"
     },
     {
       "kind": "feature",
       "type": "fillet",
       "id": "tl-11",
       "name": "Fillet2",
-      "radius": "3 mm",
       "edges": [
         {
           "midpoint": [
@@ -2328,7 +2456,7 @@
           "midpoint": [
             12.75,
             6.614624,
-            0
+            0.0
           ]
         },
         {
@@ -2338,19 +2466,14 @@
             3.75
           ]
         }
-      ]
+      ],
+      "radius": "3 mm"
     },
     {
       "kind": "feature",
       "type": "chamfer",
       "id": "tl-12",
       "name": "Chamfer1",
-      "mode": "twoDistance",
-      "distance1": "22.4655229611 mm",
-      "distance2": "13.2518279587 mm",
-      "swapped": [
-        true
-      ],
       "edges": [
         {
           "midpoint": [
@@ -2366,10 +2489,13 @@
                 3.75
               ],
               "normal": [
-                0,
-                -1,
-                0
-              ]
+                0.0,
+                -1.0,
+                0.0
+              ],
+              "surfaceType": "Plane",
+              "areaMm2": 279.375,
+              "bodyName": "EV RE200 Mic Clip"
             },
             {
               "at": [
@@ -2378,13 +2504,22 @@
                 3.75
               ],
               "normal": [
-                1,
-                0,
-                0
-              ]
+                1.0,
+                0.0,
+                0.0
+              ],
+              "surfaceType": "Plane",
+              "areaMm2": 359.6849,
+              "bodyName": "EV RE200 Mic Clip"
             }
           ]
         }
+      ],
+      "mode": "twoDistance",
+      "distance1": "22.4655229611 mm",
+      "distance2": "13.2518279587 mm",
+      "swapped": [
+        true
       ]
     },
     {
@@ -2392,7 +2527,6 @@
       "type": "fillet",
       "id": "tl-13",
       "name": "Fillet3",
-      "radius": "47.634 mm",
       "edges": [
         {
           "midpoint": [
@@ -2401,327 +2535,9 @@
             3.75
           ]
         }
-      ]
+      ],
+      "radius": "47.634 mm"
     }
   ],
-  "warnings": [],
-  "bodyHints": {
-    "Extrude1": [
-      {
-        "name": "Body1",
-        "centroid": [
-          12.25,
-          0,
-          3.75
-        ],
-        "bbox": [
-          -12.75,
-          -12.75,
-          0,
-          37.25,
-          12.75,
-          7.5
-        ]
-      }
-    ],
-    "Extrude2": [
-      {
-        "name": "Body1",
-        "centroid": [
-          12.25,
-          0,
-          3.75
-        ],
-        "bbox": [
-          -12.75,
-          -12.75,
-          0,
-          37.25,
-          12.75,
-          7.5
-        ]
-      }
-    ],
-    "Extrude3": [
-      {
-        "name": "EV RE200 Mic Clip",
-        "centroid": [
-          12.25,
-          22.487529,
-          3.75
-        ],
-        "bbox": [
-          0,
-          12.75,
-          -7.275131,
-          24.5,
-          32.225058,
-          14.775131
-        ]
-      }
-    ],
-    "Move1": [
-      {
-        "name": "EV RE200 Mic Clip",
-        "centroid": [
-          25,
-          22.487529,
-          3.75
-        ],
-        "bbox": [
-          12.75,
-          12.75,
-          -7.275131,
-          37.25,
-          32.225058,
-          14.775131
-        ]
-      }
-    ],
-    "Combine1": [
-      {
-        "name": "EV RE200 Mic Clip",
-        "centroid": [
-          12.25,
-          9.737529,
-          3.75
-        ],
-        "bbox": [
-          -12.75,
-          -12.75,
-          -7.275131,
-          37.25,
-          32.225058,
-          14.775131
-        ]
-      }
-    ],
-    "Fillet1": [
-      {
-        "name": "EV RE200 Mic Clip",
-        "centroid": [
-          12.25,
-          9.737529,
-          3.75
-        ],
-        "bbox": [
-          -12.75,
-          -12.75,
-          -7.275131,
-          37.25,
-          32.225058,
-          14.775131
-        ]
-      }
-    ],
-    "Fillet2": [
-      {
-        "name": "EV RE200 Mic Clip",
-        "centroid": [
-          12.25,
-          9.737529,
-          3.75
-        ],
-        "bbox": [
-          -12.75,
-          -12.75,
-          -7.275131,
-          37.25,
-          32.225058,
-          14.775131
-        ]
-      }
-    ],
-    "Chamfer1": [
-      {
-        "name": "EV RE200 Mic Clip",
-        "centroid": [
-          12.25,
-          9.737529,
-          3.75
-        ],
-        "bbox": [
-          -12.75,
-          -12.75,
-          -7.275131,
-          37.25,
-          32.225058,
-          14.775131
-        ]
-      }
-    ],
-    "Fillet3": [
-      {
-        "name": "EV RE200 Mic Clip",
-        "centroid": [
-          12.25,
-          9.737529,
-          3.75
-        ],
-        "bbox": [
-          -12.75,
-          -12.75,
-          -7.275131,
-          37.25,
-          32.225058,
-          14.775131
-        ]
-      }
-    ]
-  },
-  "stepExpectations": {
-    "Extrude1": [
-      {
-        "name": "Body1",
-        "volumeMm3": 9039.2068,
-        "areaMm2": 3460.87,
-        "bbox": [
-          -12.75,
-          -12.75,
-          0,
-          37.25,
-          12.75,
-          7.5
-        ],
-        "faceCount": 6,
-        "edgeCount": 12
-      }
-    ],
-    "Extrude2": [
-      {
-        "name": "Body1",
-        "volumeMm3": 8879.9281,
-        "areaMm2": 3540.9177,
-        "bbox": [
-          -12.75,
-          -12.75,
-          0,
-          37.25,
-          12.75,
-          7.5
-        ],
-        "faceCount": 7,
-        "edgeCount": 14
-      }
-    ],
-    "Extrude3": [
-      {
-        "name": "EV RE200 Mic Clip",
-        "volumeMm3": 3372.7174,
-        "areaMm2": 2915.8558,
-        "bbox": [
-          0,
-          12.75,
-          -7.275131,
-          24.5,
-          32.225058,
-          14.775131
-        ],
-        "faceCount": 5,
-        "edgeCount": 9
-      }
-    ],
-    "Move1": [
-      {
-        "name": "EV RE200 Mic Clip",
-        "volumeMm3": 3372.7174,
-        "areaMm2": 2915.8558,
-        "bbox": [
-          12.75,
-          12.75,
-          -7.275131,
-          37.25,
-          32.225058,
-          14.775131
-        ],
-        "faceCount": 5,
-        "edgeCount": 9
-      }
-    ],
-    "Combine1": [
-      {
-        "name": "EV RE200 Mic Clip",
-        "volumeMm3": 12252.6455,
-        "areaMm2": 6089.2869,
-        "bbox": [
-          -12.75,
-          -12.75,
-          -7.275131,
-          37.25,
-          32.225058,
-          14.775131
-        ],
-        "faceCount": 10,
-        "edgeCount": 21
-      }
-    ],
-    "Fillet1": [
-      {
-        "name": "EV RE200 Mic Clip",
-        "volumeMm3": 13007.5218,
-        "areaMm2": 6049.7275,
-        "bbox": [
-          -12.75,
-          -12.75,
-          -7.275131,
-          37.25,
-          32.225058,
-          14.775131
-        ],
-        "faceCount": 12,
-        "edgeCount": 29
-      }
-    ],
-    "Fillet2": [
-      {
-        "name": "EV RE200 Mic Clip",
-        "volumeMm3": 13054.8167,
-        "areaMm2": 6028.1275,
-        "bbox": [
-          -12.75,
-          -12.75,
-          -7.275131,
-          37.25,
-          32.225058,
-          14.775131
-        ],
-        "faceCount": 16,
-        "edgeCount": 42
-      }
-    ],
-    "Chamfer1": [
-      {
-        "name": "EV RE200 Mic Clip",
-        "volumeMm3": 11938.4069,
-        "areaMm2": 5658.1979,
-        "bbox": [
-          -12.75,
-          -12.75,
-          -7.275131,
-          37.25,
-          32.225058,
-          14.775131
-        ],
-        "faceCount": 17,
-        "edgeCount": 45
-      }
-    ],
-    "Fillet3": [
-      {
-        "name": "EV RE200 Mic Clip",
-        "volumeMm3": 11827.9384,
-        "areaMm2": 5624.1014,
-        "bbox": [
-          -12.75,
-          -12.75,
-          -7.275131,
-          37.25,
-          32.225058,
-          14.775131
-        ],
-        "faceCount": 18,
-        "edgeCount": 48
-      }
-    ]
-  }
+  "warnings": []
 }

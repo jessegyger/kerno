@@ -1067,6 +1067,40 @@ function loopForProfile(
   return null;
 }
 
+function extrudeCommands(step: FusionExtrudeStep, plan: PlannedStep, manifest: FusionManifest, ctx: ApplyContext): Command[] {
+  const cmds: Command[] = [];
+  if (step.profiles.length > 0) {
+    cmds.push(extrudeCommand(step, plan, manifest, ctx));
+  }
+  if (step.faceProfiles && step.faceProfiles.length > 0) {
+    const targets = step.faceProfiles.map((face) => {
+      const hit = faceForTarget(ctx.solids, face, step.name);
+      return { body: hit.body, face: hit.name, at: hit.at };
+    });
+    const shrinking = step.distance.trim().startsWith('-');
+    const op = step.operation === 'new' ? 'newBody' : step.operation === 'cut' || shrinking ? 'cut' : 'join';
+    cmds.push({
+      type: 'solid.extrude',
+      version: 1,
+      params: {
+        ...(targets.length === 1 ? { face: targets[0] } : { faces: targets }),
+        facePullMode: 'extrude',
+        distance: step.distance,
+        ...(step.distance2 !== undefined ? { distance2: step.distance2 } : {}),
+        span: step.span,
+        operation: op,
+        body: targets[0]?.body ?? ctx.solids[0]?.bodyId,
+        id: cmds.length > 0 ? `${featureGcadId(plan.index)}_b1` : featureGcadId(plan.index),
+        name: step.name,
+      },
+    });
+  }
+  if (cmds.length === 0) {
+    throw new Error(`${step.name}: extrude has no sketch profiles or face profiles.`);
+  }
+  return cmds;
+}
+
 function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: FusionManifest, ctx: ApplyContext): Command {
   const sketchIndex = manifest.steps.findIndex((item) => item.id === step.sketchStepId);
   if (sketchIndex < 0) {
@@ -2504,7 +2538,7 @@ export function commandsFor(
   const commands = ((): Command[] => {
     if (step.kind === 'sketch') throw new Error(`${step.name}: a sketch needs no resolve.`);
     if (isUnsupportedStep(step)) throw new Error(step.reason);
-    if (step.type === 'extrude') return [extrudeCommand(step, planned, manifest, ctx)];
+    if (step.type === 'extrude') return extrudeCommands(step, planned, manifest, ctx);
     if (step.type === 'revolve') return [revolveCommand(step, planned, manifest, ctx)];
     if (step.type === 'scale') return [scaleCommand(step, planned, ctx)];
     if (step.type === 'fillet') return filletCommands(step, planned, ctx);

@@ -35,7 +35,7 @@ except Exception:  # pragma: no cover - Fusion ships a normal CPython
     ThreadingHTTPServer = object
 
 BRIDGE_NAME = 'Kerno Bridge'
-BRIDGE_BUILD = '2026-12-13.06 split-sketch-line'
+BRIDGE_BUILD = '2026-12-13.07 extrude-face-profiles'
 PUMP_EVENT = 'KernoBridgePump'
 DEFAULT_PORT = 8765
 # The deployed app. A page from anywhere else needs the token as well.
@@ -1126,8 +1126,36 @@ def _profiles_of(feature):
     return found
 
 
+def _face_profiles_of(feature):
+    """Collect any BRepFace items selected directly as extrude profiles."""
+    found = []
+    try:
+        source = feature.profile
+    except Exception:
+        return found
+    if source is None:
+        return found
+    try:
+        single = adsk.fusion.BRepFace.cast(source)
+        if single is not None:
+            return [single]
+    except Exception:
+        pass
+    if hasattr(source, 'count') and hasattr(source, 'item'):
+        try:
+            for idx in range(int(source.count)):
+                item = source.item(idx)
+                bf = adsk.fusion.BRepFace.cast(item)
+                if bf is not None:
+                    found.append(bf)
+        except Exception:
+            pass
+    return found
+
+
 def serialize_extrude(feature, index, curves_for_sketch):
     profile_objects = _profiles_of(feature)
+    face_profile_objects = _face_profiles_of(feature)
     sketch_name = None
     try:
         sketch_name = feature.profile.parentSketch.name
@@ -1186,21 +1214,26 @@ def serialize_extrude(feature, index, curves_for_sketch):
                         text_profiles.append({'curves': [], 'textIndex': matched_ti})
             except Exception:
                 text_profiles = []
-    if not profile_objects and not text_profiles:
+    face_profiles = []
+    for bf in face_profile_objects:
+        ft = _dump_face_target(bf)
+        if ft:
+            face_profiles.append(ft)
+    if not profile_objects and not text_profiles and not face_profiles:
         return unsupported(
             feature,
             index,
             'Extrude %s: Kerno could not read the profiles it was built from. [%s]'
             % (feature.name or '', _profile_report(feature.profile, curves_for_sketch)),
         )
-    if not sketch_name or sketch_name not in curves_for_sketch:
+    if (profile_objects or text_profiles) and (not sketch_name or sketch_name not in curves_for_sketch):
         return unsupported(
             feature,
             index,
             'Extrude %s: none of its profile curves belong to a sketch this export read (%d sketch(es) on the timeline). It is probably built in another component, which is not read yet. [%s]'
             % (feature.name or '', len(curves_for_sketch), _profile_report(feature.profile, curves_for_sketch)),
         )
-    curves = curves_for_sketch[sketch_name]
+    curves = curves_for_sketch[sketch_name] if (sketch_name and sketch_name in curves_for_sketch) else []
     profiles = list(text_profiles)
     for item in profile_objects:
         indexes = profile_curves(item, curves)
@@ -1591,6 +1624,8 @@ def serialize_extrude(feature, index, curves_for_sketch):
         participants = _bodies_of(feature)
         if participants:
             base['targets'] = participants
+    if face_profiles:
+        base['faceProfiles'] = face_profiles
     return base
 
 

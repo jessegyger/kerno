@@ -128,6 +128,8 @@ export interface FusionExtrudeStep {
   sketchStepId: string;
   sketchName: string;
   profiles: FusionProfile[];
+  /** Optional BRepFace profiles selected directly on an existing body (pure or mixed with sketch profiles). */
+  faceProfiles?: FusionFaceTarget[];
   /** Signed millimetres. Negative goes opposite the sketch normal. */
   distance: string;
   distance2?: string;
@@ -752,14 +754,33 @@ function readStep(value: unknown, index: number): FusionStep {
     if (span !== 'one' && span !== 'symmetric' && span !== 'two') fail(`${where}.span`, 'must be "one", "symmetric", or "two"');
     const operation = value.operation;
     if (operation !== 'new' && operation !== 'join' && operation !== 'cut') fail(`${where}.operation`, 'must be "new", "join", or "cut"');
+    const faceProfiles: FusionFaceTarget[] | undefined =
+      Array.isArray(value.faceProfiles) && value.faceProfiles.length > 0
+        ? value.faceProfiles.map((item, at): FusionFaceTarget => {
+            if (!isObject(item)) fail(`${where}.faceProfiles[${at}]`, 'must be an object.');
+            const out: FusionFaceTarget = { at: readVec3(item.at, `${where}.faceProfiles[${at}].at`) };
+            if (item.normal !== undefined) out.normal = readVec3(item.normal, `${where}.faceProfiles[${at}].normal`);
+            if (typeof item.bodyName === 'string' && item.bodyName) out.bodyName = item.bodyName;
+            return out;
+          })
+        : undefined;
+    const profiles = Array.isArray(value.profiles)
+      ? readProfiles(value.profiles, `${where}.profiles`)
+      : [];
     return {
       kind: 'feature',
       type: 'extrude',
       id,
       name,
-      sketchStepId: readText(value.sketchStepId, `${where}.sketchStepId`),
+      sketchStepId:
+        typeof value.sketchStepId === 'string'
+          ? value.sketchStepId
+          : faceProfiles && faceProfiles.length > 0
+            ? ''
+            : readText(value.sketchStepId, `${where}.sketchStepId`),
       sketchName: readOptionalText(value.sketchName, `${where}.sketchName`) ?? 'the sketch',
-      profiles: readProfiles(value.profiles, `${where}.profiles`),
+      profiles,
+      ...(faceProfiles && faceProfiles.length > 0 ? { faceProfiles } : {}),
       distance: readExpression(value.distance, `${where}.distance`),
       ...(value.distance2 !== undefined ? { distance2: readExpression(value.distance2, `${where}.distance2`) } : {}),
       ...(value.taper !== undefined ? { taper: readExpression(value.taper, `${where}.taper`) } : {}),
