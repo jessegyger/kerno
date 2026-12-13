@@ -708,7 +708,19 @@ function readStep(value: unknown, index: number): FusionStep {
           })
           .filter((d) => Object.keys(d.refs).length > 0)
       : [];
-    if (reason && curves.length === 0 && texts.length === 0) {
+    const foundObj =
+      value.found && typeof value.found === 'object' && !Array.isArray(value.found)
+        ? (value.found as Record<string, unknown>)
+        : null;
+    // A Fusion sketch with `found: {}` and a valid frame is genuinely blank (0 entities of
+    // any kind), not an unreadable sketch with dropped splines — create an empty Kerno sketch.
+    const isTrulyEmptySketch =
+      foundObj !== null &&
+      Object.keys(foundObj).length === 0 &&
+      curves.length === 0 &&
+      texts.length === 0 &&
+      value.frame !== undefined;
+    if (reason && curves.length === 0 && texts.length === 0 && !isTrulyEmptySketch) {
       return { kind: 'feature', type: 'sketch', id, name, reason };
     }
     return {
@@ -720,7 +732,7 @@ function readStep(value: unknown, index: number): FusionStep {
       ...(texts.length > 0 ? { texts } : {}),
       ...(constraints.length > 0 ? { constraints } : {}),
       ...(dimensions.length > 0 ? { dimensions } : {}),
-      ...(reason ? { partial: reason } : {}),
+      ...(reason && !isTrulyEmptySketch ? { partial: reason } : {}),
     };
   }
 

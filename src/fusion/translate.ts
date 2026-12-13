@@ -808,7 +808,6 @@ export function planManifest(manifest: FusionManifest): PlannedStep[] {
     if (step.kind === 'sketch') {
       const notes = [
         ...(step.partial ? [step.partial] : []),
-        ...(step.curves.length === 0 ? ['This sketch has no lines, arcs, or circles.'] : []),
       ];
       return {
         ...base,

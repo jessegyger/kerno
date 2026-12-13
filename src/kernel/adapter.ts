@@ -4491,24 +4491,36 @@ export class SMLibKernelAdapter {
       const selected = prepared.workEdges ?? resolved.map((r) => r.edge);
       const sources = resolved.map((r) => r.source);
       let chamfered: SmlibPart;
-      try {
-        chamfered = prepared.work.chamfer(selected, distance1, { propagate: false });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        // Try exact planar chamfer prism cutter FIRST before tangent-propagation,
-        // because propagate:true can pull in an entire closed perimeter loop and crash SMLib.
-        let recovered = tryConvexPlanarChamfer(this.smlib, prepared.work, selected, distance1);
-        if (!recovered && /runs on tangentially into an edge that is not selected/i.test(msg)) {
-          try {
-            recovered = prepared.work.chamfer(selected, distance1, { propagate: true });
-          } catch {
-            recovered = null;
+      const conicalEqual = tryConvexConicalArcChamfer(
+        this.smlib,
+        prepared.work,
+        selected,
+        distance1,
+        distance1,
+        null,
+      );
+      if (conicalEqual) {
+        chamfered = conicalEqual;
+      } else {
+        try {
+          chamfered = prepared.work.chamfer(selected, distance1, { propagate: false });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          // Try exact planar chamfer prism cutter FIRST before tangent-propagation,
+          // because propagate:true can pull in an entire closed perimeter loop and crash SMLib.
+          let recovered = tryConvexPlanarChamfer(this.smlib, prepared.work, selected, distance1);
+          if (!recovered && /runs on tangentially into an edge that is not selected/i.test(msg)) {
+            try {
+              recovered = prepared.work.chamfer(selected, distance1, { propagate: true });
+            } catch {
+              recovered = null;
+            }
           }
-        }
-        if (recovered) {
-          chamfered = recovered;
-        } else {
-          throw err;
+          if (recovered) {
+            chamfered = recovered;
+          } else {
+            throw err;
+          }
         }
       }
       chamfered = restoreClosedShellVoids(chamfered, prepared.voids, 'Chamfer');
@@ -4667,11 +4679,21 @@ export class SMLibKernelAdapter {
               : sortedFaces[0];
         if (refFace) refFaceSet.add(refFace);
       }
-      current = current.chamfer(batchEdges, distance1, {
-        length2: effectiveD2,
-        reference: [...refFaceSet],
-        propagate: false,
-      });
+      const conicalChamfer = tryConvexConicalArcChamfer(
+        this.smlib,
+        current,
+        batchEdges,
+        distance1,
+        effectiveD2,
+        refFaceSet,
+      );
+      current =
+        conicalChamfer ??
+        current.chamfer(batchEdges, distance1, {
+          length2: effectiveD2,
+          reference: [...refFaceSet],
+          propagate: false,
+        });
       if (featureId) current = nameBlendFaces(current, featureId, batchSources);
     }
 
@@ -15736,6 +15758,257 @@ function tryConcavePlanePlaneFillet(
     }
   }
   return current;
+}
+
+/**
+ * Analytical conical chamfer for a convex cylinder-to-plane circular arc edge when the
+ * planar chamfer distance (`dPlane`) exceeds both adjacent side edges of the arc's sector,
+ * so the bevel cone extends past the local sector across the shared planar face (matching
+ * Parasolid/ASM conical bevel behavior instead of SMLib's localized sector wedge with
+ * artificial cliff walls).
+ */
+function tryConvexConicalArcChamfer(
+  smlib: typeof import('@classcad/smlibwasm'),
+  solid: SmlibPart,
+  selected: Edge[],
+  distance1: number,
+  distance2: number,
+  refFaces: Set<Face> | null,
+): SmlibPart | null {
+  if (selected.length === 0 || !(distance1 > 1e-4) || !(distance2 > 1e-4)) return null;
+  let sharedAxisOrigin: [number, number, number] | null = null;
+  let sharedOutN: [number, number, number] | null = null;
+  let sharedRadius = 0;
+  let sharedDCyl = 0;
+  let sharedDPlane = 0;
+  let anySectorOverflow = false;
+
+  const radialDist = (
+    p: { x: number; y: number; z: number },
+    origin: [number, number, number],
+    axisN: [number, number, number],
+  ): number => {
+    const dx = p.x - origin[0];
+    const dy = p.y - origin[1];
+    const dz = p.z - origin[2];
+    const along = dx * axisN[0] + dy * axisN[1] + dz * axisN[2];
+    const rx = dx - along * axisN[0];
+    const ry = dy - along * axisN[1];
+    const rz = dz - along * axisN[2];
+    return Math.hypot(rx, ry, rz);
+  };
+
+  for (const edge of selected) {
+    if (edge.geomType !== 'circle') return null;
+    const faces = [...edge.faces()];
+    if (faces.length !== 2) return null;
+    const cylFace = faces.find((f) => f.geomType === 'cylinder');
+    const planeFace = faces.find((f) => f.isPlanar);
+    if (!cylFace || !planeFace) return null;
+
+    const p0 = edge.start;
+    const p2 = edge.end;
+    // Closed 360° circle edges are handled directly by SMLib.
+    if (Math.hypot(p2.x - p0.x, p2.y - p0.y, p2.z - p0.z) <= 1e-3) return null;
+    const p1 = edge.pointAt(0.5);
+
+    // Exact 3D circumcenter of (p0, p1, p2)
+    const ax = p1.x - p0.x, ay = p1.y - p0.y, az = p1.z - p0.z;
+    const bx = p2.x - p0.x, by = p2.y - p0.y, bz = p2.z - p0.z;
+    const cx = ay * bz - az * by;
+    const cy = az * bx - ax * bz;
+    const cz = ax * by - ay * bx;
+    const cLen2 = cx * cx + cy * cy + cz * cz;
+    if (!(cLen2 > 1e-10)) return null;
+    const a2 = ax * ax + ay * ay + az * az;
+    const b2 = bx * bx + by * by + bz * bz;
+    const cxaX = cy * az - cz * ay, cxaY = cz * ax - cx * az, cxaZ = cx * ay - cy * ax;
+    const bxcX = by * cz - bz * cy, bxcY = bz * cx - bx * cz, bxcZ = bx * cy - by * cx;
+    const inv2c2 = 1 / (2 * cLen2);
+    const center: [number, number, number] = [
+      p0.x + (b2 * cxaX + a2 * bxcX) * inv2c2,
+      p0.y + (b2 * cxaY + a2 * bxcY) * inv2c2,
+      p0.z + (b2 * cxaZ + a2 * bxcZ) * inv2c2,
+    ];
+    const radius = Math.hypot(p0.x - center[0], p0.y - center[1], p0.z - center[2]);
+    if (!(radius > 1e-3)) return null;
+
+    const nPlaneRaw = planeFace.normalAt(p1);
+    const nPlaneLen = Math.hypot(nPlaneRaw.x, nPlaneRaw.y, nPlaneRaw.z) || 1;
+    const nPlane: [number, number, number] = [
+      nPlaneRaw.x / nPlaneLen,
+      nPlaneRaw.y / nPlaneLen,
+      nPlaneRaw.z / nPlaneLen,
+    ];
+    const nCylRaw = cylFace.normalAt(p1);
+    const nCylLen = Math.hypot(nCylRaw.x, nCylRaw.y, nCylRaw.z) || 1;
+    const nCyl: [number, number, number] = [
+      nCylRaw.x / nCylLen,
+      nCylRaw.y / nCylLen,
+      nCylRaw.z / nCylLen,
+    ];
+    // Cylinder must be perpendicular to plane and convex (outward normal points away from axis).
+    if (Math.abs(nPlane[0] * nCyl[0] + nPlane[1] * nCyl[1] + nPlane[2] * nCyl[2]) > 1e-2) return null;
+    const radDot =
+      ((p1.x - center[0]) * nCyl[0] + (p1.y - center[1]) * nCyl[1] + (p1.z - center[2]) * nCyl[2]) / radius;
+    if (radDot < 0.98) return null;
+
+    // Cylinder must extend into the solid (along -nPlane) from the plane face.
+    const cylCenter = cylFace.center();
+    const cylSide =
+      (cylCenter.x - p1.x) * nPlane[0] +
+      (cylCenter.y - p1.y) * nPlane[1] +
+      (cylCenter.z - p1.z) * nPlane[2];
+    if (cylSide >= -1e-4) return null;
+
+    let dCyl = distance1;
+    let dPlane = distance2;
+    if (refFaces && refFaces.size > 0) {
+      const refIsCyl = [...refFaces].some((f) => f.equals(cylFace));
+      const refIsPlane = [...refFaces].some((f) => f.equals(planeFace));
+      if (refIsPlane && !refIsCyl) {
+        dCyl = distance2;
+        dPlane = distance1;
+      }
+    }
+    const rIn = radius - dPlane;
+    if (!(rIn > 0.2)) return null;
+
+    // Check whether the inner chamfer circle r = rIn passes strictly past the inner ends of
+    // BOTH adjacent edges on planeFace incident to p0 and p2 (sector overflow).
+    const planeEdges = [...planeFace.edges()];
+    const findIncident = (pt: { x: number; y: number; z: number }) =>
+      planeEdges.find((cand) => {
+        if (cand.equals(edge)) return false;
+        const ds = Math.hypot(cand.start.x - pt.x, cand.start.y - pt.y, cand.start.z - pt.z);
+        const de = Math.hypot(cand.end.x - pt.x, cand.end.y - pt.y, cand.end.z - pt.z);
+        return ds < 1e-2 || de < 1e-2;
+      });
+    const eStart = findIncident(p0);
+    const eEnd = findIncident(p2);
+    if (eStart && eEnd) {
+      const otherEnd = (cand: Edge, pt: { x: number; y: number; z: number }) => {
+        const ds = Math.hypot(cand.start.x - pt.x, cand.start.y - pt.y, cand.start.z - pt.z);
+        return ds < 1e-2 ? cand.end : cand.start;
+      };
+      const rStartOther = radialDist(otherEnd(eStart, p0), center, nPlane);
+      const rEndOther = radialDist(otherEnd(eEnd, p2), center, nPlane);
+      if (rIn < Math.max(rStartOther, rEndOther) - 0.1) {
+        anySectorOverflow = true;
+      }
+    }
+
+    if (!sharedAxisOrigin) {
+      sharedAxisOrigin = center;
+      sharedOutN = nPlane;
+      sharedRadius = radius;
+      sharedDCyl = dCyl;
+      sharedDPlane = dPlane;
+    } else {
+      // All edges in the batch must be coaxial with the same plane, radius, and chamfer distances.
+      if (
+        Math.hypot(
+          center[0] - sharedAxisOrigin[0],
+          center[1] - sharedAxisOrigin[1],
+          center[2] - sharedAxisOrigin[2],
+        ) > 0.05 ||
+        Math.abs(radius - sharedRadius) > 0.05 ||
+        Math.abs(dCyl - sharedDCyl) > 1e-3 ||
+        Math.abs(dPlane - sharedDPlane) > 1e-3
+      ) {
+        return null;
+      }
+    }
+  }
+
+  if (!anySectorOverflow || !sharedAxisOrigin || !sharedOutN) return null;
+
+  try {
+    const rIn = sharedRadius - sharedDPlane;
+    const bbox = solid.bbox();
+    const corners: [number, number, number][] = [
+      [bbox.min.x, bbox.min.y, bbox.min.z],
+      [bbox.max.x, bbox.min.y, bbox.min.z],
+      [bbox.min.x, bbox.max.y, bbox.min.z],
+      [bbox.max.x, bbox.max.y, bbox.min.z],
+      [bbox.min.x, bbox.min.y, bbox.max.z],
+      [bbox.max.x, bbox.min.y, bbox.max.z],
+      [bbox.min.x, bbox.max.y, bbox.max.z],
+      [bbox.max.x, bbox.max.y, bbox.max.z],
+    ];
+    let maxR = sharedRadius;
+    for (const [x, y, z] of corners) {
+      const r = radialDist({ x, y, z }, sharedAxisOrigin, sharedOutN);
+      if (r > maxR) maxR = r;
+    }
+    const outerR = maxR + 5;
+    const hOuter = -((outerR - rIn) * (sharedDCyl / sharedDPlane));
+
+    // Build orthonormal basis (b1, b2) perpendicular to sharedOutN, then choose the
+    // revolve seam direction uDir in empty air (outside the solid) so the 360° revolve
+    // seam never splits a conical face or edge on the part.
+    const ref: [number, number, number] =
+      Math.abs(sharedOutN[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const b1x = ref[1] * sharedOutN[2] - ref[2] * sharedOutN[1];
+    const b1y = ref[2] * sharedOutN[0] - ref[0] * sharedOutN[2];
+    const b1z = ref[0] * sharedOutN[1] - ref[1] * sharedOutN[0];
+    const b1Len = Math.hypot(b1x, b1y, b1z) || 1;
+    const b1: [number, number, number] = [b1x / b1Len, b1y / b1Len, b1z / b1Len];
+    const b2: [number, number, number] = [
+      sharedOutN[1] * b1[2] - sharedOutN[2] * b1[1],
+      sharedOutN[2] * b1[0] - sharedOutN[0] * b1[2],
+      sharedOutN[0] * b1[1] - sharedOutN[1] * b1[0],
+    ];
+    const slope = sharedDCyl / sharedDPlane;
+    let uDir: [number, number, number] = b1;
+    let bestEmpty = -1;
+    for (let k = 0; k < 16; k += 1) {
+      const ang = (k * Math.PI * 2) / 16;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const cand: [number, number, number] = [
+        ca * b1[0] + sa * b2[0],
+        ca * b1[1] + sa * b2[1],
+        ca * b1[2] + sa * b2[2],
+      ];
+      let emptyCount = 0;
+      for (const frac of [0.15, 0.5, 0.85]) {
+        const rProbe = rIn + frac * (sharedRadius - rIn);
+        const hProbe = -(rProbe - rIn) * slope - 0.1;
+        const pt: [number, number, number] = [
+          sharedAxisOrigin[0] + cand[0] * rProbe + sharedOutN[0] * hProbe,
+          sharedAxisOrigin[1] + cand[1] * rProbe + sharedOutN[1] * hProbe,
+          sharedAxisOrigin[2] + cand[2] * rProbe + sharedOutN[2] * hProbe,
+        ];
+        if (!solid.contains(pt)) emptyCount += 1;
+      }
+      if (emptyCount > bestEmpty) {
+        bestEmpty = emptyCount;
+        uDir = cand;
+        if (emptyCount === 3) break;
+      }
+    }
+    // planeN = uDir x sharedOutN so that planeN x uDir = sharedOutN (local Y = sharedOutN)
+    const pnX = uDir[1] * sharedOutN[2] - uDir[2] * sharedOutN[1];
+    const pnY = uDir[2] * sharedOutN[0] - uDir[0] * sharedOutN[2];
+    const pnZ = uDir[0] * sharedOutN[1] - uDir[1] * sharedOutN[0];
+    const revolvePlane = new smlib.Plane(sharedAxisOrigin, uDir, [pnX, pnY, pnZ]);
+    const profile = smlib.Polygon([
+      [rIn, 0],
+      [outerR, hOuter],
+      [outerR, 0],
+    ]).on(revolvePlane);
+    const cutter = profile.revolve(new smlib.Axis(sharedAxisOrigin, sharedOutN), 360);
+    const cutPart = solid.cut(cutter);
+    const origVol = solid.volume;
+    const newVol = cutPart.volume;
+    if (Number.isFinite(newVol) && newVol > 1e-4 && newVol < origVol - 1e-4) {
+      return cutPart;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 function tryConvexPlanarChamfer(

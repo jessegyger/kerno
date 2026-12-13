@@ -20,7 +20,9 @@ import {
   setBridgeToken,
   type ExportJob,
   type FusionDesignSummary,
+  type LibraryBodyInfo,
 } from './bridge';
+import { computeSolidBounds, matchBodiesToSolidIndices } from './bodyMatch';
 import {
   allowLocalBridgeAccess,
   isLocalBridgeAccessAllowed,
@@ -298,6 +300,82 @@ function applyFusionBodyNames(step: ImportStep, manifest: FusionManifest): void 
     } catch {
       // Ignore if body isn't registered in doc yet.
     }
+  }
+}
+
+/**
+ * When a Fusion walk finishes its last step, match Kerno's resulting solids against
+ * Fusion's `meta.json` final body list and hide any bodies that were hidden in Fusion
+ * (e.g. leftover split halves or construction solids with `visible: false`).
+ */
+async function syncFinalFusionBodyVisibility(
+  sourceLibraryKey: string,
+  bridgeUrl: string,
+  bridgeToken: string,
+): Promise<void> {
+  const solids = useKernelStore.getState().solids;
+  if (solids.length <= 1) return;
+
+  let metaBodies: LibraryBodyInfo[] | null = null;
+  try {
+    const bytes = await readLocalDiskLibraryFile(sourceLibraryKey, 'meta.json');
+    if (bytes) {
+      const parsed = JSON.parse(new TextDecoder().decode(bytes)) as { bodies?: LibraryBodyInfo[] };
+      if (Array.isArray(parsed?.bodies)) metaBodies = parsed.bodies;
+    }
+  } catch {
+    // Fall through to Bridge lookup below.
+  }
+
+  if (!metaBodies) {
+    const base = (bridgeUrl || DEFAULT_BRIDGE_URL).replace(/\/+$/, '');
+    const bases = [base];
+    if (base.includes('127.0.0.1:8765')) bases.push('http://127.0.0.1:8766');
+    else if (base.includes('127.0.0.1:8766')) bases.push('http://127.0.0.1:8765');
+    const headers: Record<string, string> = {
+      'X-Kerno-Bridge': '1',
+      ...(bridgeToken ? { 'X-Kerno-Token': bridgeToken } : {}),
+    };
+    for (const b of bases) {
+      try {
+        const res = await fetch(
+          `${b}/library/file?key=${encodeURIComponent(sourceLibraryKey)}&file=meta.json`,
+          { headers },
+        );
+        if (res.ok) {
+          const parsed = (await res.json()) as { bodies?: LibraryBodyInfo[] };
+          if (Array.isArray(parsed?.bodies)) {
+            metaBodies = parsed.bodies;
+            break;
+          }
+        }
+      } catch {
+        // Try next port.
+      }
+    }
+  }
+
+  if (!metaBodies || metaBodies.length === 0) return;
+  if (!metaBodies.some((b) => b.visible === false)) return;
+
+  const solidBounds = computeSolidBounds(solids);
+  const mapping = matchBodiesToSolidIndices(metaBodies, solidBounds, true);
+  const toHide: string[] = [];
+  for (let bIdx = 0; bIdx < metaBodies.length; bIdx += 1) {
+    if (metaBodies[bIdx]!.visible !== false) continue;
+    const sIdx = mapping[bIdx];
+    if (sIdx === null || sIdx === undefined) continue;
+    const solid = solids[sIdx];
+    if (solid && !toHide.includes(solid.bodyId)) {
+      toHide.push(solid.bodyId);
+    }
+  }
+  // Never hide every solid in the document.
+  if (toHide.length === 0 || toHide.length >= solids.length) return;
+  try {
+    useDocumentStore.getState().setBodiesVisible(toHide, false);
+  } catch {
+    // Ignore if bodies cannot be toggled.
   }
 }
 
@@ -908,6 +986,9 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
       if (after.sourceLibraryKey) {
         const summary = summarizeWalkSteps(after.steps, after.cursor);
         if (summary) saveWalkResult(after.sourceLibraryKey, summary);
+        if (after.cursor >= after.steps.length && after.steps.length > 0) {
+          void syncFinalFusionBodyVisibility(after.sourceLibraryKey, after.bridgeUrl, after.bridgeToken);
+        }
       }
     }
   },
@@ -963,6 +1044,9 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
       if (after.sourceLibraryKey) {
         const summary = summarizeWalkSteps(after.steps, after.cursor);
         if (summary) saveWalkResult(after.sourceLibraryKey, summary);
+        if (after.cursor >= after.steps.length && after.steps.length > 0) {
+          void syncFinalFusionBodyVisibility(after.sourceLibraryKey, after.bridgeUrl, after.bridgeToken);
+        }
       }
     }
   },

@@ -35,7 +35,7 @@ except Exception:  # pragma: no cover - Fusion ships a normal CPython
     ThreadingHTTPServer = object
 
 BRIDGE_NAME = 'Kerno Bridge'
-BRIDGE_BUILD = '2026-12-12.02 revolve-scale-symhalf'
+BRIDGE_BUILD = '2026-12-13.06 split-sketch-line'
 PUMP_EVENT = 'KernoBridgePump'
 DEFAULT_PORT = 8765
 # The deployed app. A page from anywhere else needs the token as well.
@@ -1417,71 +1417,8 @@ def serialize_extrude(feature, index, curves_for_sketch):
     )
     if span == 'two' and distance2:
         base['distance2'] = distance2
-    # Export taper angle(s) in degrees (Fusion stores ModelParameter angle values in radians).
-    # Note: Fusion often returns None for taperAngleOne while the timeline is rolled BEFORE the feature.
-    try:
-        import math
-        def _read_taper_deg(feat, attr_name, ext_name):
-            p = getattr(feat, attr_name, None)
-            if p is None:
-                p = getattr(getattr(feat, ext_name, None), 'taperAngle', None)
-            if p is not None:
-                return math.degrees(float(p.value))
-            return None
-
-        deg1 = _read_taper_deg(feature, 'taperAngleOne', 'extentOne')
-        deg2 = _read_taper_deg(feature, 'taperAngleTwo', 'extentTwo') if span == 'two' else None
-        if deg1 is None or abs(deg1) <= 1e-4:
-            tlo_t = getattr(feature, 'timelineObject', None)
-            if tlo_t is not None:
-                try:
-                    tlo_t.rollTo(False)
-                    d_after = _read_taper_deg(feature, 'taperAngleOne', 'extentOne')
-                    if d_after is None or abs(d_after) <= 1e-4:
-                        d_after = _read_taper_deg(feature, 'taperAngle', 'extentOne')
-                    if d_after is not None and abs(d_after) > 1e-4:
-                        deg1 = d_after
-                    if deg1 is None or abs(deg1) <= 1e-4:
-                        # Fallback: inspect sideFaces tilt relative to sketch normal
-                        try:
-                            sk_frame = _frame_of(sketch_obj) if sketch_obj is not None else None
-                            sn = (sk_frame or {}).get('normal')
-                            sf_col = getattr(feature, 'sideFaces', None)
-                            if sn and sf_col is not None and int(sf_col.count) > 0:
-                                angles = []
-                                for sfi in range(int(sf_col.count)):
-                                    sf = sf_col.item(sfi)
-                                    pt = sf.pointOnFace
-                                    ok_n, nrm = sf.evaluator.getNormalAtPoint(pt)
-                                    if ok_n and nrm is not None:
-                                        nrm.normalize()
-                                        dot = float(nrm.x) * sn[0] + float(nrm.y) * sn[1] + float(nrm.z) * sn[2]
-                                        if abs(dot) > 1e-4 and abs(dot) < 0.99:
-                                            # Positive dot with extrusion direction means face tilts inward (negative taper)
-                                            sign_dir = -1.0 if negative else 1.0
-                                            ang = -math.degrees(math.asin(max(-1.0, min(1.0, dot * sign_dir))))
-                                            angles.append(ang)
-                                if angles:
-                                    # Only apply if all tilted side faces agree on the same taper angle
-                                    med = sorted(angles)[len(angles) // 2]
-                                    if all(abs(a - med) < 0.5 for a in angles):
-                                        deg1 = round(med, 4)
-                        except Exception:
-                            pass
-                    if span == 'two' and deg2 is None:
-                        deg2 = _read_taper_deg(feature, 'taperAngleTwo', 'extentTwo')
-                finally:
-                    try:
-                        tlo_t.rollTo(True)
-                    except Exception:
-                        pass
-        if deg1 is not None and abs(deg1) > 1e-4:
-            base['taper'] = '%.6g deg' % deg1
-        if span == 'two' and deg2 is not None and abs(deg2) > 1e-4:
-            base['taper2'] = '%.6g deg' % deg2
-    except Exception:
-        pass
     # Export startOffset for OffsetStartDefinition / FromEntityStartDefinition extrudes
+    # (computed before taper fallback so sideFaces depth-slab filtering accounts for startOffset).
     try:
         se = getattr(feature, 'startExtent', None)
         if se is not None and sketch_obj is not None:
@@ -1530,6 +1467,111 @@ def serialize_extrude(feature, index, curves_for_sketch):
                     pass
                 if abs(start_off) > 1e-4:
                     base['startOffset'] = round(start_off, 6)
+    except Exception:
+        pass
+    # Export taper angle(s) in degrees (Fusion stores ModelParameter angle values in radians).
+    # Note: Fusion often returns None for taperAngleOne while the timeline is rolled BEFORE the feature.
+    try:
+        import math
+        def _read_taper_deg(feat, attr_name, ext_name):
+            p = getattr(feat, attr_name, None)
+            if p is None:
+                p = getattr(getattr(feat, ext_name, None), 'taperAngle', None)
+            if p is not None:
+                return math.degrees(float(p.value))
+            return None
+
+        deg1 = _read_taper_deg(feature, 'taperAngleOne', 'extentOne')
+        deg2 = _read_taper_deg(feature, 'taperAngleTwo', 'extentTwo') if span == 'two' else None
+        if deg1 is None or abs(deg1) <= 1e-4:
+            tlo_t = getattr(feature, 'timelineObject', None)
+            if tlo_t is not None:
+                try:
+                    tlo_t.rollTo(False)
+                    d_after = _read_taper_deg(feature, 'taperAngleOne', 'extentOne')
+                    if d_after is None or abs(d_after) <= 1e-4:
+                        d_after = _read_taper_deg(feature, 'taperAngle', 'extentOne')
+                    if d_after is not None and abs(d_after) > 1e-4:
+                        deg1 = d_after
+                    if deg1 is None or abs(deg1) <= 1e-4:
+                        # Fallback: inspect sideFaces tilt relative to sketch normal.
+                        # Filter to faces whose pointOnFace lies inside this extrude's own
+                        # depth slab (so joined adjacent slanted faces outside the slab are
+                        # ignored) and include vertical (0 deg) side faces so a mix of vertical
+                        # and merged slanted faces never invents a taper.
+                        try:
+                            sk_frame = _frame_of(sketch_obj) if sketch_obj is not None else None
+                            sn = (sk_frame or {}).get('normal')
+                            so = (sk_frame or {}).get('origin')
+                            sf_col = getattr(feature, 'sideFaces', None)
+                            if sn and sf_col is not None and int(sf_col.count) > 0:
+                                slab_lo = None
+                                slab_hi = None
+                                try:
+                                    d1_p = getattr(getattr(feature, 'extentOne', None), 'distance', None)
+                                    if d1_p is not None and so:
+                                        d1_mm = mm(float(d1_p.value))
+                                        if negative and d1_mm > 0:
+                                            d1_mm = -d1_mm
+                                        s_off = float(base.get('startOffset') or 0.0)
+                                        if span == 'symmetric':
+                                            slab_lo = s_off - abs(d1_mm)
+                                            slab_hi = s_off + abs(d1_mm)
+                                        elif span == 'two':
+                                            d2_p = getattr(getattr(feature, 'extentTwo', None), 'distance', None)
+                                            d2_mm = mm(float(d2_p.value)) if d2_p is not None else 0.0
+                                            slab_lo = min(s_off, s_off + d1_mm, s_off - abs(d2_mm))
+                                            slab_hi = max(s_off, s_off + d1_mm, s_off + abs(d2_mm))
+                                        else:
+                                            slab_lo = min(s_off, s_off + d1_mm)
+                                            slab_hi = max(s_off, s_off + d1_mm)
+                                except Exception:
+                                    slab_lo = None
+                                    slab_hi = None
+
+                                angles = []
+                                for sfi in range(int(sf_col.count)):
+                                    sf = sf_col.item(sfi)
+                                    pt = sf.pointOnFace
+                                    if slab_lo is not None and so:
+                                        along = (
+                                            (mm(pt.x) - so[0]) * sn[0]
+                                            + (mm(pt.y) - so[1]) * sn[1]
+                                            + (mm(pt.z) - so[2]) * sn[2]
+                                        )
+                                        if along < slab_lo - 0.1 or along > slab_hi + 0.1:
+                                            continue
+                                    ok_n, nrm = sf.evaluator.getNormalAtPoint(pt)
+                                    if ok_n and nrm is not None:
+                                        nrm.normalize()
+                                        dot = float(nrm.x) * sn[0] + float(nrm.y) * sn[1] + float(nrm.z) * sn[2]
+                                        if abs(dot) >= 0.99:
+                                            continue
+                                        if abs(dot) <= 1e-4:
+                                            angles.append(0.0)
+                                        else:
+                                            # Positive dot with extrusion direction means face tilts inward (negative taper)
+                                            sign_dir = -1.0 if negative else 1.0
+                                            ang = -math.degrees(math.asin(max(-1.0, min(1.0, dot * sign_dir))))
+                                            angles.append(ang)
+                                if angles:
+                                    # Only apply if ALL in-slab side faces agree on the same non-zero taper angle
+                                    med = sorted(angles)[len(angles) // 2]
+                                    if abs(med) > 1e-4 and all(abs(a - med) < 0.5 for a in angles):
+                                        deg1 = round(med, 4)
+                        except Exception:
+                            pass
+                    if span == 'two' and deg2 is None:
+                        deg2 = _read_taper_deg(feature, 'taperAngleTwo', 'extentTwo')
+                finally:
+                    try:
+                        tlo_t.rollTo(True)
+                    except Exception:
+                        pass
+        if deg1 is not None and abs(deg1) > 1e-4:
+            base['taper'] = '%.6g deg' % deg1
+        if span == 'two' and deg2 is not None and abs(deg2) > 1e-4:
+            base['taper2'] = '%.6g deg' % deg2
     except Exception:
         pass
     if span == 'symmetric':
@@ -2455,6 +2497,73 @@ def _bodies_of_collection(source):
     return found
 
 
+def _plane_from_sketch_line(sketch_line):
+    """Derive a world splitting plane perpendicular to a SketchLine's parent sketch."""
+    try:
+        sline = None
+        try:
+            sline = adsk.fusion.SketchLine.cast(sketch_line)
+        except Exception:
+            sline = None
+        if sline is None:
+            sline = sketch_line
+        sk = getattr(sline, 'parentSketch', None)
+        fr = _frame_of(sk) if sk is not None else None
+        origin = None
+        end_pt = None
+        wg = getattr(sline, 'worldGeometry', None)
+        sp = getattr(wg, 'startPoint', None)
+        ep = getattr(wg, 'endPoint', None)
+        if sp is not None and ep is not None:
+            origin = point_mm(sp)
+            end_pt = point_mm(ep)
+        elif fr is not None:
+            g = getattr(sline, 'geometry', None)
+            sp2 = getattr(g, 'startPoint', None)
+            ep2 = getattr(g, 'endPoint', None)
+            if sp2 is not None and ep2 is not None:
+                o0 = fr['origin']
+                xa = fr['xAxis']
+                ya = fr['yAxis']
+                sx, sy = mm(sp2.x), mm(sp2.y)
+                ex, ey = mm(ep2.x), mm(ep2.y)
+                origin = [round(o0[0] + xa[0] * sx + ya[0] * sy, 6), round(o0[1] + xa[1] * sx + ya[1] * sy, 6), round(o0[2] + xa[2] * sx + ya[2] * sy, 6)]
+                end_pt = [round(o0[0] + xa[0] * ex + ya[0] * ey, 6), round(o0[1] + xa[1] * ex + ya[1] * ey, 6), round(o0[2] + xa[2] * ex + ya[2] * ey, 6)]
+        if origin is None or end_pt is None:
+            _log_line('plane_from_sketch_line: no geom sline=%r wg=%r sk=%r fr=%r' % (type(sline).__name__, wg, sk is not None, fr is not None))
+            return None
+        ld = [end_pt[0] - origin[0], end_pt[1] - origin[1], end_pt[2] - origin[2]]
+        ld_len = (ld[0] * ld[0] + ld[1] * ld[1] + ld[2] * ld[2]) ** 0.5
+        if ld_len <= 1e-6:
+            return None
+        ld = [ld[0] / ld_len, ld[1] / ld_len, ld[2] / ld_len]
+        sn = fr['normal'] if (fr and fr.get('normal')) else None
+        if sn is None and sk is not None:
+            try:
+                rp = getattr(sk, 'referencePlane', None)
+                geom = getattr(rp, 'geometry', None)
+                if geom is not None:
+                    sn = vec_mm(geom.normal, 1.0)
+            except Exception:
+                sn = None
+        if sn is None:
+            _log_line('plane_from_sketch_line: no sketch normal sk=%r' % (sk,))
+            return None
+        nx = ld[1] * sn[2] - ld[2] * sn[1]
+        ny = ld[2] * sn[0] - ld[0] * sn[2]
+        nz = ld[0] * sn[1] - ld[1] * sn[0]
+        nlen = (nx * nx + ny * ny + nz * nz) ** 0.5
+        if nlen <= 1e-6:
+            return None
+        return {
+            'origin': origin,
+            'normal': [round(nx / nlen, 6), round(ny / nlen, 6), round(nz / nlen, 6)],
+        }
+    except Exception as err:
+        _log_line('plane_from_sketch_line error: %r' % (err,))
+        return None
+
+
 def serialize_split(feature, index):
     """Split bodies with a face or a plane."""
     targets = []
@@ -2465,6 +2574,14 @@ def serialize_split(feature, index):
                 targets.append(described)
     except Exception:
         targets = []
+    if not targets:
+        try:
+            for body in _unwrap_bodies(getattr(feature, 'bodyToSplit', None)):
+                described = _describe_body(body)
+                if described:
+                    targets.append(described)
+        except Exception:
+            targets = []
     if not targets:
         try:
             for body in _unwrap_bodies(feature.bodies):
@@ -2485,6 +2602,15 @@ def serialize_split(feature, index):
                     'name': str(getattr(splitting, 'name', '') or ''),
                     'origin': point_mm(geom.origin),
                     'normal': vec_mm(geom.normal, 1.0),
+                }
+        if tool is None and 'SketchLine' in sot:
+            pl = _plane_from_sketch_line(splitting)
+            if pl is not None:
+                tool = {
+                    'kind': 'plane',
+                    'name': str(getattr(splitting, 'name', '') or 'SketchLine'),
+                    'origin': pl['origin'],
+                    'normal': pl['normal'],
                 }
         if tool is None:
             described = _describe_body(getattr(splitting, 'body', None))
@@ -2512,6 +2638,7 @@ def serialize_split(feature, index):
     except Exception:
         tool = None
     if not targets or tool is None:
+        _log_line('serialize_split %s failed: targets=%d tool=%r' % (feature.name or '', len(targets), tool))
         return unsupported(feature, index, 'Split %s: Kerno could not read the bodies and the tool it uses.' % (feature.name or ''))
     return {
         'kind': 'feature',
@@ -2550,6 +2677,14 @@ def serialize_mirror(feature, index):
                         targets.append(described)
     except Exception:
         pass
+    if not targets:
+        try:
+            for body in _unwrap_bodies(getattr(feature, 'bodyToSplit', None)):
+                described = _describe_body(body)
+                if described:
+                    targets.append(described)
+        except Exception:
+            targets = []
     if not targets:
         try:
             for body in _unwrap_bodies(feature.bodies):
@@ -3665,6 +3800,10 @@ def _dump_plane_ref(plane_obj):
         ft = _dump_face_target(plane_obj) or {}
         ft['kind'] = 'face'
         return ft
+    if 'SketchLine' in otype:
+        pl = _plane_from_sketch_line(plane_obj)
+        if pl is not None:
+            return {'kind': 'plane', 'name': name or 'SketchLine', 'objectType': otype, **pl}
     return {'kind': 'origin' if name in ('XY', 'XZ', 'YZ') else 'unknown', 'name': name, 'objectType': otype}
 
 

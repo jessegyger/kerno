@@ -1,6 +1,6 @@
 import type { Face, Part } from '@classcad/smlibwasm';
 import { MEET_PLANE_MM } from '../solid/meet';
-import { mergeSmoothSplits } from './mergeCoplanar';
+import { mergeFocusBoxes, mergeSmoothSplits, type MergeFocusBox } from './mergeCoplanar';
 
 export type CombineOperation = 'join' | 'cut' | 'intersect';
 
@@ -44,6 +44,18 @@ function boxesNear(
   );
 }
 
+function partFocusBox(p: Part): MergeFocusBox {
+  const bb = fastPartBox(p);
+  return {
+    min: [bb.min.x, bb.min.y, bb.min.z],
+    max: [bb.max.x, bb.max.y, bb.max.z],
+  };
+}
+
+function addToFocusBox(acc: MergeFocusBox | undefined, box: MergeFocusBox): MergeFocusBox {
+  return acc ? mergeFocusBoxes(acc, box) : box;
+}
+
 /**
  * Build thin volumetric bridge slabs across opposing coplanar faces whose gap
  * is within `MEET_PLANE_MM` (e.g. from Move snapping/rounding).
@@ -52,6 +64,7 @@ function bridgeTouchingFaces(
   smlib: typeof import('@classcad/smlibwasm'),
   a: Part,
   b: Part,
+  skipMerge = false,
 ): Part | null {
   if (!boxesNear(a.bbox(), b.bbox(), MEET_PLANE_MM + 0.05)) return null;
   const facesA = [...a.faces()].filter((f: Face) => f.isPlanar && f.area > 1e-6);
@@ -100,7 +113,7 @@ function bridgeTouchingFaces(
   } catch {
     // Some valid multi-shell healed results may still report solids === 1
   }
-  return mergeSmoothSplits(merged);
+  return skipMerge ? merged : mergeSmoothSplits(merged, partFocusBox(b));
 }
 
 /**
@@ -111,7 +124,9 @@ export function fuseTouchingParts(
   smlib: typeof import('@classcad/smlibwasm'),
   a: Part,
   b: Part,
+  options?: { skipMerge?: boolean },
 ): { part: Part; connected: boolean } {
+  const skipMerge = options?.skipMerge === true;
   let directError: unknown = null;
   try {
     const direct = a.fuse(b);
@@ -122,16 +137,16 @@ export function fuseTouchingParts(
       directUsable = false;
     }
     if (directUsable) {
-      return { part: mergeSmoothSplits(direct), connected: true };
+      return { part: skipMerge ? direct : mergeSmoothSplits(direct, partFocusBox(b)), connected: true };
     }
-    const bridged = bridgeTouchingFaces(smlib, a, b);
+    const bridged = bridgeTouchingFaces(smlib, a, b, skipMerge);
     if (bridged) return { part: bridged, connected: true };
     return { part: direct, connected: false };
   } catch (err) {
     directError = err;
   }
 
-  const bridged = bridgeTouchingFaces(smlib, a, b);
+  const bridged = bridgeTouchingFaces(smlib, a, b, skipMerge);
   if (bridged) return { part: bridged, connected: true };
   throw directError;
 }
@@ -160,16 +175,50 @@ export function joinPartsGroup(
     if (consumed.has(ti)) continue;
     consumed.add(ti);
     const cluster: Item = { ...pool[ti], absorbedTargets: [] };
+    let clusterFocus: MergeFocusBox | undefined;
     let progress = true;
     while (progress) {
       progress = false;
+      // Fast batch path: fuse all unconsumed candidates whose bbox overlaps the current
+      // cluster in a single kernel call instead of N sequential fuses + N full-body merges.
+      const clusterBox = fastPartBox(cluster.part);
+      const overlappingIdx: number[] = [];
+      for (let j = 0; j < pool.length; j++) {
+        if (consumed.has(j)) continue;
+        if (boxesNear(clusterBox, fastPartBox(pool[j].part), MEET_PLANE_MM + 0.05)) {
+          overlappingIdx.push(j);
+        }
+      }
+      if (overlappingIdx.length >= 2) {
+        try {
+          const batched = cluster.part.fuse(overlappingIdx.map((j) => pool[j].part));
+          if ([...batched.solids()].length === 1 && batched.isValid()) {
+            cluster.part = batched;
+            for (const j of overlappingIdx) {
+              consumed.add(j);
+              clusterFocus = addToFocusBox(clusterFocus, partFocusBox(pool[j].part));
+              if (pool[j].kind === 'tool') remainingTools.delete(j);
+              else cluster.absorbedTargets.push(pool[j].id);
+            }
+            progress = true;
+            continue;
+          }
+        } catch {
+          // Fall through to pairwise fuseTouchingParts (handles hairline gaps / partial contact).
+        }
+      }
+
       for (let j = 0; j < pool.length; j++) {
         if (consumed.has(j)) continue;
         const candidate = pool[j];
+        if (!boxesNear(fastPartBox(cluster.part), fastPartBox(candidate.part), MEET_PLANE_MM + 0.05)) {
+          continue;
+        }
         try {
-          const res = fuseTouchingParts(smlib, cluster.part, candidate.part);
+          const res = fuseTouchingParts(smlib, cluster.part, candidate.part, { skipMerge: true });
           if (res.connected) {
             cluster.part = res.part;
+            clusterFocus = addToFocusBox(clusterFocus, partFocusBox(candidate.part));
             consumed.add(j);
             if (candidate.kind === 'tool') remainingTools.delete(j);
             else cluster.absorbedTargets.push(candidate.id);
@@ -184,6 +233,9 @@ export function joinPartsGroup(
           void err;
         }
       }
+    }
+    if (clusterFocus) {
+      cluster.part = mergeSmoothSplits(cluster.part, clusterFocus);
     }
     targetClusters.push(cluster);
   }
