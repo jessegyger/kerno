@@ -186,9 +186,25 @@ function clip(text: string): string {
   return text.length > 6000 ? `${text.slice(0, 6000)}…` : text;
 }
 
+function replayHasToolCall(replay: unknown): boolean {
+  if (!Array.isArray(replay)) return false;
+  for (const entry of replay) {
+    const part = asRecord(entry);
+    if (!part) continue;
+    if (part.functionCall || part.function_call || part.type === 'tool_use') return true;
+  }
+  return false;
+}
+
+function stripReplayToolCalls(message: TranscriptMessage): TranscriptMessage {
+  if (message.replay === undefined || !replayHasToolCall(message.replay)) return message;
+  return { ...message, replay: undefined };
+}
+
 /**
  * Tool results stay attached to the assistant tool_calls that produced them.
- * A later user turn never starts on, or contains, an orphan tool message.
+ * A later user turn never starts on, or contains, an orphan tool message or
+ * unanswered replay functionCall.
  */
 export function pairedTranscript(messages: TranscriptMessage[]): TranscriptMessage[] {
   const out: TranscriptMessage[] = [];
@@ -201,7 +217,7 @@ export function pairedTranscript(messages: TranscriptMessage[]): TranscriptMessa
     }
     const calls = message.toolCalls ?? [];
     if (calls.length === 0) {
-      out.push(message);
+      out.push(stripReplayToolCalls(message));
       continue;
     }
     const wanted = new Set(calls.map((call) => call.id));
@@ -217,14 +233,43 @@ export function pairedTranscript(messages: TranscriptMessage[]): TranscriptMessa
     const answered = new Set(tools.map((tool) => tool.toolCallId));
     const kept = calls.filter((call) => answered.has(call.id));
     if (kept.length === 0) {
-      if (message.text.trim()) out.push({ ...message, toolCalls: undefined });
+      if (message.text.trim()) out.push({ ...message, toolCalls: undefined, replay: undefined });
+    } else if (kept.length < calls.length) {
+      out.push({ ...message, toolCalls: kept, replay: undefined });
+      out.push(...tools);
     } else {
       out.push({ ...message, toolCalls: kept });
       out.push(...tools);
     }
     index = next - 1;
   }
-  return out;
+  const firstUser = out.findIndex((m) => m.role === 'user');
+  if (firstUser < 0) return [];
+  return firstUser > 0 ? out.slice(firstUser) : out;
+}
+
+/**
+ * Keep the most recent messages for context while preserving a leading user turn
+ * so long multi-round tool sessions never slice off the prompt and orphan tool calls.
+ */
+export function trimTranscript(messages: TranscriptMessage[], maxMessages = 30): TranscriptMessage[] {
+  if (messages.length <= maxMessages) return messages;
+  const start = messages.length - maxMessages;
+  const tail = messages.slice(start);
+  if (tail.some((m) => m.role === 'user')) {
+    const firstUserInTail = tail.findIndex((m) => m.role === 'user');
+    return tail.slice(firstUserInTail);
+  }
+  // Entire tail is from a single long turn; anchor it with the most recent user message before the cut.
+  let lastUserBefore = -1;
+  for (let i = start - 1; i >= 0; i -= 1) {
+    if (messages[i]?.role === 'user') {
+      lastUserBefore = i;
+      break;
+    }
+  }
+  if (lastUserBefore < 0) return [];
+  return [messages[lastUserBefore]!, ...tail];
 }
 
 function openAiMessages(system: string, messages: TranscriptMessage[], reasoning = false): unknown[] {
@@ -252,7 +297,7 @@ function openAiMessages(system: string, messages: TranscriptMessage[], reasoning
 }
 
 function claudeMessages(messages: TranscriptMessage[], thinking: boolean): unknown[] {
-  const out: unknown[] = [];
+  const out: Array<{ role: string; content: unknown }> = [];
   let index = 0;
   while (index < messages.length) {
     const message = messages[index];
@@ -262,10 +307,15 @@ function claudeMessages(messages: TranscriptMessage[], thinking: boolean): unkno
       continue;
     }
     if (message.role === 'assistant') {
-      out.push({
-        role: 'assistant',
-        content: thinking && message.replay ? message.replay : claudeAssistantContent(message),
-      });
+      const blocks = Array.isArray(thinking && message.replay ? message.replay : null)
+        ? (message.replay as unknown[])
+        : claudeAssistantContent(message);
+      const prev = out[out.length - 1];
+      if (prev && prev.role === 'assistant' && Array.isArray(prev.content)) {
+        prev.content = [...prev.content, ...blocks];
+      } else {
+        out.push({ role: 'assistant', content: blocks });
+      }
       index += 1;
       continue;
     }
@@ -428,14 +478,19 @@ export function sanitizeGeminiSchema(schema: unknown): Record<string, unknown> {
   return { type: 'string', ...baseMeta };
 }
 
-function geminiReplayParts(replay: unknown, toProviderName: (name: string) => string): unknown[] | null {
+function geminiReplayParts(
+  replay: unknown,
+  toProviderName: (name: string) => string,
+  allowFunctionCalls: boolean,
+): unknown[] | null {
   if (!Array.isArray(replay) || replay.length === 0) return null;
   const out: unknown[] = [];
   for (const entry of replay) {
     const part = asRecord(entry);
     if (!part) continue;
-    const call = asRecord(part.functionCall);
+    const call = asRecord(part.functionCall) ?? asRecord(part.function_call);
     if (call && typeof call.name === 'string') {
+      if (!allowFunctionCalls) continue;
       out.push({
         ...part,
         functionCall: { ...call, name: toProviderName(call.name) },
@@ -458,16 +513,20 @@ function geminiContents(messages: TranscriptMessage[], toProviderName: (name: st
       continue;
     }
     if (message.role === 'assistant') {
-      const replayed = geminiReplayParts(message.replay, toProviderName);
-      if (replayed) {
-        contents.push({ role: 'model', parts: replayed });
-      } else {
-        const parts: unknown[] = [];
+      const hasCalls = (message.toolCalls?.length ?? 0) > 0;
+      const replayed = geminiReplayParts(message.replay, toProviderName, hasCalls);
+      const parts: unknown[] = replayed ?? [];
+      if (!replayed) {
         if (message.text) parts.push({ text: message.text });
         for (const call of message.toolCalls ?? []) {
           parts.push({ functionCall: { name: call.name, args: call.arguments ?? {} } });
         }
         if (parts.length === 0) parts.push({ text: '' });
+      }
+      const prev = contents[contents.length - 1];
+      if (prev && prev.role === 'model') {
+        prev.parts.push(...parts);
+      } else {
         contents.push({ role: 'model', parts });
       }
       index += 1;

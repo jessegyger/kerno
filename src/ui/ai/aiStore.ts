@@ -23,6 +23,7 @@ import {
   completeWithProvider,
   listProviderModels,
   modelChoices,
+  trimTranscript,
   type AiProviderId,
   type TranscriptMessage,
 } from './providers';
@@ -223,7 +224,7 @@ const SYSTEM = [
   'Length arguments accept "20", "20 mm", or {expr, unit}. Span one extrudes only along the sketch normal; the tool result says which way.',
   'Design variables live in param.set and param.list. Use param.set to create or update a variable by name (for example width = "50 mm" or clearance = "0.3 mm"), and pass variable names or expressions directly into sketch dimensions and solid.extrude.',
   'Side faces are named side.posX for +X, side.negX, side.posY, side.negY, side.posZ, and side.negZ. model.names returns a signature. A stable name does not need a signature.',
-  'A failed attempt is undone, and a turn that removes the model is undone. The error comes back to you. Read it and try again. Do not stop after the first failure.',
+  'A failed step is undone (keeping earlier completed steps), and a turn that removes the model is undone. The error comes back to you. Read it and try again. Do not stop after the first failure.',
   'Use the sketch id and body id a tool returned. Do not invent an id. Call sketch.list or model.summary when you are not sure.',
   'The user message may list selected faces, edges, and sketch lines. Use those ids when they are present.',
 ].join(' ');
@@ -460,7 +461,7 @@ export const useAiStore = create<AiState>((set, get) => ({
     const userText = `${userTurnText(text, pills)}${sketchNote}`;
     const settings = state.settings;
     const owner = state.threadKey;
-    const history = state.transcript.slice(-30);
+    const history = trimTranscript(state.transcript, 30);
     const guard: AttemptGuard = {
       startDepth: useDocumentStore.getState().undoStack.length,
       startFeatures: useDocumentStore.getState().document.features.length,
@@ -561,7 +562,9 @@ export const useAiStore = create<AiState>((set, get) => ({
       const thinking = get().settings.thinking && !streamed ? result.thinking : undefined;
       set((current) => {
         const base = threadLines(current, owner);
-        const shown = base.filter((line) => line.role === 'assistant').map((line) => line.text);
+        const userIndex = base.findIndex((line) => line.id === userLine.id);
+        const turnLines = userIndex >= 0 ? base.slice(userIndex + 1) : [];
+        const shown = turnLines.filter((line) => line.role === 'assistant').map((line) => line.text);
         const extra = replyAlreadyShown(shown, result.displayText) ? '' : result.displayText;
         const lines = extra
           ? [...base, { id: nextId(), role: 'assistant' as const, text: extra, ...(thinking ? { thinking } : {}) }]

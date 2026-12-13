@@ -251,4 +251,66 @@ describe('AI command turn', () => {
     expect(result.displayText).toBe('Stopped.');
     expect(result.thinking).toContain('Cutting the teeth.');
   });
+
+  it('preserves earlier completed rounds when a later round fails', async () => {
+    let depth = 0;
+    let round = 0;
+    const undoTargets: number[] = [];
+    const guard: AttemptGuard = {
+      startDepth: 0,
+      startFeatures: 0,
+      depth: () => depth,
+      features: () => depth,
+      undoTo: (next) => {
+        undoTargets.push(next);
+        depth = next;
+      },
+    };
+    const result = await runAgentTurn({
+      history: [],
+      userText: 'Build a multi-step test bench',
+      thinking: false,
+      onActivity: () => undefined,
+      guard,
+      complete: async () => {
+        round += 1;
+        if (round === 1) {
+          return {
+            text: '',
+            toolCalls: [
+              { id: 'r1_1', name: 'sketch.create', arguments: {} },
+              { id: 'r1_2', name: 'solid.extrude', arguments: {} },
+            ],
+          };
+        }
+        if (round === 2) {
+          // Dry-run validation failure (does not mutate depth)
+          return {
+            text: '',
+            toolCalls: [{ id: 'r2_1', name: 'solid.extrude', arguments: { bad: true } }],
+          };
+        }
+        if (round === 3) {
+          // Partial round: first call succeeds, second call fails — must roll back only round 3 (to depth 2)
+          return {
+            text: '',
+            toolCalls: [
+              { id: 'r3_1', name: 'sketch.create', arguments: {} },
+              { id: 'r3_2', name: 'solid.fillet', arguments: { bad: true } },
+            ],
+          };
+        }
+        return { text: 'Finished keeping earlier rounds.', toolCalls: [] };
+      },
+      runTool: async (_name, args) => {
+        const isBad = Boolean((args as { bad?: boolean })?.bad);
+        if (isBad) return { ok: false, output: 'Invalid parameter.', mutates: true };
+        depth += 1;
+        return { ok: true, output: 'Done.', mutates: true };
+      },
+    });
+    expect(depth).toBe(2);
+    expect(undoTargets).toEqual([2]);
+    expect(result.displayText).toBe('Finished keeping earlier rounds.');
+  });
 });

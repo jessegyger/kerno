@@ -29,12 +29,18 @@ export interface AttemptGuard {
   undoTo: (depth: number) => void;
 }
 
-/** A failed command that already changed the document. The whole attempt goes back. */
-export function undoFailedAttempt(guard: AttemptGuard, result: ToolResult): string | null {
+/** A failed command that already changed the document. Only the current round goes back. */
+export function undoFailedAttempt(
+  guard: AttemptGuard,
+  result: ToolResult,
+  rollbackDepth: number = guard.startDepth,
+): string | null {
   if (result.ok || !result.mutates) return null;
-  const changed = guard.depth() > guard.startDepth || (guard.startFeatures > 0 && guard.features() === 0);
+  const emptied = guard.startFeatures > 0 && guard.features() === 0;
+  const changed = guard.depth() > rollbackDepth || emptied;
   if (!changed) return null;
-  guard.undoTo(guard.startDepth);
+  const targetDepth = emptied && rollbackDepth > guard.startDepth ? guard.startDepth : rollbackDepth;
+  guard.undoTo(targetDepth);
   return `That attempt was undone. ${result.output}`;
 }
 
@@ -166,13 +172,14 @@ export async function runAgentTurn(opts: {
         ...(thoughts.length > 0 ? { thinking: thoughts.join('\n') } : {}),
       };
     }
+    const roundStartDepth = opts.guard?.depth() ?? 0;
     let roundFailed = false;
     for (let index = 0; index < turn.toolCalls.length; index += 1) {
       const call = turn.toolCalls[index]!;
       if (opts.isStopped?.()) return stopped();
       const result = await opts.runTool(call.name, call.arguments ?? {});
       if (result.stopped || opts.isStopped?.()) return stopped();
-      const undone = opts.guard ? undoFailedAttempt(opts.guard, result) : null;
+      const undone = opts.guard ? undoFailedAttempt(opts.guard, result, roundStartDepth) : null;
       if (undone) {
         const text = `${undone} Use the ids the tools returned, or sketch.list, and try again.`;
         messages.push({

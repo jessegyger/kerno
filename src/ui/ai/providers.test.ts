@@ -28,6 +28,8 @@ import {
   providerErrorMessage,
   sanitizeGeminiSchema,
   sendToProvider,
+  trimTranscript,
+  type TranscriptMessage,
 } from './providers';
 import { openProviderStream } from './stream';
 
@@ -500,5 +502,88 @@ describe('model providers', () => {
       'gemini-2.5-flash',
       'gemini-1.5-flash-001',
     ]);
+  });
+
+  it('strips unanswered replay functionCalls after Stop and merges consecutive model turns for Gemini', () => {
+    const transcript: TranscriptMessage[] = [
+      { role: 'user', text: 'Build a test part' },
+      {
+        role: 'assistant',
+        text: 'Starting primitives.',
+        toolCalls: [
+          { id: 'c1', name: 'solid.box', arguments: {} },
+          { id: 'c2', name: 'solid.cylinder', arguments: {} },
+        ],
+        replay: [
+          { text: 'Starting primitives.' },
+          { functionCall: { name: 'solid_box', args: {} }, thoughtSignature: 'sig1' },
+          { functionCall: { name: 'solid_cylinder', args: {} } },
+        ],
+      },
+      // User clicked Stop before any tool result ran, pushing Stopped.
+      { role: 'assistant', text: 'Stopped.' },
+      { role: 'user', text: 'Why did it stop?' },
+    ];
+    const req = buildChatRequest({
+      provider: 'gemini',
+      model: 'gemini-4-hydrogen',
+      apiKey: 'k',
+      system: 'Build.',
+      messages: transcript,
+      tools: [
+        { name: 'solid.box', description: 'Box', parameters: { type: 'object', properties: {} } },
+        { name: 'solid.cylinder', description: 'Cylinder', parameters: { type: 'object', properties: {} } },
+      ],
+      thinking: true,
+    });
+    const body = JSON.parse(req.body ?? '{}') as { contents: Array<{ role: string; parts: Array<Record<string, unknown>> }> };
+    // Must alternate cleanly: user -> model (merged text, zero functionCalls) -> user
+    expect(body.contents.map((c) => c.role)).toEqual(['user', 'model', 'user']);
+    const modelParts = body.contents[1]?.parts ?? [];
+    expect(modelParts.some((p) => 'functionCall' in p)).toBe(false);
+    expect(modelParts.map((p) => p.text)).toEqual(['Starting primitives.', 'Stopped.']);
+  });
+
+  it('anchors long single-turn tool histories with the leading user prompt when trimming', () => {
+    const transcript: TranscriptMessage[] = [{ role: 'user', text: 'Build every CAD tool' }];
+    for (let i = 0; i < 20; i += 1) {
+      transcript.push({
+        role: 'assistant',
+        text: '',
+        toolCalls: [{ id: `c_${i}`, name: 'solid.box', arguments: {} }],
+        replay: [{ functionCall: { name: 'solid_box', args: {} } }],
+      });
+      transcript.push({ role: 'tool', text: `box_${i}`, toolCallId: `c_${i}`, toolName: 'solid.box' });
+    }
+    transcript.push({ role: 'assistant', text: 'Stopped.' });
+
+    const trimmed = trimTranscript(transcript, 30);
+    expect(trimmed[0]?.role).toBe('user');
+    expect(trimmed[0]?.text).toBe('Build every CAD tool');
+
+    const req = buildChatRequest({
+      provider: 'gemini',
+      model: 'gemini-4-hydrogen',
+      apiKey: 'k',
+      system: 'Build.',
+      messages: [...trimmed, { role: 'user', text: 'Hello?' }],
+      tools: [{ name: 'solid.box', description: 'Box', parameters: { type: 'object', properties: {} } }],
+      thinking: true,
+    });
+    const body = JSON.parse(req.body ?? '{}') as { contents: Array<{ role: string; parts: Array<Record<string, unknown>> }> };
+    // First content entry MUST be role 'user' so Gemini never rejects an orphaned model functionCall turn
+    expect(body.contents[0]?.role).toBe('user');
+    expect(body.contents[body.contents.length - 1]?.role).toBe('user');
+    // Every model functionCall turn must be immediately preceded by a user turn and followed by a functionResponse user turn
+    for (let i = 0; i < body.contents.length; i += 1) {
+      const turn = body.contents[i]!;
+      const hasFnCall = turn.parts.some((p) => 'functionCall' in p);
+      if (hasFnCall) {
+        expect(i).toBeGreaterThan(0);
+        expect(body.contents[i - 1]?.role).toBe('user');
+        expect(body.contents[i + 1]?.role).toBe('user');
+        expect(body.contents[i + 1]?.parts.some((p) => 'functionResponse' in p)).toBe(true);
+      }
+    }
   });
 });
