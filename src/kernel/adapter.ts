@@ -11963,6 +11963,85 @@ function buildSplineAwareEdges(
   return edges.length >= 2 ? edges : null;
 }
 
+function detectEllipse(
+  uv: [number, number][],
+): { center: [number, number]; rx: number; ry: number; angleDeg: number } | null {
+  const n = uv.length;
+  if (n < 16) return null;
+  // Require roughly uniform centroid / bbox center
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  let sx = 0, sy = 0;
+  for (const [x, y] of uv) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    sx += x;
+    sy += y;
+  }
+  const cx = (minX + maxX) * 0.5;
+  const cy = (minY + maxY) * 0.5;
+  const meanX = sx / n;
+  const meanY = sy / n;
+  const span = Math.max(maxX - minX, maxY - minY);
+  if (!(span > 1e-4)) return null;
+  if (Math.hypot(cx - meanX, cy - meanY) > span * 0.05) return null;
+
+  // Principal axes via 2x2 covariance matrix
+  let cxx = 0, cxy = 0, cyy = 0;
+  for (const [x, y] of uv) {
+    const dx = x - cx;
+    const dy = y - cy;
+    cxx += dx * dx;
+    cxy += dx * dy;
+    cyy += dy * dy;
+  }
+  const angleRad = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
+  const ca = Math.cos(angleRad);
+  const sa = Math.sin(angleRad);
+
+  let rx = 0, ry = 0;
+  const local: [number, number][] = [];
+  for (const [x, y] of uv) {
+    const dx = x - cx;
+    const dy = y - cy;
+    const u = dx * ca + dy * sa;
+    const v = -dx * sa + dy * ca;
+    if (Math.abs(u) > rx) rx = Math.abs(u);
+    if (Math.abs(v) > ry) ry = Math.abs(v);
+    local.push([u, v]);
+  }
+  if (!(rx > 1e-4 && ry > 1e-4)) return null;
+  // Must be genuinely elliptical (circles are handled by detectCircle)
+  const ratio = Math.max(rx, ry) / Math.min(rx, ry);
+  if (ratio < 1.02 || ratio > 50) return null;
+
+  // Verify every point lies on the ellipse (u/rx)^2 + (v/ry)^2 = 1 within tight tolerance
+  const angles: number[] = [];
+  for (const [u, v] of local) {
+    const val = (u * u) / (rx * rx) + (v * v) / (ry * ry);
+    if (Math.abs(val - 1) > 0.015) return null;
+    angles.push(Math.atan2(v / ry, u / rx));
+  }
+  // Ensure full 360-degree coverage (not a partial arc)
+  angles.sort((a, b) => a - b);
+  let maxGap = 2 * Math.PI - (angles[angles.length - 1]! - angles[0]!);
+  for (let i = 1; i < angles.length; i += 1) {
+    const g = angles[i]! - angles[i - 1]!;
+    if (g > maxGap) maxGap = g;
+  }
+  if (maxGap > (35 * Math.PI) / 180) return null;
+
+  let angleDeg = (angleRad * 180) / Math.PI;
+  if (Math.abs(Math.abs(angleDeg) - 90) < 0.5) {
+    const tmp = rx;
+    rx = ry;
+    ry = tmp;
+    angleDeg = 0;
+  }
+  return { center: [cx, cy], rx, ry, angleDeg };
+}
+
 function buildRegion(
   smlib: typeof import('@classcad/smlibwasm'),
   host: import('@classcad/smlibwasm').Plane,
@@ -11970,6 +12049,18 @@ function buildRegion(
   edgeIds?: string[],
   splineIds?: ReadonlySet<string>,
 ) {
+  const circle = detectCircle(uv);
+  if (circle) {
+    return smlib.Circle(circle.radius).moved(smlib.Pos(circle.center[0], circle.center[1])).on(host);
+  }
+  const ellipse = detectEllipse(uv);
+  if (ellipse) {
+    let sk = smlib.Ellipse(ellipse.rx, ellipse.ry);
+    if (Math.abs(ellipse.angleDeg) > 1e-4) {
+      sk = sk.rotate(smlib.Axis.Z, ellipse.angleDeg);
+    }
+    return sk.moved(smlib.Pos(ellipse.center[0], ellipse.center[1])).on(host);
+  }
   if (edgeIds && splineIds && splineIds.size > 0) {
     try {
       const splineEdges = buildSplineAwareEdges(smlib, uv, edgeIds, splineIds);
@@ -11980,10 +12071,6 @@ function buildRegion(
     } catch {
       // Fall back to arc/polygon path below.
     }
-  }
-  const circle = detectCircle(uv);
-  if (circle) {
-    return smlib.Circle(circle.radius).moved(smlib.Pos(circle.center[0], circle.center[1])).on(host);
   }
   const wireEdges = loopToEdges(smlib, uv);
   if (wireEdges && wireEdges.length >= 2) {
@@ -14952,6 +15039,27 @@ function filletWithOverlapRetry(
     // same failing multi-edge kernel + Forge call a second time (doubling failure latency).
     const canPropagate = hasUnselectedTangentNeighbor(work, selected);
     const inputStrict = work.isValid({ strict: true });
+    // SMLib's rolling-ball corner solver is sensitive to the input edge list ordering;
+    // when arbitrary click/export order fails, retrying in the solid's topological edge
+    // order (and reversed) often succeeds cleanly in a single simultaneous pass.
+    if (selected.length > 1) {
+      const workEdges = [...work.edges()];
+      const topoOrdered = workEdges.filter((we) => selected.some((se) => we.equals(se)));
+      const sameOrder =
+        topoOrdered.length === selected.length && topoOrdered.every((e, i) => e.equals(selected[i]!));
+      const candidates = sameOrder ? [topoOrdered.slice().reverse()] : [topoOrdered, topoOrdered.slice().reverse()];
+      for (const ordered of candidates) {
+        if (ordered.length !== selected.length) continue;
+        try {
+          const retried = work.fillet(ordered, radius);
+          if (retried.isValid() && (!inputStrict || retried.check().length === 0) && !bboxOvershoots(work, retried)) {
+            return retried;
+          }
+        } catch {
+          // Try next ordering / fallback.
+        }
+      }
+    }
     if (isOverlap && canPropagate) {
       // First: if tangent-chain propagation dragged the fillet onto adjacent edges whose
       // rounds collide or exceed a thin wall (e.g. Gridfinity Scoop R=20mm propagating
@@ -14976,7 +15084,7 @@ function filletWithOverlapRetry(
         // Fall through to connected-component / concave Boolean fallback or original error.
       }
     }
-    if (isCornerOrKernelFail && selected.length > 1) {
+    if ((isCornerOrKernelFail || isOverlap) && selected.length > 1) {
       // Connected-component fallback: when a multi-edge fillet spans disjoint edge chains
       // (or chains that only interact across a thin wall/tangent pinch), applying one
       // vertex-connected group at a time preserves 3-way corner patches and tangent chains
@@ -15341,22 +15449,118 @@ function tryConcaveLinearFillet(
   if (selected.length === 0 || !(radius > 1e-4)) return null;
   let current = solid;
   for (let idx = 0; idx < selected.length; idx += 1) {
-    const edge = idx === 0
-      ? selected[0]
-      : [...current.edges()].find(
-          (cand) =>
-            cand.center().distanceTo(selected[idx].center()) < 1e-2 &&
-            Math.abs(cand.length - selected[idx].length) < 1e-2,
-        );
-    if (!edge) return null;
+    const orig = selected[idx]!;
+    // Build each concave fillet wedge against the original solid's exact untouched edge
+    // geometry (so earlier wedges shortening an adjacent meeting edge never drop it) and
+    // fuse into the running result.
     const next =
-      tryConcaveCylinderPlaneFillet(smlib, current, [edge], radius) ??
-      tryConcaveCylinderCylinderFillet(smlib, current, [edge], radius) ??
-      tryConcavePlanePlaneFillet(smlib, current, [edge], radius);
+      tryConcaveArcPlaneFillet(smlib, solid, [orig], radius, current) ??
+      tryConcavePlanePlaneFillet(smlib, solid, [orig], radius, current) ??
+      (() => {
+        const edge =
+          idx === 0
+            ? orig
+            : [...current.edges()].find(
+                (cand) =>
+                  cand.geomType === orig.geomType &&
+                  cand.center().distanceTo(orig.center()) < 1e-2 &&
+                  Math.abs(cand.length - orig.length) < 1e-2,
+              );
+        if (!edge) return null;
+        return (
+          tryConcaveCylinderPlaneFillet(smlib, current, [edge], radius) ??
+          tryConcaveCylinderCylinderFillet(smlib, current, [edge], radius)
+        );
+      })();
     if (!next) return null;
     current = next;
   }
   return current;
+}
+
+/**
+ * Exact concave fillet along a circular-arc edge where a cylindrical face meets a
+ * perpendicular planar face (e.g. a divider wall meeting a curved scoop cylinder):
+ * sweeps the exact quarter-round concave wedge along the arc edge and fuses it.
+ */
+function tryConcaveArcPlaneFillet(
+  smlib: typeof import('@classcad/smlibwasm'),
+  solid: SmlibPart,
+  selected: Edge[],
+  radius: number,
+  fuseInto: SmlibPart = solid,
+): SmlibPart | null {
+  if (selected.length !== 1 || !(radius > 1e-4)) return null;
+  const edge = selected[0]!;
+  if (edge.geomType === 'line' || !(edge.length > 1e-4)) return null;
+  const faces = [...edge.faces()];
+  if (faces.length !== 2) return null;
+  const planeFace = faces.find((f) => f.isPlanar);
+  const cylFace = faces.find((f) => !f.isPlanar);
+  if (!planeFace || !cylFace) return null;
+
+  const p0 = edge.start;
+  const mid = edge.pointAt(0.5);
+  const nP = planeFace.normalAt(mid);
+  const nC0 = cylFace.normalAt(p0);
+  // Require perpendicular plane and cylinder (90-degree concave corner)
+  const dotNC = nP.x * nC0.x + nP.y * nC0.y + nP.z * nC0.z;
+  if (Math.abs(dotNC) > 0.05) return null;
+
+  // Check concavity: point offset along nP + nC0 from mid must lie OUTSIDE the solid (in the concave pocket)
+  // while points along -nP or -nC0 lie inside the walls.
+  const nCMid = cylFace.normalAt(mid);
+  const testOut = {
+    x: mid.x + (nP.x + nCMid.x) * Math.min(0.1, radius * 0.2),
+    y: mid.y + (nP.y + nCMid.y) * Math.min(0.1, radius * 0.2),
+    z: mid.z + (nP.z + nCMid.z) * Math.min(0.1, radius * 0.2),
+  };
+  try {
+    const cls = solid.classify([testOut.x, testOut.y, testOut.z]);
+    const label = Array.isArray(cls) ? cls[0] : cls;
+    if (label === 'in') return null;
+  } catch {
+    // Continue if classify unavailable
+  }
+
+  // Build exact concave quarter-round profile at p0 in the plane spanned by (nP, nC0)
+  const t0 = edge.tangentAt(0);
+  const tLen = Math.hypot(t0.x, t0.y, t0.z);
+  if (tLen < 1e-6) return null;
+  const tUnit: [number, number, number] = [t0.x / tLen, t0.y / tLen, t0.z / tLen];
+  // Construct orthonormal (uAxis = nP, vAxis = cross(tUnit, uAxis)) so the plane normal is tUnit
+  const uAxis: [number, number, number] = [nP.x, nP.y, nP.z];
+  const vRaw: [number, number, number] = [
+    tUnit[1] * uAxis[2] - tUnit[2] * uAxis[1],
+    tUnit[2] * uAxis[0] - tUnit[0] * uAxis[2],
+    tUnit[0] * uAxis[1] - tUnit[1] * uAxis[0],
+  ];
+  const vLen = Math.hypot(vRaw[0], vRaw[1], vRaw[2]);
+  if (vLen < 1e-6) return null;
+  const vAxis: [number, number, number] = [vRaw[0] / vLen, vRaw[1] / vLen, vRaw[2] / vLen];
+  const vSign = vAxis[0] * nC0.x + vAxis[1] * nC0.y + vAxis[2] * nC0.z >= 0 ? 1 : -1;
+
+  const eps = Math.min(0.01, radius * 0.01);
+  const r = radius;
+  const s = vSign;
+  const k = 1 - Math.SQRT1_2; // 1 - cos(45°)
+  const profilePlane = new smlib.Plane([p0.x, p0.y, p0.z], uAxis, tUnit);
+  try {
+    const w = new smlib.Wire([
+      smlib.Line([-eps, -eps * s, 0], [r, -eps * s, 0]),
+      smlib.Line([r, -eps * s, 0], [r, 0, 0]),
+      smlib.ThreePointArc([r, 0, 0], [r * k, r * k * s, 0], [0, r * s, 0]),
+      smlib.Line([0, r * s, 0], [-eps, r * s, 0]),
+      smlib.Line([-eps, r * s, 0], [-eps, -eps * s, 0]),
+    ]);
+    const prof = w.toSketch().on(profilePlane);
+    const swept = smlib.sweep(prof, edge);
+    const fused = fuseInto.fuse(swept);
+    if (fused.isValid()) return fused;
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 function tryConcaveCylinderPlaneFillet(
@@ -15813,17 +16017,19 @@ function tryConcavePlanePlaneFillet(
   solid: SmlibPart,
   selected: Edge[],
   radius: number,
+  fuseInto: SmlibPart = solid,
 ): SmlibPart | null {
   if (selected.length === 0 || !(radius > 1e-4)) return null;
-  let current = solid;
+  let current = fuseInto;
   for (let idx = 0; idx < selected.length; idx += 1) {
-    const edge = idx === 0
-      ? selected[0]
-      : [...current.edges()].find(
-          (cand) =>
-            cand.center().distanceTo(selected[idx].center()) < 1e-2 &&
-            Math.abs(cand.length - selected[idx].length) < 1e-2,
-        );
+    const edge =
+      idx === 0
+        ? selected[0]
+        : [...current.edges()].find(
+            (cand) =>
+              cand.center().distanceTo(selected[idx].center()) < 1e-2 &&
+              Math.abs(cand.length - selected[idx].length) < 1e-2,
+          );
     if (!edge || edge.geomType !== 'line' || !(edge.length > 1e-4)) return null;
     const faces = [...edge.faces()];
     if (faces.length !== 2 || !faces[0].isPlanar || !faces[1].isPlanar) return null;

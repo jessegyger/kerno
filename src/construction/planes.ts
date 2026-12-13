@@ -17,7 +17,7 @@ import {
 import { TopoRefSchema, type TopoRef } from '../core/naming/topoRef';
 import type { EvalContext } from '../core/expressions/evaluator';
 import { findSketch, lineWorld, type SketchParams } from '../sketch/model';
-import { placementOnFace } from '../sketch/placement';
+import { syncPlacementToPlane } from '../sketch/placement';
 
 export type Vec3 = [number, number, number];
 export type ConstructionPlaneBounds = [number, number, number, number]; // [minU, maxU, minV, maxV]
@@ -625,16 +625,17 @@ export function syncConstructionDatumsInDoc(doc: DocumentModel): DocumentModel {
     if (!planeRef || Array.isArray(planeRef) || planeRef.kind !== 'datum') return feat;
     const datum = nextDatums[planeRef.id];
     if (!datum || datum.builtIn || datum.kind !== 'plane') return feat;
-    const built = placementOnFace(datum.origin, datum.direction);
     const sp = feat.params as unknown as SketchParams | undefined;
     if (!sp) return feat;
+    const synced = syncPlacementToPlane(sp.placement, sp.plane, datum.origin, datum.direction);
+    if (!synced.changed) return feat;
     featuresChanged = true;
     return {
       ...feat,
       params: {
         ...feat.params,
-        plane: built.plane,
-        placement: built.placement,
+        plane: synced.plane,
+        placement: synced.placement,
       },
     };
   });

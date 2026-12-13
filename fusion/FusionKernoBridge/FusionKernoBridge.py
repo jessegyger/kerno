@@ -3052,7 +3052,9 @@ def serialize_pattern_rect(feature, index):
 
     spacing_type = 'extent'
     try:
-        dt = feature.distanceType
+        dt = getattr(feature, 'patternDistanceType', None)
+        if dt is None:
+            dt = getattr(feature, 'distanceType', None)
         if dt == adsk.fusion.PatternDistanceType.SpacingPatternDistanceType:
             spacing_type = 'spacing'
     except Exception:

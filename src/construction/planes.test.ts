@@ -532,4 +532,54 @@ describe('construction planes: offset plane & plane at angle', () => {
     gizmo.dispose();
     store.close();
   });
+
+  it('moves sketches hosted on a parametric offset plane when the driving parameter changes while preserving UV axes', () => {
+    const store = useDocumentStore.getState();
+    store.dispatch({
+      type: 'param.set',
+      version: 1,
+      params: { name: 'binHeight', expr: '42 mm', unitKind: 'length' },
+    });
+    store.dispatch({
+      type: 'construction.offsetPlane.create',
+      version: 1,
+      params: {
+        id: 'cp_top',
+        name: 'Wall top plane',
+        base: { kind: 'datum', id: 'dat_plane_xy' },
+        distance: 'binHeight',
+      },
+    });
+    store.dispatch({
+      type: 'sketch.create',
+      version: 1,
+      params: {
+        id: 'sk_lip',
+        name: 'Lip profile',
+        plane: 'xy',
+        planeDatumId: 'cp_top',
+        placement: {
+          origin: [0, 0, 42],
+          x: [0, 1, 0],
+          y: [-1, 0, 0],
+          normal: [0, 0, 1],
+        },
+      },
+    });
+
+    store.dispatch({
+      type: 'param.set',
+      version: 1,
+      params: { name: 'binHeight', expr: '21 mm', unit: 'length' },
+    });
+
+    const doc = useDocumentStore.getState().document;
+    const sk = doc.features.find((f) => f.id === 'sk_lip')!;
+    const placement = (sk.params as { placement?: { origin: number[]; x: number[]; y: number[]; normal: number[] } }).placement;
+    expect(placement?.origin).toEqual([0, 0, 21]);
+    // Custom UV axes must be preserved when the plane shifts along its normal
+    expect(placement?.x).toEqual([0, 1, 0]);
+    expect(placement?.y).toEqual([-1, 0, 0]);
+    expect(placement?.normal).toEqual([0, 0, 1]);
+  });
 });

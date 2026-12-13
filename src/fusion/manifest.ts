@@ -321,6 +321,7 @@ export interface FusionConstructionPlaneStep {
   yAxis?: Vec3;
   definitionType?: string;
   offsetMm?: number;
+  offsetExpr?: string;
   basePlaneName?: string;
   visible?: boolean;
 }
@@ -1177,6 +1178,7 @@ function readStep(value: unknown, index: number): FusionStep {
       ...(Array.isArray(value.yAxis) ? { yAxis: readVec3(value.yAxis, `${where}.yAxis`) } : {}),
       ...(typeof value.definitionType === 'string' && value.definitionType ? { definitionType: value.definitionType } : {}),
       ...(typeof value.offsetMm === 'number' && Number.isFinite(value.offsetMm) ? { offsetMm: value.offsetMm } : {}),
+      ...(typeof value.offsetExpr === 'string' && value.offsetExpr.trim() ? { offsetExpr: value.offsetExpr.trim() } : {}),
       ...(typeof value.basePlaneName === 'string' && value.basePlaneName ? { basePlaneName: value.basePlaneName } : {}),
       ...(typeof value.visible === 'boolean' ? { visible: value.visible } : {}),
     };
@@ -1433,11 +1435,19 @@ export function readExportManifest(raw: unknown): FusionManifest {
         offsetParam && typeof offsetParam.valueMm === 'number' && Number.isFinite(offsetParam.valueMm)
           ? offsetParam.valueMm
           : undefined;
-      const planarEntity = defn && isObject(defn.planarEntity) ? defn.planarEntity : null;
-      const basePlaneName =
-        planarEntity && planarEntity.kind === 'origin' && typeof planarEntity.name === 'string'
-          ? planarEntity.name
+      const offsetExpr =
+        offsetParam && typeof offsetParam.expression === 'string' && offsetParam.expression.trim()
+          ? offsetParam.expression.trim()
           : undefined;
+      const planarEntity = defn && isObject(defn.planarEntity) ? defn.planarEntity : null;
+      const rawBaseName =
+        planarEntity &&
+        (planarEntity.kind === 'origin' || planarEntity.kind === 'constructionPlane') &&
+        typeof planarEntity.name === 'string'
+          ? planarEntity.name.trim().toUpperCase()
+          : undefined;
+      const basePlaneName =
+        rawBaseName === 'XY' || rawBaseName === 'XZ' || rawBaseName === 'YZ' ? rawBaseName : undefined;
       return {
         kind: 'feature',
         type: 'constructionPlane',
@@ -1455,6 +1465,7 @@ export function readExportManifest(raw: unknown): FusionManifest {
           ? { definitionType: pl.definitionType }
           : {}),
         ...(offsetMm !== undefined ? { offsetMm } : {}),
+        ...(offsetExpr ? { offsetExpr } : {}),
         ...(basePlaneName ? { basePlaneName } : {}),
         ...(typeof pl.isVisible === 'boolean' ? { visible: pl.isVisible } : {}),
       };
@@ -1497,21 +1508,35 @@ export function readExportManifest(raw: unknown): FusionManifest {
         if (pl.isSuppressed === true || includedPlaneNames.has(pl.name)) continue;
         const built = buildPlaneStep(`cplane_${pi}_${pl.name.replace(/\W+/g, '_')}`, pl.name, pl);
         if (!built) continue;
-        const tIdx =
+        const rawTimelineIdx =
           typeof pl.timelineIndex === 'number' && Number.isFinite(pl.timelineIndex) && pl.timelineIndex >= 0
             ? pl.timelineIndex
-            : timelineIndexByName.get(pl.name) ?? Number.MAX_SAFE_INTEGER;
+            : timelineIndexByName.get(pl.name);
+        // Origin-based construction planes whose timelineIndex was lost inside a Fusion timeline group
+        // have no solid dependencies and must precede any sketches hosted on them.
+        const tIdx =
+          rawTimelineIdx !== undefined
+            ? rawTimelineIdx
+            : built.basePlaneName
+              ? -1000 + pi
+              : Number.MAX_SAFE_INTEGER;
         toInsert.push({ timelineIndex: tIdx, step: built });
       }
       toInsert.sort((a, b) => a.timelineIndex - b.timelineIndex);
+      let leadingOriginPlanes = 0;
       for (const item of toInsert) {
         let insertAt = manifest.steps.length;
-        for (let si = 0; si < manifest.steps.length; si++) {
-          const st = manifest.steps[si];
-          const stIdx = timelineIndexByName.get(st.name);
-          if (stIdx !== undefined && stIdx > item.timelineIndex) {
-            insertAt = si;
-            break;
+        if (item.timelineIndex < 0) {
+          insertAt = leadingOriginPlanes;
+          leadingOriginPlanes += 1;
+        } else {
+          for (let si = 0; si < manifest.steps.length; si++) {
+            const st = manifest.steps[si];
+            const stIdx = timelineIndexByName.get(st.name);
+            if (stIdx !== undefined && stIdx > item.timelineIndex) {
+              insertAt = si;
+              break;
+            }
           }
         }
         manifest.steps.splice(insertAt, 0, item.step);

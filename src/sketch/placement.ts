@@ -118,6 +118,48 @@ export function coplanarPlacement(
   return Math.abs(along) < 0.05;
 }
 
+/**
+ * Sync a sketch's placement onto an updated construction plane frame.
+ * When the plane normal stays parallel (including anti-parallel, e.g. flipped Fusion sketch frames),
+ * preserve the sketch's UV axes and normal and only shift the origin onto the plane.
+ */
+export function syncPlacementToPlane(
+  prev: SketchPlacement | undefined,
+  prevPlane: DatumPlane,
+  origin: [number, number, number],
+  direction: [number, number, number],
+): { plane: DatumPlane; placement: SketchPlacement; changed: boolean } {
+  if (prev) {
+    const dot =
+      prev.normal[0] * direction[0] +
+      prev.normal[1] * direction[1] +
+      prev.normal[2] * direction[2];
+    if (Math.abs(dot) > 0.999) {
+      const delta =
+        (origin[0] - prev.origin[0]) * direction[0] +
+        (origin[1] - prev.origin[1]) * direction[1] +
+        (origin[2] - prev.origin[2]) * direction[2];
+      if (Math.abs(delta) <= 1e-9) {
+        return { plane: prevPlane, placement: prev, changed: false };
+      }
+      return {
+        plane: prevPlane,
+        placement: {
+          ...prev,
+          origin: [
+            prev.origin[0] + direction[0] * delta,
+            prev.origin[1] + direction[1] * delta,
+            prev.origin[2] + direction[2] * delta,
+          ],
+        },
+        changed: true,
+      };
+    }
+  }
+  const built = placementOnFace(origin, direction);
+  return { plane: built.plane, placement: built.placement, changed: true };
+}
+
 /** Group key for every sketch that lies on one geometric plane. */
 export function coplanarKey(plane: string, placement: SketchPlacement | null): string {
   if (!placement) return `datum:${plane}`;

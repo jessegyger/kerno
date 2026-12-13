@@ -18,7 +18,7 @@ import {
   solvePreparedSketch,
   stampPatternCopiesOfOffsets,
 } from './patternRelation';
-import { placementOnFace, type PlaneId, type SketchPlacement } from './placement';
+import { syncPlacementToPlane, type PlaneId, type SketchPlacement } from './placement';
 
 /**
  * A sketch stores curves and constraints. During regen it deterministically
@@ -30,12 +30,15 @@ registerFeatureEvaluator('sketch', (adapter, doc, feature, bodies, ctx) => {
   if (planeRef && !Array.isArray(planeRef) && planeRef.kind === 'datum') {
     const datum = doc.datums[planeRef.id];
     if (datum && !datum.builtIn && datum.kind === 'plane') {
-      const built = placementOnFace(datum.origin, datum.direction);
-      feature.params = {
-        ...feature.params,
-        plane: built.plane,
-        placement: built.placement,
-      };
+      const sp = feature.params as unknown as SketchParams | undefined;
+      const synced = syncPlacementToPlane(sp?.placement, sp?.plane ?? 'xy', datum.origin, datum.direction);
+      if (synced.changed) {
+        feature.params = {
+          ...feature.params,
+          plane: synced.plane,
+          placement: synced.placement,
+        };
+      }
     }
   }
   const params = feature.params as unknown as (SketchParams & { preSolved?: boolean }) | undefined;

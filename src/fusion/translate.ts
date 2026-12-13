@@ -750,6 +750,7 @@ export function sketchCommands(
   step: FusionSketchStep,
   stepIndex: number,
   knownParams?: Set<string>,
+  planeDatumId?: string,
 ): Command[] {
   const placement = placementOf(step.frame);
   const create: Command = {
@@ -760,6 +761,7 @@ export function sketchCommands(
       name: step.name,
       plane: 'xy',
       ...(placement ? { placement } : {}),
+      ...(planeDatumId ? { planeDatumId } : {}),
     },
   };
   const keptCurves = step.curves
@@ -809,9 +811,31 @@ export function planManifest(manifest: FusionManifest): PlannedStep[] {
       const notes = [
         ...(step.partial ? [step.partial] : []),
       ];
+      // Attach the sketch to an earlier construction plane if their frames are coplanar
+      // so parameter changes that move the plane also move the sketch.
+      let planeDatumId: string | undefined;
+      if (step.frame) {
+        for (let pi = index - 1; pi >= 0; pi -= 1) {
+          const prev = manifest.steps[pi];
+          if (!prev || prev.kind !== 'feature' || isUnsupportedStep(prev) || prev.type !== 'constructionPlane') continue;
+          const dot =
+            prev.normal[0] * step.frame.normal[0] +
+            prev.normal[1] * step.frame.normal[1] +
+            prev.normal[2] * step.frame.normal[2];
+          if (Math.abs(dot) < 0.999) continue;
+          const along =
+            (step.frame.origin[0] - prev.origin[0]) * prev.normal[0] +
+            (step.frame.origin[1] - prev.origin[1]) * prev.normal[1] +
+            (step.frame.origin[2] - prev.origin[2]) * prev.normal[2];
+          if (Math.abs(along) < 0.05) {
+            planeDatumId = featureGcadId(pi);
+            break;
+          }
+        }
+      }
       return {
         ...base,
-        build: { kind: 'commands', commands: sketchCommands(step, index, knownParams) },
+        build: { kind: 'commands', commands: sketchCommands(step, index, knownParams, planeDatumId) },
         ...(notes.length ? { note: notes.join(' ') } : {}),
       };
     }
@@ -2169,6 +2193,25 @@ function sweepCommand(
   if (!loop) {
     throw new Error(`${step.name}: no closed profile loop found on sketch "${sketchStep.name}".`);
   }
+  let profileUv = loop.uv;
+  let profileLoopKey = loop.key;
+  let profileHoles = loop.holes;
+  const singleCurveIdx = step.profiles[0]?.curves.length === 1 ? step.profiles[0].curves[0] : undefined;
+  if (singleCurveIdx !== undefined) {
+    const rawCurve = sketchStep.curves[singleCurveIdx];
+    const wantId = curveGcadId(sketchIndex, singleCurveIdx);
+    if (
+      rawCurve &&
+      rawCurve.kind === 'spline' &&
+      rawCurve.closed &&
+      rawCurve.points.length >= 3 &&
+      !loop.key.includes(wantId)
+    ) {
+      profileUv = rawCurve.points;
+      profileLoopKey = `${sketchId}|${wantId}`;
+      profileHoles = [];
+    }
+  }
 
   const f = sketchStep.frame ?? {
     origin: [0, 0, 0] as [number, number, number],
@@ -2230,10 +2273,10 @@ function sweepCommand(
       profile: {
         kind: 'sketch',
         sketchId,
-        loopKey: loop.key,
+        loopKey: profileLoopKey,
         frame,
-        uv: loop.uv,
-        ...(loop.holes && loop.holes.length > 0 ? { holes: loop.holes } : {}),
+        uv: profileUv,
+        ...(profileHoles && profileHoles.length > 0 ? { holes: profileHoles } : {}),
       },
       path: {
         kind: 'custom',
@@ -2475,7 +2518,11 @@ function scaleCommand(step: FusionScaleStep, plan: PlannedStep, ctx: ApplyContex
   };
 }
 
-function constructionPlaneCommands(step: FusionConstructionPlaneStep, plan: PlannedStep): Command[] {
+function constructionPlaneCommands(
+  step: FusionConstructionPlaneStep,
+  plan: PlannedStep,
+  knownParams?: Set<string>,
+): Command[] {
   const id = featureGcadId(plan.index);
   const originDatum =
     step.basePlaneName === 'XY'
@@ -2484,6 +2531,14 @@ function constructionPlaneCommands(step: FusionConstructionPlaneStep, plan: Plan
         ? ('dat_plane_xz' as const)
         : step.basePlaneName === 'YZ'
           ? ('dat_plane_yz' as const)
+          : null;
+  const datumNormal: [number, number, number] | null =
+    originDatum === 'dat_plane_xy'
+      ? [0, 0, 1]
+      : originDatum === 'dat_plane_xz'
+        ? [0, 1, 0]
+        : originDatum === 'dat_plane_yz'
+          ? [1, 0, 0]
           : null;
   const base =
     originDatum && step.offsetMm !== undefined && Number.isFinite(step.offsetMm)
@@ -2495,10 +2550,18 @@ function constructionPlaneCommands(step: FusionConstructionPlaneStep, plan: Plan
           normal: step.normal,
           ...(step.yAxis ? { up: step.yAxis } : {}),
         };
-  const distance =
-    originDatum && step.offsetMm !== undefined && Number.isFinite(step.offsetMm)
-      ? mmText(step.offsetMm)
-      : '0 mm';
+  let distance = '0 mm';
+  if (originDatum && datumNormal && step.offsetMm !== undefined && Number.isFinite(step.offsetMm)) {
+    const signedOffset =
+      step.origin[0] * datumNormal[0] + step.origin[1] * datumNormal[1] + step.origin[2] * datumNormal[2];
+    const flipped = Math.abs(step.offsetMm) > 1e-6 && signedOffset * step.offsetMm < 0;
+    if (step.offsetExpr) {
+      const sanitized = sanitizeDimExpr(step.offsetExpr, Math.abs(step.offsetMm), false, knownParams);
+      distance = flipped ? `-(${sanitized})` : sanitized;
+    } else {
+      distance = mmText(flipped ? -step.offsetMm : step.offsetMm);
+    }
+  }
   const cmds: Command[] = [
     {
       type: 'construction.offsetPlane.create',
@@ -2578,7 +2641,10 @@ export function commandsFor(
     }
     if (step.type === 'sweep') return [sweepCommand(step, planned, manifest, ctx)];
     if (step.type === 'patternRect') return [patternRectCommand(step, planned, ctx)];
-    if (step.type === 'constructionPlane') return constructionPlaneCommands(step, planned);
+    if (step.type === 'constructionPlane') {
+      const knownParams = new Set(manifest.parameters.map((p) => p.name.toLowerCase()));
+      return constructionPlaneCommands(step, planned, knownParams);
+    }
     if (step.type === 'chamfer') return chamferCommands(step, planned, ctx);
     throw new Error(`${step.name}: ${step.type} has no Kerno equivalent yet.`);
   })();
