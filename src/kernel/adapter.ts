@@ -181,9 +181,9 @@ function isFlushRefusal(error: unknown): boolean {
 function offsetTool(tool: ShapeHandle, nudge: number): ShapeHandle {
   const part = asPart(tool);
   try {
-    return asShape(part.offset(nudge, { corners: 'round' }));
-  } catch {
     return asShape(part.offset(nudge, { corners: 'sharp' }));
+  } catch {
+    return asShape(part.offset(nudge, { corners: 'round' }));
   }
 }
 
@@ -1530,6 +1530,94 @@ export class SMLibKernelAdapter {
       return exact();
     } catch (error) {
       if (!isFlushRefusal(error)) throw error;
+      // If a multi-profile cut tool is a multi-solid compound (e.g. adjacent sketch regions
+      // sharing a boundary edge), cutting one lump at a time avoids compound self-touch
+      // failures and prevents falling back to rounded tool-offset micro-fillets.
+      if (operation === 'cut') {
+        const toolLumps = [...asPart(tool).solids()];
+        if (toolLumps.length > 1) {
+          try {
+            let acc = shape;
+            for (const lump of toolLumps) {
+              acc = this.cutFlush(acc, asShape(lump));
+            }
+            if (asPart(acc).isValid()) return acc;
+          } catch {
+            // Fall through to coplanar-cap / shift / offsetTool fallbacks.
+          }
+        }
+      }
+      // For cuts that fail on coplanar caps (e.g. a tool face sitting flush with an outward
+      // planar face of the target solid), extend ONLY those coplanar tool faces outward into
+      // open air by 0.05 mm FIRST (before offsetTool, which can add 0.01 mm micro-fillet
+      // slivers). This leaves zero extra faces and exact volume.
+      if (operation === 'cut') {
+        try {
+          const shapePart = asPart(shape);
+          const toolPart = asPart(tool);
+          const hostPlanes: { o: { x: number; y: number; z: number }; n: { x: number; y: number; z: number } }[] = [];
+          for (const hf of shapePart.faces()) {
+            if (!hf.isPlanar) continue;
+            hostPlanes.push({ o: hf.center(), n: hf.normalAt() });
+          }
+          const coplanarToolFaces: Face[] = [];
+          for (const tf of toolPart.faces()) {
+            if (!tf.isPlanar) continue;
+            const tn = tf.normalAt();
+            const to = tf.center();
+            const isFlushOutward = hostPlanes.some((hp) => {
+              const dot = tn.x * hp.n.x + tn.y * hp.n.y + tn.z * hp.n.z;
+              if (dot < 0.999) return false;
+              const gap = (to.x - hp.o.x) * hp.n.x + (to.y - hp.o.y) * hp.n.y + (to.z - hp.o.z) * hp.n.z;
+              return Math.abs(gap) < 0.01;
+            });
+            if (isFlushOutward) coplanarToolFaces.push(tf);
+          }
+          if (coplanarToolFaces.length > 0) {
+            const extended = asShape(toolPart.offsetFaces(coplanarToolFaces, 0.05));
+            const cutRes = this.cut(shape, extended);
+            if (flushResultIsExact(shape, tool, cutRes, 'cut')) return cutRes;
+          }
+        } catch {
+          // Fall through to offsetTool / sub-10-micron shift fallbacks.
+        }
+      }
+      // For cuts, try a clean sub-10-micron rigid shift BEFORE offsetTool so we never
+      // introduce micro-fillet sliver faces around a tapered or sharp-cornered cutter.
+      if (operation === 'cut') {
+        const toolPart = asPart(tool);
+        const shapePart = asPart(shape);
+        const baseVol = shapePart.volume;
+        const tb = toolPart.bbox();
+        const sb = shapePart.bbox();
+        const scx = (sb.min.x + sb.max.x) * 0.5 - (tb.min.x + tb.max.x) * 0.5;
+        const scy = (sb.min.y + sb.max.y) * 0.5 - (tb.min.y + tb.max.y) * 0.5;
+        const scz = (sb.min.z + sb.max.z) * 0.5 - (tb.min.z + tb.max.z) * 0.5;
+        const unitDirs: [number, number, number][] = [
+          [0, 0, -1],
+          [0, 0, 1],
+          [0, -1, 0],
+          [0, 1, 0],
+          [-1, 0, 0],
+          [1, 0, 0],
+        ];
+        unitDirs.sort(
+          (a, b) =>
+            b[0] * scx + b[1] * scy + b[2] * scz - (a[0] * scx + a[1] * scy + a[2] * scz),
+        );
+        for (const eps of [1e-3, 2e-3, 5e-3]) {
+          for (const [ux, uy, uz] of unitDirs) {
+            try {
+              const shiftedTool = asShape(toolPart.translate(ux * eps, uy * eps, uz * eps));
+              const cutRes = this.cut(shape, shiftedTool);
+              if (asPart(cutRes).volume >= baseVol - 1e-7) continue;
+              if (flushResultIsExact(shape, tool, cutRes, 'cut')) return cutRes;
+            } catch {
+              // Try next axis/epsilon.
+            }
+          }
+        }
+      }
       for (const nudge of FLUSH_NUDGE_MM) {
         try {
           const nudgedTool = offsetTool(tool, nudge);
@@ -1549,7 +1637,7 @@ export class SMLibKernelAdapter {
       // If outward tool-offset could not be cleanly discarded (e.g. a curved wall is tangent
       // to an existing face while a cap is coplanar), try a sub-10-micron shift of the tool
       // to break the exact degeneracy, accepting only a valid, volume- and box-exact result.
-      if (operation === 'fuse') {
+      {
         const toolPart = asPart(tool);
         const shapePart = asPart(shape);
         const baseFaceCount = [...shapePart.faces()].length;
@@ -1593,11 +1681,18 @@ export class SMLibKernelAdapter {
             const dz = uz * eps;
             try {
               const shiftedTool = asShape(toolPart.translate(dx, dy, dz));
-              const fused = lumpCount > 2 ? this.fuse(shape, shiftedTool) : (smooth ? this.fuseSmooth(shape, shiftedTool) : this.fuse(shape, shiftedTool));
-              const fp = asPart(fused);
-              // Reject a shift that buried the tool completely inside the host body (no new faces & no volume gain).
-              if ([...fp.faces()].length <= baseFaceCount && fp.volume <= baseVol + 1e-7) continue;
-              if (flushResultIsExact(shape, tool, fused, 'fuse')) return fused;
+              if (operation === 'cut') {
+                const cutRes = this.cut(shape, shiftedTool);
+                const cp = asPart(cutRes);
+                if (cp.volume >= baseVol - 1e-7) continue;
+                if (flushResultIsExact(shape, tool, cutRes, 'cut')) return cutRes;
+              } else {
+                const fused = lumpCount > 2 ? this.fuse(shape, shiftedTool) : (smooth ? this.fuseSmooth(shape, shiftedTool) : this.fuse(shape, shiftedTool));
+                const fp = asPart(fused);
+                // Reject a shift that buried the tool completely inside the host body (no new faces & no volume gain).
+                if ([...fp.faces()].length <= baseFaceCount && fp.volume <= baseVol + 1e-7) continue;
+                if (flushResultIsExact(shape, tool, fused, 'fuse')) return fused;
+              }
             } catch {
               // Try next axis/epsilon.
             }
@@ -5631,10 +5726,37 @@ export class SMLibKernelAdapter {
       }
     } catch (extrudeErr) {
       let recovered: SmlibPart | null = null;
+      const hasSmoothSplines = loops.some((l) => l.splineIds && l.splineIds.size > 0);
+      const try3DMultiPrism = (): SmlibPart | null => {
+        try {
+          let builtMulti: SmlibPart | null = null;
+          for (const loop of loops) {
+            const piece = extrudeSketchRegion(sketchOf(loop));
+            if (!builtMulti) {
+              builtMulti = piece;
+            } else {
+              try {
+                builtMulti = builtMulti.fuse(piece);
+              } catch {
+                builtMulti = asPart(this.fuseFlush(asShape(builtMulti), asShape(piece), false));
+              }
+            }
+          }
+          return builtMulti && builtMulti.isValid() ? builtMulti : null;
+        } catch {
+          return null;
+        }
+      };
+      // When any profile contains smooth NURBS splines, try 3D per-profile extrude + fuse FIRST
+      // so splines stay exact smooth B-spline surfaces instead of being flattened into dozens of
+      // planar strip facets by 2D polygon union (Clipper2).
+      if (loops.length > 1 && hasSmoothSplines) {
+        recovered = try3DMultiPrism();
+      }
       // Fallback 1a: when multiple 2D profiles fail SMLib 2D sheet-fuse / multi-region extrude
       // (e.g. many adjacent edge-sharing or tangent sketch regions), boolean-union them in 2D
       // first to dissolve internal shared edges and extrude the resulting clean region(s).
-      if (loops.length > 1) {
+      if (!recovered && loops.length > 1) {
         try {
           const unioned = unionProfiles2D(loops);
           if (unioned && unioned.length > 0) {
@@ -5652,25 +5774,8 @@ export class SMLibKernelAdapter {
         }
       }
       // Fallback 1b: extrude each profile individually and union the resulting 3D prisms.
-      if (!recovered && loops.length > 1) {
-        try {
-          let builtMulti: SmlibPart | null = null;
-          for (const loop of loops) {
-            const piece = extrudeSketchRegion(sketchOf(loop));
-            if (!builtMulti) {
-              builtMulti = piece;
-            } else {
-              try {
-                builtMulti = builtMulti.fuse(piece);
-              } catch {
-                builtMulti = asPart(this.fuseFlush(asShape(builtMulti), asShape(piece), false));
-              }
-            }
-          }
-          recovered = builtMulti;
-        } catch {
-          recovered = null;
-        }
+      if (!recovered && loops.length > 1 && !hasSmoothSplines) {
+        recovered = try3DMultiPrism();
       }
       if (recovered) {
         part = recovered;
@@ -7228,16 +7333,18 @@ export class SMLibKernelAdapter {
   public prepareCutExtrusion(
     shape: ShapeHandle,
     frame: ProfileFrame,
-    profiles: { uv: [number, number][]; holes?: [number, number][][]; edgeIds?: string[] }[],
+    profiles: { uv: [number, number][]; holes?: [number, number][][]; edgeIds?: string[]; splineIds?: ReadonlySet<string> }[],
     range: ExtrudeRange,
   ): {
     frame: ProfileFrame;
-    profiles: { uv: [number, number][]; holes?: [number, number][][] }[];
+    profiles: { uv: [number, number][]; holes?: [number, number][][]; edgeIds?: string[]; splineIds?: ReadonlySet<string> }[];
     range: ExtrudeRange;
   } {
-    const strip = (p: { uv: [number, number][]; holes?: [number, number][][] }) => ({
+    const strip = (p: { uv: [number, number][]; holes?: [number, number][][]; edgeIds?: string[]; splineIds?: ReadonlySet<string> }) => ({
       uv: p.uv,
       ...(p.holes ? { holes: p.holes } : {}),
+      ...(p.edgeIds ? { edgeIds: p.edgeIds } : {}),
+      ...(p.splineIds ? { splineIds: p.splineIds } : {}),
     });
     if (!this.smlib || range.both || profiles.length === 0) {
       return { frame, profiles: profiles.map(strip), range };
@@ -7548,17 +7655,25 @@ export class SMLibKernelAdapter {
       }
       if (!anyShifted) {
         return snappedAny
-          ? { uv: baseUv, ...(p.holes ? { holes: p.holes } : {}) }
+          ? {
+              uv: baseUv,
+              ...(p.holes ? { holes: p.holes } : {}),
+              ...(p.edgeIds ? { edgeIds: p.edgeIds } : {}),
+              ...(p.splineIds ? { splineIds: p.splineIds } : {}),
+            }
           : strip(p);
       }
 
       const shiftedUv: [number, number][] = [];
+      const shiftedEdgeIds: string[] | null = p.edgeIds && p.edgeIds.length === nPts ? [] : null;
       for (let i = 0; i < nPts; i += 1) {
         const orig = baseUv[i];
         const prev = edgeLines[(i + nPts - 1) % nPts];
         const curr = edgeLines[i];
+        const eid = shiftedEdgeIds ? p.edgeIds![i]! : '';
         if (prev.off === 0 && curr.off === 0) {
           shiftedUv.push(orig);
+          if (shiftedEdgeIds) shiftedEdgeIds.push(eid);
           continue;
         }
         if (curvedProfile && prev.off === 0 && curr.off > 0) {
@@ -7566,6 +7681,10 @@ export class SMLibKernelAdapter {
           // and step perpendicularly out into open air to eliminate zero-degree tangent cusps.
           shiftedUv.push(orig);
           shiftedUv.push([orig[0] + curr.nx * curr.off, orig[1] + curr.ny * curr.off]);
+          if (shiftedEdgeIds) {
+            shiftedEdgeIds.push('');
+            shiftedEdgeIds.push(eid);
+          }
           continue;
         }
         if (curvedProfile && prev.off > 0 && curr.off === 0) {
@@ -7573,10 +7692,15 @@ export class SMLibKernelAdapter {
           // from open air onto the exact arc start point.
           shiftedUv.push([orig[0] + prev.nx * prev.off, orig[1] + prev.ny * prev.off]);
           shiftedUv.push(orig);
+          if (shiftedEdgeIds) {
+            shiftedEdgeIds.push('');
+            shiftedEdgeIds.push(eid);
+          }
           continue;
         }
         if (prev.len < 1e-9 || curr.len < 1e-9) {
           shiftedUv.push(orig);
+          if (shiftedEdgeIds) shiftedEdgeIds.push(eid);
           continue;
         }
         const det = prev.dx * curr.dy - prev.dy * curr.dx;
@@ -7584,6 +7708,7 @@ export class SMLibKernelAdapter {
           const mx = (prev.nx * prev.off + curr.nx * prev.off) * 0.5;
           const my = (prev.ny * prev.off + curr.ny * prev.off) * 0.5;
           shiftedUv.push([orig[0] + mx, orig[1] + my]);
+          if (shiftedEdgeIds) shiftedEdgeIds.push(eid);
           continue;
         }
         const rx = curr.a[0] - prev.a[0];
@@ -7592,10 +7717,13 @@ export class SMLibKernelAdapter {
         const cand: [number, number] = [prev.a[0] + prev.dx * t, prev.a[1] + prev.dy * t];
         const maxMove = Math.max(0.05, Math.max(prev.off, curr.off) * 3);
         shiftedUv.push(Math.hypot(cand[0] - orig[0], cand[1] - orig[1]) > maxMove ? orig : cand);
+        if (shiftedEdgeIds) shiftedEdgeIds.push(eid);
       }
       return {
         uv: shiftedUv,
         ...(p.holes ? { holes: p.holes } : {}),
+        ...(shiftedEdgeIds ? { edgeIds: shiftedEdgeIds } : {}),
+        ...(p.splineIds ? { splineIds: p.splineIds } : {}),
       };
     });
 
@@ -7662,6 +7790,8 @@ export class SMLibKernelAdapter {
       return {
         uv: p.uv,
         ...(holes ? { holes } : {}),
+        ...(p.edgeIds ? { edgeIds: p.edgeIds } : {}),
+        ...(p.splineIds ? { splineIds: p.splineIds } : {}),
       };
     });
 
@@ -11780,11 +11910,50 @@ function buildSplineAwareEdges(
       if (collinear) {
         edges.push(smlib.Line(pt3(a), pt3(endPt)));
       } else {
-        for (let k = i; k < j; k += 1) {
-          const p0 = orderedUv[k]!;
-          const p1 = orderedUv[(k + 1) % N]!;
-          if (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 1e-7) {
-            edges.push(smlib.Line(pt3(p0), pt3(p1)));
+        // Check if this non-collinear non-spline run (e.g. a tessellated sketch arc)
+        // lies on an exact circular arc so it extrudes as 1 cylindrical face instead of
+        // dozens of tiny planar strip facets that break downstream fillets.
+        let pushedArc = false;
+        if (j - i >= 2) {
+          const midPt = orderedUv[i + Math.floor((j - i) / 2)]!;
+          const ax = a[0], ay = a[1];
+          const bx = midPt[0], by = midPt[1];
+          const cx = endPt[0], cy = endPt[1];
+          const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+          if (Math.abs(d) > 1e-8) {
+            const a2 = ax * ax + ay * ay;
+            const b2 = bx * bx + by * by;
+            const c2 = cx * cx + cy * cy;
+            const ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d;
+            const uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
+            const r = Math.hypot(ax - ux, ay - uy);
+            if (r > 1e-4 && r < 1e6) {
+              let allOnCircle = true;
+              for (let k = i; k <= j; k += 1) {
+                const p = k === j ? endPt : orderedUv[k]!;
+                if (Math.abs(Math.hypot(p[0] - ux, p[1] - uy) - r) > 1e-3) {
+                  allOnCircle = false;
+                  break;
+                }
+              }
+              if (allOnCircle) {
+                try {
+                  edges.push(smlib.ThreePointArc(pt3(a), pt3(midPt), pt3(endPt)));
+                  pushedArc = true;
+                } catch {
+                  pushedArc = false;
+                }
+              }
+            }
+          }
+        }
+        if (!pushedArc) {
+          for (let k = i; k < j; k += 1) {
+            const p0 = orderedUv[k]!;
+            const p1 = orderedUv[(k + 1) % N]!;
+            if (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 1e-7) {
+              edges.push(smlib.Line(pt3(p0), pt3(p1)));
+            }
           }
         }
       }
@@ -14782,6 +14951,7 @@ function filletWithOverlapRetry(
     // unselected smooth-tangent neighbor; otherwise propagate:false would re-run the exact
     // same failing multi-edge kernel + Forge call a second time (doubling failure latency).
     const canPropagate = hasUnselectedTangentNeighbor(work, selected);
+    const inputStrict = work.isValid({ strict: true });
     if (isOverlap && canPropagate) {
       // First: if tangent-chain propagation dragged the fillet onto adjacent edges whose
       // rounds collide or exceed a thin wall (e.g. Gridfinity Scoop R=20mm propagating
@@ -14789,7 +14959,9 @@ function filletWithOverlapRetry(
       // selected edges only before falling back to concave Boolean fallback.
       try {
         const nonProp = work.fillet(selected, radius, { propagate: false });
-        if (nonProp.isValid() && nonProp.check().length === 0) return nonProp;
+        if (nonProp.isValid() && (!inputStrict || nonProp.check().length === 0) && !bboxOvershoots(work, nonProp)) {
+          return nonProp;
+        }
       } catch {
         // Fall through to concave Boolean fallback.
       }
@@ -14797,7 +14969,9 @@ function filletWithOverlapRetry(
     if (isCornerOrKernelFail && !isOverlap) {
       try {
         const nonProp = work.fillet(selected, radius, { propagate: false });
-        if (nonProp.isValid() && nonProp.check().length === 0 && !bboxOvershoots(work, nonProp)) return nonProp;
+        if (nonProp.isValid() && (!inputStrict || nonProp.check().length === 0) && !bboxOvershoots(work, nonProp)) {
+          return nonProp;
+        }
       } catch {
         // Fall through to connected-component / concave Boolean fallback or original error.
       }
@@ -15893,7 +16067,10 @@ function tryConvexConicalArcChamfer(
       };
       const rStartOther = radialDist(otherEnd(eStart, p0), center, nPlane);
       const rEndOther = radialDist(otherEnd(eEnd, p2), center, nPlane);
-      if (rIn < Math.max(rStartOther, rEndOther) - 0.1) {
+      // Both adjacent edges must actually travel INWARD from the rim (not another coaxial arc
+      // of the same circle on top of a small cylindrical boss/pin).
+      const bothGoInward = rStartOther < radius - 0.5 && rEndOther < radius - 0.5;
+      if (bothGoInward && rIn < Math.max(rStartOther, rEndOther) - 0.1) {
         anySectorOverflow = true;
       }
     }
@@ -15925,23 +16102,8 @@ function tryConvexConicalArcChamfer(
 
   try {
     const rIn = sharedRadius - sharedDPlane;
-    const bbox = solid.bbox();
-    const corners: [number, number, number][] = [
-      [bbox.min.x, bbox.min.y, bbox.min.z],
-      [bbox.max.x, bbox.min.y, bbox.min.z],
-      [bbox.min.x, bbox.max.y, bbox.min.z],
-      [bbox.max.x, bbox.max.y, bbox.min.z],
-      [bbox.min.x, bbox.min.y, bbox.max.z],
-      [bbox.max.x, bbox.min.y, bbox.max.z],
-      [bbox.min.x, bbox.max.y, bbox.max.z],
-      [bbox.max.x, bbox.max.y, bbox.max.z],
-    ];
-    let maxR = sharedRadius;
-    for (const [x, y, z] of corners) {
-      const r = radialDist({ x, y, z }, sharedAxisOrigin, sharedOutN);
-      if (r > maxR) maxR = r;
-    }
-    const outerR = maxR + 5;
+    // Only extend slightly past the arc's own cylinder radius (never across unrelated outer geometry).
+    const outerR = sharedRadius + 0.5;
     const hOuter = -((outerR - rIn) * (sharedDCyl / sharedDPlane));
 
     // Build orthonormal basis (b1, b2) perpendicular to sharedOutN, then choose the

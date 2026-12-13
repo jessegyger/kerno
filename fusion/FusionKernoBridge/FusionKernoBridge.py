@@ -2770,6 +2770,7 @@ def serialize_mirror(feature, index):
         'name': feature.name or 'Mirror',
         'targets': targets,
         'plane': plane,
+        'operation': 'join' if _safe_bool(feature, 'isCombine', False) else 'newBody',
     }
     if faces:
         out['faces'] = faces
