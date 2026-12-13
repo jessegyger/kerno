@@ -35,7 +35,7 @@ except Exception:  # pragma: no cover - Fusion ships a normal CPython
     ThreadingHTTPServer = object
 
 BRIDGE_NAME = 'Kerno Bridge'
-BRIDGE_BUILD = '2026-12-13.07 extrude-face-profiles'
+BRIDGE_BUILD = '2026-12-13.09 single-pass-timeline-and-lock'
 PUMP_EVENT = 'KernoBridgePump'
 DEFAULT_PORT = 8765
 # The deployed app. A page from anywhere else needs the token as well.
@@ -3089,7 +3089,7 @@ def serialize_pattern_rect(feature, index):
     return step
 
 
-def build_manifest(document):
+def build_manifest(document, progress_cb=None):
     app = adsk.core.Application.get()
     design = adsk.fusion.Design.cast(document.products.itemByProductType('DesignProductType'))
     if design is None:
@@ -3197,7 +3197,18 @@ def build_manifest(document):
         entries.append((_timeline_index(feature, index), 1, feature))
     entries.sort(key=lambda item: (item[0], item[1]))
 
-    for order, rank, item in entries:
+    total_entries = len(entries)
+    for entry_i, (order, rank, item) in enumerate(entries):
+        if progress_cb is not None and total_entries > 0 and (entry_i == 0 or (entry_i + 1) % 20 == 0 or entry_i + 1 == total_entries):
+            try:
+                pct = 72 + int(13 * (entry_i + 1) / max(1, total_entries))
+                progress_cb(pct, 'Walking timeline (%d / %d)…' % (entry_i + 1, total_entries))
+            except Exception:
+                pass
+            try:
+                adsk.doEvents()
+            except Exception:
+                pass
         if rank == 0:
             sketch = item
             info = sketch_info.get(sketch.name) or {'curves': [], 'reason': 'the sketch could not be read', 'found': {}}
@@ -4012,7 +4023,7 @@ def _dump_sketch_curve(entity, index):
     }
 
 
-def _dump_sketch_complete(sketch, component_name, design=None):
+def _dump_sketch_complete(sketch, component_name, design=None, restore_marker=True):
     curves = []
     curve_by_token = {}
     curve_entities = []
@@ -4241,12 +4252,13 @@ def _dump_sketch_complete(sketch, component_name, design=None):
         # Fusion requires rolling the timeline just before a face-hosted sketch to read its referencePlane.
         if design is not None:
             saved_pos = None
-            try:
-                tl = getattr(design, 'timeline', None)
-                if tl is not None:
-                    saved_pos = tl.markerPosition
-            except Exception:
-                saved_pos = None
+            if restore_marker:
+                try:
+                    tl = getattr(design, 'timeline', None)
+                    if tl is not None:
+                        saved_pos = tl.markerPosition
+                except Exception:
+                    saved_pos = None
             try:
                 _roll_to(design, sketch)
                 rp = getattr(sketch, 'referencePlane', None)
@@ -4254,7 +4266,7 @@ def _dump_sketch_complete(sketch, component_name, design=None):
             except Exception:
                 ref_plane = None
             finally:
-                if saved_pos is not None:
+                if restore_marker and saved_pos is not None:
                     try:
                         design.timeline.markerPosition = saved_pos
                     except Exception:
@@ -4643,7 +4655,44 @@ def _dump_feature_detail(feature, short_kind):
     return detail
 
 
-def build_complete_dump(document, seed_entry=None, manifest=None):
+def _serialize_manifest_feature(design, feature, order, curves_for_sketch):
+    kind = short_type(feature)
+    if kind == 'extrude':
+        return serialize_extrude(feature, order, curves_for_sketch)
+    if kind == 'revolve':
+        return serialize_revolve(feature, order, curves_for_sketch)
+    if kind == 'scale':
+        return serialize_scale(design, feature, order)
+    if kind == 'fillet':
+        return serialize_edges_feature(feature, order, 'fillet')
+    if kind == 'chamfer':
+        return serialize_edges_feature(feature, order, 'chamfer')
+    if kind == 'move':
+        return serialize_move(feature, order)
+    if kind == 'copypastebody':
+        return serialize_bodies_feature(feature, order, 'copy')
+    if kind == 'remove':
+        return serialize_bodies_feature(feature, order, 'remove')
+    if kind == 'offsetfaces':
+        return serialize_faces_feature(feature, order, 'offsetfaces')
+    if kind == 'deleteface':
+        return serialize_faces_feature(feature, order, 'deleteface')
+    if kind == 'splitBody':
+        return serialize_split(feature, order)
+    if kind == 'mirror':
+        return serialize_mirror(feature, order)
+    if kind == 'combine':
+        return serialize_combine(feature, order)
+    if kind == 'sweep':
+        return serialize_sweep(feature, order, curves_for_sketch)
+    if kind == 'patternRect':
+        return serialize_pattern_rect(feature, order)
+    if kind == 'feature' and (feature.name or '').lower().startswith('moveface'):
+        return serialize_moveface_by_diff(design, feature, order)
+    return unsupported(feature, order)
+
+
+def build_complete_dump(document, seed_entry=None, manifest=None, progress_cb=None, build_manifest_inline=False):
     """Complete v2 design dump: captures every component, sketch, curve, constraint,
     dimension, construction geometry, parameter, appearance, named view, and timeline
     feature so the user exports ONCE from Fusion 360 and never needs to return."""
@@ -4736,15 +4785,87 @@ def build_complete_dump(document, seed_entry=None, manifest=None):
         comp_list = [root]
 
     original_marker = None
+    collapsed_groups = []
     try:
         tl_init = getattr(design, 'timeline', None)
         if tl_init is not None:
             original_marker = tl_init.markerPosition
+            if tl_init.markerPosition < tl_init.count:
+                tl_init.markerPosition = tl_init.count
+            try:
+                tg = tl_init.timelineGroups
+                for gi in range(int(tg.count)):
+                    grp = tg.item(gi)
+                    if grp is not None and getattr(grp, 'isCollapsed', False):
+                        grp.isCollapsed = False
+                        collapsed_groups.append(grp)
+            except Exception:
+                pass
     except Exception:
         original_marker = None
 
+    manifest_params = []
+    manifest_curves_for_sketch = {}
+    manifest_sketch_info = {}
+    manifest_root_sketch_tokens = set()
+    manifest_steps = []
+    manifest_warnings = []
+    if build_manifest_inline:
+        for p in user_params:
+            manifest_params.append({
+                'name': p.get('name') or '',
+                'expression': p.get('expression') or '',
+                'unit': p.get('unit') or '',
+                **({'comment': p['comment']} if p.get('comment') else {}),
+            })
+        try:
+            r_sks = [root.sketches.item(i) for i in range(int(root.sketches.count))]
+        except Exception:
+            r_sks = []
+        for sk in r_sks:
+            tok = _safe_str(sk, 'entityToken')
+            if tok:
+                manifest_root_sketch_tokens.add(tok)
+            try:
+                curves, found, dropped = serialize_sketch(sk)
+            except Exception:
+                curves, found, dropped = [], {}, ['the sketch']
+            try:
+                texts = serialize_sketch_texts(sk)
+            except Exception:
+                texts = []
+            try:
+                sketch_constraints, sketch_dimensions = serialize_sketch_constraints_and_dimensions(sk)
+            except Exception:
+                sketch_constraints, sketch_dimensions = [], []
+            if texts:
+                found['texts'] = len(texts)
+            manifest_curves_for_sketch[sk.name] = curves
+            reason = ''
+            if dropped:
+                total_c = len(curves) + len(dropped)
+                reason = 'Sketch %s: %d of %d curves came across (%s could not be read).' % (
+                    sk.name,
+                    len(curves),
+                    total_c,
+                    ', '.join(sorted(set(dropped))),
+                )
+            elif not curves and not texts:
+                reason = 'Sketch %s has no lines, arcs, or circles.' % sk.name
+            if reason:
+                manifest_warnings.append(reason)
+            manifest_sketch_info[sk.name] = {
+                'curves': curves,
+                'texts': texts,
+                'constraints': sketch_constraints,
+                'dimensions': sketch_dimensions,
+                'reason': reason,
+                'found': {k: v for k, v in (found or {}).items() if v},
+            }
+
     components_out = []
     all_sketches = []
+    pending_sketches = []
     all_planes = []
     all_axes = []
     all_points = []
@@ -4810,18 +4931,34 @@ def build_complete_dump(document, seed_entry=None, manifest=None):
         all_axes.extend(ax)
         all_points.extend(pt)
 
-        # Sketches for this component (snapshot list while timeline is at tip so rollbacks never shrink the collection)
+        # Collect sketches while timeline is at tip; sort & read them in a single forward
+        # pass below so face-hosted sketches never bounce the timeline back to tip N times.
         try:
             sks = getattr(comp, 'sketches', None)
             if sks is not None:
-                sketch_items = [sks.item(si) for si in range(int(sks.count))]
-                for si, sk_item in enumerate(sketch_items):
-                    try:
-                        all_sketches.append(_dump_sketch_complete(sk_item, comp_name, design=design))
-                    except Exception as err:
-                        warnings.append('Sketch %d in %s: %s' % (si, comp_name, err))
+                for si in range(int(sks.count)):
+                    sk_item = sks.item(si)
+                    pending_sketches.append((_timeline_index(sk_item, si), comp_name, sk_item))
         except Exception:
             pass
+
+    pending_sketches.sort(key=lambda item: item[0])
+    total_sk = len(pending_sketches)
+    for si, (_sk_tl, comp_name, sk_item) in enumerate(pending_sketches):
+        if progress_cb is not None and total_sk > 0 and (si == 0 or (si + 1) % 20 == 0 or si + 1 == total_sk):
+            try:
+                pct = (72 if build_manifest_inline else 86) + int(6 * (si + 1) / max(1, total_sk))
+                progress_cb(pct, 'Reading sketches (%d / %d)…' % (si + 1, total_sk))
+            except Exception:
+                pass
+            try:
+                adsk.doEvents()
+            except Exception:
+                pass
+        try:
+            all_sketches.append(_dump_sketch_complete(sk_item, comp_name, design=design, restore_marker=False))
+        except Exception as err:
+            warnings.append('Sketch %d in %s: %s' % (si, comp_name, err))
 
     all_sketches.sort(key=lambda s: int(s.get('timelineIndex', -1)))
 
@@ -4836,7 +4973,20 @@ def build_complete_dump(document, seed_entry=None, manifest=None):
                 except Exception:
                     pass
             tl_count = int(tl.count)
+            seen_manifest_sketches = set()
             for ti in range(tl_count):
+                if progress_cb is not None and tl_count > 0 and (ti == 0 or (ti + 1) % 20 == 0 or ti + 1 == tl_count):
+                    try:
+                        base_pct = 78 if build_manifest_inline else 90
+                        span_pct = 17 if build_manifest_inline else 5
+                        pct = base_pct + int(span_pct * (ti + 1) / max(1, tl_count))
+                        progress_cb(pct, 'Walking timeline (%d / %d)…' % (ti + 1, tl_count))
+                    except Exception:
+                        pass
+                    try:
+                        adsk.doEvents()
+                    except Exception:
+                        pass
                 try:
                     t_obj = tl.item(ti)
                     ent = None
@@ -4847,10 +4997,11 @@ def build_complete_dump(document, seed_entry=None, manifest=None):
                     otype = str(getattr(ent, 'objectType', '')).rsplit('::', 1)[-1] if ent is not None else ''
                     skind = short_type(ent) if ent is not None else ''
                     comp_name = ''
+                    ent_parent = None
                     try:
-                        pc = getattr(ent, 'parentComponent', None)
-                        if pc is not None:
-                            comp_name = _safe_str(pc, 'name')
+                        ent_parent = getattr(ent, 'parentComponent', None)
+                        if ent_parent is not None:
+                            comp_name = _safe_str(ent_parent, 'name')
                     except Exception:
                         pass
                     trec = {
@@ -4867,9 +5018,48 @@ def build_complete_dump(document, seed_entry=None, manifest=None):
                     if err_msg:
                         trec['errorOrWarningMessage'] = err_msg
                     if ent is not None:
+                        is_root_ent = (ent_parent == root) if ent_parent is not None else False
+                        if build_manifest_inline and is_root_ent and skind == 'sketch':
+                            sk_name = _safe_str(ent, 'name')
+                            if sk_name and sk_name in manifest_sketch_info and sk_name not in seen_manifest_sketches:
+                                seen_manifest_sketches.add(sk_name)
+                                minfo = manifest_sketch_info[sk_name]
+                                mstep = {
+                                    'kind': 'sketch',
+                                    'id': 'sketch:%s' % sk_name,
+                                    'name': sk_name,
+                                    'frame': _frame_of(ent),
+                                    'curves': minfo['curves'],
+                                    'found': minfo.get('found') or {},
+                                }
+                                if minfo.get('texts'):
+                                    mstep['texts'] = minfo['texts']
+                                if minfo.get('constraints'):
+                                    mstep['constraints'] = minfo['constraints']
+                                if minfo.get('dimensions'):
+                                    mstep['dimensions'] = minfo['dimensions']
+                                if minfo.get('reason'):
+                                    mstep['reason'] = minfo['reason']
+                                manifest_steps.append(mstep)
                         # Roll timeline before the feature so Fusion exposes edgeSets/faces/profiles/modelParameters.
                         if skind and not trec['isSuppressed'] and skind != 'sketch':
                             _roll_to(design, ent)
+                        if build_manifest_inline and is_root_ent and skind != 'sketch' and not trec['isGroup']:
+                            is_sk_feat = False
+                            try:
+                                is_sk_feat = adsk.fusion.SketchFeature.cast(ent) is not None
+                            except Exception:
+                                is_sk_feat = False
+                            is_feat = False
+                            try:
+                                is_feat = adsk.fusion.Feature.cast(ent) is not None
+                            except Exception:
+                                is_feat = False
+                            if is_feat and not is_sk_feat:
+                                if trec['isSuppressed']:
+                                    manifest_warnings.append('%s is suppressed in Fusion and was left out.' % (trec['name'] or 'A feature'))
+                                else:
+                                    manifest_steps.append(_serialize_manifest_feature(design, ent, trec['index'], manifest_curves_for_sketch))
                         mparams = _dump_model_params_of(ent)
                         if mparams:
                             trec['modelParameters'] = mparams
@@ -4900,13 +5090,33 @@ def build_complete_dump(document, seed_entry=None, manifest=None):
                 design.timeline.markerPosition = original_marker
         except Exception:
             pass
+        for grp in collapsed_groups:
+            try:
+                grp.isCollapsed = True
+            except Exception:
+                pass
+
+    if build_manifest_inline:
+        manifest = {
+            'version': 1,
+            'source': {
+                'app': 'fusion',
+                'designId': _design_id(document),
+                'designName': document.name or 'Fusion design',
+                'exportedAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                'units': 'mm',
+            },
+            'parameters': manifest_params,
+            'steps': manifest_steps,
+            'warnings': manifest_warnings,
+        }
 
     folder_segments = seed.get('folderSegments')
     if not isinstance(folder_segments, list):
         fp = (seed.get('folderPath') or seed.get('folder') or '').strip()
         folder_segments = [s.strip() for s in fp.split('/') if s.strip()] if fp else []
 
-    return {
+    dump_obj = {
         'version': DUMP_VERSION,
         'kind': 'kerno-fusion-dump',
         'source': {
@@ -4942,6 +5152,9 @@ def build_complete_dump(document, seed_entry=None, manifest=None):
         'replayManifest': manifest,
         'warnings': warnings,
     }
+    if build_manifest_inline:
+        return dump_obj, manifest
+    return dump_obj
 
 
 def _timeline_index(item, fallback):
@@ -6499,10 +6712,19 @@ def _export_single_library_item_on_main(design_id, formats, walk_timeline, overw
         built_manifest = None
         if walk_timeline:
             manifest_path = os.path.join(folder, 'manifest.json')
-            if overwrite or not os.path.isfile(manifest_path):
+            dump_path = os.path.join(folder, 'dump.json')
+            need_manifest = overwrite or not os.path.isfile(manifest_path)
+            need_dump = overwrite or not os.path.isfile(dump_path)
+            if need_manifest and need_dump:
                 try:
-                    _report(72, 'Walking timeline…')
-                    built_manifest = build_manifest(document)
+                    _report(72, 'Walking timeline (single pass)…')
+                    complete_dump, built_manifest = build_complete_dump(
+                        document,
+                        seed_entry=checkpoint_meta,
+                        manifest=None,
+                        progress_cb=_report,
+                        build_manifest_inline=True,
+                    )
                     _atomic_write_json(manifest_path, built_manifest)
                     manifest_at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
                     manifest_stats = {
@@ -6512,19 +6734,36 @@ def _export_single_library_item_on_main(design_id, formats, walk_timeline, overw
                     for w in (built_manifest.get('warnings') or []):
                         if w not in warnings:
                             warnings.append(w)
-                except Exception as mf_err:
-                    warnings.append('Timeline walk skipped: %s' % (str(mf_err) or mf_err.__class__.__name__))
-
-            dump_path = os.path.join(folder, 'dump.json')
-            if overwrite or not os.path.isfile(dump_path):
-                try:
-                    _report(86, 'Building parametric dump…')
-                    complete_dump = build_complete_dump(document, seed_entry=checkpoint_meta, manifest=built_manifest)
                     _atomic_write_json(dump_path, complete_dump)
                     dump_at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
                     dump_version = DUMP_VERSION
-                except Exception as dump_err:
-                    warnings.append('Complete dump skipped: %s' % (str(dump_err) or dump_err.__class__.__name__))
+                except Exception as walk_err:
+                    warnings.append('Timeline walk skipped: %s' % (str(walk_err) or walk_err.__class__.__name__))
+            else:
+                if need_manifest:
+                    try:
+                        _report(72, 'Walking timeline…')
+                        built_manifest = build_manifest(document, progress_cb=_report)
+                        _atomic_write_json(manifest_path, built_manifest)
+                        manifest_at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+                        manifest_stats = {
+                            'stepCount': len(built_manifest.get('steps') or []),
+                            'warningCount': len(built_manifest.get('warnings') or []),
+                        }
+                        for w in (built_manifest.get('warnings') or []):
+                            if w not in warnings:
+                                warnings.append(w)
+                    except Exception as mf_err:
+                        warnings.append('Timeline walk skipped: %s' % (str(mf_err) or mf_err.__class__.__name__))
+                if need_dump:
+                    try:
+                        _report(86, 'Building parametric dump…')
+                        complete_dump = build_complete_dump(document, seed_entry=checkpoint_meta, manifest=built_manifest, progress_cb=_report)
+                        _atomic_write_json(dump_path, complete_dump)
+                        dump_at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+                        dump_version = DUMP_VERSION
+                    except Exception as dump_err:
+                        warnings.append('Complete dump skipped: %s' % (str(dump_err) or dump_err.__class__.__name__))
 
         _report(96, 'Indexing library…')
 
@@ -6574,6 +6813,10 @@ def _export_single_library_item_on_main(design_id, formats, walk_timeline, overw
                 document.close(False)
             except Exception:
                 pass
+            try:
+                adsk.doEvents()
+            except Exception:
+                pass
 
 
 # --- the bridge --------------------------------------------------------------
@@ -6597,6 +6840,7 @@ class Bridge:
         self.calls = []
         self.jobs = {}
         self.library_lock = threading.Lock()
+        self.export_job_lock = threading.Lock()
         self.library_jobs = {}
         self.server = None
         self.thread = None
@@ -7029,12 +7273,13 @@ class Bridge:
                     job['itemMessage'] = stage_msg
                     job['message'] = 'Exporting %d of %d: %s — %s' % (_idx + 1, _total, _name, stage_msg)
                 try:
-                    res = self.call(
-                        lambda c=cid, fmts=list(formats), wt=walk_timeline, ow=overwrite, sd=seed, cb=_on_item_progress: _export_single_library_item_on_main(
-                            c, fmts, wt, ow, sd, progress_cb=cb
-                        ),
-                        timeout=None,
-                    )
+                    with self.export_job_lock:
+                        res = self.call(
+                            lambda c=cid, fmts=list(formats), wt=walk_timeline, ow=overwrite, sd=seed, cb=_on_item_progress: _export_single_library_item_on_main(
+                                c, fmts, wt, ow, sd, progress_cb=cb
+                            ),
+                            timeout=None,
+                        )
                     job['itemPercent'] = 100
                     job['itemMessage'] = 'Done'
                     entry = res['entry']
