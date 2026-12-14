@@ -91,6 +91,27 @@
       .gcad-chrome-scroll::-webkit-scrollbar-corner {
         background: transparent;
       }
+      /* Browser scrollbar sits on the left and only pops in on hover or active scroll. */
+      .gcad-browser-scroll::-webkit-scrollbar-thumb {
+        background: transparent;
+      }
+      .gcad-browser-scroll:hover::-webkit-scrollbar-thumb,
+      .gcad-browser-scroll[data-scrolling="true"]::-webkit-scrollbar-thumb {
+        background: color-mix(in srgb, var(--gcad-text-muted, #8f8a80) 55%, transparent);
+      }
+      .gcad-browser-scroll:hover::-webkit-scrollbar-thumb:hover,
+      .gcad-browser-scroll[data-scrolling="true"]::-webkit-scrollbar-thumb:hover {
+        background: color-mix(in srgb, var(--gcad-text-muted, #8f8a80) 90%, transparent);
+      }
+      @supports not selector(::-webkit-scrollbar) {
+        .gcad-browser-scroll {
+          scrollbar-color: transparent transparent;
+        }
+        .gcad-browser-scroll:hover,
+        .gcad-browser-scroll[data-scrolling="true"] {
+          scrollbar-color: color-mix(in srgb, var(--gcad-text-muted, #8f8a80) 65%, transparent) transparent;
+        }
+      }
       /* The timeline draws its own thumb. Hide the native bar that sat on the screen edge. */
       .gcad-timeline-scroll {
         scrollbar-width: none;

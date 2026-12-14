@@ -8,6 +8,7 @@
  */
 import type { Command } from '../core/commands/registry';
 import type { GeomSignature, Ref } from '../core/document/types';
+import { evaluateExpression, type EvalContext } from '../core/expressions/evaluator';
 import type { TessellatedSolid } from '../kernel/adapter';
 import { interiorPoint, type SketchLoop } from '../sketch/loops';
 import { ORIGIN_POINT_ID, type ConstraintKind, type DimensionKind } from '../sketch/constraints';
@@ -1101,7 +1102,7 @@ function extrudeCommands(step: FusionExtrudeStep, plan: PlannedStep, manifest: F
       const hit = faceForTarget(ctx.solids, face, step.name);
       return { body: hit.body, face: hit.name, at: hit.at };
     });
-    const shrinking = step.distance.trim().startsWith('-');
+    const shrinking = isNegativeExpression(step.distance, manifest);
     const op = step.operation === 'new' ? 'newBody' : step.operation === 'cut' || shrinking ? 'cut' : 'join';
     cmds.push({
       type: 'solid.extrude',
@@ -2123,8 +2124,39 @@ function faceNormal(positions: ArrayLike<number> | undefined): [number, number, 
   return null;
 }
 
+/**
+ * Evaluate a Fusion length expression against the manifest's parameters to determine
+ * whether it is negative. Checking `expr.startsWith('-')` is wrong for compound
+ * expressions like `"-0.2 mm + 5 mm"` (which evaluates to `+4.8 mm`, not negative)
+ * or `"2 mm - 5 mm"` (which evaluates to `-3 mm`, negative).
+ */
+function isNegativeExpression(expr: string | undefined, manifest: FusionManifest): boolean {
+  const trimmed = (expr ?? '').trim();
+  if (!trimmed) return false;
+  try {
+    const ctx: EvalContext = { variables: {} };
+    for (const param of manifest.parameters ?? []) {
+      try {
+        ctx.variables[param.name] = evaluateExpression(param.expression, ctx);
+      } catch {
+        // Ignore unresolvable parameters
+      }
+    }
+    const qty = evaluateExpression(trimmed, ctx);
+    if (Number.isFinite(qty.value)) return qty.value < 0;
+  } catch {
+    // Fall back to leading-sign heuristic when expression cannot be evaluated statically
+  }
+  return trimmed.startsWith('-');
+}
+
 /** Offset faces along their normals. */
-function offsetFacesCommand(step: FusionFacesStep, plan: PlannedStep, ctx: ApplyContext): Command {
+function offsetFacesCommand(
+  step: FusionFacesStep,
+  plan: PlannedStep,
+  manifest: FusionManifest,
+  ctx: ApplyContext,
+): Command {
   const targets = step.faces.map((face) => {
     const hit = faceForTarget(ctx.solids, face, step.name);
     return { body: hit.body, face: hit.name, at: hit.at };
@@ -2132,7 +2164,7 @@ function offsetFacesCommand(step: FusionFacesStep, plan: PlannedStep, ctx: Apply
   // A negative offset pulls the face in, which removes material. gcad only shrinks a
   // face when the pull is a cut with a negative distance; a join with one is a no-op
   // that still reports success.
-  const shrinking = (step.distance ?? '').trim().startsWith('-');
+  const shrinking = isNegativeExpression(step.distance, manifest);
   return {
     type: 'solid.extrude',
     version: 1,
@@ -2608,7 +2640,7 @@ export function commandsFor(
     if (step.type === 'move' || step.type === 'moveface') return [moveCommand(step, planned, ctx)];
     if (step.type === 'copypastebody') return [copyBodyCommand(step, planned, ctx)];
     if (step.type === 'remove') return removeBodyCommands(step, planned, ctx);
-    if (step.type === 'offsetfaces') return [offsetFacesCommand(step, planned, ctx)];
+    if (step.type === 'offsetfaces') return [offsetFacesCommand(step, planned, manifest, ctx)];
     if (step.type === 'deleteface') return [deleteFacesCommand(step, planned, ctx)];
     if (step.type === 'combine') return [combineCommand(step, planned, ctx)];
     if (step.type === 'splitBody') {

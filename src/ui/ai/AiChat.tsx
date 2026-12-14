@@ -48,7 +48,7 @@ function measureChrome(): { width: number; height: number; timelineTop: number; 
   const top = timeline?.getBoundingClientRect().top;
   const timelineTop = top && top > 0 ? top : height - 32;
   const obstacles: Box[] = [];
-  for (const selector of ['[aria-label="CAD tools"]', '[aria-label="Designs"]']) {
+  for (const selector of ['[aria-label="CAD tools"]', '[aria-label="Designs"]', '[aria-label="Browser"]']) {
     const el = document.querySelector(selector);
     if (!el) continue;
     const rect = el.getBoundingClientRect();
@@ -161,12 +161,33 @@ export function AiChat() {
   useEffect(() => {
     const read = () => setChrome(measureChrome());
     read();
+    const observed = new Set<Element>();
     const observer = new ResizeObserver(read);
-    observer.observe(document.body);
+    const observeAll = () => {
+      for (const el of [
+        document.body,
+        document.querySelector('[aria-label="Browser"]'),
+        document.querySelector('[aria-label="CAD tools"]'),
+        document.querySelector('[aria-label="Designs"]'),
+        document.querySelector('[aria-label="Timeline"]'),
+      ]) {
+        if (el && !observed.has(el)) {
+          observed.add(el);
+          observer.observe(el);
+        }
+      }
+    };
+    observeAll();
+    const mutation = new MutationObserver(() => {
+      observeAll();
+      read();
+    });
+    mutation.observe(document.body, { childList: true, subtree: true });
     window.addEventListener('resize', read);
     window.addEventListener('gcad:chrome', read);
     return () => {
       observer.disconnect();
+      mutation.disconnect();
       window.removeEventListener('resize', read);
       window.removeEventListener('gcad:chrome', read);
     };
@@ -228,7 +249,21 @@ export function AiChat() {
   const sketchId = useSketchStore((s) => s.sketchId);
   const drawerBump = drawerOpen && chrome.width - drawerWidth >= 380 ? drawerWidth : 0;
   const rawButton = placeAiSparkle(chrome.timelineTop);
-  const button = drawerBump > 0 ? { ...rawButton, x: rawButton.x + drawerBump } : rawButton;
+  let buttonX = rawButton.x + drawerBump;
+  for (const obs of chrome.obstacles) {
+    if (
+      obs.y + obs.h > rawButton.y - 4 &&
+      obs.y < rawButton.y + rawButton.h + 4 &&
+      obs.x < buttonX + rawButton.w &&
+      obs.x + obs.w > buttonX
+    ) {
+      buttonX = Math.max(buttonX, Math.ceil(obs.x + obs.w + 8));
+    }
+  }
+  const button = {
+    ...rawButton,
+    x: Math.min(buttonX, Math.max(8, chrome.width - rawButton.w - 8)),
+  };
   const reply = open ? '' : peekReply(lines);
   const closed = open ? null : placeAiClosed(button, chrome.width, { reply: reply.length > 0, working: running });
   const spark = closed?.button ?? button;

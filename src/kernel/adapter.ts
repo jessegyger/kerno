@@ -5412,6 +5412,10 @@ export class SMLibKernelAdapter {
             // Retry with Boolean-fallback components first (e.g. a lower U-slot before an
             // upper concentric hole whose bottom rim would otherwise sit coplanar on the step).
             recovered = runOrdered([...deferred, ...nativeComps]);
+          } else if (deferred.length > 1) {
+            // Retry deferred components in reverse order (e.g. move an inner through-hole
+            // before trimming the outer semicircular boss that encloses it).
+            recovered = runOrdered([...deferred].reverse());
           }
         }
       }
@@ -6386,7 +6390,10 @@ export class SMLibKernelAdapter {
       if (requireStrict || !p.isValid()) return false;
       const checks = p.check();
       if (inputStrict) {
-        return heavyPart && checks.every((c) => /EvalSTEP|EvalNurb/i.test(c.message));
+        return (
+          heavyPart &&
+          checks.every((c) => /EvalSTEP|EvalNurb|Internal Coincident ControlPoints/i.test(c.message))
+        );
       }
       return checks.filter(isSevereCheck).length <= inputSevereCount;
     };
@@ -14500,22 +14507,103 @@ function pullBoundaryCap(
               if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z > -0.999) return false;
               return Math.abs(signedAlong(normal, item.center(), origin) - seat) < 0.05;
             });
-            let out = part;
-            for (const bf of backFaces) {
-              out = out.fuse(
-                smlib.extrude(bf, distance, { direction: [normal.x, normal.y, normal.z] }),
-              );
+            const buildFrom = (start: SmlibPart): SmlibPart => {
+              let acc = start;
+              for (const bf of backFaces) {
+                acc = acc.fuse(
+                  smlib.extrude(bf, distance, { direction: [normal.x, normal.y, normal.z] }),
+                );
+              }
+              acc = acc.fuse(movedSolidCap);
+              for (const ic of innerCavity) {
+                acc = acc.cut(ic);
+              }
+              return mergeSmoothSplits(acc);
+            };
+            // Prefer starting from `base = part.cut(capBox)` so the old curved fillets in
+            // `capPart` do not overlap and self-intersect with `movedSolidCap`. If cutting
+            // right on the tangent fillet seam (`seat`) leaves degenerate sliver loops or
+            // extra planar wires, retry shifting the split plane 0.1mm deeper into the
+            // straight walls (`seat - 0.1`) to stay clear of the tangent seam.
+            const severeCountOf = (p: SmlibPart) =>
+              p.isValid({ strict: true })
+                ? 0
+                : p.check().filter((c) => /bad orientation|zero area/i.test(c.message)).length;
+            let healed: SmlibPart | null = null;
+            try {
+              const fromBase = buildFrom(base);
+              if (
+                fromBase.isValid() &&
+                fromBase.volume > part.volume + 1e-4 &&
+                [...fromBase.solids()].length === [...part.solids()].length
+              ) {
+                healed = fromBase;
+              }
+            } catch {
+              // Fall back below
             }
-            out = out.fuse(movedSolidCap);
-            for (const ic of innerCavity) {
-              out = out.cut(ic);
+            if (!healed || severeCountOf(healed) > 0 || totalPlanarWires(healed) > getBeforeTotalWires()) {
+              try {
+                const shift = 0.1;
+                const safeSeat = seat - shift;
+                const safeBox = localCapBox(smlib, cap, normal, origin, safeSeat, ext.front + capFrontMargin);
+                const safeCapPart = part.intersect(safeBox);
+                const safeBase = part.cut(safeBox);
+                const safeVoids = [...safeBox.cut(safeCapPart).solids()];
+                const safeOuter: SmlibPart[] = [];
+                const safeInner: SmlibPart[] = [];
+                for (const v of safeVoids) {
+                  if (maxAlongPart(v) >= frontPos - 0.05) safeOuter.push(v);
+                  else safeInner.push(v);
+                }
+                if (safeOuter.length > 0 && safeInner.length > 0) {
+                  let safeSolidCap = safeBox;
+                  for (const oa of safeOuter) safeSolidCap = safeSolidCap.cut(oa);
+                  if (safeSolidCap.isValid() && safeSolidCap.volume > safeCapPart.volume + 1e-4) {
+                    const safeMoved = safeSolidCap.translate(
+                      normal.x * distance,
+                      normal.y * distance,
+                      normal.z * distance,
+                    );
+                    const safeBack = [...safeSolidCap.faces()].filter((item) => {
+                      if (!item.isPlanar) return false;
+                      const fn = item.normalAt();
+                      if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z > -0.999) return false;
+                      return Math.abs(signedAlong(normal, item.center(), origin) - safeSeat) < 0.05;
+                    });
+                    let acc = safeBase;
+                    for (const bf of safeBack) {
+                      acc = acc.fuse(
+                        smlib.extrude(bf, distance, { direction: [normal.x, normal.y, normal.z] }),
+                      );
+                    }
+                    acc = acc.fuse(safeMoved);
+                    for (const ic of safeInner) {
+                      acc = acc.cut(ic);
+                    }
+                    const safeHealed = mergeSmoothSplits(acc);
+                    if (
+                      safeHealed.isValid() &&
+                      safeHealed.volume > part.volume + 1e-4 &&
+                      [...safeHealed.solids()].length === [...part.solids()].length &&
+                      (!healed || severeCountOf(safeHealed) < severeCountOf(healed) || totalPlanarWires(safeHealed) < totalPlanarWires(healed))
+                    ) {
+                      healed = safeHealed;
+                    }
+                  }
+                }
+              } catch {
+                // Keep previous healed candidate
+              }
             }
-            const healed = mergeSmoothSplits(out);
+            if (!healed) {
+              healed = buildFrom(part);
+            }
             if (
               healed.isValid() &&
               healed.volume > part.volume + 1e-4 &&
               [...healed.solids()].length === [...part.solids()].length &&
-              totalPlanarWires(healed) <= getBeforeTotalWires()
+              (totalPlanarWires(healed) <= getBeforeTotalWires() || severeCountOf(healed) === 0)
             ) {
               return healed;
             }

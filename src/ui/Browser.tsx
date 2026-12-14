@@ -662,8 +662,16 @@ export function Browser() {
       }}
     >
       <div
-        className="gcad-chrome-scroll"
+        className="gcad-chrome-scroll gcad-browser-scroll"
         data-chrome-scroll="browser"
+        onScroll={(e) => {
+          const el = e.currentTarget as HTMLDivElement & { __scrollTimer?: number };
+          el.dataset.scrolling = 'true';
+          if (el.__scrollTimer) window.clearTimeout(el.__scrollTimer);
+          el.__scrollTimer = window.setTimeout(() => {
+            delete el.dataset.scrolling;
+          }, 900);
+        }}
         style={{
           ...browserScroll,
           // 100dvh is a definite length, so the cap holds even though the panel's height is the list.
@@ -672,6 +680,7 @@ export function Browser() {
             : `calc(100dvh - ${chrome.browserTop + TIMELINE_HEIGHT_PX + 8}px - env(safe-area-inset-bottom, 0px))`,
         }}
       >
+      <div style={browserScrollInner}>
       <section style={group}>
         <div style={headerRow}>
           <button
@@ -1909,6 +1918,7 @@ export function Browser() {
         </section>
       )}
       </div>
+      </div>
       {menu && (
         <div
           ref={menuRef}
@@ -2614,8 +2624,8 @@ const panel: CSSProperties = {
 const browserScroll: CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
-  alignItems: 'flex-start',
-  gap: 8,
+  alignItems: 'flex-end',
+  direction: 'rtl',
   flex: '0 0 auto',
   minHeight: 0,
   overflowX: 'hidden',
@@ -2623,6 +2633,15 @@ const browserScroll: CSSProperties = {
   overscrollBehavior: 'contain',
   pointerEvents: 'auto',
   touchAction: 'pan-y',
+};
+
+const browserScrollInner: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'flex-start',
+  gap: 8,
+  direction: 'ltr',
+  paddingLeft: 4,
 };
 
 const group: CSSProperties = {
