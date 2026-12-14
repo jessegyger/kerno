@@ -469,4 +469,56 @@ describe('Appearance & 3D Print integration', () => {
     ]);
     app.close();
   });
+
+  it('allows re-entering Appearance and painting faces when all 4 bodies belong to 2-body linked groups', () => {
+    const app = useAppearanceStore.getState();
+
+    // 1. Color bodies 1 & 2 red (linked group 1), and bodies 3 & 4 blue (linked group 2)
+    app.open();
+    app.selectBody('body_1', undefined, true);
+    app.selectBody('body_2', undefined, true);
+    app.setColor('#dc2626');
+    app.startPickBody();
+    app.selectBody('body_3', undefined, true);
+    app.selectBody('body_4', undefined, true);
+    app.setColor('#2563eb');
+    app.commit();
+
+    const afterBodies = useDocumentStore.getState().document;
+    expect(afterBodies.bodies.body_1?.appearance?.color).toBe('#dc2626');
+    expect(afterBodies.bodies.body_2?.appearance?.color).toBe('#dc2626');
+    expect(afterBodies.bodies.body_3?.appearance?.color).toBe('#2563eb');
+    expect(afterBodies.bodies.body_4?.appearance?.color).toBe('#2563eb');
+
+    // 2. Re-open Appearance and click any body from a linked 2-body group — must NOT get stuck on pickingBody!
+    app.open();
+    expect(useAppearanceStore.getState().pickingBody).toBe(true);
+    app.selectHit('body_1', ['top_face'], false);
+    expect(useAppearanceStore.getState().pickingBody).toBe(false);
+    expect(useAppearanceStore.getState().activeBodyId).toBe('body_1');
+    expect(useAppearanceStore.getState().selectedBodyIds).toEqual(['body_1']);
+
+    // 3. Switching to Faces mode and painting a face preserves the linked [body_1, body_2] group!
+    app.setTargetMode('face');
+    expect(useAppearanceStore.getState().targetMode).toBe('face');
+    app.setColor('#facc15');
+    app.selectHit('body_1', ['top_face'], false);
+    const afterFace = useDocumentStore.getState().document;
+    expect(afterFace.faceAppearances?.body_1?.top_face?.color).toBe('#facc15');
+    expect(
+      afterFace.appearanceAssignments?.some(
+        (a) => a.targetMode === 'body' && a.bodyIds.includes('body_1') && a.bodyIds.includes('body_2'),
+      ),
+    ).toBe(true);
+
+    // 4. Selecting body_3 and changing its Whole Body color cleanly unlinks only body_3 while leaving body_4 blue
+    app.startPickBody();
+    app.selectBody('body_3', undefined, false);
+    expect(useAppearanceStore.getState().pickingBody).toBe(false);
+    app.setColor('#16a34a');
+    const afterUnlink = useDocumentStore.getState().document;
+    expect(afterUnlink.bodies.body_3?.appearance?.color).toBe('#16a34a');
+    expect(afterUnlink.bodies.body_4?.appearance?.color).toBe('#2563eb');
+    app.close();
+  });
 });

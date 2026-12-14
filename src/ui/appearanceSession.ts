@@ -366,37 +366,14 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
     const preset = existingSpec
       ? (MATERIAL_PRESET_BY_ID[existingSpec.material] ?? defaultPreset)
       : null;
-    let nextGroupId =
+    const nextGroupId =
       owningBodyGroup && owningBodyGroup.bodyIds.length === 1
         ? owningBodyGroup.id
         : mintId('app_');
-    // If this body was part of a multi-body linked group, immediately unlink it
-    // into its own independent group while preserving its current appearance.
-    if (owningBodyGroup && owningBodyGroup.bodyIds.length > 1 && existingSpec) {
-      const remaining = owningBodyGroup.bodyIds.filter((id) => id !== bodyId);
-      useDocumentStore.getState().dispatch({
-        type: 'appearance.upsertGroup',
-        version: 1,
-        params: {
-          id: owningBodyGroup.id,
-          targetMode: 'body',
-          bodyIds: remaining,
-          appearance: existingSpec,
-        },
-        meta: { source: 'ui', label: 'Unlink Body Appearance' },
-      });
-      useDocumentStore.getState().dispatch({
-        type: 'appearance.upsertGroup',
-        version: 1,
-        params: {
-          id: nextGroupId,
-          targetMode: 'body',
-          bodyIds: [bodyId],
-          appearance: existingSpec,
-        },
-        meta: { source: 'ui', label: 'Unlink Body Appearance' },
-      });
-    }
+    // Note: if `bodyId` belongs to a multi-body linked group, we intentionally do NOT
+    // prematurely unlink it on click — `nextGroupId` is a fresh group ID, so:
+    // - switching straight to Faces mode preserves the linked multi-body group intact;
+    // - editing this body's Whole Body color/material cleanly unlinks only `bodyId` via upsertGroup.
     set({
       activeBodyId: bodyId,
       pickingBody: false,
@@ -485,6 +462,7 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
     set({
       pickingBody: true,
       hoveredGroupId: null,
+      selectedBodyIds: [],
       selectedFaces: [],
       bodyClickedFaceKeys: {},
       hasPendingPreview: false,

@@ -823,13 +823,15 @@ globalCommandRegistry.register({
   schema: z.object({
     id: z.string().min(1),
     targetMode: z.enum(['body', 'face']),
-    bodyIds: z.array(z.string().min(1)),
-    faces: z.array(
-      z.object({
-        bodyId: z.string().min(1),
-        faceKey: z.string().min(1),
-      }),
-    ),
+    bodyIds: z.array(z.string().min(1)).default([]),
+    faces: z
+      .array(
+        z.object({
+          bodyId: z.string().min(1),
+          faceKey: z.string().min(1),
+        }),
+      )
+      .default([]),
     appearance: AppearanceSpecSchema,
     clearFaceKeysByBody: z.record(z.string(), z.array(z.string())).optional(),
   }),
@@ -837,9 +839,9 @@ globalCommandRegistry.register({
     const existing = deriveAppearanceAssignments(doc);
     const id = params.id;
     const targetMode = params.targetMode;
-    const dedupBodies = Array.from(new Set(params.bodyIds));
+    const dedupBodies = Array.from(new Set(params.bodyIds ?? []));
     const faceSeen = new Set<string>();
-    const dedupFaces = params.faces.filter((f) => {
+    const dedupFaces = (params.faces ?? []).filter((f) => {
       const k = `${f.bodyId}::${f.faceKey}`;
       if (faceSeen.has(k)) return false;
       faceSeen.add(k);
