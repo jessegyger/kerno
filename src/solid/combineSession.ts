@@ -19,6 +19,14 @@ import { combinePreviewDocument } from './combinePreview';
 export type CombinePickStep = 'target' | 'tool' | 'clearanceFaces';
 export const DEFAULT_CUT_CLEARANCE = '0.1 mm';
 
+let clearancePreviewTimer: ReturnType<typeof setTimeout> | null = null;
+function clearClearancePreviewTimer() {
+  if (clearancePreviewTimer !== null) {
+    clearTimeout(clearancePreviewTimer);
+    clearancePreviewTimer = null;
+  }
+}
+
 function stringIds(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const out: string[] = [];
@@ -201,6 +209,7 @@ export const useCombineStore = create<CombineSession>((set, get) => ({
   },
 
   close: () => {
+    clearClearancePreviewTimer();
     const editingId = get().editingId;
     deactivateTool('combine');
     if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
@@ -263,11 +272,19 @@ export const useCombineStore = create<CombineSession>((set, get) => ({
       hoveredFace: null,
       error: null,
     });
+    get().syncPreview();
   },
 
   setClearance: (clearance) => {
     if (get().clearance === clearance) return;
     set({ clearance, error: null });
+    clearClearancePreviewTimer();
+    if (get().operation === 'cut' && get().clearanceEnabled) {
+      clearancePreviewTimer = setTimeout(() => {
+        clearancePreviewTimer = null;
+        get().syncPreview();
+      }, 180);
+    }
   },
 
   stepClearance: (delta) => {
@@ -275,6 +292,9 @@ export const useCombineStore = create<CombineSession>((set, get) => ({
     const current = evalClearanceMm(get().clearance, doc);
     const next = Math.max(0, Math.round((current + delta) * 10000) / 10000);
     set({ clearance: `${next} mm`, error: null });
+    if (get().operation === 'cut' && get().clearanceEnabled) {
+      get().syncPreview();
+    }
   },
 
   setClearanceScope: (clearanceScope) => {
@@ -292,6 +312,9 @@ export const useCombineStore = create<CombineSession>((set, get) => ({
       hoveredFace: null,
       error: null,
     });
+    if (get().operation === 'cut' && get().clearanceEnabled) {
+      get().syncPreview();
+    }
   },
 
   toggleClearanceFace: (face) => {
@@ -307,10 +330,16 @@ export const useCombineStore = create<CombineSession>((set, get) => ({
       ? clearanceFaces.filter((item) => !(item.body === face.body && item.name === face.name))
       : [...clearanceFaces, face];
     set({ clearanceFaces: next, error: null });
+    if (get().operation === 'cut' && get().clearanceEnabled) {
+      get().syncPreview();
+    }
   },
 
   clearClearanceFaces: () => {
     set({ clearanceFaces: [], error: null });
+    if (get().operation === 'cut' && get().clearanceEnabled) {
+      get().syncPreview();
+    }
   },
 
   setHoveredBody: (hoveredBodyId) => {
@@ -360,12 +389,17 @@ export const useCombineStore = create<CombineSession>((set, get) => ({
   },
 
   syncPreview: () => {
+    clearClearancePreviewTimer();
     const {
       active,
       operation,
       targetBodies,
       toolBodies,
       keepTools,
+      clearanceEnabled,
+      clearance,
+      clearanceScope,
+      clearanceFaces,
     } = get();
     if (!active || targetBodies.length === 0 || toolBodies.length === 0) {
       if (!useKernelStore.getState().previewCommitHeld) {
@@ -374,19 +408,37 @@ export const useCombineStore = create<CombineSession>((set, get) => ({
       return;
     }
     const doc = useDocumentStore.getState().document;
-    // Preview runs only the nominal Boolean once; clearance widens the pocket mesh on the GPU
-    // in < 2 ms and runs in B-Rep once when OK is clicked.
+    const useClearance = operation === 'cut' && clearanceEnabled;
+    let clearanceExpr: string | undefined;
+    if (useClearance) {
+      try {
+        const mm = evalClearanceMm(clearance, doc);
+        if (mm > 1e-6) {
+          clearanceExpr = toLengthExpression(clearance.trim() || '0', parameterContext(doc)).expr;
+        }
+      } catch {
+        clearanceExpr = undefined;
+      }
+    }
     useKernelStore.getState().regeneratePreview(
       combinePreviewDocument(doc, {
         operation,
         targetBodies,
         toolBodies,
         keepTools: operation === 'cut' ? false : keepTools,
+        ...(clearanceExpr
+          ? {
+              clearance: clearanceExpr,
+              clearanceScope,
+              clearanceFaces: clearanceScope === 'faces' ? clearanceFaces : undefined,
+            }
+          : {}),
       }),
     );
   },
 
   commit: () => {
+    clearClearancePreviewTimer();
     const state = get();
     if (state.committing) return;
     if (state.targetBodies.length === 0) {
@@ -519,9 +571,8 @@ export const useCombineStore = create<CombineSession>((set, get) => ({
       }
     };
 
-    // For Cut with Clearance, preview only ran the nominal 0 mm cut, so dispatch directly
-    // (one rebuild, with KernelBusyIndicator + takeFailedCommit revert on error) instead of
-    // running a silent probe rebuild AND a second full rebuild.
+    // Dispatch directly for Cut with Clearance if a debounced clearance change might not have
+    // finished previewing yet (one rebuild with KernelBusyIndicator + revert on error).
     if (useClearance) {
       const dry = useDocumentStore.getState().dryRun(cmd);
       if (!dry.ok) {

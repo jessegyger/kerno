@@ -911,4 +911,174 @@ describe('SMLib solid.combine kernel evaluation', () => {
     // All faces remain strictly planar (sharp 90-degree pocket corners, no unwanted round fillet)
     expect(base.faces.every((f) => f.geomType === 'plane')).toBe(true);
   });
+
+  it('uses healed sharp solid offset (zero unwanted fillets) on chamfered+domed tools where native sharp offset fails', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+
+    // Reproduces a tool body with 4 bottom corner chamfers + 4 dome vertex fillets plunged into a block
+    // and subtracted with 1 mm all-faces clearance (where SMLib sharp offset and offsetFaces fail).
+    const doc = createNewDocument('ChamferedDomedClearance');
+    doc.features = [
+      ...boxFeatures('sk_base', 'ex_base', 'body_base', -40, -40, 80, 80, 80),
+      ...boxFeatures('sk_tool', 'ex_tool', 'body_tool', -25, -25, 50, 50, 70),
+      moveFeature('mv_up', 'body_tool', '0 mm', '0 mm', '80 mm'),
+      {
+        id: 'ch_1',
+        type: 'solid.chamfer',
+        typeVersion: 1,
+        name: 'Chamfer 1',
+        suppressed: false,
+        params: {
+          mode: 'equal',
+          distance1: { expr: '30 mm', unit: 'length' },
+          vertices: [
+            {
+              body: 'body_tool',
+              concave: false,
+              point: [25, -25, 80],
+              tipAxis: [0.577350269, -0.577350269, -0.577350269],
+              edgeDirs: [[0, 1, 0], [0, 0, 1], [-1, 0, 0]],
+              edgeLengths: [50, 70, 50],
+            },
+            {
+              body: 'body_tool',
+              concave: false,
+              point: [25, 25, 80],
+              tipAxis: [0.577350269, 0.577350269, -0.577350269],
+              edgeDirs: [[0, 0, 1], [0, -1, 0], [-1, 0, 0]],
+              edgeLengths: [70, 50, 50],
+            },
+            {
+              body: 'body_tool',
+              concave: false,
+              point: [-25, 25, 80],
+              tipAxis: [-0.577350269, 0.577350269, -0.577350269],
+              edgeDirs: [[1, 0, 0], [0, 0, 1], [0, -1, 0]],
+              edgeLengths: [50, 70, 50],
+            },
+            {
+              body: 'body_tool',
+              concave: false,
+              point: [-25, -25, 80],
+              tipAxis: [-0.577350269, -0.577350269, -0.577350269],
+              edgeDirs: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+              edgeLengths: [50, 50, 70],
+            },
+          ],
+        },
+        refs: { edges: [] },
+      },
+      {
+        id: 'fil_1',
+        type: 'solid.fillet',
+        typeVersion: 1,
+        name: 'Fillet 1',
+        suppressed: false,
+        params: {
+          radius: { expr: '10 mm', unit: 'length' },
+          vertexStyle: 'dome',
+          vertices: [
+            {
+              body: 'body_tool',
+              concave: false,
+              point: [0, -20, 80],
+              tipAxis: [0, -0.47234749, -0.88141242],
+              edgeDirs: [[0.70710678, 0.70710678, 0], [0, -0.70710678, 0.70710678], [-0.70710678, 0.70710678, 0]],
+              edgeLengths: [28.284, 7.071, 28.284],
+            },
+            {
+              body: 'body_tool',
+              concave: false,
+              point: [20, 0, 80],
+              tipAxis: [0.47234749, 0, -0.88141242],
+              edgeDirs: [[0.70710678, 0, 0.70710678], [-0.70710678, 0.70710678, 0], [-0.70710678, -0.70710678, 0]],
+              edgeLengths: [7.071, 28.284, 28.284],
+            },
+            {
+              body: 'body_tool',
+              concave: false,
+              point: [0, 20, 80],
+              tipAxis: [0, 0.47234749, -0.88141242],
+              edgeDirs: [[0.70710678, -0.70710678, 0], [0, 0.70710678, 0.70710678], [-0.70710678, -0.70710678, 0]],
+              edgeLengths: [28.284, 7.071, 28.284],
+            },
+            {
+              body: 'body_tool',
+              concave: false,
+              point: [-20, 0, 80],
+              tipAxis: [-0.47234749, 0, -0.88141242],
+              edgeDirs: [[0.70710678, 0.70710678, 0], [0.70710678, -0.70710678, 0], [-0.70710678, 0, 0.70710678]],
+              edgeLengths: [28.284, 28.284, 7.071],
+            },
+          ],
+        },
+        refs: { edges: [] },
+      },
+      moveFeature('mv_down', 'body_tool', '0 mm', '0 mm', '-45 mm'),
+      {
+        id: 'cmb_cut',
+        type: 'solid.combine',
+        typeVersion: 1,
+        name: 'Combine Cut',
+        suppressed: false,
+        params: {
+          operation: 'cut',
+          targetBodies: ['body_base'],
+          toolBodies: ['body_tool'],
+          keepTools: true,
+          clearance: '1 mm',
+          clearanceScope: 'all',
+        },
+        refs: {
+          targetBodies: [{ kind: 'body', id: 'body_base' }],
+          toolBodies: [{ kind: 'body', id: 'body_tool' }],
+        },
+      },
+    ];
+
+    // Capture exact tool & result parts to verify uniform 1 mm clearance everywhere in the pocket
+    let toolPart: any = null;
+    let cutPart: any = null;
+    const origCombine = adapter.combineBodies.bind(adapter);
+    adapter.combineBodies = (req: any) => {
+      toolPart = req.tools[0].shape;
+      const out = origCombine(req);
+      cutPart = out[0].shape;
+      return out;
+    };
+
+    const res = regenerateDocument(doc, adapter);
+    expect(res.features.at(-1)?.status, res.features.at(-1)?.statusMessage).toBe('ok');
+    expect(res.solids.map((s) => s.bodyId)).toEqual(['body_base', 'body_tool']);
+    expect(cutPart.isValid()).toBe(true);
+    expect([...cutPart.solids()].length).toBe(1);
+
+    // Every pocket face (excluding the 6 outer faces of [-40..40, -40..40, 0..80]) must have ~1 mm clearance,
+    // never 0 mm or 0.577 mm from rigid-translate ghost stamping.
+    const pocketFaces = [...cutPart.faces()].filter((f: any) => {
+      const b = f.bbox();
+      const onOuter =
+        (Math.abs(b.min.x - -40) < 0.01 && Math.abs(b.max.x - -40) < 0.01) ||
+        (Math.abs(b.min.x - 40) < 0.01 && Math.abs(b.max.x - 40) < 0.01) ||
+        (Math.abs(b.min.y - -40) < 0.01 && Math.abs(b.max.y - -40) < 0.01) ||
+        (Math.abs(b.min.y - 40) < 0.01 && Math.abs(b.max.y - 40) < 0.01) ||
+        (Math.abs(b.min.z - 0) < 0.01 && Math.abs(b.max.z - 0) < 0.01) ||
+        (Math.abs(b.min.z - 80) < 0.01 && Math.abs(b.max.z - 80) < 0.01);
+      return !onOuter;
+    });
+    // Crisp sharp offset via Kernos Forge: zero unwanted cylinder fillets, 4 main offset spherical domes,
+    // and exact 1.00 mm clearance on every major pocket face (never 0 mm / 0.58 mm translate copies).
+    expect(pocketFaces.some((f: any) => f.geomType === 'cylinder')).toBe(false);
+    const majorPocketFaces = pocketFaces.filter((f: any) => f.area >= 1);
+    expect(majorPocketFaces.length).toBe(13);
+    expect(majorPocketFaces.filter((f: any) => f.geomType === 'plane')).toHaveLength(9);
+    expect(majorPocketFaces.filter((f: any) => f.geomType === 'sphere')).toHaveLength(4);
+    expect(cutPart.isValid({ strict: true })).toBe(true);
+    for (const f of majorPocketFaces) {
+      const dist = f.distanceTo(toolPart);
+      expect(dist).toBeGreaterThan(0.98);
+      expect(dist).toBeLessThan(1.02);
+    }
+  }, 60000);
 });

@@ -22,7 +22,6 @@ import { boundsOfImportFrame, boundsOfSolids, isBoundsWellFramed, nextImportFram
 import { ViewCubeHUD } from './ViewCubeHUD';
 import { ViewCubeAdjuster, type ViewCubeAdjustAnchor } from '../ui/ViewCubeAdjuster';
 import { drawnModelEdge, type RefinedRegionPatch } from '../kernel/adapter';
-import { expandCutPocketInSolids } from './clearanceMesh';
 import { syncCurveOutlines } from './curveOutline';
 import {
   evictRefinedLru,
@@ -753,8 +752,6 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const combineOp = useCombineStore((s) => s.operation);
   const combineTargetBodies = useCombineStore((s) => s.targetBodies);
   const combineToolBodies = useCombineStore((s) => s.toolBodies);
-  const combineClearanceEnabled = useCombineStore((s) => s.clearanceEnabled);
-  const combineClearance = useCombineStore((s) => s.clearance);
   const combineClearanceScope = useCombineStore((s) => s.clearanceScope);
   const combineClearanceFaces = useCombineStore((s) => s.clearanceFaces);
   const combineHoveredBodyId = useCombineStore((s) => s.hoveredBodyId);
@@ -857,52 +854,10 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const themeMode = useThemeStore((s) => s.mode);
   const themeOverrides = useThemeStore((s) => s.overrides);
   const selectedFeatureId = featureIdOf(selectionItems);
-  const docParameters = useDocumentStore((s) => s.document.parameters);
-  const rawDisplaySolids = screenSolids(
+  const displaySolids = screenSolids(
     deferSolidTextBrep ? null : previewSolids,
     solidTextShown,
   );
-  const clearancePreview = useMemo(() => {
-    if (
-      !combineActive ||
-      combineOp !== 'cut' ||
-      !combineClearanceEnabled ||
-      !previewSolids ||
-      previewSolids.length === 0
-    ) {
-      return { solids: rawDisplaySolids, pocketFaceKeys: new Set<string>() };
-    }
-    let clearanceMm = 0;
-    try {
-      clearanceMm = userLengthMm(combineClearance || '0', parameterContext(useDocumentStore.getState().document));
-    } catch {
-      const n = Number.parseFloat(combineClearance);
-      clearanceMm = Number.isFinite(n) ? n : 0;
-    }
-    return expandCutPocketInSolids(
-      rawDisplaySolids,
-      solids,
-      combineTargetBodies,
-      combineToolBodies,
-      clearanceMm,
-      combineClearanceScope,
-      combineClearanceFaces,
-    );
-  }, [
-    rawDisplaySolids,
-    solids,
-    previewSolids,
-    combineActive,
-    combineOp,
-    combineClearanceEnabled,
-    combineClearance,
-    combineClearanceScope,
-    combineClearanceFaces,
-    combineTargetBodies,
-    combineToolBodies,
-    docParameters,
-  ]);
-  const displaySolids = clearancePreview.solids;
 
   useEffect(() => {
     markSceneDirtyRef.current();
@@ -3954,23 +3909,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           pointer: facePointer,
           lit: solidTextOnFace ? false : lit,
         });
-        const isCombinePocketClearance =
-          combineActive &&
-          hasCombinePreview &&
-          combineOp === 'cut' &&
-          combineClearanceEnabled &&
-          clearancePreview.pocketFaceKeys.has(`${solid.bodyId}:${face.faceName}`);
         const faceStyle =
           isCombineClearanceFace || isCombineClearanceHover
             ? {
                 ...baseStyle,
                 color: isCombineClearanceHover ? '#fde68a' : '#f3dca2',
               }
-            : isCombinePocketClearance
-              ? {
-                  ...baseStyle,
-                  color: '#f3dca2',
-                }
             : isCombineTool
           ? {
               ...baseStyle,
@@ -4131,7 +4075,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       });
     }
     applyPullHideRef.current();
-  }, [displaySolids, bodyVisibilityKey, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, extrudeActive, extrudeFace, extrudeDistance, document.bodies, document.faceAppearances, document.faceAppearanceAnchors, resolvedFaceAppsBySolid, document.appearanceAssignments, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAngleMaxHops, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceHideAll, appearanceHiddenGroupIds, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, shellActive, shellTarget, shellBodyId, shellOpenings, shellHoveredBodyId, scaleActive, scaleBodies, scaleHoveredBodyId, scalePickStep, scaleRefFace, scaleHoveredFace, draftActive, draftFaces, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceEnabled, clearancePreview.pocketFaceKeys, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, splitBodyActive, splitBodyPick, splitBodyTargets, splitBodyTool, splitBodyHoveredBodyId, splitBodyHoveredFace, mirrorActive, mirrorType, mirrorBodyIds, mirrorFaces, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, sectionActive, sectionHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
+  }, [displaySolids, bodyVisibilityKey, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, extrudeActive, extrudeFace, extrudeDistance, document.bodies, document.faceAppearances, document.faceAppearanceAnchors, resolvedFaceAppsBySolid, document.appearanceAssignments, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAngleMaxHops, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceHideAll, appearanceHiddenGroupIds, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, shellActive, shellTarget, shellBodyId, shellOpenings, shellHoveredBodyId, scaleActive, scaleBodies, scaleHoveredBodyId, scalePickStep, scaleRefFace, scaleHoveredFace, draftActive, draftFaces, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, splitBodyActive, splitBodyPick, splitBodyTargets, splitBodyTool, splitBodyHoveredBodyId, splitBodyHoveredFace, mirrorActive, mirrorType, mirrorBodyIds, mirrorFaces, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, sectionActive, sectionHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
 
   /**
    * Faces picked on a solid, kept on screen through the body.

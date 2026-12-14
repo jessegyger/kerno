@@ -447,15 +447,20 @@ function cutWithTranslateOffsets(
   }
   return current;
 }
-function tryWholeSolidOffset(part: Part, clearance: number): Part | null {
-  // Always use sharp corners so clearance never silently adds unwanted fillets at 90-degree corners.
+function tryWholeSolidOffset(
+  part: Part,
+  clearance: number,
+  corners: 'sharp' | 'round' = 'sharp',
+): Part | null {
+  // Prefer sharp corners first so clearance never silently adds unwanted fillets at 90-degree corners;
+  // callers fall back to corners: 'round' (rolling-ball Minkowski offset) only when sharp & face offsets fail.
   try {
-    const offset = part.offset(clearance, { corners: 'sharp' });
-    if (Number.isFinite(offset.volume) && [...offset.faces()].length > 0) {
+    const offset = part.offset(clearance, { corners });
+    if (Number.isFinite(offset.volume) && [...offset.faces()].length > 0 && offset.isValid()) {
       return offset;
     }
   } catch {
-    // Fall through to face-level offset strategies
+    // Fall through to next clearance strategy
   }
   return null;
 }
@@ -805,6 +810,10 @@ export function cutPartsWithClearance(
     string,
     { origin: [number, number, number]; offsetPart: Part | null }
   >();
+  const roundOffsetCache = new Map<
+    string,
+    { origin: [number, number, number]; offsetPart: Part | null }
+  >();
   const contactOffsetCache = new Map<
     string,
     { origin: [number, number, number]; contactSig: string; offsetPart: Part }[]
@@ -819,6 +828,8 @@ export function cutPartsWithClearance(
         toolBox: BoxLike;
         pad: number;
         toolFaceInfos: CachedFaceInfo[];
+        cacheKey: string | null;
+        toolSig: { sig: string; origin: [number, number, number] } | null;
       };
 
   for (const target of targets) {
@@ -984,6 +995,8 @@ export function cutPartsWithClearance(
         toolBox,
         pad,
         toolFaceInfos,
+        cacheKey,
+        toolSig,
       });
     }
 
@@ -1013,10 +1026,10 @@ export function cutPartsWithClearance(
           continue;
         }
 
-        const { tool, toolBox, pad, toolFaceInfos } = item;
+        const { tool, toolBox, pad, toolFaceInfos, cacheKey, toolSig } = item;
         const clearance = tool.clearance;
-        // 3. Cut with nominal tool, then offset newly created AND flush-contacting pocket faces
-        //    on the target by -clearance
+        // 3a. Cut with nominal tool, then try offsetting ALL newly created & flush-contacting
+        //     pocket faces on the target by -clearance (preserves sharp corners when possible).
         const beforeFaceNames = new Set(
           [...current.faces()].map((f) => f.name).filter((n): n is string => n !== null),
         );
@@ -1048,31 +1061,79 @@ export function cutPartsWithClearance(
           return true;
         });
         if (pocketFaces.length > 0) {
-          const pocketAttempts = [
-            pocketFaces,
-            pocketFaces.filter((f) => f.isPlanar),
-          ];
-          let pocketOk = false;
-          for (const candidateFaces of pocketAttempts) {
-            if (candidateFaces.length === 0) continue;
-            try {
-              const expandedPocket = baseCut.offsetFaces(candidateFaces, -clearance);
-              if (
-                Number.isFinite(expandedPocket.volume) &&
-                [...expandedPocket.faces()].length > 0
-              ) {
-                current = expandedPocket;
-                pocketOk = true;
-                break;
-              }
-            } catch {
-              // Try next pocket face subset
+          try {
+            const expandedPocket = baseCut.offsetFaces(pocketFaces, -clearance);
+            if (
+              Number.isFinite(expandedPocket.volume) &&
+              [...expandedPocket.faces()].length > 0
+            ) {
+              current = expandedPocket;
+              continue;
             }
+          } catch {
+            // Fall through to rolling-ball whole-solid offset
           }
-          if (pocketOk) continue;
         }
 
-        // 4. Corner-safe rigid-translate cuts (+/-d in X/Y diagonals and +/-d in Z)
+        // 3b. Rolling-ball whole-solid offset (corners: 'round', exact Minkowski sum with a sphere
+        //     of radius `clearance`). Handles curved/domed/chamfered/tilted tools where SMLib's
+        //     analytical sharp-corner extension fails, giving exact uniform clearance on every face
+        //     without leaving curved faces un-offset or stamping stepped translate copies.
+        let roundTool: Part | null = null;
+        const cachedRound = cacheKey ? roundOffsetCache.get(cacheKey) : undefined;
+        if (cachedRound !== undefined && toolSig) {
+          if (cachedRound.offsetPart) {
+            roundTool = translatePart(
+              cachedRound.offsetPart,
+              toolSig.origin[0] - cachedRound.origin[0],
+              toolSig.origin[1] - cachedRound.origin[1],
+              toolSig.origin[2] - cachedRound.origin[2],
+            );
+          }
+        } else {
+          roundTool = tryWholeSolidOffset(tool.part, clearance, 'round');
+          if (cacheKey && toolSig) {
+            roundOffsetCache.set(cacheKey, { origin: toolSig.origin, offsetPart: roundTool });
+          }
+        }
+        if (roundTool) {
+          try {
+            const roundCut = current.cut(roundTool);
+            if (isPartEmpty(roundCut)) {
+              empty = true;
+              break;
+            }
+            if (
+              Number.isFinite(roundCut.volume) &&
+              roundCut.isValid() &&
+              roundCut.volume <= baseCut.volume + 1e-2
+            ) {
+              current = roundCut;
+              continue;
+            }
+          } catch {
+            // Fall through to planar pocket offset / translate-offset fallback
+          }
+        }
+
+        // 3c. Planar-only pocket face offset (only when all-face and rolling-ball offsets failed)
+        const planarPocketFaces = pocketFaces.filter((f) => f.isPlanar);
+        if (planarPocketFaces.length > 0 && planarPocketFaces.length < pocketFaces.length) {
+          try {
+            const expandedPocket = baseCut.offsetFaces(planarPocketFaces, -clearance);
+            if (
+              Number.isFinite(expandedPocket.volume) &&
+              [...expandedPocket.faces()].length > 0
+            ) {
+              current = expandedPocket;
+              continue;
+            }
+          } catch {
+            // Fall through to translate-offset fallback
+          }
+        }
+
+        // 4. Last-resort rigid-translate cuts (+/-d in X/Y diagonals and +/-d in Z)
         current = cutWithTranslateOffsets(baseCut, tool.part, clearance);
       }
     }

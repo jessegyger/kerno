@@ -174,19 +174,22 @@ describe('solid.combine command, session, edit, and timeline highlight', () => {
       expect(cutDefaultPreview?.params.operation).toBe('cut');
       expect(cutDefaultPreview?.params.clearance).toBeUndefined();
 
-      // Enabling clearance & stepping 0.01 mm stays instant on GPU without re-running kernel preview
+      // Enabling clearance & stepping 0.01 mm updates the real kernel preview with the clearance value
       const previewsBeforeClearance = previewDocs.length;
       store.setClearanceEnabled(true);
       expect(useCombineStore.getState().clearanceEnabled).toBe(true);
       expect(useCombineStore.getState().clearance).toBe('0.1 mm');
-      expect(previewDocs.length).toBe(previewsBeforeClearance);
+      expect(previewDocs.length).toBe(previewsBeforeClearance + 1);
+      expect(previewDocs.at(-1)?.features.at(-1)?.params.clearance).toBe('0.1 mm');
 
-      // Stepper increments/decrements by 0.01 mm and clamps at 0
+      // Stepper increments/decrements by 0.01 mm and clamps at 0, updating kernel preview each time
       store.stepClearance(0.01);
       expect(useCombineStore.getState().clearance).toBe('0.11 mm');
+      expect(previewDocs.at(-1)?.features.at(-1)?.params.clearance).toBe('0.11 mm');
       store.stepClearance(-0.01);
       expect(useCombineStore.getState().clearance).toBe('0.1 mm');
-      expect(previewDocs.length).toBe(previewsBeforeClearance);
+      expect(previewDocs.at(-1)?.features.at(-1)?.params.clearance).toBe('0.1 mm');
+      expect(previewDocs.length).toBe(previewsBeforeClearance + 3);
 
       // Toggle off one tool, keep the other
       store.toggleBodyPick('body_3');
