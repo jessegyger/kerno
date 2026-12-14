@@ -9,6 +9,8 @@ import { useDocumentStore } from '../../core/commands/store';
 import { isAbortError, runAgentTurn, STOPPED_TEXT, type AttemptGuard } from './agent';
 import { exportAiTools, runCadTool } from './aiTools';
 import { MAX_AI_IMAGES, providerSupportsImages, type AiImageAttachment } from './images';
+import { useMcpStore } from './mcpBridge';
+import { registerMcpReplyHandler } from './mcpProtocol';
 import { mergeStreamedLine, replyAlreadyShown } from './stream';
 import { bindVisibleChat, CHAT_STORAGE_KEY, chatThreadKey, chatsForStorage, designOfThreadKey, emptySketchThread, restoreChats } from './threads';
 import type { AiPill } from './pills';
@@ -63,6 +65,7 @@ interface AiState {
   transcript: TranscriptMessage[];
   draft: string;
   draftImages: AiImageAttachment[];
+  chatMode: 'provider' | 'mcp';
   running: boolean;
   /** When the current response started. The clock runs until the work finishes or is stopped. */
   startedAt: number | null;
@@ -75,6 +78,7 @@ interface AiState {
   stop: () => void;
   toggleOpen: () => void;
   collapse: () => void;
+  setChatMode: (mode: 'provider' | 'mcp') => void;
   setDraft: (draft: string) => void;
   addDraftImages: (images: AiImageAttachment[]) => void;
   removeDraftImage: (id: string) => void;
@@ -214,6 +218,7 @@ export const useAiStore = create<AiState>((set, get) => ({
   transcript: [],
   draft: '',
   draftImages: [],
+  chatMode: 'provider',
   running: false,
   startedAt: null,
   activity: null,
@@ -251,6 +256,7 @@ export const useAiStore = create<AiState>((set, get) => ({
 
   stop: () => {
     activeRun?.abort();
+    useMcpStore.getState().cancelWaiting();
   },
 
   clearChat: () => {
@@ -273,12 +279,14 @@ export const useAiStore = create<AiState>((set, get) => ({
       return;
     }
     set({ open: true });
-    if (shouldOpenAiSettings(hasSavedKey(state.settings), 'open')) {
+    if (!useMcpStore.getState().enabled && shouldOpenAiSettings(hasSavedKey(state.settings), 'open')) {
       useSettingsStore.getState().openSettings('ai');
     }
   },
 
   collapse: () => set({ open: false }),
+
+  setChatMode: (chatMode) => set({ chatMode }),
 
   setDraft: (draft) => set({ draft }),
 
@@ -378,6 +386,47 @@ export const useAiStore = create<AiState>((set, get) => ({
     const text = state.draft.trim();
     const images = state.draftImages;
     if ((!text && images.length === 0) || state.running) return;
+    const mcpState = useMcpStore.getState();
+    const usingMcp =
+      mcpState.enabled && (state.chatMode === 'mcp' || !hasSavedKey(state.settings));
+
+    if (usingMcp) {
+      const pills = state.contextPills;
+      const sketchNote = state.openSketchId ? `\n\nOpen sketch: ${state.openSketchId}` : '';
+      const promptBody = text || 'Recreate the attached reference image in 3D.';
+      const userText = `${userTurnText(promptBody, pills)}${sketchNote}`;
+      const owner = state.threadKey;
+      const sent = mcpState.sendUserMessage({
+        text: userText,
+        images: images.map((img) => ({ mimeType: img.mimeType, data: img.data })),
+      });
+      if (!sent.ok) {
+        set((current) => ({
+          ...writeThread(current, owner, {
+            lines: [
+              ...threadLines(current, owner),
+              { id: nextId(), role: 'assistant', text: sent.error ?? 'MCP Bridge is not connected.' },
+            ],
+          }),
+        }));
+        return;
+      }
+      const userLine: ChatLine = {
+        id: nextId(),
+        role: 'user',
+        text,
+        ...(images.length > 0 ? { images } : {}),
+        ...(pills.length > 0 ? { pills } : {}),
+      };
+      holdComposerSelection(pills);
+      set((current) => ({
+        contextPills: [],
+        draftImages: [],
+        ...writeThread(current, owner, { draft: '', lines: [...threadLines(current, owner), userLine] }),
+      }));
+      return;
+    }
+
     const target = chatTarget(state.settings);
     if (!target) {
       useSettingsStore.getState().openSettings('ai');
@@ -549,6 +598,14 @@ useAiStore.subscribe((state, previous) => {
     return;
   }
   saveThreads(snapshotThreads(state));
+});
+
+registerMcpReplyHandler((text) => {
+  useAiStore.setState((current) => {
+    const owner = current.threadKey;
+    const line: ChatLine = { id: nextId(), role: 'assistant', text };
+    return writeThread(current, owner, { lines: [...threadLines(current, owner), line] });
+  });
 });
 
 export function readAiSyncSlice(): AiPreferenceSync {

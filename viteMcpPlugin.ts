@@ -14,6 +14,7 @@ import {
   type BrowserToRelayMessage,
   type McpImagePayload,
   type McpToolSchema,
+  type McpUserChatMessage,
   type RelayToBrowserMessage,
 } from './src/ui/ai/mcpProtocol';
 
@@ -214,10 +215,25 @@ interface PendingCall {
   timer: ReturnType<typeof setTimeout>;
 }
 
+interface PendingChatWait {
+  resolve: (res: { ok: boolean; text: string; images?: McpImagePayload[] }) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 interface TokenSession {
   ws: TextWsConnection | null;
   cachedTools: McpToolSchema[];
   pending: Map<string, PendingList | PendingCall>;
+  inbox: McpUserChatMessage[];
+  waiters: Set<PendingChatWait>;
+}
+
+function formatIncomingChat(msg: McpUserChatMessage): { ok: boolean; text: string; images?: McpImagePayload[] } {
+  return {
+    ok: true,
+    text: `User message from Kerno chat (${new Date(msg.sentAt).toISOString()}):\n${msg.text}`,
+    ...(msg.images && msg.images.length > 0 ? { images: msg.images } : {}),
+  };
 }
 
 function setCorsHeaders(res: ServerResponse): void {
@@ -249,7 +265,7 @@ export function localMcpPlugin(): Plugin {
   const getOrCreate = (token: string): TokenSession => {
     let session = sessions.get(token);
     if (!session) {
-      session = { ws: null, cachedTools: [], pending: new Map() };
+      session = { ws: null, cachedTools: [], pending: new Map(), inbox: [], waiters: new Set() };
       sessions.set(token, session);
     }
     return session;
@@ -289,11 +305,36 @@ export function localMcpPlugin(): Plugin {
     });
   };
 
+  const waitForUserMessage = (
+    session: TokenSession,
+    args: Record<string, unknown>,
+  ): Promise<{ ok: boolean; text: string; images?: McpImagePayload[] }> => {
+    if (session.inbox.length > 0) {
+      const next = session.inbox.shift()!;
+      return Promise.resolve(formatIncomingChat(next));
+    }
+    const rawSec = typeof args.timeoutSec === 'number' && Number.isFinite(args.timeoutSec) ? args.timeoutSec : 45;
+    const timeoutMs = Math.max(1, Math.min(55, rawSec)) * 1000;
+    return new Promise((resolve) => {
+      const waiter: PendingChatWait = {
+        resolve,
+        timer: setTimeout(() => {
+          session.waiters.delete(waiter);
+          resolve({ ok: true, text: JSON.stringify({ timedOut: true, message: null }) });
+        }, timeoutMs),
+      };
+      session.waiters.add(waiter);
+    });
+  };
+
   const requestCallTool = (
     session: TokenSession,
     name: string,
     args: Record<string, unknown>,
   ): Promise<{ ok: boolean; text: string; images?: McpImagePayload[] }> => {
+    if (name === 'chat_wait_message' || name === 'chat.wait_message') {
+      return waitForUserMessage(session, args);
+    }
     if (!session.ws || !session.ws.isOpen) {
       return Promise.resolve({
         ok: false,
@@ -389,6 +430,24 @@ export function localMcpPlugin(): Plugin {
             session.pending.delete(msg.callId);
             pending.resolve({ ok: msg.ok, text: msg.text, images: msg.images });
           }
+          return;
+        }
+        if (msg.type === 'userMessage' && typeof msg.text === 'string') {
+          const incoming: McpUserChatMessage = {
+            messageId: msg.messageId,
+            text: msg.text,
+            ...(msg.images && msg.images.length > 0 ? { images: msg.images } : {}),
+            sentAt: typeof msg.sentAt === 'number' ? msg.sentAt : Date.now(),
+          };
+          const firstWaiter = session.waiters.values().next().value as PendingChatWait | undefined;
+          if (firstWaiter) {
+            clearTimeout(firstWaiter.timer);
+            session.waiters.delete(firstWaiter);
+            firstWaiter.resolve(formatIncomingChat(incoming));
+          } else {
+            session.inbox.push(incoming);
+            if (session.inbox.length > 20) session.inbox.splice(0, session.inbox.length - 20);
+          }
         }
       };
 
@@ -447,6 +506,7 @@ export function localMcpPlugin(): Plugin {
             JSON.stringify({
               connected: Boolean(session.ws && session.ws.isOpen),
               toolCount: session.cachedTools.length,
+              queuedMessages: session.inbox.length,
             }),
           );
           return;

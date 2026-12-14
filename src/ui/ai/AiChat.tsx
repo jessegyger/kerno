@@ -27,6 +27,7 @@ import { useSettingsStore } from '../settingsStore';
 import { cssVar } from '../theme';
 import { Z_SURFACE_BASE, raiseSurface, releaseSurface, useSurfaceZIndex } from '../windowFocus';
 import { useAiStore } from './aiStore';
+import { useMcpStore } from './mcpBridge';
 import {
   MAX_AI_IMAGES,
   extractImageFiles,
@@ -98,10 +99,18 @@ export function AiChat() {
   const lines = useAiStore((s) => s.lines);
   const draft = useAiStore((s) => s.draft);
   const draftImages = useAiStore((s) => s.draftImages);
+  const chatMode = useAiStore((s) => s.chatMode);
+  const setChatMode = useAiStore((s) => s.setChatMode);
   const running = useAiStore((s) => s.running);
   const startedAt = useAiStore((s) => s.startedAt);
   const activity = useAiStore((s) => s.activity);
   const pills = useAiStore((s) => s.contextPills);
+  const mcpEnabled = useMcpStore((s) => s.enabled);
+  const mcpStatus = useMcpStore((s) => s.status);
+  const mcpBusy = useMcpStore((s) => s.busy);
+  const mcpWaiting = useMcpStore((s) => s.waitingForReply);
+  const mcpActivity = useMcpStore((s) => s.activity);
+  const mcpBusySince = useMcpStore((s) => s.busySince);
   const toggleOpen = useAiStore((s) => s.toggleOpen);
   const collapse = useAiStore((s) => s.collapse);
   const setDraft = useAiStore((s) => s.setDraft);
@@ -120,9 +129,14 @@ export function AiChat() {
   const picking = settings.picking;
   const activeTarget = chatTarget(settings);
   const activeProvider: AiProviderId = activeTarget?.provider ?? settings.provider;
-  const visionSupported = providerSupportsImages(activeProvider);
   const activeModel = settings.models[activeProvider]?.trim() ?? '';
   const configuredProviders = AI_PROVIDER_IDS.filter((id) => settings.keys[id].trim().length > 0);
+  const mcpConnected = mcpEnabled && mcpStatus === 'connected';
+  const usingMcp = mcpEnabled && (chatMode === 'mcp' || configuredProviders.length === 0);
+  const visionSupported = usingMcp || providerSupportsImages(activeProvider);
+  const anyRunning = running || mcpBusy;
+  const effectiveStartedAt = startedAt ?? mcpBusySince;
+  const effectiveActivity = activity || mcpActivity || (mcpWaiting ? 'Waiting for MCP agent…' : null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
   const [dragOver, setDragOver] = useState(false);
@@ -180,12 +194,12 @@ export function AiChat() {
 
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!running || startedAt == null) return;
+    if (!anyRunning || effectiveStartedAt == null) return;
     setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(timer);
-  }, [running, startedAt]);
-  const elapsed = running && startedAt != null ? formatElapsed(now - startedAt) : '';
+  }, [anyRunning, effectiveStartedAt]);
+  const elapsed = anyRunning && effectiveStartedAt != null ? formatElapsed(now - effectiveStartedAt) : '';
   const liveThinkingId = liveThinkingLine(lines, running && !activity);
   const [chrome, setChrome] = useState(() =>
     typeof window === 'undefined'
@@ -275,7 +289,7 @@ export function AiChat() {
     pinning.current = true;
     el.scrollTop = el.scrollHeight;
     pinning.current = false;
-  }, [lines, activity, open, running]);
+  }, [lines, effectiveActivity, open, anyRunning]);
 
   useEffect(() => {
     if (open) inputRef.current?.focus();
@@ -291,7 +305,7 @@ export function AiChat() {
     field.style.overflowY = field.scrollHeight > limit ? 'auto' : 'hidden';
   }, [draft, open, frame.h]);
 
-  const aiEnabled = settings.enabled;
+  const aiEnabled = settings.enabled || mcpEnabled;
   const designId = useDesignStore((s) => s.activeId);
   const drawerOpen = useDesignStore((s) => s.drawerOpen);
   const drawerWidth = useDesignStore((s) => s.drawerWidth);
@@ -313,8 +327,8 @@ export function AiChat() {
     ...rawButton,
     x: Math.min(buttonX, Math.max(8, chrome.width - rawButton.w - 8)),
   };
-  const reply = open ? '' : peekReply(lines);
-  const closed = open ? null : placeAiClosed(button, chrome.width, { reply: reply.length > 0, working: running });
+  const reply = open ? '' : mcpBusy && effectiveActivity ? effectiveActivity : peekReply(lines);
+  const closed = open ? null : placeAiClosed(button, chrome.width, { reply: reply.length > 0, working: anyRunning });
   const spark = closed?.button ?? button;
   const block = open ? frame : spark;
 
@@ -514,7 +528,11 @@ export function AiChat() {
     <>
       <style>{`
         @keyframes gcad-kernel-spin { to { transform: rotate(360deg); } }
-        @keyframes gcad-ai-pulse { 0%, 100% { transform: scale(1); opacity: 0.45; } 50% { transform: scale(1.2); opacity: 1; } }
+        @keyframes gcad-ai-pulse { 0%, 100% { transform: scale(1); opacity: 0.55; } 50% { transform: scale(1.16); opacity: 1; } }
+        @keyframes gcad-ai-mcp-ring {
+          0%, 100% { box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.45), 0 0 8px rgba(34, 197, 94, 0.25); }
+          50% { box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.65), 0 0 16px rgba(34, 197, 94, 0.5); }
+        }
         @keyframes gcad-think-swipe {
           0% { transform: translateX(-130%); opacity: 0; }
           8% { opacity: 1; }
@@ -540,12 +558,12 @@ export function AiChat() {
           {reply}
         </div>
       )}
-      {!open && running && closed?.timer && (
+      {!open && anyRunning && closed?.timer && (
         <div role="timer" aria-label={`Elapsed ${elapsed}`} style={closedChip(closed.timer)}>
           {elapsed}
         </div>
       )}
-      {!open && running && closed?.stop && (
+      {!open && (running || mcpWaiting) && closed?.stop && (
         <button type="button" aria-label="Stop" title="Stop" onClick={() => stop()} style={closedStop(closed.stop)}>
           <CircleStop size={15} />
         </button>
@@ -553,15 +571,41 @@ export function AiChat() {
       {!open && (
         <button
           type="button"
-          aria-label="AI chat"
-          title="AI chat"
+          aria-label={mcpConnected ? 'AI chat (MCP connected)' : 'AI chat'}
+          title={
+            mcpBusy
+              ? effectiveActivity ?? 'MCP Bridge working…'
+              : mcpConnected
+                ? 'AI chat · MCP Bridge connected'
+                : 'AI chat'
+          }
           onClick={toggleOpen}
           style={{
             ...launcherStyle(spark),
-            ...(running ? { animation: 'gcad-ai-pulse 1.4s ease-in-out infinite' } : {}),
+            ...(mcpConnected
+              ? {
+                  color: '#22c55e',
+                  borderColor: 'rgba(34, 197, 94, 0.65)',
+                  boxShadow: '0 0 0 1px rgba(34, 197, 94, 0.25), 0 4px 12px rgba(0, 0, 0, 0.28)',
+                }
+              : {}),
+            ...(anyRunning
+              ? {
+                  animation: mcpConnected
+                    ? 'gcad-ai-mcp-ring 1.3s ease-in-out infinite'
+                    : 'gcad-ai-pulse 1.4s ease-in-out infinite',
+                }
+              : {}),
           }}
         >
-          <Sparkles size={16} />
+          <span
+            style={{
+              display: 'inline-flex',
+              ...(anyRunning ? { animation: 'gcad-ai-pulse 1.3s ease-in-out infinite' } : {}),
+            }}
+          >
+            <Sparkles size={16} />
+          </span>
         </button>
       )}
       {open && (
@@ -593,12 +637,18 @@ export function AiChat() {
             style={headerStyle}
             title="Drag to move"
           >
-            <span style={running ? sparkPulse : sparkIdle} aria-hidden>
+            <span
+              style={{
+                ...(anyRunning ? sparkPulse : sparkIdle),
+                ...(mcpConnected ? { color: '#22c55e' } : {}),
+              }}
+              aria-hidden
+            >
               <Sparkles size={13} />
             </span>
             {(() => {
               const providersToShow = configuredProviders.length > 0 ? configuredProviders : [activeProvider];
-              const multi = providersToShow.length > 1;
+              const multi = providersToShow.length > 1 || mcpEnabled;
               const optionsFor = (pid: AiProviderId): string[] => {
                 const raw = listed[pid] ?? [];
                 const saved = settings.models[pid]?.trim() ?? '';
@@ -607,20 +657,35 @@ export function AiChat() {
               };
               const activeOpts = optionsFor(activeProvider);
               const isLoading = listNote[activeProvider] === 'Checking models…';
-              const hasAnyOption = providersToShow.some((pid) => optionsFor(pid).length > 0);
-              const selectValue = multi
-                ? `${activeProvider}::${activeModel || activeOpts[0] || ''}`
-                : activeModel || activeOpts[0] || '';
+              const hasAnyOption = mcpEnabled || providersToShow.some((pid) => optionsFor(pid).length > 0);
+              const selectValue = usingMcp
+                ? 'mcp::live'
+                : multi
+                  ? `${activeProvider}::${activeModel || activeOpts[0] || ''}`
+                  : activeModel || activeOpts[0] || '';
               return (
                 <select
                   aria-label="AI model"
-                  title={activeModel ? `${PROVIDER_LABEL[activeProvider]} · ${activeModel}` : `Select ${PROVIDER_LABEL[activeProvider]} model`}
+                  title={
+                    usingMcp
+                      ? mcpConnected
+                        ? 'MCP Bridge (Connected)'
+                        : 'MCP Bridge (Reconnecting…)'
+                      : activeModel
+                        ? `${PROVIDER_LABEL[activeProvider]} · ${activeModel}`
+                        : `Select ${PROVIDER_LABEL[activeProvider]} model`
+                  }
                   disabled={running || !hasAnyOption}
                   value={selectValue}
                   onPointerDown={(event) => event.stopPropagation()}
                   onChange={(event) => {
                     const val = event.target.value;
                     if (!val) return;
+                    if (val === 'mcp::live') {
+                      setChatMode('mcp');
+                      return;
+                    }
+                    setChatMode('provider');
                     if (multi) {
                       const sep = val.indexOf('::');
                       if (sep <= 0) return;
@@ -632,13 +697,21 @@ export function AiChat() {
                       setModel(activeProvider, val);
                     }
                   }}
-                  style={headerModelSelect}
+                  style={{
+                    ...headerModelSelect,
+                    ...(usingMcp && mcpConnected ? { borderColor: 'rgba(34, 197, 94, 0.55)' } : {}),
+                  }}
                 >
                   {!hasAnyOption ? (
                     <option value="">{isLoading ? 'Loading models…' : `${PROVIDER_LABEL[activeProvider]} (no model)`}</option>
                   ) : multi ? (
                     <>
-                      {activeOpts.length === 0 && (
+                      {mcpEnabled && (
+                        <option value="mcp::live">
+                          {mcpConnected ? '● MCP Bridge (Live)' : '○ MCP Bridge (Connecting…)'}
+                        </option>
+                      )}
+                      {!usingMcp && activeOpts.length === 0 && (
                         <option value={`${activeProvider}::`} disabled>
                           {isLoading ? `Loading ${PROVIDER_LABEL[activeProvider]}…` : `${PROVIDER_LABEL[activeProvider]} (no model)`}
                         </option>
@@ -669,13 +742,15 @@ export function AiChat() {
             })()}
             <select
               aria-label="Thinking level"
-              title="Thinking level"
+              title={usingMcp ? 'Thinking level is controlled by your MCP client' : 'Thinking level'}
+              disabled={usingMcp}
               value={settings.thinkingLevel}
               onPointerDown={(event) => event.stopPropagation()}
               onChange={(event) => setThinkingLevel(event.target.value as AiThinkingLevel)}
               style={{
                 ...thinkingSelect,
                 height: 24,
+                opacity: usingMcp ? 0.4 : 1,
                 color: settings.thinking ? cssVar('accent') : cssVar('text-muted'),
               }}
             >
@@ -814,7 +889,7 @@ export function AiChat() {
               const lastLine = lines[lines.length - 1];
               const waitingForReply =
                 running &&
-                !activity &&
+                !effectiveActivity &&
                 (!lastLine || lastLine.role === 'user' || (!lastLine.thinking && !lastLine.text));
               if (!waitingForReply) return null;
               return (
@@ -825,11 +900,11 @@ export function AiChat() {
                 </div>
               );
             })()}
-            {activity && (
+            {effectiveActivity && (
               <div style={assistantRow}>
                 <div role="status" style={activityBubble}>
                   <span style={spinner} />
-                  <span>{activity}</span>
+                  <span>{effectiveActivity}</span>
                 </div>
               </div>
             )}
@@ -928,7 +1003,7 @@ export function AiChat() {
                 aria-label="Message"
                 rows={1}
                 value={draft}
-                placeholder="Ask for a design, or paste/drop an image"
+                placeholder={usingMcp ? 'Message MCP agent, or paste/drop an image' : 'Ask for a design, or paste/drop an image'}
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && !event.shiftKey) {
@@ -938,7 +1013,7 @@ export function AiChat() {
                 }}
                 style={textareaStyle}
               />
-              {running ? (
+              {running || mcpWaiting ? (
                 <button type="button" aria-label="Stop" title="Stop" onClick={() => stop()} style={stopActionBtn}>
                   <CircleStop size={14} />
                 </button>

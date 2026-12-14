@@ -117,5 +117,12 @@ describe('MCP protocol & bridge helpers', () => {
     expect(names.has('analysis.section.create')).toBe(true);
     expect(names.has('analysis.section.update')).toBe(true);
     expect(names.has('analysis.section.delete')).toBe(true);
+    expect(names.has('chat.reply')).toBe(false);
+
+    const mcpNames = new Set(
+      exportAiTools({ includeViewportScreenshot: true, includeMcpChatTools: true }).map((t) => t.name),
+    );
+    expect(mcpNames.has('chat.reply')).toBe(true);
+    expect(mcpNames.has('chat.wait_message')).toBe(true);
   });
 });

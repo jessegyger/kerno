@@ -25,6 +25,7 @@ export const MCP_SERVER_INSTRUCTIONS = [
   'Units & variables: length arguments accept "20", "20 mm", or { expr, unit }. Span "one" extrudes along the sketch normal (XY is +Z, XZ is -Y, YZ is +X). Define parametric variables with param_set and reference them in dimensions and extrudes. Side faces are named side.posX, side.negX, side.posY, side.negY, side.posZ, side.negZ.',
   'Visual self-check: after creating or modifying geometry (especially when recreating a reference image), call viewport_screenshot (view: iso, front, right, top, or current) to visually inspect the rendered 3D model, verify proportions/holes/finishes, and refine any discrepancies.',
   'Design tabs, live camera & section analysis: when the user asks for a brand-new design from scratch and the current document already has bodies (check model_summary), call design_new with a descriptive name first so you build in a fresh named tab instead of crowding their current part; use design_rename to name or rename the active tab, and design_list / design_switch to check or switch tabs. Use viewport_camera (view: iso | front | back | left | right | top | bottom | fit, orbitYawDeg, orbitPitchDeg, zoom) to smoothly frame or orbit the user’s live view as you build and present the model. Use analysis_section_create / analysis_section_update / analysis_section_delete to slice open parts and show internal cavities or clearances (active sections appear in model_summary).',
+  'Two-way in-app chat: call chat_reply ({ text, done? }) to post progress updates or a finished summary directly into the user’s Kerno AI Chat window (set done: false for mid-build progress updates, or omit/true when finished so the working indicator stops). Call chat_wait_message ({ timeoutSec? }) during an interactive session to receive the user’s next message (including any reference images they pasted or dropped inside Kerno).',
 ].join(' ');
 
 export interface McpToolSchema {
@@ -36,6 +37,24 @@ export interface McpToolSchema {
 export interface McpImagePayload {
   mimeType: string;
   data: string;
+}
+
+export interface McpUserChatMessage {
+  messageId: string;
+  text: string;
+  images?: McpImagePayload[];
+  sentAt: number;
+}
+
+export type McpReplyHandler = (text: string, done: boolean) => void;
+let mcpReplyHandler: McpReplyHandler | null = null;
+
+export function registerMcpReplyHandler(handler: McpReplyHandler | null): void {
+  mcpReplyHandler = handler;
+}
+
+export function emitMcpReply(text: string, done: boolean): void {
+  mcpReplyHandler?.(text, done);
 }
 
 /** Messages sent from the Kerno browser tab -> Relay over WebSocket. */
@@ -56,6 +75,13 @@ export type BrowserToRelayMessage =
       ok: boolean;
       text: string;
       images?: McpImagePayload[];
+    }
+  | {
+      type: 'userMessage';
+      messageId: string;
+      text: string;
+      images?: McpImagePayload[];
+      sentAt: number;
     };
 
 /** Messages sent from the Relay -> Kerno browser tab over WebSocket. */

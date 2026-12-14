@@ -5,11 +5,19 @@
  * `/api/mcp/connect` relay (Cloudflare Durable Object on mycad.space, or Vite
  * dev middleware locally) and executes incoming MCP tool calls directly against
  * the live Kerno document, WASM kernel, and Three.js viewport.
+ *
+ * Supports:
+ * - Automatic reconnect across page refreshes, tab wake, and laptop sleep/online events
+ * - Live working/activity state so the AI sparkle icon turns green & pulses while busy
+ * - Two-way in-app chat (`userMessage` -> relay inbox, `chat.reply` -> AI Chat window)
  */
 import { create } from 'zustand';
+import { globalCommandRegistry } from '../../core/commands/registry';
 import { useDocumentStore } from '../../core/commands/store';
+import { activityLabel } from './agent';
 import { exportAiTools, runCadTool } from './aiTools';
 import {
+  emitMcpReply,
   isValidMcpToken,
   type BrowserToRelayMessage,
   type McpImagePayload,
@@ -24,6 +32,8 @@ const MCP_STORAGE_KEY = 'kerno:mcp:v1';
 const HEARTBEAT_MS = 30_000;
 const RECONNECT_MIN_MS = 1_000;
 const RECONNECT_MAX_MS = 15_000;
+/** Short holdoff after a tool finishes so multi-step MCP bursts pulse smoothly without flicker. */
+const BUSY_HOLDOFF_MS = 1_800;
 
 interface StoredMcpConfig {
   enabled: boolean;
@@ -112,7 +122,7 @@ function normalizeInputSchema(raw: unknown): Record<string, unknown> {
 }
 
 function buildMcpToolCatalog(): { tools: McpToolSchema[]; toCommand: (name: string) => string } {
-  const rawTools = exportAiTools({ includeViewportScreenshot: true });
+  const rawTools = exportAiTools({ includeViewportScreenshot: true, includeMcpChatTools: true });
   const aliases = toolAliases(rawTools.map((t) => t.name));
   const tools: McpToolSchema[] = rawTools.map((tool) => ({
     name: aliases.toProvider(tool.name),
@@ -130,17 +140,30 @@ interface McpState {
   callCount: number;
   lastToolName: string | null;
   lastCallAt: number | null;
+  /** True while an MCP agent is actively executing tools or responding to a user chat message. */
+  busy: boolean;
+  /** True after the user sends a message in MCP chat mode until `chat.reply` arrives or Stop is pressed. */
+  waitingForReply: boolean;
+  /** Live status sentence shown in the AI chat activity bubble while MCP is working. */
+  activity: string | null;
+  /** Timestamp when the current MCP work burst or turn started (for the live elapsed clock). */
+  busySince: number | null;
   init: () => void;
   setEnabled: (enabled: boolean) => void;
   rotateToken: () => void;
+  sendUserMessage: (opts: { text: string; images?: McpImagePayload[] }) => { ok: boolean; error?: string };
+  cancelWaiting: () => void;
 }
 
 let activeSocket: WebSocket | null = null;
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let busyHoldoffTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectDelay = RECONNECT_MIN_MS;
 let initialized = false;
+let inFlightTools = 0;
 let callQueue: Promise<void> = Promise.resolve();
+let msgCounter = 0;
 
 function clearTimers(): void {
   if (heartbeatTimer !== null) {
@@ -151,10 +174,15 @@ function clearTimers(): void {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
+  if (busyHoldoffTimer !== null) {
+    clearTimeout(busyHoldoffTimer);
+    busyHoldoffTimer = null;
+  }
 }
 
 function disconnectSocket(): void {
   clearTimers();
+  inFlightTools = 0;
   const ws = activeSocket;
   activeSocket = null;
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
@@ -166,12 +194,13 @@ function disconnectSocket(): void {
   }
 }
 
-function sendJson(ws: WebSocket, msg: BrowserToRelayMessage): void {
-  if (ws.readyState !== WebSocket.OPEN) return;
+function sendJson(ws: WebSocket, msg: BrowserToRelayMessage): boolean {
+  if (ws.readyState !== WebSocket.OPEN) return false;
   try {
     ws.send(JSON.stringify(msg));
+    return true;
   } catch {
-    // Socket closed mid-send; close handler will reconnect if enabled.
+    return false;
   }
 }
 
@@ -187,6 +216,32 @@ function currentClientInfo(): { designId?: string | null; designName?: string | 
   } catch {
     return {};
   }
+}
+
+function friendlyMcpActivity(commandName: string): string {
+  if (commandName === 'viewport.screenshot') return 'MCP: Inspecting viewport…';
+  if (commandName === 'viewport.camera') return 'MCP: Moving camera…';
+  if (commandName === 'design.new') return 'MCP: Opening new design tab…';
+  if (commandName === 'design.rename') return 'MCP: Renaming design…';
+  if (commandName === 'design.switch') return 'MCP: Switching design tab…';
+  if (commandName === 'chat.reply') return 'MCP: Replying…';
+  const handler = globalCommandRegistry.get(commandName);
+  const label = activityLabel(handler?.description, commandName);
+  return `MCP: ${label}`;
+}
+
+function scheduleBusyClear(): void {
+  if (busyHoldoffTimer !== null) clearTimeout(busyHoldoffTimer);
+  busyHoldoffTimer = setTimeout(() => {
+    busyHoldoffTimer = null;
+    if (inFlightTools > 0) return;
+    const state = useMcpStore.getState();
+    if (state.waitingForReply) {
+      useMcpStore.setState({ activity: 'Waiting for MCP agent…' });
+    } else {
+      useMcpStore.setState({ busy: false, activity: null, busySince: null });
+    }
+  }, BUSY_HOLDOFF_MS);
 }
 
 function connectSocket(token: string): void {
@@ -249,16 +304,52 @@ function connectSocket(token: string): void {
       callQueue = callQueue.then(async () => {
         const { toCommand } = buildMcpToolCatalog();
         const commandName = toCommand(requestedName);
+        if (busyHoldoffTimer !== null) {
+          clearTimeout(busyHoldoffTimer);
+          busyHoldoffTimer = null;
+        }
+        inFlightTools += 1;
         useMcpStore.setState((s) => ({
           callCount: s.callCount + 1,
           lastToolName: commandName,
           lastCallAt: Date.now(),
+          busy: true,
+          busySince: s.busySince ?? Date.now(),
+          activity: friendlyMcpActivity(commandName),
         }));
         try {
+          if (commandName === 'chat.reply') {
+            const text = typeof args.text === 'string' ? args.text.trim() : '';
+            const done = args.done !== false;
+            if (!text) {
+              sendJson(ws, { type: 'result', callId, ok: false, text: 'chat.reply requires non-empty text.' });
+              return;
+            }
+            emitMcpReply(text, done);
+            if (done) {
+              useMcpStore.setState({
+                waitingForReply: false,
+                busy: false,
+                activity: null,
+                busySince: null,
+              });
+            }
+            sendJson(ws, {
+              type: 'result',
+              callId,
+              ok: true,
+              text: done ? 'Posted reply to Kerno chat (marked complete).' : 'Posted progress note to Kerno chat.',
+            });
+            return;
+          }
+
           const result = await runCadTool({
             name: commandName,
             args,
             supportsVision: true,
+            onActivity: (label) => {
+              if (label) useMcpStore.setState({ activity: `MCP: ${label}` });
+            },
           });
           const images: McpImagePayload[] | undefined =
             result.images && result.images.length > 0
@@ -278,6 +369,11 @@ function connectSocket(token: string): void {
             ok: false,
             text: err instanceof Error ? err.message : String(err),
           });
+        } finally {
+          inFlightTools = Math.max(0, inFlightTools - 1);
+          if (commandName !== 'chat.reply' || args.done === false) {
+            if (inFlightTools === 0) scheduleBusyClear();
+          }
         }
       });
     }
@@ -292,9 +388,10 @@ function connectSocket(token: string): void {
     if (activeSocket !== ws) return;
     clearTimers();
     activeSocket = null;
+    inFlightTools = 0;
     const state = useMcpStore.getState();
     if (!state.enabled) {
-      useMcpStore.setState({ status: 'off', lastError: null });
+      useMcpStore.setState({ status: 'off', lastError: null, busy: false, waitingForReply: false, activity: null, busySince: null });
       return;
     }
     // Code 4009 = replaced by another tab using the same token; pause auto-reconnect to avoid ping-pong.
@@ -302,10 +399,14 @@ function connectSocket(token: string): void {
       useMcpStore.setState({
         status: 'error',
         lastError: 'Another tab connected with this token. Toggle off/on to reclaim here.',
+        busy: false,
+        waitingForReply: false,
+        activity: null,
+        busySince: null,
       });
       return;
     }
-    useMcpStore.setState({ status: 'reconnecting' });
+    useMcpStore.setState({ status: 'reconnecting', busy: false, activity: null });
     const delay = reconnectDelay;
     reconnectDelay = Math.min(RECONNECT_MAX_MS, reconnectDelay * 2);
     reconnectTimer = setTimeout(() => {
@@ -314,6 +415,25 @@ function connectSocket(token: string): void {
       if (latest.enabled) connectSocket(latest.token);
     }, delay);
   });
+}
+
+function ensureConnectedOnWake(): void {
+  const state = useMcpStore.getState();
+  if (!state.enabled || state.status === 'error') return;
+  if (activeSocket && activeSocket.readyState === WebSocket.OPEN) {
+    try {
+      activeSocket.send('ping');
+      return;
+    } catch {
+      // Fall through to immediate reconnect.
+    }
+  }
+  reconnectDelay = RECONNECT_MIN_MS;
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  connectSocket(state.token);
 }
 
 const initialConfig = loadMcpConfig();
@@ -326,18 +446,33 @@ export const useMcpStore = create<McpState>((set, get) => ({
   callCount: 0,
   lastToolName: null,
   lastCallAt: null,
+  busy: false,
+  waitingForReply: false,
+  activity: null,
+  busySince: null,
 
   init: () => {
     if (initialized) return;
     initialized = true;
     const state = get();
     if (state.enabled) connectSocket(state.token);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', ensureConnectedOnWake);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') ensureConnectedOnWake();
+      });
+    }
   },
 
   setEnabled: (enabled) => {
     const token = get().token;
     saveMcpConfig({ enabled, token });
-    set({ enabled, lastError: null, status: enabled ? 'connecting' : 'off' });
+    set({
+      enabled,
+      lastError: null,
+      status: enabled ? 'connecting' : 'off',
+      ...(!enabled ? { busy: false, waitingForReply: false, activity: null, busySince: null } : {}),
+    });
     if (enabled) connectSocket(token);
     else disconnectSocket();
   },
@@ -346,7 +481,63 @@ export const useMcpStore = create<McpState>((set, get) => ({
     const enabled = get().enabled;
     const token = generateMcpToken();
     saveMcpConfig({ enabled, token });
-    set({ token, lastError: null, callCount: 0, lastToolName: null, lastCallAt: null });
+    set({
+      token,
+      lastError: null,
+      callCount: 0,
+      lastToolName: null,
+      lastCallAt: null,
+      busy: false,
+      waitingForReply: false,
+      activity: null,
+      busySince: null,
+    });
     if (enabled) connectSocket(token);
+  },
+
+  sendUserMessage: ({ text, images }) => {
+    const state = get();
+    if (!state.enabled || state.status !== 'connected' || !activeSocket || activeSocket.readyState !== WebSocket.OPEN) {
+      return {
+        ok: false,
+        error: 'MCP Bridge is not connected. Open Settings -> AI -> Live MCP Bridge and verify it shows Connected.',
+      };
+    }
+    msgCounter += 1;
+    const messageId = `mcp_msg_${Date.now()}_${msgCounter}`;
+    const sent = sendJson(activeSocket, {
+      type: 'userMessage',
+      messageId,
+      text,
+      ...(images && images.length > 0 ? { images } : {}),
+      sentAt: Date.now(),
+    });
+    if (!sent) {
+      return { ok: false, error: 'Could not send message over the MCP WebSocket.' };
+    }
+    if (busyHoldoffTimer !== null) {
+      clearTimeout(busyHoldoffTimer);
+      busyHoldoffTimer = null;
+    }
+    set((s) => ({
+      waitingForReply: true,
+      busy: true,
+      busySince: s.busySince ?? Date.now(),
+      activity: 'Waiting for MCP agent…',
+    }));
+    return { ok: true };
+  },
+
+  cancelWaiting: () => {
+    if (busyHoldoffTimer !== null) {
+      clearTimeout(busyHoldoffTimer);
+      busyHoldoffTimer = null;
+    }
+    set({
+      waitingForReply: false,
+      busy: inFlightTools > 0,
+      activity: inFlightTools > 0 ? get().activity : null,
+      busySince: inFlightTools > 0 ? get().busySince : null,
+    });
   },
 }));

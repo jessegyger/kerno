@@ -212,7 +212,44 @@ export function readKernelGate() {
   };
 }
 
-export function exportAiTools(opts: { includeViewportScreenshot?: boolean } = {}): ChatTool[] {
+export const CHAT_REPLY_TOOL: ChatTool = {
+  name: 'chat.reply',
+  description:
+    'Posts a message directly into the user’s Kerno AI Chat window (also shown in the status peek pill when chat is collapsed). Set done: false for mid-build progress notes, or leave done: true (default) when finished so the user knows you are done.',
+  parameters: {
+    type: 'object',
+    properties: {
+      text: {
+        type: 'string',
+        description: 'Clear message or summary to show the user inside Kerno.',
+      },
+      done: {
+        type: 'boolean',
+        description: 'True (default) marks the current MCP turn complete and clears the working spinner; false posts a progress update while continuing to work.',
+      },
+    },
+    required: ['text'],
+    additionalProperties: false,
+  },
+};
+
+export const CHAT_WAIT_MESSAGE_TOOL: ChatTool = {
+  name: 'chat.wait_message',
+  description:
+    'Waits for the user’s next chat message sent from Kerno’s AI Chat window (in MCP Bridge mode), returning their text and any attached/pasted reference images. Returns immediately if a message is already queued, or returns timedOut: true if no message arrives within timeoutSec.',
+  parameters: {
+    type: 'object',
+    properties: {
+      timeoutSec: {
+        type: 'number',
+        description: 'Seconds to wait for the next message (1–55, default 45).',
+      },
+    },
+    additionalProperties: false,
+  },
+};
+
+export function exportAiTools(opts: { includeViewportScreenshot?: boolean; includeMcpChatTools?: boolean } = {}): ChatTool[] {
   return [
     ...globalCommandRegistry
       .exportToolSchemas()
@@ -230,6 +267,7 @@ export function exportAiTools(opts: { includeViewportScreenshot?: boolean } = {}
     DESIGN_SWITCH_TOOL,
     VIEWPORT_CAMERA_TOOL,
     ...(opts.includeViewportScreenshot !== false ? [VIEWPORT_SCREENSHOT_TOOL] : []),
+    ...(opts.includeMcpChatTools ? [CHAT_REPLY_TOOL, CHAT_WAIT_MESSAGE_TOOL] : []),
   ];
 }
 
