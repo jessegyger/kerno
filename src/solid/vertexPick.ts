@@ -8,6 +8,29 @@ export interface SolidCornerVertex extends VertexTargetRef {
   edgeCount: number;
 }
 
+export type BodyVisibilityMap = Record<string, { visible?: boolean } | undefined>;
+
+export interface PickSolidCornerVertexOptions {
+  bodies?: BodyVisibilityMap;
+  clipPlanes?: readonly THREE.Plane[];
+}
+
+export function isSolidBodyVisible(bodyId: string, bodies?: BodyVisibilityMap): boolean {
+  if (!bodies) return true;
+  if (bodies[bodyId]?.visible === false) return false;
+  const hash = bodyId.indexOf('#');
+  if (hash > 0 && bodies[bodyId.slice(0, hash)]?.visible === false) return false;
+  return true;
+}
+
+export function filterVisibleSolids(
+  solids: readonly TessellatedSolid[],
+  bodies?: BodyVisibilityMap,
+): TessellatedSolid[] {
+  if (!bodies) return [...solids];
+  return solids.filter((s) => isSolidBodyVisible(s.bodyId, bodies));
+}
+
 function quantKey(body: string, x: number, y: number, z: number): string {
   return `${body}:${Math.round(x * 100)}:${Math.round(y * 100)}:${Math.round(z * 100)}`;
 }
@@ -157,9 +180,12 @@ export function pickSolidCornerVertex(
   solidGroup: THREE.Object3D,
   solids: readonly TessellatedSolid[],
   maxPx = 14,
+  options?: PickSolidCornerVertexOptions,
 ): SolidCornerVertex | null {
   if (solids.length === 0 || viewportRect.width <= 0 || viewportRect.height <= 0) return null;
-  const corners = extractSolidCornerVertices(solids);
+  const visibleSolids = filterVisibleSolids(solids, options?.bodies);
+  if (visibleSolids.length === 0) return null;
+  const corners = extractSolidCornerVertices(visibleSolids);
   if (corners.length === 0) return null;
 
   const px = clientX - viewportRect.left;
@@ -167,16 +193,25 @@ export function pickSolidCornerVertex(
   const maxSq = maxPx * maxPx;
   const proj = new THREE.Vector3();
   const camPos = camera.position;
+  const clipPlanes = options?.clipPlanes;
+  const isClipped = (p: THREE.Vector3): boolean =>
+    Boolean(clipPlanes && clipPlanes.some((plane) => plane.distanceToPoint(p) < -1e-4));
 
   let best: SolidCornerVertex | null = null;
   let bestScore = Infinity;
 
-  // Check front-most solid hit distance along cursor ray so back-facing occluded vertices don't win.
-  const solidHits = raycaster.intersectObjects(solidGroup.children, true);
+  // Check front-most visible, unclipped solid hit distance along cursor ray so back-facing occluded vertices don't win.
+  const solidHits = raycaster.intersectObjects(solidGroup.children, true).filter((hit) => {
+    if (!hit.object.visible) return false;
+    const hitBodyId = (hit.object.userData as { bodyId?: string } | undefined)?.bodyId;
+    if (hitBodyId && !isSolidBodyVisible(hitBodyId, options?.bodies)) return false;
+    return !isClipped(hit.point);
+  });
   const frontHitDist = solidHits.length > 0 ? solidHits[0]!.distance : Infinity;
 
   for (const c of corners) {
     proj.set(c.point[0], c.point[1], c.point[2]);
+    if (isClipped(proj)) continue;
     const distToCam = proj.distanceTo(camPos);
     // Reject vertices clearly behind the front solid surface
     if (distToCam > frontHitDist + 4.0) continue;

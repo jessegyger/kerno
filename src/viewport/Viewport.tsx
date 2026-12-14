@@ -130,7 +130,7 @@ import {
 import { ExtrudeSpan } from '../solid/span';
 import { useFilletStore } from '../solid/filletSession';
 import { useChamferStore } from '../solid/chamferSession';
-import { activeVertexEdgeDistances, pickSelectedVertexBall, pickSelectedVertexEdgeDot, pickSolidCornerVertex, sameVertexTarget, VERTEX_BALL_STEM_PX, VERTEX_EDGE_COLORS } from '../solid/vertexPick';
+import { activeVertexEdgeDistances, filterVisibleSolids, isSolidBodyVisible, pickSelectedVertexBall, pickSelectedVertexEdgeDot, pickSolidCornerVertex, sameVertexTarget, VERTEX_BALL_STEM_PX, VERTEX_EDGE_COLORS } from '../solid/vertexPick';
 import { useShellStore } from '../solid/shellSession';
 import {
   computeScaleArrowSpecs,
@@ -7502,7 +7502,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         }
       }
     }
-    if (hovered && !selected.some((v) => sameVertexTarget(v, hovered))) {
+    if (
+      hovered &&
+      isSolidBodyVisible(hovered.body, document.bodies) &&
+      !selected.some((v) => sameVertexTarget(v, hovered))
+    ) {
       addDot(hovered.point, 0xffffff, 6.8, 0.85, undefined, 22);
       addDot(hovered.point, 0x38bdf8, 4.8, 0.95, undefined, 23);
     }
@@ -12245,7 +12249,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       cursor: () => element.style.cursor,
       loops,
       selectedLoopKeys: loopSelected,
-      solids: solids.filter((s) => useDocumentStore.getState().document.bodies[s.bodyId]?.visible !== false),
+      solids: filterVisibleSolids(solids, useDocumentStore.getState().document.bodies),
       solidGroup: solidGroupRef.current,
       rememberFace,
       hoverFace: (face) => {
@@ -12324,6 +12328,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         const c = useChamferStore.getState();
         if ((f.active && f.edges.length > 0) || (c.active && c.edges.length > 0)) return null;
         const rect = rendererRef.current.domElement.getBoundingClientRect();
+        const bodies = useDocumentStore.getState().document.bodies;
         return pickSolidCornerVertex(
           event.clientX,
           event.clientY,
@@ -12333,6 +12338,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           solidGroupRef.current,
           solids,
           14,
+          { bodies, clipPlanes: clipPlanesRef.current },
         );
       },
       vertexBallAt: (event) => {
@@ -13118,12 +13124,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
                 solidGroupRef.current,
                 solids,
                 14,
+                { bodies: useDocumentStore.getState().document.bodies, clipPlanes: clipPlanesRef.current },
               ),
             ));
         const onFace = Boolean(
           raycaster
             .intersectObjects(solidGroupRef.current.children, true)
-            .find((hit) => solidFaceUserData(hit.object.userData)),
+            .find((hit) => hit.object.visible && solidFaceUserData(hit.object.userData)),
         );
         if (onFace && !onArrow && !onGizmo && !onVertex) {
           withheldRef.current = { pointer: toolPointer(e), el: e.currentTarget };
