@@ -3,18 +3,39 @@
  * Drag the header to move it. Drag the corner to resize it.
  * Keys and models live in the app Settings dialog, not here.
  */
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { Brain, ChevronDown, ChevronUp, CircleStop, Crosshair, Eraser, Settings2, Sparkles, X } from 'lucide-react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ClipboardEvent,
+  type CSSProperties,
+  type DragEvent,
+  type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import { Brain, Camera, ChevronDown, ChevronUp, CircleStop, Crosshair, Eraser, ImagePlus, Settings2, Sparkles, X } from 'lucide-react';
 import { useDocumentStore } from '../../core/commands/store';
 import { useKernelStore } from '../../kernel/client';
 import { useDesignStore } from '../../session/designStore';
 import { useSelectionStore } from '../../session/selection';
 import { useSketchStore } from '../../sketch/store';
+import { captureAiViewport } from '../../viewport/thumbnailCapture';
 import { browserBodyRows } from '../browserBodies';
 import { useSettingsStore } from '../settingsStore';
 import { cssVar } from '../theme';
 import { Z_SURFACE_BASE, raiseSurface, releaseSurface, useSurfaceZIndex } from '../windowFocus';
 import { useAiStore } from './aiStore';
+import {
+  MAX_AI_IMAGES,
+  extractImageFiles,
+  nextAiImageId,
+  prepareImageBlob,
+  providerSupportsImages,
+  toImageDataUrl,
+  type AiImageAttachment,
+} from './images';
 import { AI_PROVIDER_IDS, PROVIDER_LABEL, type AiProviderId } from './providers';
 import { AI_THINKING_LEVELS, chatTarget, type AiThinkingLevel } from './settings';
 
@@ -76,6 +97,7 @@ export function AiChat() {
   const listNote = useAiStore((s) => s.listNote);
   const lines = useAiStore((s) => s.lines);
   const draft = useAiStore((s) => s.draft);
+  const draftImages = useAiStore((s) => s.draftImages);
   const running = useAiStore((s) => s.running);
   const startedAt = useAiStore((s) => s.startedAt);
   const activity = useAiStore((s) => s.activity);
@@ -83,6 +105,8 @@ export function AiChat() {
   const toggleOpen = useAiStore((s) => s.toggleOpen);
   const collapse = useAiStore((s) => s.collapse);
   const setDraft = useAiStore((s) => s.setDraft);
+  const addDraftImages = useAiStore((s) => s.addDraftImages);
+  const removeDraftImage = useAiStore((s) => s.removeDraftImage);
   const setContextPills = useAiStore((s) => s.setContextPills);
   const setPicking = useAiStore((s) => s.setPicking);
   const setProvider = useAiStore((s) => s.setProvider);
@@ -96,8 +120,33 @@ export function AiChat() {
   const picking = settings.picking;
   const activeTarget = chatTarget(settings);
   const activeProvider: AiProviderId = activeTarget?.provider ?? settings.provider;
+  const visionSupported = providerSupportsImages(activeProvider);
   const activeModel = settings.models[activeProvider]?.trim() ?? '';
   const configuredProviders = AI_PROVIDER_IDS.filter((id) => settings.keys[id].trim().length > 0);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const dragDepth = useRef(0);
+  const [dragOver, setDragOver] = useState(false);
+  const [capturingView, setCapturingView] = useState(false);
+  const [attachNote, setAttachNote] = useState<string | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<AiImageAttachment | null>(null);
+
+  useEffect(() => {
+    if (!attachNote) return;
+    const id = window.setTimeout(() => setAttachNote(null), 3500);
+    return () => window.clearTimeout(id);
+  }, [attachNote]);
+
+  useEffect(() => {
+    if (!lightboxImage) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setLightboxImage(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightboxImage]);
 
   useEffect(() => {
     if (!open) return;
@@ -311,7 +360,8 @@ export function AiChat() {
     if (!field || event.key === 'Enter' || event.key === 'Escape') event.stopPropagation();
     if (event.key === 'Escape') {
       event.preventDefault();
-      if (menuOpen) setMenuOpen(false);
+      if (lightboxImage) setLightboxImage(null);
+      else if (menuOpen) setMenuOpen(false);
       else collapse();
     }
   };
@@ -350,6 +400,113 @@ export function AiChat() {
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
   };
+
+  const attachImageBlobs = async (blobs: Blob[]) => {
+    if (blobs.length === 0) return;
+    const currentCount = useAiStore.getState().draftImages.length;
+    const remaining = Math.max(0, MAX_AI_IMAGES - currentCount);
+    if (remaining <= 0) {
+      setAttachNote(`Up to ${MAX_AI_IMAGES} images per message.`);
+      return;
+    }
+    const batch = blobs.slice(0, remaining);
+    const prepared: AiImageAttachment[] = [];
+    for (const blob of batch) {
+      try {
+        const name = blob instanceof File ? blob.name : undefined;
+        prepared.push(await prepareImageBlob(blob, name));
+      } catch {
+        setAttachNote('Could not read one of the attached images.');
+      }
+    }
+    if (prepared.length > 0) {
+      addDraftImages(prepared);
+      if (blobs.length > remaining) {
+        setAttachNote(`Kept ${prepared.length} image(s) (limit ${MAX_AI_IMAGES}).`);
+      }
+      inputRef.current?.focus();
+    }
+  };
+
+  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = extractImageFiles(event.target.files);
+    event.target.value = '';
+    if (files.length > 0) void attachImageBlobs(files);
+  };
+
+  const handlePaste = (event: ClipboardEvent<HTMLElement>) => {
+    const files = extractImageFiles(event.clipboardData?.items ?? event.clipboardData?.files ?? null);
+    if (files.length === 0) return;
+    event.preventDefault();
+    void attachImageBlobs(files);
+  };
+
+  const hasDraggedFiles = (dt: DataTransfer | null): boolean =>
+    Boolean(dt && Array.from(dt.types).includes('Files'));
+
+  const handleDragEnter = (event: DragEvent<HTMLElement>) => {
+    if (!hasDraggedFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    dragDepth.current += 1;
+    setDragOver(true);
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLElement>) => {
+    if (!hasDraggedFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLElement>) => {
+    if (!hasDraggedFiles(event.dataTransfer)) return;
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDragOver(false);
+  };
+
+  const handleDrop = (event: DragEvent<HTMLElement>) => {
+    if (!hasDraggedFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    dragDepth.current = 0;
+    setDragOver(false);
+    const files = extractImageFiles(event.dataTransfer.items ?? event.dataTransfer.files);
+    if (files.length === 0) {
+      setAttachNote('Drop an image file (PNG, JPG, WebP, or GIF).');
+      return;
+    }
+    void attachImageBlobs(files);
+  };
+
+  const captureCurrentViewport = async () => {
+    if (capturingView || running) return;
+    if (useAiStore.getState().draftImages.length >= MAX_AI_IMAGES) {
+      setAttachNote(`Up to ${MAX_AI_IMAGES} images per message.`);
+      return;
+    }
+    setCapturingView(true);
+    try {
+      const snap = await captureAiViewport('current');
+      if (!snap) {
+        setAttachNote('Viewport capture is unavailable right now.');
+        return;
+      }
+      addDraftImages([
+        {
+          id: nextAiImageId(),
+          mimeType: snap.mimeType,
+          data: snap.data,
+          width: snap.width,
+          height: snap.height,
+          name: 'viewport.jpg',
+        },
+      ]);
+      inputRef.current?.focus();
+    } finally {
+      setCapturingView(false);
+    }
+  };
+
+  const canSend = draft.trim().length > 0 || draftImages.length > 0;
+  const imagesFull = draftImages.length >= MAX_AI_IMAGES;
 
   if (!aiEnabled) return null;
 
@@ -411,9 +568,26 @@ export function AiChat() {
         <section
           aria-label="AI chat"
           onKeyDown={onPanelKey}
+          onPaste={handlePaste}
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
           onPointerDownCapture={raiseAi}
-          style={{ ...panelStyle(frame), zIndex: surfaceZ }}
+          style={{
+            ...panelStyle(frame),
+            zIndex: surfaceZ,
+            ...(dragOver ? { borderColor: cssVar('accent') } : {}),
+          }}
         >
+          {dragOver && (
+            <div aria-hidden style={dropOverlay}>
+              <div style={dropBadge}>
+                <ImagePlus size={16} />
+                <span>Drop reference image (up to {MAX_AI_IMAGES})</span>
+              </div>
+            </div>
+          )}
           <header
             onPointerDown={(event) => dragFrame(event, 'move')}
             style={headerStyle}
@@ -615,6 +789,21 @@ export function AiChat() {
                         ))}
                       </span>
                     )}
+                    {line.images && line.images.length > 0 && (
+                      <div style={bubbleImageRow}>
+                        {line.images.map((img) => (
+                          <button
+                            key={img.id}
+                            type="button"
+                            title={img.name ? `${img.name} (${img.width}×${img.height}) — click to enlarge` : 'Click to enlarge'}
+                            onClick={() => setLightboxImage(img)}
+                            style={bubbleImageBtn}
+                          >
+                            <img src={toImageDataUrl(img)} alt={img.name ?? 'Attached reference'} style={bubbleImageImg} />
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {line.thinking ? <ThinkingBlock text={line.thinking} live={line.id === liveThinkingId} /> : null}
                     {line.text ? <span style={messageText}>{line.text}</span> : null}
                   </div>
@@ -652,6 +841,14 @@ export function AiChat() {
               void send();
             }}
           >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              onChange={handleFileChange}
+              style={{ display: 'none' }}
+            />
             {pills.length > 0 && (
               <div style={pillBar}>
                 {pills.map((pill) => (
@@ -669,14 +866,69 @@ export function AiChat() {
                 ))}
               </div>
             )}
+            {draftImages.length > 0 && (
+              <div style={draftImageStrip}>
+                {draftImages.map((img) => (
+                  <div key={img.id} style={draftImageThumb}>
+                    <button
+                      type="button"
+                      title={img.name ? `${img.name} (${img.width}×${img.height}) — click to preview` : 'Click to preview'}
+                      onClick={() => setLightboxImage(img)}
+                      style={draftImagePreviewBtn}
+                    >
+                      <img src={toImageDataUrl(img)} alt={img.name ?? 'Reference image'} style={draftImageImg} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${img.name ?? 'image'}`}
+                      title="Remove image"
+                      onClick={() => removeDraftImage(img.id)}
+                      style={draftImageRemove}
+                    >
+                      <X size={10} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {draftImages.length > 0 && !visionSupported && (
+              <div role="status" style={visionWarning}>
+                {PROVIDER_LABEL[activeProvider]} is text-only — switch to Claude, Gemini, ChatGPT, or Grok to send images.
+              </div>
+            )}
+            {attachNote && (
+              <div role="status" style={attachNoteStyle}>
+                {attachNote}
+              </div>
+            )}
             <div style={composerRow}>
+              <button
+                type="button"
+                aria-label="Attach image"
+                title={imagesFull ? `Limit ${MAX_AI_IMAGES} images per message` : 'Attach reference image (or paste / drop)'}
+                disabled={running || imagesFull}
+                onClick={() => fileInputRef.current?.click()}
+                style={{ ...composerIconBtn, opacity: running || imagesFull ? 0.45 : 1 }}
+              >
+                <ImagePlus size={14} />
+              </button>
+              <button
+                type="button"
+                aria-label="Capture viewport"
+                title={imagesFull ? `Limit ${MAX_AI_IMAGES} images per message` : 'Attach current 3D viewport view'}
+                disabled={running || capturingView || imagesFull}
+                onClick={() => void captureCurrentViewport()}
+                style={{ ...composerIconBtn, opacity: running || capturingView || imagesFull ? 0.45 : 1 }}
+              >
+                <Camera size={14} />
+              </button>
               <textarea
                 ref={inputRef}
                 className="gcad-scroll"
                 aria-label="Message"
                 rows={1}
                 value={draft}
-                placeholder="Ask for a design or a change"
+                placeholder="Ask for a design, or paste/drop an image"
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && !event.shiftKey) {
@@ -691,7 +943,12 @@ export function AiChat() {
                   <CircleStop size={14} />
                 </button>
               ) : (
-                <button type="submit" aria-label="Send" disabled={draft.trim().length === 0} style={sendBtn}>
+                <button
+                  type="submit"
+                  aria-label="Send"
+                  disabled={!canSend}
+                  style={{ ...sendBtn, opacity: canSend ? 1 : 0.45, cursor: canSend ? 'pointer' : 'default' }}
+                >
                   Send
                 </button>
               )}
@@ -719,6 +976,36 @@ export function AiChat() {
             </svg>
           </div>
         </section>
+      )}
+      {lightboxImage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Image preview"
+          onClick={() => setLightboxImage(null)}
+          style={lightboxBackdrop}
+        >
+          <div onClick={(event) => event.stopPropagation()} style={lightboxCard}>
+            <div style={lightboxHeader}>
+              <span style={lightboxTitle}>
+                {lightboxImage.name ?? 'Reference image'} · {lightboxImage.width}×{lightboxImage.height}
+              </span>
+              <button
+                type="button"
+                aria-label="Close preview"
+                onClick={() => setLightboxImage(null)}
+                style={iconBtn}
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <img
+              src={toImageDataUrl(lightboxImage)}
+              alt={lightboxImage.name ?? 'Reference image'}
+              style={lightboxImg}
+            />
+          </div>
+        </div>
       )}
     </>
   );
@@ -1338,4 +1625,180 @@ const sendBtn: CSSProperties = {
   fontWeight: 600,
   cursor: 'pointer',
   flexShrink: 0,
+};
+
+const composerIconBtn: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  width: 28,
+  height: 30,
+  padding: 0,
+  borderRadius: 7,
+  border: `1px solid ${cssVar('border')}`,
+  background: cssVar('input-bg'),
+  color: cssVar('text'),
+  cursor: 'pointer',
+  flexShrink: 0,
+};
+
+const draftImageStrip: CSSProperties = {
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: 6,
+  padding: '2px 0',
+};
+
+const draftImageThumb: CSSProperties = {
+  position: 'relative',
+  width: 48,
+  height: 48,
+  borderRadius: 6,
+  overflow: 'hidden',
+  border: `1px solid ${cssVar('border-strong')}`,
+  background: cssVar('section-bg'),
+  flexShrink: 0,
+};
+
+const draftImagePreviewBtn: CSSProperties = {
+  display: 'block',
+  width: '100%',
+  height: '100%',
+  padding: 0,
+  border: 'none',
+  background: 'transparent',
+  cursor: 'pointer',
+};
+
+const draftImageImg: CSSProperties = {
+  width: '100%',
+  height: '100%',
+  objectFit: 'cover',
+  display: 'block',
+};
+
+const draftImageRemove: CSSProperties = {
+  position: 'absolute',
+  top: 2,
+  right: 2,
+  width: 16,
+  height: 16,
+  padding: 0,
+  border: 'none',
+  borderRadius: 999,
+  background: 'rgba(15, 17, 21, 0.78)',
+  color: '#ffffff',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  cursor: 'pointer',
+};
+
+const bubbleImageRow: CSSProperties = {
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: 6,
+};
+
+const bubbleImageBtn: CSSProperties = {
+  padding: 0,
+  border: `1px solid ${cssVar('border-strong')}`,
+  borderRadius: 6,
+  overflow: 'hidden',
+  background: cssVar('chrome'),
+  cursor: 'pointer',
+  lineHeight: 0,
+};
+
+const bubbleImageImg: CSSProperties = {
+  display: 'block',
+  maxWidth: 112,
+  maxHeight: 84,
+  objectFit: 'cover',
+};
+
+const visionWarning: CSSProperties = {
+  fontSize: 11,
+  lineHeight: 1.35,
+  color: cssVar('palette-construction'),
+  padding: '2px 2px',
+};
+
+const attachNoteStyle: CSSProperties = {
+  fontSize: 11,
+  lineHeight: 1.35,
+  color: cssVar('text-muted'),
+  padding: '0 2px',
+};
+
+const dropOverlay: CSSProperties = {
+  position: 'absolute',
+  inset: 0,
+  zIndex: 25,
+  background: `color-mix(in srgb, ${cssVar('chrome')} 82%, transparent)`,
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  pointerEvents: 'none',
+};
+
+const dropBadge: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 8,
+  padding: '10px 14px',
+  borderRadius: 10,
+  border: `1.5px dashed ${cssVar('accent')}`,
+  background: cssVar('chrome'),
+  color: cssVar('text'),
+  fontSize: 12.5,
+  fontWeight: 600,
+  boxShadow: cssVar('shadow'),
+};
+
+const lightboxBackdrop: CSSProperties = {
+  position: 'fixed',
+  inset: 0,
+  zIndex: 9999,
+  background: 'rgba(10, 12, 16, 0.78)',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  padding: 24,
+};
+
+const lightboxCard: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  maxWidth: '90vw',
+  maxHeight: '90vh',
+  borderRadius: 10,
+  border: `1px solid ${cssVar('border-strong')}`,
+  background: cssVar('chrome'),
+  boxShadow: cssVar('shadow'),
+  overflow: 'hidden',
+};
+
+const lightboxHeader: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: 12,
+  padding: '6px 8px 6px 12px',
+  borderBottom: `1px solid ${cssVar('border')}`,
+};
+
+const lightboxTitle: CSSProperties = {
+  fontSize: 12,
+  color: cssVar('text-muted'),
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+};
+
+const lightboxImg: CSSProperties = {
+  display: 'block',
+  maxWidth: '88vw',
+  maxHeight: 'calc(88vh - 40px)',
+  objectFit: 'contain',
 };

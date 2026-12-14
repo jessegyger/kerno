@@ -86,11 +86,23 @@ export function chatsForStorage<T extends SketchThread>(threads: Record<string, 
   const out: Record<string, T> = {};
   for (const [key, thread] of Object.entries(threads)) {
     if (!isDesignThread(key) || !thread) continue;
-    const lines = thread.lines.slice(-80).filter((line) => line && (line.role === 'user' || line.role === 'assistant') && typeof line.text === 'string');
+    const lines = thread.lines
+      .slice(-80)
+      .filter((line) => line && (line.role === 'user' || line.role === 'assistant') && typeof line.text === 'string')
+      .map((line) => {
+        const copy = { ...(line as Record<string, unknown>) };
+        const imageCount = Array.isArray(copy.images) ? copy.images.length : 0;
+        delete copy.images;
+        if (imageCount > 0 && typeof copy.text === 'string' && !copy.text.trim()) {
+          copy.text = imageCount > 1 ? `[${imageCount} images]` : '[Image]';
+        }
+        return copy as T['lines'][number];
+      });
     const transcript = thread.transcript.slice(-120).map((message) => {
       if (!message || typeof message !== 'object') return null;
       const copy = { ...(message as Record<string, unknown>) };
       delete copy.replay;
+      delete copy.images;
       return copy as T['transcript'][number];
     }).filter((message): message is T['transcript'][number] => !!message && typeof message.role === 'string' && typeof message.text === 'string');
     out[key] = { ...thread, lines, transcript, draft: typeof thread.draft === 'string' ? thread.draft : '' };

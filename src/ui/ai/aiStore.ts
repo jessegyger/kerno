@@ -10,7 +10,9 @@ import { globalObservationRegistry, globalQueryRegistry } from '../../core/comma
 import { globalCommandRegistry } from '../../core/commands/registry';
 import { useDocumentStore } from '../../core/commands/store';
 import { useKernelStore } from '../../kernel/client';
+import { captureAiViewport, type AiViewportView } from '../../viewport/thumbnailCapture';
 import { activityLabel, applyModelCommand, isAbortError, runAgentTurn, settleKernel, STOPPED_TEXT, type AttemptGuard } from './agent';
+import { MAX_AI_IMAGES, nextAiImageId, providerSupportsImages, type AiImageAttachment } from './images';
 import { mergeStreamedLine, replyAlreadyShown } from './stream';
 import { bindVisibleChat, CHAT_STORAGE_KEY, chatThreadKey, chatsForStorage, designOfThreadKey, emptySketchThread, restoreChats } from './threads';
 import { describeCommand } from './toolReport';
@@ -25,6 +27,7 @@ import {
   modelChoices,
   trimTranscript,
   type AiProviderId,
+  type ChatTool,
   type TranscriptMessage,
 } from './providers';
 import {
@@ -42,6 +45,7 @@ export interface ChatLine {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  images?: AiImageAttachment[];
   thinking?: string;
   pills?: AiPill[];
 }
@@ -64,6 +68,7 @@ interface AiState {
   lines: ChatLine[];
   transcript: TranscriptMessage[];
   draft: string;
+  draftImages: AiImageAttachment[];
   running: boolean;
   /** When the current response started. The clock runs until the work finishes or is stopped. */
   startedAt: number | null;
@@ -77,6 +82,9 @@ interface AiState {
   toggleOpen: () => void;
   collapse: () => void;
   setDraft: (draft: string) => void;
+  addDraftImages: (images: AiImageAttachment[]) => void;
+  removeDraftImage: (id: string) => void;
+  clearDraftImages: () => void;
   setContextPills: (pills: AiPill[]) => void;
   updateSettings: (patch: Partial<AiSettings> & { keys?: AiSettings['keys']; models?: AiSettings['models'] }, opts?: { keysChanged?: boolean }) => void;
   setProvider: (provider: AiProviderId) => void;
@@ -227,7 +235,53 @@ const SYSTEM = [
   'A failed step is undone (keeping earlier completed steps), and a turn that removes the model is undone. The error comes back to you. Read it and try again. Do not stop after the first failure.',
   'Use the sketch id and body id a tool returned. Do not invent an id. Call sketch.list or model.summary when you are not sure.',
   'The user message may list selected faces, edges, and sketch lines. Use those ids when they are present.',
+  'Reference images & visual self-check: when the user attaches one or more reference images, carefully study the overall silhouette, proportions, symmetry, key features, surface details, and any visible dimensions or callouts, then recreate the design using Kerno tools. When viewport.screenshot is available, call it after building or significantly modifying a part (especially when matching a reference image) to visually inspect your 3D model from iso, front, right, or top views, compare it against the reference, and refine any discrepancies. Keep visual checks concise (typically 1–3 screenshots per turn).',
 ].join(' ');
+
+const AI_VIEWPORT_VIEWS: ReadonlySet<AiViewportView> = new Set([
+  'current',
+  'iso',
+  'front',
+  'back',
+  'left',
+  'right',
+  'top',
+  'bottom',
+]);
+
+const VIEWPORT_SCREENSHOT_TOOL: ChatTool = {
+  name: 'viewport.screenshot',
+  description:
+    'Capture a clean rendered screenshot of the current 3D model without moving the user camera. Use this to visually inspect what you built and compare it against reference images.',
+  parameters: {
+    type: 'object',
+    properties: {
+      view: {
+        type: 'string',
+        enum: ['iso', 'front', 'back', 'left', 'right', 'top', 'bottom', 'current'],
+        description: 'Camera angle to render. Defaults to "iso" (framed 3D isometric overview).',
+      },
+    },
+    additionalProperties: false,
+  },
+};
+
+function waitAnimationFrame(): Promise<void> {
+  if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => window.requestAnimationFrame(() => resolve()));
+}
+
+function parseViewportView(args: unknown): AiViewportView {
+  if (args && typeof args === 'object' && !Array.isArray(args)) {
+    const raw = (args as Record<string, unknown>).view;
+    if (typeof raw === 'string' && AI_VIEWPORT_VIEWS.has(raw as AiViewportView)) {
+      return raw as AiViewportView;
+    }
+  }
+  return 'iso';
+}
 
 /** UI-only / file-import / internal bookkeeping commands that only bloat AI tool payloads. */
 const AI_HIDDEN_TOOLS = new Set([
@@ -295,6 +349,7 @@ export const useAiStore = create<AiState>((set, get) => ({
   lines: [],
   transcript: [],
   draft: '',
+  draftImages: [],
   running: false,
   startedAt: null,
   activity: null,
@@ -341,6 +396,7 @@ export const useAiStore = create<AiState>((set, get) => ({
       lines: empty.lines,
       transcript: empty.transcript,
       draft: '',
+      draftImages: [],
       contextPills: [],
       threads: { ...state.threads, [state.threadKey]: empty },
     });
@@ -361,6 +417,22 @@ export const useAiStore = create<AiState>((set, get) => ({
   collapse: () => set({ open: false }),
 
   setDraft: (draft) => set({ draft }),
+
+  addDraftImages: (images) => {
+    if (images.length === 0) return;
+    set((state) => {
+      const remaining = Math.max(0, MAX_AI_IMAGES - state.draftImages.length);
+      if (remaining <= 0) return state;
+      return { draftImages: [...state.draftImages, ...images.slice(0, remaining)] };
+    });
+  },
+
+  removeDraftImage: (id) =>
+    set((state) => ({
+      draftImages: state.draftImages.filter((img) => img.id !== id),
+    })),
+
+  clearDraftImages: () => set({ draftImages: [] }),
 
   setContextPills: (contextPills) => set({ contextPills }),
 
@@ -440,7 +512,8 @@ export const useAiStore = create<AiState>((set, get) => ({
   send: async () => {
     const state = get();
     const text = state.draft.trim();
-    if (!text || state.running) return;
+    const images = state.draftImages;
+    if ((!text && images.length === 0) || state.running) return;
     const target = chatTarget(state.settings);
     if (!target) {
       useSettingsStore.getState().openSettings('ai');
@@ -456,9 +529,24 @@ export const useAiStore = create<AiState>((set, get) => ({
       });
       return;
     }
+    const supportsVision = providerSupportsImages(target.provider);
+    if (images.length > 0 && !supportsVision) {
+      set({
+        lines: [
+          ...state.lines,
+          {
+            id: nextId(),
+            role: 'assistant',
+            text: `${PROVIDER_LABEL[target.provider]} does not support image input. Switch to Claude, Gemini, ChatGPT, or Grok in Settings to send images.`,
+          },
+        ],
+      });
+      return;
+    }
     const pills = state.contextPills;
     const sketchNote = state.openSketchId ? `\n\nOpen sketch: ${state.openSketchId}` : '';
-    const userText = `${userTurnText(text, pills)}${sketchNote}`;
+    const promptBody = text || 'Recreate the attached reference image in 3D.';
+    const userText = `${userTurnText(promptBody, pills)}${sketchNote}`;
     const settings = state.settings;
     const owner = state.threadKey;
     const history = trimTranscript(state.transcript, 30);
@@ -477,7 +565,13 @@ export const useAiStore = create<AiState>((set, get) => ({
         }
       },
     };
-    const userLine: ChatLine = { id: nextId(), role: 'user', text, ...(pills.length > 0 ? { pills } : {}) };
+    const userLine: ChatLine = {
+      id: nextId(),
+      role: 'user',
+      text,
+      ...(images.length > 0 ? { images } : {}),
+      ...(pills.length > 0 ? { pills } : {}),
+    };
     holdComposerSelection(pills);
     const control = new AbortController();
     activeRun = control;
@@ -486,10 +580,11 @@ export const useAiStore = create<AiState>((set, get) => ({
       startedAt: Date.now(),
       activity: null,
       contextPills: [],
+      draftImages: [],
       ...writeThread(current, owner, { draft: '', lines: [...threadLines(current, owner), userLine] }),
     }));
     let streamed = false;
-    const tools = [
+    const tools: ChatTool[] = [
       ...globalCommandRegistry
         .exportToolSchemas()
         .filter((tool) => !AI_HIDDEN_TOOLS.has(tool.name))
@@ -500,11 +595,13 @@ export const useAiStore = create<AiState>((set, get) => ({
         })),
       ...globalQueryRegistry.exportSchemas(),
       ...globalObservationRegistry.exportSchemas(),
+      ...(supportsVision ? [VIEWPORT_SCREENSHOT_TOOL] : []),
     ];
     try {
       const result = await runAgentTurn({
         history,
         userText,
+        ...(images.length > 0 ? { userImages: images } : {}),
         thinking: settings.thinking,
         onActivity: (activity) => {
           if (get().threadKey === owner) set({ activity });
@@ -545,7 +642,48 @@ export const useAiStore = create<AiState>((set, get) => ({
           });
         },
         guard,
-        runTool: (name, args) => {
+        runTool: async (name, args) => {
+          if (name === 'viewport.screenshot') {
+            if (control.signal.aborted) return { ok: false, output: STOPPED_TEXT, mutates: false, stopped: true };
+            if (!supportsVision) {
+              return {
+                ok: false,
+                output: `${PROVIDER_LABEL[target.provider]} does not support images.`,
+                mutates: false,
+              };
+            }
+            const view = parseViewportView(args);
+            set({ activity: `Inspecting ${view} view…` });
+            const ready = await settleKernel(readGate, 200, control.signal);
+            if (!ready.ok) {
+              if (ready.stopped || control.signal.aborted) {
+                return { ok: false, output: STOPPED_TEXT, mutates: false, stopped: true };
+              }
+              return { ok: false, output: ready.error, mutates: false };
+            }
+            // Allow React/Three.js scene meshes from the latest kernel regen to flush before capturing.
+            await waitAnimationFrame();
+            await waitAnimationFrame();
+            if (control.signal.aborted) return { ok: false, output: STOPPED_TEXT, mutates: false, stopped: true };
+            const snap = await captureAiViewport(view);
+            if (!snap) {
+              return { ok: false, output: 'Viewport screenshot is currently unavailable.', mutates: false };
+            }
+            const attachment: AiImageAttachment = {
+              id: nextAiImageId(),
+              mimeType: snap.mimeType,
+              data: snap.data,
+              width: snap.width,
+              height: snap.height,
+              name: `viewport-${snap.view}.jpg`,
+            };
+            return {
+              ok: true,
+              output: `Captured ${snap.view} viewport screenshot (${snap.width}x${snap.height}). Inspect it carefully against the request/reference image and adjust if needed.`,
+              images: [attachment],
+              mutates: false,
+            };
+          }
           const handler = globalCommandRegistry.get(name);
           const label = activityLabel(handler?.description, name);
           return applyModelCommand({

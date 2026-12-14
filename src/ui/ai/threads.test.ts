@@ -88,4 +88,29 @@ describe('per-sketch chat', () => {
     expect(again.current.lines.map((item) => item.text)).toEqual(['The box is 50 by 40']);
     expect(again.current.draft).toBe('lid');
   });
+
+  it('strips base64 image attachments before saving chats to local storage', () => {
+    const design = chatThreadKey('doc_img', null);
+    const img = { id: 'i1', mimeType: 'image/jpeg', data: 'HUGE_BASE64', width: 800, height: 600 };
+    const saved = {
+      lines: [
+        { role: 'user' as const, text: '', images: [img] },
+        { role: 'user' as const, text: 'Copy this', images: [img, img] },
+        { role: 'assistant' as const, text: 'Built it.' },
+      ],
+      transcript: [
+        { role: 'user', text: 'Recreate the attached reference image in 3D.', images: [img] },
+        { role: 'tool', text: 'Captured iso viewport screenshot.', images: [img] },
+      ],
+      draft: '',
+    };
+    const stored = chatsForStorage({ [design]: saved as SketchThread });
+    const raw = JSON.stringify({ threads: stored });
+    expect(raw).not.toContain('HUGE_BASE64');
+    expect(stored[design].lines[0]).not.toHaveProperty('images');
+    expect(stored[design].lines[0].text).toBe('[Image]');
+    expect(stored[design].lines[1].text).toBe('Copy this');
+    expect(stored[design].transcript[0]).not.toHaveProperty('images');
+    expect(stored[design].transcript[1]).not.toHaveProperty('images');
+  });
 });

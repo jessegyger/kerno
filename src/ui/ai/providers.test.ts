@@ -586,4 +586,123 @@ describe('model providers', () => {
       }
     }
   });
+
+  it('serializes user reference images and viewport tool screenshots across all providers', () => {
+    const refImg = { id: 'img_ref', mimeType: 'image/png' as const, data: 'REFDATA', width: 800, height: 600 };
+    const snapImg = { id: 'img_snap', mimeType: 'image/jpeg' as const, data: 'SNAPDATA', width: 1024, height: 768 };
+    const transcript: TranscriptMessage[] = [
+      { role: 'user', text: 'Copy this bracket', images: [refImg] },
+      {
+        role: 'assistant',
+        text: '',
+        toolCalls: [{ id: 'tc_1', name: 'viewport.screenshot', arguments: { view: 'iso' } }],
+      },
+      {
+        role: 'tool',
+        text: 'Captured iso viewport screenshot (1024x768).',
+        toolCallId: 'tc_1',
+        toolName: 'viewport.screenshot',
+        images: [snapImg],
+      },
+    ];
+    const tools = [{ name: 'viewport.screenshot', description: 'Capture', parameters: { type: 'object', properties: {} } }];
+
+    // Claude: base64 image blocks in user message and inside tool_result content array
+    const claudeReq = buildChatRequest({
+      provider: 'claude',
+      model: 'claude-sonnet-4-5',
+      apiKey: 'k',
+      system: 'Build.',
+      messages: transcript,
+      tools,
+      thinking: false,
+    });
+    const claudeBody = JSON.parse(claudeReq.body ?? '{}') as { messages: Array<{ role: string; content: unknown[] }> };
+    expect(claudeBody.messages[0]).toEqual({
+      role: 'user',
+      content: [
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'REFDATA' } },
+        { type: 'text', text: 'Copy this bracket' },
+      ],
+    });
+    expect(claudeBody.messages[2]).toEqual({
+      role: 'user',
+      content: [
+        {
+          type: 'tool_result',
+          tool_use_id: 'tc_1',
+          content: [
+            { type: 'text', text: 'Captured iso viewport screenshot (1024x768).' },
+            { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'SNAPDATA' } },
+          ],
+        },
+      ],
+    });
+
+    // Gemini: inlineData in user turn and appended to the tool functionResponse user turn
+    const geminiReq = buildChatRequest({
+      provider: 'gemini',
+      model: 'gemini-2.5-pro',
+      apiKey: 'k',
+      system: 'Build.',
+      messages: transcript,
+      tools,
+      thinking: false,
+    });
+    const geminiBody = JSON.parse(geminiReq.body ?? '{}') as { contents: Array<{ role: string; parts: unknown[] }> };
+    expect(geminiBody.contents[0]).toEqual({
+      role: 'user',
+      parts: [{ inlineData: { mimeType: 'image/png', data: 'REFDATA' } }, { text: 'Copy this bracket' }],
+    });
+    expect(geminiBody.contents[2]).toEqual({
+      role: 'user',
+      parts: [
+        { functionResponse: { name: 'viewport_screenshot', response: { result: 'Captured iso viewport screenshot (1024x768).' } } },
+        { inlineData: { mimeType: 'image/jpeg', data: 'SNAPDATA' } },
+      ],
+    });
+
+    // ChatGPT & Grok: image_url blocks in user message + companion user message after tool result
+    for (const provider of ['chatgpt', 'grok'] as const) {
+      const req = buildChatRequest({
+        provider,
+        model: provider === 'chatgpt' ? 'gpt-5' : 'grok-4',
+        apiKey: 'k',
+        system: 'Build.',
+        messages: transcript,
+        tools,
+        thinking: false,
+      });
+      const body = JSON.parse(req.body ?? '{}') as { messages: Array<{ role: string; content: unknown }> };
+      expect(body.messages[1]).toEqual({
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Copy this bracket' },
+          { type: 'image_url', image_url: { url: 'data:image/png;base64,REFDATA' } },
+        ],
+      });
+      expect(body.messages[3]).toMatchObject({ role: 'tool', content: 'Captured iso viewport screenshot (1024x768).' });
+      expect(body.messages[4]).toEqual({
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Attached image(s) returned by the previous tool call.' },
+          { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,SNAPDATA' } },
+        ],
+      });
+    }
+
+    // DeepSeek: text-only, omits image_url blocks safely
+    const dsReq = buildChatRequest({
+      provider: 'deepseek',
+      model: 'deepseek-chat',
+      apiKey: 'k',
+      system: 'Build.',
+      messages: transcript,
+      tools,
+      thinking: false,
+    });
+    const dsBody = JSON.parse(dsReq.body ?? '{}') as { messages: Array<{ role: string; content: unknown }> };
+    expect(dsBody.messages[1]).toEqual({ role: 'user', content: 'Copy this bracket' });
+    expect(dsBody.messages).toHaveLength(4);
+  });
 });

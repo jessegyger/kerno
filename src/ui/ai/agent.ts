@@ -2,6 +2,7 @@
  * One model turn. Writes go through the document commands, one undo step each,
  * and the next write waits until regeneration has finished.
  */
+import type { AiImageAttachment } from './images';
 import { pairedTranscript, type ToolCall, type TranscriptMessage } from './providers';
 import { waitUntilKernelIdle, type KernelGate } from './regenGate';
 
@@ -10,6 +11,8 @@ export interface ToolResult {
   output: string;
   mutates: boolean;
   dryRun?: boolean;
+  /** Optional images returned by read-only visual inspection tools (e.g. viewport.screenshot). */
+  images?: AiImageAttachment[];
   /** The person pressed Stop. The document is left as it is. */
   stopped?: boolean;
 }
@@ -108,6 +111,7 @@ export async function applyModelCommand(opts: {
 export async function runAgentTurn(opts: {
   history: TranscriptMessage[];
   userText: string;
+  userImages?: AiImageAttachment[];
   thinking: boolean;
   complete: (input: { messages: TranscriptMessage[] }) => Promise<{
     text: string;
@@ -122,7 +126,12 @@ export async function runAgentTurn(opts: {
   /** The person pressed Stop. Repeated tool failures also end the turn. */
   isStopped?: () => boolean;
 }): Promise<AgentTurnResult> {
-  const messages: TranscriptMessage[] = pairedTranscript([...opts.history, { role: 'user', text: opts.userText }]);
+  const userMessage: TranscriptMessage = {
+    role: 'user',
+    text: opts.userText,
+    ...(opts.userImages && opts.userImages.length > 0 ? { images: opts.userImages } : {}),
+  };
+  const messages: TranscriptMessage[] = pairedTranscript([...opts.history, userMessage]);
   let display = '';
   const thoughts: string[] = [];
   let lastError: string | null = null;
@@ -209,6 +218,7 @@ export async function runAgentTurn(opts: {
         text: result.ok ? result.output : `${result.output} Fix the call and try again.`,
         toolCallId: call.id,
         toolName: call.name,
+        ...(result.images && result.images.length > 0 ? { images: result.images } : {}),
       });
     }
     if (roundFailed) {

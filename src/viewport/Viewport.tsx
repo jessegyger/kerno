@@ -336,7 +336,14 @@ import {
 import { ConstraintGlyphs } from './ConstraintGlyphs';
 import { offsetConstraintAtScreen } from './offsetConstraintPick';
 import { loadCameraFor, loadViewState, saveCameraFor, type PersistedCameraState } from '../session/viewPersistence';
-import { noteCameraMoved, registerBodyThumbnailCapture, registerThumbnailCapture } from './thumbnailCapture';
+import {
+  noteCameraMoved,
+  registerAiViewportCapture,
+  registerBodyThumbnailCapture,
+  registerThumbnailCapture,
+  type AiViewportSnapshot,
+  type AiViewportView,
+} from './thumbnailCapture';
 import { orthoViewHeight, orthoZoomForDistance, perspectiveReach } from './projection';
 import { useSettingsStore, type ProjectionMode } from '../ui/settingsStore';
 import { useAiStore } from '../ui/ai/aiStore';
@@ -3108,6 +3115,123 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     };
     registerThumbnailCapture(captureForLibrary);
 
+    const captureForAi = async (view: AiViewportView = 'current'): Promise<AiViewportSnapshot | null> => {
+      if (capturing) return null;
+      capturing = true;
+      const outWidth = 1024;
+      const outHeight = 768;
+      const aspect = outWidth / outHeight;
+      const target = new THREE.WebGLRenderTarget(outWidth, outHeight, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        samples: 4,
+      });
+      target.texture.colorSpace = THREE.SRGBColorSpace;
+      const previousTarget = renderer.getRenderTarget();
+      const previousColor = renderer.getClearColor(new THREE.Color());
+      const previousAlpha = renderer.getClearAlpha();
+      const hidden = thumbnailOverlays().map((group) => ({ group, visible: group.visible }));
+      const gridWasVisible = grid.group.visible;
+      const lineMaterials = collectLineMaterials();
+      const lineResolutions = lineMaterials.map((material) => material.resolution!.clone());
+
+      // Build offscreen camera: either clone user's live camera (`current`) or frame solids from a standard angle.
+      let shot: THREE.PerspectiveCamera | THREE.OrthographicCamera;
+      let center = controller.target.clone();
+      let fitted = false;
+      if (view === 'current') {
+        shot = camera.clone() as THREE.PerspectiveCamera | THREE.OrthographicCamera;
+        if (isOrthographicCamera(shot)) {
+          const halfH = Math.max(Math.abs(shot.top - shot.bottom) * 0.5, 1e-3);
+          shot.left = -halfH * aspect;
+          shot.right = halfH * aspect;
+          shot.top = halfH;
+          shot.bottom = -halfH;
+        } else {
+          (shot as THREE.PerspectiveCamera).aspect = aspect;
+        }
+        shot.updateProjectionMatrix();
+        shot.updateMatrixWorld(true);
+      } else {
+        shot = new THREE.PerspectiveCamera(35, aspect, 0.1, 10000);
+        const box = thumbnailBounds();
+        const dir = new THREE.Vector3();
+        const up = new THREE.Vector3(0, 0, 1);
+        if (view === 'front') dir.set(0, -1, 0);
+        else if (view === 'back') dir.set(0, 1, 0);
+        else if (view === 'right') dir.set(1, 0, 0);
+        else if (view === 'left') dir.set(-1, 0, 0);
+        else if (view === 'top') {
+          dir.set(0, 0, 1);
+          up.set(0, 1, 0);
+        } else if (view === 'bottom') {
+          dir.set(0, 0, -1);
+          up.set(0, -1, 0);
+        } else {
+          dir.copy(HOME_VIEW_DIRECTION);
+        }
+        dir.normalize();
+        if (box) {
+          const sphere = box.getBoundingSphere(new THREE.Sphere());
+          const radius = Math.max(sphere.radius, 1e-3);
+          const distance = (radius * 1.3) / Math.sin((shot.fov * Math.PI) / 360);
+          center = sphere.center.clone();
+          shot.position.copy(center).addScaledVector(dir, distance);
+          shot.near = Math.max(distance * 0.01, 0.01);
+          shot.far = distance + radius * 6;
+          fitted = true;
+        } else {
+          center = new THREE.Vector3(0, 0, 0);
+          shot.position.copy(dir).multiplyScalar(120);
+        }
+        shot.up.copy(up);
+        shot.lookAt(center);
+        shot.updateProjectionMatrix();
+        shot.updateMatrixWorld(true);
+      }
+
+      const pixels = new Uint8Array(outWidth * outHeight * 4);
+      try {
+        for (const entry of hidden) entry.group.visible = false;
+        if (gridWasVisible) grid.update(shot, center, outHeight);
+        for (const material of lineMaterials) material.resolution!.set(outWidth, outHeight);
+        renderer.setRenderTarget(target);
+        renderer.setClearColor(new THREE.Color(themeColor('viewport-bg')), 1);
+        renderer.clear(true, true, true);
+        shot.updateMatrixWorld();
+        renderer.render(scene, shot);
+        renderer.readRenderTargetPixels(target, 0, 0, outWidth, outHeight, pixels);
+      } catch {
+        return null;
+      } finally {
+        renderer.setRenderTarget(previousTarget);
+        renderer.setClearColor(previousColor, previousAlpha);
+        for (const entry of hidden) entry.group.visible = entry.visible;
+        lineMaterials.forEach((material, index) => material.resolution!.copy(lineResolutions[index]));
+        if (gridWasVisible && fitted) grid.update(camera, controller.target, container.clientHeight);
+        target.dispose();
+        capturing = false;
+      }
+
+      const canvas = window.document.createElement('canvas');
+      canvas.width = outWidth;
+      canvas.height = outHeight;
+      const context = canvas.getContext('2d');
+      if (!context) return null;
+      const image = context.createImageData(outWidth, outHeight);
+      const rowBytes = outWidth * 4;
+      for (let y = 0; y < outHeight; y += 1) {
+        const from = (outHeight - 1 - y) * rowBytes;
+        image.data.set(pixels.subarray(from, from + rowBytes), y * rowBytes);
+      }
+      context.putImageData(image, 0, 0);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+      const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+      if (!base64) return null;
+      return { mimeType: 'image/jpeg', data: base64, width: outWidth, height: outHeight, view };
+    };
+    registerAiViewportCapture(captureForAi);
+
     const captureBodyThumbnails = async (): Promise<Record<string, string>> => {
       if (capturing) return {};
       const solidsNow = displaySolidsRef.current;
@@ -3332,6 +3456,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       window.visualViewport?.removeEventListener('scroll', handleResize);
       window.removeEventListener('gcad:apply-design-view', onApplyDesignView);
       registerThumbnailCapture(null);
+      registerAiViewportCapture(null);
       registerBodyThumbnailCapture(null);
       window.removeEventListener('pagehide', persistCameraNow);
       window.removeEventListener('beforeunload', persistCameraNow);

@@ -313,4 +313,39 @@ describe('AI command turn', () => {
     expect(undoTargets).toEqual([2]);
     expect(result.displayText).toBe('Finished keeping earlier rounds.');
   });
+
+  it('passes user reference images and tool screenshot images through the transcript', async () => {
+    const refImg = { id: 'img_1', mimeType: 'image/png' as const, data: 'AAA', width: 400, height: 300 };
+    const snapImg = { id: 'img_2', mimeType: 'image/jpeg' as const, data: 'BBB', width: 1024, height: 768 };
+    let sawUserImage = false;
+    let sawToolImage = false;
+    const result = await runAgentTurn({
+      history: [],
+      userText: 'Recreate this part',
+      userImages: [refImg],
+      thinking: false,
+      onActivity: () => undefined,
+      complete: async ({ messages }) => {
+        if (messages[0]?.images?.[0]?.data === 'AAA') sawUserImage = true;
+        const toolMsg = messages.find((m) => m.role === 'tool');
+        if (!toolMsg) {
+          return {
+            text: '',
+            toolCalls: [{ id: 'snap_1', name: 'viewport.screenshot', arguments: { view: 'iso' } }],
+          };
+        }
+        if (toolMsg.images?.[0]?.data === 'BBB') sawToolImage = true;
+        return { text: 'Matches the reference.', toolCalls: [] };
+      },
+      runTool: async () => ({
+        ok: true,
+        output: 'Captured iso viewport screenshot (1024x768).',
+        images: [snapImg],
+        mutates: false,
+      }),
+    });
+    expect(sawUserImage).toBe(true);
+    expect(sawToolImage).toBe(true);
+    expect(result.displayText).toBe('Matches the reference.');
+  });
 });

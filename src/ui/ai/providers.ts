@@ -6,6 +6,7 @@
  */
 import { AI_PROVIDER_IDS, AI_RELAY_HOSTS, type AiProviderId } from '../../cloud/aiRelay';
 import type { AiThinkingLevel } from '../../cloud/plans';
+import { providerSupportsImages, toImageDataUrl, type AiImageAttachment } from './images';
 import { openProviderStream } from './stream';
 import { toolAliases } from './toolNames';
 
@@ -77,6 +78,7 @@ export interface ChatTool {
 export interface TranscriptMessage {
   role: 'user' | 'assistant' | 'tool';
   text: string;
+  images?: AiImageAttachment[];
   thinking?: string;
   toolCalls?: ToolCall[];
   toolCallId?: string;
@@ -272,28 +274,78 @@ export function trimTranscript(messages: TranscriptMessage[], maxMessages = 30):
   return [messages[lastUserBefore]!, ...tail];
 }
 
-function openAiMessages(system: string, messages: TranscriptMessage[], reasoning = false): unknown[] {
+function openAiMessages(
+  system: string,
+  messages: TranscriptMessage[],
+  reasoning = false,
+  allowImages = true,
+): unknown[] {
   const out: unknown[] = [{ role: 'system', content: system }];
-  for (const message of messages) {
-    if (message.role === 'user') out.push({ role: 'user', content: message.text });
-    else if (message.role === 'tool') {
-      out.push({ role: 'tool', tool_call_id: message.toolCallId ?? '', content: message.text });
-    } else {
-      const row: Record<string, unknown> = { role: 'assistant', content: message.text || null };
-      if (reasoning && (message.thinking || (message.toolCalls && message.toolCalls.length > 0))) {
-        row.reasoning_content = message.thinking ?? '';
+  let index = 0;
+  while (index < messages.length) {
+    const message = messages[index]!;
+    if (message.role === 'user') {
+      if (allowImages && message.images && message.images.length > 0) {
+        const content: unknown[] = [];
+        if (message.text) content.push({ type: 'text', text: message.text });
+        for (const img of message.images) {
+          content.push({ type: 'image_url', image_url: { url: toImageDataUrl(img) } });
+        }
+        out.push({ role: 'user', content });
+      } else {
+        out.push({ role: 'user', content: message.text });
       }
-      if (message.toolCalls && message.toolCalls.length > 0) {
-        row.tool_calls = message.toolCalls.map((call) => ({
-          id: call.id,
-          type: 'function',
-          function: { name: call.name, arguments: JSON.stringify(call.arguments ?? {}) },
-        }));
-      }
-      out.push(row);
+      index += 1;
+      continue;
     }
+    if (message.role === 'tool') {
+      const toolImages: AiImageAttachment[] = [];
+      while (index < messages.length && messages[index]!.role === 'tool') {
+        const tool = messages[index]!;
+        out.push({ role: 'tool', tool_call_id: tool.toolCallId ?? '', content: tool.text });
+        if (allowImages && tool.images?.length) toolImages.push(...tool.images);
+        index += 1;
+      }
+      if (toolImages.length > 0) {
+        out.push({
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Attached image(s) returned by the previous tool call.' },
+            ...toolImages.map((img) => ({
+              type: 'image_url',
+              image_url: { url: toImageDataUrl(img) },
+            })),
+          ],
+        });
+      }
+      continue;
+    }
+    const row: Record<string, unknown> = { role: 'assistant', content: message.text || null };
+    if (reasoning && (message.thinking || (message.toolCalls && message.toolCalls.length > 0))) {
+      row.reasoning_content = message.thinking ?? '';
+    }
+    if (message.toolCalls && message.toolCalls.length > 0) {
+      row.tool_calls = message.toolCalls.map((call) => ({
+        id: call.id,
+        type: 'function',
+        function: { name: call.name, arguments: JSON.stringify(call.arguments ?? {}) },
+      }));
+    }
+    out.push(row);
+    index += 1;
   }
   return out;
+}
+
+function claudeImageBlock(img: AiImageAttachment): Record<string, unknown> {
+  return {
+    type: 'image',
+    source: {
+      type: 'base64',
+      media_type: img.mimeType,
+      data: img.data,
+    },
+  };
 }
 
 function claudeMessages(messages: TranscriptMessage[], thinking: boolean): unknown[] {
@@ -302,7 +354,13 @@ function claudeMessages(messages: TranscriptMessage[], thinking: boolean): unkno
   while (index < messages.length) {
     const message = messages[index];
     if (message.role === 'user') {
-      out.push({ role: 'user', content: message.text });
+      if (message.images && message.images.length > 0) {
+        const content: unknown[] = message.images.map(claudeImageBlock);
+        if (message.text) content.push({ type: 'text', text: message.text });
+        out.push({ role: 'user', content });
+      } else {
+        out.push({ role: 'user', content: message.text });
+      }
       index += 1;
       continue;
     }
@@ -322,10 +380,14 @@ function claudeMessages(messages: TranscriptMessage[], thinking: boolean): unkno
     const blocks: unknown[] = [];
     while (index < messages.length && messages[index].role === 'tool') {
       const tool = messages[index];
+      const content: unknown =
+        tool.images && tool.images.length > 0
+          ? [{ type: 'text', text: tool.text }, ...tool.images.map(claudeImageBlock)]
+          : tool.text;
       blocks.push({
         type: 'tool_result',
         tool_use_id: tool.toolCallId ?? '',
-        content: tool.text,
+        content,
       });
       index += 1;
     }
@@ -508,7 +570,12 @@ function geminiContents(messages: TranscriptMessage[], toProviderName: (name: st
   while (index < messages.length) {
     const message = messages[index]!;
     if (message.role === 'user') {
-      contents.push({ role: 'user', parts: [{ text: message.text }] });
+      const parts: unknown[] = [];
+      for (const img of message.images ?? []) {
+        parts.push({ inlineData: { mimeType: img.mimeType, data: img.data } });
+      }
+      if (message.text || parts.length === 0) parts.push({ text: message.text });
+      contents.push({ role: 'user', parts });
       index += 1;
       continue;
     }
@@ -534,6 +601,7 @@ function geminiContents(messages: TranscriptMessage[], toProviderName: (name: st
     }
     // Group consecutive tool responses into a single 'user' turn (required by Gemini API for parallel calls)
     const parts: unknown[] = [];
+    const toolImages: AiImageAttachment[] = [];
     while (index < messages.length && messages[index]!.role === 'tool') {
       const tool = messages[index]!;
       parts.push({
@@ -542,7 +610,11 @@ function geminiContents(messages: TranscriptMessage[], toProviderName: (name: st
           response: { result: tool.text },
         },
       });
+      if (tool.images?.length) toolImages.push(...tool.images);
       index += 1;
+    }
+    for (const img of toolImages) {
+      parts.push({ inlineData: { mimeType: img.mimeType, data: img.data } });
     }
     contents.push({ role: 'user', parts });
   }
@@ -694,7 +766,7 @@ export function buildChatRequest(input: {
   } else {
     const payload: Record<string, unknown> = {
       model,
-      messages: openAiMessages(system, messages, provider === 'deepseek'),
+      messages: openAiMessages(system, messages, provider === 'deepseek', providerSupportsImages(provider)),
       stream: true,
       tools: tools.map((tool) => ({
         type: 'function',
