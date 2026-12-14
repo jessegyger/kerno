@@ -249,4 +249,101 @@ describe('Kernos Forge vertex chamfer & vertex fillet', () => {
     );
     expect(minDistToSnap).toBeLessThan(1e-3);
   });
+
+  it('clips concave vertex fillet and chamfer flush at outer rims when dragged past cutout edges', () => {
+    const outer = smlib.Box(60, 60, 60, { align: ['min', 'min', 'min'] });
+    // Asymmetric corner cutout: 35 mm along X & Y, only 15 mm tall along Z
+    const cutout = smlib.Box(35, 35, 15, { align: ['min', 'min', 'min'] }).moved(smlib.Pos(25, 25, 45));
+    const pocket = outer.cut(cutout);
+    const innerCorner: [number, number, number] = [25, 25, 45];
+
+    const assertFlushInsideCube = (part: smlib.Part) => {
+      expect(part.isValid({ strict: true })).toBe(true);
+      expect(part.check()).toHaveLength(0);
+      const bb = part.bbox();
+      expect(bb.min.x).toBeGreaterThanOrEqual(-1e-3);
+      expect(bb.min.y).toBeGreaterThanOrEqual(-1e-3);
+      expect(bb.min.z).toBeGreaterThanOrEqual(-1e-3);
+      expect(bb.max.x).toBeLessThanOrEqual(60 + 1e-3);
+      expect(bb.max.y).toBeLessThanOrEqual(60 + 1e-3);
+      expect(bb.max.z).toBeLessThanOrEqual(60 + 1e-3);
+    };
+
+    // 1. Exact knife-edge (r === L_Z = 15)
+    const filExact = applyVertexFillet(smlib, pocket, innerCorner, 15);
+    assertFlushInsideCube(filExact);
+    expect(filExact.volume).toBeGreaterThan(pocket.volume);
+    expect(filExact.volume).toBeLessThan(outer.volume);
+
+    // 2. Drag past short Z edge (r = 25 > 15, inside X/Y = 35): clips flush at z = 60
+    const filPastOne = applyVertexFillet(smlib, pocket, innerCorner, 25);
+    assertFlushInsideCube(filPastOne);
+    expect([...filPastOne.faces()].some((f) => f.geomType === 'sphere')).toBe(true);
+    expect(filPastOne.volume).toBeGreaterThan(filExact.volume);
+    expect(filPastOne.volume).toBeLessThan(outer.volume);
+
+    const chPastOne = applyVertexChamfer(smlib, pocket, innerCorner, 25);
+    assertFlushInsideCube(chPastOne);
+    expect(chPastOne.volume).toBeGreaterThan(pocket.volume);
+    expect(chPastOne.volume).toBeLessThan(outer.volume);
+
+    // 3. Drag past ALL 3 edges (r = 45 > 35, 35, 15): clips flush on x=60, y=60, z=60
+    const filPastAll = applyVertexFillet(smlib, pocket, innerCorner, 45);
+    assertFlushInsideCube(filPastAll);
+    expect(filPastAll.volume).toBeGreaterThan(filPastOne.volume);
+    expect(filPastAll.volume).toBeLessThan(outer.volume);
+
+    const chPastAll = applyVertexChamfer(smlib, pocket, innerCorner, 45);
+    assertFlushInsideCube(chPastAll);
+    expect(chPastAll.volume).toBeGreaterThan(chPastOne.volume);
+    expect(chPastAll.volume).toBeLessThan(outer.volume);
+
+    // 4. Extreme over-drag:
+    // At r = 120 the chamfer fills completely flush while the fillet's inward-bulging sphere still leaves a slight dish;
+    // at r = 200 the sphere also clears (60, 60, 60) and fills the cutout completely flush without protruding.
+    const filDeep = applyVertexFillet(smlib, pocket, innerCorner, 120);
+    assertFlushInsideCube(filDeep);
+    expect(filDeep.volume).toBeGreaterThan(filPastAll.volume);
+    expect(filDeep.volume).toBeLessThanOrEqual(outer.volume + 1e-3);
+
+    const filFull = applyVertexFillet(smlib, pocket, innerCorner, 200);
+    assertFlushInsideCube(filFull);
+    expect(filFull.volume).toBeCloseTo(outer.volume, 0);
+
+    const chFull = applyVertexChamfer(smlib, pocket, innerCorner, 120);
+    assertFlushInsideCube(chFull);
+    expect(chFull.volume).toBeCloseTo(outer.volume, 0);
+
+    // 5. Per-edge distances exceeding the short Z edge
+    const diffPast = applyVertexFillet(smlib, pocket, innerCorner, 20, 'dome', {
+      edgeDistances: [20, 20, 25],
+    });
+    assertFlushInsideCube(diffPast);
+    expect(diffPast.volume).toBeGreaterThan(pocket.volume);
+    expect(diffPast.volume).toBeLessThan(outer.volume);
+  });
+
+  it('clips concave vertex fillet and chamfer inside an enclosed blind pocket without poking through walls', () => {
+    const outer = smlib.Box(60, 60, 60, { align: ['min', 'min', 'min'] });
+    // Blind pocket centered in top face: 30x30x15 deep
+    const cavity = smlib.Box(30, 30, 15, { align: ['min', 'min', 'min'] }).moved(smlib.Pos(15, 15, 45));
+    const blindPocket = outer.cut(cavity);
+    const innerCorner: [number, number, number] = [15, 15, 45];
+
+    const fil = applyVertexFillet(smlib, blindPocket, innerCorner, 35);
+    expect(fil.isValid({ strict: true })).toBe(true);
+    expect(fil.check()).toHaveLength(0);
+    expect(fil.bbox().max.z).toBeLessThanOrEqual(60 + 1e-3);
+    expect(fil.bbox().max.x).toBeLessThanOrEqual(60 + 1e-3);
+    expect(fil.bbox().max.y).toBeLessThanOrEqual(60 + 1e-3);
+    expect(fil.volume).toBeGreaterThan(blindPocket.volume);
+    expect(fil.volume).toBeLessThan(outer.volume);
+
+    const ch = applyVertexChamfer(smlib, blindPocket, innerCorner, 35);
+    expect(ch.isValid({ strict: true })).toBe(true);
+    expect(ch.check()).toHaveLength(0);
+    expect(ch.bbox().max.z).toBeLessThanOrEqual(60 + 1e-3);
+    expect(ch.volume).toBeGreaterThan(blindPocket.volume);
+    expect(ch.volume).toBeLessThan(outer.volume);
+  });
 });

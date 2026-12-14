@@ -1,5 +1,6 @@
 import type * as SmlibNS from '@classcad/smlibwasm';
 import type { Edge, Face, Part, Vector, Vertex } from '@classcad/smlibwasm';
+import { mergeSmoothSplits, type MergeFocusBox } from './mergeCoplanar';
 
 export type VertexFilletStyle = 'dome' | 'smooth';
 
@@ -252,19 +253,161 @@ function computeCornerCutGeometry(
   return { cutOrigin, cutNormal, pts, Pc, rc, tipHeight };
 }
 
+interface BoundaryClipPlane {
+  origin: Vector;
+  normal: Vector;
+  isOuterRim: boolean;
+}
+
 /**
- * Build the solid gusset filling a concave inner corner up to plane Π, with a tiny overlap
- * into each converging wall so `part.fuse(gusset)` merges cleanly into a watertight solid.
+ * Trace each converging edge of a concave inner corner to its far capping vertex and collect
+ * the planar boundary faces (outer rim faces clipped exact-flush, or opposite pocket walls
+ * clipped with a tiny overlap for clean fuse) so a large concave vertex fillet/chamfer never
+ * protrudes out of the cutout into empty space.
+ */
+function collectConcaveBoundaryClipPlanes(
+  part: Part,
+  frame: VertexFrame,
+): BoundaryClipPlane[] {
+  const { point: V, faces: cornerFaces, normals: cornerNormals, edges: cornerEdges } = frame;
+  const planes: BoundaryClipPlane[] = [];
+
+  const isCornerWall = (f: Face, atPt: Vector, n: Vector): boolean => {
+    for (let i = 0; i < cornerFaces.length; i += 1) {
+      if (cornerFaces[i]!.equals(f)) return true;
+      const wn = cornerNormals[i]!;
+      if (Math.abs(n.dot(wn)) > 0.999 && Math.abs(atPt.sub(V).dot(wn)) < 1e-3) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const addPlane = (origin: Vector, normal: Vector, isOuterRim: boolean) => {
+    // Corner apex V must strictly lie on the kept side: (V - origin) · normal < 0
+    if (V.sub(origin).dot(normal) >= -1e-3) return;
+    for (const existing of planes) {
+      if (
+        existing.normal.dot(normal) > 0.9995 &&
+        Math.abs(existing.origin.sub(origin).dot(normal)) < 1e-2
+      ) {
+        return;
+      }
+    }
+    planes.push({ origin, normal, isOuterRim });
+  };
+
+  const partVertices = [...part.vertices()];
+  const findVertexAt = (pt: Vector): Vertex | null => {
+    let best: Vertex | null = null;
+    let bestD = 1e-2;
+    for (const v of partVertices) {
+      const d = v.point.sub(pt).length;
+      if (d < bestD) {
+        bestD = d;
+        best = v;
+      }
+    }
+    return best;
+  };
+
+  for (const startEdge of cornerEdges) {
+    let curEdge: Edge = startEdge;
+    let curStart: Vector = V;
+    const initialOther =
+      curEdge.start.sub(V).length < curEdge.end.sub(V).length ? curEdge.end : curEdge.start;
+    const rawDir = initialOther.sub(V);
+    if (rawDir.length < 1e-5) continue;
+    const dir = rawDir.normalized();
+
+    for (let hop = 0; hop < 8; hop += 1) {
+      const verts = [...curEdge.vertices()];
+      let farV: Vertex | null = null;
+      if (verts.length >= 2) {
+        farV =
+          verts[0]!.point.sub(curStart).length >= verts[1]!.point.sub(curStart).length
+            ? verts[0]!
+            : verts[1]!;
+      } else {
+        const otherPt =
+          curEdge.start.sub(curStart).length < curEdge.end.sub(curStart).length
+            ? curEdge.end
+            : curEdge.start;
+        farV = findVertexAt(otherPt);
+      }
+      if (!farV) break;
+      const farPt = farV.point;
+      if (farPt.sub(curStart).length < 1e-5) break;
+
+      let foundCap = false;
+      for (const f of farV.faces()) {
+        let nf: Vector;
+        try {
+          nf = f.normalAt(farPt).normalized();
+        } catch {
+          continue;
+        }
+        if (isCornerWall(f, farPt, nf)) continue;
+        const dot = nf.dot(dir);
+        if (Math.abs(dot) <= 1e-3) continue;
+
+        if (dot > 0) {
+          // Outer rim face: solid is on -nf side, empty air is on +nf side -> clip exact flush (0 mm).
+          addPlane(farPt, nf, true);
+        } else {
+          // Opposite inner pocket wall: cavity is on +nf side, solid wall is on -nf side ->
+          // orient clip normal along -nf (+dir side) with 0.05 mm overlap into the wall for clean fuse.
+          const clipN = nf.neg();
+          addPlane(farPt.add(clipN.mul(0.05)), clipN, false);
+        }
+        foundCap = true;
+      }
+
+      if (foundCap) break;
+
+      // Coplanar split along the wall: continue along the collinear continuation edge if any.
+      let nextEdge: Edge | null = null;
+      for (const cand of farV.edges()) {
+        if (cand.equals(curEdge)) continue;
+        const candOther =
+          cand.start.sub(farPt).length < cand.end.sub(farPt).length ? cand.end : cand.start;
+        const candVec = candOther.sub(farPt);
+        if (candVec.length < 1e-5) continue;
+        if (candVec.normalized().dot(dir) > 0.999) {
+          nextEdge = cand;
+          break;
+        }
+      }
+      if (!nextEdge) break;
+      curStart = farPt;
+      curEdge = nextEdge;
+    }
+  }
+
+  return planes;
+}
+
+/**
+ * Build the solid gusset filling a concave inner corner up to plane Π, clipped flush against
+ * the cavity's outer rim faces (and opposite pocket walls) so dragging past a short cutout edge
+ * never protrudes outside the solid.
  */
 function buildConcaveCornerGusset(
   smlib: typeof SmlibNS,
+  part: Part,
   frame: VertexFrame,
   cutOrigin: Vector,
   cutNormal: Vector,
   maxExtent: number,
-): Part {
+): { gusset: Part; clippedRim: boolean } {
   const { point: V, normals } = frame;
-  const sz = Math.max(maxExtent * 4, 20);
+  const clipPlanes = collectConcaveBoundaryClipPlanes(part, frame);
+  let maxBound = maxExtent;
+  for (const cp of clipPlanes) {
+    const d = Math.abs(cp.origin.sub(V).dot(cp.normal));
+    if (d > maxBound) maxBound = d;
+  }
+  const sz = Math.max(maxBound * 4, 20);
   let gusset = smlib.Box(sz, sz, sz).moved(smlib.Pos(V.x, V.y, V.z));
   for (const n of normals) {
     const x = perpBasis(smlib, n);
@@ -275,7 +418,41 @@ function buildConcaveCornerGusset(
   const xC = perpBasis(smlib, cutNormal);
   const cutPlane = new smlib.Plane(cutOrigin, xC, cutNormal);
   gusset = gusset.cut(smlib.Box(sz * 2, sz * 2, sz * 2, { align: ['center', 'center', 'min'] }).on(cutPlane));
-  return gusset;
+
+  let clippedRim = false;
+  for (const cp of clipPlanes) {
+    const bb = gusset.bbox();
+    const maxProj =
+      (cp.normal.x >= 0 ? bb.max.x : bb.min.x) * cp.normal.x +
+      (cp.normal.y >= 0 ? bb.max.y : bb.min.y) * cp.normal.y +
+      (cp.normal.z >= 0 ? bb.max.z : bb.min.z) * cp.normal.z -
+      cp.origin.dot(cp.normal);
+    if (maxProj <= 1e-4) continue;
+    const xB = perpBasis(smlib, cp.normal);
+    const boundPlane = new smlib.Plane(cp.origin, xB, cp.normal);
+    const cutter = smlib.Box(sz * 2, sz * 2, sz * 2, { align: ['center', 'center', 'min'] }).on(boundPlane);
+    try {
+      const trimmed = gusset.cut(cutter);
+      if (trimmed.faces().length > 0 && trimmed.volume > 1e-6) {
+        gusset = trimmed;
+        if (cp.isOuterRim) clippedRim = true;
+      }
+    } catch {
+      // Cutter disjoint from gusset — keep current gusset.
+    }
+  }
+  return { gusset, clippedRim };
+}
+
+function fuseConcaveGusset(part: Part, gusset: Part, clippedRim: boolean): Part {
+  const fused = part.fuse(gusset);
+  if (!clippedRim) return fused;
+  const bb = gusset.bbox();
+  const focus: MergeFocusBox = {
+    min: [bb.min.x - 0.5, bb.min.y - 0.5, bb.min.z - 0.5],
+    max: [bb.max.x + 0.5, bb.max.y + 0.5, bb.max.z + 0.5],
+  };
+  return mergeSmoothSplits(fused, focus);
 }
 
 /**
@@ -452,8 +629,15 @@ export function applyVertexChamfer(
         throw new Error('Vertex chamfer distance is invalid for this corner.');
       }
       if (frame.concave) {
-        const gusset = buildConcaveCornerGusset(smlib, frame, cutOrigin, cutNormal, Math.max(dTry, rc, tipHeight));
-        const result = part.fuse(gusset);
+        const { gusset, clippedRim } = buildConcaveCornerGusset(
+          smlib,
+          part,
+          frame,
+          cutOrigin,
+          cutNormal,
+          Math.max(dTry, rc, tipHeight),
+        );
+        const result = fuseConcaveGusset(part, gusset, clippedRim);
         if (!result.isValid() || !(result.volume > 1e-4)) {
           throw new Error('Vertex chamfer distance is too large for this inner corner.');
         }
@@ -523,13 +707,28 @@ export function applyVertexFillet(
       const xDir = perpBasis(smlib, cutNormal);
 
       if (frame.concave) {
-        const gusset = buildConcaveCornerGusset(smlib, frame, cutOrigin, cutNormal, Math.max(rTry, rc, tipHeight));
+        const { gusset, clippedRim } = buildConcaveCornerGusset(
+          smlib,
+          part,
+          frame,
+          cutOrigin,
+          cutNormal,
+          Math.max(rTry, rc, tipHeight),
+        );
         // Sphere sits on the cavity side of plane Π, bulging inward toward V by hCrown to scoop a smooth concave fillet.
         const center = Pc.add(cutNormal.mul(Rs - hCrown));
         const spherePlane = new smlib.Plane(center, cutNormal, xDir);
         const ball = smlib.Sphere(Rs).on(spherePlane);
-        const filGusset = gusset.cut(ball);
-        const result = part.fuse(filGusset);
+        let filGusset = gusset;
+        try {
+          const scooped = gusset.cut(ball);
+          if (scooped.faces().length > 0 && scooped.volume > 1e-6) {
+            filGusset = scooped;
+          }
+        } catch {
+          // Sphere lies completely beyond the clipped pocket bounds — cavity fills flush.
+        }
+        const result = fuseConcaveGusset(part, filGusset, clippedRim);
         if (!result.isValid() || !(result.volume > 1e-4)) {
           throw new Error('Vertex fillet radius is too large for this inner corner.');
         }
