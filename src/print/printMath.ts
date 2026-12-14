@@ -148,6 +148,9 @@ export function quaternionToTuple(q: THREE.Quaternion): [number, number, number,
 /**
  * Rotation that lays the clicked face on the bed: the face normal is sent to
  * straight down, applied around the body's current rotation.
+ * When flipping a top face 180° (`worldNormal ≈ +Z`), flips around the body's own
+ * horizontal axis so a part rotated at e.g. 45° stays along 45° instead of
+ * swinging to -45°.
  */
 export function layFlatQuaternion(
   current: THREE.Quaternion,
@@ -156,6 +159,25 @@ export function layFlatQuaternion(
   const normal = worldNormal.clone();
   if (normal.lengthSq() < 1e-12) return current.clone();
   normal.normalize();
+  const dot = normal.dot(PLATE_DOWN);
+  if (dot > 0.999999) return current.clone();
+  if (dot < -0.999999) {
+    // 180° flip: roll around the body's own horizontal axis in the XY plane so its
+    // heading on the bed (e.g. 45° diagonal) is preserved instead of mirrored across X.
+    let flipAxis = new THREE.Vector3(1, 0, 0).applyQuaternion(current);
+    flipAxis.z = 0;
+    if (flipAxis.lengthSq() < 1e-6) {
+      flipAxis = new THREE.Vector3(0, 1, 0).applyQuaternion(current);
+      flipAxis.z = 0;
+    }
+    if (flipAxis.lengthSq() < 1e-6) {
+      flipAxis.set(1, 0, 0);
+    } else {
+      flipAxis.normalize();
+    }
+    const flip = new THREE.Quaternion().setFromAxisAngle(flipAxis, Math.PI);
+    return flip.multiply(current).normalize();
+  }
   const tip = new THREE.Quaternion().setFromUnitVectors(normal, PLATE_DOWN);
   return tip.multiply(current).normalize();
 }

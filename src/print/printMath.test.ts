@@ -53,6 +53,18 @@ describe('print plate math', () => {
     expect(localNormal.clone().applyQuaternion(q).z).toBeCloseTo(-1, 6);
   });
 
+  it('lay flat on a top face keeps a 45° part along the same +45° diagonal instead of flipping to -45°', () => {
+    const start = rotateQuaternion(new THREE.Quaternion(), 'z', 45);
+    const beforeDir = new THREE.Vector3(1, 0, 0).applyQuaternion(start);
+    const q = layFlatQuaternion(start, new THREE.Vector3(0, 0, 1));
+    const topAfter = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+    expect(topAfter.z).toBeCloseTo(-1, 6);
+    const afterDir = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+    // Long axis stays aligned with (+cos45, +sin45, 0), not mirrored to (+cos45, -sin45, 0)
+    expect(Math.abs(afterDir.dot(beforeDir))).toBeCloseTo(1, 6);
+    expect(afterDir.x * afterDir.y).toBeGreaterThan(0);
+  });
+
   it('rotates in world axes and keeps a right angle', () => {
     const q = rotateQuaternion(new THREE.Quaternion(), 'x', 90);
     const y = new THREE.Vector3(0, 1, 0).applyQuaternion(q);

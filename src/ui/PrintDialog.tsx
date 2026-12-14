@@ -939,7 +939,12 @@ function PrintPreview({
       }
       if (event.button !== 0) return;
       pressed = { x: event.clientX, y: event.clientY };
-      emptyOrbit = null;
+      if (emptyOrbit) {
+        emptyOrbit = null;
+        if (renderer.domElement.hasPointerCapture(event.pointerId)) {
+          renderer.domElement.releasePointerCapture(event.pointerId);
+        }
+      }
       const state = usePrintStore.getState();
       const origins = computePlateOrigins(state.plates);
       const chosen = new Set(state.selectedIds);
@@ -1095,7 +1100,14 @@ function PrintPreview({
       const hit = bodyAt(event);
       if (state.paintTool !== null) {
         if (!hit || hit.faceIndex == null) {
-          if (!event.shiftKey) emptyOrbit = { x: event.clientX, y: event.clientY };
+          if (!event.shiftKey) {
+          emptyOrbit = { x: event.clientX, y: event.clientY };
+          try {
+            renderer.domElement.setPointerCapture(event.pointerId);
+          } catch {
+            // ignore synthetic/uncapturable pointers
+          }
+        }
           return;
         }
         const bodyId = hit.object.userData.bodyId as string | undefined;
@@ -1180,7 +1192,14 @@ function PrintPreview({
       if (!hit) {
         // Plain left on empty bed orbits. Shift+left is already orbit via the
         // shared camera controller.
-        if (!event.shiftKey) emptyOrbit = { x: event.clientX, y: event.clientY };
+        if (!event.shiftKey) {
+          emptyOrbit = { x: event.clientX, y: event.clientY };
+          try {
+            renderer.domElement.setPointerCapture(event.pointerId);
+          } catch {
+            // ignore synthetic/uncapturable pointers
+          }
+        }
         return;
       }
       const bodyId = hit.object.userData.bodyId as string | undefined;
@@ -1234,6 +1253,14 @@ function PrintPreview({
     };
     const onPointerMove = (event: PointerEvent) => {
       if (emptyOrbit) {
+        if (event.pointerType === 'mouse' && typeof event.buttons === 'number' && (event.buttons & 1) === 0) {
+          emptyOrbit = null;
+          pressed = null;
+          if (renderer.domElement.hasPointerCapture(event.pointerId)) {
+            renderer.domElement.releasePointerCapture(event.pointerId);
+          }
+          return;
+        }
         controls.orbit(event.clientX - emptyOrbit.x, event.clientY - emptyOrbit.y);
         emptyOrbit = { x: event.clientX, y: event.clientY };
         return;
@@ -1508,7 +1535,12 @@ function PrintPreview({
       if (event.button !== 0) return;
       const start = pressed;
       pressed = null;
-      emptyOrbit = null;
+      if (emptyOrbit) {
+        emptyOrbit = null;
+        if (renderer.domElement.hasPointerCapture(event.pointerId)) {
+          renderer.domElement.releasePointerCapture(event.pointerId);
+        }
+      }
       if (planeSweeping) {
         planeSweeping = null;
         if (renderer.domElement.hasPointerCapture(event.pointerId)) {
@@ -1731,7 +1763,24 @@ function PrintPreview({
       const sy = ((-projected.y + 1) / 2) * rect.height;
       openBadgeEditRef.current({ plateId, x: sx, y: sy });
     };
+    const onWindowPointerEnd = (event: PointerEvent) => {
+      if (emptyOrbit) {
+        emptyOrbit = null;
+        pressed = null;
+        if (renderer.domElement.hasPointerCapture(event.pointerId)) {
+          renderer.domElement.releasePointerCapture(event.pointerId);
+        }
+      }
+    };
+    const onWindowBlur = () => {
+      emptyOrbit = null;
+      pressed = null;
+    };
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointercancel', onWindowPointerEnd);
+    window.addEventListener('pointerup', onWindowPointerEnd);
+    window.addEventListener('pointercancel', onWindowPointerEnd);
+    window.addEventListener('blur', onWindowBlur);
     renderer.domElement.addEventListener('pointermove', onPointerMove);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
     renderer.domElement.addEventListener('dblclick', onDoubleClick);
@@ -1742,6 +1791,10 @@ function PrintPreview({
       cancelAnimationFrame(raf);
       observer.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointercancel', onWindowPointerEnd);
+      window.removeEventListener('pointerup', onWindowPointerEnd);
+      window.removeEventListener('pointercancel', onWindowPointerEnd);
+      window.removeEventListener('blur', onWindowBlur);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('dblclick', onDoubleClick);

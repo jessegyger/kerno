@@ -452,6 +452,18 @@ export class CadCameraController {
 
     if (!tracked) return;
 
+    // If the mouse button was released outside the window (e.g. off-screen or OS menu)
+    // and the browser dropped `pointerup`, release the stuck orbit/pan immediately.
+    if (
+      e.pointerType === 'mouse' &&
+      typeof e.buttons === 'number' &&
+      e.buttons === 0 &&
+      (this.orbiting || this.panning || this.dragZooming || this.shiftClick !== null)
+    ) {
+      this.resetInteractions();
+      return;
+    }
+
     if (
       this.shiftClick &&
       e.pointerId === this.shiftClick.id &&
