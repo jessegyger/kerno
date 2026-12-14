@@ -8,7 +8,14 @@ import { globalObservationRegistry, globalQueryRegistry } from '../../core/comma
 import { globalCommandRegistry } from '../../core/commands/registry';
 import { useDocumentStore } from '../../core/commands/store';
 import { useKernelStore } from '../../kernel/client';
-import { captureAiViewport, type AiViewportView } from '../../viewport/thumbnailCapture';
+import { useDesignStore } from '../../session/designStore';
+import {
+  captureAiViewport,
+  controlAiCamera,
+  type AiCameraRequest,
+  type AiCameraView,
+  type AiViewportView,
+} from '../../viewport/thumbnailCapture';
 import { activityLabel, applyModelCommand, settleKernel, STOPPED_TEXT, type ToolResult } from './agent';
 import { nextAiImageId, type AiImageAttachment } from './images';
 import type { ChatTool } from './providers';
@@ -36,10 +43,106 @@ export const AI_HIDDEN_TOOLS = new Set([
   'doc.rename',
   'appearance.upsertGroup',
   'appearance.deleteGroup',
-  'analysis.section.create',
-  'analysis.section.update',
-  'analysis.section.delete',
 ]);
+
+const AI_CAMERA_VIEWS: ReadonlySet<AiCameraView> = new Set([
+  'iso',
+  'front',
+  'back',
+  'left',
+  'right',
+  'top',
+  'bottom',
+  'fit',
+]);
+
+export const DESIGN_LIST_TOOL: ChatTool = {
+  name: 'design.list',
+  description: 'Lists open design tabs and saved designs in the user’s workspace, including which design tab is active.',
+  parameters: {
+    type: 'object',
+    properties: {},
+    additionalProperties: false,
+  },
+};
+
+export const DESIGN_NEW_TOOL: ChatTool = {
+  name: 'design.new',
+  description:
+    'Creates a brand-new blank design tab with an optional name and switches to it, leaving existing tabs untouched. Use this when the user asks to create a new design from scratch while another model is already open.',
+  parameters: {
+    type: 'object',
+    properties: {
+      name: {
+        type: 'string',
+        description: 'Optional descriptive name for the new design tab (e.g. "Kerno Logo", "Planetary Gearbox").',
+      },
+    },
+    additionalProperties: false,
+  },
+};
+
+export const DESIGN_RENAME_TOOL: ChatTool = {
+  name: 'design.rename',
+  description: 'Renames the currently active design tab and document.',
+  parameters: {
+    type: 'object',
+    properties: {
+      name: {
+        type: 'string',
+        description: 'New display name for the active design (1–80 characters).',
+      },
+    },
+    required: ['name'],
+    additionalProperties: false,
+  },
+};
+
+export const DESIGN_SWITCH_TOOL: ChatTool = {
+  name: 'design.switch',
+  description: 'Switches to an existing design tab by id or name without closing or deleting any designs.',
+  parameters: {
+    type: 'object',
+    properties: {
+      id: { type: 'string', description: 'Design id from design.list.' },
+      name: { type: 'string', description: 'Design name (case-insensitive match) if id is omitted.' },
+    },
+    additionalProperties: false,
+  },
+};
+
+export const VIEWPORT_CAMERA_TOOL: ChatTool = {
+  name: 'viewport.camera',
+  description:
+    'Smoothly animates the user’s live 3D viewport camera so they can see what you are building — snap to a standard view, fit the model in frame, orbit horizontally/vertically by degrees, or zoom.',
+  parameters: {
+    type: 'object',
+    properties: {
+      view: {
+        type: 'string',
+        enum: ['iso', 'front', 'back', 'left', 'right', 'top', 'bottom', 'fit'],
+        description: 'Standard view to glide to (or "fit" to frame the current model without changing angle).',
+      },
+      orbitYawDeg: {
+        type: 'number',
+        description: 'Relative horizontal orbit around world Z in degrees (positive orbits counter-clockwise, negative clockwise).',
+      },
+      orbitPitchDeg: {
+        type: 'number',
+        description: 'Relative vertical tilt in degrees (positive tilts higher, negative lowers elevation).',
+      },
+      zoom: {
+        type: 'number',
+        description: 'Relative zoom multiplier (> 1 zooms in closer, < 1 pulls back; clamped 0.25–4).',
+      },
+      fit: {
+        type: 'boolean',
+        description: 'Frame all geometry in view (defaults to true when `view` is provided).',
+      },
+    },
+    additionalProperties: false,
+  },
+};
 
 const AI_VIEWPORT_VIEWS: ReadonlySet<AiViewportView> = new Set([
   'current',
@@ -121,6 +224,11 @@ export function exportAiTools(opts: { includeViewportScreenshot?: boolean } = {}
       })),
     ...globalQueryRegistry.exportSchemas(),
     ...globalObservationRegistry.exportSchemas(),
+    DESIGN_LIST_TOOL,
+    DESIGN_NEW_TOOL,
+    DESIGN_RENAME_TOOL,
+    DESIGN_SWITCH_TOOL,
+    VIEWPORT_CAMERA_TOOL,
     ...(opts.includeViewportScreenshot !== false ? [VIEWPORT_SCREENSHOT_TOOL] : []),
   ];
 }
@@ -170,6 +278,119 @@ export async function runCadTool(opts: {
   onActivity?: (text: string | null) => void;
 }): Promise<ToolResult> {
   const { name, args, signal, onActivity } = opts;
+  const obj = args && typeof args === 'object' && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
+
+  if (name === 'design.list') {
+    const state = useDesignStore.getState();
+    const byId = new Map(state.index.designs.map((d) => [d.id, d]));
+    const openTabs = state.openTabIds.map((id) => {
+      const info = byId.get(id);
+      return {
+        id,
+        name: info?.name ?? (id === state.activeId ? useDocumentStore.getState().document.name : 'Untitled'),
+        active: id === state.activeId,
+      };
+    });
+    const designs = state.index.designs.slice(0, 40).map((d) => ({
+      id: d.id,
+      name: d.name,
+      active: d.id === state.activeId,
+      open: state.openTabIds.includes(d.id),
+      modified: d.modified,
+    }));
+    return {
+      ok: true,
+      output: clipOutput(
+        JSON.stringify({
+          activeId: state.activeId,
+          activeName: useDocumentStore.getState().document.name,
+          openTabs,
+          designs,
+        }),
+      ),
+      mutates: false,
+    };
+  }
+
+  if (name === 'design.new') {
+    if (signal?.aborted) return { ok: false, output: STOPPED_TEXT, mutates: false, stopped: true };
+    const preferred = typeof obj.name === 'string' && obj.name.trim().length > 0 ? obj.name.trim() : undefined;
+    onActivity?.(preferred ? `Creating tab “${preferred}”…` : 'Creating new design tab…');
+    try {
+      await useDesignStore.getState().newDesign(preferred);
+      await waitAnimationFrame();
+      const doc = useDocumentStore.getState().document;
+      const activeId = useDesignStore.getState().activeId ?? doc.id;
+      return {
+        ok: true,
+        output: `Created and switched to new design tab "${doc.name}" (${activeId}).`,
+        mutates: false,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        output: err instanceof Error ? err.message : 'Failed to create new design tab.',
+        mutates: false,
+      };
+    }
+  }
+
+  if (name === 'design.rename') {
+    const rawName = typeof obj.name === 'string' ? obj.name.trim() : '';
+    if (!rawName) return { ok: false, output: 'A non-empty design name is required.', mutates: false };
+    const err = useDesignStore.getState().renameActive(rawName);
+    if (err) return { ok: false, output: err, mutates: false };
+    return {
+      ok: true,
+      output: `Renamed active design to "${rawName}".`,
+      mutates: false,
+    };
+  }
+
+  if (name === 'design.switch') {
+    if (signal?.aborted) return { ok: false, output: STOPPED_TEXT, mutates: false, stopped: true };
+    const state = useDesignStore.getState();
+    const targetId = typeof obj.id === 'string' ? obj.id.trim() : '';
+    const targetName = typeof obj.name === 'string' ? obj.name.trim().toLowerCase() : '';
+    const found = targetId
+      ? state.index.designs.find((d) => d.id === targetId)
+      : targetName
+        ? state.index.designs.find((d) => d.name.trim().toLowerCase() === targetName)
+        : undefined;
+    if (!found) {
+      return {
+        ok: false,
+        output: `No design matching ${targetId ? `id '${targetId}'` : `name '${String(obj.name ?? '')}'`}. Call design.list to see available designs.`,
+        mutates: false,
+      };
+    }
+    onActivity?.(`Switching to “${found.name}”…`);
+    await state.openDesign(found.id);
+    await waitAnimationFrame();
+    return {
+      ok: true,
+      output: `Switched to design "${found.name}" (${found.id}).`,
+      mutates: false,
+    };
+  }
+
+  if (name === 'viewport.camera') {
+    if (signal?.aborted) return { ok: false, output: STOPPED_TEXT, mutates: false, stopped: true };
+    const rawView = typeof obj.view === 'string' ? obj.view.trim() : undefined;
+    const req: AiCameraRequest = {
+      ...(rawView && AI_CAMERA_VIEWS.has(rawView as AiCameraView) ? { view: rawView as AiCameraView } : {}),
+      ...(typeof obj.orbitYawDeg === 'number' && Number.isFinite(obj.orbitYawDeg) ? { orbitYawDeg: obj.orbitYawDeg } : {}),
+      ...(typeof obj.orbitPitchDeg === 'number' && Number.isFinite(obj.orbitPitchDeg)
+        ? { orbitPitchDeg: obj.orbitPitchDeg }
+        : {}),
+      ...(typeof obj.zoom === 'number' && Number.isFinite(obj.zoom) ? { zoom: obj.zoom } : {}),
+      ...(typeof obj.fit === 'boolean' ? { fit: obj.fit } : {}),
+    };
+    onActivity?.('Moving camera…');
+    const res = await controlAiCamera(req);
+    return { ok: res.ok, output: res.summary, mutates: false };
+  }
+
   if (name === 'viewport.screenshot') {
     if (signal?.aborted) return { ok: false, output: STOPPED_TEXT, mutates: false, stopped: true };
     if (opts.supportsVision === false) {

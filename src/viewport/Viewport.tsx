@@ -338,7 +338,10 @@ import { offsetConstraintAtScreen } from './offsetConstraintPick';
 import { loadCameraFor, loadViewState, saveCameraFor, type PersistedCameraState } from '../session/viewPersistence';
 import {
   noteCameraMoved,
+  registerAiCameraControl,
   registerAiViewportCapture,
+  type AiCameraRequest,
+  type AiCameraResult,
   registerBodyThumbnailCapture,
   registerThumbnailCapture,
   type AiViewportSnapshot,
@@ -3232,6 +3235,117 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     };
     registerAiViewportCapture(captureForAi);
 
+    const controlCameraForAi = async (req: AiCameraRequest): Promise<AiCameraResult> => {
+      const worldUp = new THREE.Vector3(0, 0, 1);
+      const box = thumbnailBounds();
+      const shouldFit =
+        req.view === 'fit' || req.fit === true || (req.view !== undefined && req.fit !== false);
+
+      // Resolve target orientation direction & up vector.
+      const currentDir = new THREE.Vector3().subVectors(camera.position, controller.target);
+      if (currentDir.lengthSq() < 1e-9) currentDir.copy(HOME_VIEW_DIRECTION);
+      currentDir.normalize();
+
+      const targetDir = currentDir.clone();
+      let targetUp: THREE.Vector3 | null = null;
+      if (req.view && req.view !== 'fit') {
+        if (req.view === 'front') {
+          targetDir.set(0, -1, 0);
+          targetUp = worldUp.clone();
+        } else if (req.view === 'back') {
+          targetDir.set(0, 1, 0);
+          targetUp = worldUp.clone();
+        } else if (req.view === 'right') {
+          targetDir.set(1, 0, 0);
+          targetUp = worldUp.clone();
+        } else if (req.view === 'left') {
+          targetDir.set(-1, 0, 0);
+          targetUp = worldUp.clone();
+        } else if (req.view === 'top') {
+          targetDir.set(0, 0, 1);
+          targetUp = new THREE.Vector3(0, 1, 0);
+        } else if (req.view === 'bottom') {
+          targetDir.set(0, 0, -1);
+          targetUp = new THREE.Vector3(0, -1, 0);
+        } else {
+          targetDir.copy(HOME_VIEW_DIRECTION);
+          targetUp = HOME_VIEW_UP.clone();
+        }
+        targetDir.normalize();
+      }
+
+      const yawDeg = typeof req.orbitYawDeg === 'number' && Number.isFinite(req.orbitYawDeg) ? req.orbitYawDeg : 0;
+      const pitchDeg =
+        typeof req.orbitPitchDeg === 'number' && Number.isFinite(req.orbitPitchDeg) ? req.orbitPitchDeg : 0;
+      if (Math.abs(yawDeg) > 1e-4) {
+        targetDir.applyAxisAngle(worldUp, (yawDeg * Math.PI) / 180).normalize();
+      }
+      if (Math.abs(pitchDeg) > 1e-4) {
+        const horizLen = Math.hypot(targetDir.x, targetDir.y);
+        const curElev = Math.atan2(targetDir.z, Math.max(horizLen, 1e-6));
+        const maxElev = (82 * Math.PI) / 180;
+        const nextElev = Math.max(-maxElev, Math.min(maxElev, curElev + (pitchDeg * Math.PI) / 180));
+        const azim = horizLen > 1e-6 ? Math.atan2(targetDir.y, targetDir.x) : -Math.PI / 4;
+        targetDir
+          .set(Math.cos(nextElev) * Math.cos(azim), Math.cos(nextElev) * Math.sin(azim), Math.sin(nextElev))
+          .normalize();
+        targetUp = worldUp.clone();
+      }
+
+      const hasRotation = Boolean(req.view && req.view !== 'fit') || Math.abs(yawDeg) > 1e-4 || Math.abs(pitchDeg) > 1e-4;
+      const prevQuat = camera.quaternion.clone();
+      const prevUp = camera.up.clone();
+
+      if (shouldFit && box) {
+        controller.frameToBounds(
+          {
+            min: [box.min.x, box.min.y, box.min.z],
+            max: [box.max.x, box.max.y, box.max.z],
+          },
+          1.2,
+        );
+        if (hasRotation) {
+          // Restore previous orientation at the framed radius so alignCamera glides smoothly with zero jump.
+          const framedRadius = Math.max(camera.position.distanceTo(controller.target), 40);
+          camera.position.copy(controller.target).addScaledVector(currentDir, framedRadius);
+          camera.quaternion.copy(prevQuat);
+          camera.up.copy(prevUp);
+          camera.updateMatrixWorld(true);
+        }
+      }
+
+      if (typeof req.zoom === 'number' && Number.isFinite(req.zoom) && req.zoom > 0) {
+        const zFactor = Math.max(0.25, Math.min(4, req.zoom));
+        if (isOrthographicCamera(camera)) {
+          camera.zoom = Math.max(0.00005, Math.min(50000, camera.zoom * zFactor));
+          camera.updateProjectionMatrix();
+        } else {
+          const offset = new THREE.Vector3().subVectors(camera.position, controller.target);
+          const dist = Math.max(1, offset.length() / zFactor);
+          offset.normalize().multiplyScalar(dist);
+          camera.position.copy(controller.target).add(offset);
+          camera.updateMatrixWorld(true);
+        }
+      }
+
+      if (hasRotation) {
+        controller.alignCamera(targetDir, targetUp);
+      }
+
+      noteCameraMoved();
+      const parts: string[] = [];
+      if (req.view) parts.push(`view=${req.view}`);
+      if (Math.abs(yawDeg) > 1e-4) parts.push(`yaw=${yawDeg.toFixed(1)}°`);
+      if (Math.abs(pitchDeg) > 1e-4) parts.push(`pitch=${pitchDeg.toFixed(1)}°`);
+      if (typeof req.zoom === 'number' && Number.isFinite(req.zoom)) parts.push(`zoom=${req.zoom.toFixed(2)}x`);
+      if (shouldFit && req.view !== 'fit') parts.push('fit=true');
+      return {
+        ok: true,
+        summary: `Smoothly updated live viewport camera (${parts.length > 0 ? parts.join(', ') : 'fit'}).`,
+      };
+    };
+    registerAiCameraControl(controlCameraForAi);
+
     const captureBodyThumbnails = async (): Promise<Record<string, string>> => {
       if (capturing) return {};
       const solidsNow = displaySolidsRef.current;
@@ -3457,6 +3571,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       window.removeEventListener('gcad:apply-design-view', onApplyDesignView);
       registerThumbnailCapture(null);
       registerAiViewportCapture(null);
+      registerAiCameraControl(null);
       registerBodyThumbnailCapture(null);
       window.removeEventListener('pagehide', persistCameraNow);
       window.removeEventListener('beforeunload', persistCameraNow);

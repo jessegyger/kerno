@@ -15,10 +15,24 @@ export interface AiViewportSnapshot {
   view: AiViewportView;
 }
 export type AiViewportCapture = (view?: AiViewportView) => Promise<AiViewportSnapshot | null>;
+export type AiCameraView = 'iso' | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom' | 'fit';
+export interface AiCameraRequest {
+  view?: AiCameraView;
+  orbitYawDeg?: number;
+  orbitPitchDeg?: number;
+  zoom?: number;
+  fit?: boolean;
+}
+export interface AiCameraResult {
+  ok: boolean;
+  summary: string;
+}
+export type AiCameraControl = (req: AiCameraRequest) => Promise<AiCameraResult>;
 
 let capture: ThumbnailCapture | null = null;
 let captureBodies: BodyThumbnailsCapture | null = null;
 let captureAiView: AiViewportCapture | null = null;
+let controlAiCam: AiCameraControl | null = null;
 
 export function registerThumbnailCapture(fn: ThumbnailCapture | null): void {
   capture = fn;
@@ -36,6 +50,20 @@ export function registerAiViewportCapture(fn: AiViewportCapture | null): void {
 export function captureAiViewport(view: AiViewportView = 'current'): Promise<AiViewportSnapshot | null> {
   if (!captureAiView) return Promise.resolve(null);
   return captureAiView(view).catch(() => null);
+}
+
+export function registerAiCameraControl(fn: AiCameraControl | null): void {
+  controlAiCam = fn;
+}
+
+export function controlAiCamera(req: AiCameraRequest): Promise<AiCameraResult> {
+  if (!controlAiCam) {
+    return Promise.resolve({ ok: false, summary: 'Viewport camera control is currently unavailable.' });
+  }
+  return controlAiCam(req).catch((err) => ({
+    ok: false,
+    summary: err instanceof Error ? err.message : 'Viewport camera control failed.',
+  }));
 }
 
 export function registerBodyThumbnailCapture(fn: BodyThumbnailsCapture | null): void {

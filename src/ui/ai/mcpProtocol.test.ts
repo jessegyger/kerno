@@ -103,4 +103,19 @@ describe('MCP protocol & bridge helpers', () => {
       isError: true,
     });
   });
+
+  it('exports design tab, live viewport camera, and section analysis tools in the AI/MCP catalog', async () => {
+    await import('../../core/commands/coreCommands');
+    const { exportAiTools } = await import('./aiTools');
+    const names = new Set(exportAiTools({ includeViewportScreenshot: true }).map((t) => t.name));
+    expect(names.has('design.list')).toBe(true);
+    expect(names.has('design.new')).toBe(true);
+    expect(names.has('design.rename')).toBe(true);
+    expect(names.has('design.switch')).toBe(true);
+    expect(names.has('viewport.camera')).toBe(true);
+    expect(names.has('viewport.screenshot')).toBe(true);
+    expect(names.has('analysis.section.create')).toBe(true);
+    expect(names.has('analysis.section.update')).toBe(true);
+    expect(names.has('analysis.section.delete')).toBe(true);
+  });
 });

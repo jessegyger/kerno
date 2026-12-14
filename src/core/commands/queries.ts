@@ -166,7 +166,7 @@ globalQueryRegistry.register({
   schema: z.object({
     bodyId: z.string().optional(),
   }),
-  execute: ({ solids }, { bodyId }) => {
+  execute: ({ doc, solids }, { bodyId }) => {
     const selected = bodyId ? solids.filter((solid) => solid.bodyId === bodyId) : solids;
     return {
       bodies: selected.map((solid) => {
@@ -183,6 +183,7 @@ globalQueryRegistry.register({
           watertight: valid && Math.abs(volume) > 1e-4,
         };
       }),
+      ...(doc.analyses && doc.analyses.length > 0 ? { sections: doc.analyses } : {}),
     };
   },
 });
