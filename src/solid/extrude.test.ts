@@ -328,8 +328,11 @@ describe('extrude command', () => {
       meta: { source: 'test' },
     });
     const sketched = useDocumentStore.getState().document;
-    expect(loopsForProfiles(sketched, [{ sketch: 'sk' }])).toHaveLength(2);
+    const autoLoops = loopsForProfiles(sketched, [{ sketch: 'sk' }]);
+    expect(autoLoops).toHaveLength(1);
+    expect(autoLoops[0]?.holes).toHaveLength(1);
     expect(loopsForProfiles(sketched, [{ sketch: 'sk', outline: 0 }])).toHaveLength(1);
+    expect(loopsForProfiles(sketched, [{ sketch: 'sk', outline: 1 }])).toHaveLength(1);
     useDocumentStore.getState().dispatch({
       type: 'solid.extrude',
       version: 1,
@@ -492,6 +495,70 @@ describe('extrude command', () => {
     expect(symRes.solids).toHaveLength(1);
     expect(symRes.solids[0]!.volume).toBeLessThan(15500);
     expect(symRes.solids[0]!.volume).toBeGreaterThan(8000);
+  });
+
+  it('extrudes concentric circles as a hollow ring when lines are omitted or both circle ids are passed', async () => {
+    const { SMLibKernelAdapter } = await import('../kernel/adapter');
+    const { regenerateDocument } = await import('../kernel/regen');
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    useDocumentStore.getState().reset();
+    useDocumentStore.getState().dispatch({
+      type: 'sketch.create',
+      version: 1,
+      params: { id: 'sk_ring', plane: 'xy' },
+      meta: { source: 'test' },
+    });
+    useDocumentStore.getState().dispatch({
+      type: 'sketch.addCircle',
+      version: 1,
+      params: { sketch: 'sk_ring', id: 'cir_outer', plane: 'xy', center: [0, 0], radius: 20 },
+      meta: { source: 'test' },
+    });
+    useDocumentStore.getState().dispatch({
+      type: 'sketch.addCircle',
+      version: 1,
+      params: { sketch: 'sk_ring', id: 'cir_inner', plane: 'xy', center: [0, 0], radius: 10 },
+      meta: { source: 'test' },
+    });
+
+    const sketched = useDocumentStore.getState().document;
+
+    // 1. Omitting `lines` on concentric circles returns only the hollow outer ring (not the inner plug)
+    const autoLoops = loopsForProfiles(sketched, [{ sketch: 'sk_ring' }]);
+    expect(autoLoops).toHaveLength(1);
+    expect(autoLoops[0]?.lineIds).toEqual(['cir_outer']);
+    expect(autoLoops[0]?.holes).toHaveLength(1);
+
+    // 2. Passing both outer + inner boundary ids together in one profile also resolves to the hollow ring
+    const combinedLoops = loopsForProfiles(sketched, [{ sketch: 'sk_ring', lines: ['cir_outer', 'cir_inner'] }]);
+    expect(combinedLoops).toHaveLength(1);
+    expect(combinedLoops[0]?.lineIds).toEqual(['cir_outer']);
+    expect(combinedLoops[0]?.holes).toHaveLength(1);
+
+    // 3. Explicitly passing only the inner circle still selects the inner disc (e.g. for a center shaft/cut)
+    const innerOnly = loopsForProfiles(sketched, [{ sketch: 'sk_ring', lines: ['cir_inner'] }]);
+    expect(innerOnly).toHaveLength(1);
+    expect(innerOnly[0]?.lineIds).toEqual(['cir_inner']);
+    expect(innerOnly[0]?.holes).toHaveLength(0);
+
+    // 4. Real 3D WASM extrude produces a hollow tube: pi * (20^2 - 10^2) * 10 ~= 9424.8 mm^3 (NOT solid ~12566 mm^3)
+    useDocumentStore.getState().dispatch({
+      type: 'solid.extrude',
+      version: 1,
+      params: {
+        profiles: [{ sketch: 'sk_ring' }],
+        distance: '10 mm',
+        span: 'one',
+        operation: 'new',
+      },
+      meta: { source: 'test' },
+    });
+    const res = regenerateDocument(useDocumentStore.getState().document, adapter);
+    expect(res.features.find((f) => f.status === 'error')).toBeUndefined();
+    expect(res.solids).toHaveLength(1);
+    const expectedRingVolume = Math.PI * (20 * 20 - 10 * 10) * 10;
+    expect(Math.abs(res.solids[0]!.volume - expectedRingVolume)).toBeLessThan(expectedRingVolume * 0.03);
   });
 });
 

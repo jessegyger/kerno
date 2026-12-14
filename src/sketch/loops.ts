@@ -416,6 +416,28 @@ export function pointInRegion(p: [number, number], loop: Pick<SketchLoop, 'uv' |
   return !loop.holes.some((hole) => pointInPolygon(p, hole));
 }
 
+/**
+ * Even-odd nesting depth for each loop in a sketch (0 = outermost region, 1 = hole interior,
+ * 2 = island inside a hole, etc.). Two adjacent side-by-side regions both get depth 0 because
+ * neither contains every vertex of the other.
+ */
+export function loopNestingDepths(loops: readonly Pick<SketchLoop, 'uv'>[]): number[] {
+  const areas = loops.map((loop) => polyStats(loop.uv).area);
+  return loops.map((inner, i) => {
+    if (inner.uv.length < 3) return 0;
+    let depth = 0;
+    for (let j = 0; j < loops.length; j += 1) {
+      if (i === j) continue;
+      const outer = loops[j];
+      if (outer.uv.length < 3 || areas[j] <= areas[i] + 1e-3) continue;
+      if (inner.uv.every((p) => pointInPolygon(p, outer.uv))) {
+        depth += 1;
+      }
+    }
+    return depth;
+  });
+}
+
 function closedLoopsFromGroup(
   plane: PlaneId,
   segs: Seg[],

@@ -15,7 +15,7 @@ import {
 } from '../../measure/measureEntities';
 import { measurePair, measureSingle, type MeasureEntity, type MeasureResult } from '../../measure/measureMath';
 import { sideDirection } from '../naming/names';
-import { documentLoops } from '../../sketch/loops';
+import { documentLoops, loopNestingDepths } from '../../sketch/loops';
 
 export interface QueryContext {
   doc: DocumentModel;
@@ -190,7 +190,7 @@ globalQueryRegistry.register({
 globalQueryRegistry.register({
   name: 'sketch.list',
   description:
-    'Lists every sketch id, name, plane, line ids, and closed loop count (plus loopLineIds when lines form closed loops). Use the id with sketch and extrude tools. A closed loop of lines is a profile. A rectangle created from an outline has line ids and two driving dimensions. A face border is a profile even when line ids are empty.',
+    'Lists every sketch id, name, plane, line ids, closed loop count, and profiles (with hole counts and insideHole flags). Nested inner loops are already subtracted as holes from their enclosing outer profile: to extrude a hollow shape, omit lines or pass only the outer profile lines (do not also include insideHole profiles).',
   schema: z.object({}),
   execute: ({ doc }) => {
     const allLoops = documentLoops(doc, true);
@@ -201,9 +201,18 @@ globalQueryRegistry.register({
           const lines = Array.isArray(feature.params.lines) ? feature.params.lines : [];
           const outline = Array.isArray(feature.params.outline) ? feature.params.outline : [];
           const sketchLoops = allLoops.filter((loop) => loop.sketchId === feature.id);
+          const depths = loopNestingDepths(sketchLoops);
           const loopLineIds = sketchLoops
             .map((loop) => loop.lineIds)
             .filter((ids) => ids.length > 0);
+          const profiles = sketchLoops
+            .map((loop, index) => ({
+              index,
+              lines: loop.lineIds,
+              holes: loop.holes.length,
+              ...(depths[index]! % 2 === 1 ? { insideHole: true } : {}),
+            }))
+            .filter((item) => item.lines.length > 0);
           return {
             id: feature.id,
             name: feature.name,
@@ -213,6 +222,7 @@ globalQueryRegistry.register({
               .filter((id) => id.length > 0),
             loops: sketchLoops.length > 0 ? sketchLoops.length : outline.length,
             ...(loopLineIds.length > 0 ? { loopLineIds } : {}),
+            ...(profiles.length > 0 ? { profiles } : {}),
           };
         }),
     };

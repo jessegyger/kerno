@@ -3,9 +3,10 @@
  * The chat itself does not contain these controls.
  */
 import { useEffect, useState, type CSSProperties } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { Check, Copy, RefreshCw, RotateCw } from 'lucide-react';
 import { cssVar } from '../theme';
 import { useAiStore } from './aiStore';
+import { mcpConfigSnippet, mcpEndpointUrl, useMcpStore, type McpBridgeStatus } from './mcpBridge';
 import { AI_THINKING_LEVELS, chatTarget, type AiThinkingLevel } from './settings';
 import { AI_PROVIDER_IDS, PROVIDER_LABEL } from './providers';
 import type { AiProviderId } from '../../cloud/aiRelay';
@@ -121,7 +122,136 @@ export function AiSettingsPanel() {
           onRefresh={() => void refreshModels(settings.provider)}
         />
       </fieldset>
+      <McpBridgeSection />
     </div>
+  );
+}
+
+const MCP_STATUS_LABEL: Record<McpBridgeStatus, string> = {
+  off: 'Off',
+  connecting: 'Connecting…',
+  connected: 'Connected',
+  reconnecting: 'Reconnecting…',
+  error: 'Attention',
+};
+
+function McpBridgeSection() {
+  const enabled = useMcpStore((s) => s.enabled);
+  const token = useMcpStore((s) => s.token);
+  const status = useMcpStore((s) => s.status);
+  const lastError = useMcpStore((s) => s.lastError);
+  const callCount = useMcpStore((s) => s.callCount);
+  const lastToolName = useMcpStore((s) => s.lastToolName);
+  const setEnabled = useMcpStore((s) => s.setEnabled);
+  const rotateToken = useMcpStore((s) => s.rotateToken);
+  const [copied, setCopied] = useState<'url' | 'config' | null>(null);
+
+  const url = mcpEndpointUrl(token);
+  const statusColor =
+    status === 'connected'
+      ? '#22c55e'
+      : status === 'connecting' || status === 'reconnecting'
+        ? '#eab308'
+        : status === 'error'
+          ? '#ef4444'
+          : cssVar('text-muted');
+
+  const copyText = async (kind: 'url' | 'config', text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(kind);
+      window.setTimeout(() => setCopied((cur) => (cur === kind ? null : cur)), 2000);
+    } catch {
+      // Clipboard API unavailable (non-HTTPS or blocked).
+    }
+  };
+
+  return (
+    <fieldset style={providerBox}>
+      <legend style={legend}>Live MCP Bridge</legend>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <label style={row}>
+          <input
+            type="checkbox"
+            checked={enabled}
+            onChange={(event) => setEnabled(event.target.checked)}
+          />
+          Enable MCP Bridge
+        </label>
+        <span
+          role="status"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            fontSize: 11.5,
+            fontWeight: 600,
+            color: status === 'connected' ? statusColor : cssVar('text-muted'),
+          }}
+        >
+          <span
+            aria-hidden
+            style={{
+              width: 7,
+              height: 7,
+              borderRadius: '50%',
+              background: statusColor,
+            }}
+          />
+          {MCP_STATUS_LABEL[status]}
+        </span>
+      </div>
+      <p style={{ margin: 0, fontSize: 12, lineHeight: 1.45, color: cssVar('text-muted') }}>
+        Connect Antigravity, Claude Code, Cursor, or any Streamable HTTP MCP client directly to this live tab. All CAD modeling and screenshots run locally in your browser.
+      </p>
+      <label style={field}>
+        MCP Server URL
+        <input
+          aria-label="MCP Server URL"
+          readOnly
+          value={url}
+          onFocus={(event) => event.currentTarget.select()}
+          style={{ ...input, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11.5 }}
+        />
+      </label>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+        <button
+          type="button"
+          onClick={() => void copyText('url', url)}
+          style={mcpActionBtn}
+        >
+          {copied === 'url' ? <Check size={12} /> : <Copy size={12} />}
+          {copied === 'url' ? 'Copied URL' : 'Copy URL'}
+        </button>
+        <button
+          type="button"
+          onClick={() => void copyText('config', mcpConfigSnippet(token))}
+          style={mcpActionBtn}
+        >
+          {copied === 'config' ? <Check size={12} /> : <Copy size={12} />}
+          {copied === 'config' ? 'Copied JSON' : 'Copy MCP Config'}
+        </button>
+        <button
+          type="button"
+          onClick={rotateToken}
+          title="Generate a new secret token and disconnect old clients"
+          style={mcpActionBtn}
+        >
+          <RotateCw size={12} />
+          Rotate token
+        </button>
+      </div>
+      {callCount > 0 ? (
+        <span style={noteStyle}>
+          {callCount} tool {callCount === 1 ? 'call' : 'calls'} handled{lastToolName ? ` · last: ${lastToolName}` : ''}
+        </span>
+      ) : null}
+      {lastError ? (
+        <span role="status" style={{ ...noteStyle, color: '#ef4444' }}>
+          {lastError}
+        </span>
+      ) : null}
+    </fieldset>
   );
 }
 
@@ -287,5 +417,20 @@ const refreshBtn: CSSProperties = {
   background: 'transparent',
   color: cssVar('text-muted'),
   fontSize: 11,
+  cursor: 'pointer',
+};
+
+const mcpActionBtn: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 5,
+  height: 28,
+  padding: '0 10px',
+  borderRadius: 6,
+  border: `1px solid ${cssVar('border')}`,
+  background: cssVar('input-bg'),
+  color: cssVar('text'),
+  font: 'inherit',
+  fontSize: 12,
   cursor: 'pointer',
 };

@@ -5,18 +5,12 @@ import { create } from 'zustand';
 import { useCloudStore } from '../../cloud/cloudStore';
 import { useSettingsStore } from '../settingsStore';
 import type { AiPreferenceSync, AiThinkingLevel } from '../../cloud/plans';
-import { gcadBridge } from '../../core/commands/bridge';
-import { globalObservationRegistry, globalQueryRegistry } from '../../core/commands/queries';
-import { globalCommandRegistry } from '../../core/commands/registry';
 import { useDocumentStore } from '../../core/commands/store';
-import { useKernelStore } from '../../kernel/client';
-import { captureAiViewport, type AiViewportView } from '../../viewport/thumbnailCapture';
-import { activityLabel, applyModelCommand, isAbortError, runAgentTurn, settleKernel, STOPPED_TEXT, type AttemptGuard } from './agent';
-import { MAX_AI_IMAGES, nextAiImageId, providerSupportsImages, type AiImageAttachment } from './images';
+import { isAbortError, runAgentTurn, STOPPED_TEXT, type AttemptGuard } from './agent';
+import { exportAiTools, runCadTool } from './aiTools';
+import { MAX_AI_IMAGES, providerSupportsImages, type AiImageAttachment } from './images';
 import { mergeStreamedLine, replyAlreadyShown } from './stream';
 import { bindVisibleChat, CHAT_STORAGE_KEY, chatThreadKey, chatsForStorage, designOfThreadKey, emptySketchThread, restoreChats } from './threads';
-import { describeCommand } from './toolReport';
-import { runEditTool } from '../../core/commands/editScope';
 import type { AiPill } from './pills';
 import { holdComposerSelection, userTurnText } from './pills';
 import {
@@ -122,10 +116,6 @@ function scheduleSync(keysChanged: boolean, settings: AiSettings): void {
   useCloudStore.getState().schedulePrefsSync();
 }
 
-function clipOutput(text: string): string {
-  return text.length > 6000 ? `${text.slice(0, 6000)}…` : text;
-}
-
 function threadEmpty(thread: ChatThread | undefined): boolean {
   return !thread || (thread.lines.length === 0 && thread.transcript.length === 0 && thread.draft.length === 0);
 }
@@ -171,52 +161,6 @@ function snapshotThreads(state: Pick<AiState, 'threadKey' | 'threads' | 'lines' 
   return threads;
 }
 
-function invokeTool(name: string, params: unknown, dryRun: boolean, label: string) {
-  if (name === 'edit.begin' || name === 'edit.commit' || name === 'edit.cancel' || name === 'edit.undo') {
-    if (dryRun) return { ok: true, output: 'Ready.', mutates: true, dryRun: true };
-    return runEditTool(name, params) ?? { ok: false, output: `Unknown command '${name}'.`, mutates: false };
-  }
-  if (globalQueryRegistry.get(name)) {
-    try {
-      return { ok: true, output: clipOutput(JSON.stringify(gcadBridge.callQuery(name, params))), mutates: false };
-    } catch (err) {
-      return { ok: false, output: err instanceof Error ? err.message : String(err), mutates: false };
-    }
-  }
-  if (globalObservationRegistry.get(name)) {
-    try {
-      return {
-        ok: true,
-        output: clipOutput(JSON.stringify(gcadBridge.callObservation(name, params))),
-        mutates: false,
-      };
-    } catch (err) {
-      return { ok: false, output: err instanceof Error ? err.message : String(err), mutates: false };
-    }
-  }
-  const handler = globalCommandRegistry.get(name);
-  if (!handler) return { ok: false, output: `Unknown command '${name}'.`, mutates: false };
-  const before = useDocumentStore.getState().document;
-  const result = gcadBridge.callCommand({ type: name, params, dryRun, label });
-  if (!result.ok) return { ok: false, output: result.error, mutates: true, dryRun };
-  return {
-    ok: true,
-    output: dryRun ? 'Dry run succeeded. The document was not changed.' : describeCommand(name, params, before, result.doc),
-    mutates: true,
-    dryRun,
-  };
-}
-
-function readGate() {
-  const kernel = useKernelStore.getState();
-  return {
-    status: kernel.status,
-    hydratedFromCache: kernel.hydratedFromCache,
-    errorMessage: kernel.errorMessage,
-    commitError: kernel.commitError,
-  };
-}
-
 const SYSTEM = [
   'You are the modeling assistant inside Kerno.',
   'The person may ask for a new design or for a change. A blank document is a normal place to start a design from scratch.',
@@ -225,7 +169,7 @@ const SYSTEM = [
   'Do not pass dryRun. A command call applies the change.',
   'Read the model with model.summary, model.names, sketch.list, and measure.inspect before assuming anything is already there. Do not invent geometry that a tool did not accept.',
   'Sketching: use sketch.create (on XY/XZ/YZ, a body face via host, or a construction plane from construction.offsetPlane.create / midplane.create / anglePlane.create). Draw with sketch.addLine, sketch.addCircle, sketch.addArc, sketch.addPolygon, sketch.addPolylines, sketch.addSpline, sketch.addText, sketch.fillet, sketch.chamfer, sketch.mirror, sketch.offset, sketch.patternCirc, and sketch.patternRect. A rectangle outline becomes four constrained lines and two driving dimensions (width and height). Use the entity ids returned by tools.',
-  'Solid modeling: use solid.extrude (operation: new | join | cut | intersect; omit lines to extrude all closed profiles or pass outline loop index), solid.revolve, solid.sweep, solid.loft, solid.pipe, solid.coil, solid.box, solid.cylinder, solid.sphere, solid.torus, solid.fillet, solid.chamfer, solid.draft, solid.shell (thickness, body, optional openings), solid.combine (join/cut/intersect), solid.splitBody, solid.mirror, solid.move, solid.scale, solid.patternCirc (ideal for gear teeth, spokes, and bolt circles — model one tooth and circular-pattern it around the gear axis!), solid.patternRect, solid.text, and solid.removeFaces.',
+  'Solid modeling: use solid.extrude (operation: new | join | cut | intersect; omit lines to extrude outer regions with nested inner loops automatically subtracted as holes — ideal for rings, tubes, and plates with holes; never pass an inner hole loop as a second profile unless you want to fill it solid), solid.revolve, solid.sweep, solid.loft, solid.pipe, solid.coil, solid.box, solid.cylinder, solid.sphere, solid.torus, solid.fillet, solid.chamfer, solid.draft, solid.shell (thickness, body, optional openings), solid.combine (join/cut/intersect), solid.splitBody, solid.mirror, solid.move, solid.scale, solid.patternCirc (ideal for gear teeth, spokes, and bolt circles — model one tooth and circular-pattern it around the gear axis!), solid.patternRect, solid.text, and solid.removeFaces.',
   'Holes & threads: use solid.hole on a face or sketch point (M2–M5; clearance/counterbore/countersink/heatset; through or blind depth) instead of sketching a circle to cut a standard bolt hole. Use solid.thread on a cylindrical face (series metric/unc/unf/print, side internal/external, modeled false or true).',
   'Multi-body mechanisms & clearances: create separate moving parts with operation "new" so each body is independent (for example Frame, Gear1, Gear2, Crank — ideal for testing live in Kerno Simulate!). Respect requested clearances (e.g. 0.3 mm radial and axial gaps between shafts, bores, retaining flanges/washers, and meshing gear teeth). Name every body clearly with body.rename.',
   'Appearances & materials: you can color and assign materials to whole bodies or specific faces using appearance.apply with bodyId, optional faceKeys, and appearance { color: "#rrggbb", material, opacity?, roughness?, metalness? }. Supported materials: solid, paint-matte, paint-satin, paint-glossy, metal-brushed, metal-chrome, glass, wood, concrete, fabric, 3d-printed, pla-silk. Use distinct colors/materials on multi-part assemblies (and translucent glass when helpful to see inside enclosures).',
@@ -237,87 +181,6 @@ const SYSTEM = [
   'The user message may list selected faces, edges, and sketch lines. Use those ids when they are present.',
   'Reference images & visual self-check: when the user attaches one or more reference images, carefully study the overall silhouette, proportions, symmetry, key features, surface details, and any visible dimensions or callouts, then recreate the design using Kerno tools. When viewport.screenshot is available, call it after building or significantly modifying a part (especially when matching a reference image) to visually inspect your 3D model from iso, front, right, or top views, compare it against the reference, and refine any discrepancies. Keep visual checks concise (typically 1–3 screenshots per turn).',
 ].join(' ');
-
-const AI_VIEWPORT_VIEWS: ReadonlySet<AiViewportView> = new Set([
-  'current',
-  'iso',
-  'front',
-  'back',
-  'left',
-  'right',
-  'top',
-  'bottom',
-]);
-
-const VIEWPORT_SCREENSHOT_TOOL: ChatTool = {
-  name: 'viewport.screenshot',
-  description:
-    'Capture a clean rendered screenshot of the current 3D model without moving the user camera. Use this to visually inspect what you built and compare it against reference images.',
-  parameters: {
-    type: 'object',
-    properties: {
-      view: {
-        type: 'string',
-        enum: ['iso', 'front', 'back', 'left', 'right', 'top', 'bottom', 'current'],
-        description: 'Camera angle to render. Defaults to "iso" (framed 3D isometric overview).',
-      },
-    },
-    additionalProperties: false,
-  },
-};
-
-function waitAnimationFrame(): Promise<void> {
-  if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
-    return Promise.resolve();
-  }
-  return new Promise((resolve) => window.requestAnimationFrame(() => resolve()));
-}
-
-function parseViewportView(args: unknown): AiViewportView {
-  if (args && typeof args === 'object' && !Array.isArray(args)) {
-    const raw = (args as Record<string, unknown>).view;
-    if (typeof raw === 'string' && AI_VIEWPORT_VIEWS.has(raw as AiViewportView)) {
-      return raw as AiViewportView;
-    }
-  }
-  return 'iso';
-}
-
-/** UI-only / file-import / internal bookkeeping commands that only bloat AI tool payloads. */
-const AI_HIDDEN_TOOLS = new Set([
-  'sketch.addCanvas',
-  'sketch.deleteCanvas',
-  'sketch.updateCanvas',
-  'sketch.deleteSvgGroup',
-  'sketch.resetSvgGroup',
-  'sketch.unlinkSvgGroup',
-  'sketch.updateSvgGroup',
-  'sketch.unhookMirror',
-  'sketch.unhookOffset',
-  'sketch.unhookPattern',
-  'sketch.reveal',
-  'sketch.reorder',
-  'solid.import',
-  'feature.setRepresentation',
-  'feature.reorder',
-  'param.reorder',
-  'body.reorder',
-  'doc.rename',
-  'appearance.upsertGroup',
-  'appearance.deleteGroup',
-  'analysis.section.create',
-  'analysis.section.update',
-  'analysis.section.delete',
-]);
-
-function withoutDryRun(parameters: unknown): unknown {
-  if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)) return parameters;
-  const schema = parameters as { properties?: Record<string, unknown> };
-  if (!schema.properties || !Object.prototype.hasOwnProperty.call(schema.properties, 'dryRun')) return parameters;
-  const properties = { ...schema.properties };
-  delete properties.dryRun;
-  return { ...schema, properties };
-}
 
 function writeThread(
   state: Pick<AiState, 'threadKey' | 'threads' | 'lines' | 'transcript' | 'draft'>,
@@ -584,19 +447,7 @@ export const useAiStore = create<AiState>((set, get) => ({
       ...writeThread(current, owner, { draft: '', lines: [...threadLines(current, owner), userLine] }),
     }));
     let streamed = false;
-    const tools: ChatTool[] = [
-      ...globalCommandRegistry
-        .exportToolSchemas()
-        .filter((tool) => !AI_HIDDEN_TOOLS.has(tool.name))
-        .map((tool) => ({
-          name: tool.name,
-          description: tool.description,
-          parameters: withoutDryRun(tool.parameters),
-        })),
-      ...globalQueryRegistry.exportSchemas(),
-      ...globalObservationRegistry.exportSchemas(),
-      ...(supportsVision ? [VIEWPORT_SCREENSHOT_TOOL] : []),
-    ];
+    const tools: ChatTool[] = exportAiTools({ includeViewportScreenshot: supportsVision });
     try {
       const result = await runAgentTurn({
         history,
@@ -642,60 +493,15 @@ export const useAiStore = create<AiState>((set, get) => ({
           });
         },
         guard,
-        runTool: async (name, args) => {
-          if (name === 'viewport.screenshot') {
-            if (control.signal.aborted) return { ok: false, output: STOPPED_TEXT, mutates: false, stopped: true };
-            if (!supportsVision) {
-              return {
-                ok: false,
-                output: `${PROVIDER_LABEL[target.provider]} does not support images.`,
-                mutates: false,
-              };
-            }
-            const view = parseViewportView(args);
-            set({ activity: `Inspecting ${view} view…` });
-            const ready = await settleKernel(readGate, 200, control.signal);
-            if (!ready.ok) {
-              if (ready.stopped || control.signal.aborted) {
-                return { ok: false, output: STOPPED_TEXT, mutates: false, stopped: true };
-              }
-              return { ok: false, output: ready.error, mutates: false };
-            }
-            // Allow React/Three.js scene meshes from the latest kernel regen to flush before capturing.
-            await waitAnimationFrame();
-            await waitAnimationFrame();
-            if (control.signal.aborted) return { ok: false, output: STOPPED_TEXT, mutates: false, stopped: true };
-            const snap = await captureAiViewport(view);
-            if (!snap) {
-              return { ok: false, output: 'Viewport screenshot is currently unavailable.', mutates: false };
-            }
-            const attachment: AiImageAttachment = {
-              id: nextAiImageId(),
-              mimeType: snap.mimeType,
-              data: snap.data,
-              width: snap.width,
-              height: snap.height,
-              name: `viewport-${snap.view}.jpg`,
-            };
-            return {
-              ok: true,
-              output: `Captured ${snap.view} viewport screenshot (${snap.width}x${snap.height}). Inspect it carefully against the request/reference image and adjust if needed.`,
-              images: [attachment],
-              mutates: false,
-            };
-          }
-          const handler = globalCommandRegistry.get(name);
-          const label = activityLabel(handler?.description, name);
-          return applyModelCommand({
+        runTool: (name, args) =>
+          runCadTool({
             name,
             args,
-            label,
+            supportsVision,
+            unsupportedVisionMessage: `${PROVIDER_LABEL[target.provider]} does not support images.`,
+            signal: control.signal,
             onActivity: (activity) => set({ activity }),
-            wait: (settleMs) => settleKernel(readGate, settleMs, control.signal),
-            isStopped: () => control.signal.aborted,
-            invoke: (toolName, params, dryRun) => invokeTool(toolName, params, dryRun, label),
-          });
-        },
+          }),
       });
       const thinking = get().settings.thinking && !streamed ? result.thinking : undefined;
       set((current) => {

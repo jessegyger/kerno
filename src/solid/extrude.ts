@@ -11,7 +11,7 @@ import { globalCommandRegistry } from '../core/commands/registry';
 import { findSketch } from '../sketch/model';
 import { readLineLoops } from '../sketch/outlineProfile';
 import { playheadLimit } from '../sketch/visibility';
-import { documentLoops, loopLineKey, outlineProfileRef, pointInRegion, SketchLoop } from '../sketch/loops';
+import { documentLoops, loopLineKey, loopNestingDepths, outlineProfileRef, pointInRegion, SketchLoop } from '../sketch/loops';
 import type { PlaneId, SketchPlacement } from '../sketch/placement';
 import { ExtrudeOperation, ExtrudeSpan } from './span';
 
@@ -102,9 +102,38 @@ export interface ExtrudeProfileInput extends Omit<ExtrudeProfile, 'lines'> {
   outline?: number;
 }
 
+function sketchSolidProfiles(
+  doc: DocumentModel,
+  sketchId: string,
+  plane: PlaneId,
+  placement: SketchPlacement | null | undefined,
+  profile: ExtrudeProfileInput,
+): ExtrudeProfile[] {
+  const subset: DocumentModel = {
+    ...doc,
+    features: doc.features.filter((feature) => feature.type !== 'sketch' || feature.id === sketchId),
+  };
+  const loops = documentLoops(subset, true).filter((loop) => loop.sketchId === sketchId && loop.lineIds.length > 0);
+  if (loops.length === 0) return [];
+  const depths = loopNestingDepths(loops);
+  const kept = loops.filter((_, idx) => depths[idx]! % 2 === 0);
+  const chosen = kept.length > 0 ? kept : loops;
+  return chosen.map((loop) => ({
+    sketch: sketchId,
+    lines: [...loop.lineIds],
+    plane: profile.plane ?? loop.plane ?? plane,
+    ...(profile.placement || loop.placement || placement
+      ? { placement: profile.placement ?? loop.placement ?? placement }
+      : {}),
+    ...(profile.sketches?.length ? { sketches: [...profile.sketches] } : {}),
+    ...(profile.at ? { at: [profile.at[0], profile.at[1]] as [number, number] } : {}),
+  }));
+}
+
 /**
- * An outline sketch stores polygons, not line ids.
- * Each outline loop becomes the same profile a face-border extrude already uses.
+ * Expands sketch profiles without explicit line ids.
+ * When `outline` is omitted, uses even-odd nesting so inner hole loops are subtracted
+ * from their enclosing outer loop rather than extruded solid as plugs.
  */
 export function profilesForExtrude(doc: DocumentModel, profiles: ExtrudeProfileInput[]): ExtrudeProfile[] {
   const expanded: ExtrudeProfile[] = [];
@@ -116,12 +145,11 @@ export function profilesForExtrude(doc: DocumentModel, profiles: ExtrudeProfileI
     const found = profile.sketch ? findSketch(doc, profile.sketch) : null;
     if (!found) throw new Error(`No sketch named '${profile.sketch}'.`);
     const lineLoops = readLineLoops(found.feature.params.lineLoops);
-    if (lineLoops.length > 0) {
-      const indexes = profile.outline !== undefined ? [profile.outline] : lineLoops.map((_, index) => index);
-      for (const index of indexes) {
-        const lines = lineLoops[index];
+    if (profile.outline !== undefined) {
+      if (lineLoops.length > 0) {
+        const lines = lineLoops[profile.outline];
         if (!lines) {
-          throw new Error(`Profile loop ${index} on '${found.sketch.name}' is not a closed profile.`);
+          throw new Error(`Profile loop ${profile.outline} on '${found.sketch.name}' is not a closed profile.`);
         }
         expanded.push({
           sketch: found.sketch.id,
@@ -133,24 +161,15 @@ export function profilesForExtrude(doc: DocumentModel, profiles: ExtrudeProfileI
           ...(profile.sketches?.length ? { sketches: [...profile.sketches] } : {}),
           ...(profile.at ? { at: [profile.at[0], profile.at[1]] as [number, number] } : {}),
         });
+        continue;
       }
-      continue;
-    }
-    const outline = found.sketch.outline;
-    if (outline.length === 0) {
-      throw new Error(
-        `Sketch '${found.sketch.name}' has no closed profile. Pass line ids, or an outline loop.`,
-      );
-    }
-    const indexes = profile.outline !== undefined ? [profile.outline] : outline.map((_, index) => index);
-    for (const index of indexes) {
-      const loop = outline[index];
+      const loop = found.sketch.outline[profile.outline];
       if (!loop || loop.length < 3) {
-        throw new Error(`Outline loop ${index} on '${found.sketch.name}' is not a closed profile.`);
+        throw new Error(`Outline loop ${profile.outline} on '${found.sketch.name}' is not a closed profile.`);
       }
       const resolved = outlineProfileRef(
         found.sketch.id,
-        index,
+        profile.outline,
         loop.length,
         profile.plane ?? found.sketch.plane,
         profile.placement ?? found.sketch.placement,
@@ -160,7 +179,20 @@ export function profilesForExtrude(doc: DocumentModel, profiles: ExtrudeProfileI
         ...(profile.sketches?.length ? { sketches: [...profile.sketches] } : {}),
         ...(profile.at ? { at: [profile.at[0], profile.at[1]] as [number, number] } : {}),
       });
+      continue;
     }
+
+    // No explicit `lines` or `outline`: resolve closed regions on this sketch and keep even-depth
+    // regions (outer contours + islands inside holes) so nested inner holes stay hollow.
+    const solidProfiles = sketchSolidProfiles(doc, found.sketch.id, found.sketch.plane, found.sketch.placement, profile);
+    if (solidProfiles.length > 0) {
+      expanded.push(...solidProfiles);
+      continue;
+    }
+
+    throw new Error(
+      `Sketch '${found.sketch.name}' has no closed profile. Pass line ids, or an outline loop.`,
+    );
   }
   return expanded;
 }
@@ -187,6 +219,26 @@ export function regionsForProfile(doc: DocumentModel, profile: ExtrudeProfile): 
   );
   const lines = profile.lines;
   if (matches.length > 0 || lines.length === 0) return matches;
+
+  // Allow specifying a hollow region by passing both its outer boundary ids AND its inner hole
+  // boundary ids together in one profile (e.g. `lines: ['cir_outer', 'cir_inner']` for a ring).
+  const depths = loopNestingDepths(allLoops);
+  const hollowMatches = allLoops.filter((item, idx) => {
+    if (item.holes.length === 0) return false;
+    const combined = new Set<string>(item.lineIds);
+    for (const hid of item.holeLineIds ?? []) {
+      if (hid) combined.add(hid);
+    }
+    for (let j = 0; j < allLoops.length; j += 1) {
+      if (j === idx || depths[j] !== depths[idx]! + 1) continue;
+      const child = allLoops[j]!;
+      if (child.uv.length >= 3 && child.uv.every((p) => pointInRegion(p, { uv: item.uv, holes: [] }))) {
+        for (const id of child.lineIds) combined.add(id);
+      }
+    }
+    return loopLineKey([...combined]) === want;
+  });
+  if (hollowMatches.length > 0) return hollowMatches;
 
   // When an upstream edit changes the tessellation vertex count or starting vertex of a hosted
   // face outline, every outline edge still carries `face:<sketchId>:<loopIndex>:*`.
@@ -367,7 +419,7 @@ globalCommandRegistry.register({
   type: 'solid.extrude',
   version: 1,
   description:
-    'Extrudes closed sketch profiles, or pulls one or more faces. Omit lines and each closed profile is extruded. An outline loop is a profile: pass outline as a loop index to extrude one loop, or omit it to extrude every loop. A rectangle profile has two driving dimensions, width and height. distance is the driving dimension of this extrude, not a sketch dimension. distance accepts "20", "20 mm", or {expr, unit}. span one follows the sketch normal in the positive-distance direction only: XY is +Z, XZ is -Y, YZ is +X. Negative distance goes the opposite way. symmetric goes both ways. two uses distance and distance2. The result states which way span one goes. operation is join, cut, or new. A profile extrude hides its sketches. Side faces are named side.posX (+X), side.negX, side.posY, side.negY, side.posZ, and side.negZ.',
+    'Extrudes closed sketch profiles, or pulls one or more faces. Omit lines to automatically extrude the sketch’s outer closed regions with any nested inner loops subtracted as holes (ideal for rings, tubes, hollow letters, and plates with holes). An outline loop is a profile: pass outline as a loop index to extrude one specific loop, or omit it to extrude outer regions with holes subtracted. Never pass an inner hole loop as a second separate profile unless you intentionally want to fill the hole solid. A rectangle profile has two driving dimensions, width and height. distance is the driving dimension of this extrude, not a sketch dimension. distance accepts "20", "20 mm", or {expr, unit}. span one follows the sketch normal in the positive-distance direction only: XY is +Z, XZ is -Y, YZ is +X. Negative distance goes the opposite way. symmetric goes both ways. two uses distance and distance2. The result states which way span one goes. operation is join, cut, or new. A profile extrude hides its sketches. Side faces are named side.posX (+X), side.negX, side.posY, side.negY, side.posZ, and side.negZ.',
   schema: ExtrudeSchema,
   execute: (doc, params) => {
     const listed = (params.faces as { body: string; face: string; at?: [number, number, number] }[] | undefined) ?? [];

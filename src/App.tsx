@@ -54,6 +54,7 @@ import { ConstructionPlaneHud } from './ui/ConstructionPlaneHud';
 import { MeasureHud } from './ui/MeasureHud';
 import { ErrorCopy } from './ui/ErrorCopy';
 import { AiChat } from './ui/ai/AiChat';
+import { useMcpStore } from './ui/ai/mcpBridge';
 import { CornerGear } from './ui/CornerGear';
 import { SettingsApp } from './ui/SettingsApp';
 import { AssetsPage } from './ui/AssetsPage';
@@ -170,6 +171,10 @@ export const App: React.FC = () => {
     }
     pendingSketchRestoreRef.current = parsed;
   }
+
+  useEffect(() => {
+    useMcpStore.getState().init();
+  }, []);
 
   useEffect(() => {
     const raw = document.units?.length;
