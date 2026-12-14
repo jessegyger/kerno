@@ -31,13 +31,13 @@ Multiple agents (on Jesse's local Windows PC and in cloud sandboxes) may work on
 
 ## Kernos / Forge (`@classcad/smlibwasm`) → Kerno Tarball Workflow
 
-When fixing NURBS kernel or Forge (`js/src/forge/fillet.ts`, `chamfer.ts`, `shapes.ts`) issues in the sibling `kernos` repo (`c:\Users\jesse\OneDrive\Desktop\kernos`):
+When fixing NURBS kernel or Forge (`js/src/forge/fillet.ts`, `chamfer.ts`, `shapes.ts`) issues in the sibling `kernos` repo (`../kernos`):
 
 1. Edit `kernos/js/src/...` and bump `"version"` in `kernos/js/package.json` (e.g. `0.6.39` → `0.6.40`).
 2. Build & pack from `kernos/js/`:
    - `npm run typecheck`
    - `npm run build`
-   - `npm pack --pack-destination c:\Users\jesse\OneDrive\Desktop\Kerno\vendor`
+   - `npm pack --pack-destination ../Kerno/vendor` (adjust path if your checkout directory differs)
 3. In `Kerno`:
    - Rename `vendor/classcad-smlibwasm-<ver>.tgz` → `vendor/kernos-<ver>.tgz`.
    - Update `"@classcad/smlibwasm": "file:./vendor/kernos-<ver>.tgz"` in `Kerno/package.json`.

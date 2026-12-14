@@ -34,37 +34,33 @@ GPL (any version), AGPL, SSPL, BUSL / Business Source, Elastic License, Commons 
 
 ---
 
-## 3. Approved Dependencies (planned)
+## 3. Approved Dependencies (Current & Planned)
 
-*Status: ✅ verified · 🔍 verify in Phase 0 (license text in the exact version we pin).*
+*Status: ✅ verified against installed package metadata/notices · 🔍 planned (not yet added).*
 
 | Component | Package | License | Tier | Status | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| B-Rep kernel | NVIDIA SMLib (`NVIDIA-Omniverse/usd-brep`) | Apache-2.0 | ✅ | ✅ | Open-sourced Oct 9 2026 |
-| Kernel WASM wrapper | `@classcad/smlibwasm` | MIT (bundles SMLib, Apache-2.0) | ✅ | 🔍 | Audit its `NOTICE`/`third_party` for every bundled component, especially STEP/IGES translation (if OpenCASCADE is bundled, it is LGPL-2.1 with exception → conditional tier) |
-| Bundled font in wrapper | Lato | OFL-1.1 | ✅ | 🔍 | Text features |
-| Font outline parser | `opentype.js` | MIT | ✅ | ✅ | Sketch & solid text glyph contours |
-| 2D constraint solver | `@salusoft89/planegcs` (FreeCAD PlaneGCS) | LGPL-2.1-or-later | ⚠️ | ✅ | See §4.1 |
-| Solver internals | Eigen (inside PlaneGCS) | MPL-2.0 | ✅ | 🔍 | Unmodified |
-| Solver internals | Boost (if used by PlaneGCS build) | BSL-1.0 | ✅ | 🔍 | |
-| 3D rendering | `three` | MIT | ✅ | ✅ | |
-| Picking acceleration | `three-mesh-bvh` | MIT | ✅ | ✅ | |
-| Rigid-body physics | `@dimforge/rapier3d-compat` | Apache-2.0 | ✅ | ✅ | Interactive Physics / Fit Test mode (concave rigid bodies, contacts) |
+| B-Rep kernel | NVIDIA SMLib (`NVIDIA-Omniverse/usd-brep`) | Apache-2.0 | ✅ | ✅ | Open-sourced Apache-2.0; compiled inside Kernos WASM |
+| Kernel WASM wrapper | `@classcad/smlibwasm` (Kernos `0.6.56`) | MIT + Apache-2.0 (SMLib) + OFL-1.1 (Lato) + MIT (Brotli dict) | ✅ | ✅ | Audited `NOTICE`: SMLib native, no OpenCASCADE bundled |
+| Bundled font in wrapper | Lato | OFL-1.1 | ✅ | ✅ | Included unmodified in `smlibwasm` |
+| Font outline parser | `opentype.js` | MIT | ✅ | ✅ | Sketch & solid wrapped 3D text glyph contours |
+| 2D constraint solver | `@salusoft89/planegcs` (FreeCAD PlaneGCS) | LGPL-2.1-or-later | ⚠️ | ✅ | See §4.1; isolated into separate `planegcs` chunk in `vite.config.ts` |
+| 2D polygon offset/clipping | `clipper-lib` | BSL-1.0 (Boost) | ✅ | ✅ | 2D sketch offset & profile operations |
+| Watertight mesh booleans | `manifold-3d` | Apache-2.0 | ✅ | ✅ | Mesh boolean & 3D print operations |
+| Rigid-body physics | `@dimforge/rapier3d-compat` | Apache-2.0 | ✅ | ✅ | Interactive Physics / Fit-Test Simulator (`Simulate` tool) |
+| 3D rendering | `three` | MIT | ✅ | ✅ | Z-up WebGL viewport & procedural materials |
+| Picking acceleration | `three-mesh-bvh` | MIT | ✅ | ✅ | BVH raycast picking |
 | UI | `react`, `react-dom` | MIT | ✅ | ✅ | |
-| Styling | `tailwindcss` | MIT | ✅ | ✅ | |
-| State | `zustand`, `immer` | MIT | ✅ | ✅ | |
-| Schemas | `zod` | MIT | ✅ | ✅ | Native JSON Schema export |
-| Worker RPC | `comlink` | Apache-2.0 | ✅ | ✅ | |
-| Build | `vite`, `typescript` | MIT, Apache-2.0 | ✅ | ✅ | |
-| PWA | `vite-plugin-pwa` / Workbox | MIT | ✅ | ✅ | |
-| Testing | `vitest`, `fast-check`, `@playwright/test` | MIT, MIT, Apache-2.0 | ✅ | ✅ | Dev-only |
-| AI bridge | `@modelcontextprotocol/sdk` | MIT | ✅ | 🔍 | |
-| Desktop shell | Tauri | MIT / Apache-2.0 | ✅ | ✅ | |
-| Icons | Lucide | ISC | ✅ | ✅ | |
-| UI font | Inter | OFL-1.1 | ✅ | ✅ | |
-| DXF parsing | `dxf-parser` (or in-house) | MIT | ✅ | 🔍 | |
-| Expression engine | In-house | Apache-2.0 (ours) | ✅ | n/a | No third-party parser needed |
-| IDs | `crypto.randomUUID` / `crypto.getRandomValues` | Web platform | ✅ | n/a | No dependency |
+| State | `zustand`, `immer` | MIT | ✅ | ✅ | Reactive stores + Immer patch undo/redo |
+| Schemas | `zod` | MIT | ✅ | ✅ | Runtime validation & command schemas |
+| Worker RPC | `comlink` | Apache-2.0 | ✅ | ✅ | Typed Web Worker communication |
+| Icons | `lucide-react` | ISC | ✅ | ✅ | UI icons |
+| Build | `vite`, `typescript`, `vite-plugin-wasm`, `vite-plugin-top-level-await` | MIT, Apache-2.0 | ✅ | ✅ | Dev/build tooling |
+| Testing | `vitest` | MIT | ✅ | ✅ | Dev-only test runner (290+ test suites) |
+| AI bridge (planned) | `@modelcontextprotocol/sdk` | MIT | ✅ | 🔍 | Future MCP server bridge |
+| Desktop shell (planned) | Tauri | MIT / Apache-2.0 | ✅ | 🔍 | Optional future native shell |
+| Expression engine | In-house | Apache-2.0 (ours) | ✅ | ✅ | Safe Pratt parser/evaluator (no `eval`) |
+| IDs | `crypto.randomUUID` / `crypto.getRandomValues` | Web platform | ✅ | ✅ | No dependency |
 
 ---
 

@@ -1,7 +1,29 @@
 {
   "name": "kerno",
   "version": "0.1.0",
+  "description": "Fast, open-source, browser-first parametric 3D CAD built for Fusion 360 muscle memory. Powered by Kernos (NVIDIA SMLib WASM), PlaneGCS, and Three.js.",
   "license": "Apache-2.0",
+  "homepage": "https://mycad.space",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jessegyger/kerno.git"
+  },
+  "bugs": {
+    "url": "https://github.com/jessegyger/kerno/issues"
+  },
+  "keywords": [
+    "cad",
+    "parametric-cad",
+    "3d-modeling",
+    "brep",
+    "nurbs",
+    "smlib",
+    "webassembly",
+    "threejs",
+    "3d-printing",
+    "3mf",
+    "fusion360"
+  ],
   "private": true,
   "packageManager": "pnpm@12.18.0",
   "type": "module",

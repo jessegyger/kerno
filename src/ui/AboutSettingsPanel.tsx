@@ -1,8 +1,70 @@
-import { useEffect, type CSSProperties } from 'react';
-import { CheckCircle2, Download, Power, RefreshCw, RotateCw } from 'lucide-react';
+import { useEffect, useState, type CSSProperties } from 'react';
+import { CheckCircle2, ChevronDown, ChevronRight, Download, Power, RefreshCw, RotateCw } from 'lucide-react';
 import { KERNEL_VERSION } from './BuildStamp';
 import { cssVar } from './theme';
 import { AUTO_CHECK_INTERVAL_OPTIONS, useUpdateStore } from './updateStore';
+
+const THIRD_PARTY_CREDITS: ReadonlyArray<{
+  name: string;
+  license: string;
+  url: string;
+  note: string;
+}> = [
+  {
+    name: 'NVIDIA USD BRep / SMLib',
+    license: 'Apache-2.0',
+    url: 'https://github.com/NVIDIA-Omniverse/usd-brep',
+    note: 'NURBS B-Rep solid modeling kernel (Copyright NVIDIA Corporation & Affiliates)',
+  },
+  {
+    name: 'Kernos / smlibwasm',
+    license: 'MIT + Apache-2.0 + OFL-1.1',
+    url: 'https://github.com/jessegyger/kernos',
+    note: 'WebAssembly kernel build & Forge (fork of AWV Informatik AG smlibpy; includes Lato OFL-1.1 & Brotli MIT)',
+  },
+  {
+    name: 'PlaneGCS (@salusoft89/planegcs)',
+    license: 'LGPL-2.1-or-later',
+    url: 'https://github.com/Salusoft89/planegcs',
+    note: 'FreeCAD 2D geometric constraint solver loaded unmodified as a separate replaceable WASM module',
+  },
+  {
+    name: 'Rapier3D (@dimforge/rapier3d-compat)',
+    license: 'Apache-2.0',
+    url: 'https://github.com/dimforge/rapier',
+    note: 'Interactive rigid-body physics & fit-test simulation',
+  },
+  {
+    name: 'Manifold (manifold-3d)',
+    license: 'Apache-2.0',
+    url: 'https://github.com/elalish/manifold',
+    note: 'Watertight mesh booleans & 3D print mesh operations',
+  },
+  {
+    name: 'Three.js & three-mesh-bvh',
+    license: 'MIT',
+    url: 'https://github.com/mrdoob/three.js',
+    note: '3D WebGL viewport & BVH raycast picking',
+  },
+  {
+    name: 'clipper-lib',
+    license: 'BSL-1.0',
+    url: 'https://github.com/junmer/clipper-lib',
+    note: '2D polygon offsetting & clipping',
+  },
+  {
+    name: 'opentype.js',
+    license: 'MIT',
+    url: 'https://github.com/opentypejs/opentype.js',
+    note: 'Font glyph outline parsing for 2D & 3D text',
+  },
+  {
+    name: 'Comlink, React, Zustand, Immer, Zod, Lucide',
+    license: 'Apache-2.0 / MIT / ISC',
+    url: 'https://github.com/jessegyger/kerno/blob/main/THIRD_PARTY_NOTICES.md',
+    note: 'Worker RPC, UI framework, state, validation, and icons',
+  },
+];
 
 function formatTimestamp(ms: number | null): string {
   if (!ms) return 'Never';
@@ -14,6 +76,7 @@ function formatTimestamp(ms: number | null): string {
 }
 
 export function AboutSettingsPanel() {
+  const [licensesOpen, setLicensesOpen] = useState(false);
   const localAvailable = useUpdateStore((s) => s.localAvailable);
   const statusLoaded = useUpdateStore((s) => s.statusLoaded);
   const canUpdate = useUpdateStore((s) => s.canUpdate);
@@ -297,6 +360,110 @@ export function AboutSettingsPanel() {
           </div>
         </div>
       ) : null}
+
+      {/* Open-Source Licenses & Notices */}
+      <div style={cardStyle}>
+        <button
+          type="button"
+          onClick={() => setLicensesOpen((open) => !open)}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            padding: 0,
+            border: 'none',
+            background: 'transparent',
+            color: cssVar('text'),
+            fontSize: 13.5,
+            fontWeight: 700,
+            cursor: 'pointer',
+            textAlign: 'left',
+          }}
+        >
+          <span>Open-Source License &amp; Third-Party Notices</span>
+          {licensesOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+        </button>
+        <div style={{ fontSize: 12, color: cssVar('text-muted'), lineHeight: 1.55 }}>
+          Kerno CAD is licensed under the{' '}
+          <a
+            href="https://github.com/jessegyger/kerno/blob/main/LICENSE"
+            target="_blank"
+            rel="noreferrer"
+            style={linkStyle}
+          >
+            Apache License 2.0
+          </a>{' '}
+          (Copyright 2026 Jesse Gyger). Source code:{' '}
+          <a href="https://github.com/jessegyger/kerno" target="_blank" rel="noreferrer" style={linkStyle}>
+            github.com/jessegyger/kerno
+          </a>
+          .
+        </div>
+        {licensesOpen ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 2 }}>
+            {THIRD_PARTY_CREDITS.map((item) => (
+              <div
+                key={item.name}
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: 7,
+                  background: cssVar('bg-elevated'),
+                  border: `1px solid ${cssVar('border')}`,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 3,
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'baseline',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <a href={item.url} target="_blank" rel="noreferrer" style={{ ...linkStyle, fontWeight: 600 }}>
+                    {item.name}
+                  </a>
+                  <span
+                    style={{
+                      fontSize: 11,
+                      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      color: cssVar('text-muted'),
+                    }}
+                  >
+                    {item.license}
+                  </span>
+                </div>
+                <div style={{ fontSize: 11.5, color: cssVar('text-muted'), lineHeight: 1.45 }}>{item.note}</div>
+              </div>
+            ))}
+            <div style={{ fontSize: 11.5, color: cssVar('text-muted'), lineHeight: 1.5 }}>
+              Full notices, LGPL-2.1 compliance details, and replacement instructions for PlaneGCS are in{' '}
+              <a
+                href="https://github.com/jessegyger/kerno/blob/main/THIRD_PARTY_NOTICES.md"
+                target="_blank"
+                rel="noreferrer"
+                style={linkStyle}
+              >
+                THIRD_PARTY_NOTICES.md
+              </a>{' '}
+              and{' '}
+              <a
+                href="https://github.com/jessegyger/kerno/blob/main/NOTICE"
+                target="_blank"
+                rel="noreferrer"
+                style={linkStyle}
+              >
+                NOTICE
+              </a>
+              .
+            </div>
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -392,4 +559,9 @@ const errorBoxStyle: CSSProperties = {
   border: `1px solid ${cssVar('danger-border')}`,
   color: cssVar('danger'),
   fontSize: 12,
+};
+
+const linkStyle: CSSProperties = {
+  color: cssVar('accent'),
+  textDecoration: 'none',
 };

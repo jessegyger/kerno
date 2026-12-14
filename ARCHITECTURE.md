@@ -352,20 +352,21 @@ All dependencies must comply with the license policy in [DEPENDENCIES_AND_LICENS
 
 | Component | Choice | License | Rationale |
 | :--- | :--- | :--- | :--- |
-| **B-Rep Solid Kernel** | **NVIDIA SMLib** via **`@classcad/smlibwasm`** | SMLib: Apache-2.0 · wrapper: MIT | Decades-proven NURBS B-Rep kernel: exact surfaces, Booleans, G2 fillets, shell, sweeps, healing, STEP I/O. Wrapped behind our own `KernelAdapter` (§9). |
-| **Graphics Engine** | **Three.js** (configured Z-up) + **three-mesh-bvh** | MIT · MIT | Lightweight WebGL/WebGPU. We consume kernel tessellation directly; we do **not** use `@classcad/smlibpy-three` (it couples kernel objects to the render thread and is Y-up). |
-| **2D Constraint Solver** | **PlaneGCS** (`@salusoft89/planegcs`) behind a `SketchSolver` interface | LGPL-2.1+ (conditional tier; isolated module) | FreeCAD's battle-tested solver. Shipped as a separate, unmodified, replaceable WASM module. Interface allows a future in-house Apache-2.0 solver. |
-| **Schemas & Validation** | **Zod** | MIT | Single source of truth → TS types, runtime validation, JSON Schema (AI/MCP), dialog generation. |
+| **B-Rep Solid Kernel** | **NVIDIA SMLib** via **Kernos (`@classcad/smlibwasm`)** | SMLib: Apache-2.0 · wrapper: MIT · Lato: OFL-1.1 | Decades-proven NURBS B-Rep kernel: exact surfaces, Booleans, G2 fillets, shell, sweeps, healing, STEP I/O, plus Kernos Forge analytic vertex/edge ops. Wrapped behind our own `KernelAdapter` (§9). |
+| **Graphics Engine** | **Three.js** (configured Z-up) + **three-mesh-bvh** | MIT · MIT | Lightweight WebGL rendering with procedural PBR materials. We consume kernel tessellation directly; we do **not** use `@classcad/smlibpy-three`. |
+| **2D Constraint Solver** | **PlaneGCS** (`@salusoft89/planegcs`) behind a `SketchSolver` interface | LGPL-2.1-or-later (conditional tier; isolated module) | FreeCAD's battle-tested solver. Shipped as a separate, unmodified, replaceable WASM chunk (`vite.config.ts`). |
+| **2D Clipping & Mesh Ops** | **clipper-lib** · **manifold-3d** · **opentype.js** | BSL-1.0 · Apache-2.0 · MIT | 2D sketch offsets/loops, watertight 3D print mesh booleans, and glyph contours for 2D/3D wrapped text. |
+| **Physics Simulation** | **Rapier3D** (`@dimforge/rapier3d-compat`) | Apache-2.0 | Interactive multi-body fit-test simulator (`Simulate` tool) with gravity, pinning, welds, contact telemetry, and audio. |
+| **Schemas & Validation** | **Zod** | MIT | Single source of truth → TS types, runtime validation, and AI tool schemas. |
 | **Expressions & Units** | **In-house** parser/evaluator | Apache-2.0 (ours) | Deterministic, safe (no `eval`), unit-aware, ID-based references. See [PARAMETERS_AND_EXPRESSIONS.md](./docs/PARAMETERS_AND_EXPRESSIONS.md). |
-| **Worker RPC** | **Comlink** | Apache-2.0 | Typed, minimal RPC over `postMessage` with transferables. |
+| **Worker RPC** | **Comlink** | Apache-2.0 | Typed, minimal RPC over `postMessage` with transferables, plus optional LAN Remote Compute over WebSocket. |
 | **Build & Tooling** | **Vite + TypeScript** | MIT · Apache-2.0 | Sub-second dev server, native WASM and Worker support. |
-| **UI Framework** | **React 19 + Tailwind CSS** | MIT · MIT | Rich ecosystem for floating panels, parametric inputs, and menus. |
+| **UI Framework** | **React 19 + `cssVar()` design-token theming** | MIT | Zero-runtime-overhead themed floating HUDs, light/dark modes, and customizable toolbars (`src/ui/theme.ts`). |
 | **State Management** | **Zustand + Immer** | MIT · MIT | Lightweight reactive store; Immer patches power undo/redo and document diffs. |
-| **Input Pipeline** | **W3C Pointer Events (Level 3)** | Web standard | Unified stylus, multi-touch, and mouse. |
-| **Threading** | **Dedicated Geometry Worker** | — | Kernel, regen, naming, and tessellation off the main thread for 60/120 FPS UI. |
-| **Testing** | **Vitest**, **fast-check**, **Playwright** | MIT · MIT · Apache-2.0 | Unit, property-based/fuzz, and visual regression tests. |
-| **AI Bridge** | **MCP TypeScript SDK** | MIT | Exposes commands/queries/observations to agents. |
-| **Platform Target** | **Browser-First + PWA + Tauri-Ready** | Tauri: MIT/Apache-2.0 | 100% client-side; installable PWA or native app via Tauri. |
+| **Input Pipeline** | **W3C Pointer Events (Level 3)** | Web standard | Unified stylus (Apple Pencil / S-Pen barrel button), multi-touch, and mouse. |
+| **Threading** | **Dedicated Geometry Worker + Optional LAN Host Compute** | — | Kernel, regen, naming, and tessellation off the main thread for 60/120 FPS UI. |
+| **Testing** | **Vitest** (290+ test suites) | MIT | Unit, kernel conformance, sketch solver, and real-world Fusion 360 timeline regression tests. |
+| **Platform Target** | **Browser-First + Local Self-Hosted Launchers** | Apache-2.0 | 100% client-side in OPFS; instant web launch (`mycad.space`) or one-click local launchers with LAN broadcast. |
 
 ---
 
@@ -716,16 +717,15 @@ Every feature declares: its Zod schema, its refs, its **naming rules** (in the T
 
 ## 16. Persistence, File Format & Offline
 
-* **Native format `.gcad`:** canonical JSON (stable key order, 2-space indent, one feature per block) for clean Git diffs. Optional container variant (zip) can embed cached SMLib `.smb` checkpoints and thumbnails for fast opening. Caches are always optional and discardable.
+* **Native format `.krno` (also reads legacy `.gcad`):** canonical JSON (stable key order, 2-space indent, one feature per block) for clean Git diffs. Cached SMLib `.smb` checkpoints and thumbnails live alongside documents in OPFS for fast opening and are always optional and discardable.
 * **Versioning:** `formatVersion` at the document level and `typeVersion` per feature/command. Migrations are pure functions `vN → vN+1`, each with fixture tests. Unknown fields are preserved on round-trip.
-* **Local storage:** OPFS (Origin Private File System) for documents, autosave, the command journal, and checkpoints; IndexedDB for small metadata.
-* **Crash recovery:** on start, replay the journal onto the last saved document.
-* **Offline-first PWA** via a service worker; WASM modules cached and versioned.
+* **Local storage:** OPFS (Origin Private File System) for documents, assets, print beds, autosave, and B-Rep checkpoints; `localStorage`/IndexedDB for lightweight session preferences.
+* **Crash recovery:** every document change writes back to OPFS automatically after a short trailing delay.
 
-### 16.1 Design library (v1: local only)
+### 16.1 Design library (local-first)
 
 Saving is the default, not an action. There is no account, no cloud sync, and no save
-button to forget. Every document change is written to its design entry after a short
+button to forget in open-source Kerno. Every document change is written to its design entry after a short
 trailing delay; `Ctrl+S`/`Cmd+S` only skips the wait and refreshes the thumbnail.
 
 Storage is OPFS, under `designs/`:
@@ -733,7 +733,7 @@ Storage is OPFS, under `designs/`:
 | Path | Contents |
 | :--- | :--- |
 | `index.json` | design id, display name, created/modified, camera, thumbnail flag, active id |
-| `<docId>.gcad` | the document — the source of truth for that design |
+| `<docId>.krno` | the document — the source of truth for that design (legacy `.gcad` files are read seamlessly) |
 | `<docId>.png` | 720 px viewport thumbnail, rewritten when the view settles |
 
 * **Names are display-only and unique** in the library (`Untitled`, `Untitled 2`, …).
@@ -772,7 +772,7 @@ into the library on first run and then retired.
 
 | Format | Direction | Notes |
 | :--- | :--- | :--- |
-| `.gcad` (JSON) | Read/Write | Native parametric format |
+| `.krno` / `.gcad` (JSON) | Read/Write (`.krno`), Read (`.gcad`) | Native parametric format |
 | STEP (AP203/AP214/AP242) | Read/Write | Exact B-Rep via SMLib; names and colours preserved. *License of the STEP translator inside the wrapper to be verified in P0.* |
 | IGES | Read | Solids and trimmed surfaces, stitched |
 | STL, OBJ, glTF/GLB, 3MF | Write (STL also read) | 3D printing and rendering; export tessellation tolerance configurable |
@@ -854,47 +854,42 @@ Full policy and approved list: [docs/DEPENDENCIES_AND_LICENSES.md](./docs/DEPEND
 
 ---
 
-## 24. Development Roadmap
+## 24. Development Roadmap & Current Status
+
+> **Current Implementation Note:** Phases 0–4 and most of Phase 5 have landed in `src/` — including the Kernos (`@classcad/smlibwasm`) worker & Forge vertex/edge ops, PlaneGCS sketcher, persistent topological naming, full solid modeling catalog (Extrude/Push-Pull, Revolve, Loft, Sweep, Pipe, Coil, Fillet/Chamfer, Shell, Draft, Scale, Hole, Thread, Combine with Clearance, Split Body, Mirror, Patterns, Section Analysis, 2D/3D Wrapped Text), Appearances & Selection Sets, Persistent Multi-Bed 3MF 3D Print Workspace, Rapier3D Physics/Fit-Test Simulator, Floating 3D Comparator, Built-in SVG Vector Editor, Fusion 360 Bridge & Parametric Timeline Walker, Customizable Toolbars, Performance Monitor, LAN Broadcast & Remote Kernel Compute, and BYOK AI chat. See [TODO.md](./TODO.md) for active refactoring, performance, and next-milestone work.
 
 Each phase ends with explicit, testable **exit criteria**. No phase starts until the previous one's criteria pass.
 
-- [ ] **Phase 0: Spikes & Decisions (1–2 weeks)**
-  - SMLib (`@classcad/smlibwasm`) in a Web Worker: extrude a 5-edge profile and **map every side face back to its source edge**; fillet; Boolean that splits a face, all with history (via §9.2 strategies 1, 2, or 3).
-  - Verify the wrapper's bundled third-party components and licenses (especially STEP translation).
-  - Measure WASM memory and op timing on a real iPad.
-  - Confirm SMLib default tolerances (§5.2).
-  - *Exit:* written decision record: wrapper as-is vs own bindings; history strategy; tolerance defaults.
+- [x] **Phase 0: Spikes & Decisions**
+  - SMLib (`@classcad/smlibwasm`) in a Web Worker with face/edge naming history and audited notices.
+  - Confirmed SMLib default tolerances and memory management.
 
-- [ ] **Phase 1: Headless Core**
-  - Document schema with IDs, typed `Ref`s, `formatVersion`, migrations framework.
-  - Expression parser/evaluator with units and cycle detection; parameter table model.
-  - Command registry (Zod), transactions, Immer-patch undo/redo, command journal.
-  - Regen engine with DAG, cache keys, statuses, failure model; kernel adapter with Extrude only.
-  - *Exit:* a JSON document regenerates in Node and in the Worker with identical results; golden-file tests and expression tests green.
+- [x] **Phase 1: Headless Core**
+  - Document schema with stable IDs, typed `Ref`s, `formatVersion`, and migrations.
+  - Expression parser/evaluator with units, variables, and cycle detection.
+  - Command registry (Zod), transactions, and Immer-patch undo/redo.
+  - Incremental regen engine with DAG, caching, statuses, and B-Rep checkpoints.
 
-- [ ] **Phase 2: Sketch Engine (perfect it here)**
-  - Sketch data model with stable IDs and lineage; PlaneGCS adapter; warm-start re-solve; DOF colouring; conflict diagnosis.
+- [x] **Phase 2: Sketch Engine**
+  - Sketch data model with stable IDs and lineage; PlaneGCS adapter; warm-start re-solve; DOF colouring.
   - Regions via planar arrangement with boundary-based region names.
-  - Tool Runner + shared services (snap, infer, pick, numeric input); sketch tools (line, arc, circle, rectangle, slot, spline, trim, extend, split, offset, fillet, mirror, pattern, project); stylus/touch input pipeline.
-  - Component workbench: datum Origin Planes and 45° chamfered ViewCube.
-  - *Exit:* sketch fuzz tests (no flips, stable IDs) green; drag budget met on iPad.
+  - Shared snap/infer/pick services; full sketch tool catalog (line, arc, circle, ellipse, rectangle, polygon, spline, text, trim, extend, offset, fillet, chamfer, mirror, rect/circ patterns, project, SVG/image underlay); stylus/touch input pipeline.
+  - Origin datum planes and customizable 45° chamfered ViewCube.
 
-- [ ] **Phase 3: Vertical Slice + Naming System**
-  - Naming layer: generative names, propagation, resolver, repair UX (warning/error, ghost, re-pick).
-  - Extrude (from regions) with naming; Fillet & Chamfer by topo ref; Sketch on face; Project edges.
-  - Scrubbable timeline with rollback, reorder validation, suppress.
-  - *Exit:* sketch → extrude → fillet → **edit the sketch (add a notch) → fillet stays on the right edge**; sketch on face survives upstream edits; the TNP torture corpus is green.
+- [x] **Phase 3: Vertical Slice + Naming System**
+  - Persistent generative naming, propagation, resolver, and failure diagnostics.
+  - Extrude, Fillet, Chamfer, Sketch on face, and Project edges.
+  - Scrubbable timeline with rollback, edit-in-place, and feature highlight.
 
-- [ ] **Phase 4: Feature Breadth**
-  - Push/Pull (`Q`), Revolve, Sweep, Loft, Shell, Draft, OffsetFaces, Booleans, Mirror, Patterns, Hole, Split; each with naming rules and corpus cases.
-  - Direct-manipulation gizmos and dimension badges with expression keypad.
-  - *Exit:* corpus extended per feature and green; performance budgets met.
+- [x] **Phase 4: Feature Breadth**
+  - Push/Pull (`Q`) + Move Wall, Revolve, Sweep, Loft, Pipe, Coil, Shell, Draft, Scale, Thread, Booleans (with Cut Clearance), Mirror, Patterns, Hole, Split Body, Primitives, Section Analysis, 3D Vertex Fillet/Chamfer, Physics Simulator, and Comparator.
+  - Direct-manipulation 3D gizmos with drag-to-type numeric inputs and expressions.
 
-- [ ] **Phase 5: Surface Area**
-  - AI/MCP bridge: commands, queries, observations, semantic selectors.
-  - STEP/IGES/STL/DXF/SVG/3MF interop; imported-body naming.
-  - `S`-key command palette; PWA, OPFS autosave, crash recovery; Tauri packaging.
-  - *Exit:* an AI agent can build and edit the reference models end-to-end using only the public API.
+- [ ] **Phase 5: Surface Area & Polish (In Progress)**
+  - [x] STEP/IGES/BREP/SMB/STL/OBJ/glTF/USD/DXF/SVG/3MF interop + Multi-Bed 3D Print Workspace + Appearances & Selection Sets.
+  - [x] `S`-key command palette, OPFS local design & asset libraries, Fusion 360 Bridge & Timeline Walker, LAN Broadcast & Remote Kernel Compute, BYOK AI assistant.
+  - [ ] External MCP server bridge & full semantic selector query gateway (see [TODO.md](./TODO.md)).
+  - [ ] Offline PWA service worker & optional Tauri desktop packaging.
 
 ---
 

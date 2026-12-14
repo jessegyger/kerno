@@ -5,71 +5,82 @@
 </p>
 
 <p align="center">
-  <strong>Fast, browser-first parametric 3D CAD built for Fusion 360 muscle memory.</strong>
+  <strong>Fast, open-source, browser-first parametric 3D CAD built for Fusion 360 muscle memory.</strong>
 </p>
 
 <p align="center">
-  Powered by <strong>Kernos</strong> (SMLib WebAssembly), <strong>PlaneGCS</strong> 2D constraint solving, and <strong>Three.js</strong> — running 100% locally in your browser.
+  Powered by <strong>Kernos</strong> (NVIDIA SMLib WebAssembly), <strong>PlaneGCS</strong> 2D constraint solving, <strong>Rapier3D</strong> physics, and <strong>Three.js</strong> — running 100% locally in your browser.
 </p>
 
 <p align="center">
-  <a href="https://mycad.space"><strong>Launch instantly at mycad.space →</strong></a><br />
-  <sub>No install and no account required on mycad.space — or clone this repo to self-host locally.</sub>
+  <a href="https://mycad.space"><img src="https://img.shields.io/badge/Launch-mycad.space-f3dca2?style=for-the-badge&labelColor=101114" alt="Launch at mycad.space" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue?style=for-the-badge&labelColor=101114" alt="Apache-2.0 License" /></a>
+  <a href="https://github.com/jessegyger/kerno/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/jessegyger/kerno/ci.yml?branch=main&style=for-the-badge&labelColor=101114&label=CI" alt="CI Status" /></a>
+</p>
+
+<p align="center">
+  <a href="https://mycad.space"><strong>Try it instantly at mycad.space →</strong></a><br />
+  <sub>No install and no account required — your designs stay locally in your browser, or clone this repo to self-host.</sub>
 </p>
 
 ---
 
 ## Why Kerno?
 
-Kerno was built by a longtime Fusion 360 user who wanted to model parts **just as fast — or faster — in the browser**, without giving up exact B-Rep solid modeling or re-learning years of CAD muscle memory. Every click, drag arrow, timeline edit, navigation gesture, and keystroke combination is designed to feel immediately natural if you've spent years in Fusion 360 — and even quicker where it counts.
+Kerno was built by a longtime Fusion 360 user who wanted to model exact B-Rep parts **just as fast — or faster — in the browser**, without paying for a seat, fighting cloud lock-in, or re-learning years of CAD muscle memory. Every click, drag arrow, timeline rollback, navigation gesture, and keystroke is designed to feel immediately natural if you've spent years in Fusion 360 — and even quicker where it counts.
+
+> **Project Status:** Kerno is under active development and already used daily for real multi-body 3D-printed and mechanical designs (backed by 290+ automated test suites, including full parametric replays of real-world Fusion 360 timelines). Multi-document assemblies and 2D technical drawings are not built yet; see [TODO.md](./TODO.md) for the roadmap.
 
 ---
 
 ## Flagship Workflows
 
 ### 1. Fusion 360 Workflow, Controls & Muscle Memory
-- **The `S` Menu Search** — press `S` anywhere to fuzzy-search every sketch tool, solid feature, primitive, constraint, construction plane, and inspection command, then hit `Enter` to launch it without touching the toolbar.
-- **Familiar Shortcuts Out of the Box** — `L` Line, `R` Rectangle, `C` Circle, `A` Arc, `D` Dimension, `X` Construction toggle, `T` Trim, `O` Offset, `E` / `Q` Extrude & Press-Pull, `F` Fillet, `H` Hole, `M` Move, `I` Measure — plus full custom keybinding overrides.
-- **Fusion-Native Viewport Navigation** — `Shift + Middle-Click` mouse orbit and **MacBook trackpad `Shift + 2-finger scroll` orbit** right out of the box.
-- **Click-and-Hold Select Through** — click and hold anywhere on the model to pick faces and geometry buried underneath other faces.
+- **The `S` Menu Search** — press `S` anywhere to fuzzy-search every sketch tool, solid feature, primitive, constraint, construction plane, and inspection command, then hit `Enter` to launch without touching the toolbar.
+- **Familiar Shortcuts Out of the Box** — `L` Line, `R` Rectangle, `C` Circle, `A` Arc, `D` Dimension, `X` Construction toggle, `T` Trim, `O` Offset, `E` / `Q` Extrude & Press-Pull, `F` Fillet, `H` Hole, `M` Move, `I` Measure — plus full custom keybinding overrides and `Space` repeat-last-command / visibility toggle.
+- **Fusion-Native Viewport Navigation** — `Shift + Middle-Click` mouse orbit and **MacBook trackpad `Shift + 2-finger scroll` orbit** right out of the box, plus customizable navigation presets.
+- **Click-and-Hold Select Through & Swipe-to-Select** — click and hold anywhere on the model to pick buried faces underneath other geometry, or swipe across edges and faces for fast multi-selection.
 - **Extrude Snap to Surfaces & Drag-to-Type** — snap extrusions directly to target faces/surfaces, and drag any 3D arrow handle to automatically focus and select its numeric input so typing immediately replaces the value.
-- **Combine → Cut with Clearance** — subtract one body from another with a built-in parametric tolerance/clearance (e.g. `0.2 mm` for 3D-printed snap fits, inlays, and mating parts) across all cut pocket faces or only the specific faces you pick — something Fusion 360 doesn't offer natively without manual post-cut face offsets.
-- **Sketch Extension Guides** — live inference and extension guides while sketching for fast, clean alignment.
-- **Fully Customizable Toolbars** — choose between a **Fusion-style toolbar** laid out like Fusion 360 or a **Compact toolbar** tuned for keyboard-shortcut and `S`-menu workflows, and customize which tools appear where.
-- **Exact B-Rep Modeling** — constraint-driven 2D sketching (PlaneGCS), extrude/press-pull, revolve, loft, sweep, fillet, chamfer, shell, holes, rectangular/circular patterns, mirror, combine, split body, draft, offset/angled/midplane construction planes, primitives (box, cylinder, sphere, torus, coil), and section analysis.
+- **Combine → Cut with Clearance** — subtract one body from another with a built-in parametric tolerance/clearance (e.g. `0.2 mm` for 3D-printed snap fits, inlays, and mating parts) across all cut pocket faces or only the specific faces you pick — without manual post-cut face offsets.
+- **Exact B-Rep Modeling** — constraint-driven 2D sketching (PlaneGCS) with live extension guides, extrude/press-pull, revolve, loft, sweep, pipe, coil, fillet, chamfer, shell, draft, scale, holes, modeled **threads**, rectangular/circular patterns, mirror, combine, split body, move/move-wall, offset/angled/midplane construction planes, primitives (box, cylinder, sphere, torus), and section analysis.
+- **Customizable Toolbars & Tablet/Stylus Ergonomics** — switch between a **Fusion-style toolbar** or a **Compact toolbar**, customize layouts, and work natively on tablets with **Apple Pencil / S-Pen** (S-Pen barrel button opens the `S` menu, palm rejection, on-screen touch modifier bar, and resizable ViewCube).
 
 ### 2. Kernos Forge: Direct 3D Vertex Fillet, Chamfer & Smart Push / Pull
 - **3D Vertex Fillet & Vertex Chamfer** — pick any outer tip or inner corner vertex inside Fillet (`F`) or Chamfer to round or bevel it cleanly, with a 3D steering ball, color-coded per-edge setback handles, and magnetic corner snapping.
 - **Swap `Fillet ↔ Chamfer` On the Fly** — toggle between Fillet and Chamfer mid-operation (or while re-editing a timeline feature) without losing your selections or custom values.
-- **Unified `Push / Pull ↔ Extrude`** — switch mid-drag between **Push / Pull** (`Auto`, `Constrained`, or `New Offset` along slanted walls) and straight **Extrude** (`Join`, `Cut`, or `New body`), or branch straight from an existing extrude's cap face into a new offset or extrude in one click.
+- **Unified `Push / Pull ↔ Extrude`** — switch mid-drag between **Push / Pull** (`Auto`, `Constrained`, `Move Wall`, or `New Offset` along slanted walls) and straight **Extrude** (`Join`, `Cut`, or `New body`), or branch straight from an existing extrude's cap face into a new offset or extrude in one click.
 
-### 3. Everything Editable Right from the Browser & Timeline
+### 3. Interactive Physics Fit-Test & 3D Comparator
+- **Real-Time Physics / Fit-Test Simulator (`Simulate`)** — powered by Rapier3D: drop your multi-body parts into a live rigid-body simulation to test clearances, hinges, snap fits, and stability. Grab and wiggle parts with your pointer, pin stationary bases, weld multi-body sub-assemblies, pick any face as the floor plane, and monitor live contact, binding, and stress telemetry with collision audio.
+- **Floating 3D Comparator Window** — open any saved Kerno design or external CAD file (**STEP, IGES, BREP, USD, STL**) in a movable, resizable side-by-side 3D inspection window with full Measure picking and dimension callouts.
+
+### 4. Everything Editable Right from the Browser & Timeline
 - **Unified Browser Tree** — reference **images**, imported **SVGs**, and **rectangular/circular sketch patterns** are stored directly inside their sketch in the browser tree for instant re-editing. **Appearances** and **solid 3D text** also live right in the browser alongside your bodies and sketches.
+- **Built-In SVG Vector Editor & Asset Library** — import reference images or SVGs once, clean up or edit SVG vector paths directly inside Kerno, and keep them packaged with your design for easy placement, calibration, and re-editing.
 - **Advanced Parametric Sketch Patterns** — edit rectangular and circular sketch patterns anytime straight from the sketch in the browser. Rectangular patterns support **extent between two points**, **distance to the first copy (spacing)**, and standard offset modes.
 - **Editable 2D Text & 3D Wrapped Text** — add parametric sketch text or wrap solid 3D text onto planar and curved surfaces (such as cylinders), and jump back in anytime from the browser or timeline to update the wording, font, size, or depth.
-- **Built-In Asset Library** — import reference images or SVGs once and they stay packaged with your design, easy to place, scale, reposition, or re-edit later.
-- **Variables & Math Inside Any Input** — define named parametric variables and type live math expressions directly into any dimension or feature input (e.g. `width / 2 + 1.5`, `360 / 6`).
+- **Variables & Math Inside Any Input** — define named parametric variables with live sliders and type math expressions directly into any dimension or feature input (e.g. `width / 2 + 1.5`, `360 / 6`, `1in + 5mm`).
 
-### 4. Appearances, Selection Sets & 3D Printing (3MF)
+### 5. Appearances, Selection Sets & Multi-Bed 3D Printing (3MF)
 Go from parametric CAD straight to a multi-color print plate without fighting your slicer.
-- **Appearance Selection Sets** — select faces or bodies (for example, raised letters on a 3D-printed nameplate) and save them as a dedicated **Appearance group / selection set**, so you can recolor, swap materials, hover-highlight, or toggle visibility of that set independently of every other color in one click.
+- **Appearance Selection Sets** — select faces or bodies (for example, raised letters on a 3D-printed nameplate) and save them as a dedicated **Appearance group / selection set**, so you can recolor, swap materials, hover-highlight, or toggle visibility of that set independently in one click.
 - **Per-Body & Per-Face Materials** — apply colors and realistic procedural materials (3D Printed PLA, PLA Silk, Matte/Satin/Glossy Paint, Brushed Metal, Chrome Mirror, Clear Glass, Wood Grain, Concrete, Woven Fabric) with crease-angle face selection, 20 filament swatches, and custom saved colors.
 - **Multi-Bed 3D Print Workspace That Stays With Your Design** — arrange parts across **multiple print beds** (add, rename, and organize plates with preset bed sizes), orient parts with lay-on-face, 90° rotation, move/duplicate/mirror controls, adjust mesh tessellation quality, and jump straight to **Color in Appearance** in one click. Every plate layout, placement, and orientation **persists with your design**, so when you edit your CAD model and come back to print, your bed layouts are still ready to export.
 - **Native Multi-Color 3MF & STL Export** — colors and appearance groups map automatically to printable filament slots and export as ready-to-slice multi-color **3MF** files (with Bambu Studio / OrcaSlicer / PrusaSlicer `paint_color` extruder slot encoding) or binary **STL**.
 
-### 5. Fusion 360 Bridge & My Fusion Library
+### 6. Fusion 360 Bridge & My Fusion Library
 Bring your existing Fusion 360 history with you instead of starting from scratch.
-- **Local Fusion 360 Add-In** (`fusion/FusionKernoBridge/`) — connects securely over `127.0.0.1` with a local token to scan all of your Fusion hubs, projects, and folders.
+- **Local Fusion 360 Add-In** (`fusion/FusionKernoBridge/`) — connects locally over `127.0.0.1` with a generated token to scan all of your Fusion hubs, projects, and folders.
 - **Batch Archive & Multi-Format Export** — export designs in **STEP, F3D, STL, IGES, SAT, and SMT** locally (cached on disk and mirrored to browser OPFS for instant offline browsing).
 - **Parametric Timeline Replay** — walk a Fusion design's timeline step-by-step directly into Kerno features, or insert individual bodies from any archived STEP right into your active design.
 - **Rich Library Browser** — list & thumbnail grid views, interactive 3D preview with per-body visibility toggles, search/project filters, **Date Created** on every design (plus your earliest design & Fusion tenure at a glance), and one-click sorting by creation date, size, or body count.
 
-### 6. Local-First Architecture, Diagnostics, Network & AI
+### 7. Local-First Architecture, LAN Remote Compute & BYOK AI
 - **100% Local-First in the Browser** — designs, assets, thumbnails, and cached B-Rep checkpoints live in browser OPFS with zero server dependency.
-- **Native `.krno` File Format** — clean, diff-friendly canonical JSON preserving your full parametric feature timeline, sketches, assets, appearances, variables, and expressions (also opens legacy `.gcad` files).
+- **Native `.krno` File Format** — clean, diff-friendly canonical JSON preserving your full parametric feature timeline, sketches, assets, appearances, print beds, variables, and expressions (also opens legacy `.gcad` files).
 - **Broad CAD Import & Export** — STEP, IGES, BREP, SMB, STL, 3MF, OBJ, glTF/GLB, USD, DXF, and SVG.
-- **Performance Monitoring** — built-in performance monitor for inspecting rebuild times, tessellation, and kernel timings.
-- **Network Broadcasting** — local network broadcasting options for sharing and syncing across devices.
+- **LAN Broadcasting & Remote Kernel Compute** — broadcast your local Kerno server over LAN (with optional self-signed HTTPS and Host Wake Lock) so you can design from an iPad or MacBook while optionally offloading heavy B-Rep WASM rebuilds to your host desktop PC over WebSocket.
+- **Performance Monitor** — built-in performance window for inspecting rebuild times, tessellation, and kernel timings.
 - **BYOK AI Modeling Assistant** — optionally connect your own OpenAI, Anthropic, Google, DeepSeek, or xAI API key directly from the browser.
 
 ---
@@ -81,7 +92,7 @@ Open **[mycad.space](https://mycad.space)** — no download, no install, and no 
 
 ### Option 2: Run Locally / Self-Host from Source
 
-The double-click installer downloads and configures Node.js 22 and the project-pinned pnpm if they are missing or incompatible. It keeps these runtimes in the Kerno folder and does not require administrator access. An internet connection is required for the initial runtime and dependency downloads.
+The double-click installer downloads and configures Node.js 22 and the project-pinned pnpm if they are missing or incompatible. It keeps these runtimes inside the Kerno folder and does not require administrator access. An internet connection is required for the initial runtime and dependency downloads.
 
 #### Double-Click Launchers (macOS & Windows)
 After cloning or downloading the repo, you can manage Kerno without typing commands:
@@ -97,7 +108,7 @@ After cloning or downloading the repo, you can manage Kerno without typing comma
 
 #### Or Run from the Terminal
 
-For terminal installs, use Node.js 22 or newer and pnpm 12.18.0.
+For terminal installs, use Node.js 22+ and pnpm 12.18.0.
 
 ```bash
 git clone https://github.com/jessegyger/kerno.git
@@ -110,13 +121,14 @@ pnpm start
 
 ### For Contributors (Build & Test)
 
-You don't need these to use Kerno — they're only for building a production bundle or running the automated test suite while developing:
-
 ```bash
-pnpm build      # TypeScript check + production bundle in dist/
-pnpm preview    # Preview the production bundle locally
-pnpm test       # Run the Vitest test suite
+npx tsc --noEmit  # TypeScript check
+pnpm test         # Run the Vitest test suite (runs against the real WASM kernel)
+pnpm build        # TypeScript check + production bundle in dist/
+pnpm preview      # Preview the production bundle locally
 ```
+
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for architecture rules, PR guidelines, and how to report geometry bugs with `.krno` files.
 
 ### Installing the Fusion 360 Bridge (Optional)
 
@@ -128,16 +140,16 @@ pnpm test       # Run the Vitest test suite
 
 ---
 
-## Architecture & Credits
+## Architecture, Credits & Security
 
-- **3D B-Rep Kernel:** [Kernos](https://github.com/jessegyger/kernos) (WebAssembly build of NVIDIA `usd-brep` / SMLib)
-- **2D Sketch Solver:** `@salusoft89/planegcs` (FreeCAD's PlaneGCS compiled to WASM)
-- **3D Viewport:** Three.js + `three-mesh-bvh`
-- See [ARCHITECTURE.md](./ARCHITECTURE.md) and [docs/DEPENDENCIES_AND_LICENSES.md](./docs/DEPENDENCIES_AND_LICENSES.md) for technical and license details.
+- **3D B-Rep Kernel:** [Kernos](https://github.com/jessegyger/kernos) — WebAssembly build of NVIDIA's open-source [usd-brep](https://github.com/NVIDIA-Omniverse/usd-brep) / SMLib (fork of [smlibpy](https://github.com/awv-informatik/smlibpy))
+- **2D Sketch Solver:** [`@salusoft89/planegcs`](https://github.com/Salusoft89/planegcs) (FreeCAD's PlaneGCS compiled to WASM, loaded as a separate unmodified module)
+- **3D Viewport & Physics:** [Three.js](https://threejs.org/), [`three-mesh-bvh`](https://github.com/gkjohnson/three-mesh-bvh), [Rapier3D](https://rapier.rs/), and [Manifold](https://github.com/elalish/manifold)
+- **Docs:** [ARCHITECTURE.md](./ARCHITECTURE.md) · [CONTRIBUTING.md](./CONTRIBUTING.md) · [SECURITY.md](./SECURITY.md) · [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) · [TODO.md](./TODO.md)
 
 ## License
 
-Apache-2.0 — see [LICENSE](./LICENSE).
+Licensed under the **Apache License, Version 2.0** — see [LICENSE](./LICENSE), [NOTICE](./NOTICE), [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md), and [docs/DEPENDENCIES_AND_LICENSES.md](./docs/DEPENDENCIES_AND_LICENSES.md).
 
 <p align="center">
   <a href="https://mycad.space">

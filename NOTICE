@@ -1,0 +1,64 @@
+Kerno CAD
+Copyright 2026 Jesse Gyger
+
+This product includes software developed by Jesse Gyger and contributors,
+licensed under the Apache License, Version 2.0 (see LICENSE).
+
+===========================================================================
+Upstream & Bundled Third-Party Notices
+===========================================================================
+
+This distribution includes Kernos (@classcad/smlibwasm), a fork and
+extension of smlibwasm / smlibpy:
+
+  Kernos
+  https://github.com/jessegyger/kernos
+
+  smlibwasm / smlibpy
+  Copyright (c) 2026 AWV Informatik AG
+  Licensed under the MIT License.
+  https://github.com/awv-informatik/smlibpy
+
+The Kernos WebAssembly module (smlibwasm.wasm) compiles the SMLib solid
+modeling kernel and its SM_API wrapper from NVIDIA USD BRep:
+
+  USD BRep (SMLib)
+  Copyright (c) 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+  Licensed under the Apache License, Version 2.0.
+  https://github.com/NVIDIA-Omniverse/usd-brep
+
+Bundled inside smlibwasm:
+
+  Lato Font
+  Copyright (c) 2010-2013 by tyPoland Lukasz Dziedzic with Reserved Font Name "Lato".
+  Licensed under the SIL Open Font License, Version 1.1.
+
+  Brotli Static Dictionary (RFC 7932, Appendix A)
+  Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.
+  Licensed under the MIT License.
+  https://github.com/google/brotli
+
+This product also includes the following Apache-2.0 components:
+
+  Rapier3D (@dimforge/rapier3d-compat)
+  Copyright (c) Dimforge contributors.
+  https://github.com/dimforge/rapier
+
+  Manifold (manifold-3d)
+  Copyright (c) The Manifold Authors.
+  https://github.com/elalish/manifold
+
+  Comlink
+  Copyright (c) Google Chrome Labs.
+  https://github.com/GoogleChromeLabs/comlink
+
+This product dynamically loads the following LGPL-2.1 component as a
+separate, unmodified module (see THIRD_PARTY_NOTICES.md):
+
+  PlaneGCS (@salusoft89/planegcs) — FreeCAD Geometric Constraint Solver (WASM)
+  Licensed under the GNU Lesser General Public License v2.1 or later.
+  https://github.com/Salusoft89/planegcs
+  https://github.com/FreeCAD/FreeCAD
+
+For the full list of direct third-party dependencies and license details,
+see THIRD_PARTY_NOTICES.md.
