@@ -72,6 +72,15 @@ const PROFILES: Record<AcousticMaterialClass, AcousticProfile> = {
     rubQ: 1.5,
     rubHz: 420,
   },
+  rubber: {
+    baseHzAt30mm: 270,
+    modeRatios: [1.0, 1.72],
+    modeGains: [0.48, 0.16],
+    decaySec: 0.052,
+    transientMix: 0.45,
+    rubQ: 2.2,
+    rubHz: 620,
+  },
 };
 
 /**

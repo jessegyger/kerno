@@ -313,6 +313,31 @@ function buildFabricTexture(): ProceduralTextureSet {
   };
 }
 
+/** Matte elastomer micro-stipple texture for Rubber / TPU parts. */
+function buildRubberTexture(): ProceduralTextureSet {
+  const size = 256;
+  const height = new Float32Array(size * size);
+  const rough = new Float32Array(size * size);
+  for (let y = 0; y < size; y += 1) {
+    const v = y / size;
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size;
+      const grain = fbmTileable(u, v, 48, 48, 3);
+      const fine = tileableNoise(u, v, 96, 96);
+      const idx = y * size + x;
+      height[idx] = Math.max(0, Math.min(1, 0.35 + grain * 0.45 + fine * 0.2));
+      rough[idx] = 0.72 + grain * 0.22;
+    }
+  }
+  return {
+    normalMap: heightToNormalTexture(height, size, 1.4, 4, 4),
+    normalScale: 0.45,
+    roughnessMap: grayArrayToTexture(rough, size, 4, 4, false),
+    colorMap: null,
+    envMapIntensity: 0.45,
+  };
+}
+
 /** Fine directional brushed metal streaks catching studio environment reflections. */
 function buildBrushedMetalTexture(): ProceduralTextureSet {
   const size = 256;
@@ -357,6 +382,9 @@ export function getProceduralTextures(material: AppearanceMaterialId): Procedura
       break;
     case 'fabric':
       set = buildFabricTexture();
+      break;
+    case 'rubber':
+      set = buildRubberTexture();
       break;
     case 'metal-brushed':
       set = buildBrushedMetalTexture();

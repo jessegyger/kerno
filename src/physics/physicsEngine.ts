@@ -14,7 +14,7 @@ export type PhysicsSolidInput = Pick<TessellatedSolid, 'bodyId' | 'faces'>;
 export const MM_TO_PHYS = 0.1;
 export const PHYS_TO_MM = 1 / MM_TO_PHYS;
 
-export type AcousticMaterialClass = 'plastic' | 'metal' | 'wood' | 'glass' | 'stone' | 'fabric';
+export type AcousticMaterialClass = 'plastic' | 'metal' | 'wood' | 'glass' | 'stone' | 'fabric' | 'rubber';
 
 export interface BodyMaterialProps {
   densityGcm3: number;
@@ -89,11 +89,25 @@ export interface PhysicsStepOutput {
   floorPointMm: [number, number, number] | null;
 }
 
+export interface PhysicsMotorConfig {
+  bodyId: string;
+  /** Unit spin axis in the body's initial CAD frame. */
+  axis: [number, number, number];
+  /** Target spin speed in revolutions per minute (>= 0). */
+  rpm: number;
+  /** Flip rotation direction (CW vs CCW). */
+  reversed?: boolean;
+  /** Torque multiplier [0.2 .. 3.0], default 1.0. */
+  torqueScale?: number;
+}
+
 export interface PhysicsWorldOptions {
   solids: PhysicsSolidInput[];
   fixedBodyIds: Set<string>;
   /** Groups of body IDs rigidly welded together into compound rigid bodies. */
   weldGroups?: string[][];
+  /** Optional motorized bodies with live RPM spin drives. */
+  motors?: PhysicsMotorConfig[];
   materialByBodyId?: Record<string, AppearanceMaterialId | undefined>;
   /** Unit vector pointing in the direction of gravity (default [0, 0, -1]). */
   gravityDir?: [number, number, number];
@@ -125,6 +139,10 @@ export function materialPropsForAppearance(mat?: AppearanceMaterialId): BodyMate
       return { densityGcm3: 2.3, friction: 0.52, restitution: 0.15, acousticClass: 'stone' };
     case 'fabric':
       return { densityGcm3: 0.5, friction: 0.68, restitution: 0.05, acousticClass: 'fabric' };
+    case 'rubber':
+      return { densityGcm3: 1.2, friction: 0.92, restitution: 0.42, acousticClass: 'rubber' };
+    case '3d-printed':
+    case 'pla-silk':
     case 'paint-glossy':
     case 'paint-satin':
     case 'paint-matte':
@@ -448,6 +466,7 @@ export class PhysicsWorldController {
   private floorBody: RAPIER.RigidBody | null = null;
   private floorInitialPointMm: [number, number, number] | null = null;
   private grab: ActiveGrab | null = null;
+  private motors = new Map<string, PhysicsMotorConfig>();
   private gravityDir: [number, number, number] = [0, 0, -1];
   private gravityScale = 1;
   private disposed = false;
@@ -661,6 +680,10 @@ export class PhysicsWorldController {
       }
     }
 
+    if (opts.motors && opts.motors.length > 0) {
+      this.setMotors(opts.motors);
+    }
+
     if (opts.floorPlane) {
       this.setFloorPlane(opts.floorPlane.pointMm, opts.floorPlane.normal);
     }
@@ -858,6 +881,33 @@ export class PhysicsWorldController {
     this.grab = null;
   }
 
+  /** Update live motorized spin drives without resetting body positions. */
+  setMotors(motors: PhysicsMotorConfig[]): void {
+    this.motors.clear();
+    for (const m of motors) {
+      const axis = normalize3(m.axis);
+      const rpm = Number.isFinite(m.rpm) ? Math.max(0, Math.min(600, m.rpm)) : 0;
+      const torqueScale = Number.isFinite(m.torqueScale) ? Math.max(0.15, Math.min(5, m.torqueScale!)) : 1;
+      this.motors.set(m.bodyId, {
+        bodyId: m.bodyId,
+        axis,
+        rpm,
+        reversed: Boolean(m.reversed),
+        torqueScale,
+      });
+      const rec = this.bodies.get(m.bodyId);
+      if (rec && !rec.meta.fixed && rpm > 0) {
+        rec.rigidBody.wakeUp();
+      }
+    }
+  }
+
+  /** Returns the initial CAD center of mass (mm) for a body if present. */
+  getBodyComMm(bodyId: string): [number, number, number] | null {
+    const rec = this.bodies.get(bodyId);
+    return rec ? [...rec.meta.initialComMm] : null;
+  }
+
   /** Apply an impulse wiggle/shake to all dynamic bodies (e.g. "Shake" button). */
   shake(strengthMmS = 140): void {
     if (this.disposed) return;
@@ -920,6 +970,7 @@ export class PhysicsWorldController {
       }
 
       this.applyGrabSpring(subDt);
+      this.applyMotors(subDt);
 
       // Snapshot velocities AFTER applyGrabSpring (right before Rapier step) so dvContact measures
       // PURE collision impulse from walls/floor — NEVER our own mouse grab-spring reversing mid-slide!
@@ -991,7 +1042,59 @@ export class PhysicsWorldController {
     this.world.gravity.y = baseG.y;
     this.world.gravity.z = baseG.z;
 
-    return this.collectOutput(frameBodyPeakImpactSpeedMmS);
+    return this.collectOutput(frameBodyPeakImpactSpeedMmS, subDt);
+  }
+
+  private applyMotors(subDt: number): void {
+    if (this.motors.size === 0) return;
+    const drivenRbs = new Set<number>();
+    for (const motor of this.motors.values()) {
+      if (motor.rpm <= 0) continue;
+      const rec = this.bodies.get(motor.bodyId);
+      if (!rec || rec.meta.fixed) continue;
+      if (this.grab && !this.grab.isBaseGrab && this.grab.bodyId === motor.bodyId) continue;
+      if (drivenRbs.has(rec.rigidBody.handle)) continue;
+      drivenRbs.add(rec.rigidBody.handle);
+
+      const rot = rec.rigidBody.rotation();
+      const quat = new THREE.Quaternion(rot.x, rot.y, rot.z, rot.w);
+      // Spin around the body's own shaft axis as it rotates in world space
+      const worldAxis = new THREE.Vector3(motor.axis[0], motor.axis[1], motor.axis[2])
+        .applyQuaternion(quat)
+        .normalize();
+
+      const sign = motor.reversed ? -1 : 1;
+      const targetOmega = ((motor.rpm * Math.PI * 2) / 60) * sign;
+      const av = rec.rigidBody.angvel();
+      const curOmega = av.x * worldAxis.x + av.y * worldAxis.y + av.z * worldAxis.z;
+      const errOmega = targetOmega - curOmega;
+
+      const [sxMm, syMm, szMm] = rec.meta.bboxSizeMm;
+      const rEffPhys = Math.max(Math.max(sxMm, syMm, szMm) * 0.38 * MM_TO_PHYS, 0.5);
+      const inertiaEst = rec.groupMassKg * rEffPhys * rEffPhys * 0.55;
+
+      // Proportional velocity controller with realistic torque limit so jammed mechanisms stall & glow red
+      const torqueScale = motor.torqueScale ?? 1;
+      const maxTorquePhys = inertiaEst * 135 * torqueScale;
+      const desiredTorquePhys = inertiaEst * errOmega * 28;
+      const clampedTorquePhys = Math.max(-maxTorquePhys, Math.min(maxTorquePhys, desiredTorquePhys));
+      const jMag = clampedTorquePhys * subDt;
+
+      rec.rigidBody.applyTorqueImpulse(
+        { x: worldAxis.x * jMag, y: worldAxis.y * jMag, z: worldAxis.z * jMag },
+        true,
+      );
+      rec.rigidBody.wakeUp();
+
+      // Safety cap on angular tip speed so extreme RPM never tunnels gear teeth
+      const avNext = rec.rigidBody.angvel();
+      const angMag = Math.hypot(avNext.x, avNext.y, avNext.z);
+      const maxAng = Math.max(Math.abs(targetOmega) * 1.15, 22);
+      if (angMag > maxAng) {
+        const s = maxAng / angMag;
+        rec.rigidBody.setAngvel({ x: avNext.x * s, y: avNext.y * s, z: avNext.z * s }, true);
+      }
+    }
   }
 
   /**
@@ -1284,6 +1387,7 @@ export class PhysicsWorldController {
 
   private collectOutput(
     frameBodyPeakImpactSpeedMmS: Map<number, { bodyId: string; speedMmS: number; otherId: string | null }>,
+    subDt: number,
   ): PhysicsStepOutput {
     const matrices = new Map<string, THREE.Matrix4>();
     const hotspots: ContactHotspot[] = [];
@@ -1402,21 +1506,50 @@ export class PhysicsWorldController {
               if (penMm > pairMaxPenMm) pairMaxPenMm = penMm;
               if (slideMmS > pairMaxSlideMmS) pairMaxSlideMmS = slideMmS;
 
-              if (normalImpulse <= 1e-6) continue;
-
-              if (otherId !== null && penMm > 0.16) {
-                bodyPenNormals.push([nx, ny, nz]);
-              }
+              const isDriven =
+                (this.grab !== null && !this.grab.isBaseGrab && (this.grab.bodyId === bodyId || this.grab.bodyId === otherId)) ||
+                (this.motors.get(bodyId)?.rpm ?? 0) > 0 ||
+                (otherId !== null && (this.motors.get(otherId)?.rpm ?? 0) > 0);
 
               if (otherId !== null) {
-                const deepPenStress = penMm > 0.13 ? Math.min(1, (penMm - 0.13) / 0.22) : 0;
-                const rubStress =
-                  penMm > 0.06 && isMoving && slideMmS > 25
-                    ? Math.min(0.55, ((penMm - 0.06) / 0.12) * Math.min(1, slideMmS / 120))
-                    : 0;
-                const stress = Math.min(1, Math.max(deepPenStress, rubStress));
+                if (normalImpulse > 1e-6 && penMm > 0.14) {
+                  bodyPenNormals.push([nx, ny, nz]);
+                }
 
-                if (stress > 0.1) {
+                // 1. Contact load / force stress (from Rapier solver normalImpulse / subDt)
+                let loadStress = 0;
+                if (normalImpulse > 1e-6) {
+                  const weightPhys = Math.max(0.002, rec.groupMassKg) * BASE_GRAVITY_PHYS;
+                  const forcePhys = normalImpulse / Math.max(subDt, 1e-4);
+                  const loadRatio = forcePhys / weightPhys;
+                  // Ignore calm static vertical gravity resting on a horizontal support
+                  const gravAlign = Math.abs(
+                    nx * this.gravityDir[0] + ny * this.gravityDir[1] + nz * this.gravityDir[2],
+                  );
+                  const isStaticGravityRest = !isMoving && !isDriven && gravAlign > 0.85 && loadRatio < 2.2;
+                  if (!isStaticGravityRest) {
+                    const thresh = isMoving || isDriven ? 0.3 : 2.2;
+                    if (loadRatio > thresh) {
+                      loadStress = Math.min(1, (loadRatio - thresh) / (isDriven ? 2.4 : 3.2));
+                    }
+                  }
+                }
+
+                // 2. Geometric interference / tight-fit penetration stress
+                const deepPenStress =
+                  (normalImpulse > 1e-6 || isTriPair) && penMm > 0.08
+                    ? Math.min(1, (penMm - 0.08) / 0.18)
+                    : 0;
+
+                // 3. Active rubbing / tooth-sliding stress (works on both Convex and TriMesh pairs)
+                const rubStress =
+                  (normalImpulse > 1e-6 || isTriPair) && penMm > 0.025 && isMoving && slideMmS > 15
+                    ? Math.min(0.72, ((penMm - 0.025) / 0.1) * Math.min(1, slideMmS / 90))
+                    : 0;
+
+                const stress = Math.min(1, Math.max(loadStress, deepPenStress, rubStress));
+
+                if (stress > 0.08) {
                   if (stress > maxStress) maxStress = stress;
                   hotspots.push({
                     pointMm: [

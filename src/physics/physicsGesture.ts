@@ -62,6 +62,59 @@ function hitSolidFace(host: ToolGestureHost): THREE.Intersection | null {
   return null;
 }
 
+function inferSpinAxisFromHit(hit: THREE.Intersection, host: ToolGestureHost): [number, number, number] {
+  const bodyId = hit.object.userData?.bodyId as string | undefined;
+  const faceName = hit.object.userData?.faceName as string | undefined;
+  const pickToken = hit.object.userData?.pickToken as string | undefined;
+  const geomType = hit.object.userData?.geomType as string | undefined;
+  const solid = host.solids.find((s) => s.bodyId === bodyId);
+  const face = solid?.faces.find((f) => {
+    const tf = f as { pickToken?: string; faceName?: string };
+    return pickToken && tf.pickToken ? tf.pickToken === pickToken : tf.faceName === faceName;
+  });
+
+  // For cylindrical faces, estimate the cylinder axis as the direction perpendicular to all face normals
+  // (cross product of two distinct radial normals along the cylinder).
+  if (face && (geomType === 'cylinder' || geomType === 'cone')) {
+    const norms = (face as { normals?: Float32Array | number[] }).normals;
+    if (norms && norms.length >= 9) {
+      const n0 = new THREE.Vector3(norms[0]!, norms[1]!, norms[2]!).normalize();
+      for (let i = 3; i + 2 < norms.length; i += 3) {
+        const ni = new THREE.Vector3(norms[i]!, norms[i + 1]!, norms[i + 2]!).normalize();
+        const cross = new THREE.Vector3().crossVectors(n0, ni);
+        if (cross.length() > 0.25) {
+          cross.normalize();
+          // Prefer positive dominant component for predictable CCW default
+          const ax = Math.abs(cross.x);
+          const ay = Math.abs(cross.y);
+          const az = Math.abs(cross.z);
+          if ((az >= ax && az >= ay && cross.z < 0) || (ay >= ax && ay > az && cross.y < 0) || (ax > ay && ax > az && cross.x < 0)) {
+            cross.negate();
+          }
+          return [cross.x, cross.y, cross.z];
+        }
+      }
+    }
+  }
+
+  // For planar faces (e.g. clicking the top face of a gear), use the face normal in CAD rest frame!
+  const picked = faceFromHit(hit);
+  if (picked) {
+    const n = new THREE.Vector3(picked.normal[0], picked.normal[1], picked.normal[2]).normalize();
+    if (n.lengthSq() > 0.5) {
+      const ax = Math.abs(n.x);
+      const ay = Math.abs(n.y);
+      const az = Math.abs(n.z);
+      if ((az >= ax && az >= ay && n.z < 0) || (ay >= ax && ay > az && n.y < 0) || (ax > ay && ax > az && n.x < 0)) {
+        n.negate();
+      }
+      return [n.x, n.y, n.z];
+    }
+  }
+
+  return [0, 0, 1];
+}
+
 function claimPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
   const store = usePhysicsStore.getState();
   if (!store.active || event.shiftKey) return false;
@@ -86,6 +139,15 @@ function claimPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
     const bodyId = hit.object.userData?.bodyId as string | undefined;
     if (!bodyId) return false;
     store.toggleWeldDraftBody(bodyId);
+    return true;
+  }
+
+  if (store.mode === 'motor') {
+    if (!hit) return false;
+    const bodyId = hit.object.userData?.bodyId as string | undefined;
+    if (!bodyId) return false;
+    const axis = inferSpinAxisFromHit(hit, host);
+    store.addOrSelectMotor(bodyId, axis);
     return true;
   }
 
@@ -157,7 +219,7 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
     store.setHoveredBodyId(bodyId);
   }
 
-  if (store.mode === 'pin' || store.mode === 'weld') {
+  if (store.mode === 'pin' || store.mode === 'weld' || store.mode === 'motor') {
     host.setCursor(bodyId ? 'pointer' : 'default');
     return Boolean(bodyId);
   }

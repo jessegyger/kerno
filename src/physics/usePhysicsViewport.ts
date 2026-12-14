@@ -127,6 +127,7 @@ export function usePhysicsViewport({
   const pinnedBodyIds = usePhysicsStore((s) => s.pinnedBodyIds);
   const weldGroups = usePhysicsStore((s) => s.weldGroups);
   const weldDraftIds = usePhysicsStore((s) => s.weldDraftIds);
+  const motors = usePhysicsStore((s) => s.motors);
   const hoveredBodyId = usePhysicsStore((s) => s.hoveredBodyId);
   const gravityDir = usePhysicsStore((s) => s.gravityDir);
   const gravityEnabled = usePhysicsStore((s) => s.gravityEnabled);
@@ -223,6 +224,7 @@ export function usePhysicsViewport({
           solids: visibleSolids,
           fixedBodyIds: new Set(state.pinnedBodyIds),
           weldGroups: state.weldGroups,
+          motors: state.motors,
           materialByBodyId,
           gravityDir: state.gravityDir,
           gravityScale: state.gravityEnabled ? 1 : 0,
@@ -253,6 +255,7 @@ export function usePhysicsViewport({
           state.weldDraftIds,
           state.mode === 'weld',
         );
+        physicsOverlayRef.current?.updateMotors(state.motors, undefined);
         physicsOverlayRef.current?.updateFloorAndGravity({
           visible: true,
           floorPointMm: activeFloor?.pointMm ?? null,
@@ -314,6 +317,11 @@ export function usePhysicsViewport({
     for (const s of displaySolids) {
       ctrl.setBodyFixed(s.bodyId, pinnedSet.has(s.bodyId));
     }
+    ctrl.setMotors(motors);
+    physicsOverlayRef.current?.updateMotors(
+      motors,
+      lastMatricesRef.current.size > 0 ? lastMatricesRef.current : undefined,
+    );
     ctrl.setGravity(gravityDir, gravityEnabled ? 1 : 0);
 
     const visibleSolids = displaySolids.filter((s) => document.bodies[s.bodyId]?.visible !== false);
@@ -344,6 +352,7 @@ export function usePhysicsViewport({
   }, [
     active,
     pinnedBodyIds,
+    motors,
     gravityDir,
     gravityEnabled,
     floorEnabled,
@@ -392,6 +401,7 @@ export function usePhysicsViewport({
       sceneRadiusMm: bounds.radiusMm,
     });
     physicsOverlayRef.current?.updatePinnedHighlights(state.pinnedBodyIds, state.hoveredBodyId, state.mode === 'pin');
+    physicsOverlayRef.current?.updateMotors(state.motors, undefined);
     physicsOverlayRef.current?.updateSurfaceStress([], lastMatricesRef.current, false, sceneBoundsRef.current.radiusMm);
     physicsOverlayRef.current?.updateGrabLine(null, false, sceneBoundsRef.current.radiusMm);
     usePhysicsStore.getState().setTelemetry(0, false, 0);
@@ -443,6 +453,7 @@ export function usePhysicsViewport({
         state.weldDraftIds,
         state.mode === 'weld',
       );
+      physicsOverlayRef.current?.updateMotors(state.motors, out.matrices);
       physicsOverlayRef.current?.updateSurfaceStress(
         out.hotspots,
         out.matrices,

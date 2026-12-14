@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { ContactHotspot, PhysicsSolidInput } from '../physics/physicsEngine';
+import type { ContactHotspot, PhysicsMotorConfig, PhysicsSolidInput } from '../physics/physicsEngine';
 import { buildMergedBodyGeometry } from '../physics/physicsEngine';
 
 const MAX_SHADER_HOTSPOTS = 24;
@@ -49,6 +49,8 @@ void main() {
 
 interface BodySurfaceOverlay {
   bodyId: string;
+  comMm: [number, number, number];
+  radiusMm: number;
   geometry: THREE.BufferGeometry;
   stressMaterial: THREE.ShaderMaterial;
   stressUniforms: {
@@ -71,7 +73,12 @@ export class PhysicsViewportOverlay {
   readonly group = new THREE.Group();
 
   private surfaceGroup = new THREE.Group();
+  private motorGroup = new THREE.Group();
   private bodyOverlays = new Map<string, BodySurfaceOverlay>();
+  private motorRingGeo: THREE.BufferGeometry;
+  private motorRingMat: THREE.LineBasicMaterial;
+  private motorArrowMat: THREE.MeshBasicMaterial;
+  private motorArrowGeo: THREE.ConeGeometry;
 
   private pinMaterial: THREE.MeshBasicMaterial;
   private hoverPinMaterial: THREE.MeshBasicMaterial;
@@ -94,6 +101,30 @@ export class PhysicsViewportOverlay {
 
     this.surfaceGroup.name = 'physicsSurfaceOverlays';
     this.group.add(this.surfaceGroup);
+
+    this.motorGroup.name = 'physicsMotorOverlays';
+    this.motorGroup.renderOrder = 29;
+    this.group.add(this.motorGroup);
+
+    const motorArcPts: THREE.Vector3[] = [];
+    for (let i = 0; i <= 36; i += 1) {
+      const a = (i / 36) * Math.PI * 1.65;
+      motorArcPts.push(new THREE.Vector3(Math.cos(a), Math.sin(a), 0));
+    }
+    this.motorRingGeo = new THREE.BufferGeometry().setFromPoints(motorArcPts);
+    this.motorRingMat = new THREE.LineBasicMaterial({
+      color: 0x22c55e,
+      transparent: true,
+      opacity: 0.9,
+      depthTest: false,
+    });
+    this.motorArrowGeo = new THREE.ConeGeometry(0.18, 0.42, 10);
+    this.motorArrowMat = new THREE.MeshBasicMaterial({
+      color: 0x22c55e,
+      transparent: true,
+      opacity: 0.92,
+      depthTest: false,
+    });
 
     this.pinMaterial = new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
@@ -244,9 +275,14 @@ export class PhysicsViewportOverlay {
       pinMesh.renderOrder = 26;
       pinMesh.frustumCulled = false;
 
+      const [sx, sy, sz] = merged.bboxSizeMm;
+      const bodyRadiusMm = Math.max(6, Math.hypot(sx, sy, sz) * 0.35);
+
       this.surfaceGroup.add(pinMesh, stressMesh);
       this.bodyOverlays.set(solid.bodyId, {
         bodyId: solid.bodyId,
+        comMm: [...merged.comMm],
+        radiusMm: bodyRadiusMm,
         geometry: geo,
         stressMaterial,
         stressUniforms,
@@ -330,8 +366,8 @@ export class PhysicsViewportOverlay {
       }
     }
 
-    // Tight localized radius (2.0–4.2 mm) so ONLY the exact rubbing/pinching spot glows
-    const radiusMm = Math.max(2.0, Math.min(4.2, sceneScaleMm * 0.055));
+    // Localized glow radius so driving gear teeth, tight bores, and pinch zones stand out clearly
+    const radiusMm = Math.max(2.6, Math.min(6.8, sceneScaleMm * 0.075));
 
     for (const [bodyId, rec] of this.bodyOverlays) {
       const list = byBody.get(bodyId);
@@ -360,6 +396,49 @@ export class PhysicsViewportOverlay {
       rec.stressUniforms.uHotspotCount.value = top.length;
       rec.stressUniforms.uRadiusMm.value = radiusMm;
       rec.stressMesh.visible = true;
+    }
+  }
+
+  /** Renders a crisp emerald spin-ring + arrow gizmo on each motorized body. */
+  updateMotors(motors: PhysicsMotorConfig[], matrices?: Map<string, THREE.Matrix4>): void {
+    while (this.motorGroup.children.length > 0) {
+      this.motorGroup.remove(this.motorGroup.children[0]!);
+    }
+    if (motors.length === 0) return;
+    const zAxis = new THREE.Vector3(0, 0, 1);
+    for (const motor of motors) {
+      const rec = this.bodyOverlays.get(motor.bodyId);
+      if (!rec) continue;
+      const holder = new THREE.Group();
+      const ring = new THREE.Line(this.motorRingGeo, this.motorRingMat);
+      const tipAngle = Math.PI * 1.65;
+      const arrow = new THREE.Mesh(this.motorArrowGeo, this.motorArrowMat);
+      arrow.position.set(Math.cos(tipAngle), Math.sin(tipAngle), 0);
+      // Tangent at tipAngle along +CCW direction is (-sin, cos, 0)
+      arrow.rotation.z = tipAngle;
+      holder.add(ring, arrow);
+
+      const axis = new THREE.Vector3(motor.axis[0], motor.axis[1], motor.axis[2]).normalize();
+      const dirAxis = motor.reversed ? axis.clone().negate() : axis;
+      const axisQuat = new THREE.Quaternion().setFromUnitVectors(zAxis, dirAxis);
+
+      const r = Math.max(8, rec.radiusMm * 0.65);
+      const localMat = new THREE.Matrix4().compose(
+        new THREE.Vector3(rec.comMm[0], rec.comMm[1], rec.comMm[2]),
+        axisQuat,
+        new THREE.Vector3(r, r, r),
+      );
+      const bodyMat = matrices?.get(motor.bodyId);
+      if (bodyMat) {
+        holder.matrixAutoUpdate = false;
+        holder.matrix.copy(bodyMat).multiply(localMat);
+        holder.matrixWorldNeedsUpdate = true;
+      } else {
+        holder.matrixAutoUpdate = false;
+        holder.matrix.copy(localMat);
+        holder.matrixWorldNeedsUpdate = true;
+      }
+      this.motorGroup.add(holder);
     }
   }
 
@@ -448,6 +527,9 @@ export class PhysicsViewportOverlay {
 
   clear(): void {
     this.disposeSurfaces();
+    while (this.motorGroup.children.length > 0) {
+      this.motorGroup.remove(this.motorGroup.children[0]!);
+    }
     this.grabLine.visible = false;
     this.grabAnchorDot.visible = false;
     this.grabTargetDot.visible = false;
@@ -457,6 +539,10 @@ export class PhysicsViewportOverlay {
 
   dispose(): void {
     this.disposeSurfaces();
+    this.motorRingGeo.dispose();
+    this.motorRingMat.dispose();
+    this.motorArrowGeo.dispose();
+    this.motorArrowMat.dispose();
     this.pinMaterial.dispose();
     this.hoverPinMaterial.dispose();
     this.weldMaterial.dispose();

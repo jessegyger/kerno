@@ -1,7 +1,25 @@
 import { create } from 'zustand';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
 
-export type PhysicsInteractMode = 'grab' | 'pin' | 'floor' | 'weld';
+export type PhysicsInteractMode = 'grab' | 'pin' | 'floor' | 'weld' | 'motor';
+
+export type MotorAxisMode = 'auto' | 'x' | 'y' | 'z';
+
+export interface PhysicsMotorSpec {
+  bodyId: string;
+  /** Auto-detected unit axis from the clicked face (cylinder axis or planar face normal). */
+  autoAxis: [number, number, number];
+  /** Active axis preset ('auto' uses autoAxis). */
+  axisMode: MotorAxisMode;
+  /** Resolved unit spin axis in initial CAD frame. */
+  axis: [number, number, number];
+  /** Target speed in RPM (0..240). */
+  rpm: number;
+  /** Reverse direction (CW vs CCW). */
+  reversed: boolean;
+  /** Torque multiplier [0.2..3.0]. */
+  torqueScale: number;
+}
 
 export interface PhysicsFloorSpec {
   pointMm: [number, number, number];
@@ -40,6 +58,8 @@ interface PhysicsState {
   weldGroups: string[][];
   /** Bodies currently picked while building a new weld group. */
   weldDraftIds: string[];
+  /** Live RPM motors attached to dynamic bodies. */
+  motors: PhysicsMotorSpec[];
   /** Unit vector pointing in the direction gravity pulls. */
   gravityDir: [number, number, number];
   gravityEnabled: boolean;
@@ -71,6 +91,9 @@ interface PhysicsState {
   commitWeld: () => void;
   cancelWeld: () => void;
   removeWeldGroup: (index: number) => void;
+  addOrSelectMotor: (bodyId: string, autoAxis: [number, number, number]) => void;
+  updateMotor: (bodyId: string, patch: Partial<Pick<PhysicsMotorSpec, 'rpm' | 'reversed' | 'torqueScale' | 'axisMode'>>) => void;
+  removeMotor: (bodyId: string) => void;
   setBottomFace: (pointMm: [number, number, number], outwardNormal: [number, number, number]) => void;
   clearBottomFace: () => void;
   setGravityEnabled: (enabled: boolean) => void;
@@ -92,6 +115,7 @@ export const usePhysicsStore = create<PhysicsState>((set, get) => ({
   pinnedBodyIds: [],
   weldGroups: [],
   weldDraftIds: [],
+  motors: [],
   gravityDir: [0, 0, -1],
   gravityEnabled: true,
   floorEnabled: true,
@@ -116,6 +140,7 @@ export const usePhysicsStore = create<PhysicsState>((set, get) => ({
       pinnedBodyIds: [],
       weldGroups: [],
       weldDraftIds: [],
+      motors: [],
       floorPlane: null,
       gravityDir: [0, 0, -1],
       hoveredBodyId: null,
@@ -245,6 +270,69 @@ export const usePhysicsStore = create<PhysicsState>((set, get) => ({
   removeWeldGroup: (index) =>
     set((state) => ({
       weldGroups: state.weldGroups.filter((_, i) => i !== index),
+    })),
+
+  addOrSelectMotor: (bodyId, autoAxis) => {
+    activeBridge?.unlockAudio();
+    const len = Math.hypot(autoAxis[0], autoAxis[1], autoAxis[2]) || 1;
+    const norm: [number, number, number] = [autoAxis[0] / len, autoAxis[1] / len, autoAxis[2] / len];
+    set((state) => {
+      // Unpin body automatically if user attaches a motor to it
+      const pinnedBodyIds = state.pinnedBodyIds.filter((id) => id !== bodyId);
+      const existing = state.motors.find((m) => m.bodyId === bodyId);
+      const motors = existing
+        ? state.motors.map((m) =>
+            m.bodyId === bodyId
+              ? { ...m, autoAxis: norm, axis: m.axisMode === 'auto' ? norm : m.axis }
+              : m,
+          )
+        : [
+            ...state.motors,
+            {
+              bodyId,
+              autoAxis: norm,
+              axisMode: 'auto' as MotorAxisMode,
+              axis: norm,
+              rpm: 45,
+              reversed: false,
+              torqueScale: 1.0,
+            },
+          ];
+      return {
+        pinnedBodyIds,
+        motors,
+        mode: state.running ? 'grab' : 'pin',
+      };
+    });
+  },
+
+  updateMotor: (bodyId, patch) => {
+    activeBridge?.unlockAudio();
+    set((state) => ({
+      motors: state.motors.map((m) => {
+        if (m.bodyId !== bodyId) return m;
+        const axisMode = patch.axisMode ?? m.axisMode;
+        const axis: [number, number, number] =
+          axisMode === 'x'
+            ? [1, 0, 0]
+            : axisMode === 'y'
+              ? [0, 1, 0]
+              : axisMode === 'z'
+                ? [0, 0, 1]
+                : m.autoAxis;
+        return {
+          ...m,
+          ...patch,
+          axisMode,
+          axis,
+        };
+      }),
+    }));
+  },
+
+  removeMotor: (bodyId) =>
+    set((state) => ({
+      motors: state.motors.filter((m) => m.bodyId !== bodyId),
     })),
 
   setBottomFace: (pointMm, outwardNormal) => {

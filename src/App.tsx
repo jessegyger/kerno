@@ -50,6 +50,7 @@ import { AppearanceHud } from './ui/AppearanceHud';
 import './ui/appearanceTool';
 import { SectionAnalysisHud } from './ui/SectionAnalysisHud';
 import { PhysicsHud } from './ui/PhysicsHud';
+import { StressAnalysisHud } from './ui/StressAnalysisHud';
 import { ConstructionPlaneHud } from './ui/ConstructionPlaneHud';
 import { MeasureHud } from './ui/MeasureHud';
 import { ErrorCopy } from './ui/ErrorCopy';
@@ -540,6 +541,7 @@ export const App: React.FC = () => {
       <AppearanceHud />
       <SectionAnalysisHud />
       <PhysicsHud />
+      <StressAnalysisHud />
       <ConstructionPlaneHud />
       <MeasureHud />
       <ErrorCopy />

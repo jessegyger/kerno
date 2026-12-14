@@ -6,14 +6,21 @@ import {
   Link2,
   Pause,
   Play,
+  RefreshCw,
   RotateCcw,
+  RotateCw,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import { useDocumentStore } from '../core/commands/store';
 import { useKernelStore } from '../kernel/client';
-import { usePhysicsStore, type PhysicsInteractMode } from '../physics/physicsSession';
+import {
+  usePhysicsStore,
+  type MotorAxisMode,
+  type PhysicsInteractMode,
+  type PhysicsMotorSpec,
+} from '../physics/physicsSession';
 import {
   HudActions,
   HudStatusPill,
@@ -30,6 +37,7 @@ export function PhysicsHud() {
   const pinnedBodyIds = usePhysicsStore((s) => s.pinnedBodyIds);
   const weldGroups = usePhysicsStore((s) => s.weldGroups);
   const weldDraftIds = usePhysicsStore((s) => s.weldDraftIds);
+  const motors = usePhysicsStore((s) => s.motors);
   const gravityEnabled = usePhysicsStore((s) => s.gravityEnabled);
   const floorEnabled = usePhysicsStore((s) => s.floorEnabled);
   const floorPlane = usePhysicsStore((s) => s.floorPlane);
@@ -47,6 +55,8 @@ export function PhysicsHud() {
   const commitWeld = usePhysicsStore((s) => s.commitWeld);
   const cancelWeld = usePhysicsStore((s) => s.cancelWeld);
   const removeWeldGroup = usePhysicsStore((s) => s.removeWeldGroup);
+  const updateMotor = usePhysicsStore((s) => s.updateMotor);
+  const removeMotor = usePhysicsStore((s) => s.removeMotor);
   const clearBottomFace = usePhysicsStore((s) => s.clearBottomFace);
   const setGravityEnabled = usePhysicsStore((s) => s.setGravityEnabled);
   const setFloorEnabled = usePhysicsStore((s) => s.setFloorEnabled);
@@ -88,6 +98,7 @@ export function PhysicsHud() {
         pinnedBodyIds={pinnedBodyIds}
         weldGroups={weldGroups}
         weldDraftIds={weldDraftIds}
+        motors={motors}
         bodyLabel={bodyLabel}
         gravityEnabled={gravityEnabled}
         floorEnabled={floorEnabled}
@@ -104,6 +115,8 @@ export function PhysicsHud() {
         commitWeld={commitWeld}
         cancelWeld={cancelWeld}
         removeWeldGroup={removeWeldGroup}
+        updateMotor={updateMotor}
+        removeMotor={removeMotor}
         clearBottomFace={clearBottomFace}
         setGravityEnabled={setGravityEnabled}
         setFloorEnabled={setFloorEnabled}
@@ -147,6 +160,7 @@ function PhysicsHudBody({
   pinnedBodyIds,
   weldGroups,
   weldDraftIds,
+  motors,
   bodyLabel,
   gravityEnabled,
   floorEnabled,
@@ -163,6 +177,8 @@ function PhysicsHudBody({
   commitWeld,
   cancelWeld,
   removeWeldGroup,
+  updateMotor,
+  removeMotor,
   clearBottomFace,
   setGravityEnabled,
   setFloorEnabled,
@@ -176,6 +192,7 @@ function PhysicsHudBody({
   pinnedBodyIds: string[];
   weldGroups: string[][];
   weldDraftIds: string[];
+  motors: PhysicsMotorSpec[];
   bodyLabel: (id: string) => string;
   gravityEnabled: boolean;
   floorEnabled: boolean;
@@ -192,6 +209,11 @@ function PhysicsHudBody({
   commitWeld: () => void;
   cancelWeld: () => void;
   removeWeldGroup: (index: number) => void;
+  updateMotor: (
+    bodyId: string,
+    patch: Partial<Pick<PhysicsMotorSpec, 'rpm' | 'reversed' | 'torqueScale' | 'axisMode'>>,
+  ) => void;
+  removeMotor: (bodyId: string) => void;
   clearBottomFace: () => void;
   setGravityEnabled: (enabled: boolean) => void;
   setFloorEnabled: (enabled: boolean) => void;
@@ -208,6 +230,8 @@ function PhysicsHudBody({
       weldDraftIds.length >= 2
         ? `${weldDraftIds.length} bodies picked · hit OK or Simulate`
         : `Click 2+ bodies to lock together (${weldDraftIds.length})`;
+  } else if (mode === 'motor') {
+    statusText = 'Click any body (or gear face) to attach a spin motor';
   } else if (mode === 'floor') {
     statusText = hasCustomFloor
       ? 'Bottom face set · click another planar face'
@@ -231,12 +255,12 @@ function PhysicsHudBody({
             padding: layout === 'vertical' ? 0 : '0 6px',
             fontSize: 12,
             color:
-              mode === 'weld'
+              mode === 'weld' || mode === 'motor'
                 ? '#34d399'
                 : running && isBinding
                   ? '#f87171'
                   : cssVar('text'),
-            fontWeight: mode === 'weld' || (running && isBinding) ? 600 : 400,
+            fontWeight: mode === 'weld' || mode === 'motor' || (running && isBinding) ? 600 : 400,
           }}
         >
           {statusText}
@@ -374,7 +398,126 @@ function PhysicsHudBody({
         ) : null}
       </div>
 
-      {/* 3. Bottom / Gravity direction section */}
+      {/* 3. Motor / Auto-Spin section */}
+      <div style={sectionCardStyle}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          <button
+            type="button"
+            onClick={() => setMode(mode === 'motor' ? (running ? 'grab' : 'pin') : 'motor')}
+            style={{
+              ...hudModeBtnStyle('analysis', mode === 'motor'),
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              flex: 1,
+              justifyContent: 'center',
+            }}
+            title="Click a gear or rotating part to attach a live RPM spin motor"
+          >
+            <RotateCw size={13} />
+            Motor {motors.length > 0 ? `(${motors.length})` : ''}
+          </button>
+        </div>
+        {motors.length > 0 ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 2 }}>
+            {motors.map((motor) => (
+              <div
+                key={`motor-${motor.bodyId}`}
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  padding: '5px 6px',
+                  borderRadius: 6,
+                  background: 'rgba(34, 197, 94, 0.08)',
+                  border: '1px solid rgba(34, 197, 94, 0.3)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 600, color: '#86efac', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {bodyLabel(motor.bodyId)}
+                  </span>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                    <button
+                      type="button"
+                      onClick={() => updateMotor(motor.bodyId, { reversed: !motor.reversed })}
+                      title="Reverse spin direction"
+                      style={{
+                        ...hudModeBtnStyle('analysis', false),
+                        fontSize: 10.5,
+                        padding: '1px 6px',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 3,
+                      }}
+                    >
+                      <RefreshCw size={10} />
+                      {motor.reversed ? 'CW' : 'CCW'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeMotor(motor.bodyId)}
+                      title="Remove motor"
+                      aria-label={`Remove motor from ${bodyLabel(motor.bodyId)}`}
+                      style={{ ...clearXBtnStyle, width: 20, height: 20 }}
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                </div>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: cssVar('text-muted') }}>
+                  <span style={{ minWidth: 28 }}>RPM</span>
+                  <input
+                    type="range"
+                    aria-label={`${bodyLabel(motor.bodyId)} RPM`}
+                    min={0}
+                    max={200}
+                    step={5}
+                    value={motor.rpm}
+                    onChange={(e) => updateMotor(motor.bodyId, { rpm: Number(e.target.value) })}
+                    style={{ flex: 1, accentColor: '#22c55e' }}
+                  />
+                  <span style={{ minWidth: 32, textAlign: 'right', color: cssVar('text'), fontVariantNumeric: 'tabular-nums' }}>
+                    {motor.rpm}
+                  </span>
+                </label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10.5 }}>
+                  <span style={{ color: cssVar('text-muted') }}>Axis</span>
+                  {(['auto', 'x', 'y', 'z'] as MotorAxisMode[]).map((ax) => (
+                    <button
+                      key={ax}
+                      type="button"
+                      onClick={() => updateMotor(motor.bodyId, { axisMode: ax })}
+                      style={{
+                        ...hudModeBtnStyle('analysis', motor.axisMode === ax),
+                        fontSize: 10,
+                        padding: '1px 5px',
+                        textTransform: 'uppercase',
+                      }}
+                    >
+                      {ax}
+                    </button>
+                  ))}
+                  <span style={{ marginLeft: 'auto', color: cssVar('text-muted') }}>Torque</span>
+                  <input
+                    type="range"
+                    aria-label={`${bodyLabel(motor.bodyId)} torque`}
+                    min={0.3}
+                    max={3.0}
+                    step={0.1}
+                    value={motor.torqueScale}
+                    onChange={(e) => updateMotor(motor.bodyId, { torqueScale: Number(e.target.value) })}
+                    style={{ width: 48, accentColor: '#22c55e' }}
+                    title={`Torque ${motor.torqueScale.toFixed(1)}×`}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </div>
+
+      {/* 4. Bottom / Gravity direction section */}
       <div style={sectionCardStyle}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
           <button

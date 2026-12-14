@@ -125,6 +125,17 @@ export const MATERIAL_PRESETS: MaterialPreset[] = [
     bumpScale: 0.3,
   },
   {
+    id: 'rubber',
+    label: 'Rubber / TPU',
+    shortLabel: 'Rubber',
+    category: 'Natural',
+    defaultColor: '#27272a',
+    roughness: 0.78,
+    metalness: 0.0,
+    opacity: 1,
+    bumpScale: 0.18,
+  },
+  {
     id: '3d-printed',
     label: '3D Printed (PLA)',
     shortLabel: '3D Print',
@@ -231,6 +242,7 @@ const TEXTURED_MATERIAL_IDS = new Set<AppearanceMaterialId>([
   'wood',
   'concrete',
   'fabric',
+  'rubber',
   'metal-brushed',
 ]);
 

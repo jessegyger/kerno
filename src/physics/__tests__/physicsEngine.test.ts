@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import {
   buildMergedBodyGeometry,
   ensureRapier,
+  materialPropsForAppearance,
   PhysicsWorldController,
   PHYS_TO_MM,
   type PhysicsSolidInput,
@@ -922,5 +923,77 @@ describe('PhysicsWorldController', () => {
     expect(Math.abs(g1Deg + g2Deg)).toBeLessThan(30);
 
     ctrl.dispose();
+  });
+
+  it('supports rubber/TPU material physics, live RPM motor spin & reversal, and red contact load stress', async () => {
+    await ensureRapier();
+
+    const rubber = materialPropsForAppearance('rubber');
+    expect(rubber.friction).toBeGreaterThanOrEqual(0.85);
+    expect(rubber.restitution).toBeGreaterThan(0.3);
+    expect(rubber.acousticClass).toBe('rubber');
+
+    // 1. Live RPM Motor spins a dynamic rotor cleanly in CCW and reverses cleanly in CW
+    const rotor = makeBoxSolid('rotor', 0, 0, 10, 30, 12, 10);
+    const motorCtrl = new PhysicsWorldController({
+      solids: [rotor],
+      fixedBodyIds: new Set(),
+      motors: [{ bodyId: 'rotor', axis: [0, 0, 1], rpm: 60, reversed: false, torqueScale: 1.5 }],
+      gravityScale: 0,
+      floorPlane: null,
+    });
+
+    let ccwAngle = 0;
+    let prevAngle = 0;
+    for (let f = 0; f < 45; f += 1) {
+      const out = motorCtrl.step(1 / 60);
+      const m = out.matrices.get('rotor')!;
+      const tip = new THREE.Vector3(10, 0, 10).applyMatrix4(m).sub(new THREE.Vector3(0, 0, 10).applyMatrix4(m));
+      const a = Math.atan2(tip.y, tip.x);
+      let da = a - prevAngle;
+      if (da > Math.PI) da -= Math.PI * 2;
+      if (da < -Math.PI) da += Math.PI * 2;
+      ccwAngle += da;
+      prevAngle = a;
+    }
+    expect(ccwAngle).toBeGreaterThan(1.5); // Spun strongly CCW (+Z)
+
+    motorCtrl.setMotors([{ bodyId: 'rotor', axis: [0, 0, 1], rpm: 60, reversed: true, torqueScale: 2.0 }]);
+    let cwDelta = 0;
+    for (let f = 0; f < 60; f += 1) {
+      const out = motorCtrl.step(1 / 60);
+      const m = out.matrices.get('rotor')!;
+      const tip = new THREE.Vector3(10, 0, 10).applyMatrix4(m).sub(new THREE.Vector3(0, 0, 10).applyMatrix4(m));
+      const a = Math.atan2(tip.y, tip.x);
+      let da = a - prevAngle;
+      if (da > Math.PI) da -= Math.PI * 2;
+      if (da < -Math.PI) da += Math.PI * 2;
+      cwDelta += da;
+      prevAngle = a;
+    }
+    expect(cwDelta).toBeLessThan(-1.0); // Reversed cleanly CW (-Z)
+    motorCtrl.dispose();
+
+    // 2. Contact load stress emits red hotspots when a motor-driven arm presses hard against a pinned stop
+    const stopPin = makeBoxSolid('stop', 18, 12, 10, 8, 8, 16);
+    const arm = makeBoxSolid('arm', 0, 0, 10, 44, 10, 10);
+    const loadCtrl = new PhysicsWorldController({
+      solids: [stopPin, arm],
+      fixedBodyIds: new Set(['stop']),
+      motors: [{ bodyId: 'arm', axis: [0, 0, 1], rpm: 60, reversed: false, torqueScale: 2.0 }],
+      gravityDir: [0, 0, -1],
+      gravityScale: 0,
+      floorPlane: null,
+    });
+    let peakStress = 0;
+    let sawHotspot = false;
+    for (let f = 0; f < 45; f += 1) {
+      const out = loadCtrl.step(1 / 60);
+      if (out.maxStress > peakStress) peakStress = out.maxStress;
+      if (out.hotspots.length > 0) sawHotspot = true;
+    }
+    expect(sawHotspot).toBe(true);
+    expect(peakStress).toBeGreaterThan(0.25);
+    loadCtrl.dispose();
   });
 });

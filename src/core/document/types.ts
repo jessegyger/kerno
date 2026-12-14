@@ -122,6 +122,7 @@ export type AppearanceMaterialId =
   | 'wood'
   | 'concrete'
   | 'fabric'
+  | 'rubber'
   | '3d-printed'
   | 'pla-silk';
 

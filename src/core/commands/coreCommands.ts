@@ -701,6 +701,7 @@ const AppearanceSpecSchema = z.object({
     'wood',
     'concrete',
     'fabric',
+    'rubber',
     '3d-printed',
     'pla-silk',
   ]),
