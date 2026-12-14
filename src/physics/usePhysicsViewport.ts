@@ -16,6 +16,7 @@ interface UsePhysicsViewportArgs {
   physicsOverlayRef: React.RefObject<PhysicsViewportOverlay | null>;
   markSceneDirtyRef: React.RefObject<(() => void) | null>;
   applyPhysicsTransformRef: React.MutableRefObject<() => void>;
+  onPhysicsTransformsRef?: React.MutableRefObject<((matrices?: ReadonlyMap<string, THREE.Matrix4>) => void) | null>;
 }
 
 function computeSceneBounds(solids: TessellatedSolid[], gravityDir: [number, number, number]) {
@@ -118,6 +119,7 @@ export function usePhysicsViewport({
   physicsOverlayRef,
   markSceneDirtyRef,
   applyPhysicsTransformRef,
+  onPhysicsTransformsRef,
 }: UsePhysicsViewportArgs): void {
   const active = usePhysicsStore((s) => s.active);
   const running = usePhysicsStore((s) => s.running);
@@ -172,6 +174,7 @@ export function usePhysicsViewport({
       for (const c of containers) {
         for (const child of c.children) resetObjectTransform(child);
       }
+      onPhysicsTransformsRef?.current?.(undefined);
       physicsOverlayRef.current?.clear();
       setPhysicsRuntimeBridge(null);
       controllerRef.current?.dispose();
@@ -366,6 +369,7 @@ export function usePhysicsViewport({
     for (const c of containers) {
       for (const child of c.children) resetObjectTransform(child);
     }
+    onPhysicsTransformsRef?.current?.(undefined);
     const state = usePhysicsStore.getState();
     const bounds = sceneBoundsRef.current;
     const floorNormal: [number, number, number] = [
@@ -427,6 +431,7 @@ export function usePhysicsViewport({
         edgeRef.current,
         curveOutlineRef.current,
       ]);
+      onPhysicsTransformsRef?.current?.(out.matrices);
 
       const state = usePhysicsStore.getState();
       const radiusMm = sceneBoundsRef.current.radiusMm;

@@ -253,6 +253,7 @@ export function buildSectionCapAndContour(
   solids: readonly TessellatedSolid[],
   hiddenBodies: Record<string, { visible?: boolean }>,
   spec: SectionPlaneSpec,
+  bodyTransforms?: ReadonlyMap<string, THREE.Matrix4>,
 ): SectionCapBuild {
   const n = new THREE.Vector3(...spec.normal);
   if (n.lengthSq() < 1e-12) {
@@ -283,13 +284,24 @@ export function buildSectionCapAndContour(
   for (const solid of solids) {
     if (hiddenBodies[solid.bodyId]?.visible === false) continue;
 
+    const mat = bodyTransforms?.get(solid.bodyId);
+    const me = mat ? mat.elements : null;
+    // Transform the plane into the solid's local space for zero-overhead per-vertex distance tests:
+    // (A*v + t - cutPoint) . keepNormal = v . (A^T * keepNormal) + (t - cutPoint) . keepNormal
+    const lnx = me ? me[0] * knx + me[1] * kny + me[2] * knz : knx;
+    const lny = me ? me[4] * knx + me[5] * kny + me[6] * knz : kny;
+    const lnz = me ? me[8] * knx + me[9] * kny + me[10] * knz : knz;
+    const dOff = me
+      ? (me[12] - cpx) * knx + (me[13] - cpy) * kny + (me[14] - cpz) * knz
+      : -(cpx * knx + cpy * kny + cpz * knz);
+
     // Fast check: only slice if the solid actually spans both sides of the plane.
     let minD = Infinity;
     let maxD = -Infinity;
     for (const face of solid.faces) {
       const pos = face.positions;
       for (let i = 0; i + 2 < pos.length; i += 3) {
-        const d = (pos[i] - cpx) * knx + (pos[i + 1] - cpy) * kny + (pos[i + 2] - cpz) * knz;
+        const d = pos[i] * lnx + pos[i + 1] * lny + pos[i + 2] * lnz + dOff;
         if (d < minD) minD = d;
         if (d > maxD) maxD = d;
       }
@@ -308,19 +320,19 @@ export function buildSectionCapAndContour(
         const i1 = idx.length > 0 ? idx[t * 3 + 1] : t * 3 + 1;
         const i2 = idx.length > 0 ? idx[t * 3 + 2] : t * 3 + 2;
 
-        const ax = pos[i0 * 3];
-        const ay = pos[i0 * 3 + 1];
-        const az = pos[i0 * 3 + 2];
-        const bx = pos[i1 * 3];
-        const by = pos[i1 * 3 + 1];
-        const bz = pos[i1 * 3 + 2];
-        const cx = pos[i2 * 3];
-        const cy = pos[i2 * 3 + 1];
-        const cz = pos[i2 * 3 + 2];
+        const lax = pos[i0 * 3];
+        const lay = pos[i0 * 3 + 1];
+        const laz = pos[i0 * 3 + 2];
+        const lbx = pos[i1 * 3];
+        const lby = pos[i1 * 3 + 1];
+        const lbz = pos[i1 * 3 + 2];
+        const lcx = pos[i2 * 3];
+        const lcy = pos[i2 * 3 + 1];
+        const lcz = pos[i2 * 3 + 2];
 
-        let da = (ax - cpx) * knx + (ay - cpy) * kny + (az - cpz) * knz;
-        let db = (bx - cpx) * knx + (by - cpy) * kny + (bz - cpz) * knz;
-        let dc = (cx - cpx) * knx + (cy - cpy) * kny + (cz - cpz) * knz;
+        let da = lax * lnx + lay * lny + laz * lnz + dOff;
+        let db = lbx * lnx + lby * lny + lbz * lnz + dOff;
+        let dc = lcx * lnx + lcy * lny + lcz * lnz + dOff;
 
         if (Math.abs(da) < EPS) da = EPS;
         if (Math.abs(db) < EPS) db = EPS;
@@ -330,6 +342,17 @@ export function buildSectionCapAndContour(
         const sb = db > 0;
         const sc = dc > 0;
         if (sa === sb && sb === sc) continue;
+
+        // Only transform the ~2% of triangles that actually cross the section plane.
+        const ax = me ? me[0] * lax + me[4] * lay + me[8] * laz + me[12] : lax;
+        const ay = me ? me[1] * lax + me[5] * lay + me[9] * laz + me[13] : lay;
+        const az = me ? me[2] * lax + me[6] * lay + me[10] * laz + me[14] : laz;
+        const bx = me ? me[0] * lbx + me[4] * lby + me[8] * lbz + me[12] : lbx;
+        const by = me ? me[1] * lbx + me[5] * lby + me[9] * lbz + me[13] : lby;
+        const bz = me ? me[2] * lbx + me[6] * lby + me[10] * lbz + me[14] : lbz;
+        const cx = me ? me[0] * lcx + me[4] * lcy + me[8] * lcz + me[12] : lcx;
+        const cy = me ? me[1] * lcx + me[5] * lcy + me[9] * lcz + me[13] : lcy;
+        const cz = me ? me[2] * lcx + me[6] * lcy + me[10] * lcz + me[14] : lcz;
 
         // Pick lone vertex on one side of the plane
         let lx: number, ly: number, lz: number, dl: number;

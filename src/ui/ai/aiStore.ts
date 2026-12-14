@@ -387,8 +387,7 @@ export const useAiStore = create<AiState>((set, get) => ({
     const images = state.draftImages;
     if ((!text && images.length === 0) || state.running) return;
     const mcpState = useMcpStore.getState();
-    const usingMcp =
-      mcpState.enabled && (state.chatMode === 'mcp' || !hasSavedKey(state.settings));
+    const usingMcp = mcpState.enabled;
 
     if (usingMcp) {
       const pills = state.contextPills;

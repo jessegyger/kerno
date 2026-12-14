@@ -24,6 +24,7 @@ export function AiSettingsPanel() {
   const settings = useAiStore((s) => s.settings);
   const listed = useAiStore((s) => s.listed);
   const listNote = useAiStore((s) => s.listNote);
+  const mcpEnabled = useMcpStore((s) => s.enabled);
   const setProvider = useAiStore((s) => s.setProvider);
   const setEnabled = useAiStore((s) => s.setEnabled);
   const setModel = useAiStore((s) => s.setModel);
@@ -59,70 +60,99 @@ export function AiSettingsPanel() {
       <p style={{ margin: '-8px 0 0 0', fontSize: 12, lineHeight: 1.45, color: cssVar('text-muted') }}>
         Shows the AI sparkle button in the lower-left corner. Keys stay on this device until you turn on cloud sync.
       </p>
-      <label style={field}>
-        Thinking level
-        <select
-          aria-label="Thinking level"
-          value={settings.thinkingLevel}
-          onChange={(event) => setThinkingLevel(event.target.value as AiThinkingLevel)}
-          style={input}
-        >
-          {AI_THINKING_LEVELS.map((level) => (
-            <option key={level} value={level}>
-              {THINKING_LABEL[level]}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label style={field}>
-        Provider
-        <select
-          aria-label="AI provider"
-          value={settings.provider}
-          onChange={(event) => setProvider(event.target.value as AiProviderId)}
-          style={input}
-        >
-          {AI_PROVIDER_IDS.map((id) => (
-            <option key={id} value={id}>
-              {PROVIDER_LABEL[id]}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label style={row}>
-        <input
-          type="checkbox"
-          checked={settings.syncApiKeys}
-          onChange={(event) => setSyncApiKeys(event.target.checked)}
-        />
-        Sync API keys to cloud
-      </label>
-      <fieldset style={providerBox}>
-        <legend style={legend}>{PROVIDER_LABEL[settings.provider]}</legend>
-        <label style={field}>
-          API key
-          <input
-            aria-label={`${PROVIDER_LABEL[settings.provider]} API key`}
-            type="password"
-            autoComplete="off"
-            spellCheck={false}
-            value={settings.keys[settings.provider]}
-            onChange={(event) => setKey(settings.provider, event.target.value)}
-            onBlur={() => void refreshModels(settings.provider)}
-            style={input}
-          />
-        </label>
-        <ModelField
-          provider={settings.provider}
-          model={settings.models[settings.provider]}
-          models={listed[settings.provider] ?? []}
-          note={listNote[settings.provider] ?? ''}
-          hasKey={settings.keys[settings.provider].trim().length > 0}
-          onModel={(model) => setModel(settings.provider, model)}
-          onRefresh={() => void refreshModels(settings.provider)}
-        />
-      </fieldset>
       <McpBridgeSection />
+      {mcpEnabled ? (
+        <div
+          role="status"
+          style={{
+            padding: '8px 10px',
+            borderRadius: 8,
+            border: '1px solid rgba(34, 197, 94, 0.35)',
+            background: 'rgba(34, 197, 94, 0.08)',
+            fontSize: 12,
+            lineHeight: 1.4,
+            color: cssVar('text'),
+          }}
+        >
+          Direct API provider mode is disabled while <strong>Live MCP Bridge</strong> is enabled. Disable MCP Bridge above to switch back to API keys.
+        </div>
+      ) : null}
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 14,
+          ...(mcpEnabled ? { opacity: 0.45, pointerEvents: 'none' } : {}),
+        }}
+        aria-disabled={mcpEnabled || undefined}
+      >
+        <label style={field}>
+          Thinking level
+          <select
+            aria-label="Thinking level"
+            disabled={mcpEnabled}
+            value={settings.thinkingLevel}
+            onChange={(event) => setThinkingLevel(event.target.value as AiThinkingLevel)}
+            style={input}
+          >
+            {AI_THINKING_LEVELS.map((level) => (
+              <option key={level} value={level}>
+                {THINKING_LABEL[level]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label style={field}>
+          Provider
+          <select
+            aria-label="AI provider"
+            disabled={mcpEnabled}
+            value={settings.provider}
+            onChange={(event) => setProvider(event.target.value as AiProviderId)}
+            style={input}
+          >
+            {AI_PROVIDER_IDS.map((id) => (
+              <option key={id} value={id}>
+                {PROVIDER_LABEL[id]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label style={row}>
+          <input
+            type="checkbox"
+            disabled={mcpEnabled}
+            checked={settings.syncApiKeys}
+            onChange={(event) => setSyncApiKeys(event.target.checked)}
+          />
+          Sync API keys to cloud
+        </label>
+        <fieldset style={providerBox} disabled={mcpEnabled}>
+          <legend style={legend}>{PROVIDER_LABEL[settings.provider]}</legend>
+          <label style={field}>
+            API key
+            <input
+              aria-label={`${PROVIDER_LABEL[settings.provider]} API key`}
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              value={settings.keys[settings.provider]}
+              onChange={(event) => setKey(settings.provider, event.target.value)}
+              onBlur={() => void refreshModels(settings.provider)}
+              style={input}
+            />
+          </label>
+          <ModelField
+            provider={settings.provider}
+            model={settings.models[settings.provider]}
+            models={listed[settings.provider] ?? []}
+            note={listNote[settings.provider] ?? ''}
+            hasKey={settings.keys[settings.provider].trim().length > 0}
+            onModel={(model) => setModel(settings.provider, model)}
+            onRefresh={() => void refreshModels(settings.provider)}
+          />
+        </fieldset>
+      </div>
     </div>
   );
 }

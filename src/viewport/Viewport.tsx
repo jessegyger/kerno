@@ -1178,6 +1178,9 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const mirrorOverlayGroupRef = useRef<THREE.Group>(new THREE.Group());
   const mirrorPickGroupRef = useRef<THREE.Group>(new THREE.Group());
   const sectionCapGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const rebuildSectionCapsRef = useRef<((transforms?: ReadonlyMap<string, THREE.Matrix4>) => void) | null>(null);
+  const sectionTransformsRef = useRef<ReadonlyMap<string, THREE.Matrix4> | undefined>(undefined);
+  const lastSectionMatSigRef = useRef<string>('');
   const sectionOverlayGroupRef = useRef<THREE.Group>(new THREE.Group());
   const sectionArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
   const sectionArrowsRef = useRef<ExtrudeArrow[]>([]);
@@ -9389,12 +9392,18 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         }
       }
     };
-    clear();
-    if (activeSectionEntries.length === 0 || displaySolids.length === 0) return clear;
 
-    const size = new THREE.Vector2(window.innerWidth, window.innerHeight);
-    rendererRef.current?.getSize(size);
-    const edgeColor = themeColor('solid-edge');
+    if (activeSectionEntries.length === 0 || displaySolids.length === 0) {
+      clear();
+      lastSectionMatSigRef.current = '';
+      rebuildSectionCapsRef.current = (transforms) => {
+        sectionTransformsRef.current = transforms;
+      };
+      return () => {
+        clear();
+        rebuildSectionCapsRef.current = null;
+      };
+    }
 
     const capSolids =
       !previewSolids && refinedFaceDataRef.current.size > 0
@@ -9416,59 +9425,88 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           })
         : displaySolids;
 
-    activeSectionEntries.forEach((entry, entryIdx) => {
-      const { capGeometry, contourPositions } = buildSectionCapAndContour(
-        capSolids,
-        document.bodies,
-        entry.spec,
-      );
-      const otherPlanes =
-        activeClipPlanes.length > 1
-          ? activeClipPlanes.filter((_, idx) => idx !== entryIdx)
-          : null;
-
-      if (capGeometry) {
-        const capMat = new THREE.MeshStandardMaterial({
-          color: themeColor('analysis-section-cap') || '#c9886b',
-          roughness: 0.55,
-          metalness: 0.04,
-          side: THREE.DoubleSide,
-          polygonOffset: true,
-          polygonOffsetFactor: 1,
-          polygonOffsetUnits: 1,
-          clippingPlanes: otherPlanes,
-        });
-        const capMesh = new THREE.Mesh(capGeometry, capMat);
-        capMesh.renderOrder = 2;
-        capMesh.raycast = () => null;
-        group.add(capMesh);
+    const matrixSignature = (transforms?: ReadonlyMap<string, THREE.Matrix4>): string => {
+      if (!transforms || transforms.size === 0) return 'rest';
+      let sig = '';
+      for (const [id, m] of transforms) {
+        const e = m.elements;
+        sig += `${id}:${e[0].toFixed(3)},${e[1].toFixed(3)},${e[4].toFixed(3)},${e[5].toFixed(3)},${e[12].toFixed(2)},${e[13].toFixed(2)},${e[14].toFixed(2)}|`;
       }
+      return sig;
+    };
 
-      if (contourPositions.length >= 6) {
-        const lineGeom = new LineSegmentsGeometry();
-        lineGeom.setPositions(contourPositions);
-        const lineMat = new LineMaterial({
-          color: edgeColor,
-          linewidth: 2.25,
-          depthTest: true,
-          depthWrite: false,
-          transparent: true,
-          toneMapped: false,
-          resolution: size.clone(),
-          polygonOffset: true,
-          polygonOffsetFactor: -2,
-          polygonOffsetUnits: -2,
-          clippingPlanes: otherPlanes,
-        });
-        const lines = new LineSegments2(lineGeom, lineMat);
-        lines.frustumCulled = false;
-        lines.renderOrder = 5;
-        lines.raycast = () => null;
-        group.add(lines);
-      }
-    });
+    const rebuild = (transforms?: ReadonlyMap<string, THREE.Matrix4>, force = false) => {
+      sectionTransformsRef.current = transforms;
+      const sig = matrixSignature(transforms);
+      if (!force && sig === lastSectionMatSigRef.current) return;
+      lastSectionMatSigRef.current = sig;
+      clear();
 
-    return clear;
+      const size = new THREE.Vector2(window.innerWidth, window.innerHeight);
+      rendererRef.current?.getSize(size);
+      const edgeColor = themeColor('solid-edge');
+
+      activeSectionEntries.forEach((entry, entryIdx) => {
+        const { capGeometry, contourPositions } = buildSectionCapAndContour(
+          capSolids,
+          document.bodies,
+          entry.spec,
+          transforms,
+        );
+        const otherPlanes =
+          activeClipPlanes.length > 1
+            ? activeClipPlanes.filter((_, idx) => idx !== entryIdx)
+            : null;
+
+        if (capGeometry) {
+          const capMat = new THREE.MeshStandardMaterial({
+            color: themeColor('analysis-section-cap') || '#c9886b',
+            roughness: 0.55,
+            metalness: 0.04,
+            side: THREE.DoubleSide,
+            polygonOffset: true,
+            polygonOffsetFactor: 1,
+            polygonOffsetUnits: 1,
+            clippingPlanes: otherPlanes,
+          });
+          const capMesh = new THREE.Mesh(capGeometry, capMat);
+          capMesh.renderOrder = 2;
+          capMesh.raycast = () => null;
+          group.add(capMesh);
+        }
+
+        if (contourPositions.length >= 6) {
+          const lineGeom = new LineSegmentsGeometry();
+          lineGeom.setPositions(contourPositions);
+          const lineMat = new LineMaterial({
+            color: edgeColor,
+            linewidth: 2.25,
+            depthTest: true,
+            depthWrite: false,
+            transparent: true,
+            toneMapped: false,
+            resolution: size.clone(),
+            polygonOffset: true,
+            polygonOffsetFactor: -2,
+            polygonOffsetUnits: -2,
+            clippingPlanes: otherPlanes,
+          });
+          const lines = new LineSegments2(lineGeom, lineMat);
+          lines.frustumCulled = false;
+          lines.renderOrder = 5;
+          lines.raycast = () => null;
+          group.add(lines);
+        }
+      });
+    };
+
+    rebuildSectionCapsRef.current = (transforms) => rebuild(transforms, false);
+    rebuild(sectionTransformsRef.current, true);
+
+    return () => {
+      clear();
+      rebuildSectionCapsRef.current = null;
+    };
   }, [activeSectionEntries, activeClipPlanes, displaySolids, previewSolids, zoomRefineTick, document.bodies, themeMode, themeOverrides]);
 
   useEffect(() => {
@@ -12382,6 +12420,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     physicsOverlayRef,
     markSceneDirtyRef,
     applyPhysicsTransformRef,
+    onPhysicsTransformsRef: rebuildSectionCapsRef,
   });
 
   // Raycasting for Face Picking

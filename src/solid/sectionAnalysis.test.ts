@@ -478,4 +478,27 @@ describe('Section Analysis tool and geometry', () => {
     expect(sliced.capGeometry!.getIndex()!.count).toBeGreaterThanOrEqual(6);
     sliced.capGeometry?.dispose();
   });
+
+  it('tracks live rigid-body transforms so section caps move with bodies in Simulate', () => {
+    const box = makeBoxSolid('body_sim', [-5, -5, 0], [5, 5, 10]);
+    const spec = { origin: [0, 0, 0] as [number, number, number], normal: [0, 1, 0] as [number, number, number], offset: 0, flipped: false };
+
+    // 1. Shift box +30 mm along +X (still straddles y=0 plane): cap centroid X must move to +30 mm!
+    const movedX = new Map([['body_sim', new THREE.Matrix4().makeTranslation(30, 0, 0)]]);
+    const resX = buildSectionCapAndContour([box], {}, spec, movedX);
+    expect(resX.capGeometry).not.toBeNull();
+    resX.capGeometry!.computeBoundingBox();
+    const bb = resX.capGeometry!.boundingBox!;
+    expect(bb.min.x).toBeCloseTo(25, 2);
+    expect(bb.max.x).toBeCloseTo(35, 2);
+    expect(bb.min.y).toBeCloseTo(0, 2);
+    expect(bb.max.y).toBeCloseTo(0, 2);
+    resX.capGeometry!.dispose();
+
+    // 2. Shift box +20 mm along +Y (completely past y=0 plane): cap must vanish!
+    const movedPast = new Map([['body_sim', new THREE.Matrix4().makeTranslation(0, 20, 0)]]);
+    const resPast = buildSectionCapAndContour([box], {}, spec, movedPast);
+    expect(resPast.capGeometry).toBeNull();
+    expect(resPast.contourPositions.length).toBe(0);
+  });
 });

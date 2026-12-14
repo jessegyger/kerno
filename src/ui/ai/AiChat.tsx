@@ -99,7 +99,6 @@ export function AiChat() {
   const lines = useAiStore((s) => s.lines);
   const draft = useAiStore((s) => s.draft);
   const draftImages = useAiStore((s) => s.draftImages);
-  const chatMode = useAiStore((s) => s.chatMode);
   const setChatMode = useAiStore((s) => s.setChatMode);
   const running = useAiStore((s) => s.running);
   const startedAt = useAiStore((s) => s.startedAt);
@@ -132,7 +131,7 @@ export function AiChat() {
   const activeModel = settings.models[activeProvider]?.trim() ?? '';
   const configuredProviders = AI_PROVIDER_IDS.filter((id) => settings.keys[id].trim().length > 0);
   const mcpConnected = mcpEnabled && mcpStatus === 'connected';
-  const usingMcp = mcpEnabled && (chatMode === 'mcp' || configuredProviders.length === 0);
+  const usingMcp = mcpEnabled;
   const visionSupported = usingMcp || providerSupportsImages(activeProvider);
   const anyRunning = running || mcpBusy;
   const effectiveStartedAt = startedAt ?? mcpBusySince;
@@ -646,120 +645,156 @@ export function AiChat() {
             >
               <Sparkles size={13} />
             </span>
-            {(() => {
-              const providersToShow = configuredProviders.length > 0 ? configuredProviders : [activeProvider];
-              const multi = providersToShow.length > 1 || mcpEnabled;
-              const optionsFor = (pid: AiProviderId): string[] => {
-                const raw = listed[pid] ?? [];
-                const saved = settings.models[pid]?.trim() ?? '';
-                if (saved && !raw.includes(saved)) return [saved, ...raw];
-                return raw;
-              };
-              const activeOpts = optionsFor(activeProvider);
-              const isLoading = listNote[activeProvider] === 'Checking models…';
-              const hasAnyOption = mcpEnabled || providersToShow.some((pid) => optionsFor(pid).length > 0);
-              const selectValue = usingMcp
-                ? 'mcp::live'
-                : multi
-                  ? `${activeProvider}::${activeModel || activeOpts[0] || ''}`
-                  : activeModel || activeOpts[0] || '';
-              return (
-                <select
-                  aria-label="AI model"
-                  title={
-                    usingMcp
-                      ? mcpConnected
-                        ? 'MCP Bridge (Connected)'
-                        : 'MCP Bridge (Reconnecting…)'
-                      : activeModel
-                        ? `${PROVIDER_LABEL[activeProvider]} · ${activeModel}`
-                        : `Select ${PROVIDER_LABEL[activeProvider]} model`
-                  }
-                  disabled={running || !hasAnyOption}
-                  value={selectValue}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onChange={(event) => {
-                    const val = event.target.value;
-                    if (!val) return;
-                    if (val === 'mcp::live') {
-                      setChatMode('mcp');
-                      return;
-                    }
-                    setChatMode('provider');
-                    if (multi) {
-                      const sep = val.indexOf('::');
-                      if (sep <= 0) return;
-                      const pid = val.slice(0, sep) as AiProviderId;
-                      const mid = val.slice(sep + 2);
-                      if (pid !== settings.provider) setProvider(pid);
-                      if (mid) setModel(pid, mid);
-                    } else {
-                      setModel(activeProvider, val);
-                    }
-                  }}
+            {usingMcp ? (
+              <div
+                style={mcpHeaderBanner}
+                title={
+                  mcpBusy
+                    ? effectiveActivity ?? 'MCP Bridge working…'
+                    : mcpConnected
+                      ? 'Connected to Live MCP Bridge — API mode disabled'
+                      : 'Connecting to Live MCP Bridge…'
+                }
+              >
+                <span style={mcpHeaderTitle}>MCP Live</span>
+                <span
                   style={{
-                    ...headerModelSelect,
-                    ...(usingMcp && mcpConnected ? { borderColor: 'rgba(34, 197, 94, 0.55)' } : {}),
+                    ...mcpStatusPill,
+                    ...(mcpConnected
+                      ? {
+                          color: '#22c55e',
+                          borderColor: 'rgba(34, 197, 94, 0.45)',
+                          background: 'rgba(34, 197, 94, 0.12)',
+                        }
+                      : mcpStatus === 'error'
+                        ? {
+                            color: '#ef4444',
+                            borderColor: 'rgba(239, 68, 68, 0.45)',
+                            background: 'rgba(239, 68, 68, 0.12)',
+                          }
+                        : {
+                            color: '#eab308',
+                            borderColor: 'rgba(234, 179, 8, 0.45)',
+                            background: 'rgba(234, 179, 8, 0.12)',
+                          }),
                   }}
                 >
-                  {!hasAnyOption ? (
-                    <option value="">{isLoading ? 'Loading models…' : `${PROVIDER_LABEL[activeProvider]} (no model)`}</option>
-                  ) : multi ? (
-                    <>
-                      {mcpEnabled && (
-                        <option value="mcp::live">
-                          {mcpConnected ? '● MCP Bridge (Live)' : '○ MCP Bridge (Connecting…)'}
-                        </option>
+                  <span
+                    aria-hidden
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: '50%',
+                      background: mcpConnected ? '#22c55e' : mcpStatus === 'error' ? '#ef4444' : '#eab308',
+                    }}
+                  />
+                  {mcpBusy
+                    ? 'Working…'
+                    : mcpConnected
+                      ? 'Connected'
+                      : mcpStatus === 'error'
+                        ? 'Attention'
+                        : 'Connecting…'}
+                </span>
+              </div>
+            ) : (
+              <>
+                {(() => {
+                  const providersToShow = configuredProviders.length > 0 ? configuredProviders : [activeProvider];
+                  const multi = providersToShow.length > 1;
+                  const optionsFor = (pid: AiProviderId): string[] => {
+                    const raw = listed[pid] ?? [];
+                    const saved = settings.models[pid]?.trim() ?? '';
+                    if (saved && !raw.includes(saved)) return [saved, ...raw];
+                    return raw;
+                  };
+                  const activeOpts = optionsFor(activeProvider);
+                  const isLoading = listNote[activeProvider] === 'Checking models…';
+                  const hasAnyOption = providersToShow.some((pid) => optionsFor(pid).length > 0);
+                  const selectValue = multi
+                    ? `${activeProvider}::${activeModel || activeOpts[0] || ''}`
+                    : activeModel || activeOpts[0] || '';
+                  return (
+                    <select
+                      aria-label="AI model"
+                      title={
+                        activeModel
+                          ? `${PROVIDER_LABEL[activeProvider]} · ${activeModel}`
+                          : `Select ${PROVIDER_LABEL[activeProvider]} model`
+                      }
+                      disabled={running || !hasAnyOption}
+                      value={selectValue}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onChange={(event) => {
+                        const val = event.target.value;
+                        if (!val) return;
+                        setChatMode('provider');
+                        if (multi) {
+                          const sep = val.indexOf('::');
+                          if (sep <= 0) return;
+                          const pid = val.slice(0, sep) as AiProviderId;
+                          const mid = val.slice(sep + 2);
+                          if (pid !== settings.provider) setProvider(pid);
+                          if (mid) setModel(pid, mid);
+                        } else {
+                          setModel(activeProvider, val);
+                        }
+                      }}
+                      style={headerModelSelect}
+                    >
+                      {!hasAnyOption ? (
+                        <option value="">{isLoading ? 'Loading models…' : `${PROVIDER_LABEL[activeProvider]} (no model)`}</option>
+                      ) : multi ? (
+                        <>
+                          {activeOpts.length === 0 && (
+                            <option value={`${activeProvider}::`} disabled>
+                              {isLoading ? `Loading ${PROVIDER_LABEL[activeProvider]}…` : `${PROVIDER_LABEL[activeProvider]} (no model)`}
+                            </option>
+                          )}
+                          {providersToShow.map((pid) => {
+                            const opts = optionsFor(pid);
+                            if (opts.length === 0) return null;
+                            return (
+                              <optgroup key={pid} label={PROVIDER_LABEL[pid]}>
+                                {opts.map((id) => (
+                                  <option key={`${pid}::${id}`} value={`${pid}::${id}`}>
+                                    {id}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            );
+                          })}
+                        </>
+                      ) : (
+                        activeOpts.map((id) => (
+                          <option key={id} value={id}>
+                            {id}
+                          </option>
+                        ))
                       )}
-                      {!usingMcp && activeOpts.length === 0 && (
-                        <option value={`${activeProvider}::`} disabled>
-                          {isLoading ? `Loading ${PROVIDER_LABEL[activeProvider]}…` : `${PROVIDER_LABEL[activeProvider]} (no model)`}
-                        </option>
-                      )}
-                      {providersToShow.map((pid) => {
-                        const opts = optionsFor(pid);
-                        if (opts.length === 0) return null;
-                        return (
-                          <optgroup key={pid} label={PROVIDER_LABEL[pid]}>
-                            {opts.map((id) => (
-                              <option key={`${pid}::${id}`} value={`${pid}::${id}`}>
-                                {id}
-                              </option>
-                            ))}
-                          </optgroup>
-                        );
-                      })}
-                    </>
-                  ) : (
-                    activeOpts.map((id) => (
-                      <option key={id} value={id}>
-                        {id}
-                      </option>
-                    ))
-                  )}
+                    </select>
+                  );
+                })()}
+                <select
+                  aria-label="Thinking level"
+                  title="Thinking level"
+                  value={settings.thinkingLevel}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onChange={(event) => setThinkingLevel(event.target.value as AiThinkingLevel)}
+                  style={{
+                    ...thinkingSelect,
+                    height: 24,
+                    color: settings.thinking ? cssVar('accent') : cssVar('text-muted'),
+                  }}
+                >
+                  {AI_THINKING_LEVELS.map((level) => (
+                    <option key={level} value={level}>
+                      {SHORT_THINKING_LABEL[level]}
+                    </option>
+                  ))}
                 </select>
-              );
-            })()}
-            <select
-              aria-label="Thinking level"
-              title={usingMcp ? 'Thinking level is controlled by your MCP client' : 'Thinking level'}
-              disabled={usingMcp}
-              value={settings.thinkingLevel}
-              onPointerDown={(event) => event.stopPropagation()}
-              onChange={(event) => setThinkingLevel(event.target.value as AiThinkingLevel)}
-              style={{
-                ...thinkingSelect,
-                height: 24,
-                opacity: usingMcp ? 0.4 : 1,
-                color: settings.thinking ? cssVar('accent') : cssVar('text-muted'),
-              }}
-            >
-              {AI_THINKING_LEVELS.map((level) => (
-                <option key={level} value={level}>
-                  {SHORT_THINKING_LABEL[level]}
-                </option>
-              ))}
-            </select>
+              </>
+            )}
             {elapsed && (
               <span role="timer" aria-label={`Elapsed ${elapsed}`} style={headerElapsed}>
                 {elapsed}
@@ -798,17 +833,19 @@ export function AiChat() {
                 <span style={{ flex: 1, textAlign: 'left' }}>Pick objects</span>
                 <span style={menuBadge(picking)}>{picking ? 'On' : 'Off'}</span>
               </button>
-              <button
-                type="button"
-                role="menuitemcheckbox"
-                aria-checked={settings.thinking}
-                onClick={() => setThinking(!settings.thinking)}
-                style={menuRowBtn}
-              >
-                <Brain size={13} style={{ color: settings.thinking ? cssVar('accent') : cssVar('text-muted'), flexShrink: 0 }} />
-                <span style={{ flex: 1, textAlign: 'left' }}>Thinking</span>
-                <span style={menuBadge(settings.thinking)}>{settings.thinking ? 'On' : 'Off'}</span>
-              </button>
+              {!usingMcp && (
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={settings.thinking}
+                  onClick={() => setThinking(!settings.thinking)}
+                  style={menuRowBtn}
+                >
+                  <Brain size={13} style={{ color: settings.thinking ? cssVar('accent') : cssVar('text-muted'), flexShrink: 0 }} />
+                  <span style={{ flex: 1, textAlign: 'left' }}>Thinking</span>
+                  <span style={menuBadge(settings.thinking)}>{settings.thinking ? 'On' : 'Off'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"
@@ -1227,6 +1264,36 @@ const headerModelSelect: CSSProperties = {
   textOverflow: 'ellipsis',
   overflow: 'hidden',
   cursor: 'pointer',
+};
+
+const mcpHeaderBanner: CSSProperties = {
+  flex: 1,
+  minWidth: 0,
+  display: 'flex',
+  alignItems: 'center',
+  gap: 7,
+  overflow: 'hidden',
+};
+
+const mcpHeaderTitle: CSSProperties = {
+  fontSize: 12.5,
+  fontWeight: 600,
+  color: cssVar('text'),
+  letterSpacing: '0.01em',
+  whiteSpace: 'nowrap',
+};
+
+const mcpStatusPill: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 5,
+  height: 20,
+  padding: '0 7px',
+  borderRadius: 999,
+  border: `1px solid ${cssVar('border')}`,
+  fontSize: 11,
+  fontWeight: 600,
+  whiteSpace: 'nowrap',
 };
 
 const stopActionBtn: CSSProperties = {
