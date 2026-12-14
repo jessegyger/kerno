@@ -693,4 +693,239 @@ describe('Mesh-mode solid.text (manifold-3d)', () => {
       })?.spec.color,
     ).toBe('#38bdf8');
   });
+
+  it('wraps real TTF curved "Text" onto a cylinder in Mesh mode without dropping "x" or creating cap sliver creases', async () => {
+    const fs = await import('node:fs');
+    const { parse } = await import('opentype.js');
+    const { tessellateTextSync, classifyTextContours } = await import('../../sketch/text');
+    const { simplifyTextContours } = await import('../../sketch/textSimplify');
+    const { buildConformalCurvedGlyphMeshes, surfaceFrameFromFace } = await import('../../solid/surfaceText');
+    const { buildSmoothGeodesicGrid } = await import('../../solid/bodySurfaceWrap');
+
+    const winFonts = process.env.WINDIR
+      ? [`${process.env.WINDIR}\\Fonts\\segoeui.ttf`, `${process.env.WINDIR}\\Fonts\\arial.ttf`]
+      : [];
+    const fontCandidates = [
+      '/usr/share/fonts/truetype/roboto/unhinted/RobotoCondensed-Regular.ttf',
+      '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+      '/usr/share/fonts/truetype/freefont/FreeSans.ttf',
+      ...winFonts,
+    ];
+    const fontPath = fontCandidates.find((p) => fs.existsSync(p));
+    if (!fontPath) throw new Error(`No system TTF font found in: ${fontCandidates.join(', ')}`);
+    const buf = fs.readFileSync(fontPath);
+    const font = parse(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+
+    const { contours, bbox } = tessellateTextSync(
+      {
+        content: 'Text',
+        fontId: 'inter',
+        fontFamily: 'Inter',
+        fontUrl: 'local',
+        sizeMm: 10,
+        bold: false,
+        italic: false,
+        tracking: 0,
+        lineHeight: 1.2,
+        scaleY: 1,
+      },
+      [-10, -5],
+      font,
+    );
+
+    // Build an R=20, H=40 cylinder document
+    expect(gcadBridge.callCommand({ type: 'sketch.create', params: { id: 'sk_cyl_txt', plane: 'xy' } }).ok).toBe(true);
+    expect(
+      gcadBridge.callCommand({
+        type: 'sketch.addCircle',
+        params: { id: 'c_cyl_txt', sketch: 'sk_cyl_txt', plane: 'xy', center: [0, 0], radius: '20 mm' },
+      }).ok,
+    ).toBe(true);
+    expect(
+      gcadBridge.callCommand({
+        type: 'solid.extrude',
+        params: {
+          id: 'ex_cyl_txt',
+          profiles: [{ sketch: 'sk_cyl_txt', lines: ['c_cyl_txt'] }],
+          distance: '40 mm',
+          distance2: '0',
+          span: 'one',
+          operation: 'new',
+        },
+      }).ok,
+    ).toBe(true);
+
+    const baseRegen = regenerateDocument(useDocumentStore.getState().document, adapter);
+    const cylSolid = baseRegen.solids[0]!;
+    const cylFace = cylSolid.faces.find((f) => f.geomType === 'cylinder')!;
+    expect(cylFace).toBeDefined();
+
+    const bodyMesh = { positions: [] as number[], normals: [] as number[], indices: [] as number[] };
+    for (const f of cylSolid.faces) {
+      const off = bodyMesh.positions.length / 3;
+      for (let i = 0; i < f.positions.length; i += 1) bodyMesh.positions.push(f.positions[i]!);
+      for (let i = 0; i < f.normals.length; i += 1) bodyMesh.normals.push(f.normals[i]!);
+      for (let i = 0; i < f.indices.length; i += 1) bodyMesh.indices.push(f.indices[i]! + off);
+    }
+
+    const frame = { ...surfaceFrameFromFace(cylFace, [20, 0, 20]), bodyMesh };
+    const grid = buildSmoothGeodesicGrid(
+      bodyMesh,
+      frame.origin,
+      frame.uDir,
+      frame.vDir,
+      [1, 0, 0],
+      bbox.min[0],
+      bbox.max[0],
+      bbox.min[1],
+      bbox.max[1],
+    )!;
+    expect(grid).not.toBeNull();
+
+    // 1. Verify EVERY glyph (T, e, x, t) produces a strictly watertight 2-manifold with smooth caps (no sliver creases)
+    const M = await ensureManifold();
+    const regions = classifyTextContours(simplifyTextContours(contours));
+    expect(regions).toHaveLength(4);
+    const maxEdge = Math.max(0.8, Math.min(1.8, (bbox.max[1] - bbox.min[1]) * 0.08));
+    const glyphMeshes = buildConformalCurvedGlyphMeshes(regions, grid.sample, -0.5, 1.5, maxEdge);
+    expect(glyphMeshes).toHaveLength(4);
+
+    let totalGlyphVol = 0;
+    for (const gm of glyphMeshes) {
+      // Every cap triangle normal must align smoothly with the cylinder normal (no > 20° folded slivers)
+      for (let i = 0; i < gm.capIndices.length; i += 3) {
+        const a = gm.capIndices[i]! * 3;
+        const b = gm.capIndices[i + 1]! * 3;
+        const c = gm.capIndices[i + 2]! * 3;
+        const e1x = gm.positions[b]! - gm.positions[a]!;
+        const e1y = gm.positions[b + 1]! - gm.positions[a + 1]!;
+        const e1z = gm.positions[b + 2]! - gm.positions[a + 2]!;
+        const e2x = gm.positions[c]! - gm.positions[a]!;
+        const e2y = gm.positions[c + 1]! - gm.positions[a + 1]!;
+        const e2z = gm.positions[c + 2]! - gm.positions[a + 2]!;
+        const nx = e1y * e2z - e1z * e2y;
+        const ny = e1z * e2x - e1x * e2z;
+        const nz = e1x * e2y - e1y * e2x;
+        const L = Math.hypot(nx, ny, nz);
+        expect(L).toBeGreaterThan(1e-7);
+        const alignment =
+          (nx * gm.smoothNormals[a]! + ny * gm.smoothNormals[a + 1]! + nz * gm.smoothNormals[a + 2]!) / L;
+        expect(alignment).toBeGreaterThan(0.95);
+      }
+
+      const allIdx = new Uint32Array(gm.capIndices.length + gm.wallIndices.length);
+      allIdx.set(gm.capIndices, 0);
+      allIdx.set(gm.wallIndices, gm.capIndices.length);
+      const gMan = new M.Manifold(
+        new M.Mesh({
+          numProp: 3,
+          vertProperties: new Float32Array(gm.positions),
+          triVerts: allIdx,
+        }),
+      );
+      expect(gMan.status()).toBe('NoError');
+      expect(gMan.isEmpty()).toBe(false);
+      expect(gMan.volume()).toBeGreaterThan(5);
+      totalGlyphVol += gMan.volume();
+      gMan.delete();
+    }
+
+    // 2. End-to-end Mesh-mode curved emboss via regenerateDocument must keep all 4 letters (including 'x')
+    expect(
+      gcadBridge.callCommand({
+        type: 'solid.text',
+        params: {
+          id: 'txt_cyl_curved',
+          bodyId: cylSolid.bodyId,
+          face: topoFaceRef(cylSolid.bodyId, cylFace.faceName, signatureFromOrigin([20, 0, 20])),
+          frame,
+          wrapMode: 'curved',
+          text: {
+            id: 'txt_cyl_curved_payload',
+            origin: [-10, -5],
+            content: 'Text',
+            fontId: 'inter',
+            fontFamily: 'Inter',
+            fontUrl: 'local',
+            sizeMm: 10,
+            bold: false,
+            italic: false,
+            tracking: 0,
+            lineHeight: 1.2,
+            scaleY: 1,
+            angle: 0,
+            contours,
+            bbox,
+          },
+          depth: '1.5 mm',
+          representation: 'mesh',
+        },
+      }).ok,
+    ).toBe(true);
+
+    const embossRes = regenerateDocument(useDocumentStore.getState().document, adapter);
+    const featRep = embossRes.features.find((f) => f.id === 'txt_cyl_curved')!;
+    expect(featRep.status).toBe('ok');
+    const outSolid = embossRes.solids[0]!;
+    // Check that embossed mesh vertices span ALL 4 letters (T, e, x, t) on the R=20 cylinder
+    const meshFaces = outSolid.faces.filter((f) => f.faceName === 'txt_cyl_curved/mesh');
+    expect(meshFaces.length).toBeGreaterThan(0);
+    const letterArcRanges: [number, number][] = [
+      [-9.5, -5.0], // T
+      [-4.0, 0.0],  // e
+      [0.8, 4.7],   // x
+      [5.5, 8.0],   // t
+    ];
+    const foundLetters = [false, false, false, false];
+    for (const mf of meshFaces) {
+      for (let i = 0; i + 2 < mf.positions.length; i += 3) {
+        const x = mf.positions[i]!;
+        const y = mf.positions[i + 1]!;
+        const r = Math.hypot(x, y);
+        if (r <= 21.0) continue;
+        const arcU = Math.atan2(y, x) * 20;
+        for (let li = 0; li < letterArcRanges.length; li += 1) {
+          const [loU, hiU] = letterArcRanges[li]!;
+          if (arcU >= loU && arcU <= hiU) foundLetters[li] = true;
+        }
+      }
+    }
+    expect(foundLetters).toEqual([true, true, true, true]);
+
+    // Also verify negative cut subtracts all 4 letters cleanly (emboss volume > cut volume by > totalGlyphVol)
+    expect(
+      gcadBridge.callCommand({
+        type: 'solid.text',
+        params: {
+          id: 'txt_cyl_curved',
+          bodyId: cylSolid.bodyId,
+          face: topoFaceRef(cylSolid.bodyId, cylFace.faceName, signatureFromOrigin([20, 0, 20])),
+          frame,
+          wrapMode: 'curved',
+          text: {
+            id: 'txt_cyl_curved_payload',
+            origin: [-10, -5],
+            content: 'Text',
+            fontId: 'inter',
+            fontFamily: 'Inter',
+            fontUrl: 'local',
+            sizeMm: 10,
+            bold: false,
+            italic: false,
+            tracking: 0,
+            lineHeight: 1.2,
+            scaleY: 1,
+            angle: 0,
+            contours,
+            bbox,
+          },
+          depth: '-1.5 mm',
+          representation: 'mesh',
+        },
+      }).ok,
+    ).toBe(true);
+    const cutRes = regenerateDocument(useDocumentStore.getState().document, adapter);
+    expect(cutRes.features.find((f) => f.id === 'txt_cyl_curved')?.status).toBe('ok');
+    expect(outSolid.volume - cutRes.solids[0]!.volume).toBeGreaterThan(totalGlyphVol * 1.1);
+  });
 });

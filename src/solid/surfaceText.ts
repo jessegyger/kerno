@@ -1358,12 +1358,141 @@ export interface ConformalGlyphMesh {
   wallIndices: number[];
 }
 
+/** Clean a 2D polygon ring before triangulation: remove duplicate consecutive vertices and strictly collinear midpoints. */
+function cleanRingForTriangulation(ring: readonly Uv[], minDist = 1e-4): Uv[] {
+  const deduped: Uv[] = [];
+  for (const p of ring) {
+    const prev = deduped[deduped.length - 1];
+    if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) > minDist) {
+      deduped.push([p[0], p[1]]);
+    }
+  }
+  while (
+    deduped.length >= 2 &&
+    Math.hypot(
+      deduped[0]![0] - deduped[deduped.length - 1]![0],
+      deduped[0]![1] - deduped[deduped.length - 1]![1],
+    ) <= minDist
+  ) {
+    deduped.pop();
+  }
+  if (deduped.length < 3) return deduped;
+
+  // Drop strictly collinear intermediate vertices so earcut never receives zero-height collinear chains.
+  const out: Uv[] = [];
+  const n = deduped.length;
+  for (let i = 0; i < n; i += 1) {
+    const a = deduped[(i - 1 + n) % n]!;
+    const b = deduped[i]!;
+    const c = deduped[(i + 1) % n]!;
+    const abx = b[0] - a[0];
+    const aby = b[1] - a[1];
+    const bcx = c[0] - b[0];
+    const bcy = c[1] - b[1];
+    const lab = Math.hypot(abx, aby);
+    const lbc = Math.hypot(bcx, bcy);
+    if (lab < 1e-9 || lbc < 1e-9) continue;
+    const cross2 = Math.abs(abx * bcy - aby * bcx);
+    if (cross2 <= 1e-5 * lab * lbc && abx * bcx + aby * bcy > 0) continue;
+    out.push(b);
+  }
+  return out.length >= 3 ? out : deduped;
+}
+
+/** 2D signed area * 2 of triangle (a, b, c). */
+function triArea2D(a: Uv, b: Uv, c: Uv): number {
+  return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+}
+
+/** Minimum triangle quality (2 * area / sum(edgeLen^2), proportional to sin(minAngle)). */
+function triQuality2D(a: Uv, b: Uv, c: Uv): number {
+  const area2 = triArea2D(a, b, c);
+  if (area2 <= 0) return -Infinity;
+  const l0 = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2;
+  const l1 = (c[0] - b[0]) ** 2 + (c[1] - b[1]) ** 2;
+  const l2 = (a[0] - c[0]) ** 2 + (a[1] - c[1]) ** 2;
+  const sum = l0 + l1 + l2;
+  return sum > 1e-18 ? area2 / sum : 0;
+}
+
 /**
- * Conformally subdivide 2D letter polygons (red-green longest-edge bisection with shared edge midpoints,
- * zero T-junctions) and map every vertex smoothly onto `(u, v) -> P(u, v) + t * N(u, v)`.
+ * Constrained Delaunay Lawson edge-flipping on a 2D CCW triangulation.
+ * Flips interior diagonals whenever the quad is strictly convex and flipping strictly
+ * improves the minimum triangle quality (eliminating razor-thin earcut needle slivers
+ * that otherwise fold sideways when mapped onto a curved cylinder or sphere).
+ * Never flips boundary edges, and preserves exact 2D topology.
+ */
+function improveTriangulationDelaunay2D(
+  pts: readonly Uv[],
+  tris: [number, number, number][],
+  maxPasses = 12,
+): void {
+  if (tris.length < 2) return;
+  const edgeKey = (u: number, v: number) => `${u}->${v}`;
+
+  for (let pass = 0; pass < maxPasses; pass += 1) {
+    // Map directed half-edge u->v to { triIdx, oppVert }
+    const halfEdge = new Map<string, { ti: number; opp: number }>();
+    for (let ti = 0; ti < tris.length; ti += 1) {
+      const [a, b, c] = tris[ti]!;
+      halfEdge.set(edgeKey(a, b), { ti, opp: c });
+      halfEdge.set(edgeKey(b, c), { ti, opp: a });
+      halfEdge.set(edgeKey(c, a), { ti, opp: b });
+    }
+
+    let flips = 0;
+    const touched = new Set<number>();
+
+    for (let ti = 0; ti < tris.length; ti += 1) {
+      if (touched.has(ti)) continue;
+      const [a, b, c] = tris[ti]!;
+      const pairs: [number, number, number][] = [
+        [a, b, c],
+        [b, c, a],
+        [c, a, b],
+      ];
+      for (const [u, v, w] of pairs) {
+        if (u > v) continue; // Visit each interior undirected edge once
+        const twin = halfEdge.get(edgeKey(v, u));
+        if (!twin || twin.ti === ti || touched.has(twin.ti)) continue;
+        const d = twin.opp;
+        if (d === w || d === u || d === v) continue;
+
+        const pu = pts[u]!;
+        const pv = pts[v]!;
+        const pw = pts[w]!;
+        const pd = pts[d]!;
+
+        // Flip (u, v, w) + (v, u, d) -> (w, u, d) + (w, d, v)
+        // New triangles must both be strictly CCW (strictly convex quad).
+        const area1 = triArea2D(pw, pu, pd);
+        const area2 = triArea2D(pw, pd, pv);
+        if (area1 <= 1e-12 || area2 <= 1e-12) continue;
+
+        const curMinQ = Math.min(triQuality2D(pu, pv, pw), triQuality2D(pv, pu, pd));
+        const newMinQ = Math.min(triQuality2D(pw, pu, pd), triQuality2D(pw, pd, pv));
+        if (newMinQ > curMinQ + 1e-6) {
+          tris[ti] = [w, u, d];
+          tris[twin.ti] = [w, d, v];
+          touched.add(ti);
+          touched.add(twin.ti);
+          flips += 1;
+          break;
+        }
+      }
+    }
+    if (flips === 0) break;
+  }
+}
+
+/**
+ * Conformally subdivide 2D letter polygons (Delaunay edge-flipping + red-green longest-edge
+ * bisection with shared edge midpoints, zero T-junctions) and map every vertex smoothly onto
+ * `(u, v) -> P(u, v) + t * N(u, v)`.
  *
- * Guarantees a closed, strictly outward-oriented 2-manifold per glyph for BOTH 60fps Three.js preview
- * (silky smooth curved tops + crisp walls) and `manifold-3d` CSG booleans on curved/compound surfaces.
+ * Derives boundary wall edges directly from the final cap half-edges so every glyph is
+ * guaranteed to be a closed, strictly outward-oriented 2-manifold for BOTH 60fps Three.js preview
+ * (silky smooth curved tops + crisp walls, zero sliver creases) and `manifold-3d` CSG booleans.
  */
 export function buildConformalCurvedGlyphMeshes(
   regions: readonly { uv: Uv[]; holes: Uv[][] }[],
@@ -1375,52 +1504,82 @@ export function buildConformalCurvedGlyphMeshes(
   const out: ConformalGlyphMesh[] = [];
   if (regions.length === 0 || !(hi > lo + 1e-6)) return out;
 
-  // Check surface frame handedness once at the first region centroid
+  // Check surface frame handedness and estimate curvature so tight cylinders/spheres subdivide smoothly.
   const firstPt = regions[0]!.uv[0] ?? [0, 0];
   const refS = sample(firstPt[0], firstPt[1]);
   const flipHand = dot(cross(refS.uDir, refS.vDir), refS.normal) < 0;
 
+  let allMinU = Infinity,
+    allMaxU = -Infinity,
+    allMinV = Infinity,
+    allMaxV = -Infinity;
+  for (const r of regions) {
+    for (const [u, v] of r.uv) {
+      if (u < allMinU) allMinU = u;
+      if (u > allMaxU) allMaxU = u;
+      if (v < allMinV) allMinV = v;
+      if (v > allMaxV) allMaxV = v;
+    }
+  }
+  let effectiveMaxEdge = maxEdgeMm;
+  if (Number.isFinite(allMinU) && allMaxU > allMinU + 1e-3 && allMaxV > allMinV + 1e-3) {
+    const midU = (allMinU + allMaxU) * 0.5;
+    const midV = (allMinV + allMaxV) * 0.5;
+    const probeDu = Math.min(2.0, (allMaxU - allMinU) * 0.25);
+    const probeDv = Math.min(2.0, (allMaxV - allMinV) * 0.25);
+    const nC = sample(midU, midV).normal;
+    const nU = sample(midU + probeDu, midV).normal;
+    const nV = sample(midU, midV + probeDv).normal;
+    const kU = Math.acos(Math.max(-1, Math.min(1, dot(nC, nU)))) / Math.max(probeDu, 1e-4);
+    const kV = Math.acos(Math.max(-1, Math.min(1, dot(nC, nV)))) / Math.max(probeDv, 1e-4);
+    const maxCurv = Math.max(kU, kV);
+    if (maxCurv > 1e-4) {
+      // Keep adjacent cap triangles below ~10° normal turn on tight cylinders/spheres.
+      const curvLimit = ((10 * Math.PI) / 180) / maxCurv;
+      effectiveMaxEdge = Math.max(0.45, Math.min(maxEdgeMm, curvLimit));
+    }
+  }
+
   for (const region of regions) {
     if (region.uv.length < 3) continue;
-    const rawOuter = polyArea2D(region.uv) >= 0 ? region.uv : region.uv.slice().reverse();
-    const outerRing = subdivideClosedRing(rawOuter, maxEdgeMm);
+    const cleanedOuter = cleanRingForTriangulation(region.uv);
+    if (cleanedOuter.length < 3) continue;
+    const outerRing = polyArea2D(cleanedOuter) >= 0 ? cleanedOuter : cleanedOuter.slice().reverse();
     const holeRings = region.holes
+      .map((h) => cleanRingForTriangulation(h))
       .filter((h) => h.length >= 3)
-      .map((h) => {
-        const cw = polyArea2D(h) <= 0 ? h : h.slice().reverse();
-        return subdivideClosedRing(cw, maxEdgeMm);
-      });
+      .map((h) => (polyArea2D(h) <= 0 ? h : h.slice().reverse()));
 
     const outerV2 = outerRing.map(([u, v]) => new THREE.Vector2(u, v));
     const holesV2 = holeRings.map((hole) => hole.map(([u, v]) => new THREE.Vector2(u, v)));
     const rawFaces = THREE.ShapeUtils.triangulateShape(outerV2, holesV2);
     if (rawFaces.length === 0) continue;
 
-    const pts: Uv[] = [...outerRing, ...holeRings.flat()];
+    // Build pts from post-triangulateShape arrays (ShapeUtils may deduplicate endpoints in place).
+    const pts: Uv[] = [
+      ...outerV2.map((p): Uv => [p.x, p.y]),
+      ...holesV2.flatMap((hole) => hole.map((p): Uv => [p.x, p.y])),
+    ];
     let tris: [number, number, number][] = [];
     for (const [a, b, c] of rawFaces) {
-      const pa = pts[a]!;
-      const pb = pts[b]!;
-      const pc = pts[c]!;
-      const area2 = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
-      if (Math.abs(area2) < 1e-9) continue;
+      if (a === b || b === c || c === a) continue;
+      const pa = pts[a];
+      const pb = pts[b];
+      const pc = pts[c];
+      if (!pa || !pb || !pc) continue;
+      const area2 = triArea2D(pa, pb, pc);
       tris.push(area2 >= 0 ? [a, b, c] : [a, c, b]);
     }
+    if (tris.length === 0) continue;
 
-    let boundaryEdges: [number, number][] = [];
-    let ringStart = 0;
-    for (const ring of [outerRing, ...holeRings]) {
-      const len = ring.length;
-      for (let i = 0; i < len; i += 1) {
-        boundaryEdges.push([ringStart + i, ringStart + ((i + 1) % len)]);
-      }
-      ringStart += len;
-    }
+    // Initial Delaunay edge-flipping eliminates earcut needle slivers BEFORE any subdivision.
+    improveTriangulationDelaunay2D(pts, tris);
 
-    // Up to 4 conformal red-green refinement passes so wide interior letter bars bend smoothly too
-    const maxEdgeSq = maxEdgeMm * maxEdgeMm;
-    const maxVertsPerGlyph = 1600;
-    for (let pass = 0; pass < 4 && pts.length < maxVertsPerGlyph; pass += 1) {
+    // Up to 5 conformal red-green refinement passes + Delaunay edge-flipping per pass
+    // so both straight bars and curved stems bend smoothly with fat, well-shaped triangles.
+    const maxEdgeSq = effectiveMaxEdge * effectiveMaxEdge;
+    const maxVertsPerGlyph = 1800;
+    for (let pass = 0; pass < 5 && pts.length < maxVertsPerGlyph; pass += 1) {
       const edgeMid = new Map<string, number>();
       const eKey = (i: number, j: number) => (i < j ? `${i}_${j}` : `${j}_${i}`);
       const ensureSplit = (i: number, j: number): number => {
@@ -1493,17 +1652,23 @@ export function buildConformalCurvedGlyphMeshes(
         }
       }
       tris = nextTris;
+      improveTriangulationDelaunay2D(pts, tris, 6);
+    }
 
-      const nextBoundary: [number, number][] = [];
-      for (const [uIdx, vIdx] of boundaryEdges) {
-        const m = edgeMid.get(eKey(uIdx, vIdx));
-        if (m !== undefined) {
-          nextBoundary.push([uIdx, m], [m, vIdx]);
-        } else {
-          nextBoundary.push([uIdx, vIdx]);
-        }
-      }
-      boundaryEdges = nextBoundary;
+    // Derive boundary edges directly from the final cap triangulation half-edges:
+    // any directed half-edge (u -> v) without an opposite (v -> u) is a true outer/hole boundary edge.
+    // This mathematically guarantees a closed, 100% watertight 2-manifold for every glyph.
+    const capHalfEdges = new Set<string>();
+    for (const [a, b, c] of tris) {
+      capHalfEdges.add(`${a}->${b}`);
+      capHalfEdges.add(`${b}->${c}`);
+      capHalfEdges.add(`${c}->${a}`);
+    }
+    const boundaryEdges: [number, number][] = [];
+    for (const [a, b, c] of tris) {
+      if (!capHalfEdges.has(`${b}->${a}`)) boundaryEdges.push([a, b]);
+      if (!capHalfEdges.has(`${c}->${b}`)) boundaryEdges.push([b, c]);
+      if (!capHalfEdges.has(`${a}->${c}`)) boundaryEdges.push([c, a]);
     }
 
     const vertCount = pts.length;
@@ -1555,6 +1720,37 @@ export function buildConformalCurvedGlyphMeshes(
   }
 
   return out;
+}
+
+function conformalGlyphMeshesToBufferGeometry(glyphMeshes: readonly ConformalGlyphMesh[]): THREE.BufferGeometry {
+  const outPos: number[] = [];
+  const outNrm: number[] = [];
+  for (const gm of glyphMeshes) {
+    // Top & bottom curved caps with smooth Phong vertex normals
+    for (let i = 0; i + 2 < gm.capIndices.length; i += 3) {
+      for (let k = 0; k < 3; k += 1) {
+        const vi = gm.capIndices[i + k]! * 3;
+        outPos.push(gm.positions[vi]!, gm.positions[vi + 1]!, gm.positions[vi + 2]!);
+        outNrm.push(gm.smoothNormals[vi]!, gm.smoothNormals[vi + 1]!, gm.smoothNormals[vi + 2]!);
+      }
+    }
+    // Side walls with crisp flat normals
+    for (let i = 0; i + 2 < gm.wallIndices.length; i += 3) {
+      const i0 = gm.wallIndices[i]! * 3;
+      const i1 = gm.wallIndices[i + 1]! * 3;
+      const i2 = gm.wallIndices[i + 2]! * 3;
+      const p0: Vec3 = [gm.positions[i0]!, gm.positions[i0 + 1]!, gm.positions[i0 + 2]!];
+      const p1: Vec3 = [gm.positions[i1]!, gm.positions[i1 + 1]!, gm.positions[i1 + 2]!];
+      const p2: Vec3 = [gm.positions[i2]!, gm.positions[i2 + 1]!, gm.positions[i2 + 2]!];
+      const fn = norm(cross(sub(p1, p0), sub(p2, p0))) ?? [0, 0, 1];
+      outPos.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2]);
+      outNrm.push(fn[0], fn[1], fn[2], fn[0], fn[1], fn[2], fn[0], fn[1], fn[2]);
+    }
+  }
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(outPos, 3));
+  geom.setAttribute('normal', new THREE.Float32BufferAttribute(outNrm, 3));
+  return geom;
 }
 
 /**
@@ -1759,34 +1955,7 @@ export function buildSurfaceTextPreviewGeometry(
         const lo = depth >= 0 ? -Math.min(0.45, Math.max(0.12, depth * 0.25)) : depth;
         const hi = depth >= 0 ? Math.max(depth, 0.05) : 0.12;
         const glyphMeshes = buildConformalCurvedGlyphMeshes(regions, smoothGrid.sample, lo, hi, maxEdge);
-        const outPos: number[] = [];
-        const outNrm: number[] = [];
-        for (const gm of glyphMeshes) {
-          // Top & bottom curved caps with smooth Phong vertex normals
-          for (let i = 0; i + 2 < gm.capIndices.length; i += 3) {
-            for (let k = 0; k < 3; k += 1) {
-              const vi = gm.capIndices[i + k]! * 3;
-              outPos.push(gm.positions[vi]!, gm.positions[vi + 1]!, gm.positions[vi + 2]!);
-              outNrm.push(gm.smoothNormals[vi]!, gm.smoothNormals[vi + 1]!, gm.smoothNormals[vi + 2]!);
-            }
-          }
-          // Side walls with crisp flat normals
-          for (let i = 0; i + 2 < gm.wallIndices.length; i += 3) {
-            const i0 = gm.wallIndices[i]! * 3;
-            const i1 = gm.wallIndices[i + 1]! * 3;
-            const i2 = gm.wallIndices[i + 2]! * 3;
-            const p0: Vec3 = [gm.positions[i0]!, gm.positions[i0 + 1]!, gm.positions[i0 + 2]!];
-            const p1: Vec3 = [gm.positions[i1]!, gm.positions[i1 + 1]!, gm.positions[i1 + 2]!];
-            const p2: Vec3 = [gm.positions[i2]!, gm.positions[i2 + 1]!, gm.positions[i2 + 2]!];
-            const fn = norm(cross(sub(p1, p0), sub(p2, p0))) ?? [0, 0, 1];
-            outPos.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2]);
-            outNrm.push(fn[0], fn[1], fn[2], fn[0], fn[1], fn[2], fn[0], fn[1], fn[2]);
-          }
-        }
-        const geom = new THREE.BufferGeometry();
-        geom.setAttribute('position', new THREE.Float32BufferAttribute(outPos, 3));
-        geom.setAttribute('normal', new THREE.Float32BufferAttribute(outNrm, 3));
-        return geom;
+        return conformalGlyphMeshesToBufferGeometry(glyphMeshes);
       }
 
       // Flat letters (`wrapMode === 'flat'`) on curved / compound surface:
@@ -2113,6 +2282,28 @@ export function buildSurfaceTextPreviewGeometry(
 
   const isCurvedShape = frame.kind !== 'plane' && wrapMode !== 'plane';
   const isViewMultiFace = wrapMode === 'view' && Boolean(frame.bodyMesh);
+
+  // Analytic curved surfaces (spheres, or cylinders/meshes without a bodyMesh geodesic grid):
+  // route through the same Delaunay + conformal curved glyph builder so curved letters are
+  // always watertight 2-manifolds with smooth sliver-free caps.
+  if (isCurvedShape && wrapMode === 'curved') {
+    const maxEdge = Math.max(0.8, Math.min(1.8, (text.bbox.max[1] - text.bbox.min[1]) * 0.08));
+    const lo = depth >= 0 ? -Math.min(0.45, Math.max(0.12, depth * 0.25)) : depth;
+    const hi = depth >= 0 ? Math.max(depth, 0.05) : 0.12;
+    const analyticSample = (u: number, v: number): SmoothGeodesicSample => {
+      const s = uvToSurface(frame, u, v);
+      const aheadU = uvToSurface(frame, u + 0.1, v);
+      const uRaw = sub(aheadU.point, s.point);
+      const sU = norm(sub(uRaw, scale(s.normal, dot(uRaw, s.normal)))) ?? frame.uDir;
+      const aheadV = uvToSurface(frame, u, v + 0.1);
+      const vRaw = sub(aheadV.point, s.point);
+      const sV = norm(sub(vRaw, scale(s.normal, dot(vRaw, s.normal)))) ?? frame.vDir;
+      return { point: s.point, normal: s.normal, uDir: sU, vDir: sV };
+    };
+    const glyphMeshes = buildConformalCurvedGlyphMeshes(regions, analyticSample, lo, hi, maxEdge);
+    return conformalGlyphMeshesToBufferGeometry(glyphMeshes);
+  }
+
   const shouldSubdivide = (isCurvedShape && wrapMode !== 'flat') || isViewMultiFace;
   const offHiFrame =
     wrapMode === 'view' && viewFrame && isCurvedShape && frame.kind !== 'mesh' && !frame.bodyMesh
