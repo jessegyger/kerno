@@ -25,6 +25,7 @@ export function AiSettingsPanel() {
   const listed = useAiStore((s) => s.listed);
   const listNote = useAiStore((s) => s.listNote);
   const mcpEnabled = useMcpStore((s) => s.enabled);
+  const mcpAgentLive = useMcpStore((s) => s.enabled && s.status === 'connected' && (s.agentListening || s.busy));
   const setProvider = useAiStore((s) => s.setProvider);
   const setEnabled = useAiStore((s) => s.setEnabled);
   const setModel = useAiStore((s) => s.setModel);
@@ -67,8 +68,8 @@ export function AiSettingsPanel() {
           style={{
             padding: '8px 10px',
             borderRadius: 8,
-            border: '1px solid rgba(34, 197, 94, 0.35)',
-            background: 'rgba(34, 197, 94, 0.08)',
+            border: mcpAgentLive ? '1px solid rgba(34, 197, 94, 0.35)' : `1px solid ${cssVar('border')}`,
+            background: mcpAgentLive ? 'rgba(34, 197, 94, 0.08)' : cssVar('input-bg'),
             fontSize: 12,
             lineHeight: 1.4,
             color: cssVar('text'),
@@ -160,7 +161,7 @@ export function AiSettingsPanel() {
 const MCP_STATUS_LABEL: Record<McpBridgeStatus, string> = {
   off: 'Off',
   connecting: 'Connecting…',
-  connected: 'Connected',
+  connected: 'Ready · No agent',
   reconnecting: 'Reconnecting…',
   error: 'Attention',
 };
@@ -169,6 +170,9 @@ function McpBridgeSection() {
   const enabled = useMcpStore((s) => s.enabled);
   const token = useMcpStore((s) => s.token);
   const status = useMcpStore((s) => s.status);
+  const agentListening = useMcpStore((s) => s.agentListening);
+  const agentName = useMcpStore((s) => s.agentName);
+  const busy = useMcpStore((s) => s.busy);
   const lastError = useMcpStore((s) => s.lastError);
   const callCount = useMcpStore((s) => s.callCount);
   const lastToolName = useMcpStore((s) => s.lastToolName);
@@ -177,14 +181,24 @@ function McpBridgeSection() {
   const [copied, setCopied] = useState<'url' | 'config' | null>(null);
 
   const url = mcpEndpointUrl(token);
-  const statusColor =
+  const agentLive = enabled && status === 'connected' && (agentListening || busy);
+  const statusLabel =
     status === 'connected'
-      ? '#22c55e'
-      : status === 'connecting' || status === 'reconnecting'
-        ? '#eab308'
-        : status === 'error'
-          ? '#ef4444'
-          : cssVar('text-muted');
+      ? busy
+        ? 'Agent working…'
+        : agentListening
+          ? agentName
+            ? `Agent listening (${agentName})`
+            : 'Agent listening'
+          : 'Ready · No agent'
+      : MCP_STATUS_LABEL[status];
+  const statusColor = agentLive
+    ? '#22c55e'
+    : status === 'connected' || status === 'connecting' || status === 'reconnecting'
+      ? '#eab308'
+      : status === 'error'
+        ? '#ef4444'
+        : cssVar('text-muted');
 
   const copyText = async (kind: 'url' | 'config', text: string) => {
     try {
@@ -216,7 +230,7 @@ function McpBridgeSection() {
             gap: 6,
             fontSize: 11.5,
             fontWeight: 600,
-            color: status === 'connected' ? statusColor : cssVar('text-muted'),
+            color: agentLive ? statusColor : cssVar('text-muted'),
           }}
         >
           <span
@@ -228,7 +242,7 @@ function McpBridgeSection() {
               background: statusColor,
             }}
           />
-          {MCP_STATUS_LABEL[status]}
+          {statusLabel}
         </span>
       </div>
       <p style={{ margin: 0, fontSize: 12, lineHeight: 1.45, color: cssVar('text-muted') }}>

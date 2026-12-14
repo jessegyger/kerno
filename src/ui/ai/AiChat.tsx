@@ -106,6 +106,9 @@ export function AiChat() {
   const pills = useAiStore((s) => s.contextPills);
   const mcpEnabled = useMcpStore((s) => s.enabled);
   const mcpStatus = useMcpStore((s) => s.status);
+  const mcpAgentListening = useMcpStore((s) => s.agentListening);
+  const mcpAgentName = useMcpStore((s) => s.agentName);
+  const mcpLastError = useMcpStore((s) => s.lastError);
   const mcpBusy = useMcpStore((s) => s.busy);
   const mcpWaiting = useMcpStore((s) => s.waitingForReply);
   const mcpActivity = useMcpStore((s) => s.activity);
@@ -130,7 +133,8 @@ export function AiChat() {
   const activeProvider: AiProviderId = activeTarget?.provider ?? settings.provider;
   const activeModel = settings.models[activeProvider]?.trim() ?? '';
   const configuredProviders = AI_PROVIDER_IDS.filter((id) => settings.keys[id].trim().length > 0);
-  const mcpConnected = mcpEnabled && mcpStatus === 'connected';
+  const mcpRelayConnected = mcpEnabled && mcpStatus === 'connected';
+  const mcpAgentLive = mcpRelayConnected && (mcpAgentListening || mcpBusy);
   const usingMcp = mcpEnabled;
   const visionSupported = usingMcp || providerSupportsImages(activeProvider);
   const anyRunning = running || mcpBusy;
@@ -518,7 +522,8 @@ export function AiChat() {
     }
   };
 
-  const canSend = draft.trim().length > 0 || draftImages.length > 0;
+  const mcpCannotSend = usingMcp && !mcpAgentLive;
+  const canSend = !mcpCannotSend && (draft.trim().length > 0 || draftImages.length > 0);
   const imagesFull = draftImages.length >= MAX_AI_IMAGES;
 
   if (!aiEnabled) return null;
@@ -570,18 +575,22 @@ export function AiChat() {
       {!open && (
         <button
           type="button"
-          aria-label={mcpConnected ? 'AI chat (MCP connected)' : 'AI chat'}
+          aria-label={mcpAgentLive ? 'AI chat (MCP agent listening)' : 'AI chat'}
           title={
             mcpBusy
-              ? effectiveActivity ?? 'MCP Bridge working…'
-              : mcpConnected
-                ? 'AI chat · MCP Bridge connected'
-                : 'AI chat'
+              ? effectiveActivity ?? 'MCP agent working…'
+              : mcpAgentLive
+                ? mcpAgentName
+                  ? `AI chat · MCP agent listening (${mcpAgentName})`
+                  : 'AI chat · MCP agent listening'
+                : mcpRelayConnected
+                  ? 'AI chat · MCP Bridge ready (no agent listening)'
+                  : 'AI chat'
           }
           onClick={toggleOpen}
           style={{
             ...launcherStyle(spark),
-            ...(mcpConnected
+            ...(mcpAgentLive
               ? {
                   color: '#22c55e',
                   borderColor: 'rgba(34, 197, 94, 0.65)',
@@ -590,7 +599,7 @@ export function AiChat() {
               : {}),
             ...(anyRunning
               ? {
-                  animation: mcpConnected
+                  animation: mcpAgentLive
                     ? 'gcad-ai-mcp-ring 1.3s ease-in-out infinite'
                     : 'gcad-ai-pulse 1.4s ease-in-out infinite',
                 }
@@ -639,7 +648,7 @@ export function AiChat() {
             <span
               style={{
                 ...(anyRunning ? sparkPulse : sparkIdle),
-                ...(mcpConnected ? { color: '#22c55e' } : {}),
+                ...(mcpAgentLive ? { color: '#22c55e' } : {}),
               }}
               aria-hidden
             >
@@ -650,17 +659,21 @@ export function AiChat() {
                 style={mcpHeaderBanner}
                 title={
                   mcpBusy
-                    ? effectiveActivity ?? 'MCP Bridge working…'
-                    : mcpConnected
-                      ? 'Connected to Live MCP Bridge — API mode disabled'
-                      : 'Connecting to Live MCP Bridge…'
+                    ? effectiveActivity ?? 'MCP agent working…'
+                    : mcpAgentLive
+                      ? mcpAgentName
+                        ? `MCP agent listening (${mcpAgentName}) — API mode disabled`
+                        : 'MCP agent actively listening — API mode disabled'
+                      : mcpRelayConnected
+                        ? 'Relay ready, waiting for an MCP agent to connect and listen — API mode disabled'
+                        : 'Connecting to Live MCP relay…'
                 }
               >
                 <span style={mcpHeaderTitle}>MCP Live</span>
                 <span
                   style={{
                     ...mcpStatusPill,
-                    ...(mcpConnected
+                    ...(mcpAgentLive
                       ? {
                           color: '#22c55e',
                           borderColor: 'rgba(34, 197, 94, 0.45)',
@@ -674,8 +687,8 @@ export function AiChat() {
                           }
                         : {
                             color: '#eab308',
-                            borderColor: 'rgba(234, 179, 8, 0.45)',
-                            background: 'rgba(234, 179, 8, 0.12)',
+                            borderColor: 'rgba(234, 179, 8, 0.4)',
+                            background: 'rgba(234, 179, 8, 0.1)',
                           }),
                   }}
                 >
@@ -685,16 +698,18 @@ export function AiChat() {
                       width: 6,
                       height: 6,
                       borderRadius: '50%',
-                      background: mcpConnected ? '#22c55e' : mcpStatus === 'error' ? '#ef4444' : '#eab308',
+                      background: mcpAgentLive ? '#22c55e' : mcpStatus === 'error' ? '#ef4444' : '#eab308',
                     }}
                   />
                   {mcpBusy
                     ? 'Working…'
-                    : mcpConnected
-                      ? 'Connected'
+                    : mcpAgentLive
+                      ? 'Listening'
                       : mcpStatus === 'error'
                         ? 'Attention'
-                        : 'Connecting…'}
+                        : mcpRelayConnected
+                          ? 'No agent'
+                          : 'Connecting…'}
                 </span>
               </div>
             ) : (
@@ -950,7 +965,7 @@ export function AiChat() {
             style={composer}
             onSubmit={(event) => {
               event.preventDefault();
-              void send();
+              if (canSend) void send();
             }}
           >
             <input
@@ -1008,6 +1023,15 @@ export function AiChat() {
                 {PROVIDER_LABEL[activeProvider]} is text-only — switch to Claude, Gemini, ChatGPT, or Grok to send images.
               </div>
             )}
+            {usingMcp && !mcpAgentLive && (
+              <div role="status" style={visionWarning}>
+                {mcpStatus === 'error'
+                  ? mcpLastError ?? 'MCP Bridge needs attention — check AI Settings.'
+                  : mcpRelayConnected
+                    ? 'No MCP agent is listening right now. Connect an agent to your MCP URL — the badge turns green once it’s live.'
+                    : 'Connecting to Live MCP relay…'}
+              </div>
+            )}
             {attachNote && (
               <div role="status" style={attachNoteStyle}>
                 {attachNote}
@@ -1040,12 +1064,18 @@ export function AiChat() {
                 aria-label="Message"
                 rows={1}
                 value={draft}
-                placeholder={usingMcp ? 'Message MCP agent, or paste/drop an image' : 'Ask for a design, or paste/drop an image'}
+                placeholder={
+                  usingMcp
+                    ? mcpAgentLive
+                      ? 'Message MCP agent, or paste/drop an image'
+                      : 'Waiting for an MCP agent to listen…'
+                    : 'Ask for a design, or paste/drop an image'
+                }
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && !event.shiftKey) {
                     event.preventDefault();
-                    void send();
+                    if (canSend) void send();
                   }
                 }}
                 style={textareaStyle}

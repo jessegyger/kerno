@@ -22,6 +22,10 @@ const WS_MAGIC_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_WS_PAYLOAD_BYTES = 32 * 1024 * 1024;
 const LIST_TOOLS_TIMEOUT_MS = 10_000;
 const CALL_TOOL_TIMEOUT_MS = 90_000;
+/** Short grace after a chat_wait_message poll ends so back-to-back polls stay green without flicker. */
+const LISTENING_GRACE_MS = 6_000;
+/** Longer grace while an agent is actively handling a delivered user chat turn before calling chat_reply. */
+const TURN_GRACE_MS = 60_000;
 
 function encodeWsFrame(opcode: number, payload: Uint8Array): Buffer {
   const len = payload.byteLength;
@@ -226,6 +230,9 @@ interface TokenSession {
   pending: Map<string, PendingList | PendingCall>;
   inbox: McpUserChatMessage[];
   waiters: Set<PendingChatWait>;
+  agentName: string | null;
+  listeningGraceTimer: ReturnType<typeof setTimeout> | null;
+  lastSentListening: boolean | null;
 }
 
 function formatIncomingChat(msg: McpUserChatMessage): { ok: boolean; text: string; images?: McpImagePayload[] } {
@@ -265,10 +272,46 @@ export function localMcpPlugin(): Plugin {
   const getOrCreate = (token: string): TokenSession => {
     let session = sessions.get(token);
     if (!session) {
-      session = { ws: null, cachedTools: [], pending: new Map(), inbox: [], waiters: new Set() };
+      session = {
+        ws: null,
+        cachedTools: [],
+        pending: new Map(),
+        inbox: [],
+        waiters: new Set(),
+        agentName: null,
+        listeningGraceTimer: null,
+        lastSentListening: null,
+      };
       sessions.set(token, session);
     }
     return session;
+  };
+
+  const isAgentListening = (session: TokenSession): boolean =>
+    session.waiters.size > 0 || session.listeningGraceTimer !== null;
+
+  const pushAgentState = (session: TokenSession, force = false) => {
+    const listening = isAgentListening(session);
+    if (!force && session.lastSentListening === listening) return;
+    if (sendToBrowser(session, { type: 'agentState', listening, agentName: session.agentName })) {
+      session.lastSentListening = listening;
+    }
+  };
+
+  const clearListeningGrace = (session: TokenSession) => {
+    if (session.listeningGraceTimer !== null) {
+      clearTimeout(session.listeningGraceTimer);
+      session.listeningGraceTimer = null;
+    }
+  };
+
+  const armListeningGrace = (session: TokenSession, durationMs: number) => {
+    clearListeningGrace(session);
+    session.listeningGraceTimer = setTimeout(() => {
+      session.listeningGraceTimer = null;
+      pushAgentState(session);
+    }, durationMs);
+    pushAgentState(session);
   };
 
   const rejectAllPending = (session: TokenSession, reason: string) => {
@@ -308,22 +351,51 @@ export function localMcpPlugin(): Plugin {
   const waitForUserMessage = (
     session: TokenSession,
     args: Record<string, unknown>,
+    req?: IncomingMessage,
   ): Promise<{ ok: boolean; text: string; images?: McpImagePayload[] }> => {
     if (session.inbox.length > 0) {
       const next = session.inbox.shift()!;
+      armListeningGrace(session, TURN_GRACE_MS);
       return Promise.resolve(formatIncomingChat(next));
     }
-    const rawSec = typeof args.timeoutSec === 'number' && Number.isFinite(args.timeoutSec) ? args.timeoutSec : 45;
-    const timeoutMs = Math.max(1, Math.min(55, rawSec)) * 1000;
+    const rawSecCandidate =
+      typeof args.timeoutSec === 'number' && Number.isFinite(args.timeoutSec)
+        ? args.timeoutSec
+        : typeof args.timeoutSeconds === 'number' && Number.isFinite(args.timeoutSeconds)
+          ? args.timeoutSeconds
+          : 45;
+    const timeoutMs = Math.max(1, Math.min(55, rawSecCandidate)) * 1000;
     return new Promise((resolve) => {
+      let settled = false;
+      const onReqClose = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(waiter.timer);
+        session.waiters.delete(waiter);
+        if (session.waiters.size === 0) armListeningGrace(session, LISTENING_GRACE_MS);
+        resolve({ ok: true, text: JSON.stringify({ timedOut: true, message: null }) });
+      };
+      const finish = (res: { ok: boolean; text: string; images?: McpImagePayload[] }, deliveredMessage: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(waiter.timer);
+        req?.off('close', onReqClose);
+        session.waiters.delete(waiter);
+        if (session.waiters.size === 0) {
+          armListeningGrace(session, deliveredMessage ? TURN_GRACE_MS : LISTENING_GRACE_MS);
+        }
+        resolve(res);
+      };
       const waiter: PendingChatWait = {
-        resolve,
+        resolve: (res) => finish(res, true),
         timer: setTimeout(() => {
-          session.waiters.delete(waiter);
-          resolve({ ok: true, text: JSON.stringify({ timedOut: true, message: null }) });
+          finish({ ok: true, text: JSON.stringify({ timedOut: true, message: null }) }, false);
         }, timeoutMs),
       };
+      clearListeningGrace(session);
       session.waiters.add(waiter);
+      pushAgentState(session);
+      req?.once('close', onReqClose);
     });
   };
 
@@ -331,9 +403,16 @@ export function localMcpPlugin(): Plugin {
     session: TokenSession,
     name: string,
     args: Record<string, unknown>,
+    req?: IncomingMessage,
   ): Promise<{ ok: boolean; text: string; images?: McpImagePayload[] }> => {
     if (name === 'chat_wait_message' || name === 'chat.wait_message') {
-      return waitForUserMessage(session, args);
+      return waitForUserMessage(session, args, req);
+    }
+    // Keep turn grace alive while a listening agent executes follow-up CAD tools,
+    // and shorten back to normal poll grace once it finishes replying.
+    if (session.listeningGraceTimer !== null) {
+      const isFinalReply = (name === 'chat_reply' || name === 'chat.reply') && args.done !== false;
+      armListeningGrace(session, isFinalReply ? LISTENING_GRACE_MS : TURN_GRACE_MS);
     }
     if (!session.ws || !session.ws.isOpen) {
       return Promise.resolve({
@@ -396,6 +475,8 @@ export function localMcpPlugin(): Plugin {
 
       const ws = new TextWsConnection(socket, head);
       session.ws = ws;
+      session.lastSentListening = null;
+      pushAgentState(session, true);
 
       ws.onTextMessage = (raw) => {
         if (raw === 'ping') {
@@ -454,6 +535,7 @@ export function localMcpPlugin(): Plugin {
       ws.onClose = () => {
         if (session.ws === ws) {
           session.ws = null;
+          session.lastSentListening = null;
           rejectAllPending(session, 'Kerno browser tab disconnected.');
         }
       };
@@ -505,6 +587,8 @@ export function localMcpPlugin(): Plugin {
           res.end(
             JSON.stringify({
               connected: Boolean(session.ws && session.ws.isOpen),
+              agentListening: isAgentListening(session),
+              agentName: session.agentName,
               toolCount: session.cachedTools.length,
               queuedMessages: session.inbox.length,
             }),
@@ -551,8 +635,11 @@ export function localMcpPlugin(): Plugin {
           }
 
           const result = await handleMcpJsonRpc(payload, {
+            onInitialize: (clientName) => {
+              if (clientName) session.agentName = clientName;
+            },
             listTools: () => requestListTools(session),
-            callTool: (name, args) => requestCallTool(session, name, args),
+            callTool: (name, args) => requestCallTool(session, name, args, req),
           });
 
           res.statusCode = result.status;

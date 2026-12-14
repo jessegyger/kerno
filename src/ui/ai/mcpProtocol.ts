@@ -95,6 +95,11 @@ export type RelayToBrowserMessage =
       callId: string;
       name: string;
       arguments: Record<string, unknown>;
+    }
+  | {
+      type: 'agentState';
+      listening: boolean;
+      agentName?: string | null;
     };
 
 export interface JsonRpcRequest {
@@ -112,6 +117,7 @@ export interface JsonRpcResponse {
 }
 
 export interface McpRelayBackend {
+  onInitialize?: (clientName: string | null) => void;
   listTools: () => Promise<McpToolSchema[]>;
   callTool: (
     name: string,
@@ -174,6 +180,16 @@ export async function handleMcpJsonRpc(
       typeof req.params?.protocolVersion === 'string' && req.params.protocolVersion.trim()
         ? req.params.protocolVersion.trim()
         : MCP_PROTOCOL_VERSION;
+    const clientInfo = req.params?.clientInfo;
+    const clientName =
+      clientInfo &&
+      typeof clientInfo === 'object' &&
+      !Array.isArray(clientInfo) &&
+      typeof (clientInfo as Record<string, unknown>).name === 'string' &&
+      (clientInfo as Record<string, string>).name.trim()
+        ? (clientInfo as Record<string, string>).name.trim()
+        : null;
+    backend.onInitialize?.(clientName);
     return {
       status: 200,
       body: {

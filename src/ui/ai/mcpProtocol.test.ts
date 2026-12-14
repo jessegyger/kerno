@@ -7,7 +7,7 @@ import {
   MCP_SERVER_NAME,
   type McpRelayBackend,
 } from './mcpProtocol';
-import { generateMcpToken, mcpConfigSnippet } from './mcpBridge';
+import { generateMcpToken, mcpConfigSnippet, useMcpStore } from './mcpBridge';
 
 const sampleBackend: McpRelayBackend = {
   listTools: async () => [
@@ -102,6 +102,31 @@ describe('MCP protocol & bridge helpers', () => {
       content: [{ type: 'text', text: 'Invalid geometry.' }],
       isError: true,
     });
+  });
+
+  it('reports clientInfo.name on initialize and blocks chat send when no agent is actively listening', async () => {
+    let seenClient: string | null = null;
+    await handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'initialize',
+        params: { protocolVersion: '2025-03-26', clientInfo: { name: 'Antigravity', version: '2.0' } },
+      },
+      { ...sampleBackend, onInitialize: (name) => { seenClient = name; } },
+    );
+    expect(seenClient).toBe('Antigravity');
+
+    useMcpStore.setState({
+      enabled: true,
+      status: 'connected',
+      agentListening: false,
+      busy: false,
+      waitingForReply: false,
+    });
+    const res = useMcpStore.getState().sendUserMessage({ text: 'Hello?' });
+    expect(res.ok).toBe(false);
+    expect(useMcpStore.getState().waitingForReply).toBe(false);
   });
 
   it('exports design tab, live viewport camera, and section analysis tools in the AI/MCP catalog', async () => {

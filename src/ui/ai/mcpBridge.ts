@@ -136,6 +136,10 @@ interface McpState {
   enabled: boolean;
   token: string;
   status: McpBridgeStatus;
+  /** True only when an external MCP agent is actively listening on chat_wait_message (or finishing a turn). */
+  agentListening: boolean;
+  /** Optional MCP client name reported during initialize (e.g. Claude, Cursor, Antigravity). */
+  agentName: string | null;
   lastError: string | null;
   callCount: number;
   lastToolName: string | null;
@@ -264,7 +268,7 @@ function connectSocket(token: string): void {
   ws.addEventListener('open', () => {
     if (activeSocket !== ws) return;
     reconnectDelay = RECONNECT_MIN_MS;
-    useMcpStore.setState({ status: 'connected', lastError: null });
+    useMcpStore.setState({ status: 'connected', agentListening: false, lastError: null });
     const { tools } = buildMcpToolCatalog();
     sendJson(ws, { type: 'register', tools, clientInfo: currentClientInfo() });
 
@@ -289,6 +293,30 @@ function connectSocket(token: string): void {
       return;
     }
     if (!msg || typeof msg !== 'object') return;
+
+    if (msg.type === 'agentState') {
+      const listening = Boolean(msg.listening);
+      const agentName = typeof msg.agentName === 'string' && msg.agentName.trim() ? msg.agentName.trim() : null;
+      const prev = useMcpStore.getState();
+      if (!listening && prev.waitingForReply && inFlightTools === 0) {
+        if (busyHoldoffTimer !== null) {
+          clearTimeout(busyHoldoffTimer);
+          busyHoldoffTimer = null;
+        }
+        useMcpStore.setState({
+          agentListening: false,
+          agentName,
+          waitingForReply: false,
+          busy: false,
+          activity: null,
+          busySince: null,
+        });
+        emitMcpReply('The MCP agent stopped listening before replying.', true);
+      } else {
+        useMcpStore.setState({ agentListening: listening, agentName });
+      }
+      return;
+    }
 
     if (msg.type === 'listTools') {
       const { tools } = buildMcpToolCatalog();
@@ -391,13 +419,24 @@ function connectSocket(token: string): void {
     inFlightTools = 0;
     const state = useMcpStore.getState();
     if (!state.enabled) {
-      useMcpStore.setState({ status: 'off', lastError: null, busy: false, waitingForReply: false, activity: null, busySince: null });
+      useMcpStore.setState({
+        status: 'off',
+        agentListening: false,
+        agentName: null,
+        lastError: null,
+        busy: false,
+        waitingForReply: false,
+        activity: null,
+        busySince: null,
+      });
       return;
     }
     // Code 4009 = replaced by another tab using the same token; pause auto-reconnect to avoid ping-pong.
     if (event.code === 4009) {
       useMcpStore.setState({
         status: 'error',
+        agentListening: false,
+        agentName: null,
         lastError: 'Another tab connected with this token. Toggle off/on to reclaim here.',
         busy: false,
         waitingForReply: false,
@@ -406,7 +445,7 @@ function connectSocket(token: string): void {
       });
       return;
     }
-    useMcpStore.setState({ status: 'reconnecting', busy: false, activity: null });
+    useMcpStore.setState({ status: 'reconnecting', agentListening: false, busy: false, activity: null });
     const delay = reconnectDelay;
     reconnectDelay = Math.min(RECONNECT_MAX_MS, reconnectDelay * 2);
     reconnectTimer = setTimeout(() => {
@@ -442,6 +481,8 @@ export const useMcpStore = create<McpState>((set, get) => ({
   enabled: initialConfig.enabled,
   token: initialConfig.token,
   status: initialConfig.enabled ? 'connecting' : 'off',
+  agentListening: false,
+  agentName: null,
   lastError: null,
   callCount: 0,
   lastToolName: null,
@@ -471,7 +512,8 @@ export const useMcpStore = create<McpState>((set, get) => ({
       enabled,
       lastError: null,
       status: enabled ? 'connecting' : 'off',
-      ...(!enabled ? { busy: false, waitingForReply: false, activity: null, busySince: null } : {}),
+      agentListening: false,
+      ...(!enabled ? { agentName: null, busy: false, waitingForReply: false, activity: null, busySince: null } : {}),
     });
     if (enabled) connectSocket(token);
     else disconnectSocket();
@@ -484,6 +526,8 @@ export const useMcpStore = create<McpState>((set, get) => ({
     set({
       token,
       lastError: null,
+      agentListening: false,
+      agentName: null,
       callCount: 0,
       lastToolName: null,
       lastCallAt: null,
@@ -500,7 +544,13 @@ export const useMcpStore = create<McpState>((set, get) => ({
     if (!state.enabled || state.status !== 'connected' || !activeSocket || activeSocket.readyState !== WebSocket.OPEN) {
       return {
         ok: false,
-        error: 'MCP Bridge is not connected. Open Settings -> AI -> Live MCP Bridge and verify it shows Connected.',
+        error: 'MCP Bridge is not connected to the relay yet. Check Settings -> AI -> Live MCP Bridge.',
+      };
+    }
+    if (!state.agentListening && !state.busy) {
+      return {
+        ok: false,
+        error: 'No MCP agent is actively listening right now. Start your MCP agent on this URL — the indicator turns green once it is live.',
       };
     }
     msgCounter += 1;
