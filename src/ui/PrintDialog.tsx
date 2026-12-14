@@ -2942,7 +2942,7 @@ function PrintContextMenu({
               </MenuItem>
               <MenuItem
                 onClick={() => {
-                  arrange();
+                  arrange(undefined, { autoOrient: true });
                   onClose();
                 }}
               >
@@ -3031,7 +3031,7 @@ function PrintContextMenu({
           <MenuItem
             disabled={onPlateCount === 0}
             onClick={() => {
-              arrange(target.kind === 'bed' && target.plateId ? target.plateId : undefined);
+              arrange(target.kind === 'bed' && target.plateId ? target.plateId : undefined, { autoOrient: true });
               onClose();
             }}
           >
@@ -4115,8 +4115,8 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                   icon={<LayoutGrid size={22} />}
                   label="Arrange"
                   disabled={onActivePlate.length === 0}
-                  title="Lay every part on this plate out in a centred grid"
-                  onClick={() => arrange()}
+                  title="Auto-orient for minimal overhangs and pack parts onto this plate (0°, 90°, 45°)"
+                  onClick={() => arrange(undefined, { autoOrient: true })}
                 />
               </div>
               <div style={{ fontSize: 10, color: cssVar('text-muted') }}>

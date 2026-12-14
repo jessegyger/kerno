@@ -2,23 +2,27 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
   arrangeOnPlate,
+  autoOrientQuaternion,
   computePlateOrigins,
   findPlateAtWorld,
+  footprintHull2D,
   layFlatQuaternion,
   placeOnPlate,
+  quaternionFromTuple,
   rotateQuaternion,
   rotationDegrees,
+  smartArrangeOnPlate,
   transformPositions,
   triangleNormal,
   type PrintPlate,
 } from './printMath';
 import type { PrintMesh } from './printMesh';
 
-/** Unit-ish cube from (0,0,0) to (10,20,30), two triangles per face. */
-function boxMesh(): PrintMesh {
+/** Unit-ish cube from (0,0,0) to (w,d,h), two triangles per face. */
+function boxMesh(w = 10, d = 20, h = 30): PrintMesh {
   const p = [
-    0, 0, 0, 10, 0, 0, 10, 20, 0, 0, 20, 0,
-    0, 0, 30, 10, 0, 30, 10, 20, 30, 0, 20, 30,
+    0, 0, 0, w, 0, 0, w, d, 0, 0, d, 0,
+    0, 0, h, w, 0, h, w, d, h, 0, d, h,
   ];
   const i = [
     0, 1, 2, 0, 2, 3,
@@ -152,5 +156,59 @@ describe('print plate math', () => {
     expect(hit4?.plate.id).toBe('plate-4');
     expect(hit4?.localX).toBeCloseTo(100, 6);
     expect(hit4?.localY).toBeCloseTo(100, 6);
+  });
+
+  it('smartArrangeOnPlate rotates a part 90° before falling back to 45°', () => {
+    const rectHull = (w: number, d: number): [number, number][] => [
+      [-w / 2, -d / 2],
+      [w / 2, -d / 2],
+      [w / 2, d / 2],
+      [-w / 2, d / 2],
+    ];
+    const result = smartArrangeOnPlate(
+      [{ bodyId: 'bar', hull: rectHull(220, 80) }],
+      { width: 150, depth: 250, height: 200 },
+    );
+    expect(result.overflow).toEqual([]);
+    expect(result.anglesDeg.get('bar')).toBe(90);
+  });
+
+  it('smartArrangeOnPlate nests multiple long parts at 45° on a 256×256 bed when 0°/90° cannot fit', () => {
+    const rectHull = (w: number, d: number): [number, number][] => [
+      [-w / 2, -d / 2],
+      [w / 2, -d / 2],
+      [w / 2, d / 2],
+      [-w / 2, d / 2],
+    ];
+    // Window Vent dimensions: 295×26, 255×25, 231×38 on a 256×256 Bambu bed
+    const result = smartArrangeOnPlate(
+      [
+        { bodyId: 'base', hull: rectHull(295, 26) },
+        { bodyId: 'top', hull: rectHull(255, 25) },
+        { bodyId: 'slider', hull: rectHull(231, 38) },
+      ],
+      { width: 256, depth: 256, height: 256 },
+    );
+    expect(result.overflow).toEqual([]);
+    expect(Math.abs(result.anglesDeg.get('base') ?? 0)).toBe(45);
+    expect(Math.abs(result.anglesDeg.get('top') ?? 0)).toBe(45);
+    expect(Math.abs(result.anglesDeg.get('slider') ?? 0)).toBe(45);
+    // All three parts must sit at distinct non-overlapping positions inside the bed
+    const pBase = result.positions.get('base')!;
+    const pTop = result.positions.get('top')!;
+    const pSlider = result.positions.get('slider')!;
+    expect(Math.hypot(pBase.x - pTop.x, pBase.y - pTop.y)).toBeGreaterThan(25);
+    expect(Math.hypot(pBase.x - pSlider.x, pBase.y - pSlider.y)).toBeGreaterThan(25);
+    expect(Math.hypot(pTop.x - pSlider.x, pTop.y - pSlider.y)).toBeGreaterThan(25);
+  });
+
+  it('footprintHull2D extracts a 4-vertex hull for a box mesh and autoOrient respects maxHeight', () => {
+    const tallBox = boxMesh(40, 40, 280);
+    const hull = footprintHull2D(tallBox, [0, 0, 0, 1]);
+    expect(hull.length).toBe(4);
+    // With maxHeight=250, the 280mm tall box must tip onto its side so height <= 250
+    const q = autoOrientQuaternion(tallBox, 250);
+    const placed = placeOnPlate(tallBox, quaternionFromTuple(q), 100, 100);
+    expect(placed.height).toBeLessThanOrEqual(40.1);
   });
 });

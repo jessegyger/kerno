@@ -38,12 +38,14 @@ import { readPrintLayout, writePrintLayout, serializePrintLayout, type PrintLayo
 import { PRINT_QUALITIES, meshCentre, mirrorMesh, printMeshesFromSolids, type MirrorPlane, type PrintFormat, type PrintMesh, type PrintQuality } from './printMesh';
 import {
   DEFAULT_PLATE,
-  arrangeOnPlate,
   autoOrientQuaternion,
+  footprintHull2D,
   layFlatQuaternion,
   placeOnPlate,
   quaternionFromTuple,
   quaternionToTuple,
+  rotateQuaternion,
+  smartArrangeOnPlate,
   transformPositions,
   type PlateSize,
   type PrintPlate,
@@ -233,7 +235,7 @@ interface PrintState {
   layBodyOnFace: (id: string, worldNormal: [number, number, number]) => void;
   rotateBody: (id: string, axis: 'x' | 'y' | 'z', degrees: number) => void;
   resetBody: (id: string) => void;
-  arrange: (plateId?: string) => void;
+  arrange: (plateId?: string, opts?: { autoOrient?: boolean }) => void;
   setPlate: (plate: Partial<PlateSize>) => void;
   setQuality: (quality: PrintQuality) => void;
   setFormat: (format: PrintFormat) => void;
@@ -612,28 +614,37 @@ function effectiveMeshes(
   return meshes;
 }
 
-/** Lay the on-plate bodies for targetPlateId out in a centred grid. No history of its own. */
+/** Lay the on-plate bodies for targetPlateId out on the bed (0°/90°, falling back to ±45° polygon nesting). No history of its own. */
 function arrangeBodies(
   state: PrintState,
   bodies: PrintBody[],
   plate: PlateSize,
   targetPlateId = state.activePlateId,
+  autoOrient = false,
 ): { bodies: PrintBody[]; note: string | null } {
-  const measured = bodies
+  const baseQuats = new Map<string, [number, number, number, number]>();
+  const items = bodies
     .filter((body) => body.selected && plateIdOf(body, state) === targetPlateId && state.meshes[body.bodyId])
     .map((body) => {
       const mesh = state.meshes[body.bodyId];
-      const placement = placeOnPlate(mesh, quaternionFromTuple(body.quaternion), 0, 0);
-      return { bodyId: body.bodyId, width: placement.width, depth: placement.depth };
+      const baseQuat = autoOrient ? autoOrientQuaternion(mesh, plate.height) : body.quaternion;
+      baseQuats.set(body.bodyId, baseQuat);
+      return { bodyId: body.bodyId, hull: footprintHull2D(mesh, baseQuat) };
     });
-  if (measured.length === 0) return { bodies, note: null };
-  const arranged = arrangeOnPlate(measured, plate);
+  if (items.length === 0) return { bodies, note: null };
+  const arranged = smartArrangeOnPlate(items, plate);
   const next = bodies.map((body) => {
     if (plateIdOf(body, state) !== targetPlateId) return body;
     const mesh = state.meshes[body.bodyId];
     const centre = arranged.positions.get(body.bodyId);
-    if (!mesh || !centre) return body;
-    return placedBody(body, mesh, body.quaternion, centre.x, centre.y, plate);
+    const baseQuat = baseQuats.get(body.bodyId);
+    if (!mesh || !centre || !baseQuat) return body;
+    const extraZ = arranged.anglesDeg.get(body.bodyId) ?? 0;
+    const finalQuat =
+      Math.abs(extraZ) > 1e-6
+        ? quaternionToTuple(rotateQuaternion(quaternionFromTuple(baseQuat), 'z', extraZ))
+        : baseQuat;
+    return placedBody(body, mesh, finalQuat, centre.x, centre.y, plate);
   });
   const overflowNames = arranged.overflow
     .map((id) => next.find((body) => body.bodyId === id)?.name)
@@ -642,7 +653,7 @@ function arrangeBodies(
     bodies: next,
     note:
       overflowNames.length > 0
-        ? `Does not fit the plate: ${overflowNames.join(', ')}. Make the plate bigger or turn the part.`
+        ? `Does not fit the plate: ${overflowNames.join(', ')}. Make the plate bigger or split the part.`
         : noteFor(next.filter((b) => b.selected && plateIdOf(b, state) === targetPlateId), plate),
   };
 }
@@ -1774,11 +1785,11 @@ export const usePrintStore = create<PrintState>((set, get) => ({
     set({ bodies, note: noteFor(bodies.filter((b) => b.selected), after.plate, after) });
   },
 
-  arrange: (plateId) => {
+  arrange: (plateId, opts) => {
     const state = get();
     const targetPlateId = plateId ?? state.activePlateId;
     const targetSize = plateSizeFor(state, targetPlateId);
-    const arranged = arrangeBodies(state, state.bodies, targetSize, targetPlateId);
+    const arranged = arrangeBodies(state, state.bodies, targetSize, targetPlateId, Boolean(opts?.autoOrient));
     set({ ...historyOf(state), bodies: arranged.bodies, note: arranged.note });
   },
 
@@ -2600,11 +2611,12 @@ export const usePrintStore = create<PrintState>((set, get) => ({
       // Auto-orient newly placed bodies onto their flattest zero-overhang face
       let orientedBodies = get().bodies;
       if (autoOrientPendingIds.size > 0) {
+        const activeMaxZ = get().plate.height;
         orientedBodies = orientedBodies.map((body) => {
           if (!autoOrientPendingIds.has(body.bodyId)) return body;
           const mesh = meshes[body.bodyId];
           if (!mesh) return body;
-          return { ...body, quaternion: autoOrientQuaternion(mesh) };
+          return { ...body, quaternion: autoOrientQuaternion(mesh, activeMaxZ) };
         });
         autoOrientPendingIds.clear();
       }
