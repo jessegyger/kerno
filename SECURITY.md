@@ -6,7 +6,7 @@ Open-source Kerno runs **100% locally in your browser**:
 - CAD documents (`.krno`), assets, and caches stay in your browser's Origin Private File System (OPFS).
 - Expressions are parsed and evaluated with an in-house parser (no `eval` or `new Function`).
 - Optional BYOK AI API keys are stored locally in your browser and sent only to the provider you configure.
-- Optional local services (the Vite LAN dev server, Remote Kernel Compute, and the Fusion 360 Bridge on `127.0.0.1`) are intended for trusted local networks and require explicit local configuration or token pairing.
+- Optional local services (the Vite LAN dev server, Remote Kernel Compute, Live MCP Server, and the Fusion 360 Bridge on `127.0.0.1`) are intended for trusted local machines/networks and require explicit local opt-in.
 
 ## Reporting a Vulnerability
 

@@ -51,7 +51,7 @@ Kerno was built by a longtime Fusion 360 user who wanted to model exact B-Rep pa
 - **Unified `Push / Pull ↔ Extrude`** — switch mid-drag between **Push / Pull** (`Auto`, `Constrained`, `Move Wall`, or `New Offset` along slanted walls) and straight **Extrude** (`Join`, `Cut`, or `New body`), or branch straight from an existing extrude's cap face into a new offset or extrude in one click.
 
 ### 3. Interactive Physics Fit-Test & 3D Comparator
-- **Real-Time Physics / Fit-Test Simulator (`Simulate`)** — powered by Rapier3D: drop your multi-body parts into a live rigid-body simulation to test clearances, hinges, snap fits, and stability. Grab and wiggle parts with your pointer, pin stationary bases, weld multi-body sub-assemblies, pick any face as the floor plane, and monitor live contact, binding, and stress telemetry with collision audio.
+- **Real-Time Physics / Fit-Test Simulator (`Simulate`)** — powered by Rapier3D: drop your multi-body parts into a live rigid-body simulation to test clearances, hinges, snap fits, and stability. Grab and wiggle parts with your pointer, drive moving mechanisms with **live RPM motors**, test **Rubber / TPU** flexibility, view **red load-stress & binding** feedback, slice through live moving parts with **dynamic section caps**, pin stationary bases, weld multi-body sub-assemblies, pick any face as the floor plane, and hear real-time contact audio.
 - **Floating 3D Comparator Window** — open any saved Kerno design or external CAD file (**STEP, IGES, BREP, USD, STL**) in a movable, resizable side-by-side 3D inspection window with full Measure picking and dimension callouts.
 
 ### 4. Everything Editable Right from the Browser & Timeline
@@ -65,23 +65,24 @@ Kerno was built by a longtime Fusion 360 user who wanted to model exact B-Rep pa
 Go from parametric CAD straight to a multi-color print plate without fighting your slicer.
 - **Appearance Selection Sets** — select faces or bodies (for example, raised letters on a 3D-printed nameplate) and save them as a dedicated **Appearance group / selection set**, so you can recolor, swap materials, hover-highlight, or toggle visibility of that set independently in one click.
 - **Per-Body & Per-Face Materials** — apply colors and realistic procedural materials (3D Printed PLA, PLA Silk, Matte/Satin/Glossy Paint, Brushed Metal, Chrome Mirror, Clear Glass, Wood Grain, Concrete, Woven Fabric) with crease-angle face selection, 20 filament swatches, and custom saved colors.
-- **Multi-Bed 3D Print Workspace That Stays With Your Design** — arrange parts across **multiple print beds** (add, rename, and organize plates with preset bed sizes), orient parts with lay-on-face, 90° rotation, move/duplicate/mirror controls, adjust mesh tessellation quality, and jump straight to **Color in Appearance** in one click. Every plate layout, placement, and orientation **persists with your design**, so when you edit your CAD model and come back to print, your bed layouts are still ready to export.
+- **Multi-Bed 3D Print Workspace That Stays With Your Design** — arrange parts across **multiple print beds** (add, rename, and organize plates with preset bed sizes) with **smart auto-orient** and **0° / 90° / 45° polygon bed packing**, lay-on-face, 90° rotation, move/duplicate/mirror controls, adjustable mesh tessellation quality, and one-click **Color in Appearance**. Every plate layout, placement, and orientation **persists with your design**, so when you edit your CAD model and come back to print, your bed layouts are still ready to export.
 - **Native Multi-Color 3MF & STL Export** — colors and appearance groups map automatically to printable filament slots and export as ready-to-slice multi-color **3MF** files (with Bambu Studio / OrcaSlicer / PrusaSlicer `paint_color` extruder slot encoding) or binary **STL**.
 
 ### 6. Fusion 360 Bridge & My Fusion Library
 Bring your existing Fusion 360 history with you instead of starting from scratch.
-- **Local Fusion 360 Add-In** (`fusion/FusionKernoBridge/`) — connects locally over `127.0.0.1` with a generated token to scan all of your Fusion hubs, projects, and folders.
+- **Local Fusion 360 Add-In** (`fusion/FusionKernoBridge/`) — connects locally over `127.0.0.1` with 1-click install from Settings (local Kerno) or copy-paste setup, and scans all of your Fusion hubs, projects, and folders.
 - **Batch Archive & Multi-Format Export** — export designs in **STEP, F3D, STL, IGES, SAT, and SMT** locally (cached on disk and mirrored to browser OPFS for instant offline browsing).
 - **Parametric Timeline Replay** — walk a Fusion design's timeline step-by-step directly into Kerno features, or insert individual bodies from any archived STEP right into your active design.
 - **Rich Library Browser** — list & thumbnail grid views, interactive 3D preview with per-body visibility toggles, search/project filters, **Date Created** on every design (plus your earliest design & Fusion tenure at a glance), and one-click sorting by creation date, size, or body count.
 
-### 7. Local-First Architecture, LAN Remote Compute & BYOK AI
-- **100% Local-First in the Browser** — designs, assets, thumbnails, and cached B-Rep checkpoints live in browser OPFS with zero server dependency.
+### 7. Local-First Architecture, Live MCP Server, LAN Compute & AI
+- **100% Local-First in the Browser** — designs, assets, thumbnails, and cached B-Rep checkpoints live in browser OPFS with zero server dependency (loads in ~1 second).
 - **Native `.krno` File Format** — clean, diff-friendly canonical JSON preserving your full parametric feature timeline, sketches, assets, appearances, print beds, variables, and expressions (also opens legacy `.gcad` files).
 - **Broad CAD Import & Export** — STEP, IGES, BREP, SMB, STL, 3MF, OBJ, glTF/GLB, USD, DXF, and SVG.
+- **Built-In Live MCP Server** — connect external AI coding/CAD agents directly to your live Kerno viewport over MCP with two-way chat, design tab tools, smooth live camera control, section analysis, and automated viewport screenshot self-checks for fast parametric AI modeling.
+- **Multimodal BYOK AI Assistant** — optionally connect your own OpenAI, Anthropic, Google, DeepSeek, or xAI API key directly from the browser, with image input and live viewport feedback.
 - **LAN Broadcasting & Remote Kernel Compute** — broadcast your local Kerno server over LAN (with optional self-signed HTTPS and Host Wake Lock) so you can design from an iPad or MacBook while optionally offloading heavy B-Rep WASM rebuilds to your host desktop PC over WebSocket.
-- **Performance Monitor** — built-in performance window for inspecting rebuild times, tessellation, and kernel timings.
-- **BYOK AI Modeling Assistant** — optionally connect your own OpenAI, Anthropic, Google, DeepSeek, or xAI API key directly from the browser.
+- **Performance Monitor** — built-in performance window with per-feature timing breakdowns for inspecting rebuild times, tessellation, and kernel timings.
 
 ---
 
@@ -132,11 +133,13 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for architecture rules, PR guidelines, 
 
 ### Installing the Fusion 360 Bridge (Optional)
 
-1. Copy `fusion/FusionKernoBridge/` into your Fusion 360 Add-Ins folder:
-   - **Windows:** `%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns\FusionKernoBridge`
-   - **macOS:** `~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/AddIns/FusionKernoBridge`
-2. Restart Fusion 360 and run **Scripts and Add-Ins → Add-Ins → Kerno Bridge → Run**.
-3. Open **My Fusion Library** (or press `S` → `My Fusion Library`) in Kerno and paste the generated `token.txt` value.
+1. **Install the add-in:**
+   - **Local Kerno (1-click):** Open **Settings → Fusion bridge** and click **Install in Fusion 360**.
+   - **Or manual (mycad.space / manual copy):** Copy `FusionKernoBridge.py` and `FusionKernoBridge.manifest` from `fusion/FusionKernoBridge/` (or download them from **Settings → Fusion bridge**) into your Fusion 360 Add-Ins folder:
+     - **Windows:** `%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns\FusionKernoBridge`
+     - **macOS:** `~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/AddIns/FusionKernoBridge`
+2. Restart Fusion 360 once, then open **Utilities → Add-Ins → Scripts and Add-Ins → Add-Ins**, select **Kerno Bridge**, click **Run**, and check **Run on Startup**.
+3. In Kerno, open **My Fusion Library → Import from Fusion** (or press `S` → `My Fusion Library`) and click **Connect**. Future Bridge updates hot-reload automatically in ~2 seconds with no Fusion restart.
 
 ---
 

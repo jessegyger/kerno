@@ -8,7 +8,7 @@ Kerno incorporates or loads the following open-source libraries. All licenses ar
 
 | Package | Version | License | Upstream | Role in Kerno |
 | :--- | :--- | :--- | :--- | :--- |
-| `@classcad/smlibwasm` (Kernos) | `0.6.56` | MIT + Apache-2.0 (SMLib) + OFL-1.1 (Lato) | [jessegyger/kernos](https://github.com/jessegyger/kernos) · [awv-informatik/smlibpy](https://github.com/awv-informatik/smlibpy) · [NVIDIA-Omniverse/usd-brep](https://github.com/NVIDIA-Omniverse/usd-brep) | Exact NURBS B-Rep solid modeling kernel (WebAssembly) & Forge analytic operations |
+| `@classcad/smlibwasm` (Kernos) | `0.6.57` | MIT + Apache-2.0 (SMLib) + OFL-1.1 (Lato) | [jessegyger/kernos](https://github.com/jessegyger/kernos) · [awv-informatik/smlibpy](https://github.com/awv-informatik/smlibpy) · [NVIDIA-Omniverse/usd-brep](https://github.com/NVIDIA-Omniverse/usd-brep) | Exact NURBS B-Rep solid modeling kernel (WebAssembly) & Forge analytic operations |
 | `@salusoft89/planegcs` | `1.3.0` | LGPL-2.1-or-later | [Salusoft89/planegcs](https://github.com/Salusoft89/planegcs) · [FreeCAD](https://github.com/FreeCAD/FreeCAD) | 2D parametric sketch constraint solver (WASM, loaded as a separate module) |
 | `@dimforge/rapier3d-compat` | `0.21.0` | Apache-2.0 | [dimforge/rapier](https://github.com/dimforge/rapier) | Rigid-body physics & fit-test simulation |
 | `manifold-3d` | `3.5.5` | Apache-2.0 | [elalish/manifold](https://github.com/elalish/manifold) | Watertight mesh booleans & 3D print mesh operations |
@@ -34,4 +34,4 @@ Kerno uses `@salusoft89/planegcs` (FreeCAD's PlaneGCS compiled to WebAssembly) *
 
 ## SMLib / USD BRep & Kernos Attribution
 
-The WebAssembly B-Rep kernel in `vendor/kernos-0.6.56.tgz` is built from [jessegyger/kernos](https://github.com/jessegyger/kernos), which forks [awv-informatik/smlibpy](https://github.com/awv-informatik/smlibpy) (MIT) and compiles NVIDIA's open-source [usd-brep](https://github.com/NVIDIA-Omniverse/usd-brep) / SMLib (Apache-2.0) to WebAssembly, including the unmodified Lato font (SIL OFL-1.1) and Brotli static dictionary (MIT). See [NOTICE](./NOTICE) for full copyright statements.
+The WebAssembly B-Rep kernel in `vendor/kernos-0.6.57.tgz` is built from [jessegyger/kernos](https://github.com/jessegyger/kernos), which forks [awv-informatik/smlibpy](https://github.com/awv-informatik/smlibpy) (MIT) and compiles NVIDIA's open-source [usd-brep](https://github.com/NVIDIA-Omniverse/usd-brep) / SMLib (Apache-2.0) to WebAssembly, including the unmodified Lato font (SIL OFL-1.1) and Brotli static dictionary (MIT). See [NOTICE](./NOTICE) for full copyright statements.

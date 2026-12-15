@@ -41,7 +41,7 @@ GPL (any version), AGPL, SSPL, BUSL / Business Source, Elastic License, Commons 
 | Component | Package | License | Tier | Status | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | B-Rep kernel | NVIDIA SMLib (`NVIDIA-Omniverse/usd-brep`) | Apache-2.0 | ✅ | ✅ | Open-sourced Apache-2.0; compiled inside Kernos WASM |
-| Kernel WASM wrapper | `@classcad/smlibwasm` (Kernos `0.6.56`) | MIT + Apache-2.0 (SMLib) + OFL-1.1 (Lato) + MIT (Brotli dict) | ✅ | ✅ | Audited `NOTICE`: SMLib native, no OpenCASCADE bundled |
+| Kernel WASM wrapper | `@classcad/smlibwasm` (Kernos `0.6.57`) | MIT + Apache-2.0 (SMLib) + OFL-1.1 (Lato) + MIT (Brotli dict) | ✅ | ✅ | Audited `NOTICE`: SMLib native, no OpenCASCADE bundled |
 | Bundled font in wrapper | Lato | OFL-1.1 | ✅ | ✅ | Included unmodified in `smlibwasm` |
 | Font outline parser | `opentype.js` | MIT | ✅ | ✅ | Sketch & solid wrapped 3D text glyph contours |
 | 2D constraint solver | `@salusoft89/planegcs` (FreeCAD PlaneGCS) | LGPL-2.1-or-later | ⚠️ | ✅ | See §4.1; isolated into separate `planegcs` chunk in `vite.config.ts` |
