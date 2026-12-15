@@ -1,6 +1,7 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import wasm from 'vite-plugin-wasm';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -85,11 +86,33 @@ function readKernelVersion(): string {
   return 'Kernos';
 }
 
+function readBuildChangelog(repoDir: string): Array<{ sha: string; date: string; message: string }> {
+  try {
+    const out = execFileSync(
+      'git',
+      ['-C', repoDir, 'log', '-n', '20', '--pretty=format:%h%x1f%cI%x1f%s'],
+      { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] },
+    );
+    return out
+      .split(/\r?\n/)
+      .map((line) => line.split('\x1f'))
+      .filter((parts) => parts.length >= 3 && parts[0] && parts[2])
+      .map(([sha, date, ...rest]) => ({
+        sha: sha.trim(),
+        date: date.trim(),
+        message: rest.join('\x1f').trim(),
+      }));
+  } catch {
+    return [];
+  }
+}
+
 export default defineConfig({
   ...(process.env.VITE_CACHE_DIR ? { cacheDir: process.env.VITE_CACHE_DIR } : {}),
   define: {
     __BUILD_TIME__: JSON.stringify(Date.now()),
     __KERNEL_VERSION__: JSON.stringify(readKernelVersion()),
+    __BUILD_CHANGELOG__: JSON.stringify(readBuildChangelog(__dirname)),
   },
   plugins: [
     devBuildTimePlugin(),
