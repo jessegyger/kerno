@@ -157,7 +157,7 @@ describe('print exports', () => {
     expect(files.get('Metadata/project_settings.config')).toBeUndefined();
   });
 
-  it('writes standard 3MF colorgroup per-triangle colors without Bambu paint_color or profile overrides on single-plate exports', () => {
+  it('writes standard 3MF colorgroup plus Orca/Prusa paint_color and mmu_segmentation without overriding slicer profiles on single-plate exports', () => {
     const paintedCube: ThreeMfObject = {
       ...cube('Painted Letter'),
       extruder: 1,
@@ -180,14 +180,14 @@ describe('print exports', () => {
     ]);
     const model = files.get('3D/3dmodel.model')!;
     expect(model).not.toContain('BambuStudio-02.00.00.00');
-    expect(model).not.toContain('paint_color=');
+    expect(model).toContain('xmlns:slic3rpe="http://schemas.slic3r.org/3mf/2017/06"');
     expect(model).toContain('transform="1 0 0 0 1 0 0 0 1 128 128 0"');
     expect(model).toContain('<m:colorgroup id="3">');
     expect(model).toContain('<m:color color="#D8D2C8FF"/>');
     expect(model).toContain('<m:color color="#E11D48FF"/>');
     expect(model).toContain('<m:color color="#2563EBFF"/>');
-    expect(model).toContain('pid="3" p1="1" p2="1" p3="1"');
-    expect(model).toContain('pid="3" p1="2" p2="2" p3="2"');
+    expect(model).toContain('pid="3" p1="1" p2="1" p3="1" paint_color="8" slic3rpe:mmu_segmentation="8"');
+    expect(model).toContain('pid="3" p1="2" p2="2" p3="2" paint_color="0C" slic3rpe:mmu_segmentation="0C"');
     expect(files.get('Metadata/model_settings.config')).toBeUndefined();
     expect(files.get('Metadata/project_settings.config')).toBeUndefined();
   });

@@ -156,6 +156,17 @@ function buildColorGroupXml(id: number, filamentColors: readonly string[]): stri
   return `<m:colorgroup id="${id}">${colors}</m:colorgroup>`;
 }
 
+function objectHasPaintAttrs(object: ThreeMfObject): boolean {
+  const baseExtruder = Math.max(1, Math.floor(object.extruder ?? 1));
+  if (baseExtruder > 1) return true;
+  const slots = object.paintSlots;
+  if (!slots) return false;
+  for (let i = 0; i < slots.length; i += 1) {
+    if ((slots[i] ?? 0) > 0) return true;
+  }
+  return false;
+}
+
 function objectXml(
   object: ThreeMfObject,
   id: number,
@@ -208,21 +219,24 @@ function objectXml(
     const slot = slots ? (slots[tri] ?? 0) : 0;
     const extruderIndex = slot > 0 ? (object.paintExtruders?.[slot - 1] ?? slot + 1) : 0;
     const triExtruder = extruderIndex > 0 ? extruderIndex : baseExtruder;
-    if (colorGroup && colorGroup.count > 0) {
-      const colorIdx = Math.min(Math.max(0, triExtruder - 1), colorGroup.count - 1);
-      parts.push(
-        `<triangle v1="${v1}" v2="${v2}" v3="${v3}" pid="${colorGroup.id}" p1="${colorIdx}" p2="${colorIdx}" p3="${colorIdx}"/>`,
-      );
-    } else if (extruderIndex > 0) {
-      const paintCode = encodeBambuPaintColor(extruderIndex);
-      parts.push(
-        `<triangle v1="${v1}" v2="${v2}" v3="${v3}" paint_color="${paintCode}"/>`,
-      );
-    } else {
-      parts.push(
-        `<triangle v1="${v1}" v2="${v2}" v3="${v3}"/>`,
-      );
-    }
+    const paintExtruder = extruderIndex > 0 ? extruderIndex : baseExtruder > 1 ? baseExtruder : 0;
+    const colorAttrs =
+      colorGroup && colorGroup.count > 0
+        ? (() => {
+            const colorIdx = Math.min(Math.max(0, triExtruder - 1), colorGroup.count - 1);
+            return ` pid="${colorGroup.id}" p1="${colorIdx}" p2="${colorIdx}" p3="${colorIdx}"`;
+          })()
+        : '';
+    const paintAttrs =
+      paintExtruder > 0
+        ? (() => {
+            const paintCode = encodeBambuPaintColor(paintExtruder);
+            return paintCode
+              ? ` paint_color="${paintCode}" slic3rpe:mmu_segmentation="${paintCode}"`
+              : '';
+          })()
+        : '';
+    parts.push(`<triangle v1="${v1}" v2="${v2}" v3="${v3}"${colorAttrs}${paintAttrs}/>`);
   }
   parts.push('</triangles></mesh></object>');
   return parts.join('');
@@ -235,6 +249,7 @@ export function buildThreeMfModel(
 ): string {
   const filamentColors = options?.filamentColors ?? [];
   const hasColors = filamentColors.length > 0;
+  const hasPaintAttrs = objects.some(objectHasPaintAttrs);
   const colorGroupId = objects.length + 1;
   const colorGroup = hasColors ? { id: colorGroupId, count: filamentColors.length } : undefined;
   const colorGroupXml = hasColors ? buildColorGroupXml(colorGroupId, filamentColors) : '';
@@ -247,13 +262,14 @@ export function buildThreeMfModel(
     .join('');
   const bambuNs = options?.bambuMetadata ? ` xmlns:BambuStudio="${BBL_XMLNS}"` : '';
   const matNs = hasColors ? ` xmlns:m="${MAT_XMLNS}"` : '';
+  const slic3rNs = hasPaintAttrs ? ` xmlns:slic3rpe="${SLIC3RPE_XMLNS}"` : '';
   const bambuMeta = options?.bambuMetadata
     ? `<metadata name="Application">${BAMBU_APPLICATION}</metadata>` +
       '<metadata name="BambuStudio:3mfVersion">1</metadata>'
     : '';
   return (
     '<?xml version="1.0" encoding="UTF-8"?>' +
-    `<model unit="millimeter" xml:lang="en-US" xmlns="${CORE_XMLNS}"${bambuNs}${matNs}>` +
+    `<model unit="millimeter" xml:lang="en-US" xmlns="${CORE_XMLNS}"${bambuNs}${matNs}${slic3rNs}>` +
     bambuMeta +
     `<metadata name="Title">${escapeXml(title)}</metadata>` +
     `<resources>${resources}</resources>` +
@@ -367,6 +383,7 @@ const CORE_XMLNS = 'http://schemas.microsoft.com/3dmanufacturing/core/2015/02';
 const MAT_XMLNS = 'http://schemas.microsoft.com/3dmanufacturing/material/2015/02';
 const PROD_XMLNS = 'http://schemas.microsoft.com/3dmanufacturing/production/2015/06';
 const BBL_XMLNS = 'http://schemas.bambulab.com/package/2021';
+const SLIC3RPE_XMLNS = 'http://schemas.slic3r.org/3mf/2017/06';
 const MODEL_REL_TYPE = 'http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel';
 /**
  * Studio treats Application `BambuStudio-*` as its own project and only loads
@@ -438,6 +455,7 @@ function buildPlateModel(
   filamentColors: readonly string[] = [],
 ): string {
   const hasColors = filamentColors.length > 0;
+  const hasPaintAttrs = objects.some(({ object }) => objectHasPaintAttrs(object));
   const maxId = objects.reduce((m, o) => Math.max(m, o.id), 0);
   const colorGroupId = maxId + 1;
   const colorGroup = hasColors ? { id: colorGroupId, count: filamentColors.length } : undefined;
@@ -448,9 +466,10 @@ function buildPlateModel(
       .map(({ object, id }) => objectXml(object, id, productionUuid(id), colorGroup))
       .join('');
   const matNs = hasColors ? ` xmlns:m="${MAT_XMLNS}"` : '';
+  const slic3rNs = hasPaintAttrs ? ` xmlns:slic3rpe="${SLIC3RPE_XMLNS}"` : '';
   return (
     '<?xml version="1.0" encoding="UTF-8"?>' +
-    `<model unit="millimeter" xml:lang="en-US" xmlns="${CORE_XMLNS}"${matNs} xmlns:p="${PROD_XMLNS}" requiredextensions="p">` +
+    `<model unit="millimeter" xml:lang="en-US" xmlns="${CORE_XMLNS}"${matNs}${slic3rNs} xmlns:p="${PROD_XMLNS}" requiredextensions="p">` +
     `<resources>${resources}</resources><build></build></model>`
   );
 }
