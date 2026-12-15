@@ -203,8 +203,6 @@ import { useSectionAnalysisStore, parseSectionOffsetMm } from '../solid/sectionA
 import { usePhysicsStore } from '../physics/physicsSession';
 import { usePhysicsViewport } from '../physics/usePhysicsViewport';
 import { PhysicsViewportOverlay } from './physicsOverlay';
-import { useStressViewport } from '../analysis/useStressViewport';
-import { StressViewportOverlay } from './stressOverlay';
 import { useMeasureStore } from '../measure/measureSession';
 import { MeasureOverlay } from './MeasureOverlay';
 import {
@@ -1407,7 +1405,6 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const moveGroupRef = useRef<THREE.Group>(new THREE.Group());
   const moveCopyGroupRef = useRef<THREE.Group>(new THREE.Group());
   const physicsOverlayRef = useRef<PhysicsViewportOverlay | null>(null);
-  const stressOverlayRef = useRef<StressViewportOverlay | null>(null);
   const applyPhysicsTransformRef = useRef<() => void>(() => {});
   const moveGizmoRef = useRef<MoveGizmoHandle | null>(null);
   const sketchMoveGroupRef = useRef<THREE.Group>(new THREE.Group());
@@ -2192,9 +2189,6 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     const physicsOverlay = new PhysicsViewportOverlay();
     physicsOverlayRef.current = physicsOverlay;
     scene.add(physicsOverlay.group);
-    const stressOverlay = new StressViewportOverlay();
-    stressOverlayRef.current = stressOverlay;
-    scene.add(stressOverlay.group);
     scene.add(combineOverlayGroupRef.current);
     scene.add(splitBodyOverlayGroupRef.current);
     scene.add(mirrorOverlayGroupRef.current);
@@ -2460,7 +2454,6 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
         loftAngleGizmoGroupRef.current,
         moveCopyGroupRef.current,
       ...(physicsOverlayRef.current ? [physicsOverlayRef.current.group] : []),
-      ...(stressOverlayRef.current ? [stressOverlayRef.current.group] : []),
         previewRef.current,
         filletPreviewRef.current,
         chamferPreviewRef.current,
@@ -2853,7 +2846,6 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       patternCircAngleGroupRef.current,
       moveCopyGroupRef.current,
       ...(physicsOverlayRef.current ? [physicsOverlayRef.current.group] : []),
-      ...(stressOverlayRef.current ? [stressOverlayRef.current.group] : []),
       combineOverlayGroupRef.current,
       splitBodyOverlayGroupRef.current,
       mirrorOverlayGroupRef.current,
@@ -12429,15 +12421,6 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     markSceneDirtyRef,
     applyPhysicsTransformRef,
     onPhysicsTransformsRef: rebuildSectionCapsRef,
-  });
-
-  useStressViewport({
-    displaySolids,
-    solidGroupRef,
-    edgeRef,
-    curveOutlineRef,
-    stressOverlayRef,
-    markSceneDirtyRef,
   });
 
   // Raycasting for Face Picking

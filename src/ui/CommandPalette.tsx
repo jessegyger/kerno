@@ -35,7 +35,6 @@ const TOOL_ALIASES: Record<string, string[]> = {
   patternCirc3d: ['circular pattern', 'circ pattern', 'radial pattern', 'polar pattern', 'pattern', 'array', 'radial', 'solid pattern', 'repeat'],
   sectionAnalysis: ['section', 'section analysis', 'cutaway', 'cross section', 'slice', 'analysis', 'inspect'],
   physics: ['physics', 'simulate', 'sim', 'fit', 'clearance', 'gravity', 'wiggle', 'rattle', 'joint', 'motion', 'motor', 'rpm', 'spin', 'test'],
-  stressAnalysis: ['stress', 'stress test', 'fea', 'snap', 'snap fit', 'snap-fit', '3d print', 'layer', 'delaminate', 'strength', 'flex', 'bend', 'break', 'pla', 'petg', 'tpu'],
   measure: ['i', 'measure', 'inspect', 'distance', 'angle', 'length', 'area', 'radius', 'diameter', 'tangent'],
   offsetPlane: ['offset', 'offset plane', 'plane', 'construction', 'datum', 'construction plane'],
   planeAtAngle: ['angle', 'plane at angle', 'angled plane', 'plane', 'construction', 'datum', 'tilt'],
@@ -49,7 +48,7 @@ const TOOL_ALIASES: Record<string, string[]> = {
 };
 
 function sectionColor(section: string, toolId?: string): string {
-  if (toolId === 'sectionAnalysis' || toolId === 'measure' || toolId === 'physics' || toolId === 'stressAnalysis') {
+  if (toolId === 'sectionAnalysis' || toolId === 'measure' || toolId === 'physics') {
     return cssVar('palette-analysis');
   }
   if (section === 'Tools') return cssVar('palette-analysis');

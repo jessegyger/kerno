@@ -66,7 +66,6 @@ import '../solid/headlessFeatureTools';
 import '../construction/constructionPlaneTools';
 import '../solid/sectionAnalysisTool';
 import '../physics/physicsTool';
-import '../analysis/stressTool';
 import '../measure/measureTool';
 import { exportGcadFile, newGcadDocument } from '../core/io/fileActions';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
@@ -330,13 +329,11 @@ export function SketchToolbar() {
             t.id !== 'sectionAnalysis' &&
             t.id !== 'measure' &&
             t.id !== 'comparator' &&
-            t.id !== 'physics' &&
-            t.id !== 'stressAnalysis',
+            t.id !== 'physics',
         ),
         ...rawConstructionGroup.tools.filter((t) => t.id === 'measure'),
         ...rawConstructionGroup.tools.filter((t) => t.id === 'sectionAnalysis'),
         ...rawConstructionGroup.tools.filter((t) => t.id === 'physics'),
-        ...rawConstructionGroup.tools.filter((t) => t.id === 'stressAnalysis'),
         ...rawConstructionGroup.tools.filter((t) => t.id === 'comparator'),
       ],
     };
@@ -348,8 +345,7 @@ export function SketchToolbar() {
           tool.id === 'sectionAnalysis' ||
           tool.id === 'measure' ||
           tool.id === 'comparator' ||
-          tool.id === 'physics' ||
-          tool.id === 'stressAnalysis'
+          tool.id === 'physics'
             ? cssVar('palette-analysis')
             : grp.section === 'Construction'
               ? cssVar('palette-construction')
