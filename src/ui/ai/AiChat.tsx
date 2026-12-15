@@ -15,7 +15,7 @@ import {
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { Brain, Camera, ChevronDown, ChevronUp, CircleStop, Crosshair, Eraser, ImagePlus, Settings2, Sparkles, X } from 'lucide-react';
+import { Brain, Camera, ChevronDown, ChevronUp, CircleStop, Crosshair, Eraser, ImagePlus, Minus, Settings2, Sparkles, X } from 'lucide-react';
 import { useDocumentStore } from '../../core/commands/store';
 import { useKernelStore } from '../../kernel/client';
 import { useDesignStore } from '../../session/designStore';
@@ -146,6 +146,11 @@ export function AiChat() {
   const [capturingView, setCapturingView] = useState(false);
   const [attachNote, setAttachNote] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<AiImageAttachment | null>(null);
+  const [dismissedPeek, setDismissedPeek] = useState(false);
+
+  useEffect(() => {
+    setDismissedPeek(false);
+  }, [lines.length, anyRunning]);
 
   useEffect(() => {
     if (!attachNote) return;
@@ -330,7 +335,7 @@ export function AiChat() {
     ...rawButton,
     x: Math.min(buttonX, Math.max(8, chrome.width - rawButton.w - 8)),
   };
-  const reply = open ? '' : mcpBusy && effectiveActivity ? effectiveActivity : peekReply(lines);
+  const reply = open || dismissedPeek ? '' : mcpBusy && effectiveActivity ? effectiveActivity : peekReply(lines);
   const closed = open ? null : placeAiClosed(button, chrome.width, { reply: reply.length > 0, working: anyRunning });
   const spark = closed?.button ?? button;
   const block = open ? frame : spark;
@@ -587,7 +592,10 @@ export function AiChat() {
                   ? 'AI chat · MCP Bridge ready (no agent listening)'
                   : 'AI chat'
           }
-          onClick={toggleOpen}
+          onClick={() => {
+            setDismissedPeek(false);
+            toggleOpen();
+          }}
           style={{
             ...launcherStyle(spark),
             ...(mcpAgentLive
@@ -831,7 +839,32 @@ export function AiChat() {
             >
               <Settings2 size={14} />
             </button>
-            <button type="button" aria-label="Close AI chat" title="Close" onClick={collapse} style={iconBtn}>
+            <button
+              type="button"
+              aria-label="Minimize AI chat"
+              title="Minimize (keep reply preview beside AI button)"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => {
+                setMenuOpen(false);
+                setDismissedPeek(false);
+                collapse();
+              }}
+              style={iconBtn}
+            >
+              <Minus size={13} />
+            </button>
+            <button
+              type="button"
+              aria-label="Close AI chat"
+              title="Close"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => {
+                setMenuOpen(false);
+                setDismissedPeek(true);
+                collapse();
+              }}
+              style={iconBtn}
+            >
               <X size={14} />
             </button>
           </header>

@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ExternalLink, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ExternalLink, History } from 'lucide-react';
 import { cssVar } from './theme';
 import { STAMP_BOTTOM } from './chromeLayout';
+import { ToolHudShell } from './ToolHudShell';
 
 export interface ChangelogEntry {
   sha: string;
@@ -48,7 +49,6 @@ export const BuildStamp: React.FC = () => {
   const [kernelVersion, setKernelVersion] = useState(KERNEL_VERSION);
   const [now, setNow] = useState(() => Date.now());
   const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!import.meta.hot) return;
@@ -95,58 +95,25 @@ export const BuildStamp: React.FC = () => {
     return () => window.clearInterval(id);
   }, [now - buildMs < 60_000]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setOpen(false);
-      }
-    };
-    window.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [open]);
-
   return (
-    <div
-      ref={rootRef}
-      style={{
-        position: 'absolute',
-        right: 12,
-        bottom: STAMP_BOTTOM,
-        zIndex: open ? 80 : 10,
-        pointerEvents: 'auto',
-        fontFamily: 'system-ui, -apple-system, sans-serif',
-      }}
-    >
+    <>
       {open ? (
-        <div
-          role="dialog"
-          aria-label="Recent changes"
-          style={{
-            position: 'absolute',
-            right: 0,
-            bottom: 24,
-            width: 360,
-            maxWidth: 'calc(100vw - 24px)',
-            maxHeight: 360,
-            display: 'flex',
-            flexDirection: 'column',
-            borderRadius: 10,
-            background: cssVar('bg-elevated'),
-            border: `1px solid ${cssVar('border-strong')}`,
-            boxShadow: '0 12px 32px rgba(0, 0, 0, 0.35)',
-            color: cssVar('text'),
-            overflow: 'hidden',
-          }}
+        <ToolHudShell
+          category="solid"
+          title="What's New"
+          toolId="changelog"
+          icon={<History size={13} />}
+          as="div"
+          verticalWidth={360}
+          defaultHeight={380}
+          minWidth={260}
+          minHeight={180}
+          variant="panel"
+          minimizedSummary={kernelVersion}
+          onClose={() => setOpen(false)}
+          closeLabel="Close changelog"
+          closeTitle="Close changelog"
+          dataTestId="changelog-window"
         >
           <div
             style={{
@@ -154,46 +121,45 @@ export const BuildStamp: React.FC = () => {
               alignItems: 'center',
               justifyContent: 'space-between',
               gap: 8,
-              padding: '10px 12px',
+              paddingBottom: 6,
               borderBottom: `1px solid ${cssVar('border')}`,
               flex: 'none',
             }}
           >
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 700, color: cssVar('text') }}>What&apos;s New</div>
-              <div style={{ fontSize: 11, color: cssVar('text-muted') }}>
-                {kernelVersion} · updated {formatRelative(now - buildMs)}
-              </div>
-            </div>
-            <button
-              type="button"
-              aria-label="Close changelog"
-              onClick={() => setOpen(false)}
+            <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>
+              {kernelVersion} · updated {formatRelative(now - buildMs)}
+            </span>
+            <a
+              href="https://github.com/jessegyger/kerno/commits/main"
+              target="_blank"
+              rel="noreferrer"
+              onPointerDown={(e) => e.stopPropagation()}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
-                justifyContent: 'center',
-                width: 24,
-                height: 24,
-                borderRadius: 6,
-                border: 'none',
-                background: 'transparent',
-                color: cssVar('text-muted'),
-                cursor: 'pointer',
+                gap: 4,
+                fontSize: 11,
+                fontWeight: 600,
+                color: cssVar('accent'),
+                textDecoration: 'none',
               }}
             >
-              <X size={14} />
-            </button>
+              <span>GitHub</span>
+              <ExternalLink size={11} />
+            </a>
           </div>
 
           <div
-            className="gcad-scroll"
+            className="gcad-tool-hud-scroll"
+            onPointerDown={(e) => e.stopPropagation()}
             style={{
-              overflowY: 'auto',
-              padding: '8px 10px',
               display: 'flex',
               flexDirection: 'column',
               gap: 6,
+              flex: 1,
+              minHeight: 0,
+              overflowY: 'auto',
+              paddingTop: 6,
             }}
           >
             {BUILD_CHANGELOG.length > 0 ? (
@@ -209,19 +175,19 @@ export const BuildStamp: React.FC = () => {
                     gap: 2,
                     padding: '6px 8px',
                     borderRadius: 7,
-                    background: cssVar('section-bg'),
+                    background: cssVar('surface-raised'),
                     border: `1px solid ${cssVar('border')}`,
                     textDecoration: 'none',
                     color: cssVar('text'),
                   }}
                 >
-                  <div style={{ fontSize: 12, lineHeight: 1.35, color: cssVar('text') }}>{entry.message}</div>
+                  <div style={{ fontSize: 11.5, lineHeight: 1.35, color: cssVar('text') }}>{entry.message}</div>
                   <div
                     style={{
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
-                      fontSize: 10.5,
+                      fontSize: 10,
                       color: cssVar('text-muted'),
                     }}
                   >
@@ -231,42 +197,12 @@ export const BuildStamp: React.FC = () => {
                 </a>
               ))
             ) : (
-              <div style={{ fontSize: 12, color: cssVar('text-muted'), padding: '8px 4px', lineHeight: 1.45 }}>
+              <div style={{ fontSize: 11.5, color: cssVar('text-muted'), padding: '8px 4px', lineHeight: 1.45 }}>
                 View the latest updates and commit history on GitHub.
               </div>
             )}
           </div>
-
-          <div
-            style={{
-              padding: '8px 12px',
-              borderTop: `1px solid ${cssVar('border')}`,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              flex: 'none',
-              background: cssVar('section-bg'),
-            }}
-          >
-            <a
-              href="https://github.com/jessegyger/kerno/commits/main"
-              target="_blank"
-              rel="noreferrer"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                fontSize: 11.5,
-                fontWeight: 600,
-                color: cssVar('accent'),
-                textDecoration: 'none',
-              }}
-            >
-              <span>Full changelog on GitHub</span>
-              <ExternalLink size={12} />
-            </a>
-          </div>
-        </div>
+        </ToolHudShell>
       ) : null}
 
       <button
@@ -275,6 +211,11 @@ export const BuildStamp: React.FC = () => {
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         style={{
+          position: 'absolute',
+          right: 12,
+          bottom: STAMP_BOTTOM,
+          zIndex: 10,
+          pointerEvents: 'auto',
           padding: '2px 5px',
           margin: '-2px -5px',
           borderRadius: 5,
@@ -286,11 +227,11 @@ export const BuildStamp: React.FC = () => {
           color: open ? cssVar('text') : cssVar('text-muted'),
           opacity: open ? 1 : 0.85,
           cursor: 'pointer',
-          fontFamily: 'inherit',
+          fontFamily: 'system-ui, -apple-system, sans-serif',
         }}
       >
         {kernelVersion} · {formatRelative(now - buildMs)}
       </button>
-    </div>
+    </>
   );
 };

@@ -32,6 +32,7 @@ function fits(box: Box, width: number, timelineTop: number, obstacles: Box[]): b
 function anchorsFor(obstacles: Box[]): number[] {
   const xs = [GAP];
   for (const obstacle of obstacles) xs.push(obstacle.x + obstacle.w + GAP);
+  xs.sort((a, b) => a - b);
   return xs;
 }
 

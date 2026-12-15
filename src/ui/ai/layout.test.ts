@@ -68,6 +68,15 @@ describe('AI chat placement', () => {
     expect(button.x).toBeGreaterThanOrEqual(tallBrowser.x + tallBrowser.w);
   });
 
+  it('opens beside a tall desktop browser on the left instead of jumping past a centered toolbar to the far right', () => {
+    const wideToolbar: Box = { x: 420, y: 12, w: 600, h: 48 };
+    const tallBrowser: Box = { x: 12, y: 44, w: 210, h: 720 };
+    const panel = placeAiPanel(1440, 820, [wideToolbar, tallBrowser]);
+    expect(panel.x).toBe(tallBrowser.x + tallBrowser.w + 8);
+    expect(panel.x).toBeLessThan(300);
+    clearOf(panel, [wideToolbar, tallBrowser], 820);
+  });
+
   it('puts an error to the right of the closed reply line', () => {
     const button = placeAiSparkle(768);
     const reply = placeAiReplyLine(button, 1280).line;
