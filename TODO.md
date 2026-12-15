@@ -8,6 +8,8 @@
 - [x] **Optional LAN Remote Kernel Compute (Settings toggle)** — offload `src/kernel/client.ts` `WorkerRequest`/`WorkerResponse` messages over a local WebSocket to a lightweight Kernos compute endpoint running on the host PC (`SMLibKernelAdapter` in Node), streaming binary tessellated meshes back to thin clients (iPad / laptop) while keeping Three.js rendering local.
 - [ ] **Live parallel & perpendicular angle-inference snapping while drawing sketch lines** — perpendicular snapping exists in `src/sketch/snaps.ts`; add Fusion 360-style live parallel angle inference against existing sketch lines, show a parallel/perpendicular reference highlight badge, and auto-apply the `parallel` / `perpendicular` constraint on click.
 - [x] **Live MCP Server & Multimodal AI Assistant** — built-in Live MCP Bridge (`src/ui/ai/mcpBridge.ts`, `mcpProtocol.ts`) with two-way MCP chat, viewport screenshot self-check, smooth live camera control, design tab tools, and section analysis.
+- [ ] **Custom Minimal Breakaway Support Designer (3D Print)** — CAD-level tools to place targeted, minimal breakaway support pillars, fins, or sacrificial bridges right under critical overhangs with tuned snap-off gaps — letting makers use far less material and get cleaner undersides than auto-generated slicer supports.
+- [ ] **Layer-Strength Print Orientation Analyzer (3D Print)** — interactive tool to test, visualize, and refine part orientation on the print bed for maximum layer-line strength (highlighting weak Z-axis tension/shear cross-sections alongside overhang trade-offs before exporting).
 
 ## Rebuild & Solid-Loading Performance
 
