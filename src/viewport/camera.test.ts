@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { CadCameraController, HOME_VIEW_DIRECTION, HOME_VIEW_UP, MODIFIER_CLICK_SLOP_PX, primaryPointerAction } from './camera';
+import { DEFAULT_NAVIGATION_SETTINGS } from './navigationConfig';
 
 function fakeElement(): HTMLElement {
   return {
@@ -648,5 +649,37 @@ describe('plane picker view', () => {
       preventDefault: () => {},
     } as unknown as WheelEvent);
     expect(camera.position.distanceTo(posBeforeOrbit)).toBeCloseTo(0, 6);
+  });
+
+  it('constrained orbit keeps world Z-up level, clamps poles, and exits Top view smoothly', () => {
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 10000);
+    camera.up.set(0, 0, 1);
+    camera.position.set(100, -100, 80);
+    camera.lookAt(0, 0, 0);
+    const controller = new CadCameraController(camera, fakeElement(), {
+      navigation: { ...DEFAULT_NAVIGATION_SETTINGS, orbitMode: 'constrained' },
+    });
+
+    // Diagonal drags keep camera.up locked to +Z (no horizon roll)
+    controller.orbit(120, 45);
+    controller.orbit(-80, -60);
+    controller.orbit(55, 30);
+    expect(camera.up.x).toBeCloseTo(0, 6);
+    expect(camera.up.y).toBeCloseTo(0, 6);
+    expect(camera.up.z).toBeCloseTo(1, 6);
+
+    // Extreme vertical drag clamps near +Z pole without flipping upside down
+    controller.orbit(0, 2000);
+    expect(camera.position.z).toBeGreaterThan(0);
+    expect(camera.up.z).toBeCloseTo(1, 6);
+
+    // Starting straight down from +Z Top view with up = +Y exits toward -Y instead of snapping to +X
+    camera.position.set(0, 0, 200);
+    camera.up.set(0, 1, 0);
+    camera.lookAt(0, 0, 0);
+    controller.orbit(0, -40);
+    expect(camera.position.y).toBeLessThan(-1);
+    expect(Math.abs(camera.position.x)).toBeLessThan(1e-3);
+    expect(camera.up.z).toBeCloseTo(1, 6);
   });
 });

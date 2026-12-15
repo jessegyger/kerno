@@ -66,6 +66,7 @@ export function NavigationSettingsPanel() {
 
   const isDefault =
     nav.preset === DEFAULT_NAVIGATION_SETTINGS.preset &&
+    (nav.orbitMode ?? 'free') === DEFAULT_NAVIGATION_SETTINGS.orbitMode &&
     nav.orbit === DEFAULT_NAVIGATION_SETTINGS.orbit &&
     nav.orbitAlt === DEFAULT_NAVIGATION_SETTINGS.orbitAlt &&
     nav.pan === DEFAULT_NAVIGATION_SETTINGS.pan &&
@@ -108,6 +109,52 @@ export function NavigationSettingsPanel() {
           <RotateCcw size={13} />
           Reset defaults
         </button>
+      </div>
+
+      {/* Orbit Style */}
+      <div>
+        <div style={sectionTitleStyle}>Orbit Style</div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+          {(
+            [
+              {
+                id: 'free',
+                label: 'Free Orbit',
+                desc: 'Full 360° trackball rotation in any direction',
+              },
+              {
+                id: 'constrained',
+                label: 'Constrained Orbit',
+                desc: 'Turntable Z-up orbit that keeps the horizon level',
+              },
+            ] as const
+          ).map((mode) => {
+            const active = (nav.orbitMode ?? 'free') === mode.id;
+            return (
+              <button
+                key={mode.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setNavigation({ orbitMode: mode.id })}
+                style={{
+                  textAlign: 'left',
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  border: `1px solid ${active ? cssVar('accent-border-strong') : cssVar('border')}`,
+                  background: active ? cssVar('accent-soft') : cssVar('section-bg'),
+                  color: cssVar('text'),
+                  cursor: 'pointer',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 3,
+                }}
+              >
+                <div style={{ fontSize: 13, fontWeight: 600 }}>{mode.label}</div>
+                <div style={{ fontSize: 11, color: cssVar('text-muted'), lineHeight: 1.35 }}>{mode.desc}</div>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Presets */}

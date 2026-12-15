@@ -601,6 +601,39 @@ export class CadCameraController {
   public orbit(dx: number, dy: number): void {
     const orbitMult = this.options.navigation?.orbitSpeed ?? 1;
     const speed = this.rotSpeed() * orbitMult;
+    const orbitMode = this.options.navigation?.orbitMode ?? 'free';
+
+    if (orbitMode === 'constrained') {
+      const offset = new THREE.Vector3().subVectors(this.camera.position, this.target);
+      const radius = offset.length();
+      if (radius < 1e-9) return;
+      const xyLen = Math.hypot(offset.x, offset.y);
+      let theta: number;
+      if (xyLen > 1e-5 * radius) {
+        theta = Math.atan2(offset.y, offset.x);
+      } else {
+        // Looking straight down/up along ±Z (e.g. from ViewCube Top/Bottom): derive azimuth from camera.up so we don't jump.
+        const sign = offset.z >= 0 ? -1 : 1;
+        const refX = sign * this.camera.up.x;
+        const refY = sign * this.camera.up.y;
+        theta = Math.hypot(refX, refY) > 1e-6 ? Math.atan2(refY, refX) : 0;
+      }
+      const phi = Math.asin(Math.max(-1, Math.min(1, offset.z / radius)));
+      const maxPitch = Math.PI / 2 - 1e-3;
+      const nextTheta = theta - dx * speed;
+      const nextPhi = Math.max(-maxPitch, Math.min(maxPitch, phi + dy * speed));
+      const cosPhi = Math.cos(nextPhi);
+      offset.set(
+        radius * cosPhi * Math.cos(nextTheta),
+        radius * cosPhi * Math.sin(nextTheta),
+        radius * Math.sin(nextPhi),
+      );
+      this.camera.position.copy(this.target).add(offset);
+      this.camera.up.set(0, 0, 1);
+      this.camera.lookAt(this.target);
+      return;
+    }
+
     const up = this.camera.up.clone().normalize();
     const view = new THREE.Vector3().subVectors(this.target, this.camera.position).normalize();
     const right = new THREE.Vector3().crossVectors(view, up).normalize();

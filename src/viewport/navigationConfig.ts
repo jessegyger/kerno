@@ -26,8 +26,11 @@ export type MouseNavBinding =
   | 'alt+middle'
   | 'alt+left';
 
+export type OrbitMode = 'free' | 'constrained';
+
 export interface NavigationSettings {
   preset: NavigationPresetId;
+  orbitMode: OrbitMode;
   orbit: MouseNavBinding;
   orbitAlt: MouseNavBinding;
   pan: MouseNavBinding;
@@ -122,6 +125,7 @@ export const NAVIGATION_PRESETS: ReadonlyArray<NavigationPresetSpec> = [
 
 export const DEFAULT_NAVIGATION_SETTINGS: NavigationSettings = {
   preset: 'kerno',
+  orbitMode: 'free',
   orbit: 'right',
   orbitAlt: 'shift+middle',
   pan: 'middle',
