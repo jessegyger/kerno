@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { ContactHotspot, PhysicsMotorConfig, PhysicsSolidInput } from '../physics/physicsEngine';
 import { buildMergedBodyGeometry } from '../physics/physicsEngine';
+import type { HoveredPhysicsFace } from '../physics/physicsSession';
 
 const MAX_SHADER_HOTSPOTS = 24;
 
@@ -74,6 +75,10 @@ export class PhysicsViewportOverlay {
 
   private surfaceGroup = new THREE.Group();
   private motorGroup = new THREE.Group();
+  private floorHoverMesh: THREE.Mesh | null = null;
+  private floorHoverGeo: THREE.BufferGeometry | null = null;
+  private floorHoverMat: THREE.MeshBasicMaterial;
+  private floorHoverKey: string | null = null;
   private bodyOverlays = new Map<string, BodySurfaceOverlay>();
   private motorRingGeo: THREE.BufferGeometry;
   private motorRingMat: THREE.LineBasicMaterial;
@@ -154,6 +159,17 @@ export class PhysicsViewportOverlay {
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
+    });
+
+    this.floorHoverMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.44,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
     });
 
     // Grab spring tether
@@ -299,6 +315,7 @@ export class PhysicsViewportOverlay {
     matrices?: Map<string, THREE.Matrix4>,
     weldDraftIds: string[] = [],
     showWeldTints = false,
+    showMotorHover = false,
   ): void {
     const pinnedSet = new Set(pinnedBodyIds);
     const weldSet = new Set(weldDraftIds);
@@ -321,10 +338,11 @@ export class PhysicsViewportOverlay {
 
       const isWeld = showWeldTints && weldSet.has(bodyId);
       const isWeldHover = showWeldTints && hoveredBodyId === bodyId;
+      const isMotorHover = showMotorHover && hoveredBodyId === bodyId;
       const isPinned = pinnedSet.has(bodyId);
       const isPinHover = showPinTints && hoveredBodyId === bodyId;
 
-      if (isWeld || isWeldHover) {
+      if (isWeld || isWeldHover || isMotorHover) {
         rec.pinMesh.visible = true;
         rec.pinMesh.material = this.weldMaterial;
       } else if (isPinned || isPinHover) {
@@ -334,6 +352,74 @@ export class PhysicsViewportOverlay {
         rec.pinMesh.visible = false;
       }
     }
+  }
+
+  /** Highlights the exact hovered planar face during Pick Bottom Face mode. */
+  updateHoveredFloorFace(
+    hoveredFace: HoveredPhysicsFace | null,
+    solids: PhysicsSolidInput[],
+    matrices?: Map<string, THREE.Matrix4>,
+  ): void {
+    if (!hoveredFace) {
+      if (this.floorHoverMesh) this.floorHoverMesh.visible = false;
+      this.floorHoverKey = null;
+      return;
+    }
+
+    const key = `${hoveredFace.bodyId}::${hoveredFace.pickToken ?? hoveredFace.faceName}`;
+    if (key !== this.floorHoverKey || !this.floorHoverMesh) {
+      this.disposeFloorHover();
+      const solid = solids.find((s) => s.bodyId === hoveredFace.bodyId);
+      const face = solid?.faces.find((f) => {
+        const tf = f as { pickToken?: string; faceName?: string };
+        return hoveredFace.pickToken && tf.pickToken
+          ? tf.pickToken === hoveredFace.pickToken
+          : tf.faceName === hoveredFace.faceName;
+      });
+      if (!face || face.positions.length === 0 || face.indices.length === 0) {
+        this.floorHoverKey = null;
+        return;
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(face.positions), 3));
+      geo.setIndex(new THREE.BufferAttribute(new Uint32Array(face.indices), 1));
+      const mesh = new THREE.Mesh(geo, this.floorHoverMat);
+      mesh.renderOrder = 27;
+      mesh.frustumCulled = false;
+      this.floorHoverGeo = geo;
+      this.floorHoverMesh = mesh;
+      this.floorHoverKey = key;
+      this.group.add(mesh);
+    }
+
+    const mesh = this.floorHoverMesh;
+    if (!mesh) return;
+    const mat = matrices?.get(hoveredFace.bodyId);
+    if (mat) {
+      mesh.matrixAutoUpdate = false;
+      mesh.matrix.copy(mat);
+      mesh.matrixWorldNeedsUpdate = true;
+    } else if (!mesh.matrixAutoUpdate) {
+      mesh.matrixAutoUpdate = true;
+      mesh.position.set(0, 0, 0);
+      mesh.rotation.set(0, 0, 0);
+      mesh.scale.set(1, 1, 1);
+      mesh.updateMatrix();
+      mesh.matrixWorldNeedsUpdate = true;
+    }
+    mesh.visible = true;
+  }
+
+  private disposeFloorHover(): void {
+    if (this.floorHoverMesh) {
+      this.group.remove(this.floorHoverMesh);
+      this.floorHoverMesh = null;
+    }
+    if (this.floorHoverGeo) {
+      this.floorHoverGeo.dispose();
+      this.floorHoverGeo = null;
+    }
+    this.floorHoverKey = null;
   }
 
   /**
@@ -527,6 +613,7 @@ export class PhysicsViewportOverlay {
 
   clear(): void {
     this.disposeSurfaces();
+    this.disposeFloorHover();
     while (this.motorGroup.children.length > 0) {
       this.motorGroup.remove(this.motorGroup.children[0]!);
     }
@@ -539,6 +626,8 @@ export class PhysicsViewportOverlay {
 
   dispose(): void {
     this.disposeSurfaces();
+    this.disposeFloorHover();
+    this.floorHoverMat.dispose();
     this.motorRingGeo.dispose();
     this.motorRingMat.dispose();
     this.motorArrowGeo.dispose();

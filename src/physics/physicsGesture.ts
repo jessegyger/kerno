@@ -213,20 +213,49 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
     return true;
   }
 
+  // Never block Shift/middle/right viewport orbiting while hovering in Simulate
+  if (event.shiftKey || (event.buttons !== undefined && (event.buttons & 6) !== 0)) {
+    if (store.hoveredFloorFace !== null) store.setHoveredFloorFace(null);
+    return false;
+  }
+
   const hit = hitSolidFace(host);
   const bodyId = (hit?.object.userData?.bodyId as string | undefined) ?? null;
   if (store.hoveredBodyId !== bodyId) {
     store.setHoveredBodyId(bodyId);
   }
 
+  if (store.mode === 'floor') {
+    const valid = Boolean(hit && isHitPlanarFace(hit, host));
+    if (valid && hit) {
+      const fBodyId = hit.object.userData?.bodyId as string | undefined;
+      const fName = hit.object.userData?.faceName as string | undefined;
+      const fToken = hit.object.userData?.pickToken as string | undefined;
+      const prev = store.hoveredFloorFace;
+      if (
+        fBodyId &&
+        fName &&
+        (!prev || prev.bodyId !== fBodyId || prev.faceName !== fName || prev.pickToken !== fToken)
+      ) {
+        store.setHoveredFloorFace({ bodyId: fBodyId, faceName: fName, ...(fToken ? { pickToken: fToken } : {}) });
+      }
+      host.setCursor('pointer');
+      return true;
+    }
+    if (store.hoveredFloorFace !== null) {
+      store.setHoveredFloorFace(null);
+    }
+    host.setCursor('default');
+    return false;
+  }
+
+  if (store.hoveredFloorFace !== null) {
+    store.setHoveredFloorFace(null);
+  }
+
   if (store.mode === 'pin' || store.mode === 'weld' || store.mode === 'motor') {
     host.setCursor(bodyId ? 'pointer' : 'default');
     return Boolean(bodyId);
-  }
-  if (store.mode === 'floor') {
-    const valid = Boolean(hit && isHitPlanarFace(hit, host));
-    host.setCursor(valid ? 'crosshair' : 'default');
-    return valid;
   }
   // Grab mode: every body (including pinned bases) is grabbable
   if (bodyId) {

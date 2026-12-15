@@ -28,6 +28,12 @@ export interface PhysicsFloorSpec {
   label: string;
 }
 
+export interface HoveredPhysicsFace {
+  bodyId: string;
+  faceName: string;
+  pickToken?: string;
+}
+
 export interface PhysicsRuntimeBridge {
   startGrab: (bodyId: string, hitWorldMm: [number, number, number]) => boolean;
   updateGrabTarget: (targetWorldMm: [number, number, number]) => void;
@@ -73,6 +79,7 @@ interface PhysicsState {
   isBinding: boolean;
   contactCount: number;
   hoveredBodyId: string | null;
+  hoveredFloorFace: HoveredPhysicsFace | null;
   grabbedBodyId: string | null;
   /** Monotonic counters to trigger imperative sim actions cleanly. */
   resetNonce: number;
@@ -101,6 +108,7 @@ interface PhysicsState {
   setSoundEnabled: (enabled: boolean) => void;
   setStressEnabled: (enabled: boolean) => void;
   setHoveredBodyId: (bodyId: string | null) => void;
+  setHoveredFloorFace: (face: HoveredPhysicsFace | null) => void;
   setGrabbedBodyId: (bodyId: string | null) => void;
   setTelemetry: (maxStress: number, isBinding: boolean, contactCount: number) => void;
   setError: (error: string | null) => void;
@@ -126,6 +134,7 @@ export const usePhysicsStore = create<PhysicsState>((set, get) => ({
   isBinding: false,
   contactCount: 0,
   hoveredBodyId: null,
+  hoveredFloorFace: null,
   grabbedBodyId: null,
   resetNonce: 0,
   shakeNonce: 0,
@@ -144,6 +153,7 @@ export const usePhysicsStore = create<PhysicsState>((set, get) => ({
       floorPlane: null,
       gravityDir: [0, 0, -1],
       hoveredBodyId: null,
+      hoveredFloorFace: null,
       grabbedBodyId: null,
       maxStress: 0,
       isBinding: false,
@@ -159,6 +169,7 @@ export const usePhysicsStore = create<PhysicsState>((set, get) => ({
       active: false,
       running: false,
       hoveredBodyId: null,
+      hoveredFloorFace: null,
       grabbedBodyId: null,
       maxStress: 0,
       isBinding: false,
@@ -208,7 +219,7 @@ export const usePhysicsStore = create<PhysicsState>((set, get) => ({
 
   setMode: (mode) => {
     activeBridge?.unlockAudio();
-    set({ mode, hoveredBodyId: null });
+    set({ mode, hoveredBodyId: null, hoveredFloorFace: null });
   },
 
   togglePinnedBody: (bodyId) => {
@@ -351,6 +362,7 @@ export const usePhysicsStore = create<PhysicsState>((set, get) => ({
         normal: [-gx, -gy, -gz],
         label: 'Picked bottom face',
       },
+      hoveredFloorFace: null,
       mode: state.running ? 'grab' : 'pin',
     }));
   },
@@ -369,6 +381,7 @@ export const usePhysicsStore = create<PhysicsState>((set, get) => ({
   },
   setStressEnabled: (stressEnabled) => set({ stressEnabled }),
   setHoveredBodyId: (hoveredBodyId) => set({ hoveredBodyId }),
+  setHoveredFloorFace: (hoveredFloorFace) => set({ hoveredFloorFace }),
   setGrabbedBodyId: (grabbedBodyId) => set({ grabbedBodyId }),
   setTelemetry: (maxStress, isBinding, contactCount) => {
     const prev = get();

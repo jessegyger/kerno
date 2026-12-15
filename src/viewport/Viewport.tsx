@@ -15057,8 +15057,10 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       // Open hand over an arrow, closed hand only while a button is held on it.
       if (e.buttons !== 0 && e.currentTarget.style.cursor === 'grab') e.currentTarget.style.cursor = 'grabbing';
       useSelectionStore.getState().hoverFaceBody(null);
-      if (useSketchStore.getState().mode === 'draw') {
+      if (useSketchStore.getState().mode === 'draw' || usePhysicsStore.getState().active) {
+        useSelectionStore.getState().hoverCurve(null);
         useSelectionStore.getState().hoverRegion(null);
+        useSelectionStore.getState().hoverFeature(null);
         setHoveredFace((cur) => (cur === null ? cur : null));
       }
       runToolPointer('overlayPointerMove', toolPointer(e), gestureHost(raycaster, e.currentTarget, e));
@@ -15179,9 +15181,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     }
 
     const sketch = useSketchStore.getState();
-    // Inside active sketch draw/edit tools (Line, PatternRect, PatternCirc, Move, Mirror, etc.),
-    // solid faces and extrude regions are never pick targets; leave hover strictly to the active tool.
-    if (sketch.mode === 'draw') {
+    // Inside active sketch draw/edit tools or Simulate, generic CAD edge/face/region hover is suppressed;
+    // leave hover strictly to the active tool overlay.
+    if (sketch.mode === 'draw' || usePhysicsStore.getState().active) {
       const sel = useSelectionStore.getState();
       sel.hoverCurve(null);
       sel.hoverRegion(null);

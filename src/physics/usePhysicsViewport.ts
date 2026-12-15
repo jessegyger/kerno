@@ -129,6 +129,7 @@ export function usePhysicsViewport({
   const weldDraftIds = usePhysicsStore((s) => s.weldDraftIds);
   const motors = usePhysicsStore((s) => s.motors);
   const hoveredBodyId = usePhysicsStore((s) => s.hoveredBodyId);
+  const hoveredFloorFace = usePhysicsStore((s) => s.hoveredFloorFace);
   const gravityDir = usePhysicsStore((s) => s.gravityDir);
   const gravityEnabled = usePhysicsStore((s) => s.gravityEnabled);
   const floorEnabled = usePhysicsStore((s) => s.floorEnabled);
@@ -254,6 +255,12 @@ export function usePhysicsViewport({
           undefined,
           state.weldDraftIds,
           state.mode === 'weld',
+          state.mode === 'motor',
+        );
+        physicsOverlayRef.current?.updateHoveredFloorFace(
+          state.mode === 'floor' ? state.hoveredFloorFace : null,
+          visibleSolids,
+          undefined,
         );
         physicsOverlayRef.current?.updateMotors(state.motors, undefined);
         physicsOverlayRef.current?.updateFloorAndGravity({
@@ -291,16 +298,23 @@ export function usePhysicsViewport({
   // Lightweight hover / mode highlight update (never touches physics colliders or floor position!)
   useEffect(() => {
     if (!active) return;
+    const mats = lastMatricesRef.current.size > 0 ? lastMatricesRef.current : undefined;
     physicsOverlayRef.current?.updatePinnedHighlights(
       pinnedBodyIds,
       hoveredBodyId,
       mode === 'pin',
-      lastMatricesRef.current.size > 0 ? lastMatricesRef.current : undefined,
+      mats,
       weldDraftIds,
       mode === 'weld',
+      mode === 'motor',
+    );
+    physicsOverlayRef.current?.updateHoveredFloorFace(
+      mode === 'floor' ? hoveredFloorFace : null,
+      displaySolidsLatestRef.current,
+      mats,
     );
     markSceneDirtyRef.current?.();
-  }, [active, mode, pinnedBodyIds, weldDraftIds, hoveredBodyId, physicsOverlayRef, markSceneDirtyRef]);
+  }, [active, mode, pinnedBodyIds, weldDraftIds, hoveredBodyId, hoveredFloorFace, physicsOverlayRef, markSceneDirtyRef]);
 
   // Sync live physics settings (pinned bodies, gravity, floor, audio mute, stress) without rebuilding colliders
   useEffect(() => {
@@ -452,6 +466,12 @@ export function usePhysicsViewport({
         out.matrices,
         state.weldDraftIds,
         state.mode === 'weld',
+        state.mode === 'motor',
+      );
+      physicsOverlayRef.current?.updateHoveredFloorFace(
+        state.mode === 'floor' ? state.hoveredFloorFace : null,
+        displaySolidsLatestRef.current,
+        out.matrices,
       );
       physicsOverlayRef.current?.updateMotors(state.motors, out.matrices);
       physicsOverlayRef.current?.updateSurfaceStress(
