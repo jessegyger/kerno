@@ -1090,6 +1090,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     if (!viewCubeAdjustOpen) setViewCubeAnchor(null);
   }, [viewCubeAdjustOpen]);
   const gridRef = useRef<SketchGrid | null>(null);
+  const groundGridRef = useRef<SketchGrid | null>(null);
   const inkRef = useRef<THREE.Group>(new THREE.Group());
   const inkOverlayRef = useRef<THREE.Group>(new THREE.Group());
   const committedVerticesRef = useRef<THREE.Vector3[]>([]);
@@ -2166,6 +2167,14 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     scene.add(grid.group);
     gridRef.current = grid;
 
+    const groundGrid = new SketchGrid(0.55);
+    groundGrid.setPlane('xy', null);
+    groundGrid.setCover(true);
+    groundGrid.applyTheme();
+    groundGrid.group.visible = false;
+    scene.add(groundGrid.group);
+    groundGridRef.current = groundGrid;
+
     scene.add(profileRef.current);
     scene.add(previewRef.current);
     scene.add(filletPreviewRef.current);
@@ -2252,6 +2261,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       dirLight2.color.set(tokens['dir-light-2']);
       if (originRef.current) applyOriginPlanesTheme(originRef.current);
       grid.applyTheme();
+      groundGrid.applyTheme();
       glyph.applyTheme();
       arcCenterGlyph.applyTheme();
       markSceneDirtyRef.current();
@@ -2559,6 +2569,14 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       }
       if (gridRef.current?.group.visible) {
         gridRef.current.update(camera, controller.target, container.clientHeight);
+      }
+      const groundGridNow = groundGridRef.current;
+      if (groundGridNow) {
+        const wantGround = useSettingsStore.getState().showGroundGrid && !gridRef.current?.group.visible;
+        groundGridNow.group.visible = wantGround;
+        if (wantGround) {
+          groundGridNow.update(camera, controller.target, container.clientHeight);
+        }
       }
       const size = new THREE.Vector2();
       renderer.getSize(size);
@@ -4987,6 +5005,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
   useEffect(() => {
     gridRef.current?.setCover(coverSolid);
   }, [coverSolid]);
+
+  useEffect(() => {
+    return useSettingsStore.subscribe((next, prev) => {
+      if (next.showGroundGrid !== prev.showGroundGrid) {
+        markSceneDirtyRef.current();
+      }
+    });
+  }, []);
 
   useEffect(() => {
     const ink = inkRef.current;

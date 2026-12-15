@@ -16,25 +16,26 @@ export class SketchGrid {
   private plane: PlaneId = 'xy';
   private placement: SketchPlacement | null = null;
 
-  constructor() {
+  constructor(opacityScale = 1) {
+    const scale = Math.max(0.05, Math.min(1, opacityScale));
     const minorMat = new THREE.LineBasicMaterial({
       color: themeColor('grid-minor'),
       transparent: true,
-      opacity: 0.32,
+      opacity: 0.32 * scale,
       depthWrite: false,
       depthTest: false,
     });
     const majorMat = new THREE.LineBasicMaterial({
       color: themeColor('grid-major'),
       transparent: true,
-      opacity: 0.58,
+      opacity: 0.58 * scale,
       depthWrite: false,
       depthTest: false,
     });
     const axisMat = new THREE.LineBasicMaterial({
       color: themeColor('grid-axis'),
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.9 * scale,
       depthWrite: false,
       depthTest: false,
     });

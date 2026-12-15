@@ -27,6 +27,7 @@ const PROJECTION_KEY = 'gcad:projection:v1';
 const TOUCH_KEYS_KEY = 'gcad:touchKeys:v1';
 const PERF_LOG_KEY = 'gcad:showPerfLog:v1';
 const AUTO_LOOK_AT_SKETCH_KEY = 'gcad:autoLookAtSketch:v1';
+const SHOW_GROUND_GRID_KEY = 'gcad:showGroundGrid:v1';
 const DISPLAY_UNIT_KEY = 'gcad:displayUnit:v1';
 const GRAPHICS_QUALITY_KEY = 'gcad:graphicsQuality:v1';
 const NAVIGATION_KEY = 'gcad:navigation:v1';
@@ -146,6 +147,24 @@ function saveAutoLookAtSketch(enabled: boolean): void {
   }
 }
 
+function loadShowGroundGrid(): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    return window.localStorage.getItem(SHOW_GROUND_GRID_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function saveShowGroundGrid(show: boolean): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(SHOW_GROUND_GRID_KEY, show ? 'true' : 'false');
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
 function loadShowPerfLog(): boolean {
   if (typeof window === 'undefined' || !window.localStorage) return false;
   try {
@@ -210,6 +229,7 @@ interface SettingsState {
   touchKeys: TouchKeysSetting;
   showPerfLog: boolean;
   autoLookAtSketch: boolean;
+  showGroundGrid: boolean;
   displayUnit: DisplayLengthUnit;
   graphicsQuality: GraphicsQualitySettings;
   navigation: NavigationSettings;
@@ -224,6 +244,7 @@ interface SettingsState {
   setTouchKeys: (mode: TouchKeysSetting) => void;
   setShowPerfLog: (show: boolean) => void;
   setAutoLookAtSketch: (enabled: boolean) => void;
+  setShowGroundGrid: (show: boolean) => void;
   setDisplayUnit: (unit: DisplayLengthUnit) => void;
   setGraphicsQuality: (patch: Partial<GraphicsQualitySettings>) => void;
   resetGraphicsQuality: () => void;
@@ -244,6 +265,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   touchKeys: loadTouchKeys(),
   showPerfLog: loadShowPerfLog(),
   autoLookAtSketch: loadAutoLookAtSketch(),
+  showGroundGrid: loadShowGroundGrid(),
   displayUnit: loadDisplayUnit(),
   graphicsQuality: loadGraphicsQuality(),
   navigation: loadNavigation(),
@@ -311,6 +333,10 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   setAutoLookAtSketch: (autoLookAtSketch) => {
     saveAutoLookAtSketch(autoLookAtSketch);
     set({ autoLookAtSketch });
+  },
+  setShowGroundGrid: (showGroundGrid) => {
+    saveShowGroundGrid(showGroundGrid);
+    set({ showGroundGrid });
   },
   setDisplayUnit: (displayUnit) => {
     saveDisplayUnit(displayUnit);

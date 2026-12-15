@@ -692,6 +692,8 @@ function GeneralSection() {
   const setShowPerfLog = useSettingsStore((s) => s.setShowPerfLog);
   const autoLookAtSketch = useSettingsStore((s) => s.autoLookAtSketch);
   const setAutoLookAtSketch = useSettingsStore((s) => s.setAutoLookAtSketch);
+  const showGroundGrid = useSettingsStore((s) => s.showGroundGrid);
+  const setShowGroundGrid = useSettingsStore((s) => s.setShowGroundGrid);
   const displayUnit = useSettingsStore((s) => s.displayUnit);
   const setDisplayUnit = useSettingsStore((s) => s.setDisplayUnit);
 
@@ -704,6 +706,16 @@ function GeneralSection() {
         <SwitchRow label="Snap to grid" checked={gridSnap} onChange={setGridSnap} />
         <span style={{ fontSize: 12, fontWeight: 600, color: gridSnap ? cssVar('accent') : cssVar('text-faint') }}>
           {gridSnap ? 'On' : 'Off'}
+        </span>
+      </PlaceholderCard>
+
+      <PlaceholderCard
+        title="Ground plane grid (XY)"
+        body="Keeps a subtle world XY floor grid visible while orbiting in 3D view so you always have a horizon reference. Automatically hides when an active sketch grid is shown."
+      >
+        <SwitchRow label="Show ground grid" checked={showGroundGrid} onChange={setShowGroundGrid} />
+        <span style={{ fontSize: 12, fontWeight: 600, color: showGroundGrid ? cssVar('accent') : cssVar('text-faint') }}>
+          {showGroundGrid ? 'On' : 'Off'}
         </span>
       </PlaceholderCard>
 
