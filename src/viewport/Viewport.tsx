@@ -3491,11 +3491,14 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       capturing = true;
       const outWidth = 160;
       const outHeight = 120;
+      const renderScale = 2;
+      const rtWidth = outWidth * renderScale;
+      const rtHeight = outHeight * renderScale;
       const aspect = outWidth / outHeight;
-      const target = new THREE.WebGLRenderTarget(outWidth, outHeight, {
+      const target = new THREE.WebGLRenderTarget(rtWidth, rtHeight, {
         minFilter: THREE.LinearFilter,
         magFilter: THREE.LinearFilter,
-        samples: 4,
+        samples: 0,
       });
       target.texture.colorSpace = THREE.SRGBColorSpace;
       const previousTarget = renderer.getRenderTarget();
@@ -3563,11 +3566,19 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       ].map((obj) => ({ obj, visible: obj.visible }));
 
       const out: Record<string, string> = {};
-      const pixels = new Uint8Array(outWidth * outHeight * 4);
+      const pixels = new Uint8Array(rtWidth * rtHeight * 4);
+      const rawCanvas = window.document.createElement('canvas');
+      rawCanvas.width = rtWidth;
+      rawCanvas.height = rtHeight;
+      const rawCtx = rawCanvas.getContext('2d');
       const canvas = window.document.createElement('canvas');
       canvas.width = outWidth;
       canvas.height = outHeight;
       const context = canvas.getContext('2d');
+      if (context) {
+        context.imageSmoothingEnabled = true;
+        context.imageSmoothingQuality = 'high';
+      }
       const direction = new THREE.Vector3().subVectors(camera.position, controller.target);
       if (direction.lengthSq() < 1e-9) direction.copy(HOME_VIEW_DIRECTION);
       direction.normalize();
@@ -3576,14 +3587,13 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
         for (const entry of hidden) entry.group.visible = false;
         grid.group.visible = false;
         inkRef.current.visible = false;
-        for (const material of lineMaterials) material.resolution!.set(outWidth, outHeight);
-        renderer.setRenderTarget(target);
+        for (const material of lineMaterials) material.resolution!.set(rtWidth, rtHeight);
         renderer.setClearColor(new THREE.Color(themeColor('viewport-bg')), 1);
 
         for (const solid of solidsNow) {
           const box = new THREE.Box3();
-          for (const { obj, visible } of savedBodyObjects) {
-            const match = visible && obj.userData?.bodyId === solid.bodyId;
+          for (const { obj } of savedBodyObjects) {
+            const match = obj.userData?.bodyId === solid.bodyId;
             obj.visible = match;
             if (match) expandBounds(box, obj);
           }
@@ -3614,17 +3624,20 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
           shot.updateProjectionMatrix();
           shot.updateMatrixWorld(true);
 
+          renderer.setRenderTarget(target);
           renderer.clear(true, true, true);
           renderer.render(scene, shot);
-          renderer.readRenderTargetPixels(target, 0, 0, outWidth, outHeight, pixels);
-          if (context) {
-            const image = context.createImageData(outWidth, outHeight);
-            const rowBytes = outWidth * 4;
-            for (let y = 0; y < outHeight; y += 1) {
-              const from = (outHeight - 1 - y) * rowBytes;
+          renderer.readRenderTargetPixels(target, 0, 0, rtWidth, rtHeight, pixels);
+          if (rawCtx && context) {
+            const image = rawCtx.createImageData(rtWidth, rtHeight);
+            const rowBytes = rtWidth * 4;
+            for (let y = 0; y < rtHeight; y += 1) {
+              const from = (rtHeight - 1 - y) * rowBytes;
               image.data.set(pixels.subarray(from, from + rowBytes), y * rowBytes);
             }
-            context.putImageData(image, 0, 0);
+            rawCtx.putImageData(image, 0, 0);
+            context.clearRect(0, 0, outWidth, outHeight);
+            context.drawImage(rawCanvas, 0, 0, outWidth, outHeight);
             out[solid.bodyId] = canvas.toDataURL('image/png');
           }
         }
