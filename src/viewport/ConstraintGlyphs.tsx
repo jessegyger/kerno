@@ -22,6 +22,7 @@ import {
   type SketchEntity,
 } from '../sketch/constraints';
 import { ConstraintIcon } from '../sketch/constraintIcons';
+import { useTextSession } from '../sketch/textSession';
 import { parseSketchLength, previewActiveCornerTool } from '../sketch/cornerToolShared';
 import { VariableOfferInput } from '../ui/VariableOfferInput';
 import { documentLoops, pointInPolygon } from '../sketch/loops';
@@ -2297,16 +2298,14 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
     });
   };
 
+  const textActive = useTextSession((s) => s.active);
   const activeCursorTool = constraintTool
     ? constraintTool
-    : sketchMode === 'draw' &&
-        (drawTool === 'trim' ||
-          drawTool === 'extend' ||
-          drawTool === 'offset' ||
-          drawTool === 'sketchFillet' ||
-          drawTool === 'chamfer')
-      ? drawTool
-      : null;
+    : textActive
+      ? 'text'
+      : sketchMode === 'draw' && drawTool
+        ? drawTool
+        : null;
 
   const cursorBadgeRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -2314,11 +2313,28 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
     const onMove = (ev: PointerEvent) => {
       const el = cursorBadgeRef.current;
       if (!el) return;
+      const target = ev.target as Element | null;
+      const overUi = Boolean(
+        target?.closest?.('button, input, textarea, select, [role="menu"], [role="toolbar"], [role="dialog"], aside'),
+      );
+      if (overUi) {
+        el.style.opacity = '0';
+        return;
+      }
       el.style.opacity = '1';
       el.style.transform = `translate3d(${ev.clientX + 14}px, ${ev.clientY + 14}px, 0)`;
     };
+    const onLeave = () => {
+      if (cursorBadgeRef.current) cursorBadgeRef.current.style.opacity = '0';
+    };
     window.addEventListener('pointermove', onMove, { passive: true });
-    return () => window.removeEventListener('pointermove', onMove);
+    window.addEventListener('blur', onLeave);
+    window.document.addEventListener('mouseleave', onLeave);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('blur', onLeave);
+      window.document.removeEventListener('mouseleave', onLeave);
+    };
   }, [activeCursorTool]);
 
   if (hidden && !activeCursorTool) return null;
@@ -2354,12 +2370,9 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
             color:
               activeCursorTool === 'trim'
                 ? '#f87171'
-                : activeCursorTool === 'extend' ||
-                    activeCursorTool === 'offset' ||
-                    activeCursorTool === 'sketchFillet' ||
-                    activeCursorTool === 'chamfer'
-                  ? '#38bdf8'
-                  : '#f3dca2',
+                : constraintTool
+                  ? '#f3dca2'
+                  : '#38bdf8',
             display: 'flex',
             alignItems: 'center',
             filter: 'drop-shadow(0 1px 3px rgba(0, 0, 0, 0.9))',
@@ -2368,7 +2381,87 @@ export const ConstraintGlyphs: React.FC<ConstraintGlyphsProps> = ({
             willChange: 'transform',
           }}
         >
-          {activeCursorTool === 'trim' ? (
+          {activeCursorTool === 'line' ? (
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <line x1="3" y1="13" x2="13" y2="3" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" />
+              <circle cx="3" cy="13" r="1.7" fill="currentColor" />
+              <circle cx="13" cy="3" r="1.7" fill="currentColor" />
+            </svg>
+          ) : activeCursorTool === 'rectangle' ? (
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <rect x="2.5" y="3.5" width="11" height="9" rx="1" fill="none" stroke="currentColor" strokeWidth="1.6" />
+              <circle cx="2.5" cy="3.5" r="1.4" fill="currentColor" />
+              <circle cx="13.5" cy="12.5" r="1.4" fill="currentColor" />
+            </svg>
+          ) : activeCursorTool === 'circle' ? (
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.6" />
+              <circle cx="8" cy="8" r="1.4" fill="currentColor" />
+            </svg>
+          ) : activeCursorTool === 'arc' ? (
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M2.5 12 A6.5 6.5 0 0 1 13.5 12" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" />
+              <circle cx="2.5" cy="12" r="1.4" fill="currentColor" />
+              <circle cx="13.5" cy="12" r="1.4" fill="currentColor" />
+              <circle cx="8" cy="5.5" r="1.3" fill="currentColor" />
+            </svg>
+          ) : activeCursorTool === 'ellipse' ? (
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <ellipse cx="8" cy="8" rx="6" ry="3.8" fill="none" stroke="currentColor" strokeWidth="1.6" />
+              <circle cx="8" cy="8" r="1.3" fill="currentColor" />
+            </svg>
+          ) : activeCursorTool === 'spline' ? (
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M2.5 12.5 C4.5 3.5, 11.5 12.5, 13.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" />
+              <circle cx="2.5" cy="12.5" r="1.4" fill="currentColor" />
+              <circle cx="8" cy="8" r="1.4" fill="currentColor" />
+              <circle cx="13.5" cy="3.5" r="1.4" fill="currentColor" />
+            </svg>
+          ) : activeCursorTool === 'polygon' ? (
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <polygon points="8,2.2 13,5.1 13,10.9 8,13.8 3,10.9 3,5.1" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinejoin="round" />
+            </svg>
+          ) : activeCursorTool === 'point' ? (
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M8 3.5v9M3.5 8h9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              <circle cx="8" cy="8" r="2" fill="currentColor" />
+            </svg>
+          ) : activeCursorTool === 'text' ? (
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <path
+                d="M3.2 13.2 L8 2.6 L12.8 13.2 M5.0 9.6 H11.0"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          ) : activeCursorTool === 'mirror' ? (
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <line x1="8" y1="2" x2="8" y2="14" stroke="currentColor" strokeWidth="1.3" strokeDasharray="2 2" />
+              <polygon points="2.5,4.5 6,8 2.5,11.5" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
+              <polygon points="13.5,4.5 10,8 13.5,11.5" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
+            </svg>
+          ) : activeCursorTool === 'sketchMove' ? (
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M8 2v12M2 8h12M6 4l2-2 2 2M6 12l2 2 2-2M4 6l-2 2 2 2M12 6l2 2-2 2" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          ) : activeCursorTool === 'patternRect' ? (
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <rect x="2.5" y="2.5" width="4.5" height="4.5" rx="0.8" fill="none" stroke="currentColor" strokeWidth="1.4" />
+              <rect x="9" y="2.5" width="4.5" height="4.5" rx="0.8" fill="none" stroke="currentColor" strokeWidth="1.4" />
+              <rect x="2.5" y="9" width="4.5" height="4.5" rx="0.8" fill="none" stroke="currentColor" strokeWidth="1.4" />
+              <rect x="9" y="9" width="4.5" height="4.5" rx="0.8" fill="none" stroke="currentColor" strokeWidth="1.4" />
+            </svg>
+          ) : activeCursorTool === 'patternCirc' ? (
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="8" cy="3" r="1.7" fill="none" stroke="currentColor" strokeWidth="1.4" />
+              <circle cx="12.5" cy="10.5" r="1.7" fill="none" stroke="currentColor" strokeWidth="1.4" />
+              <circle cx="3.5" cy="10.5" r="1.7" fill="none" stroke="currentColor" strokeWidth="1.4" />
+              <circle cx="8" cy="8" r="1.1" fill="currentColor" />
+            </svg>
+          ) : activeCursorTool === 'trim' ? (
             <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
               <circle cx="4" cy="12" r="2" fill="none" stroke="currentColor" strokeWidth="1.5" />
               <circle cx="12" cy="12" r="2" fill="none" stroke="currentColor" strokeWidth="1.5" />

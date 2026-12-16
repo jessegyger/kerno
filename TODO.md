@@ -25,7 +25,7 @@
 - [x] **Contextual tangent snap for Circle → Line** — placing a circle and snapping/clicking onto an existing sketch line should offer a `tangent` constraint (not `perpendicular`).
 - [ ] **Right-click sketch entities → apply Constraint** — selecting two sketch curves/shapes and right-clicking should offer contextual constraints (tangent, parallel, perpendicular, concentric, equal, coincident) directly in the context menu.
 - [ ] **Fix coupled sketch drag locking (arc + circle constraints)** — when two sketch curves (e.g. an arc and a circle) share a constraint, dragging one should solve both fluidly instead of treating the other as artificially fixed.
-- [ ] **Active sketch tool cursor badge** — display a subtle mini tool icon next to the mouse cursor while sketching (matching the existing constraint cursor indicator).
+- [x] **Active sketch tool cursor badge** — display a subtle mini tool icon next to the mouse cursor while sketching (matching the existing constraint cursor indicator).
 - [ ] **Insert existing Kerno design into current workspace** — allow inserting another saved Kerno design directly into the active design as a body/component.
 - [ ] **Large STEP import progress, cancellation & Asset Library freeze fix** — show live parsing/tessellation progress and keep the UI/Asset Library responsive without freezing on large (50MB+) STEP files.
 - [ ] **Additional Construction Plane builders** — add Fusion-style plane creation modes beyond Offset / Angle / Midplane, starting with **Plane Through Two Edges** (plus Three Points, Tangent to Face, etc.).
