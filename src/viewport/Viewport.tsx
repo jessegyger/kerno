@@ -70,6 +70,7 @@ import {
 } from '../sketch/patternRelation';
 import { parseSketchLength, previewActiveCornerTool } from '../sketch/cornerToolShared';
 import { curveIdsInConstraintRefs, ORIGIN_POINT_ID } from '../sketch/constraints';
+import { contextConstraintsForSelection } from '../sketch/contextConstraints';
 import { placementOnFace, projectWorldOriginToPlane, type PlaneId, type SketchPlacement } from '../sketch/placement';
 import { applySketchDoubleClick } from '../sketch/loopSelect';
 import { documentLoopsForEdit, loopCentroid, pointInRegion, SketchLoop } from '../sketch/loops';
@@ -15875,6 +15876,51 @@ function disposeThreeObject(obj: THREE.Object3D): void {
                 });
               },
             };
+          })()}
+          sketchConstraintActions={(() => {
+            const targets = solidMenu.sketchCurves;
+            if (!targets || targets.length === 0) return undefined;
+            const sketchId = targets[0]!.sketchId;
+            if (!targets.every((t) => t.sketchId === sketchId)) return undefined;
+            const sk = sketchById(document, sketchId);
+            if (!sk) return undefined;
+            const options = contextConstraintsForSelection(
+              sk,
+              targets.map((t) => t.lineId),
+            );
+            if (options.length === 0) return undefined;
+            return options.map((opt) => ({
+              kind: opt.kind,
+              label: opt.label,
+              onClick: () => {
+                if (opt.refPairs.length === 1) {
+                  useDocumentStore.getState().dispatch({
+                    type: 'sketch.addConstraint',
+                    version: 1,
+                    params: {
+                      sketch: sketchId,
+                      kind: opt.kind,
+                      refs: opt.refPairs[0],
+                    },
+                    meta: { source: 'ui', label: `Add ${opt.label} Constraint` },
+                  });
+                } else {
+                  useDocumentStore.getState().dispatchTransaction({
+                    label: `Add ${opt.label} Constraint`,
+                    commands: opt.refPairs.map((refs) => ({
+                      type: 'sketch.addConstraint',
+                      version: 1,
+                      params: {
+                        sketch: sketchId,
+                        kind: opt.kind,
+                        refs,
+                      },
+                      meta: { source: 'ui' as const, label: `Add ${opt.label} Constraint` },
+                    })),
+                  });
+                }
+              },
+            }));
           })()}
           onSelectThrough={
             solidMenu.bodyId

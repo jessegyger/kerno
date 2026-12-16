@@ -966,10 +966,24 @@ class PlaneGcsSolver implements SketchSolver {
       return { pinnedPoints, pinnedCircleRadii: pinRadii };
     };
 
+    const tangentCircleRadiiPin = new Set<string>();
+    for (const con of Object.values(input.constraints)) {
+      if (con.kind !== 'tangent') continue;
+      const conPts = con.refs.flatMap((r) => getCurvePoints(r));
+      if (!conPts.some((p) => activeA1.has(p))) continue;
+      for (const r of con.refs) {
+        const ent = input.entities[r];
+        if (ent?.kind === 'circle' && !ent.construction && tightCircleRadiiPin.has(r)) {
+          tangentCircleRadiiPin.add(r);
+        }
+      }
+    }
+
     const candidates = [
       makeTier(activeA1, tightCircleRadiiPin),
       makeTier(activeA2, tightCircleRadiiPin),
       makeTier(activeB1, tightCircleRadiiPin),
+      ...(tangentCircleRadiiPin.size > 0 ? [makeTier(activeB2, tangentCircleRadiiPin)] : []),
       makeTier(activeB2, new Set<string>()),
     ];
     if (pinnedHostPoints.size === 0) {
@@ -1089,6 +1103,18 @@ class PlaneGcsSolver implements SketchSolver {
     };
 
     let lastFail: SolveResult | null = null;
+    let bestPartial: { res: SolveResult; err: number } | null = null;
+    const reachTol = Math.max(1e-2, errWarm * 0.02);
+
+    const consider = (res: SolveResult, isPinned: boolean): SolveResult | null => {
+      if (!acceptPinned(res, isPinned)) return null;
+      const err = this.computeTargetError(input, res.solved, targets);
+      if (err <= reachTol) return res;
+      if (!bestPartial || err < bestPartial.err - 1e-4) {
+        bestPartial = { res, err };
+      }
+      return null;
+    };
 
     for (const tier of tiers) {
       const isPinned = tier.pinnedPoints.size > 0 || tier.pinnedCircleRadii.size > 0;
@@ -1103,9 +1129,8 @@ class PlaneGcsSolver implements SketchSolver {
         tier.pinnedPoints,
         tier.pinnedCircleRadii,
       );
-      if (acceptPinned(stage1, isPinned)) {
-        return stage1;
-      }
+      const hit1 = consider(stage1, isPinned);
+      if (hit1) return hit1;
       if (!lastFail || !isPinned) lastFail = stage1;
 
       // Stage 2: If fixing both X and Y of the dragged point(s) conflicted with existing sketch
@@ -1123,9 +1148,8 @@ class PlaneGcsSolver implements SketchSolver {
           tier.pinnedPoints,
           tier.pinnedCircleRadii,
         );
-        if (acceptPinned(filtered, isPinned)) {
-          return filtered;
-        }
+        const hit2 = consider(filtered, isPinned);
+        if (hit2) return hit2;
       }
 
       // Stage 3: Displace the warm-start coordinates of the dragged points (and any points
@@ -1190,10 +1214,11 @@ class PlaneGcsSolver implements SketchSolver {
         tier.pinnedPoints,
         tier.pinnedCircleRadii,
       );
-      if (acceptPinned(stage3, isPinned)) {
-        return stage3;
-      }
+      const hit3 = consider(stage3, isPinned);
+      if (hit3) return hit3;
     }
+
+    if (bestPartial) return (bestPartial as { res: SolveResult; err: number }).res;
 
     return {
       status: 'conflict',

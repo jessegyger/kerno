@@ -2,7 +2,7 @@
  * Right-click actions for a feature. Edit comes from the tool that registered it.
  * Hide is not an action.
  */
-import { useEffect, useRef } from 'react';
+import { Fragment, useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Crosshair, Download, Focus, Layers, Orbit, Pencil } from 'lucide-react';
 import '../core/commands/coreCommands';
@@ -10,11 +10,15 @@ import type { FeatureNode } from '../core/document/types';
 import { useDocumentStore } from '../core/commands/store';
 import { kernelAcceptsModelEdits, useKernelStore } from '../kernel/client';
 import { buildFaceKeyMap, positionsBbox } from '../core/appearance/faceSelect';
+import type { ConstraintKind } from '../sketch/constraints';
+import { ConstraintIcon } from '../sketch/constraintIcons';
 import { toolForFeature, type OwnedSolid } from '../sketch/registry';
 import { useSketchStore } from '../sketch/store';
 import { featureIdOf, useSelectionStore } from '../session/selection';
 import { MenuItem, menuDividerStyle, menuPanelStyle } from './Menu';
+import { cssVar } from './theme';
 import { toast } from './Toast';
+import { Z_MENU } from './windowFocus';
 
 export type FeatureActionId = 'edit' | 'toggleMesh' | 'delete';
 
@@ -184,6 +188,7 @@ export function FeatureMenu({
   onGenerateOutlines,
   onExport,
   sketchConstructionAction,
+  sketchConstraintActions,
   placement = 'up',
   ariaLabel,
 }: {
@@ -199,6 +204,7 @@ export function FeatureMenu({
   onGenerateOutlines?: () => void;
   onExport?: () => void;
   sketchConstructionAction?: { label: string; onClick: () => void };
+  sketchConstraintActions?: { kind: ConstraintKind; label: string; onClick: () => void }[];
   placement?: 'up' | 'down';
   ariaLabel?: string;
 }) {
@@ -223,9 +229,11 @@ export function FeatureMenu({
   }, [onClose]);
 
   const actions = feature ? featureActions(feature) : [];
+  const constraintCount = sketchConstraintActions?.length ?? 0;
   const hasTopItems = Boolean(
     onCreateSketch ||
       sketchConstructionAction ||
+      constraintCount > 0 ||
       onSelectThrough ||
       onGenerateOutlines ||
       onCenterOrbit ||
@@ -238,17 +246,183 @@ export function FeatureMenu({
   const topCount =
     (onCreateSketch ? 1 : 0) +
     (sketchConstructionAction ? 1 : 0) +
+    constraintCount +
     (onSelectThrough ? 1 : 0) +
     (onGenerateOutlines ? 1 : 0) +
     (onCenterOrbit ? 1 : 0) +
     (onCenterHere ? 1 : 0) +
     (onResetOrbit ? 1 : 0) +
     (onExport ? 1 : 0);
-  const estimatedHeight = topCount * 28 + (hasTopItems && actions.length > 0 ? 7 : 0) + actions.length * 28 + 12;
-  const maxLeft = typeof window !== 'undefined' ? window.innerWidth - 176 : x;
+  const estimatedHeight = topCount * 28 + actions.length * 28 + 36;
+  const maxLeft = typeof window !== 'undefined' ? window.innerWidth - 196 : x;
   const maxTop = typeof window !== 'undefined' ? window.innerHeight - estimatedHeight - 8 : y;
 
-  // Portal out of the timeline (z-index 45) so the menu sits above ErrorCopy (46).
+  const sketchSection: ReactNode[] = [];
+  if (onCreateSketch) {
+    sketchSection.push(
+      <MenuItem
+        key="create-sketch"
+        onClick={() => {
+          onCreateSketch();
+          onClose();
+        }}
+      >
+        <Pencil size={14} style={{ flex: 'none', color: cssVar('palette-sketch') }} />
+        <span>Create Sketch</span>
+      </MenuItem>,
+    );
+  }
+  if (sketchConstructionAction) {
+    sketchSection.push(
+      <MenuItem
+        key="construction"
+        onClick={() => {
+          sketchConstructionAction.onClick();
+          onClose();
+        }}
+      >
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 16 16"
+          aria-hidden="true"
+          style={{ flex: 'none', color: cssVar('palette-sketch') }}
+        >
+          <path
+            d="M2.5 13.5 L13.5 2.5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.7"
+            strokeLinecap="round"
+            strokeDasharray="2.8 2.4"
+          />
+        </svg>
+        <span>{sketchConstructionAction.label}</span>
+      </MenuItem>,
+    );
+  }
+  if (onGenerateOutlines) {
+    sketchSection.push(
+      <MenuItem
+        key="gen-outlines"
+        onClick={() => {
+          onGenerateOutlines();
+          onClose();
+        }}
+      >
+        <span>Generate Outlines</span>
+      </MenuItem>,
+    );
+  }
+
+  const constraintSection: ReactNode[] = (sketchConstraintActions ?? []).map((item) => (
+    <MenuItem
+      key={`con-${item.kind}`}
+      onClick={() => {
+        item.onClick();
+        onClose();
+      }}
+    >
+      <span style={{ display: 'inline-flex', color: cssVar('palette-constraints'), flex: 'none' }}>
+        <ConstraintIcon kind={item.kind} size={14} />
+      </span>
+      <span>{item.label}</span>
+    </MenuItem>
+  ));
+
+  const orbitColor = cssVar('palette-primitives');
+  const orbitSection: ReactNode[] = [];
+  if (onCenterHere) {
+    orbitSection.push(
+      <MenuItem
+        key="center-here"
+        onClick={() => {
+          onCenterHere();
+          onClose();
+        }}
+      >
+        <Crosshair size={14} style={{ flex: 'none', color: orbitColor }} />
+        <span>Center here</span>
+      </MenuItem>,
+    );
+  }
+  if (onCenterOrbit) {
+    orbitSection.push(
+      <MenuItem
+        key="center-orbit"
+        onClick={() => {
+          onCenterOrbit();
+          onClose();
+        }}
+      >
+        <Orbit size={14} style={{ flex: 'none', color: orbitColor }} />
+        <span>Center Orbit</span>
+      </MenuItem>,
+    );
+  }
+  if (onResetOrbit) {
+    orbitSection.push(
+      <MenuItem
+        key="reset-orbit"
+        onClick={() => {
+          onResetOrbit();
+          onClose();
+        }}
+      >
+        <Focus size={14} style={{ flex: 'none', color: orbitColor }} />
+        <span>Reset Orbit</span>
+      </MenuItem>,
+    );
+  }
+
+  const bodySection: ReactNode[] = [];
+  if (onSelectThrough) {
+    bodySection.push(
+      <MenuItem
+        key="select-through"
+        onClick={() => {
+          onSelectThrough();
+          onClose();
+        }}
+      >
+        <Layers size={14} style={{ flex: 'none', opacity: 0.9 }} />
+        <span>Select Faces…</span>
+      </MenuItem>,
+    );
+  }
+  if (onExport) {
+    bodySection.push(
+      <MenuItem
+        key="export"
+        onClick={() => {
+          onExport();
+          onClose();
+        }}
+      >
+        <Download size={14} style={{ flex: 'none', opacity: 0.9 }} />
+        <span>Export…</span>
+      </MenuItem>,
+    );
+  }
+
+  const featureSection: ReactNode[] = actions.map((action) => (
+    <MenuItem
+      key={`act-${action.id}`}
+      danger={action.danger}
+      onClick={() => {
+        if (feature) runFeatureAction(feature, action.id);
+        onClose();
+      }}
+    >
+      {action.label}
+    </MenuItem>
+  ));
+
+  const sections = [sketchSection, constraintSection, orbitSection, bodySection, featureSection].filter(
+    (s) => s.length > 0,
+  );
+
+  // Portal out of the timeline (z-index 45) so the menu sits above ErrorCopy (46) and floating surfaces.
   const panel = (
     <div
       ref={menuRef}
@@ -259,121 +433,19 @@ export function FeatureMenu({
       onClick={(e) => e.stopPropagation()}
       style={{
         ...menuPanelStyle,
+        background: cssVar('surface-solid'),
         position: 'fixed',
         left: Math.max(8, Math.min(x, maxLeft)),
         top: placement === 'down' ? Math.max(8, Math.min(y, maxTop)) : y,
         ...(placement === 'up' ? { transform: 'translateY(calc(-100% - 6px))' } : {}),
-        zIndex: 90,
+        zIndex: Z_MENU,
       }}
     >
-      {onCreateSketch && (
-        <MenuItem
-          onClick={() => {
-            onCreateSketch();
-            onClose();
-          }}
-        >
-          <Pencil size={14} style={{ flex: 'none', opacity: 0.9 }} />
-          <span>Create Sketch</span>
-        </MenuItem>
-      )}
-      {sketchConstructionAction && (
-        <MenuItem
-          onClick={() => {
-            sketchConstructionAction.onClick();
-            onClose();
-          }}
-        >
-          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" style={{ flex: 'none', opacity: 0.9 }}>
-            <path
-              d="M2.5 13.5 L13.5 2.5"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              strokeDasharray="2.8 2.4"
-            />
-          </svg>
-          <span>{sketchConstructionAction.label}</span>
-        </MenuItem>
-      )}
-      {onSelectThrough && (
-        <MenuItem
-          onClick={() => {
-            onSelectThrough();
-            onClose();
-          }}
-        >
-          <Layers size={14} style={{ flex: 'none', opacity: 0.9 }} />
-          <span>Select Faces…</span>
-        </MenuItem>
-      )}
-      {onCenterHere && (
-        <MenuItem
-          onClick={() => {
-            onCenterHere();
-            onClose();
-          }}
-        >
-          <Crosshair size={14} style={{ flex: 'none', opacity: 0.9 }} />
-          <span>Center here</span>
-        </MenuItem>
-      )}
-      {onGenerateOutlines && (
-        <MenuItem
-          onClick={() => {
-            onGenerateOutlines();
-            onClose();
-          }}
-        >
-          <span>Generate Outlines</span>
-        </MenuItem>
-      )}
-      {onCenterOrbit && (
-        <MenuItem
-          onClick={() => {
-            onCenterOrbit();
-            onClose();
-          }}
-        >
-          <Orbit size={14} style={{ flex: 'none', opacity: 0.9 }} />
-          <span>Center Orbit</span>
-        </MenuItem>
-      )}
-      {onResetOrbit && (
-        <MenuItem
-          onClick={() => {
-            onResetOrbit();
-            onClose();
-          }}
-        >
-          <Focus size={14} style={{ flex: 'none', opacity: 0.9 }} />
-          <span>Reset Orbit</span>
-        </MenuItem>
-      )}
-      {onExport && (
-        <MenuItem
-          onClick={() => {
-            onExport();
-            onClose();
-          }}
-        >
-          <Download size={14} style={{ flex: 'none', opacity: 0.9 }} />
-          <span>Export…</span>
-        </MenuItem>
-      )}
-      {hasTopItems && actions.length > 0 && <div style={menuDividerStyle} />}
-      {actions.map((action) => (
-        <MenuItem
-          key={action.id}
-          danger={action.danger}
-          onClick={() => {
-            if (feature) runFeatureAction(feature, action.id);
-            onClose();
-          }}
-        >
-          {action.label}
-        </MenuItem>
+      {sections.map((items, idx) => (
+        <Fragment key={idx}>
+          {idx > 0 && <div style={menuDividerStyle} />}
+          {items}
+        </Fragment>
       ))}
     </div>
   );

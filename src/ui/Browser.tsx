@@ -2601,7 +2601,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                <Orbit size={14} style={{ flex: 'none', opacity: 0.9 }} />
+                <Orbit size={14} style={{ flex: 'none', color: cssVar('palette-primitives') }} />
                 <span>Center Orbit</span>
               </MenuItem>
               <MenuItem
@@ -2610,7 +2610,7 @@ export function Browser() {
                   setMenu(null);
                 }}
               >
-                <Focus size={14} style={{ flex: 'none', opacity: 0.9 }} />
+                <Focus size={14} style={{ flex: 'none', color: cssVar('palette-primitives') }} />
                 <span>Reset Orbit</span>
               </MenuItem>
               <MenuItem
