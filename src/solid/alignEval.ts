@@ -1,7 +1,16 @@
 import { type ExpressionInput, angleDeg, lengthMm } from '../core/expressions/parameters';
 import { registerFeatureEvaluator } from '../kernel/featureEval';
+import { isImportedMeshBodyId } from '../kernel/meshImportEval';
 
-registerFeatureEvaluator('solid.align', (adapter, _doc, feature, bodies, ctx) => {
+registerFeatureEvaluator('solid.align', (adapter, doc, feature, bodies, ctx) => {
+  const rawBodies = Array.isArray(feature.params.bodies)
+    ? feature.params.bodies.filter((b): b is string => typeof b === 'string' && b.length > 0)
+    : [];
+  const primaryBody = typeof feature.params.body === 'string' && feature.params.body ? feature.params.body : '';
+  const requestedIds = rawBodies.length > 0 ? rawBodies : primaryBody ? [primaryBody] : [];
+  if (requestedIds.length > 0 && requestedIds.every((id) => isImportedMeshBodyId(doc, id))) {
+    return { kind: 'pass' };
+  }
   if (!bodies.length) throw new Error('Align needs a solid body before it.');
 
   const tx = lengthMm((feature.params.tx as ExpressionInput | undefined) ?? '0 mm', ctx);
@@ -17,11 +26,9 @@ registerFeatureEvaluator('solid.align', (adapter, _doc, feature, bodies, ctx) =>
       ? [rawPivot[0], rawPivot[1], rawPivot[2]]
       : [0, 0, 0];
 
-  const rawBodies = Array.isArray(feature.params.bodies)
-    ? feature.params.bodies.filter((b): b is string => typeof b === 'string' && b.length > 0)
-    : [];
-  const primaryBody = typeof feature.params.body === 'string' && feature.params.body ? feature.params.body : '';
-  const targetIds = rawBodies.length > 0 ? rawBodies : primaryBody ? [primaryBody] : [bodies[0].bodyId];
+  const allTargetIds = requestedIds.length > 0 ? requestedIds : [bodies[0].bodyId];
+  const targetIds = allTargetIds.filter((id) => !isImportedMeshBodyId(doc, id));
+  if (targetIds.length === 0) return { kind: 'pass' };
 
   const next = bodies.slice();
   const touched: string[] = [];

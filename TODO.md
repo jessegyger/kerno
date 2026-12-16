@@ -31,6 +31,8 @@
 - [x] **Additional Construction Plane builders** — add Fusion-style plane creation modes beyond Offset / Angle / Midplane, starting with **Plane Through Two Edges** (plus Three Points, Tangent to Face, etc.).
 - [x] **Surface Sweep (plus Pipe & Coil) under CREATE in Fusion Ribbon** — move `sweep`, `pipe`, and `coil` into `SOLID_CREATE_ALL` so Fusion-ribbon users find Sweep right under **CREATE** instead of buried in Modify.
 - [ ] **Multi-component Fusion Sketch Walker support** — export and walk sketches/features across sub-components (scoping sketch IDs by component and applying occurrence 3D transforms) instead of only `rootComponent`.
+- [x] **STL / OBJ / 3MF Mesh Body import & `manifold-3d` mesh booleans** — import triangle meshes as first-class Mesh Bodies (view, move/align, scale, measure, sketch on flat faces, and Join/Cut/Intersect with B-Rep solids via `manifold-3d` for watertight STL/3MF export), plus optional Prismatic coplanar-merge conversion to B-Rep.
+- [ ] **AI STL-to-Parametric Reverse Engineering (MCP / API)** — expose an MCP mesh-analyzer tool that extracts bounding box, coplanar face planes/contours, fitted cylinder holes/bosses, and multi-view renders from an STL, paired with the Comparator overlay/deviation loop so AI can iteratively reconstruct an accurate parametric Kerno model.
 
 ## Rebuild & Solid-Loading Performance
 

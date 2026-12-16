@@ -15,6 +15,7 @@ import { SMLibKernelAdapter, ShapeHandle, TessellatedSolid } from './adapter';
 import { encodeBrepCheckpoint, type CheckpointSnapshotData } from '../core/io/brepCheckpoint';
 import { BuiltBody, featureEvaluator } from './featureEval';
 import { applyMeshFeaturesToSolids, getManifold } from './meshBoolean';
+import { applyImportedMeshBodiesToSolids } from './meshImportEval';
 import './features';
 
 export interface FeatureReport {
@@ -369,13 +370,15 @@ export function regenerateDocument(
   const tessTimeMs = performance.now() - tessStarted;
 
   if (!previewFailed && !reusedCachedSolids) {
+    const resolvedDoc =
+      Object.keys(resolvedSketches).length > 0
+        ? (applyResolvedSketches(doc, resolvedSketches) ?? doc)
+        : doc;
+    const resolvedCtx = parameterContext(resolvedDoc);
     const M = getManifold();
+    applyImportedMeshBodiesToSolids(resolvedDoc, limit, resolvedCtx, solids, reports, M);
     if (M) {
-      const resolvedDoc =
-        Object.keys(resolvedSketches).length > 0
-          ? (applyResolvedSketches(doc, resolvedSketches) ?? doc)
-          : doc;
-      applyMeshFeaturesToSolids(M, resolvedDoc, limit, parameterContext(resolvedDoc), solids, reports);
+      applyMeshFeaturesToSolids(M, resolvedDoc, limit, resolvedCtx, solids, reports);
     }
   }
   const solveTimeMs = performance.now() - started;

@@ -1838,6 +1838,9 @@ export function FusionRibbon() {
           style={computeDropdownStyle(openDropdown)}
           onPointerDownCapture={raiseRibbon}
         >
+          <MenuItem compact={false} onClick={() => { setOpenDropdown(null); openSettings('import-export', 'insert'); }}>
+            <FolderUp size={15} /><span>Insert into Design…</span>
+          </MenuItem>
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); openSettings('import-export', 'import'); }}>
             <FolderUp size={15} /><span>Import CAD / Mesh…</span>
           </MenuItem>

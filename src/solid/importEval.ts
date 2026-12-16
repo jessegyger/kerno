@@ -1,3 +1,4 @@
+import { isMeshImportFilename } from '../core/io/meshImport';
 import { registerFeatureEvaluator, type BuiltBody } from '../kernel/featureEval';
 
 registerFeatureEvaluator('solid.import', (adapter, _doc, feature, bodies) => {
@@ -6,6 +7,10 @@ registerFeatureEvaluator('solid.import', (adapter, _doc, feature, bodies) => {
   const baseBodyId = typeof feature.params.body === 'string' ? feature.params.body : `${feature.id}_body`;
   if (!filename || !dataBase64) {
     throw new Error('Import feature is missing file data.');
+  }
+  if (isMeshImportFilename(filename)) {
+    // Mesh imports (STL, OBJ, 3MF) are materialized in the mesh stage by applyImportedMeshBodiesToSolids.
+    return { kind: 'pass' };
   }
 
   const imported = adapter.importBodiesFromBase64(dataBase64, filename, feature.id);

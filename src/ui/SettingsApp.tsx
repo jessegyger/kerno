@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerE
 import { ArrowLeftRight, Cable, Cloud, Compass, Info, Keyboard, LayoutGrid, Monitor, Palette, RotateCcw, Search, Settings2, Sparkles, Wifi, X } from 'lucide-react';
 import { CLOUD_SYNC_BUILD_ENABLED, formatBytes } from '../cloud/plans';
 import { useCloudStore } from '../cloud/cloudStore';
-import { ExportDialog, ImportDialog } from './FileDialogs';
+import { ExportDialog, ImportDialog, InsertIntoDesignDialog } from './FileDialogs';
 import { useSettingsStore, type SettingsIoMode, type SettingsSection } from './settingsStore';
 import { useSketchStore } from '../sketch/store';
 import {
@@ -373,6 +373,7 @@ function ImportExportSection({
       >
         {([
           ['import', 'Import'],
+          ['insert', 'Insert'],
           ['export', 'Export'],
         ] as const).map(([id, label]) => {
           const active = ioMode === id;
@@ -403,6 +404,8 @@ function ImportExportSection({
 
       {ioMode === 'import' ? (
         <ImportDialog open embedded onClose={onClose} />
+      ) : ioMode === 'insert' ? (
+        <InsertIntoDesignDialog open embedded onClose={onClose} />
       ) : (
         <ExportDialog open embedded onClose={onClose} />
       )}

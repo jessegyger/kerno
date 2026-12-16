@@ -1,6 +1,7 @@
 import { evaluateExpression } from '../core/expressions/evaluator';
 import { asExprString, type ExpressionInput } from '../core/expressions/parameters';
 import { registerFeatureEvaluator } from '../kernel/featureEval';
+import { isImportedMeshBodyId } from '../kernel/meshImportEval';
 import './scale';
 
 function evalScalar(expr: ExpressionInput | undefined, ctx: Parameters<typeof evaluateExpression>[1]): number {
@@ -10,13 +11,17 @@ function evalScalar(expr: ExpressionInput | undefined, ctx: Parameters<typeof ev
   return qty.value;
 }
 
-registerFeatureEvaluator('solid.scale', (adapter, _doc, feature, bodies, ctx) => {
-  if (!bodies.length) throw new Error('Scale needs at least one solid body.');
+registerFeatureEvaluator('solid.scale', (adapter, doc, feature, bodies, ctx) => {
   const rawBodies = Array.isArray(feature.params.bodies)
     ? (feature.params.bodies as unknown[]).filter((b): b is string => typeof b === 'string' && b.length > 0)
     : [];
-  const targetIds = rawBodies.length > 0 ? rawBodies : bodies.length === 1 ? [bodies[0].bodyId] : [];
-  if (targetIds.length === 0) throw new Error('Select at least one body to scale.');
+  if (rawBodies.length > 0 && rawBodies.every((id) => isImportedMeshBodyId(doc, id))) {
+    return { kind: 'pass' };
+  }
+  if (!bodies.length) throw new Error('Scale needs at least one solid body.');
+  const allTargetIds = rawBodies.length > 0 ? rawBodies : bodies.length === 1 ? [bodies[0].bodyId] : [];
+  const targetIds = allTargetIds.filter((id) => !isImportedMeshBodyId(doc, id));
+  if (targetIds.length === 0) return { kind: 'pass' };
 
   const mode = feature.params.mode === 'nonUniform' ? 'nonUniform' : 'uniform';
   const anchorRaw = feature.params.anchor;

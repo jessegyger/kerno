@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from 'react';
 import type { KernelExportOptions } from '../kernel/adapter';
-import { Box, Download, FileCode2, FolderUp, Layers, Package, Printer, X } from 'lucide-react';
+import { Box, Download, FileCode2, FolderUp, Layers, Package, PackagePlus, Printer, Search, X } from 'lucide-react';
 import { useDocumentStore } from '../core/commands/store';
 import {
   exportModelFormat,
@@ -9,6 +9,8 @@ import {
   sanitizeFileName,
 } from '../core/io/fileActions';
 import { useKernelStore } from '../kernel/client';
+import { insertSavedDesignIntoWorkspace, useAssetStore } from '../session/assetStore';
+import { useDesignStore } from '../session/designStore';
 import { captureBodyThumbnails } from '../viewport/thumbnailCapture';
 import { browserBodyRows } from './browserBodies';
 import { registerPaletteAction } from './paletteActions';
@@ -135,6 +137,228 @@ const MESH_PRESETS: Record<MeshQuality, { label: string; tolerance: number | nul
   standard: { label: 'Standard (0.1%)', tolerance: null, angle: 15 },
   draft: { label: 'Draft (0.2 mm)', tolerance: 0.2, angle: 25 },
 };
+
+export function InsertIntoDesignDialog({
+  open,
+  onClose,
+  embedded = false,
+}: {
+  open: boolean;
+  onClose: () => void;
+  embedded?: boolean;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const [busyLabel, setBusyLabel] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+
+  const designs = useDesignStore((s) => s.index.designs);
+  const activeId = useDesignStore((s) => s.activeId);
+
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    setDragging(false);
+    setBusyLabel(null);
+  }, [open]);
+
+  const filteredDesigns = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return designs.filter((d) => !q || d.name.toLowerCase().includes(q));
+  }, [designs, query]);
+
+  if (!open) return null;
+
+  const insertFile = async (file: File) => {
+    setBusyLabel(`Inserting ${file.name}…`);
+    setError(null);
+    try {
+      await useAssetStore.getState().importFileDirectlyToWorkspace(file);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyLabel(null);
+    }
+  };
+
+  const insertSaved = async (designId: string, name: string) => {
+    setBusyLabel(`Inserting ${name}…`);
+    setError(null);
+    try {
+      await insertSavedDesignIntoWorkspace(designId, name);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyLabel(null);
+    }
+  };
+
+  const onDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file && !busyLabel) void insertFile(file);
+  };
+
+  const content = (
+    <div style={{ padding: embedded ? '4px 0 0' : '16px 20px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <input
+        ref={inputRef}
+        type="file"
+        accept={IMPORT_ACCEPT_ATTR}
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) void insertFile(file);
+        }}
+      />
+
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={onDrop}
+        onClick={() => !busyLabel && inputRef.current?.click()}
+        style={{
+          padding: '20px 18px',
+          borderRadius: 10,
+          border: `1.5px dashed ${dragging ? cssVar('accent') : cssVar('border')}`,
+          background: dragging ? cssVar('accent-soft') : cssVar('section-bg'),
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 6,
+          cursor: busyLabel ? 'wait' : 'pointer',
+          textAlign: 'center',
+        }}
+      >
+        <PackagePlus size={22} color={dragging ? cssVar('accent') : cssVar('text-faint')} />
+        <div style={{ fontSize: 13, fontWeight: 600, color: cssVar('text') }}>
+          {busyLabel ?? 'Drop or browse a file to insert into this design'}
+        </div>
+        <div style={{ fontSize: 11.5, color: cssVar('text-muted') }}>
+          .krno, .step, .igs, .brep, .smb, .usd, .stl, .obj, .3mf (preserves names &amp; colors)
+        </div>
+      </div>
+
+      {/* Saved Kerno Designs picker */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <div style={{ fontSize: 12, fontWeight: 600, color: cssVar('text') }}>
+            Or insert from My Designs ({filteredDesigns.length})
+          </div>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '4px 8px',
+              borderRadius: 7,
+              border: `1px solid ${cssVar('border')}`,
+              background: cssVar('input-bg'),
+              minWidth: 160,
+            }}
+          >
+            <Search size={12} color={cssVar('text-muted')} />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter designs…"
+              style={{
+                border: 'none',
+                outline: 'none',
+                background: 'transparent',
+                color: cssVar('text'),
+                fontSize: 11.5,
+                width: '100%',
+                fontFamily: 'inherit',
+              }}
+            />
+          </div>
+        </div>
+
+        <div
+          className="gcad-scroll"
+          style={{
+            maxHeight: 240,
+            overflowY: 'auto',
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))',
+            gap: 8,
+            paddingRight: 2,
+          }}
+        >
+          {filteredDesigns.length === 0 ? (
+            <div style={{ fontSize: 12, color: cssVar('text-muted'), padding: '12px 4px' }}>
+              No matching saved designs.
+            </div>
+          ) : (
+            filteredDesigns.map((d) => {
+              const isCurrent = d.id === activeId;
+              return (
+                <button
+                  key={d.id}
+                  type="button"
+                  disabled={Boolean(busyLabel)}
+                  onClick={() => void insertSaved(d.id, d.name)}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    border: `1px solid ${cssVar('border')}`,
+                    background: cssVar('section-bg'),
+                    color: cssVar('text'),
+                    textAlign: 'left',
+                    cursor: busyLabel ? 'wait' : 'pointer',
+                    fontFamily: 'inherit',
+                  }}
+                >
+                  <Box size={15} color={cssVar('accent')} style={{ flexShrink: 0 }} />
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div
+                      style={{
+                        fontSize: 12,
+                        fontWeight: 600,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {d.name}
+                    </div>
+                    <div style={{ fontSize: 10.5, color: cssVar('text-muted') }}>
+                      {isCurrent ? 'Current design (copy)' : 'Insert into workspace'}
+                    </div>
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      {error && <div style={errorBoxStyle}>{error}</div>}
+    </div>
+  );
+
+  if (embedded) return content;
+
+  return (
+    <div style={backdropStyle} onMouseDown={(e) => e.target === e.currentTarget && !busyLabel && onClose()}>
+      <div style={modalStyle}>{content}</div>
+    </div>
+  );
+}
 
 registerPaletteAction({
   id: 'export',
@@ -825,7 +1049,7 @@ export function ImportDialog({
               {busy ? 'Importing file…' : 'Drop a file here or click to browse'}
             </div>
             <div style={{ fontSize: 12, color: cssVar('text-muted') }}>
-              SVG, PNG/JPG/WebP, STEP, IGES, BREP, SMB, USD, or native .krno / .gcad
+              STEP, IGES, BREP, SMB, USD, STL, OBJ, 3MF (with colors), SVG, PNG/JPG/WebP, or .krno / .gcad
             </div>
           </div>
 
@@ -848,11 +1072,12 @@ export function ImportDialog({
             <div style={infoCardStyle}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: cssVar('accent') }}>
                 <Package size={13} />
-                <span>3D CAD Solids</span>
+                <span>3D CAD &amp; Meshes</span>
               </div>
               <div style={{ fontSize: 11.5, color: cssVar('text-muted'), lineHeight: 1.45 }}>
                 <code>.step</code>, <code>.stp</code>, <code>.igs</code>, <code>.brep</code>,{' '}
-                <code>.smb</code>, <code>.usda</code> — previews in Assets &amp; inserts cleanly.
+                <code>.smb</code>, <code>.usd</code>, <code>.stl</code>, <code>.obj</code>,{' '}
+                <code>.3mf</code> (preserves names &amp; colors).
               </div>
             </div>
             <div style={infoCardStyle}>

@@ -1,5 +1,6 @@
 import { type ExpressionInput, angleDeg, lengthMm } from '../core/expressions/parameters';
 import { registerFeatureEvaluator } from '../kernel/featureEval';
+import { isImportedMeshBodyId } from '../kernel/meshImportEval';
 
 interface MoveFaceRefParam {
   body: string;
@@ -7,7 +8,19 @@ interface MoveFaceRefParam {
   at?: [number, number, number];
 }
 
-registerFeatureEvaluator('solid.move', (adapter, _doc, feature, bodies, ctx) => {
+registerFeatureEvaluator('solid.move', (adapter, doc, feature, bodies, ctx) => {
+  const rawBodiesCheck = Array.isArray(feature.params.bodies)
+    ? feature.params.bodies.filter((b): b is string => typeof b === 'string' && b.length > 0)
+    : [];
+  const primaryBodyCheck = typeof feature.params.body === 'string' && feature.params.body ? feature.params.body : '';
+  const requestedIds = rawBodiesCheck.length > 0 ? rawBodiesCheck : primaryBodyCheck ? [primaryBodyCheck] : [];
+  if (
+    feature.params.target !== 'faces' &&
+    requestedIds.length > 0 &&
+    requestedIds.every((id) => isImportedMeshBodyId(doc, id))
+  ) {
+    return { kind: 'pass' };
+  }
   if (!bodies.length) throw new Error('Move needs a solid body before it.');
 
   const tx = lengthMm((feature.params.tx as ExpressionInput | undefined) ?? '0 mm', ctx);
@@ -56,7 +69,9 @@ registerFeatureEvaluator('solid.move', (adapter, _doc, feature, bodies, ctx) => 
     ? feature.params.bodies.filter((b): b is string => typeof b === 'string' && b.length > 0)
     : [];
   const primaryBody = typeof feature.params.body === 'string' && feature.params.body ? feature.params.body : '';
-  const targetIds = rawBodies.length > 0 ? rawBodies : primaryBody ? [primaryBody] : [bodies[0].bodyId];
+  const allTargetIds = rawBodies.length > 0 ? rawBodies : primaryBody ? [primaryBody] : [bodies[0].bodyId];
+  const targetIds = allTargetIds.filter((id) => !isImportedMeshBodyId(doc, id));
+  if (targetIds.length === 0) return { kind: 'pass' };
 
   const hosts = targetIds.map((id) => {
     const found = bodies.find((b) => b.bodyId === id) ?? (bodies.length === 1 && targetIds.length === 1 ? bodies[0] : undefined);

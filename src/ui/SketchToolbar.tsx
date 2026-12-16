@@ -1668,6 +1668,16 @@ export function SketchToolbar() {
             compact={false}
             onClick={() => {
               setOpenMenu(null);
+              openSettings('import-export', 'insert');
+            }}
+          >
+            <FolderUp size={15} />
+            <span>Insert into Design…</span>
+          </MenuItem>
+          <MenuItem
+            compact={false}
+            onClick={() => {
+              setOpenMenu(null);
               openSettings('import-export', 'import');
             }}
           >

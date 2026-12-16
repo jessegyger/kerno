@@ -160,7 +160,7 @@ export function worldUnitsPerPixel(camera: THREE.Camera, viewHeight: number, dis
   }
   const persp = camera as THREE.PerspectiveCamera;
   const fov = ((persp.fov ?? 45) * Math.PI) / 180;
-  return (2 * Math.tan(fov / 2) * Math.max(distance, 1e-6)) / h;
+  return (2 * Math.tan(fov / 2) * Math.max(distance, 1e-6)) / (Math.max(persp.zoom ?? 1, 1e-6) * h);
 }
 
 export function setRaycasterFromCamera(

@@ -4,6 +4,7 @@ import { resolveTopoRef } from '../core/naming/names';
 import type { TopoRef } from '../core/naming/topoRef';
 import type { ExtrudeRange, ProfileFrame, ShapeHandle, SMLibKernelAdapter } from '../kernel/adapter';
 import { registerFeatureEvaluator, type BuiltBody } from '../kernel/featureEval';
+import { hasImportedMeshBodies, isImportedMeshBodyId } from '../kernel/meshImportEval';
 import type { PlaneId, SketchPlacement } from '../sketch/placement';
 import { chooseProfileRegion, type ExtrudeProfile, loopsForProfiles, regionsForProfile } from './extrude';
 import { landOnMeetingPlane, MEET_PLANE_MM } from './meet';
@@ -54,6 +55,19 @@ const DATUM_FRAME: Record<PlaneId, ProfileFrame> = {
 };
 
 registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) => {
+  // Face-pull extrudes targeting imported mesh bodies are evaluated in the manifold mesh stage.
+  const rawFacesParam = Array.isArray(feature.params.faces)
+    ? (feature.params.faces as Array<{ body?: string }>)
+    : feature.params.face && typeof feature.params.face === 'object'
+      ? [feature.params.face as { body?: string }]
+      : [];
+  if (
+    rawFacesParam.length > 0 &&
+    rawFacesParam.every((rf) => typeof rf.body === 'string' && isImportedMeshBodyId(doc, rf.body))
+  ) {
+    return { kind: 'pass' };
+  }
+
   const many = resolvePulledFaces(feature, bodies);
   const faceMode =
     feature.params.faceMode === 'extrude'
@@ -444,10 +458,17 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
       done.push(bodies[i].bodyId);
     }
     if (done.length > 0) return { kind: 'solid' as const, bodies, touched: done };
-    if (hostIndex < 0) throw new Error('Cut needs a body.');
+    if (hostIndex < 0) {
+      if (hasImportedMeshBodies(doc)) return { kind: 'pass' as const };
+      throw new Error('Cut needs a body.');
+    }
     const cut = adapter.cutFlush(bodies[hostIndex].shape, getBaseTool());
     bodies[hostIndex] = { bodyId: bodies[hostIndex].bodyId, shape: cut, nameTable: adapter.index(cut) };
     return { kind: 'solid' as const, bodies, touched: [bodies[hostIndex].bodyId] };
+  }
+
+  if (operation === 'join' && hostIndex < 0 && hasImportedMeshBodies(doc)) {
+    return { kind: 'pass' as const };
   }
 
   const prism = buildTool(distance, true);

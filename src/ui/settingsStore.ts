@@ -17,7 +17,7 @@ import { useKernelStore } from '../kernel/client';
 import { useDocumentStore } from '../core/commands/store';
 
 export type SettingsSection = 'general' | 'appearance' | 'graphics' | 'navigation' | 'toolbars' | 'keybindings' | 'import-export' | 'account' | 'network' | 'ai' | 'fusion-bridge' | 'about';
-export type SettingsIoMode = 'import' | 'export';
+export type SettingsIoMode = 'import' | 'insert' | 'export';
 /** Isometric is the orthographic view a CAD part is normally read in. */
 export type ProjectionMode = 'isometric' | 'perspective' | 'perspective-ortho';
 /** Device-local only (never synced to cloud): Auto shows on tablet/phone, On forces it, Off hides it. */

@@ -14,6 +14,7 @@ import { inflatePolygon, unionProfiles2D } from './polygonInflate';
 import { DEFAULT_RESOLVED_TESS_QUALITY, type ResolvedTessQuality } from './tessQuality';
 import { GeomSignature, type DocumentModel } from '../core/document/types';
 import type { CheckpointBodyData, CheckpointSnapshotData } from '../core/io/brepCheckpoint';
+import { isMeshImportFilename } from '../core/io/meshImport';
 import { landOnMeetingPlane, MEET_PLANE_MM, MEET_SNAP_MM } from '../solid/meet';
 import type { HoleToolSpec } from '../solid/holePresets';
 import type { SweepProfileFrame } from '../solid/sweep';
@@ -1136,7 +1137,7 @@ export class SMLibKernelAdapter {
       if (!feature || feature.suppressed || feature.type !== 'solid.import') continue;
       const filename = typeof feature.params.filename === 'string' ? feature.params.filename : '';
       const dataBase64 = typeof feature.params.dataBase64 === 'string' ? feature.params.dataBase64 : '';
-      if (!filename || !dataBase64) continue;
+      if (!filename || !dataBase64 || isMeshImportFilename(filename)) continue;
       try {
         this.importBodiesFromBase64(dataBase64, filename, feature.id);
       } catch {

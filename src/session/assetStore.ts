@@ -18,8 +18,10 @@ import type { CloudAssetSummary } from '../cloud/plans';
 import { useCloudStore } from '../cloud/cloudStore';
 import { mintId } from '../core/document/edit';
 import { parseGcad, serializeGcad } from '../core/document/format';
-import type { DocumentModel } from '../core/document/types';
+import type { AppearanceSpec, DocumentModel } from '../core/document/types';
 import { readDesignDraft, readDesignJson } from '../core/io/designLibrary';
+import { isMeshImportFilename, parseMeshFileBytes } from '../core/io/meshImport';
+import { createEmptyNameTable } from '../core/naming/names';
 import { useDocumentStore } from '../core/commands/store';
 import { exportDocumentFile, previewImportFile, useKernelStore, type TessellatedSolid } from '../kernel/client';
 import { useSelectionStore } from './selection';
@@ -445,6 +447,24 @@ async function insertGcadPartIntoWorkspace(jsonText: string, filename: string, n
   await insertDocumentIntoWorkspace(doc, label);
 }
 
+async function insertMeshBytesIntoWorkspace(
+  bytes: Uint8Array,
+  filename: string,
+  dataBase64: string,
+  nameHint: string,
+): Promise<void> {
+  const parsed = await parseMeshFileBytes(bytes, filename);
+  const sourceBodyNames = parsed.map((b) => b.name);
+  const sourceAppearances: (AppearanceSpec | null)[] = parsed.map((b) =>
+    b.colorHex ? { color: b.colorHex, material: 'paint-satin' } : null,
+  );
+  insertPartIntoWorkspace(filename, dataBase64, nameHint, {
+    openMoveAfterInsert: true,
+    sourceBodyNames,
+    sourceAppearances,
+  });
+}
+
 export const useAssetStore = create<AssetStoreState>((set, get) => ({
   ready: false,
   open: false,
@@ -850,7 +870,7 @@ export const useAssetStore = create<AssetStoreState>((set, get) => ({
     const kind = assetKindForExtension(ext);
     if (!kind) {
       throw new Error(
-        `Unsupported file type '.${ext || 'unknown'}'. Supported: .step, .stp, .igs, .brep, .smb, .usd, .svg, .png, .jpg, .webp, .krno.`,
+        `Unsupported file type '.${ext || 'unknown'}'. Supported: .step, .stp, .igs, .brep, .smb, .usd, .stl, .obj, .3mf, .svg, .png, .jpg, .webp, .krno.`,
       );
     }
     if (kind === 'part' && (ext === 'krno' || ext === 'gcad' || ext === 'json')) {
@@ -859,12 +879,20 @@ export const useAssetStore = create<AssetStoreState>((set, get) => ({
       await insertGcadPartIntoWorkspace(text, file.name, name);
       return { insertedDirectly: true, filename: file.name };
     }
+    if (kind === 'part' && isMeshImportFilename(file.name)) {
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      const dataBase64 = await fileToBase64Async(file, bytes);
+      const name = stemFromFilename(file.name, 'Mesh');
+      await insertMeshBytesIntoWorkspace(bytes, file.name, dataBase64, name);
+      return { insertedDirectly: true, filename: file.name };
+    }
     if (kind === 'part') {
       const buffer = await file.arrayBuffer();
       const bytes = new Uint8Array(buffer);
       const dataBase64 = await fileToBase64Async(file, bytes);
       const name = stemFromFilename(file.name, 'Part');
-      insertPartIntoWorkspace(file.name, dataBase64, name);
+      insertPartIntoWorkspace(file.name, dataBase64, name, { openMoveAfterInsert: true });
       return { insertedDirectly: true, filename: file.name };
     }
     await get().stageImportedFile(file);
@@ -917,18 +945,36 @@ export const useAssetStore = create<AssetStoreState>((set, get) => ({
     );
 
     try {
-      const solids = await openStepPreviewStreaming({
-        cacheKey,
-        filename: staged.filename,
-        dataBase64: staged.dataBase64,
-        onProgress: (progress) => {
-          set((s) =>
-            s.staged?.id === stagedId
-              ? { staged: { ...s.staged, previewProgress: progress } }
-              : s,
-          );
-        },
-      });
+      const solids: TessellatedSolid[] = isMeshImportFilename(staged.filename)
+        ? (await parseMeshFileBytes(staged.bytes, staged.filename)).map((body, idx) => ({
+            bodyId: `preview_mesh_${idx}`,
+            faces: [
+              {
+                positions: body.positions,
+                normals: body.normals,
+                indices: body.indices,
+                faceName: 'mesh_0',
+                pickToken: `preview_mesh_${idx}:mesh_0`,
+                geomType: 'mesh',
+              },
+            ],
+            edges: [],
+            volume: 0,
+            memory: { used: 0, heap: 0, limit: 0, handles: 0, crashes: 0 },
+            nameTable: createEmptyNameTable(),
+          }))
+        : await openStepPreviewStreaming({
+            cacheKey,
+            filename: staged.filename,
+            dataBase64: staged.dataBase64,
+            onProgress: (progress) => {
+              set((s) =>
+                s.staged?.id === stagedId
+                  ? { staged: { ...s.staged, previewProgress: progress } }
+                  : s,
+              );
+            },
+          });
       cachedPartSolids.set(cacheKey, solids);
       cachedPartSolids.set(`${staged.filename}\0${staged.dataBase64}`, solids);
       set((s) =>
@@ -1003,7 +1049,11 @@ export const useAssetStore = create<AssetStoreState>((set, get) => ({
         throw new Error('Still reading file from disk — try again in a moment.');
       }
       set({ open: false, staged: null });
-      insertPartIntoWorkspace(staged.filename, staged.dataBase64, staged.name);
+      if (isMeshImportFilename(staged.filename)) {
+        await insertMeshBytesIntoWorkspace(staged.bytes, staged.filename, staged.dataBase64, staged.name);
+      } else {
+        insertPartIntoWorkspace(staged.filename, staged.dataBase64, staged.name, { openMoveAfterInsert: true });
+      }
       return;
     }
 
@@ -1053,7 +1103,11 @@ export const useAssetStore = create<AssetStoreState>((set, get) => ({
       }
       const dataBase64 = bytesToBase64(bytes);
       set({ open: false });
-      insertPartIntoWorkspace(asset.filename, dataBase64, asset.name);
+      if (isMeshImportFilename(asset.filename)) {
+        await insertMeshBytesIntoWorkspace(bytes, asset.filename, dataBase64, asset.name);
+      } else {
+        insertPartIntoWorkspace(asset.filename, dataBase64, asset.name, { openMoveAfterInsert: true });
+      }
       return;
     }
 

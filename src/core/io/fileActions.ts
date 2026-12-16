@@ -50,10 +50,23 @@ const MIME_BY_EXT: Record<string, string> = {
 import { assetKindForExtension } from './assetLibrary';
 import { useAssetStore } from '../../session/assetStore';
 
-export const IMPORTABLE_CAD_EXTENSIONS = ['step', 'stp', 'igs', 'iges', 'brep', 'smb', 'smp', 'usda', 'usd'] as const;
+export const IMPORTABLE_CAD_EXTENSIONS = [
+  'step',
+  'stp',
+  'igs',
+  'iges',
+  'brep',
+  'smb',
+  'smp',
+  'usda',
+  'usd',
+  'stl',
+  'obj',
+  '3mf',
+] as const;
 export const IMPORTABLE_ASSET_EXTENSIONS = ['svg', 'png', 'jpg', 'jpeg', 'webp'] as const;
 export const IMPORT_ACCEPT_ATTR =
-  '.krno,.gcad,.json,.svg,.png,.jpg,.jpeg,.webp,.step,.stp,.igs,.iges,.brep,.smb,.smp,.usda,.usd';
+  '.krno,.gcad,.json,.svg,.png,.jpg,.jpeg,.webp,.step,.stp,.igs,.iges,.brep,.smb,.smp,.usda,.usd,.stl,.obj,.3mf';
 
 /**
  * Downloads the open design as a `.krno` file. Saving into the library is
@@ -96,7 +109,7 @@ export async function importAnyFile(file: File): Promise<void> {
     return;
   }
   throw new Error(
-    `Unsupported file type '.${ext || 'unknown'}'. Supported formats: .krno, .gcad, .svg, .png, .jpg, .webp, .step, .stp, .igs, .iges, .brep, .smb, .smp, .usda, .usd.`,
+    `Unsupported file type '.${ext || 'unknown'}'. Supported formats: .krno, .gcad, .svg, .png, .jpg, .webp, .step, .stp, .igs, .iges, .brep, .smb, .smp, .usda, .usd, .stl, .obj, .3mf.`,
   );
 }
 

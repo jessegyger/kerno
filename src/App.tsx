@@ -655,7 +655,7 @@ export const App: React.FC = () => {
           >
             <div style={{ fontSize: 15, fontWeight: 600 }}>Drop to import into workspace</div>
             <div style={{ fontSize: 12, color: cssVar('text-muted') }}>
-              STEP, IGES, BREP, SMB, USD insert directly · SVG, Image, .krno open staging
+              STEP, IGES, BREP, SMB, USD, STL, OBJ, 3MF, .krno insert directly · SVG &amp; Images open staging
             </div>
           </div>
         </div>

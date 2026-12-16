@@ -16,6 +16,7 @@ import {
   maybeDecompressSidecarBytes,
 } from '../core/io/brepCheckpoint';
 import { readDesignCheckpoint } from '../core/io/designLibrary';
+import { prewarmMeshImports } from './meshImportEval';
 import { loadCachedCheckpoint, saveCachedCheckpoint } from '../session/meshCache';
 import {
   buildDocumentBodies,
@@ -457,6 +458,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       const base = wasInit ? 0.1 : 0.65;
       let lastProgressPost = 0;
       let lastDetail: string | undefined;
+      await prewarmMeshImports(data.document);
       const rebuilt = regenerateDocument(
         data.document,
         adapter,

@@ -8739,7 +8739,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       moveGizmoRef.current.setOrigin(origin);
     }
     moveGizmoRef.current.setAnglesDeg(rx, ry, rz);
-  }, [moveActive, moveType, moveTarget, moveBodyId, moveBodyIds, moveFaces, movePivot, moveHoverPivot, moveTx, moveTy, moveTz, moveRx, moveRy, moveRz, document]);
+    if (cameraController && rendererRef.current) {
+      moveGizmoRef.current.pose(cameraController.camera, rendererRef.current.domElement.clientHeight);
+    }
+    markSceneDirtyRef.current();
+  }, [moveActive, moveType, moveTarget, moveBodyId, moveBodyIds, moveFaces, movePivot, moveHoverPivot, moveTx, moveTy, moveTz, moveRx, moveRy, moveRz, document, cameraController]);
 
   useEffect(() => {
     const sync = () => {

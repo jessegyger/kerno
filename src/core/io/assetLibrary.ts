@@ -63,7 +63,22 @@ export const EMPTY_ASSET_INDEX: AssetIndex = {
 
 export const SVG_EXTENSIONS = ['svg'] as const;
 export const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp'] as const;
-export const PART_EXTENSIONS = ['step', 'stp', 'igs', 'iges', 'brep', 'smb', 'smp', 'usda', 'usd', 'krno', 'gcad'] as const;
+export const PART_EXTENSIONS = [
+  'step',
+  'stp',
+  'igs',
+  'iges',
+  'brep',
+  'smb',
+  'smp',
+  'usda',
+  'usd',
+  'stl',
+  'obj',
+  '3mf',
+  'krno',
+  'gcad',
+] as const;
 
 export function assetKindForExtension(ext: string): AssetKind | null {
   const e = ext.trim().toLowerCase().replace(/^\./, '');
@@ -87,6 +102,12 @@ export function mimeForAssetExt(ext: string): string {
     case 'step':
     case 'stp':
       return 'application/step';
+    case 'stl':
+      return 'model/stl';
+    case 'obj':
+      return 'model/obj';
+    case '3mf':
+      return 'model/3mf';
     case 'krno':
     case 'gcad':
     case 'json':
