@@ -212,6 +212,30 @@ const SKETCH_TOOL_ORDER = [
   'assetPlace',
 ];
 
+const SOLID_TOOL_ORDER = [
+  'pushPull',
+  'extrude',
+  'move',
+  'fillet',
+  'chamfer3d',
+  'combine',
+  'splitBody',
+  'revolve',
+  'appearance',
+  'shell',
+  'loft',
+  'sweep',
+  'hole',
+  'thread',
+  'mirror3d',
+  'patternRect3d',
+  'patternCirc3d',
+  'scale',
+  'draft',
+  'pipe',
+  'coil',
+];
+
 export function sketchSections(): { section: string; tools: SketchToolDef[] }[] {
   const visible = tools.filter((tool) => !tool.hidden);
   const order: string[] = [];
@@ -224,6 +248,12 @@ export function sketchSections(): { section: string; tools: SketchToolDef[] }[] 
       sectionTools.sort((a, b) => {
         const ai = SKETCH_TOOL_ORDER.indexOf(a.id);
         const bi = SKETCH_TOOL_ORDER.indexOf(b.id);
+        return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
+      });
+    } else if (section === 'Solid') {
+      sectionTools.sort((a, b) => {
+        const ai = SOLID_TOOL_ORDER.indexOf(a.id);
+        const bi = SOLID_TOOL_ORDER.indexOf(b.id);
         return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
       });
     }

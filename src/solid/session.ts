@@ -194,7 +194,10 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
 
   open: (initialPullMode = 'push-pull') => {
     if (get().editingId) get().close();
-    else if (get().active) return;
+    else if (get().active) {
+      if (get().pullMode !== initialPullMode) get().setPullMode(initialPullMode);
+      return;
+    }
     const doc = useDocumentStore.getState().document;
     const loops = documentLoops(doc);
     const session = useSketchStore.getState();
@@ -226,13 +229,13 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
     }
     activateTool('extrude', 'Solid');
     let faces = selected.length === 0 && sketchLoops.length === 0 ? picked.map(copyFace) : [];
-    if (selected.length === 0 && faces.length === 0 && sketchLoops.length === 0 && loops.length === 1) {
+    if (initialPullMode === 'extrude' && selected.length === 0 && faces.length === 0 && sketchLoops.length === 0 && loops.length === 1) {
       useSelectionStore.getState().clickRegion(loops[0].key, false);
       selected = [loops[0].key];
       faces = [];
     }
     const face = faces[0] ?? null;
-    if (selected.length === 0 && sketchLoops.length === 0 && faces.length === 1 && face) {
+    if (initialPullMode === 'push-pull' && selected.length === 0 && sketchLoops.length === 0 && faces.length === 1 && face) {
       const existingExtrude = findEditableExtrudeForFace(doc, face);
       if (existingExtrude) {
         get().edit(existingExtrude);

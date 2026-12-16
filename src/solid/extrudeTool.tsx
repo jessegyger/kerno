@@ -43,15 +43,55 @@ function ExtrudeIcon() {
   );
 }
 
+/** Isometric solid block with highlighted side face and bidirectional push/pull arrow. */
+function PushPullIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+      {/* Main block */}
+      <path
+        d="M1.8 5.2 5.8 3.0 9.8 5.2 V10.8 L5.8 13.0 L1.8 10.8 Z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinejoin="round"
+      />
+      {/* Highlighted right face being pushed/pulled */}
+      <path
+        d="M5.8 7.4 9.8 5.2 V10.8 L5.8 13.0 Z"
+        fill="#60a5fa"
+        fillOpacity="0.82"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M1.8 5.2 5.8 7.4"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.15"
+        strokeLinejoin="round"
+      />
+      {/* Bidirectional horizontal arrow */}
+      <path
+        d="M10.4 8.0 H14.8 M13.2 6.4 14.9 8.0 13.2 9.6 M11.9 6.4 10.2 8.0 11.9 9.6"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.25"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 registerSketchTool({
   id: 'extrude',
   label: 'Extrude',
   shortcut: 'E',
-  extraShortcuts: ['Q'],
   section: 'Solid',
   family: 'solid',
   icon: <ExtrudeIcon />,
-  start: () => useExtrudeStore.getState().open(),
+  start: () => useExtrudeStore.getState().open('extrude'),
   featureType: 'solid.extrude',
   edit: (feature) => useExtrudeStore.getState().edit(feature),
   highlight: (feature, solids) => geometryOwnedBy(feature.id, solids),
@@ -70,4 +110,14 @@ registerSketchTool({
     store.close();
     return true;
   },
+});
+
+registerSketchTool({
+  id: 'pushPull',
+  label: 'Push / Pull',
+  shortcut: 'Q',
+  section: 'Solid',
+  family: 'solid',
+  icon: <PushPullIcon />,
+  start: () => useExtrudeStore.getState().open('push-pull'),
 });

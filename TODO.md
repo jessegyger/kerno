@@ -18,7 +18,10 @@
 - [ ] **Align tool** — Fusion-style face/edge/point alignment tool to snap bodies cleanly into position.
 - [ ] **Design Library folders & subfolders** — organize saved designs into nested folders.
 - [ ] **Extrude / Offset snapping to corners & edges** — allow picking vertices and edges (in addition to faces) as snap/extent targets during Extrude and Push/Pull.
-- [ ] **Optional Shapr3D-style direct quick-action handles** — optional setting to show quick Fillet/Chamfer or Offset/Extrude arrows directly when clicking an edge or face, plus separate Extrude & Press-Pull toolbar buttons, freeform lasso select, and movable XYZ pivot gizmo.
+- [x] **Separate Extrude & Push-Pull buttons** — distinct toolbar buttons (`E` = Extrude, `Q` = Push / Pull) backed by the shared extrude/offset session.
+- [ ] **Optional Shapr3D-style direct quick-action handles** — optional setting to show quick Fillet/Chamfer or Offset/Extrude arrows directly when left-clicking an edge or face.
+- [ ] **Freeform / Window selection modes** — toggle between box select (window vs crossing) and freeform lasso selection.
+- [ ] **Movable XYZ pivot gizmo** — unlock and snap the Move/Rotate pivot gizmo onto any vertex, edge midpoint, or face center before transforming a body.
 
 ## Rebuild & Solid-Loading Performance
 

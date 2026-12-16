@@ -145,6 +145,7 @@ export function ExtrudeHud() {
   }, [active, span, pendingFocus]);
 
   const hasOpposingWallPair = isOpposingThinWallPair(faces, solids);
+  const isPushPullMode = !editingId && selected === 0 && (pullMode === 'push-pull' || pullMode === 'slide');
 
   if (!active) return null;
 
@@ -152,14 +153,15 @@ export function ExtrudeHud() {
     <ToolHudShell
       category="solid"
       toolId="extrude"
-      title={isFacePull ? (pullMode === 'extrude' ? 'Extrude' : pullMode === 'slide' ? 'Move Wall' : 'Push / Pull') : 'Extrude'}
+      title={isPushPullMode ? (pullMode === 'slide' ? 'Move Wall' : 'Push / Pull') : 'Extrude'}
       onSubmit={commit}
       onClose={close}
-      closeLabel={isFacePull && pullMode !== 'extrude' ? 'Cancel push / pull' : 'Cancel extrude'}
+      closeLabel={isPushPullMode ? 'Cancel push / pull' : 'Cancel extrude'}
       error={error}
     >
       <ExtrudeHudBody
         isFacePull={isFacePull}
+        isPushPullMode={isPushPullMode}
         hasOpposingWallPair={hasOpposingWallPair}
         pullMode={pullMode}
         offsetType={offsetType}
@@ -211,6 +213,7 @@ export function ExtrudeHud() {
 
 function ExtrudeHudBody({
   isFacePull,
+  isPushPullMode,
   hasOpposingWallPair,
   pullMode,
   offsetType,
@@ -253,6 +256,7 @@ function ExtrudeHudBody({
   disabled,
 }: {
   isFacePull: boolean;
+  isPushPullMode: boolean;
   hasOpposingWallPair: boolean;
   pullMode: FacePullMode;
   offsetType: FaceOffsetType;
@@ -295,17 +299,16 @@ function ExtrudeHudBody({
   disabled: boolean;
 }) {
   const layout = useHudLayout();
-  const opChoices =
-    isFacePull && (pullMode === 'push-pull' || pullMode === 'slide')
-      ? ([
-          ['join', 'Join'],
-          ['cut', 'Cut'],
-        ] as const)
-      : ([
-          ['join', 'Join'],
-          ['cut', 'Cut'],
-          ['new', 'New body'],
-        ] as const);
+  const opChoices = isPushPullMode
+    ? ([
+        ['join', 'Join'],
+        ['cut', 'Cut'],
+      ] as const)
+    : ([
+        ['join', 'Join'],
+        ['cut', 'Cut'],
+        ['new', 'New body'],
+      ] as const);
 
   return (
     <>
@@ -343,9 +346,9 @@ function ExtrudeHudBody({
             </button>
           </HudSegmented>
         </HudSection>
-      ) : isFacePull ? (
+      ) : !isEditing && (isFacePull || isPushPullMode || disabled) ? (
         <HudSection title="Mode" divided={false}>
-          <HudSegmented ariaLabel="Face pull or extrude">
+          <HudSegmented ariaLabel="Push / Pull or Extrude">
             {([
               ['push-pull', 'Push / Pull'],
               ...(hasOpposingWallPair || pullMode === 'slide' ? ([['slide', 'Move Wall']] as const) : []),
@@ -373,7 +376,7 @@ function ExtrudeHudBody({
         </HudSection>
       ) : null}
 
-      {isFacePull && pullMode === 'push-pull' && !isEditing ? (
+      {isPushPullMode && pullMode === 'push-pull' && !isEditing ? (
         <HudSection title="Offset Type" divided={false}>
           <HudSegmented ariaLabel="Push / Pull offset type">
             {([
@@ -480,7 +483,7 @@ function ExtrudeHudBody({
         </div>
       ) : null}
 
-      {!isFacePull ? (
+      {!isFacePull && !isPushPullMode ? (
         <HudField label="Taper" hideLabelInHorizontal>
           <label style={adaptiveFieldBoxStyle('solid', taperHot, layout)}>
             <VariableOfferInput
@@ -500,7 +503,7 @@ function ExtrudeHudBody({
         </HudField>
       ) : null}
 
-      {!isFacePull && span === 'two' ? (
+      {!isFacePull && !isPushPullMode && span === 'two' ? (
         <>
           <HudField label="Dist 2" hideLabelInHorizontal>
             <label style={adaptiveFieldBoxStyle('solid', distance2Hot, layout)}>
@@ -557,7 +560,7 @@ function ExtrudeHudBody({
         </HudSegmented>
       </HudSection>
 
-      {!isFacePull ? (
+      {!isFacePull && !isPushPullMode ? (
         <HudSection title="Direction" divided={false}>
           <HudSegmented ariaLabel="Extrude direction">
             {([
@@ -580,7 +583,7 @@ function ExtrudeHudBody({
         </HudSection>
       ) : null}
 
-      {!isFacePull ? (
+      {!isFacePull && !isPushPullMode ? (
         <HudCheckbox
           checked={meshMode}
           onChange={setMeshMode}
