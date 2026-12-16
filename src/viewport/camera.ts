@@ -651,6 +651,16 @@ export class CadCameraController {
     this.camera.lookAt(this.target);
   }
 
+  public roll(angleRad: number): void {
+    if (!Number.isFinite(angleRad) || Math.abs(angleRad) < 1e-9) return;
+    const view = new THREE.Vector3().subVectors(this.target, this.camera.position);
+    if (view.lengthSq() < 1e-10) return;
+    view.normalize();
+    const q = new THREE.Quaternion().setFromAxisAngle(view, angleRad);
+    this.camera.up.applyQuaternion(q).normalize();
+    this.camera.lookAt(this.target);
+  }
+
   public pan(dx: number, dy: number): void {
     const isOrtho = (this.camera as THREE.OrthographicCamera).isOrthographicCamera === true;
     let wpp: number;

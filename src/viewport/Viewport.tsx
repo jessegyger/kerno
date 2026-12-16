@@ -308,6 +308,13 @@ import {
 } from './facePullMesh';
 import { faceSweepHitsOther, sweepHitsSolid } from '../solid/infer';
 import { SketchGrid } from './SketchGrid';
+import {
+  applySpaceMouseFrame,
+  getLiveSpaceMouseAxes,
+  hasActiveSpaceMouseMotion,
+  setSpaceMouseMotionCallback,
+  useSpaceMouseStore,
+} from './spaceMouse';
 import { collinearEdgeGroups } from './collinearEdges';
 import { coplanarFaceGroups } from './coplanarFaces';
 import { unifiedFaceOutlineUv } from './faceOutline';
@@ -2507,12 +2514,28 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
         .addScaledVector(lightUp, -0.3 * reach);
       dirLight2.target.position.copy(lightFocus);
     };
+    let lastSpaceMouseMs = 0;
     const animate = () => {
       rafScheduled = false;
       if (disposed) return;
+      const nowMs = performance.now();
+      const smAxes = getLiveSpaceMouseAxes();
+      const spaceMouseActive = hasActiveSpaceMouseMotion(smAxes);
+      if (spaceMouseActive) {
+        const dtSec = lastSpaceMouseMs > 0 ? (nowMs - lastSpaceMouseMs) / 1000 : 1 / 60;
+        lastSpaceMouseMs = nowMs;
+        applySpaceMouseFrame(
+          controller,
+          smAxes,
+          dtSec,
+          { width: container.clientWidth, height: container.clientHeight },
+          useSettingsStore.getState().navigation,
+        );
+      } else {
+        lastSpaceMouseMs = 0;
+      }
       controller.updateAnimation();
       camera.updateMatrixWorld();
-      const nowMs = performance.now();
       const nextCamStamp = `${camera.position.x.toFixed(4)},${camera.position.y.toFixed(4)},${camera.position.z.toFixed(4)},${camera.quaternion.x.toFixed(4)},${camera.quaternion.y.toFixed(4)},${camera.quaternion.z.toFixed(4)},${camera.quaternion.w.toFixed(4)},${controller.target.x.toFixed(4)},${controller.target.y.toFixed(4)},${controller.target.z.toFixed(4)},${camera.zoom.toFixed(4)}`;
       const camMoved = nextCamStamp !== lastRenderedCamStamp;
       if (camMoved) {
@@ -2529,7 +2552,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
         camMoved ||
         cameraAnimating ||
         hudFlashing ||
-        previewPulsing;
+        previewPulsing ||
+        spaceMouseActive;
       if (!shouldRender) return;
 
       sceneDirty = false;
@@ -2830,10 +2854,12 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       renderer.clear();
       renderer.render(scene, camera);
       viewCubeHUD.update(renderer);
-      if (cameraAnimating || viewCubeHUD.isFlashing || previewPulsing) {
+      if (cameraAnimating || viewCubeHUD.isFlashing || previewPulsing || spaceMouseActive) {
         scheduleRender(false, false);
       }
     };
+    setSpaceMouseMotionCallback(() => scheduleRender(true, true));
+    void useSpaceMouseStore.getState().autoReconnect();
     scheduleRender(true, true);
 
     /**
@@ -3574,6 +3600,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
 
     return () => {
       disposed = true;
+      setSpaceMouseMotionCallback(null);
       applyProjectionRef.current = null;
       unsubTheme();
       if (animId) cancelAnimationFrame(animId);

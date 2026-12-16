@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { AlertTriangle, RotateCcw, Usb } from 'lucide-react';
 import {
   bindingLabel,
   DEFAULT_NAVIGATION_SETTINGS,
@@ -8,6 +8,7 @@ import {
   NAVIGATION_PRESETS,
   type MouseNavBinding,
 } from '../viewport/navigationConfig';
+import { useSpaceMouseStore } from '../viewport/spaceMouse';
 import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
 
@@ -54,6 +55,12 @@ export function NavigationSettingsPanel() {
   const setNavigation = useSettingsStore((s) => s.setNavigation);
   const applyNavigationPreset = useSettingsStore((s) => s.applyNavigationPreset);
   const resetNavigation = useSettingsStore((s) => s.resetNavigation);
+  const smSupported = useSpaceMouseStore((s) => s.supported);
+  const smConnected = useSpaceMouseStore((s) => s.connected);
+  const smDeviceName = useSpaceMouseStore((s) => s.deviceName);
+  const smError = useSpaceMouseStore((s) => s.error);
+  const smConnect = useSpaceMouseStore((s) => s.connect);
+  const smDisconnect = useSpaceMouseStore((s) => s.disconnect);
 
   const conflicts = findNavigationConflicts(nav);
 
@@ -75,7 +82,9 @@ export function NavigationSettingsPanel() {
     nav.reverseZoom === DEFAULT_NAVIGATION_SETTINGS.reverseZoom &&
     Math.abs(nav.zoomSpeed - DEFAULT_NAVIGATION_SETTINGS.zoomSpeed) < 1e-4 &&
     Math.abs(nav.orbitSpeed - DEFAULT_NAVIGATION_SETTINGS.orbitSpeed) < 1e-4 &&
-    Math.abs(nav.panSpeed - DEFAULT_NAVIGATION_SETTINGS.panSpeed) < 1e-4;
+    Math.abs(nav.panSpeed - DEFAULT_NAVIGATION_SETTINGS.panSpeed) < 1e-4 &&
+    Math.abs((nav.spaceMouseSpeed ?? 1) - (DEFAULT_NAVIGATION_SETTINGS.spaceMouseSpeed ?? 1)) < 1e-4 &&
+    Boolean(nav.spaceMouseInvert) === Boolean(DEFAULT_NAVIGATION_SETTINGS.spaceMouseInvert);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20, maxWidth: 740, color: cssVar('text') }}>
@@ -439,6 +448,125 @@ export function NavigationSettingsPanel() {
               </div>
             </div>
           ))}
+        </div>
+      </div>
+
+      {/* 3D SpaceMouse (WebHID) */}
+      <div>
+        <div style={sectionTitleStyle}>3D SpaceMouse (WebHID)</div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={rowStyle}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Usb size={14} style={{ color: smConnected ? '#22c55e' : cssVar('text-muted') }} />
+                <span>{smConnected ? smDeviceName || '3Dconnexion SpaceMouse' : '3Dconnexion SpaceMouse'}</span>
+              </div>
+              <div style={{ fontSize: 11, color: cssVar('text-muted'), marginTop: 2 }}>
+                {!smSupported
+                  ? 'Requires Chrome, Edge, or Opera (WebHID API).'
+                  : smConnected
+                    ? 'Connected · 6-DOF orbit, pan, zoom active (Button 1 = Fit View, Button 2 = Home).'
+                    : 'Connect once to grant USB permission; reconnects automatically on future visits.'}
+              </div>
+            </div>
+            {smSupported ? (
+              smConnected ? (
+                <button
+                  type="button"
+                  onClick={() => void smDisconnect()}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: 6,
+                    border: `1px solid ${cssVar('border-strong')}`,
+                    background: cssVar('bg-elevated'),
+                    color: cssVar('text'),
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                  }}
+                >
+                  Disconnect
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void smConnect()}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: 6,
+                    border: `1px solid ${cssVar('accent-border-strong')}`,
+                    background: cssVar('accent-soft'),
+                    color: cssVar('accent'),
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                  }}
+                >
+                  Connect SpaceMouse
+                </button>
+              )
+            ) : null}
+          </div>
+
+          {smError ? (
+            <div
+              style={{
+                padding: '8px 10px',
+                borderRadius: 7,
+                background: 'rgba(239, 68, 68, 0.1)',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
+                color: cssVar('danger'),
+                fontSize: 11.5,
+              }}
+            >
+              {smError}
+            </div>
+          ) : null}
+
+          <div style={rowStyle}>
+            <div style={{ minWidth: 110, fontSize: 13, fontWeight: 600 }}>SpaceMouse Speed</div>
+            <input
+              type="range"
+              min={0.3}
+              max={3.0}
+              step={0.1}
+              value={nav.spaceMouseSpeed ?? 1.0}
+              onChange={(e) => setNavigation({ spaceMouseSpeed: parseFloat(e.target.value) })}
+              style={{ flex: 1, cursor: 'pointer', accentColor: cssVar('accent') }}
+            />
+            <div
+              style={{
+                width: 42,
+                textAlign: 'right',
+                fontSize: 12,
+                fontVariantNumeric: 'tabular-nums',
+                color: cssVar('text-muted'),
+              }}
+            >
+              {(nav.spaceMouseSpeed ?? 1.0).toFixed(1)}×
+            </div>
+          </div>
+
+          <label style={{ ...rowStyle, cursor: 'pointer' }}>
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>Invert SpaceMouse Axes (Camera Mode)</div>
+              <div style={{ fontSize: 11, color: cssVar('text-muted') }}>
+                Off = Object mode (move the model with your hand) · On = Camera mode (fly the camera)
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={Boolean(nav.spaceMouseInvert)}
+              onChange={(e) => setNavigation({ spaceMouseInvert: e.target.checked })}
+              style={{ width: 16, height: 16, cursor: 'pointer', accentColor: cssVar('accent') }}
+            />
+          </label>
+        </div>
+        <div style={{ fontSize: 11, color: cssVar('text-muted'), marginTop: 8, lineHeight: 1.45 }}>
+          Tip: On Windows, if 3Dconnexion&apos;s 3DxWare driver locks the USB handle, pause or close 3DxWare so Chrome/Edge
+          can read the SpaceMouse directly over WebHID.
         </div>
       </div>
     </div>

@@ -40,6 +40,8 @@ export interface NavigationSettings {
   zoomSpeed: number;
   orbitSpeed: number;
   panSpeed: number;
+  spaceMouseSpeed?: number;
+  spaceMouseInvert?: boolean;
 }
 
 export interface NavigationPresetSpec {
@@ -135,6 +137,8 @@ export const DEFAULT_NAVIGATION_SETTINGS: NavigationSettings = {
   zoomSpeed: 1.0,
   orbitSpeed: 1.0,
   panSpeed: 1.0,
+  spaceMouseSpeed: 1.0,
+  spaceMouseInvert: false,
 };
 
 export function navigationPresetById(id: NavigationPresetId): NavigationPresetSpec | null {
