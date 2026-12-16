@@ -677,8 +677,13 @@ export class ViewCubeHUD {
     this.cornerChamferMeshes.forEach((m) => (m.material as THREE.MeshBasicMaterial).color.set('#ded8ce'));
   }
 
+  private isMenuEvent(e: Event): boolean {
+    const target = e.target as Element | null;
+    return !!target?.closest?.('[role="menu"]');
+  }
+
   private onContextMenuEvent = (e: MouseEvent): void => {
-    if (this.isNavEvent(e)) return;
+    if (this.isNavEvent(e) || this.isMenuEvent(e)) return;
     const hit = this.isAdjustRingEvent(e) || !!this.checkIntersection(e.clientX, e.clientY);
     if (!hit) return;
     e.preventDefault();
@@ -688,8 +693,8 @@ export class ViewCubeHUD {
   };
 
   private onPointerDown = (e: PointerEvent): void => {
-    // Nav arrows sit near cube corners; don't let cube raycast steal their hits.
-    if (this.isNavEvent(e)) return;
+    // Nav arrows sit near cube corners; open menus sit above everything. Don't let cube raycast steal their hits.
+    if (this.isNavEvent(e) || this.isMenuEvent(e)) return;
     if (this.adjustMode && e.button === 0) {
       const kind = this.adjustHitKind(e.clientX, e.clientY);
       if (kind) {

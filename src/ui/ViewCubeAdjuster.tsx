@@ -1,7 +1,9 @@
 import { useEffect, useRef, type CSSProperties } from 'react';
+import { createPortal } from 'react-dom';
 import { BookmarkCheck, Check, Home, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
+import { Z_MENU } from './windowFocus';
 
 export interface ViewCubeAdjustAnchor {
   x: number;
@@ -97,16 +99,17 @@ export function ViewCubeAdjuster({
     pillTop = belowTop <= maxBottom ? belowTop : Math.max(8, anchor.y - anchor.radius - 36);
   }
 
-  return (
-    <>
-      {menu && (
-        <div
-          ref={menuRef}
-          role="menu"
-          aria-label="ViewCube menu"
-          style={{ ...menuBox, left: menuLeft, top: menuTop }}
-          onContextMenu={(e) => e.preventDefault()}
-        >
+  const menuNode = menu ? (
+    <div
+      ref={menuRef}
+      role="menu"
+      aria-label="ViewCube menu"
+      style={{ ...menuBox, left: menuLeft, top: menuTop, zIndex: Z_MENU }}
+      onPointerDown={(e) => e.stopPropagation()}
+      onPointerUp={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      onContextMenu={(e) => e.preventDefault()}
+    >
           <button
             type="button"
             role="menuitem"
@@ -190,8 +193,12 @@ export function ViewCubeAdjuster({
             <RotateCcw size={13} style={{ color: cssVar('text-muted'), flexShrink: 0 }} />
             <span>Reset Cube</span>
           </button>
-        </div>
-      )}
+    </div>
+  ) : null;
+
+  return (
+    <>
+      {menuNode ? (typeof document !== 'undefined' ? createPortal(menuNode, document.body) : menuNode) : null}
       {adjustOpen && anchor && (
         <div
           role="toolbar"

@@ -156,6 +156,10 @@ export interface DocumentState {
   setAnalysisVisible: (id: string, visible: boolean) => void;
   undo: () => void;
   redo: () => void;
+  /** Undo up to `count` steps in a single document update. */
+  undoMany: (count: number) => void;
+  /** Redo up to `count` steps in a single document update. */
+  redoMany: (count: number) => void;
   /** Fold every undo step from `mark` onward into one step. Each command stayed one step until this. */
   collapseUndoSince: (mark: number, label: string) => number;
   /** Drop every undo step from `mark` onward and restore the document. */
@@ -341,12 +345,20 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
   },
 
   undo: () => {
-    const { undoStack, redoStack, document } = get();
-    if (undoStack.length === 0) return;
+    get().undoMany(1);
+  },
 
-    const step = undoStack[undoStack.length - 1];
+  undoMany: (count: number) => {
+    const { undoStack, redoStack, document } = get();
+    const n = Math.min(Math.max(0, Math.floor(count)), undoStack.length);
+    if (n === 0) return;
+
     const currentRollback = document.rollbackIndex;
-    const restored = applyPatches(document, step.inversePatches);
+    let restored = document;
+    for (let i = 0; i < n; i += 1) {
+      const step = undoStack[undoStack.length - 1 - i];
+      restored = applyPatches(restored, step.inversePatches);
+    }
     const nextRollback =
       currentRollback === null
         ? null
@@ -357,31 +369,40 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
       restored.rollbackIndex === nextRollback
         ? restored
         : { ...restored, rollbackIndex: nextRollback };
-    const nextUndo = undoStack.slice(0, -1);
+    const nextUndo = undoStack.slice(0, undoStack.length - n);
+    const undoneSteps = undoStack.slice(undoStack.length - n);
 
     set({
       document: prevDoc,
       lastAction: 'undo',
       undoStack: nextUndo,
-      redoStack: [step, ...redoStack],
+      redoStack: [...undoneSteps, ...redoStack],
       canUndo: nextUndo.length > 0,
       canRedo: true,
     });
 
     persistSnapshot(prevDoc);
-    if (activeJournal && step.journalEntry) {
+    if (activeJournal && undoneSteps.some((s) => !!s.journalEntry)) {
       const entries = nextUndo.map((s) => s.journalEntry).filter((e): e is JournalEntry => !!e);
       void activeJournal.replaceAll(entries);
     }
   },
 
   redo: () => {
-    const { undoStack, redoStack, document } = get();
-    if (redoStack.length === 0) return;
+    get().redoMany(1);
+  },
 
-    const step = redoStack[0];
+  redoMany: (count: number) => {
+    const { undoStack, redoStack, document } = get();
+    const n = Math.min(Math.max(0, Math.floor(count)), redoStack.length);
+    if (n === 0) return;
+
     const currentRollback = document.rollbackIndex;
-    const restored = applyPatches(document, step.patches);
+    let restored = document;
+    const redoneSteps = redoStack.slice(0, n);
+    for (const step of redoneSteps) {
+      restored = applyPatches(restored, step.patches);
+    }
     const nextRollback =
       currentRollback === null
         ? null
@@ -396,15 +417,17 @@ export const useDocumentStore = create<DocumentState>((set, get) => ({
     set({
       document: nextDoc,
       lastAction: 'redo',
-      undoStack: [...undoStack, step],
-      redoStack: redoStack.slice(1),
+      undoStack: [...undoStack, ...redoneSteps],
+      redoStack: redoStack.slice(n),
       canUndo: true,
-      canRedo: redoStack.length > 1,
+      canRedo: redoStack.length > n,
     });
 
     persistSnapshot(nextDoc);
-    if (activeJournal && step.journalEntry) {
-      void activeJournal.append(step.journalEntry);
+    if (activeJournal) {
+      for (const step of redoneSteps) {
+        if (step.journalEntry) void activeJournal.append(step.journalEntry);
+      }
     }
   },
 

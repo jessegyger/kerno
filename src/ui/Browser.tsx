@@ -22,6 +22,7 @@ import { Box, ChevronDown, ChevronRight, Copy, Download, Eye, EyeOff, FileCode2,
 import { newDesignFromBody } from '../core/io/fileActions';
 import { useSettingsStore } from './settingsStore';
 import { toggleFeatureRepresentation } from './featureMenu';
+import { HistoryMenu } from './HistoryMenu';
 import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
 import { usePrintStore } from '../print/printStore';
 import { bodyIdsOf, curvesOf, featureIdOf, featureIdsOf, pickedFaceOf, useSelectionStore } from '../session/selection';
@@ -229,8 +230,13 @@ export function Browser() {
   const document = useDocumentStore((s) => s.document);
   const undo = useDocumentStore((s) => s.undo);
   const redo = useDocumentStore((s) => s.redo);
+  const undoMany = useDocumentStore((s) => s.undoMany);
+  const redoMany = useDocumentStore((s) => s.redoMany);
   const canUndo = useDocumentStore((s) => s.canUndo);
   const canRedo = useDocumentStore((s) => s.canRedo);
+  const undoStack = useDocumentStore((s) => s.undoStack);
+  const redoStack = useDocumentStore((s) => s.redoStack);
+  const [historyMenu, setHistoryMenu] = useState<{ x: number; y: number } | null>(null);
   const waiting = useKernelStore((s) => s.hydratedFromCache);
   const features = document.features;
   const rollbackIndex = document.rollbackIndex;
@@ -732,10 +738,18 @@ export function Browser() {
             type="button"
             aria-label="Undo"
             disabled={waiting || !canUndo}
-            title={waiting ? 'Waiting for the model' : 'Undo (Ctrl+Z)'}
+            title={waiting ? 'Waiting for the model' : 'Undo (Ctrl+Z) · Right-click for history'}
             onClick={() => {
+              setHistoryMenu(null);
               if (useTextSession.getState().active) void stepTextUndo();
               else undo();
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              if (waiting || (!canUndo && !canRedo)) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              setMenu(null);
+              setHistoryMenu({ x: rect.left, y: rect.bottom + 4 });
             }}
             style={historyBtn(!waiting && canUndo)}
           >
@@ -745,11 +759,44 @@ export function Browser() {
             type="button"
             aria-label="Redo"
             disabled={waiting || !canRedo}
-            title={waiting ? 'Waiting for the model' : 'Redo (Ctrl+Shift+Z, Ctrl+Y)'}
-            onClick={redo}
+            title={waiting ? 'Waiting for the model' : 'Redo (Ctrl+Shift+Z, Ctrl+Y) · Right-click for history'}
+            onClick={() => {
+              setHistoryMenu(null);
+              redo();
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              if (waiting || (!canUndo && !canRedo)) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              setMenu(null);
+              setHistoryMenu({ x: rect.left, y: rect.bottom + 4 });
+            }}
             style={historyBtn(!waiting && canRedo)}
           >
             <Redo2 size={12} />
+          </button>
+          <button
+            type="button"
+            aria-label="Undo / Redo History"
+            aria-haspopup="menu"
+            aria-expanded={historyMenu !== null}
+            disabled={waiting || (!canUndo && !canRedo)}
+            title={waiting ? 'Waiting for the model' : 'Undo / Redo history'}
+            onClick={(e) => {
+              if (historyMenu) {
+                setHistoryMenu(null);
+                return;
+              }
+              const rect = e.currentTarget.getBoundingClientRect();
+              setMenu(null);
+              setHistoryMenu({ x: rect.left - 42, y: rect.bottom + 4 });
+            }}
+            style={{
+              ...historyBtn(!waiting && (canUndo || canRedo)),
+              width: 15,
+            }}
+          >
+            <ChevronDown size={10} />
           </button>
         </div>
         {open.settings && (
@@ -2642,6 +2689,23 @@ export function Browser() {
             </>
           )}
         </div>
+      )}
+      {historyMenu && !waiting && (
+        <HistoryMenu
+          x={historyMenu.x}
+          y={historyMenu.y}
+          undoStack={undoStack}
+          redoStack={redoStack}
+          onUndoSteps={(count) => {
+            if (!kernelAcceptsModelEdits()) return;
+            undoMany(count);
+          }}
+          onRedoSteps={(count) => {
+            if (!kernelAcceptsModelEdits()) return;
+            redoMany(count);
+          }}
+          onClose={() => setHistoryMenu(null)}
+        />
       )}
     </aside>
   );
