@@ -10,6 +10,15 @@
 - [x] **Live MCP Server & Multimodal AI Assistant** — built-in Live MCP Bridge (`src/ui/ai/mcpBridge.ts`, `mcpProtocol.ts`) with two-way MCP chat, viewport screenshot self-check, smooth live camera control, design tab tools, and section analysis.
 - [ ] **Custom Minimal Breakaway Support Designer (3D Print)** — CAD-level tools to place targeted, minimal breakaway support pillars, fins, or sacrificial bridges right under critical overhangs with tuned snap-off gaps — letting makers use far less material and get cleaner undersides than auto-generated slicer supports.
 - [ ] **Layer-Strength Print Orientation Analyzer (3D Print)** — interactive tool to test, visualize, and refine part orientation on the print bed for maximum layer-line strength (highlighting weak Z-axis tension/shear cross-sections alongside overhang trade-offs before exporting).
+- [ ] **Right-click face → Create Sketch & Browser body Duplicate** — add "Create Sketch" to the 3D face context menu and "Duplicate / Copy & Paste" to body right-click menus in the Browser tree.
+- [x] **ViewCube Home button & custom Home view** — hover-only Home button on the ViewCube + right-click menu to go Home, set/reset the current camera view as Home, or toggle the hover icon (zero clutter when not hovered).
+- [ ] **Perspective with Ortho Faces** — Fusion-style projection mode that uses perspective while orbiting and automatically switches to orthographic when snapped face-on to a ViewCube face.
+- [ ] **Undo / Redo history dropdown** — compact history list on Undo/Redo to jump back or forward multiple steps in one click.
+- [ ] **Docked full-width top ribbon option** — optional fixed edge-to-edge top ribbon (and optional side docking) for users who prefer a classic pinned CAD toolbar over the floating bar.
+- [ ] **Align tool** — Fusion-style face/edge/point alignment tool to snap bodies cleanly into position.
+- [ ] **Design Library folders & subfolders** — organize saved designs into nested folders.
+- [ ] **Extrude / Offset snapping to corners & edges** — allow picking vertices and edges (in addition to faces) as snap/extent targets during Extrude and Push/Pull.
+- [ ] **Optional Shapr3D-style direct quick-action handles** — optional setting to show quick Fillet/Chamfer or Offset/Extrude arrows directly when clicking an edge or face, plus separate Extrude & Press-Pull toolbar buttons, freeform lasso select, and movable XYZ pivot gizmo.
 
 ## Rebuild & Solid-Loading Performance
 

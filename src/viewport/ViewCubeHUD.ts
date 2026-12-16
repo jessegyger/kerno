@@ -49,6 +49,9 @@ export class ViewCubeHUD {
 
   private navOverlay: HTMLElement | null = null;
   private adjustRing: HTMLElement | null = null;
+  private homeBtn: HTMLButtonElement | null = null;
+  private showHomeButton = true;
+  private cubeHovered = false;
   private cubeScale = DEFAULT_VIEWCUBE_DESKTOP_SIZE;
   private prefs: ViewCubePrefs = {};
   private currentRight = 84;
@@ -63,6 +66,8 @@ export class ViewCubeHUD {
   public onDirty: (() => void) | null = null;
   /** Invoked when the user right-clicks directly on the ViewCube. */
   public onContextMenu: ((pos: { x: number; y: number }) => void) | null = null;
+  /** Invoked when the user clicks the hover Home button beside the ViewCube. */
+  public onHomeClick: (() => void) | null = null;
   /** Invoked when the user finishes dragging the ViewCube to a new position in Adjust mode. */
   public onPositionCommit: ((pos: { right: number; top: number; isMobile: boolean }) => void) | null = null;
   /** Invoked when the user finishes resizing the ViewCube by dragging the circle rim in Adjust mode. */
@@ -109,9 +114,22 @@ export class ViewCubeHUD {
 
     this.buildGeometry();
     this.createNavOverlay();
+    this.createHomeButton();
     this.createAdjustRing();
     this.updateLayout(width, height);
     this.bindEvents();
+  }
+
+  public setShowHomeButton(show: boolean): void {
+    this.showHomeButton = show;
+    this.syncHomeButtonVisibility();
+  }
+
+  private syncHomeButtonVisibility(): void {
+    if (!this.homeBtn) return;
+    const visible = this.showHomeButton && this.cubeHovered && !this.adjustMode;
+    this.homeBtn.style.opacity = visible ? '0.78' : '0';
+    this.homeBtn.style.pointerEvents = visible ? 'auto' : 'none';
   }
 
   public setPrefs(prefs: ViewCubePrefs): void {
@@ -351,6 +369,11 @@ export class ViewCubeHUD {
       this.adjustRing.style.top = `${clamped.top - ringSize / 2}px`;
       this.adjustRing.style.right = `${clamped.right - ringSize / 2}px`;
     }
+    if (this.homeBtn) {
+      const offset = Math.round(this.cubeScale * 0.62);
+      this.homeBtn.style.top = `${Math.max(4, clamped.top + offset - 12)}px`;
+      this.homeBtn.style.right = `${Math.max(4, clamped.right + offset - 4)}px`;
+    }
     if (this.adjustMode) {
       const center = this.getCenterScreen();
       this.onAdjustLayout?.({ ...center, resizing: this.dragState?.resize === true });
@@ -399,6 +422,62 @@ export class ViewCubeHUD {
     }
     this.container.appendChild(ring);
     this.adjustRing = ring;
+  }
+
+  private createHomeButton(): void {
+    const existing = document.getElementById('viewcube-home-btn');
+    if (existing) existing.remove();
+    const btn = document.createElement('button');
+    btn.id = 'viewcube-home-btn';
+    btn.type = 'button';
+    btn.title = 'Home View (right-click ViewCube to set custom Home)';
+    btn.setAttribute('aria-label', 'Go to Home View');
+    btn.style.cssText = `
+      position: absolute;
+      width: 20px;
+      height: 20px;
+      border: none;
+      outline: none;
+      box-shadow: none;
+      background: transparent;
+      color: var(--gcad-text, #ebe6df);
+      display: grid;
+      place-items: center;
+      padding: 0;
+      cursor: pointer;
+      z-index: 14;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.14s ease, color 0.12s ease, transform 0.12s ease;
+      filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.7));
+    `;
+    btn.innerHTML = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 7.6 8 2.6l5.8 5"/><path d="M4.2 6.8V13.2h2.8V9.8h2v3.4h2.8V6.8"/></svg>`;
+    btn.addEventListener('pointerdown', (ev) => {
+      ev.stopPropagation();
+    });
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      btn.blur();
+      this.onHomeClick?.();
+    });
+    btn.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.onContextMenu?.({ x: ev.clientX, y: ev.clientY });
+    });
+    btn.addEventListener('pointerenter', () => {
+      btn.style.color = 'var(--gcad-accent, #f3dca2)';
+      btn.style.transform = 'scale(1.16)';
+      btn.style.opacity = '1';
+      this.cubeHovered = true;
+    });
+    btn.addEventListener('pointerleave', () => {
+      btn.style.color = 'var(--gcad-text, #ebe6df)';
+      btn.style.transform = '';
+      this.syncHomeButtonVisibility();
+    });
+    this.container.appendChild(btn);
+    this.homeBtn = btn;
   }
 
   private createNavOverlay(): void {
@@ -769,6 +848,21 @@ export class ViewCubeHUD {
       return;
     }
     if (this.isNavEvent(e)) return;
+    if (this.homeBtn && (e.target === this.homeBtn || this.homeBtn.contains(e.target as Node))) {
+      if (!this.cubeHovered) {
+        this.cubeHovered = true;
+        this.syncHomeButtonVisibility();
+      }
+      return;
+    }
+    const rect = this.container.getBoundingClientRect();
+    const cx = rect.right - this.currentRight;
+    const cy = rect.top + this.currentTop;
+    const nearCube = Math.hypot(e.clientX - cx, e.clientY - cy) <= this.cubeScale * 1.15;
+    if (nearCube !== this.cubeHovered) {
+      this.cubeHovered = nearCube;
+      this.syncHomeButtonVisibility();
+    }
     const hit = this.checkIntersection(e.clientX, e.clientY);
     this.resetHighlights();
 
@@ -853,6 +947,9 @@ export class ViewCubeHUD {
     }
     if (this.adjustRing && this.container.contains(this.adjustRing)) {
       this.container.removeChild(this.adjustRing);
+    }
+    if (this.homeBtn && this.container.contains(this.homeBtn)) {
+      this.container.removeChild(this.homeBtn);
     }
   }
 }

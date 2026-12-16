@@ -1,5 +1,5 @@
 import { useEffect, useRef, type CSSProperties } from 'react';
-import { RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { BookmarkCheck, Check, Home, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
 
@@ -17,9 +17,13 @@ interface ViewCubeAdjusterProps {
   adjustOpen: boolean;
   anchor: ViewCubeAdjustAnchor | null;
   isMobile: boolean;
+  designId: string;
   onCloseMenu: () => void;
   onOpenAdjust: () => void;
   onCloseAdjust: () => void;
+  onGoHome: () => void;
+  onSetHome: () => void;
+  onResetHome: () => void;
 }
 
 export function ViewCubeAdjuster({
@@ -27,12 +31,19 @@ export function ViewCubeAdjuster({
   adjustOpen,
   anchor,
   isMobile,
+  designId,
   onCloseMenu,
   onOpenAdjust,
   onCloseAdjust,
+  onGoHome,
+  onSetHome,
+  onResetHome,
 }: ViewCubeAdjusterProps) {
   const viewCube = useSettingsStore((s) => s.viewCube);
   const resetViewCube = useSettingsStore((s) => s.resetViewCube);
+  const homeView = useSettingsStore((s) => (designId ? s.homeViewsByDesign[designId] ?? null : null));
+  const showViewCubeHome = useSettingsStore((s) => s.showViewCubeHome);
+  const setShowViewCubeHome = useSettingsStore((s) => s.setShowViewCubeHome);
   const menuRef = useRef<HTMLDivElement>(null);
 
   const activeMobile = anchor?.isMobile ?? isMobile;
@@ -73,8 +84,8 @@ export function ViewCubeAdjuster({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [adjustOpen, onCloseAdjust]);
 
-  const menuLeft = menu ? Math.min(Math.max(8, menu.x), Math.max(8, window.innerWidth - 176)) : 0;
-  const menuTop = menu ? Math.min(Math.max(8, menu.y), Math.max(8, window.innerHeight - 90)) : 0;
+  const menuLeft = menu ? Math.min(Math.max(8, menu.x), Math.max(8, window.innerWidth - 216)) : 0;
+  const menuTop = menu ? Math.min(Math.max(8, menu.y), Math.max(8, window.innerHeight - 220)) : 0;
 
   let pillLeft = 0;
   let pillTop = 0;
@@ -96,6 +107,64 @@ export function ViewCubeAdjuster({
           style={{ ...menuBox, left: menuLeft, top: menuTop }}
           onContextMenu={(e) => e.preventDefault()}
         >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onCloseMenu();
+              onGoHome();
+            }}
+            style={menuItemBtn}
+          >
+            <Home size={13} style={{ color: cssVar('accent'), flexShrink: 0 }} />
+            <span>Go to Home View</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onCloseMenu();
+              onSetHome();
+            }}
+            style={menuItemBtn}
+          >
+            <BookmarkCheck size={13} style={{ color: cssVar('text-muted'), flexShrink: 0 }} />
+            <span>Set Current View as Home</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!homeView}
+            onClick={() => {
+              onCloseMenu();
+              onResetHome();
+            }}
+            style={{ ...menuItemBtn, opacity: homeView ? 1 : 0.42, cursor: homeView ? 'pointer' : 'default' }}
+          >
+            <RotateCcw size={13} style={{ color: cssVar('text-muted'), flexShrink: 0 }} />
+            <span>Reset Home View</span>
+          </button>
+          <div style={menuDivider} />
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={showViewCubeHome}
+            onClick={() => {
+              setShowViewCubeHome(!showViewCubeHome);
+              onCloseMenu();
+            }}
+            style={menuItemBtn}
+          >
+            <Check
+              size={13}
+              style={{
+                color: showViewCubeHome ? cssVar('accent') : 'transparent',
+                flexShrink: 0,
+              }}
+            />
+            <span>Show Home Icon on Hover</span>
+          </button>
+          <div style={menuDivider} />
           <button
             type="button"
             role="menuitem"
@@ -152,7 +221,7 @@ export function ViewCubeAdjuster({
 
 const menuBox: CSSProperties = {
   position: 'fixed',
-  minWidth: 164,
+  minWidth: 204,
   padding: 4,
   borderRadius: 8,
   border: `1px solid ${cssVar('border-strong')}`,
@@ -162,6 +231,12 @@ const menuBox: CSSProperties = {
   flexDirection: 'column',
   gap: 2,
   zIndex: 215,
+};
+
+const menuDivider: CSSProperties = {
+  height: 1,
+  margin: '3px 4px',
+  background: cssVar('border'),
 };
 
 const menuItemBtn: CSSProperties = {

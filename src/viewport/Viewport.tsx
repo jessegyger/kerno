@@ -2370,6 +2370,10 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     const viewCubeHUD = new ViewCubeHUD(controller, container, width, height);
     viewCubeHudRef.current = viewCubeHUD;
     viewCubeHUD.setPrefs(useSettingsStore.getState().viewCube);
+    viewCubeHUD.setShowHomeButton(useSettingsStore.getState().showViewCubeHome);
+    viewCubeHUD.onHomeClick = () => {
+      window.dispatchEvent(new CustomEvent('gcad:reset-view'));
+    };
     viewCubeHUD.onContextMenu = (pos) => {
       setViewCubeMenu(pos);
     };
@@ -4500,6 +4504,17 @@ function disposeThreeObject(obj: THREE.Object3D): void {
 
   useEffect(() => {
     if (!cameraController) return;
+    const activeHomeVectors = () => {
+      const docId = useDocumentStore.getState().document.id;
+      const custom = docId ? useSettingsStore.getState().homeViewsByDesign[docId] : undefined;
+      if (custom) {
+        return {
+          dir: new THREE.Vector3(...custom.dir).normalize(),
+          up: new THREE.Vector3(...custom.up).normalize(),
+        };
+      }
+      return { dir: HOME_VIEW_DIRECTION, up: HOME_VIEW_UP };
+    };
     const resetOriginView = () => {
       const cam = cameraController.camera;
       if (isOrthographicCamera(cam)) {
@@ -4513,18 +4528,27 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       cameraController.alignCamera(HOME_VIEW_DIRECTION, HOME_VIEW_UP);
     };
     const resetHomeView = () => {
+      const { dir, up } = activeHomeVectors();
       const bounds =
         displaySolidsRef.current.length > 0 ? boundsOfSolids(displaySolidsRef.current) : null;
       if (bounds) {
         const cam = cameraController.camera;
-        cam.up.copy(HOME_VIEW_UP);
+        cam.up.copy(up);
         cameraController.target.set(0, 0, 0);
-        cam.position.copy(HOME_VIEW_DIRECTION).multiplyScalar(HOME_VIEW_DISTANCE);
+        cam.position.copy(dir).multiplyScalar(HOME_VIEW_DISTANCE);
         cam.lookAt(0, 0, 0);
         cameraController.frameToBounds(bounds, 1.18);
         markSceneDirtyRef.current();
       } else {
-        resetOriginView();
+        const cam = cameraController.camera;
+        if (isOrthographicCamera(cam)) {
+          cam.zoom = 1;
+        } else {
+          cam.position.copy(dir).multiplyScalar(perspectiveReach(HOME_FRUSTUM_HEIGHT, PERSPECTIVE_FOV));
+        }
+        cam.updateProjectionMatrix();
+        cameraController.target.set(0, 0, 0);
+        cameraController.alignCamera(dir, up);
       }
     };
     const showPicker = (whipCamera: boolean) => {
@@ -5037,6 +5061,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     return useSettingsStore.subscribe((next, prev) => {
       if (next.showGroundGrid !== prev.showGroundGrid) {
         markSceneDirtyRef.current();
+      }
+      if (next.showViewCubeHome !== prev.showViewCubeHome) {
+        viewCubeHudRef.current?.setShowHomeButton(next.showViewCubeHome);
       }
     });
   }, []);
@@ -15871,9 +15898,29 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         adjustOpen={viewCubeAdjustOpen}
         anchor={viewCubeAnchor}
         isMobile={viewCubeHudRef.current?.getCenterScreen().isMobile ?? (typeof window !== 'undefined' && window.innerWidth <= 640)}
+        designId={document.id}
         onCloseMenu={() => setViewCubeMenu(null)}
         onOpenAdjust={() => setViewCubeAdjustOpen(true)}
         onCloseAdjust={() => setViewCubeAdjustOpen(false)}
+        onGoHome={() => window.dispatchEvent(new CustomEvent('gcad:reset-view'))}
+        onSetHome={() => {
+          if (!cameraController) return;
+          const docId = useDocumentStore.getState().document.id;
+          if (!docId) return;
+          const dir = new THREE.Vector3().subVectors(cameraController.camera.position, cameraController.target);
+          if (dir.lengthSq() < 1e-8) return;
+          dir.normalize();
+          const up = cameraController.camera.up.clone().normalize();
+          useSettingsStore.getState().setHomeViewForDesign(docId, {
+            dir: [dir.x, dir.y, dir.z],
+            up: [up.x, up.y, up.z],
+          });
+        }}
+        onResetHome={() => {
+          const docId = useDocumentStore.getState().document.id;
+          if (docId) useSettingsStore.getState().setHomeViewForDesign(docId, null);
+          window.dispatchEvent(new CustomEvent('gcad:reset-view'));
+        }}
       />
     </div>
   );

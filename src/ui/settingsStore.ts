@@ -32,8 +32,80 @@ const DISPLAY_UNIT_KEY = 'gcad:displayUnit:v1';
 const GRAPHICS_QUALITY_KEY = 'gcad:graphicsQuality:v1';
 const NAVIGATION_KEY = 'gcad:navigation:v1';
 const VIEWCUBE_KEY = 'gcad:viewCube:v1';
+const LEGACY_HOME_VIEW_KEY = 'gcad:homeView:v1';
+const HOME_VIEWS_BY_DESIGN_KEY = 'gcad:homeViewsByDesign:v1';
+const SHOW_VIEWCUBE_HOME_KEY = 'gcad:showViewCubeHome:v1';
 
 export type ViewCubePrefs = ViewCubePreferenceSync;
+export interface CustomHomeView {
+  dir: [number, number, number];
+  up: [number, number, number];
+}
+
+function isValidHomeView(v: unknown): v is CustomHomeView {
+  if (!v || typeof v !== 'object') return false;
+  const parsed = v as Partial<CustomHomeView>;
+  return (
+    Array.isArray(parsed.dir) &&
+    parsed.dir.length === 3 &&
+    parsed.dir.every((n) => typeof n === 'number' && Number.isFinite(n)) &&
+    Array.isArray(parsed.up) &&
+    parsed.up.length === 3 &&
+    parsed.up.every((n) => typeof n === 'number' && Number.isFinite(n))
+  );
+}
+
+function loadHomeViewsByDesign(): Record<string, CustomHomeView> {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    // Clean up any legacy global homeView key so it never bleeds across designs.
+    window.localStorage.removeItem(LEGACY_HOME_VIEW_KEY);
+    const raw = window.localStorage.getItem(HOME_VIEWS_BY_DESIGN_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, CustomHomeView> = {};
+    for (const [id, entry] of Object.entries(parsed)) {
+      if (id && isValidHomeView(entry)) {
+        out[id] = {
+          dir: [entry.dir[0], entry.dir[1], entry.dir[2]],
+          up: [entry.up[0], entry.up[1], entry.up[2]],
+        };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveHomeViewsByDesign(map: Record<string, CustomHomeView>): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    if (Object.keys(map).length === 0) window.localStorage.removeItem(HOME_VIEWS_BY_DESIGN_KEY);
+    else window.localStorage.setItem(HOME_VIEWS_BY_DESIGN_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+function loadShowViewCubeHome(): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return true;
+  try {
+    return window.localStorage.getItem(SHOW_VIEWCUBE_HOME_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+function saveShowViewCubeHome(show: boolean): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(SHOW_VIEWCUBE_HOME_KEY, show ? 'true' : 'false');
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
 
 function loadViewCube(): ViewCubePrefs {
   if (typeof window === 'undefined' || !window.localStorage) return {};
@@ -234,6 +306,8 @@ interface SettingsState {
   graphicsQuality: GraphicsQualitySettings;
   navigation: NavigationSettings;
   viewCube: ViewCubePrefs;
+  homeViewsByDesign: Record<string, CustomHomeView>;
+  showViewCubeHome: boolean;
   openSettings: (section?: SettingsSection, ioMode?: SettingsIoMode, exportBodyId?: string | null) => void;
   closeSettings: () => void;
   setSection: (section: SettingsSection) => void;
@@ -253,6 +327,8 @@ interface SettingsState {
   resetNavigation: () => void;
   setViewCube: (patch: Partial<ViewCubePrefs>) => void;
   resetViewCube: (scope?: 'desktop' | 'mobile' | 'all') => void;
+  setHomeViewForDesign: (designId: string, view: CustomHomeView | null) => void;
+  setShowViewCubeHome: (show: boolean) => void;
   applyViewCube: (prefs: ViewCubePrefs) => void;
 }
 
@@ -270,6 +346,8 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   graphicsQuality: loadGraphicsQuality(),
   navigation: loadNavigation(),
   viewCube: loadViewCube(),
+  homeViewsByDesign: loadHomeViewsByDesign(),
+  showViewCubeHome: loadShowViewCubeHome(),
   openSettings: (section = 'general', ioMode, exportBodyId) =>
     set((state) => ({
       open: true,
@@ -337,6 +415,19 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   setShowGroundGrid: (showGroundGrid) => {
     saveShowGroundGrid(showGroundGrid);
     set({ showGroundGrid });
+  },
+  setHomeViewForDesign: (designId, view) =>
+    set((state) => {
+      if (!designId) return state;
+      const next = { ...state.homeViewsByDesign };
+      if (view) next[designId] = view;
+      else delete next[designId];
+      saveHomeViewsByDesign(next);
+      return { homeViewsByDesign: next };
+    }),
+  setShowViewCubeHome: (showViewCubeHome) => {
+    saveShowViewCubeHome(showViewCubeHome);
+    set({ showViewCubeHome });
   },
   setDisplayUnit: (displayUnit) => {
     saveDisplayUnit(displayUnit);
