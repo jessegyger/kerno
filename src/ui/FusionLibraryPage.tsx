@@ -4700,18 +4700,33 @@ export function FusionLibraryPage() {
                       <div
                         style={{
                           display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: 6,
-                          flexWrap: 'wrap',
+                          flexDirection: 'column',
+                          gap: 4,
                           marginBottom: 8,
                         }}
                       >
-                        <div style={{ fontSize: 11.5, fontWeight: 600, color: cssVar('text-muted') }}>
-                          BODIES ({bodies.length}
-                          {hiddenInFusionCount > 0 ? ` · ${hiddenInFusionCount} hidden in Fusion` : ''})
-                        </div>
-                        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 6,
+                            height: 24,
+                          }}
+                        >
+                          <div
+                            style={{
+                              fontSize: 11.5,
+                              fontWeight: 600,
+                              color: cssVar('text-muted'),
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
+                            BODIES ({bodies.length}
+                            {hiddenInFusionCount > 0 ? ` · ${hiddenInFusionCount} hidden in Fusion` : ''})
+                          </div>
                           <select
                             aria-label="Sort bodies"
                             value={bodySort}
@@ -4732,6 +4747,7 @@ export function FusionLibraryPage() {
                               color: cssVar('text'),
                               fontSize: 10.5,
                               cursor: 'pointer',
+                              flexShrink: 0,
                             }}
                             title="Sort bodies list"
                           >
@@ -4741,6 +4757,18 @@ export function FusionLibraryPage() {
                             <option value="name-asc">Sort: Name A–Z</option>
                             <option value="volume-desc">Sort: Largest Volume</option>
                           </select>
+                        </div>
+                        {/* Fixed-height action slot so Show All / Clear highlight / Un-isolate never shift the body list down */}
+                        <div
+                          style={{
+                            display: 'flex',
+                            gap: 6,
+                            alignItems: 'center',
+                            height: 22,
+                            overflow: 'hidden',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
                           {isolatedBodyIdx !== null && (
                             <button
                               type="button"

@@ -502,7 +502,9 @@ describe('fillet', () => {
     const loop0 = {
       key: 'l0',
       sketchId: 'fus_s0',
+      sketchIds: ['fus_s0'],
       plane: 'xy' as const,
+      placement: null,
       lineIds: ['fus_s0_c0'],
       uv: [[20, 0], [0, 20], [-20, 0], [0, -20]] as [number, number][],
       holes: [],
@@ -510,7 +512,9 @@ describe('fillet', () => {
     const loop1 = {
       key: 'l1',
       sketchId: 'fus_s1',
+      sketchIds: ['fus_s1'],
       plane: 'xy' as const,
+      placement: null,
       lineIds: ['fus_s1_c0'],
       uv: [[10, 0], [0, 10], [-10, 0], [0, -10]] as [number, number][],
       holes: [],

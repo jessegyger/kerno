@@ -49,6 +49,8 @@ function profilesCut(regions: SketchLoop[], reach: number, host: ToolGestureHost
 function grabArrow(event: ToolPointer, host: ToolGestureHost): boolean {
   const arrow = arrowUnderPointer(host.raycaster, host.arrows, host.camera, host.pickHeight);
   if (!arrow) return false;
+  host.setArcCenter?.(null);
+  useSelectionStore.getState().hoverCurve(null);
   grabDragArrow(arrow.side === 2 ? 'extrude-2' : 'extrude');
   const tool = useExtrudeStore.getState();
   let value = 0;
@@ -130,6 +132,35 @@ function extrudeStarted(tool: ReturnType<typeof useExtrudeStore.getState>): bool
   return hasNonZeroLength(tool.distance) || (tool.span === 'two' && hasNonZeroLength(tool.distance2));
 }
 
+function snapExtrudeToWorldPoint(
+  point: THREE.Vector3,
+  origin: THREE.Vector3,
+  normal: THREE.Vector3,
+  tool: ReturnType<typeof useExtrudeStore.getState>,
+  host: ToolGestureHost,
+): boolean {
+  const signed = point.clone().sub(origin).dot(normal);
+  const snap = faceSnapDistance(signed);
+  if (snap == null) return false;
+  const pullFaces = tool.faces.length > 0 ? tool.faces : tool.face ? [tool.face] : [];
+  const srcBox = faceFootprintBox(host.solids, pullFaces, normal);
+  const raw = tool.span === 'symmetric' ? Math.abs(snap) : snap;
+  const landed =
+    tool.span === 'symmetric'
+      ? raw
+      : landOnMeetingPlane(raw, meetingGaps(host.solids, origin, normal, srcBox), MEET_SNAP_MM);
+  tool.setDistance(formatUserLength(landed), 'snap', null);
+  const chosenLoops = host.loops.filter((loop) => host.selectedLoopKeys.includes(loop.key));
+  if (tool.span === 'symmetric') {
+    const reach = Math.abs(landed);
+    tool.nudgeOperation(reach, profilesCut(chosenLoops, reach, host) || profilesCut(chosenLoops, -reach, host));
+  } else {
+    const hitsOther = tool.pullMode !== 'push-pull' && faceSweepHitsOther(host.solids, pullFaces, landed);
+    tool.nudgeOperation(landed, hitsOther || (!tool.face && profilesCut(chosenLoops, landed, host)));
+  }
+  return true;
+}
+
 function clickExtrude(event: ToolPointer, host: ToolGestureHost) {
   const region = loopUnderPointer(host.raycaster, host.loops);
   const faceHit = faceUnderPointer(host);
@@ -139,6 +170,28 @@ function clickExtrude(event: ToolPointer, host: ToolGestureHost) {
   const hasFace = Boolean(tool.face) || (tool.faces?.length ?? 0) > 0;
   const started = extrudeStarted(tool);
   const coplanar = !!region && coplanarWithChosen(chosen, region, faceHit);
+  // When a profile or face is already chosen, clicking a 3D corner vertex or edge snaps the
+  // extrude / push-pull distance straight to its projection along the extrude axis.
+  if (!modifying && (chosen || hasFace)) {
+    const frame = chosen ? frameVectors(chosen.plane, chosen.placement) : null;
+    const origin = frame ? frame.origin : new THREE.Vector3(...tool.face!.origin);
+    const normal = frame ? frame.normal : new THREE.Vector3(...tool.face!.normal).normalize();
+    const vertexHit = host.vertexAt?.(event) ?? null;
+    const edgeHit = !vertexHit ? (host.edgeAt?.(event) ?? null) : null;
+    const targetPt = vertexHit
+      ? new THREE.Vector3(...vertexHit.point)
+      : edgeHit?.point
+        ? new THREE.Vector3(...edgeHit.point)
+        : null;
+    if (targetPt) {
+      const signed = targetPt.clone().sub(origin).dot(normal);
+      if (Math.abs(signed) > 0.05 && snapExtrudeToWorldPoint(targetPt, origin, normal, tool, host)) {
+        host.setArcCenter?.(null);
+        useSelectionStore.getState().hoverCurve(null);
+        return;
+      }
+    }
+  }
   if (region && (modifying || (!chosen && !hasFace) || coplanar)) {
     useSelectionStore.getState().selectFeature(null);
     useSelectionStore.getState().clickRegion(region.loop.key, modifying || coplanar);
@@ -289,27 +342,62 @@ export const extrudeGesture: ToolGesture = {
     const region = loopUnderPointer(host.raycaster, host.loops);
     const tool = useExtrudeStore.getState();
     const chosen = host.loops.find((loop) => host.selectedLoopKeys.includes(loop.key));
-    const hasProfile = Boolean(chosen || tool.face);
+    const hasProfile = Boolean(chosen || tool.face || (tool.faces?.length ?? 0) > 0);
     const modifying = event.shiftKey || event.ctrlKey || event.metaKey;
     // Light what the next click takes, so the snap target is known before clicking it.
     // A region wins only where a click extends the profile instead of setting the distance.
     const regionWins =
       !!region && (modifying || !hasProfile || coplanarWithChosen(chosen, region, faceHit));
-    if (regionWins) {
-      useSelectionStore.getState().hoverRegion(region!.loop.key);
-      host.hoverFace?.(null);
-    } else if (faceHit) {
-      useSelectionStore.getState().hoverRegion(null);
-      host.hoverFace?.(faceKeyOf(faceHit));
-    } else if (region) {
-      useSelectionStore.getState().hoverRegion(region.loop.key);
-      host.hoverFace?.(null);
-    } else {
-      useSelectionStore.getState().hoverRegion(null);
-      host.hoverFace?.(null);
+    let cornerOrEdgeSnap = false;
+    if (!arrow && !modifying && hasProfile) {
+      const frame = chosen ? frameVectors(chosen.plane, chosen.placement) : null;
+      const origin = frame ? frame.origin : new THREE.Vector3(...tool.face!.origin);
+      const normal = frame ? frame.normal : new THREE.Vector3(...tool.face!.normal).normalize();
+      const vertexHit = host.vertexAt?.(event) ?? null;
+      const edgeHit = !vertexHit ? (host.edgeAt?.(event) ?? null) : null;
+      if (vertexHit) {
+        const pt = new THREE.Vector3(...vertexHit.point);
+        if (Math.abs(pt.clone().sub(origin).dot(normal)) > 0.05) {
+          cornerOrEdgeSnap = true;
+          useSelectionStore.getState().hoverRegion(null);
+          useSelectionStore.getState().hoverCurve(null);
+          host.hoverFace?.(null);
+          host.setArcCenter?.(pt);
+        }
+      } else if (edgeHit?.point) {
+        const pt = new THREE.Vector3(...edgeHit.point);
+        if (Math.abs(pt.clone().sub(origin).dot(normal)) > 0.05) {
+          cornerOrEdgeSnap = true;
+          useSelectionStore.getState().hoverRegion(null);
+          useSelectionStore.getState().hoverCurve({
+            kind: 'edge',
+            bodyId: edgeHit.bodyId,
+            edgeName: edgeHit.edgeName,
+          });
+          host.hoverFace?.(null);
+          host.setArcCenter?.(null);
+        }
+      }
+    }
+    if (!cornerOrEdgeSnap) {
+      host.setArcCenter?.(null);
+      useSelectionStore.getState().hoverCurve(null);
+      if (regionWins) {
+        useSelectionStore.getState().hoverRegion(region!.loop.key);
+        host.hoverFace?.(null);
+      } else if (faceHit) {
+        useSelectionStore.getState().hoverRegion(null);
+        host.hoverFace?.(faceKeyOf(faceHit));
+      } else if (region) {
+        useSelectionStore.getState().hoverRegion(region.loop.key);
+        host.hoverFace?.(null);
+      } else {
+        useSelectionStore.getState().hoverRegion(null);
+        host.hoverFace?.(null);
+      }
     }
     if (arrow) host.setCursor('grab');
-    else if (faceHit || region) host.setCursor('pointer');
+    else if (cornerOrEdgeSnap || faceHit || region) host.setCursor('pointer');
     else if (host.cursor() === 'grab' || host.cursor() === 'pointer') host.setCursor('');
     return true;
   },

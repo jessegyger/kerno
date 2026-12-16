@@ -1,0 +1,1982 @@
+{
+  "version": 1,
+  "source": {
+    "app": "fusion",
+    "designId": "urn:adsk.wipprod:dm.lineage:PY2U4-nITouv8IcFsONwkw",
+    "designName": "chimney_cleaning_cap",
+    "exportedAt": "2026-12-16T14:16:09Z",
+    "units": "mm"
+  },
+  "parameters": [
+    {
+      "name": "flue_hole_diameter",
+      "expression": "137 mm",
+      "unit": "mm"
+    },
+    {
+      "name": "vacuum_nozzle_diameter",
+      "expression": "45 mm",
+      "unit": "mm"
+    },
+    {
+      "name": "magnet_count",
+      "expression": "10"
+    },
+    {
+      "name": "magnet_diameter",
+      "expression": "4.7 mm",
+      "unit": "mm"
+    },
+    {
+      "name": "magnet_depth",
+      "expression": "3.2 mm",
+      "unit": "mm"
+    },
+    {
+      "name": "rod_diameter",
+      "expression": "17.5 mm",
+      "unit": "mm"
+    },
+    {
+      "name": "recess_depth",
+      "expression": "20 mm",
+      "unit": "mm"
+    },
+    {
+      "name": "flange_overlap",
+      "expression": "10 mm",
+      "unit": "mm"
+    }
+  ],
+  "steps": [
+    {
+      "kind": "sketch",
+      "id": "sketch:Sketch1",
+      "name": "Sketch1",
+      "frame": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "xAxis": [
+          1,
+          0,
+          0
+        ],
+        "yAxis": [
+          0,
+          1,
+          0
+        ],
+        "normal": [
+          0,
+          0,
+          1
+        ]
+      },
+      "curves": [
+        {
+          "kind": "circle",
+          "center": [
+            0,
+            0
+          ],
+          "radius": 67.815
+        }
+      ],
+      "constraints": [
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "isOrigin": true,
+              "coords": [
+                0,
+                0
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                0,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "c"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "dimensions": [
+        {
+          "kind": "SketchDiameterDimension",
+          "isDriving": true,
+          "expression": "flue_hole_diameter - flue_hole_diameter * 0.01",
+          "valueMm": 135.63,
+          "textPosition": [
+            26.381714,
+            21.300791
+          ],
+          "refs": {
+            "entity": {
+              "curveIndex": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "extrude",
+      "id": "tl-1",
+      "name": "Extrude1",
+      "sketchStepId": "sketch:Sketch1",
+      "sketchName": "Sketch1",
+      "profiles": [
+        {
+          "curves": [
+            0
+          ],
+          "area": 14447.789
+        }
+      ],
+      "distance": "recess_depth",
+      "span": "one",
+      "operation": "new"
+    },
+    {
+      "kind": "sketch",
+      "id": "sketch:Sketch3",
+      "name": "Sketch3",
+      "frame": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "xAxis": [
+          1,
+          0,
+          0
+        ],
+        "yAxis": [
+          0,
+          -1,
+          0
+        ],
+        "normal": [
+          0,
+          0,
+          -1
+        ]
+      },
+      "curves": [
+        {
+          "kind": "circle",
+          "center": [
+            0,
+            0
+          ],
+          "radius": 67.815
+        },
+        {
+          "kind": "circle",
+          "center": [
+            0,
+            0
+          ],
+          "radius": 67.815
+        },
+        {
+          "kind": "circle",
+          "center": [
+            0,
+            0
+          ],
+          "radius": 78.5
+        }
+      ],
+      "constraints": [
+        {
+          "kind": "ConcentricConstraint",
+          "refs": {
+            "entityOne": {
+              "curveIndex": 2
+            },
+            "entityTwo": {
+              "curveIndex": 1
+            }
+          }
+        }
+      ],
+      "dimensions": [
+        {
+          "kind": "SketchDiameterDimension",
+          "isDriving": true,
+          "expression": "flue_hole_diameter + 2 * flange_overlap",
+          "valueMm": 157,
+          "textPosition": [
+            17.663038,
+            -35.0511
+          ],
+          "refs": {
+            "entity": {
+              "curveIndex": 2
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "extrude",
+      "id": "tl-3",
+      "name": "Extrude3",
+      "sketchStepId": "sketch:Sketch3",
+      "sketchName": "Sketch3",
+      "profiles": [
+        {
+          "curves": [
+            0,
+            2
+          ],
+          "area": 4911.49
+        },
+        {
+          "curves": [
+            0
+          ],
+          "area": 14447.789
+        }
+      ],
+      "distance": "magnet_depth + 0.4 mm",
+      "span": "one",
+      "operation": "join",
+      "targets": [
+        {
+          "centroid": [
+            0,
+            0,
+            10
+          ],
+          "name": "Body1",
+          "bbox": [
+            -67.815,
+            -67.815,
+            0,
+            67.815,
+            67.815,
+            20
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "sketch",
+      "id": "sketch:Sketch4",
+      "name": "Sketch4",
+      "frame": {
+        "origin": [
+          0,
+          0,
+          -3.6
+        ],
+        "xAxis": [
+          1,
+          0,
+          0
+        ],
+        "yAxis": [
+          0,
+          -1,
+          0
+        ],
+        "normal": [
+          0,
+          0,
+          -1
+        ]
+      },
+      "curves": [
+        {
+          "kind": "line",
+          "start": [
+            67.815,
+            0
+          ],
+          "end": [
+            78.5,
+            0
+          ],
+          "construction": true
+        },
+        {
+          "kind": "circle",
+          "center": [
+            0,
+            0
+          ],
+          "radius": 78.5
+        },
+        {
+          "kind": "circle",
+          "center": [
+            0,
+            0
+          ],
+          "radius": 67.815
+        },
+        {
+          "kind": "circle",
+          "center": [
+            73.1575,
+            0
+          ],
+          "radius": 2.35
+        },
+        {
+          "kind": "circle",
+          "center": [
+            59.185661,
+            43.0009
+          ],
+          "radius": 2.35
+        },
+        {
+          "kind": "circle",
+          "center": [
+            22.606911,
+            69.576917
+          ],
+          "radius": 2.35
+        },
+        {
+          "kind": "circle",
+          "center": [
+            -22.606911,
+            69.576917
+          ],
+          "radius": 2.35
+        },
+        {
+          "kind": "circle",
+          "center": [
+            -59.185661,
+            43.0009
+          ],
+          "radius": 2.35
+        },
+        {
+          "kind": "circle",
+          "center": [
+            -73.1575,
+            0
+          ],
+          "radius": 2.35
+        },
+        {
+          "kind": "circle",
+          "center": [
+            -59.185661,
+            -43.0009
+          ],
+          "radius": 2.35
+        },
+        {
+          "kind": "circle",
+          "center": [
+            -22.606911,
+            -69.576917
+          ],
+          "radius": 2.35
+        },
+        {
+          "kind": "circle",
+          "center": [
+            22.606911,
+            -69.576917
+          ],
+          "radius": 2.35
+        },
+        {
+          "kind": "circle",
+          "center": [
+            59.185661,
+            -43.0009
+          ],
+          "radius": 2.35
+        }
+      ],
+      "constraints": [
+        {
+          "kind": "HorizontalConstraint",
+          "refs": {
+            "line": {
+              "curveIndex": 0
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "curveIndex": 3
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                67.815,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "curveIndex": 2
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                78.5,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CollinearConstraint",
+          "refs": {
+            "lineOne": {
+              "curveIndex": 0
+            },
+            "lineTwo": {
+              "curveIndex": 1
+            }
+          }
+        },
+        {
+          "kind": "MidPointConstraint",
+          "refs": {
+            "point": {
+              "kind": "point",
+              "coords": [
+                73.1575,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 4,
+                  "role": "c"
+                }
+              ]
+            },
+            "midPointCurve": {
+              "curveIndex": 0
+            }
+          }
+        }
+      ],
+      "dimensions": [
+        {
+          "kind": "SketchDiameterDimension",
+          "isDriving": true,
+          "expression": "magnet_diameter",
+          "valueMm": 4.7,
+          "textPosition": [
+            73.698657,
+            -1.042964
+          ],
+          "refs": {
+            "entity": {
+              "curveIndex": 4
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "extrude",
+      "id": "tl-5",
+      "name": "Extrude4",
+      "sketchStepId": "sketch:Sketch4",
+      "sketchName": "Sketch4",
+      "profiles": [
+        {
+          "curves": [
+            9
+          ],
+          "area": 17.349
+        },
+        {
+          "curves": [
+            8
+          ],
+          "area": 17.349
+        },
+        {
+          "curves": [
+            10
+          ],
+          "area": 17.349
+        },
+        {
+          "curves": [
+            11
+          ],
+          "area": 17.349
+        },
+        {
+          "curves": [
+            12
+          ],
+          "area": 17.349
+        },
+        {
+          "curves": [
+            3
+          ],
+          "area": 17.349
+        },
+        {
+          "curves": [
+            4
+          ],
+          "area": 17.349
+        },
+        {
+          "curves": [
+            5
+          ],
+          "area": 17.349
+        },
+        {
+          "curves": [
+            6
+          ],
+          "area": 17.349
+        },
+        {
+          "curves": [
+            7
+          ],
+          "area": 17.349
+        }
+      ],
+      "distance": "-magnet_depth",
+      "span": "one",
+      "operation": "cut",
+      "targets": [
+        {
+          "centroid": [
+            0,
+            0,
+            8.2
+          ],
+          "name": "Body1",
+          "bbox": [
+            -78.5,
+            -78.5,
+            -3.6,
+            78.5,
+            78.5,
+            20
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "chamfer",
+      "id": "tl-6",
+      "name": "Chamfer1",
+      "mode": "equal",
+      "distance1": "1 mm",
+      "edges": [
+        {
+          "midpoint": [
+            -61.535661,
+            43.0009,
+            -3.6
+          ],
+          "faces": [
+            {
+              "at": [
+                0,
+                0,
+                -3.6
+              ],
+              "normal": [
+                0,
+                0,
+                -1
+              ]
+            },
+            {
+              "at": [
+                -59.185661,
+                45.3509,
+                -2
+              ],
+              "normal": [
+                0,
+                -1,
+                0
+              ]
+            }
+          ]
+        },
+        {
+          "midpoint": [
+            -75.5075,
+            0,
+            -3.6
+          ],
+          "faces": [
+            {
+              "at": [
+                0,
+                0,
+                -3.6
+              ],
+              "normal": [
+                0,
+                0,
+                -1
+              ]
+            },
+            {
+              "at": [
+                -73.1575,
+                2.35,
+                -2
+              ],
+              "normal": [
+                0,
+                -1,
+                0
+              ]
+            }
+          ]
+        },
+        {
+          "midpoint": [
+            -61.535661,
+            -43.0009,
+            -3.6
+          ],
+          "faces": [
+            {
+              "at": [
+                0,
+                0,
+                -3.6
+              ],
+              "normal": [
+                0,
+                0,
+                -1
+              ]
+            },
+            {
+              "at": [
+                -59.185661,
+                -40.6509,
+                -2
+              ],
+              "normal": [
+                0,
+                -1,
+                0
+              ]
+            }
+          ]
+        },
+        {
+          "midpoint": [
+            -24.956911,
+            -69.576917,
+            -3.6
+          ],
+          "faces": [
+            {
+              "at": [
+                0,
+                0,
+                -3.6
+              ],
+              "normal": [
+                0,
+                0,
+                -1
+              ]
+            },
+            {
+              "at": [
+                -22.606911,
+                -67.226917,
+                -2
+              ],
+              "normal": [
+                0,
+                -1,
+                0
+              ]
+            }
+          ]
+        },
+        {
+          "midpoint": [
+            20.256911,
+            -69.576917,
+            -3.6
+          ],
+          "faces": [
+            {
+              "at": [
+                0,
+                0,
+                -3.6
+              ],
+              "normal": [
+                0,
+                0,
+                -1
+              ]
+            },
+            {
+              "at": [
+                22.606911,
+                -67.226917,
+                -2
+              ],
+              "normal": [
+                0,
+                -1,
+                0
+              ]
+            }
+          ]
+        },
+        {
+          "midpoint": [
+            56.835661,
+            -43.0009,
+            -3.6
+          ],
+          "faces": [
+            {
+              "at": [
+                0,
+                0,
+                -3.6
+              ],
+              "normal": [
+                0,
+                0,
+                -1
+              ]
+            },
+            {
+              "at": [
+                59.185661,
+                -40.6509,
+                -2
+              ],
+              "normal": [
+                0,
+                -1,
+                0
+              ]
+            }
+          ]
+        },
+        {
+          "midpoint": [
+            70.8075,
+            0,
+            -3.6
+          ],
+          "faces": [
+            {
+              "at": [
+                0,
+                0,
+                -3.6
+              ],
+              "normal": [
+                0,
+                0,
+                -1
+              ]
+            },
+            {
+              "at": [
+                73.1575,
+                2.35,
+                -2
+              ],
+              "normal": [
+                0,
+                -1,
+                0
+              ]
+            }
+          ]
+        },
+        {
+          "midpoint": [
+            56.835661,
+            43.0009,
+            -3.6
+          ],
+          "faces": [
+            {
+              "at": [
+                0,
+                0,
+                -3.6
+              ],
+              "normal": [
+                0,
+                0,
+                -1
+              ]
+            },
+            {
+              "at": [
+                59.185661,
+                45.3509,
+                -2
+              ],
+              "normal": [
+                0,
+                -1,
+                0
+              ]
+            }
+          ]
+        },
+        {
+          "midpoint": [
+            20.256911,
+            69.576917,
+            -3.6
+          ],
+          "faces": [
+            {
+              "at": [
+                0,
+                0,
+                -3.6
+              ],
+              "normal": [
+                0,
+                0,
+                -1
+              ]
+            },
+            {
+              "at": [
+                22.606911,
+                71.926917,
+                -2
+              ],
+              "normal": [
+                0,
+                -1,
+                0
+              ]
+            }
+          ]
+        },
+        {
+          "midpoint": [
+            -24.956911,
+            69.576917,
+            -3.6
+          ],
+          "faces": [
+            {
+              "at": [
+                0,
+                0,
+                -3.6
+              ],
+              "normal": [
+                0,
+                0,
+                -1
+              ]
+            },
+            {
+              "at": [
+                -22.606911,
+                71.926917,
+                -2
+              ],
+              "normal": [
+                0,
+                -1,
+                0
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "sketch",
+      "id": "sketch:Sketch5",
+      "name": "Sketch5",
+      "frame": {
+        "origin": [
+          0,
+          0,
+          -3.6
+        ],
+        "xAxis": [
+          1,
+          0,
+          0
+        ],
+        "yAxis": [
+          0,
+          -1,
+          0
+        ],
+        "normal": [
+          0,
+          0,
+          -1
+        ]
+      },
+      "curves": [
+        {
+          "kind": "line",
+          "start": [
+            0,
+            0
+          ],
+          "end": [
+            0,
+            78.5
+          ],
+          "construction": true
+        },
+        {
+          "kind": "circle",
+          "center": [
+            22.606911,
+            -69.576917
+          ],
+          "radius": 3.35
+        },
+        {
+          "kind": "circle",
+          "center": [
+            73.1575,
+            0
+          ],
+          "radius": 3.35
+        },
+        {
+          "kind": "circle",
+          "center": [
+            22.606911,
+            69.576917
+          ],
+          "radius": 3.35
+        },
+        {
+          "kind": "circle",
+          "center": [
+            -59.185661,
+            43.0009
+          ],
+          "radius": 3.35
+        },
+        {
+          "kind": "circle",
+          "center": [
+            -59.185661,
+            -43.0009
+          ],
+          "radius": 3.35
+        },
+        {
+          "kind": "circle",
+          "center": [
+            0,
+            0
+          ],
+          "radius": 78.5
+        },
+        {
+          "kind": "circle",
+          "center": [
+            -73.1575,
+            0
+          ],
+          "radius": 3.35
+        },
+        {
+          "kind": "circle",
+          "center": [
+            -22.606911,
+            69.576917
+          ],
+          "radius": 3.35
+        },
+        {
+          "kind": "circle",
+          "center": [
+            59.185661,
+            43.0009
+          ],
+          "radius": 3.35
+        },
+        {
+          "kind": "circle",
+          "center": [
+            59.185661,
+            -43.0009
+          ],
+          "radius": 3.35
+        },
+        {
+          "kind": "circle",
+          "center": [
+            -22.606911,
+            -69.576917
+          ],
+          "radius": 3.35
+        },
+        {
+          "kind": "circle",
+          "center": [
+            0,
+            39.25
+          ],
+          "radius": 22.5
+        }
+      ],
+      "constraints": [
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "coords": [
+                0,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 6,
+                  "role": "c"
+                }
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                0,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "curveIndex": 6
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                0,
+                78.5
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "p2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "VerticalConstraint",
+          "refs": {
+            "line": {
+              "curveIndex": 0
+            }
+          }
+        },
+        {
+          "kind": "MidPointConstraint",
+          "refs": {
+            "point": {
+              "kind": "point",
+              "coords": [
+                0,
+                39.25
+              ],
+              "owners": [
+                {
+                  "curveIndex": 12,
+                  "role": "c"
+                }
+              ]
+            },
+            "midPointCurve": {
+              "curveIndex": 0
+            }
+          }
+        }
+      ],
+      "dimensions": [
+        {
+          "kind": "SketchDiameterDimension",
+          "isDriving": true,
+          "expression": "vacuum_nozzle_diameter",
+          "valueMm": 45,
+          "textPosition": [
+            8.11834,
+            31.461864
+          ],
+          "refs": {
+            "entity": {
+              "curveIndex": 12
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "sketch",
+      "id": "sketch:Sketch6",
+      "name": "Sketch6",
+      "frame": {
+        "origin": [
+          0,
+          0,
+          20
+        ],
+        "xAxis": [
+          -1,
+          0,
+          0
+        ],
+        "yAxis": [
+          0,
+          -1,
+          0
+        ],
+        "normal": [
+          0,
+          0,
+          1
+        ]
+      },
+      "curves": [
+        {
+          "kind": "circle",
+          "center": [
+            0,
+            0
+          ],
+          "radius": 67.815
+        },
+        {
+          "kind": "circle",
+          "center": [
+            0,
+            39.25
+          ],
+          "radius": 22.5
+        },
+        {
+          "kind": "circle",
+          "center": [
+            0,
+            39.25
+          ],
+          "radius": 25
+        }
+      ],
+      "constraints": [
+        {
+          "kind": "ConcentricConstraint",
+          "refs": {
+            "entityOne": {
+              "curveIndex": 2
+            },
+            "entityTwo": {
+              "curveIndex": 1
+            }
+          }
+        }
+      ],
+      "dimensions": [
+        {
+          "kind": "SketchDiameterDimension",
+          "isDriving": true,
+          "expression": "vacuum_nozzle_diameter",
+          "valueMm": 45,
+          "textPosition": [
+            -6.299031,
+            29.928803
+          ],
+          "refs": {
+            "entity": {
+              "curveIndex": 1
+            }
+          }
+        },
+        {
+          "kind": "SketchDiameterDimension",
+          "isDriving": true,
+          "expression": "vacuum_nozzle_diameter + 5 mm",
+          "valueMm": 50,
+          "textPosition": [
+            -8.247827,
+            29.857272
+          ],
+          "refs": {
+            "entity": {
+              "curveIndex": 2
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "constructionPlane",
+      "id": "cplane_0_Plane2",
+      "name": "Plane2",
+      "origin": [
+        0,
+        -39.25,
+        6.4
+      ],
+      "normal": [
+        0,
+        0,
+        -1
+      ],
+      "xAxis": [
+        1,
+        0,
+        0
+      ],
+      "yAxis": [
+        0,
+        -1,
+        0
+      ],
+      "definitionType": "ConstructionPlaneOffsetDefinition",
+      "offsetMm": -10,
+      "offsetExpr": "-recess_depth / 2",
+      "visible": false
+    },
+    {
+      "kind": "sketch",
+      "id": "sketch:Sketch8",
+      "name": "Sketch8",
+      "frame": {
+        "origin": [
+          0,
+          0,
+          6.4
+        ],
+        "xAxis": [
+          -1,
+          0,
+          0
+        ],
+        "yAxis": [
+          0,
+          1,
+          0
+        ],
+        "normal": [
+          0,
+          0,
+          -1
+        ]
+      },
+      "curves": [
+        {
+          "kind": "circle",
+          "center": [
+            0,
+            -39.25
+          ],
+          "radius": 22.5
+        }
+      ]
+    },
+    {
+      "kind": "sketch",
+      "id": "sketch:Sketch9",
+      "name": "Sketch9",
+      "frame": {
+        "origin": [
+          0,
+          0,
+          20
+        ],
+        "xAxis": [
+          -1,
+          0,
+          0
+        ],
+        "yAxis": [
+          0,
+          -1,
+          0
+        ],
+        "normal": [
+          0,
+          0,
+          1
+        ]
+      },
+      "curves": [
+        {
+          "kind": "circle",
+          "center": [
+            0,
+            0
+          ],
+          "radius": 67.815
+        },
+        {
+          "kind": "circle",
+          "center": [
+            0,
+            0
+          ],
+          "radius": 65.815
+        }
+      ],
+      "constraints": [
+        {
+          "kind": "OffsetConstraint",
+          "refs": {},
+          "parentCurves": [
+            0
+          ],
+          "childCurves": [
+            1
+          ],
+          "expression": "-2 mm",
+          "valueMm": -2
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "loft",
+      "id": "tl-12",
+      "name": "Loft1",
+      "sections": [
+        {
+          "kind": "profile",
+          "sketchStepId": "sketch:Sketch9",
+          "sketchName": "Sketch9",
+          "profiles": [
+            {
+              "curves": [
+                1
+              ],
+              "area": 13608.167
+            }
+          ]
+        },
+        {
+          "kind": "profile",
+          "sketchStepId": "sketch:Sketch8",
+          "sketchName": "Sketch8",
+          "profiles": [
+            {
+              "curves": [
+                0
+              ],
+              "area": 1590.431
+            }
+          ]
+        }
+      ],
+      "start": "free",
+      "end": "free",
+      "closed": false,
+      "operation": "cut",
+      "targets": [
+        {
+          "centroid": [
+            0,
+            0,
+            8.2
+          ],
+          "name": "Body1",
+          "bbox": [
+            -78.5,
+            -78.5,
+            -3.6,
+            78.5,
+            78.5,
+            20
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "extrude",
+      "id": "tl-13",
+      "name": "Extrude7",
+      "sketchStepId": "sketch:Sketch5",
+      "sketchName": "Sketch5",
+      "profiles": [
+        {
+          "curves": [
+            12
+          ],
+          "area": 1590.431
+        }
+      ],
+      "distance": "-23.6 mm",
+      "span": "one",
+      "operation": "cut",
+      "targets": [
+        {
+          "centroid": [
+            0,
+            0,
+            8.2
+          ],
+          "name": "Body1",
+          "bbox": [
+            -78.5,
+            -78.5,
+            -3.6,
+            78.5,
+            78.5,
+            20
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "sketch",
+      "id": "sketch:Sketch10",
+      "name": "Sketch10",
+      "frame": {
+        "origin": [
+          0,
+          0,
+          -3.6
+        ],
+        "xAxis": [
+          1,
+          0,
+          0
+        ],
+        "yAxis": [
+          0,
+          -1,
+          0
+        ],
+        "normal": [
+          0,
+          0,
+          -1
+        ]
+      },
+      "curves": [
+        {
+          "kind": "circle",
+          "center": [
+            0,
+            0
+          ],
+          "radius": 11.25
+        }
+      ],
+      "constraints": [
+        {
+          "kind": "CoincidentConstraint",
+          "refs": {
+            "entity": {
+              "kind": "point",
+              "isOrigin": true,
+              "coords": [
+                0,
+                0
+              ]
+            },
+            "point": {
+              "kind": "point",
+              "coords": [
+                0,
+                0
+              ],
+              "owners": [
+                {
+                  "curveIndex": 0,
+                  "role": "c"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "dimensions": [
+        {
+          "kind": "SketchDiameterDimension",
+          "isDriving": true,
+          "expression": "rod_diameter + 5 mm",
+          "valueMm": 22.5,
+          "textPosition": [
+            -3.354323,
+            4.515434
+          ],
+          "refs": {
+            "entity": {
+              "curveIndex": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "extrude",
+      "id": "tl-15",
+      "name": "Extrude8",
+      "sketchStepId": "sketch:Sketch10",
+      "sketchName": "Sketch10",
+      "profiles": [
+        {
+          "curves": [
+            0
+          ],
+          "area": 397.608
+        }
+      ],
+      "distance": "-11.8 mm",
+      "span": "one",
+      "operation": "cut",
+      "targets": [
+        {
+          "centroid": [
+            0,
+            0,
+            8.2
+          ],
+          "name": "Body1",
+          "bbox": [
+            -78.5,
+            -78.5,
+            -3.6,
+            78.5,
+            78.5,
+            20
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "fillet",
+      "id": "tl-16",
+      "name": "Fillet1",
+      "radius": "1 mm",
+      "edges": [
+        {
+          "midpoint": [
+            -67.815,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "feature",
+      "type": "fillet",
+      "id": "tl-17",
+      "name": "Fillet2",
+      "radius": "1 mm",
+      "edges": [
+        {
+          "midpoint": [
+            -46.35118,
+            46.724536,
+            20
+          ]
+        },
+        {
+          "midpoint": [
+            -67.815,
+            0,
+            20
+          ]
+        }
+      ]
+    }
+  ],
+  "warnings": [],
+  "bodyHints": {
+    "Extrude1": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          0,
+          10
+        ],
+        "bbox": [
+          -67.815,
+          -67.815,
+          0,
+          67.815,
+          67.815,
+          20
+        ]
+      }
+    ],
+    "Extrude3": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          0,
+          8.2
+        ],
+        "bbox": [
+          -78.5,
+          -78.5,
+          -3.6,
+          78.5,
+          78.5,
+          20
+        ]
+      }
+    ],
+    "Extrude4": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          0,
+          8.2
+        ],
+        "bbox": [
+          -78.5,
+          -78.5,
+          -3.6,
+          78.5,
+          78.5,
+          20
+        ]
+      }
+    ],
+    "Chamfer1": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          0,
+          8.2
+        ],
+        "bbox": [
+          -78.5,
+          -78.5,
+          -3.6,
+          78.5,
+          78.5,
+          20
+        ]
+      }
+    ],
+    "Loft1": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          0,
+          8.2
+        ],
+        "bbox": [
+          -78.5,
+          -78.5,
+          -3.6,
+          78.5,
+          78.5,
+          20
+        ]
+      }
+    ],
+    "Extrude7": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          0,
+          8.2
+        ],
+        "bbox": [
+          -78.5,
+          -78.5,
+          -3.6,
+          78.5,
+          78.5,
+          20
+        ]
+      }
+    ],
+    "Extrude8": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          0,
+          8.2
+        ],
+        "bbox": [
+          -78.5,
+          -78.5,
+          -3.6,
+          78.5,
+          78.5,
+          20
+        ]
+      }
+    ],
+    "Fillet1": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          0,
+          8.2
+        ],
+        "bbox": [
+          -78.5,
+          -78.5,
+          -3.6,
+          78.5,
+          78.5,
+          20
+        ]
+      }
+    ],
+    "Fillet2": [
+      {
+        "name": "Body1",
+        "centroid": [
+          0,
+          0,
+          8.2
+        ],
+        "bbox": [
+          -78.5,
+          -78.5,
+          -3.6,
+          78.5,
+          78.5,
+          20
+        ]
+      }
+    ]
+  },
+  "stepExpectations": {
+    "Extrude1": [
+      {
+        "name": "Body1",
+        "volumeMm3": 288955.7896,
+        "areaMm2": 37417.4632,
+        "bbox": [
+          -67.815,
+          -67.815,
+          0,
+          67.815,
+          67.815,
+          20
+        ],
+        "faceCount": 3,
+        "edgeCount": 2
+      }
+    ],
+    "Extrude3": [
+      {
+        "name": "Body1",
+        "volumeMm3": 358649.1952,
+        "areaMm2": 49016.0711,
+        "bbox": [
+          -78.5,
+          -78.5,
+          -3.6,
+          78.5,
+          78.5,
+          20
+        ],
+        "faceCount": 5,
+        "edgeCount": 4
+      }
+    ],
+    "Extrude4": [
+      {
+        "name": "Body1",
+        "volumeMm3": 358094.0129,
+        "areaMm2": 49488.5666,
+        "bbox": [
+          -78.5,
+          -78.5,
+          -3.6,
+          78.5,
+          78.5,
+          20
+        ],
+        "faceCount": 25,
+        "edgeCount": 24
+      }
+    ],
+    "Chamfer1": [
+      {
+        "name": "Body1",
+        "volumeMm3": 358009.7135,
+        "areaMm2": 49415.0853,
+        "bbox": [
+          -78.5,
+          -78.5,
+          -3.6,
+          78.5,
+          78.5,
+          20
+        ],
+        "faceCount": 35,
+        "edgeCount": 34
+      }
+    ],
+    "Loft1": [
+      {
+        "name": "Body1",
+        "volumeMm3": 268019.4795,
+        "areaMm2": 50392.5787,
+        "bbox": [
+          -78.5,
+          -78.5,
+          -3.6,
+          78.5,
+          78.5,
+          20
+        ],
+        "faceCount": 37,
+        "edgeCount": 36
+      }
+    ],
+    "Extrude7": [
+      {
+        "name": "Body1",
+        "volumeMm3": 252115.1667,
+        "areaMm2": 48625.4328,
+        "bbox": [
+          -78.5,
+          -78.5,
+          -3.6,
+          78.5,
+          78.5,
+          20
+        ],
+        "faceCount": 37,
+        "edgeCount": 37
+      }
+    ],
+    "Extrude8": [
+      {
+        "name": "Body1",
+        "volumeMm3": 247032.5524,
+        "areaMm2": 48740.7965,
+        "bbox": [
+          -78.5,
+          -78.5,
+          -3.6,
+          78.5,
+          78.5,
+          20
+        ],
+        "faceCount": 38,
+        "edgeCount": 39
+      }
+    ],
+    "Fillet1": [
+      {
+        "name": "Body1",
+        "volumeMm3": 247124.2942,
+        "areaMm2": 48558.3602,
+        "bbox": [
+          -78.5,
+          -78.5,
+          -3.6,
+          78.5,
+          78.5,
+          20
+        ],
+        "faceCount": 39,
+        "edgeCount": 40
+      }
+    ],
+    "Fillet2": [
+      {
+        "name": "Body1",
+        "volumeMm3": 247026.3456,
+        "areaMm2": 48361.0385,
+        "bbox": [
+          -78.5,
+          -78.5,
+          -3.6,
+          78.5,
+          78.5,
+          20
+        ],
+        "faceCount": 41,
+        "edgeCount": 43
+      }
+    ]
+  }
+}

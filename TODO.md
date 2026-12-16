@@ -17,7 +17,7 @@
 - [x] **Docked full-width top ribbon option** — optional fixed edge-to-edge top ribbon + draggable section dividers to expand/collapse visible tools per section.
 - [ ] **Align tool** — Fusion-style face/edge/point alignment tool to snap bodies cleanly into position.
 - [ ] **Design Library folders & subfolders** — organize saved designs into nested folders.
-- [ ] **Extrude / Offset snapping to corners & edges** — allow picking vertices and edges (in addition to faces) as snap/extent targets during Extrude and Push/Pull.
+- [x] **Extrude / Offset snapping to corners & edges** — allow picking vertices and edges (in addition to faces) as snap/extent targets during Extrude and Push/Pull.
 - [x] **Separate Extrude & Push-Pull buttons** — distinct toolbar buttons (`E` = Extrude, `Q` = Push / Pull) backed by the shared extrude/offset session.
 - [ ] **Optional Shapr3D-style direct quick-action handles** — optional setting to show quick Fillet/Chamfer or Offset/Extrude arrows directly when left-clicking an edge or face.
 - [ ] **Freeform / Window selection modes** — toggle between box select (window vs crossing) and freeform lasso selection.
@@ -30,6 +30,7 @@
 - [x] **Large STEP import progress, cancellation & Asset Library freeze fix** — show live parsing/tessellation progress, elapsed timer, and Cancel button with instant worker termination so large (50MB+) STEP files never freeze the UI or Asset Library.
 - [ ] **Additional Construction Plane builders** — add Fusion-style plane creation modes beyond Offset / Angle / Midplane, starting with **Plane Through Two Edges** (plus Three Points, Tangent to Face, etc.).
 - [x] **Surface Sweep (plus Pipe & Coil) under CREATE in Fusion Ribbon** — move `sweep`, `pipe`, and `coil` into `SOLID_CREATE_ALL` so Fusion-ribbon users find Sweep right under **CREATE** instead of buried in Modify.
+- [ ] **Multi-component Fusion Sketch Walker support** — export and walk sketches/features across sub-components (scoping sketch IDs by component and applying occurrence 3D transforms) instead of only `rootComponent`.
 
 ## Rebuild & Solid-Loading Performance
 

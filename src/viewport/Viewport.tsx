@@ -2916,6 +2916,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
           if (centerMark) {
             if (marker && center) {
               centerMark.show('center', center, camera, container.clientWidth, container.clientHeight);
+            } else if (!marker && center && useExtrudeStore.getState().active) {
+              centerMark.show('endpoint', center, camera, container.clientWidth, container.clientHeight);
             } else if (
               sketchNow.mode === 'draw' &&
               sketchNow.tool === 'line' &&
@@ -13152,7 +13154,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       planeNodes: arcNodesOnPlane,
       planeCircleCenters: (plane) => circleCentersOnPlane(plane, cameraController?.camera),
       setArcCenter: (center) => {
+        const prev = arcCenterRef.current;
+        const changed =
+          (prev == null) !== (center == null) ||
+          (prev != null && center != null && prev.distanceToSquared(center) > 1e-8);
         arcCenterRef.current = center;
+        if (changed) markSceneDirtyRef.current();
       },
       moveGizmo: moveGizmoRef.current,
       sketchMoveGizmo: sketchMoveGizmoRef.current,
