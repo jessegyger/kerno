@@ -165,11 +165,12 @@ export function CornerGear() {
       data-corner-gear-root
       style={{
         position: 'absolute',
-        top: 0,
+        top: 'var(--gcad-docked-ribbon-bottom, 0px)',
         right: 0,
         zIndex: 206,
         width: menuOpen ? discR * 2 : hubSize,
         height: menuOpen ? discR * 2 : hubSize,
+        clipPath: 'inset(0 0 -100vh -100vw)',
         pointerEvents: 'none',
       }}
     >

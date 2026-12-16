@@ -89,7 +89,7 @@ export function DesignBar() {
         onPointerDownCapture={raiseDesignBar}
         style={{
           position: 'fixed',
-          top: chrome.designTop,
+          top: `calc(var(--gcad-docked-ribbon-bottom, 0px) + ${chrome.designTop}px)`,
           left: 6,
           zIndex: surfaceZ,
           width: 24,
@@ -120,7 +120,7 @@ export function DesignBar() {
         style={{
           ...bar,
           zIndex: surfaceZ,
-          top: chrome.designTop,
+          top: `calc(var(--gcad-docked-ribbon-bottom, 0px) + ${chrome.designTop}px)`,
           left: tabStripLeft,
           transition: 'left 140ms ease',
           maxWidth: chrome.phone

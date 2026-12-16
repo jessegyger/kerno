@@ -2391,6 +2391,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
         perspCam.near = Math.max(0.01, Math.min(reach * 0.005, 50));
         perspCam.far = Math.max(reach * 20, 10000);
         if (controller.anim.active) {
+          controller.anim.radius1 = reach;
           controller.anim.radius = reach;
         }
       } else {
@@ -2399,6 +2400,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
         orthoCam.zoom = orthoZoomForDistance(frustumHeight, effectiveDist, PERSPECTIVE_FOV);
         orthoCam.position.copy(controller.target).addScaledVector(dir, dist);
         if (controller.anim.active) {
+          controller.anim.radius1 = dist;
           controller.anim.radius = dist;
         }
       }
@@ -4629,27 +4631,45 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     };
     const resetHomeView = () => {
       const { dir, up } = activeHomeVectors();
+      const cam = cameraController.camera;
+      const isOrtho = isOrthographicCamera(cam);
       const bounds =
         displaySolidsRef.current.length > 0 ? boundsOfSolids(displaySolidsRef.current) : null;
       if (bounds) {
-        const cam = cameraController.camera;
+        // Compute exact framed goal pose without jumping, then smoothly animate from current pose.
+        const startPos = cam.position.clone();
+        const startQuat = cam.quaternion.clone();
+        const startUp = cam.up.clone();
+        const startTarget = cameraController.target.clone();
+        const startZoom = cam.zoom;
+
         cam.up.copy(up);
         cameraController.target.set(0, 0, 0);
         cam.position.copy(dir).multiplyScalar(HOME_VIEW_DISTANCE);
         cam.lookAt(0, 0, 0);
         cameraController.frameToBounds(bounds, 1.18);
-        markSceneDirtyRef.current();
-      } else {
-        const cam = cameraController.camera;
-        if (isOrthographicCamera(cam)) {
-          cam.zoom = 1;
-        } else {
-          cam.position.copy(dir).multiplyScalar(perspectiveReach(HOME_FRUSTUM_HEIGHT, PERSPECTIVE_FOV));
-        }
+
+        const goalTarget = cameraController.target.clone();
+        const goalRadius = Math.max(cam.position.distanceTo(goalTarget), 1e-3);
+        const goalZoom = cam.zoom;
+
+        cam.position.copy(startPos);
+        cam.quaternion.copy(startQuat);
+        cam.up.copy(startUp);
+        cameraController.target.copy(startTarget);
+        cam.zoom = startZoom;
         cam.updateProjectionMatrix();
-        cameraController.target.set(0, 0, 0);
-        cameraController.alignCamera(dir, up);
+        cam.updateMatrixWorld(true);
+
+        cameraController.animateToPose(goalTarget, dir, up, goalRadius, isOrtho ? goalZoom : undefined);
+      } else {
+        const goalTarget = new THREE.Vector3(0, 0, 0);
+        const goalRadius = isOrtho
+          ? HOME_VIEW_DISTANCE
+          : perspectiveReach(HOME_FRUSTUM_HEIGHT, PERSPECTIVE_FOV);
+        cameraController.animateToPose(goalTarget, dir, up, goalRadius, isOrtho ? 1 : undefined);
       }
+      markSceneDirtyRef.current();
     };
     const showPicker = (whipCamera: boolean) => {
       const origin = originRef.current;

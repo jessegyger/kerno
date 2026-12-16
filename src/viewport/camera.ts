@@ -146,7 +146,11 @@ export class CadCameraController {
     q2: new THREE.Quaternion(),
     target1: new THREE.Vector3(),
     target: new THREE.Vector3(),
+    radius1: 234,
     radius: 234,
+    zoom1: 1,
+    zoom2: 1,
+    animateZoom: false,
     t: 0,
     snapTargetOnInterrupt: false,
   };
@@ -775,7 +779,9 @@ export class CadCameraController {
     this.anim.q2.copy(this.camera.quaternion);
     this.anim.target1.copy(this.target);
     this.anim.target.copy(center);
+    this.anim.radius1 = radius;
     this.anim.radius = radius;
+    this.anim.animateZoom = false;
     this.anim.t = 0;
     this.anim.snapTargetOnInterrupt = true;
     this.anim.active = true;
@@ -810,7 +816,46 @@ export class CadCameraController {
     this.anim.q2.copy(q2);
     this.anim.target1.copy(target);
     this.anim.target.copy(target);
+    this.anim.radius1 = radius;
     this.anim.radius = radius;
+    this.anim.animateZoom = false;
+    this.anim.t = 0;
+    this.anim.snapTargetOnInterrupt = false;
+    this.anim.active = true;
+  }
+
+  /** Smoothly animate rotation, orbit target, distance, and (for ortho) zoom to a goal pose. */
+  public animateToPose(
+    endTarget: THREE.Vector3,
+    dir: THREE.Vector3,
+    customUp: THREE.Vector3,
+    endRadius: number,
+    endOrthoZoom?: number,
+  ): void {
+    const n = dir.clone().normalize();
+    const startRadius = Math.max(this.camera.position.distanceTo(this.target), 1e-3);
+    const goalRadius = Math.max(endRadius, 1e-3);
+    const endPos = endTarget.clone().addScaledVector(n, goalRadius);
+    const up = customUp.clone().normalize();
+    up.addScaledVector(n, -up.dot(n)).normalize();
+    if (up.lengthSq() < 1e-6) up.set(0, 0, 1);
+    const lookMat = new THREE.Matrix4().lookAt(endPos, endTarget, up);
+    const q2 = new THREE.Quaternion().setFromRotationMatrix(lookMat);
+    if (this.camera.quaternion.dot(q2) < 0) q2.set(-q2.x, -q2.y, -q2.z, -q2.w);
+
+    this.anim.q1.copy(this.camera.quaternion);
+    this.anim.q2.copy(q2);
+    this.anim.target1.copy(this.target);
+    this.anim.target.copy(endTarget);
+    this.anim.radius1 = startRadius;
+    this.anim.radius = goalRadius;
+    if (typeof endOrthoZoom === 'number' && Number.isFinite(endOrthoZoom)) {
+      this.anim.zoom1 = this.camera.zoom;
+      this.anim.zoom2 = endOrthoZoom;
+      this.anim.animateZoom = true;
+    } else {
+      this.anim.animateZoom = false;
+    }
     this.anim.t = 0;
     this.anim.snapTargetOnInterrupt = false;
     this.anim.active = true;
@@ -818,7 +863,7 @@ export class CadCameraController {
 
   public updateAnimation(): void {
     if (!this.anim.active) return;
-    this.anim.t += this.anim.snapTargetOnInterrupt ? 0.09 : 0.036;
+    this.anim.t += this.anim.snapTargetOnInterrupt ? 0.09 : 0.045;
     const ease = 1 - Math.pow(1 - Math.min(this.anim.t, 1), 3);
     const curQ = this.anim.q1.clone().slerp(this.anim.q2, ease);
 
@@ -826,14 +871,20 @@ export class CadCameraController {
     // rotation from camera.up and can flip left/right turns upside-down mid-slerp.
     const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(curQ);
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(curQ);
+    const radius = this.anim.radius1 + (this.anim.radius - this.anim.radius1) * ease;
 
     this.target.lerpVectors(this.anim.target1, this.anim.target, ease);
-    this.camera.position.copy(this.target).addScaledVector(fwd, this.anim.radius);
+    this.camera.position.copy(this.target).addScaledVector(fwd, radius);
     this.camera.up.copy(up);
     this.camera.quaternion.copy(curQ);
+    if (this.anim.animateZoom && (this.camera as THREE.OrthographicCamera).isOrthographicCamera) {
+      this.camera.zoom = this.anim.zoom1 + (this.anim.zoom2 - this.anim.zoom1) * ease;
+      this.camera.updateProjectionMatrix();
+    }
 
     if (this.anim.t >= 1) {
       this.anim.active = false;
+      this.anim.animateZoom = false;
       this.anim.snapTargetOnInterrupt = false;
     }
   }

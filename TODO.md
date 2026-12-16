@@ -14,7 +14,7 @@
 - [x] **ViewCube Home button & custom Home view** — hover-only Home button on the ViewCube + right-click menu to go Home, set/reset the current camera view as Home, or toggle the hover icon (zero clutter when not hovered).
 - [x] **Perspective with Ortho Faces** — Fusion-style projection mode that uses perspective while orbiting and automatically switches to orthographic when snapped face-on to a ViewCube face.
 - [x] **Undo / Redo history dropdown** — compact history list on Undo/Redo to jump back or forward multiple steps in one click.
-- [ ] **Docked full-width top ribbon option** — optional fixed edge-to-edge top ribbon (and optional side docking) for users who prefer a classic pinned CAD toolbar over the floating bar.
+- [x] **Docked full-width top ribbon option** — optional fixed edge-to-edge top ribbon + draggable section dividers to expand/collapse visible tools per section.
 - [ ] **Align tool** — Fusion-style face/edge/point alignment tool to snap bodies cleanly into position.
 - [ ] **Design Library folders & subfolders** — organize saved designs into nested folders.
 - [ ] **Extrude / Offset snapping to corners & edges** — allow picking vertices and edges (in addition to faces) as snap/extent targets during Extrude and Push/Pull.

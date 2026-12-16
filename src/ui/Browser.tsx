@@ -698,7 +698,7 @@ export function Browser() {
       style={{
         ...panel,
         zIndex: surfaceZ,
-        top: chrome.phone ? 'var(--gcad-toolbar-bottom, 110px)' : chrome.browserTop,
+        top: `var(--gcad-toolbar-bottom, ${chrome.phone ? 110 : chrome.browserTop}px)`,
         left: 8 + drawerBump,
         transition: 'left 160ms ease, top 160ms ease',
       }}
@@ -717,9 +717,7 @@ export function Browser() {
         style={{
           ...browserScroll,
           // 100dvh is a definite length, so the cap holds even though the panel's height is the list.
-          maxHeight: chrome.phone
-            ? `calc(100dvh - var(--gcad-toolbar-bottom, 110px) - ${TIMELINE_HEIGHT_PX + 8}px - env(safe-area-inset-bottom, 0px))`
-            : `calc(100dvh - ${chrome.browserTop + TIMELINE_HEIGHT_PX + 8}px - env(safe-area-inset-bottom, 0px))`,
+          maxHeight: `calc(100dvh - var(--gcad-toolbar-bottom, ${chrome.phone ? 110 : chrome.browserTop}px) - ${TIMELINE_HEIGHT_PX + 8}px - env(safe-area-inset-bottom, 0px))`,
         }}
       >
       <div style={browserScrollInner}>

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import {
   Check,
   Download,
@@ -6,12 +6,14 @@ import {
   FilePlus2,
   FolderUp,
   GripVertical,
+  PanelTop,
   Pin,
   RotateCcw,
   Save,
   Trash2,
 } from 'lucide-react';
 import { useAssetStore } from '../session/assetStore';
+import { useDesignStore } from '../session/designStore';
 import { exportGcadFile, newGcadDocument } from '../core/io/fileActions';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
 import { sketchSections, type SketchToolDef } from '../sketch/registry';
@@ -27,6 +29,7 @@ import { cssVar } from './theme';
 import {
   avoidDesignBarTopOverlap,
   TIMELINE_HEIGHT_PX,
+  publishDockedRibbonBottom,
   publishToolbarBottom,
   useChromeInsets,
   useDesignBarBounds,
@@ -44,6 +47,8 @@ interface RibbonPos {
   centered: boolean;
   /** Optional user-resized width in pixels; null auto-fits content. */
   width: number | null;
+  /** Fixed full-width top ribbon spanning edge-to-edge under the design bar. */
+  dockedTop?: boolean;
 }
 
 interface RibbonGroupDef {
@@ -121,7 +126,7 @@ function shortLabel(label: string): string {
 }
 
 function loadRibbonPos(): RibbonPos {
-  const def: RibbonPos = { dock: 'top', x: 0, y: 0, centered: true, width: null };
+  const def: RibbonPos = { dock: 'top', x: 0, y: 0, centered: true, width: null, dockedTop: false };
   if (typeof window === 'undefined' || !window.localStorage) return def;
   try {
     const raw = window.localStorage.getItem(RIBBON_POS_KEY);
@@ -134,6 +139,7 @@ function loadRibbonPos(): RibbonPos {
       y: typeof parsed.y === 'number' && Number.isFinite(parsed.y) ? parsed.y : 0,
       centered: parsed.centered !== false && dock !== 'float',
       width: typeof parsed.width === 'number' && parsed.width >= 320 ? Math.round(parsed.width) : null,
+      dockedTop: parsed.dockedTop === true,
     };
   } catch {
     return def;
@@ -204,6 +210,9 @@ export function FusionRibbon() {
   const inSketch = mode === 'sketch' || mode === 'draw';
   const drawing = mode === 'draw' || mode === 'pick-plane' || mode === 'pick-sketch';
   const activeToolId = useToolCoordinator((s) => s.activeToolId);
+  const drawerOpen = useDesignStore((s) => s.drawerOpen);
+  const drawerWidth = useDesignStore((s) => s.drawerWidth);
+  const drawerBump = !chrome.phone && drawerOpen ? drawerWidth : 0;
 
   const [tab, setTab] = useState<RibbonTab>('solid');
   const [openDropdown, setOpenDropdown] = useState<OpenDropdownState | null>(null);
@@ -222,7 +231,9 @@ export function FusionRibbon() {
   const [pos, setPos] = useState<RibbonPos>(() => loadRibbonPos());
   const [pinnedOverrides, setPinnedOverrides] = useState<Record<string, string[]>>(() => loadPinnedOverrides());
   const [dragCoords, setDragCoords] = useState<{ left: number; top: number } | null>(null);
-  const [resizeWidth, setResizeWidth] = useState<number | null>(null);
+  const [resizeState, setResizeState] = useState<{ left: number; width: number } | null>(null);
+  const [dividerDrag, setDividerDrag] = useState<{ groupId: string; slackPx: number } | null>(null);
+  const [hoveredDividerGroupId, setHoveredDividerGroupId] = useState<string | null>(null);
   const [itemDrag, setItemDrag] = useState<RibbonItemDrag | null>(null);
   const [viewport, setViewport] = useState(() => ({
     vw: typeof window !== 'undefined' ? window.innerWidth : 1280,
@@ -231,7 +242,9 @@ export function FusionRibbon() {
   const [ribbonSize, setRibbonSize] = useState({ width: 720, height: 82 });
 
   const wrapRef = useRef<HTMLDivElement>(null);
+  const toolsRowRef = useRef<HTMLDivElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const [overflowTrim, setOverflowTrim] = useState(0);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const suppressClickUntilRef = useRef<number>(0);
   const suppressContextUntilRef = useRef<number>(0);
@@ -262,7 +275,7 @@ export function FusionRibbon() {
     const obs = new ResizeObserver(measure);
     obs.observe(el);
     return () => obs.disconnect();
-  }, [tab, inSketch, buttonSize, pinnedOverrides, pos.width, resizeWidth]);
+  }, [tab, inSketch, buttonSize, pinnedOverrides, pos.width, resizeState]);
 
   useEffect(() => {
     if (inSketch && !prevInSketchRef.current) setTab('sketch');
@@ -293,13 +306,28 @@ export function FusionRibbon() {
     };
   }, [openDropdown, contextMenu]);
 
+  const isDockedTop = !chrome.phone && pos.dockedTop === true && !dragCoords;
+
   useEffect(() => {
     const el = wrapRef.current;
-    if (!el || !chrome.phone) {
+    if (!el || (!chrome.phone && !isDockedTop)) {
       publishToolbarBottom(null);
+      publishDockedRibbonBottom(null);
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('resize'));
       return;
     }
-    const publish = () => publishToolbarBottom(el.getBoundingClientRect().bottom + 8);
+    const publish = () => {
+      const bottom = el.getBoundingClientRect().bottom;
+      if (isDockedTop) {
+        publishDockedRibbonBottom(bottom);
+        // Leave room for the DesignBar tabs row directly below the docked ribbon.
+        publishToolbarBottom(bottom + 36);
+      } else {
+        publishDockedRibbonBottom(null);
+        publishToolbarBottom(bottom + 8);
+      }
+      window.dispatchEvent(new Event('resize'));
+    };
     publish();
     const obs = new ResizeObserver(publish);
     obs.observe(el);
@@ -308,8 +336,9 @@ export function FusionRibbon() {
       obs.disconnect();
       window.removeEventListener('resize', publish);
       publishToolbarBottom(null);
+      publishDockedRibbonBottom(null);
     };
-  }, [chrome.phone, chrome.toolbarTop, tab, inSketch, buttonSize, viewport.vw]);
+  }, [chrome.phone, isDockedTop, chrome.toolbarTop, tab, inSketch, buttonSize, viewport.vw]);
 
   const { solidGroups, sketchGroups, allToolsById } = useMemo(() => {
     const sections = sketchSections();
@@ -502,9 +531,126 @@ export function FusionRibbon() {
   const resetRibbon = () => {
     setPinnedOverrides({});
     savePinnedOverrides({});
-    const resetPos: RibbonPos = { dock: 'top', x: 0, y: 0, centered: true, width: null };
+    const resetPos: RibbonPos = { dock: 'top', x: 0, y: 0, centered: true, width: null, dockedTop: false };
     setPos(resetPos);
     saveRibbonPos(resetPos);
+    setContextMenu(null);
+  };
+
+  const toggleDockedTop = () => {
+    const nextDocked = !pos.dockedTop;
+    const updated: RibbonPos = nextDocked
+      ? { ...pos, dock: 'top', centered: true, dockedTop: true }
+      : { ...pos, dock: 'top', x: 0, y: 0, centered: true, dockedTop: false };
+    setPos(updated);
+    saveRibbonPos(updated);
+    setContextMenu(null);
+  };
+
+  const beginDividerDrag = (group: RibbonGroupDef, event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || chrome.phone) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const captureEl = event.currentTarget;
+    const pointerId = event.pointerId;
+    try {
+      captureEl.setPointerCapture(pointerId);
+    } catch {
+      // ignore
+    }
+    setOpenDropdown(null);
+    setContextMenu(null);
+    setDividerDrag({ groupId: group.id, slackPx: 0 });
+    suppressContextUntilRef.current = performance.now() + 800;
+
+    // If the floating ribbon had a fixed manual width, snapshot every group's currently
+    // visible tools first so clearing `pos.width` never changes neighboring sections.
+    if (pos.width !== null && !pos.dockedTop) {
+      const snapshot: Record<string, string[]> = {};
+      for (const g of displayGroups) {
+        snapshot[g.id] = g.pinned.map((t) => t.id);
+      }
+      setPinnedOverrides((prev) => {
+        const merged = { ...prev, ...snapshot };
+        savePinnedOverrides(merged);
+        return merged;
+      });
+      const autoPos: RibbonPos = { ...pos, width: null };
+      setPos(autoPos);
+      saveRibbonPos(autoPos);
+    }
+
+    let anchorX = event.clientX;
+    const stepPx = Math.max(36, btnMinW + 3);
+    const orderedPool: SketchToolDef[] = [
+      ...group.pinned,
+      ...group.all.filter((t) => !group.pinned.some((p) => p.id === t.id)),
+    ];
+    const startCount = group.pinned.length;
+    let currentCount = startCount;
+    let latestIds = group.pinned.map((t) => t.id);
+
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      let dx = ev.clientX - anchorX;
+      let changed = false;
+      while (dx >= stepPx * 0.5 && currentCount < orderedPool.length) {
+        currentCount += 1;
+        anchorX += stepPx;
+        dx -= stepPx;
+        changed = true;
+      }
+      while (dx <= -stepPx * 0.5 && currentCount > 1) {
+        currentCount -= 1;
+        anchorX -= stepPx;
+        dx += stepPx;
+        changed = true;
+      }
+      if (changed) {
+        latestIds = orderedPool.slice(0, currentCount).map((t) => t.id);
+        setPinnedOverrides((prev) => ({ ...prev, [group.id]: latestIds }));
+      }
+      // Smoothly track pointer between tool snaps (clamped so it never overlaps buttons).
+      const canGrow = currentCount < orderedPool.length;
+      const canShrink = currentCount > 1;
+      const clampedSlack = Math.max(canShrink ? -12 : 0, Math.min(canGrow ? stepPx * 0.65 : 0, dx));
+      setDividerDrag({ groupId: group.id, slackPx: Math.round(clampedSlack) });
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      try {
+        if (captureEl.hasPointerCapture(pointerId)) captureEl.releasePointerCapture(pointerId);
+      } catch {
+        // ignore
+      }
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setDividerDrag(null);
+      suppressContextUntilRef.current = performance.now() + 300;
+      if (currentCount !== startCount) {
+        setPinnedOverrides((prev) => {
+          const next = { ...prev, [group.id]: latestIds };
+          savePinnedOverrides(next);
+          return next;
+        });
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const resetGroupDivider = (groupId: string) => {
+    setPinnedOverrides((prev) => {
+      if (!(groupId in prev)) return prev;
+      const next = { ...prev };
+      delete next[groupId];
+      savePinnedOverrides(next);
+      return next;
+    });
   };
 
   // Top sits right at chrome.toolbarTop (12px on desktop — up where it belongs!)
@@ -516,24 +662,25 @@ export function FusionRibbon() {
   const designBarBounds = useDesignBarBounds();
   const topFloor = Math.max(6, chrome.toolbarTop);
   const bottomLimit = Math.max(topFloor + ribbonSize.height, viewport.vh - TIMELINE_HEIGHT_PX - 6);
-  const effectiveWidth = chrome.phone ? null : (resizeWidth ?? pos.width);
+  const effectiveWidth = chrome.phone || isDockedTop ? null : (resizeState?.width ?? pos.width);
   const outerWidth = chrome.phone
     ? Math.max(200, viewport.vw - 12)
     : effectiveWidth !== null
       ? Math.min(viewport.vw - 12, effectiveWidth + finishPanelWidth)
       : undefined;
   const measuredW = outerWidth ?? ribbonSize.width;
-  const maxLeft = Math.max(6, viewport.vw - measuredW - 6);
+  const minLeft = drawerBump + 6;
+  const maxLeft = Math.max(minLeft, viewport.vw - measuredW - 6);
   const maxTop = Math.max(topFloor, bottomLimit - ribbonSize.height);
 
   // When widened beyond its auto-fit width, progressively pop in more tools from each group's catalog
-  const displayGroups = useMemo(() => {
-    if (effectiveWidth === null) return currentGroups;
+  const { displayGroups, autoAddedCount } = useMemo(() => {
+    if (effectiveWidth === null) return { displayGroups: currentGroups, autoAddedCount: 0 };
     const slotW = btnMinW + 3;
     const baseNaturalW =
-      currentGroups.reduce((sum, g) => sum + g.pinned.length * slotW + 10, 0) + 8;
-    let extraSlots = Math.floor((effectiveWidth - baseNaturalW) / slotW);
-    if (extraSlots <= 0) return currentGroups;
+      currentGroups.reduce((sum, g) => sum + g.pinned.length * slotW + 15, 0) + 6;
+    let extraSlots = Math.max(0, Math.floor((effectiveWidth - baseNaturalW) / slotW) - overflowTrim);
+    if (extraSlots <= 0) return { displayGroups: currentGroups, autoAddedCount: 0 };
 
     const lists = currentGroups.map((g) => ({
       ...g,
@@ -541,6 +688,7 @@ export function FusionRibbon() {
       extras: g.all.filter((t) => !g.pinned.some((p) => p.id === t.id)),
     }));
 
+    let added = 0;
     let progress = true;
     while (extraSlots > 0 && progress) {
       progress = false;
@@ -550,17 +698,33 @@ export function FusionRibbon() {
         if (next) {
           g.pinned.push(next);
           extraSlots -= 1;
+          added += 1;
           progress = true;
         }
       }
     }
-    return lists.map(({ extras: _extras, ...rest }) => rest);
-  }, [currentGroups, effectiveWidth, btnMinW]);
+    return {
+      displayGroups: lists.map(({ extras: _extras, ...rest }) => rest),
+      autoAddedCount: added,
+    };
+  }, [currentGroups, effectiveWidth, btnMinW, overflowTrim]);
+
+  useLayoutEffect(() => {
+    setOverflowTrim(0);
+  }, [effectiveWidth, pinnedOverrides, tab, buttonSize]);
+
+  useLayoutEffect(() => {
+    const row = toolsRowRef.current;
+    if (!row || effectiveWidth === null || autoAddedCount <= 0) return;
+    if (row.scrollWidth > row.clientWidth + 1) {
+      setOverflowTrim((t) => t + 1);
+    }
+  }, [displayGroups, effectiveWidth, autoAddedCount]);
 
   const idealTopLeft =
     pos.centered && pos.dock !== 'float'
-      ? Math.round(Math.max(6, (viewport.vw - measuredW) / 2))
-      : Math.round(Math.min(maxLeft, Math.max(6, pos.x)));
+      ? Math.round(Math.max(minLeft, drawerBump + (viewport.vw - drawerBump - measuredW) / 2))
+      : Math.round(Math.min(maxLeft, Math.max(minLeft, pos.x)));
   const rawTop =
     pos.dock === 'top'
       ? topFloor
@@ -587,7 +751,7 @@ export function FusionRibbon() {
   const resolvedLeft = usePhoneTopPin
     ? 6
     : topPlaced
-      ? Math.round(Math.min(maxLeft, Math.max(6, topPlaced.left)))
+      ? Math.round(Math.min(maxLeft, Math.max(minLeft, topPlaced.left)))
       : idealTopLeft;
   const resolvedTop = usePhoneTopPin
     ? topFloor
@@ -595,7 +759,7 @@ export function FusionRibbon() {
       ? Math.round(Math.min(maxTop, Math.max(topFloor, topPlaced.top)))
       : rawTop;
 
-  const left = dragCoords ? dragCoords.left : resolvedLeft;
+  const left = dragCoords ? dragCoords.left : resizeState ? resizeState.left : resolvedLeft;
   const top = dragCoords ? dragCoords.top : resolvedTop;
 
   const isContextSuppressed = () =>
@@ -662,7 +826,7 @@ export function FusionRibbon() {
 
       const clampedLeft = Math.round(Math.min(maxX, Math.max(8, rawLeft)));
       const clampedTop = Math.round(Math.min(maxY, Math.max(floor, rawTop)));
-      nextPos = { ...pos, dock, x: clampedLeft, y: clampedTop, centered };
+      nextPos = { ...pos, dock, x: clampedLeft, y: clampedTop, centered, dockedTop: false };
       setDragCoords({ left: clampedLeft, top: clampedTop });
     };
 
@@ -688,7 +852,7 @@ export function FusionRibbon() {
     window.addEventListener('pointercancel', onUp);
   };
 
-  // Drag left/right edge of the Fusion ribbon to make it wider or narrower
+  // Drag left/right edge of the Fusion ribbon to make it wider or narrower (opposite edge stays anchored)
   const beginResize = (edge: 'left' | 'right', event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || chrome.phone) return;
     event.preventDefault();
@@ -698,22 +862,28 @@ export function FusionRibbon() {
     const startRect = el.getBoundingClientRect();
     const startX = event.clientX;
     let finalWidth = Math.round(startRect.width);
+    let finalLeft = Math.round(startRect.left);
 
     const onMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
-      const delta = edge === 'right' ? dx : -dx;
-      const factor = pos.centered && pos.dock !== 'float' ? 2 : 1;
-      const maxW = window.innerWidth - 24;
-      finalWidth = Math.round(Math.min(maxW, Math.max(360, startRect.width + delta * factor)));
-      setResizeWidth(finalWidth);
+      if (edge === 'right') {
+        const maxW = Math.max(360, window.innerWidth - startRect.left - 8);
+        finalWidth = Math.round(Math.min(maxW, Math.max(360, startRect.width + dx)));
+        finalLeft = Math.round(startRect.left);
+      } else {
+        const maxW = Math.max(360, startRect.right - 8);
+        finalWidth = Math.round(Math.min(maxW, Math.max(360, startRect.width - dx)));
+        finalLeft = Math.round(startRect.right - finalWidth);
+      }
+      setResizeState({ left: finalLeft, width: finalWidth });
     };
 
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
-      setResizeWidth(null);
-      const updated: RibbonPos = { ...pos, width: finalWidth };
+      setResizeState(null);
+      const updated: RibbonPos = { ...pos, x: finalLeft, width: finalWidth, centered: false };
       setPos(updated);
       saveRibbonPos(updated);
     };
@@ -940,15 +1110,36 @@ export function FusionRibbon() {
         onPointerDownCapture={raiseRibbon}
         style={{
           position: 'fixed',
-          left,
-          top,
-          width: outerWidth,
-          maxWidth: 'calc(100vw - 16px)',
+          left: isDockedTop ? drawerBump : left,
+          top: isDockedTop ? 0 : top,
+          width: isDockedTop
+            ? drawerBump > 0
+              ? `calc(100vw - ${drawerBump}px)`
+              : '100vw'
+            : outerWidth,
+          maxWidth: isDockedTop
+            ? drawerBump > 0
+              ? `calc(100vw - ${drawerBump}px)`
+              : '100vw'
+            : drawerBump > 0
+              ? `calc(100vw - ${drawerBump + 12}px)`
+              : 'calc(100vw - 16px)',
+          transition: dragCoords || resizeState ? undefined : 'left 140ms ease, width 140ms ease',
           zIndex: surfaceZ,
           display: 'flex',
           flexDirection: 'column',
-          borderRadius: 10,
-          border: `1px solid ${dragCoords || resizeWidth ? cssVar('accent-border') : cssVar('border-strong')}`,
+          borderRadius: isDockedTop ? 0 : 10,
+          border: isDockedTop
+            ? undefined
+            : `1px solid ${dragCoords || resizeState ? cssVar('accent-border') : cssVar('border-strong')}`,
+          ...(isDockedTop
+            ? {
+                borderTop: 'none',
+                borderBottom: `1px solid ${cssVar('border-strong')}`,
+                borderLeft: 'none',
+                borderRight: 'none',
+              }
+            : {}),
           background: cssVar('chrome'),
           boxShadow: dragCoords ? '0 10px 28px rgba(0,0,0,0.35)' : cssVar('shadow'),
           userSelect: 'none',
@@ -956,7 +1147,7 @@ export function FusionRibbon() {
         }}
       >
         {/* Left & right edge resize handles */}
-        {!chrome.phone ? (
+        {!chrome.phone && !isDockedTop ? (
           <>
             <div
               role="separator"
@@ -1017,6 +1208,15 @@ export function FusionRibbon() {
             e.stopPropagation();
             if (isContextSuppressed()) return;
             openContextMenuAt(e.clientX, e.clientY, [
+              ...(!chrome.phone
+                ? [
+                    {
+                      label: pos.dockedTop ? 'Undock to Floating Ribbon' : 'Dock Full-Width at Top',
+                      icon: <PanelTop size={14} />,
+                      onClick: toggleDockedTop,
+                    },
+                  ]
+                : []),
               {
                 label: 'Reset Ribbon Layout & Tools',
                 icon: <RotateCcw size={14} />,
@@ -1180,6 +1380,31 @@ export function FusionRibbon() {
           >
             FILE ▾
           </button>
+
+          {!chrome.phone ? (
+            <button
+              type="button"
+              aria-label={pos.dockedTop ? 'Undock ribbon to floating' : 'Dock ribbon full-width at top'}
+              aria-pressed={pos.dockedTop === true}
+              title={pos.dockedTop ? 'Undock to floating ribbon' : 'Dock full-width at top'}
+              onClick={toggleDockedTop}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 22,
+                height: 22,
+                padding: 0,
+                border: 'none',
+                borderRadius: 5,
+                background: pos.dockedTop ? cssVar('accent-soft') : 'transparent',
+                color: pos.dockedTop ? cssVar('accent') : cssVar('text-muted'),
+                cursor: 'pointer',
+              }}
+            >
+              <PanelTop size={12} />
+            </button>
+          ) : null}
         </div>
 
         {/* Curated Ribbon Groups Row + Pinned non-scrolling FINISH SKETCH */}
@@ -1193,6 +1418,7 @@ export function FusionRibbon() {
           }}
         >
           <div
+            ref={toolsRowRef}
             className="gcad-scroll"
             style={{
               display: 'flex',
@@ -1210,16 +1436,20 @@ export function FusionRibbon() {
           >
           {displayGroups.map((group, gIdx) => {
             const isOpen = openDropdown?.groupId === group.id;
+            const showDraggableDivider = !chrome.phone && gIdx < displayGroups.length - 1;
+            const isDraggingThisDivider = dividerDrag?.groupId === group.id;
+            const dividerHot = isDraggingThisDivider || hoveredDividerGroupId === group.id;
+            const slackPx = isDraggingThisDivider ? dividerDrag.slackPx : 0;
             return (
+              <Fragment key={group.id}>
               <div
-                key={group.id}
                 data-ribbon-group={group.id}
                 style={{
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: 'center',
-                  padding: '0 3px',
-                  borderRight: gIdx < displayGroups.length - 1 ? `1px solid ${cssVar('border')}` : 'none',
+                  padding: `0 ${Math.max(0, 3 + slackPx)}px 0 3px`,
+                  borderRight: chrome.phone && gIdx < displayGroups.length - 1 ? `1px solid ${cssVar('border')}` : 'none',
                   flexShrink: 0,
                 }}
               >
@@ -1392,6 +1622,39 @@ export function FusionRibbon() {
                   {group.title} ▾
                 </button>
               </div>
+              {showDraggableDivider ? (
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label={`Resize ${group.title} section`}
+                  title={`Drag left/right to show fewer or more ${group.title} tools (double-click to reset)`}
+                  onPointerDown={(e) => beginDividerDrag(group, e)}
+                  onDoubleClick={() => resetGroupDivider(group.id)}
+                  onMouseEnter={() => setHoveredDividerGroupId(group.id)}
+                  onMouseLeave={() => setHoveredDividerGroupId((cur) => (cur === group.id ? null : cur))}
+                  style={{
+                    width: 9,
+                    flexShrink: 0,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'col-resize',
+                    touchAction: 'none',
+                    margin: '2px 0',
+                  }}
+                >
+                  <div
+                    style={{
+                      width: dividerHot ? 3 : 1,
+                      height: dividerHot ? '76%' : '86%',
+                      borderRadius: 2,
+                      background: dividerHot ? cssVar('accent') : cssVar('border'),
+                      transition: 'width 100ms ease, background-color 100ms ease',
+                    }}
+                  />
+                </div>
+              ) : null}
+              </Fragment>
             );
           })}
           </div>

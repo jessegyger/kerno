@@ -146,6 +146,20 @@ export function publishToolbarBottom(bottom: number | null): void {
   window.dispatchEvent(new Event('gcad:chrome'));
 }
 
+export function publishDockedRibbonBottom(bottom: number | null): void {
+  if (typeof document === 'undefined') return;
+  if (bottom === null) document.documentElement.style.removeProperty('--gcad-docked-ribbon-bottom');
+  else document.documentElement.style.setProperty('--gcad-docked-ribbon-bottom', `${Math.ceil(bottom)}px`);
+  window.dispatchEvent(new Event('gcad:chrome'));
+}
+
+export function dockedRibbonClearance(): number {
+  if (typeof document === 'undefined') return 0;
+  const raw = document.documentElement.style.getPropertyValue('--gcad-docked-ribbon-bottom');
+  const parsed = Number.parseFloat(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
 export function toolbarClearance(fallback: number): number {
   if (typeof document === 'undefined') return fallback;
   const raw = document.documentElement.style.getPropertyValue('--gcad-toolbar-bottom');
