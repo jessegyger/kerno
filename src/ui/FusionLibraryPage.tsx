@@ -48,6 +48,7 @@ import {
 } from 'lucide-react';
 import { FusionImportFromFusionTab } from './FusionImportFromFusionTab';
 import { FusionLibrarySettingsTab } from './FusionLibrarySettingsTab';
+import { BUNDLED_BRIDGE_BUILD } from './FusionBridgeSetupPage';
 import { FusionSketchesCard } from './FusionSketchesCard';
 import { CLOUD_SYNC_BUILD_ENABLED, formatBytes } from '../cloud/plans';
 import { useCloudStore } from '../cloud/cloudStore';
@@ -1741,11 +1742,36 @@ export function FusionLibraryPage() {
               })}
             </div>
 
-            {/* Minimal Right Window Controls + Refresh + Compact Cloud Status Dropdown */}
+            {/* Minimal Right Window Controls + Bridge Update + Refresh + Compact Cloud Status Dropdown */}
             <div
               onPointerDown={(e) => e.stopPropagation()}
               style={{ display: 'flex', alignItems: 'center', gap: 6, justifySelf: 'end', position: 'relative' }}
             >
+              {connected && BUNDLED_BRIDGE_BUILD && bridgeBuild && bridgeBuild !== BUNDLED_BRIDGE_BUILD && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('settings')}
+                  title={`Kerno Bridge update available: running ${bridgeBuild}, latest is ${BUNDLED_BRIDGE_BUILD}. Click to update.`}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    height: 30,
+                    padding: '0 10px',
+                    borderRadius: 7,
+                    border: '1px solid rgba(249, 115, 22, 0.55)',
+                    background: 'rgba(249, 115, 22, 0.16)',
+                    color: '#f97316',
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  <Download size={13} />
+                  <span>Bridge Update Available</span>
+                </button>
+              )}
               <button
                 type="button"
                 aria-label="Refresh library"

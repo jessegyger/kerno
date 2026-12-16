@@ -9,7 +9,7 @@ import bridgeScript from '../../fusion/FusionKernoBridge/FusionKernoBridge.py?ra
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
 import { cssVar } from './theme';
 
-const BUNDLED_BRIDGE_BUILD =
+export const BUNDLED_BRIDGE_BUILD =
   bridgeScript.match(/^BRIDGE_BUILD\s*=\s*['"]([^'"]+)['"]/m)?.[1] ?? '';
 
 function downloadTextFile(name: string, text: string): void {

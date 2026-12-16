@@ -25,6 +25,7 @@ import {
 import { useDocumentStore } from '../core/commands/store';
 import { useDesignStore } from '../session/designStore';
 import { importReport, stepReport, useFusionImportStore, type ImportStep } from '../fusion/importSession';
+import { newlySupportedStepsNeedingReexport } from '../fusion/manifest';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
 import { ToolHudShell } from './ToolHudShell';
 import { TrayPill, WindowTrayPortal } from './windowTray';
@@ -385,6 +386,9 @@ export function FusionImportWindow() {
   const startOver = useFusionImportStore((s) => s.startOver);
   const forget = useFusionImportStore((s) => s.forget);
   const syncWithDesign = useFusionImportStore((s) => s.syncWithDesign);
+  const sourceLibraryKey = useFusionImportStore((s) => s.sourceLibraryKey);
+  const bridgeConnected = useFusionLibraryStore((s) => s.connected);
+  const libraryJobRunning = useFusionLibraryStore((s) => s.job?.state === 'running');
 
   const [copied, copy] = useCopy();
   const [issuesOpen, setIssuesOpen] = useState(false);
@@ -569,6 +573,69 @@ export function FusionImportWindow() {
                 <Boxes size={11} /> Library
               </ToolbarButton>
             </div>
+
+            {/* Surgical re-export notice: only shown when this design has old unsupported steps
+                for features that Kerno now supports (automatically driven by SUPPORTED_FUSION_FEATURE_TYPES). */}
+            {(() => {
+              const reexportTypes = newlySupportedStepsNeedingReexport(manifest);
+              if (reexportTypes.length === 0) return null;
+              const canOneClickReexport = Boolean(bridgeConnected && sourceLibraryKey);
+              return (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    padding: '6px 9px',
+                    borderRadius: 7,
+                    border: '1px solid rgba(249, 115, 22, 0.5)',
+                    background: 'rgba(249, 115, 22, 0.12)',
+                    color: cssVar('text'),
+                    fontSize: 11,
+                    lineHeight: 1.35,
+                    flex: 'none',
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                    <AlertTriangle size={13} style={{ color: '#f97316', flexShrink: 0 }} />
+                    <span>
+                      Kerno now supports <strong>{reexportTypes.join(', ')}</strong> — re-export this design from Fusion to apply it.
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={canOneClickReexport && libraryJobRunning}
+                    onClick={() => {
+                      if (canOneClickReexport && sourceLibraryKey) {
+                        void useFusionLibraryStore.getState().exportKeys([sourceLibraryKey], {
+                          formats: [],
+                          walkTimeline: true,
+                          overwrite: true,
+                        });
+                        openLibrary();
+                      } else {
+                        openLibrary();
+                      }
+                    }}
+                    style={{
+                      flexShrink: 0,
+                      padding: '3px 9px',
+                      borderRadius: 5,
+                      border: '1px solid rgba(249, 115, 22, 0.55)',
+                      background: 'rgba(249, 115, 22, 0.2)',
+                      color: '#f97316',
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: canOneClickReexport && libraryJobRunning ? 'wait' : 'pointer',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {canOneClickReexport ? (libraryJobRunning ? 'Re-exporting…' : 'Re-export') : 'Open Library'}
+                  </button>
+                </div>
+              );
+            })()}
 
             {/* Collapsible Walk Details dropdown (active body + Kerno vs Fusion fidelity breakdown) */}
             {(() => {

@@ -35,7 +35,7 @@ except Exception:  # pragma: no cover - Fusion ships a normal CPython
     ThreadingHTTPServer = object
 
 BRIDGE_NAME = 'Kerno Bridge'
-BRIDGE_BUILD = '2026-12-13.09 single-pass-timeline-and-lock'
+BRIDGE_BUILD = '2026-12-16.03 loft-and-to-body-extrude'
 PUMP_EVENT = 'KernoBridgePump'
 DEFAULT_PORT = 8765
 # The deployed app. A page from anywhere else needs the token as well.
@@ -1301,35 +1301,63 @@ def serialize_extrude(feature, index, curves_for_sketch):
                 sk_frame = _frame_of(sketch_obj) or {}
                 orig = sk_frame.get('origin') or [0.0, 0.0, 0.0]
                 norm = sk_frame.get('normal') or [0.0, 0.0, 1.0]
-                pt = None
-                for getter in (
-                    lambda e: point_mm(e.centroid),
-                    lambda e: point_mm(e.geometry.origin),
-                    lambda e: point_mm(e.geometry),
-                    lambda e: point_mm(e.pointOnFace),
-                ):
-                    if pt is not None:
-                        break
-                    try:
-                        pt = getter(target_ent)
-                    except Exception:
-                        pass
-                if pt is None:
+                proj = None
+                # When "To Object" targets a BRepBody (e.g. a through-body cut to Body1),
+                # project all 8 bounding-box corners along the sketch normal and take the
+                # far extent so the cut passes cleanly through the entire body instead of
+                # stopping halfway at the body's midpoint.
+                if adsk.fusion.BRepBody.cast(target_ent) is not None:
                     try:
                         bb = target_ent.boundingBox
-                        pt = [
-                            mm((bb.minPoint.x + bb.maxPoint.x) * 0.5),
-                            mm((bb.minPoint.y + bb.maxPoint.y) * 0.5),
-                            mm((bb.minPoint.z + bb.maxPoint.z) * 0.5),
-                        ]
+                        min_p = 1e9
+                        max_p = -1e9
+                        for bx in (mm(bb.minPoint.x), mm(bb.maxPoint.x)):
+                            for by in (mm(bb.minPoint.y), mm(bb.maxPoint.y)):
+                                for bz in (mm(bb.minPoint.z), mm(bb.maxPoint.z)):
+                                    p = (
+                                        (bx - orig[0]) * norm[0]
+                                        + (by - orig[1]) * norm[1]
+                                        + (bz - orig[2]) * norm[2]
+                                    )
+                                    if p < min_p:
+                                        min_p = p
+                                    if p > max_p:
+                                        max_p = p
+                        if max_p > min_p + 1e-4:
+                            proj = max_p if abs(max_p) >= abs(min_p) else min_p
                     except Exception:
-                        pass
-                if pt is not None:
-                    proj = (
-                        (pt[0] - orig[0]) * norm[0]
-                        + (pt[1] - orig[1]) * norm[1]
-                        + (pt[2] - orig[2]) * norm[2]
-                    )
+                        proj = None
+                if proj is None:
+                    pt = None
+                    for getter in (
+                        lambda e: point_mm(e.centroid),
+                        lambda e: point_mm(e.geometry.origin),
+                        lambda e: point_mm(e.geometry),
+                        lambda e: point_mm(e.pointOnFace),
+                    ):
+                        if pt is not None:
+                            break
+                        try:
+                            pt = getter(target_ent)
+                        except Exception:
+                            pass
+                    if pt is None:
+                        try:
+                            bb = target_ent.boundingBox
+                            pt = [
+                                mm((bb.minPoint.x + bb.maxPoint.x) * 0.5),
+                                mm((bb.minPoint.y + bb.maxPoint.y) * 0.5),
+                                mm((bb.minPoint.z + bb.maxPoint.z) * 0.5),
+                            ]
+                        except Exception:
+                            pass
+                    if pt is not None:
+                        proj = (
+                            (pt[0] - orig[0]) * norm[0]
+                            + (pt[1] - orig[1]) * norm[1]
+                            + (pt[2] - orig[2]) * norm[2]
+                        )
+                if proj is not None:
                     off = 0.0
                     try:
                         off_param = getattr(ext1, 'offset', None)
@@ -1738,6 +1766,173 @@ def _extract_axis_world(axis_ent, curves_for_sketch):
         except Exception:
             continue
     return None
+
+
+def _loft_end_condition_name(section):
+    """Map Fusion LoftEndCondition to Kerno's 'free' | 'direction' | 'tangent'."""
+    try:
+        ec = getattr(section, 'endCondition', None)
+        if ec is None:
+            return 'free'
+        otype = str(getattr(ec, 'objectType', '') or '')
+        if 'DirectionLoftEndCondition' in otype:
+            return 'direction'
+        if 'TangentLoftEndCondition' in otype or 'SmoothLoftEndCondition' in otype:
+            return 'tangent'
+    except Exception:
+        pass
+    return 'free'
+
+
+def serialize_loft(feature, index, curves_for_sketch):
+    """Serialize a Fusion LoftFeature into a manifest step."""
+    loft_sections = getattr(feature, 'loftSections', None)
+    if loft_sections is None or int(loft_sections.count) < 2:
+        return unsupported(
+            feature,
+            index,
+            'Loft %s: fewer than 2 loft sections could be read.' % (feature.name or ''),
+        )
+
+    sections = []
+    start_cond = 'free'
+    end_cond = 'free'
+    sec_count = int(loft_sections.count)
+
+    for si in range(sec_count):
+        try:
+            sec = loft_sections.item(si)
+        except Exception:
+            return unsupported(
+                feature,
+                index,
+                'Loft %s: could not read section %d.' % (feature.name or '', si + 1),
+            )
+        if si == 0:
+            start_cond = _loft_end_condition_name(sec)
+        if si == sec_count - 1:
+            end_cond = _loft_end_condition_name(sec)
+
+        ent = None
+        try:
+            ent = sec.entity
+        except Exception:
+            ent = None
+        if ent is None:
+            return unsupported(
+                feature,
+                index,
+                'Loft %s: section %d has no readable entity.' % (feature.name or '', si + 1),
+            )
+
+        # Case 1: Planar BRepFace section
+        bf = adsk.fusion.BRepFace.cast(ent)
+        if bf is not None:
+            ft = _dump_face_target(bf)
+            if not ft:
+                return unsupported(
+                    feature,
+                    index,
+                    'Loft %s: section %d BRepFace could not be serialized.' % (feature.name or '', si + 1),
+                )
+            sections.append({'kind': 'face', 'face': ft})
+            continue
+
+        # Case 2: Sketch Profile (or collection of profiles)
+        prof_objs = _unwrap_profiles(ent)
+        if not prof_objs and hasattr(ent, 'profileLoops'):
+            prof_objs = [ent]
+        if prof_objs:
+            sketch_name = None
+            try:
+                sketch_name = prof_objs[0].parentSketch.name
+            except Exception:
+                sketch_name = None
+            if not sketch_name or sketch_name not in curves_for_sketch:
+                for p in prof_objs:
+                    for name in _profile_sketch_names(p):
+                        if name in curves_for_sketch:
+                            sketch_name = name
+                            break
+                    if sketch_name in curves_for_sketch:
+                        break
+            if not sketch_name or sketch_name not in curves_for_sketch:
+                return unsupported(
+                    feature,
+                    index,
+                    'Loft %s: section %d profile sketch was not found in exported sketches.'
+                    % (feature.name or '', si + 1),
+                )
+            curves = curves_for_sketch[sketch_name]
+            profiles = []
+            for p in prof_objs:
+                indexes = profile_curves(p, curves)
+                if indexes is None:
+                    return unsupported(
+                        feature,
+                        index,
+                        'Loft %s: could not match section %d profile to sketch curves in %s.'
+                        % (feature.name or '', si + 1, sketch_name),
+                    )
+                entry = {'curves': indexes}
+                try:
+                    area = float(p.areaProperties().area)
+                    if area > 0:
+                        entry['area'] = round(area * 100.0, 3)
+                except Exception:
+                    pass
+                profiles.append(entry)
+            sections.append(
+                {
+                    'kind': 'profile',
+                    'sketchStepId': 'sketch:%s' % sketch_name,
+                    'sketchName': sketch_name,
+                    'profiles': profiles,
+                }
+            )
+            continue
+
+        return unsupported(
+            feature,
+            index,
+            'Loft %s: section %d has unsupported entity type (%s).'
+            % (feature.name or '', si + 1, str(getattr(ent, 'objectType', type(ent).__name__))),
+        )
+
+    operation = 'new'
+    try:
+        fusion_operation = feature.operation
+        if fusion_operation == adsk.fusion.FeatureOperations.JoinFeatureOperation:
+            operation = 'join'
+        elif fusion_operation == adsk.fusion.FeatureOperations.CutFeatureOperation:
+            operation = 'cut'
+        elif fusion_operation == adsk.fusion.FeatureOperations.IntersectFeatureOperation:
+            operation = 'intersect'
+    except Exception:
+        pass
+
+    closed = False
+    try:
+        closed = bool(getattr(feature, 'isClosed', False))
+    except Exception:
+        pass
+
+    base = {
+        'kind': 'feature',
+        'type': 'loft',
+        'id': feature_id(feature, index),
+        'name': feature.name or 'Loft',
+        'sections': sections,
+        'start': start_cond,
+        'end': end_cond,
+        'closed': closed,
+        'operation': operation,
+    }
+    if operation in ('join', 'cut', 'intersect'):
+        participants = _bodies_of(feature)
+        if participants:
+            base['targets'] = participants
+    return base
 
 
 def serialize_revolve(feature, index, curves_for_sketch):
@@ -3260,6 +3455,8 @@ def build_manifest(document, progress_cb=None):
             steps.append(serialize_extrude(feature, order, curves_for_sketch))
         elif kind == 'revolve':
             steps.append(serialize_revolve(feature, order, curves_for_sketch))
+        elif kind == 'loft':
+            steps.append(serialize_loft(feature, order, curves_for_sketch))
         elif kind == 'scale':
             steps.append(serialize_scale(design, feature, order))
         elif kind == 'fillet':
@@ -4643,6 +4840,12 @@ def _dump_feature_detail(feature, short_kind):
             detail['isClosed'] = _safe_bool(feature, 'isClosed', False)
             detail['isSolid'] = _safe_bool(feature, 'isSolid', True)
             detail['operation'] = _safe_str(feature, 'operation')
+            try:
+                ls = getattr(feature, 'loftSections', None)
+                if ls is not None:
+                    detail['sectionCount'] = int(ls.count)
+            except Exception:
+                pass
         elif short_kind == 'sweep':
             detail['operation'] = _safe_str(feature, 'operation')
             detail['orientation'] = _safe_str(feature, 'orientation')
@@ -4663,6 +4866,8 @@ def _serialize_manifest_feature(design, feature, order, curves_for_sketch):
         return serialize_extrude(feature, order, curves_for_sketch)
     if kind == 'revolve':
         return serialize_revolve(feature, order, curves_for_sketch)
+    if kind == 'loft':
+        return serialize_loft(feature, order, curves_for_sketch)
     if kind == 'scale':
         return serialize_scale(design, feature, order)
     if kind == 'fillet':

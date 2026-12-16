@@ -454,4 +454,78 @@ describe('fillet', () => {
     // Kerno's default reference is the alphabetically first face, so it must swap.
     expect((command.params as { swapped?: boolean[] }).swapped).toEqual([true]);
   });
+
+  it('translates a synthetic two-sketch loft into solid.loft', () => {
+    const raw = {
+      version: 1,
+      source: {
+        app: 'fusion',
+        designId: 'urn:adsk:doc:synthetic-loft',
+        designName: 'Synthetic Loft',
+        exportedAt: '2026-12-16T08:00:00.000Z',
+        units: 'mm',
+      },
+      parameters: [],
+      steps: [
+        {
+          kind: 'sketch',
+          id: 'sketch:Bottom',
+          name: 'Bottom',
+          frame: { origin: [0, 0, 0], xAxis: [1, 0, 0], yAxis: [0, 1, 0], normal: [0, 0, 1] },
+          curves: [{ kind: 'circle', center: [0, 0], radius: 20, construction: false }],
+        },
+        {
+          kind: 'sketch',
+          id: 'sketch:Top',
+          name: 'Top',
+          frame: { origin: [0, 0, 30], xAxis: [1, 0, 0], yAxis: [0, 1, 0], normal: [0, 0, 1] },
+          curves: [{ kind: 'circle', center: [0, 0], radius: 10, construction: false }],
+        },
+        {
+          kind: 'feature',
+          type: 'loft',
+          id: 'tl_2',
+          name: 'Loft1',
+          sections: [
+            { kind: 'profile', sketchStepId: 'sketch:Bottom', sketchName: 'Bottom', profiles: [{ curves: [0] }] },
+            { kind: 'profile', sketchStepId: 'sketch:Top', sketchName: 'Top', profiles: [{ curves: [0] }] },
+          ],
+          start: 'free',
+          end: 'free',
+          closed: false,
+          operation: 'new',
+        },
+      ],
+    };
+    const parsed = readManifest(raw);
+    const planned = planManifest(parsed);
+    const loop0 = {
+      key: 'l0',
+      sketchId: 'fus_s0',
+      plane: 'xy' as const,
+      lineIds: ['fus_s0_c0'],
+      uv: [[20, 0], [0, 20], [-20, 0], [0, -20]] as [number, number][],
+      holes: [],
+    };
+    const loop1 = {
+      key: 'l1',
+      sketchId: 'fus_s1',
+      plane: 'xy' as const,
+      lineIds: ['fus_s1_c0'],
+      uv: [[10, 0], [0, 10], [-10, 0], [0, -10]] as [number, number][],
+      holes: [],
+    };
+    const cmds = commandsFor(planned[2], parsed, {
+      loops: [loop0, loop1],
+      loopsForSketch: (id) => (id === 'fus_s0' ? [loop0] : id === 'fus_s1' ? [loop1] : []),
+      solids: [],
+    });
+    expect(cmds).toHaveLength(1);
+    expect(cmds[0].type).toBe('solid.loft');
+    const p = cmds[0].params as { operation: string; sections: Array<{ kind: string; sketch: string }> };
+    expect(p.operation).toBe('new');
+    expect(p.sections).toHaveLength(2);
+    expect(p.sections[0]).toMatchObject({ kind: 'profile', sketch: 'fus_s0' });
+    expect(p.sections[1]).toMatchObject({ kind: 'profile', sketch: 'fus_s1' });
+  });
 });

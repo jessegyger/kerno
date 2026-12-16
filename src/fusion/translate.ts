@@ -32,6 +32,7 @@ import {
   type FusionFacesStep,
   type FusionFaceTarget,
   type FusionFilletStep,
+  type FusionLoftStep,
   type FusionManifest,
   type FusionMoveStep,
   type FusionMoveTarget,
@@ -1090,6 +1091,133 @@ function loopForProfile(
     );
   }
   return null;
+}
+
+function loftCommand(
+  step: FusionLoftStep,
+  plan: PlannedStep,
+  manifest: FusionManifest,
+  ctx: ApplyContext,
+): Command {
+  const sections: Record<string, unknown>[] = [];
+  const usedLoopsBySketch = new Map<string, Set<string>>();
+
+  for (let sIdx = 0; sIdx < step.sections.length; sIdx += 1) {
+    const sec = step.sections[sIdx];
+    if (sec.kind === 'face') {
+      const hit = faceForTarget(ctx.solids, sec.face, step.name);
+      sections.push({
+        kind: 'face',
+        body: hit.body,
+        face: hit.name,
+        origin: hit.at,
+        ...(sec.face.normal ? { normal: sec.face.normal } : {}),
+      });
+      continue;
+    }
+
+    const sketchIndex = manifest.steps.findIndex((item) => item.id === sec.sketchStepId);
+    if (sketchIndex < 0) {
+      throw new Error(`${step.name}: section ${sIdx + 1} sketch ("${sec.sketchName}") is not in the timeline.`);
+    }
+    const sketchId = sketchGcadId(sketchIndex);
+    let usedLoops = usedLoopsBySketch.get(sketchId);
+    if (!usedLoops) {
+      usedLoops = new Set<string>();
+      usedLoopsBySketch.set(sketchId, usedLoops);
+    }
+    const isolated = ctx.loopsForSketch ? ctx.loopsForSketch(sketchId) : [];
+
+    const profile = sec.profiles[0];
+    if (!profile) {
+      throw new Error(`${step.name}: section ${sIdx + 1} on ${sec.sketchName} has no profile curves.`);
+    }
+    const want = profile.curves.map((curve) => curveGcadId(sketchIndex, curve));
+    const wantSet = new Set(want);
+    const wanted = [...uniqueIds(want)].sort(byIndexOrder).join(',');
+    const overlapCount = (item: SketchLoop): number => {
+      let hits = 0;
+      for (const id of uniqueIds(loopIdSet(item))) {
+        if (wantSet.has(id)) hits += 1;
+      }
+      return hits;
+    };
+    const ownExact =
+      isolated.find(
+        (item) => !usedLoops.has(item.key) && [...uniqueIds(loopIdSet(item))].sort(byIndexOrder).join(',') === wanted,
+      ) ??
+      isolated.find(
+        (item) => [...uniqueIds(loopIdSet(item))].sort(byIndexOrder).join(',') === wanted,
+      );
+    const ownByArea =
+      !ownExact && typeof profile.area === 'number' && profile.area > 0
+        ? isolated
+            .map((item) => ({
+              item,
+              unused: usedLoops.has(item.key) ? 0 : 1,
+              overlap: overlapCount(item),
+              delta: Math.abs(regionArea(item) - profile.area!) / profile.area!,
+            }))
+            .filter((entry) => entry.delta <= 0.02)
+            .sort((a, b) => b.unused - a.unused || b.overlap - a.overlap || a.delta - b.delta)[0]?.item
+        : undefined;
+    const loop = ownExact ?? ownByArea ?? loopForProfile(ctx.loops, sketchId, want, profile.area, usedLoops);
+    if (!loop) {
+      throw new Error(`${step.name}: could not match loft section ${sIdx + 1} profile on ${sec.sketchName}.`);
+    }
+    usedLoops.add(loop.key);
+
+    const foreign = [...new Set(
+      loop.lineIds
+        .map((id) => {
+          const match = id.match(/^fus_s(\d+)_c\d+$/);
+          return match ? Number(match[1]) : null;
+        })
+        .filter((index): index is number => index !== null && index !== sketchIndex),
+    )].map((index) => sketchGcadId(index));
+
+    sections.push({
+      kind: 'profile',
+      sketch: sketchId,
+      lines: [...loop.lineIds],
+      ...(foreign.length > 0 ? { sketches: foreign } : {}),
+      at: interiorPoint(loop),
+      plane: loop.plane,
+      ...(loop.placement ? { placement: loop.placement } : {}),
+    });
+  }
+
+  let effectiveOperation = step.operation;
+  let body: string | undefined;
+  if (effectiveOperation === 'join' && ctx.solids.length === 0) {
+    effectiveOperation = 'new';
+  }
+  if (effectiveOperation !== 'new' && step.targets && step.targets.length > 0) {
+    try {
+      body = bodyForTarget(ctx.solids, step.targets[0], step.name, 'oldest');
+    } catch {
+      if (effectiveOperation === 'join') {
+        effectiveOperation = 'new';
+      } else {
+        throw new Error(`${step.name}: could not match target body for loft ${effectiveOperation}.`);
+      }
+    }
+  }
+
+  return {
+    type: 'solid.loft',
+    version: 1,
+    params: {
+      id: featureGcadId(plan.index),
+      name: step.name,
+      sections,
+      start: step.start ?? 'free',
+      end: step.end ?? 'free',
+      closed: step.closed === true,
+      operation: effectiveOperation,
+      ...(body ? { body } : {}),
+    },
+  };
 }
 
 function extrudeCommands(step: FusionExtrudeStep, plan: PlannedStep, manifest: FusionManifest, ctx: ApplyContext): Command[] {
@@ -2672,6 +2800,7 @@ export function commandsFor(
       ];
     }
     if (step.type === 'sweep') return [sweepCommand(step, planned, manifest, ctx)];
+    if (step.type === 'loft') return [loftCommand(step, planned, manifest, ctx)];
     if (step.type === 'patternRect') return [patternRectCommand(step, planned, ctx)];
     if (step.type === 'constructionPlane') {
       const knownParams = new Set(manifest.parameters.map((p) => p.name.toLowerCase()));

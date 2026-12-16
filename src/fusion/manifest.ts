@@ -147,6 +147,32 @@ export interface FusionExtrudeStep {
   note?: string;
 }
 
+export type FusionLoftSection =
+  | {
+      kind: 'profile';
+      sketchStepId: string;
+      sketchName: string;
+      profiles: FusionProfile[];
+    }
+  | {
+      kind: 'face';
+      face: FusionFaceTarget;
+    };
+
+export interface FusionLoftStep {
+  kind: 'feature';
+  type: 'loft';
+  id: string;
+  name: string;
+  sections: FusionLoftSection[];
+  start?: 'free' | 'direction' | 'tangent';
+  end?: 'free' | 'direction' | 'tangent';
+  closed?: boolean;
+  operation: 'new' | 'join' | 'cut' | 'intersect';
+  targets?: FusionMoveTarget[];
+  note?: string;
+}
+
 /** A face beside a chamfer edge, with Fusion's own ordering (face one, then face two). */
 export interface FusionFaceTarget {
   at: Vec3;
@@ -380,6 +406,7 @@ export type FusionSupportableStep =
   | FusionSketchStep
   | FusionExtrudeStep
   | FusionRevolveStep
+  | FusionLoftStep
   | FusionScaleStep
   | FusionFilletStep
   | FusionChamferStep
@@ -795,6 +822,46 @@ function readStep(value: unknown, index: number): FusionStep {
     };
   }
 
+  if (type === 'loft') {
+    if (!Array.isArray(value.sections) || value.sections.length < 2) {
+      fail(`${where}.sections`, 'must be a list of at least 2 loft sections');
+    }
+    const operation = value.operation;
+    if (operation !== 'new' && operation !== 'join' && operation !== 'cut' && operation !== 'intersect') {
+      fail(`${where}.operation`, 'must be "new", "join", "cut", or "intersect"');
+    }
+    const readEnd = (rawEnd: unknown): 'free' | 'direction' | 'tangent' =>
+      rawEnd === 'direction' || rawEnd === 'tangent' ? rawEnd : 'free';
+    const sections: FusionLoftSection[] = value.sections.map((item, at): FusionLoftSection => {
+      if (!isObject(item)) fail(`${where}.sections[${at}]`, 'must be an object');
+      if (item.kind === 'face') {
+        if (!isObject(item.face)) fail(`${where}.sections[${at}].face`, 'must be an object');
+        const ft: FusionFaceTarget = { at: readVec3(item.face.at, `${where}.sections[${at}].face.at`) };
+        if (Array.isArray(item.face.normal)) {
+          ft.normal = readVec3(item.face.normal, `${where}.sections[${at}].face.normal`);
+        }
+        return { kind: 'face', face: ft };
+      }
+      const sketchStepId = readText(item.sketchStepId, `${where}.sections[${at}].sketchStepId`);
+      const sketchName = readOptionalText(item.sketchName, `${where}.sections[${at}].sketchName`) ?? 'the sketch';
+      const profiles = readProfiles(item.profiles, `${where}.sections[${at}].profiles`);
+      return { kind: 'profile', sketchStepId, sketchName, profiles };
+    });
+    return {
+      kind: 'feature',
+      type: 'loft',
+      id,
+      name,
+      sections,
+      start: readEnd(value.start),
+      end: readEnd(value.end),
+      closed: value.closed === true,
+      operation,
+      ...(Array.isArray(value.targets) ? { targets: readBodyTargets(value.targets, `${where}.targets`) } : {}),
+      ...(value.note ? { note: String(value.note) } : {}),
+    };
+  }
+
   if (type === 'fillet') {
     return {
       kind: 'feature',
@@ -1193,30 +1260,56 @@ function readStep(value: unknown, index: number): FusionStep {
   };
 }
 
+/**
+ * Single source of truth for Fusion feature types Kerno can translate.
+ * Used both by `isUnsupportedStep` and by `newlySupportedStepsNeedingReexport`
+ * so any future feature added here automatically prompts re-export on older dumps.
+ */
+export const SUPPORTED_FUSION_FEATURE_TYPES = new Set<string>([
+  'extrude',
+  'revolve',
+  'loft',
+  'scale',
+  'fillet',
+  'chamfer',
+  'move',
+  'moveface',
+  'copypastebody',
+  'remove',
+  'offsetfaces',
+  'deleteface',
+  'combine',
+  'splitBody',
+  'mirror',
+  'sweep',
+  'patternRect',
+  'constructionPlane',
+]);
+
 export function isUnsupportedStep(step: FusionStep): step is FusionUnsupportedStep {
   if (step.kind !== 'feature') return false;
   // A reason is the marker. A step the add-in could not read keeps its own type, so
   // checking the type alone let a skipped extrude look like a real one.
   if (typeof (step as { reason?: unknown }).reason === 'string') return true;
-  return (
-    step.type !== 'extrude' &&
-    step.type !== 'revolve' &&
-    step.type !== 'scale' &&
-    step.type !== 'fillet' &&
-    step.type !== 'chamfer' &&
-    step.type !== 'move' &&
-    step.type !== 'moveface' &&
-    step.type !== 'copypastebody' &&
-    step.type !== 'remove' &&
-    step.type !== 'offsetfaces' &&
-    step.type !== 'deleteface' &&
-    step.type !== 'combine' &&
-    step.type !== 'splitBody' &&
-    step.type !== 'mirror' &&
-    step.type !== 'sweep' &&
-    step.type !== 'patternRect' &&
-    step.type !== 'constructionPlane'
-  );
+  return !SUPPORTED_FUSION_FEATURE_TYPES.has(step.type);
+}
+
+/**
+ * Returns unique feature types (e.g. `['loft']`) in `manifest` that were exported as
+ * "has no Kerno equivalent yet" by an older Bridge build, but are NOW supported by Kerno.
+ */
+export function newlySupportedStepsNeedingReexport(manifest: FusionManifest): string[] {
+  const found = new Set<string>();
+  for (const step of manifest.steps) {
+    if (!isUnsupportedStep(step)) continue;
+    if (
+      SUPPORTED_FUSION_FEATURE_TYPES.has(step.type) &&
+      /has no (?:Kerno|gcad) equivalent yet/i.test(step.reason)
+    ) {
+      found.add(step.type);
+    }
+  }
+  return [...found];
 }
 
 /** Throws one sentence naming the field that is wrong. */
@@ -1559,6 +1652,20 @@ export function readExportManifest(raw: unknown): FusionManifest {
     }
     const usedCurveIndicesBySketch = new Map<string, Set<number>>();
     for (const step of manifest.steps) {
+      if (step.kind === 'feature' && step.type === 'loft' && 'sections' in step && Array.isArray(step.sections)) {
+        for (const sec of step.sections) {
+          if (sec.kind !== 'profile') continue;
+          let set = usedCurveIndicesBySketch.get(sec.sketchStepId);
+          if (!set) {
+            set = new Set<number>();
+            usedCurveIndicesBySketch.set(sec.sketchStepId, set);
+          }
+          for (const p of sec.profiles) {
+            for (const ci of p.curves) set.add(ci);
+          }
+        }
+        continue;
+      }
       if (step.kind === 'feature' && (step.type === 'extrude' || step.type === 'revolve') && 'sketchStepId' in step) {
         let set = usedCurveIndicesBySketch.get(step.sketchStepId);
         if (!set) {
@@ -1735,7 +1842,16 @@ export function readExportManifest(raw: unknown): FusionManifest {
         }
         step.curves = keptCurves;
         for (const s of manifest.steps) {
-          if (s.kind === 'feature' && (s.type === 'extrude' || s.type === 'revolve') && 'sketchStepId' in s && s.sketchStepId === step.id) {
+          if (s.kind === 'feature' && s.type === 'loft' && 'sections' in s && Array.isArray(s.sections)) {
+            for (const sec of s.sections) {
+              if (sec.kind !== 'profile' || sec.sketchStepId !== step.id) continue;
+              for (const p of sec.profiles) {
+                p.curves = p.curves
+                  .map((ci) => indexMap.get(ci))
+                  .filter((ci): ci is number => ci !== undefined);
+              }
+            }
+          } else if (s.kind === 'feature' && (s.type === 'extrude' || s.type === 'revolve') && 'sketchStepId' in s && s.sketchStepId === step.id) {
             for (const p of s.profiles) {
               p.curves = p.curves
                 .map((ci) => indexMap.get(ci))
