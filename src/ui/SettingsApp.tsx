@@ -721,7 +721,7 @@ function GeneralSection() {
 
       <PlaceholderCard
         title="Camera projection"
-        body="Isometric is orthographic: parallel edges stay parallel, the view a part is read in. Perspective converges them the way a camera does. The eye stays put, so switching does not jump the part."
+        body="Isometric is always orthographic. Perspective converges edges like a camera. Perspective with Ortho Faces orbits in perspective and snaps to orthographic when viewing a face straight-on."
       >
         <ModeChip
           label="Isometric"
@@ -732,6 +732,11 @@ function GeneralSection() {
           label="Perspective"
           active={projection === 'perspective'}
           onClick={() => setProjection('perspective')}
+        />
+        <ModeChip
+          label="Perspective with Ortho Faces"
+          active={projection === 'perspective-ortho'}
+          onClick={() => setProjection('perspective-ortho')}
         />
       </PlaceholderCard>
 

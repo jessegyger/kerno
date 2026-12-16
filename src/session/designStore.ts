@@ -1515,7 +1515,11 @@ function registerDesignCloudBridge(): void {
           .getState()
           .applyThemeState(prefs.theme.mode, { ...(prefs.theme.overrides ?? {}) });
       }
-      if (prefs.projection === 'isometric' || prefs.projection === 'perspective') {
+      if (
+        prefs.projection === 'isometric' ||
+        prefs.projection === 'perspective' ||
+        prefs.projection === 'perspective-ortho'
+      ) {
         useSettingsStore.getState().applyProjection(prefs.projection);
       }
       if (prefs.drawerView === 'grid' || prefs.drawerView === 'list') {

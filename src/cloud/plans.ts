@@ -218,7 +218,7 @@ export interface ViewCubePreferenceSync {
 export interface CloudPreferencesPayload {
   updatedAt: string;
   theme?: { mode: string; overrides: Record<string, string> };
-  projection?: 'isometric' | 'perspective';
+  projection?: 'isometric' | 'perspective' | 'perspective-ortho';
   drawerView?: 'grid' | 'list';
   drawerWidth?: number;
   gridSnap?: boolean;

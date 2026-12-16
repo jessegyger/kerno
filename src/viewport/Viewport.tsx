@@ -355,7 +355,7 @@ import {
   type AiViewportSnapshot,
   type AiViewportView,
 } from './thumbnailCapture';
-import { orthoViewHeight, orthoZoomForDistance, perspectiveReach } from './projection';
+import { isOrthoFaceDirection, orthoViewHeight, orthoZoomForDistance, perspectiveReach } from './projection';
 import { useSettingsStore, type ProjectionMode } from '../ui/settingsStore';
 import { useAiStore } from '../ui/ai/aiStore';
 import { marqueeAdds } from '../ui/ai/picker';
@@ -2123,12 +2123,15 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
 
     const perspCam = new THREE.PerspectiveCamera(PERSPECTIVE_FOV, aspect, 0.1, 200000);
     perspCam.up.set(0, 0, 1);
-    perspCam.position.copy(orthoCam.position);
+    perspCam.position
+      .copy(HOME_VIEW_DIRECTION)
+      .multiplyScalar(perspectiveReach(HOME_FRUSTUM_HEIGHT, PERSPECTIVE_FOV));
     perspCam.up.copy(orthoCam.up);
     perspCam.lookAt(0, 0, 0);
 
+    const initProjection = useSettingsStore.getState().projection;
     let camera: THREE.PerspectiveCamera | THREE.OrthographicCamera =
-      useSettingsStore.getState().projection === 'perspective' ? perspCam : orthoCam;
+      initProjection === 'perspective' || initProjection === 'perspective-ortho' ? perspCam : orthoCam;
 
     // Renderer with multi-pass HUD support
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, stencil: true });
@@ -2322,24 +2325,82 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       camera.updateProjectionMatrix();
     };
 
+    const activeSketchOrthoNormal = (): [number, number, number] | null => {
+      const sk = useSketchStore.getState();
+      if (sk.mode !== 'draw' || !sk.plane) return null;
+      const n = frameVectors(sk.plane, sk.placement).normal;
+      return [n.x, n.y, n.z];
+    };
+
+    const isCurrentViewFaceOn = (): boolean => {
+      const dx = camera.position.x - controller.target.x;
+      const dy = camera.position.y - controller.target.y;
+      const dz = camera.position.z - controller.target.z;
+      return isOrthoFaceDirection(dx, dy, dz, activeSketchOrthoNormal());
+    };
+
     /**
-     * Swap the projection under the same eye. The two views frame the model at the same
-     * height, so a switch does not jump the part; only the convergence changes.
+     * Distance from `controller.target` toward the camera to the frontmost visible surface
+     * (active sketch plane, or front face of visible solids' bounding box). Matching the
+     * perspective/ortho frustum at this plane keeps the front face you are looking at the
+     * exact same screen size across a perspective <-> orthographic switch (zero shrink/jump).
      */
-    const setProjectionNow = (mode: ProjectionMode) => {
-      const next = mode === 'perspective' ? perspCam : orthoCam;
+    const frontSurfaceOffset = (dir: THREE.Vector3): number => {
+      const sk = useSketchStore.getState();
+      if (sk.mode === 'draw' && sk.plane) {
+        const frame = frameVectors(sk.plane, sk.placement);
+        const raw =
+          (frame.origin.x - controller.target.x) * dir.x +
+          (frame.origin.y - controller.target.y) * dir.y +
+          (frame.origin.z - controller.target.z) * dir.z;
+        return Math.max(0, raw);
+      }
+      const visible = filterVisibleSolids(
+        displaySolidsRef.current,
+        useDocumentStore.getState().document.bodies,
+      );
+      const bounds = visible.length > 0 ? boundsOfSolids(visible) : null;
+      if (!bounds) return 0;
+      const fx = dir.x >= 0 ? bounds.max[0] : bounds.min[0];
+      const fy = dir.y >= 0 ? bounds.max[1] : bounds.min[1];
+      const fz = dir.z >= 0 ? bounds.max[2] : bounds.min[2];
+      const raw =
+        (fx - controller.target.x) * dir.x +
+        (fy - controller.target.y) * dir.y +
+        (fz - controller.target.z) * dir.z;
+      return Math.max(0, raw);
+    };
+
+    /**
+     * Swap the projection under the same eye. The two views frame the front surface at the
+     * exact same height, so a switch does not jump or shrink the face you are looking at.
+     */
+    const swapCameraType = (usePerspective: boolean, persist = true) => {
+      const next = usePerspective ? perspCam : orthoCam;
       if (next === camera) return;
       const dir = new THREE.Vector3().subVectors(camera.position, controller.target);
       const dist = Math.max(dir.length(), 1e-3);
       dir.normalize();
+      const frontOff = frontSurfaceOffset(dir);
       if (next === perspCam) {
         const height = orthoViewHeight(orthoCam.top - orthoCam.bottom, orthoCam.zoom);
-        const reach = perspectiveReach(height, PERSPECTIVE_FOV);
+        const effectiveReach = perspectiveReach(height, PERSPECTIVE_FOV);
+        const reach = effectiveReach + frontOff;
         perspCam.position.copy(controller.target).addScaledVector(dir, reach);
         perspCam.zoom = 1;
+        perspCam.near = Math.max(0.01, Math.min(reach * 0.005, 50));
+        perspCam.far = Math.max(reach * 20, 10000);
+        if (controller.anim.active) {
+          controller.anim.radius = reach;
+        }
       } else {
-        orthoCam.zoom = orthoZoomForDistance(frustumHeight, dist, PERSPECTIVE_FOV);
+        const clampedOff = Math.min(frontOff, dist * 0.85);
+        const effectiveDist = Math.max(dist - clampedOff, 1e-3);
+        orthoCam.zoom = orthoZoomForDistance(frustumHeight, effectiveDist, PERSPECTIVE_FOV);
         orthoCam.position.copy(controller.target).addScaledVector(dir, dist);
+        if (controller.anim.active) {
+          controller.anim.radius = dist;
+        }
       }
       next.quaternion.copy(camera.quaternion);
       next.up.copy(camera.up);
@@ -2349,8 +2410,18 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       applyFrustum();
       camera.updateMatrixWorld();
       setViewCamera(next);
-      persistCameraNow();
+      if (persist) persistCameraNow();
       markSceneDirtyRef.current();
+    };
+
+    const setProjectionNow = (mode: ProjectionMode) => {
+      if (mode === 'perspective') {
+        swapCameraType(true);
+      } else if (mode === 'isometric') {
+        swapCameraType(false);
+      } else {
+        swapCameraType(!isCurrentViewFaceOn());
+      }
     };
     applyProjectionRef.current = setProjectionNow;
 
@@ -2548,6 +2619,15 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       }
       controller.updateAnimation();
       camera.updateMatrixWorld();
+      const cameraAnimating = (controller as unknown as { anim?: { active?: boolean } }).anim?.active === true;
+      if (useSettingsStore.getState().projection === 'perspective-ortho') {
+        const faceOn = isCurrentViewFaceOn();
+        if (camera === orthoCam && !faceOn) {
+          swapCameraType(true, false);
+        } else if (camera === perspCam && faceOn && !cameraAnimating) {
+          swapCameraType(false, false);
+        }
+      }
       const nextCamStamp = `${camera.position.x.toFixed(4)},${camera.position.y.toFixed(4)},${camera.position.z.toFixed(4)},${camera.quaternion.x.toFixed(4)},${camera.quaternion.y.toFixed(4)},${camera.quaternion.z.toFixed(4)},${camera.quaternion.w.toFixed(4)},${controller.target.x.toFixed(4)},${controller.target.y.toFixed(4)},${controller.target.z.toFixed(4)},${camera.zoom.toFixed(4)}`;
       const camMoved = nextCamStamp !== lastRenderedCamStamp;
       if (camMoved) {
@@ -2555,7 +2635,6 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
         scheduleCameraSettle();
         scheduleZoomRefineRef.current();
       }
-      const cameraAnimating = (controller as unknown as { anim?: { active?: boolean } }).anim?.active === true;
       const hudFlashing = viewCubeHUD.isFlashing;
       const previewPulsing =
         (previewHold.current !== null || useKernelStore.getState().commitProbing) && arrowsRef.current.length > 0;

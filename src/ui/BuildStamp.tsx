@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import { ExternalLink, History } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ExternalLink, History, Package, RefreshCw } from 'lucide-react';
 import { cssVar } from './theme';
 import { STAMP_BOTTOM } from './chromeLayout';
 import { ToolHudShell } from './ToolHudShell';
+import { Z_MENU } from './windowFocus';
 
 export interface ChangelogEntry {
   sha: string;
@@ -44,11 +45,75 @@ function formatCommitDate(iso: string, nowMs: number): string {
   }
 }
 
+const UPDATE_POLL_MS = 3 * 60_000;
+const MAIN_BUNDLE_RE = /\/assets\/main-[A-Za-z0-9_-]+\.js/;
+
+function currentMainBundle(): string | null {
+  if (typeof document === 'undefined') return null;
+  const scripts = document.querySelectorAll('script[type="module"][src]');
+  for (const el of scripts) {
+    const src = el.getAttribute('src') ?? '';
+    const m = src.match(MAIN_BUNDLE_RE);
+    if (m) return m[0];
+  }
+  return null;
+}
+
 export const BuildStamp: React.FC = () => {
   const [buildMs, setBuildMs] = useState(INITIAL_BUILD_MS);
   const [kernelVersion, setKernelVersion] = useState(KERNEL_VERSION);
   const [now, setNow] = useState(() => Date.now());
   const [open, setOpen] = useState(false);
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [updatePopoverOpen, setUpdatePopoverOpen] = useState(false);
+  const updateRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (import.meta.hot) return;
+    const initialBundle = currentMainBundle();
+    if (!initialBundle) return;
+    let cancelled = false;
+    const checkForUpdate = () => {
+      if (cancelled || document.visibilityState === 'hidden') return;
+      void fetch('/', { cache: 'no-store' })
+        .then((res) => (res.ok ? res.text() : ''))
+        .then((html) => {
+          if (cancelled || !html) return;
+          const m = html.match(MAIN_BUNDLE_RE);
+          if (m && m[0] !== initialBundle) {
+            setUpdateAvailable(true);
+          }
+        })
+        .catch(() => {});
+    };
+    const intervalId = window.setInterval(checkForUpdate, UPDATE_POLL_MS);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') checkForUpdate();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!updatePopoverOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (updateRef.current?.contains(event.target as Node)) return;
+      setUpdatePopoverOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setUpdatePopoverOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [updatePopoverOpen]);
 
   useEffect(() => {
     if (!import.meta.hot) return;
@@ -205,33 +270,119 @@ export const BuildStamp: React.FC = () => {
         </ToolHudShell>
       ) : null}
 
-      <button
-        type="button"
-        title="Click to view recent changes"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+      <div
         style={{
           position: 'absolute',
           right: 12,
           bottom: STAMP_BOTTOM,
-          zIndex: 10,
+          zIndex: updatePopoverOpen ? Z_MENU : 10,
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 6,
           pointerEvents: 'auto',
-          padding: '2px 5px',
-          margin: '-2px -5px',
-          borderRadius: 5,
-          border: 'none',
-          background: open ? cssVar('section-bg') : 'transparent',
-          userSelect: 'none',
-          fontSize: 11,
-          lineHeight: 1.2,
-          color: open ? cssVar('text') : cssVar('text-muted'),
-          opacity: open ? 1 : 0.85,
-          cursor: 'pointer',
-          fontFamily: 'system-ui, -apple-system, sans-serif',
         }}
       >
-        {kernelVersion} · {formatRelative(now - buildMs)}
-      </button>
+        {updateAvailable ? (
+          <div ref={updateRef} style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+            {updatePopoverOpen ? (
+              <div
+                role="dialog"
+                aria-label="Update available"
+                onPointerDown={(e) => e.stopPropagation()}
+                style={{
+                  position: 'absolute',
+                  right: 0,
+                  bottom: 'calc(100% + 8px)',
+                  width: 196,
+                  padding: '9px 10px',
+                  borderRadius: 9,
+                  background: cssVar('surface-solid'),
+                  border: `1px solid ${cssVar('border')}`,
+                  boxShadow: cssVar('shadow'),
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  zIndex: Z_MENU,
+                  fontFamily: 'system-ui, -apple-system, sans-serif',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: cssVar('text') }}>
+                  <Package size={13} style={{ color: '#e68a2e', flexShrink: 0 }} />
+                  <span>Update available</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    width: '100%',
+                    padding: '6px 10px',
+                    borderRadius: 6,
+                    border: 'none',
+                    background: '#e68a2e',
+                    color: '#ffffff',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    fontFamily: 'inherit',
+                  }}
+                >
+                  <RefreshCw size={12} />
+                  <span>Restart &amp; Update</span>
+                </button>
+              </div>
+            ) : null}
+            <button
+              type="button"
+              title="Update available — click to restart & update"
+              aria-label="Update available"
+              aria-expanded={updatePopoverOpen}
+              onClick={() => setUpdatePopoverOpen((v) => !v)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 20,
+                height: 20,
+                padding: 0,
+                borderRadius: 5,
+                border: 'none',
+                background: updatePopoverOpen ? 'rgba(230, 138, 46, 0.18)' : 'transparent',
+                color: '#e68a2e',
+                cursor: 'pointer',
+              }}
+            >
+              <Package size={13} />
+            </button>
+          </div>
+        ) : null}
+
+        <button
+          type="button"
+          title="Click to view recent changes"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+          style={{
+            padding: '2px 5px',
+            margin: '-2px -5px',
+            borderRadius: 5,
+            border: 'none',
+            background: open ? cssVar('section-bg') : 'transparent',
+            userSelect: 'none',
+            fontSize: 11,
+            lineHeight: 1.2,
+            color: open ? cssVar('text') : cssVar('text-muted'),
+            opacity: open ? 1 : 0.85,
+            cursor: 'pointer',
+            fontFamily: 'system-ui, -apple-system, sans-serif',
+          }}
+        >
+          {kernelVersion} · {formatRelative(now - buildMs)}
+        </button>
+      </div>
     </>
   );
 };

@@ -12,7 +12,7 @@
 - [ ] **Layer-Strength Print Orientation Analyzer (3D Print)** — interactive tool to test, visualize, and refine part orientation on the print bed for maximum layer-line strength (highlighting weak Z-axis tension/shear cross-sections alongside overhang trade-offs before exporting).
 - [x] **Right-click face → Create Sketch & Browser body Duplicate** — add "Create Sketch" to the 3D face context menu and "Duplicate / Copy & Paste" to body right-click menus in the Browser tree.
 - [x] **ViewCube Home button & custom Home view** — hover-only Home button on the ViewCube + right-click menu to go Home, set/reset the current camera view as Home, or toggle the hover icon (zero clutter when not hovered).
-- [ ] **Perspective with Ortho Faces** — Fusion-style projection mode that uses perspective while orbiting and automatically switches to orthographic when snapped face-on to a ViewCube face.
+- [x] **Perspective with Ortho Faces** — Fusion-style projection mode that uses perspective while orbiting and automatically switches to orthographic when snapped face-on to a ViewCube face.
 - [x] **Undo / Redo history dropdown** — compact history list on Undo/Redo to jump back or forward multiple steps in one click.
 - [ ] **Docked full-width top ribbon option** — optional fixed edge-to-edge top ribbon (and optional side docking) for users who prefer a classic pinned CAD toolbar over the floating bar.
 - [ ] **Align tool** — Fusion-style face/edge/point alignment tool to snap bodies cleanly into position.

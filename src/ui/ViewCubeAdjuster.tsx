@@ -46,6 +46,8 @@ export function ViewCubeAdjuster({
   const homeView = useSettingsStore((s) => (designId ? s.homeViewsByDesign[designId] ?? null : null));
   const showViewCubeHome = useSettingsStore((s) => s.showViewCubeHome);
   const setShowViewCubeHome = useSettingsStore((s) => s.setShowViewCubeHome);
+  const projection = useSettingsStore((s) => s.projection);
+  const setProjection = useSettingsStore((s) => s.setProjection);
   const menuRef = useRef<HTMLDivElement>(null);
 
   const activeMobile = anchor?.isMobile ?? isMobile;
@@ -86,8 +88,8 @@ export function ViewCubeAdjuster({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [adjustOpen, onCloseAdjust]);
 
-  const menuLeft = menu ? Math.min(Math.max(8, menu.x), Math.max(8, window.innerWidth - 216)) : 0;
-  const menuTop = menu ? Math.min(Math.max(8, menu.y), Math.max(8, window.innerHeight - 220)) : 0;
+  const menuLeft = menu ? Math.min(Math.max(8, menu.x), Math.max(8, window.innerWidth - 236)) : 0;
+  const menuTop = menu ? Math.min(Math.max(8, menu.y), Math.max(8, window.innerHeight - 320)) : 0;
 
   let pillLeft = 0;
   let pillTop = 0;
@@ -167,6 +169,35 @@ export function ViewCubeAdjuster({
             />
             <span>Show Home Icon on Hover</span>
           </button>
+          <div style={menuDivider} />
+          {(
+            [
+              ['isometric', 'Orthographic'],
+              ['perspective', 'Perspective'],
+              ['perspective-ortho', 'Perspective with Ortho Faces'],
+            ] as const
+          ).map(([mode, label]) => (
+            <button
+              key={mode}
+              type="button"
+              role="menuitemradio"
+              aria-checked={projection === mode}
+              onClick={() => {
+                setProjection(mode);
+                onCloseMenu();
+              }}
+              style={menuItemBtn}
+            >
+              <Check
+                size={13}
+                style={{
+                  color: projection === mode ? cssVar('accent') : 'transparent',
+                  flexShrink: 0,
+                }}
+              />
+              <span>{label}</span>
+            </button>
+          ))}
           <div style={menuDivider} />
           <button
             type="button"

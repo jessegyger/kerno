@@ -19,7 +19,7 @@ import { useDocumentStore } from '../core/commands/store';
 export type SettingsSection = 'general' | 'appearance' | 'graphics' | 'navigation' | 'toolbars' | 'keybindings' | 'import-export' | 'account' | 'network' | 'ai' | 'fusion-bridge' | 'about';
 export type SettingsIoMode = 'import' | 'export';
 /** Isometric is the orthographic view a CAD part is normally read in. */
-export type ProjectionMode = 'isometric' | 'perspective';
+export type ProjectionMode = 'isometric' | 'perspective' | 'perspective-ortho';
 /** Device-local only (never synced to cloud): Auto shows on tablet/phone, On forces it, Off hides it. */
 export type TouchKeysSetting = 'auto' | 'on' | 'off';
 
@@ -258,7 +258,9 @@ function saveShowPerfLog(show: boolean): void {
 function loadProjection(): ProjectionMode {
   if (typeof window === 'undefined' || !window.localStorage) return 'isometric';
   try {
-    return window.localStorage.getItem(PROJECTION_KEY) === 'perspective' ? 'perspective' : 'isometric';
+    const raw = window.localStorage.getItem(PROJECTION_KEY);
+    if (raw === 'perspective' || raw === 'perspective-ortho') return raw;
+    return 'isometric';
   } catch {
     return 'isometric';
   }
