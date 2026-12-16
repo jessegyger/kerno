@@ -28,7 +28,7 @@
 - [x] **Active sketch tool cursor badge** — display a subtle mini tool icon next to the mouse cursor while sketching (matching the existing constraint cursor indicator).
 - [x] **Insert existing Kerno design into current workspace** — allow inserting another saved Kerno design directly into the active design as a body/component.
 - [x] **Large STEP import progress, cancellation & Asset Library freeze fix** — show live parsing/tessellation progress, elapsed timer, and Cancel button with instant worker termination so large (50MB+) STEP files never freeze the UI or Asset Library.
-- [ ] **Additional Construction Plane builders** — add Fusion-style plane creation modes beyond Offset / Angle / Midplane, starting with **Plane Through Two Edges** (plus Three Points, Tangent to Face, etc.).
+- [x] **Additional Construction Plane builders** — add Fusion-style plane creation modes beyond Offset / Angle / Midplane, starting with **Plane Through Two Edges** (plus Three Points, Tangent to Face, etc.).
 - [x] **Surface Sweep (plus Pipe & Coil) under CREATE in Fusion Ribbon** — move `sweep`, `pipe`, and `coil` into `SOLID_CREATE_ALL` so Fusion-ribbon users find Sweep right under **CREATE** instead of buried in Modify.
 - [ ] **Multi-component Fusion Sketch Walker support** — export and walk sketches/features across sub-components (scoping sketch IDs by component and applying occurrence 3D transforms) instead of only `rootComponent`.
 

@@ -19,6 +19,9 @@ import {
   computeAnglePlaneFrame,
   computeMidplaneFrame,
   computeOffsetPlaneFrame,
+  computeTangentPlaneFrame,
+  computeThreePointsPlaneFrame,
+  computeTwoEdgesPlaneFrame,
   defaultConstructionPlaneBounds,
   parseConstructionPlaneBounds,
   resolveDocumentConstructionPlanes,
@@ -581,5 +584,117 @@ describe('construction planes: offset plane & plane at angle', () => {
     expect(placement?.x).toEqual([0, 1, 0]);
     expect(placement?.y).toEqual([-1, 0, 0]);
     expect(placement?.normal).toEqual([0, 0, 1]);
+  });
+
+  it('computes and dispatches Plane Through Two Edges (intersecting, parallel, and rejects skew/collinear)', () => {
+    // Intersecting perpendicular edges in XY plane
+    const inter = computeTwoEdgesPlaneFrame([0, 0, 5], [10, 0, 5], [0, 0, 5], [0, 10, 5]);
+    expect('frame' in inter).toBe(true);
+    if ('frame' in inter) {
+      expect(inter.frame.origin).toEqual([0, 0, 5]);
+      expect(Math.abs(inter.frame.normal[2])).toBeCloseTo(1, 5);
+    }
+
+    // Parallel offset edges at Z=0 and Z=10 spanning a diagonal plane
+    const par = computeTwoEdgesPlaneFrame([0, 0, 0], [10, 0, 0], [0, 10, 10], [10, 10, 10]);
+    expect('frame' in par).toBe(true);
+    if ('frame' in par) {
+      expect(par.frame.origin).toEqual([5, 5, 5]);
+      expect(Math.abs(par.frame.normal[0])).toBeCloseTo(0, 5);
+      expect(Math.abs(par.frame.normal[1])).toBeCloseTo(Math.SQRT1_2, 5);
+      expect(Math.abs(par.frame.normal[2])).toBeCloseTo(Math.SQRT1_2, 5);
+    }
+
+    // Skew edges rejected
+    const skew = computeTwoEdgesPlaneFrame([0, 0, 0], [10, 0, 0], [0, 0, 10], [0, 10, 10]);
+    expect('error' in skew).toBe(true);
+
+    // Collinear edges rejected
+    const col = computeTwoEdgesPlaneFrame([0, 0, 0], [10, 0, 0], [20, 0, 0], [30, 0, 0]);
+    expect('error' in col).toBe(true);
+
+    // End-to-end command dispatch & document resolution
+    const store = useDocumentStore.getState();
+    store.dispatch({
+      type: 'construction.planeTwoEdges.create',
+      version: 1,
+      params: {
+        edge1: { kind: 'datumAxis', id: 'dat_axis_x' },
+        edge2: { kind: 'datumAxis', id: 'dat_axis_y' },
+      },
+    });
+    const resolved = resolveDocumentConstructionPlanes(useDocumentStore.getState().document);
+    expect(resolved).toHaveLength(1);
+    expect(resolved[0].type).toBe('construction.planeTwoEdges');
+    expect(Math.abs(resolved[0].normal[2])).toBeCloseTo(1, 5);
+  });
+
+  it('computes and dispatches Plane Through Three Points (triangle and rejects collinear)', () => {
+    const tri = computeThreePointsPlaneFrame([0, 0, 12], [10, 0, 12], [0, 20, 12]);
+    expect('frame' in tri).toBe(true);
+    if ('frame' in tri) {
+      expect(tri.frame.origin[2]).toBeCloseTo(12, 5);
+      expect(Math.abs(tri.frame.normal[2])).toBeCloseTo(1, 5);
+    }
+
+    const col = computeThreePointsPlaneFrame([0, 0, 0], [5, 0, 0], [10, 0, 0]);
+    expect('error' in col).toBe(true);
+
+    const store = useDocumentStore.getState();
+    store.dispatch({
+      type: 'construction.planeThreePoints.create',
+      version: 1,
+      params: {
+        point1: { kind: 'point', point: [0, 0, 0] },
+        point2: { kind: 'point', point: [10, 0, 0] },
+        point3: { kind: 'point', point: [0, 0, 10] },
+      },
+    });
+    const resolved = resolveDocumentConstructionPlanes(useDocumentStore.getState().document);
+    expect(resolved).toHaveLength(1);
+    expect(resolved[0].type).toBe('construction.planeThreePoints');
+    expect(Math.abs(resolved[0].normal[1])).toBeCloseTo(1, 5);
+  });
+
+  it('computes and dispatches Tangent Plane around a cylinder at 0, 90, and 180 deg', () => {
+    // Vertical cylinder along Z centered at (0,0,0) with radius 15
+    const f0 = computeTangentPlaneFrame([0, 0, 0], [0, 0, 1], 15, [1, 0, 0], [0, 0, 8], 0);
+    expect(f0.origin[0]).toBeCloseTo(15, 5);
+    expect(f0.origin[1]).toBeCloseTo(0, 5);
+    expect(f0.origin[2]).toBeCloseTo(8, 5);
+    expect(f0.normal[0]).toBeCloseTo(1, 5);
+
+    const f90 = computeTangentPlaneFrame([0, 0, 0], [0, 0, 1], 15, [1, 0, 0], [0, 0, 8], 90);
+    expect(f90.origin[0]).toBeCloseTo(0, 5);
+    expect(f90.origin[1]).toBeCloseTo(15, 5);
+    expect(f90.normal[1]).toBeCloseTo(1, 5);
+
+    const f180 = computeTangentPlaneFrame([0, 0, 0], [0, 0, 1], 15, [1, 0, 0], [0, 0, 8], 180);
+    expect(f180.origin[0]).toBeCloseTo(-15, 5);
+    expect(f180.normal[0]).toBeCloseTo(-1, 5);
+
+    const store = useDocumentStore.getState();
+    store.dispatch({
+      type: 'construction.planeTangent.create',
+      version: 1,
+      params: {
+        face: {
+          kind: 'cylinder',
+          body: 'body_1',
+          faceName: 'face_cyl',
+          cylOrigin: [0, 0, 0],
+          cylAxis: [0, 0, 1],
+          radius: 15,
+          refRadial: [1, 0, 0],
+          axisAnchor: [0, 0, 8],
+        },
+        angle: '90 deg',
+      },
+    });
+    const resolved = resolveDocumentConstructionPlanes(useDocumentStore.getState().document);
+    expect(resolved).toHaveLength(1);
+    expect(resolved[0].type).toBe('construction.planeTangent');
+    expect(resolved[0].origin[1]).toBeCloseTo(15, 5);
+    expect(resolved[0].normal[1]).toBeCloseTo(1, 5);
   });
 });

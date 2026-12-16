@@ -5,6 +5,9 @@ import {
   anglePlaneGesture,
   midplanePlaneGesture,
   offsetPlaneGesture,
+  tangentPlaneGesture,
+  threePointsPlaneGesture,
+  twoEdgesPlaneGesture,
 } from './constructionPlaneGesture';
 import { useConstructionPlaneStore } from './constructionPlaneSession';
 import './planes';
@@ -205,4 +208,107 @@ registerSketchTool({
   start: () => useConstructionPlaneStore.getState().openAlongPath(),
   edit: (feature) => useConstructionPlaneStore.getState().edit(feature),
   gesture: alongPathPlaneGesture,
+});
+
+export function PlaneTwoEdgesIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+      {/* Plane spanned by two edges */}
+      <path
+        d="M2.5 11.2 5.2 3.8 13.5 5.2 10.8 12.6Z"
+        fill="currentColor"
+        fillOpacity="0.22"
+        stroke="currentColor"
+        strokeWidth="1.15"
+        strokeLinejoin="round"
+      />
+      {/* Two highlighted edges */}
+      <line x1="2.5" y1="11.2" x2="5.2" y2="3.8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+      <line x1="10.8" y1="12.6" x2="13.5" y2="5.2" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function PlaneThreePointsIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+      {/* Plane passing through 3 points */}
+      <path
+        d="M2.5 11.2 6.8 3.2 13.5 6.4 9.2 13.4Z"
+        fill="currentColor"
+        fillOpacity="0.2"
+        stroke="currentColor"
+        strokeWidth="1.15"
+        strokeLinejoin="round"
+      />
+      {/* Three vertex dots */}
+      <circle cx="6.8" cy="3.4" r="1.5" fill="currentColor" />
+      <circle cx="2.7" cy="11.1" r="1.5" fill="currentColor" />
+      <circle cx="13.1" cy="6.6" r="1.5" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function PlaneTangentIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+      {/* Cylinder cross-section */}
+      <circle
+        cx="6.4"
+        cy="9.4"
+        r="4"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.25"
+        strokeOpacity="0.65"
+      />
+      {/* Tangent plane touching cylinder */}
+      <path
+        d="M6.2 2.4 13.8 4.4 12.2 12.6 4.6 10.6Z"
+        fill="currentColor"
+        fillOpacity="0.22"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+      {/* Tangency point */}
+      <circle cx="9.2" cy="6.6" r="1.3" fill="currentColor" />
+    </svg>
+  );
+}
+
+registerSketchTool({
+  id: 'planeTwoEdges',
+  label: 'Plane Through Two Edges',
+  section: 'Construction',
+  family: 'solid',
+  featureType: 'construction.planeTwoEdges',
+  icon: <PlaneTwoEdgesIcon />,
+  start: () => useConstructionPlaneStore.getState().openTwoEdges(),
+  edit: (feature) => useConstructionPlaneStore.getState().edit(feature),
+  gesture: twoEdgesPlaneGesture,
+});
+
+registerSketchTool({
+  id: 'planeThreePoints',
+  label: 'Plane Through Three Points',
+  section: 'Construction',
+  family: 'solid',
+  featureType: 'construction.planeThreePoints',
+  icon: <PlaneThreePointsIcon />,
+  start: () => useConstructionPlaneStore.getState().openThreePoints(),
+  edit: (feature) => useConstructionPlaneStore.getState().edit(feature),
+  gesture: threePointsPlaneGesture,
+});
+
+registerSketchTool({
+  id: 'planeTangent',
+  label: 'Tangent Plane',
+  section: 'Construction',
+  family: 'solid',
+  featureType: 'construction.planeTangent',
+  icon: <PlaneTangentIcon />,
+  start: () => useConstructionPlaneStore.getState().openTangent(),
+  edit: (feature) => useConstructionPlaneStore.getState().edit(feature),
+  gesture: tangentPlaneGesture,
 });

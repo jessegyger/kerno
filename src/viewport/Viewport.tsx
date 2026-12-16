@@ -230,13 +230,20 @@ import {
   computeMidplaneFrame,
   computeOffsetPlaneFrame,
   computePlaneAlongPathFrame,
+  computeTangentPlaneFrame,
+  computeThreePointsPlaneFrame,
+  computeTwoEdgesPlaneFrame,
   cross3,
   defaultConstructionPlaneBounds,
+  normalize3,
   orthonormalFrameFromNormal,
   resolveAngleAxisLine,
   resolveAngleRefNormal,
   resolveDocumentConstructionPlanes,
   resolveOffsetBaseFrame,
+  sub3,
+  dot3,
+  addScaled3,
   type ConstructionPlaneBounds,
   type PlaneFrame,
 } from '../construction/planes';
@@ -880,6 +887,15 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const constructionPathRef = useConstructionPlaneStore((s) => s.pathRef);
   const constructionPathDistance = useConstructionPlaneStore((s) => s.pathDistance);
   const constructionHoveredPath = useConstructionPlaneStore((s) => s.hoveredPath);
+  const constructionTwoEdge1 = useConstructionPlaneStore((s) => s.twoEdge1);
+  const constructionTwoEdge2 = useConstructionPlaneStore((s) => s.twoEdge2);
+  const constructionPoint1 = useConstructionPlaneStore((s) => s.point1);
+  const constructionPoint2 = useConstructionPlaneStore((s) => s.point2);
+  const constructionPoint3 = useConstructionPlaneStore((s) => s.point3);
+  const constructionHoveredPoint = useConstructionPlaneStore((s) => s.hoveredPoint);
+  const constructionTangentFace = useConstructionPlaneStore((s) => s.tangentFace);
+  const constructionTangentAngle = useConstructionPlaneStore((s) => s.tangentAngle);
+  const constructionHoveredTangentFace = useConstructionPlaneStore((s) => s.hoveredTangentFace);
   const constructionHoveredFace = useConstructionPlaneStore((s) => s.hoveredFace);
   const constructionHoveredDatum = useConstructionPlaneStore((s) => s.hoveredDatum);
   const constructionHoveredDatumAxis = useConstructionPlaneStore((s) => s.hoveredDatumAxis);
@@ -12158,6 +12174,138 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         }
       }
     }
+
+    if (constructionTool === 'twoEdges') {
+      if (constructionShowOriginPicker) {
+        axisGroup.visible = true;
+        const axisSpecs: {
+          id: 'dat_axis_x' | 'dat_axis_y' | 'dat_axis_z';
+          dir: [number, number, number];
+          color: string;
+        }[] = [
+          { id: 'dat_axis_x', dir: BUILTIN_AXIS_LINES.dat_axis_x.dir, color: '#ef4444' },
+          { id: 'dat_axis_y', dir: BUILTIN_AXIS_LINES.dat_axis_y.dir, color: '#22c55e' },
+          { id: 'dat_axis_z', dir: BUILTIN_AXIS_LINES.dat_axis_z.dir, color: '#3b82f6' },
+        ];
+        for (const spec of axisSpecs) {
+          const isHot =
+            constructionHoveredDatumAxis === spec.id ||
+            (constructionTwoEdge1?.kind === 'datumAxis' && constructionTwoEdge1.id === spec.id) ||
+            (constructionTwoEdge2?.kind === 'datumAxis' && constructionTwoEdge2.id === spec.id);
+          const dVec = new THREE.Vector3(...spec.dir);
+          const hitGeo = new THREE.CylinderGeometry(0.055, 0.055, 2.2, 8);
+          const hitMat = new THREE.MeshBasicMaterial({
+            color: spec.color,
+            transparent: true,
+            opacity: isHot ? 0.95 : 0.65,
+            depthTest: false,
+            depthWrite: false,
+          });
+          const cyl = new THREE.Mesh(hitGeo, hitMat);
+          cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dVec);
+          cyl.renderOrder = 20;
+          cyl.userData = { constructionDatumAxis: spec.id };
+          axisGroup.add(cyl);
+        }
+      } else {
+        axisGroup.visible = false;
+      }
+
+      const ctx = parameterContext(document);
+      const l1 = constructionTwoEdge1 ? resolveAngleAxisLine(document, constructionTwoEdge1, ctx) : null;
+      const l2 = constructionTwoEdge2 ? resolveAngleAxisLine(document, constructionTwoEdge2, ctx) : null;
+      if (l1) addLine2([l1.start, l1.end], accentHex, 3.8, 17);
+      if (l2) addLine2([l2.start, l2.end], accentHex, 3.8, 17);
+      if (l1 && l2) {
+        const res = computeTwoEdgesPlaneFrame(l1.start, l1.end, l2.start, l2.end);
+        if ('frame' in res) {
+          addPreviewPlane(res.frame);
+        }
+      }
+    }
+
+    if (constructionTool === 'threePoints') {
+      const addPointDot = (pt: [number, number, number], colorHex: string, scalePx: number) => {
+        const cam = cameraController?.camera;
+        const h = rendererRef.current?.domElement.clientHeight || 800;
+        const dist = cam ? Math.max(cam.position.distanceTo(new THREE.Vector3(...pt)), 1) : 100;
+        const wpp = cam ? worldUnitsPerPixel(cam, h, dist) : 0.25;
+        const dot = buildAlignCornerDot(pt, Math.max(0.5, wpp * scalePx));
+        const mat = dot.material as THREE.SpriteMaterial;
+        mat.color.set(colorHex);
+        previewGroup.add(dot);
+      };
+      const pickedPts: [number, number, number][] = [];
+      if (constructionPoint1) {
+        addPointDot(constructionPoint1.point, '#f59e0b', 14);
+        pickedPts.push(constructionPoint1.point);
+      }
+      if (constructionPoint2) {
+        addPointDot(constructionPoint2.point, '#f59e0b', 14);
+        pickedPts.push(constructionPoint2.point);
+      }
+      if (constructionPoint3) {
+        addPointDot(constructionPoint3.point, '#f59e0b', 14);
+        pickedPts.push(constructionPoint3.point);
+      }
+      if (constructionHoveredPoint) {
+        addPointDot(constructionHoveredPoint.point, '#38bdf8', 13);
+      }
+      if (pickedPts.length >= 2) {
+        addLine2([pickedPts[0], pickedPts[1]], accentHex, 2.5, 16);
+      }
+      if (pickedPts.length === 3) {
+        addLine2([pickedPts[1], pickedPts[2]], accentHex, 2.5, 16);
+        addLine2([pickedPts[2], pickedPts[0]], accentHex, 2.5, 16);
+        const res = computeThreePointsPlaneFrame(pickedPts[0], pickedPts[1], pickedPts[2]);
+        if ('frame' in res) {
+          addPreviewPlane(res.frame);
+        }
+      }
+    }
+
+    if (constructionTool === 'tangent' && constructionTangentFace) {
+      const activeFace = constructionTangentFace;
+      const deg = parseConstructionAngleDeg(constructionTangentAngle);
+      const frame = computeTangentPlaneFrame(
+        activeFace.cylOrigin,
+        activeFace.cylAxis,
+        activeFace.radius,
+        activeFace.refRadial,
+        activeFace.axisAnchor,
+        deg,
+      );
+      addPreviewPlane(frame);
+
+      // Tangency line along the cylinder at the tangent contact
+      const axisDir = normalize3(activeFace.cylAxis);
+      const halfLen = Math.max(activeFace.radius * 1.6, 12);
+      addLine2(
+        [addScaled3(frame.origin, axisDir, -halfLen), addScaled3(frame.origin, axisDir, halfLen)],
+        accentHex,
+        3.2,
+        17,
+      );
+
+      // Interactive 3D angle gizmo
+      const t = dot3(sub3(activeFace.axisAnchor, activeFace.cylOrigin), axisDir);
+      const centerOnAxis = addScaled3(activeFace.cylOrigin, axisDir, t);
+      const refDir = normalize3(activeFace.refRadial);
+      const vAxis = normalize3(cross3(axisDir, refDir));
+      let gizmo = constructionAngleGizmoRef.current;
+      if (!gizmo) {
+        gizmo = createAngleGizmo();
+        gizmoGroup.add(gizmo.group);
+        constructionAngleGizmoRef.current = gizmo;
+      }
+      gizmo.setFrame(centerOnAxis, refDir, vAxis, axisDir);
+      gizmo.setAngleDeg(deg);
+      if (cameraController && rendererRef.current) {
+        gizmo.pose(cameraController.camera, rendererRef.current.domElement.clientHeight);
+      }
+      angleGizmoUpdated = true;
+    }
+
     if (!angleGizmoUpdated) {
       disposeAngleGizmo();
     }
@@ -12195,6 +12343,15 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     constructionPathRef,
     constructionPathDistance,
     constructionHoveredPath,
+    constructionTwoEdge1,
+    constructionTwoEdge2,
+    constructionPoint1,
+    constructionPoint2,
+    constructionPoint3,
+    constructionHoveredPoint,
+    constructionTangentFace,
+    constructionTangentAngle,
+    constructionHoveredTangentFace,
     constructionShowOriginPicker,
     constructionHoveredDatumAxis,
     constructionHoveredEdge,

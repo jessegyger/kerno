@@ -20,16 +20,23 @@ import { isPlanarFace } from '../viewport/facePullMesh';
 import {
   anglePlaneFeatureRefs,
   BUILTIN_AXIS_LINES,
+  computeThreePointsPlaneFrame,
+  computeTwoEdgesPlaneFrame,
   defaultRefNormalForAxis,
   midplaneFeatureRefs,
   offsetPlaneFeatureRefs,
   parseConstructionPlaneBounds,
   planeAlongPathFeatureRefs,
+  planeTangentFeatureRefs,
+  planeTwoEdgesFeatureRefs,
+  resolveAngleAxisLine,
   type AlongPathRef,
   type AnglePlaneAxisRef,
   type AnglePlaneRefPlane,
   type ConstructionPlaneBounds,
   type OffsetPlaneBaseRef,
+  type PlanePointRef,
+  type TangentFaceRef,
   type Vec3,
 } from './planes';
 
@@ -89,7 +96,7 @@ export function parseConstructionPathRatio(raw: string): number {
 
 interface ConstructionPlaneSession {
   active: boolean;
-  tool: 'offset' | 'angle' | 'midplane' | 'alongPath';
+  tool: 'offset' | 'angle' | 'midplane' | 'alongPath' | 'twoEdges' | 'threePoints' | 'tangent';
   editingId: string | null;
 
   offsetBase: OffsetPlaneBaseRef | null;
@@ -112,6 +119,21 @@ interface ConstructionPlaneSession {
   pathDistanceTyped: boolean;
   hoveredPath: AlongPathRef | null;
 
+  twoEdge1: AnglePlaneAxisRef | null;
+  twoEdge2: AnglePlaneAxisRef | null;
+  twoEdgePick: 1 | 2;
+
+  point1: PlanePointRef | null;
+  point2: PlanePointRef | null;
+  point3: PlanePointRef | null;
+  pointPick: 1 | 2 | 3;
+  hoveredPoint: PlanePointRef | null;
+
+  tangentFace: TangentFaceRef | null;
+  tangentAngle: string;
+  tangentAngleTyped: boolean;
+  hoveredTangentFace: TangentFaceRef | null;
+
   hoveredFace: ConstructionHoveredFace | null;
   hoveredDatum: PlaneId | null;
   hoveredDatumAxis: 'dat_axis_x' | 'dat_axis_y' | 'dat_axis_z' | null;
@@ -126,6 +148,9 @@ interface ConstructionPlaneSession {
   openAngle: () => void;
   openMidplane: () => void;
   openAlongPath: () => void;
+  openTwoEdges: () => void;
+  openThreePoints: () => void;
+  openTangent: () => void;
   edit: (feature: FeatureNode) => void;
   close: () => void;
 
@@ -154,6 +179,23 @@ interface ConstructionPlaneSession {
   setPathDistance: (distance: string, source?: 'drag' | 'type' | 'snap') => void;
   armPathDistance: () => void;
   setHoveredPath: (hover: AlongPathRef | null) => void;
+
+  setTwoEdge: (slot: 1 | 2, ref: AnglePlaneAxisRef | null) => void;
+  pickTwoEdge: (ref: AnglePlaneAxisRef) => void;
+  setTwoEdgePick: (slot: 1 | 2) => void;
+  setTwoEdgeWorldAxis: (id: 'dat_axis_x' | 'dat_axis_y' | 'dat_axis_z') => void;
+
+  setThreePoint: (slot: 1 | 2 | 3, ref: PlanePointRef | null) => void;
+  pickThreePoint: (ref: PlanePointRef) => void;
+  setPointPick: (slot: 1 | 2 | 3) => void;
+  setHoveredPoint: (point: PlanePointRef | null) => void;
+
+  setTangentFace: (face: TangentFaceRef | null, initialAngleDeg?: number) => void;
+  setTangentAngle: (angle: string, source?: 'drag' | 'type' | 'snap') => void;
+  armTangentAngle: () => void;
+  rotateTangent90: () => void;
+  flipTangentAngle: () => void;
+  setHoveredTangentFace: (face: TangentFaceRef | null) => void;
 
   setHoveredFace: (face: ConstructionHoveredFace | null) => void;
   setHoveredDatum: (datum: PlaneId | null) => void;
@@ -188,6 +230,18 @@ function resetState() {
     pathDistance: '0.5',
     pathDistanceTyped: false,
     hoveredPath: null as AlongPathRef | null,
+    twoEdge1: null as AnglePlaneAxisRef | null,
+    twoEdge2: null as AnglePlaneAxisRef | null,
+    twoEdgePick: 1 as 1 | 2,
+    point1: null as PlanePointRef | null,
+    point2: null as PlanePointRef | null,
+    point3: null as PlanePointRef | null,
+    pointPick: 1 as 1 | 2 | 3,
+    hoveredPoint: null as PlanePointRef | null,
+    tangentFace: null as TangentFaceRef | null,
+    tangentAngle: '0',
+    tangentAngleTyped: false,
+    hoveredTangentFace: null as TangentFaceRef | null,
     hoveredFace: null as ConstructionHoveredFace | null,
     hoveredDatum: null as PlaneId | null,
     hoveredDatumAxis: null as 'dat_axis_x' | 'dat_axis_y' | 'dat_axis_z' | null,
@@ -286,6 +340,12 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
   },
 
   openAlongPath: () => {
+    const prev = get();
+    if (prev.editingId) {
+      prev.close();
+    } else if (prev.active && prev.tool === 'alongPath') {
+      return;
+    }
     activateTool('planeAlongPath', 'Construction');
     set({
       ...resetState(),
@@ -294,22 +354,120 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
     });
   },
 
+  openTwoEdges: () => {
+    const prev = get();
+    if (prev.editingId) {
+      prev.close();
+    } else if (prev.active && prev.tool === 'twoEdges') {
+      return;
+    }
+    activateTool('planeTwoEdges', 'Construction');
+    set({
+      ...resetState(),
+      active: true,
+      tool: 'twoEdges',
+    });
+  },
+
+  openThreePoints: () => {
+    const prev = get();
+    if (prev.editingId) {
+      prev.close();
+    } else if (prev.active && prev.tool === 'threePoints') {
+      return;
+    }
+    activateTool('planeThreePoints', 'Construction');
+    set({
+      ...resetState(),
+      active: true,
+      tool: 'threePoints',
+    });
+  },
+
+  openTangent: () => {
+    const prev = get();
+    if (prev.editingId) {
+      prev.close();
+    } else if (prev.active && prev.tool === 'tangent') {
+      return;
+    }
+    activateTool('planeTangent', 'Construction');
+    set({
+      ...resetState(),
+      active: true,
+      tool: 'tangent',
+    });
+  },
+
   edit: (feature) => {
     const isAngle = feature.type === 'construction.anglePlane';
     const isOffset = feature.type === 'construction.offsetPlane';
     const isMidplane = feature.type === 'construction.midplane';
     const isAlongPath = feature.type === 'construction.planeAlongPath';
-    if (!isAngle && !isOffset && !isMidplane && !isAlongPath) return;
+    const isTwoEdges = feature.type === 'construction.planeTwoEdges';
+    const isThreePoints = feature.type === 'construction.planeThreePoints';
+    const isTangent = feature.type === 'construction.planeTangent';
+    if (!isAngle && !isOffset && !isMidplane && !isAlongPath && !isTwoEdges && !isThreePoints && !isTangent) return;
     if (!rollBeforeFeature(feature.id)) {
       resumeFeatureTip();
       return;
     }
-    activateTool(
-      isAngle ? 'planeAtAngle' : isMidplane ? 'midplane' : isAlongPath ? 'planeAlongPath' : 'offsetPlane',
-      'Construction',
-    );
+    const toolId = isAngle
+      ? 'planeAtAngle'
+      : isMidplane
+        ? 'midplane'
+        : isAlongPath
+          ? 'planeAlongPath'
+          : isTwoEdges
+            ? 'planeTwoEdges'
+            : isThreePoints
+              ? 'planeThreePoints'
+              : isTangent
+                ? 'planeTangent'
+                : 'offsetPlane';
+    activateTool(toolId, 'Construction');
     const existingBounds = parseConstructionPlaneBounds(feature.params.bounds) ?? null;
-    if (isAlongPath) {
+    if (isTwoEdges) {
+      const edge1 = (feature.params.edge1 as AnglePlaneAxisRef | undefined) ?? null;
+      const edge2 = (feature.params.edge2 as AnglePlaneAxisRef | undefined) ?? null;
+      set({
+        ...resetState(),
+        active: true,
+        tool: 'twoEdges',
+        editingId: feature.id,
+        twoEdge1: edge1 ? structuredClone(edge1) : null,
+        twoEdge2: edge2 ? structuredClone(edge2) : null,
+        twoEdgePick: edge1 && !edge2 ? 2 : 1,
+        previewBounds: existingBounds,
+      });
+    } else if (isThreePoints) {
+      const p1 = (feature.params.point1 as PlanePointRef | undefined) ?? null;
+      const p2 = (feature.params.point2 as PlanePointRef | undefined) ?? null;
+      const p3 = (feature.params.point3 as PlanePointRef | undefined) ?? null;
+      set({
+        ...resetState(),
+        active: true,
+        tool: 'threePoints',
+        editingId: feature.id,
+        point1: p1 ? structuredClone(p1) : null,
+        point2: p2 ? structuredClone(p2) : null,
+        point3: p3 ? structuredClone(p3) : null,
+        pointPick: !p1 ? 1 : !p2 ? 2 : 3,
+        previewBounds: existingBounds,
+      });
+    } else if (isTangent) {
+      const face = (feature.params.face as TangentFaceRef | undefined) ?? null;
+      const angle = formatExprInput(feature.params.angle, '0');
+      set({
+        ...resetState(),
+        active: true,
+        tool: 'tangent',
+        editingId: feature.id,
+        tangentFace: face ? structuredClone(face) : null,
+        tangentAngle: angle,
+        previewBounds: existingBounds,
+      });
+    } else if (isAlongPath) {
       const path = (feature.params.path as AlongPathRef | undefined) ?? null;
       const dist = String(feature.params.distance ?? 0.5);
       set({
@@ -368,7 +526,20 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
   close: () => {
     const wasEditing = get().editingId !== null;
     const t = get().tool;
-    const toolId = t === 'angle' ? 'planeAtAngle' : t === 'midplane' ? 'midplane' : 'offsetPlane';
+    const toolId =
+      t === 'angle'
+        ? 'planeAtAngle'
+        : t === 'midplane'
+          ? 'midplane'
+          : t === 'alongPath'
+            ? 'planeAlongPath'
+            : t === 'twoEdges'
+              ? 'planeTwoEdges'
+              : t === 'threePoints'
+                ? 'planeThreePoints'
+                : t === 'tangent'
+                  ? 'planeTangent'
+                  : 'offsetPlane';
     deactivateTool(toolId);
     set(resetState());
     if (wasEditing) resumeFeatureTip();
@@ -553,6 +724,109 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
     set({ hoveredPath });
   },
 
+  setTwoEdge: (slot, ref) => {
+    if (slot === 1) {
+      set({ twoEdge1: ref, twoEdgePick: ref ? 2 : 1, error: null });
+    } else {
+      set({ twoEdge2: ref, twoEdgePick: ref ? 2 : 2, error: null });
+    }
+  },
+
+  pickTwoEdge: (ref) => {
+    const s = get();
+    if (s.twoEdgePick === 1 || !s.twoEdge1) {
+      set({ twoEdge1: ref, twoEdgePick: 2, error: null });
+    } else {
+      set({ twoEdge2: ref, twoEdgePick: 2, error: null });
+    }
+  },
+
+  setTwoEdgePick: (twoEdgePick) => set({ twoEdgePick, error: null }),
+
+  setTwoEdgeWorldAxis: (id) => {
+    const ref: AnglePlaneAxisRef = { kind: 'datumAxis', id };
+    get().pickTwoEdge(ref);
+  },
+
+  setThreePoint: (slot, ref) => {
+    if (slot === 1) set({ point1: ref, pointPick: ref ? 2 : 1, error: null });
+    else if (slot === 2) set({ point2: ref, pointPick: ref ? 3 : 2, error: null });
+    else set({ point3: ref, pointPick: 3, error: null });
+  },
+
+  pickThreePoint: (ref) => {
+    const s = get();
+    if (s.pointPick === 1 || !s.point1) {
+      set({ point1: ref, pointPick: 2, error: null });
+    } else if (s.pointPick === 2 || !s.point2) {
+      set({ point2: ref, pointPick: 3, error: null });
+    } else {
+      set({ point3: ref, pointPick: 3, error: null });
+    }
+  },
+
+  setPointPick: (pointPick) => set({ pointPick, error: null }),
+
+  setHoveredPoint: (hoveredPoint) => {
+    const prev = get().hoveredPoint;
+    if (prev === hoveredPoint) return;
+    if (
+      prev &&
+      hoveredPoint &&
+      Math.abs(prev.point[0] - hoveredPoint.point[0]) < 1e-4 &&
+      Math.abs(prev.point[1] - hoveredPoint.point[1]) < 1e-4 &&
+      Math.abs(prev.point[2] - hoveredPoint.point[2]) < 1e-4
+    ) {
+      return;
+    }
+    set({ hoveredPoint });
+  },
+
+  setTangentFace: (tangentFace, initialAngleDeg = 0) =>
+    set({
+      tangentFace,
+      tangentAngle: String(initialAngleDeg),
+      tangentAngleTyped: false,
+      hoveredTangentFace: null,
+      error: null,
+    }),
+
+  setTangentAngle: (tangentAngle, source = 'drag') => {
+    if (source === 'drag' && get().tangentAngleTyped) return;
+    set({ tangentAngle, tangentAngleTyped: source === 'type', error: null });
+  },
+
+  armTangentAngle: () => set({ tangentAngleTyped: false }),
+
+  rotateTangent90: () => {
+    const cur = parseConstructionAngleDeg(get().tangentAngle);
+    const next = ((Math.round((cur + 90) * 100) / 100) % 360 + 360) % 360;
+    set({ tangentAngle: String(next), tangentAngleTyped: false, error: null });
+  },
+
+  flipTangentAngle: () => {
+    const cur = parseConstructionAngleDeg(get().tangentAngle);
+    const next = ((Math.round((cur + 180) * 100) / 100) % 360 + 360) % 360;
+    set({ tangentAngle: String(next), tangentAngleTyped: false, error: null });
+  },
+
+  setHoveredTangentFace: (hoveredTangentFace) => {
+    const prev = get().hoveredTangentFace;
+    if (prev === hoveredTangentFace) return;
+    if (
+      prev &&
+      hoveredTangentFace &&
+      prev.body === hoveredTangentFace.body &&
+      prev.faceName === hoveredTangentFace.faceName &&
+      Math.abs(prev.refRadial[0] - hoveredTangentFace.refRadial[0]) < 1e-3 &&
+      Math.abs(prev.refRadial[1] - hoveredTangentFace.refRadial[1]) < 1e-3 &&
+      Math.abs(prev.refRadial[2] - hoveredTangentFace.refRadial[2]) < 1e-3
+    ) {
+      return;
+    }
+    set({ hoveredTangentFace });
+  },
+
   clearHovers: () =>
     set({
       hoveredFace: null,
@@ -562,6 +836,8 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
       hoveredSketchLine: null,
       hoveredConstructionId: null,
       hoveredPath: null,
+      hoveredPoint: null,
+      hoveredTangentFace: null,
     }),
 
   commit: () => {
@@ -694,6 +970,215 @@ export const useConstructionPlaneStore = create<ConstructionPlaneSession>((set, 
           });
         }
       }, (message) => set({ error: message }));
+      return;
+    }
+
+    // Plane through two edges
+    if (state.tool === 'twoEdges') {
+      if (!state.twoEdge1 || !state.twoEdge2) {
+        set({ error: 'Select two linear edges, sketch lines, or axes.' });
+        return;
+      }
+      const l1 = resolveAngleAxisLine(doc, state.twoEdge1, ctx);
+      const l2 = resolveAngleAxisLine(doc, state.twoEdge2, ctx);
+      if (!l1 || !l2) {
+        set({ error: 'Could not resolve one of the selected edges.' });
+        return;
+      }
+      const check = computeTwoEdgesPlaneFrame(l1.start, l1.end, l2.start, l2.end);
+      if ('error' in check) {
+        set({ error: check.error });
+        return;
+      }
+      const { editingId, twoEdge1, twoEdge2, previewBounds } = state;
+      const cmd = editingId
+        ? {
+            type: 'feature.update' as const,
+            version: 1,
+            params: {
+              id: editingId,
+              params: {
+                edge1: twoEdge1,
+                edge2: twoEdge2,
+                ...(previewBounds ? { bounds: previewBounds } : {}),
+              },
+              refs: planeTwoEdgesFeatureRefs(twoEdge1, twoEdge2),
+            },
+            meta: { source: 'ui' as const, label: 'Edit Plane Through Two Edges' },
+          }
+        : {
+            type: 'construction.planeTwoEdges.create' as const,
+            version: 1,
+            params: {
+              edge1: twoEdge1,
+              edge2: twoEdge2,
+              ...(previewBounds ? { bounds: previewBounds } : {}),
+            },
+            meta: { source: 'ui' as const, label: 'Plane Through Two Edges' },
+          };
+      runAcceptedCommand(
+        cmd,
+        () => {
+          deactivateTool('planeTwoEdges');
+          set(resetState());
+          useSelectionStore.getState().clear();
+          try {
+            useDocumentStore.getState().dispatch(cmd);
+            if (editingId) resumeFeatureTip();
+          } catch (err) {
+            activateTool('planeTwoEdges', 'Construction');
+            set({
+              ...resetState(),
+              active: true,
+              tool: 'twoEdges',
+              editingId,
+              twoEdge1,
+              twoEdge2,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        },
+        (message) => set({ error: message }),
+      );
+      return;
+    }
+
+    // Plane through three points
+    if (state.tool === 'threePoints') {
+      if (!state.point1 || !state.point2 || !state.point3) {
+        set({ error: 'Select three non-collinear points.' });
+        return;
+      }
+      const check = computeThreePointsPlaneFrame(state.point1.point, state.point2.point, state.point3.point);
+      if ('error' in check) {
+        set({ error: check.error });
+        return;
+      }
+      const { editingId, point1, point2, point3, previewBounds } = state;
+      const cmd = editingId
+        ? {
+            type: 'feature.update' as const,
+            version: 1,
+            params: {
+              id: editingId,
+              params: {
+                point1,
+                point2,
+                point3,
+                ...(previewBounds ? { bounds: previewBounds } : {}),
+              },
+              refs: {},
+            },
+            meta: { source: 'ui' as const, label: 'Edit Plane Through Three Points' },
+          }
+        : {
+            type: 'construction.planeThreePoints.create' as const,
+            version: 1,
+            params: {
+              point1,
+              point2,
+              point3,
+              ...(previewBounds ? { bounds: previewBounds } : {}),
+            },
+            meta: { source: 'ui' as const, label: 'Plane Through Three Points' },
+          };
+      runAcceptedCommand(
+        cmd,
+        () => {
+          deactivateTool('planeThreePoints');
+          set(resetState());
+          useSelectionStore.getState().clear();
+          try {
+            useDocumentStore.getState().dispatch(cmd);
+            if (editingId) resumeFeatureTip();
+          } catch (err) {
+            activateTool('planeThreePoints', 'Construction');
+            set({
+              ...resetState(),
+              active: true,
+              tool: 'threePoints',
+              editingId,
+              point1,
+              point2,
+              point3,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        },
+        (message) => set({ error: message }),
+      );
+      return;
+    }
+
+    // Tangent plane
+    if (state.tool === 'tangent') {
+      if (!state.tangentFace) {
+        set({ error: 'Select a cylindrical face.' });
+        return;
+      }
+      const rawAngle = state.tangentAngle.trim() || '0';
+      let degVal = 0;
+      try {
+        degVal = angleDeg(rawAngle, ctx);
+      } catch (err) {
+        set({ error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+      if (!Number.isFinite(degVal)) {
+        set({ error: 'Invalid angle.' });
+        return;
+      }
+      const angleInput: ExpressionInput = toExpression(rawAngle, 'angle');
+      const { editingId, tangentFace, previewBounds } = state;
+      const cmd = editingId
+        ? {
+            type: 'feature.update' as const,
+            version: 1,
+            params: {
+              id: editingId,
+              params: {
+                face: tangentFace,
+                angle: angleInput,
+                ...(previewBounds ? { bounds: previewBounds } : {}),
+              },
+              refs: planeTangentFeatureRefs(tangentFace),
+            },
+            meta: { source: 'ui' as const, label: 'Edit Tangent Plane' },
+          }
+        : {
+            type: 'construction.planeTangent.create' as const,
+            version: 1,
+            params: {
+              face: tangentFace,
+              angle: angleInput,
+              ...(previewBounds ? { bounds: previewBounds } : {}),
+            },
+            meta: { source: 'ui' as const, label: 'Tangent Plane' },
+          };
+      runAcceptedCommand(
+        cmd,
+        () => {
+          deactivateTool('planeTangent');
+          set(resetState());
+          useSelectionStore.getState().clear();
+          try {
+            useDocumentStore.getState().dispatch(cmd);
+            if (editingId) resumeFeatureTip();
+          } catch (err) {
+            activateTool('planeTangent', 'Construction');
+            set({
+              ...resetState(),
+              active: true,
+              tool: 'tangent',
+              editingId,
+              tangentFace,
+              tangentAngle: state.tangentAngle,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        },
+        (message) => set({ error: message }),
+      );
       return;
     }
 
@@ -876,5 +1361,44 @@ registerToolSession({
   close: () => {
     const s = useConstructionPlaneStore.getState();
     if (s.active && s.tool === 'alongPath') s.close();
+  },
+});
+
+registerToolSession({
+  id: 'planeTwoEdges',
+  section: 'Construction',
+  isActive: () => {
+    const s = useConstructionPlaneStore.getState();
+    return s.active && s.tool === 'twoEdges';
+  },
+  close: () => {
+    const s = useConstructionPlaneStore.getState();
+    if (s.active && s.tool === 'twoEdges') s.close();
+  },
+});
+
+registerToolSession({
+  id: 'planeThreePoints',
+  section: 'Construction',
+  isActive: () => {
+    const s = useConstructionPlaneStore.getState();
+    return s.active && s.tool === 'threePoints';
+  },
+  close: () => {
+    const s = useConstructionPlaneStore.getState();
+    if (s.active && s.tool === 'threePoints') s.close();
+  },
+});
+
+registerToolSession({
+  id: 'planeTangent',
+  section: 'Construction',
+  isActive: () => {
+    const s = useConstructionPlaneStore.getState();
+    return s.active && s.tool === 'tangent';
+  },
+  close: () => {
+    const s = useConstructionPlaneStore.getState();
+    if (s.active && s.tool === 'tangent') s.close();
   },
 });

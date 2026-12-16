@@ -73,6 +73,7 @@ export type DragInputId =
   | 'construction-offset-distance'
   | 'construction-angle-deg'
   | 'construction-path-distance'
+  | 'construction-tangent-angle'
   | 'asset-width'
   | 'asset-height'
   | 'asset-scale'
@@ -222,6 +223,7 @@ export function grabDragArrow(
     | 'construction-offset-distance'
     | 'construction-angle-deg'
     | 'construction-path-distance'
+    | 'construction-tangent-angle'
     | MoveDragInputId,
 ) {
   if (tool === 'construction-offset-distance') {
@@ -237,6 +239,11 @@ export function grabDragArrow(
   if (tool === 'construction-path-distance') {
     useConstructionPlaneStore.getState().armPathDistance();
     requestDragFocus('construction-path-distance');
+    return;
+  }
+  if (tool === 'construction-tangent-angle') {
+    useConstructionPlaneStore.getState().armTangentAngle();
+    requestDragFocus('construction-tangent-angle');
     return;
   }
   if (tool === 'section-offset') {

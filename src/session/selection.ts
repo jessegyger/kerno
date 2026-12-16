@@ -1140,7 +1140,10 @@ export function toggleSelectedVisibility(): boolean {
         f.type === 'construction.offsetPlane' ||
         f.type === 'construction.anglePlane' ||
         f.type === 'construction.midplane' ||
-        f.type === 'construction.planeAlongPath')
+        f.type === 'construction.planeAlongPath' ||
+        f.type === 'construction.planeTwoEdges' ||
+        f.type === 'construction.planeThreePoints' ||
+        f.type === 'construction.planeTangent')
     );
   });
   if (bodyIds.length === 0 && featIds.length === 0) return false;

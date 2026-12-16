@@ -29,7 +29,7 @@ import {
   parseConstructionPathRatio,
   useConstructionPlaneStore,
 } from './constructionPlaneSession';
-import type { Vec3 } from './planes';
+import type { AnglePlaneAxisRef, PlanePointRef, TangentFaceRef, Vec3 } from './planes';
 
 interface OffsetDrag {
   arrow: ExtrudeArrow;
@@ -896,6 +896,415 @@ export const alongPathPlaneGesture: ToolGesture = {
       pathDrag = null;
       host.setCursor('');
       requestDragFocus('construction-path-distance');
+    }
+  },
+};
+
+function pickLinearAxisRef(event: ToolPointer, host: ToolGestureHost): AnglePlaneAxisRef | null {
+  const edgeRef = host.edgeAt?.(event) ?? null;
+  if (edgeRef) {
+    const solid = host.solids.find((s) => s.bodyId === edgeRef.bodyId);
+    const edge = solid?.edges?.find((e) => e.edgeName === edgeRef.edgeName);
+    if (edge && isLinearEdgeWire(edge.points)) {
+      const info = edgeInfoFromWire(edge, edgeRef.bodyId);
+      if (info) {
+        let edgeTopo: TopoRef | undefined;
+        const entry = solid?.nameTable?.edges.get(edgeRef.edgeName);
+        if (entry) {
+          edgeTopo = {
+            kind: 'topo',
+            body: edgeRef.bodyId,
+            name: entry.name,
+            signature: entry.signature,
+            policy: 'best',
+          };
+        }
+        return {
+          kind: 'edge',
+          body: edgeRef.bodyId,
+          edgeName: edgeRef.edgeName,
+          start: info.a,
+          end: info.b,
+          ...(edgeTopo ? { edgeRef: edgeTopo } : {}),
+        };
+      }
+    }
+  }
+
+  const sketchHit = host.sketchCurveAt?.(event) ?? null;
+  if (sketchHit) {
+    const pts = sketchLineEndpoints(sketchHit.sketchId, sketchHit.lineId);
+    if (pts) {
+      return {
+        kind: 'sketchLine',
+        sketchId: sketchHit.sketchId,
+        lineId: sketchHit.lineId,
+        start: pts.start,
+        end: pts.end,
+      };
+    }
+  }
+
+  const axisId = hitDatumAxis(host);
+  if (axisId) {
+    return { kind: 'datumAxis', id: axisId };
+  }
+  return null;
+}
+
+export const twoEdgesPlaneGesture: ToolGesture = {
+  claimPointerDown: () => false,
+  claimPointerMove: () => false,
+  fallbackPointerDown: (event, host) => {
+    const store = useConstructionPlaneStore.getState();
+    if (!store.active || store.tool !== 'twoEdges') return false;
+    const picked = pickLinearAxisRef(event, host);
+    if (picked) {
+      store.pickTwoEdge(picked);
+      return true;
+    }
+    return false;
+  },
+  pointerMove: (event, host) => {
+    const store = useConstructionPlaneStore.getState();
+    if (!store.active || store.tool !== 'twoEdges') return false;
+    if (event.shiftKey) {
+      store.clearHovers();
+      return false;
+    }
+    const edgeRef = host.edgeAt?.(event) ?? null;
+    if (edgeRef) {
+      const solid = host.solids.find((s) => s.bodyId === edgeRef.bodyId);
+      const edge = solid?.edges?.find((e) => e.edgeName === edgeRef.edgeName);
+      if (edge && isLinearEdgeWire(edge.points)) {
+        const info = edgeInfoFromWire(edge, edgeRef.bodyId);
+        if (info) {
+          store.setHoveredEdge({ bodyId: edgeRef.bodyId, edgeName: edgeRef.edgeName, start: info.a, end: info.b });
+          store.setHoveredSketchLine(null);
+          store.setHoveredDatumAxis(null);
+          host.setCursor('pointer');
+          return true;
+        }
+      }
+    }
+    store.setHoveredEdge(null);
+
+    const sketchHit = host.sketchCurveAt?.(event) ?? null;
+    if (sketchHit) {
+      const pts = sketchLineEndpoints(sketchHit.sketchId, sketchHit.lineId);
+      if (pts) {
+        store.setHoveredSketchLine({ sketchId: sketchHit.sketchId, lineId: sketchHit.lineId, start: pts.start, end: pts.end });
+        store.setHoveredDatumAxis(null);
+        host.setCursor('pointer');
+        return true;
+      }
+    }
+    store.setHoveredSketchLine(null);
+
+    const axisId = hitDatumAxis(host);
+    if (axisId) {
+      store.setHoveredDatumAxis(axisId);
+      host.setCursor('pointer');
+      return true;
+    }
+    store.setHoveredDatumAxis(null);
+    if (host.cursor() === 'pointer') host.setCursor('');
+    return true;
+  },
+};
+
+function pickThreePointUnderPointer(event: ToolPointer, host: ToolGestureHost): PlanePointRef | null {
+  // 1. Solid corner vertex
+  const vHit = host.vertexAt?.(event) ?? null;
+  if (vHit) {
+    return {
+      kind: 'vertex',
+      body: vHit.body,
+      point: [vHit.point[0], vHit.point[1], vHit.point[2]],
+      label: 'Vertex',
+    };
+  }
+
+  // 2. Solid edge midpoint or endpoint
+  const eHit = host.edgeAt?.(event) ?? null;
+  if (eHit) {
+    const solid = host.solids.find((s) => s.bodyId === eHit.bodyId);
+    const edge = solid?.edges?.find((e) => e.edgeName === eHit.edgeName);
+    if (edge && edge.points.length >= 6) {
+      const cnt = Math.floor(edge.points.length / 3);
+      const a: Vec3 = [edge.points[0], edge.points[1], edge.points[2]];
+      const b: Vec3 = [edge.points[(cnt - 1) * 3], edge.points[(cnt - 1) * 3 + 1], edge.points[(cnt - 1) * 3 + 2]];
+      const midIdx = Math.floor(cnt / 2) * 3;
+      const mid: Vec3 =
+        cnt === 2
+          ? [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5]
+          : [edge.points[midIdx], edge.points[midIdx + 1], edge.points[midIdx + 2]];
+      const hp = eHit.point ?? mid;
+      const candidates: Array<{ pt: Vec3; label: string }> = [
+        { pt: a, label: 'Edge Endpoint' },
+        { pt: b, label: 'Edge Endpoint' },
+        { pt: mid, label: 'Edge Midpoint' },
+      ];
+      let best = candidates[2];
+      let bestD = Infinity;
+      for (const c of candidates) {
+        const d = Math.hypot(c.pt[0] - hp[0], c.pt[1] - hp[1], c.pt[2] - hp[2]);
+        if (d < bestD) {
+          bestD = d;
+          best = c;
+        }
+      }
+      return {
+        kind: 'edgePoint',
+        body: eHit.bodyId,
+        edgeName: eHit.edgeName,
+        point: best.pt,
+        label: best.label,
+      };
+    }
+  }
+
+  // 3. Sketch curve endpoint
+  const sketchHit = host.sketchCurveAt?.(event) ?? null;
+  if (sketchHit) {
+    const pts = sketchLineEndpoints(sketchHit.sketchId, sketchHit.lineId);
+    if (pts) {
+      const ray = host.raycaster.ray;
+      const pa = new THREE.Vector3(...pts.start);
+      const pb = new THREE.Vector3(...pts.end);
+      const da = ray.distanceSqToPoint(pa);
+      const db = ray.distanceSqToPoint(pb);
+      const chosen = da <= db ? pts.start : pts.end;
+      return {
+        kind: 'sketchPoint',
+        sketchId: sketchHit.sketchId,
+        point: chosen,
+        label: 'Sketch Point',
+      };
+    }
+  }
+
+  // 4. World origin (0, 0, 0) if cursor is close in screen space
+  if (host.dom) {
+    const rect = host.dom.getBoundingClientRect();
+    const proj = new THREE.Vector3(0, 0, 0).project(host.camera);
+    if (proj.z >= -1 && proj.z <= 1) {
+      const sx = rect.left + (proj.x * 0.5 + 0.5) * rect.width;
+      const sy = rect.top + (-proj.y * 0.5 + 0.5) * rect.height;
+      if (Math.hypot(event.clientX - sx, event.clientY - sy) <= 14) {
+        return { kind: 'origin', point: [0, 0, 0], label: 'Origin' };
+      }
+    }
+  }
+
+  return null;
+}
+
+export const threePointsPlaneGesture: ToolGesture = {
+  claimPointerDown: () => false,
+  claimPointerMove: () => false,
+  fallbackPointerDown: (event, host) => {
+    const store = useConstructionPlaneStore.getState();
+    if (!store.active || store.tool !== 'threePoints') return false;
+    const pt = pickThreePointUnderPointer(event, host);
+    if (pt) {
+      store.pickThreePoint(pt);
+      return true;
+    }
+    return false;
+  },
+  pointerMove: (event, host) => {
+    const store = useConstructionPlaneStore.getState();
+    if (!store.active || store.tool !== 'threePoints') return false;
+    if (event.shiftKey) {
+      store.setHoveredPoint(null);
+      return false;
+    }
+    const pt = pickThreePointUnderPointer(event, host);
+    store.setHoveredPoint(pt);
+    host.setCursor(pt ? 'pointer' : 'crosshair');
+    return true;
+  },
+};
+
+function pickCylindricalFaceUnderPointer(host: ToolGestureHost): {
+  ref: TangentFaceRef;
+  initialAngleDeg: number;
+  pickToken?: string;
+} | null {
+  const hits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes);
+  const faceHit = hits.find((hit) => hit.object.visible && solidFaceUserData(hit.object.userData));
+  if (!faceHit) return null;
+  const picked = faceFromHit(faceHit);
+  if (!picked) return null;
+  const solid = host.solids.find((s) => s.bodyId === picked.bodyId);
+  const faceObj = solid?.faces.find(
+    (f) =>
+      (picked.pickToken && (f as { pickToken?: string }).pickToken === picked.pickToken) ||
+      (picked.faceName && (f as { faceName?: string }).faceName === picked.faceName),
+  ) as
+    | {
+        positions: Float32Array;
+        cylinder?: { origin: Vec3; axis: Vec3; radius: number };
+      }
+    | undefined;
+  if (!faceObj?.cylinder) return null;
+
+  const cylOrig = new THREE.Vector3(...faceObj.cylinder.origin);
+  const cylAxis = new THREE.Vector3(...faceObj.cylinder.axis).normalize();
+  const hitPt = faceHit.point.clone();
+  const along = hitPt.clone().sub(cylOrig).dot(cylAxis);
+  const axisAnchor = cylOrig.clone().addScaledVector(cylAxis, along);
+  const clickRadial = hitPt.clone().sub(axisAnchor);
+  if (clickRadial.lengthSq() < 1e-8) {
+    clickRadial.set(...picked.normal);
+    clickRadial.addScaledVector(cylAxis, -clickRadial.dot(cylAxis));
+  }
+  clickRadial.normalize();
+
+  // Canonical world-axis 0° reference perpendicular to the cylinder axis:
+  // prefer world +X, else +Y, else +Z so 0° / 90° / 180° / 270° always align to world axes.
+  const worldCandidates = [
+    new THREE.Vector3(1, 0, 0),
+    new THREE.Vector3(0, 1, 0),
+    new THREE.Vector3(0, 0, 1),
+  ];
+  let refRadial = new THREE.Vector3(1, 0, 0);
+  for (const cand of worldCandidates) {
+    const proj = cand.clone().addScaledVector(cylAxis, -cand.dot(cylAxis));
+    if (proj.lengthSq() > 0.25) {
+      refRadial = proj.normalize();
+      break;
+    }
+  }
+  const vAxis = new THREE.Vector3().crossVectors(cylAxis, refRadial).normalize();
+  const clickDeg = THREE.MathUtils.radToDeg(Math.atan2(clickRadial.dot(vAxis), clickRadial.dot(refRadial)));
+  const snappedCardinal = (((Math.round(clickDeg / 90) * 90) % 360) + 360) % 360;
+
+  let faceTopo: TopoRef | undefined;
+  const entry = solid?.nameTable?.faces.get(picked.faceName);
+  if (entry) {
+    faceTopo = {
+      kind: 'topo',
+      body: picked.bodyId,
+      name: entry.name,
+      signature: entry.signature,
+      policy: 'best',
+    };
+  }
+
+  return {
+    ref: {
+      kind: 'cylinder',
+      body: picked.bodyId,
+      faceName: picked.faceName,
+      cylOrigin: [cylOrig.x, cylOrig.y, cylOrig.z],
+      cylAxis: [cylAxis.x, cylAxis.y, cylAxis.z],
+      radius: faceObj.cylinder.radius,
+      refRadial: [refRadial.x, refRadial.y, refRadial.z],
+      axisAnchor: [axisAnchor.x, axisAnchor.y, axisAnchor.z],
+      ...(faceTopo ? { faceRef: faceTopo } : {}),
+    },
+    initialAngleDeg: snappedCardinal,
+    pickToken: picked.pickToken,
+  };
+}
+
+let tangentAngleDrag: AngleDrag | null = null;
+
+export const tangentPlaneGesture: ToolGesture = {
+  claimPointerDown: (event, host) => {
+    const store = useConstructionPlaneStore.getState();
+    if (!store.active || store.tool !== 'tangent' || !store.tangentFace) return false;
+    const gizmo = host.constructionAngleGizmo;
+    if (!gizmo || !host.dom) return false;
+    if (!gizmo.hitTest(event.clientX, event.clientY, host.camera, host.dom)) return false;
+    grabDragArrow('construction-tangent-angle');
+    host.setCursor('grabbing');
+    gizmo.setHot(true);
+    const startAngleDeg = parseConstructionAngleDeg(store.tangentAngle);
+    const startPointerRad = pointerAngleOnRingPlane(host.raycaster.ray, gizmo);
+    tangentAngleDrag = {
+      gizmo,
+      startAngleDeg,
+      startPointerRad,
+      lastPointerRad: startPointerRad,
+      accumRad: 0,
+      startX: event.clientX,
+      startY: event.clientY,
+    };
+    return true;
+  },
+  claimPointerMove: (event, host) => {
+    if (!tangentAngleDrag) return false;
+    const store = useConstructionPlaneStore.getState();
+    if (!store.active || store.tool !== 'tangent') {
+      tangentAngleDrag = null;
+      return false;
+    }
+    const curRad = pointerAngleOnRingPlane(host.raycaster.ray, tangentAngleDrag.gizmo);
+    let rawDeg = tangentAngleDrag.startAngleDeg;
+    if (curRad !== null && tangentAngleDrag.lastPointerRad !== null) {
+      let step = curRad - tangentAngleDrag.lastPointerRad;
+      if (step > Math.PI) step -= Math.PI * 2;
+      if (step < -Math.PI) step += Math.PI * 2;
+      tangentAngleDrag.accumRad += step;
+      tangentAngleDrag.lastPointerRad = curRad;
+      rawDeg = tangentAngleDrag.startAngleDeg + THREE.MathUtils.radToDeg(tangentAngleDrag.accumRad);
+    } else {
+      rawDeg = tangentAngleDrag.startAngleDeg + (event.clientX - tangentAngleDrag.startX) * 0.5;
+    }
+    const snapped = snapRotationAngle(rawDeg, !event.shiftKey);
+    const val = formatSketchMm(snapped.angleDeg);
+    store.setTangentAngle(val, 'drag');
+    requestDragFocus('construction-tangent-angle');
+    host.setCursor('grabbing');
+    return true;
+  },
+  fallbackPointerDown: (_event, host) => {
+    const store = useConstructionPlaneStore.getState();
+    if (!store.active || store.tool !== 'tangent') return false;
+    const picked = pickCylindricalFaceUnderPointer(host);
+    if (picked) {
+      store.setTangentFace(picked.ref, picked.initialAngleDeg);
+      host.hoverFace?.(null);
+      return true;
+    }
+    return false;
+  },
+  pointerMove: (event, host) => {
+    const store = useConstructionPlaneStore.getState();
+    if (!store.active || store.tool !== 'tangent') return false;
+    if (event.shiftKey) {
+      store.setHoveredTangentFace(null);
+      host.hoverFace?.(null);
+      return false;
+    }
+    if (store.tangentFace && host.constructionAngleGizmo && host.dom) {
+      const hot = host.constructionAngleGizmo.hitTest(event.clientX, event.clientY, host.camera, host.dom);
+      host.constructionAngleGizmo.setHot(hot);
+      if (hot) {
+        store.setHoveredTangentFace(null);
+        host.hoverFace?.(null);
+        host.setCursor('grab');
+        return true;
+      }
+    }
+    const picked = pickCylindricalFaceUnderPointer(host);
+    store.setHoveredTangentFace(picked ? picked.ref : null);
+    host.hoverFace?.(picked ? (picked.pickToken || picked.ref.faceName) : null);
+    host.setCursor(picked ? 'pointer' : '');
+    return true;
+  },
+  pointerUp: (event, host) => {
+    if (tangentAngleDrag) {
+      const liveGizmo = host.constructionAngleGizmo ?? tangentAngleDrag.gizmo;
+      const stillHovered = Boolean(
+        host.dom && liveGizmo.hitTest(event.clientX, event.clientY, host.camera, host.dom),
+      );
+      liveGizmo.setHot(stillHovered);
+      tangentAngleDrag = null;
+      host.setCursor(stillHovered ? 'grab' : '');
     }
   },
 };

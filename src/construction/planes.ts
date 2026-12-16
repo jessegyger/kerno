@@ -108,6 +108,27 @@ export interface AlongPathRef {
   closed?: boolean;
 }
 
+export type PlanePointRef =
+  | { kind: 'origin'; point: Vec3; label?: string }
+  | { kind: 'vertex'; body: string; point: Vec3; label?: string }
+  | { kind: 'edgePoint'; body: string; edgeName: string; point: Vec3; label?: string }
+  | { kind: 'sketchPoint'; sketchId: string; point: Vec3; label?: string }
+  | { kind: 'point'; point: Vec3; label?: string };
+
+export interface TangentFaceRef {
+  kind: 'cylinder';
+  body: string;
+  faceName: string;
+  cylOrigin: Vec3;
+  cylAxis: Vec3;
+  radius: number;
+  /** Unit radial direction at angle = 0° (perpendicular to cylAxis). */
+  refRadial: Vec3;
+  /** Point along the cylinder axis near where the user clicked. */
+  axisAnchor: Vec3;
+  faceRef?: TopoRef;
+}
+
 export interface PlaneFrame {
   origin: Vec3;
   x: Vec3;
@@ -115,14 +136,19 @@ export interface PlaneFrame {
   normal: Vec3;
 }
 
+export type ConstructionPlaneFeatureType =
+  | 'construction.offsetPlane'
+  | 'construction.anglePlane'
+  | 'construction.midplane'
+  | 'construction.planeAlongPath'
+  | 'construction.planeTwoEdges'
+  | 'construction.planeThreePoints'
+  | 'construction.planeTangent';
+
 export interface ResolvedConstructionPlane extends PlaneFrame {
   id: string;
   name: string;
-  type:
-    | 'construction.offsetPlane'
-    | 'construction.anglePlane'
-    | 'construction.midplane'
-    | 'construction.planeAlongPath';
+  type: ConstructionPlaneFeatureType;
   feature: FeatureNode;
   visible: boolean;
   bounds?: ConstructionPlaneBounds;
@@ -140,12 +166,15 @@ export const BUILTIN_AXIS_LINES: Record<'dat_axis_x' | 'dat_axis_y' | 'dat_axis_
   dat_axis_z: { start: [0, 0, -15], end: [0, 0, 15], dir: [0, 0, 1], label: 'Z Axis' },
 };
 
-export function isConstructionPlaneType(type: string): boolean {
+export function isConstructionPlaneType(type: string): type is ConstructionPlaneFeatureType {
   return (
     type === 'construction.offsetPlane' ||
     type === 'construction.anglePlane' ||
     type === 'construction.midplane' ||
-    type === 'construction.planeAlongPath'
+    type === 'construction.planeAlongPath' ||
+    type === 'construction.planeTwoEdges' ||
+    type === 'construction.planeThreePoints' ||
+    type === 'construction.planeTangent'
   );
 }
 
@@ -191,6 +220,139 @@ export function computePlaneAlongPathFrame(
 
   const ortho = orthonormalFrameFromNormal(tangent);
   return { origin, x: ortho.x, y: ortho.y, normal: ortho.normal };
+}
+
+export function computeTwoEdgesPlaneFrame(
+  s1: Vec3,
+  e1: Vec3,
+  s2: Vec3,
+  e2: Vec3,
+): { frame: PlaneFrame } | { error: string } {
+  const len1 = Math.hypot(e1[0] - s1[0], e1[1] - s1[1], e1[2] - s1[2]);
+  const len2 = Math.hypot(e2[0] - s2[0], e2[1] - s2[1], e2[2] - s2[2]);
+  if (len1 < 1e-6 || len2 < 1e-6) {
+    return { error: 'Selected edges must have non-zero length.' };
+  }
+  const d1 = normalize3(sub3(e1, s1));
+  const d2 = normalize3(sub3(e2, s2));
+  const m1: Vec3 = [(s1[0] + e1[0]) * 0.5, (s1[1] + e1[1]) * 0.5, (s1[2] + e1[2]) * 0.5];
+  const m2: Vec3 = [(s2[0] + e2[0]) * 0.5, (s2[1] + e2[1]) * 0.5, (s2[2] + e2[2]) * 0.5];
+
+  const c = cross3(d1, d2);
+  const cLen = Math.hypot(c[0], c[1], c[2]);
+
+  if (cLen < 1e-4) {
+    // Parallel edges: need non-zero perpendicular separation
+    const diff = sub3(m2, m1);
+    const proj = dot3(diff, d1);
+    const perp = sub3(diff, [d1[0] * proj, d1[1] * proj, d1[2] * proj]);
+    const sep = Math.hypot(perp[0], perp[1], perp[2]);
+    if (sep < 1e-4) {
+      return { error: 'Selected edges are collinear — pick two parallel (offset) or intersecting edges.' };
+    }
+    const y = normalize3(perp);
+    const normal = normalize3(cross3(d1, y));
+    const origin: Vec3 = [(m1[0] + m2[0]) * 0.5, (m1[1] + m2[1]) * 0.5, (m1[2] + m2[2]) * 0.5];
+    return { frame: { origin, x: d1, y: normalize3(cross3(normal, d1)), normal } };
+  }
+
+  const normal: Vec3 = [c[0] / cLen, c[1] / cLen, c[2] / cLen];
+  const skewDist = Math.abs(dot3(sub3(s2, s1), normal));
+  if (skewDist > 0.25) {
+    return { error: 'Selected edges are skew (non-coplanar) — pick two intersecting or parallel edges.' };
+  }
+
+  // Compute closest approach / intersection point on the two lines
+  const r = sub3(s1, s2);
+  const b = dot3(d1, d2);
+  const k = dot3(d1, r);
+  const f = dot3(d2, r);
+  const denom = 1 - b * b;
+  let origin: Vec3;
+  if (Math.abs(denom) > 1e-8) {
+    const t1 = (b * f - k) / denom;
+    const t2 = (f - b * k) / denom;
+    const p1 = addScaled3(s1, d1, t1);
+    const p2 = addScaled3(s2, d2, t2);
+    const mid: Vec3 = [(m1[0] + m2[0]) * 0.5, (m1[1] + m2[1]) * 0.5, (m1[2] + m2[2]) * 0.5];
+    const inter: Vec3 = [(p1[0] + p2[0]) * 0.5, (p1[1] + p2[1]) * 0.5, (p1[2] + p2[2]) * 0.5];
+    const edgeSpan = Math.max(len1, len2, Math.hypot(m2[0] - m1[0], m2[1] - m1[1], m2[2] - m1[2]), 10);
+    const interDist = Math.hypot(inter[0] - mid[0], inter[1] - mid[1], inter[2] - mid[2]);
+    if (interDist > edgeSpan * 3) {
+      const dOff = dot3(sub3(mid, s1), normal);
+      origin = sub3(mid, [normal[0] * dOff, normal[1] * dOff, normal[2] * dOff]);
+    } else {
+      origin = inter;
+    }
+  } else {
+    origin = [(m1[0] + m2[0]) * 0.5, (m1[1] + m2[1]) * 0.5, (m1[2] + m2[2]) * 0.5];
+  }
+  const y = normalize3(cross3(normal, d1));
+  return { frame: { origin, x: d1, y, normal } };
+}
+
+export function computeThreePointsPlaneFrame(
+  p1: Vec3,
+  p2: Vec3,
+  p3: Vec3,
+): { frame: PlaneFrame } | { error: string } {
+  const v1 = sub3(p2, p1);
+  const v2 = sub3(p3, p1);
+  const len1 = Math.hypot(v1[0], v1[1], v1[2]);
+  const len2 = Math.hypot(v2[0], v2[1], v2[2]);
+  if (len1 < 1e-4 || len2 < 1e-4) {
+    return { error: 'Pick three distinct points.' };
+  }
+  const c = cross3(v1, v2);
+  const cLen = Math.hypot(c[0], c[1], c[2]);
+  if (cLen < 1e-4 * len1 * len2) {
+    return { error: 'Selected points are collinear — pick three points that form a triangle.' };
+  }
+  const normal: Vec3 = [c[0] / cLen, c[1] / cLen, c[2] / cLen];
+  const x = normalize3(v1);
+  const y = normalize3(cross3(normal, x));
+  const origin: Vec3 = [
+    (p1[0] + p2[0] + p3[0]) / 3,
+    (p1[1] + p2[1] + p3[1]) / 3,
+    (p1[2] + p2[2] + p3[2]) / 3,
+  ];
+  return { frame: { origin, x, y, normal } };
+}
+
+export function computeTangentPlaneFrame(
+  cylOrigin: Vec3,
+  cylAxis: Vec3,
+  radius: number,
+  refRadial: Vec3,
+  axisAnchor: Vec3,
+  angleDegValue: number,
+): PlaneFrame {
+  const axis = normalize3(cylAxis);
+  const t = dot3(sub3(axisAnchor, cylOrigin), axis);
+  const centerOnAxis = addScaled3(cylOrigin, axis, t);
+
+  const rd = dot3(refRadial, axis);
+  let r0 = sub3(refRadial, [axis[0] * rd, axis[1] * rd, axis[2] * rd]);
+  if (Math.hypot(r0[0], r0[1], r0[2]) < 1e-6) {
+    const ortho = orthonormalFrameFromNormal(axis);
+    r0 = ortho.x;
+  } else {
+    r0 = normalize3(r0);
+  }
+  const u = normalize3(cross3(axis, r0));
+  const rad = ((Number.isFinite(angleDegValue) ? angleDegValue : 0) * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const radial = normalize3([
+    r0[0] * cos + u[0] * sin,
+    r0[1] * cos + u[1] * sin,
+    r0[2] * cos + u[2] * sin,
+  ]);
+  const r = Math.max(0, Math.abs(radius));
+  const origin = addScaled3(centerOnAxis, radial, r);
+  const x = axis;
+  const y = normalize3(cross3(radial, x));
+  return { origin, x, y, normal: radial };
 }
 
 export function normalize3(v: Vec3): Vec3 {
@@ -537,6 +699,37 @@ export function evaluateConstructionFeatureFrame(
     const ratio = Number.isFinite(rawDist) ? Math.max(0, Math.min(1, rawDist)) : 0.5;
     return computePlaneAlongPathFrame(path.points, Boolean(path.closed), ratio);
   }
+  if (feature.type === 'construction.planeTwoEdges') {
+    const edge1 = feature.params.edge1 as AnglePlaneAxisRef | undefined;
+    const edge2 = feature.params.edge2 as AnglePlaneAxisRef | undefined;
+    if (!edge1 || !edge2) return null;
+    const l1 = resolveAngleAxisLine(doc, edge1, ctx);
+    const l2 = resolveAngleAxisLine(doc, edge2, ctx);
+    if (!l1 || !l2) return null;
+    const res = computeTwoEdgesPlaneFrame(l1.start, l1.end, l2.start, l2.end);
+    return 'frame' in res ? res.frame : null;
+  }
+  if (feature.type === 'construction.planeThreePoints') {
+    const p1 = feature.params.point1 as PlanePointRef | undefined;
+    const p2 = feature.params.point2 as PlanePointRef | undefined;
+    const p3 = feature.params.point3 as PlanePointRef | undefined;
+    if (!p1?.point || !p2?.point || !p3?.point) return null;
+    const res = computeThreePointsPlaneFrame(p1.point, p2.point, p3.point);
+    return 'frame' in res ? res.frame : null;
+  }
+  if (feature.type === 'construction.planeTangent') {
+    const face = feature.params.face as TangentFaceRef | undefined;
+    if (!face) return null;
+    const angle = angleDeg((feature.params.angle as ExpressionInput | undefined) ?? '0', ctx);
+    return computeTangentPlaneFrame(
+      face.cylOrigin,
+      face.cylAxis,
+      face.radius,
+      face.refRadial,
+      face.axisAnchor,
+      angle,
+    );
+  }
   return null;
 }
 
@@ -555,12 +748,7 @@ export function resolveDocumentConstructionPlanes(
   for (let i = 0; i < doc.features.length; i += 1) {
     const feature = doc.features[i];
     if (!feature || i >= limit || feature.suppressed) continue;
-    if (
-      feature.type !== 'construction.offsetPlane' &&
-      feature.type !== 'construction.anglePlane' &&
-      feature.type !== 'construction.midplane' &&
-      feature.type !== 'construction.planeAlongPath'
-    ) {
+    if (!isConstructionPlaneType(feature.type)) {
       continue;
     }
 
@@ -932,6 +1120,165 @@ globalCommandRegistry.register({
         ...(bounds ? { bounds } : {}),
       },
       refs: planeAlongPathFeatureRefs(path),
+      status: 'ok',
+    };
+    const withFeature = insertFeature(doc, feature);
+    return syncConstructionDatumsInDoc(withFeature);
+  },
+});
+
+const CreatePlaneTwoEdgesSchema = z.object({
+  id: z.string().optional(),
+  name: z.string().optional(),
+  edge1: AnglePlaneAxisSchema,
+  edge2: AnglePlaneAxisSchema,
+  bounds: BoundsSchema.optional(),
+});
+
+export function planeTwoEdgesFeatureRefs(
+  edge1: AnglePlaneAxisRef,
+  edge2: AnglePlaneAxisRef,
+): Record<string, { kind: 'topo'; body: string; name: string; signature: TopoRef['signature']; policy: TopoRef['policy'] } | { kind: 'feature'; id: string }> {
+  const refs: Record<string, { kind: 'topo'; body: string; name: string; signature: TopoRef['signature']; policy: TopoRef['policy'] } | { kind: 'feature'; id: string }> = {};
+  if (edge1.kind === 'edge' && edge1.edgeRef) refs.edge1 = edge1.edgeRef;
+  else if (edge1.kind === 'sketchLine') refs.edge1 = { kind: 'feature', id: edge1.sketchId };
+  if (edge2.kind === 'edge' && edge2.edgeRef) refs.edge2 = edge2.edgeRef;
+  else if (edge2.kind === 'sketchLine') refs.edge2 = { kind: 'feature', id: edge2.sketchId };
+  return refs;
+}
+
+globalCommandRegistry.register({
+  type: 'construction.planeTwoEdges.create',
+  version: 1,
+  description: 'Creates a construction plane through two intersecting or parallel linear edges, sketch lines, or axes.',
+  schema: CreatePlaneTwoEdgesSchema,
+  execute: (doc, params) => {
+    const id = params.id || mintId('pln_');
+    const name = params.name || nextConstructionPlaneName(doc);
+    const edge1 = params.edge1 as AnglePlaneAxisRef;
+    const edge2 = params.edge2 as AnglePlaneAxisRef;
+    const bounds = parseConstructionPlaneBounds(params.bounds);
+    const feature: FeatureNode = {
+      id,
+      type: 'construction.planeTwoEdges',
+      typeVersion: 1,
+      name,
+      suppressed: false,
+      params: {
+        edge1,
+        edge2,
+        ...(bounds ? { bounds } : {}),
+      },
+      refs: planeTwoEdgesFeatureRefs(edge1, edge2),
+      status: 'ok',
+    };
+    const withFeature = insertFeature(doc, feature);
+    return syncConstructionDatumsInDoc(withFeature);
+  },
+});
+
+export const PlanePointRefSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('origin'), point: Vec3Schema, label: z.string().optional() }),
+  z.object({ kind: z.literal('vertex'), body: z.string().min(1), point: Vec3Schema, label: z.string().optional() }),
+  z.object({
+    kind: z.literal('edgePoint'),
+    body: z.string().min(1),
+    edgeName: z.string().min(1),
+    point: Vec3Schema,
+    label: z.string().optional(),
+  }),
+  z.object({ kind: z.literal('sketchPoint'), sketchId: z.string().min(1), point: Vec3Schema, label: z.string().optional() }),
+  z.object({ kind: z.literal('point'), point: Vec3Schema, label: z.string().optional() }),
+]);
+
+const CreatePlaneThreePointsSchema = z.object({
+  id: z.string().optional(),
+  name: z.string().optional(),
+  point1: PlanePointRefSchema,
+  point2: PlanePointRefSchema,
+  point3: PlanePointRefSchema,
+  bounds: BoundsSchema.optional(),
+});
+
+globalCommandRegistry.register({
+  type: 'construction.planeThreePoints.create',
+  version: 1,
+  description: 'Creates a construction plane through three non-collinear 3D points.',
+  schema: CreatePlaneThreePointsSchema,
+  execute: (doc, params) => {
+    const id = params.id || mintId('pln_');
+    const name = params.name || nextConstructionPlaneName(doc);
+    const bounds = parseConstructionPlaneBounds(params.bounds);
+    const feature: FeatureNode = {
+      id,
+      type: 'construction.planeThreePoints',
+      typeVersion: 1,
+      name,
+      suppressed: false,
+      params: {
+        point1: params.point1,
+        point2: params.point2,
+        point3: params.point3,
+        ...(bounds ? { bounds } : {}),
+      },
+      refs: {},
+      status: 'ok',
+    };
+    const withFeature = insertFeature(doc, feature);
+    return syncConstructionDatumsInDoc(withFeature);
+  },
+});
+
+export const TangentFaceRefSchema = z.object({
+  kind: z.literal('cylinder'),
+  body: z.string().min(1),
+  faceName: z.string().min(1),
+  cylOrigin: Vec3Schema,
+  cylAxis: Vec3Schema,
+  radius: z.number().positive(),
+  refRadial: Vec3Schema,
+  axisAnchor: Vec3Schema,
+  faceRef: TopoRefSchema.optional(),
+});
+
+const CreatePlaneTangentSchema = z.object({
+  id: z.string().optional(),
+  name: z.string().optional(),
+  face: TangentFaceRefSchema,
+  angle: ExprInputSchema.default('0 deg'),
+  bounds: BoundsSchema.optional(),
+});
+
+export function planeTangentFeatureRefs(
+  face: TangentFaceRef,
+): Record<string, { kind: 'topo'; body: string; name: string; signature: TopoRef['signature']; policy: TopoRef['policy'] }> {
+  const refs: Record<string, { kind: 'topo'; body: string; name: string; signature: TopoRef['signature']; policy: TopoRef['policy'] }> = {};
+  if (face.faceRef) refs.face = face.faceRef;
+  return refs;
+}
+
+globalCommandRegistry.register({
+  type: 'construction.planeTangent.create',
+  version: 1,
+  description: 'Creates a construction plane tangent to a cylindrical face at a specified angle.',
+  schema: CreatePlaneTangentSchema,
+  execute: (doc, params) => {
+    const id = params.id || mintId('pln_');
+    const name = params.name || nextConstructionPlaneName(doc);
+    const face = params.face as TangentFaceRef;
+    const bounds = parseConstructionPlaneBounds(params.bounds);
+    const feature: FeatureNode = {
+      id,
+      type: 'construction.planeTangent',
+      typeVersion: 1,
+      name,
+      suppressed: false,
+      params: {
+        face,
+        angle: toExpression(params.angle ?? '0 deg'),
+        ...(bounds ? { bounds } : {}),
+      },
+      refs: planeTangentFeatureRefs(face),
       status: 'ok',
     };
     const withFeature = insertFeature(doc, feature);

@@ -381,7 +381,10 @@ export function Browser() {
       feature.type === 'construction.offsetPlane' ||
       feature.type === 'construction.anglePlane' ||
       feature.type === 'construction.midplane' ||
-      feature.type === 'construction.planeAlongPath',
+      feature.type === 'construction.planeAlongPath' ||
+      feature.type === 'construction.planeTwoEdges' ||
+      feature.type === 'construction.planeThreePoints' ||
+      feature.type === 'construction.planeTangent',
   );
   const bodyList = browserBodyRows(bodies, solids, generation, document.bodyOrder);
 

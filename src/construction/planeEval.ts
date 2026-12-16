@@ -8,6 +8,9 @@ import {
   computeMidplaneFrame,
   computeOffsetPlaneFrame,
   computePlaneAlongPathFrame,
+  computeTangentPlaneFrame,
+  computeThreePointsPlaneFrame,
+  computeTwoEdgesPlaneFrame,
   defaultRefNormalForAxis,
   orthonormalFrameFromNormal,
   resolveAngleAxisLine,
@@ -18,6 +21,8 @@ import {
   type AnglePlaneRefPlane,
   type OffsetPlaneBaseRef,
   type PlaneFrame,
+  type PlanePointRef,
+  type TangentFaceRef,
   type Vec3,
 } from './planes';
 
@@ -258,6 +263,121 @@ registerFeatureEvaluator('construction.planeAlongPath', (_adapter, doc, feature)
   const rawDist = Number(feature.params.distance ?? 0.5);
   const ratio = Number.isFinite(rawDist) ? Math.max(0, Math.min(1, rawDist)) : 0.5;
   const frame = computePlaneAlongPathFrame(path.points, Boolean(path.closed), ratio);
+
+  doc.datums[feature.id] = {
+    id: feature.id,
+    name: feature.name,
+    kind: 'plane',
+    origin: frame.origin,
+    direction: frame.normal,
+    up: frame.y,
+    builtIn: false,
+    visible: feature.visible !== false,
+  };
+
+  return { kind: 'pass' };
+});
+
+registerFeatureEvaluator('construction.planeTwoEdges', (adapter, doc, feature, bodies, ctx) => {
+  const edge1 = feature.params.edge1 as AnglePlaneAxisRef | undefined;
+  const edge2 = feature.params.edge2 as AnglePlaneAxisRef | undefined;
+  if (!edge1 || !edge2) throw new Error('Plane Through Two Edges needs two linear edges or axes.');
+
+  let warning: string | undefined;
+  const resolveEdge = (axis: AnglePlaneAxisRef, refKey: 'edge1' | 'edge2'): { start: Vec3; end: Vec3 } => {
+    if (axis.kind === 'edge') {
+      const host = bodies.find((b) => b.bodyId === axis.body);
+      let resolvedName = axis.edgeName;
+      let resolvedAt: Vec3 = [
+        (axis.start[0] + axis.end[0]) / 2,
+        (axis.start[1] + axis.end[1]) / 2,
+        (axis.start[2] + axis.end[2]) / 2,
+      ];
+      const ref =
+        !Array.isArray(feature.refs[refKey]) && feature.refs[refKey]?.kind === 'topo'
+          ? (feature.refs[refKey] as TopoRef)
+          : axis.edgeRef;
+      if (host && ref) {
+        const res = resolveTopoRef(ref.name, ref.signature, ref.policy, host.nameTable);
+        if (res.status === 'error' || res.entities.length === 0) {
+          throw new Error(res.message || `Reference lost: edge '${ref.name}' was not found.`);
+        }
+        resolvedName = res.entities[0].name;
+        resolvedAt = res.entities[0].signature.centroid;
+        if (res.status === 'warning' && !warning) warning = res.message;
+      }
+      const live = host ? adapter.resolveEdgeLine(host.shape, resolvedName, resolvedAt) : null;
+      if (live) return { start: live.start, end: live.end };
+    }
+    const fallback = resolveAngleAxisLine(doc, axis, ctx);
+    if (!fallback) throw new Error(`Plane Through Two Edges: ${refKey} was not found.`);
+    return { start: fallback.start, end: fallback.end };
+  };
+
+  const l1 = resolveEdge(edge1, 'edge1');
+  const l2 = resolveEdge(edge2, 'edge2');
+  const result = computeTwoEdgesPlaneFrame(l1.start, l1.end, l2.start, l2.end);
+  if ('error' in result) {
+    throw new Error(result.error);
+  }
+  const { frame } = result;
+
+  doc.datums[feature.id] = {
+    id: feature.id,
+    name: feature.name,
+    kind: 'plane',
+    origin: frame.origin,
+    direction: frame.normal,
+    up: frame.y,
+    builtIn: false,
+    visible: feature.visible !== false,
+  };
+
+  return {
+    kind: 'pass',
+    ...(warning ? { status: 'warning' as const, statusMessage: warning } : {}),
+  };
+});
+
+registerFeatureEvaluator('construction.planeThreePoints', (_adapter, doc, feature) => {
+  const p1 = feature.params.point1 as PlanePointRef | undefined;
+  const p2 = feature.params.point2 as PlanePointRef | undefined;
+  const p3 = feature.params.point3 as PlanePointRef | undefined;
+  if (!p1?.point || !p2?.point || !p3?.point) {
+    throw new Error('Plane Through Three Points needs three points.');
+  }
+  const result = computeThreePointsPlaneFrame(p1.point, p2.point, p3.point);
+  if ('error' in result) {
+    throw new Error(result.error);
+  }
+  const { frame } = result;
+
+  doc.datums[feature.id] = {
+    id: feature.id,
+    name: feature.name,
+    kind: 'plane',
+    origin: frame.origin,
+    direction: frame.normal,
+    up: frame.y,
+    builtIn: false,
+    visible: feature.visible !== false,
+  };
+
+  return { kind: 'pass' };
+});
+
+registerFeatureEvaluator('construction.planeTangent', (_adapter, doc, feature, _bodies, ctx) => {
+  const face = feature.params.face as TangentFaceRef | undefined;
+  if (!face) throw new Error('Tangent Plane needs a cylindrical face.');
+  const angle = angleDeg((feature.params.angle as ExpressionInput | undefined) ?? '0', ctx);
+  const frame = computeTangentPlaneFrame(
+    face.cylOrigin,
+    face.cylAxis,
+    face.radius,
+    face.refRadial,
+    face.axisAnchor,
+    angle,
+  );
 
   doc.datums[feature.id] = {
     id: feature.id,

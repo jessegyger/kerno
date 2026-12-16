@@ -1,7 +1,13 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useDocumentStore } from '../core/commands/store';
 import { useConstructionPlaneStore } from '../construction/constructionPlaneSession';
-import type { AlongPathRef, AnglePlaneAxisRef, OffsetPlaneBaseRef } from '../construction/planes';
+import type {
+  AlongPathRef,
+  AnglePlaneAxisRef,
+  OffsetPlaneBaseRef,
+  PlanePointRef,
+  TangentFaceRef,
+} from '../construction/planes';
 import { autoFocusSelect, bindDraggedInput } from './dragInput';
 import {
   HudActions,
@@ -61,6 +67,23 @@ function describeAngleAxis(axis: AnglePlaneAxisRef | null): string {
   return 'Line (1)';
 }
 
+function describeTwoEdgeSlot(slot: 1 | 2, edge: AnglePlaneAxisRef | null): string {
+  if (!edge) return `Edge ${slot}`;
+  if (edge.kind === 'datumAxis') {
+    const label = edge.id === 'dat_axis_x' ? 'X' : edge.id === 'dat_axis_y' ? 'Y' : 'Z';
+    return `Edge ${slot}: ${label}`;
+  }
+  return `Edge ${slot}: ${edge.kind === 'edge' ? 'Edge' : 'Line'}`;
+}
+
+function describePointSlot(slot: 1 | 2 | 3, pt: PlanePointRef | null): string {
+  if (!pt) return `Pt ${slot}`;
+  if (pt.kind === 'origin') return `Pt ${slot}: Origin`;
+  if (pt.kind === 'vertex') return `Pt ${slot}: Vertex`;
+  if (pt.kind === 'sketchPoint') return `Pt ${slot}: Sketch`;
+  return `Pt ${slot}: Edge`;
+}
+
 export function ConstructionPlaneHud() {
   const active = useConstructionPlaneStore((s) => s.active);
   const tool = useConstructionPlaneStore((s) => s.tool);
@@ -81,6 +104,16 @@ export function ConstructionPlaneHud() {
   const pathRef = useConstructionPlaneStore((s) => s.pathRef);
   const pathDistance = useConstructionPlaneStore((s) => s.pathDistance);
   const pathDistanceTyped = useConstructionPlaneStore((s) => s.pathDistanceTyped);
+  const twoEdge1 = useConstructionPlaneStore((s) => s.twoEdge1);
+  const twoEdge2 = useConstructionPlaneStore((s) => s.twoEdge2);
+  const twoEdgePick = useConstructionPlaneStore((s) => s.twoEdgePick);
+  const point1 = useConstructionPlaneStore((s) => s.point1);
+  const point2 = useConstructionPlaneStore((s) => s.point2);
+  const point3 = useConstructionPlaneStore((s) => s.point3);
+  const pointPick = useConstructionPlaneStore((s) => s.pointPick);
+  const tangentFace = useConstructionPlaneStore((s) => s.tangentFace);
+  const tangentAngle = useConstructionPlaneStore((s) => s.tangentAngle);
+  const tangentAngleTyped = useConstructionPlaneStore((s) => s.tangentAngleTyped);
   const showOriginPicker = useConstructionPlaneStore((s) => s.showOriginPicker);
   const error = useConstructionPlaneStore((s) => s.error);
 
@@ -93,6 +126,14 @@ export function ConstructionPlaneHud() {
   const setMidplanePick = useConstructionPlaneStore((s) => s.setMidplanePick);
   const setPathRef = useConstructionPlaneStore((s) => s.setPathRef);
   const setPathDistance = useConstructionPlaneStore((s) => s.setPathDistance);
+  const setTwoEdge = useConstructionPlaneStore((s) => s.setTwoEdge);
+  const setTwoEdgePick = useConstructionPlaneStore((s) => s.setTwoEdgePick);
+  const setThreePoint = useConstructionPlaneStore((s) => s.setThreePoint);
+  const setPointPick = useConstructionPlaneStore((s) => s.setPointPick);
+  const setTangentFace = useConstructionPlaneStore((s) => s.setTangentFace);
+  const setTangentAngle = useConstructionPlaneStore((s) => s.setTangentAngle);
+  const rotateTangent90 = useConstructionPlaneStore((s) => s.rotateTangent90);
+  const flipTangentAngle = useConstructionPlaneStore((s) => s.flipTangentAngle);
   const commit = useConstructionPlaneStore((s) => s.commit);
   const close = useConstructionPlaneStore((s) => s.close);
 
@@ -101,6 +142,7 @@ export function ConstructionPlaneHud() {
   const distRef = useRef<HTMLInputElement>(null);
   const angleRef = useRef<HTMLInputElement>(null);
   const pathDistRef = useRef<HTMLInputElement>(null);
+  const tangentAngleRef = useRef<HTMLInputElement>(null);
   const [hot, setHot] = useState(false);
 
   useEffect(() => {
@@ -110,6 +152,9 @@ export function ConstructionPlaneHud() {
     }
     if (tool === 'alongPath') {
       return bindDraggedInput('construction-path-distance', () => pathDistRef.current);
+    }
+    if (tool === 'tangent') {
+      return bindDraggedInput('construction-tangent-angle', () => tangentAngleRef.current);
     }
     return bindDraggedInput('construction-angle-deg', () => angleRef.current);
   }, [active, tool]);
@@ -125,8 +170,26 @@ export function ConstructionPlaneHud() {
     } else if (tool === 'angle') {
       if (!angleAxis || angleTyped) return;
       autoFocusSelect(angleRef.current);
+    } else if (tool === 'tangent') {
+      if (!tangentFace || tangentAngleTyped) return;
+      autoFocusSelect(tangentAngleRef.current);
     }
-  }, [active, tool, offsetBase, offsetDistance, offsetDistanceTyped, angleAxis, angleValue, angleTyped, pathRef, pathDistance, pathDistanceTyped]);
+  }, [
+    active,
+    tool,
+    offsetBase,
+    offsetDistance,
+    offsetDistanceTyped,
+    angleAxis,
+    angleValue,
+    angleTyped,
+    pathRef,
+    pathDistance,
+    pathDistanceTyped,
+    tangentFace,
+    tangentAngle,
+    tangentAngleTyped,
+  ]);
 
   if (!active) return null;
 
@@ -137,7 +200,13 @@ export function ConstructionPlaneHud() {
         ? Boolean(midplane1 && midplane2)
         : tool === 'alongPath'
           ? Boolean(pathRef)
-          : Boolean(angleAxis);
+          : tool === 'twoEdges'
+            ? Boolean(twoEdge1 && twoEdge2)
+            : tool === 'threePoints'
+              ? Boolean(point1 && point2 && point3)
+              : tool === 'tangent'
+                ? Boolean(tangentFace)
+                : Boolean(angleAxis);
 
   const title =
     tool === 'offset'
@@ -152,9 +221,21 @@ export function ConstructionPlaneHud() {
           ? editingId
             ? 'Edit Plane Along Path'
             : 'Plane Along Path'
-          : editingId
-            ? 'Edit Plane at Angle'
-            : 'Plane at Angle';
+          : tool === 'twoEdges'
+            ? editingId
+              ? 'Edit Plane Through Two Edges'
+              : 'Plane Through Two Edges'
+            : tool === 'threePoints'
+              ? editingId
+                ? 'Edit Plane Through Three Points'
+                : 'Plane Through Three Points'
+              : tool === 'tangent'
+                ? editingId
+                  ? 'Edit Tangent Plane'
+                  : 'Tangent Plane'
+                : editingId
+                  ? 'Edit Plane at Angle'
+                  : 'Plane at Angle';
 
   const toolId =
     tool === 'offset'
@@ -163,7 +244,13 @@ export function ConstructionPlaneHud() {
         ? 'midplane'
         : tool === 'alongPath'
           ? 'planeAlongPath'
-          : 'planeAtAngle';
+          : tool === 'twoEdges'
+            ? 'planeTwoEdges'
+            : tool === 'threePoints'
+              ? 'planeThreePoints'
+              : tool === 'tangent'
+                ? 'planeTangent'
+                : 'planeAtAngle';
 
   return (
     <ToolHudShell
@@ -191,11 +278,21 @@ export function ConstructionPlaneHud() {
         midplanePick={midplanePick}
         pathRef={pathRef}
         pathDistance={pathDistance}
+        twoEdge1={twoEdge1}
+        twoEdge2={twoEdge2}
+        twoEdgePick={twoEdgePick}
+        point1={point1}
+        point2={point2}
+        point3={point3}
+        pointPick={pointPick}
+        tangentFace={tangentFace}
+        tangentAngle={tangentAngle}
         showOriginPicker={showOriginPicker}
         hot={hot}
         distRef={distRef}
         angleRef={angleRef}
         pathDistRef={pathDistRef}
+        tangentAngleRef={tangentAngleRef}
         setHot={setHot}
         toggleOriginPicker={toggleOriginPicker}
         setOffsetDistance={setOffsetDistance}
@@ -206,6 +303,14 @@ export function ConstructionPlaneHud() {
         setMidplanePick={setMidplanePick}
         setPathRef={setPathRef}
         setPathDistance={setPathDistance}
+        setTwoEdge={setTwoEdge}
+        setTwoEdgePick={setTwoEdgePick}
+        setThreePoint={setThreePoint}
+        setPointPick={setPointPick}
+        setTangentFace={setTangentFace}
+        setTangentAngle={setTangentAngle}
+        rotateTangent90={rotateTangent90}
+        flipTangentAngle={flipTangentAngle}
       />
     </ToolHudShell>
   );
@@ -227,11 +332,21 @@ function ConstructionPlaneHudBody({
   midplanePick,
   pathRef,
   pathDistance,
+  twoEdge1,
+  twoEdge2,
+  twoEdgePick,
+  point1,
+  point2,
+  point3,
+  pointPick,
+  tangentFace,
+  tangentAngle,
   showOriginPicker,
   hot,
   distRef,
   angleRef,
   pathDistRef,
+  tangentAngleRef,
   setHot,
   toggleOriginPicker,
   setOffsetDistance,
@@ -242,8 +357,16 @@ function ConstructionPlaneHudBody({
   setMidplanePick,
   setPathRef,
   setPathDistance,
+  setTwoEdge,
+  setTwoEdgePick,
+  setThreePoint,
+  setPointPick,
+  setTangentFace,
+  setTangentAngle,
+  rotateTangent90,
+  flipTangentAngle,
 }: {
-  tool: 'offset' | 'midplane' | 'angle' | 'alongPath';
+  tool: 'offset' | 'midplane' | 'angle' | 'alongPath' | 'twoEdges' | 'threePoints' | 'tangent';
   editingId: string | null;
   ready: boolean;
   datums: Record<string, { name: string }>;
@@ -258,11 +381,21 @@ function ConstructionPlaneHudBody({
   midplanePick: 1 | 2;
   pathRef: AlongPathRef | null;
   pathDistance: string;
+  twoEdge1: AnglePlaneAxisRef | null;
+  twoEdge2: AnglePlaneAxisRef | null;
+  twoEdgePick: 1 | 2;
+  point1: PlanePointRef | null;
+  point2: PlanePointRef | null;
+  point3: PlanePointRef | null;
+  pointPick: 1 | 2 | 3;
+  tangentFace: TangentFaceRef | null;
+  tangentAngle: string;
   showOriginPicker: boolean;
   hot: boolean;
   distRef: React.RefObject<HTMLInputElement | null>;
   angleRef: React.RefObject<HTMLInputElement | null>;
   pathDistRef: React.RefObject<HTMLInputElement | null>;
+  tangentAngleRef: React.RefObject<HTMLInputElement | null>;
   setHot: (hot: boolean) => void;
   toggleOriginPicker: () => void;
   setOffsetDistance: (value: string, source: 'type' | 'drag') => void;
@@ -273,6 +406,14 @@ function ConstructionPlaneHudBody({
   setMidplanePick: (slot: 1 | 2) => void;
   setPathRef: (path: AlongPathRef | null) => void;
   setPathDistance: (value: string, source: 'type' | 'drag' | 'snap') => void;
+  setTwoEdge: (slot: 1 | 2, ref: AnglePlaneAxisRef | null) => void;
+  setTwoEdgePick: (slot: 1 | 2) => void;
+  setThreePoint: (slot: 1 | 2 | 3, ref: PlanePointRef | null) => void;
+  setPointPick: (slot: 1 | 2 | 3) => void;
+  setTangentFace: (face: TangentFaceRef | null) => void;
+  setTangentAngle: (value: string, source: 'type' | 'drag' | 'snap') => void;
+  rotateTangent90: () => void;
+  flipTangentAngle: () => void;
 }) {
   const layout = useHudLayout();
   const isVertical = layout === 'vertical';
@@ -339,6 +480,85 @@ function ConstructionPlaneHudBody({
           </HudSegmented>
           {originBtn}
         </HudPair>
+      ) : tool === 'twoEdges' ? (
+        <HudPair>
+          <HudSegmented ariaLabel="Two edges" columns={2}>
+            {([1, 2] as const).map((slot) => {
+              const edge = slot === 1 ? twoEdge1 : twoEdge2;
+              const activeSlot = twoEdgePick === slot;
+              return (
+                <span key={slot} style={stepSegmentStyle(activeSlot, Boolean(edge), isVertical)}>
+                  <button
+                    type="button"
+                    aria-pressed={activeSlot}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => setTwoEdgePick(slot)}
+                    style={stepHitBtnStyle(activeSlot, Boolean(edge))}
+                    title={`Click to select edge ${slot}`}
+                  >
+                    {describeTwoEdgeSlot(slot, edge)}
+                  </button>
+                  {edge ? (
+                    <button
+                      type="button"
+                      aria-label={`Clear edge ${slot}`}
+                      title={`Clear edge ${slot}`}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setTwoEdge(slot, null);
+                      }}
+                      style={clearSlotBtnStyle}
+                    >
+                      ×
+                    </button>
+                  ) : null}
+                </span>
+              );
+            })}
+          </HudSegmented>
+          {originBtn}
+        </HudPair>
+      ) : tool === 'threePoints' ? (
+        <HudPair>
+          <HudSegmented ariaLabel="Three points" columns={3}>
+            {([1, 2, 3] as const).map((slot) => {
+              const pt = slot === 1 ? point1 : slot === 2 ? point2 : point3;
+              const activeSlot = pointPick === slot;
+              return (
+                <span key={slot} style={stepSegmentStyle(activeSlot, Boolean(pt), isVertical)}>
+                  <button
+                    type="button"
+                    aria-pressed={activeSlot}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => setPointPick(slot)}
+                    style={stepHitBtnStyle(activeSlot, Boolean(pt))}
+                    title={`Click to select point ${slot}`}
+                  >
+                    {describePointSlot(slot, pt)}
+                  </button>
+                  {pt ? (
+                    <button
+                      type="button"
+                      aria-label={`Clear point ${slot}`}
+                      title={`Clear point ${slot}`}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setThreePoint(slot, null);
+                      }}
+                      style={clearSlotBtnStyle}
+                    >
+                      ×
+                    </button>
+                  ) : null}
+                </span>
+              );
+            })}
+          </HudSegmented>
+        </HudPair>
       ) : (
         <HudPair>
           <div style={{ flex: isVertical ? 1 : undefined, minWidth: 0 }}>
@@ -358,7 +578,11 @@ function ConstructionPlaneHudBody({
                         ? 'Solid Edge'
                         : 'Sketch Path'
                       : 'Click a sketch curve or solid edge'
-                    : describeAngleAxis(angleAxis)}
+                    : tool === 'tangent'
+                      ? tangentFace
+                        ? `Cylinder (R ${tangentFace.radius.toFixed(1)} mm)`
+                        : 'Click a cylindrical face'
+                      : describeAngleAxis(angleAxis)}
               </span>
             </HudStatusPill>
           </div>
@@ -371,6 +595,17 @@ function ConstructionPlaneHudBody({
             >
               Change
             </button>
+          ) : tool === 'tangent' ? (
+            tangentFace ? (
+              <button
+                type="button"
+                onClick={() => setTangentFace(null)}
+                style={modeBtn(false)}
+                title="Pick a different cylindrical face"
+              >
+                Change
+              </button>
+            ) : null
           ) : (
             originBtn
           )}
@@ -488,6 +723,47 @@ function ConstructionPlaneHudBody({
               title="Pick a planar face or plane as the 0° reference"
             >
               {angleRefPicking ? 'Click Plane…' : 'Ref Plane'}
+            </button>
+          </HudPair>
+        </HudField>
+      ) : null}
+
+      {tool === 'tangent' && tangentFace ? (
+        <HudField label="Angle" hideLabelInHorizontal>
+          <HudPair>
+            <label style={adaptiveFieldBoxStyle('construction', hot, layout)}>
+              <VariableOfferInput
+                ref={tangentAngleRef}
+                value={tangentAngle.replace(/deg$/i, '').replace(/°$/i, '')}
+                placeholder="0"
+                aria-label="Tangent plane angle in degrees"
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
+                onFocus={() => setHot(true)}
+                onBlur={() => setHot(false)}
+                onChange={(event) => setTangentAngle(event.target.value, 'type')}
+                style={adaptiveInputStyle(layout, 58, tangentAngle.replace(/deg$/i, '').replace(/°$/i, ''))}
+              />
+              <span style={unitStyle}>deg</span>
+            </label>
+            <button
+              type="button"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={rotateTangent90}
+              style={modeBtn(false)}
+              title="Rotate tangent plane +90° around cylinder"
+            >
+              +90°
+            </button>
+            <button
+              type="button"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={flipTangentAngle}
+              style={modeBtn(false)}
+              title="Flip tangent plane 180° to opposite side"
+            >
+              Flip
             </button>
           </HudPair>
         </HudField>
