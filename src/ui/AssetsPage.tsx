@@ -36,6 +36,7 @@ import { formatBytes, type CloudAssetSummary } from '../cloud/plans';
 import type { AssetKind, AssetSummary } from '../core/io/assetLibrary';
 import { downloadBytes, IMPORT_ACCEPT_ATTR, sanitizeFileName } from '../core/io/fileActions';
 import { analyzeSvgPolylines, simplifySvgDocument, type SvgPolyline } from '../core/io/svgImport';
+import type { PreviewProgressInfo } from '../kernel/previewClient';
 import type { TessellatedSolid } from '../kernel/adapter';
 import { useAssetStore, type AssetFilter, type StagedImport } from '../session/assetStore';
 import { MenuItem, menuDividerStyle, menuPanelStyle } from './Menu';
@@ -1851,8 +1852,75 @@ function StagedImportInspector({
         {staged.kind === 'part' ? (
           <div style={{ ...previewBoxStyle, flex: 1, minHeight: 0, overflow: 'hidden', alignItems: 'stretch' }}>
             {staged.loadingPreview ? (
-              <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center', color: cssVar('text-muted'), fontSize: 13 }}>
-                Parsing &amp; tessellating 3D file once (cached for instant workspace insertion)…
+              <StagedPartLoadingPanel
+                filename={staged.filename}
+                byteLength={staged.bytes.length}
+                startedAt={staged.previewStartedAt}
+                progress={staged.previewProgress}
+                canInsertNow={Boolean(staged.dataBase64)}
+                onInsertNow={() => void handlePlace(false)}
+                onCancel={() => useAssetStore.getState().cancelStagedPreview()}
+              />
+            ) : staged.previewSkippedLarge ? (
+              <div
+                style={{
+                  flex: 1,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 10,
+                  padding: '24px 20px',
+                  textAlign: 'center',
+                }}
+              >
+                <div style={{ fontSize: 13.5, fontWeight: 600, color: cssVar('text') }}>
+                  {staged.filename}{' '}
+                  <span style={{ fontWeight: 400, color: cssVar('text-muted') }}>
+                    · {(staged.bytes.length / (1024 * 1024)).toFixed(1)} MB
+                  </span>
+                </div>
+                <div style={{ fontSize: 12, color: cssVar('text-muted'), maxWidth: 360, lineHeight: 1.5 }}>
+                  3D preview is skipped for large files so Kerno only parses and tessellates it once when inserted.
+                </div>
+                <div style={{ display: 'flex', gap: 8, marginTop: 4, flexWrap: 'wrap', justifyContent: 'center' }}>
+                  <button
+                    type="button"
+                    onClick={() => void handlePlace(false)}
+                    disabled={busy}
+                    style={{
+                      padding: '6px 14px',
+                      borderRadius: 6,
+                      border: `1px solid ${cssVar('accent')}`,
+                      background: cssVar('accent'),
+                      color: '#fff',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: busy ? 'wait' : 'pointer',
+                      fontFamily: 'inherit',
+                    }}
+                  >
+                    Insert into Workspace
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void useAssetStore.getState().startStagedPartPreview()}
+                    disabled={busy}
+                    style={{
+                      padding: '6px 14px',
+                      borderRadius: 6,
+                      border: `1px solid ${cssVar('border-strong')}`,
+                      background: cssVar('section-bg'),
+                      color: cssVar('text'),
+                      fontSize: 12,
+                      fontWeight: 500,
+                      cursor: busy ? 'wait' : 'pointer',
+                      fontFamily: 'inherit',
+                    }}
+                  >
+                    Generate 3D Preview Anyway
+                  </button>
+                </div>
               </div>
             ) : staged.previewError ? (
               <div style={errorBannerStyle}>{staged.previewError}</div>
@@ -3117,3 +3185,179 @@ const paneDividerLineStyle: CSSProperties = {
   background: cssVar('border-muted'),
   transition: 'background 120ms ease, opacity 120ms ease',
 };
+
+function StagedPartLoadingPanel({
+  filename,
+  byteLength,
+  startedAt,
+  progress,
+  canInsertNow,
+  onInsertNow,
+  onCancel,
+}: {
+  filename: string;
+  byteLength: number;
+  startedAt?: number;
+  progress?: PreviewProgressInfo | null;
+  canInsertNow?: boolean;
+  onInsertNow?: () => void;
+  onCancel: () => void;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const elapsedSec = Math.max(0, Math.floor((now - (startedAt ?? now)) / 1000));
+  const mm = Math.floor(elapsedSec / 60);
+  const ss = String(elapsedSec % 60).padStart(2, '0');
+  const sizeMb = byteLength > 0 ? byteLength / (1024 * 1024) : 0;
+  const sizeLabel =
+    sizeMb >= 1
+      ? `${sizeMb.toFixed(1)} MB`
+      : byteLength > 0
+        ? `${Math.max(1, Math.round(byteLength / 1024))} KB`
+        : '';
+
+  const phaseText = (() => {
+    if (!progress) return 'Parsing & tessellating 3D file…';
+    if (progress.currentName && progress.phase === 'parsing') return progress.currentName;
+    if (progress.phase === 'parsing') return 'Parsing STEP geometry…';
+    if (progress.phase === 'tessellating' && progress.total > 0) {
+      const label = progress.currentName ? ` · ${progress.currentName}` : '';
+      return `Tessellating body ${progress.done} of ${progress.total}${label}`;
+    }
+    return 'Finalizing preview…';
+  })();
+
+  const determinate = Boolean(progress && progress.phase === 'tessellating' && progress.total > 0);
+  const pct = determinate ? Math.max(5, Math.min(100, Math.round(progress!.percent))) : 0;
+
+  return (
+    <div
+      style={{
+        flex: 1,
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 12,
+        padding: '24px 20px',
+        textAlign: 'center',
+      }}
+    >
+      <style>{`
+        @keyframes gcad-step-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+        @keyframes gcad-step-indet {
+          0% { transform: translateX(-100%); }
+          100% { transform: translateX(260%); }
+        }
+      `}</style>
+      <div
+        aria-hidden="true"
+        style={{
+          width: 28,
+          height: 28,
+          borderRadius: '50%',
+          border: `2.5px solid ${cssVar('border-strong')}`,
+          borderTopColor: cssVar('accent'),
+          animation: 'gcad-step-spin 0.85s linear infinite',
+        }}
+      />
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 3, maxWidth: 360 }}>
+        <div style={{ fontSize: 13, fontWeight: 600, color: cssVar('text') }}>
+          {filename}
+          {sizeLabel ? (
+            <span style={{ fontWeight: 400, color: cssVar('text-muted') }}> · {sizeLabel}</span>
+          ) : null}
+        </div>
+        <div style={{ fontSize: 12, color: cssVar('text-muted') }}>
+          {phaseText} <span style={{ color: cssVar('text-faint') }}>({mm}:{ss})</span>
+        </div>
+      </div>
+
+      <div
+        style={{
+          width: '100%',
+          maxWidth: 280,
+          height: 6,
+          borderRadius: 999,
+          background: cssVar('chrome-inset'),
+          border: `1px solid ${cssVar('border')}`,
+          overflow: 'hidden',
+          position: 'relative',
+        }}
+      >
+        {determinate ? (
+          <div
+            style={{
+              width: `${pct}%`,
+              height: '100%',
+              background: cssVar('accent'),
+              borderRadius: 999,
+              transition: 'width 180ms ease',
+            }}
+          />
+        ) : (
+          <div
+            style={{
+              width: '38%',
+              height: '100%',
+              background: cssVar('accent'),
+              borderRadius: 999,
+              animation: 'gcad-step-indet 1.35s ease-in-out infinite',
+            }}
+          />
+        )}
+      </div>
+
+      {sizeMb >= 10 ? (
+        <div style={{ fontSize: 11, color: cssVar('text-faint'), maxWidth: 320, lineHeight: 1.45 }}>
+          Large STEP files can take a moment to parse in browser WASM (cached after the first load).
+        </div>
+      ) : null}
+
+      <div style={{ display: 'flex', gap: 8, marginTop: 2, flexWrap: 'wrap', justifyContent: 'center' }}>
+        {onInsertNow ? (
+          <button
+            type="button"
+            disabled={!canInsertNow}
+            onClick={onInsertNow}
+            style={{
+              padding: '5px 14px',
+              borderRadius: 6,
+              border: `1px solid ${cssVar('accent')}`,
+              background: cssVar('accent'),
+              color: '#fff',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: canInsertNow ? 'pointer' : 'not-allowed',
+              opacity: canInsertNow ? 1 : 0.55,
+              fontFamily: 'inherit',
+            }}
+          >
+            Insert Now (Skip Preview)
+          </button>
+        ) : null}
+        <button
+          type="button"
+          onClick={onCancel}
+          style={{
+            padding: '5px 14px',
+            borderRadius: 6,
+            border: `1px solid ${cssVar('border-strong')}`,
+            background: cssVar('section-bg'),
+            color: cssVar('text'),
+            fontSize: 12,
+            fontWeight: 500,
+            cursor: 'pointer',
+            fontFamily: 'inherit',
+          }}
+        >
+          Cancel Preview
+        </button>
+      </div>
+    </div>
+  );
+}

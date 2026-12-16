@@ -8769,7 +8769,8 @@ export class SMLibKernelAdapter {
   public tessellateSolid(
     bodyId: string,
     part: SmlibPart | ShapeHandle,
-    nameTable: NameTable
+    nameTable: NameTable,
+    onFaceProgress?: (done: number, total: number) => void,
   ): TessellatedSolid {
     if (!this.smlib) throw new Error('Kernel not initialized');
 
@@ -8841,7 +8842,13 @@ export class SMLibKernelAdapter {
         return entry.copies?.[idx - 1] ?? entry.signature;
       };
 
+      let lastFaceProgressMs = 0;
+      const reportFaces = Boolean(onFaceProgress && faceGeoms.length >= 60);
       for (let i = 0; i < faceGeoms.length; i++) {
+        if (reportFaces && (i === 0 || i === faceGeoms.length - 1 || performance.now() - lastFaceProgressMs >= 120)) {
+          lastFaceProgressMs = performance.now();
+          onFaceProgress!(i + 1, faceGeoms.length);
+        }
         const fg = faceGeoms[i]!;
         const fObj = faces[i];
         const faceName = faceNames[i];

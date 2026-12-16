@@ -18,7 +18,7 @@ import {
   stepFinger,
   type FingerGesture,
 } from './fingerGesture';
-import { boundsOfImportFrame, boundsOfSolids, isBoundsWellFramed, nextImportFrame, type ImportFitWatch } from './frameView';
+import { boundsOfImportFrame, boundsOfSolids, isBoundsWellFramed, nextImportFrame, solidsForImportFrame, type ImportFitWatch } from './frameView';
 import { ViewCubeHUD } from './ViewCubeHUD';
 import { ViewCubeAdjuster, type ViewCubeAdjustAnchor } from '../ui/ViewCubeAdjuster';
 import { drawnModelEdge, type RefinedRegionPatch } from '../kernel/adapter';
@@ -32,6 +32,15 @@ import {
 } from './zoomRefine';
 import { guardModelRaycast, kernelAcceptsModelEdits, refineViewportRegion, useKernelStore } from '../kernel/client';
 import { applyAppearanceToMaterial, createStudioEnvironment, ensureBoxProjectedUvs } from './appearanceTextures';
+import {
+  BATCHED_EDGE_LINE2_MAX_SEGMENTS,
+  BATCHED_SOLID_FACE_THRESHOLD,
+  buildBatchedSolidGeometry,
+  buildFaceOverlayGeometry,
+  COLLINEAR_GROUP_MAX_EDGES,
+  COPLANAR_GROUP_MAX_FACES,
+  packEdgePolylinesToSegments,
+} from './batchedSolid';
 import { buildFaceKeyMap, expandFaceSelection, positionsBbox, resolveFaceAppearance } from '../core/appearance/faceSelect';
 import { useAppearanceStore } from '../ui/appearanceSession';
 import { computeDocumentRecipeHash } from '../session/meshCache';
@@ -2172,6 +2181,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     hemiLight.groundColor.lerp(hemiLight.color, 0.35);
 
     scene.add(solidGroupRef.current);
+    scene.add(batchedHighlightGroupRef.current);
     xrayGroupRef.current.renderOrder = 12;
     scene.add(xrayGroupRef.current);
 
@@ -3789,10 +3799,15 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     .map((s) => `${s.bodyId}:${document.bodies[s.bodyId]?.visible === false ? '0' : '1'}`)
     .join('|');
   const solidFaceMeshMapRef = useRef<Map<string, THREE.Mesh>>(new Map());
+  const batchedSolidMeshMapRef = useRef<Map<string, THREE.Mesh>>(new Map());
+  const batchedHighlightGroupRef = useRef<THREE.Group>(new THREE.Group());
   const coplanarGroupsBySolid = useMemo(() => {
     const out = new Map<string, { groups: number[]; tokenGroup: Map<string, number> }>();
     for (const solid of displaySolids) {
-      const groups = coplanarFaceGroups(solid.faces);
+      const groups =
+        solid.faces.length > COPLANAR_GROUP_MAX_FACES
+          ? solid.faces.map((_, i) => i)
+          : coplanarFaceGroups(solid.faces);
       const tokenGroup = new Map<string, number>();
       solid.faces.forEach((face, index) => {
         if (face.pickToken) tokenGroup.set(face.pickToken, groups[index]);
@@ -3812,6 +3827,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       }
       faceMeshesMap.current.clear();
       solidFaceMeshMapRef.current.clear();
+      batchedSolidMeshMapRef.current.clear();
       solidKernelFaceMapRef.current.clear();
     };
     clear();
@@ -3820,6 +3836,63 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     const defaultBias = solidFaceDepthBias({ selected: false, pointer: false, lit: false });
     for (const solid of displaySolids) {
       if (document.bodies[solid.bodyId]?.visible === false) continue;
+
+      // Batch large solids (> 250 faces, e.g. imported STEP assemblies) into ONE merged
+      // BufferGeometry + ONE MeshStandardMaterial so thousands of faces render in 1 draw call
+      // instead of crashing WebGL. Face picking resolves exact B-Rep faces in O(1) via triToFace.
+      if (solid.faces.length > BATCHED_SOLID_FACE_THRESHOLD) {
+        const built = buildBatchedSolidGeometry(solid.bodyId, solid.faces, (face) => {
+          const refFace =
+            !previewSolids && face.kernelFaceIndex !== undefined
+              ? refinedFaceDataRef.current.get(`${solid.bodyId}|${face.kernelFaceIndex}`)
+              : undefined;
+          return {
+            positions: refFace ? refFace.positions : face.positions,
+            normals: refFace ? refFace.normals : face.normals,
+            indices: refFace ? refFace.indices : face.indices,
+          };
+        });
+        const mat = new THREE.MeshStandardMaterial({
+          color: defaultStyle.color,
+          opacity: defaultStyle.opacity,
+          transparent: defaultStyle.transparent,
+          roughness: 0.34,
+          metalness: 0.12,
+          envMapIntensity: 0.22,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: defaultBias.polygonOffsetFactor,
+          polygonOffsetUnits: defaultBias.polygonOffsetUnits,
+        });
+        const shellFade = { value: 0 };
+        const shellNear = { value: 0 };
+        const shellFar = { value: 1 };
+        mat.userData.shellFade = shellFade;
+        mat.userData.shellNear = shellNear;
+        mat.userData.shellFar = shellFar;
+        mat.customProgramCacheKey = () => 'gcad-solid-mask-shell';
+        mat.onBeforeCompile = (shader) => {
+          injectCutMask(shader);
+          injectFilletMask(shader);
+          bindShellGhost(shader, { fade: shellFade, near: shellNear, far: shellFar });
+        };
+
+        const mesh = new THREE.Mesh(built.geometry, mat);
+        mesh.renderOrder = defaultBias.renderOrder;
+        guardModelRaycast(mesh);
+        mesh.userData = {
+          batchedSolid: true,
+          bodyId: solid.bodyId,
+          triToFace: built.triToFace,
+          batchedFaces: built.batchedFaces,
+          origOpacity: defaultStyle.opacity,
+          origTransparent: defaultStyle.transparent,
+        };
+        group.add(mesh);
+        batchedSolidMeshMapRef.current.set(solid.bodyId, mesh);
+        continue;
+      }
+
       solid.faces.forEach((face, index) => {
         const refFace =
           !previewSolids && face.kernelFaceIndex !== undefined
@@ -3927,8 +4000,108 @@ function disposeThreeObject(obj: THREE.Object3D): void {
 
   // Update face materials in-place on hover/selection/theme/tool changes without rebuilding geometries.
   useEffect(() => {
+    const hlGroup = batchedHighlightGroupRef.current;
+    while (hlGroup.children.length > 0) {
+      const obj = hlGroup.children[0];
+      hlGroup.remove(obj);
+      disposeThreeObject(obj);
+    }
+
     for (const solid of displaySolids) {
       if (document.bodies[solid.bodyId]?.visible === false) continue;
+
+      const batchedMesh = batchedSolidMeshMapRef.current.get(solid.bodyId);
+      if (batchedMesh) {
+        const bodyMeta = document.bodies[solid.bodyId];
+        const bodySelected = selectedBodySet.has(solid.bodyId);
+        const bodyHovered =
+          (!bodyLit.exactBodyId || solid.bodyId === bodyLit.exactBodyId) &&
+          bodyLit.faces.size > 0 &&
+          solid.faces.some((f) => bodyLit.faces.has(f.faceName));
+        const baseStyle = solidFaceStyle({
+          selected: bodySelected,
+          pointer: bodyHovered,
+          lit: false,
+        });
+        const mat = batchedMesh.material as THREE.MeshStandardMaterial;
+        const prevTransparent = mat.transparent;
+        const opacity = bodyMeta?.opacity ?? baseStyle.opacity;
+        applyAppearanceToMaterial(
+          mat,
+          undefined,
+          bodyMeta?.color && !bodySelected && !bodyHovered ? bodyMeta.color : baseStyle.color,
+          0.34,
+          0.12,
+          opacity,
+        );
+        mat.emissive.set('#000000');
+        mat.emissiveIntensity = 0;
+        mat.transparent = opacity < 0.999 || baseStyle.transparent;
+        mat.depthWrite = !mat.transparent;
+        if (prevTransparent !== mat.transparent) mat.needsUpdate = true;
+        batchedMesh.userData.origOpacity = mat.opacity;
+        batchedMesh.userData.origTransparent = mat.transparent;
+
+        // Render lightweight overlay meshes only for the few individually hovered/selected faces
+        // on this batched solid so face picking & hover highlights stay 60 FPS.
+        const selectedPickTokens = new Set<string>();
+        const selectedFaceNames = new Set<string>();
+        if (solid.bodyId === selectedBody) {
+          if (selectedToken) selectedPickTokens.add(selectedToken);
+          else if (selectedFace) selectedFaceNames.add(selectedFace);
+        }
+        for (const p of pickedFaces) {
+          if (p.bodyId !== solid.bodyId) continue;
+          if (p.pickToken) selectedPickTokens.add(p.pickToken);
+          else if (p.faceName) selectedFaceNames.add(p.faceName);
+        }
+
+        const hasHover = hoveredFace != null;
+        const hasSel = selectedPickTokens.size > 0 || selectedFaceNames.size > 0;
+        if (hasHover || hasSel) {
+          let overlayCount = 0;
+          for (let fIdx = 0; fIdx < solid.faces.length && overlayCount < 32; fIdx += 1) {
+            const face = solid.faces[fIdx];
+            const isSel =
+              (face.pickToken ? selectedPickTokens.has(face.pickToken) : false) ||
+              (face.faceName ? selectedFaceNames.has(face.faceName) : false);
+            const isHov =
+              hasHover &&
+              ((face.pickToken && face.pickToken === hoveredFace) ||
+                (face.faceName.length > 0 && face.faceName === hoveredFace));
+            if (!isSel && !isHov) continue;
+            const hlStyle = solidFaceStyle({ selected: isSel, pointer: isHov, lit: false });
+            const hlGeom = buildFaceOverlayGeometry({
+              positions: face.positions,
+              normals: face.normals,
+              indices: face.indices,
+            });
+            const hlMat = new THREE.MeshStandardMaterial({
+              color: hlStyle.color,
+              roughness: 0.34,
+              metalness: 0.12,
+              envMapIntensity: 0.22,
+              side: THREE.DoubleSide,
+              transparent: true,
+              opacity: isSel ? 0.88 : 0.72,
+              depthWrite: false,
+              polygonOffset: true,
+              polygonOffsetFactor: -2,
+              polygonOffsetUnits: -2,
+            });
+            const hlMesh = new THREE.Mesh(hlGeom, hlMat);
+            hlMesh.renderOrder = 5;
+            hlMesh.raycast = () => null;
+            hlGroup.add(hlMesh);
+            overlayCount += 1;
+          }
+          if (overlayCount > 0) {
+            applyClippingToObject(hlGroup, clipPlanesRef.current);
+          }
+        }
+        continue;
+      }
+
       const groupInfo = coplanarGroupsBySolid.get(solid.bodyId);
       if (!groupInfo) continue;
       const { groups, tokenGroup } = groupInfo;
@@ -4907,8 +5080,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
 
   useLayoutEffect(() => {
     if (!importFit || !cameraController) return;
+    const importedSolidsPresent =
+      solidsForImportFrame(importFit.bodyIds, solids, document.bodies).length > 0;
     const readyNow = kernelStatus === 'ready' && kernelGeneration > importFit.afterGeneration;
-    const hydratedNow = kernelHydratedFromCache && solids.length > 0 && document.id === importFit.docId;
+    const hydratedNow =
+      kernelHydratedFromCache && importedSolidsPresent && document.id === importFit.docId;
     if (!readyNow && !hydratedNow) {
       if (kernelStatus === 'error') setImportFit(null);
       return;
@@ -6847,10 +7023,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
   useEffect(() => {
     const group = edgeRef.current;
     while (group.children.length) {
-      const child = group.children[0] as Line2;
+      const child = group.children[0];
       group.remove(child);
-      child.geometry.dispose();
-      (child.material as LineMaterial).dispose();
+      disposeThreeObject(child);
     }
     solidEdgeLineMapRef.current.clear();
     const resolution = new THREE.Vector2();
@@ -6868,7 +7043,10 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     let hoveredEdgeDrawn = false;
     for (const solid of displaySolids) {
       if (document.bodies[solid.bodyId]?.visible === false) continue;
-      const edgeGroups = collinearEdgeGroups(solid.edges);
+      const edgeGroups =
+        solid.edges.length > COLLINEAR_GROUP_MAX_EDGES
+          ? solid.edges.map((_, i) => i)
+          : collinearEdgeGroups(solid.edges);
       const hotGroups = new Set<number>();
       const measureSel1Groups = new Set<number>();
       const measureSel2Groups = new Set<number>();
@@ -6984,31 +7162,38 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             curveSelected.some((item) => sameCurve(item, { kind: 'edge', bodyId: solid.bodyId, edgeName: edge.edgeName })));
         if (directHot) hotGroups.add(edgeGroups[index]);
       });
+      const normalEdgePolylines: (Float32Array | number[])[] = [];
       solid.edges.forEach((edge, index) => {
         if (edge.points.length < 6 || edge.splitsCoplanar) return;
         const gIdx = edgeGroups[index];
         const hot = hotGroups.has(gIdx);
         if (!drawnModelEdge(edge) && !hot) return;
+        const refEdgePts = !previewSolids
+          ? refinedEdgeDataRef.current.get(`${solid.bodyId}|${edge.edgeName}`)
+          : undefined;
+        const edgePts = refEdgePts && refEdgePts.length >= 6 ? refEdgePts : edge.points;
+
+        // Batch all non-hot edges of the solid into ONE draw call instead of creating
+        // thousands of individual Line2 meshes + LineMaterials (which crashes WebGL on large STEPs).
+        if (!hot) {
+          normalEdgePolylines.push(edgePts);
+          return;
+        }
+
         const edgeColor = measureSel1Groups.has(gIdx)
           ? '#38bdf8'
           : measureSel2Groups.has(gIdx)
             ? '#2dd4bf'
             : measureHoverGroups.has(gIdx)
               ? '#7dd3fc'
-              : hot
-                ? sketchHighlightColor()
-                : themeColor('solid-edge');
-        const refEdgePts = !previewSolids
-          ? refinedEdgeDataRef.current.get(`${solid.bodyId}|${edge.edgeName}`)
-          : undefined;
-        const edgePts = refEdgePts && refEdgePts.length >= 6 ? refEdgePts : edge.points;
+              : sketchHighlightColor();
         const geo = new LineGeometry();
         geo.setPositions(Array.from(edgePts));
         const isFeatureLitEdge = featureLit.edges.has(edge.edgeName);
-        const edgeStyle = modelEdgeStyle({ through: throughEdges || isFeatureLitEdge, hot });
+        const edgeStyle = modelEdgeStyle({ through: throughEdges || isFeatureLitEdge, hot: true });
         const mat = new LineMaterial({
           color: edgeColor,
-          linewidth: hot ? SKETCH_HIGHLIGHT_WIDTH : 2.25,
+          linewidth: SKETCH_HIGHLIGHT_WIDTH,
           depthTest: edgeStyle.depthTest,
           depthWrite: false,
           transparent: edgeStyle.opacity < 1,
@@ -7031,6 +7216,58 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         group.add(line);
         solidEdgeLineMapRef.current.set(`${solid.bodyId}|${edge.edgeName}`, line);
       });
+
+      if (normalEdgePolylines.length > 0) {
+        const { segments, segmentCount } = packEdgePolylinesToSegments(normalEdgePolylines);
+        if (segmentCount > 0) {
+          const edgeStyle = modelEdgeStyle({ through: throughEdges, hot: false });
+          const edgeColor = themeColor('solid-edge');
+          if (segmentCount <= BATCHED_EDGE_LINE2_MAX_SEGMENTS) {
+            const geo = new LineSegmentsGeometry();
+            geo.setPositions(segments);
+            const mat = new LineMaterial({
+              color: edgeColor,
+              linewidth: 2.25,
+              depthTest: edgeStyle.depthTest,
+              depthWrite: false,
+              transparent: edgeStyle.opacity < 1,
+              opacity: edgeStyle.opacity,
+              toneMapped: false,
+              resolution,
+              polygonOffset: true,
+              ...MODEL_EDGE_DEPTH_BIAS,
+            });
+            mat.customProgramCacheKey = () => 'gcad-edge-sphere-cut';
+            mat.onBeforeCompile = (shader) => {
+              injectSphereCutLineMask(shader);
+            };
+            const lines = new LineSegments2(geo, mat);
+            guardModelRaycast(lines);
+            lines.userData = { bodyId: solid.bodyId, batchedEdges: true };
+            lines.frustumCulled = false;
+            lines.renderOrder = edgeStyle.renderOrder;
+            lines.computeLineDistances();
+            group.add(lines);
+          } else {
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute('position', new THREE.BufferAttribute(segments, 3));
+            const mat = new THREE.LineBasicMaterial({
+              color: edgeColor,
+              depthTest: edgeStyle.depthTest,
+              depthWrite: false,
+              transparent: edgeStyle.opacity < 1,
+              opacity: edgeStyle.opacity,
+              toneMapped: false,
+            });
+            const lines = new THREE.LineSegments(geo, mat);
+            guardModelRaycast(lines);
+            lines.userData = { bodyId: solid.bodyId, batchedEdges: true };
+            lines.frustumCulled = false;
+            lines.renderOrder = edgeStyle.renderOrder;
+            group.add(lines);
+          }
+        }
+      }
     }
     // When a fast drag/settle preview solid is displayed during Fillet/Chamfer, its edges
     // come from `tessellateDragPreview` without nameTable IDs, so `curveHover` (picked from

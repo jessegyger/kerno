@@ -20,6 +20,12 @@ import { mintId } from '../core/document/edit';
 import { parseGcad, serializeGcad } from '../core/document/format';
 import { useDocumentStore } from '../core/commands/store';
 import { exportDocumentFile, previewImportFile, type TessellatedSolid } from '../kernel/client';
+import {
+  abortActivePreview,
+  isPreviewAbortError,
+  openStepPreviewStreaming,
+  type PreviewProgressInfo,
+} from '../kernel/previewClient';
 import { closeAllTools } from './toolCoordinator';
 import {
   EMPTY_ASSET_INDEX,
@@ -75,6 +81,9 @@ export interface StagedImport {
   pixelWidth?: number;
   pixelHeight?: number;
   loadingPreview?: boolean;
+  previewProgress?: PreviewProgressInfo | null;
+  previewStartedAt?: number;
+  previewSkippedLarge?: boolean;
   previewSolids?: TessellatedSolid[] | null;
   previewError?: string | null;
   /** Set once the user clicks "Add to Assets" from the staging preview. */
@@ -137,7 +146,34 @@ const DEFAULT_SVG_OPTIONS = {
   closeGapMm: 0.05,
 };
 
+function fileToBase64Async(file: File, fallbackBytes: Uint8Array): Promise<string> {
+  if (typeof FileReader === 'undefined') {
+    return Promise.resolve(bytesToBase64(fallbackBytes));
+  }
+  return new Promise<string>((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = typeof reader.result === 'string' ? reader.result : '';
+      const comma = res.indexOf(',');
+      resolve(comma >= 0 ? res.slice(comma + 1) : bytesToBase64(fallbackBytes));
+    };
+    reader.onerror = () => resolve(bytesToBase64(fallbackBytes));
+    reader.readAsDataURL(file);
+  });
+}
+
+function quickBytesFingerprint(bytes: Uint8Array): string {
+  let h = 2166136261 >>> 0;
+  const step = Math.max(1, Math.floor(bytes.length / 4096));
+  for (let i = 0; i < bytes.length; i += step) {
+    h ^= bytes[i]!;
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return `${bytes.length}:${h.toString(36)}`;
+}
+
 const cachedPartSolids = new Map<string, TessellatedSolid[]>();
+const LARGE_PART_AUTO_PREVIEW_SKIP_BYTES = 5 * 1024 * 1024;
 
 export function getCachedAssetPartSolids(key: string): TessellatedSolid[] | null {
   return cachedPartSolids.get(key) ?? null;
@@ -170,11 +206,23 @@ interface AssetStoreState {
 
   /** Stage any imported file (SVG, image, or 3D CAD/STEP) into the Assets preview page. */
   stageImportedFile: (file: File) => Promise<void>;
+  /**
+   * Drop handler for the main 3D workspace window: inserts 3D CAD files (STEP/IGES/BREP/SMB/USD)
+   * directly into the current design without a redundant preview pass; stages SVGs, images, and
+   * `.krno` files in the Asset Library.
+   */
+  importFileDirectlyToWorkspace: (
+    file: File,
+  ) => Promise<{ insertedDirectly: boolean; filename: string }>;
+  /** Explicitly start 3D preview generation for a staged large part whose auto-preview was skipped. */
+  startStagedPartPreview: () => Promise<void>;
   /** Stage directly in-page from Assets dropzone/picker. */
   updateStagedSvgOptions: (patch: Partial<StagedImport['svgOptions']>) => void;
   updateStagedSvgPaths: (paths: SvgPolyline[]) => void;
   setStagedName: (name: string) => void;
   clearStaged: () => void;
+  /** Abort an in-flight 3D preview worker immediately, freeing WASM memory and unblocking the UI. */
+  cancelStagedPreview: () => void;
   /** Save the currently staged file into the local OPFS Asset Library (immutable original). */
   saveStagedToAssets: (opts?: { saveInitialVariant?: boolean }) => Promise<AssetSummary>;
   /** Place the staged asset into the workspace (optionally saving it to Assets first). */
@@ -359,11 +407,17 @@ export const useAssetStore = create<AssetStoreState>((set, get) => ({
     }));
   },
 
-  closePage: () => set({ open: false, error: null }),
+  closePage: () => {
+    if (get().staged?.loadingPreview) abortActivePreview('Asset Library closed.');
+    set({ open: false, error: null });
+  },
   setFilter: (filter) => set({ filter }),
   setView: (view) => set({ view }),
   setSearch: (search) => set({ search }),
-  selectAsset: (id) => set({ selectedId: id, staged: null, error: null }),
+  selectAsset: (id) => {
+    if (get().staged?.loadingPreview) abortActivePreview('Switched to another asset.');
+    set({ selectedId: id, staged: null, error: null });
+  },
 
   stageImportedFile: async (file) => {
     await get().init();
@@ -375,12 +429,140 @@ export const useAssetStore = create<AssetStoreState>((set, get) => ({
       );
     }
 
-    const buffer = await file.arrayBuffer();
-    const bytes = new Uint8Array(buffer);
-    const dataBase64 = bytesToBase64(bytes);
     const mime = file.type || mimeForAssetExt(ext);
     const stagedId = mintId('stg_');
     const name = stemFromFilename(file.name, 'Asset');
+
+    // For 3D parts, open the staging view IMMEDIATELY with live progress before reading/encoding large files
+    // so the UI never freezes on 15–60MB STEP files.
+    if (kind === 'part') {
+      const startedAt = Date.now();
+      set({
+        open: true,
+        selectedId: null,
+        error: null,
+        staged: {
+          id: stagedId,
+          kind,
+          name,
+          filename: file.name,
+          ext,
+          mime,
+          bytes: new Uint8Array(0),
+          dataBase64: '',
+          loadingPreview: true,
+          previewStartedAt: startedAt,
+          previewProgress: {
+            phase: 'parsing',
+            done: 0,
+            total: 0,
+            percent: 0,
+            currentName: 'Reading file…',
+          },
+          previewSolids: null,
+          previewError: null,
+          savedAssetId: null,
+        },
+      });
+
+      const buffer = await file.arrayBuffer();
+      if (get().staged?.id !== stagedId) return;
+      const bytes = new Uint8Array(buffer);
+      const dataBase64 = await fileToBase64Async(file, bytes);
+      if (get().staged?.id !== stagedId) return;
+
+      set((s) =>
+        s.staged?.id === stagedId
+          ? {
+              staged: {
+                ...s.staged,
+                bytes,
+                dataBase64,
+                previewProgress: {
+                  phase: 'parsing',
+                  done: 0,
+                  total: 0,
+                  percent: 5,
+                  currentName: 'Parsing STEP geometry…',
+                },
+              },
+            }
+          : s,
+      );
+
+      if (ext === 'krno' || ext === 'gcad' || ext === 'json') {
+        try {
+          const text = new TextDecoder().decode(bytes);
+          parseGcad(text);
+          set((s) =>
+            s.staged?.id === stagedId
+              ? { staged: { ...s.staged, loadingPreview: false, previewProgress: null, rawText: text } }
+              : s,
+          );
+        } catch (err) {
+          set((s) =>
+            s.staged?.id === stagedId
+              ? {
+                  staged: {
+                    ...s.staged,
+                    loadingPreview: false,
+                    previewProgress: null,
+                    previewError: err instanceof Error ? err.message : String(err),
+                  },
+                }
+              : s,
+          );
+        }
+        return;
+      }
+
+      const cacheKey = `${file.name}\0${quickBytesFingerprint(bytes)}`;
+      const cached = cachedPartSolids.get(cacheKey);
+      if (cached) {
+        set((s) =>
+          s.staged?.id === stagedId
+            ? {
+                staged: {
+                  ...s.staged,
+                  loadingPreview: false,
+                  previewProgress: null,
+                  previewSkippedLarge: false,
+                  previewSolids: cached,
+                  previewError: null,
+                },
+              }
+            : s,
+        );
+        return;
+      }
+
+      // Skip automatic 3D preview on large STEP/CAD files (>= 5 MB) so inserting into
+      // the workspace doesn't parse & tessellate the same file twice across two workers.
+      if (bytes.length >= LARGE_PART_AUTO_PREVIEW_SKIP_BYTES) {
+        set((s) =>
+          s.staged?.id === stagedId
+            ? {
+                staged: {
+                  ...s.staged,
+                  loadingPreview: false,
+                  previewProgress: null,
+                  previewSkippedLarge: true,
+                  previewSolids: null,
+                  previewError: null,
+                },
+              }
+            : s,
+        );
+        return;
+      }
+
+      await get().startStagedPartPreview();
+      return;
+    }
+
+    const buffer = await file.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    const dataBase64 = await fileToBase64Async(file, bytes);
 
     if (kind === 'svg') {
       const rawText = new TextDecoder().decode(bytes);
@@ -432,82 +614,6 @@ export const useAssetStore = create<AssetStoreState>((set, get) => ({
       });
       return;
     }
-
-    // 3D Part: stage immediately and kick off worker preview once (cached in importCache + tessCache!)
-    set({
-      open: true,
-      selectedId: null,
-      error: null,
-      staged: {
-        id: stagedId,
-        kind: 'part',
-        name,
-        filename: file.name,
-        ext,
-        mime,
-        bytes,
-        dataBase64,
-        loadingPreview: true,
-        previewSolids: null,
-        previewError: null,
-        savedAssetId: null,
-      },
-    });
-
-    if (ext === 'krno' || ext === 'gcad' || ext === 'json') {
-      try {
-        const text = new TextDecoder().decode(bytes);
-        parseGcad(text);
-        set((s) =>
-          s.staged?.id === stagedId
-            ? { staged: { ...s.staged, loadingPreview: false, rawText: text } }
-            : s,
-        );
-      } catch (err) {
-        set((s) =>
-          s.staged?.id === stagedId
-            ? {
-                staged: {
-                  ...s.staged,
-                  loadingPreview: false,
-                  previewError: err instanceof Error ? err.message : String(err),
-                },
-              }
-            : s,
-        );
-      }
-      return;
-    }
-
-    try {
-      const solids = await previewImportFile(file.name, dataBase64);
-      cachedPartSolids.set(`${file.name}\0${dataBase64}`, solids);
-      set((s) =>
-        s.staged?.id === stagedId
-          ? {
-              staged: {
-                ...s.staged,
-                loadingPreview: false,
-                previewSolids: solids,
-                previewError: null,
-              },
-            }
-          : s,
-      );
-    } catch (err) {
-      set((s) =>
-        s.staged?.id === stagedId
-          ? {
-              staged: {
-                ...s.staged,
-                loadingPreview: false,
-                previewSolids: null,
-                previewError: err instanceof Error ? err.message : String(err),
-              },
-            }
-          : s,
-      );
-    }
   },
 
   updateStagedSvgOptions: (patch) => {
@@ -552,7 +658,26 @@ export const useAssetStore = create<AssetStoreState>((set, get) => ({
     set({ staged: { ...staged, name } });
   },
 
-  clearStaged: () => set({ staged: null }),
+  clearStaged: () => {
+    if (get().staged?.loadingPreview) abortActivePreview('Import cancelled.');
+    set({ staged: null });
+  },
+
+  cancelStagedPreview: () => {
+    abortActivePreview('Preview cancelled by user.');
+    set((s) =>
+      s.staged
+        ? {
+            staged: {
+              ...s.staged,
+              loadingPreview: false,
+              previewProgress: null,
+              previewError: 'Preview cancelled. You can still insert or save this file, or pick another file.',
+            },
+          }
+        : s,
+    );
+  },
 
   saveStagedToAssets: async (opts) => {
     const staged = get().staged;
@@ -640,9 +765,143 @@ export const useAssetStore = create<AssetStoreState>((set, get) => ({
     return summary;
   },
 
+  importFileDirectlyToWorkspace: async (file) => {
+    await get().init();
+    const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+    const kind = assetKindForExtension(ext);
+    if (!kind) {
+      throw new Error(
+        `Unsupported file type '.${ext || 'unknown'}'. Supported: .step, .stp, .igs, .brep, .smb, .usd, .svg, .png, .jpg, .webp, .krno.`,
+      );
+    }
+    if (kind === 'part' && ext !== 'krno' && ext !== 'gcad' && ext !== 'json') {
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      const dataBase64 = await fileToBase64Async(file, bytes);
+      const name = stemFromFilename(file.name, 'Part');
+      insertPartIntoWorkspace(file.name, dataBase64, name);
+      return { insertedDirectly: true, filename: file.name };
+    }
+    await get().stageImportedFile(file);
+    return { insertedDirectly: false, filename: file.name };
+  },
+
+  startStagedPartPreview: async () => {
+    const staged = get().staged;
+    if (!staged || staged.kind !== 'part' || !staged.dataBase64) return;
+    const stagedId = staged.id;
+    const cacheKey = `${staged.filename}\0${quickBytesFingerprint(staged.bytes)}`;
+    const cached = cachedPartSolids.get(cacheKey);
+    if (cached) {
+      set((s) =>
+        s.staged?.id === stagedId
+          ? {
+              staged: {
+                ...s.staged,
+                loadingPreview: false,
+                previewProgress: null,
+                previewSkippedLarge: false,
+                previewSolids: cached,
+                previewError: null,
+              },
+            }
+          : s,
+      );
+      return;
+    }
+
+    set((s) =>
+      s.staged?.id === stagedId
+        ? {
+            staged: {
+              ...s.staged,
+              loadingPreview: true,
+              previewSkippedLarge: false,
+              previewStartedAt: Date.now(),
+              previewError: null,
+              previewProgress: {
+                phase: 'parsing',
+                done: 0,
+                total: 0,
+                percent: 5,
+                currentName: 'Parsing STEP geometry…',
+              },
+            },
+          }
+        : s,
+    );
+
+    try {
+      const solids = await openStepPreviewStreaming({
+        cacheKey,
+        filename: staged.filename,
+        dataBase64: staged.dataBase64,
+        onProgress: (progress) => {
+          set((s) =>
+            s.staged?.id === stagedId
+              ? { staged: { ...s.staged, previewProgress: progress } }
+              : s,
+          );
+        },
+      });
+      cachedPartSolids.set(cacheKey, solids);
+      cachedPartSolids.set(`${staged.filename}\0${staged.dataBase64}`, solids);
+      set((s) =>
+        s.staged?.id === stagedId
+          ? {
+              staged: {
+                ...s.staged,
+                loadingPreview: false,
+                previewProgress: null,
+                previewSkippedLarge: false,
+                previewSolids: solids,
+                previewError: null,
+              },
+            }
+          : s,
+      );
+    } catch (err) {
+      if (isPreviewAbortError(err)) {
+        set((s) =>
+          s.staged?.id === stagedId
+            ? {
+                staged: {
+                  ...s.staged,
+                  loadingPreview: false,
+                  previewProgress: null,
+                  previewError: 'Preview cancelled. You can still insert or save this file, or pick another file.',
+                },
+              }
+            : s,
+        );
+        return;
+      }
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const friendly = /memory|oom|allocation|abort|out of bounds/i.test(rawMsg)
+        ? `This ${Math.round(staged.bytes.length / (1024 * 1024))} MB file exceeded browser WASM memory (${rawMsg}). Try a simpler STEP or enable LAN Remote Kernel Compute in Settings.`
+        : rawMsg;
+      set((s) =>
+        s.staged?.id === stagedId
+          ? {
+              staged: {
+                ...s.staged,
+                loadingPreview: false,
+                previewProgress: null,
+                previewSolids: null,
+                previewError: friendly,
+              },
+            }
+          : s,
+      );
+    }
+  },
+
   placeStagedInWorkspace: async (saveToAssets) => {
     const staged = get().staged;
     if (!staged) return;
+    if (staged.loadingPreview) {
+      abortActivePreview('Inserting directly into workspace.');
+    }
     let assetId = staged.savedAssetId ?? null;
     if (saveToAssets && !assetId) {
       const saved = await get().saveStagedToAssets();
@@ -654,6 +913,9 @@ export const useAssetStore = create<AssetStoreState>((set, get) => ({
         await insertGcadPartIntoWorkspace(text, staged.filename, staged.name);
         set({ open: false, staged: null });
         return;
+      }
+      if (!staged.dataBase64) {
+        throw new Error('Still reading file from disk — try again in a moment.');
       }
       set({ open: false, staged: null });
       insertPartIntoWorkspace(staged.filename, staged.dataBase64, staged.name);

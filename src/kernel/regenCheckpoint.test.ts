@@ -174,11 +174,11 @@ describe('B-Rep checkpoint hydration in SMLibKernelAdapter', () => {
     const decoded = decodeBrepCheckpoint(res1.checkpointBytes!)!;
     expect(adapter2.hydratePrefixCheckpoints(decoded)).toBeGreaterThan(0);
 
-    const details: string[] = [];
-    const res2 = regenerateDocument(syncedDoc, adapter2, (_p, detail) => {
-      if (detail) details.push(detail);
+    const featureDetails: string[] = [];
+    const res2 = regenerateDocument(syncedDoc, adapter2, (p, detail) => {
+      if (p < 0.8 && detail) featureDetails.push(detail);
     });
-    expect(details).toEqual([]);
+    expect(featureDetails).toEqual([]);
     expect(res2.solids).toHaveLength(1);
     expect(res2.solids[0].volume).toBeCloseTo(res1.solids[0].volume, 4);
 
@@ -188,8 +188,8 @@ describe('B-Rep checkpoint hydration in SMLibKernelAdapter', () => {
     await adapter3.init();
     expect(adapter3.hydratePrefixCheckpoints(decoded)).toBeGreaterThan(0);
     const preSyncDetails: string[] = [];
-    const res3 = regenerateDocument(preSyncDoc, adapter3, (_p, detail) => {
-      if (detail) preSyncDetails.push(detail);
+    const res3 = regenerateDocument(preSyncDoc, adapter3, (p, detail) => {
+      if (p < 0.8 && detail) preSyncDetails.push(detail);
     });
     expect(preSyncDetails).toEqual([]);
     expect(res3.solids).toHaveLength(1);
@@ -237,12 +237,12 @@ describe('B-Rep checkpoint hydration in SMLibKernelAdapter', () => {
       warmCalls += 1;
       return origWarm(...args);
     };
-    const details: string[] = [];
-    const res2 = regenerateDocument(doc, adapter2, (_p, detail) => {
-      if (detail) details.push(detail);
+    const featureDetails: string[] = [];
+    const res2 = regenerateDocument(doc, adapter2, (p, detail) => {
+      if (p < 0.8 && detail) featureDetails.push(detail);
     });
     expect(warmCalls).toBe(0);
-    expect(details).toEqual([]);
+    expect(featureDetails).toEqual([]);
     expect(res2.solids).toHaveLength(1);
     expect(res2.solids[0].volume).toBeCloseTo(res1.solids[0].volume, 4);
   });

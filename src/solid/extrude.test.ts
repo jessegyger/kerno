@@ -52,10 +52,10 @@ describe('extrude command', () => {
     });
   });
 
-  it('is on E and Q', () => {
+  it('is on E and Push/Pull is on Q', () => {
     expect(sketchTools().find((tool) => tool.id === 'extrude')?.shortcut).toBe('E');
     expect(sketchToolForKey('e')?.id).toBe('extrude');
-    expect(sketchToolForKey('q')?.id).toBe('extrude');
+    expect(sketchToolForKey('q')?.id).toBe('pushPull');
   });
 
   it('adds a body and undo removes it', () => {

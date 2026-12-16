@@ -3,6 +3,7 @@ import { placementOnFace } from '../sketch/placement';
 import { signatureFromOrigin, topoFaceRef } from '../core/naming/topoRef';
 import type { GeomSignature } from '../core/document/types';
 import { PickedFace } from '../session/selection';
+import type { BatchedFaceMeta } from './batchedSolid';
 import { coplanarFaceGroups } from './coplanarFaces';
 import { unifiedFaceOutlineUv } from './faceOutline';
 import { ExtrudeArrow } from './loopFill';
@@ -191,7 +192,24 @@ export function outlineOnFace(
   if (!position || !index) return [];
   const bodyId = mesh.userData?.bodyId as string | undefined;
   const groupMeshes: { positions: ArrayLike<number>; indices: ArrayLike<number> }[] = [];
-  if (bodyId && mesh.parent) {
+  if (mesh.userData?.batchedSolid === true) {
+    const triToFace = mesh.userData.triToFace as Int32Array | undefined;
+    const hitTri = typeof hit.faceIndex === 'number' ? hit.faceIndex : -1;
+    const targetFaceIdx = triToFace && hitTri >= 0 && hitTri < triToFace.length ? triToFace[hitTri] : -1;
+    if (triToFace && targetFaceIdx >= 0) {
+      const idxArr = index.array as ArrayLike<number>;
+      const faceIdxList: number[] = [];
+      for (let t = 0; t < triToFace.length; t += 1) {
+        if (triToFace[t] === targetFaceIdx) {
+          const base = t * 3;
+          faceIdxList.push(idxArr[base], idxArr[base + 1], idxArr[base + 2]);
+        }
+      }
+      if (faceIdxList.length >= 3) {
+        groupMeshes.push({ positions: position.array as ArrayLike<number>, indices: faceIdxList });
+      }
+    }
+  } else if (bodyId && mesh.parent) {
     const siblings: { mesh: THREE.Mesh; positions: ArrayLike<number>; normals: ArrayLike<number>; indices: ArrayLike<number> }[] = [];
     for (const child of mesh.parent.children) {
       const m = child as THREE.Mesh;
@@ -246,24 +264,54 @@ export function bodyExtentAlong(hit: THREE.Intersection, origin: THREE.Vector3, 
   return [min, max];
 }
 
-/** A mesh that is a solid face. An unnamed face still counts; its kernel name may be empty. */
-export function solidFaceUserData(userData: { faceName?: unknown; pickToken?: unknown } | null | undefined): boolean {
+/** A mesh that is a solid face (or a batched multi-face solid). An unnamed face still counts; its kernel name may be empty. */
+export function solidFaceUserData(
+  userData: { faceName?: unknown; pickToken?: unknown; batchedSolid?: unknown } | null | undefined,
+): boolean {
   if (!userData) return false;
+  if (userData.batchedSolid === true) return true;
   if (typeof userData.pickToken === 'string' && userData.pickToken.length > 0) return true;
   return typeof userData.faceName === 'string' && userData.faceName.length > 0;
 }
 
 export function faceFromHit(hit: THREE.Intersection): PickedFace | null {
-  const userData = hit.object.userData as { faceName?: unknown; bodyId?: unknown; pickToken?: unknown; signature?: GeomSignature } | undefined;
-  const bodyId = typeof userData?.bodyId === 'string' ? userData.bodyId : '';
-  const faceName = typeof userData?.faceName === 'string' ? userData.faceName : '';
-  const pickToken = typeof userData?.pickToken === 'string' ? userData.pickToken : undefined;
-  if (!bodyId || !hit.face || !solidFaceUserData(userData)) return null;
+  const userData = hit.object.userData as
+    | {
+        faceName?: unknown;
+        bodyId?: unknown;
+        pickToken?: unknown;
+        signature?: GeomSignature;
+        batchedSolid?: boolean;
+        triToFace?: Int32Array;
+        batchedFaces?: BatchedFaceMeta[];
+      }
+    | undefined;
+  if (!hit.face || !solidFaceUserData(userData)) return null;
+
+  let bodyId = typeof userData?.bodyId === 'string' ? userData.bodyId : '';
+  let faceName = typeof userData?.faceName === 'string' ? userData.faceName : '';
+  let pickToken = typeof userData?.pickToken === 'string' ? userData.pickToken : undefined;
+  let faceSig = userData?.signature;
+
+  if (userData?.batchedSolid === true) {
+    const triToFace = userData.triToFace;
+    const batchedFaces = userData.batchedFaces;
+    const triIdx = typeof hit.faceIndex === 'number' ? hit.faceIndex : -1;
+    const fIdx = triToFace && triIdx >= 0 && triIdx < triToFace.length ? triToFace[triIdx] : -1;
+    const meta = batchedFaces && fIdx >= 0 && fIdx < batchedFaces.length ? batchedFaces[fIdx] : undefined;
+    if (!meta) return null;
+    bodyId = meta.bodyId;
+    faceName = meta.faceName;
+    pickToken = meta.pickToken;
+    faceSig = meta.signature;
+  }
+
+  if (!bodyId) return null;
   const normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
   if (normal.lengthSq() < 1e-8) return null;
   normal.normalize();
   const origin: [number, number, number] = [hit.point.x, hit.point.y, hit.point.z];
-  const signature = userData?.signature?.centroid ? userData.signature : signatureFromOrigin(origin);
+  const signature = faceSig?.centroid ? faceSig : signatureFromOrigin(origin);
   return {
     bodyId,
     faceName,

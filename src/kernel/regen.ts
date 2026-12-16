@@ -73,7 +73,7 @@ const SPACED_MILESTONE_MIN_FEATURES = 16;
 export function buildDocumentBodies(
   doc: DocumentModel,
   adapter: SMLibKernelAdapter,
-  onFeatureProgress?: (done: number, total: number) => void,
+  onFeatureProgress?: (done: number, total: number, detail?: string) => void,
   onStepTiming?: (index: number, prefixKey: string, elapsedMs: number) => void,
   bypassCache = false,
 ): {
@@ -111,6 +111,13 @@ export function buildDocumentBodies(
   }
 
   // Only warm imports that lie downstream of any prefix cache hit.
+  const pendingImport = workingDoc.features
+    .slice(hitIdx + 1, limit)
+    .find((f) => !f.suppressed && f.type === 'solid.import' && typeof f.params.filename === 'string' && f.params.filename);
+  if (pendingImport) {
+    const remaining = Math.max(1, limit - (hitIdx + 1));
+    onFeatureProgress?.(0, remaining, `Parsing ${String(pendingImport.params.filename)}…`);
+  }
   adapter.warmImportCache(workingDoc, hitIdx + 1);
 
   const canCache = adapter.isOutsideScope();
@@ -150,6 +157,14 @@ export function buildDocumentBodies(
       }
 
       const prevParams = feature.type === 'sketch' ? feature.params : undefined;
+      const stepNum = i - hitIdx;
+      const featureDetail =
+        feature.type === 'solid.import' && typeof feature.params.filename === 'string' && feature.params.filename
+          ? `Parsing ${feature.params.filename}…`
+          : totalRemaining > 1
+            ? `Feature ${stepNum}/${totalRemaining}${feature.name ? ` · ${feature.name}` : ''}`
+            : feature.name || undefined;
+      onFeatureProgress?.(Math.max(0, stepNum - 1), totalRemaining, featureDetail);
       const stepStartedAt = performance.now();
       try {
         const built = evaluate(adapter, workingDoc, feature, bodies, ctx);
@@ -214,7 +229,7 @@ export function buildDocumentBodies(
         snapshots.push({ key: prefixKeys[i], index: i, bodies: bodies.slice(), reports: reports.slice() });
       }
       onStepTiming?.(i, prefixKeys[i], performance.now() - stepStartedAt);
-      onFeatureProgress?.(i - hitIdx, totalRemaining);
+      onFeatureProgress?.(stepNum, totalRemaining, featureDetail);
     }
 
     return { bodies, features: reports, snapshots, resolvedSketches };
@@ -284,8 +299,8 @@ export function regenerateDocument(
     buildDocumentBodies(
       doc,
       adapter,
-      (done, total) => {
-        onProgress?.(0.8 * (done / total), `${done}/${total}`);
+      (done, total, detail) => {
+        onProgress?.(0.8 * (done / Math.max(1, total)), detail ?? `${done}/${total}`);
       },
       (index, prefixKey, elapsedMs) => {
         computedSteps += 1;
@@ -328,10 +343,27 @@ export function regenerateDocument(
     previewFailed || reusedCachedSolids
       ? []
       : bodies.map((body, idx) => {
+          const totalBodies = Math.max(1, bodies.length);
+          const bodyLabel = totalBodies > 1 ? `Body ${idx + 1}/${totalBodies}` : '';
+          onProgress?.(
+            0.8 + 0.18 * (idx / totalBodies),
+            bodyLabel ? `Tessellating ${bodyLabel}` : 'Tessellating faces…',
+          );
           const tess = useFastDragTess
             ? adapter.tessellateDragPreview(body.bodyId, body.shape)
-            : adapter.tessellateSolid(body.bodyId, body.shape, body.nameTable);
-          onProgress?.(0.8 + 0.18 * ((idx + 1) / Math.max(1, bodies.length)));
+            : adapter.tessellateSolid(body.bodyId, body.shape, body.nameTable, (doneFaces, totalFaces) => {
+                const frac = (idx + doneFaces / Math.max(1, totalFaces)) / totalBodies;
+                onProgress?.(
+                  0.8 + 0.18 * frac,
+                  bodyLabel
+                    ? `${bodyLabel} · Face ${doneFaces}/${totalFaces}`
+                    : `Tessellating face ${doneFaces}/${totalFaces}`,
+                );
+              });
+          onProgress?.(
+            0.8 + 0.18 * ((idx + 1) / totalBodies),
+            bodyLabel ? `Tessellating ${bodyLabel}` : 'Finalizing mesh…',
+          );
           return tess;
         });
   const tessTimeMs = performance.now() - tessStarted;

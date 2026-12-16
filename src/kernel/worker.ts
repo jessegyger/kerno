@@ -456,14 +456,17 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
       const base = wasInit ? 0.1 : 0.65;
       let lastProgressPost = 0;
+      let lastDetail: string | undefined;
       const rebuilt = regenerateDocument(
         data.document,
         adapter,
         (p, detail) => {
           if (data.preview) return;
           const now = performance.now();
-          if (now - lastProgressPost < 30 && p < 0.8) return;
+          const isImportantPhase = detail !== lastDetail && Boolean(detail?.startsWith('Parsing '));
+          if (!isImportantPhase && now - lastProgressPost < 30 && p < 0.8) return;
           lastProgressPost = now;
+          lastDetail = detail;
           self.postMessage({
             type: 'REGEN_PROGRESS',
             generation: data.generation,

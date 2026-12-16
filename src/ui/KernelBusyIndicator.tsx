@@ -70,9 +70,9 @@ export const KernelBusyIndicator: React.FC = () => {
         display: 'flex',
         flexDirection: 'column',
         gap: 4,
-        minWidth: 164,
+        minWidth: 184,
         width: 'auto',
-        maxWidth: 'calc(100vw - 24px)',
+        maxWidth: 'min(320px, calc(100vw - 24px))',
         boxSizing: 'border-box',
         padding: '5px 10px',
         borderRadius: 8,
@@ -105,7 +105,7 @@ export const KernelBusyIndicator: React.FC = () => {
           <span>{label}</span>
         </span>
         <span style={{ fontSize: 9.5, color: cssVar('text-muted'), fontVariantNumeric: 'tabular-nums', display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
-          <span>{stepDetail ? `${stepDetail} · ${pct}%` : `${pct}%`}</span>
+          <span>{`${pct}%`}</span>
           {showStop && (
             <button
               type="button"
@@ -128,6 +128,21 @@ export const KernelBusyIndicator: React.FC = () => {
           )}
         </span>
       </div>
+      {stepDetail ? (
+        <div
+          style={{
+            fontSize: 9.5,
+            color: cssVar('text-muted'),
+            fontVariantNumeric: 'tabular-nums',
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}
+          title={stepDetail}
+        >
+          {stepDetail}
+        </div>
+      ) : null}
       <div
         aria-hidden="true"
         style={{

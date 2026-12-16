@@ -60,7 +60,7 @@ import { SettingsApp } from './ui/SettingsApp';
 import { AssetsPage } from './ui/AssetsPage';
 import { PrintDialog } from './ui/PrintDialog';
 import { VariablesWindow } from './ui/VariablesWindow';
-import { ToastHost } from './ui/Toast';
+import { ToastHost, toast } from './ui/Toast';
 import { MinimizedWindowTray } from './ui/windowTray';
 import { ComparatorWindow } from './ui/ComparatorWindow';
 import { FusionImportWindow } from './ui/FusionImportWindow';
@@ -144,6 +144,7 @@ export const App: React.FC = () => {
   const { document, resetNonce, undo, redo, canUndo, canRedo } = useDocumentStore();
   const { initWorker, regenerate } = useKernelStore();
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const [windowFileDropActive, setWindowFileDropActive] = useState(false);
   const closeSettings = useSettingsStore((s) => s.closeSettings);
 
   useEffect(() => {
@@ -485,6 +486,65 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  // Window-level drag-and-drop: dropping a STEP/CAD file onto the main 3D viewport
+  // inserts it directly into the workspace (skipping the redundant preview pass).
+  // Dropping an SVG, image, or .krno opens staging in AssetsPage.
+  useEffect(() => {
+    let dragDepth = 0;
+    const hasFiles = (e: DragEvent): boolean =>
+      Boolean(e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files'));
+
+    const onDragEnter = (e: DragEvent) => {
+      if (useAssetStore.getState().open || !hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth += 1;
+      setWindowFileDropActive(true);
+    };
+
+    const onDragOver = (e: DragEvent) => {
+      if (useAssetStore.getState().open || !hasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    };
+
+    const onDragLeave = (e: DragEvent) => {
+      if (useAssetStore.getState().open || !hasFiles(e)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) setWindowFileDropActive(false);
+    };
+
+    const onDrop = (e: DragEvent) => {
+      if (useAssetStore.getState().open || !hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth = 0;
+      setWindowFileDropActive(false);
+      const file = e.dataTransfer?.files?.[0];
+      if (!file) return;
+      void useAssetStore
+        .getState()
+        .importFileDirectlyToWorkspace(file)
+        .then(({ insertedDirectly, filename }) => {
+          if (insertedDirectly) {
+            toast(`Importing ${filename} into workspace…`, { ms: 3200 });
+          }
+        })
+        .catch((err: unknown) => {
+          toast(err instanceof Error ? err.message : String(err), { kind: 'error', ms: 4200 });
+        });
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, []);
+
   return (
     <div
       style={{
@@ -562,6 +622,41 @@ export const App: React.FC = () => {
       <MinimizedWindowTray />
       <KernelBusyIndicator />
       <BuildStamp />
+      {windowFileDropActive ? (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9999,
+            pointerEvents: 'none',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            background: 'rgba(15, 23, 42, 0.32)',
+            backdropFilter: 'blur(2px)',
+          }}
+        >
+          <div
+            style={{
+              padding: '22px 32px',
+              borderRadius: 14,
+              border: `2px dashed ${cssVar('accent')}`,
+              background: cssVar('surface-solid'),
+              color: cssVar('text'),
+              boxShadow: '0 16px 40px rgba(0,0,0,0.28)',
+              textAlign: 'center',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            <div style={{ fontSize: 15, fontWeight: 600 }}>Drop to import into workspace</div>
+            <div style={{ fontSize: 12, color: cssVar('text-muted') }}>
+              STEP, IGES, BREP, SMB, USD insert directly · SVG, Image, .krno open staging
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 };
