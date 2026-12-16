@@ -306,6 +306,8 @@ export function placeOnPlane(hit: THREE.Vector3, plane: PlaneId, camera: THREE.C
     .map((ref) => ref.line)
     .filter((line): line is Seg => Boolean(line));
   const allArcs = [...sketchCurves.arcs, ...host.arcs];
+  const circleRadiusSnap =
+    sketch.tool === 'circle' && sketch.circleMode === 'center' && sketch.draft.length === 1;
   const snapped = snapSketchPoint(
     hit,
     plane,
@@ -325,6 +327,7 @@ export function placeOnPlane(hit: THREE.Vector3, plane: PlaneId, camera: THREE.C
     lockConnectedPerp,
     // Line tool: a point near a circle's top, bottom, left, or right snaps there.
     sketch.tool === 'line',
+    circleRadiusSnap,
   );
 
   // 3-point Arc bulge/peak tangent snap: snaps smoothly when the arc becomes tangent to

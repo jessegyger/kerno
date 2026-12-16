@@ -6210,6 +6210,67 @@ function saveCircle(
   const constraints: InferredCon[] = [];
   if (mode === 'center') {
     constraints.push(...inferPointConstraints(sketch, `${circleId}_c`, fitted.center, snaps[0] ?? null, ctx));
+    if (snaps[1] === 'tangent' && sketch) {
+      const tanTol = 1e-2;
+      const seen = new Set<string>();
+      for (const line of sketch.lines) {
+        let uv: { start: [number, number]; end: [number, number] };
+        try {
+          uv = lineUv(line, ctx);
+        } catch {
+          continue;
+        }
+        const ldx = uv.end[0] - uv.start[0];
+        const ldy = uv.end[1] - uv.start[1];
+        const lLen = Math.hypot(ldx, ldy);
+        if (lLen < 1e-5) continue;
+        const perpDist =
+          Math.abs((fitted.center[0] - uv.start[0]) * ldy - (fitted.center[1] - uv.start[1]) * ldx) / lLen;
+        if (Math.abs(perpDist - fitted.radius) > tanTol) continue;
+        const rimDistToLine =
+          Math.abs((uvs[1][0] - uv.start[0]) * ldy - (uvs[1][1] - uv.start[1]) * ldx) / lLen;
+        if (rimDistToLine > tanTol) continue;
+        if (!seen.has(line.id)) {
+          seen.add(line.id);
+          constraints.push({ kind: 'tangent', refs: [circleId, line.id] });
+        }
+      }
+      for (const other of sketch.circles) {
+        let otherR: number;
+        try {
+          otherR = lengthMm(other.radius, ctx);
+        } catch {
+          continue;
+        }
+        const d = Math.hypot(fitted.center[0] - other.center[0], fitted.center[1] - other.center[1]);
+        if (
+          Math.abs(d - (fitted.radius + otherR)) <= tanTol ||
+          Math.abs(d - Math.abs(fitted.radius - otherR)) <= tanTol
+        ) {
+          if (!seen.has(other.id)) {
+            seen.add(other.id);
+            constraints.push({ kind: 'tangent', refs: [circleId, other.id] });
+          }
+        }
+      }
+      for (const arc of sketch.arcs) {
+        const fittedArc = fitArc(arc.start, arc.end, arc.mid);
+        if (!fittedArc || fittedArc.radius < 1e-4) continue;
+        const d = Math.hypot(
+          fitted.center[0] - fittedArc.center[0],
+          fitted.center[1] - fittedArc.center[1],
+        );
+        if (
+          Math.abs(d - (fitted.radius + fittedArc.radius)) <= tanTol ||
+          Math.abs(d - Math.abs(fitted.radius - fittedArc.radius)) <= tanTol
+        ) {
+          if (!seen.has(arc.id)) {
+            seen.add(arc.id);
+            constraints.push({ kind: 'tangent', refs: [circleId, arc.id] });
+          }
+        }
+      }
+    }
   }
   const dimensions =
     lockLength != null

@@ -314,6 +314,11 @@ export function snapSketchUv(
    * other line that comes near. An open arc has none.
    */
   centerQuadrants = false,
+  /**
+   * Center-Circle radius drag: snapping the radius to the perpendicular foot on a
+   * line or arc makes the circle tangent to that curve, not perpendicular to it.
+   */
+  circleRadiusSnap = false,
 ): { uv: Uv; kind: SnapKind; showCenter?: Uv; targets?: SnapTargetUv[] } {
   const pointTol = px(worldPerPixel, ENDPOINT_PX);
   const midTol = px(worldPerPixel, MID_PX);
@@ -470,7 +475,15 @@ export function snapSketchUv(
       if ((far.t < -0.01 || far.t > 1.01) && far.dist > 1e-3) {
         const d = dist(raw, far.uv);
         if (d <= perpTol) {
-          candidates.push({ uv: far.uv, score: host ? 86 : 94, d, kind: 'perpendicular', magnet: 'perp', host, target: segTarget });
+          candidates.push({
+            uv: far.uv,
+            score: host ? 86 : 94,
+            d,
+            kind: circleRadiusSnap ? 'tangent' : 'perpendicular',
+            magnet: 'perp',
+            host,
+            target: segTarget,
+          });
         }
       }
     }
@@ -507,11 +520,33 @@ export function snapSketchUv(
     if (from) {
       const foot = projectToSeg(from, seg.a, seg.b);
       if (foot.t > 0.01 && foot.t < 0.99 && foot.dist > 1e-3 && dist(raw, foot.uv) <= perpTol) {
-        candidates.push({ uv: foot.uv, score: host ? 84 : 95, d: dist(raw, foot.uv), kind: 'perpendicular', magnet: 'perp', host, target: segTarget });
+        candidates.push({
+          uv: foot.uv,
+          score: host ? 84 : 95,
+          d: dist(raw, foot.uv),
+          kind: circleRadiusSnap ? 'tangent' : 'perpendicular',
+          magnet: 'perp',
+          host,
+          target: segTarget,
+        });
       }
     }
     const hit = projectToSeg(raw, seg.a, seg.b);
     if (hit.dist <= onTol && hit.t > 0.01 && hit.t < 0.99) {
+      if (circleRadiusSnap && from) {
+        const foot = projectToLine(from, seg.a, seg.b);
+        if (foot.dist > 1e-3 && Math.abs(dist(raw, from) - foot.dist) <= onTol) {
+          candidates.push({
+            uv: foot.uv,
+            score: host ? 84 : 95,
+            d: hit.dist,
+            kind: 'tangent',
+            magnet: 'perp',
+            host,
+            target: segTarget,
+          });
+        }
+      }
       candidates.push({ uv: hit.uv, score: host ? 68 : 78, d: hit.dist, kind: 'onCurve', magnet: 'curve', host, target: segTarget });
     }
   }
@@ -583,7 +618,15 @@ export function snapSketchUv(
       const clearOfEnds =
         dist(foot.uv, arc.a) > arc.radius * 0.02 && dist(foot.uv, arc.b) > arc.radius * 0.02;
       if (foot.on && clearOfEnds && dist(raw, foot.uv) <= perpTol) {
-        candidates.push({ uv: foot.uv, score: host ? 84 : 95, d: dist(raw, foot.uv), kind: 'perpendicular', magnet: 'perp', host, target: arcTarget });
+        candidates.push({
+          uv: foot.uv,
+          score: host ? 84 : 95,
+          d: dist(raw, foot.uv),
+          kind: circleRadiusSnap ? 'tangent' : 'perpendicular',
+          magnet: 'perp',
+          host,
+          target: arcTarget,
+        });
       }
       if (arc.radius > 1e-6) {
         const dx = from[0] - arc.center[0];
@@ -747,7 +790,15 @@ export function snapSketchUv(
 
   // A sketch line that is already in range keeps the solid edge from stealing the pick.
   const sketchNear = candidates.some(
-    (item) => !item.host && !item.isAxis && item.d <= pointTol && (item.kind === 'endpoint' || item.kind === 'midpoint' || item.kind === 'onCurve' || item.kind === 'perpendicular'),
+    (item) =>
+      !item.host &&
+      !item.isAxis &&
+      item.d <= pointTol &&
+      (item.kind === 'endpoint' ||
+        item.kind === 'midpoint' ||
+        item.kind === 'onCurve' ||
+        item.kind === 'perpendicular' ||
+        item.kind === 'tangent'),
   );
   const ranked = sketchNear ? candidates.filter((item) => !item.host) : candidates;
   const pick = (pool: Cand[]) => {

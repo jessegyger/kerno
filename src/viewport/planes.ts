@@ -249,6 +249,8 @@ export function snapSketchPoint(
   lockConnectedPerp = false,
   /** Line tool: top, bottom, left, and right of every closed circle. */
   centerQuadrants = false,
+  /** Center-Circle radius drag: foot-on-line/arc snaps produce tangent, not perpendicular. */
+  circleRadiusSnap = false,
 ): {
   point: THREE.Vector3;
   kind: ReturnType<typeof snapSketchUv>['kind'];
@@ -309,6 +311,7 @@ export function snapSketchPoint(
     lockedDir,
     lockConnectedPerp,
     centerQuadrants,
+    circleRadiusSnap,
   );
   const toWorld = (uv: Uv): Pt => {
     const v = fromPlaneUv(uv, plane, placement);
