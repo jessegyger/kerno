@@ -35,7 +35,9 @@ import {
 } from '../cloud/plans';
 import { useCloudStore, type DesignCloudSyncState } from '../cloud/cloudStore';
 import { useComparatorStore } from '../measure/comparatorSession';
+import { insertSavedDesignIntoWorkspace } from '../session/assetStore';
 import { useDesignStore } from '../session/designStore';
+import { toast } from './Toast';
 import { useDeviceKind } from './deviceLayout';
 import { menuDividerStyle, MenuItem, menuPanelStyle } from './Menu';
 import { useSettingsStore } from './settingsStore';
@@ -714,6 +716,25 @@ export function DesignDrawer() {
             <FolderOpen size={13} />
             Open Design
           </MenuItem>
+          {contextMenu.entry.local ? (
+            <MenuItem
+              onClick={() => {
+                const entry = contextMenu.entry;
+                setContextMenu(null);
+                toast(`Inserting "${entry.name}"…`, { ms: 2000 });
+                void insertSavedDesignIntoWorkspace(entry.id, entry.name)
+                  .then(() => {
+                    toast(`Inserted "${entry.name}" into current design`, { ms: 2600 });
+                  })
+                  .catch((err: unknown) => {
+                    toast(err instanceof Error ? err.message : String(err), { kind: 'error', ms: 4200 });
+                  });
+              }}
+            >
+              <Plus size={13} />
+              Insert into Current Design
+            </MenuItem>
+          ) : null}
           <MenuItem
             onClick={() => {
               const entry = contextMenu.entry;

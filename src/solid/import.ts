@@ -3,7 +3,7 @@
  * into the parametric timeline as a feature.
  */
 import { z } from 'zod';
-import { BodyMeta, DocumentModel, FeatureNode } from '../core/document/types';
+import { AppearanceSpec, BodyMeta, DocumentModel, FeatureNode } from '../core/document/types';
 import { insertFeature, mintId, nextDisplayName, uniqueBodyName } from '../core/document/edit';
 import { globalCommandRegistry } from '../core/commands/registry';
 
@@ -13,6 +13,8 @@ const ImportSchema = z.object({
   filename: z.string().min(1),
   dataBase64: z.string().min(1),
   body: z.string().optional(),
+  bodyNames: z.array(z.string()).optional(),
+  bodyAppearances: z.array(z.any().nullable()).optional(),
 });
 
 function baseName(filename: string): string {
@@ -20,21 +22,39 @@ function baseName(filename: string): string {
   return leaf.replace(/\.[^.]+$/, '') || 'Imported';
 }
 
-function withImportedBody(doc: DocumentModel, id: string, label: string): Record<string, BodyMeta> {
-  if (doc.bodies[id]) return doc.bodies;
-  const existingNames = Object.values(doc.bodies)
-    .filter((b) => !(b.id.includes('#') && b.name === b.id))
-    .map((b) => b.name);
-  return {
-    ...doc.bodies,
-    [id]: {
+function withImportedBodies(
+  doc: DocumentModel,
+  baseId: string,
+  label: string,
+  bodyNames?: string[],
+  bodyAppearances?: (AppearanceSpec | null)[],
+): Record<string, BodyMeta> {
+  const next: Record<string, BodyMeta> = { ...doc.bodies };
+  const usedNames = new Set<string>(
+    Object.values(doc.bodies)
+      .filter((b) => !(b.id.includes('#') && b.name === b.id))
+      .map((b) => b.name),
+  );
+  const count = Math.max(1, bodyNames?.length ?? 0, bodyAppearances?.length ?? 0);
+  for (let i = 0; i < count; i += 1) {
+    const id = i === 0 ? baseId : `${baseId}#${i + 1}`;
+    if (next[id]) continue;
+    const desired = bodyNames?.[i]?.trim() || (i === 0 ? label : '');
+    const name = desired
+      ? uniqueBodyName(desired, usedNames)
+      : nextDisplayName({ ...doc, bodies: next }, 'body', 'Body');
+    usedNames.add(name);
+    const app = bodyAppearances?.[i] ?? null;
+    next[id] = {
       id,
-      name: label ? uniqueBodyName(label, existingNames) : nextDisplayName(doc, 'body', 'Body'),
+      name,
       color: '#ded8ce',
       visible: true,
       opacity: 1,
-    },
-  };
+      ...(app ? { appearance: app } : {}),
+    };
+  }
+  return next;
 }
 
 globalCommandRegistry.register({
@@ -60,6 +80,13 @@ globalCommandRegistry.register({
       status: 'ok',
       outputs: { bodies: [body] },
     };
-    return insertFeature({ ...doc, bodies: withImportedBody(doc, body, label) }, feat);
+    const bodies = withImportedBodies(
+      doc,
+      body,
+      label,
+      params.bodyNames,
+      params.bodyAppearances as (AppearanceSpec | null)[] | undefined,
+    );
+    return insertFeature({ ...doc, bodies }, feat);
   },
 });

@@ -18,8 +18,11 @@ import type { CloudAssetSummary } from '../cloud/plans';
 import { useCloudStore } from '../cloud/cloudStore';
 import { mintId } from '../core/document/edit';
 import { parseGcad, serializeGcad } from '../core/document/format';
+import type { DocumentModel } from '../core/document/types';
+import { readDesignDraft, readDesignJson } from '../core/io/designLibrary';
 import { useDocumentStore } from '../core/commands/store';
-import { exportDocumentFile, previewImportFile, type TessellatedSolid } from '../kernel/client';
+import { exportDocumentFile, previewImportFile, useKernelStore, type TessellatedSolid } from '../kernel/client';
+import { useSelectionStore } from './selection';
 import {
   abortActivePreview,
   isPreviewAbortError,
@@ -340,30 +343,106 @@ async function persistThumb(id: string, blob: Blob | null): Promise<boolean> {
   return true;
 }
 
-function insertPartIntoWorkspace(filename: string, dataBase64: string, nameHint?: string): void {
+function insertPartIntoWorkspace(
+  filename: string,
+  dataBase64: string,
+  nameHint?: string,
+  opts?: {
+    openMoveAfterInsert?: boolean;
+    sourceAppearances?: (import('../core/document/types').AppearanceSpec | null)[];
+    sourceBodyNames?: string[];
+  },
+): void {
   closeAllTools();
+  const baseBodyId = mintId('body_');
+  const startGen = useKernelStore.getState().generation;
   useDocumentStore.getState().dispatch({
     type: 'solid.import',
     version: 1,
     params: {
+      body: baseBodyId,
       filename,
       dataBase64,
       ...(nameHint ? { name: `Import ${nameHint}` } : {}),
+      ...(opts?.sourceBodyNames && opts.sourceBodyNames.length > 0 ? { bodyNames: opts.sourceBodyNames } : {}),
+      ...(opts?.sourceAppearances && opts.sourceAppearances.some(Boolean)
+        ? { bodyAppearances: opts.sourceAppearances }
+        : {}),
     },
   });
   void import('./designStore').then(({ useDesignStore }) => useDesignStore.getState().forceSave());
+
+  if (opts?.openMoveAfterInsert) {
+    let done = false;
+    const unsub = useKernelStore.subscribe((state) => {
+      if (done) return;
+      if (state.status === 'error') {
+        done = true;
+        unsub();
+        return;
+      }
+      if (state.status !== 'ready' || state.generation <= startGen) return;
+      const insertedIds = state.solids
+        .map((s) => s.bodyId)
+        .filter((id) => id === baseBodyId || id.startsWith(`${baseBodyId}#`));
+      if (insertedIds.length === 0) return;
+      done = true;
+      unsub();
+
+      useSelectionStore.getState().setBodies(insertedIds, false);
+      void import('../solid/moveSession').then(({ useMoveStore }) => {
+        useMoveStore.getState().open();
+      });
+    });
+  }
+}
+
+export async function insertDocumentIntoWorkspace(doc: DocumentModel, nameHint: string): Promise<void> {
+  const stem = stemFromFilename(nameHint, 'part');
+  // Use STEP so both single-body and multi-body Kerno designs insert cleanly with every
+  // body preserved separately (SMLib's .smb format only stores a single body).
+  const stepFilename = `${stem}.step`;
+  const exported = await exportDocumentFile(doc, stepFilename, { ascii: false });
+  const bytes = typeof exported === 'string' ? new TextEncoder().encode(exported) : exported;
+  if (!bytes || bytes.byteLength === 0) {
+    throw new Error(`Design '${nameHint}' has no solid geometry to insert.`);
+  }
+  const visibleBodies = Object.values(doc.bodies).filter((b) => b.visible !== false);
+  const sourceAppearances = visibleBodies.map((b) => b.appearance ?? null);
+  const sourceBodyNames = visibleBodies.map((b) =>
+    b.name && b.name !== b.id ? b.name : '',
+  );
+  insertPartIntoWorkspace(stepFilename, bytesToBase64(bytes), nameHint, {
+    openMoveAfterInsert: true,
+    sourceAppearances,
+    sourceBodyNames,
+  });
+}
+
+/**
+ * Insert a saved Kerno design (from the local Design Library) directly into the
+ * currently active workspace as an exact B-Rep solid import feature.
+ */
+export async function insertSavedDesignIntoWorkspace(designId: string, nameHint: string): Promise<void> {
+  const { useDesignStore } = await import('./designStore');
+  let doc: DocumentModel | null = null;
+  if (useDesignStore.getState().activeId === designId) {
+    doc = useDocumentStore.getState().document;
+  } else {
+    const draftJson = await readDesignDraft(designId).catch(() => null);
+    const savedJson = draftJson ?? (await readDesignJson(designId).catch(() => null));
+    if (!savedJson) {
+      throw new Error(`Could not read saved design '${nameHint}' from browser storage.`);
+    }
+    doc = parseGcad(savedJson);
+  }
+  await insertDocumentIntoWorkspace(doc, nameHint);
 }
 
 async function insertGcadPartIntoWorkspace(jsonText: string, filename: string, nameHint: string): Promise<void> {
   const doc = parseGcad(jsonText);
-  const stem = stemFromFilename(filename, nameHint || 'part');
-  const smbFilename = `${stem}.smb`;
-  const exported = await exportDocumentFile(doc, smbFilename, { ascii: false });
-  const bytes = typeof exported === 'string' ? new TextEncoder().encode(exported) : exported;
-  if (!bytes || bytes.byteLength === 0) {
-    throw new Error(`Part '${nameHint}' produced no solid geometry to insert.`);
-  }
-  insertPartIntoWorkspace(smbFilename, bytesToBase64(bytes), nameHint);
+  const label = stemFromFilename(filename, nameHint || 'part');
+  await insertDocumentIntoWorkspace(doc, label);
 }
 
 export const useAssetStore = create<AssetStoreState>((set, get) => ({
@@ -774,7 +853,13 @@ export const useAssetStore = create<AssetStoreState>((set, get) => ({
         `Unsupported file type '.${ext || 'unknown'}'. Supported: .step, .stp, .igs, .brep, .smb, .usd, .svg, .png, .jpg, .webp, .krno.`,
       );
     }
-    if (kind === 'part' && ext !== 'krno' && ext !== 'gcad' && ext !== 'json') {
+    if (kind === 'part' && (ext === 'krno' || ext === 'gcad' || ext === 'json')) {
+      const text = await file.text();
+      const name = stemFromFilename(file.name, 'Part');
+      await insertGcadPartIntoWorkspace(text, file.name, name);
+      return { insertedDirectly: true, filename: file.name };
+    }
+    if (kind === 'part') {
       const buffer = await file.arrayBuffer();
       const bytes = new Uint8Array(buffer);
       const dataBase64 = await fileToBase64Async(file, bytes);

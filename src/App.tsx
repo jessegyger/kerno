@@ -46,6 +46,7 @@ import { MirrorHud } from './ui/MirrorHud';
 import { PatternRectHud } from './ui/PatternRectHud';
 import { PatternCircHud } from './ui/PatternCircHud';
 import { MoveHud } from './ui/MoveHud';
+import { AlignHud } from './ui/AlignHud';
 import { AppearanceHud } from './ui/AppearanceHud';
 import './ui/appearanceTool';
 import { SectionAnalysisHud } from './ui/SectionAnalysisHud';
@@ -124,6 +125,7 @@ import './solid/mirrorTool';
 import './solid/patternRectTool';
 import './solid/patternCircTool';
 import './solid/moveTool';
+import './solid/alignTool';
 import './solid/removeFaces';
 import './construction/constructionPlaneTools';
 import './solid/sectionAnalysisTool';
@@ -597,6 +599,7 @@ export const App: React.FC = () => {
       <PatternRectHud />
       <PatternCircHud />
       <MoveHud />
+      <AlignHud />
       <AppearanceHud />
       <SectionAnalysisHud />
       <PhysicsHud />

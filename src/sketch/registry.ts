@@ -216,6 +216,7 @@ const SOLID_TOOL_ORDER = [
   'pushPull',
   'extrude',
   'move',
+  'align',
   'fillet',
   'chamfer3d',
   'combine',

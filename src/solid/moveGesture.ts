@@ -694,11 +694,10 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
       state.setSnapIndicator(null);
     }
     host.setCursor('');
-    return false;
+    return true;
   }
 
   state.setSnapIndicator(null);
-  host.hoverFace?.(null);
   host.setCursor('');
   return false;
 }

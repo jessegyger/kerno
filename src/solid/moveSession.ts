@@ -994,6 +994,7 @@ export const useMoveStore = create<MoveSession>((set, get) => ({
         ...emptyTransformState(),
       });
       if (editingId) resumeFeatureTip();
+      useSelectionStore.getState().clearBodies();
       deactivateTool('move');
     }, (message) => set({ error: message }));
   },

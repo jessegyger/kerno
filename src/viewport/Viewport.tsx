@@ -242,6 +242,12 @@ import {
 } from '../construction/planes';
 import { buildSectionCapAndContour, intersectUnclipped, sectionArrowBase, sectionPlaneFromSpec, type SectionPlaneSpec } from './sectionMesh';
 import { useMoveStore } from '../solid/moveSession';
+import { useAlignStore } from '../solid/alignSession';
+import {
+  buildAlignCornerDot,
+  buildAlignMidpointTriangle,
+  buildAlignReticleObject,
+} from './alignGlyph';
 import { filletGizmoFrame, FilletGizmoFrame } from '../solid/filletGizmo';
 import { chamferGizmoFrame } from '../solid/chamferGizmo';
 import { FACE_PULL_PREVIEW_ID, screenSolids, sketchFacePreviewDocument } from '../solid/filletPreview';
@@ -477,6 +483,7 @@ function offsetHitIfIdle(x: number, y: number): { sketchId: string; constraintId
     usePatternRectStore.getState().active ||
     usePatternCircStore.getState().active ||
     useMoveStore.getState().active ||
+    useAlignStore.getState().active ||
     useMeasureStore.getState().active ||
     useShellStore.getState().active ||
     useDraftStore.getState().active ||
@@ -1430,6 +1437,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   };
   const moveGroupRef = useRef<THREE.Group>(new THREE.Group());
   const moveCopyGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const alignOverlayGroupRef = useRef<THREE.Group>(new THREE.Group());
   const physicsOverlayRef = useRef<PhysicsViewportOverlay | null>(null);
   const applyPhysicsTransformRef = useRef<() => void>(() => {});
   const moveGizmoRef = useRef<MoveGizmoHandle | null>(null);
@@ -1546,9 +1554,17 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const moveCopy = useMoveStore((s) => s.copy);
   const moveDragBadge = useMoveStore((s) => s.dragBadge);
   const moveHoldingTransform = useMoveStore((s) => s.holdingTransform);
+  const alignActive = useAlignStore((s) => s.active);
+  const alignPickSlot = useAlignStore((s) => s.pickSlot);
+  const alignFrom = useAlignStore((s) => s.from);
+  const alignTo = useAlignStore((s) => s.to);
+  const alignHovered = useAlignStore((s) => s.hoveredPick);
+  const alignFlip = useAlignStore((s) => s.flip);
+  const alignAngleDeg = useAlignStore((s) => s.angleDeg);
   const moveSnapIndicator = useMoveStore((s) => s.snapIndicator);
   const applyMoveTransformRef = useRef<() => void>(() => {});
   const applyScaleTransformRef = useRef<() => void>(() => {});
+  const applyAlignTransformRef = useRef<() => void>(() => {});
   const litLines = useMemo(() => {
     const ids = new Set<string>();
     const chosen = new Set(loopSelected);
@@ -2224,6 +2240,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     scene.add(assetPlaceOverlayGroupRef.current);
     scene.add(sketchCanvasGroupRef.current);
     scene.add(moveCopyGroupRef.current);
+    scene.add(alignOverlayGroupRef.current);
     const physicsOverlay = new PhysicsViewportOverlay();
     physicsOverlayRef.current = physicsOverlay;
     scene.add(physicsOverlay.group);
@@ -5018,6 +5035,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     docId: string;
     bodyIds: string[];
     afterGeneration: number;
+    hadExistingSolids: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -5077,6 +5095,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       docId: document.id,
       bodyIds,
       afterGeneration: useKernelStore.getState().generation,
+      hadExistingSolids: useKernelStore.getState().solids.length > 0,
     });
   }, [document.id, document.features]);
 
@@ -5100,7 +5119,16 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     }
     setImportFit(null);
     lastAutoFramedDocIdRef.current = `${document.id}:${resetNonce}`;
-    cameraController.frameToBounds(bounds, 1.18);
+    if (importFit.hadExistingSolids) {
+      const center = allBodiesCenter(solids, document.bodies) ?? [
+        (bounds.min[0] + bounds.max[0]) * 0.5,
+        (bounds.min[1] + bounds.max[1]) * 0.5,
+        (bounds.min[2] + bounds.max[2]) * 0.5,
+      ];
+      cameraController.centerOrbit(new THREE.Vector3(center[0], center[1], center[2]));
+    } else {
+      cameraController.frameToBounds(bounds, 1.18);
+    }
     markSceneDirtyRef.current();
   }, [importFit, cameraController, kernelGeneration, kernelStatus, kernelHydratedFromCache, solids, document.id, document.bodies, resetNonce]);
 
@@ -12764,6 +12792,10 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         applyScaleTransformRef.current();
         return;
       }
+      if (!moveMat && useAlignStore.getState().active) {
+        applyAlignTransformRef.current();
+        return;
+      }
       const movingSet = source ? new Set(source.bodyIds) : null;
       for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current]) {
         for (const child of container.children) {
@@ -12800,7 +12832,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       const activeScaling = scaleActive && scaleBodies.length > 0;
       const hold = !activeScaling ? scaleHoldingTransform : null;
       if (!activeScaling && !hold) {
-        if (!moveActive && !usePhysicsStore.getState().active) {
+        if (!moveActive && !alignActive && !usePhysicsStore.getState().active) {
           for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current]) {
             for (const child of container.children) resetObj(child);
           }
@@ -12849,7 +12881,93 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     };
     applyScaleTransformRef.current = applyScale;
     applyScale();
-  }, [scaleActive, scaleBodies, scaleMode, scaleFactor, scaleSx, scaleSy, scaleSz, scaleAnchor, scaleAnchorPoint, scaleHoldingTransform, moveActive, displaySolids]);
+  }, [scaleActive, scaleBodies, scaleMode, scaleFactor, scaleSx, scaleSy, scaleSz, scaleAnchor, scaleAnchorPoint, scaleHoldingTransform, moveActive, alignActive, displaySolids]);
+
+  // Synchronous 60fps 3D preview & From/To alignment markers for Modify -> Align.
+  useEffect(() => {
+    const group = alignOverlayGroupRef.current;
+    while (group.children.length > 0) {
+      const obj = group.children[0];
+      group.remove(obj);
+      disposeThreeObject(obj);
+    }
+
+    const resetObj = (obj: THREE.Object3D) => {
+      if (!obj.matrixAutoUpdate) {
+        obj.matrixAutoUpdate = true;
+        obj.position.set(0, 0, 0);
+        obj.rotation.set(0, 0, 0);
+        obj.scale.set(1, 1, 1);
+        obj.updateMatrix();
+        obj.matrixWorldNeedsUpdate = true;
+      }
+    };
+
+    const applyAlign = () => {
+      const transform = alignActive ? useAlignStore.getState().currentTransform() : null;
+      if (alignActive && transform) {
+        for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current]) {
+          for (const child of container.children) {
+            const bId = child.userData?.bodyId as string | undefined;
+            if (bId === transform.bodyId) {
+              child.matrixAutoUpdate = false;
+              child.matrix.copy(transform.matrix);
+              child.matrixWorldNeedsUpdate = true;
+            } else {
+              resetObj(child);
+            }
+          }
+        }
+      } else if (!moveActive && !scaleActive && !usePhysicsStore.getState().active) {
+        for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current]) {
+          for (const child of container.children) resetObj(child);
+        }
+      }
+    };
+    applyAlignTransformRef.current = applyAlign;
+    applyAlign();
+
+    if (alignActive) {
+      const cam = cameraController?.camera;
+      const vh = containerRef.current?.clientHeight || window.innerHeight || 800;
+      const pxToWorld = (pt: [number, number, number], px: number): number => {
+        if (!cam) return px * 0.25;
+        const dist = Math.max(cam.position.distanceTo(new THREE.Vector3(pt[0], pt[1], pt[2])), 1);
+        return Math.max(0.4, worldUnitsPerPixel(cam, vh, dist) * px);
+      };
+
+      // Draw Fusion 360-style flat 4-quadrant reticle + subtle corner dots & midpoint triangles.
+      // Once `alignTo` is picked and the body has snapped into place, stop drawing `alignFrom`
+      // at its old pre-move location so no ghost marker lingers in empty space.
+      if (alignHovered?.faceSnapPoints) {
+        for (const c of alignHovered.faceSnapPoints.corners) {
+          group.add(buildAlignCornerDot(c, pxToWorld(c, 11)));
+        }
+        for (const m of alignHovered.faceSnapPoints.midpoints) {
+          group.add(buildAlignMidpointTriangle(m, pxToWorld(m, 13)));
+        }
+      }
+      if (alignFrom && !alignTo) {
+        group.add(buildAlignReticleObject(alignFrom.origin, alignFrom.axis, 'from', pxToWorld(alignFrom.origin, 54), 1));
+      }
+      if (alignTo) {
+        group.add(buildAlignReticleObject(alignTo.origin, alignTo.axis, 'to', pxToWorld(alignTo.origin, 54), 1));
+      }
+      if (alignHovered) {
+        group.add(
+          buildAlignReticleObject(
+            alignHovered.origin,
+            alignHovered.axis,
+            alignPickSlot,
+            pxToWorld(alignHovered.origin, 54),
+            0.95,
+          ),
+        );
+      }
+    }
+
+    markSceneDirtyRef.current?.();
+  }, [alignActive, alignPickSlot, alignFrom, alignTo, alignHovered, alignFlip, alignAngleDeg, moveActive, scaleActive, displaySolids, cameraController]);
 
   usePhysicsViewport({
     displaySolids,
@@ -13521,6 +13639,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     usePatternRectStore.getState().active ||
     usePatternCircStore.getState().active ||
     useMoveStore.getState().active ||
+    useAlignStore.getState().active ||
     useMeasureStore.getState().active ||
     useSectionAnalysisStore.getState().active ||
     usePhysicsStore.getState().active ||
@@ -13659,6 +13778,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       usePatternRectStore.getState().active ||
       usePatternCircStore.getState().active ||
       useMoveStore.getState().active ||
+    useAlignStore.getState().active ||
       useSectionAnalysisStore.getState().active ||
       usePhysicsStore.getState().active ||
       useMeasureStore.getState().active ||
