@@ -517,6 +517,13 @@ interface SketchState {
     outline?: [number, number][][],
     host?: SketchHost,
   ) => void;
+  /** Cancel any active tool and start a new sketch directly on a planar face. */
+  createSketchOnFace: (
+    origin: [number, number, number],
+    normal: [number, number, number],
+    outline?: [number, number][][],
+    host?: SketchHost,
+  ) => void;
   addPoint: (point: Pt) => void;
   /**
    * The line shown while a click-hold tangent is in progress.
@@ -2708,6 +2715,28 @@ export const useSketchStore = create<SketchState>((set, get) => ({
     useSelectionStore.getState().setFace(null);
     useSelectionStore.getState().clearRegions();
     useSelectionStore.getState().hoverRegion(null);
+  },
+
+  createSketchOnFace: (origin, normal, outline = [], host) => {
+    activateTool('sketch', 'Sketch');
+    clearSketchInference();
+    const sel = useSelectionStore.getState();
+    sel.clearRegions();
+    sel.hoverRegion(null);
+    sel.clearCurves();
+    sel.clearConstraints();
+    sel.hoverCurve(null);
+    sel.selectFeature(null);
+    set({
+      tool: 'line',
+      lineMode: 'normal',
+      circleTangentPicks: [],
+      circleTangentHoverCurveId: null,
+      editingDimension: null,
+      trimExtendPreview: null,
+      selectedSplinePoint: null,
+    });
+    get().pickFace(origin, normal, outline, host);
   },
 
   addPoint: (point) => {

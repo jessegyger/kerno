@@ -4,7 +4,7 @@
  */
 import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { Crosshair, Download, Focus, Layers, Orbit } from 'lucide-react';
+import { Crosshair, Download, Focus, Layers, Orbit, Pencil } from 'lucide-react';
 import '../core/commands/coreCommands';
 import type { FeatureNode } from '../core/document/types';
 import { useDocumentStore } from '../core/commands/store';
@@ -176,6 +176,7 @@ export function FeatureMenu({
   x,
   y,
   onClose,
+  onCreateSketch,
   onSelectThrough,
   onCenterOrbit,
   onCenterHere,
@@ -190,6 +191,7 @@ export function FeatureMenu({
   x: number;
   y: number;
   onClose: () => void;
+  onCreateSketch?: () => void;
   onSelectThrough?: () => void;
   onCenterOrbit?: () => void;
   onCenterHere?: () => void;
@@ -222,7 +224,8 @@ export function FeatureMenu({
 
   const actions = feature ? featureActions(feature) : [];
   const hasTopItems = Boolean(
-    sketchConstructionAction ||
+    onCreateSketch ||
+      sketchConstructionAction ||
       onSelectThrough ||
       onGenerateOutlines ||
       onCenterOrbit ||
@@ -233,6 +236,7 @@ export function FeatureMenu({
   if (!hasTopItems && actions.length === 0) return null;
 
   const topCount =
+    (onCreateSketch ? 1 : 0) +
     (sketchConstructionAction ? 1 : 0) +
     (onSelectThrough ? 1 : 0) +
     (onGenerateOutlines ? 1 : 0) +
@@ -262,6 +266,17 @@ export function FeatureMenu({
         zIndex: 90,
       }}
     >
+      {onCreateSketch && (
+        <MenuItem
+          onClick={() => {
+            onCreateSketch();
+            onClose();
+          }}
+        >
+          <Pencil size={14} style={{ flex: 'none', opacity: 0.9 }} />
+          <span>Create Sketch</span>
+        </MenuItem>
+      )}
       {sketchConstructionAction && (
         <MenuItem
           onClick={() => {

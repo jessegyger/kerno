@@ -70,7 +70,7 @@ import {
 } from '../sketch/patternRelation';
 import { parseSketchLength, previewActiveCornerTool } from '../sketch/cornerToolShared';
 import { curveIdsInConstraintRefs, ORIGIN_POINT_ID } from '../sketch/constraints';
-import { placementOnFace, type PlaneId, type SketchPlacement } from '../sketch/placement';
+import { placementOnFace, projectWorldOriginToPlane, type PlaneId, type SketchPlacement } from '../sketch/placement';
 import { applySketchDoubleClick } from '../sketch/loopSelect';
 import { documentLoopsForEdit, loopCentroid, pointInRegion, SketchLoop } from '../sketch/loops';
 import { toolForFeature } from '../sketch/registry';
@@ -304,6 +304,7 @@ import {
   combineFaceMeshes,
   findPickedFaceIndices,
   isFilletFaceMesh,
+  isPlanarFace,
   vertexCoordKey,
 } from './facePullMesh';
 import { faceSweepHitsOther, sweepHitsSolid } from '../solid/infer';
@@ -519,6 +520,13 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     y: number;
     /** The exact point under the right click, for "Center here". */
     point: [number, number, number] | null;
+    /** Planar face under the right click, for "Create Sketch". */
+    sketchFace?: {
+      origin: [number, number, number];
+      normal: [number, number, number];
+      outline: [number, number][][];
+      host?: PickedFace['ref'];
+    };
     /** Sketch curves targeted by right-click (either selected curves or the curve under pointer). */
     sketchCurves?: { sketchId: string; lineId: string }[];
   } | null>(null);
@@ -14693,6 +14701,38 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     const bodyId = (faceHit?.object.userData?.bodyId as string | undefined) ?? null;
     const faceName = faceHit?.object.userData?.faceName as string | undefined;
     const feature = bodyId && faceName ? featureForFace(faceName, document.features, displaySolids) : undefined;
+    let sketchFace:
+      | {
+          origin: [number, number, number];
+          normal: [number, number, number];
+          outline: [number, number][][];
+          host?: PickedFace['ref'];
+        }
+      | undefined;
+    if (faceHit && useSketchStore.getState().mode !== 'draw') {
+      const pickToken = faceHit.object.userData?.pickToken as string | undefined;
+      const geomType = faceHit.object.userData?.geomType as string | undefined;
+      const solid = displaySolids.find((s) => s.bodyId === bodyId);
+      const faceMesh = solid?.faces.find((f) => {
+        const tf = f as { pickToken?: string; faceName?: string };
+        return pickToken && tf.pickToken ? tf.pickToken === pickToken : tf.faceName === faceName;
+      });
+      const planar =
+        geomType === 'plane' ||
+        (faceMesh ? isPlanarFace(faceMesh as Parameters<typeof isPlanarFace>[0]) : geomType === undefined);
+      if (planar) {
+        const picked = faceFromHit(faceHit);
+        if (picked) {
+          const planeOrigin = projectWorldOriginToPlane(picked.origin, picked.normal);
+          sketchFace = {
+            origin: planeOrigin,
+            normal: picked.normal,
+            outline: outlineOnFace(faceHit, planeOrigin, picked.normal),
+            host: picked.ref,
+          };
+        }
+      }
+    }
     // Detect selected sketch curves or a sketch curve directly under the right-click pointer
     let menuSketchCurves: { sketchId: string; lineId: string }[] = curvesOf(
       useSelectionStore.getState().items,
@@ -14723,6 +14763,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       point: faceHit
         ? [faceHit.point.x, faceHit.point.y, faceHit.point.z]
         : null,
+      ...(sketchFace ? { sketchFace } : {}),
       ...(menuSketchCurves.length > 0 ? { sketchCurves: menuSketchCurves } : {}),
     });
   };
@@ -15676,6 +15717,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           x={solidMenu.x}
           y={solidMenu.y}
           placement="down"
+          onCreateSketch={
+            solidMenu.sketchFace && sketchMode !== 'draw'
+              ? () => {
+                  const sf = solidMenu.sketchFace!;
+                  useSketchStore.getState().createSketchOnFace(sf.origin, sf.normal, sf.outline, sf.host);
+                }
+              : undefined
+          }
           sketchConstructionAction={(() => {
             const targets = solidMenu.sketchCurves;
             if (!targets || targets.length === 0) return undefined;

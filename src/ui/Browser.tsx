@@ -18,7 +18,7 @@ import { resetSvgGroupFromAsset, useAssetPlaceStore } from '../sketch/assetPlace
 import { duplicateSketchText, duplicateSolidText, stepTextUndo, useTextSession } from '../sketch/textSession';
 import { sketchesAtPlayhead } from '../sketch/visibility';
 import { sketchIsFullyConstrained } from '../sketch/dragLock';
-import { Box, ChevronDown, ChevronRight, Download, Eye, EyeOff, FileCode2, FilePlus2, Focus, Image as ImageIcon, Lock, Orbit, Palette, Printer, Redo2, Type, Undo2 } from 'lucide-react';
+import { Box, ChevronDown, ChevronRight, Copy, Download, Eye, EyeOff, FileCode2, FilePlus2, Focus, Image as ImageIcon, Lock, Orbit, Palette, Printer, Redo2, Type, Undo2 } from 'lucide-react';
 import { newDesignFromBody } from '../core/io/fileActions';
 import { useSettingsStore } from './settingsStore';
 import { toggleFeatureRepresentation } from './featureMenu';
@@ -26,6 +26,7 @@ import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
 import { usePrintStore } from '../print/printStore';
 import { bodyIdsOf, curvesOf, featureIdOf, featureIdsOf, pickedFaceOf, useSelectionStore } from '../session/selection';
 import { useCombineStore } from '../solid/combineSession';
+import '../solid/move';
 import { useMoveStore } from '../solid/moveSession';
 import { useSplitBodyStore } from '../solid/splitBodySession';
 import { useMirrorStore } from '../solid/mirrorSession';
@@ -460,6 +461,41 @@ export function Browser() {
     setRenamingBodyId(id);
     setRenameDraft(name);
     select(id);
+  };
+
+  const duplicateBodies = (ids: string[]) => {
+    setMenu(null);
+    if (ids.length === 0 || !kernelAcceptsModelEdits()) return;
+    const takenBodyNames = bodyList.map((b) => b.name);
+    const copySourceNames = ids.map((id) => bodyList.find((b) => b.id === id)?.name ?? id);
+    const beforeCount = useDocumentStore.getState().document.features.length;
+    useDocumentStore.getState().dispatch({
+      type: 'solid.move',
+      version: 1,
+      params: {
+        target: 'body',
+        body: ids[0],
+        ...(ids.length > 1 ? { bodies: ids } : {}),
+        tx: '0 mm',
+        ty: '0 mm',
+        tz: '0 mm',
+        rx: '0 deg',
+        ry: '0 deg',
+        rz: '0 deg',
+        copy: true,
+        copySourceNames,
+        takenBodyNames,
+      },
+      meta: { source: 'ui', label: ids.length > 1 ? `Duplicate ${ids.length} Bodies` : 'Duplicate Body' },
+    });
+    const afterFeatures = useDocumentStore.getState().document.features;
+    if (afterFeatures.length > beforeCount) {
+      const added = afterFeatures[afterFeatures.length - 1];
+      const newBodyIds = added?.outputs?.bodies ?? [];
+      if (newBodyIds.length > 0) {
+        useSelectionStore.getState().setBodies(newBodyIds);
+      }
+    }
   };
 
   const startSketchRename = (id: string, name: string) => {
@@ -1952,7 +1988,7 @@ export function Browser() {
                 menu.y,
                 window.innerHeight -
                   (menu.kind === 'body'
-                    ? 265
+                    ? 295
                     : menu.kind === 'svgGroup'
                       ? 170
                       : menu.kind === 'analysis' || menu.kind === 'canvas'
@@ -2566,9 +2602,6 @@ export function Browser() {
                 <span>New Design with Part</span>
               </MenuItem>
               <div style={menuDividerStyle} />
-              <MenuItem onClick={() => startBodyRename(menu.id, menu.name)}>
-                Rename
-              </MenuItem>
               {(() => {
                 const targets =
                   selectedBodyIds.length > 1 && selectedBodyIds.includes(menu.id)
@@ -2577,6 +2610,13 @@ export function Browser() {
                 const anyVis = targets.some((tid) => bodyList.find((b) => b.id === tid)?.visible !== false);
                 return (
                   <>
+                    <MenuItem onClick={() => duplicateBodies(targets)}>
+                      <Copy size={14} style={{ flex: 'none', opacity: 0.9 }} />
+                      <span>{targets.length > 1 ? `Duplicate ${targets.length} Bodies` : 'Duplicate'}</span>
+                    </MenuItem>
+                    <MenuItem onClick={() => startBodyRename(menu.id, menu.name)}>
+                      Rename
+                    </MenuItem>
                     <MenuItem
                       onClick={() => {
                         setBodiesVisible(targets, !anyVis);
