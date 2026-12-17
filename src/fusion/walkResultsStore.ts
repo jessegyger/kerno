@@ -19,6 +19,7 @@ export interface LibraryWalkRecord {
 
 const STORAGE_KEY = 'kerno:fusion-walk-results';
 const SHARED_RESULTS_URL = '/__kerno_fusion_lib/walk-results';
+const HAS_DEV_FUSION_MIDDLEWARE = Boolean(import.meta.env?.DEV);
 
 function writeLocalWalkResults(next: Record<string, LibraryWalkRecord>): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
@@ -72,7 +73,7 @@ export function loadWalkResults(): Record<string, LibraryWalkRecord> {
  */
 export async function syncWalkResultsFromLibrary(): Promise<Record<string, LibraryWalkRecord>> {
   const local = loadWalkResults();
-  if (typeof fetch !== 'function') return local;
+  if (!HAS_DEV_FUSION_MIDDLEWARE || typeof fetch !== 'function') return local;
   try {
     const resp = await fetch(SHARED_RESULTS_URL, { cache: 'no-store' });
     if (!resp.ok) return local;
@@ -109,7 +110,7 @@ export function saveWalkResult(
   const next = { ...loadWalkResults(), [key]: record };
   writeLocalWalkResults(next);
   notifyWalkResultsUpdated({ key, record });
-  if (typeof fetch === 'function') {
+  if (HAS_DEV_FUSION_MIDDLEWARE && typeof fetch === 'function') {
     void fetch(SHARED_RESULTS_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -124,7 +125,7 @@ export function clearWalkResult(key: string): Record<string, LibraryWalkRecord> 
   delete next[key];
   writeLocalWalkResults(next);
   notifyWalkResultsUpdated({ key });
-  if (typeof fetch === 'function') {
+  if (HAS_DEV_FUSION_MIDDLEWARE && typeof fetch === 'function') {
     void fetch(SHARED_RESULTS_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

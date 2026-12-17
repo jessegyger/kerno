@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { CLOUD_SYNC_BUILD_ENABLED } from '../cloud/plans';
 
 const AUTO_CHECK_KEY = 'gcad:autoCheckUpdates:v1';
 const AUTO_CHECK_INTERVAL_KEY = 'gcad:autoCheckIntervalMin:v1';
@@ -137,6 +138,10 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   },
 
   fetchStatus: async () => {
+    if (CLOUD_SYNC_BUILD_ENABLED && !import.meta.env?.DEV) {
+      set({ localAvailable: false, statusLoaded: true });
+      return false;
+    }
     try {
       const res = await fetch('/__kerno_update/status', { cache: 'no-store' });
       const contentType = res.headers.get('content-type') ?? '';
