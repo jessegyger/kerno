@@ -298,6 +298,8 @@ export function sanitizeDesignFoldersPreference(
       if (!raw || typeof raw !== 'object') continue;
       if (typeof raw.id !== 'string' || !raw.id.trim() || seen.has(raw.id)) continue;
       if (typeof raw.name !== 'string' || !raw.name.trim()) continue;
+      const lowerName = raw.name.trim().toLowerCase();
+      if (lowerName === '_thumbs' || lowerName === '_assets') continue;
       seen.add(raw.id);
       folders.push({
         id: raw.id.trim().slice(0, 120),

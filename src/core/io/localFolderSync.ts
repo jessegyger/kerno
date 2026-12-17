@@ -44,6 +44,8 @@ export interface LocalFolderManifest {
   designPaths?: Record<string, string>;
   /** Optional map of relative `.krno` path -> relative `.png` thumbnail path under `_thumbs/`. */
   designThumbs?: Record<string, string>;
+  /** Tracks last-written modified ISO timestamp per relative file path so unchanged files aren't rewritten. */
+  fileModifiedByPath?: Record<string, string>;
 }
 
 export interface LocalFolderSyncResult {
@@ -295,6 +297,7 @@ export async function syncLibraryToLocalFolder(
   let allOriginPaths: Record<string, Record<string, string>> = {};
   let prevDesignPaths: Record<string, string> = {};
   let prevDesignThumbs: Record<string, string> = {};
+  let prevFileModified: Record<string, string> = {};
   let prevFolders: string[] = [];
   const prevManifestText = await readTextAtPath(root, LIBRARY_MANIFEST_FILE);
   if (prevManifestText) {
@@ -309,13 +312,21 @@ export async function syncLibraryToLocalFolder(
       if (parsed.designThumbs && typeof parsed.designThumbs === 'object') {
         prevDesignThumbs = { ...parsed.designThumbs };
       }
+      if (parsed.fileModifiedByPath && typeof parsed.fileModifiedByPath === 'object') {
+        prevFileModified = { ...parsed.fileModifiedByPath };
+      }
       if (Array.isArray(parsed.folders)) {
-        prevFolders = parsed.folders.filter((f): f is string => typeof f === 'string');
+        prevFolders = parsed.folders.filter((f): f is string => {
+          if (typeof f !== 'string') return false;
+          const top = f.split('/')[0]?.trim().toLowerCase();
+          return top !== '_thumbs' && top !== '_assets';
+        });
       }
     } catch {
       // ignore
     }
   }
+  const nextFileModified: Record<string, string> = { ...prevFileModified };
 
   // Ensure all folders (even empty ones) exist on disk
   const folderPaths: string[] = [];
@@ -341,14 +352,24 @@ export async function syncLibraryToLocalFolder(
       suffix += 1;
     }
     usedPaths.add(candidate.toLowerCase());
-    await writeFileAtPath(root, candidate, json);
+    const unchanged =
+      prevDesignPaths[summary.id]?.toLowerCase() === candidate.toLowerCase() &&
+      prevFileModified[candidate] === summary.modified;
+    if (!unchanged) {
+      await writeFileAtPath(root, candidate, json);
+      nextFileModified[candidate] = summary.modified;
+    }
     nextDesignPaths[summary.id] = candidate;
     if (summary.thumbnail && readDesignThumbnailBytes) {
-      const thumbBytes = await readDesignThumbnailBytes(summary.id).catch(() => null);
-      if (thumbBytes && thumbBytes.byteLength > 0) {
-        const thumbPath = `${THUMBS_ARCHIVE_PREFIX}${summary.id}.png`;
-        await writeFileAtPath(root, thumbPath, thumbBytes);
-        nextDesignThumbs[candidate] = thumbPath;
+      const thumbPath = `${THUMBS_ARCHIVE_PREFIX}${summary.id}.png`;
+      if (!unchanged || !prevDesignThumbs[candidate]) {
+        const thumbBytes = await readDesignThumbnailBytes(summary.id).catch(() => null);
+        if (thumbBytes && thumbBytes.byteLength > 0) {
+          await writeFileAtPath(root, thumbPath, thumbBytes);
+          nextDesignThumbs[candidate] = thumbPath;
+        }
+      } else {
+        nextDesignThumbs[candidate] = prevDesignThumbs[candidate]!;
       }
     }
     designCount += 1;
@@ -387,7 +408,11 @@ export async function syncLibraryToLocalFolder(
         suffix += 1;
       }
       usedPaths.add(filePath.toLowerCase());
-      await writeFileAtPath(root, filePath, origBytes);
+      const assetUnchanged = prevFileModified[filePath] === `${asset.modified}:${asset.sizeBytes}`;
+      if (!assetUnchanged) {
+        await writeFileAtPath(root, filePath, origBytes);
+        nextFileModified[filePath] = `${asset.modified}:${asset.sizeBytes}`;
+      }
 
       let thumbPath: string | undefined;
       if (asset.thumbnail && assets.readThumbnailBytes) {
@@ -444,6 +469,7 @@ export async function syncLibraryToLocalFolder(
     folders: Array.from(new Set([...prevFolders, ...folderPaths])).sort(),
     designPathsByOrigin: allOriginPaths,
     ...(Object.keys(mergedDesignThumbs).length > 0 ? { designThumbs: mergedDesignThumbs } : {}),
+    fileModifiedByPath: nextFileModified,
   };
   await writeFileAtPath(root, LIBRARY_MANIFEST_FILE, JSON.stringify(manifest, null, 2));
 
@@ -476,7 +502,10 @@ export async function readLibraryFromLocalFolder(
         for (const rawPath of parsed.folders) {
           if (typeof rawPath !== 'string') continue;
           const segs = rawPath.split('/').map((s) => s.trim()).filter(Boolean);
-          if (segs.length > 0) folderPathMap.set(segs.join('/').toLowerCase(), segs);
+          const top = segs[0]?.toLowerCase();
+          if (segs.length > 0 && top !== '_thumbs' && top !== '_assets') {
+            folderPathMap.set(segs.join('/').toLowerCase(), segs);
+          }
         }
       }
       if (parsed.designThumbs && typeof parsed.designThumbs === 'object') {

@@ -610,6 +610,7 @@ export const useDesignStore = create<DesignState>((set, get) => ({
 
     if (get().activeId !== id) {
       await persistIndex(next);
+      notifyLibraryDiskDirty();
       return;
     }
 
@@ -663,6 +664,7 @@ export const useDesignStore = create<DesignState>((set, get) => ({
     const index: LibraryIndex = { ...withDesign(get().index, summary), activeId: get().activeId, openTabIds: get().openTabIds };
     set({ index });
     await persistIndex(index);
+    notifyLibraryDiskDirty();
     if (source.folderId) useCloudStore.getState().schedulePrefsSync();
     await writeDesignJson(doc.id, serializeGcad(doc)).catch((error) => reportError(error));
     const kernel = useKernelStore.getState();
@@ -787,6 +789,7 @@ export const useDesignStore = create<DesignState>((set, get) => ({
     });
     set({ index });
     await persistIndex({ ...index, activeId: get().activeId, openTabIds: get().openTabIds });
+    notifyLibraryDiskDirty();
     await get().forceSave(id);
     return null;
   },
@@ -852,6 +855,7 @@ export const useDesignStore = create<DesignState>((set, get) => ({
     const { index: next, folder } = createFolderInIndex(get().index, name ?? '', resolvedParent);
     set({ index: next });
     await persistIndex({ ...next, activeId: get().activeId, openTabIds: get().openTabIds });
+    notifyLibraryDiskDirty();
     useCloudStore.getState().schedulePrefsSync();
     return folder;
   },
@@ -861,6 +865,7 @@ export const useDesignStore = create<DesignState>((set, get) => ({
     if (next === get().index) return;
     set({ index: next });
     await persistIndex({ ...next, activeId: get().activeId, openTabIds: get().openTabIds });
+    notifyLibraryDiskDirty();
     useCloudStore.getState().schedulePrefsSync();
   },
 
@@ -885,7 +890,9 @@ export const useDesignStore = create<DesignState>((set, get) => ({
       cloudFolderAssignments: nextCloudAssignments,
     });
     await persistIndex({ ...next, activeId: get().activeId, openTabIds: get().openTabIds });
+    notifyLibraryDiskDirty();
     useCloudStore.getState().schedulePrefsSync();
+    void useCloudStore.getState().flushPrefsSync().catch(() => undefined);
   },
 
   moveDesignToFolder: async (designId, folderId) => {
@@ -900,6 +907,7 @@ export const useDesignStore = create<DesignState>((set, get) => ({
     });
     if (localChanged) {
       await persistIndex({ ...next, activeId: get().activeId, openTabIds: get().openTabIds });
+      notifyLibraryDiskDirty();
     }
     useCloudStore.getState().schedulePrefsSync();
   },
@@ -909,6 +917,7 @@ export const useDesignStore = create<DesignState>((set, get) => ({
     if (next === get().index) return;
     set({ index: next });
     await persistIndex({ ...next, activeId: get().activeId, openTabIds: get().openTabIds });
+    notifyLibraryDiskDirty();
     useCloudStore.getState().schedulePrefsSync();
   },
 
@@ -1241,6 +1250,7 @@ async function commitSavedDocument(doc: DocumentModel, preCapturedHistoryJson?: 
     if (!storageAvailable()) throw new Error('Browser storage is not available.');
     const historyJson = preCapturedHistoryJson ?? captureCurrentHistoryJson(doc);
     await writeDesignJson(id, serializeGcad(doc));
+    notifyLibraryDiskDirty();
     await deleteDesignDraft(id).catch(() => undefined);
     if (historyJson) {
       await writeDesignHistory(id, historyJson).catch(() => undefined);
@@ -1419,12 +1429,15 @@ function summaryOf(doc: DocumentModel, thumbnail: boolean, named = true): Design
   };
 }
 
+function notifyLibraryDiskDirty(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('kerno:library-changed'));
+  }
+}
+
 async function persistIndex(index: LibraryIndex): Promise<void> {
   try {
     await writeLibraryIndex(index);
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('kerno:library-changed'));
-    }
   } catch (error) {
     reportError(error);
   }
@@ -1819,7 +1832,10 @@ function registerDesignCloudBridge(): void {
       }
       if (prefs.designFolders && typeof prefs.designFolders === 'object') {
         const incomingFolders = Array.isArray(prefs.designFolders.folders)
-          ? prefs.designFolders.folders
+          ? prefs.designFolders.folders.filter((f) => {
+              const lower = typeof f?.name === 'string' ? f.name.trim().toLowerCase() : '';
+              return lower !== '_thumbs' && lower !== '_assets';
+            })
           : [];
         const incomingAssignments =
           prefs.designFolders.assignments && typeof prefs.designFolders.assignments === 'object'

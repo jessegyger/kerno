@@ -309,6 +309,8 @@ export function parseLibraryIndex(raw: unknown): LibraryIndex | null {
       if (!rawFolder || typeof rawFolder !== 'object') continue;
       const f = rawFolder as Record<string, unknown>;
       if (typeof f.id !== 'string' || typeof f.name !== 'string') continue;
+      const lowerName = f.name.trim().toLowerCase();
+      if (lowerName === '_thumbs' || lowerName === '_assets') continue;
       folders.push({
         id: f.id,
         name: f.name,
