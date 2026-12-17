@@ -3,6 +3,10 @@
  * local folder linked via the File System Access API.
  */
 import { create } from 'zustand';
+import { apiGetCloudDesign } from '../cloud/client';
+import { useCloudStore } from '../cloud/cloudStore';
+import { localCopyDocumentJson } from '../cloud/localCopy';
+import { CLOUD_SYNC_BUILD_ENABLED } from '../cloud/plans';
 import { useDocumentStore } from '../core/commands/store';
 import { serializeGcad } from '../core/document/format';
 import {
@@ -11,7 +15,13 @@ import {
   readAssetThumbnail,
   readAssetVariantSvg,
 } from '../core/io/assetLibrary';
-import { readDesignJson } from '../core/io/designLibrary';
+import {
+  readDesignJson,
+  withDesign,
+  writeDesignJson,
+  writeLibraryIndex,
+  type DesignSummary,
+} from '../core/io/designLibrary';
 import {
   clearSavedLocalFolderHandle,
   isLocalFolderSupported,
@@ -52,7 +62,7 @@ interface LocalFolderState {
   init: () => Promise<void>;
   linkFolder: () => Promise<LocalFolderMigrationSummary | null>;
   reconnectFolder: () => Promise<LocalFolderMigrationSummary | null>;
-  syncNow: () => Promise<void>;
+  syncNow: (opts?: { includeCloud?: boolean }) => Promise<void>;
   unlinkFolder: () => Promise<void>;
 }
 
@@ -87,12 +97,96 @@ async function ensureFolderPathInDesignStore(segments: string[]): Promise<string
   return parentId;
 }
 
+/**
+ * Downloads any cloud-only designs and cloud-only assets into local OPFS once
+ * (when signed in) so Export ZIP and Link Local Disk Folder back up 100% of
+ * the user's library across devices. Already-local items are skipped.
+ */
+export async function hydrateCloudLibraryForBackup(): Promise<{
+  downloadedDesigns: number;
+  downloadedAssets: number;
+}> {
+  if (!CLOUD_SYNC_BUILD_ENABLED) return { downloadedDesigns: 0, downloadedAssets: 0 };
+  const cloudState = useCloudStore.getState();
+  if (!cloudState.user) return { downloadedDesigns: 0, downloadedAssets: 0 };
+
+  let downloadedDesigns = 0;
+  let downloadedAssets = 0;
+
+  suppressAutoMirror = true;
+  try {
+    // 1. Download cloud-only designs without switching the active viewport tab
+    const localDesignIds = new Set(useDesignStore.getState().index.designs.map((d) => d.id));
+    const missingCloudDesigns = cloudState.cloudDesigns.filter((c) => !localDesignIds.has(c.id));
+    for (const remote of missingCloudDesigns) {
+      try {
+        const res = await apiGetCloudDesign(remote.id);
+        const json = localCopyDocumentJson(remote.id, res.documentJson);
+        await writeDesignJson(remote.id, json);
+        const syncedFolderId = useDesignStore.getState().cloudFolderAssignments[remote.id] ?? null;
+        const localSummary: DesignSummary = {
+          id: remote.id,
+          name: remote.name,
+          created: remote.created,
+          modified: remote.modified,
+          named: remote.named,
+          thumbnail: false,
+          ...(syncedFolderId ? { folderId: syncedFolderId } : {}),
+          ...(remote.camera ? { camera: remote.camera } : {}),
+          cloudSynced: true,
+          cloudVersion: remote.version,
+          cloudSyncedHash: remote.contentHash,
+          cloudSyncedAt: remote.updatedAt,
+        };
+        useDesignStore.setState((state) => ({
+          index: {
+            ...withDesign(state.index, localSummary),
+            activeId: state.activeId,
+            openTabIds: state.openTabIds,
+          },
+        }));
+        downloadedDesigns += 1;
+      } catch {
+        // Non-fatal: skip individual failed cloud design and continue backing up the rest
+      }
+    }
+    if (downloadedDesigns > 0) {
+      await writeLibraryIndex(useDesignStore.getState().index).catch(() => undefined);
+    }
+
+    // 2. Refresh cloud assets list and download any cloud-only assets into OPFS
+    const assetStore = useAssetStore.getState();
+    if (!assetStore.ready) await assetStore.init();
+    await useAssetStore.getState().refreshCloudAssets().catch(() => undefined);
+    const localAssetIds = new Set(useAssetStore.getState().index.assets.map((a) => a.id));
+    const missingCloudAssets = useAssetStore
+      .getState()
+      .cloudAssets.filter((c) => !localAssetIds.has(c.id));
+    for (const remoteAsset of missingCloudAssets) {
+      try {
+        await useAssetStore.getState().downloadCloudAsset(remoteAsset);
+        downloadedAssets += 1;
+      } catch {
+        // Non-fatal: continue with remaining assets
+      }
+    }
+  } finally {
+    suppressAutoMirror = false;
+  }
+
+  return { downloadedDesigns, downloadedAssets };
+}
+
 async function runTwoWaySync(
   handle: FileSystemDirectoryHandle,
-  opts?: { restoreFirst?: boolean },
+  opts?: { restoreFirst?: boolean; includeCloud?: boolean },
 ): Promise<LocalFolderMigrationSummary> {
   let restoredDesigns = 0;
   let restoredAssets = 0;
+
+  if (opts?.includeCloud !== false) {
+    await hydrateCloudLibraryForBackup();
+  }
 
   if (opts?.restoreFirst) {
     suppressAutoMirror = true;
@@ -162,7 +256,7 @@ export function scheduleLocalFolderMirror(delayMs = 1200): void {
   if (mirrorTimer !== null) window.clearTimeout(mirrorTimer);
   mirrorTimer = window.setTimeout(() => {
     mirrorTimer = null;
-    void useLocalFolderStore.getState().syncNow();
+    void useLocalFolderStore.getState().syncNow({ includeCloud: false });
   }, delayMs);
 }
 
@@ -288,14 +382,17 @@ export const useLocalFolderStore = create<LocalFolderState>((set, get) => ({
     }
   },
 
-  syncNow: async () => {
+  syncNow: async (opts) => {
     if (!activeHandle) return;
     if (syncInFlight) return syncInFlight;
     const handle = activeHandle;
     const run = (async () => {
       set({ status: 'syncing', error: null });
       try {
-        const summary = await runTwoWaySync(handle, { restoreFirst: false });
+        const summary = await runTwoWaySync(handle, {
+          restoreFirst: false,
+          includeCloud: opts?.includeCloud ?? true,
+        });
         set({
           status: 'connected',
           lastSyncedAt: new Date().toISOString(),

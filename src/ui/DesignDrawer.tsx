@@ -72,7 +72,10 @@ import {
   useAssetStore,
 } from '../session/assetStore';
 import { useDesignStore } from '../session/designStore';
-import { useLocalFolderStore } from '../session/localFolderStore';
+import {
+  hydrateCloudLibraryForBackup,
+  useLocalFolderStore,
+} from '../session/localFolderStore';
 import { toast } from './Toast';
 import { useDeviceKind } from './deviceLayout';
 import { menuDividerStyle, MenuItem, menuPanelStyle } from './Menu';
@@ -541,6 +544,7 @@ export function DesignDrawer() {
     if (archiveBusy) return;
     setArchiveBusy('export');
     try {
+      await hydrateCloudLibraryForBackup();
       const currentIndex = useDesignStore.getState().index;
       const currentActiveId = useDesignStore.getState().activeId;
       const assetStore = useAssetStore.getState();
