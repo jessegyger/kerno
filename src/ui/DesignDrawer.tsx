@@ -3167,6 +3167,19 @@ function FolderCard({
   const countLabel =
     itemCount === 0 ? 'Empty' : itemCount === 1 ? '1 design' : `${itemCount} designs`;
   const isRenaming = inlineRenameDraft !== null;
+  const renameTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (renameTimerRef.current !== null) window.clearTimeout(renameTimerRef.current);
+    },
+    [],
+  );
+  const cancelPendingRename = () => {
+    if (renameTimerRef.current !== null) {
+      window.clearTimeout(renameTimerRef.current);
+      renameTimerRef.current = null;
+    }
+  };
   const titleHint = isTouch
     ? folder.name
     : `${folder.name} — Double-click to open · Click name when selected to rename`;
@@ -3181,6 +3194,7 @@ function FolderCard({
   };
 
   const handleMainDoubleClick = () => {
+    cancelPendingRename();
     if (isRenaming || isTouch) return;
     onOpen();
   };
@@ -3192,15 +3206,24 @@ function FolderCard({
       onOpen();
     } else if (event.key === 'F2') {
       event.preventDefault();
+      cancelPendingRename();
       onStartInlineRename();
     }
   };
 
   const handleNameClick = (event: React.MouseEvent) => {
     if (isTouch || isRenaming) return;
+    if (event.detail >= 2) {
+      cancelPendingRename();
+      return;
+    }
     if (selected) {
       event.stopPropagation();
-      onStartInlineRename();
+      cancelPendingRename();
+      renameTimerRef.current = window.setTimeout(() => {
+        renameTimerRef.current = null;
+        onStartInlineRename();
+      }, 320);
     }
   };
 
@@ -3571,6 +3594,19 @@ function UnifiedDesignCard({
   );
 
   const isRenamingInline = inlineRenameDraft !== null;
+  const renameTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (renameTimerRef.current !== null) window.clearTimeout(renameTimerRef.current);
+    },
+    [],
+  );
+  const cancelPendingRename = () => {
+    if (renameTimerRef.current !== null) {
+      window.clearTimeout(renameTimerRef.current);
+      renameTimerRef.current = null;
+    }
+  };
 
   const handleCardClick = (event: React.MouseEvent) => {
     if (isRenamingInline) return;
@@ -3583,6 +3619,7 @@ function UnifiedDesignCard({
   };
 
   const handleCardDoubleClick = () => {
+    cancelPendingRename();
     if (isRenamingInline || anyLoading || isTouch) return;
     onOpen();
   };
@@ -3590,9 +3627,17 @@ function UnifiedDesignCard({
   const handleNameClick = (event: React.MouseEvent) => {
     if (isTouch || isRenamingInline || anyLoading || !entry.local) return;
     if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.detail >= 2) {
+      cancelPendingRename();
+      return;
+    }
     if (canInlineRename) {
       event.stopPropagation();
-      onStartInlineRename();
+      cancelPendingRename();
+      renameTimerRef.current = window.setTimeout(() => {
+        renameTimerRef.current = null;
+        onStartInlineRename();
+      }, 320);
     }
   };
 
