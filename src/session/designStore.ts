@@ -415,7 +415,7 @@ export const useDesignStore = create<DesignState>((set, get) => ({
   },
 
   openDesign: async (id, opts) => {
-    if (get().switchingId === id || (get().switching !== null && !opts?.force)) {
+    if (get().switchingId !== null && !opts?.force) {
       return;
     }
     if (id === get().activeId && !opts?.force) {
