@@ -23,7 +23,8 @@ import { readDesignDraft, readDesignJson } from '../core/io/designLibrary';
 import { isMeshImportFilename, parseMeshFileBytes } from '../core/io/meshImport';
 import { createEmptyNameTable } from '../core/naming/names';
 import { useDocumentStore } from '../core/commands/store';
-import { exportDocumentFile, previewImportFile, useKernelStore, type TessellatedSolid } from '../kernel/client';
+import { deriveAppearanceAssignments } from '../core/appearance/assignments';
+import { exportDocumentFileWithMeta, previewImportFile, useKernelStore, type TessellatedSolid } from '../kernel/client';
 import { useSelectionStore } from './selection';
 import {
   abortActivePreview,
@@ -357,7 +358,7 @@ function insertPartIntoWorkspace(
     sourceAppearances?: (import('../core/document/types').AppearanceSpec | null)[];
     sourceBodyNames?: string[];
   },
-): void {
+): string {
   closeAllTools();
   const baseBodyId = mintId('body_');
   const startGen = useKernelStore.getState().generation;
@@ -400,25 +401,54 @@ function insertPartIntoWorkspace(
       });
     });
   }
+  return baseBodyId;
 }
 
-export async function insertDocumentIntoWorkspace(doc: DocumentModel, nameHint: string): Promise<void> {
+export async function insertDocumentIntoWorkspace(
+  doc: DocumentModel,
+  nameHint: string,
+  opts?: { openMoveAfterInsert?: boolean },
+): Promise<string> {
   const stem = stemFromFilename(nameHint, 'part');
   // Use STEP so both single-body and multi-body Kerno designs insert cleanly with every
   // body preserved separately (SMLib's .smb format only stores a single body).
   const stepFilename = `${stem}.step`;
-  const exported = await exportDocumentFile(doc, stepFilename, { ascii: false });
+  const { data: exported, exportedBodyIds, exportedBodyNames } = await exportDocumentFileWithMeta(
+    doc,
+    stepFilename,
+    { ascii: false },
+  );
   const bytes = typeof exported === 'string' ? new TextEncoder().encode(exported) : exported;
   if (!bytes || bytes.byteLength === 0) {
     throw new Error(`Design '${nameHint}' has no solid geometry to insert.`);
   }
-  const visibleBodies = Object.values(doc.bodies).filter((b) => b.visible !== false);
-  const sourceAppearances = visibleBodies.map((b) => b.appearance ?? null);
-  const sourceBodyNames = visibleBodies.map((b) =>
-    b.name && b.name !== b.id ? b.name : '',
-  );
-  insertPartIntoWorkspace(stepFilename, bytesToBase64(bytes), nameHint, {
-    openMoveAfterInsert: true,
+  // Build effective body appearance lookup from both `doc.bodies` and `appearanceAssignments`
+  // so brushed metal, glass, anodized finishes, and custom colors carry over in exact STEP body order.
+  const assignmentByBody = new Map<string, AppearanceSpec>();
+  for (const a of deriveAppearanceAssignments(doc)) {
+    if (a.targetMode === 'body') {
+      for (const bid of a.bodyIds) {
+        assignmentByBody.set(bid, a.appearance);
+      }
+    }
+  }
+  const sourceAppearances: (AppearanceSpec | null)[] =
+    exportedBodyIds.length > 0
+      ? exportedBodyIds.map((bid) => {
+          const spec = assignmentByBody.get(bid) ?? doc.bodies[bid]?.appearance ?? null;
+          return spec ? { ...spec } : null;
+        })
+      : Object.values(doc.bodies)
+          .filter((b) => b.visible !== false)
+          .map((b) => (b.appearance ? { ...b.appearance } : null));
+  const sourceBodyNames: string[] =
+    exportedBodyNames.length > 0
+      ? exportedBodyNames
+      : Object.values(doc.bodies)
+          .filter((b) => b.visible !== false)
+          .map((b) => (b.name && b.name !== b.id ? b.name : ''));
+  return insertPartIntoWorkspace(stepFilename, bytesToBase64(bytes), nameHint, {
+    openMoveAfterInsert: opts?.openMoveAfterInsert ?? true,
     sourceAppearances,
     sourceBodyNames,
   });
@@ -428,7 +458,11 @@ export async function insertDocumentIntoWorkspace(doc: DocumentModel, nameHint: 
  * Insert a saved Kerno design (from the local Design Library) directly into the
  * currently active workspace as an exact B-Rep solid import feature.
  */
-export async function insertSavedDesignIntoWorkspace(designId: string, nameHint: string): Promise<void> {
+export async function insertSavedDesignIntoWorkspace(
+  designId: string,
+  nameHint: string,
+  opts?: { openMoveAfterInsert?: boolean },
+): Promise<string> {
   const { useDesignStore } = await import('./designStore');
   let doc: DocumentModel | null = null;
   if (useDesignStore.getState().activeId === designId) {
@@ -441,7 +475,78 @@ export async function insertSavedDesignIntoWorkspace(designId: string, nameHint:
     }
     doc = parseGcad(savedJson);
   }
-  await insertDocumentIntoWorkspace(doc, nameHint);
+  return insertDocumentIntoWorkspace(doc, nameHint, opts);
+}
+
+/**
+ * Insert one or more saved Kerno designs into the active workspace, then select ALL
+ * newly inserted bodies together and open the Move tool once they have all built.
+ */
+export async function insertSavedDesignsIntoWorkspace(
+  items: { id: string; name: string }[],
+): Promise<{ inserted: number; errors: string[] }> {
+  if (items.length === 0) return { inserted: 0, errors: [] };
+  if (items.length === 1) {
+    try {
+      await insertSavedDesignIntoWorkspace(items[0].id, items[0].name, {
+        openMoveAfterInsert: true,
+      });
+      return { inserted: 1, errors: [] };
+    } catch (err) {
+      return { inserted: 0, errors: [err instanceof Error ? err.message : String(err)] };
+    }
+  }
+
+  const startGen = useKernelStore.getState().generation;
+  const baseBodyIds: string[] = [];
+  const errors: string[] = [];
+
+  for (const item of items) {
+    try {
+      const baseId = await insertSavedDesignIntoWorkspace(item.id, item.name, {
+        openMoveAfterInsert: false,
+      });
+      baseBodyIds.push(baseId);
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  if (baseBodyIds.length > 0) {
+    const matchesBase = (bodyId: string, baseId: string) =>
+      bodyId === baseId || bodyId.startsWith(`${baseId}#`);
+
+    const trySelectAndOpenMove = (state: ReturnType<typeof useKernelStore.getState>): boolean => {
+      if (state.status === 'error') return true;
+      if (state.status !== 'ready' || state.generation <= startGen) return false;
+      const allReady = baseBodyIds.every((baseId) =>
+        state.solids.some((s) => matchesBase(s.bodyId, baseId)),
+      );
+      if (!allReady) return false;
+      const insertedIds = state.solids
+        .map((s) => s.bodyId)
+        .filter((id) => baseBodyIds.some((baseId) => matchesBase(id, baseId)));
+      if (insertedIds.length === 0) return false;
+      useSelectionStore.getState().setBodies(insertedIds, false);
+      void import('../solid/moveSession').then(({ useMoveStore }) => {
+        useMoveStore.getState().open();
+      });
+      return true;
+    };
+
+    if (!trySelectAndOpenMove(useKernelStore.getState())) {
+      let done = false;
+      const unsub = useKernelStore.subscribe((state) => {
+        if (done) return;
+        if (trySelectAndOpenMove(state)) {
+          done = true;
+          unsub();
+        }
+      });
+    }
+  }
+
+  return { inserted: baseBodyIds.length, errors };
 }
 
 async function insertGcadPartIntoWorkspace(jsonText: string, filename: string, nameHint: string): Promise<void> {

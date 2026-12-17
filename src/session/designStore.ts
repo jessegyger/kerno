@@ -104,7 +104,9 @@ const DRAWER_VIEW_KEY = 'gcad:designView:v1';
 const DRAWER_WIDTH_KEY = 'gcad:designWidth:v1';
 const DEFAULT_DRAWER_WIDTH = 268;
 const MIN_DRAWER_WIDTH = 180;
-const MAX_DRAWER_WIDTH = 560;
+function maxDrawerWidth(): number {
+  return typeof window !== 'undefined' ? Math.max(560, window.innerWidth - 120) : 1600;
+}
 
 /** Trailing write delay. Long enough to swallow a drag, short enough to feel instant. */
 const WRITE_DELAY = 300;
@@ -128,6 +130,8 @@ interface DesignState {
   drawerOpen: boolean;
   /** The name of the design being opened; the old design is hidden behind a veil. */
   switching: string | null;
+  /** Design ID currently being opened, so repeated clicks never restart an in-flight load. */
+  switchingId: string | null;
   view: DesignView;
   drawerWidth: number;
   /** Bumped when a thumbnail is written, so an open drawer reloads the picture. */
@@ -199,6 +203,7 @@ export const useDesignStore = create<DesignState>((set, get) => ({
   statusMessage: null,
   drawerOpen: false,
   switching: null,
+  switchingId: null,
   view: 'grid',
   drawerWidth: DEFAULT_DRAWER_WIDTH,
   thumbTick: 0,
@@ -330,10 +335,7 @@ export const useDesignStore = create<DesignState>((set, get) => ({
       const state = useDesignStore.getState();
       if (!state.activeId || switching) return;
       const summary = designById(state.index, state.activeId);
-      if (
-        pendingThumbnailId === state.activeId ||
-        (!summary?.thumbnail && dirtyContentIds.has(state.activeId))
-      ) {
+      if (pendingThumbnailId === state.activeId || !summary?.thumbnail) {
         pendingThumbnailId = null;
         scheduleThumbnail(450);
       }
@@ -356,7 +358,7 @@ export const useDesignStore = create<DesignState>((set, get) => ({
   },
 
   setDrawerWidth: (width) => {
-    const clamped = Math.round(Math.min(MAX_DRAWER_WIDTH, Math.max(MIN_DRAWER_WIDTH, width)));
+    const clamped = Math.round(Math.min(maxDrawerWidth(), Math.max(MIN_DRAWER_WIDTH, width)));
     if (clamped === get().drawerWidth) return;
     set({ drawerWidth: clamped });
     writePreference(DRAWER_WIDTH_KEY, String(clamped));
@@ -413,6 +415,9 @@ export const useDesignStore = create<DesignState>((set, get) => ({
   },
 
   openDesign: async (id, opts) => {
+    if (get().switchingId === id || (get().switching !== null && !opts?.force)) {
+      return;
+    }
     if (id === get().activeId && !opts?.force) {
       return;
     }
@@ -422,7 +427,9 @@ export const useDesignStore = create<DesignState>((set, get) => ({
     const replacingOpenFile = opts?.preserveFile === true && prevId === id;
     const cachedSession = !opts?.preserveFile ? tabSessions.get(id) ?? null : null;
     if (!cachedSession) {
-      set({ switching: source?.name ?? 'design' });
+      set({ switching: source?.name ?? 'design', switchingId: id });
+    } else {
+      set({ switchingId: id });
     }
     try {
       // Remember and photograph the design we are leaving before the sketch closes.
@@ -509,7 +516,7 @@ export const useDesignStore = create<DesignState>((set, get) => ({
         applyDesignView(savedCam);
       }
     } finally {
-      set({ switching: null });
+      set({ switching: null, switchingId: null });
     }
   },
 
@@ -1404,12 +1411,116 @@ export function flushThumbnail(): Promise<void> {
       });
       await writeLibraryIndex({ ...index, activeId: id, openTabIds: store.openTabIds });
       useDesignStore.setState((state) => ({ index, thumbTick: state.thumbTick + 1 }));
+      notifyLibraryDiskDirty();
     } catch (error) {
       reportError(error);
     } finally {
       switching = false;
     }
   });
+}
+
+function waitForPaintSettled(extraMs = 180): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(() => {
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => resolve());
+      });
+    }, extraMs);
+  });
+}
+
+/**
+ * Re-capture viewport thumbnails for one or more designs.
+ * Temporarily opens any non-active design, waits for `gcad:model-ready` + paint,
+ * photographs it, and restores the user's previous active tab and tab strip afterward.
+ */
+export async function refreshDesignThumbnails(
+  targets: { id: string; name: string }[],
+  onProgress?: (done: number, total: number, name: string) => void,
+): Promise<number> {
+  if (targets.length === 0) return 0;
+  const initial = useDesignStore.getState();
+  const prevActiveId = initial.activeId;
+  const prevOpenTabs = [...initial.openTabIds];
+  let captured = 0;
+
+  for (let i = 0; i < targets.length; i++) {
+    const target = targets[i];
+    onProgress?.(i, targets.length, target.name);
+
+    const alreadyActive = useDesignStore.getState().activeId === target.id;
+    if (!alreadyActive) {
+      // Subscribe to `gcad:model-ready` BEFORE opening so we never miss a fast cached/rebuild event.
+      let modelReadyFired = false;
+      let resolveModelReady: (() => void) | null = null;
+      const modelReadyPromise = new Promise<void>((resolve) => {
+        resolveModelReady = resolve;
+      });
+      const onModelReady = () => {
+        if (useDesignStore.getState().activeId !== target.id) return;
+        modelReadyFired = true;
+        window.removeEventListener('gcad:model-ready', onModelReady);
+        resolveModelReady?.();
+      };
+      window.addEventListener('gcad:model-ready', onModelReady);
+
+      await useCloudStore.getState().openUnifiedDesign(target.id, target.name);
+
+      if (!modelReadyFired) {
+        const doc = useDocumentStore.getState().document;
+        const hasSolidFeatures = doc.features.some(
+          (f) => Boolean(f) && !f.suppressed && f.type !== 'sketch',
+        );
+        const kernel = useKernelStore.getState();
+        const alreadyRendered =
+          !hasSolidFeatures ||
+          (kernel.status === 'ready' && kernel.solids.length > 0) ||
+          kernel.status === 'error';
+
+        if (!alreadyRendered) {
+          await Promise.race([
+            modelReadyPromise,
+            new Promise<void>((resolve) => window.setTimeout(resolve, 15000)),
+          ]);
+        }
+      }
+      window.removeEventListener('gcad:model-ready', onModelReady);
+      await waitForPaintSettled(220);
+    } else {
+      await waitForPaintSettled(60);
+    }
+
+    // Force-capture a fresh thumbnail for this design.
+    dirtyThumbIds.add(target.id);
+    await flushThumbnail();
+    if (designById(useDesignStore.getState().index, target.id)?.thumbnail) {
+      captured += 1;
+    }
+  }
+
+  onProgress?.(targets.length, targets.length, '');
+
+  // Restore the user's previous active tab and tab strip so batch-capturing doesn't leave extra tabs open.
+  const after = useDesignStore.getState();
+  if (prevActiveId && after.activeId !== prevActiveId && designById(after.index, prevActiveId)) {
+    await after.openDesign(prevActiveId, { force: true });
+  }
+  const finalState = useDesignStore.getState();
+  const restoredTabs = prevOpenTabs.filter((tid) => Boolean(designById(finalState.index, tid)));
+  if (finalState.activeId && !restoredTabs.includes(finalState.activeId)) {
+    restoredTabs.push(finalState.activeId);
+  }
+  if (restoredTabs.length > 0) {
+    useDesignStore.setState({ openTabIds: restoredTabs });
+    await writeLibraryIndex({
+      ...finalState.index,
+      activeId: finalState.activeId,
+      openTabIds: restoredTabs,
+    }).catch(() => undefined);
+  }
+
+  return captured;
 }
 
 function flushOnHide(): void {
@@ -1538,7 +1649,7 @@ function readWidthPref(): number {
   try {
     const raw = Number(window.localStorage.getItem(DRAWER_WIDTH_KEY));
     if (Number.isFinite(raw) && raw > 0) {
-      return Math.min(MAX_DRAWER_WIDTH, Math.max(MIN_DRAWER_WIDTH, Math.round(raw)));
+      return Math.min(maxDrawerWidth(), Math.max(MIN_DRAWER_WIDTH, Math.round(raw)));
     }
   } catch {
     // Fall through to the default width.
@@ -1858,7 +1969,7 @@ function registerDesignCloudBridge(): void {
       }
       if (typeof prefs.drawerWidth === 'number' && Number.isFinite(prefs.drawerWidth)) {
         const clamped = Math.round(
-          Math.min(MAX_DRAWER_WIDTH, Math.max(MIN_DRAWER_WIDTH, prefs.drawerWidth)),
+          Math.min(maxDrawerWidth(), Math.max(MIN_DRAWER_WIDTH, prefs.drawerWidth)),
         );
         useDesignStore.setState({ drawerWidth: clamped });
         writePreference(DRAWER_WIDTH_KEY, String(clamped));
@@ -2103,7 +2214,7 @@ export function applyBackupPreferences(raw: Record<string, unknown>): void {
   }
   if (typeof prefs.drawerWidth === 'number' && Number.isFinite(prefs.drawerWidth)) {
     const clamped = Math.round(
-      Math.min(MAX_DRAWER_WIDTH, Math.max(MIN_DRAWER_WIDTH, prefs.drawerWidth)),
+      Math.min(maxDrawerWidth(), Math.max(MIN_DRAWER_WIDTH, prefs.drawerWidth)),
     );
     useDesignStore.setState({ drawerWidth: clamped });
     writePreference(DRAWER_WIDTH_KEY, String(clamped));

@@ -40,6 +40,7 @@ export function DesignBar() {
   const barRef = useRef<HTMLDivElement>(null);
   const surfaceId = 'chrome:designbar';
   const surfaceZ = useSurfaceZIndex(surfaceId);
+  const drawerZ = useSurfaceZIndex('chrome:design-drawer');
   const raiseDesignBar = () => raiseSurface(surfaceId);
   useLayoutEffect(() => {
     raiseSurface(surfaceId);
@@ -91,7 +92,7 @@ export function DesignBar() {
           position: 'fixed',
           top: `calc(var(--gcad-docked-ribbon-bottom, 0px) + ${chrome.designTop}px)`,
           left: 6,
-          zIndex: surfaceZ,
+          zIndex: Math.max(surfaceZ, drawerZ) + 1,
           width: 24,
           height: 24,
           padding: 0,

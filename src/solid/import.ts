@@ -3,7 +3,8 @@
  * into the parametric timeline as a feature.
  */
 import { z } from 'zod';
-import { AppearanceSpec, BodyMeta, DocumentModel, FeatureNode } from '../core/document/types';
+import { AppearanceAssignment, AppearanceSpec, BodyMeta, DocumentModel, FeatureNode } from '../core/document/types';
+import { deriveAppearanceAssignments } from '../core/appearance/assignments';
 import { insertFeature, mintId, nextDisplayName, uniqueBodyName } from '../core/document/edit';
 import { globalCommandRegistry } from '../core/commands/registry';
 
@@ -48,10 +49,10 @@ function withImportedBodies(
     next[id] = {
       id,
       name,
-      color: '#ded8ce',
+      color: app?.color ?? '#ded8ce',
       visible: true,
-      opacity: 1,
-      ...(app ? { appearance: app } : {}),
+      opacity: app?.opacity ?? 1,
+      ...(app ? { appearance: { ...app } } : {}),
     };
   }
   return next;
@@ -80,13 +81,34 @@ globalCommandRegistry.register({
       status: 'ok',
       outputs: { bodies: [body] },
     };
+    const importedApps = params.bodyAppearances as (AppearanceSpec | null)[] | undefined;
     const bodies = withImportedBodies(
       doc,
       body,
       label,
       params.bodyNames,
-      params.bodyAppearances as (AppearanceSpec | null)[] | undefined,
+      importedApps,
     );
-    return insertFeature({ ...doc, bodies }, feat);
+    let appearanceAssignments = doc.appearanceAssignments;
+    if (importedApps && importedApps.some(Boolean)) {
+      const existing = deriveAppearanceAssignments(doc);
+      const added: AppearanceAssignment[] = [];
+      for (let i = 0; i < importedApps.length; i += 1) {
+        const app = importedApps[i];
+        if (!app) continue;
+        const bodyId = i === 0 ? body : `${body}#${i + 1}`;
+        added.push({
+          id: mintId('app_'),
+          targetMode: 'body',
+          bodyIds: [bodyId],
+          faces: [],
+          appearance: { ...app },
+        });
+      }
+      if (added.length > 0) {
+        appearanceAssignments = [...existing, ...added];
+      }
+    }
+    return insertFeature({ ...doc, bodies, ...(appearanceAssignments ? { appearanceAssignments } : {}) }, feat);
   },
 });

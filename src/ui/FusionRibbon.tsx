@@ -1114,17 +1114,11 @@ export function FusionRibbon() {
         onPointerDownCapture={raiseRibbon}
         style={{
           position: 'fixed',
-          left: isDockedTop ? drawerBump : left,
+          left: isDockedTop ? 0 : left,
           top: isDockedTop ? 0 : top,
-          width: isDockedTop
-            ? drawerBump > 0
-              ? `calc(100vw - ${drawerBump}px)`
-              : '100vw'
-            : outerWidth,
+          width: isDockedTop ? '100vw' : outerWidth,
           maxWidth: isDockedTop
-            ? drawerBump > 0
-              ? `calc(100vw - ${drawerBump}px)`
-              : '100vw'
+            ? '100vw'
             : drawerBump > 0
               ? `calc(100vw - ${drawerBump + 12}px)`
               : 'calc(100vw - 16px)',

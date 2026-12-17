@@ -20,7 +20,7 @@ import { prewarmMeshImports } from './meshImportEval';
 import { loadCachedCheckpoint, saveCachedCheckpoint } from '../session/meshCache';
 import {
   buildDocumentBodies,
-  buildDocumentShapes,
+  buildDocumentShapesWithMeta,
   computePrefixKeys,
   FeatureReport,
   regenerateDocument,
@@ -195,6 +195,8 @@ export interface WorkerExportResponse {
   type: 'EXPORT_RESULT';
   requestId: number;
   data?: Uint8Array | string;
+  exportedBodyIds?: string[];
+  exportedBodyNames?: string[];
   error?: string;
 }
 
@@ -698,14 +700,20 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       }
       const exportDoc = documentWithRealizedThreads(data.document);
       await hydrateCheckpointsForDoc(exportDoc);
-      const exported = adapter.withScope(() => {
-        const shapes = buildDocumentShapes(exportDoc, adapter, data.bodyIds);
-        return adapter.exportShapesToFile(shapes, data.filename, data.options);
+      const { exported, exportedBodyIds, exportedBodyNames } = adapter.withScope(() => {
+        const built = buildDocumentShapesWithMeta(exportDoc, adapter, data.bodyIds);
+        return {
+          exported: adapter.exportShapesToFile(built.shapes, data.filename, data.options),
+          exportedBodyIds: built.bodyIds,
+          exportedBodyNames: built.bodyNames,
+        };
       });
       const response: WorkerExportResponse = {
         type: 'EXPORT_RESULT',
         requestId: data.requestId,
         data: exported,
+        exportedBodyIds,
+        exportedBodyNames,
       };
       const transferables: Transferable[] =
         exported instanceof Uint8Array ? [exported.buffer] : [];

@@ -193,10 +193,16 @@ function postToWorker(message: unknown, replaceNonPreviewRegen = false): void {
   }
   workerQueue.post(workerInstance, message, replaceNonPreviewRegen ? 'regen' : undefined);
 }
+export interface DocumentExportResult {
+  data: Uint8Array | string;
+  exportedBodyIds: string[];
+  exportedBodyNames: string[];
+}
+
 let nextExportRequestId = 1;
 const pendingExports = new Map<
   number,
-  { resolve: (data: Uint8Array | string) => void; reject: (err: Error) => void }
+  { resolve: (res: DocumentExportResult) => void; reject: (err: Error) => void }
 >();
 let nextProbeRequestId = 1;
 const pendingProbes = new Map<
@@ -282,7 +288,7 @@ export async function exportImportedBodyFile(
   const normalized = Array.isArray(bodyIndices) ? bodyIndices : [bodyIndices];
   const requestId = nextExportRequestId++;
   return new Promise<Uint8Array | string>((resolve, reject) => {
-    pendingExports.set(requestId, { resolve, reject });
+    pendingExports.set(requestId, { resolve: (res) => resolve(res.data), reject });
     const req: WorkerExportImportedBodyRequest = {
       type: 'EXPORT_IMPORTED_BODY',
       requestId,
@@ -326,12 +332,12 @@ export function requestPrintMeshes(
   });
 }
 
-export async function exportDocumentFile(
+export async function exportDocumentFileWithMeta(
   doc: DocumentModel,
   filename: string,
   options?: KernelExportOptions,
   bodyIds?: string[],
-): Promise<Uint8Array | string> {
+): Promise<DocumentExportResult> {
   if (!workerInstance) {
     useKernelStore.getState().initWorker();
   }
@@ -339,7 +345,7 @@ export async function exportDocumentFile(
     throw new Error('Geometry worker is unavailable.');
   }
   const requestId = nextExportRequestId++;
-  return new Promise<Uint8Array | string>((resolve, reject) => {
+  return new Promise<DocumentExportResult>((resolve, reject) => {
     pendingExports.set(requestId, { resolve, reject });
     const req: WorkerExportRequest = {
       type: 'EXPORT_FILE',
@@ -351,6 +357,16 @@ export async function exportDocumentFile(
     };
     postToWorker(req);
   });
+}
+
+export async function exportDocumentFile(
+  doc: DocumentModel,
+  filename: string,
+  options?: KernelExportOptions,
+  bodyIds?: string[],
+): Promise<Uint8Array | string> {
+  const res = await exportDocumentFileWithMeta(doc, filename, options, bodyIds);
+  return res.data;
 }
 
 export const useKernelStore = create<KernelClientState>((set, get) => ({
@@ -521,7 +537,13 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
         if (!pending) return;
         pendingExports.delete(data.requestId);
         if (data.error) pending.reject(new Error(data.error));
-        else pending.resolve(data.data ?? new Uint8Array());
+        else {
+          pending.resolve({
+            data: data.data ?? new Uint8Array(),
+            exportedBodyIds: data.exportedBodyIds ?? [],
+            exportedBodyNames: data.exportedBodyNames ?? [],
+          });
+        }
         return;
       }
       if (data.type === 'PRINT_MESHES_RESULT') {

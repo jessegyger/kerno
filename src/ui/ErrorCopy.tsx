@@ -12,6 +12,8 @@ import { ERROR_BOTTOM } from './chromeLayout';
  */
 export function ErrorCopy() {
   const activeDesignId = useDesignStore((s) => s.activeId);
+  const drawerOpen = useDesignStore((s) => s.drawerOpen);
+  const drawerWidth = useDesignStore((s) => s.drawerWidth);
   const filletActive = useFilletStore((s) => s.active);
   const filletError = useFilletStore((s) => s.error || s.limitWarning);
   const previewError = useKernelStore((s) => s.previewError);
@@ -74,7 +76,7 @@ export function ErrorCopy() {
       window.removeEventListener('resize', measure);
       window.removeEventListener('gcad:chrome', measure);
     };
-  }, [message, dismissed]);
+  }, [message, dismissed, drawerOpen, drawerWidth]);
 
   if (!message || dismissed === message) return null;
 
@@ -112,9 +114,11 @@ export function ErrorCopy() {
     verticalAlign: '-2px',
   } as const;
 
+  const drawerClearLeft = drawerOpen ? drawerWidth + 12 : 0;
+  const minClearLeft = Math.max(browserClearLeft, drawerClearLeft);
   const leftExpr =
-    browserClearLeft > 0
-      ? `max(var(--gcad-ai-error-left, 10px), ${browserClearLeft}px)`
+    minClearLeft > 0
+      ? `max(var(--gcad-ai-error-left, 10px), ${minClearLeft}px)`
       : 'var(--gcad-ai-error-left, 10px)';
 
   return (

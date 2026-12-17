@@ -7,6 +7,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Box,
+  Camera,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -69,11 +70,13 @@ import { useComparatorStore } from '../measure/comparatorSession';
 import {
   importAssetFromArchive,
   insertSavedDesignIntoWorkspace,
+  insertSavedDesignsIntoWorkspace,
   useAssetStore,
 } from '../session/assetStore';
 import {
   applyBackupPreferences,
   readBackupPreferences,
+  refreshDesignThumbnails,
   useDesignStore,
 } from '../session/designStore';
 import {
@@ -88,12 +91,17 @@ import { cssVar } from './theme';
 import { shouldAutoCloseDesignDrawer } from './browserBackGuard';
 import { TIMELINE_HEIGHT_PX } from './chromeLayout';
 import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
-const HEADER_HEIGHT = 44;
+const HEADER_HEIGHT = 36;
 
 interface PendingDelete {
+  kind: 'design' | 'folder' | 'multi-design';
   id: string;
   name: string;
   cloudSynced: boolean;
+  folder?: DesignFolder;
+  entries?: UnifiedDesignEntry[];
+  itemCount?: number;
+  parentName?: string;
   x: number;
   y: number;
 }
@@ -119,6 +127,8 @@ interface UnifiedDesignEntry {
 
 interface DesignContextTarget {
   entry: UnifiedDesignEntry;
+  /** All designs targeted by this menu (length > 1 when right-clicking within a multi-selection). */
+  entries: UnifiedDesignEntry[];
   x: number;
   y: number;
 }
@@ -130,7 +140,7 @@ interface FolderContextTarget {
 }
 
 type DragPayload =
-  | { kind: 'design'; id: string }
+  | { kind: 'design'; id: string; ids: string[] }
   | { kind: 'folder'; id: string };
 
 const DRAG_DESIGN_MIME = 'application/x-kerno-design';
@@ -171,6 +181,8 @@ export function DesignDrawer() {
   const width = useDesignStore((s) => s.drawerWidth);
   const index = useDesignStore((s) => s.index);
   const activeId = useDesignStore((s) => s.activeId);
+  const switching = useDesignStore((s) => s.switching);
+  const switchingId = useDesignStore((s) => s.switchingId);
   const thumbTick = useDesignStore((s) => s.thumbTick);
   const toggleDrawer = useDesignStore((s) => s.toggleDrawer);
   const setView = useDesignStore((s) => s.setView);
@@ -243,16 +255,37 @@ export function DesignDrawer() {
   const [pendingRename, setPendingRename] = useState<PendingRename | null>(null);
   const [alsoDeleteCloud, setAlsoDeleteCloud] = useState(false);
   const [openingId, setOpeningId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [lastSelectedId, setLastSelectedId] = useState<string | null>(null);
+  const [thumbRefreshProgress, setThumbRefreshProgress] = useState<{
+    done: number;
+    total: number;
+    name: string;
+  } | null>(null);
+  const [inlineRename, setInlineRename] = useState<{
+    kind: 'design' | 'folder';
+    id: string;
+    draft: string;
+    saving: boolean;
+  } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [contextMenu, setContextMenu] = useState<DesignContextTarget | null>(null);
   const [folderContextMenu, setFolderContextMenu] = useState<FolderContextTarget | null>(null);
   const [showMoveSubmenu, setShowMoveSubmenu] = useState(false);
   const [dragOverTarget, setDragOverTarget] = useState<string | null>(null);
+  const [draggingIds, setDraggingIds] = useState<Set<string>>(() => new Set());
+  const [pendingWorkspaceDrop, setPendingWorkspaceDrop] = useState<{
+    entries: UnifiedDesignEntry[];
+    x: number;
+    y: number;
+  } | null>(null);
   const [archiveBusy, setArchiveBusy] = useState<'export' | 'import' | null>(null);
   const [storageWarningDismissed, setStorageWarningDismissed] = useState<boolean>(
     readStorageWarningDismissed,
   );
   const dragPayloadRef = useRef<DragPayload | null>(null);
+  const drawerRef = useRef<HTMLElement>(null);
+  const workspaceDropRef = useRef<HTMLDivElement>(null);
   const [historyModal, setHistoryModal] = useState<VersionHistoryModalState | null>(null);
   const confirmRef = useRef<HTMLDivElement>(null);
   const renameRef = useRef<HTMLDivElement>(null);
@@ -345,6 +378,23 @@ export function DesignDrawer() {
     [folders, unifiedEntries, cloudFolderAssignments],
   );
 
+  // Set of folder IDs containing the currently active open design (including ancestors).
+  const activeDesignFolderAncestorIds = useMemo(() => {
+    const out = new Set<string>();
+    if (!activeId) return out;
+    const activeEntry = unifiedEntries.find((e) => e.id === activeId);
+    let cursor = activeEntry
+      ? activeEntry.local?.folderId ?? cloudFolderAssignments[activeEntry.id] ?? null
+      : null;
+    while (cursor && !out.has(cursor)) {
+      const f = folderById.get(cursor);
+      if (!f) break;
+      out.add(f.id);
+      cursor = f.parentId ?? null;
+    }
+    return out;
+  }, [activeId, unifiedEntries, cloudFolderAssignments, folderById]);
+
   const filteredEntries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (q) {
@@ -356,6 +406,11 @@ export function DesignDrawer() {
       return effectiveFid === activeFolderId;
     });
   }, [unifiedEntries, searchQuery, activeFolderId, folderById, cloudFolderAssignments]);
+
+  const selectedDesignEntries = useMemo(
+    () => unifiedEntries.filter((e) => selectedIds.has(e.id)),
+    [unifiedEntries, selectedIds],
+  );
 
   const designKey = localDesigns
     .map((design) => `${design.id}:${design.thumbnail ? 1 : 0}:${design.modified}`)
@@ -391,6 +446,12 @@ export function DesignDrawer() {
         setShowMoveSubmenu(false);
         return;
       }
+      if (pendingWorkspaceDrop) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        setPendingWorkspaceDrop(null);
+        return;
+      }
       if (pendingRename) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -407,7 +468,16 @@ export function DesignDrawer() {
   }, [open, pendingDelete, pendingRename, contextMenu, folderContextMenu, localFolderMenuOpen, historyModal]);
 
   useEffect(() => {
-    if (!pendingDelete && !pendingRename && !contextMenu && !folderContextMenu && !localFolderMenuOpen) return;
+    if (
+      !pendingDelete &&
+      !pendingRename &&
+      !contextMenu &&
+      !folderContextMenu &&
+      !localFolderMenuOpen &&
+      !pendingWorkspaceDrop
+    ) {
+      return;
+    }
     const onPointer = (event: PointerEvent) => {
       if (pendingDelete && !confirmRef.current?.contains(event.target as Node)) {
         setPendingDelete(null);
@@ -425,10 +495,60 @@ export function DesignDrawer() {
       if (localFolderMenuOpen && !localFolderMenuRef.current?.contains(event.target as Node)) {
         setLocalFolderMenuOpen(false);
       }
+      if (pendingWorkspaceDrop && !workspaceDropRef.current?.contains(event.target as Node)) {
+        setPendingWorkspaceDrop(null);
+      }
     };
     window.addEventListener('pointerdown', onPointer, true);
     return () => window.removeEventListener('pointerdown', onPointer, true);
-  }, [pendingDelete, pendingRename, contextMenu, folderContextMenu, localFolderMenuOpen]);
+  }, [
+    pendingDelete,
+    pendingRename,
+    contextMenu,
+    folderContextMenu,
+    localFolderMenuOpen,
+    pendingWorkspaceDrop,
+  ]);
+
+  // Allow dragging 1 or more designs out of the Designs drawer onto the 3D workspace.
+  useEffect(() => {
+    if (!open) return;
+    const isOutsideDrawer = (target: EventTarget | null) =>
+      !(target instanceof Node) || !drawerRef.current?.contains(target);
+    const onWindowDragOver = (event: DragEvent) => {
+      const payload = dragPayloadRef.current;
+      if (!payload || payload.kind !== 'design') return;
+      if (!isOutsideDrawer(event.target)) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    };
+    const onWindowDrop = (event: DragEvent) => {
+      const payload = dragPayloadRef.current;
+      if (!payload || payload.kind !== 'design') return;
+      if (!isOutsideDrawer(event.target)) return;
+      event.preventDefault();
+      const droppedIds = payload.ids;
+      dragPayloadRef.current = null;
+      setDragOverTarget(null);
+      setDraggingIds(new Set());
+      const entryById = new Map(unifiedEntries.map((e) => [e.id, e]));
+      const entries = droppedIds
+        .map((id) => entryById.get(id))
+        .filter((e): e is UnifiedDesignEntry => Boolean(e));
+      if (entries.length === 0) return;
+      setPendingWorkspaceDrop({
+        entries,
+        x: event.clientX,
+        y: event.clientY,
+      });
+    };
+    window.addEventListener('dragover', onWindowDragOver);
+    window.addEventListener('drop', onWindowDrop);
+    return () => {
+      window.removeEventListener('dragover', onWindowDragOver);
+      window.removeEventListener('drop', onWindowDrop);
+    };
+  }, [open, unifiedEntries]);
 
   if (!open) return null;
 
@@ -449,10 +569,54 @@ export function DesignDrawer() {
     window.addEventListener('pointercancel', finish);
   };
 
+  const selectDesignEntry = (entryId: string, event: React.MouseEvent) => {
+    const isToggle = event.ctrlKey || event.metaKey;
+    const isRange = event.shiftKey;
+    if (isRange && lastSelectedId) {
+      const idsInView = filteredEntries.map((e) => e.id);
+      const startIdx = idsInView.indexOf(lastSelectedId);
+      const endIdx = idsInView.indexOf(entryId);
+      if (startIdx !== -1 && endIdx !== -1) {
+        const [lo, hi] = startIdx < endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+        setSelectedIds((prev) => {
+          const next = new Set<string>(
+            isToggle ? Array.from(prev).filter((k) => !k.startsWith('folder:')) : [],
+          );
+          for (let i = lo; i <= hi; i++) next.add(idsInView[i]);
+          return next;
+        });
+        return;
+      }
+    }
+    if (isToggle) {
+      setSelectedIds((prev) => {
+        const next = new Set<string>(Array.from(prev).filter((k) => !k.startsWith('folder:')));
+        if (next.has(entryId)) next.delete(entryId);
+        else next.add(entryId);
+        return next;
+      });
+      setLastSelectedId(entryId);
+      return;
+    }
+    setSelectedIds(new Set([entryId]));
+    setLastSelectedId(entryId);
+  };
+
+  const selectFolderEntry = (folderId: string) => {
+    setSelectedIds(new Set([`folder:${folderId}`]));
+    setLastSelectedId(null);
+  };
+
+  const clearSelection = () => {
+    setSelectedIds(new Set());
+    setLastSelectedId(null);
+  };
+
   const askDeleteAt = (entry: UnifiedDesignEntry, x: number, y: number) => {
     const isSynced = Boolean(user && (entry.local?.cloudSynced || entry.cloud));
     setAlsoDeleteCloud(Boolean(isSynced && autoSyncAll));
     setPendingDelete({
+      kind: 'design',
       id: entry.id,
       name: entry.name,
       cloudSynced: isSynced,
@@ -461,9 +625,92 @@ export function DesignDrawer() {
     });
   };
 
+  const askDeleteMultipleAt = (entries: UnifiedDesignEntry[], x: number, y: number) => {
+    if (entries.length === 0) return;
+    if (entries.length === 1) {
+      askDeleteAt(entries[0], x, y);
+      return;
+    }
+    const anySynced = Boolean(user && entries.some((e) => e.local?.cloudSynced || e.cloud));
+    setAlsoDeleteCloud(Boolean(anySynced && autoSyncAll));
+    setPendingDelete({
+      kind: 'multi-design',
+      id: entries[0].id,
+      name: `${entries.length} designs`,
+      cloudSynced: anySynced,
+      entries,
+      itemCount: entries.length,
+      x,
+      y,
+    });
+  };
+
+  const handleOpenMultiple = async (entries: UnifiedDesignEntry[]) => {
+    if (entries.length === 0 || openingId !== null || switching !== null || switchingId !== null) return;
+    for (const entry of entries) {
+      setOpeningId(entry.id);
+      try {
+        await openUnifiedDesign(entry.id, entry.name);
+      } finally {
+        setOpeningId(null);
+      }
+    }
+  };
+
+  const handleRefreshThumbnails = async (entries: UnifiedDesignEntry[]) => {
+    if (entries.length === 0 || thumbRefreshProgress !== null) return;
+    const targets = entries.map((e) => ({ id: e.id, name: e.name }));
+    setThumbRefreshProgress({ done: 0, total: targets.length, name: targets[0].name });
+    if (targets.length > 1) {
+      toast(`Capturing thumbnails for ${targets.length} designs…`, { ms: 2600 });
+    }
+    try {
+      const captured = await refreshDesignThumbnails(targets, (done, total, name) => {
+        setThumbRefreshProgress({ done, total, name });
+      });
+      toast(
+        targets.length === 1
+          ? captured > 0
+            ? `Refreshed thumbnail for "${targets[0].name}"`
+            : `Could not capture thumbnail for "${targets[0].name}"`
+          : `Refreshed ${captured} of ${targets.length} thumbnails`,
+        { ms: 2800 },
+      );
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Thumbnail refresh failed', {
+        kind: 'error',
+        ms: 3400,
+      });
+    } finally {
+      setThumbRefreshProgress(null);
+    }
+  };
+
   const askDelete = (entry: UnifiedDesignEntry, event: React.MouseEvent<HTMLButtonElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
     askDeleteAt(entry, rect.left + rect.width / 2, rect.bottom + 6);
+  };
+
+  const askDeleteFolderAt = (folder: DesignFolder, x: number, y: number) => {
+    const parentName = folder.parentId
+      ? folderById.get(folder.parentId)?.name ?? 'My Designs'
+      : 'My Designs';
+    setPendingDelete({
+      kind: 'folder',
+      id: folder.id,
+      name: folder.name,
+      cloudSynced: false,
+      folder,
+      itemCount: folderCounts.get(folder.id) ?? 0,
+      parentName,
+      x,
+      y,
+    });
+  };
+
+  const askDeleteFolder = (folder: DesignFolder, event: React.MouseEvent<HTMLButtonElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    askDeleteFolderAt(folder, rect.left + rect.width / 2, rect.bottom + 6);
   };
 
   const openContextMenu = (event: React.MouseEvent, entry: UnifiedDesignEntry) => {
@@ -472,7 +719,13 @@ export function DesignDrawer() {
     setPendingDelete(null);
     setFolderContextMenu(null);
     setShowMoveSubmenu(false);
-    setContextMenu({ entry, x: event.clientX, y: event.clientY });
+    const inSelection = selectedIds.has(entry.id) && selectedDesignEntries.length > 1;
+    const targets = inSelection ? selectedDesignEntries : [entry];
+    if (!inSelection) {
+      setSelectedIds(new Set([entry.id]));
+      setLastSelectedId(entry.id);
+    }
+    setContextMenu({ entry, entries: targets, x: event.clientX, y: event.clientY });
   };
 
   const openFolderContextMenu = (event: React.MouseEvent, folder: DesignFolder) => {
@@ -729,9 +982,11 @@ export function DesignDrawer() {
   const canDropPayloadInto = (payload: DragPayload | null, targetFolderId: string | null): boolean => {
     if (!payload) return false;
     if (payload.kind === 'design') {
-      const design = index.designs.find((d) => d.id === payload.id);
-      const currentFid = design?.folderId ?? cloudFolderAssignments[payload.id] ?? null;
-      return currentFid !== targetFolderId;
+      return payload.ids.some((did) => {
+        const design = index.designs.find((d) => d.id === did);
+        const currentFid = design?.folderId ?? cloudFolderAssignments[did] ?? null;
+        return currentFid !== targetFolderId;
+      });
     }
     const folder = folderById.get(payload.id);
     if (!folder) return false;
@@ -742,11 +997,37 @@ export function DesignDrawer() {
   };
 
   const handleDragStartDesign = (event: React.DragEvent, id: string) => {
-    dragPayloadRef.current = { kind: 'design', id };
-    event.dataTransfer.effectAllowed = 'move';
+    const draggedIds =
+      selectedIds.has(id) && selectedDesignEntries.length > 1
+        ? selectedDesignEntries.map((e) => e.id)
+        : [id];
+    dragPayloadRef.current = { kind: 'design', id, ids: draggedIds };
+    setDraggingIds(new Set(draggedIds));
+    event.dataTransfer.effectAllowed = 'copyMove';
     try {
-      event.dataTransfer.setData(DRAG_DESIGN_MIME, id);
+      event.dataTransfer.setData(DRAG_DESIGN_MIME, JSON.stringify(draggedIds));
       event.dataTransfer.setData('text/plain', id);
+      if (draggedIds.length > 1) {
+        const ghost = document.createElement('div');
+        ghost.style.position = 'fixed';
+        ghost.style.top = '-999px';
+        ghost.style.left = '-999px';
+        ghost.style.padding = '7px 12px';
+        ghost.style.borderRadius = '8px';
+        ghost.style.background = '#1e293b';
+        ghost.style.color = '#f8fafc';
+        ghost.style.border = '1.5px solid #3b82f6';
+        ghost.style.boxShadow =
+          '4px 4px 0 -1px #1e293b, 4px 4px 0 0.5px rgba(59,130,246,0.7), 0 8px 20px rgba(0,0,0,0.45)';
+        ghost.style.fontSize = '12px';
+        ghost.style.fontWeight = '600';
+        ghost.style.fontFamily = 'system-ui, -apple-system, sans-serif';
+        ghost.style.whiteSpace = 'nowrap';
+        ghost.textContent = `Moving ${draggedIds.length} designs`;
+        document.body.appendChild(ghost);
+        event.dataTransfer.setDragImage(ghost, 20, 18);
+        window.requestAnimationFrame(() => ghost.remove());
+      }
     } catch {
       // ignore restricted dataTransfer
     }
@@ -766,6 +1047,7 @@ export function DesignDrawer() {
   const handleDragEnd = () => {
     dragPayloadRef.current = null;
     setDragOverTarget(null);
+    setDraggingIds(new Set());
   };
 
   const handleDragOverTarget = (
@@ -785,8 +1067,18 @@ export function DesignDrawer() {
     const payload =
       dragPayloadRef.current ??
       (() => {
-        const designId = event.dataTransfer.getData(DRAG_DESIGN_MIME);
-        if (designId) return { kind: 'design' as const, id: designId };
+        const rawDesign = event.dataTransfer.getData(DRAG_DESIGN_MIME);
+        if (rawDesign) {
+          try {
+            const parsed = JSON.parse(rawDesign);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              return { kind: 'design' as const, id: String(parsed[0]), ids: parsed.map(String) };
+            }
+          } catch {
+            // fallback to plain single id
+          }
+          return { kind: 'design' as const, id: rawDesign, ids: [rawDesign] };
+        }
         const folderId = event.dataTransfer.getData(DRAG_FOLDER_MIME);
         if (folderId) return { kind: 'folder' as const, id: folderId };
         return null;
@@ -795,7 +1087,19 @@ export function DesignDrawer() {
     setDragOverTarget(null);
     if (!payload || !canDropPayloadInto(payload, targetFolderId)) return;
     if (payload.kind === 'design') {
-      void moveDesignToFolder(payload.id, targetFolderId);
+      const idsToMove = payload.ids;
+      void (async () => {
+        for (const did of idsToMove) {
+          await moveDesignToFolder(did, targetFolderId);
+        }
+        if (idsToMove.length > 1) {
+          const destName = targetFolderId
+            ? folderById.get(targetFolderId)?.name ?? 'folder'
+            : 'My Designs';
+          toast(`Moved ${idsToMove.length} designs to ${destName}`, { ms: 2400 });
+          clearSelection();
+        }
+      })();
     } else {
       void moveFolderToParent(payload.id, targetFolderId);
     }
@@ -828,6 +1132,11 @@ export function DesignDrawer() {
   const quotaRatio = Math.min(1, usage.designCount / Math.max(1, allowance.maxDesigns));
 
   const openUnifiedEntry = async (entry: UnifiedDesignEntry) => {
+    if (openingId !== null || switching !== null || switchingId !== null) return;
+    if (entry.id === activeId) {
+      if (shouldAutoClose) toggleDrawer(false);
+      return;
+    }
     if (shouldAutoClose) toggleDrawer(false);
     if (!cloudAvailable || !user) {
       void openDesign(entry.id);
@@ -838,6 +1147,36 @@ export function DesignDrawer() {
       await openUnifiedDesign(entry.id, entry.name);
     } finally {
       setOpeningId(null);
+    }
+  };
+
+  const commitInlineRename = async () => {
+    if (!inlineRename || inlineRename.saving) return;
+    const { kind, id, draft } = inlineRename;
+    const trimmed = draft.trim();
+    if (kind === 'folder') {
+      const existingFolder = folderById.get(id);
+      if (!trimmed || (existingFolder && trimmed === existingFolder.name)) {
+        setInlineRename(null);
+        return;
+      }
+      setInlineRename((prev) => (prev ? { ...prev, saving: true } : null));
+      await renameFolder(id, trimmed);
+      setInlineRename(null);
+      return;
+    }
+    const existing = unifiedEntries.find((e) => e.id === id);
+    if (!trimmed || (existing && trimmed === existing.name)) {
+      setInlineRename(null);
+      return;
+    }
+    setInlineRename((prev) => (prev ? { ...prev, saving: true } : null));
+    const err = await renameDesign(id, trimmed);
+    if (err) {
+      toast(err, { kind: 'error', ms: 3000 });
+      setInlineRename((prev) => (prev ? { ...prev, saving: false } : null));
+    } else {
+      setInlineRename(null);
     }
   };
 
@@ -870,6 +1209,7 @@ export function DesignDrawer() {
 
   return (
     <aside
+      ref={drawerRef}
       role="dialog"
       aria-label="Designs"
       onPointerDownCapture={raiseDrawer}
@@ -939,69 +1279,88 @@ export function DesignDrawer() {
             )}
           </button>
         ) : (
-          <span style={{ fontSize: 12.5, fontWeight: 600, color: cssVar('text'), flex: 1, minWidth: 0 }}>
+          <span
+            style={{
+              fontSize: 12.5,
+              fontWeight: 600,
+              color: cssVar('text'),
+              flex: '1 1 56px',
+              minWidth: 56,
+              whiteSpace: 'nowrap',
+            }}
+          >
             Designs
           </span>
         )}
-        <button
-          type="button"
-          className="gcad-new-design"
-          title="New design"
-          aria-label="New design"
-          onClick={() => {
-            if (shouldAutoClose) toggleDrawer(false);
-            void newDesign();
-          }}
+        <div
           style={{
             display: 'inline-flex',
             alignItems: 'center',
             gap: 4,
-            height: isTouch ? 28 : 24,
-            padding: '0 8px',
-            borderRadius: 6,
-            border: `1px solid ${cssVar('accent-border-strong')}`,
-            background: cssVar('accent-soft'),
-            color: cssVar('accent'),
-            fontSize: 11.5,
-            fontWeight: 600,
-            cursor: 'pointer',
             flexShrink: 0,
-            fontFamily: 'inherit',
-            whiteSpace: 'nowrap',
+            marginLeft: 'auto',
           }}
         >
-          <Plus size={12} />
-          <span>New</span>
-        </button>
-        <button
-          type="button"
-          aria-label="Thumbnails"
-          aria-pressed={view === 'grid'}
-          title="Thumbnails"
-          onClick={() => setView('grid')}
-          style={{ ...toggleButton(view === 'grid'), ...(isTouch ? { width: 28, height: 28 } : null) }}
-        >
-          <LayoutGrid size={isTouch ? 14 : 13} />
-        </button>
-        <button
-          type="button"
-          aria-label="List"
-          aria-pressed={view === 'list'}
-          title="List"
-          onClick={() => setView('list')}
-          style={{ ...toggleButton(view === 'list'), ...(isTouch ? { width: 28, height: 28 } : null) }}
-        >
-          <List size={isTouch ? 14 : 13} />
-        </button>
-        <button
-          type="button"
-          aria-label="Close designs"
-          title="Close"
-          onClick={() => toggleDrawer(false)}
-          style={{ ...toggleButton(false), ...(isTouch ? { width: 28, height: 28 } : null) }}
-        >
-          <X size={isTouch ? 15 : 13} />
-        </button>
+          <button
+            type="button"
+            className="gcad-new-design"
+            title="New design"
+            aria-label="New design"
+            onClick={() => {
+              if (shouldAutoClose) toggleDrawer(false);
+              void newDesign();
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              height: isTouch ? 28 : 24,
+              padding: '0 8px',
+              borderRadius: 6,
+              border: `1px solid ${cssVar('accent-border-strong')}`,
+              background: cssVar('accent-soft'),
+              color: cssVar('accent'),
+              fontSize: 11.5,
+              fontWeight: 600,
+              cursor: 'pointer',
+              flexShrink: 0,
+              fontFamily: 'inherit',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <Plus size={12} />
+            <span>New</span>
+          </button>
+          <button
+            type="button"
+            aria-label="Thumbnails"
+            aria-pressed={view === 'grid'}
+            title="Thumbnails"
+            onClick={() => setView('grid')}
+            style={{ ...toggleButton(view === 'grid'), ...(isTouch ? { width: 28, height: 28 } : null) }}
+          >
+            <LayoutGrid size={isTouch ? 14 : 13} />
+          </button>
+          <button
+            type="button"
+            aria-label="List"
+            aria-pressed={view === 'list'}
+            title="List"
+            onClick={() => setView('list')}
+            style={{ ...toggleButton(view === 'list'), ...(isTouch ? { width: 28, height: 28 } : null) }}
+          >
+            <List size={isTouch ? 14 : 13} />
+          </button>
+          <button
+            type="button"
+            aria-label="Close designs"
+            title="Close"
+            onClick={() => toggleDrawer(false)}
+            style={{ ...toggleButton(false), ...(isTouch ? { width: 28, height: 28 } : null) }}
+          >
+            <X size={isTouch ? 15 : 13} />
+          </button>
+        </div>
       </header>
 
       <div
@@ -1265,7 +1624,13 @@ export function DesignDrawer() {
         </div>
       ) : null}
 
-      <div className="gcad-scroll" style={scrollArea}>
+      <div
+        className="gcad-scroll"
+        style={scrollArea}
+        onClick={(e) => {
+          if (e.target === e.currentTarget && selectedIds.size > 0) clearSelection();
+        }}
+      >
         {visibleFolders.length === 0 && filteredEntries.length === 0 ? (
           <p style={empty}>
             {isSearching
@@ -1282,11 +1647,30 @@ export function DesignDrawer() {
                 folder={folder}
                 layout="grid"
                 itemCount={folderCounts.get(folder.id) ?? 0}
+                containsActive={activeDesignFolderAncestorIds.has(folder.id)}
+                selected={selectedIds.has(`folder:${folder.id}`)}
+                isTouch={isTouch}
+                inlineRenameDraft={
+                  inlineRename?.kind === 'folder' && inlineRename.id === folder.id
+                    ? inlineRename.draft
+                    : null
+                }
                 dragOver={dragOverTarget === `folder:${folder.id}`}
+                onSelect={() => selectFolderEntry(folder.id)}
                 onOpen={() => {
                   if (isSearching) setSearchQuery('');
                   setActiveFolder(folder.id);
                 }}
+                onStartInlineRename={() => {
+                  setInlineRename({ kind: 'folder', id: folder.id, draft: folder.name, saving: false });
+                }}
+                onInlineRenameChange={(next) =>
+                  setInlineRename((prev) =>
+                    prev && prev.kind === 'folder' && prev.id === folder.id ? { ...prev, draft: next } : prev,
+                  )
+                }
+                onInlineRenameCommit={() => void commitInlineRename()}
+                onInlineRenameCancel={() => setInlineRename(null)}
                 onRename={(e) => {
                   e.stopPropagation();
                   const rect = e.currentTarget.getBoundingClientRect();
@@ -1303,7 +1687,7 @@ export function DesignDrawer() {
                 }}
                 onDelete={(e) => {
                   e.stopPropagation();
-                  void handleDeleteFolder(folder);
+                  askDeleteFolder(folder, e);
                 }}
                 onContextMenu={(e) => openFolderContextMenu(e, folder)}
                 onDragStart={(e) => handleDragStartFolder(e, folder.id)}
@@ -1321,7 +1705,22 @@ export function DesignDrawer() {
                 entry={entry}
                 layout="grid"
                 active={entry.id === activeId}
-                busy={openingId === entry.id}
+                selected={selectedIds.has(entry.id)}
+                dragging={draggingIds.has(entry.id)}
+                canInlineRename={selectedIds.size === 1 && selectedIds.has(entry.id)}
+                busy={openingId === entry.id || switchingId === entry.id}
+                anyLoading={
+                  openingId !== null ||
+                  switching !== null ||
+                  switchingId !== null ||
+                  thumbRefreshProgress !== null
+                }
+                isTouch={isTouch}
+                inlineRenameDraft={
+                  inlineRename?.kind === 'design' && inlineRename.id === entry.id
+                    ? inlineRename.draft
+                    : null
+                }
                 thumbSrc={thumbSrcFor(entry, pictures[entry.id])}
                 cloudAvailable={cloudAvailable && Boolean(user)}
                 syncState={designSyncStatus[entry.id]}
@@ -1331,7 +1730,19 @@ export function DesignDrawer() {
                     ? folderById.get(folderIdForEntry(entry)!)?.name ?? null
                     : null
                 }
+                onSelect={(e) => selectDesignEntry(entry.id, e)}
                 onOpen={() => void openUnifiedEntry(entry)}
+                onStartInlineRename={() => {
+                  if (!entry.local) return;
+                  setInlineRename({ kind: 'design', id: entry.id, draft: entry.name, saving: false });
+                }}
+                onInlineRenameChange={(next) =>
+                  setInlineRename((prev) =>
+                    prev && prev.kind === 'design' && prev.id === entry.id ? { ...prev, draft: next } : prev,
+                  )
+                }
+                onInlineRenameCommit={() => void commitInlineRename()}
+                onInlineRenameCancel={() => setInlineRename(null)}
                 onCopy={() => void duplicateDesign(entry.id)}
                 onToggleCloud={() => {
                   if (entry.local) void toggleDesignCloudSync(entry.id);
@@ -1359,11 +1770,30 @@ export function DesignDrawer() {
                 folder={folder}
                 layout="list"
                 itemCount={folderCounts.get(folder.id) ?? 0}
+                containsActive={activeDesignFolderAncestorIds.has(folder.id)}
+                selected={selectedIds.has(`folder:${folder.id}`)}
+                isTouch={isTouch}
+                inlineRenameDraft={
+                  inlineRename?.kind === 'folder' && inlineRename.id === folder.id
+                    ? inlineRename.draft
+                    : null
+                }
                 dragOver={dragOverTarget === `folder:${folder.id}`}
+                onSelect={() => selectFolderEntry(folder.id)}
                 onOpen={() => {
                   if (isSearching) setSearchQuery('');
                   setActiveFolder(folder.id);
                 }}
+                onStartInlineRename={() => {
+                  setInlineRename({ kind: 'folder', id: folder.id, draft: folder.name, saving: false });
+                }}
+                onInlineRenameChange={(next) =>
+                  setInlineRename((prev) =>
+                    prev && prev.kind === 'folder' && prev.id === folder.id ? { ...prev, draft: next } : prev,
+                  )
+                }
+                onInlineRenameCommit={() => void commitInlineRename()}
+                onInlineRenameCancel={() => setInlineRename(null)}
                 onRename={(e) => {
                   e.stopPropagation();
                   const rect = e.currentTarget.getBoundingClientRect();
@@ -1380,7 +1810,7 @@ export function DesignDrawer() {
                 }}
                 onDelete={(e) => {
                   e.stopPropagation();
-                  void handleDeleteFolder(folder);
+                  askDeleteFolder(folder, e);
                 }}
                 onContextMenu={(e) => openFolderContextMenu(e, folder)}
                 onDragStart={(e) => handleDragStartFolder(e, folder.id)}
@@ -1398,7 +1828,22 @@ export function DesignDrawer() {
                 entry={entry}
                 layout="list"
                 active={entry.id === activeId}
-                busy={openingId === entry.id}
+                selected={selectedIds.has(entry.id)}
+                dragging={draggingIds.has(entry.id)}
+                canInlineRename={selectedIds.size === 1 && selectedIds.has(entry.id)}
+                busy={openingId === entry.id || switchingId === entry.id}
+                anyLoading={
+                  openingId !== null ||
+                  switching !== null ||
+                  switchingId !== null ||
+                  thumbRefreshProgress !== null
+                }
+                isTouch={isTouch}
+                inlineRenameDraft={
+                  inlineRename?.kind === 'design' && inlineRename.id === entry.id
+                    ? inlineRename.draft
+                    : null
+                }
                 thumbSrc={thumbSrcFor(entry, pictures[entry.id])}
                 cloudAvailable={cloudAvailable && Boolean(user)}
                 syncState={designSyncStatus[entry.id]}
@@ -1408,7 +1853,19 @@ export function DesignDrawer() {
                     ? folderById.get(folderIdForEntry(entry)!)?.name ?? null
                     : null
                 }
+                onSelect={(e) => selectDesignEntry(entry.id, e)}
                 onOpen={() => void openUnifiedEntry(entry)}
+                onStartInlineRename={() => {
+                  if (!entry.local) return;
+                  setInlineRename({ kind: 'design', id: entry.id, draft: entry.name, saving: false });
+                }}
+                onInlineRenameChange={(next) =>
+                  setInlineRename((prev) =>
+                    prev && prev.kind === 'design' && prev.id === entry.id ? { ...prev, draft: next } : prev,
+                  )
+                }
+                onInlineRenameCommit={() => void commitInlineRename()}
+                onInlineRenameCancel={() => setInlineRename(null)}
                 onCopy={() => void duplicateDesign(entry.id)}
                 onToggleCloud={() => {
                   if (entry.local) void toggleDesignCloudSync(entry.id);
@@ -1830,6 +2287,114 @@ export function DesignDrawer() {
         </button>
       </footer>
 
+      {pendingWorkspaceDrop ? (
+        <div
+          ref={workspaceDropRef}
+          role="dialog"
+          aria-label="Drop designs onto workspace"
+          style={{
+            ...confirmPanel,
+            width: 248,
+            left: Math.max(8, Math.min(pendingWorkspaceDrop.x - 124, window.innerWidth - 260)),
+            top: Math.max(8, Math.min(pendingWorkspaceDrop.y - 12, window.innerHeight - 170)),
+            animation: 'gcad-confirm-in 120ms ease-out',
+          }}
+        >
+          <p style={confirmText}>
+            {pendingWorkspaceDrop.entries.length === 1 ? (
+              <>
+                Drop <strong>{pendingWorkspaceDrop.entries[0].name}</strong>
+              </>
+            ) : (
+              <>
+                Drop <strong>{pendingWorkspaceDrop.entries.length} designs</strong>
+              </>
+            )}
+          </p>
+          <p style={confirmHint}>Insert into this design or open in new tabs?</p>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+            <button
+              type="button"
+              autoFocus
+              onClick={() => {
+                const targets = pendingWorkspaceDrop.entries;
+                setPendingWorkspaceDrop(null);
+                const localTargets = targets.filter((t) => Boolean(t.local));
+                if (localTargets.length === 0) {
+                  toast('Download cloud-only designs first before inserting.', {
+                    kind: 'error',
+                    ms: 3000,
+                  });
+                  return;
+                }
+                toast(
+                  localTargets.length === 1
+                    ? `Inserting "${localTargets[0].name}"…`
+                    : `Inserting ${localTargets.length} designs…`,
+                  { ms: 2200 },
+                );
+                void (async () => {
+                  const { inserted, errors } = await insertSavedDesignsIntoWorkspace(
+                    localTargets.map((t) => ({ id: t.id, name: t.name })),
+                  );
+                  for (const err of errors) {
+                    toast(err, { kind: 'error', ms: 3800 });
+                  }
+                  if (inserted > 0) {
+                    toast(
+                      inserted === 1
+                        ? `Inserted "${localTargets[0].name}" into current design`
+                        : `Inserted ${inserted} designs into current design`,
+                      { ms: 2600 },
+                    );
+                  }
+                })();
+              }}
+              style={{
+                ...cancelButton,
+                background: cssVar('accent'),
+                color: '#ffffff',
+                borderColor: cssVar('accent'),
+                fontWeight: 600,
+                textAlign: 'center',
+              }}
+            >
+              Insert into Current Design
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const targets = pendingWorkspaceDrop.entries;
+                setPendingWorkspaceDrop(null);
+                if (targets.length === 1) {
+                  void openUnifiedEntry(targets[0]);
+                } else {
+                  void handleOpenMultiple(targets);
+                }
+              }}
+              style={{ ...cancelButton, textAlign: 'center' }}
+            >
+              {pendingWorkspaceDrop.entries.length === 1
+                ? 'Open in New Tab'
+                : `Open ${pendingWorkspaceDrop.entries.length} in New Tabs`}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPendingWorkspaceDrop(null)}
+              style={{
+                ...cancelButton,
+                background: 'transparent',
+                borderColor: 'transparent',
+                color: cssVar('text-secondary'),
+                textAlign: 'center',
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {pendingDelete && confirmLayout ? (
         <div
           ref={confirmRef}
@@ -1857,14 +2422,31 @@ export function DesignDrawer() {
             }}
           />
           <p style={confirmText}>
-            Delete <strong>{pendingDelete.name}</strong>?
+            {pendingDelete.kind === 'folder' ? (
+              <>
+                Remove folder <strong>{pendingDelete.name}</strong>?
+              </>
+            ) : (
+              <>
+                Delete <strong>{pendingDelete.name}</strong>?
+              </>
+            )}
           </p>
           <p style={confirmHint}>
-            {pendingDelete.cloudSynced
-              ? 'Deletes the copy in this browser.'
-              : 'This cannot be undone.'}
+            {pendingDelete.kind === 'folder'
+              ? (pendingDelete.itemCount ?? 0) > 0
+                ? `Moves ${pendingDelete.itemCount} ${pendingDelete.itemCount === 1 ? 'design' : 'designs'} to ${pendingDelete.parentName ?? 'My Designs'}. No designs are deleted.`
+                : 'Folder is empty.'
+              : pendingDelete.kind === 'multi-design'
+                ? pendingDelete.cloudSynced
+                  ? `Deletes ${pendingDelete.itemCount ?? 0} designs from this browser.`
+                  : 'This cannot be undone.'
+                : pendingDelete.cloudSynced
+                  ? 'Deletes the copy in this browser.'
+                  : 'This cannot be undone.'}
           </p>
-          {pendingDelete.cloudSynced ? (
+          {(pendingDelete.kind === 'design' || pendingDelete.kind === 'multi-design') &&
+          pendingDelete.cloudSynced ? (
             <label style={confirmCheckLabel}>
               <input
                 type="checkbox"
@@ -1879,17 +2461,39 @@ export function DesignDrawer() {
               type="button"
               autoFocus
               onClick={() => {
-                const id = pendingDelete.id;
-                const deleteCloud = pendingDelete.cloudSynced && alsoDeleteCloud;
+                const target = pendingDelete;
+                const deleteCloud = target.cloudSynced && alsoDeleteCloud;
                 setPendingDelete(null);
+                if (target.kind === 'folder' && target.folder) {
+                  void handleDeleteFolder(target.folder);
+                  return;
+                }
+                if (target.kind === 'multi-design' && target.entries) {
+                  const targets = target.entries;
+                  clearSelection();
+                  void (async () => {
+                    for (const entry of targets) {
+                      if (deleteCloud && (entry.cloud || entry.local?.cloudSynced)) {
+                        await deleteFromCloudOnly(entry.id);
+                      }
+                      if (entry.local) {
+                        await deleteDesign(entry.id);
+                      } else if (entry.cloud) {
+                        await deleteFromCloudOnly(entry.id);
+                      }
+                    }
+                    toast(`Deleted ${targets.length} designs`, { ms: 2400 });
+                  })();
+                  return;
+                }
                 void (async () => {
-                  if (deleteCloud) await deleteFromCloudOnly(id);
-                  await deleteDesign(id);
+                  if (deleteCloud) await deleteFromCloudOnly(target.id);
+                  await deleteDesign(target.id);
                 })();
               }}
               style={dangerButton}
             >
-              Delete
+              {pendingDelete.kind === 'folder' ? 'Remove' : 'Delete'}
             </button>
             <button type="button" onClick={() => setPendingDelete(null)} style={cancelButton}>
               Cancel
@@ -2008,44 +2612,170 @@ export function DesignDrawer() {
         <div
           ref={menuRef}
           role="menu"
-          aria-label={`Actions for ${contextMenu.entry.name}`}
+          aria-label={
+            contextMenu.entries.length > 1
+              ? `Actions for ${contextMenu.entries.length} selected designs`
+              : `Actions for ${contextMenu.entry.name}`
+          }
           style={{
             ...menuPanelStyle,
             position: 'fixed',
-            left: Math.max(8, Math.min(contextMenu.x, window.innerWidth - 210)),
-            top: Math.max(8, Math.min(contextMenu.y, window.innerHeight - 240)),
+            left: Math.max(8, Math.min(contextMenu.x, window.innerWidth - 220)),
+            top: Math.max(8, Math.min(contextMenu.y, window.innerHeight - 280)),
             zIndex: 95,
           }}
         >
-          <MenuItem
-            onClick={() => {
-              const entry = contextMenu.entry;
-              setContextMenu(null);
-              void openUnifiedEntry(entry);
-            }}
-          >
-            <FolderOpen size={13} />
-            Open Design
-          </MenuItem>
-          {contextMenu.entry.local ? (
-            <MenuItem
-              onClick={() => {
-                const entry = contextMenu.entry;
-                setContextMenu(null);
-                toast(`Inserting "${entry.name}"…`, { ms: 2000 });
-                void insertSavedDesignIntoWorkspace(entry.id, entry.name)
-                  .then(() => {
-                    toast(`Inserted "${entry.name}" into current design`, { ms: 2600 });
-                  })
-                  .catch((err: unknown) => {
-                    toast(err instanceof Error ? err.message : String(err), { kind: 'error', ms: 4200 });
-                  });
-              }}
-            >
-              <Plus size={13} />
-              Insert into Current Design
-            </MenuItem>
-          ) : null}
+          {contextMenu.entries.length > 1 ? (
+            <>
+              <MenuItem
+                disabled={openingId !== null || switching !== null || switchingId !== null}
+                onClick={() => {
+                  const targets = contextMenu.entries;
+                  setContextMenu(null);
+                  void handleOpenMultiple(targets);
+                }}
+              >
+                <FolderOpen size={13} />
+                Open {contextMenu.entries.length} Designs
+              </MenuItem>
+              <MenuItem
+                disabled={thumbRefreshProgress !== null}
+                onClick={() => {
+                  const targets = contextMenu.entries;
+                  setContextMenu(null);
+                  void handleRefreshThumbnails(targets);
+                }}
+              >
+                <Camera size={13} />
+                Refresh {contextMenu.entries.length} Thumbnails
+              </MenuItem>
+              <div style={menuDividerStyle} />
+              <MenuItem onClick={() => setShowMoveSubmenu((prev) => !prev)}>
+                <FolderInput size={13} />
+                <span style={{ flex: 1 }}>Move {contextMenu.entries.length} to folder…</span>
+                <ChevronRight
+                  size={12}
+                  style={{
+                    transform: showMoveSubmenu ? 'rotate(90deg)' : undefined,
+                    transition: 'transform 120ms ease',
+                    opacity: 0.7,
+                  }}
+                />
+              </MenuItem>
+              {showMoveSubmenu ? (
+                <div
+                  style={{
+                    maxHeight: 160,
+                    overflowY: 'auto',
+                    margin: '2px 4px 4px',
+                    padding: '2px 0',
+                    borderRadius: 6,
+                    background: cssVar('section-bg'),
+                    border: `1px solid ${cssVar('border-subtle')}`,
+                  }}
+                >
+                  <MenuItem
+                    onClick={() => {
+                      const targets = contextMenu.entries;
+                      setContextMenu(null);
+                      setShowMoveSubmenu(false);
+                      void (async () => {
+                        for (const item of targets) {
+                          await moveDesignToFolder(item.id, null);
+                        }
+                        toast(`Moved ${targets.length} designs to My Designs`, { ms: 2400 });
+                        clearSelection();
+                      })();
+                    }}
+                  >
+                    <span style={{ fontSize: 11.5 }}>My Designs (Root)</span>
+                  </MenuItem>
+                  {allFolderOptions.map((opt) => (
+                    <MenuItem
+                      key={opt.id}
+                      onClick={() => {
+                        const targets = contextMenu.entries;
+                        setContextMenu(null);
+                        setShowMoveSubmenu(false);
+                        void (async () => {
+                          for (const item of targets) {
+                            await moveDesignToFolder(item.id, opt.id);
+                          }
+                          toast(`Moved ${targets.length} designs to ${opt.label}`, { ms: 2400 });
+                          clearSelection();
+                        })();
+                      }}
+                    >
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          paddingLeft: opt.depth * 10,
+                          fontSize: 11.5,
+                        }}
+                      >
+                        <Folder size={11} style={{ opacity: 0.75, flexShrink: 0 }} />
+                        <span>{opt.label}</span>
+                      </span>
+                    </MenuItem>
+                  ))}
+                </div>
+              ) : null}
+              <MenuItem
+                danger
+                onClick={() => {
+                  const target = contextMenu;
+                  setContextMenu(null);
+                  askDeleteMultipleAt(target.entries, target.x, target.y);
+                }}
+              >
+                <Trash2 size={13} />
+                Delete {contextMenu.entries.length} Designs…
+              </MenuItem>
+            </>
+          ) : (
+            <>
+              <MenuItem
+                onClick={() => {
+                  const entry = contextMenu.entry;
+                  setContextMenu(null);
+                  void openUnifiedEntry(entry);
+                }}
+              >
+                <FolderOpen size={13} />
+                Open Design
+              </MenuItem>
+              <MenuItem
+                disabled={thumbRefreshProgress !== null}
+                onClick={() => {
+                  const entry = contextMenu.entry;
+                  setContextMenu(null);
+                  void handleRefreshThumbnails([entry]);
+                }}
+              >
+                <Camera size={13} />
+                Refresh Thumbnail
+              </MenuItem>
+              {contextMenu.entry.local ? (
+                <MenuItem
+                  onClick={() => {
+                    const entry = contextMenu.entry;
+                    setContextMenu(null);
+                    toast(`Inserting "${entry.name}"…`, { ms: 2000 });
+                    void insertSavedDesignIntoWorkspace(entry.id, entry.name)
+                      .then(() => {
+                        toast(`Inserted "${entry.name}" into current design`, { ms: 2600 });
+                      })
+                      .catch((err: unknown) => {
+                        toast(err instanceof Error ? err.message : String(err), { kind: 'error', ms: 4200 });
+                      });
+                  }}
+                >
+                  <Plus size={13} />
+                  Insert into Current Design
+                </MenuItem>
+              ) : null}
           <MenuItem
             onClick={() => {
               const entry = contextMenu.entry;
@@ -2197,6 +2927,8 @@ export function DesignDrawer() {
               Remove from Cloud
             </MenuItem>
           )}
+            </>
+          )}
         </div>
       ) : null}
 
@@ -2260,12 +2992,14 @@ export function DesignDrawer() {
             danger
             onClick={() => {
               const folder = folderContextMenu.folder;
+              const x = folderContextMenu.x;
+              const y = folderContextMenu.y;
               setFolderContextMenu(null);
-              void handleDeleteFolder(folder);
+              askDeleteFolderAt(folder, x, y);
             }}
           >
             <Trash2 size={13} />
-            Delete Folder
+            Remove Folder
           </MenuItem>
         </div>
       ) : null}
@@ -2387,8 +3121,17 @@ function FolderCard({
   folder,
   layout,
   itemCount,
+  containsActive,
+  selected,
+  isTouch,
+  inlineRenameDraft,
   dragOver,
+  onSelect,
   onOpen,
+  onStartInlineRename,
+  onInlineRenameChange,
+  onInlineRenameCommit,
+  onInlineRenameCancel,
   onRename,
   onDelete,
   onContextMenu,
@@ -2401,8 +3144,17 @@ function FolderCard({
   folder: DesignFolder;
   layout: 'grid' | 'list';
   itemCount: number;
+  containsActive: boolean;
+  selected: boolean;
+  isTouch: boolean;
+  inlineRenameDraft: string | null;
   dragOver: boolean;
+  onSelect: () => void;
   onOpen: () => void;
+  onStartInlineRename: () => void;
+  onInlineRenameChange: (next: string) => void;
+  onInlineRenameCommit: () => void;
+  onInlineRenameCancel: () => void;
   onRename: (event: React.MouseEvent<HTMLButtonElement>) => void;
   onDelete: (event: React.MouseEvent<HTMLButtonElement>) => void;
   onContextMenu: (event: React.MouseEvent) => void;
@@ -2414,6 +3166,120 @@ function FolderCard({
 }) {
   const countLabel =
     itemCount === 0 ? 'Empty' : itemCount === 1 ? '1 design' : `${itemCount} designs`;
+  const isRenaming = inlineRenameDraft !== null;
+  const titleHint = isTouch
+    ? folder.name
+    : `${folder.name} — Double-click to open · Click name when selected to rename`;
+
+  const handleMainClick = () => {
+    if (isRenaming) return;
+    if (isTouch) {
+      onOpen();
+      return;
+    }
+    onSelect();
+  };
+
+  const handleMainDoubleClick = () => {
+    if (isRenaming || isTouch) return;
+    onOpen();
+  };
+
+  const handleMainKeyDown = (event: React.KeyboardEvent) => {
+    if (isRenaming) return;
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      onOpen();
+    } else if (event.key === 'F2') {
+      event.preventDefault();
+      onStartInlineRename();
+    }
+  };
+
+  const handleNameClick = (event: React.MouseEvent) => {
+    if (isTouch || isRenaming) return;
+    if (selected) {
+      event.stopPropagation();
+      onStartInlineRename();
+    }
+  };
+
+  const renderName = (style: React.CSSProperties) => {
+    if (isRenaming) {
+      return (
+        <input
+          type="text"
+          value={inlineRenameDraft}
+          autoFocus
+          onFocus={(e) => e.currentTarget.select()}
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onChange={(e) => onInlineRenameChange(e.target.value)}
+          onBlur={() => onInlineRenameCommit()}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              onInlineRenameCommit();
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              onInlineRenameCancel();
+            }
+          }}
+          style={{
+            width: '100%',
+            boxSizing: 'border-box',
+            height: 20,
+            padding: '0 4px',
+            borderRadius: 4,
+            border: `1px solid ${cssVar('accent')}`,
+            background: cssVar('input-bg'),
+            color: cssVar('text'),
+            fontSize: 11.5,
+            fontWeight: 500,
+            fontFamily: 'inherit',
+            outline: 'none',
+          }}
+          aria-label={`Rename folder ${folder.name}`}
+        />
+      );
+    }
+    return (
+      <span
+        onClick={handleNameClick}
+        style={{
+          ...style,
+          color: containsActive ? OPEN_GREEN_TEXT : style.color,
+          cursor: !isTouch && selected ? 'text' : undefined,
+        }}
+        title={!isTouch && selected ? 'Click to rename' : folder.name}
+      >
+        {folder.name}
+      </span>
+    );
+  };
+
+  const openBadge = containsActive ? (
+    <span
+      style={{
+        display: 'inline-block',
+        padding: '1px 5px',
+        borderRadius: 4,
+        background: OPEN_GREEN_BORDER,
+        color: '#ffffff',
+        fontSize: 9,
+        fontWeight: 700,
+        letterSpacing: '0.03em',
+        textTransform: 'uppercase',
+        lineHeight: 1.35,
+        pointerEvents: 'none',
+        flexShrink: 0,
+      }}
+      title="Contains the currently open design"
+    >
+      Open
+    </span>
+  ) : null;
 
   const renameBtn = (
     <button
@@ -2432,7 +3298,7 @@ function FolderCard({
     <button
       type="button"
       className="gcad-design-act"
-      aria-label={`Delete folder ${folder.name}`}
+      aria-label={`Remove folder ${folder.name}`}
       title="Remove folder (keeps designs)"
       onClick={onDelete}
       style={actionButton}
@@ -2442,11 +3308,12 @@ function FolderCard({
   );
 
   if (layout === 'grid') {
+    const baseCard = card(containsActive, selected);
     return (
       <div
         className="gcad-design-card"
         style={cardWrap}
-        draggable
+        draggable={!isRenaming}
         onDragStart={onDragStart}
         onDragEnd={onDragEnd}
         onDragOver={onDragOver}
@@ -2456,17 +3323,21 @@ function FolderCard({
       >
         <div
           style={{
-            ...card(false),
-            borderColor: dragOver ? cssVar('accent') : cssVar('border'),
-            background: dragOver ? cssVar('accent-soft') : cssVar('section-bg'),
-            boxShadow: dragOver ? `0 0 0 1px ${cssVar('accent')}` : undefined,
+            ...baseCard,
+            borderColor: dragOver ? cssVar('accent') : baseCard.borderColor,
+            background: dragOver ? cssVar('accent-soft') : baseCard.background,
+            boxShadow: dragOver ? `0 0 0 1px ${cssVar('accent')}` : baseCard.boxShadow,
           }}
         >
-          <button
-            type="button"
+          <div
+            role="button"
+            tabIndex={0}
             aria-label={`Open folder ${folder.name}`}
-            title={folder.name}
-            onClick={onOpen}
+            aria-selected={selected}
+            title={titleHint}
+            onClick={handleMainClick}
+            onDoubleClick={handleMainDoubleClick}
+            onKeyDown={handleMainKeyDown}
             style={cardMainButton}
           >
             <span
@@ -2478,11 +3349,14 @@ function FolderCard({
               <Folder
                 size={26}
                 color={cssVar('accent')}
-                style={{ opacity: dragOver ? 1 : 0.82 }}
+                style={{ opacity: dragOver || containsActive ? 1 : 0.82 }}
               />
+              {openBadge ? (
+                <span style={{ position: 'absolute', top: 5, left: 5 }}>{openBadge}</span>
+              ) : null}
             </span>
-            <span style={cardName}>{folder.name}</span>
-          </button>
+            {renderName(cardName)}
+          </div>
           <div style={cardFooter}>
             <span style={cardWhen}>{countLabel}</span>
             <span style={cardFooterActions}>{renameBtn}</span>
@@ -2493,16 +3367,17 @@ function FolderCard({
     );
   }
 
+  const baseRow = row(containsActive, selected);
   return (
     <div
       className="gcad-design-card"
       style={{
         ...rowWrap,
-        ...row(false),
-        borderColor: dragOver ? cssVar('accent') : undefined,
-        background: dragOver ? cssVar('accent-soft') : undefined,
+        ...baseRow,
+        borderColor: dragOver ? cssVar('accent') : baseRow.borderColor,
+        background: dragOver ? cssVar('accent-soft') : baseRow.background,
       }}
-      draggable
+      draggable={!isRenaming}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
       onDragOver={onDragOver}
@@ -2510,21 +3385,28 @@ function FolderCard({
       onDrop={onDrop}
       onContextMenu={onContextMenu}
     >
-      <button
-        type="button"
+      <div
+        role="button"
+        tabIndex={0}
         aria-label={`Open folder ${folder.name}`}
-        title={folder.name}
-        onClick={onOpen}
+        aria-selected={selected}
+        title={titleHint}
+        onClick={handleMainClick}
+        onDoubleClick={handleMainDoubleClick}
+        onKeyDown={handleMainKeyDown}
         style={rowMainButton}
       >
         <span style={rowThumb}>
           <Folder size={15} color={cssVar('accent')} />
         </span>
         <span style={rowText}>
-          <span style={rowName}>{folder.name}</span>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+            {renderName(rowName)}
+            {openBadge}
+          </span>
           <span style={rowWhen}>{countLabel}</span>
         </span>
-      </button>
+      </div>
       <div style={rowActions}>
         {renameBtn}
         {deleteBtn}
@@ -2537,13 +3419,24 @@ function UnifiedDesignCard({
   entry,
   layout,
   active,
+  selected,
+  dragging,
+  canInlineRename,
   busy,
+  anyLoading,
+  isTouch,
+  inlineRenameDraft,
   thumbSrc,
   cloudAvailable,
   syncState,
   syncError,
   folderBadge,
+  onSelect,
   onOpen,
+  onStartInlineRename,
+  onInlineRenameChange,
+  onInlineRenameCommit,
+  onInlineRenameCancel,
   onCopy,
   onToggleCloud,
   onDelete,
@@ -2554,13 +3447,24 @@ function UnifiedDesignCard({
   entry: UnifiedDesignEntry;
   layout: 'grid' | 'list';
   active: boolean;
+  selected: boolean;
+  dragging: boolean;
+  canInlineRename: boolean;
   busy: boolean;
+  anyLoading: boolean;
+  isTouch: boolean;
+  inlineRenameDraft: string | null;
   thumbSrc: string | null;
   cloudAvailable: boolean;
   syncState: DesignCloudSyncState | undefined;
   syncError: string | undefined;
   folderBadge: string | null;
+  onSelect: (event: React.MouseEvent) => void;
   onOpen: () => void;
+  onStartInlineRename: () => void;
+  onInlineRenameChange: (next: string) => void;
+  onInlineRenameCommit: () => void;
+  onInlineRenameCancel: () => void;
   onCopy: () => void;
   onToggleCloud: () => void;
   onDelete: (event: React.MouseEvent<HTMLButtonElement>) => void;
@@ -2666,29 +3570,155 @@ function UnifiedDesignCard({
     <Box size={layout === 'grid' ? 18 : 13} style={{ opacity: 0.35 }} />
   );
 
+  const isRenamingInline = inlineRenameDraft !== null;
+
+  const handleCardClick = (event: React.MouseEvent) => {
+    if (isRenamingInline) return;
+    if (anyLoading) return;
+    if (isTouch) {
+      onOpen();
+    } else {
+      onSelect(event);
+    }
+  };
+
+  const handleCardDoubleClick = () => {
+    if (isRenamingInline || anyLoading || isTouch) return;
+    onOpen();
+  };
+
+  const handleNameClick = (event: React.MouseEvent) => {
+    if (isTouch || isRenamingInline || anyLoading || !entry.local) return;
+    if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (canInlineRename) {
+      event.stopPropagation();
+      onStartInlineRename();
+    }
+  };
+
+  const inlineInput = isRenamingInline ? (
+    <input
+      type="text"
+      autoFocus
+      value={inlineRenameDraft}
+      onFocus={(e) => e.currentTarget.select()}
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onChange={(e) => onInlineRenameChange(e.target.value)}
+      onBlur={() => onInlineRenameCommit()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          onInlineRenameCommit();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          onInlineRenameCancel();
+        }
+      }}
+      style={{
+        width: '100%',
+        boxSizing: 'border-box',
+        height: 20,
+        padding: '0 4px',
+        borderRadius: 4,
+        border: `1px solid ${cssVar('accent')}`,
+        background: cssVar('input-bg'),
+        color: cssVar('text'),
+        fontSize: 11.5,
+        fontWeight: 500,
+        fontFamily: 'inherit',
+        outline: 'none',
+      }}
+    />
+  ) : null;
+
+  const openBadge = active ? (
+    <span
+      style={{
+        position: 'absolute',
+        top: 5,
+        left: 5,
+        padding: '1px 5px',
+        borderRadius: 4,
+        background: OPEN_GREEN_BORDER,
+        color: '#ffffff',
+        fontSize: 9,
+        fontWeight: 700,
+        letterSpacing: '0.03em',
+        textTransform: 'uppercase',
+        lineHeight: 1.35,
+        pointerEvents: 'none',
+      }}
+    >
+      Open
+    </span>
+  ) : null;
+
   if (layout === 'grid') {
     return (
       <div
         className="gcad-design-card"
-        style={cardWrap}
-        draggable={Boolean(onDragStart)}
+        style={{
+          ...cardWrap,
+          opacity: dragging ? 0.45 : 1,
+          transform: dragging ? 'scale(0.97)' : undefined,
+          transition: 'opacity 120ms ease, transform 120ms ease',
+        }}
+        draggable={Boolean(onDragStart) && !isRenamingInline}
         onDragStart={onDragStart}
         onDragEnd={onDragEnd}
         onContextMenu={onContextMenu}
       >
-        <div style={card(active)}>
-          <button
-            type="button"
-            disabled={busy}
+        <div style={card(active, selected)}>
+          <div
+            role="button"
+            tabIndex={0}
             aria-label={isCloudOnly ? `Open ${entry.name} from cloud` : entry.name}
             aria-current={active ? 'true' : undefined}
-            title={entry.name}
-            onClick={onOpen}
-            style={cardMainButton}
+            title={isTouch ? entry.name : `${entry.name} (double-click to open)`}
+            onClick={handleCardClick}
+            onDoubleClick={handleCardDoubleClick}
+            onKeyDown={(e) => {
+              if (isRenamingInline) return;
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                onOpen();
+              } else if (e.key === 'F2' && entry.local) {
+                e.preventDefault();
+                onStartInlineRename();
+              }
+            }}
+            style={{
+              ...cardMainButton,
+              position: 'relative',
+              cursor: busy ? 'wait' : anyLoading ? 'default' : 'pointer',
+              opacity: anyLoading && !busy && !active ? 0.65 : 1,
+            }}
           >
-            <span style={thumbBox}>{picture}</span>
-            <span style={cardName}>{label}</span>
-          </button>
+            <span style={{ ...thumbBox, position: 'relative' }}>
+              {picture}
+              {openBadge}
+            </span>
+            {inlineInput ?? (
+              <span
+                style={{
+                  ...cardName,
+                  color: active ? OPEN_GREEN_TEXT : cssVar('text'),
+                  fontWeight: active ? 600 : 500,
+                  cursor: !isTouch && selected && entry.local ? 'text' : undefined,
+                }}
+                onClick={handleNameClick}
+                title={
+                  !isTouch && selected && entry.local
+                    ? 'Click name to rename'
+                    : entry.name
+                }
+              >
+                {label}
+              </span>
+            )}
+          </div>
           <div style={cardFooter}>
             <span style={cardWhen}>
               {folderBadge ? `${folderBadge} · ` : ''}
@@ -2709,24 +3739,84 @@ function UnifiedDesignCard({
   return (
     <div
       className="gcad-design-card"
-      style={{ ...rowWrap, ...row(active) }}
-      draggable={Boolean(onDragStart)}
+      style={{
+        ...rowWrap,
+        ...row(active, selected),
+        opacity: dragging ? 0.45 : 1,
+        transform: dragging ? 'scale(0.98)' : undefined,
+        transition: 'opacity 120ms ease, transform 120ms ease',
+      }}
+      draggable={Boolean(onDragStart) && !isRenamingInline}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
       onContextMenu={onContextMenu}
     >
-      <button
-        type="button"
-        disabled={busy}
+      <div
+        role="button"
+        tabIndex={0}
         aria-label={isCloudOnly ? `Open ${entry.name} from cloud` : entry.name}
         aria-current={active ? 'true' : undefined}
-        title={entry.name}
-        onClick={onOpen}
-        style={rowMainButton}
+        title={isTouch ? entry.name : `${entry.name} (double-click to open)`}
+        onClick={handleCardClick}
+        onDoubleClick={handleCardDoubleClick}
+        onKeyDown={(e) => {
+          if (isRenamingInline) return;
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            onOpen();
+          } else if (e.key === 'F2' && entry.local) {
+            e.preventDefault();
+            onStartInlineRename();
+          }
+        }}
+        style={{
+          ...rowMainButton,
+          cursor: busy ? 'wait' : anyLoading ? 'default' : 'pointer',
+          opacity: anyLoading && !busy && !active ? 0.65 : 1,
+        }}
       >
         <span style={rowThumb}>{picture}</span>
         <span style={rowText}>
-          <span style={rowName}>{label}</span>
+          {inlineInput ?? (
+            <span
+              style={{
+                ...rowName,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                color: active ? OPEN_GREEN_TEXT : cssVar('text'),
+                fontWeight: active ? 600 : 500,
+                cursor: !isTouch && selected && entry.local ? 'text' : undefined,
+              }}
+              onClick={handleNameClick}
+              title={
+                !isTouch && selected && entry.local
+                  ? 'Click name to rename'
+                  : entry.name
+              }
+            >
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {label}
+              </span>
+              {active ? (
+                <span
+                  style={{
+                    padding: '0 4px',
+                    borderRadius: 3,
+                    background: OPEN_GREEN_BORDER,
+                    color: '#ffffff',
+                    fontSize: 8.5,
+                    fontWeight: 700,
+                    textTransform: 'uppercase',
+                    flexShrink: 0,
+                    lineHeight: 1.45,
+                  }}
+                >
+                  Open
+                </span>
+              ) : null}
+            </span>
+          )}
           <span style={rowWhen}>
             {folderBadge ? `${folderBadge} · ` : ''}
             {formatWhen(entry.modified)}
@@ -2734,7 +3824,7 @@ function UnifiedDesignCard({
             {remoteAhead ? ` · Update ready` : ''}
           </span>
         </span>
-      </button>
+      </div>
       <div style={rowActions}>
         {cloudBtn}
         {copyBtn}
@@ -2824,7 +3914,7 @@ function formatWhen(iso: string): string {
 const panel: React.CSSProperties = {
   position: 'absolute',
   left: 0,
-  top: 0,
+  top: 'var(--gcad-docked-ribbon-bottom, 0px)',
   bottom: `calc(${TIMELINE_HEIGHT_PX}px + env(safe-area-inset-bottom, 0px))`,
   zIndex: 85,
   display: 'flex',
@@ -2839,11 +3929,14 @@ const panel: React.CSSProperties = {
 const header: React.CSSProperties = {
   display: 'flex',
   alignItems: 'center',
+  flexWrap: 'wrap',
   gap: 4,
-  height: HEADER_HEIGHT,
-  padding: '0 8px 0 12px',
+  rowGap: 4,
+  minHeight: HEADER_HEIGHT,
+  padding: '6px 8px 6px 36px',
   borderBottom: `1px solid ${cssVar('divider')}`,
   flex: 'none',
+  boxSizing: 'border-box',
 };
 
 function toggleButton(on: boolean): React.CSSProperties {
@@ -2974,16 +4067,34 @@ const cardWrap: React.CSSProperties = {
   minWidth: 0,
 };
 
-function card(active: boolean): React.CSSProperties {
+const OPEN_GREEN_BORDER = '#2e8b57';
+const OPEN_GREEN_TINT = 'rgba(46, 139, 87, 0.14)';
+const OPEN_GREEN_RING = 'rgba(46, 139, 87, 0.30)';
+const OPEN_GREEN_TEXT = '#3fa36c';
+
+function card(active: boolean, selected = false): React.CSSProperties {
   return {
     width: '100%',
     display: 'flex',
     flexDirection: 'column',
     gap: 3,
     padding: 4,
-    border: `1px solid ${active ? cssVar('accent-border-strong') : cssVar('border')}`,
+    border: selected
+      ? `1.5px solid ${cssVar('accent')}`
+      : active
+        ? `1.5px solid ${OPEN_GREEN_BORDER}`
+        : `1px solid ${cssVar('border')}`,
     borderRadius: 7,
-    background: active ? cssVar('accent-soft') : cssVar('section-bg'),
+    background: selected
+      ? 'rgba(59, 130, 246, 0.16)'
+      : active
+        ? OPEN_GREEN_TINT
+        : cssVar('section-bg'),
+    boxShadow: selected
+      ? `0 0 0 1px ${cssVar('accent-border')}`
+      : active
+        ? `0 0 0 1px ${OPEN_GREEN_RING}`
+        : undefined,
     color: 'inherit',
     boxSizing: 'border-box',
   };
@@ -3002,6 +4113,7 @@ const cardMainButton: React.CSSProperties = {
   textAlign: 'left',
   cursor: 'pointer',
   minWidth: 0,
+  outline: 'none',
 };
 
 const cardActions: React.CSSProperties = {
@@ -3077,7 +4189,7 @@ const rowWrap: React.CSSProperties = {
   minWidth: 0,
 };
 
-function row(active: boolean): React.CSSProperties {
+function row(active: boolean, selected = false): React.CSSProperties {
   return {
     width: '100%',
     display: 'flex',
@@ -3085,9 +4197,22 @@ function row(active: boolean): React.CSSProperties {
     gap: 6,
     height: 40,
     padding: '0 6px',
-    border: `1px solid ${active ? cssVar('accent-border') : 'transparent'}`,
+    border: selected
+      ? `1.5px solid ${cssVar('accent')}`
+      : active
+        ? `1.5px solid ${OPEN_GREEN_BORDER}`
+        : '1px solid transparent',
     borderRadius: 6,
-    background: active ? cssVar('accent-soft') : 'transparent',
+    background: selected
+      ? 'rgba(59, 130, 246, 0.16)'
+      : active
+        ? OPEN_GREEN_TINT
+        : 'transparent',
+    boxShadow: selected
+      ? `0 0 0 1px ${cssVar('accent-border')}`
+      : active
+        ? `0 0 0 1px ${OPEN_GREEN_RING}`
+        : undefined,
     color: 'inherit',
     boxSizing: 'border-box',
   };
@@ -3107,6 +4232,7 @@ const rowMainButton: React.CSSProperties = {
   fontFamily: 'inherit',
   textAlign: 'left',
   cursor: 'pointer',
+  outline: 'none',
 };
 
 const rowActions: React.CSSProperties = {

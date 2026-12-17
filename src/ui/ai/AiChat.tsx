@@ -390,6 +390,7 @@ export function AiChat() {
       chrome.height,
       chrome.timelineTop,
       !open && closed?.line && reply ? closed.line : null,
+      10 + drawerBump,
     );
     root.style.setProperty('--gcad-ai-error-left', `${Math.round(error.left)}px`);
     root.style.setProperty('--gcad-ai-error-bottom', `${Math.round(error.bottom)}px`);

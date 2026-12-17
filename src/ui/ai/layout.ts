@@ -102,19 +102,26 @@ export function placeAiError(
   height: number,
   timelineTop: number,
   reply: Box | null = null,
+  minLeft = 10,
 ): { left: number; bottom: number } {
   const bottom = Math.max(8, height - timelineTop + 8);
+  const startX = Math.max(10, minLeft);
   if (reply && reply.w > 24) {
-    const left = reply.x + reply.w + 8;
+    const left = Math.max(startX, reply.x + reply.w + 8);
     if (left + 80 <= width - 8) return { left, bottom };
-    return { left: Math.max(8, reply.x), bottom: Math.max(bottom, height - reply.y + 8) };
+    return { left: Math.max(startX, reply.x), bottom: Math.max(bottom, height - reply.y + 8) };
   }
-  const line: Box = { x: 10, y: height - bottom - 18, w: Math.min(260, Math.max(40, width - 20)), h: 18 };
-  if (!intersects(line, block)) return { left: 10, bottom };
+  const line: Box = {
+    x: startX,
+    y: height - bottom - 18,
+    w: Math.min(260, Math.max(40, width - startX - 10)),
+    h: 18,
+  };
+  if (!intersects(line, block)) return { left: startX, bottom };
   const shifted = block.x + block.w + 8;
   const moved: Box = { ...line, x: shifted, w: Math.min(260, width - shifted - 8) };
   if (moved.w >= 80 && !intersects(moved, block)) return { left: shifted, bottom };
-  return { left: 10, bottom: Math.max(bottom, height - block.y + 8) };
+  return { left: startX, bottom: Math.max(bottom, height - block.y + 8) };
 }
 
 /** Applies a drag on the right edge, the bottom edge, or the corner, then keeps the window on screen. */

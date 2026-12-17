@@ -397,24 +397,36 @@ export function buildDocumentBodies(
   };
 }
 
-export function buildDocumentShapes(
+export function buildDocumentShapesWithMeta(
   doc: DocumentModel,
   adapter: SMLibKernelAdapter,
   bodyIds?: readonly string[],
-): ShapeHandle[] {
+): { shapes: ShapeHandle[]; bodyIds: string[]; bodyNames: string[] } {
   return adapter.withScope(() => {
     const { bodies } = buildDocumentBodies(doc, adapter);
     const rows = browserBodyRows(doc.bodies, bodies, 1);
     const filter = bodyIds && bodyIds.length > 0 ? new Set(bodyIds) : null;
     const shapes: ShapeHandle[] = [];
+    const outBodyIds: string[] = [];
+    const outBodyNames: string[] = [];
     for (let idx = 0; idx < bodies.length; idx += 1) {
       const b = bodies[idx];
       if (filter && !filter.has(b.bodyId)) continue;
-      const name = rows[idx]?.name ?? doc.bodies[b.bodyId]?.name;
+      const name = rows[idx]?.name ?? doc.bodies[b.bodyId]?.name ?? '';
       shapes.push(name ? adapter.namedShape(b.shape, name) : b.shape);
+      outBodyIds.push(b.bodyId);
+      outBodyNames.push(name);
     }
-    return shapes;
+    return { shapes, bodyIds: outBodyIds, bodyNames: outBodyNames };
   });
+}
+
+export function buildDocumentShapes(
+  doc: DocumentModel,
+  adapter: SMLibKernelAdapter,
+  bodyIds?: readonly string[],
+): ShapeHandle[] {
+  return buildDocumentShapesWithMeta(doc, adapter, bodyIds).shapes;
 }
 
 export function regenerateDocument(
