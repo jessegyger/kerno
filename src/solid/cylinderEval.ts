@@ -12,6 +12,7 @@ import {
   type Vec3,
 } from './sphere';
 import './cylinder';
+import { applyPrimitiveBoolean } from './primitiveBoolean';
 
 function asVec3(raw: unknown): Vec3 | null {
   if (!Array.isArray(raw) || raw.length < 3) return null;
@@ -124,100 +125,5 @@ registerFeatureEvaluator('solid.cylinder', (adapter, doc, feature, bodies, ctx) 
   );
 
   const built = adapter.createCylinder(feature.id, center, normal, radius, height);
-  const cylTool = built.shape;
-
-  const requested =
-    typeof feature.params.body === 'string' && feature.params.body
-      ? feature.params.body
-      : hostBodyId ?? '';
-  const hostIndex = bodies.findIndex((b) => b.bodyId === requested);
-  const next = bodies.slice();
-  const touched: string[] = [];
-  const warning = warningMessage
-    ? { status: 'warning' as const, statusMessage: warningMessage }
-    : {};
-
-  if (operation === 'cut') {
-    for (let i = 0; i < next.length; i += 1) {
-      if (!adapter.overlaps(next[i].shape, cylTool)) continue;
-      const cut = adapter.cut(next[i].shape, cylTool);
-      next[i] = {
-        bodyId: next[i].bodyId,
-        shape: cut,
-        nameTable: adapter.index(cut),
-      };
-      touched.push(next[i].bodyId);
-    }
-    if (touched.length === 0) {
-      if (hostIndex >= 0) {
-        const cut = adapter.cut(next[hostIndex].shape, cylTool);
-        next[hostIndex] = {
-          bodyId: next[hostIndex].bodyId,
-          shape: cut,
-          nameTable: adapter.index(cut),
-        };
-        touched.push(next[hostIndex].bodyId);
-      } else {
-        throw new Error('Cut does not intersect any body.');
-      }
-    }
-    return { kind: 'solid', bodies: next, touched, ...warning };
-  }
-
-  if (operation === 'intersect') {
-    if (hostIndex >= 0 && adapter.overlaps(next[hostIndex].shape, cylTool)) {
-      const intersected = adapter.intersect(next[hostIndex].shape, cylTool);
-      next[hostIndex] = {
-        bodyId: next[hostIndex].bodyId,
-        shape: intersected,
-        nameTable: adapter.index(intersected),
-      };
-      return { kind: 'solid', bodies: next, touched: [next[hostIndex].bodyId], ...warning };
-    }
-    for (let i = 0; i < next.length; i += 1) {
-      if (!adapter.overlaps(next[i].shape, cylTool)) continue;
-      const intersected = adapter.intersect(next[i].shape, cylTool);
-      next[i] = {
-        bodyId: next[i].bodyId,
-        shape: intersected,
-        nameTable: adapter.index(intersected),
-      };
-      touched.push(next[i].bodyId);
-    }
-    if (touched.length === 0) {
-      throw new Error('Intersect does not overlap any body.');
-    }
-    return { kind: 'solid', bodies: next, touched, ...warning };
-  }
-
-  if (operation === 'join') {
-    if (hostIndex >= 0) {
-      const joined = adapter.joinTouching(next[hostIndex].shape, cylTool);
-      next[hostIndex] = {
-        bodyId: next[hostIndex].bodyId,
-        shape: joined,
-        nameTable: adapter.index(joined),
-      };
-      return { kind: 'solid', bodies: next, touched: [next[hostIndex].bodyId], ...warning };
-    }
-    for (let i = 0; i < next.length; i += 1) {
-      if (!adapter.overlaps(next[i].shape, cylTool)) continue;
-      const joined = adapter.joinTouching(next[i].shape, cylTool);
-      next[i] = {
-        bodyId: next[i].bodyId,
-        shape: joined,
-        nameTable: adapter.index(joined),
-      };
-      return { kind: 'solid', bodies: next, touched: [next[i].bodyId], ...warning };
-    }
-  }
-
-  const bodyId = requested && operation !== 'new_body' ? requested : `body_${feature.id}`;
-  const added = next.filter((body) => body.bodyId !== bodyId);
-  added.push({
-    bodyId,
-    shape: cylTool,
-    nameTable: built.nameTable,
-  });
-  return { kind: 'solid', bodies: added, touched: [bodyId], ...warning };
+  return applyPrimitiveBoolean(adapter, feature, bodies, built, operation, hostBodyId, warningMessage);
 });

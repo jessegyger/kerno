@@ -98,6 +98,8 @@ export interface FusionSketchStep {
   kind: 'sketch';
   id: string;
   name: string;
+  /** Optional Fusion sub-component name (omitted for rootComponent). */
+  component?: string;
   /** The sketch's own frame. Null means the XY origin plane. */
   frame: FusionSketchFrame | null;
   curves: FusionCurve[];
@@ -213,6 +215,7 @@ export interface FusionChamferStep {
 export interface FusionMoveTarget {
   centroid: Vec3;
   name?: string;
+  component?: string;
   bbox?: [number, number, number, number, number, number];
 }
 
@@ -246,6 +249,7 @@ export interface FusionFaceTarget {
   normal?: Vec3;
   body?: FusionMoveTarget;
   bodyName?: string;
+  component?: string;
 }
 
 /** Offset a face along its normal, or delete it and heal the gap. */
@@ -309,6 +313,7 @@ export interface FusionSweepStep {
   type: 'sweep';
   id: string;
   name: string;
+  component?: string;
   sketchStepId: string;
   sketchName?: string;
   profiles: FusionProfile[];
@@ -341,6 +346,7 @@ export interface FusionConstructionPlaneStep {
   type: 'constructionPlane';
   id: string;
   name: string;
+  component?: string;
   origin: Vec3;
   normal: Vec3;
   xAxis?: Vec3;
@@ -402,12 +408,198 @@ export interface FusionScaleStep {
   point?: Vec3;
 }
 
-export type FusionSupportableStep =
+export interface FusionSphereStep {
+  kind: 'feature';
+  type: 'sphere';
+  id: string;
+  name: string;
+  component?: string;
+  center: Vec3;
+  diameter: string;
+  operation: 'new' | 'join' | 'cut' | 'intersect';
+  targets?: FusionMoveTarget[];
+}
+
+export interface FusionBoxStep {
+  kind: 'feature';
+  type: 'box';
+  id: string;
+  name: string;
+  component?: string;
+  corner: Vec3;
+  xAxis: Vec3;
+  yAxis: Vec3;
+  normal: Vec3;
+  length: string;
+  width: string;
+  height: string;
+  operation: 'new' | 'join' | 'cut' | 'intersect';
+  targets?: FusionMoveTarget[];
+}
+
+export interface FusionCylinderStep {
+  kind: 'feature';
+  type: 'cylinder';
+  id: string;
+  name: string;
+  component?: string;
+  center: Vec3;
+  normal: Vec3;
+  diameter: string;
+  height: string;
+  operation: 'new' | 'join' | 'cut' | 'intersect';
+  targets?: FusionMoveTarget[];
+}
+
+export interface FusionTorusStep {
+  kind: 'feature';
+  type: 'torus';
+  id: string;
+  name: string;
+  component?: string;
+  center: Vec3;
+  normal: Vec3;
+  diameter: string;
+  thickness: string;
+  operation: 'new' | 'join' | 'cut' | 'intersect';
+  targets?: FusionMoveTarget[];
+}
+
+export interface FusionPipeStep {
+  kind: 'feature';
+  type: 'pipe';
+  id: string;
+  name: string;
+  component?: string;
+  segments: FusionSweepPathSegment[];
+  sectionSize: string;
+  section: 'circular' | 'square' | 'triangular';
+  hollow: boolean;
+  wallThickness?: string;
+  distance?: number;
+  operation: 'new' | 'join' | 'cut' | 'intersect';
+  targets?: FusionMoveTarget[];
+}
+
+export interface FusionCoilStep {
+  kind: 'feature';
+  type: 'coil';
+  id: string;
+  name: string;
+  component?: string;
+  center: Vec3;
+  normal: Vec3;
+  diameter: string;
+  height: string;
+  revolutions: number;
+  sectionSize: string;
+  section: 'circular' | 'square' | 'triangular';
+  angle?: number;
+  operation: 'new' | 'join' | 'cut' | 'intersect';
+  targets?: FusionMoveTarget[];
+}
+
+export interface FusionPatternCircStep {
+  kind: 'feature';
+  type: 'patternCirc';
+  id: string;
+  name: string;
+  component?: string;
+  targets: FusionMoveTarget[];
+  faces?: FusionFaceTarget[];
+  axis: FusionRevolveAxis;
+  count: string;
+  angle: string;
+  patternType: 'full' | 'partial' | 'symmetric';
+  operation: 'join' | 'newBody';
+}
+
+export interface FusionShellStep {
+  kind: 'feature';
+  type: 'shell';
+  id: string;
+  name: string;
+  component?: string;
+  body: FusionMoveTarget;
+  openings: FusionFaceTarget[];
+  thickness: string;
+}
+
+export interface FusionDraftStep {
+  kind: 'feature';
+  type: 'draft';
+  id: string;
+  name: string;
+  component?: string;
+  body: FusionMoveTarget;
+  pullPlane: {
+    kind: 'origin' | 'constructionPlane' | 'plane' | 'face' | 'unknown';
+    name?: string;
+    origin?: Vec3;
+    at?: Vec3;
+    normal?: Vec3;
+    body?: FusionMoveTarget;
+  };
+  faces: FusionFaceTarget[];
+  direction: 'oneSide' | 'twoSides' | 'symmetric';
+  angle: string;
+  angle2?: string;
+  tangentChain: boolean;
+}
+
+export interface FusionHoleStep {
+  kind: 'feature';
+  type: 'hole';
+  id: string;
+  name: string;
+  component?: string;
+  body: FusionMoveTarget;
+  at: Vec3;
+  normal: Vec3;
+  diameter: string;
+  depthMode: 'blind' | 'through';
+  depth?: string;
+  holeKind: 'clearance' | 'counterbore' | 'countersink' | 'heatset';
+  drillPoint?: 'flat' | '118' | '135';
+}
+
+export interface FusionThreadStep {
+  kind: 'feature';
+  type: 'thread';
+  id: string;
+  name: string;
+  component?: string;
+  body: FusionMoveTarget;
+  face: FusionFaceTarget;
+  threadType: string;
+  size: string;
+  designation?: string;
+  pitch?: number;
+  isInternal: boolean;
+  isRightHanded: boolean;
+  modeled: boolean;
+  fullLength: boolean;
+  length?: string;
+  offset?: string;
+}
+
+export type FusionSupportableStep = (
   | FusionSketchStep
   | FusionExtrudeStep
   | FusionRevolveStep
   | FusionLoftStep
   | FusionScaleStep
+  | FusionSphereStep
+  | FusionBoxStep
+  | FusionCylinderStep
+  | FusionTorusStep
+  | FusionPipeStep
+  | FusionCoilStep
+  | FusionPatternCircStep
+  | FusionShellStep
+  | FusionDraftStep
+  | FusionHoleStep
+  | FusionThreadStep
   | FusionFilletStep
   | FusionChamferStep
   | FusionMoveStep
@@ -418,9 +610,16 @@ export type FusionSupportableStep =
   | FusionMirrorStep
   | FusionSweepStep
   | FusionPatternRectStep
-  | FusionConstructionPlaneStep;
+  | FusionConstructionPlaneStep
+) & {
+  /** Optional Fusion sub-component name (omitted for rootComponent). */
+  component?: string;
+};
 
-export type FusionStep = FusionSupportableStep | FusionUnsupportedStep;
+export type FusionStep = (FusionSupportableStep | FusionUnsupportedStep) & {
+  /** Optional Fusion sub-component name (omitted for rootComponent). */
+  component?: string;
+};
 
 export interface FusionParameter {
   name: string;
@@ -612,12 +811,21 @@ function readBodyTargets(value: unknown, where: string): FusionMoveTarget[] {
     return {
       centroid: readVec3(item.centroid, `${where}[${at}].centroid`),
       ...(typeof item.name === 'string' && item.name ? { name: item.name } : {}),
+      ...(typeof item.component === 'string' && item.component ? { component: item.component } : {}),
       ...(bbox ? { bbox } : {}),
     };
   });
 }
 
 function readStep(value: unknown, index: number): FusionStep {
+  const step = readStepInner(value, index);
+  if (isObject(value) && typeof value.component === 'string' && value.component.trim()) {
+    return { ...step, component: value.component.trim() };
+  }
+  return step;
+}
+
+function readStepInner(value: unknown, index: number): FusionStep {
   const where = `steps[${index}]`;
   if (!isObject(value)) fail(where, 'must be an object');
   const id = readText(value.id, `${where}.id`);
@@ -789,12 +997,16 @@ function readStep(value: unknown, index: number): FusionStep {
             const out: FusionFaceTarget = { at: readVec3(item.at, `${where}.faceProfiles[${at}].at`) };
             if (item.normal !== undefined) out.normal = readVec3(item.normal, `${where}.faceProfiles[${at}].normal`);
             if (typeof item.bodyName === 'string' && item.bodyName) out.bodyName = item.bodyName;
+            if (typeof item.component === 'string' && item.component) out.component = item.component;
             return out;
           })
         : undefined;
-    const profiles = Array.isArray(value.profiles)
-      ? readProfiles(value.profiles, `${where}.profiles`)
-      : [];
+    const profiles =
+      Array.isArray(value.profiles) && value.profiles.length > 0
+        ? readProfiles(value.profiles, `${where}.profiles`)
+        : faceProfiles && faceProfiles.length > 0
+          ? []
+          : readProfiles(value.profiles, `${where}.profiles`);
     return {
       kind: 'feature',
       type: 'extrude',
@@ -806,7 +1018,12 @@ function readStep(value: unknown, index: number): FusionStep {
           : faceProfiles && faceProfiles.length > 0
             ? ''
             : readText(value.sketchStepId, `${where}.sketchStepId`),
-      sketchName: readOptionalText(value.sketchName, `${where}.sketchName`) ?? 'the sketch',
+      sketchName:
+        typeof value.sketchName === 'string' && value.sketchName.trim().length > 0
+          ? value.sketchName
+          : faceProfiles && faceProfiles.length > 0
+            ? ''
+            : readOptionalText(value.sketchName, `${where}.sketchName`) ?? 'the sketch',
       profiles,
       ...(faceProfiles && faceProfiles.length > 0 ? { faceProfiles } : {}),
       distance: readExpression(value.distance, `${where}.distance`),
@@ -1233,6 +1450,327 @@ function readStep(value: unknown, index: number): FusionStep {
     };
   }
 
+  if (type === 'sphere' && Array.isArray(value.center) && value.diameter !== undefined) {
+    const rawOp = value.operation;
+    const operation: FusionSphereStep['operation'] =
+      rawOp === 'join' || rawOp === 'cut' || rawOp === 'intersect' ? rawOp : 'new';
+    return {
+      kind: 'feature',
+      type: 'sphere',
+      id,
+      name,
+      center: readVec3(value.center, `${where}.center`),
+      diameter: readExpression(value.diameter, `${where}.diameter`),
+      operation,
+      ...(Array.isArray(value.targets) && value.targets.length > 0
+        ? { targets: readBodyTargets(value.targets, `${where}.targets`) }
+        : {}),
+    };
+  }
+
+  if (type === 'box' && Array.isArray(value.corner) && value.length !== undefined && value.width !== undefined && value.height !== undefined) {
+    const rawOp = value.operation;
+    const operation: FusionBoxStep['operation'] =
+      rawOp === 'join' || rawOp === 'cut' || rawOp === 'intersect' ? rawOp : 'new';
+    return {
+      kind: 'feature',
+      type: 'box',
+      id,
+      name,
+      corner: readVec3(value.corner, `${where}.corner`),
+      xAxis: Array.isArray(value.xAxis) ? readVec3(value.xAxis, `${where}.xAxis`) : [1, 0, 0],
+      yAxis: Array.isArray(value.yAxis) ? readVec3(value.yAxis, `${where}.yAxis`) : [0, 1, 0],
+      normal: Array.isArray(value.normal) ? readVec3(value.normal, `${where}.normal`) : [0, 0, 1],
+      length: readExpression(value.length, `${where}.length`),
+      width: readExpression(value.width, `${where}.width`),
+      height: readExpression(value.height, `${where}.height`),
+      operation,
+      ...(Array.isArray(value.targets) && value.targets.length > 0
+        ? { targets: readBodyTargets(value.targets, `${where}.targets`) }
+        : {}),
+    };
+  }
+
+  if (type === 'cylinder' && Array.isArray(value.center) && Array.isArray(value.normal) && value.diameter !== undefined && value.height !== undefined) {
+    const rawOp = value.operation;
+    const operation: FusionCylinderStep['operation'] =
+      rawOp === 'join' || rawOp === 'cut' || rawOp === 'intersect' ? rawOp : 'new';
+    return {
+      kind: 'feature',
+      type: 'cylinder',
+      id,
+      name,
+      center: readVec3(value.center, `${where}.center`),
+      normal: readVec3(value.normal, `${where}.normal`),
+      diameter: readExpression(value.diameter, `${where}.diameter`),
+      height: readExpression(value.height, `${where}.height`),
+      operation,
+      ...(Array.isArray(value.targets) && value.targets.length > 0
+        ? { targets: readBodyTargets(value.targets, `${where}.targets`) }
+        : {}),
+    };
+  }
+
+  if (type === 'torus' && Array.isArray(value.center) && Array.isArray(value.normal) && value.diameter !== undefined && value.thickness !== undefined) {
+    const rawOp = value.operation;
+    const operation: FusionTorusStep['operation'] =
+      rawOp === 'join' || rawOp === 'cut' || rawOp === 'intersect' ? rawOp : 'new';
+    return {
+      kind: 'feature',
+      type: 'torus',
+      id,
+      name,
+      center: readVec3(value.center, `${where}.center`),
+      normal: readVec3(value.normal, `${where}.normal`),
+      diameter: readExpression(value.diameter, `${where}.diameter`),
+      thickness: readExpression(value.thickness, `${where}.thickness`),
+      operation,
+      ...(Array.isArray(value.targets) && value.targets.length > 0
+        ? { targets: readBodyTargets(value.targets, `${where}.targets`) }
+        : {}),
+    };
+  }
+
+  if (type === 'pipe' && Array.isArray(value.segments) && value.sectionSize !== undefined) {
+    const rawOp = value.operation;
+    const operation: FusionPipeStep['operation'] =
+      rawOp === 'join' || rawOp === 'cut' || rawOp === 'intersect' ? rawOp : 'new';
+    const section: FusionPipeStep['section'] =
+      value.section === 'square' || value.section === 'triangular' ? value.section : 'circular';
+    const segments: FusionSweepPathSegment[] = [];
+    for (let at = 0; at < value.segments.length; at += 1) {
+      const seg = value.segments[at];
+      if (!isObject(seg)) continue;
+      if (seg.kind === 'line') {
+        segments.push({ kind: 'line', a: readVec3(seg.a, `${where}.segments[${at}].a`), b: readVec3(seg.b, `${where}.segments[${at}].b`) });
+      } else if (seg.kind === 'arc') {
+        segments.push({
+          kind: 'arc',
+          a: readVec3(seg.a, `${where}.segments[${at}].a`),
+          mid: readVec3(seg.mid, `${where}.segments[${at}].mid`),
+          b: readVec3(seg.b, `${where}.segments[${at}].b`),
+        });
+      } else if (seg.kind === 'circle' && typeof seg.radius === 'number') {
+        segments.push({
+          kind: 'circle',
+          center: readVec3(seg.center, `${where}.segments[${at}].center`),
+          normal: readVec3(seg.normal, `${where}.segments[${at}].normal`),
+          radius: seg.radius,
+        });
+      } else if (seg.kind === 'polyline' && Array.isArray(seg.points)) {
+        segments.push({
+          kind: 'polyline',
+          points: seg.points.map((pt, pi) => readVec3(pt, `${where}.segments[${at}].points[${pi}]`)),
+        });
+      }
+    }
+    return {
+      kind: 'feature',
+      type: 'pipe',
+      id,
+      name,
+      segments,
+      sectionSize: readExpression(value.sectionSize, `${where}.sectionSize`),
+      section,
+      hollow: value.hollow === true,
+      ...(value.wallThickness !== undefined ? { wallThickness: readExpression(value.wallThickness, `${where}.wallThickness`) } : {}),
+      ...(typeof value.distance === 'number' && Number.isFinite(value.distance) ? { distance: value.distance } : {}),
+      operation,
+      ...(Array.isArray(value.targets) && value.targets.length > 0
+        ? { targets: readBodyTargets(value.targets, `${where}.targets`) }
+        : {}),
+    };
+  }
+
+  if (type === 'coil' && Array.isArray(value.center) && value.diameter !== undefined && value.height !== undefined && value.sectionSize !== undefined) {
+    const rawOp = value.operation;
+    const operation: FusionCoilStep['operation'] =
+      rawOp === 'join' || rawOp === 'cut' || rawOp === 'intersect' ? rawOp : 'new';
+    const section: FusionCoilStep['section'] =
+      value.section === 'square' || value.section === 'triangular' ? value.section : 'circular';
+    const revNum = typeof value.revolutions === 'number' ? value.revolutions : Number(value.revolutions);
+    return {
+      kind: 'feature',
+      type: 'coil',
+      id,
+      name,
+      center: readVec3(value.center, `${where}.center`),
+      normal: Array.isArray(value.normal) ? readVec3(value.normal, `${where}.normal`) : [0, 0, 1],
+      diameter: readExpression(value.diameter, `${where}.diameter`),
+      height: readExpression(value.height, `${where}.height`),
+      revolutions: Number.isFinite(revNum) && revNum > 0 ? revNum : 3,
+      sectionSize: readExpression(value.sectionSize, `${where}.sectionSize`),
+      section,
+      ...(typeof value.angle === 'number' && Number.isFinite(value.angle) ? { angle: value.angle } : {}),
+      operation,
+      ...(Array.isArray(value.targets) && value.targets.length > 0
+        ? { targets: readBodyTargets(value.targets, `${where}.targets`) }
+        : {}),
+    };
+  }
+
+  if (type === 'patternCirc' && isObject(value.axis)) {
+    const axObj = value.axis;
+    const datum = axObj.datum === 'x' || axObj.datum === 'y' || axObj.datum === 'z' ? axObj.datum : undefined;
+    const axis: FusionRevolveAxis = {
+      origin: readVec3(axObj.origin, `${where}.axis.origin`),
+      end: readVec3(axObj.end, `${where}.axis.end`),
+      direction: readVec3(axObj.direction, `${where}.axis.direction`),
+      ...(datum ? { datum } : {}),
+      ...(typeof axObj.sketchName === 'string' && axObj.sketchName ? { sketchName: axObj.sketchName } : {}),
+      ...(typeof axObj.sketchStepId === 'string' && axObj.sketchStepId ? { sketchStepId: axObj.sketchStepId } : {}),
+      ...(typeof axObj.curveIndex === 'number' && Number.isInteger(axObj.curveIndex) ? { curveIndex: axObj.curveIndex } : {}),
+    };
+    const faces: FusionFaceTarget[] | undefined =
+      Array.isArray(value.faces) && value.faces.length > 0
+        ? value.faces.map((item, at): FusionFaceTarget => {
+            if (!isObject(item)) fail(`${where}.faces[${at}]`, 'must be an object');
+            const out: FusionFaceTarget = { at: readVec3(item.at, `${where}.faces[${at}].at`) };
+            if (Array.isArray(item.normal)) out.normal = readVec3(item.normal, `${where}.faces[${at}].normal`);
+            if (isObject(item.body)) out.body = readBodyTargets([item.body], `${where}.faces[${at}].body`)[0];
+            if (typeof item.bodyName === 'string' && item.bodyName) out.bodyName = item.bodyName;
+            if (typeof item.component === 'string' && item.component) out.component = item.component;
+            return out;
+          })
+        : undefined;
+    const targets =
+      Array.isArray(value.targets) && value.targets.length > 0
+        ? readBodyTargets(value.targets, `${where}.targets`)
+        : [];
+    const patternType: FusionPatternCircStep['patternType'] =
+      value.patternType === 'partial' || value.patternType === 'symmetric' ? value.patternType : 'full';
+    const operation: FusionPatternCircStep['operation'] = value.operation === 'join' ? 'join' : 'newBody';
+    return {
+      kind: 'feature',
+      type: 'patternCirc',
+      id,
+      name,
+      targets,
+      ...(faces ? { faces } : {}),
+      axis,
+      count: readExpression(value.count ?? '3', `${where}.count`),
+      angle: readExpression(value.angle ?? '360 deg', `${where}.angle`),
+      patternType,
+      operation,
+    };
+  }
+
+  if (type === 'shell' && isObject(value.body) && value.thickness !== undefined) {
+    const openings: FusionFaceTarget[] = Array.isArray(value.openings)
+      ? value.openings
+          .filter(isObject)
+          .map((item, at): FusionFaceTarget => {
+            const out: FusionFaceTarget = { at: readVec3(item.at, `${where}.openings[${at}].at`) };
+            if (Array.isArray(item.normal)) out.normal = readVec3(item.normal, `${where}.openings[${at}].normal`);
+            if (isObject(item.body)) out.body = readBodyTargets([item.body], `${where}.openings[${at}].body`)[0];
+            if (typeof item.bodyName === 'string' && item.bodyName) out.bodyName = item.bodyName;
+            if (typeof item.component === 'string' && item.component) out.component = item.component;
+            return out;
+          })
+      : [];
+    return {
+      kind: 'feature',
+      type: 'shell',
+      id,
+      name,
+      body: readBodyTargets([value.body], `${where}.body`)[0],
+      openings,
+      thickness: readExpression(value.thickness, `${where}.thickness`),
+    };
+  }
+
+  if (type === 'draft' && isObject(value.body) && isObject(value.pullPlane) && Array.isArray(value.faces) && value.faces.length > 0 && value.angle !== undefined) {
+    const pp = value.pullPlane;
+    const kindRaw = typeof pp.kind === 'string' ? pp.kind : 'unknown';
+    const ppKind: FusionDraftStep['pullPlane']['kind'] =
+      kindRaw === 'origin' || kindRaw === 'constructionPlane' || kindRaw === 'plane' || kindRaw === 'face'
+        ? kindRaw
+        : 'unknown';
+    const faces: FusionFaceTarget[] = value.faces.map((item, at): FusionFaceTarget => {
+      if (!isObject(item)) fail(`${where}.faces[${at}]`, 'must be an object');
+      const out: FusionFaceTarget = { at: readVec3(item.at, `${where}.faces[${at}].at`) };
+      if (Array.isArray(item.normal)) out.normal = readVec3(item.normal, `${where}.faces[${at}].normal`);
+      if (isObject(item.body)) out.body = readBodyTargets([item.body], `${where}.faces[${at}].body`)[0];
+      if (typeof item.bodyName === 'string' && item.bodyName) out.bodyName = item.bodyName;
+      if (typeof item.component === 'string' && item.component) out.component = item.component;
+      return out;
+    });
+    const direction: FusionDraftStep['direction'] =
+      value.direction === 'twoSides' || value.direction === 'symmetric' ? value.direction : 'oneSide';
+    return {
+      kind: 'feature',
+      type: 'draft',
+      id,
+      name,
+      body: readBodyTargets([value.body], `${where}.body`)[0],
+      pullPlane: {
+        kind: ppKind,
+        ...(typeof pp.name === 'string' && pp.name ? { name: pp.name } : {}),
+        ...(Array.isArray(pp.origin) ? { origin: readVec3(pp.origin, `${where}.pullPlane.origin`) } : {}),
+        ...(Array.isArray(pp.at) ? { at: readVec3(pp.at, `${where}.pullPlane.at`) } : {}),
+        ...(Array.isArray(pp.normal) ? { normal: readVec3(pp.normal, `${where}.pullPlane.normal`) } : {}),
+        ...(isObject(pp.body) ? { body: readBodyTargets([pp.body], `${where}.pullPlane.body`)[0] } : {}),
+      },
+      faces,
+      direction,
+      angle: readExpression(value.angle, `${where}.angle`),
+      ...(value.angle2 !== undefined ? { angle2: readExpression(value.angle2, `${where}.angle2`) } : {}),
+      tangentChain: value.tangentChain !== false,
+    };
+  }
+
+  if (type === 'hole' && isObject(value.body) && Array.isArray(value.at) && Array.isArray(value.normal) && value.diameter !== undefined) {
+    const depthMode: FusionHoleStep['depthMode'] = value.depthMode === 'blind' ? 'blind' : 'through';
+    const holeKind: FusionHoleStep['holeKind'] =
+      value.holeKind === 'counterbore' || value.holeKind === 'countersink' || value.holeKind === 'heatset'
+        ? value.holeKind
+        : 'clearance';
+    const drillPoint: FusionHoleStep['drillPoint'] =
+      value.drillPoint === '118' || value.drillPoint === '135' ? value.drillPoint : 'flat';
+    return {
+      kind: 'feature',
+      type: 'hole',
+      id,
+      name,
+      body: readBodyTargets([value.body], `${where}.body`)[0],
+      at: readVec3(value.at, `${where}.at`),
+      normal: readVec3(value.normal, `${where}.normal`),
+      diameter: readExpression(value.diameter, `${where}.diameter`),
+      depthMode,
+      ...(value.depth !== undefined ? { depth: readExpression(value.depth, `${where}.depth`) } : {}),
+      holeKind,
+      drillPoint,
+    };
+  }
+
+  if (type === 'thread' && isObject(value.body) && isObject(value.face) && Array.isArray(value.face.at)) {
+    const faceObj = value.face;
+    const face: FusionFaceTarget = {
+      at: readVec3(faceObj.at, `${where}.face.at`),
+      ...(Array.isArray(faceObj.normal) ? { normal: readVec3(faceObj.normal, `${where}.face.normal`) } : {}),
+      ...(typeof faceObj.bodyName === 'string' && faceObj.bodyName ? { bodyName: faceObj.bodyName } : {}),
+      ...(typeof faceObj.component === 'string' && faceObj.component ? { component: faceObj.component } : {}),
+    };
+    return {
+      kind: 'feature',
+      type: 'thread',
+      id,
+      name,
+      body: readBodyTargets([value.body], `${where}.body`)[0],
+      face,
+      threadType: typeof value.threadType === 'string' && value.threadType ? value.threadType : 'ISO Metric profile',
+      size: typeof value.size === 'string' && value.size ? value.size : 'M6',
+      ...(typeof value.designation === 'string' && value.designation ? { designation: value.designation } : {}),
+      ...(typeof value.pitch === 'number' && Number.isFinite(value.pitch) && value.pitch > 0 ? { pitch: value.pitch } : {}),
+      isInternal: value.isInternal === true,
+      isRightHanded: value.isRightHanded !== false,
+      modeled: value.modeled === true,
+      fullLength: value.fullLength !== false,
+      ...(value.length !== undefined ? { length: readExpression(value.length, `${where}.length`) } : {}),
+      ...(value.offset !== undefined ? { offset: readExpression(value.offset, `${where}.offset`) } : {}),
+    };
+  }
+
   if (type === 'constructionPlane' && Array.isArray(value.origin) && Array.isArray(value.normal)) {
     return {
       kind: 'feature',
@@ -1270,6 +1808,17 @@ export const SUPPORTED_FUSION_FEATURE_TYPES = new Set<string>([
   'revolve',
   'loft',
   'scale',
+  'sphere',
+  'box',
+  'cylinder',
+  'torus',
+  'pipe',
+  'coil',
+  'patternCirc',
+  'shell',
+  'draft',
+  'hole',
+  'thread',
   'fillet',
   'chamfer',
   'move',
@@ -1360,49 +1909,81 @@ export function readExportManifest(raw: unknown): FusionManifest {
     const bodyHints: Record<string, FusionMoveTarget[]> = { ...(manifest.bodyHints ?? {}) };
     const stepExpectations: Record<string, FusionBodyExpectation[]> = { ...(manifest.stepExpectations ?? {}) };
     const timeline = Array.isArray(raw.timeline) ? raw.timeline : [];
-    const mirrorFacesByName = new Map<string, FusionFaceTarget[]>();
-    const mirrorCombineByName = new Map<string, boolean>();
+    const rootCompName = (() => {
+      const comps = Array.isArray(raw.components) ? raw.components : [];
+      const root = comps.find((c) => isObject(c) && c.isRoot === true);
+      return root && typeof root.name === 'string' ? root.name : '';
+    })();
+    const normComp = (c: unknown): string => {
+      if (typeof c !== 'string') return '';
+      const trimmed = c.trim();
+      if (!trimmed || (rootCompName && trimmed === rootCompName)) return '';
+      return trimmed;
+    };
+    const scopedKey = (comp: string, name: string): string => (comp ? `${comp}::${name}` : name);
+
+    // Track which timeline feature names are unique across the whole design so bare-name
+    // fallback never collides across sub-components that share "Extrude1", "Mirror1", etc.
+    const tlNameCounts = new Map<string, number>();
     for (const entry of timeline) {
+      if (isObject(entry) && typeof entry.name === 'string' && entry.name) {
+        tlNameCounts.set(entry.name, (tlNameCounts.get(entry.name) ?? 0) + 1);
+      }
+    }
+
+    const mirrorFacesByKey = new Map<string, FusionFaceTarget[]>();
+    const mirrorCombineByKey = new Map<string, boolean>();
+    for (let ti = 0; ti < timeline.length; ti++) {
+      const entry = timeline[ti];
       if (!isObject(entry)) continue;
       const stepName = typeof entry.name === 'string' ? entry.name : '';
+      const entryIndex = typeof entry.index === 'number' && Number.isFinite(entry.index) ? entry.index : ti;
+      const stepId = `tl-${entryIndex}`;
+      const isUniqueName = Boolean(stepName) && (tlNameCounts.get(stepName) ?? 0) === 1;
       if (stepName && entry.shortType === 'mirror' && isObject(entry.detail)) {
         if (typeof entry.detail.isCombine === 'boolean') {
-          mirrorCombineByName.set(stepName, entry.detail.isCombine);
+          mirrorCombineByKey.set(stepId, entry.detail.isCombine);
+          if (isUniqueName) mirrorCombineByKey.set(stepName, entry.detail.isCombine);
         }
         if (Array.isArray(entry.detail.inputEntities)) {
-        const ents = entry.detail.inputEntities.filter(isObject);
-        if (ents.length > 0 && ents.every((e) => e.kind === 'face')) {
-          const parsedFaces: FusionFaceTarget[] = [];
-          for (const e of ents) {
-            if (Array.isArray(e.at) && e.at.length === 3) {
-              const f: FusionFaceTarget = { at: e.at as Vec3 };
-              if (Array.isArray(e.normal) && e.normal.length === 3) f.normal = e.normal as Vec3;
-              if (typeof e.bodyName === 'string' && e.bodyName.trim()) f.bodyName = e.bodyName.trim();
-              if (isObject(e.body) && Array.isArray(e.body.centroid) && e.body.centroid.length === 3) {
-                f.body = {
-                  name: typeof e.body.name === 'string' ? e.body.name : undefined,
-                  centroid: e.body.centroid as Vec3,
-                  ...(Array.isArray(e.body.bbox) && e.body.bbox.length === 6
-                    ? { bbox: e.body.bbox as [number, number, number, number, number, number] }
-                    : {}),
-                };
+          const ents = entry.detail.inputEntities.filter(isObject);
+          if (ents.length > 0 && ents.every((e) => e.kind === 'face')) {
+            const parsedFaces: FusionFaceTarget[] = [];
+            for (const e of ents) {
+              if (Array.isArray(e.at) && e.at.length === 3) {
+                const f: FusionFaceTarget = { at: e.at as Vec3 };
+                if (Array.isArray(e.normal) && e.normal.length === 3) f.normal = e.normal as Vec3;
+                if (typeof e.bodyName === 'string' && e.bodyName.trim()) f.bodyName = e.bodyName.trim();
+                if (typeof e.component === 'string' && e.component.trim()) f.component = e.component.trim();
+                if (isObject(e.body) && Array.isArray(e.body.centroid) && e.body.centroid.length === 3) {
+                  f.body = {
+                    name: typeof e.body.name === 'string' ? e.body.name : undefined,
+                    ...(typeof e.body.component === 'string' && e.body.component ? { component: e.body.component } : {}),
+                    centroid: e.body.centroid as Vec3,
+                    ...(Array.isArray(e.body.bbox) && e.body.bbox.length === 6
+                      ? { bbox: e.body.bbox as [number, number, number, number, number, number] }
+                      : {}),
+                  };
+                }
+                parsedFaces.push(f);
               }
-              parsedFaces.push(f);
+            }
+            if (parsedFaces.length === ents.length) {
+              mirrorFacesByKey.set(stepId, parsedFaces);
+              if (isUniqueName) mirrorFacesByKey.set(stepName, parsedFaces);
             }
           }
-          if (parsedFaces.length === ents.length) {
-            mirrorFacesByName.set(stepName, parsedFaces);
-          }
-        }
         }
       }
       const resultBodies = Array.isArray(entry.resultBodies) ? entry.resultBodies : [];
       if (!stepName || resultBodies.length === 0) continue;
+      const entryComp = normComp(entry.component);
       const targets: FusionMoveTarget[] = [];
       const expectations: FusionBodyExpectation[] = [];
       for (const b of resultBodies) {
         if (!isObject(b)) continue;
         const name = typeof b.name === 'string' ? b.name.trim() : '';
+        const bComp = normComp(b.component) || entryComp;
         const centroid =
           Array.isArray(b.centroid) && b.centroid.length === 3
             ? (b.centroid as [number, number, number])
@@ -1422,13 +2003,15 @@ export function readExportManifest(raw: unknown): FusionManifest {
           });
         }
         if (!name || !centroid) continue;
-        targets.push({ name, centroid, ...(bbox ? { bbox } : {}) });
+        targets.push({ name, ...(bComp ? { component: bComp } : {}), centroid, ...(bbox ? { bbox } : {}) });
       }
       if (targets.length > 0) {
-        bodyHints[stepName] = targets;
+        bodyHints[stepId] = targets;
+        if (isUniqueName) bodyHints[stepName] = targets;
       }
       if (expectations.length > 0) {
-        stepExpectations[stepName] = expectations;
+        stepExpectations[stepId] = expectations;
+        if (isUniqueName) stepExpectations[stepName] = expectations;
       }
     }
     if (Object.keys(bodyHints).length > 0) {
@@ -1437,12 +2020,12 @@ export function readExportManifest(raw: unknown): FusionManifest {
     if (Object.keys(stepExpectations).length > 0) {
       manifest.stepExpectations = stepExpectations;
     }
-    if (mirrorFacesByName.size > 0 || mirrorCombineByName.size > 0) {
+    if (mirrorFacesByKey.size > 0 || mirrorCombineByKey.size > 0) {
       for (const step of manifest.steps) {
         if (step.kind === 'feature' && step.type === 'mirror' && 'plane' in step) {
-          const faces = mirrorFacesByName.get(step.name);
+          const faces = mirrorFacesByKey.get(step.id) ?? mirrorFacesByKey.get(step.name);
           if (faces && !step.faces) step.faces = faces;
-          const isCombine = mirrorCombineByName.get(step.name);
+          const isCombine = mirrorCombineByKey.get(step.id) ?? mirrorCombineByKey.get(step.name);
           if (isCombine !== undefined && !step.operation) {
             step.operation = isCombine ? 'join' : 'newBody';
           }
@@ -1452,16 +2035,21 @@ export function readExportManifest(raw: unknown): FusionManifest {
 
     // Upgrade unsupported `splitBody` steps whose dump.json timeline entry records a
     // `splittingTool` construction plane (origin + normal).
-    const splitTimelineByName = new Map<string, Record<string, unknown>>();
-    for (const entry of timeline) {
+    const splitTimelineByKey = new Map<string, Record<string, unknown>>();
+    for (let ti = 0; ti < timeline.length; ti++) {
+      const entry = timeline[ti];
       if (isObject(entry) && typeof entry.name === 'string' && entry.shortType === 'splitBody') {
-        splitTimelineByName.set(entry.name, entry);
+        const entryIndex = typeof entry.index === 'number' && Number.isFinite(entry.index) ? entry.index : ti;
+        splitTimelineByKey.set(`tl-${entryIndex}`, entry);
+        if ((tlNameCounts.get(entry.name) ?? 0) === 1) {
+          splitTimelineByKey.set(entry.name, entry);
+        }
       }
     }
     for (let si = 0; si < manifest.steps.length; si++) {
       const step = manifest.steps[si];
       if (step.kind !== 'feature' || !isUnsupportedStep(step) || step.type !== 'splitBody') continue;
-      const entry = splitTimelineByName.get(step.name);
+      const entry = splitTimelineByKey.get(step.id) ?? splitTimelineByKey.get(step.name);
       if (!entry || !isObject(entry.detail) || !isObject(entry.detail.splittingTool)) continue;
       const st = entry.detail.splittingTool;
       if (
@@ -1484,6 +2072,7 @@ export function readExportManifest(raw: unknown): FusionManifest {
         type: 'splitBody',
         id: step.id,
         name: step.name,
+        ...(step.component ? { component: step.component } : {}),
         targets: [],
         ...(baseNames.size > 0 ? { targetNames: [...baseNames] } : {}),
         tool: {
@@ -1503,17 +2092,29 @@ export function readExportManifest(raw: unknown): FusionManifest {
       isObject(raw.construction) && Array.isArray(raw.construction.planes)
         ? (raw.construction.planes as Record<string, unknown>[])
         : [];
-    const planeByName = new Map<string, Record<string, unknown>>();
+    const planeByKey = new Map<string, Record<string, unknown>>();
+    const planeNameCounts = new Map<string, number>();
     for (const pl of constructionPlanesRaw) {
       if (isObject(pl) && typeof pl.name === 'string' && pl.name) {
-        planeByName.set(pl.name, pl);
+        planeNameCounts.set(pl.name, (planeNameCounts.get(pl.name) ?? 0) + 1);
+      }
+    }
+    for (const pl of constructionPlanesRaw) {
+      if (!isObject(pl) || typeof pl.name !== 'string' || !pl.name) continue;
+      const pComp = normComp(pl.component);
+      planeByKey.set(scopedKey(pComp, pl.name), pl);
+      if (typeof pl.timelineIndex === 'number' && Number.isFinite(pl.timelineIndex) && pl.timelineIndex >= 0) {
+        planeByKey.set(`tl-${pl.timelineIndex}`, pl);
+      }
+      if ((planeNameCounts.get(pl.name) ?? 0) === 1) {
+        planeByKey.set(pl.name, pl);
       }
     }
     const buildPlaneStep = (
       id: string,
       name: string,
       pl: Record<string, unknown>,
-    ): FusionConstructionPlaneStep | null => {
+    ): (FusionConstructionPlaneStep & { component?: string }) | null => {
       if (
         !Array.isArray(pl.origin) ||
         pl.origin.length !== 3 ||
@@ -1541,11 +2142,13 @@ export function readExportManifest(raw: unknown): FusionManifest {
           : undefined;
       const basePlaneName =
         rawBaseName === 'XY' || rawBaseName === 'XZ' || rawBaseName === 'YZ' ? rawBaseName : undefined;
+      const pComp = normComp(pl.component);
       return {
         kind: 'feature',
         type: 'constructionPlane',
         id,
         name,
+        ...(pComp ? { component: pComp } : {}),
         origin: [Number(pl.origin[0]), Number(pl.origin[1]), Number(pl.origin[2])],
         normal: [Number(pl.normal[0]), Number(pl.normal[1]), Number(pl.normal[2])],
         ...(Array.isArray(pl.xAxis) && pl.xAxis.length === 3
@@ -1563,48 +2166,66 @@ export function readExportManifest(raw: unknown): FusionManifest {
         ...(typeof pl.isVisible === 'boolean' ? { visible: pl.isVisible } : {}),
       };
     };
-    const includedPlaneNames = new Set<string>();
-    if (planeByName.size > 0) {
+    const includedPlaneKeys = new Set<string>();
+    if (planeByKey.size > 0) {
       for (let si = 0; si < manifest.steps.length; si++) {
         const step = manifest.steps[si];
         if (step.kind !== 'feature') continue;
+        const sComp = normComp(step.component);
         if (step.type === 'constructionPlane') {
-          includedPlaneNames.add(step.name);
+          includedPlaneKeys.add(step.id);
+          includedPlaneKeys.add(scopedKey(sComp, step.name));
           continue;
         }
         if (!isUnsupportedStep(step)) continue;
         const lowerType = step.type.toLowerCase();
-        if (lowerType !== 'constructionplane' && lowerType !== 'plane' && !planeByName.has(step.name)) {
+        const pl =
+          planeByKey.get(step.id) ??
+          planeByKey.get(scopedKey(sComp, step.name)) ??
+          planeByKey.get(step.name);
+        if (lowerType !== 'constructionplane' && lowerType !== 'plane' && !pl) {
           continue;
         }
-        const pl = planeByName.get(step.name);
         if (!pl) continue;
         const built = buildPlaneStep(step.id, step.name, pl);
         if (built) {
           manifest.steps[si] = built;
-          includedPlaneNames.add(step.name);
+          includedPlaneKeys.add(step.id);
+          includedPlaneKeys.add(scopedKey(sComp, step.name));
         }
       }
 
       // Insert any construction planes that weren't listed in replayManifest.steps using timelineIndex.
-      const timelineIndexByName = new Map<string, number>();
+      const timelineIndexByKey = new Map<string, number>();
       for (let ti = 0; ti < timeline.length; ti++) {
         const entry = timeline[ti];
         if (!isObject(entry) || typeof entry.name !== 'string' || !entry.name) continue;
         const idx = typeof entry.index === 'number' && Number.isFinite(entry.index) ? entry.index : ti;
-        if (!timelineIndexByName.has(entry.name)) timelineIndexByName.set(entry.name, idx);
+        const eComp = normComp(entry.component);
+        timelineIndexByKey.set(`tl-${idx}`, idx);
+        const ck = scopedKey(eComp, entry.name);
+        if (!timelineIndexByKey.has(ck)) timelineIndexByKey.set(ck, idx);
+        if ((tlNameCounts.get(entry.name) ?? 0) === 1 && !timelineIndexByKey.has(entry.name)) {
+          timelineIndexByKey.set(entry.name, idx);
+        }
       }
-      const toInsert: { timelineIndex: number; step: FusionConstructionPlaneStep }[] = [];
+      const toInsert: { timelineIndex: number; step: FusionConstructionPlaneStep & { component?: string } }[] = [];
       for (let pi = 0; pi < constructionPlanesRaw.length; pi++) {
         const pl = constructionPlanesRaw[pi];
         if (!isObject(pl) || typeof pl.name !== 'string' || !pl.name) continue;
-        if (pl.isSuppressed === true || includedPlaneNames.has(pl.name)) continue;
-        const built = buildPlaneStep(`cplane_${pi}_${pl.name.replace(/\W+/g, '_')}`, pl.name, pl);
+        const pComp = normComp(pl.component);
+        const pScoped = scopedKey(pComp, pl.name);
+        const pTlId =
+          typeof pl.timelineIndex === 'number' && Number.isFinite(pl.timelineIndex) && pl.timelineIndex >= 0
+            ? `tl-${pl.timelineIndex}`
+            : '';
+        if (pl.isSuppressed === true || includedPlaneKeys.has(pScoped) || (pTlId && includedPlaneKeys.has(pTlId))) continue;
+        const built = buildPlaneStep(pTlId || `cplane_${pi}_${pScoped.replace(/\W+/g, '_')}`, pl.name, pl);
         if (!built) continue;
         const rawTimelineIdx =
           typeof pl.timelineIndex === 'number' && Number.isFinite(pl.timelineIndex) && pl.timelineIndex >= 0
             ? pl.timelineIndex
-            : timelineIndexByName.get(pl.name);
+            : (timelineIndexByKey.get(pScoped) ?? timelineIndexByKey.get(pl.name));
         // Origin-based construction planes whose timelineIndex was lost inside a Fusion timeline group
         // have no solid dependencies and must precede any sketches hosted on them.
         const tIdx =
@@ -1625,7 +2246,11 @@ export function readExportManifest(raw: unknown): FusionManifest {
         } else {
           for (let si = 0; si < manifest.steps.length; si++) {
             const st = manifest.steps[si];
-            const stIdx = timelineIndexByName.get(st.name);
+            const stComp = normComp(st.component);
+            const stIdx =
+              timelineIndexByKey.get(st.id) ??
+              timelineIndexByKey.get(scopedKey(stComp, st.name)) ??
+              timelineIndexByKey.get(st.name);
             if (stIdx !== undefined && stIdx > item.timelineIndex) {
               insertAt = si;
               break;
@@ -1644,10 +2269,21 @@ export function readExportManifest(raw: unknown): FusionManifest {
     //    by a projected face edge), collapse those split profiles into the clean user loop and
     //    demote the projected reference curves to construction.
     const dumpSketches = Array.isArray(raw.sketches) ? raw.sketches : [];
-    const dumpSketchByName = new Map<string, Record<string, unknown>>();
+    const dumpSketchByKey = new Map<string, Record<string, unknown>>();
+    const dumpSketchNameCounts = new Map<string, number>();
     for (const sk of dumpSketches) {
       if (isObject(sk) && typeof sk.name === 'string') {
-        dumpSketchByName.set(sk.name, sk);
+        dumpSketchNameCounts.set(sk.name, (dumpSketchNameCounts.get(sk.name) ?? 0) + 1);
+      }
+    }
+    for (const sk of dumpSketches) {
+      if (isObject(sk) && typeof sk.name === 'string') {
+        const skComp = normComp(sk.component);
+        dumpSketchByKey.set(scopedKey(skComp, sk.name), sk);
+        if (typeof sk.id === 'string' && sk.id) dumpSketchByKey.set(sk.id, sk);
+        if ((dumpSketchNameCounts.get(sk.name) ?? 0) === 1) {
+          dumpSketchByKey.set(sk.name, sk);
+        }
       }
     }
     const usedCurveIndicesBySketch = new Map<string, Set<number>>();
@@ -1687,7 +2323,11 @@ export function readExportManifest(raw: unknown): FusionManifest {
     }
     for (const step of manifest.steps) {
       if (step.kind !== 'sketch') continue;
-      const dsk = dumpSketchByName.get(step.name);
+      const stComp = normComp(step.component);
+      const dsk =
+        dumpSketchByKey.get(step.id) ??
+        dumpSketchByKey.get(scopedKey(stComp, step.name)) ??
+        dumpSketchByKey.get(step.name);
       const dcurves = dsk && Array.isArray(dsk.curves) ? dsk.curves : null;
       if (!dcurves || dcurves.length !== step.curves.length) continue;
 

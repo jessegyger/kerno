@@ -365,7 +365,7 @@ All dependencies must comply with the license policy in [DEPENDENCIES_AND_LICENS
 | **State Management** | **Zustand + Immer** | MIT · MIT | Lightweight reactive store; Immer patches power undo/redo and document diffs. |
 | **Input Pipeline** | **W3C Pointer Events (Level 3)** | Web standard | Unified stylus (Apple Pencil / S-Pen barrel button), multi-touch, and mouse. |
 | **Threading** | **Dedicated Geometry Worker + Optional LAN Host Compute** | — | Kernel, regen, naming, and tessellation off the main thread for 60/120 FPS UI. |
-| **Testing** | **Vitest** (290+ test suites) | MIT | Unit, kernel conformance, sketch solver, and real-world Fusion 360 timeline regression tests. |
+| **Testing** | **Vitest** (300+ test suites / 1,800+ tests) | MIT | Unit, kernel conformance, sketch solver, and real-world Fusion 360 timeline regression tests. |
 | **Platform Target** | **Browser-First + Local Self-Hosted Launchers** | Apache-2.0 | 100% client-side in OPFS; instant web launch (`mycad.space`) or one-click local launchers with LAN broadcast. |
 
 ---

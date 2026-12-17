@@ -13,17 +13,30 @@ import type { TessellatedSolid } from '../kernel/adapter';
 import { interiorPoint, type SketchLoop } from '../sketch/loops';
 import { ORIGIN_POINT_ID, type ConstraintKind, type DimensionKind } from '../sketch/constraints';
 import { fontById, fontFileUrl } from '../sketch/fonts';
+import { threadSizeSpec, type ThreadSeries } from '../solid/threadPresets';
 import {
   isUnsupportedStep,
   parameterUnitKind,
   type FusionBodiesStep,
+  type FusionBoxStep,
   type FusionChamferStep,
+  type FusionCoilStep,
   type FusionConstructionPlaneStep,
   type FusionCurve,
+  type FusionCylinderStep,
+  type FusionDraftStep,
   type FusionEdgeTarget,
   type FusionExtrudeStep,
+  type FusionHoleStep,
+  type FusionPatternCircStep,
+  type FusionPipeStep,
   type FusionRevolveStep,
   type FusionScaleStep,
+  type FusionShellStep,
+  type FusionSphereStep,
+  type FusionSweepPathSegment,
+  type FusionThreadStep,
+  type FusionTorusStep,
   type FusionCombineStep,
   type FusionSplitStep,
   type FusionMirrorStep,
@@ -85,6 +98,8 @@ export interface PlannedStep {
   stepId: string;
   label: string;
   type: string;
+  /** Optional Fusion sub-component name (omitted for rootComponent). */
+  component?: string;
   build: StepBuild;
   note?: string;
 }
@@ -755,12 +770,13 @@ export function sketchCommands(
   planeDatumId?: string,
 ): Command[] {
   const placement = placementOf(step.frame);
+  const displayName = step.component ? `${step.component} / ${step.name}` : step.name;
   const create: Command = {
     type: 'sketch.create',
     version: 1,
     params: {
       id: sketchGcadId(stepIndex),
-      name: step.name,
+      name: displayName,
       plane: 'xy',
       ...(placement ? { placement } : {}),
       ...(planeDatumId ? { planeDatumId } : {}),
@@ -805,7 +821,13 @@ export function planManifest(manifest: FusionManifest): PlannedStep[] {
     parameterCommands(manifest).map((c) => String((c.params as { name?: string }).name ?? '').toLowerCase()),
   );
   return manifest.steps.map((step, index): PlannedStep => {
-    const base = { index, stepId: step.id, label: step.name, type: step.kind === 'sketch' ? 'sketch' : step.type };
+    const base = {
+      index,
+      stepId: step.id,
+      label: step.name,
+      type: step.kind === 'sketch' ? 'sketch' : step.type,
+      ...(step.component ? { component: step.component } : {}),
+    };
     if (isUnsupportedStep(step)) {
       return { ...base, build: { kind: 'unsupported', reason: step.reason } };
     }
@@ -957,11 +979,13 @@ export function parameterCommands(manifest: FusionManifest): Command[] {
 }
 
 export interface ApplyContext {
-  /** gcad's own closed regions, from `documentLoops(doc, true)`. */
+  /** gcad's own closed regions, from `documentLoops(doc, true)` (may be a lazy getter). */
   loops: SketchLoop[];
   /** Regions built from one sketch alone, before other sketches on the plane chop it up. */
   loopsForSketch?: (sketchId: string) => SketchLoop[];
   solids: TessellatedSolid[];
+  /** Optional map of Kerno bodyId -> Fusion sub-component name to break body-matching ties cleanly. */
+  bodyComponents?: ReadonlyMap<string, string>;
 }
 
 function byIndexOrder(a: string, b: string): number {
@@ -1194,7 +1218,7 @@ function loftCommand(
   }
   if (effectiveOperation !== 'new' && step.targets && step.targets.length > 0) {
     try {
-      body = bodyForTarget(ctx.solids, step.targets[0], step.name, 'oldest');
+      body = bodyForTarget(ctx.solids, step.targets[0], step.name, 'oldest', ctx.bodyComponents);
     } catch {
       if (effectiveOperation === 'join') {
         effectiveOperation = 'new';
@@ -1376,7 +1400,7 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
   if (effectiveOperation !== 'new' && step.targets && step.targets.length > 0) {
     try {
       const resolved = Array.from(
-        new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name, 'oldest'))),
+        new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name, 'oldest', ctx.bodyComponents))),
       );
       body = resolved[0];
       if ((effectiveOperation === 'cut' || effectiveOperation === 'join') && resolved.length > 1) {
@@ -1788,9 +1812,10 @@ export function matchBodyIdForTarget(
   solids: TessellatedSolid[],
   target: FusionMoveTarget,
   prefer: 'newest' | 'oldest' = 'newest',
+  bodyComponents?: ReadonlyMap<string, string>,
 ): string | null {
   try {
-    return bodyForTarget(solids, target, target.name ?? 'body', prefer);
+    return bodyForTarget(solids, target, target.name ?? 'body', prefer, bodyComponents);
   } catch {
     return null;
   }
@@ -1801,9 +1826,11 @@ function bodyForTarget(
   target: FusionMoveTarget,
   stepName: string,
   prefer: 'newest' | 'oldest' = 'newest',
+  bodyComponents?: ReadonlyMap<string, string>,
 ): string {
   const want = target.bbox ? centerOf(target.bbox) : target.centroid;
-  let best: { body: string; distance: number; size: number } | null = null;
+  const wantComp = target.component?.trim() || '';
+  let best: { body: string; distance: number; size: number; compMatch: boolean } | null = null;
   for (const solid of solids) {
     const box = solidBounds(solid);
     if (!box) continue;
@@ -1821,11 +1848,16 @@ function bodyForTarget(
         Math.abs(box.max[2] - box.min[2] - (target.bbox[5] - target.bbox[2])),
       );
     }
+    const compMatch = Boolean(wantComp && bodyComponents && bodyComponents.get(solid.bodyId) === wantComp);
     const score = distance + size;
-    if (!best || score < best.distance + best.size - 1e-9) {
-      best = { body: solid.bodyId, distance, size };
-    } else if (prefer === 'newest' && Math.abs(score - (best.distance + best.size)) <= 1e-9) {
-      best = { body: solid.bodyId, distance, size };
+    const bestScore = best ? best.distance + best.size : Infinity;
+    const compBonus = wantComp && bodyComponents ? 0.5 : 0;
+    const adjScore = score - (compMatch ? compBonus : 0);
+    const adjBest = bestScore - (best?.compMatch ? compBonus : 0);
+    if (!best || adjScore < adjBest - 1e-9) {
+      best = { body: solid.bodyId, distance, size, compMatch };
+    } else if (prefer === 'newest' && Math.abs(adjScore - adjBest) <= 1e-9) {
+      best = { body: solid.bodyId, distance, size, compMatch };
     }
   }
   if (!best || (target.bbox && best.size > 2) || best.distance > 5) {
@@ -1874,7 +1906,7 @@ function copyBodyCommand(step: FusionBodiesStep, plan: PlannedStep, ctx: ApplyCo
   if (ctx.solids.length === 0) {
     throw new Error(`${step.name}: there is no body to copy yet. Run the steps before it first.`);
   }
-  const bodies = [...new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name, 'oldest')))];
+  const bodies = [...new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name, 'oldest', ctx.bodyComponents)))];
   return {
     type: 'solid.move',
     version: 1,
@@ -1912,7 +1944,7 @@ function removeBodyCommands(step: FusionBodiesStep, plan: PlannedStep, ctx: Appl
   if (ctx.solids.length === 0) {
     throw new Error(`${step.name}: there is no body to remove yet. Run the steps before it first.`);
   }
-  const bodies = [...new Set(liveTargets.map((target) => bodyForTarget(ctx.solids, target, step.name)))];
+  const bodies = [...new Set(liveTargets.map((target) => bodyForTarget(ctx.solids, target, step.name, 'newest', ctx.bodyComponents)))];
   return bodies.map((body, at) => ({
     type: 'body.delete',
     version: 1,
@@ -1926,8 +1958,8 @@ function removeBodyCommands(step: FusionBodiesStep, plan: PlannedStep, ctx: Appl
 
 /** Join, cut, or intersect the tool bodies into the target. */
 function combineCommand(step: FusionCombineStep, plan: PlannedStep, ctx: ApplyContext): Command {
-  const target = bodyForTarget(ctx.solids, step.target, step.name, 'oldest');
-  const tools = [...new Set(step.tools.map((tool) => bodyForTarget(ctx.solids, tool, step.name)))].filter(
+  const target = bodyForTarget(ctx.solids, step.target, step.name, 'oldest', ctx.bodyComponents);
+  const tools = [...new Set(step.tools.map((tool) => bodyForTarget(ctx.solids, tool, step.name, 'newest', ctx.bodyComponents)))].filter(
     (id) => id !== target,
   );
   if (tools.length === 0) {
@@ -1953,7 +1985,7 @@ function splitCommand(step: FusionSplitStep, plan: PlannedStep, ctx: ApplyContex
     const planeTool = step.tool;
     const targets =
       step.targets.length > 0
-        ? [...new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name)))]
+        ? [...new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name, 'newest', ctx.bodyComponents)))]
         : ctx.solids
             .filter((solid) => {
               const box = solidBounds(solid);
@@ -1995,7 +2027,7 @@ function splitCommand(step: FusionSplitStep, plan: PlannedStep, ctx: ApplyContex
       },
     };
   }
-  const targets = [...new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name)))];
+  const targets = [...new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name, 'newest', ctx.bodyComponents)))];
   const hit = faceForTarget(
     ctx.solids,
     { at: step.tool.at, normal: step.tool.normal, ...(step.tool.body ? { body: step.tool.body } : {}) },
@@ -2050,7 +2082,7 @@ function mirrorCommand(step: FusionMirrorStep, plan: PlannedStep, ctx: ApplyCont
       },
     };
   }
-  const bodies = [...new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name)))];
+  const bodies = [...new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name, 'newest', ctx.bodyComponents)))];
   return {
     type: 'solid.mirror',
     version: 1,
@@ -2121,13 +2153,26 @@ function faceForTarget(
   solids: TessellatedSolid[],
   target: FusionFaceTarget,
   stepName: string,
-): { body: string; name: string; at: [number, number, number] } {
+  bodyComponents?: ReadonlyMap<string, string>,
+  preferBodyId?: string,
+): { body: string; name: string; at: [number, number, number]; signature?: GeomSignature } {
   if (solids.length === 0) {
     throw new Error(`${stepName}: there is no body to change yet. Run the steps before it first.`);
   }
-  const bodyId = target.body ? bodyForTarget(solids, target.body, stepName) : solids[0].bodyId;
+  const bodyId = target.body
+    ? bodyForTarget(solids, target.body, stepName, 'oldest', bodyComponents)
+    : preferBodyId && solids.some((item) => item.bodyId === preferBodyId)
+      ? preferBodyId
+      : solids[0].bodyId;
   const solid = solids.find((item) => item.bodyId === bodyId) ?? solids[0];
-  let best: { name: string; distance: number; score: number; centroid: [number, number, number]; flat: number } | null = null;
+  let best: {
+    name: string;
+    distance: number;
+    score: number;
+    centroid: [number, number, number];
+    flat: number;
+    signature?: GeomSignature;
+  } | null = null;
   for (const face of solid.faces) {
     const centroid = face.signature?.centroid;
     if (!centroid) continue;
@@ -2215,7 +2260,7 @@ function faceForTarget(
       (isFlat && !bestIsFlat) ||
       (isFlat === bestIsFlat && score < best.score);
     if (better) {
-      best = { name: face.faceName, distance, score, centroid, flat };
+      best = { name: face.faceName, distance, score, centroid, flat, signature: face.signature };
     }
   }
   // A face is found by its plane: the point lies on it even when its centre is far off.
@@ -2230,7 +2275,12 @@ function faceForTarget(
   // gcad finds a face by name, or by the point given when there is no name. Hand over the
   // centre of the face that was matched, which is exact, rather than the point Fusion
   // named, which can sit nearer another face's centre.
-  return { body: solid.bodyId, name: best.name, at: best.name ? target.at : best.centroid };
+  return {
+    body: solid.bodyId,
+    name: best.name,
+    at: best.name ? target.at : best.centroid,
+    ...(best.signature ? { signature: best.signature } : {}),
+  };
 }
 
 /** The normal of a triangle mesh, from its first triangle that has an area. */
@@ -2335,17 +2385,24 @@ function sweepCommand(
   manifest: FusionManifest,
   ctx: ApplyContext,
 ): Command {
-  const sketchIndex = manifest.steps.findIndex(
-    (item) => item.kind === 'sketch' && (item.id === step.sketchStepId || item.name === step.sketchName),
+  let sketchIndex = manifest.steps.findIndex(
+    (item) => item.kind === 'sketch' && item.id === step.sketchStepId,
   );
+  if (sketchIndex < 0 && step.sketchName) {
+    sketchIndex = manifest.steps.findIndex(
+      (item) => item.kind === 'sketch' && item.name === step.sketchName && (!step.component || item.component === step.component),
+    );
+  }
   if (sketchIndex < 0) {
     throw new Error(`${step.name}: sketch "${step.sketchName ?? step.sketchStepId}" is not in the manifest.`);
   }
   const sketchStep = manifest.steps[sketchIndex] as FusionSketchStep;
   const sketchId = sketchGcadId(sketchIndex);
   const isolated = ctx.loopsForSketch ? ctx.loopsForSketch(sketchId) : [];
-  const allLoops = ctx.loops.filter((l) => l.sketchId === sketchId || l.sketchIds.includes(sketchId));
-  const pool = isolated.length > 0 ? isolated : allLoops;
+  const pool =
+    isolated.length > 0
+      ? isolated
+      : ctx.loops.filter((l) => l.sketchId === sketchId || l.sketchIds.includes(sketchId));
   const used = new Set<string>();
   const want = step.profiles[0]?.curves.map((ci) => curveGcadId(sketchIndex, ci)) ?? [];
   const matched = step.profiles[0] ? loopForProfile(pool, sketchId, want, step.profiles[0].area, used) : null;
@@ -2416,7 +2473,7 @@ function sweepCommand(
   let body: string | undefined;
   if (op !== 'new_body' && step.targets && step.targets.length > 0 && ctx.solids.length > 0) {
     try {
-      body = bodyForTarget(ctx.solids, step.targets[0], step.name, 'oldest');
+      body = bodyForTarget(ctx.solids, step.targets[0], step.name, 'oldest', ctx.bodyComponents);
     } catch {
       if (op === 'join') op = 'new_body';
     }
@@ -2468,7 +2525,7 @@ function patternRectCommand(step: FusionPatternRectStep, plan: PlannedStep, ctx:
   if (ctx.solids.length === 0) {
     throw new Error(`${step.name}: there is no body to pattern yet. Run the steps before it first.`);
   }
-  const bodies = [...new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name, 'oldest')))];
+  const bodies = [...new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name, 'oldest', ctx.bodyComponents)))];
   const hostId = bodies[0];
   return {
     type: 'solid.patternRect',
@@ -2527,7 +2584,7 @@ function moveCommand(step: FusionMoveStep, plan: PlannedStep, ctx: ApplyContext)
       },
     };
   }
-  const bodies = step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name));
+  const bodies = step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name, 'newest', ctx.bodyComponents));
   const unique = [...new Set(bodies)];
   return {
     type: 'solid.move',
@@ -2555,10 +2612,14 @@ function revolveCommand(step: FusionRevolveStep, plan: PlannedStep, manifest: Fu
     throw new Error(`${step.name}: sketch ${step.sketchName} was not in the manifest.`);
   }
   const sketchId = sketchGcadId(sketchIndex);
+  const isolated = ctx.loopsForSketch ? ctx.loopsForSketch(sketchId) : [];
   const usedLoops = new Set<string>();
   const profiles = step.profiles.map((profile, at) => {
     const want = profile.curves.map((curve) => curveGcadId(sketchIndex, curve));
-    const sketchLoops = ctx.loops.filter((item) => item.sketchId === sketchId);
+    const sketchLoops =
+      isolated.length > 0
+        ? isolated
+        : ctx.loops.filter((item) => item.sketchId === sketchId);
     const ownExact = sketchLoops.find(
       (item) => !usedLoops.has(item.key) && want.every((id) => item.lineIds.includes(id)) && item.lineIds.length === want.length,
     );
@@ -2629,7 +2690,7 @@ function revolveCommand(step: FusionRevolveStep, plan: PlannedStep, manifest: Fu
   }
   if (effectiveOperation !== 'new' && step.targets && step.targets.length > 0) {
     try {
-      body = bodyForTarget(ctx.solids, step.targets[0], step.name, 'oldest');
+      body = bodyForTarget(ctx.solids, step.targets[0], step.name, 'oldest', ctx.bodyComponents);
     } catch (err) {
       if (effectiveOperation === 'join') {
         effectiveOperation = 'new';
@@ -2656,11 +2717,499 @@ function revolveCommand(step: FusionRevolveStep, plan: PlannedStep, manifest: Fu
   };
 }
 
+function primitiveTargetParams(
+  step: { operation: 'new' | 'join' | 'cut' | 'intersect'; targets?: FusionMoveTarget[] },
+  ctx: ApplyContext,
+): { operation: 'new_body' | 'join' | 'cut' | 'intersect'; body?: string; targets?: string[] } {
+  const operation = step.operation === 'new' ? 'new_body' : step.operation;
+  let targetBodyIds: string[] = [];
+  if (operation !== 'new_body' && step.targets && step.targets.length > 0 && ctx.solids.length > 0) {
+    targetBodyIds = [
+      ...new Set(
+        step.targets
+          .map((t) => matchBodyIdForTarget(ctx.solids, t, 'oldest', ctx.bodyComponents))
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ];
+  }
+  const effectiveOp =
+    operation === 'join' && ctx.solids.length === 0 ? 'new_body' : operation;
+  return {
+    operation: effectiveOp,
+    ...(targetBodyIds.length === 1 ? { body: targetBodyIds[0] } : {}),
+    ...(targetBodyIds.length > 0 ? { targets: targetBodyIds } : {}),
+  };
+}
+
+function planeFromOriginNormal(
+  origin: [number, number, number],
+  normal: [number, number, number],
+  xAxis?: [number, number, number],
+  yAxis?: [number, number, number],
+): {
+  kind: 'construction';
+  origin: [number, number, number];
+  x: [number, number, number];
+  y: [number, number, number];
+  normal: [number, number, number];
+} {
+  const nLen = Math.hypot(normal[0], normal[1], normal[2]);
+  const n: [number, number, number] = nLen > 1e-9 ? [normal[0] / nLen, normal[1] / nLen, normal[2] / nLen] : [0, 0, 1];
+  if (xAxis && yAxis) {
+    const xLen = Math.hypot(xAxis[0], xAxis[1], xAxis[2]);
+    const yLen = Math.hypot(yAxis[0], yAxis[1], yAxis[2]);
+    if (xLen > 1e-9 && yLen > 1e-9) {
+      return {
+        kind: 'construction',
+        origin,
+        x: [xAxis[0] / xLen, xAxis[1] / xLen, xAxis[2] / xLen],
+        y: [yAxis[0] / yLen, yAxis[1] / yLen, yAxis[2] / yLen],
+        normal: n,
+      };
+    }
+  }
+  const ref: [number, number, number] = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  let ux = ref[1] * n[2] - ref[2] * n[1];
+  let uy = ref[2] * n[0] - ref[0] * n[2];
+  let uz = ref[0] * n[1] - ref[1] * n[0];
+  const uLen = Math.hypot(ux, uy, uz) || 1;
+  ux /= uLen;
+  uy /= uLen;
+  uz /= uLen;
+  const vx = n[1] * uz - n[2] * uy;
+  const vy = n[2] * ux - n[0] * uz;
+  const vz = n[0] * uy - n[1] * ux;
+  return {
+    kind: 'construction',
+    origin,
+    x: [ux, uy, uz],
+    y: [vx, vy, vz],
+    normal: n,
+  };
+}
+
+function pathPointsAndClosed(segments: FusionSweepPathSegment[]): {
+  points: [number, number, number][];
+  closed: boolean;
+} {
+  const pts: [number, number, number][] = [];
+  for (const seg of segments) {
+    if (seg.kind === 'line') {
+      if (pts.length === 0) pts.push(seg.a);
+      pts.push(seg.b);
+    } else if (seg.kind === 'arc') {
+      if (pts.length === 0) pts.push(seg.a);
+      pts.push(seg.mid, seg.b);
+    } else if (seg.kind === 'polyline') {
+      for (const p of seg.points) pts.push(p);
+    } else if (seg.kind === 'circle') {
+      pts.push(seg.center);
+    }
+  }
+  const isCircle = segments.length === 1 && segments[0].kind === 'circle';
+  const closed =
+    isCircle ||
+    (pts.length >= 3 &&
+      Math.hypot(
+        pts[0][0] - pts[pts.length - 1][0],
+        pts[0][1] - pts[pts.length - 1][1],
+        pts[0][2] - pts[pts.length - 1][2],
+      ) <= 0.1);
+  return { points: pts, closed };
+}
+
+function sphereCommand(step: FusionSphereStep, plan: PlannedStep, ctx: ApplyContext): Command {
+  return {
+    type: 'solid.sphere',
+    version: 1,
+    params: {
+      id: featureGcadId(plan.index),
+      name: step.name,
+      center: step.center,
+      diameter: step.diameter,
+      ...primitiveTargetParams(step, ctx),
+    },
+  };
+}
+
+function boxCommand(step: FusionBoxStep, plan: PlannedStep, ctx: ApplyContext): Command {
+  return {
+    type: 'solid.box',
+    version: 1,
+    params: {
+      id: featureGcadId(plan.index),
+      name: step.name,
+      corner: step.corner,
+      plane: planeFromOriginNormal(step.corner, step.normal, step.xAxis, step.yAxis),
+      length: step.length,
+      width: step.width,
+      height: step.height,
+      ...primitiveTargetParams(step, ctx),
+    },
+  };
+}
+
+function cylinderCommand(step: FusionCylinderStep, plan: PlannedStep, ctx: ApplyContext): Command {
+  return {
+    type: 'solid.cylinder',
+    version: 1,
+    params: {
+      id: featureGcadId(plan.index),
+      name: step.name,
+      center: step.center,
+      plane: planeFromOriginNormal(step.center, step.normal),
+      diameter: step.diameter,
+      height: step.height,
+      ...primitiveTargetParams(step, ctx),
+    },
+  };
+}
+
+function torusCommand(step: FusionTorusStep, plan: PlannedStep, ctx: ApplyContext): Command {
+  return {
+    type: 'solid.torus',
+    version: 1,
+    params: {
+      id: featureGcadId(plan.index),
+      name: step.name,
+      center: step.center,
+      plane: planeFromOriginNormal(step.center, step.normal),
+      diameter: step.diameter,
+      thickness: step.thickness,
+      ...primitiveTargetParams(step, ctx),
+    },
+  };
+}
+
+function pipeCommand(step: FusionPipeStep, plan: PlannedStep, ctx: ApplyContext): Command {
+  const { points, closed } = pathPointsAndClosed(step.segments);
+  return {
+    type: 'solid.pipe',
+    version: 1,
+    params: {
+      id: featureGcadId(plan.index),
+      name: step.name,
+      path: {
+        kind: 'custom',
+        segments: step.segments,
+        points,
+        closed,
+      },
+      sectionSize: step.sectionSize,
+      section: step.section,
+      hollow: step.hollow,
+      ...(step.wallThickness ? { wallThickness: step.wallThickness } : {}),
+      ...(step.distance !== undefined ? { distance: step.distance } : {}),
+      ...primitiveTargetParams(step, ctx),
+    },
+  };
+}
+
+function coilCommand(step: FusionCoilStep, plan: PlannedStep, ctx: ApplyContext): Command {
+  return {
+    type: 'solid.coil',
+    version: 1,
+    params: {
+      id: featureGcadId(plan.index),
+      name: step.name,
+      center: step.center,
+      plane: planeFromOriginNormal(step.center, step.normal),
+      diameter: step.diameter,
+      height: step.height,
+      revolutions: step.revolutions,
+      sectionSize: step.sectionSize,
+      section: step.section,
+      ...(step.angle !== undefined ? { angle: step.angle } : {}),
+      ...primitiveTargetParams(step, ctx),
+    },
+  };
+}
+
+function patternCircCommand(
+  step: FusionPatternCircStep,
+  plan: PlannedStep,
+  manifest: FusionManifest,
+  ctx: ApplyContext,
+): Command {
+  if (ctx.solids.length === 0) {
+    throw new Error(`${step.name}: there is no body to pattern yet. Run the steps before it first.`);
+  }
+  const hasFaces = Boolean(step.faces && step.faces.length > 0 && step.targets.length === 0);
+  const bodies = hasFaces
+    ? []
+    : [...new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name, 'oldest', ctx.bodyComponents)))];
+  const faces = hasFaces
+    ? (step.faces ?? []).map((face) => {
+        const hit = faceForTarget(ctx.solids, face, step.name, ctx.bodyComponents);
+        return {
+          body: hit.body,
+          faceName: hit.name,
+          at: hit.at,
+          ...(hit.signature ? { signature: hit.signature } : {}),
+        };
+      })
+    : [];
+  const hostId = bodies[0] ?? faces[0]?.body ?? ctx.solids[0].bodyId;
+
+  let axis: Record<string, unknown>;
+  if (step.axis.datum) {
+    axis = { kind: 'datum', axis: step.axis.datum };
+  } else if (step.axis.sketchStepId && step.axis.curveIndex !== undefined) {
+    const axSkIdx = manifest.steps.findIndex((item) => item.id === step.axis.sketchStepId);
+    if (axSkIdx >= 0) {
+      axis = {
+        kind: 'sketchLine',
+        sketchId: sketchGcadId(axSkIdx),
+        lineId: curveGcadId(axSkIdx, step.axis.curveIndex),
+        start: step.axis.origin,
+        end: step.axis.end,
+      };
+    } else {
+      axis = { kind: 'edge', body: hostId, edgeName: '', start: step.axis.origin, end: step.axis.end };
+    }
+  } else {
+    axis = { kind: 'edge', body: hostId, edgeName: '', start: step.axis.origin, end: step.axis.end };
+  }
+
+  return {
+    type: 'solid.patternCirc',
+    version: 1,
+    params: {
+      id: featureGcadId(plan.index),
+      name: step.name,
+      type: hasFaces ? 'faces' : 'bodies',
+      ...(hasFaces ? { faces } : { bodies }),
+      axis,
+      count: step.count,
+      angle: step.angle,
+      patternType: step.patternType,
+      operation: step.operation,
+    },
+  };
+}
+
+function shellCommand(step: FusionShellStep, plan: PlannedStep, ctx: ApplyContext): Command {
+  if (ctx.solids.length === 0) {
+    throw new Error(`${step.name}: there is no body to shell yet. Run the steps before it first.`);
+  }
+  const body = bodyForTarget(ctx.solids, step.body, step.name, 'oldest', ctx.bodyComponents);
+  const openings = step.openings.map((face) => {
+    const hit = faceForTarget(ctx.solids, face, step.name, ctx.bodyComponents, body);
+    return {
+      kind: 'topo' as const,
+      body: hit.body,
+      name: hit.name,
+      ...(hit.signature ? { signature: hit.signature } : {}),
+      policy: 'best' as const,
+    };
+  });
+  return {
+    type: 'solid.shell',
+    version: 1,
+    params: {
+      id: featureGcadId(plan.index),
+      name: step.name,
+      body,
+      thickness: step.thickness,
+      openings,
+    },
+  };
+}
+
+function draftCommand(step: FusionDraftStep, plan: PlannedStep, ctx: ApplyContext): Command {
+  if (ctx.solids.length === 0) {
+    throw new Error(`${step.name}: there is no body to draft yet. Run the steps before it first.`);
+  }
+  const body = bodyForTarget(ctx.solids, step.body, step.name, 'oldest', ctx.bodyComponents);
+  const faces = step.faces.map((face) => {
+    const hit = faceForTarget(ctx.solids, face, step.name, ctx.bodyComponents, body);
+    return {
+      kind: 'topo' as const,
+      body: hit.body,
+      name: hit.name,
+      ...(hit.signature ? { signature: hit.signature } : {}),
+      policy: 'best' as const,
+    };
+  });
+
+  let pullPlane: Record<string, unknown>;
+  let pullFace: Record<string, unknown> | undefined;
+  const pp = step.pullPlane;
+  if (pp.kind === 'origin' && pp.name) {
+    const id =
+      pp.name === 'XZ' ? 'dat_plane_xz' : pp.name === 'YZ' ? 'dat_plane_yz' : 'dat_plane_xy';
+    pullPlane = { kind: 'datum', id };
+  } else if (pp.kind === 'face' && pp.at) {
+    const hit = faceForTarget(
+      ctx.solids,
+      { at: pp.at, normal: pp.normal, body: pp.body },
+      step.name,
+      ctx.bodyComponents,
+      body,
+    );
+    pullPlane = { kind: 'face', body: hit.body, name: hit.name };
+    pullFace = {
+      kind: 'topo',
+      body: hit.body,
+      name: hit.name,
+      ...(hit.signature ? { signature: hit.signature } : {}),
+      policy: 'best',
+    };
+  } else {
+    pullPlane = {
+      kind: 'plane',
+      origin: pp.origin ?? pp.at ?? [0, 0, 0],
+      normal: pp.normal ?? [0, 0, 1],
+    };
+  }
+
+  return {
+    type: 'solid.draft',
+    version: 1,
+    params: {
+      id: featureGcadId(plan.index),
+      name: step.name,
+      body,
+      pullPlane,
+      ...(pullFace ? { pullFace } : {}),
+      faces,
+      direction: step.direction,
+      angle: step.angle,
+      ...(step.angle2 ? { angle2: step.angle2 } : {}),
+      tangentChain: step.tangentChain,
+    },
+  };
+}
+
+function holeCommand(step: FusionHoleStep, plan: PlannedStep, ctx: ApplyContext): Command {
+  if (ctx.solids.length === 0) {
+    throw new Error(`${step.name}: there is no body for the hole yet. Run the steps before it first.`);
+  }
+  const body = bodyForTarget(ctx.solids, step.body, step.name, 'oldest', ctx.bodyComponents);
+  const hit = faceForTarget(
+    ctx.solids,
+    { at: step.at, normal: step.normal, body: step.body },
+    step.name,
+    ctx.bodyComponents,
+    body,
+  );
+  const parsedDia = Number.parseFloat(step.diameter);
+  const presetSize: 'M2' | 'M3' | 'M4' | 'M5' =
+    Number.isFinite(parsedDia) && parsedDia <= 2.5
+      ? 'M2'
+      : Number.isFinite(parsedDia) && parsedDia <= 3.5
+        ? 'M3'
+        : Number.isFinite(parsedDia) && parsedDia <= 4.5
+          ? 'M4'
+          : 'M5';
+  return {
+    type: 'solid.hole',
+    version: 1,
+    params: {
+      id: featureGcadId(plan.index),
+      name: step.name,
+      size: presetSize,
+      kind: step.holeKind,
+      depthMode: step.depthMode,
+      ...(step.depthMode === 'blind' && step.depth ? { depth: step.depth } : {}),
+      diameter: step.diameter,
+      ...(step.drillPoint ? { drillPoint: step.drillPoint } : {}),
+      body,
+      placement: 'face',
+      at: step.at,
+      normal: step.normal,
+      face: {
+        kind: 'topo',
+        body: hit.body,
+        name: hit.name,
+        ...(hit.signature ? { signature: hit.signature } : {}),
+        policy: 'best',
+      },
+    },
+  };
+}
+
+function resolveThreadCatalog(step: FusionThreadStep): {
+  series: ThreadSeries;
+  size: string;
+  pitch?: number;
+} {
+  const t = (step.threadType || '').toLowerCase();
+  const desig = (step.designation || '').trim();
+  const series: ThreadSeries =
+    t.includes('unf') || /\bunf\b/i.test(desig)
+      ? 'unf'
+      : t.includes('unc') || t.includes('unified') || t.includes('ansi') || /\bunc\b/i.test(desig)
+        ? 'unc'
+        : 'metric';
+  const rawSize = (step.size || '').trim();
+  const candidates: string[] = [];
+  if (rawSize) candidates.push(rawSize);
+  if (series === 'metric' && rawSize && /^\d+(\.\d+)?$/.test(rawSize)) {
+    candidates.unshift(`M${rawSize}`);
+  }
+  if (desig) {
+    const firstToken = desig.split(/\s+/)[0];
+    if (firstToken) {
+      candidates.push(firstToken);
+      const beforeX = firstToken.split(/[x×]/i)[0];
+      if (beforeX) candidates.push(beforeX);
+    }
+  }
+  for (const c of candidates) {
+    if (threadSizeSpec(series, c)) {
+      return {
+        series,
+        size: c,
+        ...(step.pitch && step.pitch > 0 ? { pitch: step.pitch } : {}),
+      };
+    }
+  }
+  const fallbackSize = rawSize || (series === 'metric' ? 'M6' : series === 'unf' ? '1/4-28' : '1/4-20');
+  const fallbackPitch =
+    step.pitch && step.pitch > 0 ? step.pitch : series === 'metric' ? 1.0 : 25.4 / 20;
+  return { series, size: fallbackSize, pitch: fallbackPitch };
+}
+
+function threadCommand(step: FusionThreadStep, plan: PlannedStep, ctx: ApplyContext): Command {
+  if (ctx.solids.length === 0) {
+    throw new Error(`${step.name}: there is no body to thread yet. Run the steps before it first.`);
+  }
+  const body = bodyForTarget(ctx.solids, step.body, step.name, 'oldest', ctx.bodyComponents);
+  const hit = faceForTarget(ctx.solids, step.face, step.name, ctx.bodyComponents, body);
+  const spec = resolveThreadCatalog(step);
+  return {
+    type: 'solid.thread',
+    version: 1,
+    params: {
+      id: featureGcadId(plan.index),
+      name: step.name,
+      series: spec.series,
+      size: spec.size,
+      ...(spec.pitch !== undefined ? { pitch: spec.pitch } : {}),
+      side: step.isInternal ? 'internal' : 'external',
+      hand: step.isRightHanded ? 'right' : 'left',
+      modeled: step.modeled,
+      fullLength: step.fullLength,
+      ...(!step.fullLength && step.length ? { length: step.length } : {}),
+      ...(step.offset ? { offset: step.offset } : {}),
+      body,
+      face: {
+        kind: 'topo',
+        body: hit.body,
+        name: hit.name,
+        ...(hit.signature ? { signature: hit.signature } : {}),
+        policy: 'best',
+      },
+    },
+  };
+}
+
 function scaleCommand(step: FusionScaleStep, plan: PlannedStep, ctx: ApplyContext): Command {
   if (ctx.solids.length === 0) {
     throw new Error(`${step.name}: there is no body to scale yet. Run the steps before it first.`);
   }
-  const bodies = [...new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name, 'oldest')))];
+  const bodies = [...new Set(step.targets.map((target) => bodyForTarget(ctx.solids, target, step.name, 'oldest', ctx.bodyComponents)))];
   return {
     type: 'solid.scale',
     version: 1,
@@ -2722,17 +3271,18 @@ function constructionPlaneCommands(
       distance = mmText(flipped ? -step.offsetMm : step.offsetMm);
     }
   }
+  const planeDisplayName = step.component ? `${step.component} / ${step.name}` : step.name;
   const cmds: Command[] = [
     {
       type: 'construction.offsetPlane.create',
       version: 1,
       params: {
         id,
-        name: step.name,
+        name: planeDisplayName,
         base,
         distance,
       },
-      meta: { source: 'macro', label: step.name },
+      meta: { source: 'macro', label: planeDisplayName },
     },
   ];
   if (step.visible === false) {
@@ -2764,6 +3314,17 @@ export function commandsFor(
     if (step.type === 'extrude') return extrudeCommands(step, planned, manifest, ctx);
     if (step.type === 'revolve') return [revolveCommand(step, planned, manifest, ctx)];
     if (step.type === 'scale') return [scaleCommand(step, planned, ctx)];
+    if (step.type === 'sphere') return [sphereCommand(step, planned, ctx)];
+    if (step.type === 'box') return [boxCommand(step, planned, ctx)];
+    if (step.type === 'cylinder') return [cylinderCommand(step, planned, ctx)];
+    if (step.type === 'torus') return [torusCommand(step, planned, ctx)];
+    if (step.type === 'pipe') return [pipeCommand(step, planned, ctx)];
+    if (step.type === 'coil') return [coilCommand(step, planned, ctx)];
+    if (step.type === 'patternCirc') return [patternCircCommand(step, planned, manifest, ctx)];
+    if (step.type === 'shell') return [shellCommand(step, planned, ctx)];
+    if (step.type === 'draft') return [draftCommand(step, planned, ctx)];
+    if (step.type === 'hole') return [holeCommand(step, planned, ctx)];
+    if (step.type === 'thread') return [threadCommand(step, planned, ctx)];
     if (step.type === 'fillet') return filletCommands(step, planned, ctx);
     if (step.type === 'move' || step.type === 'moveface') return [moveCommand(step, planned, ctx)];
     if (step.type === 'copypastebody') return [copyBodyCommand(step, planned, ctx)];

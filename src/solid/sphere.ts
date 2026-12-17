@@ -39,6 +39,7 @@ const SphereSchema = z.object({
   faceRef: TopoRefSchema.optional(),
   operation: z.enum(['new_body', 'join', 'cut', 'intersect']).optional(),
   body: z.string().optional(),
+  targets: z.array(z.string()).optional(),
 });
 
 export type SphereParamsInput = z.infer<typeof SphereSchema>;
@@ -88,6 +89,7 @@ globalCommandRegistry.register({
         ...(params.plane ? { plane: params.plane } : {}),
         operation: params.operation ?? 'new_body',
         ...(params.body ? { body: params.body } : {}),
+        ...(params.targets && params.targets.length > 0 ? { targets: params.targets } : {}),
       },
       refs,
       status: 'ok',

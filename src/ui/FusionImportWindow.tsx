@@ -269,10 +269,30 @@ function StepRow({
         {step.index + 1}
       </span>
       <div style={{ minWidth: 0 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
           <span style={{ fontSize: 11.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {step.label}
           </span>
+          {step.component ? (
+            <span
+              style={{
+                fontSize: 9.5,
+                color: cssVar('accent'),
+                opacity: 0.85,
+                background: 'rgba(243, 220, 162, 0.1)',
+                borderRadius: 4,
+                padding: '0 4px',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                maxWidth: 110,
+                flex: '0 1 auto',
+              }}
+              title={`Component: ${step.component}`}
+            >
+              {step.component}
+            </span>
+          ) : null}
           <span style={{ fontSize: 10, color: cssVar('text-muted'), flex: 'none' }}>{step.type}</span>
         </div>
         {step.message ? (
@@ -389,6 +409,9 @@ export function FusionImportWindow() {
   const sourceLibraryKey = useFusionImportStore((s) => s.sourceLibraryKey);
   const bridgeConnected = useFusionLibraryStore((s) => s.connected);
   const libraryJobRunning = useFusionLibraryStore((s) => s.job?.state === 'running');
+  const libraryExportItem = useFusionLibraryStore((s) =>
+    sourceLibraryKey ? s.exportItems.find((it) => it.key === sourceLibraryKey) ?? null : null,
+  );
 
   const [copied, copy] = useCopy();
   const [issuesOpen, setIssuesOpen] = useState(false);
@@ -584,9 +607,8 @@ export function FusionImportWindow() {
                 <div
                   style={{
                     display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
+                    flexDirection: 'column',
+                    gap: 6,
                     padding: '6px 9px',
                     borderRadius: 7,
                     border: '1px solid rgba(249, 115, 22, 0.5)',
@@ -597,42 +619,97 @@ export function FusionImportWindow() {
                     flex: 'none',
                   }}
                 >
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                    <AlertTriangle size={13} style={{ color: '#f97316', flexShrink: 0 }} />
-                    <span>
-                      Kerno now supports <strong>{reexportTypes.join(', ')}</strong> — re-export this design from Fusion to apply it.
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                      <AlertTriangle size={13} style={{ color: '#f97316', flexShrink: 0 }} />
+                      <span>
+                        Kerno now supports <strong>{reexportTypes.join(', ')}</strong> — re-export this design from Fusion to apply it.
+                      </span>
                     </span>
-                  </span>
-                  <button
-                    type="button"
-                    disabled={canOneClickReexport && libraryJobRunning}
-                    onClick={() => {
-                      if (canOneClickReexport && sourceLibraryKey) {
-                        void useFusionLibraryStore.getState().exportKeys([sourceLibraryKey], {
-                          formats: [],
-                          walkTimeline: true,
-                          overwrite: true,
-                        });
-                        openLibrary();
-                      } else {
-                        openLibrary();
-                      }
-                    }}
-                    style={{
-                      flexShrink: 0,
-                      padding: '3px 9px',
-                      borderRadius: 5,
-                      border: '1px solid rgba(249, 115, 22, 0.55)',
-                      background: 'rgba(249, 115, 22, 0.2)',
-                      color: '#f97316',
-                      fontSize: 11,
-                      fontWeight: 600,
-                      cursor: canOneClickReexport && libraryJobRunning ? 'wait' : 'pointer',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {canOneClickReexport ? (libraryJobRunning ? 'Re-exporting…' : 'Re-export') : 'Open Library'}
-                  </button>
+                    <button
+                      type="button"
+                      disabled={canOneClickReexport && libraryJobRunning}
+                      onClick={() => {
+                        if (canOneClickReexport && sourceLibraryKey) {
+                          const key = sourceLibraryKey;
+                          const wasLibOpen = useFusionLibraryStore.getState().open;
+                          openLibrary();
+                          void (async () => {
+                            const lib = useFusionLibraryStore.getState();
+                            if (!lib.library.designs[key]) {
+                              await lib.refreshLibrary().catch(() => {});
+                            }
+                            await useFusionLibraryStore.getState().exportKeys([key], {
+                              formats: [],
+                              walkTimeline: true,
+                              overwrite: true,
+                            });
+                            const afterJob = useFusionLibraryStore.getState().job;
+                            const succeeded = Boolean(afterJob && afterJob.state === 'done' && (afterJob.failed ?? 0) === 0);
+                            const st = useFusionImportStore.getState();
+                            if (succeeded && st.sourceLibraryKey === key && !st.busy) {
+                              const wasStarted = st.started;
+                              try {
+                                let bytes: Uint8Array;
+                                try {
+                                  bytes = await useFusionLibraryStore.getState().loadFileBytes(key, 'dump.json');
+                                } catch {
+                                  bytes = await useFusionLibraryStore.getState().loadFileBytes(key, 'manifest.json');
+                                }
+                                st.loadManifestText(new TextDecoder().decode(bytes), key);
+                                if (wasStarted) {
+                                  await useFusionImportStore.getState().startImport();
+                                }
+                              } catch {
+                                if (wasStarted) await st.startOver();
+                              }
+                              if (!wasLibOpen) {
+                                useFusionLibraryStore.getState().closePage();
+                              }
+                            }
+                          })();
+                        } else {
+                          openLibrary();
+                        }
+                      }}
+                      style={{
+                        flexShrink: 0,
+                        padding: '3px 9px',
+                        borderRadius: 5,
+                        border: '1px solid rgba(249, 115, 22, 0.55)',
+                        background: 'rgba(249, 115, 22, 0.2)',
+                        color: '#f97316',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        cursor: canOneClickReexport && libraryJobRunning ? 'wait' : 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {canOneClickReexport ? (libraryJobRunning ? 'Re-exporting…' : 'Re-export') : 'Open Library'}
+                    </button>
+                  </div>
+                  {libraryJobRunning && libraryExportItem ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: cssVar('text-muted') }}>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {libraryExportItem.message || 'Exporting in Fusion…'}
+                        </span>
+                        <span style={{ fontVariantNumeric: 'tabular-nums', flexShrink: 0, marginLeft: 8 }}>
+                          {Math.round(libraryExportItem.percent)}%
+                        </span>
+                      </div>
+                      <div style={{ height: 4, borderRadius: 2, background: 'rgba(249, 115, 22, 0.2)', overflow: 'hidden' }}>
+                        <div
+                          style={{
+                            height: '100%',
+                            width: `${Math.max(4, Math.min(100, libraryExportItem.percent))}%`,
+                            background: '#f97316',
+                            transition: 'width 200ms ease',
+                          }}
+                        />
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
               );
             })()}
@@ -643,11 +720,11 @@ export function FusionImportWindow() {
               const shownStep = steps[shownIdx];
               const namesForStep = (step: ImportStep | undefined): string[] => {
                 if (!step) return [];
-                const expNames = manifest.stepExpectations?.[step.label]
+                const expNames = (manifest.stepExpectations?.[step.stepId] ?? manifest.stepExpectations?.[step.label])
                   ?.map((b) => b.name)
                   .filter((n): n is string => Boolean(n && n.trim()));
                 if (expNames && expNames.length > 0) return [...new Set(expNames)];
-                const hintNames = manifest.bodyHints?.[step.label]
+                const hintNames = (manifest.bodyHints?.[step.stepId] ?? manifest.bodyHints?.[step.label])
                   ?.map((b) => b.name)
                   .filter((n): n is string => Boolean(n && n.trim()));
                 if (hintNames && hintNames.length > 0) return [...new Set(hintNames)];

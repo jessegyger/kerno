@@ -4,6 +4,7 @@ import { registerFeatureEvaluator, type BuiltBody } from '../kernel/featureEval'
 import type { PrimitiveOperation, Vec3 } from './sphere';
 import type { PipePathSegment, PipePathSpec, PipeSection } from './pipe';
 import './pipe';
+import { applyPrimitiveBoolean } from './primitiveBoolean';
 
 function pathLength3d(points: Vec3[], closed: boolean): number {
   if (points.length < 2) return 0;
@@ -72,88 +73,5 @@ registerFeatureEvaluator('solid.pipe', (adapter, _doc: DocumentModel, feature: F
     lengthLimit,
     0,
   );
-  const pipeTool = built.shape;
-
-  const requested =
-    typeof feature.params.body === 'string' && feature.params.body
-      ? feature.params.body
-      : path.bodyId ?? '';
-  const hostIndex = bodies.findIndex((b) => b.bodyId === requested);
-  const next = bodies.slice();
-  const touched: string[] = [];
-
-  if (operation === 'cut') {
-    for (let i = 0; i < next.length; i += 1) {
-      if (!adapter.overlaps(next[i].shape, pipeTool)) continue;
-      const cut = adapter.cut(next[i].shape, pipeTool);
-      next[i] = {
-        bodyId: next[i].bodyId,
-        shape: cut,
-        nameTable: adapter.index(cut),
-      };
-      touched.push(next[i].bodyId);
-    }
-    if (touched.length === 0) {
-      if (hostIndex >= 0) {
-        const cut = adapter.cut(next[hostIndex].shape, pipeTool);
-        next[hostIndex] = {
-          bodyId: next[hostIndex].bodyId,
-          shape: cut,
-          nameTable: adapter.index(cut),
-        };
-        touched.push(next[hostIndex].bodyId);
-      } else {
-        throw new Error('Cut does not intersect any body.');
-      }
-    }
-    return { kind: 'solid', bodies: next, touched };
-  }
-
-  if (operation === 'intersect') {
-    for (let i = 0; i < next.length; i += 1) {
-      if (!adapter.overlaps(next[i].shape, pipeTool)) continue;
-      const common = adapter.intersect(next[i].shape, pipeTool);
-      next[i] = {
-        bodyId: next[i].bodyId,
-        shape: common,
-        nameTable: adapter.index(common),
-      };
-      touched.push(next[i].bodyId);
-    }
-    if (touched.length === 0) {
-      throw new Error('Intersect does not overlap any body.');
-    }
-    return { kind: 'solid', bodies: next, touched };
-  }
-
-  if (operation === 'join') {
-    if (hostIndex >= 0) {
-      const joined = adapter.joinTouching(next[hostIndex].shape, pipeTool);
-      next[hostIndex] = {
-        bodyId: next[hostIndex].bodyId,
-        shape: joined,
-        nameTable: adapter.index(joined),
-      };
-      return { kind: 'solid', bodies: next, touched: [next[hostIndex].bodyId] };
-    }
-    for (let i = 0; i < next.length; i += 1) {
-      if (!adapter.overlaps(next[i].shape, pipeTool)) continue;
-      const joined = adapter.joinTouching(next[i].shape, pipeTool);
-      next[i] = {
-        bodyId: next[i].bodyId,
-        shape: joined,
-        nameTable: adapter.index(joined),
-      };
-      return { kind: 'solid', bodies: next, touched: [next[i].bodyId] };
-    }
-  }
-
-  const bodyId = requested && operation !== 'new_body' ? requested : `body_${feature.id}`;
-  const added = next.filter((body) => body.bodyId !== bodyId);
-  added.push({
-    bodyId,
-    shape: pipeTool,
-    nameTable: built.nameTable,
-  });
-  return { kind: 'solid', bodies: added, touched: [bodyId] };
+  return applyPrimitiveBoolean(adapter, feature, bodies, built, operation, path.bodyId);
 });

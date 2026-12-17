@@ -29,7 +29,7 @@
 
 Kerno was built by a longtime Fusion 360 user who wanted to model exact B-Rep parts **just as fast — or faster — in the browser**, without paying for a seat, fighting cloud lock-in, or re-learning years of CAD muscle memory. Every click, drag arrow, timeline rollback, navigation gesture, and keystroke is designed to feel immediately natural if you've spent years in Fusion 360 — and even quicker where it counts.
 
-> **Project Status:** Kerno is under active development and already used daily for real multi-body 3D-printed and mechanical designs (backed by 290+ automated test suites, including full parametric replays of real-world Fusion 360 timelines). Multi-document assemblies and 2D technical drawings are not built yet; see [TODO.md](./TODO.md) for the roadmap.
+> **Project Status:** Kerno is under active development and already used daily for real multi-body 3D-printed and mechanical designs (backed by 300+ automated test suites / 1,800+ tests, including full parametric replays of real-world Fusion 360 timelines). Multi-document assemblies and 2D technical drawings are not built yet; see [TODO.md](./TODO.md) for the roadmap.
 
 ---
 

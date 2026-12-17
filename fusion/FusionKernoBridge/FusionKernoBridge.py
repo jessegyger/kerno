@@ -35,7 +35,7 @@ except Exception:  # pragma: no cover - Fusion ships a normal CPython
     ThreadingHTTPServer = object
 
 BRIDGE_NAME = 'Kerno Bridge'
-BRIDGE_BUILD = '2026-12-16.03 loft-and-to-body-extrude'
+BRIDGE_BUILD = '2026-12-17.01 all-primitives-and-solid-tools'
 PUMP_EVENT = 'KernoBridgePump'
 DEFAULT_PORT = 8765
 # The deployed app. A page from anywhere else needs the token as well.
@@ -92,6 +92,414 @@ def point_mm(point):
 
 def vec_mm(vector, scale=1.0):
     return [round(float(vector.x) * scale, 6), round(float(vector.y) * scale, 6), round(float(vector.z) * scale, 6)]
+
+
+# --- multi-component world transforms & collision-free sketch scoping -------
+_WORLD_XFORM_CTX = None
+
+
+def _mat_identity():
+    return [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+
+
+def _mat_is_identity(m, tol=1e-5):
+    if not m or len(m) != 16:
+        return True
+    ident = _mat_identity()
+    for i in range(16):
+        if abs(float(m[i]) - ident[i]) > tol:
+            return False
+    return True
+
+
+def _mat_mul(a, b):
+    out = [0.0] * 16
+    for r in range(4):
+        r4 = r * 4
+        a0, a1, a2, a3 = a[r4], a[r4 + 1], a[r4 + 2], a[r4 + 3]
+        for c in range(4):
+            out[r4 + c] = a0 * b[c] + a1 * b[4 + c] + a2 * b[8 + c] + a3 * b[12 + c]
+    return out
+
+
+def _mat_inv(m):
+    """Inverse of a 4x4 affine transform matrix (exact for rigid + general affine)."""
+    a00, a01, a02, tx = m[0], m[1], m[2], m[3]
+    a10, a11, a12, ty = m[4], m[5], m[6], m[7]
+    a20, a21, a22, tz = m[8], m[9], m[10], m[11]
+    det = (
+        a00 * (a11 * a22 - a12 * a21)
+        - a01 * (a10 * a22 - a12 * a20)
+        + a02 * (a10 * a21 - a11 * a20)
+    )
+    if abs(det) < 1e-12:
+        return _mat_identity()
+    inv_det = 1.0 / det
+    r00 = (a11 * a22 - a12 * a21) * inv_det
+    r01 = (a02 * a21 - a01 * a22) * inv_det
+    r02 = (a01 * a12 - a02 * a11) * inv_det
+    r10 = (a12 * a20 - a10 * a22) * inv_det
+    r11 = (a00 * a22 - a02 * a20) * inv_det
+    r12 = (a02 * a10 - a00 * a12) * inv_det
+    r20 = (a10 * a21 - a11 * a20) * inv_det
+    r21 = (a01 * a20 - a00 * a21) * inv_det
+    r22 = (a00 * a11 - a01 * a10) * inv_det
+    itx = -(r00 * tx + r01 * ty + r02 * tz)
+    ity = -(r10 * tx + r11 * ty + r12 * tz)
+    itz = -(r20 * tx + r21 * ty + r22 * tz)
+    return [
+        r00, r01, r02, itx,
+        r10, r11, r12, ity,
+        r20, r21, r22, itz,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+
+
+def _mat_apply_point(m, pt):
+    if not m or _mat_is_identity(m):
+        return pt
+    x, y, z = float(pt[0]), float(pt[1]), float(pt[2])
+    return [
+        round(m[0] * x + m[1] * y + m[2] * z + m[3], 6),
+        round(m[4] * x + m[5] * y + m[6] * z + m[7], 6),
+        round(m[8] * x + m[9] * y + m[10] * z + m[11], 6),
+    ]
+
+
+def _mat_apply_vec(m, v, normalize=True):
+    if not m or _mat_is_identity(m):
+        return v
+    x, y, z = float(v[0]), float(v[1]), float(v[2])
+    ox = m[0] * x + m[1] * y + m[2] * z
+    oy = m[4] * x + m[5] * y + m[6] * z
+    oz = m[8] * x + m[9] * y + m[10] * z
+    if normalize:
+        n = (ox * ox + oy * oy + oz * oz) ** 0.5
+        if n > 1e-12:
+            ox, oy, oz = ox / n, oy / n, oz / n
+    return [round(ox, 6), round(oy, 6), round(oz, 6)]
+
+
+def _mat_apply_bbox(m, bbox):
+    if not m or not bbox or len(bbox) != 6 or _mat_is_identity(m):
+        return bbox
+    xs = [bbox[0], bbox[3]]
+    ys = [bbox[1], bbox[4]]
+    zs = [bbox[2], bbox[5]]
+    mn = [1e18, 1e18, 1e18]
+    mx = [-1e18, -1e18, -1e18]
+    for x in xs:
+        for y in ys:
+            for z in zs:
+                p = _mat_apply_point(m, [x, y, z])
+                for k in range(3):
+                    if p[k] < mn[k]:
+                        mn[k] = p[k]
+                    if p[k] > mx[k]:
+                        mx[k] = p[k]
+    return [mn[0], mn[1], mn[2], mx[0], mx[1], mx[2]]
+
+
+def _mat_to_translation_euler_deg(m):
+    """Decompose a 4x4 mm transform into translation [tx,ty,tz] and Rz*Ry*Rx Euler degrees."""
+    import math
+    tx, ty, tz = round(float(m[3]), 6), round(float(m[7]), 6), round(float(m[11]), 6)
+    r00, r01, r02 = float(m[0]), float(m[1]), float(m[2])
+    r10, r11, r12 = float(m[4]), float(m[5]), float(m[6])
+    r20, r21, r22 = float(m[8]), float(m[9]), float(m[10])
+    sy = max(-1.0, min(1.0, -r20))
+    ry = math.asin(sy)
+    if abs(sy) < 0.999999:
+        rx = math.atan2(r21, r22)
+        rz = math.atan2(r10, r00)
+    else:
+        rx = math.atan2(-r12, r11)
+        rz = 0.0
+    return [tx, ty, tz], [
+        round(math.degrees(rx), 6),
+        round(math.degrees(ry), 6),
+        round(math.degrees(rz), 6),
+    ]
+
+
+def _mat_from_fusion(mat):
+    """Convert a Fusion Matrix3D (cm translation) to a 16-float row-major mm matrix."""
+    if mat is None:
+        return None
+    try:
+        vals = [float(v) for v in list(mat.asArray())]
+        if len(vals) != 16:
+            return None
+        vals[3] = mm(vals[3])
+        vals[7] = mm(vals[7])
+        vals[11] = mm(vals[11])
+        return vals
+    except Exception:
+        return None
+
+
+def _comp_key(comp, root):
+    """Stable component key: '' for rootComponent, else component.id or component.name."""
+    if comp is None or root is None:
+        return ''
+    try:
+        if comp == root:
+            return ''
+    except Exception:
+        pass
+    try:
+        cid = getattr(comp, 'id', None)
+        if cid:
+            return str(cid)
+    except Exception:
+        pass
+    try:
+        nm = getattr(comp, 'name', None)
+        if nm:
+            return str(nm)
+    except Exception:
+        pass
+    return ''
+
+
+def _comp_display_name(comp, root):
+    """Display name for sub-components; '' for rootComponent."""
+    if not _comp_key(comp, root):
+        return ''
+    try:
+        return str(getattr(comp, 'name', '') or '')
+    except Exception:
+        return ''
+
+
+def _collect_live_component_transforms(root):
+    """Walk root.occurrences recursively at the current timeline marker.
+    Returns { comp_key: [ { 'path', 'matrix', 'occ', 'comp', 'compName' }, ... ] }."""
+    result = {}
+    if root is None:
+        return result
+
+    def _walk(comp, parent_m, depth=0):
+        if depth > 24:
+            return
+        try:
+            occs = getattr(comp, 'occurrences', None)
+            if occs is None:
+                return
+            count = int(occs.count)
+        except Exception:
+            return
+        for i in range(count):
+            try:
+                occ = occs.item(i)
+                child = getattr(occ, 'component', None)
+                if child is None:
+                    continue
+                local_m = _mat_from_fusion(getattr(occ, 'transform2', None) or getattr(occ, 'transform', None)) or _mat_identity()
+                world_m = _mat_mul(parent_m, local_m)
+                ck = _comp_key(child, root)
+                if ck:
+                    path_name = _safe_str(occ, 'fullPathName') or _safe_str(occ, 'name') or ck
+                    result.setdefault(ck, []).append({
+                        'path': path_name,
+                        'matrix': world_m,
+                        'occ': occ,
+                        'comp': child,
+                        'compName': _safe_str(child, 'name') or ck,
+                    })
+                _walk(child, world_m, depth + 1)
+            except Exception:
+                continue
+
+    _walk(root, _mat_identity(), 0)
+    return result
+
+
+def _set_world_xform_ctx(root, live_transforms=None, last_known=None, enabled=True):
+    global _WORLD_XFORM_CTX
+    if not enabled or root is None:
+        _WORLD_XFORM_CTX = None
+        return
+    if live_transforms is None:
+        live_transforms = _collect_live_component_transforms(root)
+    by_ck = {}
+    if last_known:
+        for ck, mat in last_known.items():
+            by_ck[ck] = mat
+    for ck, occ_list in live_transforms.items():
+        if occ_list:
+            by_ck[ck] = occ_list[0]['matrix']
+    _WORLD_XFORM_CTX = {
+        'root': root,
+        'by_ck': by_ck,
+        'live': live_transforms,
+    }
+
+
+def _owner_component_of(entity):
+    """Best-effort owning Component for any Fusion entity (Sketch, Feature, BRepBody/Face/Edge, ConstructionPlane)."""
+    if entity is None:
+        return None
+    for attr in ('parentComponent', 'component'):
+        try:
+            c = getattr(entity, attr, None)
+            if c is not None and hasattr(c, 'bRepBodies'):
+                return c
+        except Exception:
+            pass
+    try:
+        b = getattr(entity, 'body', None)
+        if b is not None:
+            c = getattr(b, 'parentComponent', None)
+            if c is not None:
+                return c
+    except Exception:
+        pass
+    try:
+        sk = getattr(entity, 'parentSketch', None)
+        if sk is not None:
+            c = getattr(sk, 'parentComponent', None)
+            if c is not None:
+                return c
+    except Exception:
+        pass
+    return None
+
+
+def _entity_component_name(entity):
+    """Sub-component display name for entity, or '' if root or unknown."""
+    ctx = _WORLD_XFORM_CTX
+    if not ctx:
+        return ''
+    comp = _owner_component_of(entity)
+    if comp is None:
+        return ''
+    return _comp_display_name(comp, ctx['root'])
+
+
+def _world_m_for(entity):
+    """World-space 4x4 mm transform to apply to a Fusion entity's geometry.
+    Proxies (assemblyContext != None) are already in root assembly space -> identity.
+    Native entities in sub-components use their component's active occurrence world matrix."""
+    ctx = _WORLD_XFORM_CTX
+    if not ctx or entity is None:
+        return _mat_identity()
+    try:
+        if getattr(entity, 'assemblyContext', None) is not None:
+            return _mat_identity()
+    except Exception:
+        pass
+    comp = _owner_component_of(entity)
+    if comp is None:
+        return _mat_identity()
+    ck = _comp_key(comp, ctx['root'])
+    if not ck:
+        return _mat_identity()
+    return ctx['by_ck'].get(ck) or _mat_identity()
+
+
+class _SketchRegistry:
+    """Collision-free sketch registry across root + all sub-components.
+    Root sketches keep 'sketch:<name>' for backward compatibility; sub-component
+    sketches use 'sketch:<compKey>::<name>' and resolve by entityToken first."""
+
+    def __init__(self, root):
+        self.root = root
+        self.by_token = {}
+        self.by_comp_name = {}
+        self.by_id = {}
+        self.by_name = {}
+        self.all_recs = []
+
+    def register(self, sketch, curves, info, timeline_index=-1):
+        comp = getattr(sketch, 'parentComponent', None)
+        ck = _comp_key(comp, self.root)
+        cname = _comp_display_name(comp, self.root)
+        sname = _safe_str(sketch, 'name', 'Sketch')
+        base_id = ('sketch:%s' % sname) if not ck else ('sketch:%s::%s' % (ck, sname))
+        step_id = base_id
+        if step_id in self.by_id:
+            step_id = '%s@tl-%d' % (base_id, int(timeline_index))
+        tok = _safe_str(sketch, 'entityToken')
+        rec = {
+            'id': step_id,
+            'name': sname,
+            'component': cname,
+            'compKey': ck,
+            'token': tok,
+            'curves': curves,
+            'info': info,
+            'timelineIndex': int(timeline_index),
+        }
+        self.by_id[step_id] = rec
+        if tok:
+            self.by_token[tok] = rec
+        self.by_comp_name[(ck, sname)] = rec
+        if sname in self.by_name:
+            self.by_name[sname] = None
+        else:
+            self.by_name[sname] = rec
+        self.all_recs.append(rec)
+        return rec
+
+    def resolve(self, sketch, preferred_comp=None):
+        if sketch is None:
+            return None
+        tok = _safe_str(sketch, 'entityToken')
+        if tok and tok in self.by_token:
+            return self.by_token[tok]
+        comp = getattr(sketch, 'parentComponent', None)
+        ck = _comp_key(comp, self.root) if comp is not None else (_comp_key(preferred_comp, self.root) if preferred_comp is not None else '')
+        sname = _safe_str(sketch, 'name')
+        if sname and (ck, sname) in self.by_comp_name:
+            return self.by_comp_name[(ck, sname)]
+        if preferred_comp is not None and sname:
+            pck = _comp_key(preferred_comp, self.root)
+            if (pck, sname) in self.by_comp_name:
+                return self.by_comp_name[(pck, sname)]
+        if sname:
+            uniq = self.by_name.get(sname)
+            if uniq is not None:
+                return uniq
+        return None
+
+    def has_sketch(self, sketch):
+        return self.resolve(sketch) is not None
+
+    def __len__(self):
+        return len(self.all_recs)
+
+
+def _resolve_sketch_rec(curves_for_sketch, sketch_obj=None, sketch_name=None, preferred_comp=None):
+    """Unified lookup accepting either _SketchRegistry or legacy dict[name -> curves]."""
+    if isinstance(curves_for_sketch, _SketchRegistry):
+        rec = curves_for_sketch.resolve(sketch_obj, preferred_comp=preferred_comp)
+        if rec is not None:
+            return rec
+        if sketch_name:
+            pck = _comp_key(preferred_comp, curves_for_sketch.root) if preferred_comp is not None else ''
+            rec = curves_for_sketch.by_comp_name.get((pck, sketch_name))
+            if rec is not None:
+                return rec
+            rec = curves_for_sketch.by_name.get(sketch_name)
+            if rec is not None:
+                return rec
+        return None
+    # Legacy dict fallback
+    sname = sketch_name or (_safe_str(sketch_obj, 'name') if sketch_obj is not None else '')
+    if sname and isinstance(curves_for_sketch, dict) and sname in curves_for_sketch:
+        return {
+            'id': 'sketch:%s' % sname,
+            'name': sname,
+            'component': '',
+            'curves': curves_for_sketch[sname],
+        }
+    return None
 
 
 def expression_of(value_input, fallback_cm=None):
@@ -366,11 +774,21 @@ def _frame_of(sketch):
         values = list(transform.asArray())
         if len(values) < 12:
             return None
+        origin = [mm(values[3]), mm(values[7]), mm(values[11])]
+        x_axis = [float(values[0]), float(values[4]), float(values[8])]
+        y_axis = [float(values[1]), float(values[5]), float(values[9])]
+        normal = [float(values[2]), float(values[6]), float(values[10])]
+        wm = _world_m_for(sketch)
+        if not _mat_is_identity(wm):
+            origin = _mat_apply_point(wm, origin)
+            x_axis = _mat_apply_vec(wm, x_axis, normalize=True)
+            y_axis = _mat_apply_vec(wm, y_axis, normalize=True)
+            normal = _mat_apply_vec(wm, normal, normalize=True)
         return {
-            'origin': [mm(values[3]), mm(values[7]), mm(values[11])],
-            'xAxis': [float(values[0]), float(values[4]), float(values[8])],
-            'yAxis': [float(values[1]), float(values[5]), float(values[9])],
-            'normal': [float(values[2]), float(values[6]), float(values[10])],
+            'origin': origin,
+            'xAxis': x_axis,
+            'yAxis': y_axis,
+            'normal': normal,
         }
     except Exception:
         return None
@@ -933,6 +1351,9 @@ FEATURE_NAMES = {
     'BoxFeature': 'box',
     'CylinderFeature': 'cylinder',
     'SphereFeature': 'sphere',
+    'TorusFeature': 'torus',
+    'PipeFeature': 'pipe',
+    'CoilFeature': 'coil',
 }
 
 
@@ -1005,19 +1426,15 @@ def profile_curves(profile, curves):
     return sorted(indexes)
 
 
-def _profile_sketch_names(profile):
-    """Every sketch that owns a curve of this profile.
-
-    feature.profile.parentSketch is empty on some extrudes (and on anything built in a
-    component). Each profile curve still knows its own entity, and that entity knows
-    its sketch, so this works where the profile's own property does not.
-    """
-    names = []
+def _profile_sketch_objects(profile):
+    """Every Sketch object that owns a curve of this profile."""
+    sketches = []
+    seen = set()
     try:
         loops = profile.profileLoops
         loop_count = loops.count
     except Exception:
-        return names
+        return sketches
     for loop_index in range(loop_count):
         try:
             curves = loops.item(loop_index).profileCurves
@@ -1027,11 +1444,28 @@ def _profile_sketch_names(profile):
         for curve_index in range(count):
             try:
                 entity = curves.item(curve_index).sketchEntity
-                name = entity.parentSketch.name
+                sk = entity.parentSketch
             except Exception:
                 continue
-            if name and name not in names:
-                names.append(name)
+            if sk is None:
+                continue
+            key = _safe_str(sk, 'entityToken') or (
+                _safe_str(getattr(sk, 'parentComponent', None), 'id'),
+                _safe_str(sk, 'name'),
+            )
+            if key not in seen:
+                seen.add(key)
+                sketches.append(sk)
+    return sketches
+
+
+def _profile_sketch_names(profile):
+    """Every sketch name that owns a curve of this profile."""
+    names = []
+    for sk in _profile_sketch_objects(profile):
+        name = _safe_str(sk, 'name')
+        if name and name not in names:
+            names.append(name)
     return names
 
 
@@ -1097,7 +1531,8 @@ def _profile_report(profile, curves_for_sketch):
     if kinds:
         parts.append('of=' + ','.join('%s x%d' % (kind, count) for kind, count in sorted(kinds.items())))
     parts.append('sketches=' + (','.join(names) if names else 'none'))
-    parts.append('known=' + ('yes' if any(name in curves_for_sketch for name in names) else 'no'))
+    known = any(_resolve_sketch_rec(curves_for_sketch, sketch_name=name) is not None for name in names)
+    parts.append('known=' + ('yes' if known else 'no'))
     return ' '.join(parts)
 
 
@@ -1156,19 +1591,37 @@ def _face_profiles_of(feature):
 def serialize_extrude(feature, index, curves_for_sketch):
     profile_objects = _profiles_of(feature)
     face_profile_objects = _face_profiles_of(feature)
-    sketch_name = None
+    feat_comp = getattr(feature, 'parentComponent', None)
+    sketch_rec = None
+    sketch_obj_found = None
     try:
-        sketch_name = feature.profile.parentSketch.name
+        cand_sk = feature.profile.parentSketch
+        if cand_sk is not None:
+            sketch_rec = _resolve_sketch_rec(curves_for_sketch, sketch_obj=cand_sk, preferred_comp=feat_comp)
+            if sketch_rec is not None:
+                sketch_obj_found = cand_sk
     except Exception:
-        sketch_name = None
-    if not sketch_name or sketch_name not in curves_for_sketch:
+        sketch_rec = None
+    if sketch_rec is None:
         for profile in profile_objects:
-            for name in _profile_sketch_names(profile):
-                if name in curves_for_sketch:
-                    sketch_name = name
+            try:
+                cand_sk = getattr(profile, 'parentSketch', None)
+                if cand_sk is not None:
+                    sketch_rec = _resolve_sketch_rec(curves_for_sketch, sketch_obj=cand_sk, preferred_comp=feat_comp)
+                    if sketch_rec is not None:
+                        sketch_obj_found = cand_sk
+                        break
+            except Exception:
+                pass
+            for sk_obj in _profile_sketch_objects(profile):
+                sketch_rec = _resolve_sketch_rec(curves_for_sketch, sketch_obj=sk_obj, preferred_comp=feat_comp)
+                if sketch_rec is not None:
+                    sketch_obj_found = sk_obj
                     break
-            if sketch_name in curves_for_sketch:
+            if sketch_rec is not None:
                 break
+    sketch_name = sketch_rec['name'] if sketch_rec is not None else None
+    sketch_step_id = sketch_rec['id'] if sketch_rec is not None else None
     base = {
         'kind': 'feature',
         'type': 'extrude',
@@ -1199,8 +1652,12 @@ def serialize_extrude(feature, index, curves_for_sketch):
         if st_list:
             try:
                 sk_st = st_list[0].parentSketch
-                if sk_st is not None and sk_st.name in curves_for_sketch:
-                    sketch_name = sk_st.name
+                st_rec = _resolve_sketch_rec(curves_for_sketch, sketch_obj=sk_st, preferred_comp=feat_comp)
+                if sk_st is not None and st_rec is not None:
+                    sketch_rec = st_rec
+                    sketch_obj_found = sk_st
+                    sketch_name = st_rec['name']
+                    sketch_step_id = st_rec['id']
                     st_col = getattr(sk_st, 'sketchTexts', None)
                     for st in st_list:
                         matched_ti = 0
@@ -1226,14 +1683,14 @@ def serialize_extrude(feature, index, curves_for_sketch):
             'Extrude %s: Kerno could not read the profiles it was built from. [%s]'
             % (feature.name or '', _profile_report(feature.profile, curves_for_sketch)),
         )
-    if (profile_objects or text_profiles) and (not sketch_name or sketch_name not in curves_for_sketch):
+    if (profile_objects or text_profiles) and sketch_rec is None:
         return unsupported(
             feature,
             index,
-            'Extrude %s: none of its profile curves belong to a sketch this export read (%d sketch(es) on the timeline). It is probably built in another component, which is not read yet. [%s]'
+            'Extrude %s: none of its profile curves belong to a sketch this export read (%d sketch(es) on the timeline). [%s]'
             % (feature.name or '', len(curves_for_sketch), _profile_report(feature.profile, curves_for_sketch)),
         )
-    curves = curves_for_sketch[sketch_name] if (sketch_name and sketch_name in curves_for_sketch) else []
+    curves = sketch_rec['curves'] if sketch_rec is not None else []
     profiles = list(text_profiles)
     for item in profile_objects:
         indexes = profile_curves(item, curves)
@@ -1282,14 +1739,15 @@ def serialize_extrude(feature, index, curves_for_sketch):
         distance = None
     if distance is None:
         distance = parameter_expression(feature, ['distance', 'distanceone', 'extent'])
-    sketch_obj = None
-    try:
-        sketch_obj = profile_objects[0].parentSketch if profile_objects else feature.profile.parentSketch
-    except Exception:
+    sketch_obj = sketch_obj_found
+    if sketch_obj is None:
         try:
-            sketch_obj = feature.profile.parentSketch
+            sketch_obj = profile_objects[0].parentSketch if profile_objects else feature.profile.parentSketch
         except Exception:
-            sketch_obj = None
+            try:
+                sketch_obj = feature.profile.parentSketch
+            except Exception:
+                sketch_obj = None
 
     if distance is None:
         # Handle To-Entity extrudes (e.g. To Object / To Face / To Plane) by projecting the
@@ -1301,6 +1759,7 @@ def serialize_extrude(feature, index, curves_for_sketch):
                 sk_frame = _frame_of(sketch_obj) or {}
                 orig = sk_frame.get('origin') or [0.0, 0.0, 0.0]
                 norm = sk_frame.get('normal') or [0.0, 0.0, 1.0]
+                t_wm = _world_m_for(target_ent)
                 proj = None
                 # When "To Object" targets a BRepBody (e.g. a through-body cut to Body1),
                 # project all 8 bounding-box corners along the sketch normal and take the
@@ -1314,10 +1773,11 @@ def serialize_extrude(feature, index, curves_for_sketch):
                         for bx in (mm(bb.minPoint.x), mm(bb.maxPoint.x)):
                             for by in (mm(bb.minPoint.y), mm(bb.maxPoint.y)):
                                 for bz in (mm(bb.minPoint.z), mm(bb.maxPoint.z)):
+                                    wp = _mat_apply_point(t_wm, [bx, by, bz])
                                     p = (
-                                        (bx - orig[0]) * norm[0]
-                                        + (by - orig[1]) * norm[1]
-                                        + (bz - orig[2]) * norm[2]
+                                        (wp[0] - orig[0]) * norm[0]
+                                        + (wp[1] - orig[1]) * norm[1]
+                                        + (wp[2] - orig[2]) * norm[2]
                                     )
                                     if p < min_p:
                                         min_p = p
@@ -1352,6 +1812,7 @@ def serialize_extrude(feature, index, curves_for_sketch):
                         except Exception:
                             pass
                     if pt is not None:
+                        pt = _mat_apply_point(t_wm, pt)
                         proj = (
                             (pt[0] - orig[0]) * norm[0]
                             + (pt[1] - orig[1]) * norm[1]
@@ -1391,7 +1852,8 @@ def serialize_extrude(feature, index, curves_for_sketch):
                     diag_fc = int(f_faces.count)
                     for fi in range(diag_fc):
                         try:
-                            boxes.append(f_faces.item(fi).boundingBox)
+                            f_item = f_faces.item(fi)
+                            boxes.append((f_item.boundingBox, _world_m_for(f_item)))
                         except Exception:
                             pass
                 if not boxes:
@@ -1400,17 +1862,19 @@ def serialize_extrude(feature, index, curves_for_sketch):
                         diag_bc = int(f_bodies.count)
                         for bi in range(diag_bc):
                             try:
-                                boxes.append(f_bodies.item(bi).boundingBox)
+                                b_item = f_bodies.item(bi)
+                                boxes.append((b_item.boundingBox, _world_m_for(b_item)))
                             except Exception:
                                 pass
                 if boxes:
                     min_p = 1e9
                     max_p = -1e9
-                    for bb in boxes:
+                    for bb, b_wm in boxes:
                         for bx in (mm(bb.minPoint.x), mm(bb.maxPoint.x)):
                             for by in (mm(bb.minPoint.y), mm(bb.maxPoint.y)):
                                 for bz in (mm(bb.minPoint.z), mm(bb.maxPoint.z)):
-                                    p = (bx - orig[0]) * norm[0] + (by - orig[1]) * norm[1] + (bz - orig[2]) * norm[2]
+                                    wp = _mat_apply_point(b_wm, [bx, by, bz])
+                                    p = (wp[0] - orig[0]) * norm[0] + (wp[1] - orig[1]) * norm[1] + (wp[2] - orig[2]) * norm[2]
                                     if p < min_p:
                                         min_p = p
                                     if p > max_p:
@@ -1468,8 +1932,8 @@ def serialize_extrude(feature, index, curves_for_sketch):
 
     base.update(
         {
-            'sketchStepId': 'sketch:%s' % sketch_name,
-            'sketchName': sketch_name,
+            'sketchStepId': sketch_step_id if sketch_step_id else ('sketch:%s' % sketch_name if sketch_name else ''),
+            'sketchName': sketch_name or '',
             'profiles': profiles,
             'distance': distance,
             'span': span,
@@ -1515,6 +1979,7 @@ def serialize_extrude(feature, index, curves_for_sketch):
                         except Exception:
                             pass
                     if pt is not None:
+                        pt = _mat_apply_point(_world_m_for(start_ent), pt)
                         start_off += (
                             (pt[0] - orig[0]) * norm[0]
                             + (pt[1] - orig[1]) * norm[1]
@@ -1657,11 +2122,13 @@ def serialize_extrude(feature, index, curves_for_sketch):
     return base
 
 
-def _extract_axis_world(axis_ent, curves_for_sketch):
+def _extract_axis_world(axis_ent, curves_for_sketch, preferred_comp=None):
     """Extract a revolve axis in world mm: { origin, end, direction, datum?, sketchName?, curveIndex? }."""
     import math
     if axis_ent is None:
         return None
+    wm = _world_m_for(axis_ent)
+    is_id_wm = _mat_is_identity(wm)
     out = {}
     # 1. Datum / ConstructionAxis
     try:
@@ -1671,17 +2138,18 @@ def _extract_axis_world(axis_ent, curves_for_sketch):
     if caxis is not None:
         try:
             nm = (caxis.name or '').strip().lower()
-            if nm in ('x axis', 'xaxis', 'x'):
-                out['datum'] = 'x'
-            elif nm in ('y axis', 'yaxis', 'y'):
-                out['datum'] = 'y'
-            elif nm in ('z axis', 'zaxis', 'z'):
-                out['datum'] = 'z'
+            if is_id_wm:
+                if nm in ('x axis', 'xaxis', 'x'):
+                    out['datum'] = 'x'
+                elif nm in ('y axis', 'yaxis', 'y'):
+                    out['datum'] = 'y'
+                elif nm in ('z axis', 'zaxis', 'z'):
+                    out['datum'] = 'z'
             g = caxis.geometry
-            orig = point_mm(g.origin)
+            orig = _mat_apply_point(wm, point_mm(g.origin))
             d = g.direction
             dlen = math.sqrt(float(d.x) ** 2 + float(d.y) ** 2 + float(d.z) ** 2) or 1.0
-            direction = [round(float(d.x) / dlen, 8), round(float(d.y) / dlen, 8), round(float(d.z) / dlen, 8)]
+            direction = _mat_apply_vec(wm, [float(d.x) / dlen, float(d.y) / dlen, float(d.z) / dlen], normalize=True)
             out['origin'] = orig
             out['direction'] = direction
             out['end'] = [round(orig[0] + direction[0] * 10.0, 6), round(orig[1] + direction[1] * 10.0, 6), round(orig[2] + direction[2] * 10.0, 6)]
@@ -1697,8 +2165,8 @@ def _extract_axis_world(axis_ent, curves_for_sketch):
     if sline is not None:
         try:
             wg = sline.worldGeometry
-            p0 = point_mm(wg.startPoint)
-            p1 = point_mm(wg.endPoint)
+            p0 = _mat_apply_point(wm, point_mm(wg.startPoint))
+            p1 = _mat_apply_point(wm, point_mm(wg.endPoint))
             dx, dy, dz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
             dlen = math.sqrt(dx * dx + dy * dy + dz * dz)
             if dlen > 1e-7:
@@ -1706,11 +2174,12 @@ def _extract_axis_world(axis_ent, curves_for_sketch):
                 out['end'] = p1
                 out['direction'] = [round(dx / dlen, 8), round(dy / dlen, 8), round(dz / dlen, 8)]
                 try:
-                    sk_name = sline.parentSketch.name
-                    if sk_name in curves_for_sketch:
-                        out['sketchName'] = sk_name
-                        out['sketchStepId'] = 'sketch:%s' % sk_name
-                        ci = curve_index_for(entity_geometry(sline), curves_for_sketch[sk_name])
+                    sk_obj = sline.parentSketch
+                    sk_rec = _resolve_sketch_rec(curves_for_sketch, sketch_obj=sk_obj, preferred_comp=preferred_comp)
+                    if sk_rec is not None:
+                        out['sketchName'] = sk_rec['name']
+                        out['sketchStepId'] = sk_rec['id']
+                        ci = curve_index_for(entity_geometry(sline), sk_rec['curves'])
                         if ci >= 0:
                             out['curveIndex'] = ci
                 except Exception:
@@ -1727,8 +2196,8 @@ def _extract_axis_world(axis_ent, curves_for_sketch):
     if bedge is not None:
         try:
             g = bedge.geometry
-            p0 = point_mm(g.startPoint)
-            p1 = point_mm(g.endPoint)
+            p0 = _mat_apply_point(wm, point_mm(g.startPoint))
+            p1 = _mat_apply_point(wm, point_mm(g.endPoint))
             dx, dy, dz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
             dlen = math.sqrt(dx * dx + dy * dy + dz * dz)
             if dlen > 1e-7:
@@ -1746,18 +2215,18 @@ def _extract_axis_world(axis_ent, curves_for_sketch):
             continue
         try:
             if hasattr(g, 'startPoint') and hasattr(g, 'endPoint'):
-                p0 = point_mm(g.startPoint)
-                p1 = point_mm(g.endPoint)
+                p0 = _mat_apply_point(wm, point_mm(g.startPoint))
+                p1 = _mat_apply_point(wm, point_mm(g.endPoint))
                 dx, dy, dz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
                 dlen = math.sqrt(dx * dx + dy * dy + dz * dz)
                 if dlen > 1e-7:
                     return {'origin': p0, 'end': p1, 'direction': [round(dx / dlen, 8), round(dy / dlen, 8), round(dz / dlen, 8)]}
             if hasattr(g, 'origin') and hasattr(g, 'direction'):
-                p0 = point_mm(g.origin)
+                p0 = _mat_apply_point(wm, point_mm(g.origin))
                 d = g.direction
                 dlen = math.sqrt(float(d.x) ** 2 + float(d.y) ** 2 + float(d.z) ** 2)
                 if dlen > 1e-7:
-                    direction = [round(float(d.x) / dlen, 8), round(float(d.y) / dlen, 8), round(float(d.z) / dlen, 8)]
+                    direction = _mat_apply_vec(wm, [float(d.x) / dlen, float(d.y) / dlen, float(d.z) / dlen], normalize=True)
                     return {
                         'origin': p0,
                         'end': [round(p0[0] + direction[0] * 10.0, 6), round(p0[1] + direction[1] * 10.0, 6), round(p0[2] + direction[2] * 10.0, 6)],
@@ -1843,27 +2312,31 @@ def serialize_loft(feature, index, curves_for_sketch):
         if not prof_objs and hasattr(ent, 'profileLoops'):
             prof_objs = [ent]
         if prof_objs:
-            sketch_name = None
+            feat_comp = getattr(feature, 'parentComponent', None)
+            sketch_rec = None
             try:
-                sketch_name = prof_objs[0].parentSketch.name
+                cand_sk = prof_objs[0].parentSketch
+                if cand_sk is not None:
+                    sketch_rec = _resolve_sketch_rec(curves_for_sketch, sketch_obj=cand_sk, preferred_comp=feat_comp)
             except Exception:
-                sketch_name = None
-            if not sketch_name or sketch_name not in curves_for_sketch:
+                sketch_rec = None
+            if sketch_rec is None:
                 for p in prof_objs:
-                    for name in _profile_sketch_names(p):
-                        if name in curves_for_sketch:
-                            sketch_name = name
+                    for sk_obj in _profile_sketch_objects(p):
+                        sketch_rec = _resolve_sketch_rec(curves_for_sketch, sketch_obj=sk_obj, preferred_comp=feat_comp)
+                        if sketch_rec is not None:
                             break
-                    if sketch_name in curves_for_sketch:
+                    if sketch_rec is not None:
                         break
-            if not sketch_name or sketch_name not in curves_for_sketch:
+            if sketch_rec is None:
                 return unsupported(
                     feature,
                     index,
                     'Loft %s: section %d profile sketch was not found in exported sketches.'
                     % (feature.name or '', si + 1),
                 )
-            curves = curves_for_sketch[sketch_name]
+            sketch_name = sketch_rec['name']
+            curves = sketch_rec['curves']
             profiles = []
             for p in prof_objs:
                 indexes = profile_curves(p, curves)
@@ -1885,7 +2358,7 @@ def serialize_loft(feature, index, curves_for_sketch):
             sections.append(
                 {
                     'kind': 'profile',
-                    'sketchStepId': 'sketch:%s' % sketch_name,
+                    'sketchStepId': sketch_rec['id'],
                     'sketchName': sketch_name,
                     'profiles': profiles,
                 }
@@ -1939,25 +2412,29 @@ def serialize_revolve(feature, index, curves_for_sketch):
     """Serialize a Fusion RevolveFeature into a manifest step."""
     import math
     profile_objects = _profiles_of(feature)
-    sketch_name = None
+    feat_comp = getattr(feature, 'parentComponent', None)
+    sketch_rec = None
     try:
-        sketch_name = feature.profile.parentSketch.name
+        cand_sk = feature.profile.parentSketch
+        if cand_sk is not None:
+            sketch_rec = _resolve_sketch_rec(curves_for_sketch, sketch_obj=cand_sk, preferred_comp=feat_comp)
     except Exception:
-        sketch_name = None
-    if not sketch_name or sketch_name not in curves_for_sketch:
+        sketch_rec = None
+    if sketch_rec is None:
         for profile in profile_objects:
-            for name in _profile_sketch_names(profile):
-                if name in curves_for_sketch:
-                    sketch_name = name
+            for sk_obj in _profile_sketch_objects(profile):
+                sketch_rec = _resolve_sketch_rec(curves_for_sketch, sketch_obj=sk_obj, preferred_comp=feat_comp)
+                if sketch_rec is not None:
                     break
-            if sketch_name in curves_for_sketch:
+            if sketch_rec is not None:
                 break
     if not profile_objects:
         return unsupported(feature, index, 'Revolve %s: Kerno could not read its profile.' % (feature.name or ''))
-    if not sketch_name or sketch_name not in curves_for_sketch:
+    if sketch_rec is None:
         return unsupported(feature, index, 'Revolve %s: profile sketch could not be matched.' % (feature.name or ''))
 
-    curves = curves_for_sketch[sketch_name]
+    sketch_name = sketch_rec['name']
+    curves = sketch_rec['curves']
     profiles = []
     for item in profile_objects:
         indexes = profile_curves(item, curves)
@@ -1974,7 +2451,7 @@ def serialize_revolve(feature, index, curves_for_sketch):
 
     axis_info = None
     try:
-        axis_info = _extract_axis_world(feature.axis, curves_for_sketch)
+        axis_info = _extract_axis_world(feature.axis, curves_for_sketch, preferred_comp=feat_comp)
     except Exception:
         axis_info = None
     if not axis_info:
@@ -2078,7 +2555,7 @@ def serialize_revolve(feature, index, curves_for_sketch):
         'type': 'revolve',
         'id': feature_id(feature, index),
         'name': feature.name or 'Revolve',
-        'sketchStepId': 'sketch:%s' % sketch_name,
+        'sketchStepId': sketch_rec['id'],
         'sketchName': sketch_name,
         'profiles': profiles,
         'axis': axis_info,
@@ -2145,44 +2622,62 @@ def serialize_scale(design, feature, index):
         try:
             pt_ent = getattr(feature, 'point', None)
             if pt_ent is not None:
+                p_wm = _world_m_for(pt_ent)
                 for attr in ('worldGeometry', 'geometry'):
                     g = getattr(pt_ent, attr, None)
                     if g is not None and hasattr(g, 'x') and hasattr(g, 'y') and hasattr(g, 'z'):
-                        anchor_pt = point_mm(g)
+                        anchor_pt = _mat_apply_point(p_wm, point_mm(g))
                         break
         except Exception:
             pass
 
     _read_scale_props()
 
-    tlo = getattr(feature, 'timelineObject', None)
-    if (not targets or (mode == 'uniform' and factor is None) or (mode == 'nonUniform' and (sx is None or sy is None or sz is None)) or anchor_pt is None) and tlo is not None:
-        pre_bodies = []
+    def _scan_scale_bodies():
+        out = []
+        comps = []
+        feat_comp = getattr(feature, 'parentComponent', None)
+        if feat_comp is not None:
+            comps.append(feat_comp)
         try:
-            for b in design.rootComponent.bRepBodies:
-                if b.isSolid:
-                    d = _describe_body(b)
-                    if d:
-                        pre_bodies.append(d)
+            ac = getattr(design, 'allComponents', None)
+            if ac is not None:
+                for ci in range(int(ac.count)):
+                    c = ac.item(ci)
+                    if c not in comps:
+                        comps.append(c)
         except Exception:
             pass
+        if not comps and design.rootComponent is not None:
+            comps = [design.rootComponent]
+        for c in comps:
+            try:
+                for b in c.bRepBodies:
+                    if b.isSolid:
+                        d = _describe_body(b)
+                        if d:
+                            out.append(d)
+            except Exception:
+                continue
+        return out
+
+    tlo = getattr(feature, 'timelineObject', None)
+    if (not targets or (mode == 'uniform' and factor is None) or (mode == 'nonUniform' and (sx is None or sy is None or sz is None)) or anchor_pt is None) and tlo is not None:
+        pre_bodies = _scan_scale_bodies()
         try:
             tlo.rollTo(False)
             _read_scale_props()
-            post_bodies = []
-            for b in design.rootComponent.bRepBodies:
-                if b.isSolid:
-                    d = _describe_body(b)
-                    if d:
-                        post_bodies.append(d)
+            post_bodies = _scan_scale_bodies()
+            def _same_body_key(a, b):
+                return a.get('name') == b.get('name') and a.get('component', '') == b.get('component', '')
             if not targets and pre_bodies:
                 for pre in pre_bodies:
-                    post = next((pb for pb in post_bodies if pb.get('name') == pre.get('name')), None)
+                    post = next((pb for pb in post_bodies if _same_body_key(pb, pre)), None)
                     if post and post.get('bbox') != pre.get('bbox'):
                         targets.append(pre)
             if targets and post_bodies:
                 ref_pre = targets[0]
-                ref_post = next((pb for pb in post_bodies if pb.get('name') == ref_pre.get('name')), None)
+                ref_post = next((pb for pb in post_bodies if _same_body_key(pb, ref_pre)), None)
                 if ref_post is None and len(post_bodies) == 1:
                     ref_post = post_bodies[0]
                 if ref_post and ref_pre.get('bbox') and ref_post.get('bbox'):
@@ -2342,7 +2837,7 @@ def edge_sets_of(feature, kind=None):
                     point = edge.geometry.evaluate(0.5)[0]
                 except Exception:
                     continue
-            mid = point_mm(point)
+            mid = _mat_apply_point(_world_m_for(edge), point_mm(point))
             mkey = (round(mid[0], 3), round(mid[1], 3), round(mid[2], 3))
             if mkey in seen_mids:
                 continue
@@ -2444,7 +2939,11 @@ def serialize_edges_feature(feature, index, kind):
                         ok_n, nrm = bf.evaluator.getNormalAtPoint(pt)
                         if ok_n and nrm is not None:
                             nrm.normalize()
-                            bevel_faces.append((point_mm(pt), [float(nrm.x), float(nrm.y), float(nrm.z)]))
+                            bf_wm = _world_m_for(bf)
+                            bevel_faces.append((
+                                _mat_apply_point(bf_wm, point_mm(pt)),
+                                _mat_apply_vec(bf_wm, [float(nrm.x), float(nrm.y), float(nrm.z)], normalize=True),
+                            ))
                     except Exception:
                         continue
             if d1_mm is not None and d2_mm is not None and abs(d1_mm - d2_mm) > 1e-4 and bevel_faces:
@@ -2477,24 +2976,31 @@ def serialize_edges_feature(feature, index, kind):
     return base
 
 
-def _describe_body(body):
-    """Where a body is, in the terms that find it again in Kerno."""
+def _describe_body(body, override_m=None):
+    """Where a body is, in world mm terms that find it again in Kerno."""
+    if body is None:
+        return None
     entry = {'name': getattr(body, 'name', '') or ''}
+    comp_nm = _entity_component_name(body)
+    if comp_nm:
+        entry['component'] = comp_nm
+    wm = override_m if override_m is not None else _world_m_for(body)
     try:
-        entry['centroid'] = point_mm(body.physicalProperties.centroid)
+        entry['centroid'] = _mat_apply_point(wm, point_mm(body.physicalProperties.centroid))
     except Exception:
         try:
             box = body.preciseBoundingBox
-            entry['centroid'] = [
+            c = [
                 mm((box.minPoint.x + box.maxPoint.x) / 2.0),
                 mm((box.minPoint.y + box.maxPoint.y) / 2.0),
                 mm((box.minPoint.z + box.maxPoint.z) / 2.0),
             ]
+            entry['centroid'] = _mat_apply_point(wm, c)
         except Exception:
             return None
     try:
         box = body.preciseBoundingBox
-        entry['bbox'] = [
+        bb = [
             mm(box.minPoint.x),
             mm(box.minPoint.y),
             mm(box.minPoint.z),
@@ -2502,9 +3008,42 @@ def _describe_body(body):
             mm(box.maxPoint.y),
             mm(box.maxPoint.z),
         ]
+        entry['bbox'] = _mat_apply_bbox(wm, bb)
     except Exception:
         pass
     return entry
+
+
+def _collect_bodies_in_occurrence(occ, parent_m=None, depth=0):
+    """Collect solid body targets inside an Occurrence (and nested occurrences) in world mm."""
+    if occ is None or depth > 24:
+        return []
+    base_m = parent_m if parent_m is not None else _mat_identity()
+    local_m = _mat_from_fusion(getattr(occ, 'transform2', None) or getattr(occ, 'transform', None)) or _mat_identity()
+    world_m = _mat_mul(base_m, local_m)
+    out = []
+    comp = getattr(occ, 'component', None)
+    if comp is None:
+        return out
+    try:
+        bs = getattr(comp, 'bRepBodies', None)
+        if bs is not None:
+            for bi in range(int(bs.count)):
+                b = bs.item(bi)
+                if _safe_bool(b, 'isSolid', True):
+                    d = _describe_body(b, override_m=world_m)
+                    if d:
+                        out.append(d)
+    except Exception:
+        pass
+    try:
+        occs = getattr(comp, 'occurrences', None)
+        if occs is not None:
+            for oi in range(int(occs.count)):
+                out.extend(_collect_bodies_in_occurrence(occs.item(oi), parent_m=world_m, depth=depth + 1))
+    except Exception:
+        pass
+    return out
 
 
 def _unwrap_bodies(source):
@@ -2550,6 +3089,25 @@ def serialize_bodies_feature(feature, index, kind):
             described = _describe_body(body)
             if described:
                 targets.append(described)
+    if not targets and kind == 'remove':
+        # Removing an Occurrence removes all solid bodies inside that component.
+        for attr in ('itemToRemove', 'inputEntities', 'entities'):
+            try:
+                src = getattr(feature, attr, None)
+            except Exception:
+                src = None
+            if src is None:
+                continue
+            for item in _unwrap_bodies(src):
+                ot = str(getattr(item, 'objectType', '') or '')
+                if 'Occurrence' in ot:
+                    targets.extend(_collect_bodies_in_occurrence(item))
+                else:
+                    described = _describe_body(item)
+                    if described:
+                        targets.append(described)
+            if targets:
+                break
     if not targets:
         return unsupported(
             feature,
@@ -2608,12 +3166,13 @@ def _faces_of(feature):
             continue
         for face in _unwrap_faces(source):
             entry = {}
+            f_wm = _world_m_for(face)
             try:
-                entry['at'] = point_mm(face.centroid)
+                entry['at'] = _mat_apply_point(f_wm, point_mm(face.centroid))
             except Exception:
                 continue
             try:
-                entry['normal'] = vec_mm(face.geometry.normal, 1.0)
+                entry['normal'] = _mat_apply_vec(f_wm, vec_mm(face.geometry.normal, 1.0), normalize=True)
             except Exception:
                 pass
             try:
@@ -2621,6 +3180,8 @@ def _faces_of(feature):
                 if described:
                     entry['body'] = described
                     entry['bodyName'] = described.get('name', '')
+                    if described.get('component'):
+                        entry['component'] = described['component']
             except Exception:
                 pass
             found.append(entry)
@@ -2745,8 +3306,9 @@ def _plane_from_sketch_line(sketch_line):
         sp = getattr(wg, 'startPoint', None)
         ep = getattr(wg, 'endPoint', None)
         if sp is not None and ep is not None:
-            origin = point_mm(sp)
-            end_pt = point_mm(ep)
+            sl_wm = _world_m_for(sline)
+            origin = _mat_apply_point(sl_wm, point_mm(sp))
+            end_pt = _mat_apply_point(sl_wm, point_mm(ep))
         elif fr is not None:
             g = getattr(sline, 'geometry', None)
             sp2 = getattr(g, 'startPoint', None)
@@ -2827,11 +3389,12 @@ def serialize_split(feature, index):
         if 'ConstructionPlane' in sot:
             geom = getattr(splitting, 'geometry', None)
             if geom is not None:
+                sp_wm = _world_m_for(splitting)
                 tool = {
                     'kind': 'plane',
                     'name': str(getattr(splitting, 'name', '') or ''),
-                    'origin': point_mm(geom.origin),
-                    'normal': vec_mm(geom.normal, 1.0),
+                    'origin': _mat_apply_point(sp_wm, point_mm(geom.origin)),
+                    'normal': _mat_apply_vec(sp_wm, vec_mm(geom.normal, 1.0), normalize=True),
                 }
         if tool is None and 'SketchLine' in sot:
             pl = _plane_from_sketch_line(splitting)
@@ -2844,13 +3407,14 @@ def serialize_split(feature, index):
                 }
         if tool is None:
             described = _describe_body(getattr(splitting, 'body', None))
+            sp_wm = _world_m_for(splitting)
             entry = {}
             try:
-                entry['at'] = point_mm(splitting.centroid)
+                entry['at'] = _mat_apply_point(sp_wm, point_mm(splitting.centroid))
             except Exception:
                 pass
             try:
-                entry['normal'] = vec_mm(splitting.geometry.normal, 1.0)
+                entry['normal'] = _mat_apply_vec(sp_wm, vec_mm(splitting.geometry.normal, 1.0), normalize=True)
             except Exception:
                 pass
             if not (entry.get('at') and entry.get('normal')):
@@ -2926,10 +3490,11 @@ def serialize_mirror(feature, index):
     plane = None
     try:
         mirror_plane = feature.mirrorPlane
+        mp_wm = _world_m_for(mirror_plane)
         entry = {}
         is_face = False
         try:
-            entry['at'] = point_mm(mirror_plane.centroid)
+            entry['at'] = _mat_apply_point(mp_wm, point_mm(mirror_plane.centroid))
             is_face = True
         except Exception:
             pass
@@ -2937,11 +3502,11 @@ def serialize_mirror(feature, index):
             try:
                 geom = getattr(mirror_plane, 'geometry', None)
                 if geom is not None and getattr(geom, 'origin', None) is not None:
-                    entry['at'] = point_mm(geom.origin)
+                    entry['at'] = _mat_apply_point(mp_wm, point_mm(geom.origin))
             except Exception:
                 pass
         try:
-            entry['normal'] = vec_mm(mirror_plane.geometry.normal, 1.0)
+            entry['normal'] = _mat_apply_vec(mp_wm, vec_mm(mirror_plane.geometry.normal, 1.0), normalize=True)
         except Exception:
             pass
         if entry.get('at') and entry.get('normal'):
@@ -2990,20 +3555,18 @@ def serialize_move(feature, index):
     if len(values) < 12:
         return unsupported(feature, index, 'Move %s has a transform Kerno could not read.' % (feature.name or ''))
 
-    tx, ty, tz = mm(values[3]), mm(values[7]), mm(values[11])
-    r00, r01, r02 = values[0], values[1], values[2]
-    r10, r11, r12 = values[4], values[5], values[6]
-    r20, r21, r22 = values[8], values[9], values[10]
-
-    # Kerno rotates about X, then Y, then Z, so this is R = Rz * Ry * Rx.
-    sy = max(-1.0, min(1.0, -r20))
-    ry = math.asin(sy)
-    if abs(sy) < 0.999999:
-        rx = math.atan2(r21, r22)
-        rz = math.atan2(r10, r00)
-    else:
-        rx = math.atan2(-r12, r11)
-        rz = 0.0
+    local_m = [float(v) for v in values[:16]] if len(values) >= 16 else [
+        float(values[0]), float(values[1]), float(values[2]), float(values[3]),
+        float(values[4]), float(values[5]), float(values[6]), float(values[7]),
+        float(values[8]), float(values[9]), float(values[10]), float(values[11]),
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    local_m[3] = mm(local_m[3])
+    local_m[7] = mm(local_m[7])
+    local_m[11] = mm(local_m[11])
+    wm = _world_m_for(feature)
+    world_move_m = _mat_mul(_mat_mul(wm, local_m), _mat_inv(wm)) if not _mat_is_identity(wm) else local_m
+    translation, rotation = _mat_to_translation_euler_deg(world_move_m)
 
     step = {
         'kind': 'feature',
@@ -3011,8 +3574,8 @@ def serialize_move(feature, index):
         'id': feature_id(feature, index),
         'name': feature.name or 'Move',
         'targets': targets,
-        'translation': [tx, ty, tz],
-        'rotation': [math.degrees(rx), math.degrees(ry), math.degrees(rz)],
+        'translation': translation,
+        'rotation': rotation,
     }
     if faces:
         step['faces'] = faces
@@ -3022,8 +3585,11 @@ def serialize_move(feature, index):
     return step
 
 
-def _world_path_segment(entity):
+def _world_path_segment(entity, fallback_wm=None):
     """Convert a Fusion PathEntity.entity (BRepEdge or SketchCurve) to a 3D world-space segment."""
+    wm = _world_m_for(entity)
+    if _mat_is_identity(wm) and fallback_wm is not None:
+        wm = fallback_wm
     geom = None
     try:
         geom = getattr(entity, 'worldGeometry', None)
@@ -3038,7 +3604,7 @@ def _world_path_segment(entity):
         return None
     line = adsk.core.Line3D.cast(geom)
     if line is not None:
-        return {'kind': 'line', 'a': point_mm(line.startPoint), 'b': point_mm(line.endPoint)}
+        return {'kind': 'line', 'a': _mat_apply_point(wm, point_mm(line.startPoint)), 'b': _mat_apply_point(wm, point_mm(line.endPoint))}
     arc = adsk.core.Arc3D.cast(geom)
     if arc is not None:
         try:
@@ -3046,15 +3612,20 @@ def _world_path_segment(entity):
             ok, sp, ep = ev.getParameterExtents()
             if ok:
                 mid = ev.getPointAtParameter(sp + (ep - sp) * 0.5)[1]
-                return {'kind': 'arc', 'a': point_mm(arc.startPoint), 'mid': point_mm(mid), 'b': point_mm(arc.endPoint)}
+                return {
+                    'kind': 'arc',
+                    'a': _mat_apply_point(wm, point_mm(arc.startPoint)),
+                    'mid': _mat_apply_point(wm, point_mm(mid)),
+                    'b': _mat_apply_point(wm, point_mm(arc.endPoint)),
+                }
         except Exception:
             pass
     circle = adsk.core.Circle3D.cast(geom)
     if circle is not None:
         return {
             'kind': 'circle',
-            'center': point_mm(circle.center),
-            'normal': vec_mm(circle.normal, 1.0),
+            'center': _mat_apply_point(wm, point_mm(circle.center)),
+            'normal': _mat_apply_vec(wm, vec_mm(circle.normal, 1.0), normalize=True),
             'radius': mm(circle.radius),
         }
     try:
@@ -3067,7 +3638,7 @@ def _world_path_segment(entity):
                 t = sp + (ep - sp) * (si / float(steps))
                 ok_p, p = ev.getPointAtParameter(t)
                 if ok_p:
-                    pts.append(point_mm(p))
+                    pts.append(_mat_apply_point(wm, point_mm(p)))
             if len(pts) >= 2:
                 return {'kind': 'polyline', 'points': pts}
     except Exception:
@@ -3098,15 +3669,25 @@ def serialize_sweep(feature, index, curves_for_sketch):
     if not profile_list:
         return unsupported(feature, index, 'Sweep %s: Kerno could not read its profile.' % (feature.name or ''))
 
+    feat_comp = getattr(feature, 'parentComponent', None)
     sketch = None
     try:
         sketch = profile_list[0].parentSketch
     except Exception:
         sketch = None
-    if sketch is None or sketch.name not in curves_for_sketch:
+    sketch_rec = _resolve_sketch_rec(curves_for_sketch, sketch_obj=sketch, preferred_comp=feat_comp)
+    if sketch_rec is None:
+        for prof in profile_list:
+            for sk_obj in _profile_sketch_objects(prof):
+                sketch_rec = _resolve_sketch_rec(curves_for_sketch, sketch_obj=sk_obj, preferred_comp=feat_comp)
+                if sketch_rec is not None:
+                    break
+            if sketch_rec is not None:
+                break
+    if sketch_rec is None:
         return unsupported(feature, index, 'Sweep %s: profile sketch could not be matched.' % (feature.name or ''))
-    sketch_name = sketch.name
-    curves = curves_for_sketch[sketch_name]
+    sketch_name = sketch_rec['name']
+    curves = sketch_rec['curves']
     profiles = []
     for prof in profile_list:
         matched = profile_curves(prof, curves)
@@ -3134,15 +3715,20 @@ def serialize_sweep(feature, index, curves_for_sketch):
                         ev_v = getattr(ent, 'endVertex', None)
                         g = getattr(ent, 'geometry', None)
                         if sv is not None and ev_v is not None and adsk.core.Line3D.cast(g) is not None:
-                            seg = {'kind': 'line', 'a': point_mm(sv.geometry), 'b': point_mm(ev_v.geometry)}
+                            e_wm = _world_m_for(ent)
+                            seg = {
+                                'kind': 'line',
+                                'a': _mat_apply_point(e_wm, point_mm(sv.geometry)),
+                                'b': _mat_apply_point(e_wm, point_mm(ev_v.geometry)),
+                            }
                     except Exception:
                         pass
                     if seg is None:
-                        seg = _world_path_segment(ent)
+                        seg = _world_path_segment(ent, fallback_wm=_world_m_for(feature))
                 if seg is None:
                     curve = getattr(pe, 'curve', None)
                     if curve is not None:
-                        seg = _world_path_segment(type('_Wrap', (), {'geometry': curve})())
+                        seg = _world_path_segment(type('_Wrap', (), {'geometry': curve})(), fallback_wm=_world_m_for(feature))
                 if seg is not None:
                     segments.append(seg)
     except Exception:
@@ -3167,7 +3753,7 @@ def serialize_sweep(feature, index, curves_for_sketch):
         'type': 'sweep',
         'id': feature_id(feature, index),
         'name': feature.name or 'Sweep',
-        'sketchStepId': 'sketch:%s' % sketch_name,
+        'sketchStepId': sketch_rec['id'],
         'sketchName': sketch_name,
         'profiles': profiles,
         'segments': segments,
@@ -3195,13 +3781,14 @@ def _direction_vec_of(entity):
         except Exception:
             geom = None
     if geom is not None:
+        d_wm = _world_m_for(entity)
         for attr in ('direction', 'normal'):
             try:
                 v = getattr(geom, attr, None)
                 if v is not None:
                     n = (v.x * v.x + v.y * v.y + v.z * v.z) ** 0.5
                     if n > 1e-9:
-                        return [round(v.x / n, 6), round(v.y / n, 6), round(v.z / n, 6)]
+                        return _mat_apply_vec(d_wm, [v.x / n, v.y / n, v.z / n], normalize=True)
             except Exception:
                 pass
         try:
@@ -3211,7 +3798,7 @@ def _direction_vec_of(entity):
                 dx, dy, dz = ep.x - sp.x, ep.y - sp.y, ep.z - sp.z
                 n = (dx * dx + dy * dy + dz * dz) ** 0.5
                 if n > 1e-9:
-                    return [round(dx / n, 6), round(dy / n, 6), round(dz / n, 6)]
+                    return _mat_apply_vec(d_wm, [dx / n, dy / n, dz / n], normalize=True)
         except Exception:
             pass
     return None
@@ -3286,6 +3873,243 @@ def serialize_pattern_rect(feature, index):
     return step
 
 
+def _serialize_sketch_into_registry(sketch, sketch_reg, timeline_index, warnings_out):
+    """Serialize one Fusion Sketch into a _SketchRegistry entry (collision-free across components)."""
+    try:
+        curves, found, dropped = serialize_sketch(sketch)
+    except Exception:
+        curves, found, dropped = [], {}, ['the sketch']
+    try:
+        texts = serialize_sketch_texts(sketch)
+    except Exception:
+        texts = []
+    try:
+        sketch_constraints, sketch_dimensions = serialize_sketch_constraints_and_dimensions(sketch)
+    except Exception:
+        sketch_constraints, sketch_dimensions = [], []
+    if texts:
+        found['texts'] = len(texts)
+    sname = _safe_str(sketch, 'name', 'Sketch')
+    reason = ''
+    if dropped:
+        total_c = len(curves) + len(dropped)
+        reason = 'Sketch %s: %d of %d curves came across (%s could not be read).' % (
+            sname,
+            len(curves),
+            total_c,
+            ', '.join(sorted(set(dropped))),
+        )
+    elif not curves and not texts:
+        reason = 'Sketch %s has no lines, arcs, or circles.' % sname
+    if reason and warnings_out is not None:
+        warnings_out.append(reason)
+    info = {
+        'curves': curves,
+        'texts': texts,
+        'constraints': sketch_constraints,
+        'dimensions': sketch_dimensions,
+        'reason': reason,
+        'found': {k: v for k, v in (found or {}).items() if v},
+    }
+    return sketch_reg.register(sketch, curves, info, timeline_index=timeline_index)
+
+
+def _build_sketch_manifest_step(sketch, rec):
+    """Build a replayManifest sketch step in world space from a _SketchRegistry record."""
+    info = rec['info']
+    frame = _frame_of(sketch)
+    if frame is None:
+        wm = _world_m_for(sketch)
+        if not _mat_is_identity(wm):
+            frame = {
+                'origin': _mat_apply_point(wm, [0.0, 0.0, 0.0]),
+                'xAxis': _mat_apply_vec(wm, [1.0, 0.0, 0.0], normalize=True),
+                'yAxis': _mat_apply_vec(wm, [0.0, 1.0, 0.0], normalize=True),
+                'normal': _mat_apply_vec(wm, [0.0, 0.0, 1.0], normalize=True),
+            }
+    step = {
+        'kind': 'sketch',
+        'id': rec['id'],
+        'name': rec['name'],
+        'frame': frame,
+        'curves': info['curves'],
+        'found': info.get('found') or {},
+    }
+    if rec.get('component'):
+        step['component'] = rec['component']
+    if info.get('texts'):
+        step['texts'] = info['texts']
+    if info.get('constraints'):
+        step['constraints'] = info['constraints']
+    if info.get('dimensions'):
+        step['dimensions'] = info['dimensions']
+    if info.get('reason'):
+        step['reason'] = info['reason']
+    return step
+
+
+def _serialize_construction_plane_step(cp, order, root):
+    """Serialize a ConstructionPlane at its timeline position in world mm."""
+    try:
+        geom = cp.geometry
+    except Exception:
+        return None
+    if geom is None:
+        return None
+    wm = _world_m_for(cp)
+    is_id_wm = _mat_is_identity(wm)
+    origin = _mat_apply_point(wm, point_mm(geom.origin))
+    normal = _mat_apply_vec(wm, vec_mm(geom.normal), normalize=True)
+    x_axis = _mat_apply_vec(wm, vec_mm(geom.uDirection), normalize=True)
+    y_axis = _mat_apply_vec(wm, vec_mm(geom.vDirection), normalize=True)
+    step = {
+        'kind': 'feature',
+        'type': 'constructionPlane',
+        'id': feature_id(cp, order),
+        'name': _safe_str(cp, 'name', 'Plane'),
+        'origin': origin,
+        'normal': normal,
+        'xAxis': x_axis,
+        'yAxis': y_axis,
+        'visible': _safe_bool(cp, 'isVisible', True),
+    }
+    comp = _owner_component_of(cp)
+    cname = _comp_display_name(comp, root)
+    if cname:
+        step['component'] = cname
+    defn = getattr(cp, 'definition', None)
+    if defn is not None:
+        step['definitionType'] = str(getattr(defn, 'objectType', '')).rsplit('::', 1)[-1]
+        off_p = getattr(defn, 'offset', None)
+        if off_p is not None:
+            pd = _safe_param_dict(off_p)
+            if pd:
+                if 'valueMm' in pd:
+                    step['offsetMm'] = pd['valueMm']
+                if pd.get('expression'):
+                    step['offsetExpr'] = pd['expression']
+        if is_id_wm:
+            pe = getattr(defn, 'planarEntity', None)
+            if pe is not None:
+                pr = _dump_plane_ref(pe)
+                if pr and pr.get('kind') in ('origin', 'constructionPlane'):
+                    bn = str(pr.get('name') or '').strip().upper()
+                    if bn in ('XY', 'XZ', 'YZ'):
+                        step['basePlaneName'] = bn
+    return step
+
+
+def _comp_solid_targets_at(comp, world_m):
+    """Describe all solid BRepBodies directly owned by comp at the given world matrix."""
+    out = []
+    if comp is None:
+        return out
+    try:
+        bs = getattr(comp, 'bRepBodies', None)
+        if bs is None:
+            return out
+        for bi in range(int(bs.count)):
+            b = bs.item(bi)
+            if _safe_bool(b, 'isSolid', True):
+                d = _describe_body(b, override_m=world_m)
+                if d:
+                    out.append(d)
+    except Exception:
+        pass
+    return out
+
+
+def _emit_occurrence_delta_moves(step_id_prefix, step_name, before_by_ck, after_live, manifest_steps, seen_occ_paths):
+    """Compare occurrence transforms before vs after a timeline step (snapshot, occurrence, move, joint).
+    Emits world-space move steps for any component whose transform changed, and copy+move
+    steps when a new duplicate occurrence of an existing component with bodies appears."""
+    emitted = 0
+    for ck, occ_list in after_live.items():
+        if not occ_list:
+            continue
+        primary = occ_list[0]
+        m_after = primary['matrix']
+        comp = primary['comp']
+        comp_name = primary['compName']
+        m_before = before_by_ck.get(ck)
+        if m_before is not None:
+            delta_m = _mat_mul(m_after, _mat_inv(m_before))
+            if not _mat_is_identity(delta_m, tol=1e-4):
+                targets = _comp_solid_targets_at(comp, m_before)
+                if targets:
+                    translation, rotation = _mat_to_translation_euler_deg(delta_m)
+                    mstep = {
+                        'kind': 'feature',
+                        'type': 'move',
+                        'id': '%s-occ-%s' % (step_id_prefix, ck),
+                        'name': '%s (%s)' % (step_name, comp_name),
+                        'targets': targets,
+                        'translation': translation,
+                        'rotation': rotation,
+                        'component': comp_name,
+                    }
+                    manifest_steps.append(mstep)
+                    emitted += 1
+        # Check for newly added secondary instances (multi-instance components)
+        if len(occ_list) > 1 and m_before is not None:
+            for oi in range(1, len(occ_list)):
+                inst = occ_list[oi]
+                if inst['path'] in seen_occ_paths:
+                    continue
+                targets = _comp_solid_targets_at(comp, m_after)
+                if not targets:
+                    continue
+                manifest_steps.append({
+                    'kind': 'feature',
+                    'type': 'copypastebody',
+                    'id': '%s-instcopy-%s-%d' % (step_id_prefix, ck, oi),
+                    'name': 'Copy %s (%s)' % (comp_name, inst['path']),
+                    'targets': targets,
+                    'component': comp_name,
+                })
+                emitted += 1
+                inst_delta = _mat_mul(inst['matrix'], _mat_inv(m_after))
+                if not _mat_is_identity(inst_delta, tol=1e-4):
+                    translation, rotation = _mat_to_translation_euler_deg(inst_delta)
+                    manifest_steps.append({
+                        'kind': 'feature',
+                        'type': 'move',
+                        'id': '%s-instmove-%s-%d' % (step_id_prefix, ck, oi),
+                        'name': 'Place %s (%s)' % (comp_name, inst['path']),
+                        'targets': targets,
+                        'translation': translation,
+                        'rotation': rotation,
+                        'component': comp_name,
+                    })
+                    emitted += 1
+    for ck, occ_list in after_live.items():
+        if occ_list:
+            before_by_ck[ck] = occ_list[0]['matrix']
+            for inst in occ_list:
+                seen_occ_paths.add(inst['path'])
+    return emitted
+
+
+def _is_occurrence_move(feature):
+    """True if a Fusion MoveFeature targets Occurrence(s) rather than BRepBody/BRepFace."""
+    try:
+        ents = getattr(feature, 'inputEntities', None)
+        if ents is not None and int(ents.count) > 0:
+            has_occ = False
+            has_non_occ = False
+            for i in range(int(ents.count)):
+                ot = str(getattr(ents.item(i), 'objectType', '') or '')
+                if 'Occurrence' in ot:
+                    has_occ = True
+                else:
+                    has_non_occ = True
+            if has_occ and not has_non_occ:
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def build_manifest(document, progress_cb=None):
     app = adsk.core.Application.get()
     design = adsk.fusion.Design.cast(document.products.itemByProductType('DesignProductType'))
@@ -3335,174 +4159,165 @@ def build_manifest(document, progress_cb=None):
     except Exception:
         warnings.append('User parameters could not be read.')
 
-    curves_for_sketch = {}
-    sketches = []
+    comp_list = []
     try:
-        collection = root.sketches
-        for index in range(collection.count):
-            sketches.append(collection.item(index))
+        ac = getattr(design, 'allComponents', None)
+        if ac is not None and int(ac.count) > 0:
+            for ci in range(int(ac.count)):
+                comp_list.append(ac.item(ci))
+    except Exception:
+        pass
+    if not comp_list:
+        comp_list = [root]
+    is_multi_comp = len(comp_list) > 1
+
+    sketch_reg = _SketchRegistry(root)
+    try:
+        for comp in comp_list:
+            try:
+                collection = comp.sketches
+                for index in range(collection.count):
+                    sk = collection.item(index)
+                    _serialize_sketch_into_registry(sk, sketch_reg, _timeline_index(sk, -1), warnings)
+            except Exception:
+                pass
     except Exception:
         warnings.append('The sketches could not be read from this design.')
 
-    # Every sketch is read first, whatever order Fusion lists them in, because an
-    # extrude needs its profile to be in this map.
-    sketch_info = {}
-    for sketch in sketches:
-        try:
-            curves, found, dropped = serialize_sketch(sketch)
-        except Exception:
-            curves, found, dropped = [], {}, ['the sketch']
-        try:
-            texts = serialize_sketch_texts(sketch)
-        except Exception:
-            texts = []
-        try:
-            sketch_constraints, sketch_dimensions = serialize_sketch_constraints_and_dimensions(sketch)
-        except Exception:
-            sketch_constraints, sketch_dimensions = [], []
-        if texts:
-            found['texts'] = len(texts)
-        curves_for_sketch[sketch.name] = curves
-        reason = ''
-        if dropped:
-            total = len(curves) + len(dropped)
-            reason = 'Sketch %s: %d of %d curves came across (%s could not be read).' % (
-                sketch.name,
-                len(curves),
-                total,
-                ', '.join(sorted(set(dropped))),
-            )
-        elif not curves and not texts:
-            reason = 'Sketch %s has no lines, arcs, or circles.' % sketch.name
-        if reason:
-            warnings.append(reason)
-        sketch_info[sketch.name] = {
-            'curves': curves,
-            'texts': texts,
-            'constraints': sketch_constraints,
-            'dimensions': sketch_dimensions,
-            'reason': reason,
-            'found': {key: value for key, value in (found or {}).items() if value},
-        }
-
-    # Sketches are NOT in Component.features. Merge both collections by timeline index
-    # so the steps replay in the order the timeline shows them.
-    entries = [(_timeline_index(sketch, -1), 0, sketch) for sketch in sketches]
-    features = root.features
-    for index in range(features.count):
-        feature = features.item(index)
-        entries.append((_timeline_index(feature, index), 1, feature))
-    entries.sort(key=lambda item: (item[0], item[1]))
-
-    total_entries = len(entries)
-    for entry_i, (order, rank, item) in enumerate(entries):
-        if progress_cb is not None and total_entries > 0 and (entry_i == 0 or (entry_i + 1) % 20 == 0 or entry_i + 1 == total_entries):
-            try:
-                pct = 72 + int(13 * (entry_i + 1) / max(1, total_entries))
-                progress_cb(pct, 'Walking timeline (%d / %d)…' % (entry_i + 1, total_entries))
-            except Exception:
-                pass
-            try:
-                adsk.doEvents()
-            except Exception:
-                pass
-        if rank == 0:
-            sketch = item
-            info = sketch_info.get(sketch.name) or {'curves': [], 'reason': 'the sketch could not be read', 'found': {}}
-            step = {
-                'kind': 'sketch',
-                'id': 'sketch:%s' % sketch.name,
-                'name': sketch.name,
-                'frame': _frame_of(sketch),
-                'curves': info['curves'],
-                'found': info.get('found') or {},
-            }
-            if info.get('texts'):
-                step['texts'] = info['texts']
-            if info.get('constraints'):
-                step['constraints'] = info['constraints']
-            if info.get('dimensions'):
-                step['dimensions'] = info['dimensions']
-            # A sketch that lost a curve is reported, never half-drawn.
-            if info.get('reason'):
-                step['reason'] = info['reason']
-            steps.append(step)
-            continue
-
-        feature = item
-        try:
-            suppressed = bool(feature.isSuppressed)
-        except Exception:
-            suppressed = False
-        if suppressed:
-            warnings.append('%s is suppressed in Fusion and was left out.' % (feature.name or 'A feature'))
-            continue
-
-        # A SketchFeature in this collection would double up the sketch pass above.
-        is_sketch_feature = False
-        try:
-            is_sketch_feature = adsk.fusion.SketchFeature.cast(feature) is not None
-        except Exception:
-            is_sketch_feature = False
-        if is_sketch_feature:
-            continue
-
-        # Fusion only exposes a feature's own selections when the timeline sits on it.
-        _roll_to(design, feature)
-
-        kind = short_type(feature)
-        if kind == 'extrude':
-            steps.append(serialize_extrude(feature, order, curves_for_sketch))
-        elif kind == 'revolve':
-            steps.append(serialize_revolve(feature, order, curves_for_sketch))
-        elif kind == 'loft':
-            steps.append(serialize_loft(feature, order, curves_for_sketch))
-        elif kind == 'scale':
-            steps.append(serialize_scale(design, feature, order))
-        elif kind == 'fillet':
-            steps.append(serialize_edges_feature(feature, order, 'fillet'))
-        elif kind == 'chamfer':
-            steps.append(serialize_edges_feature(feature, order, 'chamfer'))
-        elif kind == 'move':
-            steps.append(serialize_move(feature, order))
-        elif kind == 'copypastebody':
-            steps.append(serialize_bodies_feature(feature, order, 'copy'))
-        elif kind == 'remove':
-            steps.append(serialize_bodies_feature(feature, order, 'remove'))
-        elif kind == 'offsetfaces':
-            steps.append(serialize_faces_feature(feature, order, 'offsetfaces'))
-        elif kind == 'deleteface':
-            steps.append(serialize_faces_feature(feature, order, 'deleteface'))
-        elif kind == 'splitBody':
-            steps.append(serialize_split(feature, order))
-        elif kind == 'mirror':
-            steps.append(serialize_mirror(feature, order))
-        elif kind == 'combine':
-            steps.append(serialize_combine(feature, order))
-        elif kind == 'sweep':
-            steps.append(serialize_sweep(feature, order, curves_for_sketch))
-        elif kind == 'patternRect':
-            steps.append(serialize_pattern_rect(feature, order))
-        elif kind == 'feature' and (feature.name or '').lower().startswith('moveface'):
-            steps.append(serialize_moveface_by_diff(design, feature, order))
-        else:
-            steps.append(unsupported(feature, order))
-
-    expected = len(entries)
-    if len(steps) < expected:
-        warnings.append('%d timeline step(s) were left out.' % (expected - len(steps)))
-
-    # Put his timeline and any collapsed groups back where he left them.
+    prev_comp_transforms = {}
+    seen_occ_paths = set()
+    seen_manifest_sketches = set()
     try:
-        if original_marker is not None:
-            design.timeline.markerPosition = original_marker
-    except Exception:
-        pass
-    for grp in collapsed_groups:
+        tl = getattr(design, 'timeline', None)
+        if tl is not None:
+            tl_count = int(tl.count)
+            for ti in range(tl_count):
+                if progress_cb is not None and tl_count > 0 and (ti == 0 or (ti + 1) % 20 == 0 or ti + 1 == tl_count):
+                    try:
+                        pct = 72 + int(13 * (ti + 1) / max(1, tl_count))
+                        progress_cb(pct, 'Walking timeline (%d / %d)…' % (ti + 1, tl_count))
+                    except Exception:
+                        pass
+                    try:
+                        adsk.doEvents()
+                    except Exception:
+                        pass
+                try:
+                    t_obj = tl.item(ti)
+                    if _safe_bool(t_obj, 'isGroup', False):
+                        continue
+                    ent = None
+                    try:
+                        ent = t_obj.entity
+                    except Exception:
+                        ent = None
+                    if ent is None:
+                        continue
+                    t_idx = int(getattr(t_obj, 'index', ti))
+                    t_name = _safe_str(t_obj, 'name') or _safe_str(ent, 'name') or ('Step %d' % ti)
+                    suppressed = _safe_bool(t_obj, 'isSuppressed', False)
+                    skind = short_type(ent)
+                    ent_parent = _owner_component_of(ent)
+                    comp_name = _comp_display_name(ent_parent, root)
+
+                    if skind == 'sketch':
+                        if suppressed:
+                            continue
+                        if is_multi_comp:
+                            _roll_to(design, ent)
+                            live_t = _collect_live_component_transforms(root)
+                            _set_world_xform_ctx(root, live_t, prev_comp_transforms, enabled=True)
+                            for ck, olist in live_t.items():
+                                if olist and ck not in prev_comp_transforms:
+                                    prev_comp_transforms[ck] = olist[0]['matrix']
+                                    for inst in olist:
+                                        seen_occ_paths.add(inst['path'])
+                        rec = sketch_reg.resolve(ent, preferred_comp=ent_parent)
+                        if rec is None:
+                            rec = _serialize_sketch_into_registry(ent, sketch_reg, t_idx, warnings)
+                        if rec['id'] not in seen_manifest_sketches:
+                            seen_manifest_sketches.add(rec['id'])
+                            steps.append(_build_sketch_manifest_step(ent, rec))
+                        continue
+
+                    if suppressed:
+                        if adsk.fusion.Feature.cast(ent) is not None:
+                            warnings.append('%s is suppressed in Fusion and was left out.' % (t_name or 'A feature'))
+                        continue
+
+                    if skind == 'constructionplane':
+                        if is_multi_comp:
+                            _roll_to(design, ent)
+                            live_t = _collect_live_component_transforms(root)
+                            _set_world_xform_ctx(root, live_t, prev_comp_transforms, enabled=True)
+                        cp_step = _serialize_construction_plane_step(ent, t_idx, root)
+                        if cp_step is not None:
+                            steps.append(cp_step)
+                        continue
+
+                    if skind in ('occurrence', 'snapshot', 'joint'):
+                        if is_multi_comp:
+                            try:
+                                tl.markerPosition = t_idx + 1
+                            except Exception:
+                                pass
+                            after_live = _collect_live_component_transforms(root)
+                            _set_world_xform_ctx(root, after_live, prev_comp_transforms, enabled=True)
+                            _emit_occurrence_delta_moves('tl-%d' % t_idx, t_name, prev_comp_transforms, after_live, steps, seen_occ_paths)
+                        continue
+
+                    is_sk_feat = False
+                    try:
+                        is_sk_feat = adsk.fusion.SketchFeature.cast(ent) is not None
+                    except Exception:
+                        is_sk_feat = False
+                    is_feat = False
+                    try:
+                        is_feat = adsk.fusion.Feature.cast(ent) is not None
+                    except Exception:
+                        is_feat = False
+                    if not is_feat or is_sk_feat:
+                        continue
+
+                    _roll_to(design, ent)
+                    if is_multi_comp:
+                        live_t = _collect_live_component_transforms(root)
+                        _set_world_xform_ctx(root, live_t, prev_comp_transforms, enabled=True)
+                        for ck, olist in live_t.items():
+                            if olist and ck not in prev_comp_transforms:
+                                prev_comp_transforms[ck] = olist[0]['matrix']
+                                for inst in olist:
+                                    seen_occ_paths.add(inst['path'])
+
+                    if is_multi_comp and skind == 'move' and _is_occurrence_move(ent):
+                        try:
+                            tl.markerPosition = t_idx + 1
+                        except Exception:
+                            pass
+                        after_live = _collect_live_component_transforms(root)
+                        _set_world_xform_ctx(root, after_live, prev_comp_transforms, enabled=True)
+                        _emit_occurrence_delta_moves('tl-%d' % t_idx, t_name, prev_comp_transforms, after_live, steps, seen_occ_paths)
+                        continue
+
+                    mstep = _serialize_manifest_feature(design, ent, t_idx, sketch_reg)
+                    if comp_name and isinstance(mstep, dict):
+                        mstep['component'] = comp_name
+                    steps.append(mstep)
+                except Exception as err:
+                    warnings.append('Timeline step %d: %s' % (ti, err))
+    finally:
+        _set_world_xform_ctx(None, enabled=False)
+        # Put his timeline and any collapsed groups back where he left them.
         try:
-            grp.isCollapsed = True
+            if original_marker is not None:
+                design.timeline.markerPosition = original_marker
         except Exception:
             pass
+        for grp in collapsed_groups:
+            try:
+                grp.isCollapsed = True
+            except Exception:
+                pass
 
     return {
         'version': 1,
@@ -3892,13 +4707,19 @@ def _dump_bbox_mm(bb):
         return None
 
 
-def _dump_body_summary(body):
+def _dump_body_summary(body, apply_world_xform=False):
     out = {'name': _safe_str(body, 'name', 'Body')}
     out['isSolid'] = _safe_bool(body, 'isSolid', True)
     out['isVisible'] = _safe_bool(body, 'isVisible', True)
+    wm = _world_m_for(body) if apply_world_xform else _mat_identity()
+    if apply_world_xform:
+        comp_nm = _entity_component_name(body)
+        if comp_nm:
+            out['component'] = comp_nm
     try:
         bb = _dump_bbox_mm(body.boundingBox)
         if bb:
+            bb = _mat_apply_bbox(wm, bb)
             out['bbox'] = bb
             out['centroid'] = [
                 round((bb[0] + bb[3]) * 0.5, 6),
@@ -3914,7 +4735,7 @@ def _dump_body_summary(body):
             out['areaMm2'] = round(float(props.area) * 100.0, 4)
             com = getattr(props, 'centerOfMass', None)
             if com is not None:
-                out['centerOfMass'] = point_mm(com)
+                out['centerOfMass'] = _mat_apply_point(wm, point_mm(com))
     except Exception:
         pass
     try:
@@ -3942,6 +4763,7 @@ def _dump_body_summary(body):
 
 def _dump_edge_target(edge):
     out = {}
+    e_wm = _world_m_for(edge)
     try:
         ev = edge.geometry.evaluator
         ok, sp, ep = ev.getParameterExtents()
@@ -3950,11 +4772,11 @@ def _dump_edge_target(edge):
             ok_m, p_m = ev.getPointAtParameter((sp + ep) * 0.5)
             ok_e, p_e = ev.getPointAtParameter(ep)
             if ok_m and p_m is not None:
-                out['midpoint'] = point_mm(p_m)
+                out['midpoint'] = _mat_apply_point(e_wm, point_mm(p_m))
             if ok_s and p_s is not None:
-                out['start'] = point_mm(p_s)
+                out['start'] = _mat_apply_point(e_wm, point_mm(p_s))
             if ok_e and p_e is not None:
-                out['end'] = point_mm(p_e)
+                out['end'] = _mat_apply_point(e_wm, point_mm(p_e))
             ok_l, length_cm = ev.getLengthAtParameter(sp, ep)
             if ok_l:
                 out['length'] = mm(length_cm)
@@ -3962,7 +4784,7 @@ def _dump_edge_target(edge):
         try:
             pt = edge.pointOnEdge
             if pt is not None:
-                out['midpoint'] = point_mm(pt)
+                out['midpoint'] = _mat_apply_point(e_wm, point_mm(pt))
         except Exception:
             pass
     try:
@@ -3999,14 +4821,15 @@ def _edge_face_targets(edge):
 
 def _dump_face_target(face):
     out = {}
+    f_wm = _world_m_for(face)
     try:
         pt = face.pointOnFace
         if pt is not None:
-            out['at'] = point_mm(pt)
+            out['at'] = _mat_apply_point(f_wm, point_mm(pt))
             try:
                 ok, normal = face.evaluator.getNormalAtPoint(pt)
                 if ok and normal is not None:
-                    out['normal'] = vec_mm(normal)
+                    out['normal'] = _mat_apply_vec(f_wm, vec_mm(normal), normalize=True)
             except Exception:
                 pass
     except Exception:
@@ -4023,6 +4846,9 @@ def _dump_face_target(face):
         b = getattr(face, 'body', None)
         if b is not None:
             out['bodyName'] = _safe_str(b, 'name')
+            comp_nm = _entity_component_name(b)
+            if comp_nm:
+                out['component'] = comp_nm
     except Exception:
         pass
     return out if out else None
@@ -4035,10 +4861,11 @@ def _dump_plane_ref(plane_obj):
     name = _safe_str(plane_obj, 'name')
     if 'ConstructionPlane' in otype:
         out = {'kind': 'constructionPlane', 'name': name}
+        p_wm = _world_m_for(plane_obj)
         try:
             geom = plane_obj.geometry
-            out['origin'] = point_mm(geom.origin)
-            out['normal'] = vec_mm(geom.normal)
+            out['origin'] = _mat_apply_point(p_wm, point_mm(geom.origin))
+            out['normal'] = _mat_apply_vec(p_wm, vec_mm(geom.normal), normalize=True)
         except Exception:
             pass
         return out
@@ -4508,10 +5335,11 @@ def _dump_construction_for_component(comp, comp_name):
                     }
                     try:
                         geom = cp.geometry
-                        rec['origin'] = point_mm(geom.origin)
-                        rec['xAxis'] = vec_mm(geom.uDirection)
-                        rec['yAxis'] = vec_mm(geom.vDirection)
-                        rec['normal'] = vec_mm(geom.normal)
+                        cp_wm = _world_m_for(cp)
+                        rec['origin'] = _mat_apply_point(cp_wm, point_mm(geom.origin))
+                        rec['xAxis'] = _mat_apply_vec(cp_wm, vec_mm(geom.uDirection), normalize=True)
+                        rec['yAxis'] = _mat_apply_vec(cp_wm, vec_mm(geom.vDirection), normalize=True)
+                        rec['normal'] = _mat_apply_vec(cp_wm, vec_mm(geom.normal), normalize=True)
                     except Exception:
                         pass
                     defn = getattr(cp, 'definition', None)
@@ -4860,6 +5688,1253 @@ def _dump_feature_detail(feature, short_kind):
     return detail
 
 
+def _snapshot_pre_feature_bodies(design, feature):
+    """Snapshot all live solid BRepBodies by entityToken while timeline is rolled BEFORE feature."""
+    pre_by_tok = {}
+    pre_comps = []
+    feat_comp = getattr(feature, 'parentComponent', None)
+    if feat_comp is not None:
+        pre_comps.append(feat_comp)
+    try:
+        ac = getattr(design, 'allComponents', None)
+        if ac is not None:
+            for ci in range(int(ac.count)):
+                c = ac.item(ci)
+                if c not in pre_comps:
+                    pre_comps.append(c)
+    except Exception:
+        pass
+    if not pre_comps and getattr(design, 'rootComponent', None) is not None:
+        pre_comps = [design.rootComponent]
+    for c in pre_comps:
+        try:
+            for b in c.bRepBodies:
+                if not _safe_bool(b, 'isSolid', True):
+                    continue
+                tok = _safe_str(b, 'entityToken')
+                if not tok:
+                    continue
+                desc = _describe_body(b)
+                vol = None
+                try:
+                    vol = float(b.physicalProperties.volume) * 1000.0
+                except Exception:
+                    vol = None
+                if desc:
+                    pre_by_tok[tok] = {'desc': desc, 'vol': vol}
+        except Exception:
+            continue
+    return pre_by_tok
+
+
+def _read_feature_operation(feature):
+    try:
+        fop = getattr(feature, 'operation', None)
+        if fop == adsk.fusion.FeatureOperations.JoinFeatureOperation:
+            return 'join'
+        if fop == adsk.fusion.FeatureOperations.CutFeatureOperation:
+            return 'cut'
+        if fop == adsk.fusion.FeatureOperations.IntersectFeatureOperation:
+            return 'intersect'
+        if fop in (
+            adsk.fusion.FeatureOperations.NewBodyFeatureOperation,
+            adsk.fusion.FeatureOperations.NewComponentFeatureOperation,
+        ):
+            return 'new'
+    except Exception:
+        pass
+    return None
+
+
+def _infer_post_op_and_targets(feature, pre_by_tok, operation, targets):
+    """While rolled AFTER feature, compare feature.bodies against pre_by_tok to resolve targets & op."""
+    inferred_targets = []
+    vol_deltas = []
+    created_bodies = []
+    try:
+        fb = getattr(feature, 'bodies', None)
+        if fb is not None:
+            for bi in range(int(fb.count)):
+                b = fb.item(bi)
+                tok = _safe_str(b, 'entityToken')
+                if tok and tok in pre_by_tok:
+                    inferred_targets.append(pre_by_tok[tok]['desc'])
+                    pre_v = pre_by_tok[tok]['vol']
+                    try:
+                        post_v = float(b.physicalProperties.volume) * 1000.0
+                        if pre_v is not None:
+                            vol_deltas.append(post_v - pre_v)
+                    except Exception:
+                        pass
+                else:
+                    created_bodies.append(b)
+    except Exception:
+        pass
+    out_targets = targets if targets else inferred_targets
+    out_op = operation
+    if out_op is None:
+        if created_bodies and not inferred_targets:
+            out_op = 'new'
+        elif vol_deltas:
+            if all(dv < -1e-3 for dv in vol_deltas):
+                out_op = 'cut'
+            elif all(dv > 1e-3 for dv in vol_deltas):
+                out_op = 'join'
+            else:
+                out_op = 'cut' if sum(vol_deltas) < 0 else 'join'
+        elif inferred_targets:
+            out_op = 'cut'
+        else:
+            out_op = 'new'
+    return out_op, out_targets, created_bodies
+
+
+def _extract_path_segments_of(feature):
+    """Extract ordered 3D world-space path segments from a Fusion SweepFeature or PipeFeature."""
+    segments = []
+    try:
+        path = getattr(feature, 'path', None)
+        if path is not None:
+            for pi in range(int(path.count)):
+                pe = path.item(pi)
+                seg = None
+                ent = getattr(pe, 'entity', None)
+                if ent is not None:
+                    try:
+                        sv = getattr(ent, 'startVertex', None)
+                        ev_v = getattr(ent, 'endVertex', None)
+                        g = getattr(ent, 'geometry', None)
+                        if sv is not None and ev_v is not None and adsk.core.Line3D.cast(g) is not None:
+                            e_wm = _world_m_for(ent)
+                            seg = {
+                                'kind': 'line',
+                                'a': _mat_apply_point(e_wm, point_mm(sv.geometry)),
+                                'b': _mat_apply_point(e_wm, point_mm(ev_v.geometry)),
+                            }
+                    except Exception:
+                        pass
+                    if seg is None:
+                        seg = _world_path_segment(ent, fallback_wm=_world_m_for(feature))
+                if seg is None:
+                    curve = getattr(pe, 'curve', None)
+                    if curve is not None:
+                        seg = _world_path_segment(type('_Wrap', (), {'geometry': curve})(), fallback_wm=_world_m_for(feature))
+                if seg is not None:
+                    segments.append(seg)
+    except Exception:
+        segments = []
+    return segments
+
+
+def _orthonormal_basis_from_vec(n):
+    """Given unit vector n, build right-handed orthonormal (x, y, n)."""
+    nx, ny, nz = float(n[0]), float(n[1]), float(n[2])
+    nlen = (nx * nx + ny * ny + nz * nz) ** 0.5
+    if nlen <= 1e-9:
+        return [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]
+    nx, ny, nz = nx / nlen, ny / nlen, nz / nlen
+    ref = [0.0, 1.0, 0.0] if abs(nx) > 0.9 else [1.0, 0.0, 0.0]
+    # x = normalize(ref x n) or (n x ref)
+    xx = ref[1] * nz - ref[2] * ny
+    xy = ref[2] * nx - ref[0] * nz
+    xz = ref[0] * ny - ref[1] * nx
+    xlen = (xx * xx + xy * xy + xz * xz) ** 0.5 or 1.0
+    xx, xy, xz = xx / xlen, xy / xlen, xz / xlen
+    yx = ny * xz - nz * xy
+    yy = nz * xx - nx * xz
+    yz = nx * xy - ny * xx
+    return (
+        [round(xx, 6), round(xy, 6), round(xz, 6)],
+        [round(yx, 6), round(yy, 6), round(yz, 6)],
+        [round(nx, 6), round(ny, 6), round(nz, 6)],
+    )
+
+
+def serialize_box(design, feature, index):
+    """Serialize a Fusion BoxFeature (new, join, cut, intersect) in world mm."""
+    operation = _read_feature_operation(feature)
+    targets = []
+    try:
+        p_bodies = getattr(feature, 'participantBodies', None)
+        if p_bodies:
+            targets = _bodies_of_collection(p_bodies)
+    except Exception:
+        pass
+    pre_by_tok = _snapshot_pre_feature_bodies(design, feature)
+
+    corner = None
+    x_axis = [1.0, 0.0, 0.0]
+    y_axis = [0.0, 1.0, 0.0]
+    normal = [0.0, 0.0, 1.0]
+    length = width = height = None
+
+    tlo = getattr(feature, 'timelineObject', None)
+    rolled_after = False
+    try:
+        if tlo is not None:
+            tlo.rollTo(False)
+            rolled_after = True
+
+        operation, targets, created_bodies = _infer_post_op_and_targets(feature, pre_by_tok, operation, targets)
+
+        # Collect distinct orthogonal planar face normals and all world vertices from feature.faces.
+        axes = []
+        verts = []
+        try:
+            faces_col = getattr(feature, 'faces', None)
+            if faces_col is not None:
+                for fi in range(int(faces_col.count)):
+                    f = faces_col.item(fi)
+                    f_wm = _world_m_for(f)
+                    pl = adsk.core.Plane.cast(getattr(f, 'geometry', None))
+                    if pl is not None:
+                        nv = _mat_apply_vec(f_wm, vec_mm(pl.normal, 1.0), normalize=True)
+                        if all(abs(nv[0] * a[0] + nv[1] * a[1] + nv[2] * a[2]) < 0.05 for a in axes):
+                            axes.append(nv)
+                    vcol = getattr(f, 'vertices', None)
+                    if vcol is not None:
+                        for vi in range(int(vcol.count)):
+                            try:
+                                verts.append(_mat_apply_point(f_wm, point_mm(vcol.item(vi).geometry)))
+                            except Exception:
+                                pass
+        except Exception:
+            pass
+
+        if len(axes) >= 2:
+            ax0 = axes[0]
+            ax1 = axes[1]
+            ax2 = [
+                ax0[1] * ax1[2] - ax0[2] * ax1[1],
+                ax0[2] * ax1[0] - ax0[0] * ax1[2],
+                ax0[0] * ax1[1] - ax0[1] * ax1[0],
+            ]
+            n2 = (ax2[0] ** 2 + ax2[1] ** 2 + ax2[2] ** 2) ** 0.5 or 1.0
+            x_axis = [round(ax0[0], 6), round(ax0[1], 6), round(ax0[2], 6)]
+            y_axis = [round(ax1[0], 6), round(ax1[1], 6), round(ax1[2], 6)]
+            normal = [round(ax2[0] / n2, 6), round(ax2[1] / n2, 6), round(ax2[2] / n2, 6)]
+        elif len(axes) == 1:
+            x_axis, y_axis, normal = _orthonormal_basis_from_vec(axes[0])
+
+        if not verts and created_bodies:
+            desc = _describe_body(created_bodies[0])
+            if desc and desc.get('bbox'):
+                bb = desc['bbox']
+                for bx in (bb[0], bb[3]):
+                    for by in (bb[1], bb[4]):
+                        for bz in (bb[2], bb[5]):
+                            verts.append([bx, by, bz])
+
+        if verts:
+            xs = [v[0] * x_axis[0] + v[1] * x_axis[1] + v[2] * x_axis[2] for v in verts]
+            ys = [v[0] * y_axis[0] + v[1] * y_axis[1] + v[2] * y_axis[2] for v in verts]
+            zs = [v[0] * normal[0] + v[1] * normal[1] + v[2] * normal[2] for v in verts]
+            min_x, max_x = min(xs), max(xs)
+            min_y, max_y = min(ys), max(ys)
+            min_z, max_z = min(zs), max(zs)
+            lx, ly, lz = round(max_x - min_x, 6), round(max_y - min_y, 6), round(max_z - min_z, 6)
+            if lx > 1e-4 and ly > 1e-4 and lz > 1e-4:
+                corner = [
+                    round(min_x * x_axis[0] + min_y * y_axis[0] + min_z * normal[0], 6),
+                    round(min_x * x_axis[1] + min_y * y_axis[1] + min_z * normal[1], 6),
+                    round(min_x * x_axis[2] + min_y * y_axis[2] + min_z * normal[2], 6),
+                ]
+                length = '%.6g mm' % lx
+                width = '%.6g mm' % ly
+                height = '%.6g mm' % lz
+    except Exception:
+        pass
+    finally:
+        if rolled_after and tlo is not None:
+            try:
+                tlo.rollTo(True)
+            except Exception:
+                pass
+
+    if corner is None or length is None or width is None or height is None:
+        return unsupported(feature, index, 'Box %s: Kerno could not read its corner and dimensions.' % (feature.name or ''))
+
+    step = {
+        'kind': 'feature',
+        'type': 'box',
+        'id': feature_id(feature, index),
+        'name': feature.name or 'Box',
+        'corner': corner,
+        'xAxis': x_axis,
+        'yAxis': y_axis,
+        'normal': normal,
+        'length': length,
+        'width': width,
+        'height': height,
+        'operation': operation or 'new',
+    }
+    if step['operation'] in ('join', 'cut', 'intersect') and targets:
+        step['targets'] = targets
+    return step
+
+
+def serialize_cylinder(design, feature, index):
+    """Serialize a Fusion CylinderFeature (new, join, cut, intersect) in world mm."""
+    operation = _read_feature_operation(feature)
+    targets = []
+    try:
+        p_bodies = getattr(feature, 'participantBodies', None)
+        if p_bodies:
+            targets = _bodies_of_collection(p_bodies)
+    except Exception:
+        pass
+    pre_by_tok = _snapshot_pre_feature_bodies(design, feature)
+
+    center = None
+    normal = None
+    diameter = parameter_expression(feature, ['diameter', 'cylinderdiameter'])
+    height = parameter_expression(feature, ['height', 'cylinderheight'])
+
+    tlo = getattr(feature, 'timelineObject', None)
+    rolled_after = False
+    try:
+        if tlo is not None:
+            tlo.rollTo(False)
+            rolled_after = True
+
+        operation, targets, _created = _infer_post_op_and_targets(feature, pre_by_tok, operation, targets)
+
+        cyl_origin = None
+        cyl_axis = None
+        verts = []
+        try:
+            faces_col = getattr(feature, 'faces', None)
+            if faces_col is not None:
+                for fi in range(int(faces_col.count)):
+                    f = faces_col.item(fi)
+                    f_wm = _world_m_for(f)
+                    cyl = adsk.core.Cylinder.cast(getattr(f, 'geometry', None))
+                    if cyl is not None and cyl_origin is None:
+                        cyl_origin = _mat_apply_point(f_wm, point_mm(cyl.origin))
+                        cyl_axis = _mat_apply_vec(f_wm, vec_mm(cyl.axis, 1.0), normalize=True)
+                        if diameter is None and float(cyl.radius) > 0:
+                            diameter = '%.6g mm' % round(mm(cyl.radius) * 2.0, 6)
+                    vcol = getattr(f, 'vertices', None)
+                    if vcol is not None:
+                        for vi in range(int(vcol.count)):
+                            try:
+                                verts.append(_mat_apply_point(f_wm, point_mm(vcol.item(vi).geometry)))
+                            except Exception:
+                                pass
+                    else:
+                        try:
+                            bb = _mat_apply_bbox(f_wm, _dump_bbox_mm(f.boundingBox))
+                            if bb:
+                                for bx in (bb[0], bb[3]):
+                                    for by in (bb[1], bb[4]):
+                                        for bz in (bb[2], bb[5]):
+                                            verts.append([bx, by, bz])
+                        except Exception:
+                            pass
+                    # Also sample bounding box corners for full-circle cylinders without split seam vertices
+                    try:
+                        bb = _mat_apply_bbox(f_wm, _dump_bbox_mm(f.boundingBox))
+                        if bb:
+                            for bx in (bb[0], bb[3]):
+                                for by in (bb[1], bb[4]):
+                                    for bz in (bb[2], bb[5]):
+                                        verts.append([bx, by, bz])
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+        if cyl_origin is not None and cyl_axis is not None:
+            normal = cyl_axis
+            if verts:
+                projs = [
+                    (v[0] - cyl_origin[0]) * cyl_axis[0]
+                    + (v[1] - cyl_origin[1]) * cyl_axis[1]
+                    + (v[2] - cyl_origin[2]) * cyl_axis[2]
+                    for v in verts
+                ]
+                min_p, max_p = min(projs), max(projs)
+                span_h = round(max_p - min_p, 6)
+                center = [
+                    round(cyl_origin[0] + cyl_axis[0] * min_p, 6),
+                    round(cyl_origin[1] + cyl_axis[1] * min_p, 6),
+                    round(cyl_origin[2] + cyl_axis[2] * min_p, 6),
+                ]
+                if height is None and span_h > 1e-4:
+                    height = '%.6g mm' % span_h
+            else:
+                center = cyl_origin
+    except Exception:
+        pass
+    finally:
+        if rolled_after and tlo is not None:
+            try:
+                tlo.rollTo(True)
+            except Exception:
+                pass
+
+    if center is None or normal is None or diameter is None or height is None:
+        return unsupported(feature, index, 'Cylinder %s: Kerno could not read its axis, diameter, and height.' % (feature.name or ''))
+
+    step = {
+        'kind': 'feature',
+        'type': 'cylinder',
+        'id': feature_id(feature, index),
+        'name': feature.name or 'Cylinder',
+        'center': center,
+        'normal': normal,
+        'diameter': diameter,
+        'height': height,
+        'operation': operation or 'new',
+    }
+    if step['operation'] in ('join', 'cut', 'intersect') and targets:
+        step['targets'] = targets
+    return step
+
+
+def serialize_torus(design, feature, index):
+    """Serialize a Fusion TorusFeature (new, join, cut, intersect) in world mm."""
+    operation = _read_feature_operation(feature)
+    targets = []
+    try:
+        p_bodies = getattr(feature, 'participantBodies', None)
+        if p_bodies:
+            targets = _bodies_of_collection(p_bodies)
+    except Exception:
+        pass
+    pre_by_tok = _snapshot_pre_feature_bodies(design, feature)
+
+    center = None
+    normal = None
+    diameter = parameter_expression(feature, ['innerdiameter', 'majordiameter', 'diameter'])
+    thickness = parameter_expression(feature, ['torusdiameter', 'minordiameter', 'thickness'])
+
+    tlo = getattr(feature, 'timelineObject', None)
+    rolled_after = False
+    try:
+        if tlo is not None:
+            tlo.rollTo(False)
+            rolled_after = True
+
+        operation, targets, _created = _infer_post_op_and_targets(feature, pre_by_tok, operation, targets)
+
+        try:
+            faces_col = getattr(feature, 'faces', None)
+            if faces_col is not None:
+                for fi in range(int(faces_col.count)):
+                    f = faces_col.item(fi)
+                    tor = adsk.core.Torus.cast(getattr(f, 'geometry', None))
+                    if tor is not None:
+                        f_wm = _world_m_for(f)
+                        center = _mat_apply_point(f_wm, point_mm(tor.origin))
+                        normal = _mat_apply_vec(f_wm, vec_mm(tor.axis, 1.0), normalize=True)
+                        # Always prefer exact analytical major/minor radii over ambiguous parameter names
+                        diameter = '%.6g mm' % round(mm(tor.majorRadius) * 2.0, 6)
+                        thickness = '%.6g mm' % round(mm(tor.minorRadius) * 2.0, 6)
+                        break
+        except Exception:
+            pass
+    except Exception:
+        pass
+    finally:
+        if rolled_after and tlo is not None:
+            try:
+                tlo.rollTo(True)
+            except Exception:
+                pass
+
+    if center is None or normal is None or diameter is None or thickness is None:
+        return unsupported(feature, index, 'Torus %s: Kerno could not read its center, diameter, and thickness.' % (feature.name or ''))
+
+    step = {
+        'kind': 'feature',
+        'type': 'torus',
+        'id': feature_id(feature, index),
+        'name': feature.name or 'Torus',
+        'center': center,
+        'normal': normal,
+        'diameter': diameter,
+        'thickness': thickness,
+        'operation': operation or 'new',
+    }
+    if step['operation'] in ('join', 'cut', 'intersect') and targets:
+        step['targets'] = targets
+    return step
+
+
+def serialize_pipe(design, feature, index):
+    """Serialize a Fusion PipeFeature (circular/square/triangular, solid or hollow) in world mm."""
+    segments = _extract_path_segments_of(feature)
+    if not segments:
+        return unsupported(feature, index, 'Pipe %s: Kerno could not read its path.' % (feature.name or ''))
+
+    section_size = _expression_of_parameter(getattr(feature, 'sectionSize', None))
+    if section_size is None:
+        section_size = parameter_expression(feature, ['sectionsize', 'diameter', 'size'])
+    if section_size is None:
+        return unsupported(feature, index, 'Pipe %s: Kerno could not read its section size.' % (feature.name or ''))
+
+    section = 'circular'
+    try:
+        st_str = str(getattr(feature, 'sectionType', '') or '').lower()
+        if 'square' in st_str:
+            section = 'square'
+        elif 'triangular' in st_str or 'triangle' in st_str:
+            section = 'triangular'
+    except Exception:
+        pass
+
+    hollow = _safe_bool(feature, 'isHollow', False)
+    wall_thickness = None
+    if hollow:
+        wall_thickness = _expression_of_parameter(getattr(feature, 'sectionThickness', None)) or parameter_expression(feature, ['sectionthickness', 'wallthickness', 'thickness'])
+
+    distance_ratio = None
+    try:
+        d1 = getattr(feature, 'distanceOne', None)
+        if d1 is not None:
+            dv = float(d1.value)
+            if 0.0 < dv <= 1.0:
+                distance_ratio = round(dv, 6)
+    except Exception:
+        pass
+
+    operation = _read_feature_operation(feature) or 'new'
+    targets = []
+    if operation in ('join', 'cut', 'intersect'):
+        try:
+            pb = getattr(feature, 'participantBodies', None)
+            if pb:
+                targets = _bodies_of_collection(pb)
+        except Exception:
+            pass
+        if not targets:
+            targets = _bodies_of(feature)
+
+    step = {
+        'kind': 'feature',
+        'type': 'pipe',
+        'id': feature_id(feature, index),
+        'name': feature.name or 'Pipe',
+        'segments': segments,
+        'sectionSize': section_size,
+        'section': section,
+        'hollow': hollow,
+        'operation': operation,
+    }
+    if wall_thickness:
+        step['wallThickness'] = wall_thickness
+    if distance_ratio is not None and abs(distance_ratio - 1.0) > 1e-4:
+        step['distance'] = distance_ratio
+    if targets:
+        step['targets'] = targets
+    return step
+
+
+def serialize_coil(design, feature, index):
+    """Serialize a Fusion CoilFeature in world mm."""
+    import math
+    diameter = _expression_of_parameter(getattr(feature, 'diameter', None)) or parameter_expression(feature, ['diameter', 'coildiameter'])
+    height = _expression_of_parameter(getattr(feature, 'height', None)) or parameter_expression(feature, ['height', 'coilheight'])
+    revolutions = None
+    try:
+        rp = getattr(feature, 'revolutions', None)
+        if rp is not None:
+            revolutions = round(float(rp.value), 6)
+    except Exception:
+        pass
+    if revolutions is None:
+        rev_str = parameter_expression(feature, ['revolutions', 'turns'])
+        if rev_str:
+            try:
+                revolutions = float(re.sub(r'[^0-9.-]', '', rev_str))
+            except Exception:
+                revolutions = None
+    if height is None and revolutions is not None:
+        try:
+            pp = getattr(feature, 'pitch', None)
+            if pp is not None:
+                height = '%.6g mm' % round(mm(pp.value) * revolutions, 6)
+        except Exception:
+            pass
+    section_size = _expression_of_parameter(getattr(feature, 'sectionSize', None)) or parameter_expression(feature, ['sectionsize', 'wirediameter'])
+    section = 'circular'
+    try:
+        st_str = str(getattr(feature, 'sectionType', '') or '').lower()
+        if 'square' in st_str:
+            section = 'square'
+        elif 'triangular' in st_str or 'triangle' in st_str:
+            section = 'triangular'
+    except Exception:
+        pass
+    angle_deg = 0.0
+    try:
+        ap = getattr(feature, 'angle', None)
+        if ap is not None:
+            angle_deg = round(math.degrees(float(ap.value)), 6)
+    except Exception:
+        pass
+
+    operation = _read_feature_operation(feature)
+    targets = []
+    try:
+        pb = getattr(feature, 'participantBodies', None)
+        if pb:
+            targets = _bodies_of_collection(pb)
+    except Exception:
+        pass
+    pre_by_tok = _snapshot_pre_feature_bodies(design, feature)
+
+    center = None
+    normal = [0.0, 0.0, 1.0]
+    try:
+        pl = getattr(feature, 'plane', None)
+        if pl is not None and getattr(pl, 'geometry', None) is not None:
+            p_wm = _world_m_for(pl)
+            normal = _mat_apply_vec(p_wm, vec_mm(pl.geometry.normal, 1.0), normalize=True)
+            center = _mat_apply_point(p_wm, point_mm(pl.geometry.origin))
+    except Exception:
+        pass
+
+    tlo = getattr(feature, 'timelineObject', None)
+    rolled_after = False
+    try:
+        if tlo is not None:
+            tlo.rollTo(False)
+            rolled_after = True
+        operation, targets, created_bodies = _infer_post_op_and_targets(feature, pre_by_tok, operation, targets)
+        if center is None and created_bodies:
+            desc = _describe_body(created_bodies[0])
+            if desc and desc.get('bbox'):
+                bb = desc['bbox']
+                center = [round((bb[0] + bb[3]) * 0.5, 6), round((bb[1] + bb[4]) * 0.5, 6), bb[2]]
+    except Exception:
+        pass
+    finally:
+        if rolled_after and tlo is not None:
+            try:
+                tlo.rollTo(True)
+            except Exception:
+                pass
+
+    if diameter is None or height is None or revolutions is None or section_size is None:
+        return unsupported(feature, index, 'Coil %s: Kerno could not read its diameter, height, revolutions, and section size.' % (feature.name or ''))
+
+    step = {
+        'kind': 'feature',
+        'type': 'coil',
+        'id': feature_id(feature, index),
+        'name': feature.name or 'Coil',
+        'center': center or [0.0, 0.0, 0.0],
+        'normal': normal,
+        'diameter': diameter,
+        'height': height,
+        'revolutions': revolutions,
+        'sectionSize': section_size,
+        'section': section,
+        'operation': operation or 'new',
+    }
+    if abs(angle_deg) > 1e-4:
+        step['angle'] = angle_deg
+    if step['operation'] in ('join', 'cut', 'intersect') and targets:
+        step['targets'] = targets
+    return step
+
+
+def serialize_pattern_circ(feature, index, curves_for_sketch):
+    """Serialize a Fusion CircularPatternFeature (bodies or faces around a 3D axis)."""
+    import math
+    targets = []
+    faces = []
+    try:
+        ents = getattr(feature, 'inputEntities', None)
+        if ents is not None:
+            for i in range(int(ents.count)):
+                item = ents.item(i)
+                if item is None:
+                    continue
+                ot = _safe_str(item, 'objectType')
+                if 'Face' in ot:
+                    ft = _dump_face_target(item)
+                    if ft and ft.get('at'):
+                        bdesc = _describe_body(getattr(item, 'body', None))
+                        if bdesc:
+                            ft['body'] = bdesc
+                        faces.append(ft)
+                elif 'Feature' in ot:
+                    # Feature-level circular pattern: gather its faces
+                    ff = getattr(item, 'faces', None)
+                    if ff is not None:
+                        for fi in range(int(ff.count)):
+                            f_item = ff.item(fi)
+                            ft = _dump_face_target(f_item)
+                            if ft and ft.get('at'):
+                                bdesc = _describe_body(getattr(f_item, 'body', None))
+                                if bdesc:
+                                    ft['body'] = bdesc
+                                faces.append(ft)
+                else:
+                    desc = _describe_body(item)
+                    if desc:
+                        targets.append(desc)
+    except Exception:
+        pass
+    if not targets and not faces:
+        targets = _bodies_of(feature)
+    if not targets and not faces:
+        return unsupported(feature, index, 'Circular Pattern %s: Kerno could not read the bodies or faces it patterns.' % (feature.name or ''))
+
+    axis_ent = getattr(feature, 'axis', None)
+    axis_info = _extract_axis_world(axis_ent, curves_for_sketch, preferred_comp=getattr(feature, 'parentComponent', None))
+    if not axis_info:
+        return unsupported(feature, index, 'Circular Pattern %s: Kerno could not read its axis.' % (feature.name or ''))
+
+    count = _expression_of_parameter(getattr(feature, 'quantity', None)) or parameter_expression(feature, ['quantity', 'count']) or '3'
+    angle_deg = 360.0
+    angle_expr = '360 deg'
+    try:
+        ta = getattr(feature, 'totalAngle', None)
+        if ta is not None:
+            angle_deg = math.degrees(float(ta.value))
+            angle_expr = '%.6g deg' % round(angle_deg, 6)
+    except Exception:
+        pass
+    is_sym = _safe_bool(feature, 'isSymmetric', False)
+    if is_sym:
+        pattern_type = 'symmetric'
+    elif abs(abs(angle_deg) - 360.0) <= 1e-3:
+        pattern_type = 'full'
+    else:
+        pattern_type = 'partial'
+
+    step = {
+        'kind': 'feature',
+        'type': 'patternCirc',
+        'id': feature_id(feature, index),
+        'name': feature.name or 'Circular Pattern',
+        'targets': targets,
+        'axis': axis_info,
+        'count': count,
+        'angle': angle_expr,
+        'patternType': pattern_type,
+        'operation': 'join' if (faces and not targets) else 'newBody',
+    }
+    if faces and not targets:
+        step['faces'] = faces
+    return step
+
+
+def serialize_shell(feature, index):
+    """Serialize a Fusion ShellFeature (opening faces + wall thickness)."""
+    thickness = None
+    for attr in ('insideThickness', 'outsideThickness'):
+        p = getattr(feature, attr, None)
+        if p is not None:
+            try:
+                if abs(float(p.value)) > 1e-7:
+                    thickness = _expression_of_parameter(p)
+                    break
+            except Exception:
+                pass
+    if thickness is None:
+        thickness = parameter_expression(feature, ['insidethickness', 'outsidethickness', 'thickness'])
+    if thickness is None:
+        return unsupported(feature, index, 'Shell %s: Kerno could not read its wall thickness.' % (feature.name or ''))
+
+    openings = []
+    body_target = None
+    try:
+        ents = getattr(feature, 'inputEntities', None)
+        if ents is not None:
+            for i in range(int(ents.count)):
+                item = ents.item(i)
+                if item is None:
+                    continue
+                ot = _safe_str(item, 'objectType')
+                if 'Face' in ot:
+                    ft = _dump_face_target(item)
+                    if ft and ft.get('at'):
+                        bdesc = _describe_body(getattr(item, 'body', None))
+                        if bdesc:
+                            ft['body'] = bdesc
+                            if body_target is None:
+                                body_target = bdesc
+                        openings.append(ft)
+                else:
+                    bdesc = _describe_body(item)
+                    if bdesc and body_target is None:
+                        body_target = bdesc
+    except Exception:
+        pass
+    if body_target is None:
+        bs = _bodies_of(feature)
+        if bs:
+            body_target = bs[0]
+    if body_target is None:
+        return unsupported(feature, index, 'Shell %s: Kerno could not read the body it shells.' % (feature.name or ''))
+
+    return {
+        'kind': 'feature',
+        'type': 'shell',
+        'id': feature_id(feature, index),
+        'name': feature.name or 'Shell',
+        'body': body_target,
+        'openings': openings,
+        'thickness': thickness,
+    }
+
+
+def serialize_draft(feature, index):
+    """Serialize a Fusion DraftFeature (pull plane, draft faces, direction, angle)."""
+    import math
+    faces = _faces_of(feature)
+    if not faces:
+        return unsupported(feature, index, 'Draft %s: Kerno could not read the faces it drafts.' % (feature.name or ''))
+
+    plane_ent = getattr(feature, 'plane', None)
+    pull_plane = _dump_plane_ref(plane_ent) if plane_ent is not None else None
+    if not pull_plane:
+        return unsupported(feature, index, 'Draft %s: Kerno could not read its pull plane.' % (feature.name or ''))
+    if pull_plane.get('kind') == 'face' and pull_plane.get('at'):
+        bdesc = _describe_body(getattr(plane_ent, 'body', None))
+        if bdesc:
+            pull_plane['body'] = bdesc
+
+    direction = 'oneSide'
+    angle = None
+    angle2 = None
+    defn = getattr(feature, 'draftDefinition', None)
+    if defn is not None:
+        dt = str(getattr(defn, 'objectType', '') or '')
+        if 'TwoSides' in dt:
+            direction = 'twoSides'
+            p1 = getattr(defn, 'angleOne', None)
+            p2 = getattr(defn, 'angleTwo', None)
+            if p1 is not None:
+                angle = '%.6g deg' % round(math.degrees(float(p1.value)), 6)
+            if p2 is not None:
+                angle2 = '%.6g deg' % round(math.degrees(float(p2.value)), 6)
+        elif 'Symmetric' in dt or _safe_bool(feature, 'isSymmetric', False):
+            direction = 'symmetric'
+            p1 = getattr(defn, 'angle', None) or getattr(defn, 'angleOne', None)
+            if p1 is not None:
+                angle = '%.6g deg' % round(math.degrees(float(p1.value)), 6)
+        else:
+            p1 = getattr(defn, 'angle', None) or getattr(defn, 'angleOne', None)
+            if p1 is not None:
+                angle = '%.6g deg' % round(math.degrees(float(p1.value)), 6)
+    if angle is None:
+        angle = parameter_expression(feature, ['angle', 'angleone', 'draftangle'])
+    if angle is None:
+        return unsupported(feature, index, 'Draft %s: Kerno could not read its draft angle.' % (feature.name or ''))
+
+    body_target = faces[0].get('body') if faces else None
+    if body_target is None:
+        bs = _bodies_of(feature)
+        if bs:
+            body_target = bs[0]
+    if body_target is None:
+        return unsupported(feature, index, 'Draft %s: Kerno could not read the body it drafts.' % (feature.name or ''))
+
+    step = {
+        'kind': 'feature',
+        'type': 'draft',
+        'id': feature_id(feature, index),
+        'name': feature.name or 'Draft',
+        'body': body_target,
+        'pullPlane': pull_plane,
+        'faces': faces,
+        'direction': direction,
+        'angle': angle,
+        'tangentChain': _safe_bool(feature, 'isTangentChain', True),
+    }
+    if angle2:
+        step['angle2'] = angle2
+    return step
+
+
+def serialize_hole(design, feature, index):
+    """Serialize a Fusion HoleFeature (simple/clearance, counterbore, countersink) in world mm."""
+    import math
+    h_wm = _world_m_for(feature)
+    at = None
+    normal = None
+    try:
+        pos = getattr(feature, 'position', None)
+        if pos is not None:
+            at = _mat_apply_point(h_wm, point_mm(pos))
+    except Exception:
+        pass
+    try:
+        d = getattr(feature, 'direction', None)
+        if d is not None:
+            # Fusion hole direction points INTO the solid; Kerno normal points OUT of the entry face.
+            dv = _mat_apply_vec(h_wm, vec_mm(d, 1.0), normalize=True)
+            normal = [round(-dv[0], 6), round(-dv[1], 6), round(-dv[2], 6)]
+    except Exception:
+        pass
+
+    diameter = _expression_of_parameter(getattr(feature, 'holeDiameter', None)) or parameter_expression(feature, ['holediameter', 'diameter'])
+    depth_mode = 'through'
+    depth = None
+    try:
+        ext = getattr(feature, 'extentDefinition', None)
+        et = str(getattr(ext, 'objectType', '') or '')
+        if 'Distance' in et and ext is not None:
+            depth_mode = 'blind'
+            depth = _expression_of_parameter(getattr(ext, 'distance', None))
+        elif 'ThroughAll' in et:
+            depth_mode = 'through'
+        else:
+            d_expr = parameter_expression(feature, ['depth', 'holedepth', 'distance'])
+            if d_expr:
+                depth_mode = 'blind'
+                depth = d_expr
+    except Exception:
+        pass
+
+    hole_kind = 'clearance'
+    try:
+        ht = str(getattr(feature, 'holeTapType', '') or '').lower()
+        if getattr(feature, 'counterboreDiameter', None) is not None:
+            hole_kind = 'counterbore'
+        elif getattr(feature, 'countersinkDiameter', None) is not None:
+            hole_kind = 'countersink'
+        elif 'counterbore' in ht:
+            hole_kind = 'counterbore'
+        elif 'countersink' in ht:
+            hole_kind = 'countersink'
+    except Exception:
+        pass
+
+    drill_point = 'flat'
+    try:
+        tp = getattr(feature, 'tipAngle', None)
+        if tp is not None:
+            deg = math.degrees(float(tp.value))
+            if abs(deg - 118.0) <= 5.0:
+                drill_point = '118'
+            elif abs(deg - 135.0) <= 5.0:
+                drill_point = '135'
+    except Exception:
+        pass
+
+    targets = []
+    try:
+        pb = getattr(feature, 'participantBodies', None)
+        if pb:
+            targets = _bodies_of_collection(pb)
+    except Exception:
+        pass
+    pre_by_tok = _snapshot_pre_feature_bodies(design, feature)
+
+    if not targets or at is None or normal is None or diameter is None:
+        tlo = getattr(feature, 'timelineObject', None)
+        rolled_after = False
+        try:
+            if tlo is not None:
+                tlo.rollTo(False)
+                rolled_after = True
+            _, targets, _ = _infer_post_op_and_targets(feature, pre_by_tok, 'cut', targets)
+            if at is None or normal is None or diameter is None:
+                faces_col = getattr(feature, 'faces', None)
+                if faces_col is not None:
+                    for fi in range(int(faces_col.count)):
+                        f = faces_col.item(fi)
+                        cyl = adsk.core.Cylinder.cast(getattr(f, 'geometry', None))
+                        if cyl is not None:
+                            f_wm = _world_m_for(f)
+                            if at is None:
+                                at = _mat_apply_point(f_wm, point_mm(cyl.origin))
+                            if normal is None:
+                                normal = _mat_apply_vec(f_wm, vec_mm(cyl.axis, 1.0), normalize=True)
+                            if diameter is None and float(cyl.radius) > 0:
+                                diameter = '%.6g mm' % round(mm(cyl.radius) * 2.0, 6)
+                            break
+        except Exception:
+            pass
+        finally:
+            if rolled_after and tlo is not None:
+                try:
+                    tlo.rollTo(True)
+                except Exception:
+                    pass
+
+    if at is None or normal is None or diameter is None or not targets:
+        return unsupported(feature, index, 'Hole %s: Kerno could not read its position, diameter, and target body.' % (feature.name or ''))
+
+    step = {
+        'kind': 'feature',
+        'type': 'hole',
+        'id': feature_id(feature, index),
+        'name': feature.name or 'Hole',
+        'body': targets[0],
+        'at': at,
+        'normal': normal,
+        'diameter': diameter,
+        'depthMode': depth_mode,
+        'holeKind': hole_kind,
+        'drillPoint': drill_point,
+    }
+    if depth_mode == 'blind' and depth:
+        step['depth'] = depth
+    return step
+
+
+def serialize_thread(feature, index):
+    """Serialize a Fusion ThreadFeature on a cylindrical face."""
+    face_target = None
+    body_target = None
+    try:
+        fc = getattr(feature, 'inputCylindricalFaces', None)
+        if fc is not None and int(fc.count) > 0:
+            f = fc.item(0)
+            face_target = _dump_face_target(f)
+            body_target = _describe_body(getattr(f, 'body', None))
+    except Exception:
+        pass
+    if not face_target or not face_target.get('at') or body_target is None:
+        return unsupported(feature, index, 'Thread %s: Kerno could not read its target cylindrical face.' % (feature.name or ''))
+
+    ti = getattr(feature, 'threadInfo', None)
+    thread_type = _safe_str(ti, 'threadType', 'ISO Metric profile') if ti is not None else 'ISO Metric profile'
+    thread_size = _safe_str(ti, 'threadSize', '') if ti is not None else ''
+    designation = _safe_str(ti, 'threadDesignation', '') if ti is not None else ''
+    is_internal = _safe_bool(ti, 'isInternal', False) if ti is not None else False
+    is_right = _safe_bool(ti, 'isRightHanded', True) if ti is not None else True
+    pitch_mm = None
+    if ti is not None:
+        try:
+            pv = getattr(ti, 'threadPitch', None)
+            if pv is not None and float(pv) > 0:
+                pitch_mm = round(mm(pv), 6)
+        except Exception:
+            pass
+
+    modeled = _safe_bool(feature, 'isModeled', False)
+    full_length = _safe_bool(feature, 'isFullLength', True)
+    length_expr = None if full_length else _expression_of_parameter(getattr(feature, 'threadLength', None))
+    offset_expr = _expression_of_parameter(getattr(feature, 'threadOffset', None))
+
+    step = {
+        'kind': 'feature',
+        'type': 'thread',
+        'id': feature_id(feature, index),
+        'name': feature.name or 'Thread',
+        'body': body_target,
+        'face': face_target,
+        'threadType': thread_type,
+        'size': thread_size or designation or 'M6',
+        'isInternal': is_internal,
+        'isRightHanded': is_right,
+        'modeled': modeled,
+        'fullLength': full_length,
+    }
+    if designation:
+        step['designation'] = designation
+    if pitch_mm is not None:
+        step['pitch'] = pitch_mm
+    if length_expr:
+        step['length'] = length_expr
+    if offset_expr:
+        step['offset'] = offset_expr
+    return step
+
+
+def serialize_sphere(design, feature, index):
+    """Serialize a Fusion SphereFeature (new, join, cut, intersect) in world mm.
+
+    Fusion's SphereFeature API does not always expose center/radius/operation directly,
+    so we roll past the feature to read the exact analytical Sphere face (origin + radius)
+    and compare against pre-feature bodies to determine operation and pre-op target bodies.
+    """
+    diameter = None
+    center = None
+    operation = None
+    targets = []
+
+    try:
+        d_param = getattr(feature, 'diameter', None)
+        if d_param is not None:
+            diameter = _expression_of_parameter(d_param)
+    except Exception:
+        pass
+    if diameter is None:
+        try:
+            r_param = getattr(feature, 'radius', None)
+            if r_param is not None:
+                diameter = '%.6g mm' % round(mm(r_param.value) * 2.0, 6)
+        except Exception:
+            pass
+    if diameter is None:
+        diameter = parameter_expression(feature, ['diameter', 'spherediameter'])
+
+    try:
+        fop = getattr(feature, 'operation', None)
+        if fop == adsk.fusion.FeatureOperations.JoinFeatureOperation:
+            operation = 'join'
+        elif fop == adsk.fusion.FeatureOperations.CutFeatureOperation:
+            operation = 'cut'
+        elif fop == adsk.fusion.FeatureOperations.IntersectFeatureOperation:
+            operation = 'intersect'
+        elif fop in (
+            adsk.fusion.FeatureOperations.NewBodyFeatureOperation,
+            adsk.fusion.FeatureOperations.NewComponentFeatureOperation,
+        ):
+            operation = 'new'
+    except Exception:
+        operation = None
+
+    try:
+        p_bodies = getattr(feature, 'participantBodies', None)
+        if p_bodies:
+            targets = _bodies_of_collection(p_bodies)
+    except Exception:
+        pass
+
+    # Snapshot pre-feature solid bodies (by entityToken) while rolled BEFORE the feature.
+    pre_by_tok = {}
+    pre_comps = []
+    feat_comp = getattr(feature, 'parentComponent', None)
+    if feat_comp is not None:
+        pre_comps.append(feat_comp)
+    try:
+        ac = getattr(design, 'allComponents', None)
+        if ac is not None:
+            for ci in range(int(ac.count)):
+                c = ac.item(ci)
+                if c not in pre_comps:
+                    pre_comps.append(c)
+    except Exception:
+        pass
+    if not pre_comps and getattr(design, 'rootComponent', None) is not None:
+        pre_comps = [design.rootComponent]
+    for c in pre_comps:
+        try:
+            for b in c.bRepBodies:
+                if not _safe_bool(b, 'isSolid', True):
+                    continue
+                tok = _safe_str(b, 'entityToken')
+                if not tok:
+                    continue
+                desc = _describe_body(b)
+                vol = None
+                try:
+                    vol = float(b.physicalProperties.volume) * 1000.0
+                except Exception:
+                    vol = None
+                if desc:
+                    pre_by_tok[tok] = {'desc': desc, 'vol': vol}
+        except Exception:
+            continue
+
+    tlo = getattr(feature, 'timelineObject', None)
+    rolled_after = False
+    try:
+        if tlo is not None:
+            tlo.rollTo(False)
+            rolled_after = True
+
+        # 1. Exact analytical Sphere geometry from feature.faces (works for new, cut, join, intersect).
+        try:
+            faces_col = getattr(feature, 'faces', None)
+            if faces_col is not None:
+                for fi in range(int(faces_col.count)):
+                    f = faces_col.item(fi)
+                    sph = adsk.core.Sphere.cast(getattr(f, 'geometry', None))
+                    if sph is not None:
+                        f_wm = _world_m_for(f)
+                        center = _mat_apply_point(f_wm, point_mm(sph.origin))
+                        if diameter is None and float(sph.radius) > 0:
+                            diameter = '%.6g mm' % round(mm(sph.radius) * 2.0, 6)
+                        break
+        except Exception:
+            pass
+
+        # 2. Inspect resulting feature.bodies to infer targets and operation (if not explicit).
+        inferred_targets = []
+        vol_deltas = []
+        created_new_body = False
+        try:
+            fb = getattr(feature, 'bodies', None)
+            if fb is not None:
+                for bi in range(int(fb.count)):
+                    b = fb.item(bi)
+                    tok = _safe_str(b, 'entityToken')
+                    if tok and tok in pre_by_tok:
+                        inferred_targets.append(pre_by_tok[tok]['desc'])
+                        pre_v = pre_by_tok[tok]['vol']
+                        try:
+                            post_v = float(b.physicalProperties.volume) * 1000.0
+                            if pre_v is not None:
+                                vol_deltas.append(post_v - pre_v)
+                        except Exception:
+                            pass
+                    else:
+                        created_new_body = True
+                        if center is None or diameter is None:
+                            desc = _describe_body(b)
+                            if desc and desc.get('bbox'):
+                                bb = desc['bbox']
+                                if center is None:
+                                    center = [
+                                        round((bb[0] + bb[3]) * 0.5, 6),
+                                        round((bb[1] + bb[4]) * 0.5, 6),
+                                        round((bb[2] + bb[5]) * 0.5, 6),
+                                    ]
+                                if diameter is None:
+                                    d_est = max(bb[3] - bb[0], bb[4] - bb[1], bb[5] - bb[2])
+                                    if d_est > 1e-4:
+                                        diameter = '%.6g mm' % round(d_est, 6)
+        except Exception:
+            pass
+
+        if not targets and inferred_targets:
+            targets = inferred_targets
+        if operation is None:
+            if created_new_body and not inferred_targets:
+                operation = 'new'
+            elif vol_deltas:
+                if all(dv < -1e-3 for dv in vol_deltas):
+                    operation = 'cut'
+                elif all(dv > 1e-3 for dv in vol_deltas):
+                    operation = 'join'
+                else:
+                    operation = 'cut' if sum(vol_deltas) < 0 else 'join'
+            elif inferred_targets:
+                operation = 'cut'
+            else:
+                operation = 'new'
+    except Exception:
+        pass
+    finally:
+        if rolled_after and tlo is not None:
+            try:
+                tlo.rollTo(True)
+            except Exception:
+                pass
+
+    if center is None or diameter is None:
+        return unsupported(
+            feature,
+            index,
+            'Sphere %s: Kerno could not read its center and diameter.' % (feature.name or ''),
+        )
+
+    step = {
+        'kind': 'feature',
+        'type': 'sphere',
+        'id': feature_id(feature, index),
+        'name': feature.name or 'Sphere',
+        'center': center,
+        'diameter': diameter,
+        'operation': operation or 'new',
+    }
+    if step['operation'] in ('join', 'cut', 'intersect') and targets:
+        step['targets'] = targets
+    return step
+
+
 def _serialize_manifest_feature(design, feature, order, curves_for_sketch):
     kind = short_type(feature)
     if kind == 'extrude':
@@ -4870,6 +6945,28 @@ def _serialize_manifest_feature(design, feature, order, curves_for_sketch):
         return serialize_loft(feature, order, curves_for_sketch)
     if kind == 'scale':
         return serialize_scale(design, feature, order)
+    if kind == 'sphere':
+        return serialize_sphere(design, feature, order)
+    if kind == 'box':
+        return serialize_box(design, feature, order)
+    if kind == 'cylinder':
+        return serialize_cylinder(design, feature, order)
+    if kind == 'torus':
+        return serialize_torus(design, feature, order)
+    if kind == 'pipe':
+        return serialize_pipe(design, feature, order)
+    if kind == 'coil':
+        return serialize_coil(design, feature, order)
+    if kind == 'patternCirc':
+        return serialize_pattern_circ(feature, order, curves_for_sketch)
+    if kind == 'shell':
+        return serialize_shell(feature, order)
+    if kind == 'draft':
+        return serialize_draft(feature, order)
+    if kind == 'hole':
+        return serialize_hole(design, feature, order)
+    if kind == 'thread':
+        return serialize_thread(feature, order)
     if kind == 'fillet':
         return serialize_edges_feature(feature, order, 'fillet')
     if kind == 'chamfer':
@@ -5011,10 +7108,9 @@ def build_complete_dump(document, seed_entry=None, manifest=None, progress_cb=No
     except Exception:
         original_marker = None
 
+    is_multi_comp = len(comp_list) > 1
     manifest_params = []
-    manifest_curves_for_sketch = {}
-    manifest_sketch_info = {}
-    manifest_root_sketch_tokens = set()
+    manifest_sketch_reg = _SketchRegistry(root)
     manifest_steps = []
     manifest_warnings = []
     if build_manifest_inline:
@@ -5025,50 +7121,16 @@ def build_complete_dump(document, seed_entry=None, manifest=None, progress_cb=No
                 'unit': p.get('unit') or '',
                 **({'comment': p['comment']} if p.get('comment') else {}),
             })
-        try:
-            r_sks = [root.sketches.item(i) for i in range(int(root.sketches.count))]
-        except Exception:
-            r_sks = []
-        for sk in r_sks:
-            tok = _safe_str(sk, 'entityToken')
-            if tok:
-                manifest_root_sketch_tokens.add(tok)
+        for comp in comp_list:
             try:
-                curves, found, dropped = serialize_sketch(sk)
+                c_sks = [comp.sketches.item(i) for i in range(int(comp.sketches.count))]
             except Exception:
-                curves, found, dropped = [], {}, ['the sketch']
-            try:
-                texts = serialize_sketch_texts(sk)
-            except Exception:
-                texts = []
-            try:
-                sketch_constraints, sketch_dimensions = serialize_sketch_constraints_and_dimensions(sk)
-            except Exception:
-                sketch_constraints, sketch_dimensions = [], []
-            if texts:
-                found['texts'] = len(texts)
-            manifest_curves_for_sketch[sk.name] = curves
-            reason = ''
-            if dropped:
-                total_c = len(curves) + len(dropped)
-                reason = 'Sketch %s: %d of %d curves came across (%s could not be read).' % (
-                    sk.name,
-                    len(curves),
-                    total_c,
-                    ', '.join(sorted(set(dropped))),
-                )
-            elif not curves and not texts:
-                reason = 'Sketch %s has no lines, arcs, or circles.' % sk.name
-            if reason:
-                manifest_warnings.append(reason)
-            manifest_sketch_info[sk.name] = {
-                'curves': curves,
-                'texts': texts,
-                'constraints': sketch_constraints,
-                'dimensions': sketch_dimensions,
-                'reason': reason,
-                'found': {k: v for k, v in (found or {}).items() if v},
-            }
+                c_sks = []
+            for sk in c_sks:
+                _serialize_sketch_into_registry(sk, manifest_sketch_reg, _timeline_index(sk, -1), manifest_warnings)
+
+    if is_multi_comp:
+        _set_world_xform_ctx(root, enabled=True)
 
     components_out = []
     all_sketches = []
@@ -5181,6 +7243,8 @@ def build_complete_dump(document, seed_entry=None, manifest=None, progress_cb=No
                     pass
             tl_count = int(tl.count)
             seen_manifest_sketches = set()
+            prev_comp_transforms = {}
+            seen_occ_paths = set()
             for ti in range(tl_count):
                 if progress_cb is not None and tl_count > 0 and (ti == 0 or (ti + 1) % 20 == 0 or ti + 1 == tl_count):
                     try:
@@ -5206,7 +7270,7 @@ def build_complete_dump(document, seed_entry=None, manifest=None, progress_cb=No
                     comp_name = ''
                     ent_parent = None
                     try:
-                        ent_parent = getattr(ent, 'parentComponent', None)
+                        ent_parent = _owner_component_of(ent)
                         if ent_parent is not None:
                             comp_name = _safe_str(ent_parent, 'name')
                     except Exception:
@@ -5225,33 +7289,42 @@ def build_complete_dump(document, seed_entry=None, manifest=None, progress_cb=No
                     if err_msg:
                         trec['errorOrWarningMessage'] = err_msg
                     if ent is not None:
-                        is_root_ent = (ent_parent == root) if ent_parent is not None else False
-                        if build_manifest_inline and is_root_ent and skind == 'sketch':
-                            sk_name = _safe_str(ent, 'name')
-                            if sk_name and sk_name in manifest_sketch_info and sk_name not in seen_manifest_sketches:
-                                seen_manifest_sketches.add(sk_name)
-                                minfo = manifest_sketch_info[sk_name]
-                                mstep = {
-                                    'kind': 'sketch',
-                                    'id': 'sketch:%s' % sk_name,
-                                    'name': sk_name,
-                                    'frame': _frame_of(ent),
-                                    'curves': minfo['curves'],
-                                    'found': minfo.get('found') or {},
-                                }
-                                if minfo.get('texts'):
-                                    mstep['texts'] = minfo['texts']
-                                if minfo.get('constraints'):
-                                    mstep['constraints'] = minfo['constraints']
-                                if minfo.get('dimensions'):
-                                    mstep['dimensions'] = minfo['dimensions']
-                                if minfo.get('reason'):
-                                    mstep['reason'] = minfo['reason']
-                                manifest_steps.append(mstep)
+                        is_root_ent = (ent_parent == root) if ent_parent is not None else True
+                        sub_comp_name = '' if is_root_ent else comp_name
+                        if build_manifest_inline and skind == 'sketch' and not trec['isSuppressed']:
+                            if is_multi_comp:
+                                _roll_to(design, ent)
+                                live_t = _collect_live_component_transforms(root)
+                                _set_world_xform_ctx(root, live_t, prev_comp_transforms, enabled=True)
+                                for ck, olist in live_t.items():
+                                    if olist and ck not in prev_comp_transforms:
+                                        prev_comp_transforms[ck] = olist[0]['matrix']
+                                        for inst in olist:
+                                            seen_occ_paths.add(inst['path'])
+                            rec = manifest_sketch_reg.resolve(ent, preferred_comp=ent_parent)
+                            if rec is None:
+                                rec = _serialize_sketch_into_registry(ent, manifest_sketch_reg, trec['index'], manifest_warnings)
+                            if rec['id'] not in seen_manifest_sketches:
+                                seen_manifest_sketches.add(rec['id'])
+                                manifest_steps.append(_build_sketch_manifest_step(ent, rec))
                         # Roll timeline before the feature so Fusion exposes edgeSets/faces/profiles/modelParameters.
                         if skind and not trec['isSuppressed'] and skind != 'sketch':
                             _roll_to(design, ent)
-                        if build_manifest_inline and is_root_ent and skind != 'sketch' and not trec['isGroup']:
+                            if is_multi_comp:
+                                live_t = _collect_live_component_transforms(root)
+                                _set_world_xform_ctx(root, live_t, prev_comp_transforms, enabled=True)
+                                for ck, olist in live_t.items():
+                                    if olist and ck not in prev_comp_transforms:
+                                        prev_comp_transforms[ck] = olist[0]['matrix']
+                                        for inst in olist:
+                                            seen_occ_paths.add(inst['path'])
+                        is_occ_move_step = False
+                        pending_move_fallback_idx = None
+                        if build_manifest_inline and skind == 'constructionplane' and not trec['isSuppressed'] and not trec['isGroup']:
+                            cp_step = _serialize_construction_plane_step(ent, trec['index'], root)
+                            if cp_step is not None:
+                                manifest_steps.append(cp_step)
+                        elif build_manifest_inline and skind not in ('sketch', 'occurrence', 'snapshot', 'joint') and not trec['isGroup']:
                             is_sk_feat = False
                             try:
                                 is_sk_feat = adsk.fusion.SketchFeature.cast(ent) is not None
@@ -5265,8 +7338,15 @@ def build_complete_dump(document, seed_entry=None, manifest=None, progress_cb=No
                             if is_feat and not is_sk_feat:
                                 if trec['isSuppressed']:
                                     manifest_warnings.append('%s is suppressed in Fusion and was left out.' % (trec['name'] or 'A feature'))
+                                elif is_multi_comp and skind == 'move' and _is_occurrence_move(ent):
+                                    is_occ_move_step = True
                                 else:
-                                    manifest_steps.append(_serialize_manifest_feature(design, ent, trec['index'], manifest_curves_for_sketch))
+                                    mstep = _serialize_manifest_feature(design, ent, trec['index'], manifest_sketch_reg)
+                                    if sub_comp_name and isinstance(mstep, dict):
+                                        mstep['component'] = sub_comp_name
+                                    if is_multi_comp and skind == 'move' and isinstance(mstep, dict) and mstep.get('reason'):
+                                        pending_move_fallback_idx = len(manifest_steps)
+                                    manifest_steps.append(mstep)
                         mparams = _dump_model_params_of(ent)
                         if mparams:
                             trec['modelParameters'] = mparams
@@ -5281,9 +7361,23 @@ def build_complete_dump(document, seed_entry=None, manifest=None, progress_cb=No
                                     tl.markerPosition = int(getattr(t_obj, 'index', ti)) + 1
                                 except Exception:
                                     pass
+                                if is_multi_comp:
+                                    after_live = _collect_live_component_transforms(root)
+                                    _set_world_xform_ctx(root, after_live, prev_comp_transforms, enabled=True)
+                                    if build_manifest_inline and (skind in ('occurrence', 'snapshot', 'joint') or is_occ_move_step or pending_move_fallback_idx is not None):
+                                        emitted = _emit_occurrence_delta_moves(
+                                            'tl-%d' % trec['index'],
+                                            trec['name'],
+                                            prev_comp_transforms,
+                                            after_live,
+                                            manifest_steps,
+                                            seen_occ_paths,
+                                        )
+                                        if emitted > 0 and pending_move_fallback_idx is not None:
+                                            manifest_steps.pop(pending_move_fallback_idx)
                             fb = getattr(ent, 'bodies', None)
                             if fb is not None and int(fb.count) > 0:
-                                trec['resultBodies'] = [_dump_body_summary(fb.item(bi)) for bi in range(int(fb.count))]
+                                trec['resultBodies'] = [_dump_body_summary(fb.item(bi), apply_world_xform=is_multi_comp) for bi in range(int(fb.count))]
                         except Exception:
                             pass
                     timeline_out.append(trec)
@@ -5292,6 +7386,7 @@ def build_complete_dump(document, seed_entry=None, manifest=None, progress_cb=No
     except Exception:
         pass
     finally:
+        _set_world_xform_ctx(None, enabled=False)
         try:
             if original_marker is not None:
                 design.timeline.markerPosition = original_marker

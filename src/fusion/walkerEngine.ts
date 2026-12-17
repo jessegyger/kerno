@@ -9,12 +9,16 @@ import { globalCommandRegistry, type Command } from '../core/commands/registry';
 import { createNewDocument, type DocumentModel } from '../core/document/types';
 import { SMLibKernelAdapter, type TessellatedSolid } from '../kernel/adapter';
 import { regenerateDocument, type FeatureReport, type RegenResult } from '../kernel/regen';
-import { documentLoops } from '../sketch/loops';
+import { documentLoops, type SketchLoop } from '../sketch/loops';
 import '../core/commands/coreCommands';
 import '../construction/planes';
 import '../sketch/commands';
+import '../solid/box';
 import '../solid/chamfer';
+import '../solid/coil';
 import '../solid/combine';
+import '../solid/cylinder';
+import '../solid/draft';
 import '../solid/extrude';
 import '../solid/fillet';
 import '../solid/hole';
@@ -23,12 +27,16 @@ import '../solid/mirror';
 import '../solid/move';
 import '../solid/patternCirc';
 import '../solid/patternRect';
+import '../solid/pipe';
 import '../solid/removeFaces';
 import '../solid/revolve';
+import '../solid/scale';
 import '../solid/shell';
 import '../solid/sphere';
 import '../solid/splitBody';
 import '../solid/sweep';
+import '../solid/thread';
+import '../solid/torus';
 import { readExportManifest, type FusionManifest, type FusionStep } from './manifest';
 import {
   asOffsetFacesStep,
@@ -143,6 +151,7 @@ export class FusionWalkerSession {
   private lastRegen: RegenResult | null = null;
   private cursor = 0;
   private results: WalkerStepResult[] = [];
+  private bodyComponents = new Map<string, string>();
 
   private constructor(
     manifest: FusionManifest,
@@ -179,6 +188,7 @@ export class FusionWalkerSession {
     this.lastRegen = null;
     this.cursor = 0;
     this.results = [];
+    this.bodyComponents.clear();
   }
 
   public getDocument(): DocumentModel {
@@ -239,9 +249,14 @@ export class FusionWalkerSession {
 
     let commands: Command[] = [];
     const solidsNow = this.lastRegen ? this.lastRegen.solids : regenerateDocument(this.doc, this.adapter).solids;
+    const prevBodyIds = new Set(solidsNow.map((s) => s.bodyId));
     const docNow = this.doc;
+    let cachedAllLoops: SketchLoop[] | null = null;
     const applyCtx = {
-      loops: documentLoops(docNow, true),
+      get loops(): SketchLoop[] {
+        if (!cachedAllLoops) cachedAllLoops = documentLoops(docNow, true);
+        return cachedAllLoops;
+      },
       loopsForSketch: (sketchId: string) =>
         documentLoops(
           {
@@ -251,6 +266,7 @@ export class FusionWalkerSession {
           true,
         ),
       solids: solidsNow,
+      bodyComponents: this.bodyComponents,
     };
     try {
       commands =
@@ -349,6 +365,13 @@ export class FusionWalkerSession {
 
       this.doc = nextDoc;
       this.lastRegen = regen;
+      if (step.component) {
+        for (const s of regen.solids) {
+          if (!prevBodyIds.has(s.bodyId)) {
+            this.bodyComponents.set(s.bodyId, step.component);
+          }
+        }
+      }
       const status: WalkerStepStatus = report?.status === 'warning' ? 'warning' : 'applied';
       const res: WalkerStepResult = {
         index: step.index,

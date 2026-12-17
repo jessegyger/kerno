@@ -56,7 +56,7 @@ GPL (any version), AGPL, SSPL, BUSL / Business Source, Elastic License, Commons 
 | Worker RPC | `comlink` | Apache-2.0 | ✅ | ✅ | Typed Web Worker communication |
 | Icons | `lucide-react` | ISC | ✅ | ✅ | UI icons |
 | Build | `vite`, `typescript`, `vite-plugin-wasm`, `vite-plugin-top-level-await` | MIT, Apache-2.0 | ✅ | ✅ | Dev/build tooling |
-| Testing | `vitest` | MIT | ✅ | ✅ | Dev-only test runner (290+ test suites) |
+| Testing | `vitest` | MIT | ✅ | ✅ | Dev-only test runner (300+ test suites / 1,800+ tests) |
 | AI bridge (planned) | `@modelcontextprotocol/sdk` | MIT | ✅ | 🔍 | Future MCP server bridge |
 | Desktop shell (planned) | Tauri | MIT / Apache-2.0 | ✅ | 🔍 | Optional future native shell |
 | Expression engine | In-house | Apache-2.0 (ours) | ✅ | ✅ | Safe Pratt parser/evaluator (no `eval`) |

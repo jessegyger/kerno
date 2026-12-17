@@ -9,7 +9,7 @@ import { create } from 'zustand';
 import { useDocumentStore } from '../core/commands/store';
 import { useKernelStore } from '../kernel/client';
 import { useDesignStore } from '../session/designStore';
-import { documentLoops } from '../sketch/loops';
+import { documentLoops, type SketchLoop } from '../sketch/loops';
 import { waitUntilKernelIdle } from '../ui/ai/regenGate';
 import {
   bridgeDesigns,
@@ -136,6 +136,27 @@ interface FusionImportState {
 }
 
 let nextLogId = 1;
+const sessionBodyComponents = new Map<string, string>();
+
+function makeLazyApplyContext(doc: ReturnType<typeof useDocumentStore.getState>['document']) {
+  let cachedAllLoops: SketchLoop[] | null = null;
+  return {
+    get loops(): SketchLoop[] {
+      if (!cachedAllLoops) cachedAllLoops = documentLoops(doc, true);
+      return cachedAllLoops;
+    },
+    loopsForSketch: (sketchId: string) =>
+      documentLoops(
+        {
+          ...doc,
+          features: doc.features.filter((f) => f.type !== 'sketch' || f.id === sketchId),
+        },
+        true,
+      ),
+    solids: useKernelStore.getState().solids,
+    bodyComponents: sessionBodyComponents,
+  };
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -256,7 +277,7 @@ function isDefaultBodyName(bodyId: string, name?: string): boolean {
 /** Match Fusion body names from dump resultBodies / step targets onto live Kerno solids. */
 function applyFusionBodyNames(step: ImportStep, manifest: FusionManifest): void {
   const source = manifest.steps[step.index];
-  const fromDump = manifest.bodyHints?.[step.label] ?? manifest.bodyHints?.[step.stepId] ?? [];
+  const fromDump = manifest.bodyHints?.[step.stepId] ?? manifest.bodyHints?.[step.label] ?? [];
   const hints: Array<{ target: FusionMoveTarget; authoritative: boolean }> = fromDump.map((target) => ({
     target,
     authoritative: true,
@@ -279,10 +300,16 @@ function applyFusionBodyNames(step: ImportStep, manifest: FusionManifest): void 
 
   const renamed = new Set<string>();
   for (const { target, authoritative } of namedHints) {
-    const desiredName = target.name!.trim();
-    const bodyId = matchBodyIdForTarget(solids, target, 'newest');
+    const rawName = target.name!.trim();
+    const comp = target.component?.trim() || step.component?.trim() || '';
+    const bodyId = matchBodyIdForTarget(solids, target, 'newest', sessionBodyComponents);
     if (!bodyId || renamed.has(bodyId)) continue;
+    if (comp) sessionBodyComponents.set(bodyId, comp);
     const doc = useDocumentStore.getState().document;
+    const desiredName =
+      comp && !rawName.startsWith(`${comp} / `) && (isDefaultBodyName(bodyId, rawName) || Object.entries(doc.bodies).some(([id, meta]) => id !== bodyId && meta.name === rawName))
+        ? `${comp} / ${rawName}`
+        : rawName;
     const currentName = doc.bodies[bodyId]?.name;
     if (currentName === desiredName) {
       renamed.add(bodyId);
@@ -682,6 +709,7 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
   startImport: async () => {
     const manifest = get().manifest;
     if (!manifest || get().busy) return;
+    sessionBodyComponents.clear();
     set({ busy: true, error: null });
     try {
       // A new design, so the import never lands on top of the part being drawn.
@@ -766,19 +794,8 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
     set({ busy: true, error: null });
     try {
       const doc = useDocumentStore.getState().document;
-      const loopsForSketch = (sourceDoc: typeof doc) => (sketchId: string) =>
-        documentLoops(
-          {
-            ...sourceDoc,
-            features: sourceDoc.features.filter((f) => f.type !== 'sketch' || f.id === sketchId),
-          },
-          true,
-        );
-      const commands = commandsFor(step, manifest, {
-        loops: documentLoops(doc, true),
-        loopsForSketch: loopsForSketch(doc),
-        solids: useKernelStore.getState().solids,
-      });
+      const prevBodyIds = new Set(useKernelStore.getState().solids.map((s) => s.bodyId));
+      const commands = commandsFor(step, manifest, makeLazyApplyContext(doc));
       useDocumentStore.getState().dispatchTransaction({
         label: `Fusion: ${step.label}`,
         commands,
@@ -824,7 +841,7 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
             const partial = commandsFor(
               step,
               manifest,
-              { loops: documentLoops(current, true), solids: useKernelStore.getState().solids },
+              makeLazyApplyContext(current),
               { distance: half },
             );
             useDocumentStore.getState().dispatchTransaction({
@@ -866,7 +883,7 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
             const commands = commandsFor(
               step,
               manifest,
-              { loops: documentLoops(current, true), solids: useKernelStore.getState().solids },
+              makeLazyApplyContext(current),
               { distance: limit },
             );
             useDocumentStore.getState().dispatchTransaction({
@@ -913,6 +930,13 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
         return;
       }
 
+      if (step.component) {
+        for (const s of useKernelStore.getState().solids) {
+          if (!prevBodyIds.has(s.bodyId)) sessionBodyComponents.set(s.bodyId, step.component);
+        }
+      }
+      const stepExpectation =
+        manifest.stepExpectations?.[step.stepId] ?? manifest.stepExpectations?.[step.label];
       if (!report) {
         await sleep(80);
         const retryReport = useKernelStore.getState().features.find((item) => item.id === featureId);
@@ -923,7 +947,7 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
             get().addLog('error', `${step.label} failed`, msg);
             return;
           }
-          const fidelity = computeStepFidelity(useKernelStore.getState().solids, manifest.stepExpectations?.[step.label]);
+          const fidelity = computeStepFidelity(useKernelStore.getState().solids, stepExpectation);
           const fidelityPatch = fidelity ? { matchPct: fidelity.matchPct, matchDetail: fidelity.detail } : {};
           if (retryReport.status === 'warning') {
             const msg = retryReport.statusMessage || 'Built with a warning.';
@@ -942,14 +966,14 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
         }
         // Kernel settled with ok=true and no error status (e.g. no-op fillet on already-smooth edges).
         applyFusionBodyNames(step, manifest);
-        const noopFidelity = computeStepFidelity(useKernelStore.getState().solids, manifest.stepExpectations?.[step.label]);
+        const noopFidelity = computeStepFidelity(useKernelStore.getState().solids, stepExpectation);
         const noopPatch = noopFidelity ? { matchPct: noopFidelity.matchPct, matchDetail: noopFidelity.detail } : {};
         const nextSteps = withStep(get().steps, cursor, { status: 'applied', message: undefined, ...noopPatch });
         set({ steps: nextSteps });
         persistStepNotes(nextSteps);
         return;
       }
-      const stepFidelity = computeStepFidelity(useKernelStore.getState().solids, manifest.stepExpectations?.[step.label]);
+      const stepFidelity = computeStepFidelity(useKernelStore.getState().solids, stepExpectation);
       const fidelityPatch = stepFidelity ? { matchPct: stepFidelity.matchPct, matchDetail: stepFidelity.detail } : {};
       if (report.status === 'warning') {
         const message = report.statusMessage || 'Built with a warning.';
@@ -1053,6 +1077,7 @@ export const useFusionImportStore = create<FusionImportState>((set, get) => ({
 
   startOver: async () => {
     if (get().busy) return;
+    sessionBodyComponents.clear();
     // Reload fresh dump.json (or manifest.json) from the local Fusion library or live Bridge
     // when available, so Start over always picks up the latest export/translator instead of
     // reusing a stale manifest persisted in localStorage from an earlier run.

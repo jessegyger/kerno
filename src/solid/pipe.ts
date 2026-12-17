@@ -53,6 +53,7 @@ const PipeSchema = z.object({
   wallThickness: ExprInputSchema.optional(),
   operation: z.enum(['new_body', 'join', 'cut', 'intersect']).optional(),
   body: z.string().optional(),
+  targets: z.array(z.string()).optional(),
 });
 
 export type PipeParamsInput = z.infer<typeof PipeSchema>;
@@ -99,6 +100,7 @@ globalCommandRegistry.register({
           : { wallThickness: toExpression('2 mm', 'length') }),
         operation: params.operation ?? 'new_body',
         ...(params.body ? { body: params.body } : {}),
+        ...(params.targets && params.targets.length > 0 ? { targets: params.targets } : {}),
       },
       refs,
       status: 'ok',
