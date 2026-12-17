@@ -13853,25 +13853,28 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     } | null = null;
     for (const curve of curvesRef.current) {
       if (curve.item.kind !== 'edge' || curve.points.length < 2) continue;
-      if (!curveVisible(curve.points, cam, solidGroupRef.current, clipPlanesRef.current)) continue;
-      const allOnPlane = curve.points.every(
-        (pt) => Math.abs(pt.clone().sub(frame.origin).dot(frame.normal)) <= 0.15,
-      );
-      if (!allOnPlane) continue;
       const ends = [curve.points[0], curve.points[curve.points.length - 1]];
+      let hitEnd: { pt: THREE.Vector3; dist: number } | null = null;
       for (let ei = 0; ei < 2; ei += 1) {
         const scr = toScreen(ends[ei], cam, rect.width, rect.height);
         if (scr.behind) continue;
         const d = Math.hypot(x - scr.x, y - scr.y);
-        if (d <= 12 && (!best || d < best.dist)) {
-          best = {
-            worldPoints: curve.points.map((p) => [p.x, p.y, p.z]),
-            edgeInfo: { bodyId: curve.item.bodyId, edgeName: curve.item.edgeName },
-            ptWorld: ends[ei],
-            dist: d,
-          };
+        if (d <= 12 && (!best || d < best.dist) && (!hitEnd || d < hitEnd.dist)) {
+          hitEnd = { pt: ends[ei], dist: d };
         }
       }
+      if (!hitEnd) continue;
+      const allOnPlane = curve.points.every(
+        (pt) => Math.abs(pt.clone().sub(frame.origin).dot(frame.normal)) <= 0.15,
+      );
+      if (!allOnPlane) continue;
+      if (!curveVisible(curve.points, cam, solidGroupRef.current, clipPlanesRef.current)) continue;
+      best = {
+        worldPoints: curve.points.map((p) => [p.x, p.y, p.z]),
+        edgeInfo: { bodyId: curve.item.bodyId, edgeName: curve.item.edgeName },
+        ptWorld: hitEnd.pt,
+        dist: hitEnd.dist,
+      };
     }
     if (!best) return null;
     const entityId = useSketchStore.getState().projectHostEdge(sk.id, best.worldPoints, best.edgeInfo);

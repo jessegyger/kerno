@@ -33,7 +33,13 @@ interface SegMeta {
   invLen: number;
 }
 
+/** Cap for O(N^2) collinear merging so dense imported STEP files never freeze sketching. */
+const MAX_MERGE_SEGMENTS = 1200;
+
 export function mergeCollinearEdges(segments: UvSeg[], tol = 1e-3): UvSeg[] {
+  if (segments.length > MAX_MERGE_SEGMENTS) {
+    return segments.slice(0, MAX_MERGE_SEGMENTS);
+  }
   const used = new Set<number>();
   const meta: SegMeta[] = segments.map((seg) => {
     const dx = seg.b[0] - seg.a[0];
@@ -199,6 +205,10 @@ export interface OccluderFaceLike {
  * when viewed straight-on, keeping only edges that are not occluded behind opaque faces
  * closer to the camera.
  */
+/** Caps for O(E * T) off-plane projection so dense STEP files never lock up the UI thread. */
+const MAX_PROJECTED_EDGES = 600;
+const MAX_PROJECTED_TRIS = 8000;
+
 export function projectedWireEdges(
   edges: readonly WireEdgeLike[],
   faces: readonly OccluderFaceLike[],
@@ -206,6 +216,12 @@ export function projectedWireEdges(
   camSide: 1 | -1,
   planeTol = 0.4,
 ): UvSeg[] {
+  if (edges.length > MAX_PROJECTED_EDGES) return [];
+  let estTris = 0;
+  for (const face of faces) {
+    estTris += Math.floor(face.indices.length / 3);
+    if (estTris > MAX_PROJECTED_TRIS) return [];
+  }
   const ox = frame.origin[0];
   const oy = frame.origin[1];
   const oz = frame.origin[2];

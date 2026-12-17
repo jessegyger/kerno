@@ -13,7 +13,7 @@ import { buildExtensionGuides, buildInferenceGuides, Seg, snapChains, type Track
 import { sampleSplinePoints } from '../sketch/spline';
 import { Pt, useSketchStore } from '../sketch/store';
 import { perpMarkerRotation, perpOpenCorner } from './marker';
-import { frameVectors, fromPlaneUv, setRaycasterFromCamera, SketchArc, snapSketchPoint, toPlaneUv } from './planes';
+import { frameVectors, fromPlaneUv, setRaycasterFromCamera, SketchArc, snapSketchPoint, toPlaneUv, worldUnitsPerPixel } from './planes';
 import { solidFaceUserData } from './pointerMath';
 import { intersectUnclipped, isPointClipped } from './sectionMesh';
 
@@ -283,7 +283,8 @@ export function placeOnPlane(hit: THREE.Vector3, plane: PlaneId, camera: THREE.C
   const sketchCurves = collectSketchCurveSnaps(doc, plane, sketch.placement);
   ends.push(...sketchCurves.ends);
   collectCrossPlaneSketchSnaps(doc, plane, sketch.placement, ends, mids, segments);
-  const host = hostGeometry(plane, camera);
+  const wpp = worldUnitsPerPixel(camera, viewHeight, camera.position.distanceTo(hit));
+  const host = hostGeometry(plane, camera, hit, Math.max(wpp * 16, 2));
   for (const edge of host.lines) segments.push({ ...edge, host: true });
   const from = sketch.draft.length ? sketch.draft[sketch.draft.length - 1] : null;
   // Ortho would collapse one side of a live rectangle or pull an arc's 3rd peak point off-center; keep both axes free.
@@ -530,7 +531,8 @@ export function placeOnPlaneForDrag(
     if (!arc.closed) mids.push(arc.mid);
   }
 
-  const host = hostGeometry(plane, camera);
+  const wpp = worldUnitsPerPixel(camera, viewHeight, camera.position.distanceTo(hit));
+  const host = hostGeometry(plane, camera, hit, Math.max(wpp * 16, 2));
   for (const edge of host.lines) segments.push({ ...edge, host: true });
   for (const arc of host.arcs) arcs.push(arc);
 
@@ -732,17 +734,129 @@ let projectedHostCache: {
   result: HostSnapGeometry;
 } | null = null;
 
+const DENSE_HOST_EDGE_THRESHOLD = 600;
+const SPATIAL_GRID_DIM = 64;
+
+interface SpatialHostGrid {
+  segs: UvSeg[];
+  minU: number;
+  minV: number;
+  invCellU: number;
+  invCellV: number;
+  cells: number[][];
+}
+
+function buildSpatialHostGrid(segs: UvSeg[]): SpatialHostGrid {
+  let minU = Infinity;
+  let maxU = -Infinity;
+  let minV = Infinity;
+  let maxV = -Infinity;
+  for (let i = 0; i < segs.length; i += 1) {
+    const s = segs[i]!;
+    if (s.a[0] < minU) minU = s.a[0];
+    if (s.a[0] > maxU) maxU = s.a[0];
+    if (s.b[0] < minU) minU = s.b[0];
+    if (s.b[0] > maxU) maxU = s.b[0];
+    if (s.a[1] < minV) minV = s.a[1];
+    if (s.a[1] > maxV) maxV = s.a[1];
+    if (s.b[1] < minV) minV = s.b[1];
+    if (s.b[1] > maxV) maxV = s.b[1];
+  }
+  const spanU = Math.max(1e-3, maxU - minU);
+  const spanV = Math.max(1e-3, maxV - minV);
+  const invCellU = SPATIAL_GRID_DIM / spanU;
+  const invCellV = SPATIAL_GRID_DIM / spanV;
+  const cells: number[][] = Array.from({ length: SPATIAL_GRID_DIM * SPATIAL_GRID_DIM }, () => []);
+  const clampCell = (c: number) => Math.max(0, Math.min(SPATIAL_GRID_DIM - 1, c));
+  for (let i = 0; i < segs.length; i += 1) {
+    const s = segs[i]!;
+    const c0 = clampCell(Math.floor((Math.min(s.a[0], s.b[0]) - minU) * invCellU));
+    const c1 = clampCell(Math.floor((Math.max(s.a[0], s.b[0]) - minU) * invCellU));
+    const r0 = clampCell(Math.floor((Math.min(s.a[1], s.b[1]) - minV) * invCellV));
+    const r1 = clampCell(Math.floor((Math.max(s.a[1], s.b[1]) - minV) * invCellV));
+    for (let r = r0; r <= r1; r += 1) {
+      const rowBase = r * SPATIAL_GRID_DIM;
+      for (let c = c0; c <= c1; c += 1) {
+        cells[rowBase + c]!.push(i);
+      }
+    }
+  }
+  return { segs, minU, minV, invCellU, invCellV, cells };
+}
+
+function querySpatialHostGrid(
+  grid: SpatialHostGrid,
+  u: number,
+  v: number,
+  radius: number,
+  maxOut = 64,
+): UvSeg[] {
+  const clampCell = (c: number) => Math.max(0, Math.min(SPATIAL_GRID_DIM - 1, c));
+  const c0 = clampCell(Math.floor((u - radius - grid.minU) * grid.invCellU));
+  const c1 = clampCell(Math.floor((u + radius - grid.minU) * grid.invCellU));
+  const r0 = clampCell(Math.floor((v - radius - grid.minV) * grid.invCellV));
+  const r1 = clampCell(Math.floor((v + radius - grid.minV) * grid.invCellV));
+  const seen = new Set<number>();
+  const hits: { seg: UvSeg; dSq: number }[] = [];
+  const rSq = radius * radius;
+  for (let r = r0; r <= r1; r += 1) {
+    const rowBase = r * SPATIAL_GRID_DIM;
+    for (let c = c0; c <= c1; c += 1) {
+      const bucket = grid.cells[rowBase + c]!;
+      for (let k = 0; k < bucket.length; k += 1) {
+        const idx = bucket[k]!;
+        if (seen.has(idx)) continue;
+        seen.add(idx);
+        const s = grid.segs[idx]!;
+        const dx = s.b[0] - s.a[0];
+        const dy = s.b[1] - s.a[1];
+        const len2 = dx * dx + dy * dy;
+        const t = len2 > 1e-12 ? Math.max(0, Math.min(1, ((u - s.a[0]) * dx + (v - s.a[1]) * dy) / len2)) : 0;
+        const px = s.a[0] + dx * t - u;
+        const py = s.a[1] + dy * t - v;
+        const dSq = px * px + py * py;
+        if (dSq <= rSq) {
+          hits.push({ seg: s, dSq });
+        }
+      }
+    }
+  }
+  if (hits.length > maxOut) {
+    hits.sort((a, b) => a.dSq - b.dSq);
+    hits.length = maxOut;
+  }
+  return hits.map((h) => h.seg);
+}
+
+let denseHostGridCache: {
+  solids: unknown;
+  generation: number;
+  bodyVisKey: string;
+  plane: PlaneId;
+  placementKey: string;
+  includeProjected: boolean;
+  grid: SpatialHostGrid;
+} | null = null;
+
 export function clearHostGeometryCache(): void {
   hostGeometryCache = null;
   projectedHostCache = null;
+  denseHostGridCache = null;
 }
 
 /**
  * Body edges on the sketch plane. An arc is one curve, not a chord per millimeter.
  * When `camera` is provided and aligned straight-on to the sketch plane, visible off-plane
  * solid edges (such as counterbore ledges or lower holes) also project into snap targets.
+ * For dense STEP solids (> 600 edges), uses a 64x64 2D UV spatial grid so every edge on
+ * the model stays snappable at 60 FPS without O(E*T) occlusion or O(N^2) merging freezes.
  */
-export function hostGeometry(plane: PlaneId, camera?: THREE.Camera | null): HostSnapGeometry {
+export function hostGeometry(
+  plane: PlaneId,
+  camera?: THREE.Camera | null,
+  nearHit?: THREE.Vector3 | null,
+  searchRadius?: number,
+): HostSnapGeometry {
   const sketch = useSketchStore.getState();
   const doc = useDocumentStore.getState().document;
   const kernel = useKernelStore.getState();
@@ -758,6 +872,102 @@ export function hostGeometry(plane: PlaneId, camera?: THREE.Camera | null): Host
       : null;
 
   const frame = frameVectors(plane, sketch.placement);
+  const camSide = straightOnCamSide(camera, frame.normal);
+
+  // Fast spatial-grid path for dense imported STEP models (thousands of edges)
+  let totalVisibleEdges = 0;
+  for (const solid of solids) {
+    const body = doc.bodies[solid.bodyId];
+    if (body && body.visible === false) continue;
+    totalVisibleEdges += solid.edges.length;
+  }
+  if (totalVisibleEdges > DENSE_HOST_EDGE_THRESHOLD) {
+    if (!nearHit) return { lines: [], arcs: [] };
+    const includeProjected = camSide !== null;
+    let grid: SpatialHostGrid;
+    if (
+      denseHostGridCache &&
+      denseHostGridCache.solids === solids &&
+      denseHostGridCache.generation === kernel.generation &&
+      denseHostGridCache.bodyVisKey === bodyVisKey &&
+      denseHostGridCache.plane === plane &&
+      denseHostGridCache.placementKey === pKey &&
+      denseHostGridCache.includeProjected === includeProjected
+    ) {
+      grid = denseHostGridCache.grid;
+    } else {
+      const ox = frame.origin.x;
+      const oy = frame.origin.y;
+      const oz = frame.origin.z;
+      const nx = frame.normal.x;
+      const ny = frame.normal.y;
+      const nz = frame.normal.z;
+      const xx = frame.x.x;
+      const xy = frame.x.y;
+      const xz = frame.x.z;
+      const yx = frame.y.x;
+      const yy = frame.y.y;
+      const yz = frame.y.z;
+      const allSegs: UvSeg[] = [];
+      if (activeOutline) {
+        for (const loop of activeOutline) {
+          for (let i = 0; i < loop.length; i += 1) {
+            allSegs.push({ a: loop[i]!, b: loop[(i + 1) % loop.length]! });
+          }
+        }
+      }
+      for (const solid of solids) {
+        const body = doc.bodies[solid.bodyId];
+        if (body && body.visible === false) continue;
+        for (const edge of solid.edges) {
+          if (edge.isSeam || edge.splitsCoplanar || edge.points.length < 6) continue;
+          const pts = edge.points;
+          if (!includeProjected) {
+            const dx0 = pts[0]! - ox;
+            const dy0 = pts[1]! - oy;
+            const dz0 = pts[2]! - oz;
+            if (Math.abs(dx0 * nx + dy0 * ny + dz0 * nz) > 0.4) continue;
+          }
+          const count = Math.floor(pts.length / 3);
+          let prevU = (pts[0]! - ox) * xx + (pts[1]! - oy) * xy + (pts[2]! - oz) * xz;
+          let prevV = (pts[0]! - ox) * yx + (pts[1]! - oy) * yy + (pts[2]! - oz) * yz;
+          for (let i = 1; i < count; i += 1) {
+            const x = pts[i * 3]! - ox;
+            const y = pts[i * 3 + 1]! - oy;
+            const z = pts[i * 3 + 2]! - oz;
+            if (!includeProjected && Math.abs(x * nx + y * ny + z * nz) > 0.4) break;
+            const u = x * xx + y * xy + z * xz;
+            const v = x * yx + y * yy + z * yz;
+            if ((u - prevU) * (u - prevU) + (v - prevV) * (v - prevV) > 1e-6) {
+              allSegs.push({ a: [prevU, prevV], b: [u, v] });
+            }
+            prevU = u;
+            prevV = v;
+          }
+        }
+      }
+      grid = buildSpatialHostGrid(allSegs);
+      denseHostGridCache = {
+        solids,
+        generation: kernel.generation,
+        bodyVisKey,
+        plane,
+        placementKey: pKey,
+        includeProjected,
+        grid,
+      };
+    }
+    const hitUv = toPlaneUv(nearHit, plane, sketch.placement);
+    const nearby = querySpatialHostGrid(grid, hitUv[0], hitUv[1], searchRadius ?? 12);
+    return {
+      lines: nearby.map((seg) => ({
+        a: toWorld(seg.a, plane, sketch.placement),
+        b: toWorld(seg.b, plane, sketch.placement),
+      })),
+      arcs: [],
+    };
+  }
+
   let base: HostSnapGeometry;
 
   if (
@@ -790,13 +1000,14 @@ export function hostGeometry(plane: PlaneId, camera?: THREE.Camera | null): Host
       if (body && body.visible === false) continue;
       if (solid.edges.length > 0) {
         uv.push(...wireEdgesOnPlane(solid.edges, planeFrame));
-      } else {
+      } else if (solid.faces.length <= 400) {
         for (const face of solid.faces) {
           uv.push(...faceEdgesOnPlane(face.positions, face.indices, planeFrame));
         }
       }
+      if (uv.length > 1500) break;
     }
-    const curves = curvesOnPlane(uv);
+    const curves = uv.length > 1500 ? { lines: uv.slice(0, 600), arcs: [] } : curvesOnPlane(uv);
     base = {
       lines: curves.lines.map((seg) => ({ a: toWorld(seg.a, plane, sketch.placement), b: toWorld(seg.b, plane, sketch.placement) })),
       arcs: curves.arcs.map((arc) => worldArc(arc, plane, sketch.placement)),
@@ -812,7 +1023,6 @@ export function hostGeometry(plane: PlaneId, camera?: THREE.Camera | null): Host
     };
   }
 
-  const camSide = straightOnCamSide(camera, frame.normal);
   if (camSide === null) return base;
 
   let proj: HostSnapGeometry;

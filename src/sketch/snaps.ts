@@ -400,26 +400,28 @@ export function snapSketchUv(
           }
           continue;
         }
-        // Live parallel angle-inference against existing angled lines (skip horizontal/vertical
-        // lines because plain `ortho` owns 0°/90° cleanly, and skip collinear extensions).
+        // Live parallel angle-inference against existing angled sketch lines (skip horizontal/vertical
+        // because plain `ortho` owns 0°/90°, skip collinear extensions, and skip un-armed solid host
+        // chords so curved/dense STEP solids don't spam parallel snaps at every angle).
         const isAxisAligned = Math.abs(ux) <= axisSkipSin || Math.abs(uy) <= axisSkipSin;
-        if (!isAxisAligned && projectToLine(from, seg.a, seg.b).dist > onTol) {
+        if (!seg.host && !isAxisAligned && projectToLine(from, seg.a, seg.b).dist > onTol) {
           const dotPar = (vx * ux + vy * uy) / vLen;
           if (Math.abs(dotPar) >= cosTol) {
             const sign = dotPar >= 0 ? 1 : -1;
             const uv: Uv = [from[0] + ux * sign * vLen, from[1] + uy * sign * vLen];
             candidates.push({
               uv,
-              score: seg.host ? 79 : 83,
+              score: 83,
               d: dist(raw, uv),
               kind: 'parallel',
-              host: seg.host === true,
+              host: false,
               target: targetOfSeg(seg),
             });
           }
         }
       }
-      // Armed (`guidedSegments`) angled lines also offer free-space perpendicular inference.
+      // Armed (`guidedSegments`) angled lines (including hovered solid edges) offer free-space
+      // both perpendicular and parallel inference.
       for (const seg of guidedSegments) {
         if (seg.noGuide || seg.collinearOnly) continue;
         const dx = seg.b[0] - seg.a[0];
@@ -432,17 +434,33 @@ export function snapSketchUv(
         const nx = -uy;
         const ny = ux;
         const dot = (vx * nx + vy * ny) / vLen;
-        if (Math.abs(dot) < cosTol) continue;
-        const sign = dot >= 0 ? 1 : -1;
-        const uv: Uv = [from[0] + nx * sign * vLen, from[1] + ny * sign * vLen];
-        candidates.push({
-          uv,
-          score: seg.host ? 78 : 82,
-          d: dist(raw, uv),
-          kind: 'perpendicular',
-          host: seg.host === true,
-          target: targetOfSeg(seg),
-        });
+        if (Math.abs(dot) >= cosTol) {
+          const sign = dot >= 0 ? 1 : -1;
+          const uv: Uv = [from[0] + nx * sign * vLen, from[1] + ny * sign * vLen];
+          candidates.push({
+            uv,
+            score: seg.host ? 78 : 82,
+            d: dist(raw, uv),
+            kind: 'perpendicular',
+            host: seg.host === true,
+            target: targetOfSeg(seg),
+          });
+        }
+        if (seg.host && projectToLine(from, seg.a, seg.b).dist > onTol) {
+          const dotPar = (vx * ux + vy * uy) / vLen;
+          if (Math.abs(dotPar) >= cosTol) {
+            const sign = dotPar >= 0 ? 1 : -1;
+            const uv: Uv = [from[0] + ux * sign * vLen, from[1] + uy * sign * vLen];
+            candidates.push({
+              uv,
+              score: 79,
+              d: dist(raw, uv),
+              kind: 'parallel',
+              host: true,
+              target: targetOfSeg(seg),
+            });
+          }
+        }
       }
     }
   }
