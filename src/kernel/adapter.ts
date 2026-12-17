@@ -120,6 +120,64 @@ function asShape(part: SmlibPart): ShapeHandle {
 }
 
 /** Apply per-face names in a single B-Rep copy instead of O(F) deep copies. */
+interface PriorFacesSnapshot {
+  names: Set<string>;
+  planes: Array<{ nx: number; ny: number; nz: number; d: number }>;
+  curved: Array<{ geomType: string; cx: number; cy: number; cz: number }>;
+}
+
+function snapshotPriorFaces(part: SmlibPart): PriorFacesSnapshot {
+  const names = new Set<string>();
+  const planes: PriorFacesSnapshot['planes'] = [];
+  const curved: PriorFacesSnapshot['curved'] = [];
+  for (const f of part.faces()) {
+    if (f.name) names.add(f.name);
+    try {
+      if (f.isPlanar) {
+        const n = f.normalAt();
+        const c = f.center();
+        planes.push({ nx: n.x, ny: n.y, nz: n.z, d: n.x * c.x + n.y * c.y + n.z * c.z });
+      } else {
+        const c = f.center();
+        curved.push({ geomType: f.geomType, cx: c.x, cy: c.y, cz: c.z });
+      }
+    } catch {
+      // Skip degenerate face
+    }
+  }
+  return { names, planes, curved };
+}
+
+/**
+ * Returns true only for faces genuinely created by a vertex chamfer/fillet — never
+ * for pre-existing unnamed faces (e.g. from an earlier boolean cut) that merely survived
+ * on the same plane or surface.
+ */
+function isGenuinelyNewFace(face: Face, prior: PriorFacesSnapshot): boolean {
+  if (face.name && prior.names.has(face.name)) return false;
+  try {
+    if (face.isPlanar) {
+      const n = face.normalAt();
+      const c = face.center();
+      const d = n.x * c.x + n.y * c.y + n.z * c.z;
+      for (const p of prior.planes) {
+        const dot = p.nx * n.x + p.ny * n.y + p.nz * n.z;
+        if (dot > 0.999 && Math.abs(d - p.d) < 0.05) return false;
+      }
+    } else {
+      const c = face.center();
+      for (const k of prior.curved) {
+        if (k.geomType === face.geomType && Math.hypot(c.x - k.cx, c.y - k.cy, c.z - k.cz) < 0.1) {
+          return false;
+        }
+      }
+    }
+  } catch {
+    // Fall through as new
+  }
+  return true;
+}
+
 function batchNameFaces(part: SmlibPart, faces: Face[], names: string[]): SmlibPart {
   if (faces.length === 0) return part;
   const withAttrs = (
@@ -4279,15 +4337,15 @@ export class SMLibKernelAdapter {
           : undefined,
     }));
     const shouldName = Boolean(featureId && !(fastIndexDepth > 0 && featureId.startsWith('preview_')));
-    const beforeBatchNames = shouldName && parsedItems.length >= 2 ? new Set(cur.faces().map((f) => f.name)) : null;
+    const beforeBatchPrior = shouldName && parsedItems.length >= 2 ? snapshotPriorFaces(cur) : null;
     const batched =
       parsedItems.length >= 2
         ? tryApplyVertexFilletsBatch(this.smlib, cur, parsedItems, radius)
         : null;
     if (batched) {
       cur = batched;
-      if (shouldName && featureId && beforeBatchNames) {
-        const added = cur.faces().filter((f) => !f.name || !beforeBatchNames.has(f.name));
+      if (shouldName && featureId && beforeBatchPrior) {
+        const added = cur.faces().filter((f) => isGenuinelyNewFace(f, beforeBatchPrior));
         if (added.length > 0) {
           const perVertexCount = new Array<number>(parsedItems.length).fill(0);
           const names = added.map((f) => {
@@ -4311,11 +4369,11 @@ export class SMLibKernelAdapter {
       }
     } else {
       for (let i = 0; i < parsedItems.length; i += 1) {
-        const beforeNames = shouldName ? new Set(cur.faces().map((f) => f.name)) : null;
+        const beforePrior = shouldName ? snapshotPriorFaces(cur) : null;
         const { point: pt, opts } = parsedItems[i]!;
         cur = applyVertexFillet(this.smlib, cur, pt, radius, style, opts);
-        if (shouldName && featureId && beforeNames) {
-          const added = cur.faces().filter((f) => !f.name || !beforeNames.has(f.name));
+        if (shouldName && featureId && beforePrior) {
+          const added = cur.faces().filter((f) => isGenuinelyNewFace(f, beforePrior));
           if (added.length > 0) {
             cur = batchNameFaces(
               cur,
@@ -4349,14 +4407,15 @@ export class SMLibKernelAdapter {
     if (!this.smlib) throw new Error('Kernel not initialized');
     if (vertices.length === 0) throw new Error('Vertex chamfer needs at least one vertex.');
     let cur = asPart(part);
+    const shouldName = Boolean(featureId && !(fastIndexDepth > 0 && featureId.startsWith('preview_')));
     for (let i = 0; i < vertices.length; i += 1) {
-      const beforeNames = new Set(cur.faces().map((f) => f.name));
+      const beforePrior = shouldName ? snapshotPriorFaces(cur) : null;
       const item = vertices[i]!;
       const pt = 'point' in item ? item.point : item;
       const opts = 'point' in item ? { cutAxis: item.cutAxis, edgeDirs: item.edgeDirs, edgeDistances: item.edgeDistances } : undefined;
       cur = applyVertexChamfer(this.smlib, cur, pt, distance, opts);
-      if (featureId && !(fastIndexDepth > 0 && featureId.startsWith('preview_'))) {
-        const added = cur.faces().filter((f) => !f.name || !beforeNames.has(f.name));
+      if (shouldName && featureId && beforePrior) {
+        const added = cur.faces().filter((f) => isGenuinelyNewFace(f, beforePrior));
         if (added.length > 0) {
           cur = batchNameFaces(
             cur,
@@ -5659,6 +5718,10 @@ export class SMLibKernelAdapter {
       }
       if (!result) {
         const healed = healConvexChamferFace(this.smlib, solid, selected[0]);
+        if (healed && changed(healed)) result = healed;
+      }
+      if (!result) {
+        const healed = healPlanarCornerFace(this.smlib, solid, selected[0]);
         if (healed && changed(healed)) result = healed;
       }
     }
@@ -9816,6 +9879,153 @@ function healConvexChamferFace(
     }
     if (!fusedAny) return null;
     const healed = mergeSmoothSplits(result);
+    if (!healed.isValid() || [...healed.faces()].length === 0) return null;
+    return healed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Heals a 3-sided (or N-sided) planar corner bevel / triangular gusset face whose
+ * adjacent planar faces meet at a unique 3D apex point A.
+ * - Convex corner (A outside solid): fuses the exact half-space tetrahedron/pyramid
+ *   bounded by the adjacent planes back onto the solid.
+ * - Concave triangular wedge (A inside solid): cuts the exact half-space tetrahedron
+ *   out of the solid so the adjacent planes extend cleanly to their inner corner.
+ */
+function healPlanarCornerFace(
+  smlib: typeof import('@classcad/smlibwasm'),
+  solid: SmlibPart,
+  face: Face,
+): SmlibPart | null {
+  if (!face.isPlanar) return null;
+  try {
+    const fn = face.normalAt();
+    const fc = face.center();
+    const neighbors: { face: Face; n: { x: number; y: number; z: number }; c: { x: number; y: number; z: number }; d: number }[] = [];
+
+    for (const edge of face.edges()) {
+      let foundPlanar = false;
+      for (const adj of edge.faces()) {
+        if (adj.equals(face)) continue;
+        if (!adj.isPlanar) return null;
+        foundPlanar = true;
+        if (!neighbors.some((nb) => nb.face.equals(adj))) {
+          const an = adj.normalAt();
+          const ac = adj.center();
+          neighbors.push({
+            face: adj,
+            n: an,
+            c: ac,
+            d: an.x * ac.x + an.y * ac.y + an.z * ac.z,
+          });
+        }
+      }
+      if (!foundPlanar) return null;
+    }
+
+    if (neighbors.length < 3 || neighbors.length > 6) return null;
+
+    // Pick the 3 neighbor planes with the strongest linear independence (largest |det|)
+    let bestDet = 0;
+    let bestTriple: [number, number, number] | null = null;
+    for (let i = 0; i < neighbors.length; i += 1) {
+      for (let j = i + 1; j < neighbors.length; j += 1) {
+        for (let k = j + 1; k < neighbors.length; k += 1) {
+          const a = neighbors[i].n;
+          const b = neighbors[j].n;
+          const c = neighbors[k].n;
+          const det =
+            a.x * (b.y * c.z - b.z * c.y) -
+            a.y * (b.x * c.z - b.z * c.x) +
+            a.z * (b.x * c.y - b.y * c.x);
+          if (Math.abs(det) > Math.abs(bestDet)) {
+            bestDet = det;
+            bestTriple = [i, j, k];
+          }
+        }
+      }
+    }
+    if (!bestTriple || Math.abs(bestDet) < 0.05) return null;
+
+    const p0 = neighbors[bestTriple[0]];
+    const p1 = neighbors[bestTriple[1]];
+    const p2 = neighbors[bestTriple[2]];
+    const a = p0.n;
+    const b = p1.n;
+    const c = p2.n;
+    const bx = b.y * c.z - b.z * c.y;
+    const by = b.z * c.x - b.x * c.z;
+    const bz = b.x * c.y - b.y * c.x;
+    const cx = c.y * a.z - c.z * a.y;
+    const cy = c.z * a.x - c.x * a.z;
+    const cz = c.x * a.y - c.y * a.x;
+    const ax = a.y * b.z - a.z * b.y;
+    const ay = a.z * b.x - a.x * b.z;
+    const az = a.x * b.y - a.y * b.x;
+
+    const apex = {
+      x: (p0.d * bx + p1.d * cx + p2.d * ax) / bestDet,
+      y: (p0.d * by + p1.d * cy + p2.d * ay) / bestDet,
+      z: (p0.d * bz + p1.d * cz + p2.d * az) / bestDet,
+    };
+    if (!Number.isFinite(apex.x) || !Number.isFinite(apex.y) || !Number.isFinite(apex.z)) return null;
+
+    const h = (apex.x - fc.x) * fn.x + (apex.y - fc.y) * fn.y + (apex.z - fc.z) * fn.z;
+    if (Math.abs(h) < 1e-3) return null;
+
+    const fb = face.bbox();
+    const faceDiag = Math.max(
+      Math.hypot(fb.max.x - fb.min.x, fb.max.y - fb.min.y, fb.max.z - fb.min.z),
+      1,
+    );
+    if (Math.abs(h) > Math.max(faceDiag * 8, 50)) return null;
+
+    const isConvex = h > 0;
+    const minX = Math.min(fb.min.x, apex.x);
+    const maxX = Math.max(fb.max.x, apex.x);
+    const minY = Math.min(fb.min.y, apex.y);
+    const maxY = Math.max(fb.max.y, apex.y);
+    const minZ = Math.min(fb.min.z, apex.z);
+    const maxZ = Math.max(fb.max.z, apex.z);
+    const pad = Math.max(faceDiag, Math.abs(h)) * 0.5 + 4;
+    const sx = maxX - minX + pad * 2;
+    const sy = maxY - minY + pad * 2;
+    const sz = maxZ - minZ + pad * 2;
+    const mid: [number, number, number] = [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5];
+
+    const planeX = (n: { x: number; y: number; z: number }): [number, number, number] => {
+      const ref = Math.abs(n.z) < 0.9 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 };
+      const px = ref.y * n.z - ref.z * n.y;
+      const py = ref.z * n.x - ref.x * n.z;
+      const pz = ref.x * n.y - ref.y * n.x;
+      const l = Math.hypot(px, py, pz) || 1;
+      return [px / l, py / l, pz / l];
+    };
+
+    let cap = smlib.Box(sx, sy, sz).translate(mid[0], mid[1], mid[2]);
+    const eps = Math.min(0.02, Math.abs(h) * 0.15);
+    const baseOrig: [number, number, number] = isConvex
+      ? [fc.x - fn.x * eps, fc.y - fn.y * eps, fc.z - fn.z * eps]
+      : [fc.x + fn.x * eps, fc.y + fn.y * eps, fc.z + fn.z * eps];
+    const planeF = new smlib.Plane(baseOrig, planeX(fn), [fn.x, fn.y, fn.z]);
+    cap = cap.split(planeF, isConvex ? 'above' : 'below');
+
+    for (const nb of neighbors) {
+      const sideDot = (fc.x - nb.c.x) * nb.n.x + (fc.y - nb.c.y) * nb.n.y + (fc.z - nb.c.z) * nb.n.z;
+      if (Math.abs(sideDot) < 1e-5) continue;
+      const planeNb = new smlib.Plane([nb.c.x, nb.c.y, nb.c.z], planeX(nb.n), [nb.n.x, nb.n.y, nb.n.z]);
+      cap = cap.split(planeNb, sideDot < 0 ? 'below' : 'above');
+      if ([...cap.faces()].length === 0) return null;
+    }
+
+    const capVol = cap.volume;
+    const solidVol = solid.volume;
+    if (!(capVol > 1e-6) || (solidVol > 0 && capVol > solidVol * 0.5)) return null;
+
+    const combined = isConvex ? solid.fuse(cap) : solid.cut(cap);
+    const healed = mergeSmoothSplits(combined);
     if (!healed.isValid() || [...healed.faces()].length === 0) return null;
     return healed;
   } catch {

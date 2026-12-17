@@ -883,4 +883,68 @@ describe('solid.removeFaces (delete hole)', () => {
     // Sharp intersection zMin = 3 + sqrt(3^2 - 2.9^2) = 3.768115
     expect(healed.part.bbox().min.z).toBeCloseTo(3.768115, 3);
   });
+
+  it('heals a convex 3-sided triangular corner bevel back to a sharp corner', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const { createEmptyNameTable } = await import('../core/naming/names');
+    const smlib = await import('@classcad/smlibwasm');
+
+    // 20x20x20 box centered at origin, sliced at corner (+10,+10,+10) by an oblique plane
+    const box = smlib.Box(20, 20, 20);
+    const inv = 1 / Math.sqrt(3);
+    const cutPlane = new smlib.Plane([8, 8, 8], [1, -1, 0], [inv, inv, inv]);
+    const beveled = box.split(cutPlane, 'below');
+    expect(beveled.volume).toBeLessThan(8000 - 10);
+
+    const tess = adapter.tessellateSolid('body_1', beveled, createEmptyNameTable());
+    const triFace = tess.faces.find(
+      (f) => f.geomType === 'plane' && f.normals[0] > 0.4 && f.normals[1] > 0.4 && f.normals[2] > 0.4,
+    );
+    expect(triFace).toBeTruthy();
+
+    const healed = adapter.removeNamedFaces(beveled, [
+      { faceName: triFace!.faceName, at: triFace!.signature!.centroid },
+    ]);
+    expect(healed.part.isValid()).toBe(true);
+    expect([...healed.part.faces()].length).toBe(6);
+    expect(adapter.volume(healed.shape)).toBeCloseTo(8000, 1);
+  });
+
+  it('heals a concave 3-sided triangular corner gusset cleanly by cutting to the 3-plane apex', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const { createEmptyNameTable } = await import('../core/naming/names');
+    const smlib = await import('@classcad/smlibwasm');
+
+    // L-shaped stepped block with an inner 3-plane corner at (0,0,0), plus a triangular gusset fused into the inner corner
+    const base = smlib.Box(20, 20, 10).translate(0, 0, -5);
+    const wallX = smlib.Box(10, 20, 10).translate(-5, 0, 5);
+    const wallY = smlib.Box(20, 10, 10).translate(0, -5, 5);
+    const step = base.fuse(wallX).fuse(wallY);
+    const stepVol = step.volume;
+
+    // Build a triangular gusset tucked into the inner corner (0,0,0) -> (4,0,0), (0,4,0), (0,0,4)
+    const inv = 1 / Math.sqrt(3);
+    const gussetPlane = new smlib.Plane([4 / 3, 4 / 3, 4 / 3], [1, -1, 0], [inv, inv, inv]);
+    const gusset = smlib.Box(6, 6, 6).translate(2.5, 2.5, 2.5)
+      .split(new smlib.Plane([-0.02, 0, 0], [0, 1, 0], [1, 0, 0]), 'above')
+      .split(new smlib.Plane([0, -0.02, 0], [0, 0, 1], [0, 1, 0]), 'above')
+      .split(new smlib.Plane([0, 0, -0.02], [1, 0, 0], [0, 0, 1]), 'above')
+      .split(gussetPlane, 'below');
+    const withGusset = step.fuse(gusset);
+    expect(withGusset.volume).toBeGreaterThan(stepVol + 5);
+
+    const tess = adapter.tessellateSolid('body_1', withGusset, createEmptyNameTable());
+    const triFace = tess.faces.find(
+      (f) => f.geomType === 'plane' && f.normals[0] > 0.4 && f.normals[1] > 0.4 && f.normals[2] > 0.4,
+    );
+    expect(triFace).toBeTruthy();
+
+    const healed = adapter.removeNamedFaces(withGusset, [
+      { faceName: triFace!.faceName, at: triFace!.signature!.centroid },
+    ]);
+    expect(healed.part.isValid()).toBe(true);
+    expect(adapter.volume(healed.shape)).toBeCloseTo(stepVol, 1);
+  });
 });

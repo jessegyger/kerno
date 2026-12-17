@@ -888,4 +888,18 @@ describe('chamfer command, gizmo, and kernel evaluation', () => {
     expect(zSpans[0]).toBeCloseTo(2, 1);
     expect(zSpans[1]).toBeCloseTo(6, 1);
   });
+
+  it('does not hijack pre-existing unnamed faces when naming a vertex chamfer', async () => {
+    const smlib = await import('@classcad/smlibwasm');
+    // Box with a diagonal cut face (unnamed in SMLib, mirroring Extrude2 in TestPart34)
+    const box = smlib.Box(40, 40, 20);
+    const diagPlane = new smlib.Plane([-10, 10, 0], [0, 0, 1], [-Math.SQRT1_2, Math.SQRT1_2, 0]);
+    const cutSolid = box.split(diagPlane, 'below');
+    // Chamfer the corner where the diagonal cut meets the top (+Z) and back (+Y) faces: (0, 20, 10)
+    const built = adapter.chamferVertices(cutSolid, 5, [[0, 20, 10]], 'feat_vch');
+    const tess = adapter.tessellateSolid('body_1', built.shape, built.nameTable);
+    const ownedByChamfer = tess.faces.filter((f) => f.faceName?.startsWith('feat_vch/'));
+    // Only the single newly created vertex chamfer triangle should belong to feat_vch
+    expect(ownedByChamfer).toHaveLength(1);
+  });
 });
