@@ -14,6 +14,7 @@ import { inflatePolygon, unionProfiles2D } from './polygonInflate';
 import { DEFAULT_RESOLVED_TESS_QUALITY, type ResolvedTessQuality } from './tessQuality';
 import { GeomSignature, type DocumentModel } from '../core/document/types';
 import type { CheckpointBodyData, CheckpointSnapshotData } from '../core/io/brepCheckpoint';
+import type { CachedStepEntry, CachedStepSpatialProbe } from './stepCache';
 import { isMeshImportFilename } from '../core/io/meshImport';
 import { landOnMeetingPlane, MEET_PLANE_MM, MEET_SNAP_MM } from '../solid/meet';
 import type { HoleToolSpec } from '../solid/holePresets';
@@ -473,6 +474,7 @@ export interface CachedPrefixReport {
 export interface CachedPrefixEntry {
   bodies: CachedPrefixBody[];
   reports: CachedPrefixReport[];
+  bodyHashes?: Record<string, string>;
   lastUsed: number;
   pinned?: boolean;
 }
@@ -780,6 +782,9 @@ export class SMLibKernelAdapter {
   private prefixCacheSeq = 0;
   private readonly maxPrefixCacheEntries = 128;
   private readonly maxPinnedPrefixEntries = 16;
+  private stepCache = new Map<string, CachedStepEntry>();
+  private stepCacheSeq = 0;
+  private readonly maxStepCacheEntries = 256;
   private tessCache = new WeakMap<object, Map<string, TessellatedSolid>>();
   private bodyIncrementalTessCache = new Map<string, BodyIncrementalTessCache>();
   private tessQuality: ResolvedTessQuality = DEFAULT_RESOLVED_TESS_QUALITY;
@@ -869,7 +874,11 @@ export class SMLibKernelAdapter {
     return isShapeAlive(shape);
   }
 
-  public getPrefixCache(key: string): { bodies: CachedPrefixBody[]; reports: CachedPrefixReport[] } | null {
+  public getPrefixCache(key: string): {
+    bodies: CachedPrefixBody[];
+    reports: CachedPrefixReport[];
+    bodyHashes?: Record<string, string>;
+  } | null {
     const entry = this.prefixCache.get(key);
     if (!entry) return null;
     const dead = entry.bodies.find((b) => !isShapeAlive(b.shape));
@@ -879,24 +888,75 @@ export class SMLibKernelAdapter {
       return null;
     }
     entry.lastUsed = ++this.prefixCacheSeq;
-    return { bodies: entry.bodies, reports: entry.reports };
+    return {
+      bodies: entry.bodies,
+      reports: entry.reports,
+      ...(entry.bodyHashes ? { bodyHashes: entry.bodyHashes } : {}),
+    };
   }
 
   public setPrefixCache(
     key: string,
     bodies: CachedPrefixBody[],
     reports: CachedPrefixReport[],
-    opts?: { pinned?: boolean },
+    opts?: { pinned?: boolean; bodyHashes?: Record<string, string> },
   ): void {
     if (this.scopeDepth > 0) return;
-    const prevPinned = this.prefixCache.get(key)?.pinned;
+    const prev = this.prefixCache.get(key);
+    const prevPinned = prev?.pinned;
+    const bodyHashes = opts?.bodyHashes ?? prev?.bodyHashes;
     this.prefixCache.set(key, {
       bodies: bodies.map((b) => ({ ...b })),
       reports: reports.map((r) => ({ ...r })),
+      ...(bodyHashes ? { bodyHashes: { ...bodyHashes } } : {}),
       lastUsed: ++this.prefixCacheSeq,
       ...(opts?.pinned || prevPinned ? { pinned: true } : {}),
     });
     this.evictPrefixCache();
+  }
+
+  public getStepCache(key: string): CachedStepEntry | null {
+    const entry = this.stepCache.get(key);
+    if (!entry) return null;
+    for (const shape of this.stepEntryShapes(entry)) {
+      if (!isShapeAlive(shape)) {
+        this.stepCache.delete(key);
+        return null;
+      }
+    }
+    entry.lastUsed = ++this.stepCacheSeq;
+    return entry;
+  }
+
+  public setStepCache(key: string, entry: CachedStepEntry): void {
+    if (this.scopeDepth > 0) return;
+    entry.lastUsed = ++this.stepCacheSeq;
+    this.stepCache.set(key, entry);
+    this.evictStepCache();
+  }
+
+  private stepEntryShapes(entry: CachedStepEntry): ShapeHandle[] {
+    const out: ShapeHandle[] = [];
+    for (const rep of entry.replacements) {
+      for (const b of rep.outputs) out.push(b.shape);
+    }
+    for (const app of entry.appended) out.push(app.shape);
+    return out;
+  }
+
+  private evictStepCache(): void {
+    while (this.stepCache.size > this.maxStepCacheEntries) {
+      let oldestKey: string | null = null;
+      let oldestUsed = Infinity;
+      for (const [k, entry] of this.stepCache) {
+        if (entry.lastUsed < oldestUsed) {
+          oldestUsed = entry.lastUsed;
+          oldestKey = k;
+        }
+      }
+      if (!oldestKey) break;
+      this.stepCache.delete(oldestKey);
+    }
   }
 
   private isShapeRetained(shape: ShapeHandle): boolean {
@@ -907,6 +967,229 @@ export class SMLibKernelAdapter {
       if (entry.bodies.some((b) => b.shape === shape)) return true;
     }
     return false;
+  }
+
+  /**
+   * Extracts a pure-JS spatial overlap probe (bbox + coarse triangle mesh + interior sample
+   * points) from a cut/intersect tool shape so the WASM `ShapeHandle` can be disposed
+   * immediately when `withScope` exits without bloating the WASM heap.
+   */
+  public extractSpatialProbe(shape: ShapeHandle, multiBody: boolean): CachedStepSpatialProbe | null {
+    if (!this.smlib || !multiBody || !isShapeAlive(shape)) return null;
+    const part = asPart(shape);
+    const cachedBox = this.bbox(shape);
+    const bbox: [number, number, number, number, number, number] = [
+      cachedBox.min.x,
+      cachedBox.min.y,
+      cachedBox.min.z,
+      cachedBox.max.x,
+      cachedBox.max.y,
+      cachedBox.max.z,
+    ];
+    const triMesh = getCoarseTriBoxes(part);
+    const candidates: [number, number, number][] = [
+      [
+        0.5 * (cachedBox.min.x + cachedBox.max.x),
+        0.5 * (cachedBox.min.y + cachedBox.max.y),
+        0.5 * (cachedBox.min.z + cachedBox.max.z),
+      ],
+    ];
+    try {
+      const faces = [...part.faces()];
+      const stride = Math.max(1, Math.floor(faces.length / 8));
+      for (let i = 0; i < faces.length && candidates.length < 13; i += stride) {
+        const f = faces[i]!;
+        try {
+          const pt = f.interiorPoint();
+          const n = f.normalAt(pt);
+          candidates.push([pt.x - n.x * 0.25, pt.y - n.y * 0.25, pt.z - n.z * 0.25]);
+        } catch {
+          // Skip degenerate face
+        }
+      }
+    } catch {
+      // Fall back to bbox center
+    }
+    const interiorPoints: [number, number, number][] = [];
+    try {
+      const anyP = part as SmlibPart & {
+        _classify?: (points: Iterable<readonly [number, number, number]>, tol?: number | null) => [string, number, number][];
+      };
+      const cls =
+        typeof anyP._classify === 'function'
+          ? anyP._classify(candidates, null).map(([w]) => w)
+          : candidates.map((pt) => part.classify(pt)[0]);
+      for (let i = 0; i < candidates.length && interiorPoints.length < 8; i += 1) {
+        if (cls[i] === 'inside') interiorPoints.push(candidates[i]!);
+      }
+    } catch {
+      // Ignore classify failure
+    }
+    if (interiorPoints.length === 0 && triMesh && triMesh.triCount > 0) {
+      const step = Math.max(1, Math.floor(triMesh.triCount / 8));
+      for (let t = 0; t < triMesh.triCount && interiorPoints.length < 8; t += step) {
+        const o = t * 9;
+        interiorPoints.push([triMesh.triVerts[o]!, triMesh.triVerts[o + 1]!, triMesh.triVerts[o + 2]!]);
+      }
+    }
+    return { bbox, triMesh, interiorPoints };
+  }
+
+  /**
+   * Conservative fast overlap check between a live body shape and a pure-JS spatial probe.
+   * Returns `false` ONLY when mathematically guaranteed disjoint (padded AABB reject or
+   * padded triangle-SAT boundary disjoint + probe interior points strictly outside body).
+   */
+  public bodyMayOverlapProbe(bodyShape: ShapeHandle, probe: CachedStepSpatialProbe): boolean {
+    if (!this.smlib || !isShapeAlive(bodyShape)) return true;
+    const partA = asPart(bodyShape);
+    const bbA = this.bbox(bodyShape);
+    const [bMinX, bMinY, bMinZ, bMaxX, bMaxY, bMaxZ] = probe.bbox;
+    const pad = 0.5;
+    if (
+      bbA.max.x + pad < bMinX ||
+      bbA.min.x - pad > bMaxX ||
+      bbA.max.y + pad < bMinY ||
+      bbA.min.y - pad > bMaxY ||
+      bbA.max.z + pad < bMinZ ||
+      bbA.min.z - pad > bMaxZ
+    ) {
+      return false;
+    }
+
+    const triCacheA = getCoarseTriBoxes(partA);
+    if (!triCacheA) return true;
+
+    const tbA = triCacheA.triBoxes;
+    const tvA = triCacheA.triVerts;
+    const tpA = triCacheA.triPads;
+
+    // Shrink probe AABB by 1e-3 so flush coplanar faces (e.g. a cutter starting on a floor face)
+    // do not spuriously enter the strict interior of the probe box.
+    const sMinX = bMinX + 1e-3;
+    const sMaxX = bMaxX - 1e-3;
+    const sMinY = bMinY + 1e-3;
+    const sMaxY = bMaxY - 1e-3;
+    const sMinZ = bMinZ + 1e-3;
+    const sMaxZ = bMaxZ - 1e-3;
+
+    const hitTrisA: number[] = [];
+    if (sMaxX > sMinX && sMaxY > sMinY && sMaxZ > sMinZ) {
+      for (let ta = 0; ta < triCacheA.triCount; ta += 1) {
+        const oa = ta * 6;
+        const aMinX = Math.max(bbA.min.x, tbA[oa]!);
+        const aMinY = Math.max(bbA.min.y, tbA[oa + 1]!);
+        const aMinZ = Math.max(bbA.min.z, tbA[oa + 2]!);
+        const aMaxX = Math.min(bbA.max.x, tbA[oa + 3]!);
+        const aMaxY = Math.min(bbA.max.y, tbA[oa + 4]!);
+        const aMaxZ = Math.min(bbA.max.z, tbA[oa + 5]!);
+        if (
+          aMaxX <= sMinX ||
+          aMinX >= sMaxX ||
+          aMaxY <= sMinY ||
+          aMinY >= sMaxY ||
+          aMaxZ <= sMinZ ||
+          aMinZ >= sMaxZ
+        ) {
+          continue;
+        }
+        const voA = ta * 9;
+        const poA = ta * 3;
+        const pAx = tpA[poA]!, pAy = tpA[poA + 1]!, pAz = tpA[poA + 2]!;
+        if (
+          triangleIntersectsBox(
+            tvA[voA]!, tvA[voA + 1]!, tvA[voA + 2]!,
+            tvA[voA + 3]!, tvA[voA + 4]!, tvA[voA + 5]!,
+            tvA[voA + 6]!, tvA[voA + 7]!, tvA[voA + 8]!,
+            sMinX - pAx, sMinY - pAy, sMinZ - pAz,
+            sMaxX + pAx, sMaxY + pAy, sMaxZ + pAz,
+          )
+        ) {
+          hitTrisA.push(ta);
+        }
+      }
+    }
+
+    if (hitTrisA.length > 0) {
+      const triCacheB = probe.triMesh;
+      if (!triCacheB) return true;
+      const tbB = triCacheB.triBoxes;
+      const tvB = triCacheB.triVerts;
+      const tpB = triCacheB.triPads;
+      for (let ai = 0; ai < hitTrisA.length; ai += 1) {
+        const ta = hitTrisA[ai]!;
+        const oa = ta * 6;
+        const aMinX = Math.max(bbA.min.x, tbA[oa]!);
+        const aMinY = Math.max(bbA.min.y, tbA[oa + 1]!);
+        const aMinZ = Math.max(bbA.min.z, tbA[oa + 2]!);
+        const aMaxX = Math.min(bbA.max.x, tbA[oa + 3]!);
+        const aMaxY = Math.min(bbA.max.y, tbA[oa + 4]!);
+        const aMaxZ = Math.min(bbA.max.z, tbA[oa + 5]!);
+        const voA = ta * 9;
+        const poA = ta * 3;
+        const pAx = tpA[poA]!, pAy = tpA[poA + 1]!, pAz = tpA[poA + 2]!;
+        for (let tb = 0; tb < triCacheB.triCount; tb += 1) {
+          const ob = tb * 6;
+          const tBMinX = Math.max(bMinX, tbB[ob]!);
+          const tBMinY = Math.max(bMinY, tbB[ob + 1]!);
+          const tBMinZ = Math.max(bMinZ, tbB[ob + 2]!);
+          const tBMaxX = Math.min(bMaxX, tbB[ob + 3]!);
+          const tBMaxY = Math.min(bMaxY, tbB[ob + 4]!);
+          const tBMaxZ = Math.min(bMaxZ, tbB[ob + 5]!);
+          if (
+            aMaxX > tBMinX + 1e-3 &&
+            aMinX < tBMaxX - 1e-3 &&
+            aMaxY > tBMinY + 1e-3 &&
+            aMinY < tBMaxY - 1e-3 &&
+            aMaxZ > tBMinZ + 1e-3 &&
+            aMinZ < tBMaxZ - 1e-3
+          ) {
+            const voB = tb * 9;
+            const pBx = tpB[tb * 3]!, pBy = tpB[tb * 3 + 1]!, pBz = tpB[tb * 3 + 2]!;
+            if (
+              triangleIntersectsBox(
+                tvA[voA]!, tvA[voA + 1]!, tvA[voA + 2]!,
+                tvA[voA + 3]!, tvA[voA + 4]!, tvA[voA + 5]!,
+                tvA[voA + 6]!, tvA[voA + 7]!, tvA[voA + 8]!,
+                tBMinX - pAx, tBMinY - pAy, tBMinZ - pAz,
+                tBMaxX + pAx, tBMaxY + pAy, tBMaxZ + pAz,
+              ) &&
+              triangleIntersectsBox(
+                tvB[voB]!, tvB[voB + 1]!, tvB[voB + 2]!,
+                tvB[voB + 3]!, tvB[voB + 4]!, tvB[voB + 5]!,
+                tvB[voB + 6]!, tvB[voB + 7]!, tvB[voB + 8]!,
+                aMinX - pBx, aMinY - pBy, aMinZ - pBz,
+                aMaxX + pBx, aMaxY + pBy, aMaxZ + pBz,
+              )
+            ) {
+              return true;
+            }
+          }
+        }
+      }
+    }
+
+    // Boundaries are disjoint (either ∂A never enters probe.bbox, or ∂A ∩ ∂B = ∅).
+    // Check probe containment: when hitTrisA is empty, probe.bbox is connected and disjoint
+    // from ∂A, so testing probe.bbox's center suffices; otherwise test probe interior points.
+    const testPts: [number, number, number][] =
+      hitTrisA.length === 0
+        ? [[0.5 * (bMinX + bMaxX), 0.5 * (bMinY + bMaxY), 0.5 * (bMinZ + bMaxZ)]]
+        : probe.interiorPoints;
+    if (testPts.length === 0) return true;
+    try {
+      const anyP = partA as SmlibPart & {
+        _classify?: (points: Iterable<readonly [number, number, number]>, tol?: number | null) => [string, number, number][];
+      };
+      const cls =
+        typeof anyP._classify === 'function'
+          ? anyP._classify(testPts, null).map(([w]) => w)
+          : testPts.map((pt) => partA.classify(pt)[0]);
+      if (cls.some((c) => c === 'inside')) return true;
+      return false;
+    } catch {
+      return true;
+    }
   }
 
   private evictPrefixCache(): void {

@@ -413,6 +413,7 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
     const bodies = next.slice();
     const done: string[] = [];
     let cachedBaseTool: ShapeHandle | null = null;
+    let probeTool: ShapeHandle | null = null;
     const getBaseTool = () => {
       if (!cachedBaseTool) cachedBaseTool = buildTool(distance, true);
       return cachedBaseTool;
@@ -446,6 +447,7 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
       } else {
         cutter = Math.abs(depth - distance) < 1e-9 ? getBaseTool() : buildTool(depth, true);
       }
+      if (!targeted && !probeTool) probeTool = cutter;
       // On a single-body cut, skip the expensive 3D Boolean intersect() overlap probe
       // (a fast bbox check already rejects completely disjoint cutters).
       if (singleCandidateBody) {
@@ -457,14 +459,21 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
       bodies[i] = { bodyId: bodies[i].bodyId, shape: cut, nameTable: adapter.index(cut) };
       done.push(bodies[i].bodyId);
     }
-    if (done.length > 0) return { kind: 'solid' as const, bodies, touched: done };
+    const probe = !targeted ? (probeTool ?? cachedBaseTool ?? undefined) : undefined;
+    if (done.length > 0) return { kind: 'solid' as const, bodies, touched: done, ...(probe ? { spatialProbe: probe } : {}) };
     if (hostIndex < 0) {
       if (hasImportedMeshBodies(doc)) return { kind: 'pass' as const };
       throw new Error('Cut needs a body.');
     }
-    const cut = adapter.cutFlush(bodies[hostIndex].shape, getBaseTool());
+    const baseTool = getBaseTool();
+    const cut = adapter.cutFlush(bodies[hostIndex].shape, baseTool);
     bodies[hostIndex] = { bodyId: bodies[hostIndex].bodyId, shape: cut, nameTable: adapter.index(cut) };
-    return { kind: 'solid' as const, bodies, touched: [bodies[hostIndex].bodyId] };
+    return {
+      kind: 'solid' as const,
+      bodies,
+      touched: [bodies[hostIndex].bodyId],
+      ...(!targeted ? { spatialProbe: baseTool } : {}),
+    };
   }
 
   if (operation === 'join' && hostIndex < 0 && hasImportedMeshBodies(doc)) {
@@ -511,6 +520,7 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
         surviving[i] = { bodyId: surviving[i].bodyId, shape: cut, nameTable: adapter.index(cut) };
         touched.push(surviving[i].bodyId);
       }
+      return { kind: 'solid', bodies: surviving, touched, spatialProbe: prism };
     }
     return { kind: 'solid', bodies: surviving, touched };
   }

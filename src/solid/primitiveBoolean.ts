@@ -58,7 +58,13 @@ export function applyPrimitiveBoolean(
         throw new Error('Cut does not intersect any body.');
       }
     }
-    return { kind: 'solid', bodies: next, touched, ...warning };
+    return {
+      kind: 'solid',
+      bodies: next,
+      touched,
+      ...(!targetSet ? { spatialProbe: tool.shape } : {}),
+      ...warning,
+    };
   }
 
   if (operation === 'intersect') {
@@ -73,7 +79,13 @@ export function applyPrimitiveBoolean(
         shape: intersected,
         nameTable: adapter.index(intersected),
       };
-      return { kind: 'solid', bodies: next, touched: [next[hostIndex].bodyId], ...warning };
+      return {
+        kind: 'solid',
+        bodies: next,
+        touched: [next[hostIndex].bodyId],
+        ...(!targetSet ? { spatialProbe: tool.shape } : {}),
+        ...warning,
+      };
     }
     for (let i = 0; i < next.length; i += 1) {
       if (targetSet && !targetSet.has(next[i].bodyId)) continue;
@@ -89,7 +101,13 @@ export function applyPrimitiveBoolean(
     if (touched.length === 0) {
       throw new Error('Intersect does not overlap any body.');
     }
-    return { kind: 'solid', bodies: next, touched, ...warning };
+    return {
+      kind: 'solid',
+      bodies: next,
+      touched,
+      ...(!targetSet ? { spatialProbe: tool.shape } : {}),
+      ...warning,
+    };
   }
 
   if (operation === 'join') {

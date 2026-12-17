@@ -16,6 +16,16 @@ import { encodeBrepCheckpoint, type CheckpointSnapshotData } from '../core/io/br
 import { BuiltBody, featureEvaluator } from './featureEval';
 import { applyMeshFeaturesToSolids, getManifold } from './meshBoolean';
 import { applyImportedMeshBodiesToSolids } from './meshImportEval';
+import {
+  analyzeFeatureDependencies,
+  applyCachedStepEntry,
+  buildCachedStepEntry,
+  canReuseStepEntry,
+  computeBodyOutputHash,
+  computeSketchValueHash,
+  stampStepOutputBodyHashes,
+  type CachedStepEntry,
+} from './stepCache';
 import './features';
 
 export interface FeatureReport {
@@ -95,6 +105,7 @@ export function buildDocumentBodies(
   let hitIdx = -1;
   let startBodies: BuiltBody[] = [];
   let startReports: FeatureReport[] = [];
+  let startBodyHashes: Record<string, string> | undefined;
   if (!bypassCache) {
     for (let i = prefixKeys.length - 1; i >= 0; i -= 1) {
       const cached = adapter.getPrefixCache(prefixKeys[i]);
@@ -102,6 +113,7 @@ export function buildDocumentBodies(
         hitIdx = i;
         startBodies = cached.bodies.map((b) => ({ ...b }));
         startReports = cached.reports.map((r) => ({ ...r }));
+        startBodyHashes = cached.bodyHashes;
         break;
       }
     }
@@ -125,8 +137,33 @@ export function buildDocumentBodies(
   const runResult = adapter.withScope(() => {
     const reports: FeatureReport[] = startReports.slice();
     let bodies: BuiltBody[] = startBodies.slice();
-    const snapshots: { key: string; index: number; bodies: BuiltBody[]; reports: FeatureReport[] }[] = [];
+    const bodyHashes = new Map<string, string>();
+    for (let bi = 0; bi < startBodies.length; bi += 1) {
+      const b = startBodies[bi]!;
+      const saved = startBodyHashes?.[b.bodyId];
+      bodyHashes.set(
+        b.bodyId,
+        saved ?? computeBodyOutputHash(hitIdx >= 0 ? prefixKeys[hitIdx]! : 'init', b.bodyId, bi),
+      );
+    }
+    const sketchHashes = new Map<string, string>();
+    for (let k = 0; k <= hitIdx && k < workingDoc.features.length; k += 1) {
+      const prevFeat = workingDoc.features[k];
+      if (prevFeat && prevFeat.type === 'sketch') {
+        sketchHashes.set(prevFeat.id, computeSketchValueHash(prevFeat));
+      }
+    }
+    const snapshots: {
+      key: string;
+      index: number;
+      bodies: BuiltBody[];
+      reports: FeatureReport[];
+      bodyHashes: Record<string, string>;
+    }[] = [];
+    const newStepEntries: { key: string; entry: CachedStepEntry }[] = [];
     const resolvedSketches: Record<string, Record<string, unknown>> = {};
+
+    const snapshotHashes = (): Record<string, string> => Object.fromEntries(bodyHashes.entries());
 
     const totalRemaining = Math.max(1, workingDoc.features.length - (hitIdx + 1));
     for (let i = hitIdx + 1; i < workingDoc.features.length; i++) {
@@ -141,7 +178,13 @@ export function buildDocumentBodies(
           bodyIds: [],
         });
         if (canCache) {
-          snapshots.push({ key: prefixKeys[i], index: i, bodies: bodies.slice(), reports: reports.slice() });
+          snapshots.push({
+            key: prefixKeys[i],
+            index: i,
+            bodies: bodies.slice(),
+            reports: reports.slice(),
+            bodyHashes: snapshotHashes(),
+          });
         }
         onFeatureProgress?.(i - hitIdx, totalRemaining);
         continue;
@@ -151,14 +194,50 @@ export function buildDocumentBodies(
       if (!evaluate) {
         reports.push(failedReport(feature, `Unknown feature type '${feature.type}'.`, bodies));
         if (canCache) {
-          snapshots.push({ key: prefixKeys[i], index: i, bodies: bodies.slice(), reports: reports.slice() });
+          snapshots.push({
+            key: prefixKeys[i],
+            index: i,
+            bodies: bodies.slice(),
+            reports: reports.slice(),
+            bodyHashes: snapshotHashes(),
+          });
         }
         onFeatureProgress?.(i - hitIdx, totalRemaining);
         continue;
       }
 
-      const prevParams = feature.type === 'sketch' ? feature.params : undefined;
       const stepNum = i - hitIdx;
+      const plan =
+        !feature.id.startsWith('preview_')
+          ? analyzeFeatureDependencies(feature, workingDoc, bodies, bodyHashes, ctx, sketchHashes)
+          : { mode: 'skip' as const, stepKey: '', inputBodyIds: [] };
+
+      // Per-body step cache lookup: reuse exact body outputs when this feature's inputs
+      // (its params, referenced variables, resolved sketches/datums, and input body hashes)
+      // are unchanged — even when unrelated bodies earlier in the timeline changed.
+      if (!bypassCache && plan.mode !== 'skip' && plan.stepKey) {
+        const cachedStep = adapter.getStepCache(plan.stepKey);
+        if (cachedStep && canReuseStepEntry(cachedStep, bodies, bodyHashes, adapter, plan.mode)) {
+          const applied = applyCachedStepEntry(cachedStep, bodies, bodyHashes, plan.stepKey);
+          bodies = applied.bodies;
+          reports.push(applied.report);
+          if (canCache) {
+            snapshots.push({
+              key: prefixKeys[i],
+              index: i,
+              bodies: bodies.slice(),
+              reports: reports.slice(),
+              bodyHashes: snapshotHashes(),
+            });
+          }
+          onFeatureProgress?.(stepNum, totalRemaining);
+          continue;
+        }
+      }
+
+      const prevParams = feature.type === 'sketch' ? feature.params : undefined;
+      const prevBodies = bodies;
+      const prevBodyHashes = plan.mode !== 'skip' ? new Map(bodyHashes) : null;
       const featureDetail =
         feature.type === 'solid.import' && typeof feature.params.filename === 'string' && feature.params.filename
           ? `Parsing ${feature.params.filename}…`
@@ -170,6 +249,7 @@ export function buildDocumentBodies(
       try {
         const built = evaluate(adapter, workingDoc, feature, bodies, ctx);
         if (feature.type === 'sketch' && prevParams) {
+          sketchHashes.set(feature.id, computeSketchValueHash(feature));
           const prevSolved = (prevParams as { solved?: unknown }).solved;
           const nextSolved = (feature.params as { solved?: unknown }).solved;
           const prevOutline = (prevParams as { outline?: unknown }).outline;
@@ -185,16 +265,35 @@ export function buildDocumentBodies(
           }
         }
         if (built.kind === 'pass') {
-          reports.push({
+          const passReport: FeatureReport = {
             id: feature.id,
             status: built.status ?? 'ok',
             ...(built.statusMessage ? { statusMessage: built.statusMessage } : {}),
             faceNames: [],
             edgeNames: [],
             bodyIds: [],
-          });
+          };
+          reports.push(passReport);
+          if (canCache && plan.mode !== 'skip' && plan.stepKey && passReport.status !== 'error') {
+            const entry = buildCachedStepEntry(
+              prevBodies,
+              bodies,
+              prevBodyHashes ?? bodyHashes,
+              passReport,
+              undefined,
+              adapter,
+              0,
+            );
+            if (entry) newStepEntries.push({ key: plan.stepKey, entry });
+          }
           if (canCache) {
-            snapshots.push({ key: prefixKeys[i], index: i, bodies: bodies.slice(), reports: reports.slice() });
+            snapshots.push({
+              key: prefixKeys[i],
+              index: i,
+              bodies: bodies.slice(),
+              reports: reports.slice(),
+              bodyHashes: snapshotHashes(),
+            });
           }
           onFeatureProgress?.(i - hitIdx, totalRemaining);
           continue;
@@ -215,25 +314,52 @@ export function buildDocumentBodies(
           for (const f of nt.faces.keys()) faceNameSet.add(f);
           for (const e of nt.edges.keys()) edgeNameSet.add(e);
         }
-        reports.push({
+        const stepReport: FeatureReport = {
           id: feature.id,
           status: built.status ?? 'ok',
           ...(built.statusMessage ? { statusMessage: built.statusMessage } : {}),
           faceNames: [...faceNameSet],
           edgeNames: [...edgeNameSet],
           bodyIds: touched,
-        });
+        };
+        reports.push(stepReport);
+        const stepKeyForHash = plan.stepKey || prefixKeys[i] || feature.id;
+        const deltaEntry = buildCachedStepEntry(
+          prevBodies,
+          bodies,
+          prevBodyHashes ?? bodyHashes,
+          stepReport,
+          plan.mode === 'spatial_cut' ? built.spatialProbe : undefined,
+          adapter,
+          0,
+        );
+        if (deltaEntry) {
+          stampStepOutputBodyHashes(deltaEntry, bodyHashes, stepKeyForHash);
+          if (canCache && plan.mode !== 'skip' && plan.stepKey && stepReport.status !== 'error') {
+            newStepEntries.push({ key: plan.stepKey, entry: deltaEntry });
+          }
+        } else {
+          for (let ti = 0; ti < touched.length; ti += 1) {
+            bodyHashes.set(touched[ti]!, computeBodyOutputHash(stepKeyForHash, touched[ti]!, ti));
+          }
+        }
       } catch (err) {
         reports.push(failedReport(feature, err instanceof Error ? err.message : String(err), bodies));
       }
       if (canCache && !feature.id.startsWith('preview_')) {
-        snapshots.push({ key: prefixKeys[i], index: i, bodies: bodies.slice(), reports: reports.slice() });
+        snapshots.push({
+          key: prefixKeys[i],
+          index: i,
+          bodies: bodies.slice(),
+          reports: reports.slice(),
+          bodyHashes: snapshotHashes(),
+        });
       }
       onStepTiming?.(i, prefixKeys[i], performance.now() - stepStartedAt);
       onFeatureProgress?.(stepNum, totalRemaining, featureDetail);
     }
 
-    return { bodies, features: reports, snapshots, resolvedSketches };
+    return { bodies, features: reports, snapshots, newStepEntries, resolvedSketches };
   });
 
   const canonicalDoc =
@@ -243,13 +369,22 @@ export function buildDocumentBodies(
   const canonicalKeys = canonicalDoc ? computePrefixKeys(canonicalDoc, limit) : null;
 
   if (canCache) {
+    for (const item of runResult.newStepEntries) {
+      adapter.setStepCache(item.key, item.entry);
+    }
     const tipIdx = limit - 1;
     for (const snap of runResult.snapshots) {
       const isTip = snap.index === tipIdx;
-      adapter.setPrefixCache(snap.key, snap.bodies, snap.reports, isTip ? { pinned: true } : undefined);
+      adapter.setPrefixCache(snap.key, snap.bodies, snap.reports, {
+        ...(isTip ? { pinned: true } : {}),
+        bodyHashes: snap.bodyHashes,
+      });
       const canonicalKey = canonicalKeys?.[snap.index];
       if (canonicalKey && canonicalKey !== snap.key) {
-        adapter.setPrefixCache(canonicalKey, snap.bodies, snap.reports, isTip ? { pinned: true } : undefined);
+        adapter.setPrefixCache(canonicalKey, snap.bodies, snap.reports, {
+          ...(isTip ? { pinned: true } : {}),
+          bodyHashes: snap.bodyHashes,
+        });
       }
     }
   }

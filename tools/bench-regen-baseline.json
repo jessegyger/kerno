@@ -1,0 +1,550 @@
+{
+  "version": 1,
+  "capturedAt": "2026-12-17T09:18:51.968Z",
+  "host": {
+    "cpu": "Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz",
+    "cores": 12,
+    "node": "v20.20.2",
+    "platform": "win32"
+  },
+  "scenarios": [
+    {
+      "name": "multibody-6-edit-body1",
+      "description": "6 independent filleted+chamfered bodies; edit Extrude 1 height (20 -> 28 mm)",
+      "runs": 3,
+      "totalSteps": 36,
+      "medianTotalMs": 1340,
+      "medianSolveOnlyMs": 1340,
+      "medianTessMs": 0,
+      "computedSteps": 24,
+      "hitIndex": 0,
+      "fingerprint": {
+        "bodies": 6,
+        "totalFaces": 163,
+        "totalEdges": 384,
+        "totalVolume": 76089.28,
+        "perBody": [
+          {
+            "bodyId": "body_1",
+            "faces": 28,
+            "edges": 64,
+            "volume": 17445.78
+          },
+          {
+            "bodyId": "body_2",
+            "faces": 27,
+            "edges": 64,
+            "volume": 11728.7
+          },
+          {
+            "bodyId": "body_3",
+            "faces": 27,
+            "edges": 64,
+            "volume": 11728.7
+          },
+          {
+            "bodyId": "body_4",
+            "faces": 27,
+            "edges": 64,
+            "volume": 11728.7
+          },
+          {
+            "bodyId": "body_5",
+            "faces": 27,
+            "edges": 64,
+            "volume": 11728.7
+          },
+          {
+            "bodyId": "body_6",
+            "faces": 27,
+            "edges": 64,
+            "volume": 11728.7
+          }
+        ]
+      },
+      "warmColdMs": 1398.1,
+      "topSlowSteps": [
+        {
+          "name": "Chamfer 2",
+          "type": "solid.chamfer",
+          "ms": 160
+        },
+        {
+          "name": "Chamfer 6",
+          "type": "solid.chamfer",
+          "ms": 150.5
+        },
+        {
+          "name": "Chamfer 1",
+          "type": "solid.chamfer",
+          "ms": 149.3
+        },
+        {
+          "name": "Chamfer 3",
+          "type": "solid.chamfer",
+          "ms": 146.5
+        },
+        {
+          "name": "Chamfer 4",
+          "type": "solid.chamfer",
+          "ms": 145.8
+        }
+      ]
+    },
+    {
+      "name": "multibody-6-param-edit",
+      "description": "6 independent bodies; edit parameter body1_h used only by Body 1 (20 -> 28 mm)",
+      "runs": 3,
+      "totalSteps": 36,
+      "medianTotalMs": 1376.9,
+      "medianSolveOnlyMs": 1376.9,
+      "medianTessMs": 0,
+      "computedSteps": 24,
+      "hitIndex": -1,
+      "fingerprint": {
+        "bodies": 6,
+        "totalFaces": 163,
+        "totalEdges": 384,
+        "totalVolume": 76089.28,
+        "perBody": [
+          {
+            "bodyId": "body_1",
+            "faces": 28,
+            "edges": 64,
+            "volume": 17445.78
+          },
+          {
+            "bodyId": "body_2",
+            "faces": 27,
+            "edges": 64,
+            "volume": 11728.7
+          },
+          {
+            "bodyId": "body_3",
+            "faces": 27,
+            "edges": 64,
+            "volume": 11728.7
+          },
+          {
+            "bodyId": "body_4",
+            "faces": 27,
+            "edges": 64,
+            "volume": 11728.7
+          },
+          {
+            "bodyId": "body_5",
+            "faces": 27,
+            "edges": 64,
+            "volume": 11728.7
+          },
+          {
+            "bodyId": "body_6",
+            "faces": 27,
+            "edges": 64,
+            "volume": 11728.7
+          }
+        ]
+      },
+      "warmColdMs": 1387.2,
+      "topSlowSteps": [
+        {
+          "name": "Chamfer 1",
+          "type": "solid.chamfer",
+          "ms": 150.4
+        },
+        {
+          "name": "Chamfer 6",
+          "type": "solid.chamfer",
+          "ms": 143.6
+        },
+        {
+          "name": "Chamfer 3",
+          "type": "solid.chamfer",
+          "ms": 143.5
+        },
+        {
+          "name": "Chamfer 4",
+          "type": "solid.chamfer",
+          "ms": 143.3
+        },
+        {
+          "name": "Chamfer 2",
+          "type": "solid.chamfer",
+          "ms": 143.3
+        }
+      ]
+    },
+    {
+      "name": "multibody-6-edit-body3",
+      "description": "6 independent bodies; edit Pocket 3 depth mid-timeline (-10 -> -14 mm)",
+      "runs": 3,
+      "totalSteps": 36,
+      "medianTotalMs": 972.5,
+      "medianSolveOnlyMs": 972.5,
+      "medianTessMs": 0,
+      "computedSteps": 15,
+      "hitIndex": 14,
+      "fingerprint": {
+        "bodies": 6,
+        "totalFaces": 162,
+        "totalEdges": 384,
+        "totalVolume": 69364.2,
+        "perBody": [
+          {
+            "bodyId": "body_1",
+            "faces": 27,
+            "edges": 64,
+            "volume": 11728.7
+          },
+          {
+            "bodyId": "body_2",
+            "faces": 27,
+            "edges": 64,
+            "volume": 11728.7
+          },
+          {
+            "bodyId": "body_3",
+            "faces": 27,
+            "edges": 64,
+            "volume": 10720.7
+          },
+          {
+            "bodyId": "body_4",
+            "faces": 27,
+            "edges": 64,
+            "volume": 11728.7
+          },
+          {
+            "bodyId": "body_5",
+            "faces": 27,
+            "edges": 64,
+            "volume": 11728.7
+          },
+          {
+            "bodyId": "body_6",
+            "faces": 27,
+            "edges": 64,
+            "volume": 11728.7
+          }
+        ]
+      },
+      "warmColdMs": 1421.8,
+      "topSlowSteps": [
+        {
+          "name": "Chamfer 6",
+          "type": "solid.chamfer",
+          "ms": 151.1
+        },
+        {
+          "name": "Chamfer 1",
+          "type": "solid.chamfer",
+          "ms": 144.7
+        },
+        {
+          "name": "Chamfer 4",
+          "type": "solid.chamfer",
+          "ms": 143.4
+        },
+        {
+          "name": "Chamfer 5",
+          "type": "solid.chamfer",
+          "ms": 142.7
+        },
+        {
+          "name": "Chamfer 2",
+          "type": "solid.chamfer",
+          "ms": 142.4
+        }
+      ]
+    },
+    {
+      "name": "multibody-coupled-combine",
+      "description": "6 bodies with Combine(1+2) at end; edit Body 1 (must update 1 + Combine, skip 3..6)",
+      "runs": 3,
+      "totalSteps": 37,
+      "medianTotalMs": 1454.4,
+      "medianSolveOnlyMs": 1454.4,
+      "medianTessMs": 0,
+      "computedSteps": 25,
+      "hitIndex": 0,
+      "fingerprint": {
+        "bodies": 5,
+        "totalFaces": 160,
+        "totalEdges": 383,
+        "totalVolume": 72856.41,
+        "perBody": [
+          {
+            "bodyId": "body_1",
+            "faces": 52,
+            "edges": 127,
+            "volume": 25941.61
+          },
+          {
+            "bodyId": "body_3",
+            "faces": 27,
+            "edges": 64,
+            "volume": 11728.7
+          },
+          {
+            "bodyId": "body_4",
+            "faces": 27,
+            "edges": 64,
+            "volume": 11728.7
+          },
+          {
+            "bodyId": "body_5",
+            "faces": 27,
+            "edges": 64,
+            "volume": 11728.7
+          },
+          {
+            "bodyId": "body_6",
+            "faces": 27,
+            "edges": 64,
+            "volume": 11728.7
+          }
+        ]
+      },
+      "warmColdMs": 1509.5,
+      "topSlowSteps": [
+        {
+          "name": "Chamfer 1",
+          "type": "solid.chamfer",
+          "ms": 151.3
+        },
+        {
+          "name": "Chamfer 2",
+          "type": "solid.chamfer",
+          "ms": 145.5
+        },
+        {
+          "name": "Chamfer 3",
+          "type": "solid.chamfer",
+          "ms": 143.6
+        },
+        {
+          "name": "Chamfer 4",
+          "type": "solid.chamfer",
+          "ms": 143.2
+        },
+        {
+          "name": "Chamfer 5",
+          "type": "solid.chamfer",
+          "ms": 142.6
+        }
+      ]
+    },
+    {
+      "name": "alltools-cold",
+      "description": "AllToolsTestPart.krno (48 features, 504 faces) cold rebuild (bypassCache: true)",
+      "runs": 1,
+      "totalSteps": 48,
+      "medianTotalMs": 12758.9,
+      "medianSolveOnlyMs": 11875.1,
+      "medianTessMs": 883.9,
+      "computedSteps": 39,
+      "hitIndex": -1,
+      "fingerprint": {
+        "bodies": 1,
+        "totalFaces": 504,
+        "totalEdges": 1407,
+        "totalVolume": 89453.33,
+        "perBody": [
+          {
+            "bodyId": "body_4ce51fbe-d7d2-47be-a61f-6586aad61cae#3",
+            "faces": 504,
+            "edges": 1407,
+            "volume": 89453.33
+          }
+        ]
+      },
+      "warmColdMs": 12758.9,
+      "topSlowSteps": [
+        {
+          "name": "Delete Hole 1",
+          "type": "solid.removeFaces",
+          "ms": 1711.7
+        },
+        {
+          "name": "Thread 1",
+          "type": "solid.thread",
+          "ms": 1600.4
+        },
+        {
+          "name": "Combine 4",
+          "type": "solid.combine",
+          "ms": 1404
+        },
+        {
+          "name": "Combine 1",
+          "type": "solid.combine",
+          "ms": 1291.2
+        },
+        {
+          "name": "solid.text1",
+          "type": "solid.text",
+          "ms": 1043.4
+        }
+      ]
+    },
+    {
+      "name": "alltools-edit-base-w",
+      "description": "AllToolsTestPart.krno warm -> edit base_w param (160 -> 164 mm; independent branches should cache-hit)",
+      "runs": 1,
+      "totalSteps": 48,
+      "medianTotalMs": 12049.5,
+      "medianSolveOnlyMs": 12049.5,
+      "medianTessMs": 0,
+      "computedSteps": 39,
+      "hitIndex": -1,
+      "fingerprint": {
+        "bodies": 1,
+        "totalFaces": 504,
+        "totalEdges": 1407,
+        "totalVolume": 89453.33,
+        "perBody": [
+          {
+            "bodyId": "body_4ce51fbe-d7d2-47be-a61f-6586aad61cae#3",
+            "faces": 504,
+            "edges": 1407,
+            "volume": 89453.33
+          }
+        ]
+      },
+      "warmColdMs": 12049.5,
+      "topSlowSteps": [
+        {
+          "name": "Delete Hole 1",
+          "type": "solid.removeFaces",
+          "ms": 1668.6
+        },
+        {
+          "name": "Thread 1",
+          "type": "solid.thread",
+          "ms": 1489.5
+        },
+        {
+          "name": "Combine 4",
+          "type": "solid.combine",
+          "ms": 1413.9
+        },
+        {
+          "name": "Combine 1",
+          "type": "solid.combine",
+          "ms": 1272.7
+        },
+        {
+          "name": "solid.text1",
+          "type": "solid.text",
+          "ms": 984.4
+        }
+      ]
+    },
+    {
+      "name": "alltools-edit-box2",
+      "description": "AllToolsTestPart.krno warm -> edit Box 2 (feature 29) height (10 -> 13 mm)",
+      "runs": 1,
+      "totalSteps": 48,
+      "medianTotalMs": 9197.6,
+      "medianSolveOnlyMs": 9197.6,
+      "medianTessMs": 0,
+      "computedSteps": 19,
+      "hitIndex": 28,
+      "fingerprint": {
+        "bodies": 1,
+        "totalFaces": 504,
+        "totalEdges": 1407,
+        "totalVolume": 89753.33,
+        "perBody": [
+          {
+            "bodyId": "body_4ce51fbe-d7d2-47be-a61f-6586aad61cae#3",
+            "faces": 504,
+            "edges": 1407,
+            "volume": 89753.33
+          }
+        ]
+      },
+      "warmColdMs": 12135.7,
+      "topSlowSteps": [
+        {
+          "name": "Delete Hole 1",
+          "type": "solid.removeFaces",
+          "ms": 1712.7
+        },
+        {
+          "name": "Thread 1",
+          "type": "solid.thread",
+          "ms": 1535
+        },
+        {
+          "name": "Combine 4",
+          "type": "solid.combine",
+          "ms": 1410.8
+        },
+        {
+          "name": "Combine 1",
+          "type": "solid.combine",
+          "ms": 1279.1
+        },
+        {
+          "name": "solid.text1",
+          "type": "solid.text",
+          "ms": 1004.6
+        }
+      ]
+    },
+    {
+      "name": "alltools-edit-box3",
+      "description": "AllToolsTestPart.krno warm -> edit Box 3 (feature 42) height (10 -> 14 mm)",
+      "runs": 1,
+      "totalSteps": 48,
+      "medianTotalMs": 4010.8,
+      "medianSolveOnlyMs": 4010.8,
+      "medianTessMs": 0,
+      "computedSteps": 6,
+      "hitIndex": 41,
+      "fingerprint": {
+        "bodies": 1,
+        "totalFaces": 504,
+        "totalEdges": 1407,
+        "totalVolume": 89874.65,
+        "perBody": [
+          {
+            "bodyId": "body_4ce51fbe-d7d2-47be-a61f-6586aad61cae#3",
+            "faces": 504,
+            "edges": 1407,
+            "volume": 89874.65
+          }
+        ]
+      },
+      "warmColdMs": 12188.5,
+      "topSlowSteps": [
+        {
+          "name": "Delete Hole 1",
+          "type": "solid.removeFaces",
+          "ms": 1668.6
+        },
+        {
+          "name": "Thread 1",
+          "type": "solid.thread",
+          "ms": 1493.2
+        },
+        {
+          "name": "Combine 4",
+          "type": "solid.combine",
+          "ms": 1411.3
+        },
+        {
+          "name": "Combine 1",
+          "type": "solid.combine",
+          "ms": 1299.4
+        },
+        {
+          "name": "solid.text1",
+          "type": "solid.text",
+          "ms": 1012.7
+        }
+      ]
+    }
+  ]
+}

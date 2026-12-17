@@ -18,6 +18,12 @@ export interface SolidEval {
   touched: string[];
   status?: FeatureStatus;
   statusMessage?: string;
+  /**
+   * Optional cut/intersect tool shape for untargeted multi-body boolean operations.
+   * When provided, per-body step caching verifies no newly-modified body overlaps this
+   * tool before reusing the cached step result.
+   */
+  spatialProbe?: ShapeHandle;
 }
 
 /** A sketch does not change solids. A solid feature returns the bodies it produced. */

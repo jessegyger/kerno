@@ -33,6 +33,7 @@
 - [ ] **Multi-component Fusion Sketch Walker support** — export and walk sketches/features across sub-components (scoping sketch IDs by component and applying occurrence 3D transforms) instead of only `rootComponent`.
 - [x] **STL / OBJ / 3MF Mesh Body import & `manifold-3d` mesh booleans** — import triangle meshes as first-class Mesh Bodies (view, move/align, scale, measure, sketch on flat faces, and Join/Cut/Intersect with B-Rep solids via `manifold-3d` for watertight STL/3MF export), plus optional Prismatic coplanar-merge conversion to B-Rep.
 - [ ] **AI STL-to-Parametric Reverse Engineering (MCP / API)** — expose an MCP mesh-analyzer tool that extracts bounding box, coplanar face planes/contours, fitted cylinder holes/bosses, and multi-view renders from an STL, paired with the Comparator overlay/deviation loop so AI can iteratively reconstruct an accurate parametric Kerno model.
+- [ ] **Pattern Along Path tool** — repeat bodies or faces along a sketch curve, 3D edge chain, or spline path (with extent/spacing modes, path-tangent vs identical orientation, and start-point / symmetric controls).
 
 ## Rebuild & Solid-Loading Performance
 
@@ -41,7 +42,7 @@
 - [x] **Batch multi-tool Combine & focus-box coplanar merging** — `src/kernel/combine.ts` batches multi-tool fuses/cuts (3+ disjoint tools) and scopes coplanar merges with `focusBox`; Kernos Forge `0.6.57` handles fast curved/straight fillets, chamfers, and sharp clearance offsets.
 - [x] **Fast drag-preview tessellation** — `adapter.tessellateDragPreview` is wired into interactive regen previews.
 - [ ] **Defer heavy cosmetic fillets/chamfers during live variable/sketch drags** — skip or defer expensive downstream cosmetic blends while dragging sliders, then finish full-quality rebuild on pointer release.
-- [ ] **Per-body dependency caching** — replace strictly linear timeline `prefixCache` with per-body / per-sketch dependency hashes so editing Sketch 1 on Body A does not force unrelated Body B to rebuild from scratch.
+- [x] **Per-body dependency caching** — content-addressed per-feature/per-body step cache (`src/kernel/stepCache.ts`) with parameter-scoped invalidation, resolved sketch hashing, and pure-JS spatial cut probes (`extractSpatialProbe` / `bodyMayOverlapProbe`), verified with differential parity tests and `tools/bench-regen.mjs`.
 - [ ] **Lazy / lighter topological indexing (`adapter.index`)** — avoid computing full face/edge signatures, centroids, bboxes, and neighbor graphs for intermediate bodies whose faces/edges are not referenced downstream.
 - [ ] **Native C++ / parallel multi-worker compute** — go beyond single-worker LAN Host PC offload with native C++ compute or parallel Web Workers for independent bodies.
 
