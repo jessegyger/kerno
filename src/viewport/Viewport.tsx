@@ -4068,24 +4068,60 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         const mat = batchedMesh.material as THREE.MeshStandardMaterial;
         const prevTransparent = mat.transparent;
         const opacity = bodyMeta?.opacity ?? baseStyle.opacity;
+
+        // Resolve stored + live-preview body appearance for batched (high-face-count / STEP) solids.
+        const hiddenGroupSet =
+          appearanceHiddenGroupIds.length > 0 ? new Set(appearanceHiddenGroupIds) : null;
+        const allGroups = hiddenGroupSet ? deriveAppearanceAssignments(document) : null;
+        const isAppearanceBodyTarget =
+          appearanceActive &&
+          !appearancePickingBody &&
+          appearanceTargetMode === 'body' &&
+          (appearanceSelectedBodyIds.includes(solid.bodyId) ||
+            (appearanceSelectedBodyIds.length === 0 && appearanceActiveBodyId === solid.bodyId));
+        let storedBodyAppearance = appearanceHideAll ? undefined : bodyMeta?.appearance;
+        if (storedBodyAppearance && hiddenGroupSet && allGroups) {
+          const ownerBodyGroup = allGroups.find(
+            (g) => g.targetMode === 'body' && g.bodyIds.includes(solid.bodyId),
+          );
+          if (ownerBodyGroup && hiddenGroupSet.has(ownerBodyGroup.id)) {
+            storedBodyAppearance = undefined;
+          }
+        }
+        const effectiveBodyAppearance =
+          isAppearanceBodyTarget && appearanceHasPendingPreview
+            ? appearanceAction === 'clear'
+              ? undefined
+              : useAppearanceStore.getState().currentSpec()
+            : storedBodyAppearance;
+        if (effectiveBodyAppearance && !batchedMesh.geometry.getAttribute('uv')) {
+          ensureBoxProjectedUvs(batchedMesh.geometry);
+        }
+        const useBodyAppearance = Boolean(effectiveBodyAppearance && !bodySelected);
+        batchedMesh.userData.hasAppearance = useBodyAppearance;
         applyAppearanceToMaterial(
           mat,
-          undefined,
+          useBodyAppearance ? effectiveBodyAppearance : undefined,
           bodyMeta?.color && !bodySelected && !bodyHovered ? bodyMeta.color : baseStyle.color,
           0.34,
           0.12,
           opacity,
         );
-        mat.emissive.set('#000000');
-        mat.emissiveIntensity = 0;
+        if (useBodyAppearance && bodyHovered) {
+          mat.emissive.set('#ffffff');
+          mat.emissiveIntensity = 0.14;
+        } else {
+          mat.emissive.set('#000000');
+          mat.emissiveIntensity = 0;
+        }
         mat.transparent = opacity < 0.999 || baseStyle.transparent;
         mat.depthWrite = !mat.transparent;
         if (prevTransparent !== mat.transparent) mat.needsUpdate = true;
         batchedMesh.userData.origOpacity = mat.opacity;
         batchedMesh.userData.origTransparent = mat.transparent;
 
-        // Render lightweight overlay meshes only for the few individually hovered/selected faces
-        // on this batched solid so face picking & hover highlights stay 60 FPS.
+        // Render lightweight overlay meshes for per-face appearances + hovered/selected faces
+        // on this batched solid so STEP/large-mesh bodies support both face painting & 60 FPS picking.
         const selectedPickTokens = new Set<string>();
         const selectedFaceNames = new Set<string>();
         if (solid.bodyId === selectedBody) {
@@ -4098,12 +4134,35 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           else if (p.faceName) selectedFaceNames.add(p.faceName);
         }
 
+        const batchedFaceKeys = buildFaceKeyMap(solid);
+        const resolvedBatchedFaces = appearanceHideAll
+          ? undefined
+          : resolvedFaceAppsBySolid.get(solid.bodyId);
+        const liveFacePreviewSet =
+          appearanceActive && !appearancePickingBody && appearanceTargetMode === 'face'
+            ? new Set(
+                appearanceSelectedFaces
+                  .filter((f) => f.bodyId === solid.bodyId)
+                  .map((f) => f.faceKey),
+              )
+            : null;
+        const liveFacePreviewSpec =
+          liveFacePreviewSet && liveFacePreviewSet.size > 0 && appearanceHasPendingPreview
+            ? appearanceAction === 'clear'
+              ? null
+              : useAppearanceStore.getState().currentSpec()
+            : undefined;
+
         const hasHover = hoveredFace != null;
         const hasSel = selectedPickTokens.size > 0 || selectedFaceNames.size > 0;
-        if (hasHover || hasSel) {
+        const hasPaintedFaces =
+          Boolean(resolvedBatchedFaces?.some((r) => r != null)) ||
+          Boolean(liveFacePreviewSet && liveFacePreviewSet.size > 0);
+        if (hasHover || hasSel || hasPaintedFaces) {
           let overlayCount = 0;
-          for (let fIdx = 0; fIdx < solid.faces.length && overlayCount < 32; fIdx += 1) {
+          for (let fIdx = 0; fIdx < solid.faces.length && overlayCount < 400; fIdx += 1) {
             const face = solid.faces[fIdx];
+            const appFaceKey = batchedFaceKeys[fIdx] || face.faceName || face.pickToken || '';
             const isSel =
               (face.pickToken ? selectedPickTokens.has(face.pickToken) : false) ||
               (face.faceName ? selectedFaceNames.has(face.faceName) : false);
@@ -4111,26 +4170,69 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               hasHover &&
               ((face.pickToken && face.pickToken === hoveredFace) ||
                 (face.faceName.length > 0 && face.faceName === hoveredFace));
-            if (!isSel && !isHov) continue;
-            const hlStyle = solidFaceStyle({ selected: isSel, pointer: isHov, lit: false });
+            const isLiveFaceTarget = Boolean(liveFacePreviewSet?.has(appFaceKey));
+            let faceAppSpec = resolvedBatchedFaces?.[fIdx]?.spec;
+            if (faceAppSpec && hiddenGroupSet && allGroups) {
+              const matchKey = resolvedBatchedFaces?.[fIdx]?.key ?? appFaceKey;
+              const ownerFaceGroup = allGroups.find(
+                (g) =>
+                  g.targetMode === 'face' &&
+                  g.faces.some(
+                    (f) => f.bodyId === solid.bodyId && (f.faceKey === appFaceKey || f.faceKey === matchKey),
+                  ),
+              );
+              if (ownerFaceGroup && hiddenGroupSet.has(ownerFaceGroup.id)) {
+                faceAppSpec = undefined;
+              }
+            }
+            if (isLiveFaceTarget && liveFacePreviewSpec !== undefined) {
+              faceAppSpec = liveFacePreviewSpec ?? undefined;
+            }
+            if (!isSel && !isHov && !faceAppSpec && !isLiveFaceTarget) continue;
+
             const hlGeom = buildFaceOverlayGeometry({
               positions: face.positions,
               normals: face.normals,
               indices: face.indices,
             });
-            const hlMat = new THREE.MeshStandardMaterial({
-              color: hlStyle.color,
-              roughness: 0.34,
-              metalness: 0.12,
-              envMapIntensity: 0.22,
-              side: THREE.DoubleSide,
-              transparent: true,
-              opacity: isSel ? 0.88 : 0.72,
-              depthWrite: false,
-              polygonOffset: true,
-              polygonOffsetFactor: -2,
-              polygonOffsetUnits: -2,
-            });
+            let hlMat: THREE.MeshStandardMaterial;
+            if (!isSel && faceAppSpec) {
+              ensureBoxProjectedUvs(hlGeom);
+              hlMat = new THREE.MeshStandardMaterial({
+                color: '#cccccc',
+                roughness: 0.34,
+                metalness: 0.12,
+                envMapIntensity: 0.22,
+                side: THREE.DoubleSide,
+                polygonOffset: true,
+                polygonOffsetFactor: -1,
+                polygonOffsetUnits: -1,
+              });
+              applyAppearanceToMaterial(hlMat, faceAppSpec, '#cccccc', 0.34, 0.12, 1);
+              if (isHov) {
+                hlMat.emissive.set('#60a5fa');
+                hlMat.emissiveIntensity = 0.32;
+              }
+            } else {
+              const hlStyle = solidFaceStyle({
+                selected: isSel || isLiveFaceTarget,
+                pointer: isHov,
+                lit: false,
+              });
+              hlMat = new THREE.MeshStandardMaterial({
+                color: hlStyle.color,
+                roughness: 0.34,
+                metalness: 0.12,
+                envMapIntensity: 0.22,
+                side: THREE.DoubleSide,
+                transparent: true,
+                opacity: isSel || isLiveFaceTarget ? 0.88 : 0.72,
+                depthWrite: false,
+                polygonOffset: true,
+                polygonOffsetFactor: -2,
+                polygonOffsetUnits: -2,
+              });
+            }
             const hlMesh = new THREE.Mesh(hlGeom, hlMat);
             hlMesh.renderOrder = 5;
             hlMesh.raycast = () => null;

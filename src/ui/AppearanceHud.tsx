@@ -14,6 +14,7 @@ import { useDocumentStore } from '../core/commands/store';
 import { useKernelStore } from '../kernel/client';
 import { useSelectionStore } from '../session/selection';
 import { useAppearanceStore } from './appearanceSession';
+import { browserBodyRows } from './browserBodies';
 import { ToolHudShell } from './ToolHudShell';
 import { cssVar } from './theme';
 
@@ -70,6 +71,7 @@ export function AppearanceHud() {
 
   const document = useDocumentStore((s) => s.document);
   const solids = useKernelStore((s) => s.solids);
+  const generation = useKernelStore((s) => s.generation);
   const assignments = useMemo(() => deriveAppearanceAssignments(document), [document]);
 
   const bodyAssignments = useMemo(() => {
@@ -96,31 +98,13 @@ export function AppearanceHud() {
   }, [assignments]);
 
   const bodyEntries = useMemo(() => {
-    const list: { id: string; name: string; color: string | null }[] = [];
-    const seen = new Set<string>();
-    for (const solid of solids) {
-      if (seen.has(solid.bodyId)) continue;
-      seen.add(solid.bodyId);
-      const meta = document.bodies[solid.bodyId];
-      list.push({
-        id: solid.bodyId,
-        name: meta?.name && !(meta.id.includes('#') && meta.name === meta.id) ? meta.name : solid.bodyId,
-        color: meta?.appearance?.color ?? null,
-      });
-    }
-    if (list.length === 0) {
-      for (const meta of Object.values(document.bodies)) {
-        if (!meta || seen.has(meta.id)) continue;
-        seen.add(meta.id);
-        list.push({
-          id: meta.id,
-          name: meta.name || meta.id,
-          color: meta.appearance?.color ?? null,
-        });
-      }
-    }
-    return list;
-  }, [solids, document.bodies]);
+    const rows = browserBodyRows(document.bodies, solids, generation, document.bodyOrder);
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      color: document.bodies[row.id]?.appearance?.color ?? null,
+    }));
+  }, [solids, document.bodies, document.bodyOrder, generation]);
 
   useEffect(() => {
     if (!active) return;
@@ -585,8 +569,19 @@ export function AppearanceHud() {
 
               return (
                 <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 }}>
-                    <span style={{ ...sectionLabel, marginBottom: 0 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5, gap: 8 }}>
+                    <span
+                      style={{
+                        ...sectionLabel,
+                        marginBottom: 0,
+                        flex: 1,
+                        minWidth: 0,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                      title={`${activeBodyLabel} Colors (${bodyAssignments.length})`}
+                    >
                       {activeBodyLabel} Colors ({bodyAssignments.length})
                     </span>
                     <button
@@ -594,22 +589,25 @@ export function AppearanceHud() {
                       onClick={startNewGroup}
                       title="Start a new face color group on this body"
                       style={{
-                        height: 20,
-                        padding: '0 7px',
-                        borderRadius: 5,
-                        border: `1px solid ${cssVar('border')}`,
-                        background: cssVar('section-bg'),
-                        color: cssVar('text'),
+                        height: 22,
+                        padding: '0 8px',
+                        borderRadius: 6,
+                        border: `1px solid ${cssVar('accent-border')}`,
+                        background: cssVar('accent-soft'),
+                        color: cssVar('accent'),
                         fontSize: 10.5,
                         fontWeight: 600,
                         display: 'inline-flex',
                         alignItems: 'center',
-                        gap: 3,
+                        gap: 4,
                         cursor: 'pointer',
+                        flexShrink: 0,
+                        whiteSpace: 'nowrap',
+                        fontFamily: 'inherit',
                       }}
                     >
                       <Plus size={11} />
-                      New Faces
+                      <span>New Faces</span>
                     </button>
                   </div>
                   <div

@@ -1482,7 +1482,7 @@ function closedChip(box: Box): CSSProperties {
     top: box.y,
     width: box.w,
     height: box.h,
-    zIndex: 206,
+    zIndex: Z_SURFACE_BASE - 2,
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1503,7 +1503,7 @@ function closedStop(box: Box): CSSProperties {
     pointerEvents: 'auto',
     cursor: 'pointer',
     padding: 0,
-    zIndex: 207,
+    zIndex: Z_SURFACE_BASE - 1,
   };
 }
 
@@ -1528,7 +1528,7 @@ function launcherStyle(box: Box): CSSProperties {
     top: box.y,
     width: box.w,
     height: box.h,
-    zIndex: 206,
+    zIndex: Z_SURFACE_BASE - 2,
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1568,7 +1568,7 @@ function peekStyle(box: Box): CSSProperties {
     top: box.y,
     width: box.w,
     height: box.h,
-    zIndex: 206,
+    zIndex: Z_SURFACE_BASE - 2,
     pointerEvents: 'none',
     display: 'block',
     lineHeight: `${box.h}px`,
