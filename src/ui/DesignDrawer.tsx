@@ -81,6 +81,7 @@ import { useDeviceKind } from './deviceLayout';
 import { menuDividerStyle, MenuItem, menuPanelStyle } from './Menu';
 import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
+import { shouldAutoCloseDesignDrawer } from './browserBackGuard';
 import { TIMELINE_HEIGHT_PX } from './chromeLayout';
 import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
 const HEADER_HEIGHT = 44;
@@ -791,9 +792,13 @@ export function DesignDrawer() {
   };
 
   const isTouch = device !== 'desktop';
-  // Touch and narrow windows also close the account row. Opening a design
-  // or starting a new one closes this pane on every screen size.
-  const shouldAutoClose = isTouch || viewportWidth < 768;
+  // Phones, tablets, portrait tablets, and narrow windows auto-close the drawer so
+  // the 3D viewport isn't covered; wide desktop screens keep the drawer open beside the canvas.
+  const shouldAutoClose = shouldAutoCloseDesignDrawer(
+    device,
+    viewportWidth,
+    typeof window !== 'undefined' ? window.innerHeight : undefined,
+  );
   const effectiveWidth = isTouch
     ? Math.min(width, Math.max(240, viewportWidth - 12))
     : width;
@@ -813,7 +818,7 @@ export function DesignDrawer() {
   const quotaRatio = Math.min(1, usage.designCount / Math.max(1, allowance.maxDesigns));
 
   const openUnifiedEntry = async (entry: UnifiedDesignEntry) => {
-    toggleDrawer(false);
+    if (shouldAutoClose) toggleDrawer(false);
     if (!cloudAvailable || !user) {
       void openDesign(entry.id);
       return;
@@ -934,7 +939,7 @@ export function DesignDrawer() {
           title="New design"
           aria-label="New design"
           onClick={() => {
-            toggleDrawer(false);
+            if (shouldAutoClose) toggleDrawer(false);
             void newDesign();
           }}
           style={{

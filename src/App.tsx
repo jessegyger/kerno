@@ -141,13 +141,23 @@ import { findToolForShortcutEvent } from './ui/keybindings';
 import { deferSolidTextBrep, takeAcceptedSolidRecipe } from './sketch/solidTextPreview';
 import { stepTextRedo, stepTextUndo, useTextSession } from './sketch/textSession';
 import { spaceAction, targetOwnsSpace } from './ui/spaceRepeat';
+import { installBrowserBackGuard } from './ui/browserBackGuard';
 
 export const App: React.FC = () => {
   const { document, resetNonce, undo, redo, canUndo, canRedo } = useDocumentStore();
   const { initWorker, regenerate } = useKernelStore();
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const commandPaletteOpenRef = useRef(isCommandPaletteOpen);
+  commandPaletteOpenRef.current = isCommandPaletteOpen;
   const [windowFileDropActive, setWindowFileDropActive] = useState(false);
   const closeSettings = useSettingsStore((s) => s.closeSettings);
+
+  useEffect(() => {
+    return installBrowserBackGuard({
+      isCommandPaletteOpen: () => commandPaletteOpenRef.current,
+      closeCommandPalette: () => setIsCommandPaletteOpen(false),
+    });
+  }, []);
 
   useEffect(() => {
     void ensureSketchSolver().then(() => useSketchStore.setState({ solverReady: true }));
