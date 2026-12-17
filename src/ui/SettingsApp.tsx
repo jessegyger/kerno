@@ -926,10 +926,11 @@ function AccountSection({ onClose }: { onClose: () => void }) {
           onClick={() => {
             void flushPrefsSync();
             void flushAllSync();
+            if (autoSyncAll) void syncAllLocalToCloud();
           }}
           style={optionChipStyle(prefsSyncStatus === 'synced', false)}
         >
-          {prefsSyncStatus === 'syncing' ? 'Syncing…' : 'Sync everything now'}
+          {prefsSyncStatus === 'syncing' || autoSyncBusy ? 'Syncing…' : 'Sync settings now'}
         </button>
         <OptionChip label={prefsSyncStatus === 'error' ? 'Sync error' : prefsSyncStatus === 'synced' ? 'Up to date' : 'Ready'} />
       </PlaceholderCard>
