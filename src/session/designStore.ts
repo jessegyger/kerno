@@ -180,6 +180,8 @@ interface DesignState {
     folderId?: string | null,
     thumbnailBytes?: Uint8Array | null,
   ) => Promise<{ summary: DesignSummary; skippedDuplicate: boolean }>;
+  /** Remove exact content-duplicate local designs (keeping the original / cloud-synced copy). */
+  deduplicateLocalDesigns: () => Promise<number>;
 }
 
 export const useDesignStore = create<DesignState>((set, get) => ({
@@ -914,15 +916,26 @@ export const useDesignStore = create<DesignState>((set, get) => ({
     const now = new Date().toISOString();
     const resolvedFolderId = folderId !== undefined ? folderId : get().activeFolderId;
     const baseName = doc.name.trim() || 'Imported Design';
-    const baseLower = baseName.toLowerCase();
 
-    // Skip exact duplicate (same name + identical semantic document content)
+    // Bulletproof duplicate check:
+    // 1) Same doc.id already in library, OR
+    // 2) Identical semantic content (ignoring id, name, and metadata timestamps)
     const contentFingerprint = (model: DocumentModel): string =>
-      JSON.stringify({ ...model, id: '', metadata: null });
+      JSON.stringify({ ...model, id: '', name: '', metadata: null });
     const incomingFp = contentFingerprint(doc);
     for (const existing of get().index.designs) {
       if (existing.ephemeral) continue;
-      if (existing.name.trim().toLowerCase() !== baseLower) continue;
+      if (existing.id === doc.id) {
+        if (!existing.thumbnail && thumbnailBytes && thumbnailBytes.byteLength > 0) {
+          const copy = new Uint8Array(thumbnailBytes.byteLength);
+          copy.set(thumbnailBytes);
+          await writeDesignThumbnail(existing.id, new Blob([copy], { type: 'image/png' })).catch(() => undefined);
+          const patched = updateDesign(get().index, existing.id, { thumbnail: true });
+          set((s) => ({ index: patched, thumbTick: s.thumbTick + 1 }));
+          await persistIndex({ ...patched, activeId: get().activeId, openTabIds: get().openTabIds });
+        }
+        return { summary: existing, skippedDuplicate: true };
+      }
       const existingDoc =
         existing.id === get().activeId
           ? useDocumentStore.getState().document
@@ -987,6 +1000,59 @@ export const useDesignStore = create<DesignState>((set, get) => ({
     await persistIndex(nextIndex);
     if (resolvedFolderId) useCloudStore.getState().schedulePrefsSync();
     return { summary, skippedDuplicate: false };
+  },
+
+  deduplicateLocalDesigns: async () => {
+    const contentFingerprint = (model: DocumentModel): string =>
+      JSON.stringify({ ...model, id: '', name: '', metadata: null });
+    const groups = new Map<string, DesignSummary[]>();
+    for (const d of get().index.designs) {
+      if (d.ephemeral) continue;
+      const doc =
+        d.id === get().activeId
+          ? useDocumentStore.getState().document
+          : (() => {
+              const sess = tabSessions.get(d.id);
+              return sess ? sess.doc : null;
+            })();
+      const resolved =
+        doc ??
+        (await readDesignJson(d.id)
+          .then((txt) => (txt ? safeParse(txt) : null))
+          .catch(() => null));
+      if (!resolved) continue;
+      const fp = contentFingerprint(resolved);
+      const list = groups.get(fp);
+      if (list) list.push(d);
+      else groups.set(fp, [d]);
+    }
+
+    const toDelete: string[] = [];
+    const activeId = get().activeId;
+    for (const list of groups.values()) {
+      if (list.length <= 1) continue;
+      // Pick the best survivor: active > cloudSynced > non-" (N)" name > has thumbnail > shortest name > oldest
+      const sorted = list.slice().sort((a, b) => {
+        const score = (x: DesignSummary): number =>
+          (x.id === activeId ? 1000 : 0) +
+          (x.cloudSynced ? 500 : 0) +
+          (/\(\d+\)$/.test(x.name.trim()) ? 0 : 200) +
+          (x.thumbnail ? 50 : 0) +
+          (x.folderId ? 20 : 0);
+        const diff = score(b) - score(a);
+        if (diff !== 0) return diff;
+        if (a.name.length !== b.name.length) return a.name.length - b.name.length;
+        return a.created < b.created ? -1 : 1;
+      });
+      for (let i = 1; i < sorted.length; i += 1) {
+        toDelete.push(sorted[i]!.id);
+      }
+    }
+
+    for (const id of toDelete) {
+      await get().deleteDesign(id);
+    }
+    return toDelete.length;
   },
 }));
 

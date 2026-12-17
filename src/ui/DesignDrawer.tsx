@@ -184,6 +184,7 @@ export function DesignDrawer() {
   const moveDesignToFolder = useDesignStore((s) => s.moveDesignToFolder);
   const moveFolderToParent = useDesignStore((s) => s.moveFolderToParent);
   const importDesignToLibrary = useDesignStore((s) => s.importDesignToLibrary);
+  const deduplicateLocalDesigns = useDesignStore((s) => s.deduplicateLocalDesigns);
 
   const localFolderSupported = useLocalFolderStore((s) => s.supported);
   const localFolderStatus = useLocalFolderStore((s) => s.status);
@@ -1563,6 +1564,39 @@ export function DesignDrawer() {
                       <span>{localFolderStatus === 'syncing' ? 'Saving…' : 'Save to Disk Now'}</span>
                     </button>
                   )}
+                  <button
+                    type="button"
+                    disabled={localFolderStatus === 'syncing'}
+                    onClick={() => {
+                      setLocalFolderMenuOpen(false);
+                      void deduplicateLocalDesigns().then((removed) => {
+                        if (removed > 0) {
+                          toast(`Removed ${removed} duplicate ${removed === 1 ? 'copy' : 'copies'}`, { ms: 3000 });
+                          void syncLocalFolderNow({ includeCloud: false });
+                        } else {
+                          toast('No duplicate designs found', { ms: 2200 });
+                        }
+                      });
+                    }}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      height: 26,
+                      padding: '0 8px',
+                      borderRadius: 6,
+                      border: `1px solid ${cssVar('border')}`,
+                      background: cssVar('section-bg'),
+                      color: cssVar('text-secondary'),
+                      fontSize: 11,
+                      fontWeight: 500,
+                      cursor: localFolderStatus === 'syncing' ? 'wait' : 'pointer',
+                      fontFamily: 'inherit',
+                    }}
+                  >
+                    <Trash2 size={11} />
+                    <span>Remove Duplicate Copies</span>
+                  </button>
                   <div style={{ display: 'flex', gap: 4 }}>
                     <button
                       type="button"

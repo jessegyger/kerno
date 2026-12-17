@@ -303,6 +303,21 @@ export const useLocalFolderStore = create<LocalFolderState>((set, get) => ({
       set({ supported: false, status: 'unlinked' });
       return;
     }
+    // Wait for designStore OPFS index to finish loading before checking/syncing the local folder
+    if (!useDesignStore.getState().ready) {
+      await new Promise<void>((resolve) => {
+        const unsub = useDesignStore.subscribe((state) => {
+          if (state.ready) {
+            unsub();
+            resolve();
+          }
+        });
+        if (useDesignStore.getState().ready) {
+          unsub();
+          resolve();
+        }
+      });
+    }
     const saved = await loadSavedLocalFolderHandle();
     if (!saved) {
       set({ supported: true, status: 'unlinked', folderName: null });
@@ -311,29 +326,45 @@ export const useLocalFolderStore = create<LocalFolderState>((set, get) => ({
     activeHandle = saved;
     const perm = await queryLocalFolderPermission(saved);
     if (perm === 'granted') {
-      set({ supported: true, status: 'connected', folderName: saved.name, error: null });
-      // Silently restore any new disk files and mirror OPFS in background
-      void (async () => {
-        try {
-          set({ status: 'syncing' });
-          const summary = await runTwoWaySync(saved, { restoreFirst: true });
-          set({
-            status: 'connected',
-            lastSyncedAt: new Date().toISOString(),
-            lastCounts: {
-              designs: summary.syncedDesigns,
-              folders: summary.folderCount,
-              assets: summary.syncedAssets,
-            },
-            error: null,
-          });
-        } catch (err) {
-          set({
-            status: 'error',
-            error: err instanceof Error ? err.message : 'Local folder sync failed.',
-          });
-        }
-      })();
+      const hasLocalDesigns = useDesignStore
+        .getState()
+        .index.designs.some((d) => !d.ephemeral);
+      set({
+        supported: true,
+        status: 'connected',
+        folderName: saved.name,
+        lastCounts: {
+          designs: useDesignStore.getState().index.designs.filter((d) => !d.ephemeral).length,
+          folders: (useDesignStore.getState().index.folders ?? []).length,
+          assets: useAssetStore.getState().index.assets.length,
+        },
+        error: null,
+      });
+      // Only auto-restore on startup if OPFS is empty (e.g. after clearing browser history).
+      // Otherwise stay quietly connected without rewriting or duplicating on every refresh.
+      if (!hasLocalDesigns) {
+        void (async () => {
+          try {
+            set({ status: 'syncing' });
+            const summary = await runTwoWaySync(saved, { restoreFirst: true, includeCloud: false });
+            set({
+              status: 'connected',
+              lastSyncedAt: new Date().toISOString(),
+              lastCounts: {
+                designs: summary.syncedDesigns,
+                folders: summary.folderCount,
+                assets: summary.syncedAssets,
+              },
+              error: null,
+            });
+          } catch (err) {
+            set({
+              status: 'error',
+              error: err instanceof Error ? err.message : 'Local folder sync failed.',
+            });
+          }
+        })();
+      }
     } else {
       set({
         supported: true,
