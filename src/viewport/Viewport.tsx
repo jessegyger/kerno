@@ -16276,8 +16276,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       ?.constructionPlaneId as string | undefined;
     useSelectionStore.getState().hoverFeature(cpId ?? null);
     if (cpId) e.currentTarget.style.cursor = 'pointer';
-    const token = faceHit?.object.userData?.pickToken;
-    const named = faceHit?.object.userData?.faceName;
+    const resolvedHover = faceHit ? faceFromHit(faceHit) : null;
+    const token = resolvedHover?.pickToken;
+    const named = resolvedHover?.faceName;
     const nextHoveredFace = kernelAcceptsModelEdits()
       ? typeof token === 'string' && token
         ? token
@@ -16286,8 +16287,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           : null
       : null;
     const faceBodyId =
-      nextHoveredFace && typeof faceHit?.object.userData?.bodyId === 'string' && faceHit.object.userData.bodyId
-        ? faceHit.object.userData.bodyId
+      nextHoveredFace && typeof resolvedHover?.bodyId === 'string' && resolvedHover.bodyId
+        ? resolvedHover.bodyId
         : null;
     setHoveredFace(orbitingNow ? null : nextHoveredFace);
     useSelectionStore.getState().hoverFaceBody(orbitingNow ? null : faceBodyId);
@@ -16382,6 +16383,34 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         if (hitCanvas) {
           useAssetPlaceStore.getState().editExistingCanvas(sk.id, hitCanvas);
         }
+      }
+      return;
+    }
+
+    // Outside sketch & tools: double-clicking a face selects its entire body.
+    if (
+      !sketchNow.sketchId &&
+      sketchNow.mode !== 'draw' &&
+      sketchNow.mode !== 'pick-plane' &&
+      !anyToolRunning() &&
+      !useAppearanceStore.getState().active &&
+      kernelAcceptsModelEdits() &&
+      rendererRef.current
+    ) {
+      const raycaster = pointerRay(e);
+      if (!raycaster) return;
+      const hits = intersectUnclipped(
+        raycaster,
+        solidGroupRef.current.children,
+        clipPlanesRef.current,
+        true,
+      );
+      const faceHit = hits.find((h) => solidFaceUserData(h.object.userData));
+      const resolved = faceHit ? faceFromHit(faceHit) : null;
+      if (resolved?.bodyId) {
+        const sel = useSelectionStore.getState();
+        sel.setFace(null);
+        sel.setBodies([resolved.bodyId], e.shiftKey || e.ctrlKey || e.metaKey);
       }
     }
   };

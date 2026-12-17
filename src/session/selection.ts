@@ -403,14 +403,16 @@ export const useSelectionStore = create<SelectionState>((set) => ({
 
   setFace: (face) =>
     set((state) => ({
-      items: face ? [...withoutFaces(state.items), faceItem(face)] : withoutFaces(state.items),
+      items: face
+        ? [...withoutBodies(withoutFaces(state.items)), faceItem(face)]
+        : withoutFaces(state.items),
     })),
 
   clickFace: (face, additive) =>
     set((state) => {
       const entry = faceItem(face);
       if (!additive) {
-        return { items: [...withoutFaces(state.items), entry] };
+        return { items: [...withoutBodies(withoutFaces(state.items)), entry] };
       }
       // Shift or Ctrl adds the face, and a second pass over the same face takes it away.
       // An unnamed face is that mesh, not every unnamed face on the body.
