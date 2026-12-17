@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   isWorldCurveOnPlane,
+  lassoIsCrossing,
   nearestStroke,
   nearestStrokeHit,
   pickBestConstraintCurve,
+  pointInPolygon,
+  screenBoxInLasso,
+  strokeInLasso,
   strokeInMarquee,
 } from './marquee';
 
@@ -105,5 +109,36 @@ describe('marquee', () => {
       topPlane,
     );
     expect(pickedEdgeOverFarLine?.item).toEqual({ kind: 'edge', bodyId: 'b1', edgeName: 'top_edge' });
+  });
+
+  it('supports freeform lasso window (enclose) and right-to-left crossing selection', () => {
+    // Left-to-right loop encloses (0,0)..(40,0) and (0,-5)..(30,5)
+    const enclosePoly = [
+      { x: -10, y: -10 },
+      { x: 50, y: -10 },
+      { x: 50, y: 10 },
+      { x: -5, y: 10 },
+    ];
+    expect(lassoIsCrossing(enclosePoly)).toBe(false);
+    expect(pointInPolygon({ x: 20, y: 0 }, enclosePoly)).toBe(true);
+    expect(pointInPolygon({ x: 60, y: 0 }, enclosePoly)).toBe(false);
+    expect(strokeInLasso(line, enclosePoly, false)).toBe(true);
+
+    // Partial loop does not enclose, but crossing detects segment intersection
+    const partialRightToLeft = [
+      { x: 25, y: -10 },
+      { x: 15, y: -10 },
+      { x: 15, y: 10 },
+      { x: 20, y: 10 },
+    ];
+    expect(lassoIsCrossing(partialRightToLeft)).toBe(true);
+    expect(strokeInLasso(line, partialRightToLeft, false)).toBe(false);
+    expect(strokeInLasso(line, partialRightToLeft, true)).toBe(true);
+
+    // 3D solid screen bounding box enclose vs crossing
+    expect(screenBoxInLasso(0, -5, 30, 5, enclosePoly, false)).toBe(true);
+    expect(screenBoxInLasso(0, -5, 80, 5, enclosePoly, false)).toBe(false);
+    expect(screenBoxInLasso(0, -5, 80, 5, enclosePoly, true)).toBe(true);
+    expect(screenBoxInLasso(60, 20, 90, 40, enclosePoly, true)).toBe(false);
   });
 });

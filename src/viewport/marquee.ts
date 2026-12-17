@@ -66,6 +66,92 @@ export function strokeInMarquee(points: ScreenPoint[], box: Marquee): boolean {
   return false;
 }
 
+/** Right-to-left freeform lasso acts as a crossing selection, matching rectangle marquee. */
+export function lassoIsCrossing(poly: readonly ScreenPoint[]): boolean {
+  if (poly.length < 2) return false;
+  return poly[poly.length - 1]!.x < poly[0]!.x;
+}
+
+/** Standard even-odd ray-casting point-in-polygon test in screen pixels. */
+export function pointInPolygon(p: ScreenPoint, poly: readonly ScreenPoint[]): boolean {
+  const n = poly.length;
+  if (n < 3) return false;
+  let hit = false;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const a = poly[i]!;
+    const b = poly[j]!;
+    const spansY = (a.y > p.y) !== (b.y > p.y);
+    if (!spansY) continue;
+    const xAtY = ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x;
+    if (p.x < xAtY) hit = !hit;
+  }
+  return hit;
+}
+
+/**
+ * Freeform lasso hit test for a polyline stroke.
+ * - Window (enclose): every point of `points` lies inside `poly`.
+ * - Crossing: any point lies inside `poly`, or any segment crosses any edge of closed `poly`.
+ */
+export function strokeInLasso(
+  points: readonly ScreenPoint[],
+  poly: readonly ScreenPoint[],
+  crossing = lassoIsCrossing(poly),
+): boolean {
+  if (points.length < 2 || poly.length < 3) return false;
+  if (!crossing) return points.every((p) => pointInPolygon(p, poly));
+  if (points.some((p) => pointInPolygon(p, poly))) return true;
+  const n = poly.length;
+  for (let i = 1; i < points.length; i += 1) {
+    const p0 = points[i - 1]!;
+    const p1 = points[i]!;
+    for (let j = 0; j < n; j += 1) {
+      const c = poly[j]!;
+      const d = poly[(j + 1) % n]!;
+      if (crosses(p0, p1, c, d)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Freeform lasso hit test for a projected 3D solid screen bounding box (its 4 screen corners).
+ * - Window (enclose): all 4 corners lie inside `poly`.
+ * - Crossing: any corner inside `poly`, any `poly` vertex inside the box, or any edge crosses.
+ */
+export function screenBoxInLasso(
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+  poly: readonly ScreenPoint[],
+  crossing = lassoIsCrossing(poly),
+): boolean {
+  if (poly.length < 3) return false;
+  const corners: ScreenPoint[] = [
+    { x: minX, y: minY },
+    { x: maxX, y: minY },
+    { x: maxX, y: maxY },
+    { x: minX, y: maxY },
+  ];
+  if (!crossing) return corners.every((c) => pointInPolygon(c, poly));
+  if (corners.some((c) => pointInPolygon(c, poly))) return true;
+  if (poly.some((p) => inside(p.x, p.y, minX, maxX, minY, maxY))) return true;
+  const boxEdges: [ScreenPoint, ScreenPoint][] = [
+    [corners[0]!, corners[1]!],
+    [corners[1]!, corners[2]!],
+    [corners[2]!, corners[3]!],
+    [corners[3]!, corners[0]!],
+  ];
+  const n = poly.length;
+  for (const [a, b] of boxEdges) {
+    for (let j = 0; j < n; j += 1) {
+      if (crosses(a, b, poly[j]!, poly[(j + 1) % n]!)) return true;
+    }
+  }
+  return false;
+}
+
 /** Closest stroke under the pointer, with the hit parameter on that polyline. */
 export interface NearestStrokeHit<T> {
   item: T;

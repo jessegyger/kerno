@@ -75,8 +75,26 @@ export interface ResolvedSolid {
   }[];
 }
 
+export type SelectionMode = 'window' | 'freeform';
+
+const SELECTION_MODE_KEY = 'gcad:selectionMode';
+
+function readStoredSelectionMode(): SelectionMode {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const saved = window.localStorage.getItem(SELECTION_MODE_KEY);
+      if (saved === 'freeform' || saved === 'window') return saved;
+    }
+  } catch {
+    // Ignore storage errors in restricted contexts
+  }
+  return 'window';
+}
+
 interface SelectionState {
   items: SelectionItem[];
+  selectionMode: SelectionMode;
+  setSelectionMode: (mode: SelectionMode) => void;
   hoveredFeature: string | null;
   hoveredFaceBody: string | null;
   hoveredCurve: CurveRef | null;
@@ -318,6 +336,17 @@ const emptyHover = { hoveredFeature: null, hoveredFaceBody: null, hoveredCurve: 
 
 export const useSelectionStore = create<SelectionState>((set) => ({
   items: [],
+  selectionMode: readStoredSelectionMode(),
+  setSelectionMode: (selectionMode) => {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(SELECTION_MODE_KEY, selectionMode);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    set({ selectionMode });
+  },
   hoveredFeature: null,
   hoveredFaceBody: null,
   hoveredCurve: null,

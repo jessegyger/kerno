@@ -795,4 +795,64 @@ describe('click-hold tangent', () => {
   });
 });
 
+describe('live parallel & armed perpendicular angle inference', () => {
+  const wpp = 0.2;
+  const line = { a: [0, 0] as [number, number], b: [30, 40] as [number, number] }; // ~53.13°
+  const lineAng = Math.atan2(40, 30);
+  const perpAng = lineAng + Math.PI / 2;
+  const start: [number, number] = [20, 0];
+  const reach = 25;
+  const at = (ang: number, origin: [number, number] = start): [number, number] => [
+    origin[0] + Math.cos(ang) * reach,
+    origin[1] + Math.sin(ang) * reach,
+  ];
+
+  it('snaps parallel to an existing angled sketch line and returns it as the highlight target', () => {
+    const aim = lineAng + (2 * Math.PI) / 180;
+    const snap = snapSketchUv(at(aim), [], wpp, start, [], [line], [], [], true, true, [], null, true);
+    expect(snap.kind).toBe('parallel');
+    expect(snap.uv[0]).toBeCloseTo(start[0] + Math.cos(lineAng) * reach, 5);
+    expect(snap.uv[1]).toBeCloseTo(start[1] + Math.sin(lineAng) * reach, 5);
+    expect(snap.targets).toHaveLength(1);
+    expect(snap.targets?.[0]).toEqual({ kind: 'line', a: line.a, b: line.b });
+  });
+
+  it('snaps anti-parallel (180° reversed) to an existing angled sketch line', () => {
+    const rev = lineAng + Math.PI;
+    const aim = rev - (1.8 * Math.PI) / 180;
+    const snap = snapSketchUv(at(aim), [], wpp, start, [], [line], [], [], true, true, [], null, true);
+    expect(snap.kind).toBe('parallel');
+    expect(snap.uv[0]).toBeCloseTo(start[0] + Math.cos(rev) * reach, 5);
+    expect(snap.uv[1]).toBeCloseTo(start[1] + Math.sin(rev) * reach, 5);
+  });
+
+  it('keeps horizontal/vertical ortho clean instead of firing parallel to an axis-aligned line', () => {
+    const horiz = { a: [0, 0] as [number, number], b: [40, 0] as [number, number] };
+    const snap = snapSketchUv([25, 10.3], [], wpp, [0, 10], [], [horiz], [], [], true, true, [], null, true);
+    expect(snap.kind).toBe('ortho');
+  });
+
+  it('lets a real endpoint win over parallel inference', () => {
+    const targetPt = at(lineAng);
+    const aim = lineAng + (2 * Math.PI) / 180;
+    const snap = snapSketchUv(at(aim), [targetPt], wpp, start, [], [line], [], [], true, true, [], null, true);
+    expect(snap.kind).toBe('endpoint');
+    expect(snap.uv).toEqual(targetPt);
+  });
+
+  it('snaps free-space perpendicular when an angled reference line is armed in trackedLines', () => {
+    const aim = perpAng - (2 * Math.PI) / 180;
+    const farStart: [number, number] = [45, 0];
+    // Unarmed: stays free (preserves existing non-connected perpendicular rule)
+    const unarmed = snapSketchUv(at(aim, farStart), [], wpp, farStart, [], [line], [], [], true, true, [], null, true);
+    expect(unarmed.kind).toBe('free');
+    // Armed: locks 90° off the armed reference line and highlights it
+    const armed = snapSketchUv(at(aim, farStart), [], wpp, farStart, [], [line], [], [], true, true, [line], null, true);
+    expect(armed.kind).toBe('perpendicular');
+    expect(armed.uv[0]).toBeCloseTo(farStart[0] + Math.cos(perpAng) * reach, 5);
+    expect(armed.uv[1]).toBeCloseTo(farStart[1] + Math.sin(perpAng) * reach, 5);
+    expect(armed.targets?.[0]).toEqual({ kind: 'line', a: line.a, b: line.b });
+  });
+});
+
 

@@ -5863,6 +5863,22 @@ function inferPointConstraints(
   return out;
 }
 
+function matchesTargetLineUv(
+  ends: { start: [number, number]; end: [number, number] },
+  targetLines: readonly [[number, number], [number, number]][],
+): boolean {
+  for (const [ta, tb] of targetLines) {
+    const fwd =
+      Math.hypot(ends.start[0] - ta[0], ends.start[1] - ta[1]) <= 0.05 &&
+      Math.hypot(ends.end[0] - tb[0], ends.end[1] - tb[1]) <= 0.05;
+    const rev =
+      Math.hypot(ends.start[0] - tb[0], ends.start[1] - tb[1]) <= 0.05 &&
+      Math.hypot(ends.end[0] - ta[0], ends.end[1] - ta[1]) <= 0.05;
+    if (fwd || rev) return true;
+  }
+  return false;
+}
+
 function inferLineConstraints(
   sketch: SketchRecord | null,
   lineId: string,
@@ -5871,6 +5887,7 @@ function inferLineConstraints(
   startSnap: SnapKind | null,
   endSnap: SnapKind | null,
   ctx: ReturnType<typeof parameterContext>,
+  snapTargetLines: readonly [[number, number], [number, number]][] = [],
 ): InferredCon[] {
   const out: InferredCon[] = [
     ...inferPointConstraints(sketch, `${lineId}_p1`, a, startSnap, ctx),
@@ -5893,22 +5910,71 @@ function inferLineConstraints(
 
   if (!sketch) return out;
 
-  // Perpendicular snap to an existing line or arc
+  // Perpendicular snap to an existing line (connected or armed reference line)
   if (endSnap === 'perpendicular') {
+    let connectedMatch: string | null = null;
+    let targetMatch: string | null = null;
     for (const other of sketch.lines) {
       try {
         const ends = lineUv(other, ctx);
-        const hitA = pointToSegDist(a, ends.start, ends.end);
-        const hitB = pointToSegDist(b, ends.start, ends.end);
         const odx = ends.end[0] - ends.start[0];
         const ody = ends.end[1] - ends.start[1];
         const olen = Math.hypot(odx, ody);
         const isPerpAngle = olen > 1e-4 && Math.abs((du * odx + dv * ody) / (len * olen)) <= 0.05;
-        if (Math.min(hitA.dist, hitB.dist) <= 0.05 && isPerpAngle) {
-          out.push({ kind: 'perpendicular', refs: [lineId, other.id], inferred: true });
-          break;
+        if (!isPerpAngle) continue;
+        const isTarget = snapTargetLines.length > 0 && matchesTargetLineUv(ends, snapTargetLines);
+        const hitA = pointToSegDist(a, ends.start, ends.end);
+        const hitB = pointToSegDist(b, ends.start, ends.end);
+        if (isTarget) {
+          targetMatch = other.id;
+          if (Math.min(hitA.dist, hitB.dist) <= 0.05) {
+            connectedMatch = other.id;
+            break;
+          }
+        } else if (Math.min(hitA.dist, hitB.dist) <= 0.05 && !connectedMatch) {
+          connectedMatch = other.id;
         }
       } catch {}
+    }
+    const chosenPerp = connectedMatch ?? targetMatch;
+    if (chosenPerp) {
+      out.push({ kind: 'perpendicular', refs: [lineId, chosenPerp], inferred: true });
+    }
+  }
+
+  // Live parallel angle-inference snap to an existing angled sketch line
+  if (endSnap === 'parallel') {
+    let targetMatch: string | null = null;
+    let fallbackMatch: string | null = null;
+    let fallbackDist = Infinity;
+    const mid: [number, number] = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+    const axisSkipSin = Math.sin((1.0 * Math.PI) / 180);
+    for (const other of sketch.lines) {
+      try {
+        const ends = lineUv(other, ctx);
+        const odx = ends.end[0] - ends.start[0];
+        const ody = ends.end[1] - ends.start[1];
+        const olen = Math.hypot(odx, ody);
+        if (olen <= 1e-4) continue;
+        const dot = Math.abs((du * odx + dv * ody) / (len * olen));
+        if (dot < 0.995) continue;
+        if (snapTargetLines.length > 0 && matchesTargetLineUv(ends, snapTargetLines)) {
+          targetMatch = other.id;
+          break;
+        }
+        const oux = odx / olen;
+        const ouy = ody / olen;
+        if (Math.abs(oux) <= axisSkipSin || Math.abs(ouy) <= axisSkipSin) continue;
+        const d = pointToSegDist(mid, ends.start, ends.end).dist;
+        if (d < fallbackDist) {
+          fallbackDist = d;
+          fallbackMatch = other.id;
+        }
+      } catch {}
+    }
+    const chosenPar = targetMatch ?? fallbackMatch;
+    if (chosenPar) {
+      out.push({ kind: 'parallel', refs: [lineId, chosenPar], inferred: true });
     }
   }
 
@@ -6581,7 +6647,15 @@ function saveLine(
   const lineId = mintId('ln_');
   const a = toPlaneUv(new THREE.Vector3(...from), plane, state.placement);
   const b = toPlaneUv(new THREE.Vector3(...to), plane, state.placement);
-  const constraints = inferLineConstraints(sketch, lineId, a, b, startSnap, endSnap, ctx);
+  const snapTargetLines: [[number, number], [number, number]][] = [];
+  for (const target of state.snapTargets) {
+    if (target.kind !== 'line') continue;
+    snapTargetLines.push([
+      toPlaneUv(new THREE.Vector3(...target.a), plane, state.placement),
+      toPlaneUv(new THREE.Vector3(...target.b), plane, state.placement),
+    ]);
+  }
+  const constraints = inferLineConstraints(sketch, lineId, a, b, startSnap, endSnap, ctx, snapTargetLines);
   const dimensions = [];
   if (state.lockLength != null) {
     dimensions.push({

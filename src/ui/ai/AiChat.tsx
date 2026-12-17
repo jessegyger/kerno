@@ -15,7 +15,7 @@ import {
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { Brain, Camera, ChevronDown, ChevronUp, CircleStop, Crosshair, Eraser, ImagePlus, Minus, Settings2, Sparkles, X } from 'lucide-react';
+import { Brain, Camera, Check, ChevronDown, ChevronUp, CircleStop, Copy, Crosshair, Eraser, ImagePlus, Minus, Settings2, Sparkles, X } from 'lucide-react';
 import { useDocumentStore } from '../../core/commands/store';
 import { useKernelStore } from '../../kernel/client';
 import { useDesignStore } from '../../session/designStore';
@@ -27,7 +27,7 @@ import { useSettingsStore } from '../settingsStore';
 import { cssVar } from '../theme';
 import { Z_SURFACE_BASE, raiseSurface, releaseSurface, useSurfaceZIndex } from '../windowFocus';
 import { useAiStore } from './aiStore';
-import { useMcpStore } from './mcpBridge';
+import { mcpEndpointUrl, useMcpStore } from './mcpBridge';
 import {
   MAX_AI_IMAGES,
   extractImageFiles,
@@ -105,7 +105,40 @@ export function AiChat() {
   const activity = useAiStore((s) => s.activity);
   const pills = useAiStore((s) => s.contextPills);
   const mcpEnabled = useMcpStore((s) => s.enabled);
+  const mcpToken = useMcpStore((s) => s.token);
   const mcpStatus = useMcpStore((s) => s.status);
+  const mcpUrl = mcpToken ? mcpEndpointUrl(mcpToken) : '';
+  const [copiedMcpUrl, setCopiedMcpUrl] = useState(false);
+  const copyMcpTimerRef = useRef<number | null>(null);
+  const copyMcpUrl = () => {
+    if (!mcpUrl) return;
+    const markCopied = () => {
+      setCopiedMcpUrl(true);
+      if (copyMcpTimerRef.current) window.clearTimeout(copyMcpTimerRef.current);
+      copyMcpTimerRef.current = window.setTimeout(() => setCopiedMcpUrl(false), 1800);
+    };
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(mcpUrl).then(markCopied).catch(() => {
+        const ta = document.createElement('textarea');
+        ta.value = mcpUrl;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); markCopied(); } catch { /* ignore */ }
+        document.body.removeChild(ta);
+      });
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = mcpUrl;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); markCopied(); } catch { /* ignore */ }
+      document.body.removeChild(ta);
+    }
+  };
   const mcpAgentListening = useMcpStore((s) => s.agentListening);
   const mcpAgentName = useMcpStore((s) => s.agentName);
   const mcpLastError = useMcpStore((s) => s.lastError);
@@ -1057,12 +1090,31 @@ export function AiChat() {
               </div>
             )}
             {usingMcp && !mcpAgentLive && (
-              <div role="status" style={visionWarning}>
-                {mcpStatus === 'error'
-                  ? mcpLastError ?? 'MCP Bridge needs attention — check AI Settings.'
-                  : mcpRelayConnected
-                    ? 'No MCP agent is listening right now. Connect an agent to your MCP URL — the badge turns green once it’s live.'
-                    : 'Connecting to Live MCP relay…'}
+              <div role="status" style={mcpStatusBox}>
+                <div style={visionWarning}>
+                  {mcpStatus === 'error'
+                    ? mcpLastError ?? 'MCP Bridge error — check AI Settings.'
+                    : mcpRelayConnected
+                      ? 'No MCP agent connected.'
+                      : 'Connecting to MCP relay…'}
+                </div>
+                {mcpUrl && (
+                  <div style={mcpUrlRow}>
+                    <code title={mcpUrl} style={mcpUrlCode}>
+                      {mcpUrl}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={copyMcpUrl}
+                      title="Copy MCP URL"
+                      aria-label="Copy MCP URL"
+                      style={mcpCopyBtn(copiedMcpUrl)}
+                    >
+                      {copiedMcpUrl ? <Check size={11} /> : <Copy size={11} />}
+                      <span>{copiedMcpUrl ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
             {attachNote && (
@@ -1928,6 +1980,54 @@ const visionWarning: CSSProperties = {
   color: cssVar('palette-construction'),
   padding: '2px 2px',
 };
+
+const mcpStatusBox: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 4,
+};
+
+const mcpUrlRow: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 6,
+  padding: '3px 4px 3px 7px',
+  borderRadius: 6,
+  background: cssVar('chrome-inset'),
+  border: `1px solid ${cssVar('border')}`,
+  minWidth: 0,
+};
+
+const mcpUrlCode: CSSProperties = {
+  flex: 1,
+  minWidth: 0,
+  fontSize: 10.5,
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+  color: cssVar('text-muted'),
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+  userSelect: 'text',
+  WebkitUserSelect: 'text',
+};
+
+function mcpCopyBtn(copied: boolean): CSSProperties {
+  return {
+    flex: 'none',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 4,
+    height: 20,
+    padding: '0 7px',
+    borderRadius: 4,
+    border: `1px solid ${copied ? cssVar('accent-border') : cssVar('border')}`,
+    background: copied ? cssVar('accent-soft') : cssVar('surface'),
+    color: copied ? cssVar('accent') : cssVar('text'),
+    fontSize: 10.5,
+    fontWeight: 600,
+    cursor: 'pointer',
+  };
+}
 
 const attachNoteStyle: CSSProperties = {
   fontSize: 11,

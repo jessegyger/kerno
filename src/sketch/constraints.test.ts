@@ -111,6 +111,68 @@ describe('2D Constraint Sketcher (PlaneGCS Integration)', () => {
     ).toBe(true);
   });
 
+  it('auto-applies parallel and armed-perpendicular constraints from live angle inference', () => {
+    const sketch = useSketchStore.getState();
+    sketch.startLine();
+    sketch.pickPlane('xy');
+
+    // Reference angled line from (0,0) to (30,40)
+    sketch.setCursor([0, 0, 0], 'free');
+    sketch.addPoint([0, 0, 0]);
+    sketch.setCursor([30, 40, 0], 'free');
+    sketch.addPoint([30, 40, 0]);
+    sketch.finishStroke();
+
+    const refSeg = { a: [0, 0] as [number, number], b: [30, 40] as [number, number] };
+    const lineAng = Math.atan2(40, 30);
+
+    // Draw second line parallel to the first from (20, 0)
+    const startPar: [number, number] = [20, 0];
+    const parAim = lineAng + (1.5 * Math.PI) / 180;
+    const parRaw: [number, number] = [startPar[0] + Math.cos(parAim) * 25, startPar[1] + Math.sin(parAim) * 25];
+    const parSnap = snapSketchUv(parRaw, [], 0.2, startPar, [], [refSeg], [], [], true, true, [], null, true);
+    expect(parSnap.kind).toBe('parallel');
+
+    sketch.setCursor([startPar[0], startPar[1], 0], 'free');
+    sketch.addPoint([startPar[0], startPar[1], 0]);
+    sketch.setCursor([parSnap.uv[0], parSnap.uv[1], 0], parSnap.kind, [], [{ kind: 'line', a: [0, 0, 0], b: [30, 40, 0] }]);
+    sketch.addPoint([parSnap.uv[0], parSnap.uv[1], 0]);
+    sketch.finishStroke();
+
+    // Draw third line perpendicular to the armed first line from (40, 0)
+    const startPerp: [number, number] = [40, 0];
+    const perpAim = lineAng + Math.PI / 2 - (1.5 * Math.PI) / 180;
+    const perpRaw: [number, number] = [startPerp[0] + Math.cos(perpAim) * 25, startPerp[1] + Math.sin(perpAim) * 25];
+    const perpSnap = snapSketchUv(perpRaw, [], 0.2, startPerp, [], [refSeg], [], [], true, true, [refSeg], null, true);
+    expect(perpSnap.kind).toBe('perpendicular');
+
+    sketch.setCursor([startPerp[0], startPerp[1], 0], 'free');
+    sketch.addPoint([startPerp[0], startPerp[1], 0]);
+    sketch.setCursor([perpSnap.uv[0], perpSnap.uv[1], 0], perpSnap.kind, [], [{ kind: 'line', a: [0, 0, 0], b: [30, 40, 0] }]);
+    sketch.addPoint([perpSnap.uv[0], perpSnap.uv[1], 0]);
+    sketch.finishStroke();
+
+    const record = sketchById(useDocumentStore.getState().document, useSketchStore.getState().sketchId!)!;
+    expect(record.lines).toHaveLength(3);
+    const cons = Object.values(record.constraints);
+    expect(
+      cons.some(
+        (c) =>
+          c.kind === 'parallel' &&
+          c.refs.includes(record.lines[0].id) &&
+          c.refs.includes(record.lines[1].id),
+      ),
+    ).toBe(true);
+    expect(
+      cons.some(
+        (c) =>
+          c.kind === 'perpendicular' &&
+          c.refs.includes(record.lines[0].id) &&
+          c.refs.includes(record.lines[2].id),
+      ),
+    ).toBe(true);
+  });
+
   it('creates midpoint and point-on-curve constraints when snapping to a line midpoint or interior', () => {
     const sketch = useSketchStore.getState();
     sketch.startLine();

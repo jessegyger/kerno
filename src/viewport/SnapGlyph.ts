@@ -19,6 +19,7 @@ export class SnapGlyph {
     this.marks.set('onCurve', this.cross());
     this.marks.set('infer', this.cross());
     this.marks.set('perpendicular', this.perpendicular());
+    this.marks.set('parallel', this.parallel());
     this.marks.set('tangent', this.tangent());
     for (const mark of this.marks.values()) this.group.add(mark);
     this.group.visible = false;
@@ -127,6 +128,14 @@ export class SnapGlyph {
     g.add(this.line([o, o, 0, o + 0.95, o, 0], 2.4));
     g.add(this.line([o, o, 0, o, o + 0.95, 0], 2.4));
     g.add(this.line([o, o + 0.28, 0, o + 0.28, o + 0.28, 0, o + 0.28, o, 0], 1.75));
+    return g;
+  }
+
+  /** Parallel snap: two slanted parallel bars beside the endpoint. */
+  private parallel() {
+    const g = new THREE.Group();
+    g.add(this.line([-0.34, -0.34, 0, 0.14, 0.42, 0], 2.4));
+    g.add(this.line([0.04, -0.42, 0, 0.52, 0.34, 0], 2.4));
     return g;
   }
 

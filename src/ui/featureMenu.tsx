@@ -4,7 +4,7 @@
  */
 import { Fragment, useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Crosshair, Download, Focus, Layers, Orbit, Pencil } from 'lucide-react';
+import { Check, Crosshair, Download, Focus, Layers, Orbit, Pencil, RotateCcw } from 'lucide-react';
 import '../core/commands/coreCommands';
 import type { FeatureNode } from '../core/document/types';
 import { useDocumentStore } from '../core/commands/store';
@@ -14,7 +14,7 @@ import type { ConstraintKind } from '../sketch/constraints';
 import { ConstraintIcon } from '../sketch/constraintIcons';
 import { toolForFeature, type OwnedSolid } from '../sketch/registry';
 import { useSketchStore } from '../sketch/store';
-import { featureIdOf, useSelectionStore } from '../session/selection';
+import { featureIdOf, useSelectionStore, type SelectionMode } from '../session/selection';
 import { MenuItem, menuDividerStyle, menuPanelStyle } from './Menu';
 import { cssVar } from './theme';
 import { toast } from './Toast';
@@ -180,6 +180,8 @@ export function FeatureMenu({
   x,
   y,
   onClose,
+  repeatAction,
+  selectionMode,
   onCreateSketch,
   onSelectThrough,
   onCenterOrbit,
@@ -196,6 +198,8 @@ export function FeatureMenu({
   x: number;
   y: number;
   onClose: () => void;
+  repeatAction?: { label: string; onClick: () => void };
+  selectionMode?: { mode: SelectionMode; onChange: (mode: SelectionMode) => void };
   onCreateSketch?: () => void;
   onSelectThrough?: () => void;
   onCenterOrbit?: () => void;
@@ -231,7 +235,9 @@ export function FeatureMenu({
   const actions = feature ? featureActions(feature) : [];
   const constraintCount = sketchConstraintActions?.length ?? 0;
   const hasTopItems = Boolean(
-    onCreateSketch ||
+    repeatAction ||
+      selectionMode ||
+      onCreateSketch ||
       sketchConstructionAction ||
       constraintCount > 0 ||
       onSelectThrough ||
@@ -244,6 +250,8 @@ export function FeatureMenu({
   if (!hasTopItems && actions.length === 0) return null;
 
   const topCount =
+    (repeatAction ? 1 : 0) +
+    (selectionMode ? 3 : 0) +
     (onCreateSketch ? 1 : 0) +
     (sketchConstructionAction ? 1 : 0) +
     constraintCount +
@@ -253,9 +261,104 @@ export function FeatureMenu({
     (onCenterHere ? 1 : 0) +
     (onResetOrbit ? 1 : 0) +
     (onExport ? 1 : 0);
-  const estimatedHeight = topCount * 28 + actions.length * 28 + 36;
-  const maxLeft = typeof window !== 'undefined' ? window.innerWidth - 196 : x;
+  const estimatedHeight = topCount * 28 + actions.length * 28 + 44;
+  const maxLeft = typeof window !== 'undefined' ? window.innerWidth - 224 : x;
   const maxTop = typeof window !== 'undefined' ? window.innerHeight - estimatedHeight - 8 : y;
+
+  const repeatSection: ReactNode[] = [];
+  if (repeatAction) {
+    repeatSection.push(
+      <MenuItem
+        key="repeat-last"
+        onClick={() => {
+          onClose();
+          repeatAction.onClick();
+        }}
+      >
+        <RotateCcw size={14} style={{ flex: 'none', color: cssVar('accent') }} />
+        <span style={{ flex: 1 }}>Repeat {repeatAction.label}</span>
+        <span
+          style={{
+            marginLeft: 10,
+            fontSize: 10.5,
+            fontWeight: 500,
+            color: cssVar('text-faint'),
+          }}
+        >
+          Space
+        </span>
+      </MenuItem>,
+    );
+  }
+
+  const selectionSection: ReactNode[] = [];
+  if (selectionMode) {
+    selectionSection.push(
+      <div
+        key="sel-mode-head"
+        style={{
+          padding: '2px 10px 2px',
+          fontSize: 10,
+          fontWeight: 600,
+          letterSpacing: 0.4,
+          textTransform: 'uppercase',
+          color: cssVar('text-faint'),
+        }}
+      >
+        Selection Mode
+      </div>,
+      <MenuItem
+        key="sel-window"
+        role="menuitemcheckbox"
+        active={selectionMode.mode === 'window'}
+        onClick={() => {
+          selectionMode.onChange('window');
+          onClose();
+        }}
+      >
+        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" style={{ flex: 'none' }}>
+          <rect
+            x="2.2"
+            y="3"
+            width="11.6"
+            height="10"
+            rx="1.2"
+            fill="currentColor"
+            fillOpacity="0.14"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeDasharray="2.4 1.8"
+          />
+        </svg>
+        <span style={{ flex: 1 }}>Window Selection</span>
+        {selectionMode.mode === 'window' ? <Check size={13} style={{ flex: 'none' }} /> : null}
+      </MenuItem>,
+      <MenuItem
+        key="sel-freeform"
+        role="menuitemcheckbox"
+        active={selectionMode.mode === 'freeform'}
+        onClick={() => {
+          selectionMode.onChange('freeform');
+          onClose();
+        }}
+      >
+        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" style={{ flex: 'none' }}>
+          <path
+            d="M3.2 9.4C2.2 6.2 4.8 3 8.4 3.2c3.2.2 5.4 2.4 4.8 5.2-.5 2.4-2.8 3.6-5.2 3.4-1.6-.1-2.8-.6-3.6-1.4"
+            fill="currentColor"
+            fillOpacity="0.14"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+            strokeDasharray="2.2 1.8"
+          />
+          <circle cx="4.2" cy="11.4" r="1.4" fill="none" stroke="currentColor" strokeWidth="1.3" />
+        </svg>
+        <span style={{ flex: 1 }}>Freeform Selection</span>
+        {selectionMode.mode === 'freeform' ? <Check size={13} style={{ flex: 'none' }} /> : null}
+      </MenuItem>,
+    );
+  }
 
   const sketchSection: ReactNode[] = [];
   if (onCreateSketch) {
@@ -418,9 +521,15 @@ export function FeatureMenu({
     </MenuItem>
   ));
 
-  const sections = [sketchSection, constraintSection, orbitSection, bodySection, featureSection].filter(
-    (s) => s.length > 0,
-  );
+  const sections = [
+    repeatSection,
+    sketchSection,
+    constraintSection,
+    selectionSection,
+    orbitSection,
+    bodySection,
+    featureSection,
+  ].filter((s) => s.length > 0);
 
   // Portal out of the timeline (z-index 45) so the menu sits above ErrorCopy (46) and floating surfaces.
   const panel = (

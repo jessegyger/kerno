@@ -7,6 +7,7 @@ export type SnapKind =
   | 'onCurve'
   | 'ortho'
   | 'perpendicular'
+  | 'parallel'
   | 'tangent'
   | 'infer'
   | 'free';
@@ -363,30 +364,80 @@ export function snapSketchUv(
   }
 
   // The stroke already leaves a line. Within the same angle window as horizontal
-  // and vertical, lock it to 90° off that line. A start in empty space never matches.
+  // and vertical, lock it to 90° off that line. A start in empty space only offers
+  // perpendicular lock to explicitly armed (`trackedLines`) lines.
   if (from && allowOrtho && lockConnectedPerp) {
     const vx = raw[0] - from[0];
     const vy = raw[1] - from[1];
     const vLen = Math.hypot(vx, vy);
     if (vLen > 1e-3) {
       const cosTol = Math.cos((ORTHO_DEG * Math.PI) / 180);
+      const axisSkipSin = Math.sin((1.0 * Math.PI) / 180);
       for (const seg of segments) {
         if (seg.noGuide || seg.collinearOnly) continue;
-        const onStart = projectToSeg(from, seg.a, seg.b);
-        if (onStart.dist > onTol) continue;
         const dx = seg.b[0] - seg.a[0];
         const dy = seg.b[1] - seg.a[1];
         const len = Math.hypot(dx, dy);
         if (len < 1e-5) continue;
-        const nx = -dy / len;
-        const ny = dx / len;
+        const ux = dx / len;
+        const uy = dy / len;
+        const nx = -uy;
+        const ny = ux;
+        const onStart = projectToSeg(from, seg.a, seg.b);
+        if (onStart.dist <= onTol) {
+          const dot = (vx * nx + vy * ny) / vLen;
+          if (Math.abs(dot) >= cosTol) {
+            const sign = dot >= 0 ? 1 : -1;
+            const uv: Uv = [from[0] + nx * sign * vLen, from[1] + ny * sign * vLen];
+            candidates.push({
+              uv,
+              score: seg.host ? 84 : 87,
+              d: dist(raw, uv),
+              kind: 'perpendicular',
+              host: seg.host === true,
+              target: targetOfSeg(seg),
+            });
+          }
+          continue;
+        }
+        // Live parallel angle-inference against existing angled lines (skip horizontal/vertical
+        // lines because plain `ortho` owns 0°/90° cleanly, and skip collinear extensions).
+        const isAxisAligned = Math.abs(ux) <= axisSkipSin || Math.abs(uy) <= axisSkipSin;
+        if (!isAxisAligned && projectToLine(from, seg.a, seg.b).dist > onTol) {
+          const dotPar = (vx * ux + vy * uy) / vLen;
+          if (Math.abs(dotPar) >= cosTol) {
+            const sign = dotPar >= 0 ? 1 : -1;
+            const uv: Uv = [from[0] + ux * sign * vLen, from[1] + uy * sign * vLen];
+            candidates.push({
+              uv,
+              score: seg.host ? 79 : 83,
+              d: dist(raw, uv),
+              kind: 'parallel',
+              host: seg.host === true,
+              target: targetOfSeg(seg),
+            });
+          }
+        }
+      }
+      // Armed (`guidedSegments`) angled lines also offer free-space perpendicular inference.
+      for (const seg of guidedSegments) {
+        if (seg.noGuide || seg.collinearOnly) continue;
+        const dx = seg.b[0] - seg.a[0];
+        const dy = seg.b[1] - seg.a[1];
+        const len = Math.hypot(dx, dy);
+        if (len < 1e-5) continue;
+        const ux = dx / len;
+        const uy = dy / len;
+        if (Math.abs(ux) <= axisSkipSin || Math.abs(uy) <= axisSkipSin) continue;
+        const nx = -uy;
+        const ny = ux;
         const dot = (vx * nx + vy * ny) / vLen;
         if (Math.abs(dot) < cosTol) continue;
         const sign = dot >= 0 ? 1 : -1;
         const uv: Uv = [from[0] + nx * sign * vLen, from[1] + ny * sign * vLen];
         candidates.push({
           uv,
-          score: seg.host ? 84 : 87,
+          score: seg.host ? 78 : 82,
           d: dist(raw, uv),
           kind: 'perpendicular',
           host: seg.host === true,
@@ -798,6 +849,7 @@ export function snapSketchUv(
         item.kind === 'midpoint' ||
         item.kind === 'onCurve' ||
         item.kind === 'perpendicular' ||
+        item.kind === 'parallel' ||
         item.kind === 'tangent'),
   );
   const ranked = sketchNear ? candidates.filter((item) => !item.host) : candidates;

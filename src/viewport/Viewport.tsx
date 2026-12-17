@@ -83,7 +83,8 @@ import { contextConstraintsForSelection } from '../sketch/contextConstraints';
 import { placementOnFace, projectWorldOriginToPlane, type PlaneId, type SketchPlacement } from '../sketch/placement';
 import { applySketchDoubleClick } from '../sketch/loopSelect';
 import { documentLoopsForEdit, loopCentroid, pointInRegion, SketchLoop } from '../sketch/loops';
-import { toolForFeature } from '../sketch/registry';
+import { lastCommandTool, toolForFeature } from '../sketch/registry';
+import { ConstraintIcon } from '../sketch/constraintIcons';
 import { runToolPointer, ToolGestureHost, ToolPointer } from '../sketch/gesture';
 import { documentRecipeKey } from '../core/document/recipe';
 import type { DocumentModel } from '../core/document/types';
@@ -94,9 +95,12 @@ import { MODEL_EDGE_DEPTH_BIAS, modelEdgeStyle, solidFaceDepthBias, solidFaceSty
 import { bindShellGhost, closedShellGhostBody, SHELL_GHOST_NEAR_OPACITY, updateShellGhostDepth } from './shellGhost';
 import {
   isWorldCurveOnPlane,
+  lassoIsCrossing,
   nearestStroke,
   nearestStrokeHit,
   pickBestConstraintCurve,
+  screenBoxInLasso,
+  strokeInLasso,
   strokeInMarquee,
 } from './marquee';
 import {
@@ -1178,7 +1182,10 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     });
   }, [cameraController, navigationSettings]);
 
+  const selectionMode = useSelectionStore((s) => s.selectionMode);
   const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const [lasso, setLasso] = useState<{ x: number; y: number }[] | null>(null);
+  const lassoRef = useRef<{ x: number; y: number }[] | null>(null);
   const [swipeTrail, setSwipeTrail] = useState<{
     points: { x: number; y: number }[];
     throughAll: boolean;
@@ -15021,6 +15028,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         }
         pressRef.current = null;
         setMarquee(null);
+        lassoRef.current = null;
+        setLasso(null);
         if (cameraController) {
           const raycaster = pointerRay(e) ?? new THREE.Raycaster();
           runToolPointer('pointerUp', toolPointer(e), gestureHost(raycaster, e.currentTarget));
@@ -15167,6 +15176,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
     if (!press) return;
     setMarquee(null);
+    const activeLasso = lassoRef.current;
+    lassoRef.current = null;
+    setLasso(null);
     const pressTravel = Math.hypot(e.clientX - press.x, e.clientY - press.y);
     const modifierClick = (press.shift || press.ctrl || press.meta) && pressTravel <= MODIFIER_CLICK_SLOP_PX;
     const mirrorOwnsPointer =
@@ -15178,15 +15190,43 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     }
     if (press.moved && rendererRef.current) {
       const rect = rendererRef.current.domElement.getBoundingClientRect();
-      const box = {
-        x0: press.x - rect.left,
-        y0: press.y - rect.top,
-        x1: e.clientX - rect.left,
-        y1: e.clientY - rect.top,
-      };
+      const useFreeform = Boolean(activeLasso && activeLasso.length >= 3);
+      const lassoPoly = useFreeform ? activeLasso! : null;
+      const lassoCrossing = lassoPoly ? lassoIsCrossing(lassoPoly) : false;
+      const box = lassoPoly
+        ? (() => {
+            let minX = Infinity;
+            let maxX = -Infinity;
+            let minY = Infinity;
+            let maxY = -Infinity;
+            for (const p of lassoPoly) {
+              if (p.x < minX) minX = p.x;
+              if (p.x > maxX) maxX = p.x;
+              if (p.y < minY) minY = p.y;
+              if (p.y > maxY) maxY = p.y;
+            }
+            return {
+              x0: lassoCrossing ? maxX : minX,
+              y0: minY,
+              x1: lassoCrossing ? minX : maxX,
+              y1: maxY,
+            };
+          })()
+        : {
+            x0: press.x - rect.left,
+            y0: press.y - rect.top,
+            x1: e.clientX - rect.left,
+            y1: e.clientY - rect.top,
+          };
       const pressSnap = { ...press };
       window.requestAnimationFrame(() => {
-        const hits = screenStrokes().filter((stroke) => strokeInMarquee(stroke.points, box)).map((stroke) => stroke.item);
+        const hits = screenStrokes()
+          .filter((stroke) =>
+            lassoPoly
+              ? strokeInLasso(stroke.points, lassoPoly, lassoCrossing)
+              : strokeInMarquee(stroke.points, box),
+          )
+          .map((stroke) => stroke.item);
         // A marquee over a solid selects the solid itself, not only its edges.
         const bodyHits: string[] = [];
         const camera = cameraController?.camera ?? null;
@@ -15194,6 +15234,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         const boxMaxX = Math.max(box.x0, box.x1);
         const boxMinY = Math.min(box.y0, box.y1);
         const boxMaxY = Math.max(box.y0, box.y1);
+        const boxCrossing = box.x1 < box.x0;
         const acceptModel = kernelAcceptsModelEdits();
         if (acceptModel && camera) {
           for (const solid of displaySolidsRef.current) {
@@ -15217,7 +15258,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               }
             }
             if (!Number.isFinite(minX)) continue;
-            if (maxX >= boxMinX && minX <= boxMaxX && maxY >= boxMinY && minY <= boxMaxY) {
+            const bodyHit = lassoPoly
+              ? screenBoxInLasso(minX, minY, maxX, maxY, lassoPoly, lassoCrossing)
+              : boxCrossing
+                ? maxX >= boxMinX && minX <= boxMaxX && maxY >= boxMinY && minY <= boxMaxY
+                : minX >= boxMinX && maxX <= boxMaxX && minY >= boxMinY && maxY <= boxMaxY;
+            if (bodyHit) {
               bodyHits.push(solid.bodyId);
             }
           }
@@ -15873,28 +15919,51 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       if ((e.buttons & 1) === 0) {
         pressRef.current = null;
         setMarquee(null);
+        lassoRef.current = null;
+        setLasso(null);
       } else {
         const dx = e.clientX - press.x;
         const dy = e.clientY - press.y;
         const modifier = e.shiftKey || e.ctrlKey || e.metaKey || press.shift || press.ctrl || press.meta;
         // Shift and Ctrl clicks add a face. A few pixels of jitter is still that click.
         const slop = modifier ? MODIFIER_CLICK_SLOP_PX : 8;
-        if (Math.hypot(dx, dy) > slop) {
+        if (Math.hypot(dx, dy) > slop || press.moved) {
           const mirrorMarquee =
             useSketchStore.getState().mode === 'draw' &&
             useSketchStore.getState().tool === 'mirror' &&
             useSketchStore.getState().mirrorPick === 'objects';
-          if ((e.shiftKey || press.shift) && !mirrorMarquee) press.orbit = true;
-          else if (!press.sketchEntity && !useFilletStore.getState().active && !useChamferStore.getState().active) {
+          if ((e.shiftKey || press.shift) && !mirrorMarquee && !press.moved) press.orbit = true;
+          else if (!press.orbit && !press.sketchEntity && !useFilletStore.getState().active && !useChamferStore.getState().active) {
             // A press that began on a line or a node never becomes a marquee.
             press.moved = true;
             const rect = rendererRef.current.domElement.getBoundingClientRect();
-            setMarquee({
-              x0: press.x - rect.left,
-              y0: press.y - rect.top,
-              x1: e.clientX - rect.left,
-              y1: e.clientY - rect.top,
-            });
+            const curX = e.clientX - rect.left;
+            const curY = e.clientY - rect.top;
+            if (useSelectionStore.getState().selectionMode === 'freeform') {
+              const prev = lassoRef.current;
+              if (!prev) {
+                const startPt = { x: press.x - rect.left, y: press.y - rect.top };
+                const init = [startPt, { x: curX, y: curY }];
+                lassoRef.current = init;
+                setLasso(init);
+              } else {
+                const last = prev[prev.length - 1]!;
+                if (Math.hypot(curX - last.x, curY - last.y) >= 4) {
+                  prev.push({ x: curX, y: curY });
+                  setLasso(prev.slice());
+                }
+              }
+              setMarquee(null);
+            } else {
+              lassoRef.current = null;
+              setLasso(null);
+              setMarquee({
+                x0: press.x - rect.left,
+                y0: press.y - rect.top,
+                x1: curX,
+                y1: curY,
+              });
+            }
           }
         }
         if (press.moved || press.orbit) {
@@ -16268,12 +16337,68 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             top: Math.min(marquee.y0, marquee.y1),
             width: Math.abs(marquee.x1 - marquee.x0),
             height: Math.abs(marquee.y1 - marquee.y0),
-            border: `1px solid ${marquee.x1 < marquee.x0 ? cssVar('palette-sketch') : cssVar('accent')}`,
+            border: `1px ${marquee.x1 < marquee.x0 ? 'dashed' : 'solid'} ${marquee.x1 < marquee.x0 ? cssVar('palette-sketch') : cssVar('accent')}`,
             background: marquee.x1 < marquee.x0 ? 'rgba(126, 182, 255, 0.16)' : cssVar('accent-soft'),
             pointerEvents: 'none',
             zIndex: 4,
           }}
         />
+      ) : null}
+      {lasso && lasso.length >= 2 ? (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            pointerEvents: 'none',
+            zIndex: 4,
+          }}
+        >
+          {(() => {
+            const crossing = lassoIsCrossing(lasso);
+            const strokeColor = crossing ? cssVar('palette-sketch') : cssVar('accent');
+            const fillColor = crossing ? 'rgba(126, 182, 255, 0.16)' : cssVar('accent-soft');
+            const ptsAttr = lasso.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+            const tip = lasso[lasso.length - 1]!;
+            return (
+              <>
+                <svg
+                  width="100%"
+                  height="100%"
+                  style={{ position: 'absolute', inset: 0, overflow: 'visible' }}
+                >
+                  <polygon
+                    points={ptsAttr}
+                    fill={fillColor}
+                    stroke={strokeColor}
+                    strokeWidth={1.25}
+                    strokeDasharray={crossing ? '5 3' : undefined}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: tip.x + 12,
+                    top: tip.y - 10,
+                    background: cssVar('surface'),
+                    border: `1px solid ${cssVar('border')}`,
+                    borderRadius: 5,
+                    padding: '2px 6px',
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    color: strokeColor,
+                    boxShadow: cssVar('shadow'),
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {crossing ? 'Freeform · Crossing' : 'Freeform'}
+                </div>
+              </>
+            );
+          })()}
+        </div>
       ) : null}
       {swipeTrail && swipeTrail.points.length >= 2 ? (
         <div
@@ -16319,6 +16444,80 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           })()}
         </div>
       ) : null}
+      {sketchMode === 'draw' &&
+      (snapKind === 'parallel' || snapKind === 'perpendicular') &&
+      draft.length > 0 &&
+      cursor &&
+      viewCamera &&
+      rendererRef.current ? (() => {
+        const rect = rendererRef.current!.domElement.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+        const fromPt = draft[draft.length - 1]!;
+        const draftMid = new THREE.Vector3(
+          (fromPt[0] + cursor[0]) * 0.5,
+          (fromPt[1] + cursor[1]) * 0.5,
+          (fromPt[2] + cursor[2]) * 0.5,
+        );
+        const draftScr = toScreen(draftMid, viewCamera, rect.width, rect.height);
+        const refLine = snapTargets.find((t) => t.kind === 'line');
+        const refScr = refLine && refLine.kind === 'line'
+          ? toScreen(
+              new THREE.Vector3(
+                (refLine.a[0] + refLine.b[0]) * 0.5,
+                (refLine.a[1] + refLine.b[1]) * 0.5,
+                (refLine.a[2] + refLine.b[2]) * 0.5,
+              ),
+              viewCamera,
+              rect.width,
+              rect.height,
+            )
+          : null;
+        const badgeColor = cssVar('palette-constraints');
+        const iconBadgeStyle: React.CSSProperties = {
+          position: 'absolute',
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          width: 20,
+          height: 20,
+          borderRadius: 5,
+          background: cssVar('surface'),
+          border: `1.5px solid ${badgeColor}`,
+          color: badgeColor,
+          boxShadow: cssVar('shadow'),
+        };
+        return (
+          <div
+            aria-hidden="true"
+            style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 12 }}
+          >
+            {!draftScr.behind ? (
+              <div
+                style={{
+                  ...iconBadgeStyle,
+                  left: draftScr.x,
+                  top: draftScr.y,
+                  transform: 'translate(-50%, -100%) translateY(-8px)',
+                }}
+              >
+                <ConstraintIcon kind={snapKind} size={12} />
+              </div>
+            ) : null}
+            {refScr && !refScr.behind ? (
+              <div
+                style={{
+                  ...iconBadgeStyle,
+                  left: refScr.x,
+                  top: refScr.y,
+                  transform: 'translate(-50%, -50%)',
+                }}
+              >
+                <ConstraintIcon kind={snapKind} size={12} />
+              </div>
+            ) : null}
+          </div>
+        );
+      })() : null}
       {moveDragBadge ? (
         <div
           aria-hidden="true"
@@ -16355,6 +16554,22 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           x={solidMenu.x}
           y={solidMenu.y}
           placement="down"
+          repeatAction={(() => {
+            const last = lastCommandTool();
+            if (!last) return undefined;
+            return {
+              label: last.label,
+              onClick: () => last.start(),
+            };
+          })()}
+          selectionMode={
+            !solidMenu.bodyId && !(solidMenu.sketchCurves && solidMenu.sketchCurves.length > 0)
+              ? {
+                  mode: selectionMode,
+                  onChange: (next) => useSelectionStore.getState().setSelectionMode(next),
+                }
+              : undefined
+          }
           onCreateSketch={
             solidMenu.sketchFace && sketchMode !== 'draw'
               ? () => {

@@ -139,6 +139,12 @@ export function startRegisteredTool(id: string): boolean {
   return true;
 }
 
+export function lastCommandTool(): SketchToolDef | null {
+  if (!lastCommandId) return null;
+  const tool = tools.find((item) => item.id === lastCommandId && !item.hidden);
+  return tool ?? null;
+}
+
 /**
  * Run the last command again. A command that is still open is left alone
  * so Space does not wipe an in-progress sketch or dialog.

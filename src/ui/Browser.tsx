@@ -186,7 +186,7 @@ function PatternBrowserRow({
 }) {
   return (
     <div
-      style={{ ...chip(selected, hidden), marginLeft: 26 }}
+      style={{ ...chip(selected, hidden), marginLeft: 19 }}
       onContextMenu={onMenu}
       onMouseEnter={onHover}
       onMouseLeave={onLeave}
@@ -702,7 +702,7 @@ export function Browser() {
         ...panel,
         zIndex: surfaceZ,
         top: `var(--gcad-toolbar-bottom, ${chrome.phone ? 110 : chrome.browserTop}px)`,
-        left: 8 + drawerBump,
+        left: 3 + drawerBump,
         transition: 'left 160ms ease, top 160ms ease',
       }}
     >
@@ -1064,7 +1064,7 @@ export function Browser() {
                             key={textItem.id}
                             style={{
                               ...chip(textSelected, sketch.visible === false),
-                              marginLeft: 26,
+                              marginLeft: 19,
                               maxWidth: 168,
                             }}
                             onContextMenu={(e) => {
@@ -1127,7 +1127,7 @@ export function Browser() {
                           key={svgGroup.id}
                           style={{
                             ...chip(false, sketch.visible === false),
-                            marginLeft: 26,
+                            marginLeft: 19,
                           }}
                           onContextMenu={(e) => {
                             e.preventDefault();
@@ -1338,7 +1338,7 @@ export function Browser() {
                           key={canvas.id}
                           style={{
                             ...chip(false, sketch.visible === false),
-                            marginLeft: 26,
+                            marginLeft: 19,
                           }}
                           onContextMenu={(e) => {
                             e.preventDefault();
@@ -1705,7 +1705,7 @@ export function Browser() {
                         onMouseLeave={() => hover(null)}
                         style={{
                           ...chip(isLit, false),
-                          marginLeft: 18,
+                          marginLeft: 13,
                           height: 22,
                           padding: '0 7px',
                         }}
@@ -1766,7 +1766,7 @@ export function Browser() {
                         onMouseLeave={() => setAppearanceHoveredGroupId(null)}
                         style={{
                           ...chip(isLit, isVisuallyHidden && !isLit),
-                          marginLeft: 18,
+                          marginLeft: 13,
                           height: 22,
                           padding: '0 7px 0 3px',
                           ...(isAppHovered && !isLit
@@ -2715,7 +2715,7 @@ export function Browser() {
 const panel: CSSProperties = {
   position: 'absolute',
   top: 44,
-  left: 12,
+  left: 3,
   zIndex: 60,
   display: 'flex',
   flexDirection: 'column',
@@ -2746,7 +2746,7 @@ const browserScrollInner: CSSProperties = {
   alignItems: 'flex-start',
   gap: 8,
   direction: 'ltr',
-  paddingLeft: 4,
+  paddingLeft: 2,
 };
 
 const group: CSSProperties = {
@@ -2810,7 +2810,7 @@ function chip(on: boolean, hidden: boolean): CSSProperties {
   return {
     display: 'inline-flex',
     alignItems: 'center',
-    marginLeft: 12,
+    marginLeft: 7,
     height: 22,
     paddingRight: 2,
     borderRadius: 5,
