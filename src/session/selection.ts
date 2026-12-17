@@ -459,7 +459,13 @@ export const useSelectionStore = create<SelectionState>((set) => ({
     set((state) => (sameCurve(state.hoveredCurve, hoveredCurve) ? state : { hoveredCurve })),
 
   clickCurve: (item, additive, signature, pick) =>
-    set((state) => ({ items: clickCurves(state.items, curveItem(item, signature, pick), additive) })),
+    set((state) => ({
+      items: clickCurves(
+        additive ? state.items : withoutBodies(state.items),
+        curveItem(item, signature, pick),
+        additive,
+      ),
+    })),
 
   hoverConstraint: (hoveredConstraint) =>
     set((state) => {
