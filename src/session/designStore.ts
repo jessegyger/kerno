@@ -178,6 +178,7 @@ interface DesignState {
   importDesignToLibrary: (
     doc: DocumentModel,
     folderId?: string | null,
+    thumbnailBytes?: Uint8Array | null,
   ) => Promise<{ summary: DesignSummary; skippedDuplicate: boolean }>;
 }
 
@@ -909,7 +910,7 @@ export const useDesignStore = create<DesignState>((set, get) => ({
     useCloudStore.getState().schedulePrefsSync();
   },
 
-  importDesignToLibrary: async (doc, folderId) => {
+  importDesignToLibrary: async (doc, folderId, thumbnailBytes) => {
     const now = new Date().toISOString();
     const resolvedFolderId = folderId !== undefined ? folderId : get().activeFolderId;
     const baseName = doc.name.trim() || 'Imported Design';
@@ -935,6 +936,15 @@ export const useDesignStore = create<DesignState>((set, get) => ({
           .then((txt) => (txt ? safeParse(txt) : null))
           .catch(() => null));
       if (resolvedExisting && contentFingerprint(resolvedExisting) === incomingFp) {
+        // Backfill missing thumbnail on an existing duplicate if the archive has one
+        if (!existing.thumbnail && thumbnailBytes && thumbnailBytes.byteLength > 0) {
+          const copy = new Uint8Array(thumbnailBytes.byteLength);
+          copy.set(thumbnailBytes);
+          await writeDesignThumbnail(existing.id, new Blob([copy], { type: 'image/png' })).catch(() => undefined);
+          const patched = updateDesign(get().index, existing.id, { thumbnail: true });
+          set((s) => ({ index: patched, thumbTick: s.thumbTick + 1 }));
+          await persistIndex({ ...patched, activeId: get().activeId, openTabIds: get().openTabIds });
+        }
         return { summary: existing, skippedDuplicate: true };
       }
     }
@@ -956,8 +966,15 @@ export const useDesignStore = create<DesignState>((set, get) => ({
         modified: now,
       },
     };
+    let hasThumb = false;
+    if (thumbnailBytes && thumbnailBytes.byteLength > 0) {
+      const copy = new Uint8Array(thumbnailBytes.byteLength);
+      copy.set(thumbnailBytes);
+      await writeDesignThumbnail(freshDoc.id, new Blob([copy], { type: 'image/png' })).catch(() => undefined);
+      hasThumb = true;
+    }
     const summary: DesignSummary = {
-      ...summaryOf(freshDoc, false, true),
+      ...summaryOf(freshDoc, hasThumb, true),
       ...(resolvedFolderId ? { folderId: resolvedFolderId } : {}),
     };
     const nextIndex: LibraryIndex = {
@@ -965,7 +982,7 @@ export const useDesignStore = create<DesignState>((set, get) => ({
       activeId: get().activeId,
       openTabIds: get().openTabIds,
     };
-    set({ index: nextIndex });
+    set((s) => ({ index: nextIndex, thumbTick: s.thumbTick + (hasThumb ? 1 : 0) }));
     await writeDesignJson(freshDoc.id, serializeGcad(freshDoc));
     await persistIndex(nextIndex);
     if (resolvedFolderId) useCloudStore.getState().schedulePrefsSync();

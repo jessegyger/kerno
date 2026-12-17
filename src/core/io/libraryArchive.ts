@@ -15,6 +15,7 @@ import { zipStore } from './threeMf';
 export const LIBRARY_MANIFEST_FILE = 'kerno-library.json';
 export const ASSETS_ARCHIVE_PREFIX = '_assets/';
 export const ASSETS_MANIFEST_FILE = '_assets/index.json';
+export const THUMBS_ARCHIVE_PREFIX = '_thumbs/';
 
 export interface AssetArchiveEntry {
   summary: AssetSummary;
@@ -28,6 +29,8 @@ export interface LibraryArchiveManifest {
   exportedAt: string;
   /** Slash-separated folder paths (including empty folders), e.g. `["Robotics", "Robotics/Arm"]`. */
   folders: string[];
+  /** Optional map of relative `.krno` path -> relative `.png` thumbnail path under `_thumbs/`. */
+  designThumbs?: Record<string, string>;
 }
 
 export interface LibraryArchiveExportResult {
@@ -49,6 +52,8 @@ export interface ParsedImportedDesign {
   /** Slash-separated folder segments relative to import root, e.g. `["Robotics", "Arm"]`. */
   folderPath: string[];
   doc: DocumentModel;
+  /** Optional PNG thumbnail restored from `_thumbs/`. */
+  thumbnailBytes?: Uint8Array | null;
 }
 
 export interface ParsedImportedAsset {
@@ -89,11 +94,13 @@ export async function buildLibraryArchiveZip(
   readDesignJsonFn: (id: string) => Promise<string | null>,
   now = new Date(),
   assets?: LibraryArchiveAssetReader | null,
+  readDesignThumbnailBytes?: ((id: string) => Promise<Uint8Array | null>) | null,
 ): Promise<LibraryArchiveExportResult> {
   const encoder = new TextEncoder();
   const folders = index.folders ?? [];
   const files: { name: string; data: Uint8Array }[] = [];
   const usedPaths = new Set<string>();
+  const designThumbs: Record<string, string> = {};
 
   const folderPaths = folders
     .map((f) => folderSegmentsFor(folders, f.id).join('/'))
@@ -115,6 +122,14 @@ export async function buildLibraryArchiveZip(
     }
     usedPaths.add(candidate.toLowerCase());
     files.push({ name: candidate, data: encoder.encode(json) });
+    if (summary.thumbnail && readDesignThumbnailBytes) {
+      const thumbBytes = await readDesignThumbnailBytes(summary.id).catch(() => null);
+      if (thumbBytes && thumbBytes.byteLength > 0) {
+        const thumbPath = `${THUMBS_ARCHIVE_PREFIX}${summary.id}.png`;
+        files.push({ name: thumbPath, data: thumbBytes });
+        designThumbs[candidate] = thumbPath;
+      }
+    }
     designCount += 1;
   }
 
@@ -180,6 +195,7 @@ export async function buildLibraryArchiveZip(
     version: 1,
     exportedAt: now.toISOString(),
     folders: Array.from(new Set(folderPaths)).sort(),
+    ...(Object.keys(designThumbs).length > 0 ? { designThumbs } : {}),
   };
   files.push({
     name: LIBRARY_MANIFEST_FILE,
@@ -302,6 +318,7 @@ export async function parseLibraryArchiveZip(bytes: Uint8Array): Promise<ParsedL
     }
   }
 
+  const designThumbPaths = new Map<string, string>();
   const manifestBytes = entries.get(`${stripPrefix}${LIBRARY_MANIFEST_FILE}`);
   if (manifestBytes) {
     try {
@@ -315,6 +332,13 @@ export async function parseLibraryArchiveZip(bytes: Uint8Array): Promise<ParsedL
             .filter(Boolean);
           if (segs.length > 0) {
             folderPathMap.set(segs.join('/').toLowerCase(), segs);
+          }
+        }
+      }
+      if (parsed.designThumbs && typeof parsed.designThumbs === 'object') {
+        for (const [designPath, thumbPath] of Object.entries(parsed.designThumbs)) {
+          if (typeof designPath === 'string' && typeof thumbPath === 'string') {
+            designThumbPaths.set(designPath.toLowerCase(), thumbPath);
           }
         }
       }
@@ -365,7 +389,7 @@ export async function parseLibraryArchiveZip(bytes: Uint8Array): Promise<ParsedL
     const relPath =
       stripPrefix && rawPath.startsWith(stripPrefix) ? rawPath.slice(stripPrefix.length) : rawPath;
     if (relPath === LIBRARY_MANIFEST_FILE) continue;
-    if (relPath.startsWith(ASSETS_ARCHIVE_PREFIX)) continue;
+    if (relPath.startsWith(ASSETS_ARCHIVE_PREFIX) || relPath.startsWith(THUMBS_ARCHIVE_PREFIX)) continue;
     const lower = relPath.toLowerCase();
     if (!lower.endsWith('.krno') && !lower.endsWith('.gcad')) continue;
 
@@ -383,7 +407,9 @@ export async function parseLibraryArchiveZip(bytes: Uint8Array): Promise<ParsedL
       const stem = filename.replace(/\.(krno|gcad)$/i, '').trim();
       const namedDoc: DocumentModel =
         doc.name && doc.name.trim() ? doc : { ...doc, name: stem || 'Imported Design' };
-      designs.push({ folderPath, doc: namedDoc });
+      const thumbPath = designThumbPaths.get(lower);
+      const thumbnailBytes = thumbPath ? entries.get(`${stripPrefix}${thumbPath}`) ?? null : null;
+      designs.push({ folderPath, doc: namedDoc, ...(thumbnailBytes ? { thumbnailBytes } : {}) });
     } catch {
       skipped.push(relPath);
     }

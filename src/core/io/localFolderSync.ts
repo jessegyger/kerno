@@ -18,6 +18,7 @@ import {
   ASSETS_ARCHIVE_PREFIX,
   ASSETS_MANIFEST_FILE,
   LIBRARY_MANIFEST_FILE,
+  THUMBS_ARCHIVE_PREFIX,
   type AssetArchiveEntry,
   type LibraryArchiveAssetReader,
   type ParsedImportedAsset,
@@ -41,6 +42,8 @@ export interface LocalFolderManifest {
   designPathsByOrigin?: Record<string, Record<string, string>>;
   /** Legacy flat map kept read-only for backward compatibility. */
   designPaths?: Record<string, string>;
+  /** Optional map of relative `.krno` path -> relative `.png` thumbnail path under `_thumbs/`. */
+  designThumbs?: Record<string, string>;
 }
 
 export interface LocalFolderSyncResult {
@@ -276,10 +279,12 @@ export async function syncLibraryToLocalFolder(
   index: LibraryIndex,
   readDesignJsonFn: (id: string) => Promise<string | null>,
   assets?: LibraryArchiveAssetReader | null,
+  readDesignThumbnailBytes?: ((id: string) => Promise<Uint8Array | null>) | null,
 ): Promise<LocalFolderSyncResult> {
   const folders = index.folders ?? [];
   const usedPaths = new Set<string>();
   const nextDesignPaths: Record<string, string> = {};
+  const nextDesignThumbs: Record<string, string> = {};
 
   // Read previous manifest scoped to this origin so two origins sharing a folder
   // (e.g. localhost + mycad.space) never delete each other's files.
@@ -289,6 +294,7 @@ export async function syncLibraryToLocalFolder(
       : 'local';
   let allOriginPaths: Record<string, Record<string, string>> = {};
   let prevDesignPaths: Record<string, string> = {};
+  let prevDesignThumbs: Record<string, string> = {};
   let prevFolders: string[] = [];
   const prevManifestText = await readTextAtPath(root, LIBRARY_MANIFEST_FILE);
   if (prevManifestText) {
@@ -299,6 +305,9 @@ export async function syncLibraryToLocalFolder(
         if (allOriginPaths[originKey] && typeof allOriginPaths[originKey] === 'object') {
           prevDesignPaths = allOriginPaths[originKey];
         }
+      }
+      if (parsed.designThumbs && typeof parsed.designThumbs === 'object') {
+        prevDesignThumbs = { ...parsed.designThumbs };
       }
       if (Array.isArray(parsed.folders)) {
         prevFolders = parsed.folders.filter((f): f is string => typeof f === 'string');
@@ -334,6 +343,14 @@ export async function syncLibraryToLocalFolder(
     usedPaths.add(candidate.toLowerCase());
     await writeFileAtPath(root, candidate, json);
     nextDesignPaths[summary.id] = candidate;
+    if (summary.thumbnail && readDesignThumbnailBytes) {
+      const thumbBytes = await readDesignThumbnailBytes(summary.id).catch(() => null);
+      if (thumbBytes && thumbBytes.byteLength > 0) {
+        const thumbPath = `${THUMBS_ARCHIVE_PREFIX}${summary.id}.png`;
+        await writeFileAtPath(root, thumbPath, thumbBytes);
+        nextDesignThumbs[candidate] = thumbPath;
+      }
+    }
     designCount += 1;
   }
 
@@ -420,11 +437,13 @@ export async function syncLibraryToLocalFolder(
   }
 
   allOriginPaths[originKey] = nextDesignPaths;
+  const mergedDesignThumbs = { ...prevDesignThumbs, ...nextDesignThumbs };
   const manifest: LocalFolderManifest = {
     version: 1,
     updatedAt: new Date().toISOString(),
     folders: Array.from(new Set([...prevFolders, ...folderPaths])).sort(),
     designPathsByOrigin: allOriginPaths,
+    ...(Object.keys(mergedDesignThumbs).length > 0 ? { designThumbs: mergedDesignThumbs } : {}),
   };
   await writeFileAtPath(root, LIBRARY_MANIFEST_FILE, JSON.stringify(manifest, null, 2));
 
@@ -448,6 +467,7 @@ export async function readLibraryFromLocalFolder(
   const assets: ParsedImportedAsset[] = [];
   const skipped: string[] = [];
 
+  const designThumbPaths = new Map<string, string>();
   const manifestText = await readTextAtPath(root, LIBRARY_MANIFEST_FILE);
   if (manifestText) {
     try {
@@ -457,6 +477,13 @@ export async function readLibraryFromLocalFolder(
           if (typeof rawPath !== 'string') continue;
           const segs = rawPath.split('/').map((s) => s.trim()).filter(Boolean);
           if (segs.length > 0) folderPathMap.set(segs.join('/').toLowerCase(), segs);
+        }
+      }
+      if (parsed.designThumbs && typeof parsed.designThumbs === 'object') {
+        for (const [designPath, thumbPath] of Object.entries(parsed.designThumbs)) {
+          if (typeof designPath === 'string' && typeof thumbPath === 'string') {
+            designThumbPaths.set(designPath.toLowerCase(), thumbPath);
+          }
         }
       }
     } catch {
@@ -502,7 +529,7 @@ export async function readLibraryFromLocalFolder(
     if (typeof ext.entries !== 'function') return;
     for await (const [name, handle] of ext.entries()) {
       if (name.startsWith('.') || name === '__MACOSX') continue;
-      if (prefix.length === 0 && name === '_assets') continue;
+      if (prefix.length === 0 && (name === '_assets' || name === '_thumbs')) continue;
       if (handle.kind === 'directory') {
         const nextPrefix = [...prefix, name];
         folderPathMap.set(nextPrefix.join('/').toLowerCase(), nextPrefix);
@@ -516,7 +543,14 @@ export async function readLibraryFromLocalFolder(
           const stem = name.replace(/\.(krno|gcad)$/i, '').trim();
           const namedDoc: DocumentModel =
             doc.name && doc.name.trim() ? doc : { ...doc, name: stem || 'Imported Design' };
-          designs.push({ folderPath: prefix, doc: namedDoc });
+          const relKey = [...prefix, name].join('/').toLowerCase();
+          const thumbPath = designThumbPaths.get(relKey);
+          const thumbnailBytes = thumbPath ? await readBytesAtPath(root, thumbPath) : null;
+          designs.push({
+            folderPath: prefix,
+            doc: namedDoc,
+            ...(thumbnailBytes ? { thumbnailBytes } : {}),
+          });
         } catch {
           skipped.push([...prefix, name].join('/'));
         }

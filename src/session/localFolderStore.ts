@@ -17,8 +17,10 @@ import {
 } from '../core/io/assetLibrary';
 import {
   readDesignJson,
+  readDesignThumbnail,
   withDesign,
   writeDesignJson,
+  writeDesignThumbnail,
   writeLibraryIndex,
   type DesignSummary,
 } from '../core/io/designLibrary';
@@ -123,6 +125,24 @@ export async function hydrateCloudLibraryForBackup(): Promise<{
         const res = await apiGetCloudDesign(remote.id);
         const json = localCopyDocumentJson(remote.id, res.documentJson);
         await writeDesignJson(remote.id, json);
+        let hasThumb = false;
+        if (remote.hasThumbnail && typeof fetch !== 'undefined') {
+          try {
+            const thumbResp = await fetch(
+              `/api/sync/designs/${encodeURIComponent(remote.id)}/thumbnail?v=${remote.version}`,
+              { credentials: 'include' },
+            );
+            if (thumbResp.ok) {
+              const thumbBlob = await thumbResp.blob();
+              if (thumbBlob.size > 0) {
+                await writeDesignThumbnail(remote.id, thumbBlob);
+                hasThumb = true;
+              }
+            }
+          } catch {
+            // Non-fatal
+          }
+        }
         const syncedFolderId = useDesignStore.getState().cloudFolderAssignments[remote.id] ?? null;
         const localSummary: DesignSummary = {
           id: remote.id,
@@ -130,7 +150,7 @@ export async function hydrateCloudLibraryForBackup(): Promise<{
           created: remote.created,
           modified: remote.modified,
           named: remote.named,
-          thumbnail: false,
+          thumbnail: hasThumb,
           ...(syncedFolderId ? { folderId: syncedFolderId } : {}),
           ...(remote.camera ? { camera: remote.camera } : {}),
           cloudSynced: true,
@@ -144,6 +164,7 @@ export async function hydrateCloudLibraryForBackup(): Promise<{
             activeId: state.activeId,
             openTabIds: state.openTabIds,
           },
+          thumbTick: state.thumbTick + (hasThumb ? 1 : 0),
         }));
         downloadedDesigns += 1;
       } catch {
@@ -197,7 +218,9 @@ async function runTwoWaySync(
       }
       for (const item of parsed.designs) {
         const folderId = await ensureFolderPathInDesignStore(item.folderPath);
-        const res = await useDesignStore.getState().importDesignToLibrary(item.doc, folderId);
+        const res = await useDesignStore
+          .getState()
+          .importDesignToLibrary(item.doc, folderId, item.thumbnailBytes);
         if (!res.skippedDuplicate) restoredDesigns += 1;
       }
       for (const asset of parsed.assets) {
@@ -233,6 +256,10 @@ async function runTwoWaySync(
           readVariantSvg: readAssetVariantSvg,
         }
       : null,
+    async (id) => {
+      const blob = await readDesignThumbnail(id);
+      return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+    },
   );
 
   return {

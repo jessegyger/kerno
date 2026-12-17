@@ -569,6 +569,10 @@ export function DesignDrawer() {
               readVariantSvg: readAssetVariantSvg,
             }
           : null,
+        async (id) => {
+          const blob = await readDesignThumbnail(id);
+          return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+        },
       );
       if (result.designCount === 0 && result.folderCount === 0 && result.assetCount === 0) {
         toast('No saved designs or assets to export yet.', { ms: 2400 });
@@ -645,7 +649,7 @@ export function DesignDrawer() {
           }
           for (const item of parsed.designs) {
             const targetFolderId = await ensureFolderPath(item.folderPath, activeFolderId);
-            const res = await importDesignToLibrary(item.doc, targetFolderId);
+            const res = await importDesignToLibrary(item.doc, targetFolderId, item.thumbnailBytes);
             if (res.skippedDuplicate) duplicateCount += 1;
             else importedDesigns += 1;
           }

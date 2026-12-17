@@ -172,7 +172,10 @@ describe('design library folders', () => {
 
     let idx: LibraryIndex = {
       ...EMPTY_LIBRARY,
-      designs: [makeDesign(docRoot.id, docRoot.name), makeDesign(docNested.id, docNested.name)],
+      designs: [
+        { ...makeDesign(docRoot.id, docRoot.name), thumbnail: true },
+        makeDesign(docNested.id, docNested.name),
+      ],
     };
     const f1 = createFolderInIndex(idx, 'Robotics', null);
     idx = f1.index;
@@ -226,6 +229,7 @@ describe('design library folders', () => {
         readVariantSvg: async (id, vid) =>
           id === 'ast_1' && vid === 'var_1' ? '<svg><rect width="10" height="10"/></svg>' : null,
       },
+      async (id) => (id === docRoot.id ? new Uint8Array([1, 2, 3, 4]) : null),
     );
     expect(exported.designCount).toBe(2);
     expect(exported.folderCount).toBe(3);
@@ -247,6 +251,7 @@ describe('design library folders', () => {
     expect(nested?.folderPath).toEqual(['Robotics', 'Arms']);
     const root = imported.designs.find((d) => d.doc.name === 'Base Plate');
     expect(root?.folderPath).toEqual([]);
+    expect(Array.from(root?.thumbnailBytes ?? [])).toEqual([1, 2, 3, 4]);
 
     // Loose file import also parses cleanly
     const loose = parseLooseDesignText(serializeGcad(docRoot), 'Base Plate.krno');
