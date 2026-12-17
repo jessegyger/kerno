@@ -87,6 +87,7 @@ import { registerSidecarsPersistedHandler, useKernelStore } from '../kernel/clie
 import { computeDocumentRecipeHash } from './meshCache';
 import { loadDisplayPicture } from './displayPicture';
 import { registerCloudHostBridge, useCloudStore } from '../cloud/cloudStore';
+import type { CloudPreferencesPayload } from '../cloud/plans';
 import { localCopyDocumentJson } from '../cloud/localCopy';
 import { isColorMode } from '../ui/theme';
 import { readWorkspaceSyncSlice, sanitizeWorkspaceProfile, useToolbarStore } from '../ui/toolbarStore';
@@ -285,7 +286,27 @@ export const useDesignStore = create<DesignState>((set, get) => ({
         }),
     );
 
-    const nextIndex: LibraryIndex = { ...index, activeId: opened.id, openTabIds };
+    // Preserve any cloud-synced folders & assignments that arrived via applyCloudPreferences while OPFS was loading.
+    const arrivedFolders = get().index.folders;
+    const arrivedAssignments = get().cloudFolderAssignments;
+    const mergedFolders =
+      arrivedFolders && arrivedFolders.length > 0 ? arrivedFolders : index.folders;
+    const mergedFolderIds = new Set((mergedFolders ?? []).map((f) => f.id));
+    const mergedDesigns =
+      arrivedFolders && arrivedFolders.length > 0
+        ? index.designs.map((d) => {
+            const assigned = arrivedAssignments[d.id];
+            if (assigned && mergedFolderIds.has(assigned)) return { ...d, folderId: assigned };
+            return d;
+          })
+        : index.designs;
+    const nextIndex: LibraryIndex = {
+      ...index,
+      ...(mergedFolders && mergedFolders.length > 0 ? { folders: mergedFolders } : {}),
+      designs: mergedDesigns,
+      activeId: opened.id,
+      openTabIds,
+    };
     set({
       ready: true,
       index: nextIndex,
@@ -1979,4 +2000,82 @@ function registerDesignCloudBridge(): void {
       }
     })();
   });
+}
+
+/**
+ * Reads global UI/workspace settings for `kerno-settings.json` inside a library
+ * ZIP backup (theme, projection, drawer prefs, toolbar layout, ViewCube, swatches).
+ * Strictly strips AI API keys so backups never leak secrets.
+ */
+export function readBackupPreferences(): Record<string, unknown> {
+  const theme = useThemeStore.getState();
+  const settings = useSettingsStore.getState();
+  const design = useDesignStore.getState();
+  const cleanOverrides: Record<string, string> = {};
+  for (const [k, v] of Object.entries(theme.overrides)) {
+    if (typeof v === 'string') cleanOverrides[k] = v;
+  }
+  const aiSlice = readAiSyncSlice();
+  const safeAi = aiSlice
+    ? { ...aiSlice, syncApiKeys: false, apiKeys: undefined }
+    : undefined;
+  return {
+    version: 1,
+    theme: { mode: theme.mode, overrides: cleanOverrides },
+    projection: settings.projection,
+    drawerView: design.view,
+    drawerWidth: design.drawerWidth,
+    gridSnap: useSketchStore.getState().gridSnap,
+    ...(safeAi ? { ai: safeAi } : {}),
+    workspace: readWorkspaceSyncSlice(),
+    savedAppearanceColors: useAppearanceStore.getState().savedColors,
+    viewCube: settings.viewCube,
+  };
+}
+
+/**
+ * Restores global UI/workspace settings from `kerno-settings.json` inside a
+ * library ZIP backup (ignoring API keys and designFolders, which are restored from ZIP structure).
+ */
+export function applyBackupPreferences(raw: Record<string, unknown>): void {
+  const prefs = raw as Partial<CloudPreferencesPayload>;
+  if (prefs.theme && isColorMode(prefs.theme.mode)) {
+    useThemeStore
+      .getState()
+      .applyThemeState(prefs.theme.mode, { ...(prefs.theme.overrides ?? {}) });
+  }
+  if (
+    prefs.projection === 'isometric' ||
+    prefs.projection === 'perspective' ||
+    prefs.projection === 'perspective-ortho'
+  ) {
+    useSettingsStore.getState().applyProjection(prefs.projection);
+  }
+  if (prefs.drawerView === 'grid' || prefs.drawerView === 'list') {
+    useDesignStore.setState({ view: prefs.drawerView });
+    writePreference(DRAWER_VIEW_KEY, prefs.drawerView);
+  }
+  if (typeof prefs.drawerWidth === 'number' && Number.isFinite(prefs.drawerWidth)) {
+    const clamped = Math.round(
+      Math.min(MAX_DRAWER_WIDTH, Math.max(MIN_DRAWER_WIDTH, prefs.drawerWidth)),
+    );
+    useDesignStore.setState({ drawerWidth: clamped });
+    writePreference(DRAWER_WIDTH_KEY, String(clamped));
+  }
+  if (typeof prefs.gridSnap === 'boolean') {
+    useSketchStore.setState({ gridSnap: prefs.gridSnap });
+  }
+  if (prefs.ai) {
+    applyAiCloudPreferences({ ...prefs.ai, syncApiKeys: false, apiKeys: undefined });
+  }
+  if (prefs.workspace) {
+    const clean = sanitizeWorkspaceProfile(prefs.workspace);
+    if (clean) useToolbarStore.getState().setCloudProfile(clean);
+  }
+  if (Array.isArray(prefs.savedAppearanceColors)) {
+    useAppearanceStore.getState().setSavedColorsFromCloud(prefs.savedAppearanceColors);
+  }
+  if (prefs.viewCube) {
+    useSettingsStore.getState().applyViewCube(prefs.viewCube);
+  }
 }

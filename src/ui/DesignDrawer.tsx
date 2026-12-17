@@ -71,7 +71,11 @@ import {
   insertSavedDesignIntoWorkspace,
   useAssetStore,
 } from '../session/assetStore';
-import { useDesignStore } from '../session/designStore';
+import {
+  applyBackupPreferences,
+  readBackupPreferences,
+  useDesignStore,
+} from '../session/designStore';
 import {
   hydrateCloudLibraryForBackup,
   useLocalFolderStore,
@@ -575,6 +579,7 @@ export function DesignDrawer() {
           const blob = await readDesignThumbnail(id);
           return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
         },
+        readBackupPreferences(),
       );
       if (result.designCount === 0 && result.folderCount === 0 && result.assetCount === 0) {
         toast('No saved designs or assets to export yet.', { ms: 2400 });
@@ -659,6 +664,9 @@ export function DesignDrawer() {
             const res = await importAssetFromArchive(asset);
             if (res.skippedDuplicate) duplicateCount += 1;
             else importedAssets += 1;
+          }
+          if (parsed.settings) {
+            applyBackupPreferences(parsed.settings);
           }
         } else if (lower.endsWith('.krno') || lower.endsWith('.gcad')) {
           try {

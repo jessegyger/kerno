@@ -13,6 +13,7 @@ import {
 import { zipStore } from './threeMf';
 
 export const LIBRARY_MANIFEST_FILE = 'kerno-library.json';
+export const SETTINGS_ARCHIVE_FILE = 'kerno-settings.json';
 export const ASSETS_ARCHIVE_PREFIX = '_assets/';
 export const ASSETS_MANIFEST_FILE = '_assets/index.json';
 export const THUMBS_ARCHIVE_PREFIX = '_thumbs/';
@@ -68,6 +69,8 @@ export interface ParsedLibraryImport {
   folderPaths: string[][];
   designs: ParsedImportedDesign[];
   assets: ParsedImportedAsset[];
+  /** Optional global app settings restored from `kerno-settings.json`. */
+  settings?: Record<string, unknown> | null;
   skipped: string[];
 }
 
@@ -95,6 +98,7 @@ export async function buildLibraryArchiveZip(
   now = new Date(),
   assets?: LibraryArchiveAssetReader | null,
   readDesignThumbnailBytes?: ((id: string) => Promise<Uint8Array | null>) | null,
+  settings?: Record<string, unknown> | null,
 ): Promise<LibraryArchiveExportResult> {
   const encoder = new TextEncoder();
   const folders = index.folders ?? [];
@@ -201,6 +205,12 @@ export async function buildLibraryArchiveZip(
     name: LIBRARY_MANIFEST_FILE,
     data: encoder.encode(JSON.stringify(manifest, null, 2)),
   });
+  if (settings && Object.keys(settings).length > 0) {
+    files.push({
+      name: SETTINGS_ARCHIVE_FILE,
+      data: encoder.encode(JSON.stringify(settings, null, 2)),
+    });
+  }
 
   const stamp = now.toISOString().slice(0, 10);
   return {
@@ -347,6 +357,19 @@ export async function parseLibraryArchiveZip(bytes: Uint8Array): Promise<ParsedL
     }
   }
 
+  let settings: Record<string, unknown> | null = null;
+  const settingsBytes = entries.get(`${stripPrefix}${SETTINGS_ARCHIVE_FILE}`);
+  if (settingsBytes) {
+    try {
+      const parsed = JSON.parse(decoder.decode(settingsBytes)) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        settings = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // ignore malformed settings
+    }
+  }
+
   // Parse bundled Asset Library entries if present under `_assets/index.json`
   const assetsManifestBytes = entries.get(`${stripPrefix}${ASSETS_MANIFEST_FILE}`);
   if (assetsManifestBytes) {
@@ -388,7 +411,7 @@ export async function parseLibraryArchiveZip(bytes: Uint8Array): Promise<ParsedL
     if (isIgnoredArchivePath(rawPath)) continue;
     const relPath =
       stripPrefix && rawPath.startsWith(stripPrefix) ? rawPath.slice(stripPrefix.length) : rawPath;
-    if (relPath === LIBRARY_MANIFEST_FILE) continue;
+    if (relPath === LIBRARY_MANIFEST_FILE || relPath === SETTINGS_ARCHIVE_FILE) continue;
     if (relPath.startsWith(ASSETS_ARCHIVE_PREFIX) || relPath.startsWith(THUMBS_ARCHIVE_PREFIX)) continue;
     const lower = relPath.toLowerCase();
     if (!lower.endsWith('.krno') && !lower.endsWith('.gcad')) continue;
@@ -418,7 +441,7 @@ export async function parseLibraryArchiveZip(bytes: Uint8Array): Promise<ParsedL
   const folderPaths = Array.from(folderPathMap.values()).sort(
     (a, b) => a.length - b.length || a.join('/').localeCompare(b.join('/')),
   );
-  return { folderPaths, designs, assets, skipped };
+  return { folderPaths, designs, assets, ...(settings ? { settings } : {}), skipped };
 }
 
 /**
