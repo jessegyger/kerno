@@ -73,6 +73,8 @@ export interface CloudHostBridge {
   openInstalledDesign: (id: string) => Promise<void>;
   openLocalDesign?: (id: string) => Promise<void>;
   duplicateConflictCopy?: (id: string) => Promise<string | null>;
+  listUnsyncedLocalDesignIds?: () => string[];
+  syncAllUnsyncedAssets?: () => Promise<{ uploaded: number; hitLimit: boolean }>;
 }
 
 export function registerCloudHostBridge(_bridge: CloudHostBridge): void {
@@ -95,6 +97,8 @@ export interface CloudState {
   designSyncError: Record<string, string>;
   prefsSyncStatus: 'idle' | 'syncing' | 'synced' | 'error';
   lastPrefsSyncedAt: string | null;
+  autoSyncAll: boolean;
+  autoSyncBusy: boolean;
   authModalOpen: boolean;
   authModalTab: 'signin' | 'plans';
   authModalReason: string | null;
@@ -126,6 +130,8 @@ export interface CloudState {
   schedulePrefsSync: (opts?: unknown) => void;
   flushPrefsSync: () => Promise<void>;
   flushAllSync: (opts?: { keepalive?: boolean }) => Promise<void>;
+  setAutoSyncAll: (enabled: boolean) => Promise<void>;
+  syncAllLocalToCloud: () => Promise<{ uploadedDesigns: number; uploadedAssets: number; hitLimit: boolean }>;
   resolveConflict: (choice: 'cloud' | 'local' | 'both') => Promise<void>;
   dismissConflict: () => void;
   dismissBanner: () => void;
@@ -147,6 +153,8 @@ export const useCloudStore = create<CloudState>(() => ({
   designSyncError: {},
   prefsSyncStatus: 'idle',
   lastPrefsSyncedAt: null,
+  autoSyncAll: false,
+  autoSyncBusy: false,
   authModalOpen: false,
   authModalTab: 'signin',
   authModalReason: null,
@@ -178,6 +186,8 @@ export const useCloudStore = create<CloudState>(() => ({
   schedulePrefsSync: () => {},
   flushPrefsSync: async () => {},
   flushAllSync: async () => {},
+  setAutoSyncAll: async () => {},
+  syncAllLocalToCloud: async () => ({ uploadedDesigns: 0, uploadedAssets: 0, hitLimit: false }),
   resolveConflict: async () => {},
   dismissConflict: () => {},
   dismissBanner: () => {},

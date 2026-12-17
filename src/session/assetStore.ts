@@ -864,6 +864,15 @@ export const useAssetStore = create<AssetStoreState>((set, get) => ({
       thumbTick: s.thumbTick + 1,
       staged: s.staged?.id === staged.id ? { ...s.staged, savedAssetId: id } : s.staged,
     }));
+    const cloudNow = useCloudStore.getState();
+    if (
+      cloudNow.autoSyncAll &&
+      cloudNow.user &&
+      !summary.cloudSynced &&
+      (cloudNow.usage.assetCount ?? 0) < cloudNow.allowance.maxAssets
+    ) {
+      void get().toggleAssetCloudSync(id);
+    }
     return summary;
   },
 
@@ -1464,33 +1473,48 @@ export const useAssetStore = create<AssetStoreState>((set, get) => ({
       const cloudMap = new Map(res.assets.map((c) => [c.id, c]));
       let nextIndex = get().index;
       let changed = false;
-      const updatedAssets = nextIndex.assets.map((local) => {
+      const autoSyncAll = useCloudStore.getState().autoSyncAll;
+      const deletedRemotelyIds: string[] = [];
+      const updatedAssets: AssetSummary[] = [];
+      for (const local of nextIndex.assets) {
         const remote = cloudMap.get(local.id);
         if (remote) {
           if (!local.cloudSynced || local.cloudVersion !== remote.version || local.cloudSyncedHash !== remote.contentHash) {
             changed = true;
-            return {
+            updatedAssets.push({
               ...local,
               cloudSynced: true,
               cloudVersion: remote.version,
               cloudSyncedHash: remote.contentHash,
               cloudSyncedAt: remote.updatedAt,
-            };
+            });
+          } else {
+            updatedAssets.push(local);
           }
-          return local;
+          continue;
         }
         if (local.cloudSynced) {
           changed = true;
-          return {
+          if (autoSyncAll) {
+            deletedRemotelyIds.push(local.id);
+            continue;
+          }
+          updatedAssets.push({
             ...local,
             cloudSynced: false,
             cloudVersion: undefined,
             cloudSyncedHash: undefined,
             cloudSyncedAt: undefined,
-          };
+          });
+          continue;
         }
-        return local;
-      });
+        updatedAssets.push(local);
+      }
+      if (deletedRemotelyIds.length > 0) {
+        for (const id of deletedRemotelyIds) {
+          await deleteAssetFiles(id).catch(() => undefined);
+        }
+      }
       if (changed) {
         nextIndex = { ...nextIndex, assets: updatedAssets };
         await persistIndex(nextIndex);
@@ -1821,4 +1845,39 @@ export async function importAssetFromArchive(entry: {
     thumbTick: s.thumbTick + (hasThumb ? 1 : 0),
   }));
   return { summary: nextSummary, skippedDuplicate: false };
+}
+
+/**
+ * Uploads all locally stored unsynced assets to the cloud up to `allowance.maxAssets`.
+ */
+export async function syncAllUnsyncedAssetsToCloud(): Promise<{
+  uploaded: number;
+  hitLimit: boolean;
+}> {
+  const cloud = useCloudStore.getState();
+  if (!cloud.user) return { uploaded: 0, hitLimit: false };
+  const store = useAssetStore.getState();
+  if (!store.ready) await store.init();
+  const unsynced = useAssetStore.getState().index.assets.filter((a) => !a.cloudSynced);
+  let uploaded = 0;
+  let hitLimit = false;
+  for (const asset of unsynced) {
+    const nowCloud = useCloudStore.getState();
+    if ((nowCloud.usage.assetCount ?? 0) >= nowCloud.allowance.maxAssets) {
+      hitLimit = true;
+      break;
+    }
+    try {
+      await useAssetStore.getState().toggleAssetCloudSync(asset.id);
+      if (useAssetStore.getState().index.assets.find((a) => a.id === asset.id)?.cloudSynced) {
+        uploaded += 1;
+      }
+    } catch {
+      if ((useCloudStore.getState().usage.assetCount ?? 0) >= useCloudStore.getState().allowance.maxAssets) {
+        hitLimit = true;
+        break;
+      }
+    }
+  }
+  return { uploaded, hitLimit };
 }

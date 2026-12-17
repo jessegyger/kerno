@@ -822,6 +822,10 @@ function AccountSection({ onClose }: { onClose: () => void }) {
   const billingEnabled = useCloudStore((s) => s.billingEnabled);
   const prefsSyncStatus = useCloudStore((s) => s.prefsSyncStatus);
   const lastPrefsSyncedAt = useCloudStore((s) => s.lastPrefsSyncedAt);
+  const autoSyncAll = useCloudStore((s) => s.autoSyncAll);
+  const autoSyncBusy = useCloudStore((s) => s.autoSyncBusy);
+  const setAutoSyncAll = useCloudStore((s) => s.setAutoSyncAll);
+  const syncAllLocalToCloud = useCloudStore((s) => s.syncAllLocalToCloud);
   const openAuthModal = useCloudStore((s) => s.openAuthModal);
   const openBillingPortal = useCloudStore((s) => s.openBillingPortal);
   const flushPrefsSync = useCloudStore((s) => s.flushPrefsSync);
@@ -882,6 +886,31 @@ function AccountSection({ onClose }: { onClose: () => void }) {
       >
         <OptionChip active label={`${usage.designCount} / ${allowance.maxDesigns} slots`} />
         <OptionChip label={`${formatBytes(usage.totalBytes)} used`} />
+      </PlaceholderCard>
+
+      <PlaceholderCard
+        title="Auto-Sync Everything"
+        body={
+          autoSyncAll
+            ? 'On — all new & saved designs, assets, folders, and deletes automatically stay in sync across your devices (within your plan allowance).'
+            : 'Off — designs and assets stay local until you click their cloud icon. Turn this on to automatically sync all designs, assets, folders, and deletes across every device.'
+        }
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <SwitchRow
+            label="Auto-Sync Everything"
+            checked={autoSyncAll}
+            onChange={(next) => void setAutoSyncAll(next)}
+          />
+          <button
+            type="button"
+            disabled={autoSyncBusy}
+            onClick={() => void syncAllLocalToCloud()}
+            style={optionChipStyle(false, false)}
+          >
+            {autoSyncBusy ? 'Uploading…' : 'Sync all local files now'}
+          </button>
+        </div>
       </PlaceholderCard>
 
       <PlaceholderCard

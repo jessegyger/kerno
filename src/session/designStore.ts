@@ -89,6 +89,7 @@ import { loadDisplayPicture } from './displayPicture';
 import { registerCloudHostBridge, useCloudStore } from '../cloud/cloudStore';
 import type { CloudPreferencesPayload } from '../cloud/plans';
 import { localCopyDocumentJson } from '../cloud/localCopy';
+import { toast } from '../ui/Toast';
 import { isColorMode } from '../ui/theme';
 import { readWorkspaceSyncSlice, sanitizeWorkspaceProfile, useToolbarStore } from '../ui/toolbarStore';
 import { useAppearanceStore } from '../ui/appearanceSession';
@@ -1293,8 +1294,19 @@ async function commitSavedDocument(doc: DocumentModel, preCapturedHistoryJson?: 
     dirtyContentIds.delete(id);
     const nextDirty = { ...useDesignStore.getState().dirtyTabIds };
     delete nextDirty[id];
-    if (designById(index, id)?.cloudSynced && useCloudStore.getState().user) {
-      void useCloudStore.getState().flushDesignSync(id);
+    const cloudNow = useCloudStore.getState();
+    const savedSummary = designById(index, id);
+    if (cloudNow.user) {
+      if (savedSummary?.cloudSynced) {
+        void cloudNow.flushDesignSync(id);
+      } else if (
+        cloudNow.autoSyncAll &&
+        savedSummary &&
+        !savedSummary.ephemeral &&
+        cloudNow.usage.designCount < cloudNow.allowance.maxDesigns
+      ) {
+        void cloudNow.toggleDesignCloudSync(id);
+      }
     }
     if (pending && pending.id === id) {
       useDesignStore.setState({ index, status: 'pending' });
@@ -1700,6 +1712,8 @@ function registerDesignCloudBridge(): void {
       const store = useDesignStore.getState();
       const priorDesigns = new Map(store.index.designs.map((d) => [d.id, d]));
       const remoteMap = new Map(cloudDesigns.map((d) => [d.id, d]));
+      const autoSyncAll = useCloudStore.getState().autoSyncAll;
+      const deletedRemotelyIds: string[] = [];
       let changed = false;
 
       const nextDesigns = store.index.designs.map((local) => {
@@ -1717,6 +1731,9 @@ function registerDesignCloudBridge(): void {
           return local;
         }
         if (local.cloudSynced) {
+          if (autoSyncAll && !dirtyContentIds.has(local.id) && pending?.id !== local.id) {
+            deletedRemotelyIds.push(local.id);
+          }
           changed = true;
           return {
             ...local,
@@ -1735,11 +1752,16 @@ function registerDesignCloudBridge(): void {
         await persistIndex(nextIndex);
       }
 
+      // When Auto-Sync Everything is ON, propagate remote cloud deletions cleanly
+      for (const deletedId of deletedRemotelyIds) {
+        await useDesignStore.getState().deleteDesign(deletedId);
+      }
+
       // If the currently open design has a newer revision on another machine:
       // - Auto-refresh when this device has no un-synced local edits;
       // - Ask cleanly via the conflict modal if this device also has local edits.
-      const activeId = store.activeId;
-      if (activeId && !store.drawerOpen) {
+      const activeId = useDesignStore.getState().activeId;
+      if (activeId) {
         const priorActive = priorDesigns.get(activeId);
         const remoteActive = remoteMap.get(activeId);
         if (priorActive && remoteActive) {
@@ -1756,7 +1778,10 @@ function registerDesignCloudBridge(): void {
                 remoteDesign: remoteActive,
               });
             } else {
-              void useCloudStore.getState().openCloudDesign(activeId, remoteActive.name);
+              void useCloudStore.getState().openCloudDesign(activeId, remoteActive.name).then(() => {
+                notifyLibraryDiskDirty();
+                toast(`Updated "${remoteActive.name}" from another device`, { ms: 2600 });
+              });
             }
           } else if (!pending && writeTimer === null) {
             void useCloudStore.getState().pullMissingSidecars(activeId);
@@ -1810,6 +1835,7 @@ function registerDesignCloudBridge(): void {
           folders: folderList,
           assignments,
         },
+        autoSyncAll: useCloudStore.getState().autoSyncAll,
       };
     },
 
@@ -1850,6 +1876,14 @@ function registerDesignCloudBridge(): void {
       }
       if (prefs.viewCube) {
         useSettingsStore.getState().applyViewCube(prefs.viewCube);
+      }
+      if (typeof prefs.autoSyncAll === 'boolean') {
+        useCloudStore.setState({ autoSyncAll: prefs.autoSyncAll });
+        try {
+          window.localStorage.setItem('gcad:cloud:autoSyncAll:v1', prefs.autoSyncAll ? '1' : '0');
+        } catch {
+          // ignore
+        }
       }
       if (prefs.designFolders && typeof prefs.designFolders === 'object') {
         const incomingFolders = Array.isArray(prefs.designFolders.folders)
@@ -1986,6 +2020,18 @@ function registerDesignCloudBridge(): void {
 
     setOpeningDesign: (name) => {
       useDesignStore.setState({ switching: name });
+    },
+
+    listUnsyncedLocalDesignIds: () => {
+      return useDesignStore
+        .getState()
+        .index.designs.filter((d) => !d.ephemeral && !d.cloudSynced)
+        .map((d) => d.id);
+    },
+
+    syncAllUnsyncedAssets: async () => {
+      const mod = await import('./assetStore');
+      return mod.syncAllUnsyncedAssetsToCloud();
     },
   });
 

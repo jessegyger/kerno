@@ -240,6 +240,7 @@ export interface CloudPreferencesPayload {
   savedAppearanceColors?: string[];
   viewCube?: ViewCubePreferenceSync;
   designFolders?: DesignFoldersPreferenceSync;
+  autoSyncAll?: boolean;
 }
 
 const AI_PROVIDER_IDS = ['claude', 'gemini', 'deepseek', 'grok', 'chatgpt'] as const;
@@ -255,6 +256,7 @@ export function preferenceSyncBody(prefs: CloudPreferencesPayload): {
   savedAppearanceColors?: string[];
   viewCube?: ViewCubePreferenceSync;
   designFolders?: DesignFoldersPreferenceSync;
+  autoSyncAll?: boolean;
 } {
   const body: {
     theme: CloudPreferencesPayload['theme'];
@@ -267,6 +269,7 @@ export function preferenceSyncBody(prefs: CloudPreferencesPayload): {
     savedAppearanceColors?: string[];
     viewCube?: ViewCubePreferenceSync;
     designFolders?: DesignFoldersPreferenceSync;
+    autoSyncAll?: boolean;
   } = {
     theme: prefs.theme,
     projection: prefs.projection,
@@ -284,6 +287,7 @@ export function preferenceSyncBody(prefs: CloudPreferencesPayload): {
   if (vc) body.viewCube = vc;
   const df = sanitizeDesignFoldersPreference(prefs.designFolders);
   if (df) body.designFolders = df;
+  if (typeof prefs.autoSyncAll === 'boolean') body.autoSyncAll = prefs.autoSyncAll;
   return body;
 }
 

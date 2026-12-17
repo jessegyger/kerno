@@ -222,6 +222,7 @@ export function DesignDrawer() {
   const openUnifiedDesign = useCloudStore((s) => s.openUnifiedDesign);
   const listDesignVersions = useCloudStore((s) => s.listDesignVersions);
   const restoreDesignVersion = useCloudStore((s) => s.restoreDesignVersion);
+  const autoSyncAll = useCloudStore((s) => s.autoSyncAll);
 
   const cloudAvailable = CLOUD_SYNC_BUILD_ENABLED && (configured || Boolean(user));
   const device = useDeviceKind();
@@ -449,11 +450,12 @@ export function DesignDrawer() {
   };
 
   const askDeleteAt = (entry: UnifiedDesignEntry, x: number, y: number) => {
-    setAlsoDeleteCloud(false);
+    const isSynced = Boolean(user && (entry.local?.cloudSynced || entry.cloud));
+    setAlsoDeleteCloud(Boolean(isSynced && autoSyncAll));
     setPendingDelete({
       id: entry.id,
       name: entry.name,
-      cloudSynced: Boolean(user && (entry.local?.cloudSynced || entry.cloud)),
+      cloudSynced: isSynced,
       x,
       y,
     });
