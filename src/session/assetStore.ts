@@ -292,6 +292,9 @@ async function persistIndex(index: AssetIndex): Promise<void> {
   inMemoryFallbackIndex = index;
   try {
     await writeAssetIndex(index);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('kerno:library-changed'));
+    }
   } catch {
     // Fallback for test environments without OPFS
   }
@@ -1736,3 +1739,86 @@ export const useAssetStore = create<AssetStoreState>((set, get) => ({
     }
   },
 }));
+
+/**
+ * Restores a single asset (original bytes, optional thumbnail, and optional SVG variants)
+ * from a library ZIP backup into OPFS and updates `useAssetStore`.
+ */
+export async function importAssetFromArchive(entry: {
+  summary: AssetSummary;
+  bytes: Uint8Array;
+  thumbnailBytes?: Uint8Array | null;
+  variants?: Array<{ meta: SvgVariant; svgText: string }>;
+}): Promise<{ summary: AssetSummary; skippedDuplicate: boolean }> {
+  const store = useAssetStore.getState();
+  if (!store.ready) await store.init();
+  const currentIndex = useAssetStore.getState().index;
+  const targetNameLower = (entry.summary.name || 'Imported Asset').trim().toLowerCase();
+
+  // Skip exact duplicate (same kind, ext, name, and byte-identical original file)
+  for (const existing of currentIndex.assets) {
+    if (
+      existing.kind === entry.summary.kind &&
+      existing.ext.toLowerCase() === entry.summary.ext.toLowerCase() &&
+      existing.name.trim().toLowerCase() === targetNameLower &&
+      existing.sizeBytes === entry.bytes.byteLength
+    ) {
+      const existingBytes = await readAssetOriginalBytes(existing.id, existing.ext).catch(() => null);
+      if (existingBytes && existingBytes.byteLength === entry.bytes.byteLength) {
+        let same = true;
+        for (let i = 0; i < existingBytes.byteLength; i += 1) {
+          if (existingBytes[i] !== entry.bytes[i]) {
+            same = false;
+            break;
+          }
+        }
+        if (same) return { summary: existing, skippedDuplicate: true };
+      }
+    }
+  }
+
+  const now = new Date().toISOString();
+  const newId = mintId('ast_');
+  const uniqueName = nextAssetName(currentIndex, entry.summary.name || 'Imported Asset');
+
+  await writeAssetOriginalBytes(newId, entry.summary.ext, entry.bytes);
+
+  let hasThumb = false;
+  if (entry.thumbnailBytes && entry.thumbnailBytes.byteLength > 0) {
+    const copy = new Uint8Array(entry.thumbnailBytes.byteLength);
+    copy.set(entry.thumbnailBytes);
+    await writeAssetThumbnail(newId, new Blob([copy], { type: 'image/png' })).catch(() => undefined);
+    hasThumb = true;
+  }
+
+  const importedVariants: SvgVariant[] = [];
+  if (entry.variants && entry.variants.length > 0) {
+    for (const v of entry.variants) {
+      await writeAssetVariantSvg(newId, v.meta.id, v.svgText).catch(() => undefined);
+      importedVariants.push(v.meta);
+    }
+  }
+
+  const nextSummary: AssetSummary = {
+    ...entry.summary,
+    id: newId,
+    name: uniqueName,
+    sizeBytes: entry.bytes.byteLength,
+    created: entry.summary.created || now,
+    modified: now,
+    thumbnail: hasThumb,
+    ...(importedVariants.length > 0 ? { variants: importedVariants } : { variants: undefined }),
+    cloudSynced: undefined,
+    cloudVersion: undefined,
+    cloudSyncedHash: undefined,
+    cloudSyncedAt: undefined,
+  };
+
+  const nextIndex = withAsset(useAssetStore.getState().index, nextSummary);
+  await writeAssetIndex(nextIndex);
+  useAssetStore.setState((s) => ({
+    index: nextIndex,
+    thumbTick: s.thumbTick + (hasThumb ? 1 : 0),
+  }));
+  return { summary: nextSummary, skippedDuplicate: false };
+}

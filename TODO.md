@@ -16,7 +16,7 @@
 - [x] **Undo / Redo history dropdown** — compact history list on Undo/Redo to jump back or forward multiple steps in one click.
 - [x] **Docked full-width top ribbon option** — optional fixed edge-to-edge top ribbon + draggable section dividers to expand/collapse visible tools per section.
 - [x] **Align tool** — Fusion-style face/edge/point alignment tool to snap bodies cleanly into position.
-- [ ] **Design Library folders & subfolders** — organize saved designs into nested folders.
+- [x] **Design Library folders & subfolders** — organize saved designs into nested folders.
 - [x] **Extrude / Offset snapping to corners & edges** — allow picking vertices and edges (in addition to faces) as snap/extent targets during Extrude and Push/Pull.
 - [x] **Separate Extrude & Push-Pull buttons** — distinct toolbar buttons (`E` = Extrude, `Q` = Push / Pull) backed by the shared extrude/offset session.
 - [ ] **Optional Shapr3D-style direct quick-action handles** — optional setting to show quick Fillet/Chamfer or Offset/Extrude arrows directly when left-clicking an edge or face.

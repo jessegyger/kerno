@@ -5,12 +5,22 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Box,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
   Cloud,
   CloudDownload,
   CloudUpload,
   Copy,
+  Download,
+  Folder,
+  FolderCheck,
+  FolderInput,
   FolderOpen,
+  FolderPlus,
+  HardDrive,
   History,
   LayoutGrid,
   List,
@@ -19,14 +29,35 @@ import {
   RefreshCw,
   RotateCcw,
   Scale,
+  Search,
   Trash2,
+  Unlink,
+  Upload,
   X,
 } from 'lucide-react';
+import { useDocumentStore } from '../core/commands/store';
+import { serializeGcad } from '../core/document/format';
 import {
+  readAssetIndex,
+  readAssetOriginalBytes,
+  readAssetThumbnail,
+  readAssetVariantSvg,
+} from '../core/io/assetLibrary';
+import {
+  folderBreadcrumbPath,
+  folderDesignCounts,
+  isFolderDescendantOf,
+  readDesignJson,
   readDesignThumbnail,
   sortedDesigns,
+  type DesignFolder,
   type DesignSummary,
 } from '../core/io/designLibrary';
+import {
+  buildLibraryArchiveZip,
+  parseLibraryArchiveZip,
+  parseLooseDesignText,
+} from '../core/io/libraryArchive';
 import {
   CLOUD_SYNC_BUILD_ENABLED,
   formatBytes,
@@ -35,8 +66,13 @@ import {
 } from '../cloud/plans';
 import { useCloudStore, type DesignCloudSyncState } from '../cloud/cloudStore';
 import { useComparatorStore } from '../measure/comparatorSession';
-import { insertSavedDesignIntoWorkspace } from '../session/assetStore';
+import {
+  importAssetFromArchive,
+  insertSavedDesignIntoWorkspace,
+  useAssetStore,
+} from '../session/assetStore';
 import { useDesignStore } from '../session/designStore';
+import { useLocalFolderStore } from '../session/localFolderStore';
 import { toast } from './Toast';
 import { useDeviceKind } from './deviceLayout';
 import { menuDividerStyle, MenuItem, menuPanelStyle } from './Menu';
@@ -55,6 +91,7 @@ interface PendingDelete {
 }
 
 interface PendingRename {
+  kind: 'design' | 'folder';
   id: string;
   originalName: string;
   draft: string;
@@ -76,6 +113,28 @@ interface DesignContextTarget {
   entry: UnifiedDesignEntry;
   x: number;
   y: number;
+}
+
+interface FolderContextTarget {
+  folder: DesignFolder;
+  x: number;
+  y: number;
+}
+
+type DragPayload =
+  | { kind: 'design'; id: string }
+  | { kind: 'folder'; id: string };
+
+const DRAG_DESIGN_MIME = 'application/x-kerno-design';
+const DRAG_FOLDER_MIME = 'application/x-kerno-folder';
+const STORAGE_WARNING_DISMISSED_KEY = 'kerno:dismissLocalStorageWarning:v1';
+
+function readStorageWarningDismissed(): boolean {
+  try {
+    return window.localStorage.getItem(STORAGE_WARNING_DISMISSED_KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
 interface VersionHistoryModalState {
@@ -113,6 +172,33 @@ export function DesignDrawer() {
   const deleteDesign = useDesignStore((s) => s.deleteDesign);
   const duplicateDesign = useDesignStore((s) => s.duplicateDesign);
   const renameDesign = useDesignStore((s) => s.renameDesign);
+  const activeFolderId = useDesignStore((s) => s.activeFolderId);
+  const cloudFolderAssignments = useDesignStore((s) => s.cloudFolderAssignments);
+  const setActiveFolder = useDesignStore((s) => s.setActiveFolder);
+  const createFolder = useDesignStore((s) => s.createFolder);
+  const renameFolder = useDesignStore((s) => s.renameFolder);
+  const deleteFolder = useDesignStore((s) => s.deleteFolder);
+  const moveDesignToFolder = useDesignStore((s) => s.moveDesignToFolder);
+  const moveFolderToParent = useDesignStore((s) => s.moveFolderToParent);
+  const importDesignToLibrary = useDesignStore((s) => s.importDesignToLibrary);
+
+  const localFolderSupported = useLocalFolderStore((s) => s.supported);
+  const localFolderStatus = useLocalFolderStore((s) => s.status);
+  const localFolderName = useLocalFolderStore((s) => s.folderName);
+  const localFolderLastSyncedAt = useLocalFolderStore((s) => s.lastSyncedAt);
+  const localFolderCounts = useLocalFolderStore((s) => s.lastCounts);
+  const localFolderError = useLocalFolderStore((s) => s.error);
+  const initLocalFolder = useLocalFolderStore((s) => s.init);
+  const linkLocalFolder = useLocalFolderStore((s) => s.linkFolder);
+  const reconnectLocalFolder = useLocalFolderStore((s) => s.reconnectFolder);
+  const syncLocalFolderNow = useLocalFolderStore((s) => s.syncNow);
+  const unlinkLocalFolder = useLocalFolderStore((s) => s.unlinkFolder);
+  const [localFolderMenuOpen, setLocalFolderMenuOpen] = useState(false);
+  const localFolderMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    void initLocalFolder();
+  }, [initLocalFolder]);
 
   const configured = useCloudStore((s) => s.configured);
   const user = useCloudStore((s) => s.user);
@@ -147,11 +233,44 @@ export function DesignDrawer() {
   const [pendingRename, setPendingRename] = useState<PendingRename | null>(null);
   const [alsoDeleteCloud, setAlsoDeleteCloud] = useState(false);
   const [openingId, setOpeningId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
   const [contextMenu, setContextMenu] = useState<DesignContextTarget | null>(null);
+  const [folderContextMenu, setFolderContextMenu] = useState<FolderContextTarget | null>(null);
+  const [showMoveSubmenu, setShowMoveSubmenu] = useState(false);
+  const [dragOverTarget, setDragOverTarget] = useState<string | null>(null);
+  const [archiveBusy, setArchiveBusy] = useState<'export' | 'import' | null>(null);
+  const [storageWarningDismissed, setStorageWarningDismissed] = useState<boolean>(
+    readStorageWarningDismissed,
+  );
+  const dragPayloadRef = useRef<DragPayload | null>(null);
   const [historyModal, setHistoryModal] = useState<VersionHistoryModalState | null>(null);
   const confirmRef = useRef<HTMLDivElement>(null);
   const renameRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const folderMenuRef = useRef<HTMLDivElement>(null);
+  const newFolderBtnRef = useRef<HTMLButtonElement>(null);
+  const libraryImportInputRef = useRef<HTMLInputElement>(null);
+
+  const folders = useMemo(() => index.folders ?? [], [index.folders]);
+  const folderById = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
+  const breadcrumbs = useMemo(
+    () => folderBreadcrumbPath(folders, activeFolderId),
+    [folders, activeFolderId],
+  );
+  const allFolderOptions = useMemo(() => {
+    const out: { id: string; label: string; depth: number }[] = [];
+    const visit = (parentId: string | null, depth: number) => {
+      const children = folders
+        .filter((f) => (f.parentId ?? null) === parentId)
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+      for (const child of children) {
+        out.push({ id: child.id, label: child.name, depth });
+        visit(child.id, depth + 1);
+      }
+    };
+    visit(null, 0);
+    return out;
+  }, [folders]);
 
   const localDesigns = useMemo(() => sortedDesigns(index), [index]);
   const unifiedEntries = useMemo<UnifiedDesignEntry[]>(() => {
@@ -188,6 +307,46 @@ export function DesignDrawer() {
     return out;
   }, [localDesigns, cloudDesigns, cloudAvailable]);
 
+  const isSearching = searchQuery.trim().length > 0;
+
+  const visibleFolders = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = q
+      ? folders.filter((f) => f.name.toLowerCase().includes(q))
+      : folders.filter((f) => (f.parentId ?? null) === activeFolderId);
+    return list
+      .slice()
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  }, [folders, activeFolderId, searchQuery]);
+
+  const folderIdForEntry = (entry: UnifiedDesignEntry): string | null => {
+    const raw = entry.local?.folderId ?? cloudFolderAssignments[entry.id] ?? null;
+    return raw && folderById.has(raw) ? raw : null;
+  };
+
+  const folderCounts = useMemo(
+    () =>
+      folderDesignCounts(
+        folders,
+        unifiedEntries.map((e) => ({
+          folderId: e.local?.folderId ?? cloudFolderAssignments[e.id] ?? null,
+        })),
+      ),
+    [folders, unifiedEntries, cloudFolderAssignments],
+  );
+
+  const filteredEntries = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      return unifiedEntries.filter((e) => e.name.toLowerCase().includes(q));
+    }
+    return unifiedEntries.filter((e) => {
+      const raw = e.local?.folderId ?? cloudFolderAssignments[e.id] ?? null;
+      const effectiveFid = raw && folderById.has(raw) ? raw : null;
+      return effectiveFid === activeFolderId;
+    });
+  }, [unifiedEntries, searchQuery, activeFolderId, folderById, cloudFolderAssignments]);
+
   const designKey = localDesigns
     .map((design) => `${design.id}:${design.thumbnail ? 1 : 0}:${design.modified}`)
     .join('|');
@@ -203,10 +362,23 @@ export function DesignDrawer() {
         setHistoryModal(null);
         return;
       }
+      if (localFolderMenuOpen) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        setLocalFolderMenuOpen(false);
+        return;
+      }
+      if (folderContextMenu) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        setFolderContextMenu(null);
+        return;
+      }
       if (contextMenu) {
         event.preventDefault();
         event.stopImmediatePropagation();
         setContextMenu(null);
+        setShowMoveSubmenu(false);
         return;
       }
       if (pendingRename) {
@@ -222,10 +394,10 @@ export function DesignDrawer() {
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [open, pendingDelete, pendingRename, contextMenu, historyModal]);
+  }, [open, pendingDelete, pendingRename, contextMenu, folderContextMenu, localFolderMenuOpen, historyModal]);
 
   useEffect(() => {
-    if (!pendingDelete && !pendingRename && !contextMenu) return;
+    if (!pendingDelete && !pendingRename && !contextMenu && !folderContextMenu && !localFolderMenuOpen) return;
     const onPointer = (event: PointerEvent) => {
       if (pendingDelete && !confirmRef.current?.contains(event.target as Node)) {
         setPendingDelete(null);
@@ -235,11 +407,18 @@ export function DesignDrawer() {
       }
       if (contextMenu && !menuRef.current?.contains(event.target as Node)) {
         setContextMenu(null);
+        setShowMoveSubmenu(false);
+      }
+      if (folderContextMenu && !folderMenuRef.current?.contains(event.target as Node)) {
+        setFolderContextMenu(null);
+      }
+      if (localFolderMenuOpen && !localFolderMenuRef.current?.contains(event.target as Node)) {
+        setLocalFolderMenuOpen(false);
       }
     };
     window.addEventListener('pointerdown', onPointer, true);
     return () => window.removeEventListener('pointerdown', onPointer, true);
-  }, [pendingDelete, pendingRename, contextMenu]);
+  }, [pendingDelete, pendingRename, contextMenu, folderContextMenu, localFolderMenuOpen]);
 
   if (!open) return null;
 
@@ -280,7 +459,326 @@ export function DesignDrawer() {
     event.preventDefault();
     event.stopPropagation();
     setPendingDelete(null);
+    setFolderContextMenu(null);
+    setShowMoveSubmenu(false);
     setContextMenu({ entry, x: event.clientX, y: event.clientY });
+  };
+
+  const openFolderContextMenu = (event: React.MouseEvent, folder: DesignFolder) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setPendingDelete(null);
+    setContextMenu(null);
+    setShowMoveSubmenu(false);
+    setFolderContextMenu({ folder, x: event.clientX, y: event.clientY });
+  };
+
+  const handleCreateFolder = async () => {
+    if (searchQuery) setSearchQuery('');
+    const created = await createFolder(undefined, activeFolderId);
+    const rect = newFolderBtnRef.current?.getBoundingClientRect();
+    setPendingRename({
+      kind: 'folder',
+      id: created.id,
+      originalName: created.name,
+      draft: created.name,
+      error: null,
+      saving: false,
+      x: rect ? rect.left - 180 : 40,
+      y: rect ? rect.bottom + 6 : 100,
+    });
+  };
+
+  const handleDeleteFolder = async (folder: DesignFolder) => {
+    const parentName = folder.parentId
+      ? folderById.get(folder.parentId)?.name ?? 'My Designs'
+      : 'My Designs';
+    await deleteFolder(folder.id);
+    toast(`Removed folder "${folder.name}" — items moved to ${parentName}`, { ms: 2600 });
+  };
+
+  const handleLinkLocalFolder = async () => {
+    try {
+      const res = await linkLocalFolder();
+      if (!res) return;
+      const parts: string[] = [];
+      if (res.syncedDesigns > 0) {
+        parts.push(`${res.syncedDesigns} ${res.syncedDesigns === 1 ? 'design' : 'designs'}`);
+      }
+      if (res.syncedAssets > 0) {
+        parts.push(`${res.syncedAssets} ${res.syncedAssets === 1 ? 'asset' : 'assets'}`);
+      }
+      const restoredNote =
+        res.restoredDesigns + res.restoredAssets > 0
+          ? ` · restored ${res.restoredDesigns} designs, ${res.restoredAssets} assets from disk`
+          : '';
+      toast(
+        `Linked "${res.folderName}" — saved ${parts.join(' & ') || 'library'} to disk${restoredNote}`,
+        { ms: 3800 },
+      );
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not link local folder.', {
+        kind: 'error',
+        ms: 3800,
+      });
+    }
+  };
+
+  const handleReconnectLocalFolder = async () => {
+    try {
+      const res = await reconnectLocalFolder();
+      if (!res) return;
+      toast(`Reconnected "${res.folderName}" — library synced to disk`, { ms: 3000 });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not reconnect local folder.', {
+        kind: 'error',
+        ms: 3600,
+      });
+    }
+  };
+
+  const handleExportLibrary = async () => {
+    if (archiveBusy) return;
+    setArchiveBusy('export');
+    try {
+      const currentIndex = useDesignStore.getState().index;
+      const currentActiveId = useDesignStore.getState().activeId;
+      const assetStore = useAssetStore.getState();
+      const assetIndex = assetStore.ready ? assetStore.index : await readAssetIndex();
+      const result = await buildLibraryArchiveZip(
+        currentIndex,
+        async (id) => {
+          if (id === currentActiveId) {
+            return serializeGcad(useDocumentStore.getState().document);
+          }
+          return readDesignJson(id);
+        },
+        new Date(),
+        assetIndex && assetIndex.assets.length > 0
+          ? {
+              index: assetIndex,
+              readOriginalBytes: readAssetOriginalBytes,
+              readThumbnailBytes: async (id) => {
+                const blob = await readAssetThumbnail(id);
+                return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+              },
+              readVariantSvg: readAssetVariantSvg,
+            }
+          : null,
+      );
+      if (result.designCount === 0 && result.folderCount === 0 && result.assetCount === 0) {
+        toast('No saved designs or assets to export yet.', { ms: 2400 });
+        return;
+      }
+      const copy = new Uint8Array(result.bytes.byteLength);
+      copy.set(result.bytes);
+      const blob = new Blob([copy], { type: 'application/zip' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = result.filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const summaryParts: string[] = [];
+      if (result.designCount > 0) {
+        summaryParts.push(`${result.designCount} ${result.designCount === 1 ? 'design' : 'designs'}`);
+      }
+      if (result.folderCount > 0) {
+        summaryParts.push(`${result.folderCount} ${result.folderCount === 1 ? 'folder' : 'folders'}`);
+      }
+      if (result.assetCount > 0) {
+        summaryParts.push(`${result.assetCount} ${result.assetCount === 1 ? 'asset' : 'assets'}`);
+      }
+      toast(`Exported ${summaryParts.join(', ')}`, { ms: 3200 });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not export library.', {
+        kind: 'error',
+        ms: 3600,
+      });
+    } finally {
+      setArchiveBusy(null);
+    }
+  };
+
+  const ensureFolderPath = async (segments: string[], baseParentId: string | null): Promise<string | null> => {
+    let parentId = baseParentId;
+    for (const seg of segments) {
+      const currentFolders = useDesignStore.getState().index.folders ?? [];
+      const existing = currentFolders.find(
+        (f) => (f.parentId ?? null) === parentId && f.name.trim().toLowerCase() === seg.trim().toLowerCase(),
+      );
+      if (existing) {
+        parentId = existing.id;
+      } else {
+        const created = await createFolder(seg, parentId);
+        parentId = created.id;
+      }
+    }
+    return parentId;
+  };
+
+  const handleImportLibraryFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0 || archiveBusy) return;
+    setArchiveBusy('import');
+    let importedDesigns = 0;
+    let importedAssets = 0;
+    let duplicateCount = 0;
+    let createdFolders = 0;
+    let skippedCount = 0;
+    const initialFolderCount = (useDesignStore.getState().index.folders ?? []).length;
+    try {
+      const files = Array.from(fileList);
+      for (const file of files) {
+        const lower = file.name.toLowerCase();
+        if (lower.endsWith('.zip')) {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const parsed = await parseLibraryArchiveZip(bytes);
+          skippedCount += parsed.skipped.length;
+          for (const pathSegs of parsed.folderPaths) {
+            await ensureFolderPath(pathSegs, activeFolderId);
+          }
+          for (const item of parsed.designs) {
+            const targetFolderId = await ensureFolderPath(item.folderPath, activeFolderId);
+            const res = await importDesignToLibrary(item.doc, targetFolderId);
+            if (res.skippedDuplicate) duplicateCount += 1;
+            else importedDesigns += 1;
+          }
+          for (const asset of parsed.assets) {
+            const res = await importAssetFromArchive(asset);
+            if (res.skippedDuplicate) duplicateCount += 1;
+            else importedAssets += 1;
+          }
+        } else if (lower.endsWith('.krno') || lower.endsWith('.gcad')) {
+          try {
+            const text = await file.text();
+            const doc = parseLooseDesignText(text, file.name);
+            const res = await importDesignToLibrary(doc, activeFolderId);
+            if (res.skippedDuplicate) duplicateCount += 1;
+            else importedDesigns += 1;
+          } catch {
+            skippedCount += 1;
+          }
+        } else {
+          skippedCount += 1;
+        }
+      }
+      createdFolders = Math.max(
+        0,
+        (useDesignStore.getState().index.folders ?? []).length - initialFolderCount,
+      );
+      if (importedDesigns > 0 || createdFolders > 0 || importedAssets > 0) {
+        const parts: string[] = [];
+        if (importedDesigns > 0) {
+          parts.push(`${importedDesigns} ${importedDesigns === 1 ? 'design' : 'designs'}`);
+        }
+        if (createdFolders > 0) {
+          parts.push(`${createdFolders} ${createdFolders === 1 ? 'folder' : 'folders'}`);
+        }
+        if (importedAssets > 0) {
+          parts.push(`${importedAssets} ${importedAssets === 1 ? 'asset' : 'assets'}`);
+        }
+        const notes: string[] = [];
+        if (duplicateCount > 0) notes.push(`${duplicateCount} already up to date`);
+        if (skippedCount > 0) notes.push(`${skippedCount} skipped`);
+        const suffix = notes.length > 0 ? ` (${notes.join(', ')})` : '';
+        toast(`Imported ${parts.join(', ')}${suffix}`, { ms: 3400 });
+      } else if (duplicateCount > 0) {
+        toast(
+          `Already up to date (${duplicateCount} unchanged ${duplicateCount === 1 ? 'item' : 'items'} skipped)`,
+          { ms: 3200 },
+        );
+      } else {
+        toast('No valid .krno, .gcad, or library .zip files found.', {
+          kind: 'error',
+          ms: 3400,
+        });
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not import library.', {
+        kind: 'error',
+        ms: 3800,
+      });
+    } finally {
+      setArchiveBusy(null);
+      if (libraryImportInputRef.current) libraryImportInputRef.current.value = '';
+    }
+  };
+
+  const canDropPayloadInto = (payload: DragPayload | null, targetFolderId: string | null): boolean => {
+    if (!payload) return false;
+    if (payload.kind === 'design') {
+      const design = index.designs.find((d) => d.id === payload.id);
+      const currentFid = design?.folderId ?? cloudFolderAssignments[payload.id] ?? null;
+      return currentFid !== targetFolderId;
+    }
+    const folder = folderById.get(payload.id);
+    if (!folder) return false;
+    if (folder.id === targetFolderId) return false;
+    if ((folder.parentId ?? null) === targetFolderId) return false;
+    if (targetFolderId && isFolderDescendantOf(folders, targetFolderId, folder.id)) return false;
+    return true;
+  };
+
+  const handleDragStartDesign = (event: React.DragEvent, id: string) => {
+    dragPayloadRef.current = { kind: 'design', id };
+    event.dataTransfer.effectAllowed = 'move';
+    try {
+      event.dataTransfer.setData(DRAG_DESIGN_MIME, id);
+      event.dataTransfer.setData('text/plain', id);
+    } catch {
+      // ignore restricted dataTransfer
+    }
+  };
+
+  const handleDragStartFolder = (event: React.DragEvent, id: string) => {
+    dragPayloadRef.current = { kind: 'folder', id };
+    event.dataTransfer.effectAllowed = 'move';
+    try {
+      event.dataTransfer.setData(DRAG_FOLDER_MIME, id);
+      event.dataTransfer.setData('text/plain', id);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDragEnd = () => {
+    dragPayloadRef.current = null;
+    setDragOverTarget(null);
+  };
+
+  const handleDragOverTarget = (
+    event: React.DragEvent,
+    targetKey: string,
+    targetFolderId: string | null,
+  ) => {
+    if (!canDropPayloadInto(dragPayloadRef.current, targetFolderId)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    if (dragOverTarget !== targetKey) setDragOverTarget(targetKey);
+  };
+
+  const handleDropInto = (event: React.DragEvent, targetFolderId: string | null) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const payload =
+      dragPayloadRef.current ??
+      (() => {
+        const designId = event.dataTransfer.getData(DRAG_DESIGN_MIME);
+        if (designId) return { kind: 'design' as const, id: designId };
+        const folderId = event.dataTransfer.getData(DRAG_FOLDER_MIME);
+        if (folderId) return { kind: 'folder' as const, id: folderId };
+        return null;
+      })();
+    dragPayloadRef.current = null;
+    setDragOverTarget(null);
+    if (!payload || !canDropPayloadInto(payload, targetFolderId)) return;
+    if (payload.kind === 'design') {
+      void moveDesignToFolder(payload.id, targetFolderId);
+    } else {
+      void moveFolderToParent(payload.id, targetFolderId);
+    }
   };
 
   const isTouch = device !== 'desktop';
@@ -417,10 +915,40 @@ export function DesignDrawer() {
             )}
           </button>
         ) : (
-          <span style={{ fontSize: 12, fontWeight: 600, color: cssVar('text'), flex: 1, minWidth: 0 }}>
+          <span style={{ fontSize: 12.5, fontWeight: 600, color: cssVar('text'), flex: 1, minWidth: 0 }}>
             Designs
           </span>
         )}
+        <button
+          type="button"
+          className="gcad-new-design"
+          title="New design"
+          aria-label="New design"
+          onClick={() => {
+            toggleDrawer(false);
+            void newDesign();
+          }}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            height: isTouch ? 28 : 24,
+            padding: '0 8px',
+            borderRadius: 6,
+            border: `1px solid ${cssVar('accent-border-strong')}`,
+            background: cssVar('accent-soft'),
+            color: cssVar('accent'),
+            fontSize: 11.5,
+            fontWeight: 600,
+            cursor: 'pointer',
+            flexShrink: 0,
+            fontFamily: 'inherit',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <Plus size={12} />
+          <span>New</span>
+        </button>
         <button
           type="button"
           aria-label="Thumbnails"
@@ -452,25 +980,318 @@ export function DesignDrawer() {
         </button>
       </header>
 
-      <button
-        type="button"
-        className="gcad-new-design"
-        onClick={() => {
-          toggleDrawer(false);
-          void newDesign();
+      <div
+        style={{
+          margin: '8px 10px 6px',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          flexShrink: 0,
         }}
-        style={newDesignBtnStyle}
       >
-        <Plus size={14} />
-        <span>New design</span>
-      </button>
+        <div
+          style={{
+            flex: 1,
+            minWidth: 0,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '5px 8px',
+            borderRadius: 7,
+            border: `1px solid ${cssVar('border')}`,
+            background: cssVar('input-bg'),
+          }}
+        >
+          <Search size={13} color={cssVar('text-muted')} style={{ flexShrink: 0 }} />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && searchQuery) {
+                e.stopPropagation();
+                setSearchQuery('');
+              }
+            }}
+            placeholder="Search designs…"
+            aria-label="Search designs"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              border: 'none',
+              outline: 'none',
+              background: 'transparent',
+              color: cssVar('text'),
+              fontSize: 12,
+              fontFamily: 'inherit',
+            }}
+          />
+          {searchQuery ? (
+            <button
+              type="button"
+              aria-label="Clear search"
+              onClick={() => setSearchQuery('')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                border: 'none',
+                background: 'transparent',
+                color: cssVar('text-muted'),
+                cursor: 'pointer',
+                padding: 1,
+              }}
+            >
+              <X size={12} />
+            </button>
+          ) : null}
+        </div>
+        <button
+          ref={newFolderBtnRef}
+          type="button"
+          className="gcad-cloud-cta"
+          title="New folder"
+          aria-label="New folder"
+          onClick={() => void handleCreateFolder()}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            width: isTouch ? 32 : 28,
+            height: isTouch ? 32 : 28,
+            borderRadius: 7,
+            border: `1px solid ${cssVar('border')}`,
+            background: cssVar('section-bg'),
+            color: cssVar('text-secondary'),
+            cursor: 'pointer',
+            flexShrink: 0,
+          }}
+        >
+          <FolderPlus size={14} />
+        </button>
+      </div>
+
+      {activeFolderId && !isSearching ? (
+        <nav
+          aria-label="Folder path"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 2,
+            margin: '0 10px 6px',
+            padding: '4px 6px',
+            borderRadius: 6,
+            background: cssVar('section-bg'),
+            border: `1px solid ${cssVar('border-subtle')}`,
+            fontSize: 11.5,
+            flexShrink: 0,
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => setActiveFolder(null)}
+            onDragOver={(e) => handleDragOverTarget(e, 'crumb:root', null)}
+            onDragLeave={() => {
+              if (dragOverTarget === 'crumb:root') setDragOverTarget(null);
+            }}
+            onDrop={(e) => handleDropInto(e, null)}
+            title="Drop here to move to root"
+            style={{
+              ...crumbBtnStyle(false, dragOverTarget === 'crumb:root'),
+            }}
+          >
+            My Designs
+          </button>
+          {breadcrumbs.map((crumb, idx) => {
+            const isCurrent = idx === breadcrumbs.length - 1;
+            const dropKey = `crumb:${crumb.id}`;
+            return (
+              <React.Fragment key={crumb.id}>
+                <ChevronRight size={11} color={cssVar('text-muted')} style={{ flexShrink: 0 }} />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isCurrent) setActiveFolder(crumb.id);
+                  }}
+                  onDragOver={(e) => {
+                    if (!isCurrent) handleDragOverTarget(e, dropKey, crumb.id);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverTarget === dropKey) setDragOverTarget(null);
+                  }}
+                  onDrop={(e) => {
+                    if (!isCurrent) handleDropInto(e, crumb.id);
+                  }}
+                  style={crumbBtnStyle(isCurrent, dragOverTarget === dropKey)}
+                >
+                  {crumb.name}
+                </button>
+              </React.Fragment>
+            );
+          })}
+        </nav>
+      ) : null}
+
+      {localFolderStatus === 'unlinked' && !storageWarningDismissed ? (
+        <div
+          role="note"
+          style={{
+            margin: '0 10px 6px',
+            padding: '7px 8px',
+            borderRadius: 7,
+            border: '1px solid rgba(245, 158, 11, 0.45)',
+            background: 'rgba(245, 158, 11, 0.12)',
+            color: cssVar('text'),
+            fontSize: 11,
+            lineHeight: 1.4,
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6 }}>
+            <AlertTriangle
+              size={13}
+              color="#f59e0b"
+              style={{ flexShrink: 0, marginTop: 1 }}
+            />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <strong style={{ color: '#f59e0b' }}>Local browser storage:</strong> Clearing browser
+              site data deletes unsynced designs.{' '}
+              {localFolderSupported
+                ? 'Link a folder on your PC to auto-save & migrate your library to disk, or use Export ZIP.'
+                : 'Use Export ZIP below to back up your library.'}
+            </div>
+            <button
+              type="button"
+              aria-label="Dismiss storage warning"
+              title="Dismiss"
+              onClick={() => setStorageWarningDismissed(true)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                border: 'none',
+                background: 'transparent',
+                color: cssVar('text-muted'),
+                cursor: 'pointer',
+                padding: 1,
+                flexShrink: 0,
+              }}
+            >
+              <X size={12} />
+            </button>
+          </div>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: localFolderSupported ? 'space-between' : 'flex-end',
+              gap: 6,
+              marginTop: 6,
+            }}
+          >
+            {localFolderSupported ? (
+              <button
+                type="button"
+                onClick={() => void handleLinkLocalFolder()}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  border: '1px solid rgba(245, 158, 11, 0.55)',
+                  background: 'rgba(245, 158, 11, 0.2)',
+                  color: '#f59e0b',
+                  borderRadius: 5,
+                  padding: '3px 8px',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  fontFamily: 'inherit',
+                }}
+              >
+                <HardDrive size={11} />
+                <span>Link Local Folder</span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => {
+                setStorageWarningDismissed(true);
+                try {
+                  window.localStorage.setItem(STORAGE_WARNING_DISMISSED_KEY, '1');
+                } catch {
+                  // ignore storage errors
+                }
+              }}
+              style={{
+                border: 'none',
+                background: 'transparent',
+                color: cssVar('text-muted'),
+                fontSize: 10.5,
+                fontWeight: 500,
+                cursor: 'pointer',
+                padding: '1px 2px',
+                fontFamily: 'inherit',
+                textDecoration: 'underline',
+              }}
+            >
+              Don&apos;t show again
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       <div className="gcad-scroll" style={scrollArea}>
-        {unifiedEntries.length === 0 ? (
-          <p style={empty}>No designs yet.</p>
+        {visibleFolders.length === 0 && filteredEntries.length === 0 ? (
+          <p style={empty}>
+            {isSearching
+              ? 'No matching designs or folders.'
+              : activeFolderId
+                ? 'This folder is empty. Drag designs here or click + New.'
+                : 'No designs yet.'}
+          </p>
         ) : view === 'grid' ? (
           <div style={grid}>
-            {unifiedEntries.map((entry) => (
+            {visibleFolders.map((folder) => (
+              <FolderCard
+                key={folder.id}
+                folder={folder}
+                layout="grid"
+                itemCount={folderCounts.get(folder.id) ?? 0}
+                dragOver={dragOverTarget === `folder:${folder.id}`}
+                onOpen={() => {
+                  if (isSearching) setSearchQuery('');
+                  setActiveFolder(folder.id);
+                }}
+                onRename={(e) => {
+                  e.stopPropagation();
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setPendingRename({
+                    kind: 'folder',
+                    id: folder.id,
+                    originalName: folder.name,
+                    draft: folder.name,
+                    error: null,
+                    saving: false,
+                    x: rect.left,
+                    y: rect.bottom + 6,
+                  });
+                }}
+                onDelete={(e) => {
+                  e.stopPropagation();
+                  void handleDeleteFolder(folder);
+                }}
+                onContextMenu={(e) => openFolderContextMenu(e, folder)}
+                onDragStart={(e) => handleDragStartFolder(e, folder.id)}
+                onDragEnd={handleDragEnd}
+                onDragOver={(e) => handleDragOverTarget(e, `folder:${folder.id}`, folder.id)}
+                onDragLeave={() => {
+                  if (dragOverTarget === `folder:${folder.id}`) setDragOverTarget(null);
+                }}
+                onDrop={(e) => handleDropInto(e, folder.id)}
+              />
+            ))}
+            {filteredEntries.map((entry) => (
               <UnifiedDesignCard
                 key={entry.id}
                 entry={entry}
@@ -481,6 +1302,11 @@ export function DesignDrawer() {
                 cloudAvailable={cloudAvailable && Boolean(user)}
                 syncState={designSyncStatus[entry.id]}
                 syncError={designSyncError[entry.id]}
+                folderBadge={
+                  isSearching && folderIdForEntry(entry)
+                    ? folderById.get(folderIdForEntry(entry)!)?.name ?? null
+                    : null
+                }
                 onOpen={() => void openUnifiedEntry(entry)}
                 onCopy={() => void duplicateDesign(entry.id)}
                 onToggleCloud={() => {
@@ -496,12 +1322,53 @@ export function DesignDrawer() {
                   }
                 }}
                 onContextMenu={(e) => openContextMenu(e, entry)}
+                onDragStart={(e) => handleDragStartDesign(e, entry.id)}
+                onDragEnd={handleDragEnd}
               />
             ))}
           </div>
         ) : (
           <div style={list}>
-            {unifiedEntries.map((entry) => (
+            {visibleFolders.map((folder) => (
+              <FolderCard
+                key={folder.id}
+                folder={folder}
+                layout="list"
+                itemCount={folderCounts.get(folder.id) ?? 0}
+                dragOver={dragOverTarget === `folder:${folder.id}`}
+                onOpen={() => {
+                  if (isSearching) setSearchQuery('');
+                  setActiveFolder(folder.id);
+                }}
+                onRename={(e) => {
+                  e.stopPropagation();
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setPendingRename({
+                    kind: 'folder',
+                    id: folder.id,
+                    originalName: folder.name,
+                    draft: folder.name,
+                    error: null,
+                    saving: false,
+                    x: rect.left,
+                    y: rect.bottom + 6,
+                  });
+                }}
+                onDelete={(e) => {
+                  e.stopPropagation();
+                  void handleDeleteFolder(folder);
+                }}
+                onContextMenu={(e) => openFolderContextMenu(e, folder)}
+                onDragStart={(e) => handleDragStartFolder(e, folder.id)}
+                onDragEnd={handleDragEnd}
+                onDragOver={(e) => handleDragOverTarget(e, `folder:${folder.id}`, folder.id)}
+                onDragLeave={() => {
+                  if (dragOverTarget === `folder:${folder.id}`) setDragOverTarget(null);
+                }}
+                onDrop={(e) => handleDropInto(e, folder.id)}
+              />
+            ))}
+            {filteredEntries.map((entry) => (
               <UnifiedDesignCard
                 key={entry.id}
                 entry={entry}
@@ -512,6 +1379,11 @@ export function DesignDrawer() {
                 cloudAvailable={cloudAvailable && Boolean(user)}
                 syncState={designSyncStatus[entry.id]}
                 syncError={designSyncError[entry.id]}
+                folderBadge={
+                  isSearching && folderIdForEntry(entry)
+                    ? folderById.get(folderIdForEntry(entry)!)?.name ?? null
+                    : null
+                }
                 onOpen={() => void openUnifiedEntry(entry)}
                 onCopy={() => void duplicateDesign(entry.id)}
                 onToggleCloud={() => {
@@ -527,11 +1399,379 @@ export function DesignDrawer() {
                   }
                 }}
                 onContextMenu={(e) => openContextMenu(e, entry)}
+                onDragStart={(e) => handleDragStartDesign(e, entry.id)}
+                onDragEnd={handleDragEnd}
               />
             ))}
           </div>
         )}
       </div>
+
+      <footer
+        style={{
+          position: 'relative',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 5,
+          padding: '7px 10px',
+          borderTop: `1px solid ${cssVar('border-subtle')}`,
+          flexShrink: 0,
+        }}
+      >
+        <input
+          ref={libraryImportInputRef}
+          type="file"
+          accept=".zip,.krno,.gcad"
+          multiple
+          style={{ display: 'none' }}
+          onChange={(e) => void handleImportLibraryFiles(e.target.files)}
+        />
+        {localFolderSupported ? (
+          <div ref={localFolderMenuRef} style={{ position: 'relative', flex: 1, minWidth: 0 }}>
+            {localFolderMenuOpen && localFolderStatus !== 'unlinked' ? (
+              <div
+                role="dialog"
+                aria-label="Local folder sync details"
+                style={{
+                  position: 'absolute',
+                  left: 0,
+                  right: -132,
+                  bottom: 'calc(100% + 6px)',
+                  zIndex: 60,
+                  borderRadius: 8,
+                  border: `1px solid ${cssVar('border-strong')}`,
+                  background: cssVar('surface-solid'),
+                  boxShadow: '0 8px 24px rgba(0, 0, 0, 0.35)',
+                  padding: '9px 10px',
+                  fontSize: 11.5,
+                  color: cssVar('text'),
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                  <FolderCheck
+                    size={14}
+                    color={
+                      localFolderStatus === 'connected' || localFolderStatus === 'syncing'
+                        ? '#22c55e'
+                        : '#f59e0b'
+                    }
+                    style={{ flexShrink: 0 }}
+                  />
+                  <span
+                    style={{
+                      fontWeight: 600,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      flex: 1,
+                    }}
+                    title={localFolderName ?? undefined}
+                  >
+                    {localFolderName || 'Local Folder'}
+                  </span>
+                </div>
+                <div style={{ fontSize: 11, color: cssVar('text-muted'), lineHeight: 1.4, marginBottom: 8 }}>
+                  {localFolderStatus === 'syncing'
+                    ? 'Saving designs, folders & assets to disk…'
+                    : localFolderStatus === 'needs-permission'
+                      ? 'Browser needs permission to resume writing to this folder.'
+                      : localFolderStatus === 'error'
+                        ? localFolderError || 'Could not write to this folder.'
+                        : (
+                          <>
+                            <span style={{ color: '#22c55e', fontWeight: 600 }}>Saved on disk</span>
+                            {localFolderLastSyncedAt ? ` · ${formatWhen(localFolderLastSyncedAt)}` : ''}
+                            {localFolderCounts ? (
+                              <div style={{ marginTop: 2 }}>
+                                {localFolderCounts.designs}{' '}
+                                {localFolderCounts.designs === 1 ? 'design' : 'designs'}
+                                {localFolderCounts.folders > 0
+                                  ? ` · ${localFolderCounts.folders} ${localFolderCounts.folders === 1 ? 'folder' : 'folders'}`
+                                  : ''}
+                                {localFolderCounts.assets > 0
+                                  ? ` · ${localFolderCounts.assets} ${localFolderCounts.assets === 1 ? 'asset' : 'assets'}`
+                                  : ''}
+                              </div>
+                            ) : null}
+                          </>
+                        )}
+                  <div style={{ fontSize: 10, opacity: 0.75, marginTop: 3 }}>
+                    Auto-mirrors `.krno` files, folders &amp; `_assets/` directly to disk.
+                  </div>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {localFolderStatus === 'needs-permission' ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLocalFolderMenuOpen(false);
+                        void handleReconnectLocalFolder();
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 5,
+                        height: 26,
+                        borderRadius: 6,
+                        border: '1px solid rgba(245, 158, 11, 0.55)',
+                        background: 'rgba(245, 158, 11, 0.18)',
+                        color: '#f59e0b',
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        fontFamily: 'inherit',
+                      }}
+                    >
+                      <RefreshCw size={12} />
+                      <span>Reconnect Folder</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={localFolderStatus === 'syncing'}
+                      onClick={() => {
+                        void syncLocalFolderNow().then(() => {
+                          toast(`Saved to "${localFolderName}" on disk`, { ms: 2200 });
+                        });
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        height: 26,
+                        padding: '0 8px',
+                        borderRadius: 6,
+                        border: `1px solid ${cssVar('border')}`,
+                        background: cssVar('section-bg'),
+                        color: cssVar('text'),
+                        fontSize: 11.5,
+                        fontWeight: 500,
+                        cursor: localFolderStatus === 'syncing' ? 'wait' : 'pointer',
+                        fontFamily: 'inherit',
+                      }}
+                    >
+                      <RefreshCw size={12} />
+                      <span>{localFolderStatus === 'syncing' ? 'Saving…' : 'Save to Disk Now'}</span>
+                    </button>
+                  )}
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLocalFolderMenuOpen(false);
+                        void handleLinkLocalFolder();
+                      }}
+                      style={{
+                        flex: 1,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 5,
+                        height: 26,
+                        padding: '0 8px',
+                        borderRadius: 6,
+                        border: `1px solid ${cssVar('border')}`,
+                        background: cssVar('section-bg'),
+                        color: cssVar('text-secondary'),
+                        fontSize: 11,
+                        fontWeight: 500,
+                        cursor: 'pointer',
+                        fontFamily: 'inherit',
+                      }}
+                    >
+                      <FolderOpen size={11} />
+                      <span>Change Folder…</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const prevName = localFolderName;
+                        setLocalFolderMenuOpen(false);
+                        void unlinkLocalFolder();
+                        toast(`Unlinked "${prevName}" (files kept on disk)`, { ms: 2600 });
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 4,
+                        height: 26,
+                        padding: '0 8px',
+                        borderRadius: 6,
+                        border: `1px solid ${cssVar('border')}`,
+                        background: cssVar('section-bg'),
+                        color: cssVar('text-muted'),
+                        fontSize: 11,
+                        fontWeight: 500,
+                        cursor: 'pointer',
+                        fontFamily: 'inherit',
+                      }}
+                    >
+                      <Unlink size={11} />
+                      <span>Unlink</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {localFolderStatus === 'unlinked' ? (
+              <button
+                type="button"
+                className="gcad-cloud-cta"
+                onClick={() => void handleLinkLocalFolder()}
+                title="Choose a folder on your PC to automatically save designs, folders & assets"
+                style={{
+                  width: '100%',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 5,
+                  height: isTouch ? 30 : 26,
+                  padding: '0 8px',
+                  borderRadius: 6,
+                  border: `1px solid ${cssVar('border')}`,
+                  background: cssVar('section-bg'),
+                  color: cssVar('text'),
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  fontFamily: 'inherit',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                }}
+              >
+                <HardDrive size={12} color={cssVar('accent')} style={{ flexShrink: 0 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>Link Disk Folder</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setLocalFolderMenuOpen((v) => !v)}
+                aria-expanded={localFolderMenuOpen}
+                title={
+                  localFolderStatus === 'connected'
+                    ? `Saving locally to "${localFolderName}" on disk (click for options)`
+                    : `Local folder: ${localFolderName}`
+                }
+                style={{
+                  width: '100%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  height: isTouch ? 30 : 26,
+                  padding: '0 8px',
+                  borderRadius: 6,
+                  border:
+                    localFolderStatus === 'connected' || localFolderStatus === 'syncing'
+                      ? '1px solid rgba(34, 197, 94, 0.4)'
+                      : '1px solid rgba(245, 158, 11, 0.5)',
+                  background:
+                    localFolderStatus === 'connected' || localFolderStatus === 'syncing'
+                      ? 'rgba(34, 197, 94, 0.1)'
+                      : 'rgba(245, 158, 11, 0.12)',
+                  color: cssVar('text'),
+                  fontSize: 11,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                  fontFamily: 'inherit',
+                  textAlign: 'left',
+                }}
+              >
+                <FolderCheck
+                  size={12}
+                  color={
+                    localFolderStatus === 'connected' || localFolderStatus === 'syncing'
+                      ? '#22c55e'
+                      : '#f59e0b'
+                  }
+                  style={{ flexShrink: 0 }}
+                />
+                <span
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {localFolderStatus === 'syncing'
+                    ? 'Saving…'
+                    : localFolderStatus === 'needs-permission'
+                      ? `Reconnect ${localFolderName}`
+                      : localFolderStatus === 'error'
+                        ? `Error: ${localFolderName}`
+                        : `${localFolderName} · On disk`}
+                </span>
+                {localFolderMenuOpen ? (
+                  <ChevronDown size={11} style={{ opacity: 0.7, flexShrink: 0 }} />
+                ) : (
+                  <ChevronUp size={11} style={{ opacity: 0.7, flexShrink: 0 }} />
+                )}
+              </button>
+            )}
+          </div>
+        ) : null}
+
+        <button
+          type="button"
+          className="gcad-cloud-cta"
+          disabled={archiveBusy !== null}
+          onClick={() => void handleExportLibrary()}
+          title="Export entire library (designs, folders & assets) as ZIP"
+          aria-label="Export library as ZIP"
+          style={{
+            ...(localFolderSupported ? { flexShrink: 0, padding: '0 6px' } : { flex: 1, padding: '0 8px' }),
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 3,
+            height: isTouch ? 30 : 26,
+            borderRadius: 6,
+            border: `1px solid ${cssVar('border')}`,
+            background: cssVar('section-bg'),
+            color: cssVar('text-secondary'),
+            fontSize: 10.5,
+            fontWeight: 500,
+            cursor: archiveBusy ? 'wait' : 'pointer',
+            fontFamily: 'inherit',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <Download size={11} />
+          <span>{archiveBusy === 'export' ? '…' : 'Export'}</span>
+        </button>
+        <button
+          type="button"
+          className="gcad-cloud-cta"
+          disabled={archiveBusy !== null}
+          onClick={() => libraryImportInputRef.current?.click()}
+          title="Import a library .zip backup or .krno / .gcad files"
+          aria-label="Import library or design files"
+          style={{
+            ...(localFolderSupported ? { flexShrink: 0, padding: '0 6px' } : { flex: 1, padding: '0 8px' }),
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 3,
+            height: isTouch ? 30 : 26,
+            borderRadius: 6,
+            border: `1px solid ${cssVar('border')}`,
+            background: cssVar('section-bg'),
+            color: cssVar('text-secondary'),
+            fontSize: 10.5,
+            fontWeight: 500,
+            cursor: archiveBusy ? 'wait' : 'pointer',
+            fontFamily: 'inherit',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <Upload size={11} />
+          <span>{archiveBusy === 'import' ? '…' : 'Import'}</span>
+        </button>
+      </footer>
 
       {pendingDelete && confirmLayout ? (
         <div
@@ -613,13 +1853,27 @@ export function DesignDrawer() {
             top: Math.max(8, Math.min(pendingRename.y, window.innerHeight - 160)),
           }}
         >
-          <p style={confirmText}>Rename design</p>
+          <p style={confirmText}>
+            {pendingRename.kind === 'folder' ? 'Rename folder' : 'Rename design'}
+          </p>
           <form
             onSubmit={(e) => {
               e.preventDefault();
               if (pendingRename.saving) return;
               const targetId = pendingRename.id;
+              const targetKind = pendingRename.kind;
               const nextName = pendingRename.draft;
+              if (targetKind === 'folder') {
+                if (!nextName.trim()) {
+                  setPendingRename((prev) =>
+                    prev ? { ...prev, error: 'Folder name cannot be empty.' } : null,
+                  );
+                  return;
+                }
+                setPendingRename(null);
+                void renameFolder(targetId, nextName);
+                return;
+              }
               setPendingRename((prev) => (prev ? { ...prev, saving: true, error: null } : null));
               void (async () => {
                 const err = await renameDesign(targetId, nextName);
@@ -766,6 +2020,7 @@ export function DesignDrawer() {
                   setContextMenu(null);
                   setPendingDelete(null);
                   setPendingRename({
+                    kind: 'design',
                     id: target.entry.id,
                     originalName: target.entry.name,
                     draft: target.entry.name,
@@ -779,6 +2034,77 @@ export function DesignDrawer() {
                 <Pencil size={13} />
                 Rename
               </MenuItem>
+              {folders.length > 0 || contextMenu.entry.local.folderId ? (
+                <>
+                  <MenuItem
+                    onClick={() => setShowMoveSubmenu((prev) => !prev)}
+                  >
+                    <FolderInput size={13} />
+                    <span style={{ flex: 1 }}>Move to folder…</span>
+                    <ChevronRight
+                      size={12}
+                      style={{
+                        transform: showMoveSubmenu ? 'rotate(90deg)' : undefined,
+                        transition: 'transform 120ms ease',
+                        opacity: 0.7,
+                      }}
+                    />
+                  </MenuItem>
+                  {showMoveSubmenu ? (
+                    <div
+                      style={{
+                        maxHeight: 160,
+                        overflowY: 'auto',
+                        margin: '2px 4px 4px',
+                        padding: '2px 0',
+                        borderRadius: 6,
+                        background: cssVar('section-bg'),
+                        border: `1px solid ${cssVar('border-subtle')}`,
+                      }}
+                    >
+                      <MenuItem
+                        disabled={!contextMenu.entry.local.folderId}
+                        onClick={() => {
+                          const id = contextMenu.entry.id;
+                          setContextMenu(null);
+                          setShowMoveSubmenu(false);
+                          void moveDesignToFolder(id, null);
+                        }}
+                      >
+                        <span style={{ fontSize: 11.5 }}>My Designs (Root)</span>
+                      </MenuItem>
+                      {allFolderOptions.map((opt) => {
+                        const isHere = contextMenu.entry.local?.folderId === opt.id;
+                        return (
+                          <MenuItem
+                            key={opt.id}
+                            disabled={isHere}
+                            onClick={() => {
+                              const id = contextMenu.entry.id;
+                              setContextMenu(null);
+                              setShowMoveSubmenu(false);
+                              void moveDesignToFolder(id, opt.id);
+                            }}
+                          >
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 5,
+                                paddingLeft: opt.depth * 10,
+                                fontSize: 11.5,
+                              }}
+                            >
+                              <Folder size={11} style={{ opacity: 0.75, flexShrink: 0 }} />
+                              <span>{opt.label}</span>
+                            </span>
+                          </MenuItem>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </>
+              ) : null}
               <MenuItem
                 onClick={() => {
                   const entry = contextMenu.entry;
@@ -814,6 +2140,76 @@ export function DesignDrawer() {
               Remove from Cloud
             </MenuItem>
           )}
+        </div>
+      ) : null}
+
+      {folderContextMenu ? (
+        <div
+          ref={folderMenuRef}
+          role="menu"
+          aria-label={`Actions for folder ${folderContextMenu.folder.name}`}
+          style={{
+            ...menuPanelStyle,
+            position: 'fixed',
+            left: Math.max(8, Math.min(folderContextMenu.x, window.innerWidth - 200)),
+            top: Math.max(8, Math.min(folderContextMenu.y, window.innerHeight - 170)),
+            zIndex: 95,
+          }}
+        >
+          <MenuItem
+            onClick={() => {
+              const folder = folderContextMenu.folder;
+              setFolderContextMenu(null);
+              if (isSearching) setSearchQuery('');
+              setActiveFolder(folder.id);
+            }}
+          >
+            <FolderOpen size={13} />
+            Open Folder
+          </MenuItem>
+          <MenuItem
+            onClick={() => {
+              const target = folderContextMenu;
+              setFolderContextMenu(null);
+              setPendingRename({
+                kind: 'folder',
+                id: target.folder.id,
+                originalName: target.folder.name,
+                draft: target.folder.name,
+                error: null,
+                saving: false,
+                x: target.x,
+                y: target.y,
+              });
+            }}
+          >
+            <Pencil size={13} />
+            Rename
+          </MenuItem>
+          {folderContextMenu.folder.parentId ? (
+            <MenuItem
+              onClick={() => {
+                const folder = folderContextMenu.folder;
+                setFolderContextMenu(null);
+                void moveFolderToParent(folder.id, null);
+              }}
+            >
+              <FolderInput size={13} />
+              Move to Root
+            </MenuItem>
+          ) : null}
+          <div style={menuDividerStyle} />
+          <MenuItem
+            danger
+            onClick={() => {
+              const folder = folderContextMenu.folder;
+              setFolderContextMenu(null);
+              void handleDeleteFolder(folder);
+            }}
+          >
+            <Trash2 size={13} />
+            Delete Folder
+          </MenuItem>
         </div>
       ) : null}
 
@@ -910,6 +2306,176 @@ function thumbSrcFor(entry: UnifiedDesignEntry, localUrl: string | undefined): s
   return null;
 }
 
+function crumbBtnStyle(active: boolean, dragOver: boolean): React.CSSProperties {
+  return {
+    display: 'inline-flex',
+    alignItems: 'center',
+    padding: '2px 5px',
+    borderRadius: 4,
+    border: dragOver ? `1px solid ${cssVar('accent')}` : '1px solid transparent',
+    background: dragOver ? cssVar('accent-soft') : 'transparent',
+    color: dragOver ? cssVar('accent') : active ? cssVar('text') : cssVar('text-muted'),
+    fontSize: 11.5,
+    fontWeight: active ? 600 : 500,
+    cursor: active ? 'default' : 'pointer',
+    fontFamily: 'inherit',
+    maxWidth: 110,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  };
+}
+
+function FolderCard({
+  folder,
+  layout,
+  itemCount,
+  dragOver,
+  onOpen,
+  onRename,
+  onDelete,
+  onContextMenu,
+  onDragStart,
+  onDragEnd,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+}: {
+  folder: DesignFolder;
+  layout: 'grid' | 'list';
+  itemCount: number;
+  dragOver: boolean;
+  onOpen: () => void;
+  onRename: (event: React.MouseEvent<HTMLButtonElement>) => void;
+  onDelete: (event: React.MouseEvent<HTMLButtonElement>) => void;
+  onContextMenu: (event: React.MouseEvent) => void;
+  onDragStart: (event: React.DragEvent) => void;
+  onDragEnd: () => void;
+  onDragOver: (event: React.DragEvent) => void;
+  onDragLeave: () => void;
+  onDrop: (event: React.DragEvent) => void;
+}) {
+  const countLabel =
+    itemCount === 0 ? 'Empty' : itemCount === 1 ? '1 design' : `${itemCount} designs`;
+
+  const renameBtn = (
+    <button
+      type="button"
+      className="gcad-design-act"
+      aria-label={`Rename ${folder.name}`}
+      title="Rename folder"
+      onClick={onRename}
+      style={actionButton}
+    >
+      <Pencil size={11} />
+    </button>
+  );
+
+  const deleteBtn = (
+    <button
+      type="button"
+      className="gcad-design-act"
+      aria-label={`Delete folder ${folder.name}`}
+      title="Remove folder (keeps designs)"
+      onClick={onDelete}
+      style={actionButton}
+    >
+      <X size={12} />
+    </button>
+  );
+
+  if (layout === 'grid') {
+    return (
+      <div
+        className="gcad-design-card"
+        style={cardWrap}
+        draggable
+        onDragStart={onDragStart}
+        onDragEnd={onDragEnd}
+        onDragOver={onDragOver}
+        onDragLeave={onDragLeave}
+        onDrop={onDrop}
+        onContextMenu={onContextMenu}
+      >
+        <div
+          style={{
+            ...card(false),
+            borderColor: dragOver ? cssVar('accent') : cssVar('border'),
+            background: dragOver ? cssVar('accent-soft') : cssVar('section-bg'),
+            boxShadow: dragOver ? `0 0 0 1px ${cssVar('accent')}` : undefined,
+          }}
+        >
+          <button
+            type="button"
+            aria-label={`Open folder ${folder.name}`}
+            title={folder.name}
+            onClick={onOpen}
+            style={cardMainButton}
+          >
+            <span
+              style={{
+                ...thumbBox,
+                background: dragOver ? 'transparent' : cssVar('surface-subtle'),
+              }}
+            >
+              <Folder
+                size={26}
+                color={cssVar('accent')}
+                style={{ opacity: dragOver ? 1 : 0.82 }}
+              />
+            </span>
+            <span style={cardName}>{folder.name}</span>
+          </button>
+          <div style={cardFooter}>
+            <span style={cardWhen}>{countLabel}</span>
+            <span style={cardFooterActions}>{renameBtn}</span>
+          </div>
+        </div>
+        <div style={cardActions}>{deleteBtn}</div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="gcad-design-card"
+      style={{
+        ...rowWrap,
+        ...row(false),
+        borderColor: dragOver ? cssVar('accent') : undefined,
+        background: dragOver ? cssVar('accent-soft') : undefined,
+      }}
+      draggable
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+      onContextMenu={onContextMenu}
+    >
+      <button
+        type="button"
+        aria-label={`Open folder ${folder.name}`}
+        title={folder.name}
+        onClick={onOpen}
+        style={rowMainButton}
+      >
+        <span style={rowThumb}>
+          <Folder size={15} color={cssVar('accent')} />
+        </span>
+        <span style={rowText}>
+          <span style={rowName}>{folder.name}</span>
+          <span style={rowWhen}>{countLabel}</span>
+        </span>
+      </button>
+      <div style={rowActions}>
+        {renameBtn}
+        {deleteBtn}
+      </div>
+    </div>
+  );
+}
+
 function UnifiedDesignCard({
   entry,
   layout,
@@ -919,11 +2485,14 @@ function UnifiedDesignCard({
   cloudAvailable,
   syncState,
   syncError,
+  folderBadge,
   onOpen,
   onCopy,
   onToggleCloud,
   onDelete,
   onContextMenu,
+  onDragStart,
+  onDragEnd,
 }: {
   entry: UnifiedDesignEntry;
   layout: 'grid' | 'list';
@@ -933,11 +2502,14 @@ function UnifiedDesignCard({
   cloudAvailable: boolean;
   syncState: DesignCloudSyncState | undefined;
   syncError: string | undefined;
+  folderBadge: string | null;
   onOpen: () => void;
   onCopy: () => void;
   onToggleCloud: () => void;
   onDelete: (event: React.MouseEvent<HTMLButtonElement>) => void;
   onContextMenu: (event: React.MouseEvent) => void;
+  onDragStart?: (event: React.DragEvent) => void;
+  onDragEnd?: () => void;
 }) {
   const isCloudOnly = !entry.local && Boolean(entry.cloud);
   const isSynced = Boolean(cloudAvailable && (entry.local?.cloudSynced || entry.cloud));
@@ -1039,7 +2611,14 @@ function UnifiedDesignCard({
 
   if (layout === 'grid') {
     return (
-      <div className="gcad-design-card" style={cardWrap} onContextMenu={onContextMenu}>
+      <div
+        className="gcad-design-card"
+        style={cardWrap}
+        draggable={Boolean(onDragStart)}
+        onDragStart={onDragStart}
+        onDragEnd={onDragEnd}
+        onContextMenu={onContextMenu}
+      >
         <div style={card(active)}>
           <button
             type="button"
@@ -1055,6 +2634,7 @@ function UnifiedDesignCard({
           </button>
           <div style={cardFooter}>
             <span style={cardWhen}>
+              {folderBadge ? `${folderBadge} · ` : ''}
               {formatWhen(entry.modified)}
               {isCloudOnly && entry.cloud ? ` · ${formatBytes(entry.cloud.sizeBytes)}` : ''}
             </span>
@@ -1070,7 +2650,14 @@ function UnifiedDesignCard({
   }
 
   return (
-    <div className="gcad-design-card" style={{ ...rowWrap, ...row(active) }} onContextMenu={onContextMenu}>
+    <div
+      className="gcad-design-card"
+      style={{ ...rowWrap, ...row(active) }}
+      draggable={Boolean(onDragStart)}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      onContextMenu={onContextMenu}
+    >
       <button
         type="button"
         disabled={busy}
@@ -1084,6 +2671,7 @@ function UnifiedDesignCard({
         <span style={rowText}>
           <span style={rowName}>{label}</span>
           <span style={rowWhen}>
+            {folderBadge ? `${folderBadge} · ` : ''}
             {formatWhen(entry.modified)}
             {isCloudOnly && entry.cloud ? ` · In cloud` : ''}
             {remoteAhead ? ` · Update ready` : ''}
@@ -1194,9 +2782,9 @@ const panel: React.CSSProperties = {
 const header: React.CSSProperties = {
   display: 'flex',
   alignItems: 'center',
-  gap: 3,
+  gap: 4,
   height: HEADER_HEIGHT,
-  padding: '0 6px 0 36px',
+  padding: '0 8px 0 12px',
   borderBottom: `1px solid ${cssVar('divider')}`,
   flex: 'none',
 };
@@ -1301,26 +2889,6 @@ const quotaFillStyle: React.CSSProperties = {
   borderRadius: 2,
   background: cssVar('accent'),
   transition: 'width 180ms ease',
-};
-
-const newDesignBtnStyle: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  gap: 6,
-  height: 34,
-  margin: '8px 8px 4px',
-  padding: '0 10px',
-  flex: 'none',
-  border: `1px solid ${cssVar('accent-border-strong')}`,
-  borderRadius: 7,
-  background: cssVar('accent-soft'),
-  color: cssVar('accent'),
-  fontSize: 12.5,
-  fontWeight: 600,
-  fontFamily: 'inherit',
-  cursor: 'pointer',
-  transition: 'filter 120ms ease',
 };
 
 const scrollArea: React.CSSProperties = {

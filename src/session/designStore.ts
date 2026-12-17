@@ -34,9 +34,13 @@ import {
   copyDesignCheckpoint,
   copyDesignDisplayMesh,
   copyDesignName,
+  createFolderInIndex,
   deleteDesignDraft,
   deleteDesignFiles,
+  deleteFolderInIndex,
   designById,
+  moveDesignToFolderInIndex,
+  moveFolderToParentInIndex,
   nextDesignName,
   readDesignCheckpoint,
   readDesignDisplayMesh,
@@ -45,6 +49,7 @@ import {
   readDesignJson,
   readDesignThumbnail,
   readLibraryIndex,
+  renameFolderInIndex,
   requestPersistentStorage,
   storageAvailable,
   updateDesign,
@@ -58,6 +63,7 @@ import {
   writeDesignJson,
   writeDesignThumbnail,
   writeLibraryIndex,
+  type DesignFolder,
   type DesignSummary,
   type LibraryIndex,
 } from '../core/io/designLibrary';
@@ -158,12 +164,29 @@ interface DesignState {
   saveNamePrompt: (name: string) => string | null;
   /** Explicit save (Ctrl+S): writes committed local `.gcad`, clears `*` & draft, and syncs to cloud if enabled. */
   forceSave: (targetId?: string) => Promise<void>;
+  /** Currently open folder in the Designs drawer (`null` = root). */
+  activeFolderId: string | null;
+  /** Cloud-synced folder assignments for designs (including cloud-only designs not yet local). */
+  cloudFolderAssignments: Record<string, string>;
+  setActiveFolder: (folderId: string | null) => void;
+  createFolder: (name?: string, parentId?: string | null) => Promise<DesignFolder>;
+  renameFolder: (folderId: string, name: string) => Promise<void>;
+  deleteFolder: (folderId: string) => Promise<void>;
+  moveDesignToFolder: (designId: string, folderId: string | null) => Promise<void>;
+  moveFolderToParent: (folderId: string, parentId: string | null) => Promise<void>;
+  /** Add an imported design document directly into the library (optionally inside a folder). */
+  importDesignToLibrary: (
+    doc: DocumentModel,
+    folderId?: string | null,
+  ) => Promise<{ summary: DesignSummary; skippedDuplicate: boolean }>;
 }
 
 export const useDesignStore = create<DesignState>((set, get) => ({
   ready: false,
   index: { ...EMPTY_LIBRARY, designs: [] },
   activeId: null,
+  activeFolderId: null,
+  cloudFolderAssignments: {},
   openTabIds: [],
   dirtyTabIds: {},
   closePromptId: null,
@@ -341,9 +364,11 @@ export const useDesignStore = create<DesignState>((set, get) => ({
       leaveTransientState();
       await flush();
       const doc = createNewDocument(name);
+      const activeFolderId = get().activeFolderId;
       const summary: DesignSummary = {
         ...summaryOf(doc, false, Boolean(trimmed)),
         ...(!trimmed ? { ephemeral: true } : {}),
+        ...(activeFolderId ? { folderId: activeFolderId } : {}),
       };
       const openTabIds = [...get().openTabIds.filter((tabId) => tabId !== doc.id), doc.id];
       const index: LibraryIndex = { ...withDesign(get().index, summary), activeId: doc.id, openTabIds };
@@ -351,6 +376,7 @@ export const useDesignStore = create<DesignState>((set, get) => ({
       pendingHistoryOnly = null;
       set({ index, activeId: doc.id, openTabIds, status: 'clean', statusMessage: null });
       await persistIndex(index);
+      if (activeFolderId) useCloudStore.getState().schedulePrefsSync();
       await writeDesignJson(doc.id, serializeGcad(doc)).catch((error) => reportError(error));
       useKernelStore.getState().clearForDocumentSwitch();
       useDocumentStore.getState().reset(doc);
@@ -627,10 +653,14 @@ export const useDesignStore = create<DesignState>((set, get) => ({
     // The copy opens on the same view and shows the same picture as its source.
     const camera = loadCameraFor(id);
     if (camera) saveCameraFor(doc.id, camera);
-    let summary = summaryOf(doc, false, true);
+    let summary: DesignSummary = {
+      ...summaryOf(doc, false, true),
+      ...(source.folderId ? { folderId: source.folderId } : {}),
+    };
     const index: LibraryIndex = { ...withDesign(get().index, summary), activeId: get().activeId, openTabIds: get().openTabIds };
     set({ index });
     await persistIndex(index);
+    if (source.folderId) useCloudStore.getState().schedulePrefsSync();
     await writeDesignJson(doc.id, serializeGcad(doc)).catch((error) => reportError(error));
     const kernel = useKernelStore.getState();
     if (
@@ -803,6 +833,143 @@ export const useDesignStore = create<DesignState>((set, get) => ({
     if (isActive) {
       await flushThumbnail();
     }
+  },
+
+  setActiveFolder: (folderId) => {
+    if (folderId === null) {
+      set({ activeFolderId: null });
+      return;
+    }
+    const exists = (get().index.folders ?? []).some((f) => f.id === folderId);
+    set({ activeFolderId: exists ? folderId : null });
+  },
+
+  createFolder: async (name, parentId) => {
+    const resolvedParent = parentId !== undefined ? parentId : get().activeFolderId;
+    const { index: next, folder } = createFolderInIndex(get().index, name ?? '', resolvedParent);
+    set({ index: next });
+    await persistIndex({ ...next, activeId: get().activeId, openTabIds: get().openTabIds });
+    useCloudStore.getState().schedulePrefsSync();
+    return folder;
+  },
+
+  renameFolder: async (folderId, name) => {
+    const next = renameFolderInIndex(get().index, folderId, name);
+    if (next === get().index) return;
+    set({ index: next });
+    await persistIndex({ ...next, activeId: get().activeId, openTabIds: get().openTabIds });
+    useCloudStore.getState().schedulePrefsSync();
+  },
+
+  deleteFolder: async (folderId) => {
+    const target = (get().index.folders ?? []).find((f) => f.id === folderId);
+    const next = deleteFolderInIndex(get().index, folderId);
+    if (next === get().index) return;
+    const promotedParent = target?.parentId ?? null;
+    const nextCloudAssignments: Record<string, string> = {};
+    for (const [did, fid] of Object.entries(get().cloudFolderAssignments)) {
+      if (fid === folderId) {
+        if (promotedParent) nextCloudAssignments[did] = promotedParent;
+      } else {
+        nextCloudAssignments[did] = fid;
+      }
+    }
+    const nextActiveFolder =
+      get().activeFolderId === folderId ? promotedParent : get().activeFolderId;
+    set({
+      index: next,
+      activeFolderId: nextActiveFolder,
+      cloudFolderAssignments: nextCloudAssignments,
+    });
+    await persistIndex({ ...next, activeId: get().activeId, openTabIds: get().openTabIds });
+    useCloudStore.getState().schedulePrefsSync();
+  },
+
+  moveDesignToFolder: async (designId, folderId) => {
+    const next = moveDesignToFolderInIndex(get().index, designId, folderId);
+    const nextCloudAssignments = { ...get().cloudFolderAssignments };
+    if (folderId) nextCloudAssignments[designId] = folderId;
+    else delete nextCloudAssignments[designId];
+    const localChanged = next !== get().index;
+    set({
+      ...(localChanged ? { index: next } : {}),
+      cloudFolderAssignments: nextCloudAssignments,
+    });
+    if (localChanged) {
+      await persistIndex({ ...next, activeId: get().activeId, openTabIds: get().openTabIds });
+    }
+    useCloudStore.getState().schedulePrefsSync();
+  },
+
+  moveFolderToParent: async (folderId, parentId) => {
+    const next = moveFolderToParentInIndex(get().index, folderId, parentId);
+    if (next === get().index) return;
+    set({ index: next });
+    await persistIndex({ ...next, activeId: get().activeId, openTabIds: get().openTabIds });
+    useCloudStore.getState().schedulePrefsSync();
+  },
+
+  importDesignToLibrary: async (doc, folderId) => {
+    const now = new Date().toISOString();
+    const resolvedFolderId = folderId !== undefined ? folderId : get().activeFolderId;
+    const baseName = doc.name.trim() || 'Imported Design';
+    const baseLower = baseName.toLowerCase();
+
+    // Skip exact duplicate (same name + identical semantic document content)
+    const contentFingerprint = (model: DocumentModel): string =>
+      JSON.stringify({ ...model, id: '', metadata: null });
+    const incomingFp = contentFingerprint(doc);
+    for (const existing of get().index.designs) {
+      if (existing.ephemeral) continue;
+      if (existing.name.trim().toLowerCase() !== baseLower) continue;
+      const existingDoc =
+        existing.id === get().activeId
+          ? useDocumentStore.getState().document
+          : (() => {
+              const sess = tabSessions.get(existing.id);
+              return sess ? sess.doc : null;
+            })();
+      const resolvedExisting =
+        existingDoc ??
+        (await readDesignJson(existing.id)
+          .then((txt) => (txt ? safeParse(txt) : null))
+          .catch(() => null));
+      if (resolvedExisting && contentFingerprint(resolvedExisting) === incomingFp) {
+        return { summary: existing, skippedDuplicate: true };
+      }
+    }
+
+    const taken = new Set(get().index.designs.map((d) => d.name.trim().toLowerCase()));
+    let uniqueName = baseName;
+    if (taken.has(uniqueName.toLowerCase())) {
+      let suffix = 2;
+      while (taken.has(`${baseName} (${suffix})`.toLowerCase())) suffix += 1;
+      uniqueName = `${baseName} (${suffix})`;
+    }
+    const freshDoc: DocumentModel = {
+      ...doc,
+      id: mintId('doc_'),
+      name: uniqueName,
+      metadata: {
+        ...doc.metadata,
+        created: doc.metadata?.created || now,
+        modified: now,
+      },
+    };
+    const summary: DesignSummary = {
+      ...summaryOf(freshDoc, false, true),
+      ...(resolvedFolderId ? { folderId: resolvedFolderId } : {}),
+    };
+    const nextIndex: LibraryIndex = {
+      ...withDesign(get().index, summary),
+      activeId: get().activeId,
+      openTabIds: get().openTabIds,
+    };
+    set({ index: nextIndex });
+    await writeDesignJson(freshDoc.id, serializeGcad(freshDoc));
+    await persistIndex(nextIndex);
+    if (resolvedFolderId) useCloudStore.getState().schedulePrefsSync();
+    return { summary, skippedDuplicate: false };
   },
 }));
 
@@ -1172,6 +1339,9 @@ function summaryOf(doc: DocumentModel, thumbnail: boolean, named = true): Design
 async function persistIndex(index: LibraryIndex): Promise<void> {
   try {
     await writeLibraryIndex(index);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('kerno:library-changed'));
+    }
   } catch (error) {
     reportError(error);
   }
@@ -1492,6 +1662,19 @@ function registerDesignCloudBridge(): void {
       for (const [k, v] of Object.entries(theme.overrides)) {
         if (typeof v === 'string') cleanOverrides[k] = v;
       }
+      const folderList = design.index.folders ?? [];
+      const folderIdSet = new Set(folderList.map((f) => f.id));
+      const assignments: Record<string, string> = {};
+      for (const [did, fid] of Object.entries(design.cloudFolderAssignments)) {
+        if (folderIdSet.has(fid)) assignments[did] = fid;
+      }
+      for (const d of design.index.designs) {
+        if (d.folderId && folderIdSet.has(d.folderId)) {
+          assignments[d.id] = d.folderId;
+        } else {
+          delete assignments[d.id];
+        }
+      }
       return {
         updatedAt: updatedAt || new Date().toISOString(),
         theme: {
@@ -1506,6 +1689,10 @@ function registerDesignCloudBridge(): void {
         workspace: readWorkspaceSyncSlice(),
         savedAppearanceColors: useAppearanceStore.getState().savedColors,
         viewCube: settings.viewCube,
+        designFolders: {
+          folders: folderList,
+          assignments,
+        },
       };
     },
 
@@ -1546,6 +1733,44 @@ function registerDesignCloudBridge(): void {
       }
       if (prefs.viewCube) {
         useSettingsStore.getState().applyViewCube(prefs.viewCube);
+      }
+      if (prefs.designFolders && typeof prefs.designFolders === 'object') {
+        const incomingFolders = Array.isArray(prefs.designFolders.folders)
+          ? prefs.designFolders.folders
+          : [];
+        const incomingAssignments =
+          prefs.designFolders.assignments && typeof prefs.designFolders.assignments === 'object'
+            ? prefs.designFolders.assignments
+            : {};
+        const folderIds = new Set(incomingFolders.map((f) => f.id));
+        const cleanAssignments: Record<string, string> = {};
+        for (const [did, fid] of Object.entries(incomingAssignments)) {
+          if (typeof fid === 'string' && folderIds.has(fid)) {
+            cleanAssignments[did] = fid;
+          }
+        }
+        useDesignStore.setState((state) => {
+          const nextDesigns = state.index.designs.map((d) => {
+            const assigned = cleanAssignments[d.id] ?? null;
+            if ((d.folderId ?? null) === assigned) return d;
+            return { ...d, folderId: assigned };
+          });
+          const nextIndex: LibraryIndex = {
+            ...state.index,
+            folders: incomingFolders,
+            designs: nextDesigns,
+          };
+          const nextActiveFolder =
+            state.activeFolderId && folderIds.has(state.activeFolderId)
+              ? state.activeFolderId
+              : null;
+          return {
+            index: nextIndex,
+            activeFolderId: nextActiveFolder,
+            cloudFolderAssignments: cleanAssignments,
+          };
+        });
+        void persistIndex(useDesignStore.getState().index);
       }
     },
 
@@ -1595,6 +1820,8 @@ function registerDesignCloudBridge(): void {
       dirtyThumbIds.delete(summary.id);
       useDesignStore.setState((state) => {
         const existing = designById(state.index, summary.id);
+        const syncedFolderId =
+          state.cloudFolderAssignments[summary.id] ?? existing?.folderId ?? null;
         const localSummary: DesignSummary = {
           ...(existing ?? {}),
           id: summary.id,
@@ -1603,6 +1830,7 @@ function registerDesignCloudBridge(): void {
           modified: summary.modified,
           named: summary.named,
           thumbnail: Boolean(thumbnailBlob) || Boolean(existing?.thumbnail),
+          ...(syncedFolderId ? { folderId: syncedFolderId } : {}),
           ...(summary.camera ? { camera: summary.camera } : {}),
           cloudSynced: true,
           cloudVersion: summary.version,

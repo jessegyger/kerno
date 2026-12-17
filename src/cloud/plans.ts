@@ -215,6 +215,19 @@ export interface ViewCubePreferenceSync {
   mobileTop?: number;
 }
 
+export interface DesignFolderSyncItem {
+  id: string;
+  name: string;
+  parentId: string | null;
+  created: string;
+}
+
+export interface DesignFoldersPreferenceSync {
+  folders: DesignFolderSyncItem[];
+  /** Map of designId -> folderId (designs not present live in root). */
+  assignments: Record<string, string>;
+}
+
 export interface CloudPreferencesPayload {
   updatedAt: string;
   theme?: { mode: string; overrides: Record<string, string> };
@@ -226,6 +239,7 @@ export interface CloudPreferencesPayload {
   workspace?: unknown;
   savedAppearanceColors?: string[];
   viewCube?: ViewCubePreferenceSync;
+  designFolders?: DesignFoldersPreferenceSync;
 }
 
 const AI_PROVIDER_IDS = ['claude', 'gemini', 'deepseek', 'grok', 'chatgpt'] as const;
@@ -240,6 +254,7 @@ export function preferenceSyncBody(prefs: CloudPreferencesPayload): {
   workspace?: unknown;
   savedAppearanceColors?: string[];
   viewCube?: ViewCubePreferenceSync;
+  designFolders?: DesignFoldersPreferenceSync;
 } {
   const body: {
     theme: CloudPreferencesPayload['theme'];
@@ -251,6 +266,7 @@ export function preferenceSyncBody(prefs: CloudPreferencesPayload): {
     workspace?: unknown;
     savedAppearanceColors?: string[];
     viewCube?: ViewCubePreferenceSync;
+    designFolders?: DesignFoldersPreferenceSync;
   } = {
     theme: prefs.theme,
     projection: prefs.projection,
@@ -266,7 +282,46 @@ export function preferenceSyncBody(prefs: CloudPreferencesPayload): {
   }
   const vc = sanitizeViewCubePreference(prefs.viewCube);
   if (vc) body.viewCube = vc;
+  const df = sanitizeDesignFoldersPreference(prefs.designFolders);
+  if (df) body.designFolders = df;
   return body;
+}
+
+export function sanitizeDesignFoldersPreference(
+  incoming: DesignFoldersPreferenceSync | undefined,
+): DesignFoldersPreferenceSync | undefined {
+  if (!incoming || typeof incoming !== 'object') return undefined;
+  const folders: DesignFolderSyncItem[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(incoming.folders)) {
+    for (const raw of incoming.folders.slice(0, 500)) {
+      if (!raw || typeof raw !== 'object') continue;
+      if (typeof raw.id !== 'string' || !raw.id.trim() || seen.has(raw.id)) continue;
+      if (typeof raw.name !== 'string' || !raw.name.trim()) continue;
+      seen.add(raw.id);
+      folders.push({
+        id: raw.id.trim().slice(0, 120),
+        name: raw.name.trim().slice(0, 120),
+        parentId: typeof raw.parentId === 'string' && raw.parentId.trim() ? raw.parentId.trim().slice(0, 120) : null,
+        created: typeof raw.created === 'string' ? raw.created : new Date(0).toISOString(),
+      });
+    }
+  }
+  const folderIds = new Set(folders.map((f) => f.id));
+  for (const f of folders) {
+    if (f.parentId && (!folderIds.has(f.parentId) || f.parentId === f.id)) {
+      f.parentId = null;
+    }
+  }
+  const assignments: Record<string, string> = {};
+  if (incoming.assignments && typeof incoming.assignments === 'object') {
+    for (const [designId, folderId] of Object.entries(incoming.assignments)) {
+      if (typeof designId === 'string' && designId && typeof folderId === 'string' && folderIds.has(folderId)) {
+        assignments[designId] = folderId;
+      }
+    }
+  }
+  return { folders, assignments };
 }
 
 export function sanitizeViewCubePreference(incoming: ViewCubePreferenceSync | undefined): ViewCubePreferenceSync | undefined {

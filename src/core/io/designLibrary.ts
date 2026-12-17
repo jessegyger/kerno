@@ -20,6 +20,13 @@ export interface DesignCamera {
   zoom: number;
 }
 
+export interface DesignFolder {
+  id: string;
+  name: string;
+  parentId: string | null;
+  created: string;
+}
+
 export interface DesignSummary {
   id: string;
   name: string;
@@ -27,6 +34,8 @@ export interface DesignSummary {
   modified: string;
   /** True when a thumbnail file exists for this design. */
   thumbnail: boolean;
+  /** Optional parent folder id (null/undefined = root My Designs). */
+  folderId?: string | null;
   /** False until the designer names it. The first save asks for a name. */
   named?: boolean;
   /** True for a freshly opened blank Untitled tab until it is explicitly saved or named. */
@@ -46,6 +55,8 @@ export interface LibraryIndex {
   activeId: string | null;
   /** Ordered list of open design tabs persisted across page refreshes. */
   openTabIds?: string[];
+  /** Optional nested folders organizing designs. */
+  folders?: DesignFolder[];
   designs: DesignSummary[];
 }
 
@@ -53,6 +64,7 @@ export const EMPTY_LIBRARY: LibraryIndex = {
   version: LIBRARY_INDEX_VERSION,
   activeId: null,
   openTabIds: [],
+  folders: [],
   designs: [],
 };
 
@@ -144,21 +156,182 @@ export function sortedDesigns(index: LibraryIndex): DesignSummary[] {
     .sort((a, b) => (a.modified < b.modified ? 1 : a.modified > b.modified ? -1 : 0));
 }
 
+/* ------------------------------------------------------------------ folders */
+
+export function nextFolderName(index: LibraryIndex, parentId: string | null, base = 'New Folder'): string {
+  const siblings = (index.folders ?? []).filter((f) => (f.parentId ?? null) === parentId);
+  const taken = new Set(siblings.map((f) => f.name.toLowerCase()));
+  if (!taken.has(base.toLowerCase())) return base;
+  let n = 2;
+  while (taken.has(`${base} ${n}`.toLowerCase())) n += 1;
+  return `${base} ${n}`;
+}
+
+export function createFolderInIndex(
+  index: LibraryIndex,
+  name: string,
+  parentId: string | null,
+  id?: string,
+): { index: LibraryIndex; folder: DesignFolder } {
+  const clean = name.trim() || nextFolderName(index, parentId);
+  const folder: DesignFolder = {
+    id: id || `fld_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    name: clean,
+    parentId,
+    created: new Date().toISOString(),
+  };
+  return {
+    index: { ...index, folders: [...(index.folders ?? []), folder] },
+    folder,
+  };
+}
+
+export function renameFolderInIndex(index: LibraryIndex, folderId: string, name: string): LibraryIndex {
+  const clean = name.trim();
+  if (!clean) return index;
+  const folders = index.folders ?? [];
+  if (!folders.some((f) => f.id === folderId)) return index;
+  return {
+    ...index,
+    folders: folders.map((f) => (f.id === folderId ? { ...f, name: clean } : f)),
+  };
+}
+
+/**
+ * Deletes a folder safely: all direct child folders and designs inside it are
+ * promoted up to the deleted folder's parent (never deletes designs!).
+ */
+export function deleteFolderInIndex(index: LibraryIndex, folderId: string): LibraryIndex {
+  const folders = index.folders ?? [];
+  const target = folders.find((f) => f.id === folderId);
+  if (!target) return index;
+  const fallbackParent = target.parentId ?? null;
+  return {
+    ...index,
+    folders: folders
+      .filter((f) => f.id !== folderId)
+      .map((f) => (f.parentId === folderId ? { ...f, parentId: fallbackParent } : f)),
+    designs: index.designs.map((d) =>
+      d.folderId === folderId ? { ...d, folderId: fallbackParent } : d,
+    ),
+  };
+}
+
+export function moveDesignToFolderInIndex(
+  index: LibraryIndex,
+  designId: string,
+  folderId: string | null,
+): LibraryIndex {
+  if (folderId !== null && !(index.folders ?? []).some((f) => f.id === folderId)) {
+    return index;
+  }
+  return updateDesign(index, designId, { folderId });
+}
+
+export function isFolderDescendantOf(
+  folders: readonly DesignFolder[],
+  candidateId: string,
+  ancestorId: string,
+): boolean {
+  if (candidateId === ancestorId) return true;
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  let cur = byId.get(candidateId);
+  let hops = 0;
+  while (cur && cur.parentId && hops < 64) {
+    if (cur.parentId === ancestorId) return true;
+    cur = byId.get(cur.parentId);
+    hops += 1;
+  }
+  return false;
+}
+
+export function moveFolderToParentInIndex(
+  index: LibraryIndex,
+  folderId: string,
+  newParentId: string | null,
+): LibraryIndex {
+  const folders = index.folders ?? [];
+  if (!folders.some((f) => f.id === folderId)) return index;
+  if (newParentId !== null) {
+    if (!folders.some((f) => f.id === newParentId)) return index;
+    if (isFolderDescendantOf(folders, newParentId, folderId)) return index;
+  }
+  return {
+    ...index,
+    folders: folders.map((f) => (f.id === folderId ? { ...f, parentId: newParentId } : f)),
+  };
+}
+
+/** Returns ordered ancestors from root down to `folderId`. */
+export function folderBreadcrumbPath(
+  folders: readonly DesignFolder[],
+  folderId: string | null,
+): DesignFolder[] {
+  if (!folderId) return [];
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const chain: DesignFolder[] = [];
+  let cur = byId.get(folderId);
+  let hops = 0;
+  while (cur && hops < 64) {
+    chain.unshift(cur);
+    cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+    hops += 1;
+  }
+  return chain;
+}
+
+/** Counts direct + nested designs inside each folder id. */
+export function folderDesignCounts(
+  folders: readonly DesignFolder[],
+  designs: readonly { folderId?: string | null }[],
+): Map<string, number> {
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const counts = new Map<string, number>();
+  for (const d of designs) {
+    let curId = d.folderId ?? null;
+    let hops = 0;
+    while (curId && hops < 64) {
+      counts.set(curId, (counts.get(curId) ?? 0) + 1);
+      curId = byId.get(curId)?.parentId ?? null;
+      hops += 1;
+    }
+  }
+  return counts;
+}
+
 export function parseLibraryIndex(raw: unknown): LibraryIndex | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const record = raw as Record<string, unknown>;
   if (!Array.isArray(record.designs)) return null;
+  const folders: DesignFolder[] = [];
+  if (Array.isArray(record.folders)) {
+    for (const rawFolder of record.folders) {
+      if (!rawFolder || typeof rawFolder !== 'object') continue;
+      const f = rawFolder as Record<string, unknown>;
+      if (typeof f.id !== 'string' || typeof f.name !== 'string') continue;
+      folders.push({
+        id: f.id,
+        name: f.name,
+        parentId: typeof f.parentId === 'string' ? f.parentId : null,
+        created: typeof f.created === 'string' ? f.created : new Date(0).toISOString(),
+      });
+    }
+  }
+  const folderIdSet = new Set(folders.map((f) => f.id));
+
   const designs: DesignSummary[] = [];
   for (const entry of record.designs) {
     if (!entry || typeof entry !== 'object') continue;
     const item = entry as Record<string, unknown>;
     if (typeof item.id !== 'string' || typeof item.name !== 'string') continue;
+    const rawFolderId = typeof item.folderId === 'string' && folderIdSet.has(item.folderId) ? item.folderId : null;
     designs.push({
       id: item.id,
       name: item.name,
       created: typeof item.created === 'string' ? item.created : new Date(0).toISOString(),
       modified: typeof item.modified === 'string' ? item.modified : new Date(0).toISOString(),
       thumbnail: item.thumbnail === true,
+      ...(rawFolderId ? { folderId: rawFolderId } : {}),
       // An index written before this flag existed counts as named unless the
       // name is still an automatic one, so nobody is asked to rename an old part.
       named: typeof item.named === 'boolean' ? item.named : !looksUnnamed(item.name),
@@ -184,6 +357,7 @@ export function parseLibraryIndex(raw: unknown): LibraryIndex | null {
     version: LIBRARY_INDEX_VERSION,
     activeId: designIdSet.has(activeId ?? '') ? activeId : null,
     ...(openTabIds.length > 0 ? { openTabIds } : {}),
+    ...(folders.length > 0 ? { folders } : {}),
     designs,
   };
 }
