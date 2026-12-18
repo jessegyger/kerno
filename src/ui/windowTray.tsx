@@ -86,23 +86,25 @@ export function TrayPill({
   error = false,
   onRestore,
   restoreLabel,
+  pillTitle,
 }: {
-  title: string;
-  detail?: string;
+  title?: string;
+  detail?: React.ReactNode;
   icon?: React.ReactNode;
   accent?: string;
   done?: boolean;
   error?: boolean;
   onRestore: () => void;
   restoreLabel?: string;
+  pillTitle?: string;
 }) {
-  const label = restoreLabel ?? title;
+  const label = restoreLabel ?? title ?? 'Panel';
   return (
     <button
       type="button"
       data-window-tray-pill="true"
       aria-label={`Restore ${label}`}
-      title={`Restore ${label}`}
+      title={pillTitle ?? `Restore ${label}`}
       onClick={(event) => {
         event.stopPropagation();
         onRestore();
@@ -131,22 +133,27 @@ export function TrayPill({
           {icon}
         </span>
       ) : null}
-      <span
-        style={{
-          minWidth: 0,
-          maxWidth: 170,
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-          whiteSpace: 'nowrap',
-          fontSize: 11.5,
-          fontWeight: 600,
-        }}
-      >
-        {title}
-      </span>
+      {title ? (
+        <span
+          style={{
+            minWidth: 0,
+            maxWidth: 170,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+            fontSize: 11.5,
+            fontWeight: 600,
+          }}
+        >
+          {title}
+        </span>
+      ) : null}
       {detail ? (
         <span
           style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
             minWidth: 0,
             overflow: 'hidden',
             textOverflow: 'ellipsis',

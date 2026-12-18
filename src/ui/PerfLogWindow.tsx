@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Activity, Check, Copy, RefreshCw, Trash2 } from 'lucide-react';
+import { Activity, Box, Check, Copy, Cpu, Flame, RefreshCw, Trash2 } from 'lucide-react';
 import { useDocumentStore } from '../core/commands/store';
 import { useKernelStore } from '../kernel/client';
 import { formatPerfLogText, formatPerfMs, usePerfLogStore } from '../session/perfLogStore';
@@ -35,6 +35,60 @@ export const PerfLogWindow: React.FC = () => {
     }
   };
 
+  const latest = entries[0] ?? null;
+  const latestIsKernel = latest ? latest.engine === 'kernel' : false;
+  const latestIsForge = latestIsKernel && Boolean(latest?.detail && /\bForge\b/.test(latest.detail));
+  const latestEngineLabel = latestIsForge ? 'Forge' : latestIsKernel ? 'Kernos' : 'Mesh';
+  const latestMsColor = latest
+    ? latest.ms >= 250
+      ? '#f87171'
+      : latest.ms >= 80
+        ? '#fbbf24'
+        : '#4ade80'
+    : cssVar('text-muted');
+  const minimizedIcon = !latest ? (
+    <Activity size={13} />
+  ) : latestIsForge ? (
+    <Flame size={13} style={{ color: '#c084fc' }} />
+  ) : latestIsKernel ? (
+    <Cpu size={13} style={{ color: '#fbbf24' }} />
+  ) : (
+    <Box size={13} style={{ color: '#38bdf8' }} />
+  );
+  const minimizedSummary = latest ? (
+    <>
+      <span
+        style={{
+          maxWidth: 112,
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+          fontSize: 11.5,
+          fontWeight: 600,
+          color: cssVar('text'),
+        }}
+      >
+        {latest.op}
+      </span>
+      <span
+        style={{
+          flexShrink: 0,
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+          fontSize: 11,
+          fontWeight: 600,
+          color: latestMsColor,
+        }}
+      >
+        {formatPerfMs(latest.ms)}
+      </span>
+    </>
+  ) : (
+    <span style={{ fontSize: 11, color: cssVar('text-muted') }}>0 ops</span>
+  );
+  const minimizedTooltip = latest
+    ? `Restore Performance — ${latestEngineLabel} · ${latest.op} · ${formatPerfMs(latest.ms)}`
+    : 'Restore Performance';
+
   return (
     <ToolHudShell
       category="solid"
@@ -47,7 +101,10 @@ export const PerfLogWindow: React.FC = () => {
       minWidth={220}
       minHeight={140}
       variant="panel"
-      minimizedSummary={`${entries.length} op${entries.length === 1 ? '' : 's'}`}
+      minimizedTitle={latest ? '' : 'Perf'}
+      minimizedIcon={minimizedIcon}
+      minimizedSummary={minimizedSummary}
+      minimizedTooltip={minimizedTooltip}
       onClose={() => setShowPerfLog(false)}
       closeLabel="Hide performance log"
       closeTitle="Hide performance log"

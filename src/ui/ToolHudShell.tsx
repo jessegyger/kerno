@@ -88,7 +88,13 @@ export interface ToolHudShellProps {
   /** Always renders with a top header and a vertical body. Implied by `variant="panel"`. */
   forceVertical?: boolean;
   /** One-line status shown on this panel's pill while it is minimized. */
-  minimizedSummary?: string;
+  minimizedSummary?: React.ReactNode;
+  /** Optional override for the minimized pill's title text (pass "" to omit). */
+  minimizedTitle?: string;
+  /** Optional override for the minimized pill's icon. */
+  minimizedIcon?: React.ReactNode;
+  /** Optional override for the minimized pill's hover tooltip. */
+  minimizedTooltip?: string;
   /** Marks the minimized pill with a finished check (Sketch Walker). */
   minimizedDone?: boolean;
   minimizedError?: boolean;
@@ -187,6 +193,9 @@ export function ToolHudShell({
   independentPosition = false,
   forceVertical = false,
   minimizedSummary,
+  minimizedTitle,
+  minimizedIcon,
+  minimizedTooltip,
   minimizedDone = false,
   minimizedError = false,
   children,
@@ -488,14 +497,15 @@ export function ToolHudShell({
     return (
       <WindowTrayPortal>
         <TrayPill
-          title={title}
+          title={minimizedTitle !== undefined ? minimizedTitle : title}
           detail={minimizedSummary}
-          icon={resolvedIcon}
+          icon={minimizedIcon !== undefined ? minimizedIcon : resolvedIcon}
           accent={accent}
           done={minimizedDone}
           error={minimizedError}
           onRestore={restorePanel}
           restoreLabel={title}
+          pillTitle={minimizedTooltip}
         />
       </WindowTrayPortal>
     );
