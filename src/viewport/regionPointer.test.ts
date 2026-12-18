@@ -155,6 +155,42 @@ describe('edgeAllowedOverFace', () => {
     ).toBe(true);
     expect(EDGE_OVER_FACE_PX).toBeLessThan(STROKE_PICK_PX);
   });
+
+  it('allows concave inner pocket edges lying on a sloped pocket wall even when deeper than the cursor face hit', () => {
+    // Sloped pocket wall tilting 60 deg toward camera: normal points up/toward camera.
+    // Cursor hits wall 3mm closer to camera than the concave bottom corner edge on the same wall.
+    const wallNormal = new THREE.Vector3(-Math.sqrt(3) / 2, 0, 0.5).normalize();
+    const centerFacePoint = new THREE.Vector3(0, 0, 10); // distance = 90 from z=100
+    // Point 3mm deeper along -Z, lying right on the wall plane: (-sqrt(3), 0, -3) · (-sqrt(3)/2, 0, 0.5) = 0
+    const edgeOnWall = new THREE.Vector3(-Math.sqrt(3), 0, 7); // distance = 93 > 90 + 0.15!
+    expect(edgeOnWall.clone().sub(centerFacePoint).dot(wallNormal)).toBeCloseTo(0, 5);
+    expect(
+      edgeAllowedOverFace({
+        edgeWorld: edgeOnWall,
+        edgeDistPx: 3,
+        cursorRay,
+        centerFaceDistance: 90,
+        centerFacePoint,
+        centerFaceNormal: wallNormal,
+      }),
+    ).toBe(true);
+  });
+
+  it('still rejects inner pocket edges buried behind a foreground outer chamfer face', () => {
+    const chamferNormal = new THREE.Vector3(0, 0, 1);
+    const chamferPoint = new THREE.Vector3(0, 0, 10);
+    const buriedPocketEdge = new THREE.Vector3(1, 0, 4); // 6mm behind chamfer plane
+    expect(
+      edgeAllowedOverFace({
+        edgeWorld: buriedPocketEdge,
+        edgeDistPx: 2,
+        cursorRay,
+        centerFaceDistance: 90,
+        centerFacePoint: chamferPoint,
+        centerFaceNormal: chamferNormal,
+      }),
+    ).toBe(false);
+  });
 });
 
 describe('meeting a wall that faces the same way', () => {

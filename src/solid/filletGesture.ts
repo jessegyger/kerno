@@ -11,7 +11,6 @@ import { worldUnitsPerPixel } from '../viewport/planes';
 import { arrowUnderPointer, dragDistance, solidFaceUserData } from '../viewport/pointerMath';
 import { edgeWireMidpoint, filletChainRefs } from './filletGizmo';
 import { findOwningFilletFeature, useFilletStore } from './filletSession';
-import { findOwningChamferFeature, useChamferStore } from './chamferSession';
 import { useSelectionStore } from '../session/selection';
 import { steerVertexCutAxis } from './vertexPick';
 import type { VertexTargetRef } from './fillet';
@@ -463,19 +462,6 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
   const faceData = faceHit?.object.userData as
     | { bodyId?: string; faceName?: string; geomType?: string; filletRadius?: number }
     | undefined;
-  if (state.edges.length === 0 && state.vertices.length === 0 && !state.editingId && faceData) {
-    const owningFillet = findOwningFilletFeature(faceData.faceName, doc, faceData.geomType, faceData.bodyId);
-    if (owningFillet) {
-      state.edit(owningFillet);
-      return true;
-    }
-    const owningChamfer = findOwningChamferFeature(faceData.faceName, doc, faceData.bodyId);
-    if (owningChamfer) {
-      state.close();
-      useChamferStore.getState().edit(owningChamfer);
-      return true;
-    }
-  }
   const vertex = state.edges.length === 0 ? (host.vertexAt?.(event) ?? null) : null;
   if (vertex) {
     state.toggleVertex(vertex);
@@ -490,6 +476,25 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
     return true;
   }
   const curve = host.edgeAt?.(event) ?? null;
+  // Only enter Edit Fillet when clicking directly on a curved fillet face (never hijacking a
+  // hovered sharp edge or jumping back into an earlier chamfer feature).
+  if (state.edges.length === 0 && state.vertices.length === 0 && !state.editingId && faceData) {
+    const owningFillet = findOwningFilletFeature(faceData.faceName, doc, faceData.geomType, faceData.bodyId);
+    if (owningFillet) {
+      const curveWire = curve
+        ? (host.solids
+            .find((item) => item.bodyId === curve.bodyId)
+            ?.edges?.find((item) => item.edgeName === curve.edgeName) as
+            | { isSmooth?: boolean; isFilletTangent?: boolean }
+            | undefined)
+        : undefined;
+      const curveIsSharpEdge = Boolean(curve && !curveWire?.isSmooth && !curveWire?.isFilletTangent);
+      if (!curveIsSharpEdge) {
+        state.edit(owningFillet);
+        return true;
+      }
+    }
+  }
   // When edges are already selected and the user clicks directly on an existing fillet face,
   // match its radius instead of picking one of the fillet's smooth/tangent boundary edges
   // or a sharp edge buried behind the clicked fillet face.

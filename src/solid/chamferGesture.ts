@@ -9,8 +9,7 @@ import type { ExtrudeArrow } from '../viewport/loopFill';
 import { worldUnitsPerPixel } from '../viewport/planes';
 import { arrowUnderPointer, dragDistance, solidFaceUserData } from '../viewport/pointerMath';
 import { chamferChainRefs, edgeWireMidpoint } from './chamferGizmo';
-import { findOwningChamferFeature, useChamferStore } from './chamferSession';
-import { findOwningFilletFeature, useFilletStore } from './filletSession';
+import { useChamferStore } from './chamferSession';
 import { useSelectionStore } from '../session/selection';
 import { steerVertexCutAxis } from './vertexPick';
 import type { VertexTargetRef } from './fillet';
@@ -299,24 +298,6 @@ function distPointToEdge(
 function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
   const state = useChamferStore.getState();
   if (!state.active) return false;
-  const faceHit = host.raycaster
-    .intersectObjects(host.solidGroup.children, true)
-    .find((hit) => solidFaceUserData(hit.object.userData));
-  const faceData = faceHit?.object.userData as { bodyId?: string; faceName?: string } | undefined;
-  if (state.edges.length === 0 && state.vertices.length === 0 && !state.editingId && faceData) {
-    const doc = useDocumentStore.getState().document;
-    const owningChamfer = findOwningChamferFeature(faceData.faceName, doc, faceData.bodyId);
-    if (owningChamfer) {
-      state.edit(owningChamfer);
-      return true;
-    }
-    const owningFillet = findOwningFilletFeature(faceData.faceName, doc, undefined, faceData.bodyId);
-    if (owningFillet) {
-      state.close();
-      useFilletStore.getState().edit(owningFillet);
-      return true;
-    }
-  }
   const vertex = state.edges.length === 0 ? (host.vertexAt?.(event) ?? null) : null;
   if (vertex) {
     state.toggleVertex(vertex);
@@ -343,6 +324,10 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
     return true;
   }
   // Clicking directly on a live preview chamfer face deselects that chamfer edge (and its selected tangent chain).
+  const faceHit = host.raycaster
+    .intersectObjects(host.solidGroup.children, true)
+    .find((hit) => solidFaceUserData(hit.object.userData));
+  const faceData = faceHit?.object.userData as { bodyId?: string; faceName?: string } | undefined;
   if (state.edges.length > 0 && faceHit && faceData?.faceName) {
     const isExplicitPreview = faceData.faceName.startsWith('preview_chamfer/');
     const isUnnamedPreview = faceData.faceName.startsWith('face_');

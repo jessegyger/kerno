@@ -17,7 +17,6 @@ import {
   VertexFilletStyle,
   VertexTargetRef,
 } from './fillet';
-import { findOwningChamferFeature, useChamferStore } from './chamferSession';
 import { cutAxisFromEdgeDistances, edgeDistancesFromAxis, sameVertexTarget } from './vertexPick';
 import { edgeWireMidpoint, filletChainRefs, projectPointToEdgeWire } from './filletGizmo';
 import { filletPreviewDocument } from './filletPreview';
@@ -469,14 +468,6 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
           pickedFaces.every((pf) => findOwningFilletFeature(pf.faceName, doc, undefined, pf.bodyId)?.id === owningFillet.id)
         ) {
           get().edit(owningFillet);
-          return;
-        }
-        const owningChamfer = findOwningChamferFeature(pickedFaces[0].faceName, doc, pickedFaces[0].bodyId);
-        if (
-          owningChamfer &&
-          pickedFaces.every((pf) => findOwningChamferFeature(pf.faceName, doc, pf.bodyId)?.id === owningChamfer.id)
-        ) {
-          useChamferStore.getState().edit(owningChamfer);
           return;
         }
       }

@@ -14652,12 +14652,42 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     return x >= minX - pad && x <= maxX + pad && y >= minY - pad && y <= maxY + pad;
   };
 
+  const overFaceInfo = (
+    ray: THREE.Ray,
+    hit: THREE.Intersection | undefined,
+  ): {
+    ray: THREE.Ray;
+    centerFaceDistance: number | null;
+    centerFacePoint: THREE.Vector3 | null;
+    centerFaceNormal: THREE.Vector3 | null;
+  } => {
+    if (!hit) {
+      return { ray, centerFaceDistance: null, centerFacePoint: null, centerFaceNormal: null };
+    }
+    let normal: THREE.Vector3 | null = null;
+    if (hit.face) {
+      normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize();
+      if (normal.dot(ray.direction) > 0) normal.negate();
+    }
+    return {
+      ray,
+      centerFaceDistance: hit.distance,
+      centerFacePoint: hit.point,
+      centerFaceNormal: normal,
+    };
+  };
+
   const screenStrokesAt = (
     x?: number,
     y?: number,
     maxDist?: number,
     filterKind?: 'line' | 'edge',
-    overFace?: { ray: THREE.Ray; centerFaceDistance: number | null },
+    overFace?: {
+      ray: THREE.Ray;
+      centerFaceDistance: number | null;
+      centerFacePoint?: THREE.Vector3 | null;
+      centerFaceNormal?: THREE.Vector3 | null;
+    },
     through = false,
   ) => {
     if (!cameraController || !rendererRef.current) return [];
@@ -14725,6 +14755,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             edgeDistPx: hit.dist,
             cursorRay: overFace.ray,
             centerFaceDistance: overFace.centerFaceDistance,
+            centerFacePoint: overFace.centerFacePoint,
+            centerFaceNormal: overFace.centerFaceNormal,
           })
         ) {
           continue;
@@ -14751,7 +14783,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     x: number,
     y: number,
     maxDist = STROKE_PICK_PX,
-    overFace?: { ray: THREE.Ray; centerFaceDistance: number | null },
+    overFace?: {
+      ray: THREE.Ray;
+      centerFaceDistance: number | null;
+      centerFacePoint?: THREE.Vector3 | null;
+      centerFaceNormal?: THREE.Vector3 | null;
+    },
     through = false,
   ) => {
     const strokes = screenStrokesAt(x, y, maxDist, undefined, overFace, through);
@@ -14930,10 +14967,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     const region = loopUnderPointer(raycaster, loops);
     const faceHits = intersectUnclipped(raycaster, solidGroupRef.current.children, clipPlanesRef.current, true);
     const faceHit = faceHits.find((hit) => solidFaceUserData(hit.object.userData));
-    const stroke = pickStroke(localX, localY, STROKE_PICK_PX, {
-      ray: raycaster.ray,
-      centerFaceDistance: faceHit?.distance ?? null,
-    });
+    const stroke = pickStroke(localX, localY, STROKE_PICK_PX, overFaceInfo(raycaster.ray, faceHit));
     if (useAppearanceStore.getState().active && kernelAcceptsModelEdits()) {
       const pickRect = rendererRef.current.domElement.getBoundingClientRect();
       const appHit = stableFaceHit(
@@ -16230,10 +16264,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             strokeLocalX,
             strokeLocalY,
             STROKE_PICK_PX,
-            {
-              ray: raycaster.ray,
-              centerFaceDistance: centerFaceHit?.distance ?? null,
-            },
+            overFaceInfo(raycaster.ray, centerFaceHit),
             strokeThrough,
           )
         : null;

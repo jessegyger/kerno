@@ -55,23 +55,38 @@ export function pickProfileTarget<T>(args: {
 /**
  * Solid edge vs face priority under the cursor:
  * - No face directly under the cursor: full STROKE_PICK_PX applies.
- * - Face directly under the cursor: edge only wins if the pointer is tight on it
- *   (<= EDGE_OVER_FACE_PX) AND the edge point is not deeper than the face at the cursor.
+ * - Face directly under the cursor: edge wins if the pointer is tight on it
+ *   (<= EDGE_OVER_FACE_PX) AND either:
+ *   1. the edge point is no deeper than the face at the cursor (convex/silhouette edges), OR
+ *   2. the edge point lies on (or slightly in front of) the hovered face's tangent plane
+ *      (concave inner pocket/slot/hole edges whose adjacent walls slope toward the camera).
  */
 export function edgeAllowedOverFace(args: {
   edgeWorld: THREE.Vector3;
   edgeDistPx: number;
   cursorRay: THREE.Ray;
   centerFaceDistance: number | null;
+  centerFacePoint?: THREE.Vector3 | null;
+  centerFaceNormal?: THREE.Vector3 | null;
   edgeOverFacePx?: number;
   slack?: number;
 }): boolean {
   if (args.centerFaceDistance == null) return true;
   if (args.edgeDistPx > (args.edgeOverFacePx ?? EDGE_OVER_FACE_PX)) return false;
+  const slack = args.slack ?? 0.15;
   const along = new THREE.Vector3()
     .subVectors(args.edgeWorld, args.cursorRay.origin)
     .dot(args.cursorRay.direction);
-  return along <= args.centerFaceDistance + (args.slack ?? 0.15);
+  if (along <= args.centerFaceDistance + slack) return true;
+  if (args.centerFacePoint && args.centerFaceNormal) {
+    const delta = new THREE.Vector3().subVectors(args.edgeWorld, args.centerFacePoint);
+    const signedDist = delta.dot(args.centerFaceNormal);
+    const dist = delta.length();
+    if (signedDist >= -slack && Math.abs(signedDist) <= Math.max(slack, dist * 0.25)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function projectToScreen(point: THREE.Vector3, camera: THREE.Camera, width: number, height: number) {

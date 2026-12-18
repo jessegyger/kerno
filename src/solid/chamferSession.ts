@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import '../core/commands/coreCommands';
 import { useDocumentStore } from '../core/commands/store';
 import { type ExpressionInput, asExprString, parameterContext, toLengthExpression, userLengthMm } from '../core/expressions/parameters';
-import { curvesOf, edgePickOf, pickedFacesOf, useSelectionStore } from '../session/selection';
+import { curvesOf, edgePickOf, useSelectionStore } from '../session/selection';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
 import { useKernelStore } from '../kernel/client';
 import { runAcceptedCommand } from '../kernel/commitGate';
@@ -11,7 +11,6 @@ import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdi
 import './chamfer';
 import { type ChamferEdgeRef, type ChamferMode } from './chamfer';
 import { type VertexTargetRef } from './fillet';
-import { findOwningFilletFeature, useFilletStore } from './filletSession';
 import { cutAxisFromEdgeDistances, edgeDistancesFromAxis, sameVertexTarget } from './vertexPick';
 import { formatSketchMm } from '../sketch/snaps';
 import { chamferChainRefs, edgeWireMidpoint, projectPointToEdgeWire } from './chamferGizmo';
@@ -319,28 +318,6 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     } else if (get().active) return;
 
     const initial = refsFromSelection();
-    if (initial.edges.length === 0) {
-      const pickedFaces = pickedFacesOf(useSelectionStore.getState().items);
-      if (pickedFaces.length > 0) {
-        const doc = useDocumentStore.getState().document;
-        const owningChamfer = findOwningChamferFeature(pickedFaces[0].faceName, doc, pickedFaces[0].bodyId);
-        if (
-          owningChamfer &&
-          pickedFaces.every((pf) => findOwningChamferFeature(pf.faceName, doc, pf.bodyId)?.id === owningChamfer.id)
-        ) {
-          get().edit(owningChamfer);
-          return;
-        }
-        const owningFillet = findOwningFilletFeature(pickedFaces[0].faceName, doc, undefined, pickedFaces[0].bodyId);
-        if (
-          owningFillet &&
-          pickedFaces.every((pf) => findOwningFilletFeature(pf.faceName, doc, undefined, pf.bodyId)?.id === owningFillet.id)
-        ) {
-          useFilletStore.getState().edit(owningFillet);
-          return;
-        }
-      }
-    }
 
     activateTool('chamfer3d', 'Solid');
     resetPreviewTracking(true);
