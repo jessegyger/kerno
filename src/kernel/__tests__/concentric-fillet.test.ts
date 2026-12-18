@@ -457,4 +457,52 @@ describe('Uniform-wall concentric fillets, thin-wall ordering & G2/G3 handling',
     });
     expect(cliffPlanes).toHaveLength(0);
   });
+
+  it('never silently drops a straight side wall in Forge preview mode on a rounded box past half-width or with G2/G3', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = await import('@classcad/smlibwasm');
+    const sk = smlib
+      .Polygon([
+        [-51.174977, 112.977245],
+        [82.944115, 112.977245],
+        [82.944115, 300.949127],
+        [-51.174977, 300.949127],
+      ])
+      .on(smlib.Plane.XZ);
+    const ext = sk.extrude(150.6745);
+    const rounded = ext.fillet(ext.edges().parallelTo(smlib.Axis.Y), 39.0575);
+    const cap = rounded.faces().filter((f) => f.geomType === 'plane' && Math.abs(f.normalAt().y - 1) < 0.01)[0]!;
+    const topEdges = [...cap.edges()];
+    const rotatedEdges = [...topEdges.slice(2), ...topEdges.slice(0, 2)];
+    const capY = rounded.bbox().max.y;
+    const countUncutWallsAtCap = (part: typeof rounded): number =>
+      part
+        .faces()
+        .filter(
+          (f) =>
+            f.geomType === 'plane' &&
+            Math.abs(f.normalAt().y) < 0.1 &&
+            f.area > 1000 &&
+            capY - f.bbox().max.y < 1.0,
+        ).length;
+
+    smlib.setForgePreviewMode(true);
+    try {
+      const circOverHalf = rounded.fillet(rotatedEdges, 71.82);
+      expect(circOverHalf.isValid()).toBe(true);
+      expect(countUncutWallsAtCap(circOverHalf)).toBe(0);
+      expect(circOverHalf.faces().length).toBe(21);
+
+      const g2Preview = rounded.fillet(rotatedEdges, 55, { continuity: 'G2' });
+      expect(g2Preview.isValid()).toBe(true);
+      expect(countUncutWallsAtCap(g2Preview)).toBe(0);
+
+      const g3Preview = rounded.fillet(rotatedEdges, 55, { continuity: 'G3', fullness: 0.9 });
+      expect(g3Preview.isValid()).toBe(true);
+      expect(countUncutWallsAtCap(g3Preview)).toBe(0);
+    } finally {
+      smlib.setForgePreviewMode(false);
+    }
+  });
 });
