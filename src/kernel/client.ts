@@ -1335,6 +1335,15 @@ export function refineViewportRegion(
 export function findMaxFilletRadius(
   doc: DocumentModel,
   edges: FilletEdgeRef[],
+  options?: {
+    filletType?: 'constant' | 'chordLength' | 'variable';
+    continuity?: 'circular' | 'G2' | 'G3' | 'custom';
+    fullness?: number;
+    cornerFlavor?: 'patch' | 'mitre' | 'setback';
+    concentricWall?: boolean;
+    concentricWallRef?: 'outer' | 'inner';
+    propagate?: boolean;
+  },
 ): Promise<{ maxRadiusMm: number; error?: string }> {
   if (!workerInstance && typeof Worker !== 'undefined') {
     useKernelStore.getState().initWorker();
@@ -1350,6 +1359,7 @@ export function findMaxFilletRadius(
       requestId,
       document: doc,
       edges,
+      ...(options ? { options } : {}),
     });
   });
 }

@@ -17,6 +17,8 @@ export interface OutlineFace {
   geomType: string;
   positions: ArrayLike<number>;
   indices: ArrayLike<number>;
+  /** Analytical outward vertex normals from the B-Rep kernel (used to distinguish convex vs concave curved faces). */
+  normals?: ArrayLike<number>;
 }
 
 export interface OutlineEdge {
@@ -30,7 +32,8 @@ export interface OutlineEdge {
 interface CachedSilhouetteTopo {
   triCount: number;
   normals: Float32Array;
-  /** Packed [vertA, vertB, tri0, tri1] for every interior mesh edge shared by 2 triangles. */
+  centroids: Float32Array;
+  /** Packed [vertA, vertB, tri0, tri1] for every convex interior mesh edge shared by 2 triangles. */
   interiorEdges: Int32Array;
 }
 
@@ -43,7 +46,9 @@ function getSilhouetteTopo(face: OutlineFace): CachedSilhouetteTopo | null {
   if (triCount < 1 || face.positions.length < 9) return null;
 
   const normals = new Float32Array(triCount * 3);
+  const centroids = new Float32Array(triCount * 3);
   const edgeMap = new Map<string, number>();
+  // Packed [vertA, vertB, tri0, tri1, oppVert1]
   const rawEdges: number[] = [];
 
   for (let tri = 0; tri < triCount; tri += 1) {
@@ -59,44 +64,82 @@ function getSilhouetteTopo(face: OutlineFace): CachedSilhouetteTopo | null {
     const cx = face.positions[i2 * 3]!;
     const cy = face.positions[i2 * 3 + 1]!;
     const cz = face.positions[i2 * 3 + 2]!;
+    centroids[tri * 3] = (ax + bx + cx) / 3;
+    centroids[tri * 3 + 1] = (ay + by + cy) / 3;
+    centroids[tri * 3 + 2] = (az + bz + cz) / 3;
     const nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
     const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
     const nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
     const nLen = Math.hypot(nx, ny, nz);
     if (nLen > 1e-12) {
-      normals[tri * 3] = nx / nLen;
-      normals[tri * 3 + 1] = ny / nLen;
-      normals[tri * 3 + 2] = nz / nLen;
+      let ux = nx / nLen;
+      let uy = ny / nLen;
+      let uz = nz / nLen;
+      if (face.normals && face.normals.length > Math.max(i0, i1, i2) * 3 + 2) {
+        const vnx = face.normals[i0 * 3]! + face.normals[i1 * 3]! + face.normals[i2 * 3]!;
+        const vny = face.normals[i0 * 3 + 1]! + face.normals[i1 * 3 + 1]! + face.normals[i2 * 3 + 1]!;
+        const vnz = face.normals[i0 * 3 + 2]! + face.normals[i1 * 3 + 2]! + face.normals[i2 * 3 + 2]!;
+        if (ux * vnx + uy * vny + uz * vnz < 0) {
+          ux = -ux;
+          uy = -uy;
+          uz = -uz;
+        }
+      }
+      normals[tri * 3] = ux;
+      normals[tri * 3 + 1] = uy;
+      normals[tri * 3 + 2] = uz;
     }
 
-    const pairs: [number, number][] = [
-      [i0, i1],
-      [i1, i2],
-      [i2, i0],
+    const triples: [number, number, number][] = [
+      [i0, i1, i2],
+      [i1, i2, i0],
+      [i2, i0, i1],
     ];
-    for (const [a, b] of pairs) {
+    for (const [a, b, opp] of triples) {
       const key = a < b ? `${a}:${b}` : `${b}:${a}`;
       const existing = edgeMap.get(key);
       if (existing === undefined) {
         edgeMap.set(key, rawEdges.length);
-        rawEdges.push(a, b, tri, -1);
+        rawEdges.push(a, b, tri, -1, -1);
       } else if (rawEdges[existing + 3] === -1) {
         rawEdges[existing + 3] = tri;
+        rawEdges[existing + 4] = opp;
       } else {
         rawEdges[existing + 3] = -2; // >2 faces share edge; ignore
       }
     }
   }
 
+  const hasOutwardNormals = Boolean(face.normals && face.normals.length >= face.positions.length);
   const interior: number[] = [];
-  for (let i = 0; i < rawEdges.length; i += 4) {
-    if (rawEdges[i + 3]! >= 0) {
-      interior.push(rawEdges[i]!, rawEdges[i + 1]!, rawEdges[i + 2]!, rawEdges[i + 3]!);
+  for (let i = 0; i < rawEdges.length; i += 5) {
+    const tri1 = rawEdges[i + 3]!;
+    if (tri1 < 0) continue;
+    const vertA = rawEdges[i]!;
+    const vertB = rawEdges[i + 1]!;
+    const tri0 = rawEdges[i + 2]!;
+    const opp1 = rawEdges[i + 4]!;
+    // When outward kernel normals are available, only convex ridge edges (where tri1 bends behind
+    // tri0's outward normal) can form a true silhouette. Concave valley edges (inside a concave
+    // fillet or bore) never form a visible silhouette and otherwise draw phantom moving lines.
+    if (hasOutwardNormals) {
+      const n0x = normals[tri0 * 3]!;
+      const n0y = normals[tri0 * 3 + 1]!;
+      const n0z = normals[tri0 * 3 + 2]!;
+      const ax = face.positions[vertA * 3]!;
+      const ay = face.positions[vertA * 3 + 1]!;
+      const az = face.positions[vertA * 3 + 2]!;
+      const ox = face.positions[opp1 * 3]!;
+      const oy = face.positions[opp1 * 3 + 1]!;
+      const oz = face.positions[opp1 * 3 + 2]!;
+      if ((ox - ax) * n0x + (oy - ay) * n0y + (oz - az) * n0z >= -1e-6) continue;
     }
+    interior.push(vertA, vertB, tri0, tri1);
   }
   const built: CachedSilhouetteTopo = {
     triCount,
     normals,
+    centroids,
     interiorEdges: new Int32Array(interior),
   };
   silhouetteTopoCache.set(face.indices, built);
@@ -107,22 +150,38 @@ function getSilhouetteTopo(face: OutlineFace): CachedSilhouetteTopo | null {
 export function curveSilhouette(
   face: OutlineFace,
   towardViewer: readonly [number, number, number],
+  cameraPosition?: readonly [number, number, number],
 ): number[][] {
   if (face.geomType === 'plane') return [];
   const topo = getSilhouetteTopo(face);
   if (!topo || topo.interiorEdges.length === 0) return [];
-  const viewLen = Math.hypot(towardViewer[0], towardViewer[1], towardViewer[2]) || 1;
-  const dx = towardViewer[0] / viewLen;
-  const dy = towardViewer[1] / viewLen;
-  const dz = towardViewer[2] / viewLen;
-
   const front = new Uint8Array(topo.triCount);
   const n = topo.normals;
-  for (let tri = 0; tri < topo.triCount; tri += 1) {
-    const nx = n[tri * 3]!;
-    const ny = n[tri * 3 + 1]!;
-    const nz = n[tri * 3 + 2]!;
-    front[tri] = (nx === 0 && ny === 0 && nz === 0) || nx * dx + ny * dy + nz * dz >= 0 ? 1 : 0;
+  if (cameraPosition) {
+    const px = cameraPosition[0];
+    const py = cameraPosition[1];
+    const pz = cameraPosition[2];
+    const c = topo.centroids;
+    for (let tri = 0; tri < topo.triCount; tri += 1) {
+      const nx = n[tri * 3]!;
+      const ny = n[tri * 3 + 1]!;
+      const nz = n[tri * 3 + 2]!;
+      const vx = px - c[tri * 3]!;
+      const vy = py - c[tri * 3 + 1]!;
+      const vz = pz - c[tri * 3 + 2]!;
+      front[tri] = (nx === 0 && ny === 0 && nz === 0) || nx * vx + ny * vy + nz * vz >= 0 ? 1 : 0;
+    }
+  } else {
+    const viewLen = Math.hypot(towardViewer[0], towardViewer[1], towardViewer[2]) || 1;
+    const dx = towardViewer[0] / viewLen;
+    const dy = towardViewer[1] / viewLen;
+    const dz = towardViewer[2] / viewLen;
+    for (let tri = 0; tri < topo.triCount; tri += 1) {
+      const nx = n[tri * 3]!;
+      const ny = n[tri * 3 + 1]!;
+      const nz = n[tri * 3 + 2]!;
+      front[tri] = (nx === 0 && ny === 0 && nz === 0) || nx * dx + ny * dy + nz * dz >= 0 ? 1 : 0;
+    }
   }
 
   const segments: [number, number][] = [];
@@ -159,6 +218,7 @@ export function syncCurveOutlines(
   resolution: THREE.Vector2,
   hidden: (bodyId: string) => boolean,
   clipLine?: (bodyId: string, points: number[]) => number[][],
+  cameraPosition?: readonly [number, number, number],
 ) {
   while (group.children.length) {
     const child = group.children[0] as Line2;
@@ -170,7 +230,7 @@ export function syncCurveOutlines(
     if (hidden(solid.bodyId)) continue;
     for (let fi = 0; fi < solid.faces.length; fi += 1) {
       const face = solid.faces[fi];
-      for (const line of curveSilhouette(face, towardViewer)) {
+      for (const line of curveSilhouette(face, towardViewer, cameraPosition)) {
         const clipped = clipLine ? clipLine(solid.bodyId, line) : [line];
         for (const seg of clipped) {
           addOutline(group, seg, resolution, solid.bodyId, fi);

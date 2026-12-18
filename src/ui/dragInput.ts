@@ -26,6 +26,7 @@ export type MoveDragInputId =
 
 export type DragInputId =
   | 'fillet-radius'
+  | 'fillet-radius-end'
   | 'shell-thickness'
   | 'scale-factor'
   | 'scale-distance'
@@ -176,6 +177,7 @@ export function snapFilletRadius(radiusMm: number) {
 export function grabDragArrow(
   tool:
     | 'fillet'
+    | 'fillet-end'
     | 'shell-thickness'
     | 'scale-factor'
     | 'scale-distance'
@@ -254,6 +256,11 @@ export function grabDragArrow(
   if (tool === 'fillet') {
     useFilletStore.getState().armRadius();
     requestDragFocus('fillet-radius');
+    return;
+  }
+  if (tool === 'fillet-end') {
+    useFilletStore.getState().armRadiusEnd();
+    requestDragFocus('fillet-radius-end');
     return;
   }
   if (tool === 'shell-thickness') {

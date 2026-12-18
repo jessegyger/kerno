@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import '../core/commands/coreCommands';
 import { useDocumentStore } from '../core/commands/store';
 import { type ExpressionInput, asExprString, parameterContext, toLengthExpression, userLengthMm } from '../core/expressions/parameters';
-import { curvesOf, edgePickOf, useSelectionStore } from '../session/selection';
+import { curvesOf, edgePickOf, pickedFacesOf, useSelectionStore } from '../session/selection';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
 import { useKernelStore } from '../kernel/client';
 import { runAcceptedCommand } from '../kernel/commitGate';
@@ -13,7 +13,7 @@ import { type ChamferEdgeRef, type ChamferMode } from './chamfer';
 import { type VertexTargetRef } from './fillet';
 import { cutAxisFromEdgeDistances, edgeDistancesFromAxis, sameVertexTarget } from './vertexPick';
 import { formatSketchMm } from '../sketch/snaps';
-import { chamferChainRefs, edgeWireMidpoint, projectPointToEdgeWire } from './chamferGizmo';
+import { chamferChainRefs, chamferFaceBoundaryEdgeRefs, edgeWireMidpoint, projectPointToEdgeWire } from './chamferGizmo';
 import { chamferPreviewDocument } from './chamferPreview';
 import * as THREE from 'three';
 
@@ -249,6 +249,10 @@ interface ChamferSession {
   d2Typed: boolean;
   edges: ChamferEdgeRef[];
   vertices: VertexTargetRef[];
+  /** When true, clicking an edge selects its smooth tangent chain; when false, selects only that single edge. */
+  tangentChain: boolean;
+  /** The exact edges clicked/seeded by the user before tangent-chain expansion. */
+  seedEdges: ChamferEdgeRef[];
   hoveredVertex: VertexTargetRef | null;
   vertexSnapEnabled: boolean;
   snappedVertexDot: { point: [number, number, number]; kind: 'endpoint' | 'midpoint' } | null;
@@ -273,6 +277,7 @@ interface ChamferSession {
   beginDrag: () => void;
   endDrag: () => void;
   setMode: (mode: ChamferMode) => void;
+  setTangentChain: (on: boolean) => void;
   setDistance1: (distance: string, source?: 'drag' | 'type' | 'snap') => void;
   setDistance2: (distance: string, source?: 'drag' | 'type' | 'snap') => void;
   armDistances: () => void;
@@ -302,6 +307,8 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
   d2Typed: false,
   edges: [],
   vertices: [],
+  tangentChain: true,
+  seedEdges: [],
   hoveredVertex: null,
   vertexSnapEnabled: true,
   snappedVertexDot: null,
@@ -317,7 +324,36 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       get().close();
     } else if (get().active) return;
 
-    const initial = refsFromSelection();
+    let initial = refsFromSelection();
+    if (initial.edges.length === 0) {
+      const pickedFaces = pickedFacesOf(useSelectionStore.getState().items);
+      if (pickedFaces.length > 0) {
+        const solids = useKernelStore.getState().solids;
+        const collected: ChamferEdgeRef[] = [];
+        const seen = new Set<string>();
+        let anchor: [number, number, number] | null = null;
+        for (const pf of pickedFaces) {
+          const solid = solids.find((s) => s.bodyId === pf.bodyId);
+          if (!solid) continue;
+          for (const ref of chamferFaceBoundaryEdgeRefs(pf.bodyId, pf.faceName, solid)) {
+            const key = `${ref.body}:${ref.name}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            collected.push(ref);
+            if (!anchor) {
+              const wire = solid.edges.find((w) => w.edgeName === ref.name);
+              if (wire) {
+                const mid = edgeWireMidpoint(wire.points);
+                anchor = [mid.x, mid.y, mid.z];
+              }
+            }
+          }
+        }
+        if (collected.length > 0) {
+          initial = { edges: collected, anchor, anchorEdge: collected[0] ?? null };
+        }
+      }
+    }
 
     activateTool('chamfer3d', 'Solid');
     resetPreviewTracking(true);
@@ -330,6 +366,8 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       d1Typed: false,
       d2Typed: false,
       edges: initial.edges,
+      seedEdges: initial.edges,
+      tangentChain: true,
       vertices: [],
       hoveredVertex: null,
       swapped: initial.edges.map(() => false),
@@ -488,6 +526,47 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     scheduleChamferPreview(0);
   },
 
+  setTangentChain: (tangentChain) => {
+    if (get().tangentChain === tangentChain) return;
+    const { edges, seedEdges } = get();
+    const baseSeeds = seedEdges.length > 0 ? seedEdges : edges.length > 0 ? [edges[0]!] : [];
+    let nextEdges: ChamferEdgeRef[] = edges;
+    if (baseSeeds.length > 0) {
+      if (!tangentChain) {
+        nextEdges = baseSeeds;
+      } else {
+        const solids = useKernelStore.getState().solids;
+        const expanded: ChamferEdgeRef[] = [];
+        const seen = new Set<string>();
+        for (const seed of baseSeeds) {
+          const solid = solids.find((s) => s.bodyId === seed.body);
+          const chain = solid ? chamferChainRefs(seed.body, seed.name, solid, true) : [seed];
+          for (const ref of chain.length > 0 ? chain : [seed]) {
+            const key = `${ref.body}:${ref.name}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            expanded.push(ref);
+          }
+        }
+        nextEdges = expanded;
+      }
+    }
+    resetPreviewTracking(false);
+    set({
+      tangentChain,
+      edges: nextEdges,
+      seedEdges: baseSeeds,
+      swapped: nextEdges.map(() => false),
+      anchorEdge: nextEdges[0] ?? null,
+      error: null,
+      settledKey: null,
+    });
+    useSelectionStore.getState().replaceEdges(nextEdges);
+    if (nextEdges.length > 0 && parseDistanceMm(get().distance1) > 0) {
+      refreshChamferPreview('drag');
+    }
+  },
+
   setMode: (mode) => {
     const state = get();
     if (state.mode === mode) return;
@@ -557,16 +636,17 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
   clearEdges: () => {
     resetPreviewTracking(true);
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
-    set({ edges: [], swapped: [], anchor: null, anchorEdge: null, error: null, settledKey: null });
+    set({ edges: [], seedEdges: [], swapped: [], anchor: null, anchorEdge: null, error: null, settledKey: null });
     useSelectionStore.getState().replaceEdges([]);
   },
 
   toggleEdgeChain: (chain, anchor) => {
     if (chain.length === 0) return;
-    const { edges, swapped } = get();
+    const { edges, seedEdges, swapped } = get();
     const allExist = chain.every((item) => edges.some((edge) => sameEdge(edge, item)));
 
     let next: ChamferEdgeRef[];
+    let nextSeeds: ChamferEdgeRef[];
     let nextSwapped: boolean[];
     let anchorEdge: ChamferEdgeRef | null;
     if (allExist) {
@@ -578,11 +658,14 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
           nextSwapped.push(Boolean(swapped[i]));
         }
       }
+      nextSeeds = seedEdges.filter((seed) => !chain.some((item) => sameEdge(seed, item)));
       anchorEdge = next[next.length - 1] ?? null;
     } else {
       const toAdd = chain.filter((item) => !edges.some((edge) => sameEdge(edge, item)));
       next = [...edges, ...toAdd];
       nextSwapped = [...edges.map((_, i) => Boolean(swapped[i])), ...toAdd.map(() => false)];
+      const seed = chain[0]!;
+      nextSeeds = seedEdges.some((s) => sameEdge(s, seed)) ? seedEdges : [...seedEdges, seed];
       anchorEdge = chain[0] ?? next[next.length - 1] ?? null;
     }
 
@@ -590,6 +673,7 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     resetPreviewTracking(!keepPreview);
     set({
       edges: next,
+      seedEdges: nextSeeds,
       swapped: nextSwapped,
       anchor: anchor ?? get().anchor,
       anchorEdge,

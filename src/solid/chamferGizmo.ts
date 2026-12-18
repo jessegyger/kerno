@@ -12,6 +12,7 @@ import {
   edgeTangentNear,
   edgeWireMidpoint,
   expandTangentChain,
+  faceBoundaryEdgeRefs,
   faceNormalNear,
   localAwayDir,
   projectPointToEdgeWire,
@@ -131,9 +132,11 @@ export function chamferChainRefs(
   bodyId: string,
   seedName: string,
   solid: Pick<TessellatedSolid, 'edges' | 'nameTable'>,
+  tangentChain = true,
 ): ChamferEdgeRef[] {
   const wire = solid.edges.find((item) => item.edgeName === seedName);
-  const names = wire ? expandTangentChain(wire, solid.edges).map((item) => item.edgeName) : [seedName];
+  const names =
+    tangentChain && wire ? expandTangentChain(wire, solid.edges).map((item) => item.edgeName) : [seedName];
   const refs: ChamferEdgeRef[] = [];
   for (const name of names) {
     const signature = solid.nameTable.edges.get(name)?.signature;
@@ -141,4 +144,14 @@ export function chamferChainRefs(
     refs.push(chamferEdgeRef(bodyId, name, signature));
   }
   return refs;
+}
+
+export function chamferFaceBoundaryEdgeRefs(
+  bodyId: string,
+  faceName: string,
+  solid: Pick<TessellatedSolid, 'faces' | 'edges' | 'nameTable'>,
+): ChamferEdgeRef[] {
+  return faceBoundaryEdgeRefs(bodyId, faceName, solid).map((ref) =>
+    chamferEdgeRef(ref.body, ref.name, ref.signature),
+  );
 }

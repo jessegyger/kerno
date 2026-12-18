@@ -3,6 +3,7 @@ import { type ExpressionInput, lengthMm } from '../core/expressions/parameters';
 import { resolveTopoRef } from '../core/naming/names';
 import { registerFeatureEvaluator, type BuiltBody } from '../kernel/featureEval';
 import type {
+  ConcentricWallRef,
   FilletContinuity,
   FilletCornerFlavor,
   FilletType,
@@ -74,13 +75,24 @@ registerFeatureEvaluator('solid.fillet', (adapter, _doc, feature, bodies, ctx) =
       ? lengthMm(feature.params.radiusEnd as ExpressionInput, ctx)
       : undefined;
   const continuity: FilletContinuity =
-    feature.params.continuity === 'G2' || feature.params.continuity === 'G3'
+    feature.params.continuity === 'G2' ||
+    feature.params.continuity === 'G3' ||
+    feature.params.continuity === 'custom'
       ? feature.params.continuity
       : 'circular';
+  const fullness =
+    continuity === 'custom' &&
+    typeof feature.params.fullness === 'number' &&
+    Number.isFinite(feature.params.fullness)
+      ? feature.params.fullness
+      : undefined;
   const cornerFlavor: FilletCornerFlavor =
     feature.params.cornerFlavor === 'mitre' || feature.params.cornerFlavor === 'setback'
       ? feature.params.cornerFlavor
       : 'patch';
+  const concentricWall = feature.params.concentricWall === true;
+  const concentricWallRef: ConcentricWallRef =
+    feature.params.concentricWallRef === 'inner' ? 'inner' : 'outer';
 
   const refsByBody = new Map<string, Extract<Ref, { kind: 'topo' }>[]>();
   for (const ref of refs) {
@@ -104,7 +116,11 @@ registerFeatureEvaluator('solid.fillet', (adapter, _doc, feature, bodies, ctx) =
       filletType,
       radiusEnd,
       continuity,
+      fullness,
       cornerFlavor,
+      concentricWall,
+      concentricWallRef,
+      propagate: feature.params.tangentChain !== false,
       exactPreview: feature.params.exactPreview === true,
     });
     next[index] = { bodyId: host.bodyId, shape: built.shape, nameTable: built.nameTable };

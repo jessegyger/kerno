@@ -50,8 +50,9 @@ export interface VertexTargetRef {
 
 export type VertexFilletStyle = 'dome' | 'smooth';
 export type FilletType = 'constant' | 'chordLength' | 'variable';
-export type FilletContinuity = 'circular' | 'G2' | 'G3';
+export type FilletContinuity = 'circular' | 'G2' | 'G3' | 'custom';
 export type FilletCornerFlavor = 'patch' | 'mitre' | 'setback';
+export type ConcentricWallRef = 'outer' | 'inner';
 
 const FilletSchema = z
   .object({
@@ -60,8 +61,12 @@ const FilletSchema = z
     radius: ExprInputSchema,
     filletType: z.enum(['constant', 'chordLength', 'variable']).optional(),
     radiusEnd: ExprInputSchema.optional(),
-    continuity: z.enum(['circular', 'G2', 'G3']).optional(),
+    continuity: z.enum(['circular', 'G2', 'G3', 'custom']).optional(),
+    fullness: z.number().min(0.1).max(2.5).optional(),
     cornerFlavor: z.enum(['patch', 'mitre', 'setback']).optional(),
+    concentricWall: z.boolean().optional(),
+    concentricWallRef: z.enum(['outer', 'inner']).optional(),
+    tangentChain: z.boolean().optional(),
     edges: z.array(TopoEdgeSchema).default([]),
     vertices: z.array(VertexTargetSchema).optional(),
     vertexStyle: z.enum(['dome', 'smooth']).optional(),
@@ -97,8 +102,20 @@ globalCommandRegistry.register({
     if (params.continuity && params.continuity !== 'circular') {
       featParams.continuity = params.continuity;
     }
+    if (params.continuity === 'custom' && typeof params.fullness === 'number' && Number.isFinite(params.fullness)) {
+      featParams.fullness = params.fullness;
+    }
     if (params.cornerFlavor && params.cornerFlavor !== 'patch') {
       featParams.cornerFlavor = params.cornerFlavor;
+    }
+    if (params.concentricWall) {
+      featParams.concentricWall = true;
+      if (params.concentricWallRef === 'inner') {
+        featParams.concentricWallRef = 'inner';
+      }
+    }
+    if (params.tangentChain === false) {
+      featParams.tangentChain = false;
     }
     if (params.vertices && params.vertices.length > 0) {
       featParams.vertices = params.vertices;

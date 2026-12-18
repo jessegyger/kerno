@@ -503,6 +503,30 @@ export function poseExtrudeArrows(arrows: ExtrudeArrow[], camera: THREE.Camera, 
   }
 }
 
+export function syncFilletArrows(
+  group: THREE.Group,
+  specs: ReadonlyArray<{
+    origin: THREE.Vector3;
+    direction: THREE.Vector3;
+    normal: THREE.Vector3;
+    convex: boolean;
+    travel?: number;
+    side?: 1 | 2;
+  }>,
+): ExtrudeArrow[] {
+  while (group.children.length > 0) {
+    const child = group.children[0];
+    group.remove(child);
+  }
+  const out: ExtrudeArrow[] = [];
+  for (const spec of specs) {
+    const arrow = flatArrow(group, null, spec.origin, spec.normal, spec.direction, spec.travel ?? 0, spec.side ?? 1);
+    arrow.convex = spec.convex;
+    out.push(arrow);
+  }
+  return out;
+}
+
 export function syncFilletArrow(
   group: THREE.Group,
   origin: THREE.Vector3,
@@ -511,13 +535,7 @@ export function syncFilletArrow(
   convex: boolean,
   travel = 0,
 ): ExtrudeArrow {
-  while (group.children.length > 0) {
-    const child = group.children[0];
-    group.remove(child);
-  }
-  const arrow = flatArrow(group, null, origin, normal, direction, travel, 1);
-  arrow.convex = convex;
-  return arrow;
+  return syncFilletArrows(group, [{ origin, direction, normal, convex, travel, side: 1 }])[0]!;
 }
 
 export function syncMultiArrows(

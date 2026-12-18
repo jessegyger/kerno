@@ -13,11 +13,219 @@ export interface FilletGizmoFrame {
   convex: boolean;
 }
 
-export function edgeWireMidpoint(points: Float32Array): THREE.Vector3 {
+/**
+ * Determine whether the selected fillet edges form at least one full 3-edge corner
+ * (eligible for Mitre) or 3+-edge corner (eligible for Setback) with no unrounded edge
+ * incident to that vertex on the body.
+ */
+export function filletCornerAvailability(
+  edges: readonly FilletEdgeRef[],
+  solids: readonly Pick<TessellatedSolid, 'bodyId' | 'edges'>[],
+): { canMitre: boolean; canSetback: boolean } {
+  if (edges.length < 3) return { canMitre: false, canSetback: false };
+  const byBody = new Map<string, Set<string>>();
+  for (const e of edges) {
+    let set = byBody.get(e.body);
+    if (!set) {
+      set = new Set<string>();
+      byBody.set(e.body, set);
+    }
+    set.add(e.name);
+  }
+  let canMitre = false;
+  let canSetback = false;
+  for (const [bodyId, selectedNames] of byBody) {
+    if (selectedNames.size < 3) continue;
+    const solid = solids.find((s) => s.bodyId === bodyId);
+    if (!solid) continue;
+    const clusters: { x: number; y: number; z: number; total: number; selected: number }[] = [];
+    const addEnd = (x: number, y: number, z: number, isSelected: boolean) => {
+      for (const c of clusters) {
+        if (Math.hypot(c.x - x, c.y - y, c.z - z) < 0.05) {
+          c.total += 1;
+          if (isSelected) c.selected += 1;
+          return;
+        }
+      }
+      clusters.push({ x, y, z, total: 1, selected: isSelected ? 1 : 0 });
+    };
+    for (const wire of solid.edges) {
+      if (wire.isSeam || wire.points.length < 6) continue;
+      const isSel = selectedNames.has(wire.edgeName);
+      const n = wire.points.length;
+      const x0 = wire.points[0]!;
+      const y0 = wire.points[1]!;
+      const z0 = wire.points[2]!;
+      const x1 = wire.points[n - 3]!;
+      const y1 = wire.points[n - 2]!;
+      const z1 = wire.points[n - 1]!;
+      if (Math.hypot(x1 - x0, y1 - y0, z1 - z0) < 0.05) continue;
+      addEnd(x0, y0, z0, isSel);
+      addEnd(x1, y1, z1, isSel);
+    }
+    for (const c of clusters) {
+      if (c.total >= 3 && c.selected === c.total) {
+        canSetback = true;
+        if (c.total === 3) canMitre = true;
+      }
+    }
+  }
+  return { canMitre, canSetback };
+}
+
+export interface ConcentricWallInfo {
+  pairCount: number;
+  wallThicknessMm: number | null;
+  minWallThicknessMm: number | null;
+  maxWallThicknessMm: number | null;
+}
+
+/**
+ * Detect parallel convex (outer) + concave (inner) straight wall-corner pairs among
+ * the selected fillet edges on the same body. Mirrors `computeConcentricEdgeRadii`
+ * in `src/kernel/adapter.ts` so the HUD's Uniform Wall toggle appears only when the
+ * kernel can pair at least one outer/inner wall corner.
+ */
+export function detectConcentricWallPairs(
+  edges: readonly FilletEdgeRef[],
+  solids: readonly TessellatedSolid[],
+): ConcentricWallInfo {
+  if (edges.length < 2) {
+    return { pairCount: 0, wallThicknessMm: null, minWallThicknessMm: null, maxWallThicknessMm: null };
+  }
+  const byBody = new Map<string, FilletEdgeRef[]>();
+  for (const e of edges) {
+    const list = byBody.get(e.body) ?? [];
+    list.push(e);
+    byBody.set(e.body, list);
+  }
+
+  interface WallEdgeInfo {
+    name: string;
+    convex: boolean;
+    p0: THREE.Vector3;
+    p1: THREE.Vector3;
+    mid: THREE.Vector3;
+    dir: THREE.Vector3;
+    len: number;
+    minProj: number;
+    maxProj: number;
+    nA: THREE.Vector3;
+    nB: THREE.Vector3;
+    air: THREE.Vector3;
+  }
+
+  const thicknesses: number[] = [];
+  for (const [bodyId, group] of byBody) {
+    if (group.length < 2) continue;
+    const solid = solids.find((s) => s.bodyId === bodyId);
+    if (!solid) continue;
+
+    const infos: WallEdgeInfo[] = [];
+    for (const ref of group) {
+      const wire = solid.edges.find((w) => w.edgeName === ref.name);
+      if (!wire || wire.isSeam || wire.points.length < 6) continue;
+      const pts = wire.points;
+      const n = pts.length;
+      const p0 = new THREE.Vector3(pts[0], pts[1], pts[2]);
+      const p1 = new THREE.Vector3(pts[n - 3], pts[n - 2], pts[n - 1]);
+      let polyLen = 0;
+      for (let i = 0; i + 5 < n; i += 3) {
+        polyLen += Math.hypot(pts[i + 3] - pts[i], pts[i + 4] - pts[i + 1], pts[i + 5] - pts[i + 2]);
+      }
+      const chord = p1.clone().sub(p0);
+      const chordLen = chord.length();
+      if (chordLen < 0.05 || chordLen < polyLen * 0.995) continue;
+      const dir = chord.divideScalar(chordLen);
+      const mid = edgeWireMidpoint(pts);
+      const { faceA, faceB } = adjacentEdgeFaces(wire.edgeName, solid, mid, dir);
+      if (!faceA || !faceB) continue;
+      const nA = faceNormalNear(faceA, mid);
+      const nB = faceNormalNear(faceB, mid);
+      if (nA.dot(nB) > 0.95) continue;
+      const air = nA.clone().add(nB);
+      if (air.lengthSq() < 1e-4) continue;
+      air.normalize();
+      const convex = edgeConvexity(mid, nA, nB, faceA, faceB, solid);
+      const proj0 = p0.dot(dir);
+      const proj1 = p1.dot(dir);
+      infos.push({
+        name: wire.edgeName,
+        convex,
+        p0,
+        p1,
+        mid,
+        dir,
+        len: chordLen,
+        minProj: Math.min(proj0, proj1),
+        maxProj: Math.max(proj0, proj1),
+        nA,
+        nB,
+        air,
+      });
+    }
+
+    const outers = infos.filter((x) => x.convex);
+    const inners = infos.filter((x) => !x.convex);
+    if (outers.length === 0 || inners.length === 0) continue;
+
+    const candidates: Array<{ outName: string; inName: string; perpLen: number; thickness: number }> = [];
+    for (const out of outers) {
+      for (const inn of inners) {
+        if (Math.abs(out.dir.dot(inn.dir)) < 0.99) continue;
+        if (out.air.dot(inn.air) > -0.85) continue;
+        const inP0 = inn.p0.dot(out.dir);
+        const inP1 = inn.p1.dot(out.dir);
+        const overlap = Math.min(out.maxProj, Math.max(inP0, inP1)) - Math.max(out.minProj, Math.min(inP0, inP1));
+        if (overlap <= 0.25 * Math.min(out.len, inn.len)) continue;
+        const d = out.mid.clone().sub(inn.mid);
+        const perp = d.clone().addScaledVector(out.dir, -d.dot(out.dir));
+        const perpLen = perp.length();
+        if (perpLen < 0.05) continue;
+        if (perp.dot(out.air) / perpLen < 0.85) continue;
+        const tA = perp.dot(out.nA);
+        const tB = perp.dot(out.nB);
+        if (tA <= 0.05 || tB <= 0.05) continue;
+        if (Math.abs(tA - tB) / Math.max(tA, tB) > 0.2) continue;
+        candidates.push({
+          outName: out.name,
+          inName: inn.name,
+          perpLen,
+          thickness: (tA + tB) * 0.5,
+        });
+      }
+    }
+    candidates.sort((a, b) => a.perpLen - b.perpLen);
+    const usedOut = new Set<string>();
+    const usedIn = new Set<string>();
+    for (const c of candidates) {
+      if (usedOut.has(c.outName) || usedIn.has(c.inName)) continue;
+      usedOut.add(c.outName);
+      usedIn.add(c.inName);
+      thicknesses.push(c.thickness);
+    }
+  }
+
+  if (thicknesses.length === 0) {
+    return { pairCount: 0, wallThicknessMm: null, minWallThicknessMm: null, maxWallThicknessMm: null };
+  }
+  const minT = Math.min(...thicknesses);
+  const maxT = Math.max(...thicknesses);
+  const avgT = thicknesses.reduce((a, b) => a + b, 0) / thicknesses.length;
+  return {
+    pairCount: thicknesses.length,
+    wallThicknessMm: maxT - minT <= 0.05 ? avgT : null,
+    minWallThicknessMm: minT,
+    maxWallThicknessMm: maxT,
+  };
+}
+
+export function edgeWirePointAtFraction(points: Float32Array, fraction: number): THREE.Vector3 {
   if (points.length < 6) {
     if (points.length >= 3) return new THREE.Vector3(points[0], points[1], points[2]);
     return new THREE.Vector3();
   }
+  const clamped = Math.max(0, Math.min(1, fraction));
   let totalLen = 0;
   const segLens: number[] = [];
   for (let i = 0; i + 5 < points.length; i += 3) {
@@ -30,7 +238,7 @@ export function edgeWireMidpoint(points: Float32Array): THREE.Vector3 {
     totalLen += len;
   }
   if (totalLen < 1e-9) return new THREE.Vector3(points[0], points[1], points[2]);
-  let at = totalLen * 0.5;
+  let at = totalLen * clamped;
   for (let i = 0, s = 0; i + 5 < points.length; i += 3, s++) {
     const seg = segLens[s];
     if (at <= seg || s === segLens.length - 1) {
@@ -45,6 +253,10 @@ export function edgeWireMidpoint(points: Float32Array): THREE.Vector3 {
   }
   const last = points.length - 3;
   return new THREE.Vector3(points[last], points[last + 1], points[last + 2]);
+}
+
+export function edgeWireMidpoint(points: Float32Array): THREE.Vector3 {
+  return edgeWirePointAtFraction(points, 0.5);
 }
 
 export function projectPointToEdgeWire(p: THREE.Vector3, points: Float32Array): THREE.Vector3 {
@@ -606,11 +818,90 @@ export function filletChainRefs(
   bodyId: string,
   seedName: string,
   solid: Pick<TessellatedSolid, 'edges' | 'nameTable'>,
+  tangentChain = true,
 ): FilletEdgeRef[] {
   const wire = solid.edges.find((item) => item.edgeName === seedName);
-  const names = wire ? expandTangentChain(wire, solid.edges).map((item) => item.edgeName) : [seedName];
+  const names =
+    tangentChain && wire ? expandTangentChain(wire, solid.edges).map((item) => item.edgeName) : [seedName];
   const refs: FilletEdgeRef[] = [];
   for (const name of names) {
+    const signature = solid.nameTable.edges.get(name)?.signature;
+    if (!signature) continue;
+    refs.push(topoEdgeRef(bodyId, name, signature));
+  }
+  return refs;
+}
+
+/** Parse `E{faceA | faceB}` (optional `~disambiguator`) into its two adjacent face names. */
+function edgeAdjacentFaceNames(edgeName: string): [string, string] | null {
+  if (!edgeName.startsWith('E{')) return null;
+  const end = edgeName.indexOf('}');
+  if (end < 0) return null;
+  const inner = edgeName.slice(2, end);
+  const sep = inner.indexOf(' | ');
+  if (sep < 0) return null;
+  return [inner.slice(0, sep), inner.slice(sep + 3)];
+}
+
+/**
+ * Collect all sharp, filletable boundary edges belonging to a picked face.
+ * Matches canonical `E{faceA | faceB}` edge names first, with a geometric fallback
+ * for imported/unnamed STEP faces whose edges don't encode face names.
+ */
+export function faceBoundaryEdgeRefs(
+  bodyId: string,
+  faceName: string,
+  solid: Pick<TessellatedSolid, 'faces' | 'edges' | 'nameTable'>,
+): FilletEdgeRef[] {
+  const isFilletableWire = (w: TessellatedEdgeWire) =>
+    !w.isSeam && !w.isSmooth && !w.isFilletTangent && !w.splitsCoplanar;
+
+  const matchedNames: string[] = [];
+  for (const wire of solid.edges) {
+    if (!isFilletableWire(wire)) continue;
+    const pair = edgeAdjacentFaceNames(wire.edgeName);
+    if (pair && (pair[0] === faceName || pair[1] === faceName)) {
+      matchedNames.push(wire.edgeName);
+    }
+  }
+
+  // Fallback for imported/unnamed STEP faces where edge names don't list adjacent face names
+  if (matchedNames.length === 0) {
+    const faceMeshes = solid.faces.filter((f) => f.faceName === faceName);
+    if (faceMeshes.length > 0) {
+      const verts: number[] = [];
+      for (const fm of faceMeshes) {
+        for (let i = 0; i < fm.positions.length; i += 1) verts.push(fm.positions[i]);
+      }
+      const nearFace = (x: number, y: number, z: number): boolean => {
+        for (let i = 0; i + 2 < verts.length; i += 3) {
+          const dx = verts[i] - x;
+          const dy = verts[i + 1] - y;
+          const dz = verts[i + 2] - z;
+          if (dx * dx + dy * dy + dz * dz <= 0.01) return true;
+        }
+        return false;
+      };
+      for (const wire of solid.edges) {
+        if (!isFilletableWire(wire) || wire.points.length < 6) continue;
+        const n = wire.points.length;
+        const midIdx = Math.floor(n / 6) * 3;
+        if (
+          nearFace(wire.points[0], wire.points[1], wire.points[2]) &&
+          nearFace(wire.points[n - 3], wire.points[n - 2], wire.points[n - 1]) &&
+          nearFace(wire.points[midIdx], wire.points[midIdx + 1], wire.points[midIdx + 2])
+        ) {
+          matchedNames.push(wire.edgeName);
+        }
+      }
+    }
+  }
+
+  const refs: FilletEdgeRef[] = [];
+  const seen = new Set<string>();
+  for (const name of matchedNames) {
+    if (seen.has(name)) continue;
+    seen.add(name);
     const signature = solid.nameTable.edges.get(name)?.signature;
     if (!signature) continue;
     refs.push(topoEdgeRef(bodyId, name, signature));

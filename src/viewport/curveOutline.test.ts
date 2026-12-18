@@ -133,4 +133,28 @@ describe('curve outline edges', () => {
     expect(top.length).toBeGreaterThan(0);
     expect(front.length).toBeGreaterThan(0);
   });
+
+  it('never draws phantom silhouette lines on concave inner fillets', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const outer = adapter.createBox('outer', 40, 40, 20);
+    const inner = adapter.createBox('inner', 24, 24, 20);
+    const pocketed = outer.part.cut(inner.part.translate(0, 0, 5));
+    const concaveEdge = clickableEdges(pocketed).find(
+      ({ edge }) => edge.convexity === 'concave' && Math.abs(edge.center().x + 12) < 0.2 && Math.abs(edge.center().y + 12) < 0.2,
+    );
+    expect(concaveEdge).toBeDefined();
+    const filleted = pocketed.fillet([concaveEdge!.edge], 4);
+    const solid = adapter.tessellateSolid('pocket', filleted, indexPart(filleted));
+    const concaveFilletFace = solid.faces.find((f) => f.geomType === 'cylinder');
+    expect(concaveFilletFace).toBeDefined();
+    for (const dir of [
+      [1, -0.2, 0.4],
+      [-0.2, 1, 0.4],
+      [1, 1, 0.5],
+      [0.7, -0.7, 0.2],
+    ] as const) {
+      expect(curveSilhouette(concaveFilletFace!, dir)).toEqual([]);
+    }
+  });
 });

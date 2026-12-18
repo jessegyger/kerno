@@ -4561,8 +4561,12 @@ export class SMLibKernelAdapter {
     options?: {
       filletType?: 'constant' | 'chordLength' | 'variable';
       radiusEnd?: number;
-      continuity?: 'circular' | 'G2' | 'G3';
+      continuity?: 'circular' | 'G2' | 'G3' | 'custom';
+      fullness?: number;
       cornerFlavor?: 'patch' | 'mitre' | 'setback';
+      concentricWall?: boolean;
+      concentricWallRef?: 'outer' | 'inner';
+      propagate?: boolean;
       exactPreview?: boolean;
     },
   ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
@@ -4723,6 +4727,15 @@ export class SMLibKernelAdapter {
     part: SmlibPart | ShapeHandle,
     edgeNames: string[],
     budgetMs = 1200,
+    options?: {
+      filletType?: 'constant' | 'chordLength' | 'variable';
+      continuity?: 'circular' | 'G2' | 'G3' | 'custom';
+      fullness?: number;
+      cornerFlavor?: 'patch' | 'mitre' | 'setback';
+      concentricWall?: boolean;
+      concentricWallRef?: 'outer' | 'inner';
+      propagate?: boolean;
+    },
   ): { maxRadiusMm: number; error?: string } {
     if (!this.smlib) throw new Error('Kernel not initialized');
     if (edgeNames.length === 0) return { maxRadiusMm: 0, error: 'Fillet needs an edge name.' };
@@ -4758,12 +4771,21 @@ export class SMLibKernelAdapter {
       const rolloverCeiling = (maxDim * maxDim + minFaceSpan * minFaceSpan) / (2 * minFaceSpan);
       const maxSearchHi = Math.max(diag * 4, Math.min(rolloverCeiling * 1.1, diag * 25), 2);
 
+      const hasWallPairs = findWallCornerPairs(selected).length > 0;
+      const hasCustomMaxOpts = Boolean(
+        hasWallPairs ||
+          (options?.filletType && options.filletType !== 'constant') ||
+          (options?.continuity && options.continuity !== 'circular') ||
+          (options?.cornerFlavor && options.cornerFlavor !== 'patch') ||
+          options?.concentricWall ||
+          options?.propagate === false,
+      );
       const tryRadius = (r: number): { ok: boolean; hint: number | null; err: string | null } => {
         try {
           let filleted =
-            performance.now() - startedAt > budgetMs * 0.35
+            !hasCustomMaxOpts && performance.now() - startedAt > budgetMs * 0.35
               ? prepared.work.fillet(selected, r)
-              : filletWithOverlapRetry(this.smlib!, prepared.work, selected, r);
+              : filletWithOverlapRetry(this.smlib!, prepared.work, selected, r, options);
           filleted = restoreClosedShellVoids(filleted, prepared.voids, 'Fillet');
           const valid = filleted.isValid();
           return valid ? { ok: true, hint: null, err: null } : { ok: false, hint: null, err: 'Fillet result is invalid.' };
@@ -15576,6 +15598,238 @@ function chordLengthToRadius(edge: Edge, chordMm: number): number {
   return chordMm / Math.SQRT2;
 }
 
+function findWallCornerPairs(
+  selected: Edge[],
+): Array<{ outIdx: number; inIdx: number; thickness: number }> {
+  if (selected.length < 2) return [];
+  type Vec3 = { x: number; y: number; z: number };
+  interface WallEdgeInfo {
+    idx: number;
+    convex: boolean;
+    p0: Vec3;
+    p1: Vec3;
+    mid: Vec3;
+    dir: Vec3;
+    len: number;
+    minProj: number;
+    maxProj: number;
+    nA: Vec3;
+    nB: Vec3;
+    air: Vec3;
+  }
+  const dot3 = (a: Vec3, b: Vec3) => a.x * b.x + a.y * b.y + a.z * b.z;
+  const norm3 = (v: Vec3): Vec3 | null => {
+    const l = Math.hypot(v.x, v.y, v.z);
+    return l > 1e-6 ? { x: v.x / l, y: v.y / l, z: v.z / l } : null;
+  };
+
+  const infos: WallEdgeInfo[] = [];
+  for (let i = 0; i < selected.length; i += 1) {
+    const e = selected[i]!;
+    try {
+      const len = e.length;
+      if (!(len > 0.05)) continue;
+      const p0 = e.start;
+      const p1 = e.end;
+      const mid = e.pointAt(0.5);
+      const chordLen = Math.hypot(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
+      if (chordLen < 0.05 || chordLen < len * 0.995) continue;
+      const dir: Vec3 = {
+        x: (p1.x - p0.x) / chordLen,
+        y: (p1.y - p0.y) / chordLen,
+        z: (p1.z - p0.z) / chordLen,
+      };
+      const conv = e.convexity;
+      if (conv !== 'convex' && conv !== 'concave') continue;
+      const fs = e.faces();
+      if (fs.length !== 2) continue;
+      const nA = norm3(fs[0]!.normalAt(mid));
+      const nB = norm3(fs[1]!.normalAt(mid));
+      if (!nA || !nB || dot3(nA, nB) > 0.95) continue;
+      const air = norm3({ x: nA.x + nB.x, y: nA.y + nB.y, z: nA.z + nB.z });
+      if (!air) continue;
+      const proj0 = dot3(p0, dir);
+      const proj1 = dot3(p1, dir);
+      infos.push({
+        idx: i,
+        convex: conv === 'convex',
+        p0,
+        p1,
+        mid,
+        dir,
+        len: chordLen,
+        minProj: Math.min(proj0, proj1),
+        maxProj: Math.max(proj0, proj1),
+        nA,
+        nB,
+        air,
+      });
+    } catch {
+      // Skip edges whose B-Rep metadata cannot be queried cleanly.
+    }
+  }
+
+  const outers = infos.filter((x) => x.convex);
+  const inners = infos.filter((x) => !x.convex);
+  if (outers.length === 0 || inners.length === 0) return [];
+
+  const candidates: Array<{ outIdx: number; inIdx: number; perpLen: number; thickness: number }> = [];
+  for (const out of outers) {
+    for (const inn of inners) {
+      if (Math.abs(dot3(out.dir, inn.dir)) < 0.99) continue;
+      if (dot3(out.air, inn.air) > -0.85) continue;
+      const inP0 = dot3(inn.p0, out.dir);
+      const inP1 = dot3(inn.p1, out.dir);
+      const overlap = Math.min(out.maxProj, Math.max(inP0, inP1)) - Math.max(out.minProj, Math.min(inP0, inP1));
+      if (overlap <= 0.25 * Math.min(out.len, inn.len)) continue;
+      const vx = out.mid.x - inn.mid.x;
+      const vy = out.mid.y - inn.mid.y;
+      const vz = out.mid.z - inn.mid.z;
+      const along = vx * out.dir.x + vy * out.dir.y + vz * out.dir.z;
+      const perp: Vec3 = {
+        x: vx - along * out.dir.x,
+        y: vy - along * out.dir.y,
+        z: vz - along * out.dir.z,
+      };
+      const perpLen = Math.hypot(perp.x, perp.y, perp.z);
+      if (perpLen < 0.05) continue;
+      if (dot3(perp, out.air) / perpLen < 0.85) continue;
+      const tA = dot3(perp, out.nA);
+      const tB = dot3(perp, out.nB);
+      if (tA <= 0.05 || tB <= 0.05) continue;
+      if (Math.abs(tA - tB) / Math.max(tA, tB) > 0.2) continue;
+      candidates.push({
+        outIdx: out.idx,
+        inIdx: inn.idx,
+        perpLen,
+        thickness: (tA + tB) * 0.5,
+      });
+    }
+  }
+  if (candidates.length === 0) return [];
+
+  candidates.sort((a, b) => a.perpLen - b.perpLen);
+  const usedOut = new Set<number>();
+  const usedIn = new Set<number>();
+  const pairs: Array<{ outIdx: number; inIdx: number; thickness: number }> = [];
+  for (const c of candidates) {
+    if (usedOut.has(c.outIdx) || usedIn.has(c.inIdx)) continue;
+    usedOut.add(c.outIdx);
+    usedIn.add(c.inIdx);
+    pairs.push({ outIdx: c.outIdx, inIdx: c.inIdx, thickness: c.thickness });
+  }
+  return pairs;
+}
+
+function computeConcentricEdgeRadii(
+  selected: Edge[],
+  radius: number,
+  ref: 'outer' | 'inner',
+  pairs: ReadonlyArray<{ outIdx: number; inIdx: number; thickness: number }>,
+): { edges: Edge[]; radii: number[] } | null {
+  if (pairs.length === 0) return null;
+  const assigned = new Map<number, number | null>(); // null => omit inner edge when R_out <= t
+  for (const p of pairs) {
+    if (ref === 'inner') {
+      assigned.set(p.inIdx, radius);
+      assigned.set(p.outIdx, radius + p.thickness);
+    } else {
+      assigned.set(p.outIdx, radius);
+      const innerR = radius - p.thickness;
+      assigned.set(p.inIdx, innerR >= 0.05 ? innerR : null);
+    }
+  }
+  const activeEdges: Edge[] = [];
+  const activeRadii: number[] = [];
+  for (let i = 0; i < selected.length; i += 1) {
+    if (assigned.has(i)) {
+      const r = assigned.get(i);
+      if (r === null || r === undefined) continue;
+      activeEdges.push(selected[i]!);
+      activeRadii.push(r);
+    } else {
+      activeEdges.push(selected[i]!);
+      activeRadii.push(radius);
+    }
+  }
+  if (activeEdges.length === 0) return null;
+  return { edges: activeEdges, radii: activeRadii };
+}
+
+/**
+ * When a fillet selection includes both outer (convex) and inner (concave) edges of the
+ * same thin wall, applying all edges in one simultaneous SMLib pass causes the outer
+ * fillet cylinder to slice through the un-filleted sharp inner corner (leaving detached
+ * square corner chunks on Circular fillets and causing G2/G3 to fail at small radii).
+ * Splitting vertex-disjoint inner-wall components into Pass 1 (concave first, reinforcing
+ * the inside corner) and remaining outer-wall components into Pass 2 eliminates both bugs.
+ */
+function splitThinWallFilletPasses(
+  activeEdges: Edge[],
+  pairs: ReadonlyArray<{ outIdx: number; inIdx: number }>,
+): { pass1Indices: number[]; pass2Indices: number[] } | null {
+  if (pairs.length === 0 || activeEdges.length < 2) return null;
+  const n = activeEdges.length;
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const find = (x: number): number => (parent[x] === x ? x : (parent[x] = find(parent[x]!)));
+  const unite = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[ra] = rb;
+  };
+  const ends = activeEdges.map((e) => ({ s: e.start, e: e.end }));
+  const near = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) =>
+    Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) < 1e-2;
+  for (let i = 0; i < n; i += 1) {
+    const ei = ends[i]!;
+    for (let j = i + 1; j < n; j += 1) {
+      const ej = ends[j]!;
+      if (near(ei.s, ej.s) || near(ei.s, ej.e) || near(ei.e, ej.s) || near(ei.e, ej.e)) {
+        unite(i, j);
+      }
+    }
+  }
+  const innerComps = new Set<number>();
+  const outerComps = new Set<number>();
+  for (const p of pairs) {
+    innerComps.add(find(p.inIdx));
+    outerComps.add(find(p.outIdx));
+  }
+  for (const c of innerComps) {
+    if (outerComps.has(c)) return null;
+  }
+  const pass1Indices: number[] = [];
+  const pass2Indices: number[] = [];
+  for (let i = 0; i < n; i += 1) {
+    if (innerComps.has(find(i))) pass1Indices.push(i);
+    else pass2Indices.push(i);
+  }
+  if (pass1Indices.length === 0 || pass2Indices.length === 0) return null;
+  return { pass1Indices, pass2Indices };
+}
+
+function hasThreeWayCornerInSubset(edges: Edge[]): boolean {
+  if (edges.length < 3) return false;
+  const clusters: Array<{ x: number; y: number; z: number; count: number }> = [];
+  const add = (p: { x: number; y: number; z: number }) => {
+    for (const c of clusters) {
+      if (Math.hypot(c.x - p.x, c.y - p.y, c.z - p.z) < 0.05) {
+        c.count += 1;
+        return;
+      }
+    }
+    clusters.push({ x: p.x, y: p.y, z: p.z, count: 1 });
+  };
+  for (const e of edges) {
+    const s = e.start;
+    const en = e.end;
+    if (Math.hypot(en.x - s.x, en.y - s.y, en.z - s.z) < 0.05) continue;
+    add(s);
+    add(en);
+  }
+  return clusters.some((c) => c.count >= 3);
+}
+
 function filletWithOverlapRetry(
   smlib: typeof import('@classcad/smlibwasm'),
   work: SmlibPart,
@@ -15584,28 +15838,97 @@ function filletWithOverlapRetry(
   options?: {
     filletType?: 'constant' | 'chordLength' | 'variable';
     radiusEnd?: number;
-    continuity?: 'circular' | 'G2' | 'G3';
+    continuity?: 'circular' | 'G2' | 'G3' | 'custom';
+    fullness?: number;
     cornerFlavor?: 'patch' | 'mitre' | 'setback';
+    concentricWall?: boolean;
+    concentricWallRef?: 'outer' | 'inner';
+    propagate?: boolean;
   },
 ): SmlibPart {
   const filletType = options?.filletType ?? 'constant';
   const isVariable = filletType === 'variable' && options?.radiusEnd != null && options.radiusEnd > 0;
+  const initialWallPairs = findWallCornerPairs(selected);
+  const concentric =
+    !isVariable && filletType === 'constant' && options?.concentricWall
+      ? computeConcentricEdgeRadii(
+          selected,
+          radius,
+          options.concentricWallRef === 'inner' ? 'inner' : 'outer',
+          initialWallPairs,
+        )
+      : null;
+  const activeSelected = concentric ? concentric.edges : selected;
+  const activeWallPairs = concentric ? findWallCornerPairs(activeSelected) : initialWallPairs;
   const radiusArg: number | number[] | { start: number; end: number } = isVariable
     ? { start: radius, end: options!.radiusEnd! }
-    : filletType === 'chordLength'
-      ? selected.map((e) => chordLengthToRadius(e, radius))
-      : radius;
-  const baseFilletOpts: Record<string, unknown> = {};
-  if (!isVariable && options?.continuity && options.continuity !== 'circular') {
-    baseFilletOpts.continuity = options.continuity;
-  }
-  if (options?.cornerFlavor === 'mitre') {
-    baseFilletOpts.corners = 'mitre';
-  } else if (!isVariable && options?.cornerFlavor === 'setback') {
-    const maxR = Array.isArray(radiusArg) ? Math.max(...radiusArg) : radius;
-    baseFilletOpts.setback = maxR * 1.5;
-  }
+    : concentric
+      ? concentric.radii
+      : filletType === 'chordLength'
+        ? activeSelected.map((e) => chordLengthToRadius(e, radius))
+        : radius;
+  const radiusForEdge = Array.isArray(radiusArg)
+    ? (e: Edge) => {
+        const idx = activeSelected.findIndex((se) => se.equals(e));
+        return idx >= 0 ? radiusArg[idx]! : radius;
+      }
+    : null;
+  const makePassOpts = (passEdges: Edge[], passRadius: number | number[] | { start: number; end: number }) => {
+    const opts: Record<string, unknown> = {};
+    if (options?.propagate === false) {
+      opts.propagate = false;
+    }
+    if (!isVariable && options?.continuity && options.continuity !== 'circular') {
+      if (options.continuity === 'custom') {
+        opts.continuity = 'G1';
+        if (typeof options.fullness === 'number' && Number.isFinite(options.fullness)) {
+          opts.fullness = options.fullness;
+        }
+      } else {
+        opts.continuity = options.continuity;
+        // SMLib's G3 solver sporadically fails at fullness=1.0 and succeeds at 0.9; pinning
+        // G3 to a single consistent fullness prevents the blend width from jumping back and
+        // forth as the user drags the radius.
+        if (options.continuity === 'G3') {
+          opts.fullness = 0.9;
+        }
+      }
+    }
+    if (options?.cornerFlavor === 'mitre' && hasThreeWayCornerInSubset(passEdges)) {
+      opts.corners = 'mitre';
+    } else if (!isVariable && options?.cornerFlavor === 'setback' && hasThreeWayCornerInSubset(passEdges)) {
+      const maxR = Array.isArray(passRadius) ? Math.max(...passRadius) : radius;
+      opts.setback = maxR * 1.5;
+    }
+    return opts;
+  };
+  const baseFilletOpts = makePassOpts(activeSelected, radiusArg);
   const hasCustomOpts = Object.keys(baseFilletOpts).length > 0;
+  const runFilletPass = (
+    target: SmlibPart,
+    passEdges: Edge[],
+    passRadius: number | number[] | { start: number; end: number },
+    passOpts: Record<string, unknown>,
+  ): SmlibPart => {
+    const hasOpts = Object.keys(passOpts).length > 0;
+    try {
+      return hasOpts
+        ? target.fillet(passEdges, passRadius as never, passOpts as never)
+        : target.fillet(passEdges, passRadius as never);
+    } catch (passErr) {
+      // SMLib's G3 blend corner solver hits a numerical convergence limit around r>=10mm at
+      // fullness=1.0; retrying once with fullness=0.9 extends usable G3 radii cleanly.
+      if (options?.continuity === 'G3' && passOpts.fullness === undefined) {
+        try {
+          const softer = target.fillet(passEdges, passRadius as never, { ...passOpts, fullness: 0.9 } as never);
+          if (softer.isValid()) return softer;
+        } catch {
+          // Fall through and throw the original error.
+        }
+      }
+      throw passErr;
+    }
+  };
   const bboxOvershoots = (before: SmlibPart, after: SmlibPart, tol = 0.05): boolean => {
     const b0 = before.bbox();
     const b1 = after.bbox();
@@ -15619,20 +15942,112 @@ function filletWithOverlapRetry(
     );
   };
   try {
-    const built = hasCustomOpts
-      ? work.fillet(selected, radiusArg as never, baseFilletOpts as never)
-      : work.fillet(selected, radiusArg as never);
+    // Thin-wall two-pass ordering: whenever outer (convex) + inner (concave) corners of the
+    // same wall are selected together and don't share vertices, fillet inner corners first so
+    // they reinforce the corner before outer fillets trim the outside wall.
+    const wallSplit = splitThinWallFilletPasses(activeSelected, activeWallPairs);
+    if (wallSplit) {
+      const p1Edges = wallSplit.pass1Indices.map((i) => activeSelected[i]!);
+      const p1Radius = Array.isArray(radiusArg)
+        ? wallSplit.pass1Indices.map((i) => radiusArg[i]!)
+        : radiusArg;
+      const p2Specs = wallSplit.pass2Indices.map((i) => {
+        const e = activeSelected[i]!;
+        const s = e.start;
+        const en = e.end;
+        const mid = e.pointAt(0.5);
+        const dx = en.x - s.x;
+        const dy = en.y - s.y;
+        const dz = en.z - s.z;
+        const len = Math.hypot(dx, dy, dz) || 1;
+        return {
+          idx: i,
+          s,
+          en,
+          mid,
+          dir: { x: dx / len, y: dy / len, z: dz / len },
+          radius: Array.isArray(radiusArg) ? radiusArg[i]! : radius,
+        };
+      });
+      const afterInner = runFilletPass(work, p1Edges, p1Radius, makePassOpts(p1Edges, p1Radius));
+      const nextEdges = [...afterInner.edges()];
+      const usedNext = new Set<number>();
+      const matchedP2Edges: Edge[] = [];
+      const matchedP2Radii: number[] = [];
+      let allMatched = true;
+      for (const spec of p2Specs) {
+        let bestIdx = -1;
+        let bestScore = Infinity;
+        for (let j = 0; j < nextEdges.length; j += 1) {
+          if (usedNext.has(j)) continue;
+          const cand = nextEdges[j]!;
+          const cm = cand.pointAt(0.5);
+          const midDist = Math.hypot(cm.x - spec.mid.x, cm.y - spec.mid.y, cm.z - spec.mid.z);
+          if (midDist > 0.25) continue;
+          const cs = cand.start;
+          const ce = cand.end;
+          const sameEnd =
+            Math.hypot(cs.x - spec.s.x, cs.y - spec.s.y, cs.z - spec.s.z) < 0.1 &&
+            Math.hypot(ce.x - spec.en.x, ce.y - spec.en.y, ce.z - spec.en.z) < 0.1;
+          const revEnd =
+            Math.hypot(cs.x - spec.en.x, cs.y - spec.en.y, cs.z - spec.en.z) < 0.1 &&
+            Math.hypot(ce.x - spec.s.x, ce.y - spec.s.y, ce.z - spec.s.z) < 0.1;
+          if (sameEnd || revEnd) {
+            if (midDist < bestScore) {
+              bestScore = midDist;
+              bestIdx = j;
+            }
+          } else {
+            const cdx = ce.x - cs.x;
+            const cdy = ce.y - cs.y;
+            const cdz = ce.z - cs.z;
+            const clen = Math.hypot(cdx, cdy, cdz) || 1;
+            const dot = Math.abs((cdx / clen) * spec.dir.x + (cdy / clen) * spec.dir.y + (cdz / clen) * spec.dir.z);
+            if (dot > 0.99 && midDist + 0.5 < bestScore) {
+              bestScore = midDist + 0.5;
+              bestIdx = j;
+            }
+          }
+        }
+        if (bestIdx < 0) {
+          allMatched = false;
+          break;
+        }
+        usedNext.add(bestIdx);
+        matchedP2Edges.push(nextEdges[bestIdx]!);
+        matchedP2Radii.push(spec.radius);
+      }
+      if (allMatched && matchedP2Edges.length === p2Specs.length) {
+        const p2Radius = Array.isArray(radiusArg) ? matchedP2Radii : radiusArg;
+        const afterOuter = runFilletPass(afterInner, matchedP2Edges, p2Radius, makePassOpts(matchedP2Edges, p2Radius));
+        if (afterOuter.isValid() && !bboxOvershoots(work, afterOuter)) {
+          return afterOuter;
+        }
+      }
+    }
+
+    const built = runFilletPass(work, activeSelected, radiusArg, baseFilletOpts);
     // A valid fillet (convex or concave) can never expand the solid's bounding box beyond the
     // input solid. If SMLib silently extruded a shallow pocket/step wall out into open air instead
     // of rolling over onto the outer boundary, fall back to exact rollover construction.
     if (!isVariable && !hasCustomOpts && typeof radiusArg === 'number' && bboxOvershoots(work, built)) {
-      const rolled = tryConcaveCircularPocketRolloverFillet(smlib, work, selected, radiusArg);
+      const rolled = tryConcaveCircularPocketRolloverFillet(smlib, work, activeSelected, radiusArg);
       if (rolled) return rolled;
     }
     return built;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (/only seam or smooth edges, nothing to fillet/i.test(msg)) return work;
+    if (options?.continuity === 'G3' && /fillet failed|could not build/i.test(msg)) {
+      throw new Error(
+        'G3 blend hit a kernel corner-solver limit at this radius — try a smaller radius or switch to G2 (squircle) or Circular.',
+      );
+    }
+    if (options?.continuity === 'G2' && /fillet failed|could not build/i.test(msg)) {
+      throw new Error(
+        'G2 blend could not solve at this radius — try a smaller radius or switch to Circular.',
+      );
+    }
     // If non-default flavor/variable mode failed, rethrow directly so user sees the exact kernel reason
     if (isVariable || hasCustomOpts) throw err;
     const isOverlap = OVERLAP_FILLET_ERR_RE.test(msg);
@@ -15641,21 +16056,22 @@ function filletWithOverlapRetry(
     // Only retry with propagate:false if at least one selected open edge actually meets an
     // unselected smooth-tangent neighbor; otherwise propagate:false would re-run the exact
     // same failing multi-edge kernel + Forge call a second time (doubling failure latency).
-    const canPropagate = hasUnselectedTangentNeighbor(work, selected);
+    const canPropagate = hasUnselectedTangentNeighbor(work, activeSelected);
     const inputStrict = work.isValid({ strict: true });
     // SMLib's rolling-ball corner solver is sensitive to the input edge list ordering;
     // when arbitrary click/export order fails, retrying in the solid's topological edge
     // order (and reversed) often succeeds cleanly in a single simultaneous pass.
-    if (selected.length > 1) {
+    if (activeSelected.length > 1) {
       const workEdges = [...work.edges()];
-      const topoOrdered = workEdges.filter((we) => selected.some((se) => we.equals(se)));
+      const topoOrdered = workEdges.filter((we) => activeSelected.some((se) => we.equals(se)));
       const sameOrder =
-        topoOrdered.length === selected.length && topoOrdered.every((e, i) => e.equals(selected[i]!));
+        topoOrdered.length === activeSelected.length && topoOrdered.every((e, i) => e.equals(activeSelected[i]!));
       const candidates = sameOrder ? [topoOrdered.slice().reverse()] : [topoOrdered, topoOrdered.slice().reverse()];
       for (const ordered of candidates) {
-        if (ordered.length !== selected.length) continue;
+        if (ordered.length !== activeSelected.length) continue;
         try {
-          const retried = work.fillet(ordered, radius);
+          const orderedRadius = radiusForEdge ? ordered.map(radiusForEdge) : radius;
+          const retried = work.fillet(ordered, orderedRadius as never);
           if (retried.isValid() && (!inputStrict || retried.check().length === 0) && !bboxOvershoots(work, retried)) {
             return retried;
           }
@@ -15670,7 +16086,7 @@ function filletWithOverlapRetry(
       // around 2mm corner arcs onto side walls), retry with propagate:false on the exact
       // selected edges only before falling back to concave Boolean fallback.
       try {
-        const nonProp = work.fillet(selected, radius, { propagate: false });
+        const nonProp = work.fillet(activeSelected, radiusArg as never, { propagate: false });
         if (nonProp.isValid() && (!inputStrict || nonProp.check().length === 0) && !bboxOvershoots(work, nonProp)) {
           return nonProp;
         }
@@ -15680,7 +16096,7 @@ function filletWithOverlapRetry(
     }
     if (isCornerOrKernelFail && !isOverlap) {
       try {
-        const nonProp = work.fillet(selected, radius, { propagate: false });
+        const nonProp = work.fillet(activeSelected, radiusArg as never, { propagate: false });
         if (nonProp.isValid() && (!inputStrict || nonProp.check().length === 0) && !bboxOvershoots(work, nonProp)) {
           return nonProp;
         }
@@ -15688,6 +16104,7 @@ function filletWithOverlapRetry(
         // Fall through to connected-component / concave Boolean fallback or original error.
       }
     }
+    if (Array.isArray(radiusArg)) throw err;
     if ((isCornerOrKernelFail || isOverlap) && selected.length > 1) {
       // Connected-component fallback: when a multi-edge fillet spans disjoint edge chains
       // (or chains that only interact across a thin wall/tangent pinch), applying one

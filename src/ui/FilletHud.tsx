@@ -1,7 +1,13 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useKernelStore } from '../kernel/client';
+import {
+  type ConcentricWallInfo,
+  detectConcentricWallPairs,
+  filletCornerAvailability,
+} from '../solid/filletGizmo';
 import { useFilletStore } from '../solid/filletSession';
 import type {
+  ConcentricWallRef,
   FilletContinuity,
   FilletCornerFlavor,
   FilletType,
@@ -41,6 +47,8 @@ function FilletHudInner() {
   const radiusEnd = useFilletStore((s) => s.radiusEnd);
   const continuity = useFilletStore((s) => s.continuity);
   const cornerFlavor = useFilletStore((s) => s.cornerFlavor);
+  const concentricWall = useFilletStore((s) => s.concentricWall);
+  const concentricWallRef = useFilletStore((s) => s.concentricWallRef);
   const edges = useFilletStore((s) => s.edges);
   const vertices = useFilletStore((s) => s.vertices);
   const error = useFilletStore((s) => s.error);
@@ -48,11 +56,16 @@ function FilletHudInner() {
   const maxRadiusMm = useFilletStore((s) => s.maxRadiusMm);
   const atMaxLimit = useFilletStore((s) => s.atMaxLimit);
   const previewError = useKernelStore((s) => (active ? s.previewError : null));
+  const solids = useKernelStore((s) => s.solids);
+  const { canMitre, canSetback } = useMemo(() => filletCornerAvailability(edges, solids), [edges, solids]);
+  const wallInfo = useMemo(() => detectConcentricWallPairs(edges, solids), [edges, solids]);
   const setRadius = useFilletStore((s) => s.setRadius);
   const setFilletType = useFilletStore((s) => s.setFilletType);
   const setRadiusEnd = useFilletStore((s) => s.setRadiusEnd);
   const setContinuity = useFilletStore((s) => s.setContinuity);
   const setCornerFlavor = useFilletStore((s) => s.setCornerFlavor);
+  const setConcentricWall = useFilletStore((s) => s.setConcentricWall);
+  const swapConcentricWallRef = useFilletStore((s) => s.swapConcentricWallRef);
   const setVertexEdgeDistances = useFilletStore((s) => s.setVertexEdgeDistances);
   const vertexSnapEnabled = useFilletStore((s) => s.vertexSnapEnabled);
   const toggleVertexSnap = useFilletStore((s) => s.toggleVertexSnap);
@@ -62,14 +75,31 @@ function FilletHudInner() {
   const isVertexMode = vertices.length > 0 && edges.length === 0;
 
   const radiusRef = useRef<HTMLInputElement>(null);
+  const radiusEndRef = useRef<HTMLInputElement>(null);
   const radiusTyped = useFilletStore((s) => s.radiusTyped);
   const [radiusHot, setRadiusHot] = useState(false);
 
   useEffect(() => {
     if (!active) return;
     useToolDockStore.getState().clearToolSize('fillet');
-    return bindDraggedInput('fillet-radius', () => radiusRef.current);
+    const unbindStart = bindDraggedInput('fillet-radius', () => radiusRef.current);
+    const unbindEnd = bindDraggedInput('fillet-radius-end', () => radiusEndRef.current);
+    return () => {
+      unbindStart();
+      unbindEnd();
+    };
   }, [active]);
+
+  useEffect(() => {
+    if (!active || solids.length === 0) return;
+    if (cornerFlavor === 'mitre' && !canMitre) setCornerFlavor('patch');
+    else if (cornerFlavor === 'setback' && !canSetback) setCornerFlavor('patch');
+  }, [active, solids.length, cornerFlavor, canMitre, canSetback, setCornerFlavor]);
+
+  useEffect(() => {
+    if (!active || solids.length === 0) return;
+    if (concentricWall && wallInfo.pairCount === 0) setConcentricWall(false);
+  }, [active, solids.length, concentricWall, wallInfo.pairCount, setConcentricWall]);
 
   useLayoutEffect(() => {
     if (!active || radiusTyped) return;
@@ -96,10 +126,16 @@ function FilletHudInner() {
         radiusEnd={radiusEnd}
         continuity={continuity}
         cornerFlavor={cornerFlavor}
+        concentricWall={concentricWall}
+        concentricWallRef={concentricWallRef}
+        wallInfo={wallInfo}
+        canMitre={canMitre}
+        canSetback={canSetback}
         maxRadiusMm={maxRadiusMm}
         atMaxLimit={atMaxLimit}
         radiusHot={radiusHot}
         radiusRef={radiusRef}
+        radiusEndRef={radiusEndRef}
         snapEnabled={vertexSnapEnabled}
         setRadiusHot={setRadiusHot}
         setRadius={setRadius}
@@ -107,6 +143,8 @@ function FilletHudInner() {
         setRadiusEnd={setRadiusEnd}
         setContinuity={setContinuity}
         setCornerFlavor={setCornerFlavor}
+        setConcentricWall={setConcentricWall}
+        swapConcentricWallRef={swapConcentricWallRef}
         setVertexEdgeDistances={setVertexEdgeDistances}
         toggleVertexSnap={toggleVertexSnap}
       />
@@ -122,10 +160,16 @@ function FilletHudBody({
   radiusEnd,
   continuity,
   cornerFlavor,
+  concentricWall,
+  concentricWallRef,
+  wallInfo,
+  canMitre,
+  canSetback,
   maxRadiusMm,
   atMaxLimit,
   radiusHot,
   radiusRef,
+  radiusEndRef,
   snapEnabled,
   setRadiusHot,
   setRadius,
@@ -133,6 +177,8 @@ function FilletHudBody({
   setRadiusEnd,
   setContinuity,
   setCornerFlavor,
+  setConcentricWall,
+  swapConcentricWallRef,
   setVertexEdgeDistances,
   toggleVertexSnap,
 }: {
@@ -143,27 +189,52 @@ function FilletHudBody({
   radiusEnd: string;
   continuity: FilletContinuity;
   cornerFlavor: FilletCornerFlavor;
+  concentricWall: boolean;
+  concentricWallRef: ConcentricWallRef;
+  wallInfo: ConcentricWallInfo;
+  canMitre: boolean;
+  canSetback: boolean;
   maxRadiusMm: number | null;
   atMaxLimit: boolean;
   radiusHot: boolean;
   radiusRef: React.RefObject<HTMLInputElement | null>;
+  radiusEndRef: React.RefObject<HTMLInputElement | null>;
   snapEnabled: boolean;
   setRadiusHot: (hot: boolean) => void;
   setRadius: (value: string, source: 'type' | 'drag') => void;
   setFilletType: (filletType: FilletType) => void;
-  setRadiusEnd: (value: string) => void;
+  setRadiusEnd: (value: string, source?: 'type' | 'drag') => void;
   setContinuity: (continuity: FilletContinuity) => void;
   setCornerFlavor: (cornerFlavor: FilletCornerFlavor) => void;
+  setConcentricWall: (on: boolean) => void;
+  swapConcentricWallRef: () => void;
   setVertexEdgeDistances: (index: number, distances: number[] | undefined) => void;
   toggleVertexSnap: () => void;
 }) {
   const layout = useHudLayout();
+  const tangentChain = useFilletStore((s) => s.tangentChain);
+  const setTangentChain = useFilletStore((s) => s.setTangentChain);
+  const fullness = useFilletStore((s) => s.fullness);
+  const setFullness = useFilletStore((s) => s.setFullness);
+  const clearEdges = useFilletStore((s) => s.clearEdges);
+  const clearVertices = useFilletStore((s) => s.clearVertices);
   const displayUnit = useDisplayLengthUnit();
   const [radiusEndHot, setRadiusEndHot] = useState(false);
   const isVertexMode = vertices.length > 0 && edgesCount === 0;
   const verticesCount = vertices.length;
-  const parsedRadius = Number.parseFloat(radius.replace(/mm$/i, '').trim());
-  const baseRadiusMm = Number.isFinite(parsedRadius) && parsedRadius > 0 ? parsedRadius : 0;
+  const parsedRadius = Number.parseFloat(radius.replace(/(mm|cm|in)$/i, '').trim());
+  const radiusScaleMm = /mm$/i.test(radius.trim())
+    ? 1
+    : /cm$/i.test(radius.trim())
+      ? 10
+      : /in$/i.test(radius.trim())
+        ? 25.4
+        : displayUnit === 'cm'
+          ? 10
+          : displayUnit === 'in'
+            ? 25.4
+            : 1;
+  const baseRadiusMm = Number.isFinite(parsedRadius) && parsedRadius > 0 ? parsedRadius * radiusScaleMm : 0;
   const totalSelected = edgesCount + verticesCount;
   const selectionLabel =
     totalSelected === 0
@@ -207,6 +278,33 @@ function FilletHudBody({
         >
           {selectionLabel}
         </span>
+        {totalSelected > 0 ? (
+          <button
+            type="button"
+            aria-label="Clear selected edges"
+            title="Clear selection"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              clearEdges();
+              clearVertices();
+            }}
+            style={{
+              width: 20,
+              height: 20,
+              padding: 0,
+              marginRight: 3,
+              border: 'none',
+              borderRadius: 4,
+              background: 'transparent',
+              color: cssVar('text-muted'),
+              fontSize: 14,
+              lineHeight: 1,
+              cursor: 'pointer',
+            }}
+          >
+            ×
+          </button>
+        ) : null}
       </HudStatusPill>
 
       {!isVertexMode && (
@@ -214,15 +312,16 @@ function FilletHudBody({
           <HudSegmented ariaLabel="Fillet radius type">
             {(
               [
-                ['constant', 'Constant'],
-                ['chordLength', 'Chord'],
-                ['variable', 'Variable'],
+                ['constant', 'Constant', 'Constant radius along the entire edge'],
+                ['chordLength', 'Chord', 'Constant surface width (chord) across the blend even when face angles vary'],
+                ['variable', 'Variable', 'Taper smoothly from Start R to End R along the edge'],
               ] as const
-            ).map(([id, label]) => (
+            ).map(([id, label, tooltip]) => (
               <button
                 key={id}
                 type="button"
                 aria-pressed={filletType === id}
+                title={tooltip}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => setFilletType(id)}
                 style={adaptiveModeBtnStyle('solid', filletType === id, layout)}
@@ -240,7 +339,11 @@ function FilletHudBody({
             ? 'Chord'
             : filletType === 'variable'
               ? 'Start R'
-              : 'Radius'
+              : concentricWall && wallInfo.pairCount > 0
+                ? concentricWallRef === 'inner'
+                  ? 'Inner R'
+                  : 'Outer R'
+                : 'Radius'
         }
         hideLabelInHorizontal
       >
@@ -287,6 +390,7 @@ function FilletHudBody({
         <HudField label="End R" hideLabelInHorizontal>
           <label style={adaptiveFieldBoxStyle('solid', radiusEndHot, layout)}>
             <VariableOfferInput
+              ref={radiusEndRef}
               value={radiusEnd.replace(/mm$/i, '')}
               placeholder="2"
               aria-label="Fillet end radius"
@@ -295,7 +399,7 @@ function FilletHudBody({
               spellCheck={false}
               onFocus={() => setRadiusEndHot(true)}
               onBlur={() => setRadiusEndHot(false)}
-              onChange={(event) => setRadiusEnd(event.target.value)}
+              onChange={(event) => setRadiusEnd(event.target.value, 'type')}
               style={adaptiveInputStyle(layout, 52, radiusEnd.replace(/mm$/i, ''))}
             />
             <span style={unitStyle}>{displayUnit} R2</span>
@@ -309,9 +413,10 @@ function FilletHudBody({
             <HudSegmented ariaLabel="Fillet profile flavor">
               {(
                 [
-                  ['circular', 'Circular'],
+                  ['circular', 'Circ'],
                   ['G2', 'G2'],
                   ['G3', 'G3'],
+                  ['custom', 'Custom'],
                 ] as const
               ).map(([id, label]) => {
                 const disabled = filletType === 'variable' && id !== 'circular';
@@ -325,13 +430,21 @@ function FilletHudBody({
                       disabled
                         ? 'Variable radius supports Circular profile only'
                         : id === 'circular'
-                          ? 'Rolling-ball circular arc'
-                          : `${id} curvature-continuous blend`
+                          ? 'Rolling-ball circular arc (G1 tangent-continuous)'
+                          : id === 'G2'
+                            ? 'Curvature-continuous "squircle" blend — smooth reflections with no highlight crease'
+                            : id === 'G3'
+                              ? 'Ultra-smooth G3 blend — continuous rate of curvature change for Class-A surfaces (best for smaller radii)'
+                              : 'Custom tangency weight — adjust blend fullness continuously from flatter (0.25) to fuller (2.0)'
                     }
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => setContinuity(id)}
                     style={{
                       ...adaptiveModeBtnStyle('solid', continuity === id, layout),
+                      padding: layout === 'vertical' ? '0 7px' : undefined,
+                      fontSize: layout === 'vertical' ? 11.5 : undefined,
+                      flex: '0 0 auto',
+                      whiteSpace: 'nowrap',
                       opacity: disabled ? 0.4 : 1,
                       cursor: disabled ? 'default' : 'pointer',
                     }}
@@ -343,6 +456,53 @@ function FilletHudBody({
             </HudSegmented>
           </HudField>
 
+          {continuity === 'custom' && filletType !== 'variable' && (
+            <HudField label="Weight" hideLabelInHorizontal>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  width: layout === 'vertical' ? '100%' : 148,
+                  minWidth: 120,
+                }}
+              >
+                <input
+                  type="range"
+                  min={0.25}
+                  max={2.0}
+                  step={0.05}
+                  value={fullness}
+                  aria-label="Tangency weight"
+                  title="Tangency weight: < 1.0 flatter, 1.0 balanced, > 1.0 fuller (double-click number to reset)"
+                  onChange={(e) => setFullness(Number(e.target.value))}
+                  style={{
+                    flex: 1,
+                    minWidth: 70,
+                    margin: 0,
+                    cursor: 'pointer',
+                    accentColor: cssVar('accent'),
+                  }}
+                />
+                <span
+                  onDoubleClick={() => setFullness(1.0)}
+                  title="Double-click to reset to 1.00"
+                  style={{
+                    fontSize: 11,
+                    fontVariantNumeric: 'tabular-nums',
+                    color: cssVar('text'),
+                    minWidth: 28,
+                    textAlign: 'right',
+                    cursor: 'pointer',
+                    userSelect: 'none',
+                  }}
+                >
+                  {fullness.toFixed(2)}
+                </span>
+              </div>
+            </HudField>
+          )}
+
           <HudField label="Corner" hideLabelInHorizontal>
             <HudSegmented ariaLabel="Fillet corner flavor">
               {(
@@ -352,7 +512,9 @@ function FilletHudBody({
                   ['setback', 'Setback'],
                 ] as const
               ).map(([id, label]) => {
-                const disabled = filletType === 'variable' && id === 'setback';
+                const disabled =
+                  (id === 'mitre' && !canMitre) ||
+                  (id === 'setback' && (filletType === 'variable' || !canSetback));
                 return (
                   <button
                     key={id}
@@ -363,15 +525,21 @@ function FilletHudBody({
                       id === 'patch'
                         ? 'Standard ball corner patch'
                         : id === 'mitre'
-                          ? 'Machined mitre lines (3+ convex edges)'
-                          : 'Softer molded setback corner (3+ edges)'
+                          ? canMitre
+                            ? 'Machined mitre seams (3 convex or 3 concave edges meeting at a corner)'
+                            : 'Select all 3 edges meeting at a corner to use Mitre'
+                          : filletType === 'variable'
+                            ? 'Variable radius does not support Setback'
+                            : canSetback
+                              ? 'Softer molded setback corner (3+ edges meeting at a corner)'
+                              : 'Select all 3+ edges meeting at a corner to use Setback'
                     }
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => setCornerFlavor(id)}
                     style={{
                       ...adaptiveModeBtnStyle('solid', cornerFlavor === id, layout),
-                      opacity: disabled ? 0.4 : 1,
-                      cursor: disabled ? 'default' : 'pointer',
+                      opacity: disabled ? 0.38 : 1,
+                      cursor: disabled ? 'not-allowed' : 'pointer',
                     }}
                   >
                     {label}
@@ -379,6 +547,100 @@ function FilletHudBody({
                 );
               })}
             </HudSegmented>
+          </HudField>
+
+          {filletType === 'constant' && wallInfo.pairCount > 0 && (
+            <>
+              <HudField label="Wall" hideLabelInHorizontal>
+                <HudSegmented ariaLabel="Uniform wall thickness fillet">
+                  {concentricWall && (
+                    <button
+                      type="button"
+                      title={
+                        concentricWallRef === 'outer'
+                          ? 'Radius controls Outer corner — click to swap so Radius controls Inner corner'
+                          : 'Radius controls Inner corner — click to swap so Radius controls Outer corner'
+                      }
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => swapConcentricWallRef()}
+                      style={adaptiveModeBtnStyle('solid', false, layout)}
+                    >
+                      {concentricWallRef === 'outer' ? 'Outer ⇄' : 'Inner ⇄'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-pressed={concentricWall}
+                    title="Keep uniform wall thickness (R_out − R_in = wall thickness) across paired outer/inner corners for clean 3D printing"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => setConcentricWall(!concentricWall)}
+                    style={adaptiveModeBtnStyle('solid', concentricWall, layout)}
+                  >
+                    Uniform
+                  </button>
+                </HudSegmented>
+              </HudField>
+              {concentricWall && layout === 'vertical' && (
+                <div
+                  style={{
+                    fontSize: 10.5,
+                    color: cssVar('text-muted'),
+                    marginTop: -4,
+                    textAlign: 'right',
+                    lineHeight: 1.35,
+                  }}
+                >
+                  {wallInfo.wallThicknessMm !== null && baseRadiusMm > 0 ? (
+                    concentricWallRef === 'outer' ? (
+                      baseRadiusMm - wallInfo.wallThicknessMm >= 0.05 ? (
+                        <>
+                          Out {formatLength(baseRadiusMm, displayUnit)} · In{' '}
+                          {formatLength(baseRadiusMm - wallInfo.wallThicknessMm, displayUnit)}
+                        </>
+                      ) : (
+                        <>Out {formatLength(baseRadiusMm, displayUnit)} · In sharp</>
+                      )
+                    ) : (
+                      <>
+                        Out {formatLength(baseRadiusMm + wallInfo.wallThicknessMm, displayUnit)} · In{' '}
+                        {formatLength(baseRadiusMm, displayUnit)}
+                      </>
+                    )
+                  ) : wallInfo.wallThicknessMm !== null ? (
+                    <>Wall {formatLength(wallInfo.wallThicknessMm, displayUnit)} ({wallInfo.pairCount} {wallInfo.pairCount === 1 ? 'pair' : 'pairs'})</>
+                  ) : (
+                    <>{wallInfo.pairCount} wall pairs ({formatLength(wallInfo.minWallThicknessMm ?? 0, displayUnit)}–{formatLength(wallInfo.maxWallThicknessMm ?? 0, displayUnit)})</>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+
+          <HudField label="Chain" hideLabelInHorizontal>
+            <label
+              title="Automatically follow smooth tangent-connected edges when clicking an edge"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                height: 24,
+                padding: '0 6px',
+                borderRadius: 5,
+                cursor: 'pointer',
+                fontSize: 11.5,
+                color: cssVar('text'),
+                userSelect: 'none',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={tangentChain}
+                onChange={(e) => setTangentChain(e.target.checked)}
+                style={{ margin: 0, cursor: 'pointer', accentColor: cssVar('accent') }}
+              />
+              <span>Tangent Chain</span>
+            </label>
           </HudField>
         </>
       )}

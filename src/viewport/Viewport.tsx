@@ -259,7 +259,7 @@ import {
   buildAlignMidpointTriangle,
   buildAlignReticleObject,
 } from './alignGlyph';
-import { filletGizmoFrame, FilletGizmoFrame } from '../solid/filletGizmo';
+import { edgeWirePointAtFraction, filletGizmoFrame, FilletGizmoFrame } from '../solid/filletGizmo';
 import { chamferGizmoFrame } from '../solid/chamferGizmo';
 import { FACE_PULL_PREVIEW_ID, screenSolids, sketchFacePreviewDocument } from '../solid/filletPreview';
 import { topoEdgeRef } from '../solid/fillet';
@@ -289,7 +289,7 @@ import {
   toPlaneUv,
   worldUnitsPerPixel,
 } from './planes';
-import { ExtrudeArrow, FacePull, poseExtrudeArrows, pulseBusyArrows, setExtrudeArrowHot, setExtrudePreviewBusy, syncExtrudePreview, syncFilletArrow, syncLoopFills, syncMultiArrows } from './loopFill';
+import { ExtrudeArrow, FacePull, poseExtrudeArrows, pulseBusyArrows, setExtrudeArrowHot, setExtrudePreviewBusy, syncExtrudePreview, syncFilletArrow, syncFilletArrows, syncLoopFills, syncMultiArrows } from './loopFill';
 import { syncHoleCutPreview } from './holeCutPreview';
 import { syncHoleSizeGrabber } from './holeSizeGrabber';
 import { syncSpherePreview } from './spherePreview';
@@ -1223,7 +1223,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const filletPreviewRef = useRef<THREE.Group>(new THREE.Group());
   const filletGroupRef = useRef<THREE.Group>(new THREE.Group());
   const vertexMarkersGroupRef = useRef<THREE.Group>(new THREE.Group());
-  const filletArrowRef = useRef<{ arrow: ExtrudeArrow; frame: FilletGizmoFrame } | null>(null);
+  const filletArrowRef = useRef<{ arrow: ExtrudeArrow; arrows: ExtrudeArrow[]; frame: FilletGizmoFrame } | null>(null);
   const chamferPreviewRef = useRef<THREE.Group>(new THREE.Group());
   const chamferGroupRef = useRef<THREE.Group>(new THREE.Group());
   const chamferArrowsRef = useRef<ExtrudeArrow[]>([]);
@@ -1529,6 +1529,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const filletAnchor = useFilletStore((s) => s.anchor);
   const filletAnchorEdge = useFilletStore((s) => s.anchorEdge);
   const filletRadius = useFilletStore((s) => s.radius);
+  const filletType = useFilletStore((s) => s.filletType);
+  const filletRadiusEnd = useFilletStore((s) => s.radiusEnd);
   const filletDragging = useFilletStore((s) => s.dragging);
   const filletPreviewSuppressed = useFilletStore((s) => s.previewSuppressed);
   const solidChamferMode = useChamferStore((s) => s.mode);
@@ -2754,7 +2756,11 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
         eye.normalize();
         const shown = displaySolidsRef.current;
         const hidden = bodiesRef.current;
-        const stamp = `${displaySolidsVersionRef.current}|${zoomRefineVersionRef.current}|${filletMaskVersionRef.current}|${eye.x.toFixed(3)}|${eye.y.toFixed(3)}|${eye.z.toFixed(3)}|${shown.map((solid) => `${solid.bodyId}:${hidden[solid.bodyId]?.visible === false ? 0 : 1}`).join(',')}`;
+        const isPersp = !isOrthographicCamera(camera);
+        const camPosKey = isPersp
+          ? `|p:${camera.position.x.toFixed(1)},${camera.position.y.toFixed(1)},${camera.position.z.toFixed(1)}`
+          : '';
+        const stamp = `${displaySolidsVersionRef.current}|${zoomRefineVersionRef.current}|${filletMaskVersionRef.current}|${eye.x.toFixed(3)}|${eye.y.toFixed(3)}|${eye.z.toFixed(3)}${camPosKey}|${shown.map((solid) => `${solid.bodyId}:${hidden[solid.bodyId]?.visible === false ? 0 : 1}`).join(',')}`;
         if (stamp !== outlineStamp) {
           outlineStamp = stamp;
           const outlineSolids =
@@ -2772,10 +2778,14 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
                       | undefined;
                     const idxAttr = refinedEntry.mesh.geometry.getIndex();
                     if (!posAttr || !idxAttr) return face;
+                    const normAttr = refinedEntry.mesh.geometry.getAttribute('normal') as
+                      | THREE.BufferAttribute
+                      | undefined;
                     return {
                       geomType: face.geomType,
                       positions: posAttr.array as ArrayLike<number>,
                       indices: idxAttr.array as ArrayLike<number>,
+                      ...(normAttr ? { normals: normAttr.array as ArrayLike<number> } : {}),
                     };
                   }),
                 }))
@@ -2790,6 +2800,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
               const segs = filletConvexSegsRef.current.get(bodyId);
               return segs && segs.length > 0 ? clipPolylineAgainstConvex(points, segs) : [points];
             },
+            isPersp ? [camera.position.x, camera.position.y, camera.position.z] : undefined,
           );
           applyClippingToObject(curveOutlineRef.current, clipPlanesRef.current);
           applyClippingToObject(xrayGroupRef.current, clipPlanesRef.current);
@@ -2808,7 +2819,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
           pulseBusyArrows(arrowsRef.current, nowMs);
         }
       }
-      if (filletArrowRef.current) poseExtrudeArrows([filletArrowRef.current.arrow], camera, container.clientHeight);
+      if (filletArrowRef.current) poseExtrudeArrows(filletArrowRef.current.arrows, camera, container.clientHeight);
       if (chamferArrowsRef.current.length) poseExtrudeArrows(chamferArrowsRef.current, camera, container.clientHeight);
       if (vertexMarkersGroupRef.current.children.length > 0) {
         for (const child of vertexMarkersGroupRef.current.children) {
@@ -8390,7 +8401,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       const direction = v.concave ? air.clone() : air.clone().negate();
       const frame: FilletGizmoFrame = { origin, direction, air, convex: !v.concave };
       const arrow = syncFilletArrow(group, frame.origin, frame.direction, frame.air, frame.convex, travelMm);
-      filletArrowRef.current = { arrow, frame };
+      filletArrowRef.current = { arrow, arrows: [arrow], frame };
       if (cameraController) {
         poseExtrudeArrows([arrow], cameraController.camera, containerRef.current?.clientHeight ?? 720);
       }
@@ -8409,6 +8420,33 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       return;
     }
 
+    if (filletType === 'variable') {
+      let travelEndMm = 0;
+      try {
+        travelEndMm = userLengthMm(filletRadiusEnd || '0', parameterContext(document));
+      } catch {}
+      const startPt = edgeWirePointAtFraction(edgeWire.points, 0.18);
+      const endPt = edgeWirePointAtFraction(edgeWire.points, 0.82);
+      const startFrame = filletGizmoFrame(edgeWire, solid, startPt);
+      const endFrame = filletGizmoFrame(edgeWire, solid, endPt);
+      if (!startFrame) {
+        filletArrowRef.current = null;
+        return;
+      }
+      const specs = [
+        { origin: startFrame.origin, direction: startFrame.direction, normal: startFrame.air, convex: startFrame.convex, travel: travelMm, side: 1 as const },
+        ...(endFrame
+          ? [{ origin: endFrame.origin, direction: endFrame.direction, normal: endFrame.air, convex: endFrame.convex, travel: travelEndMm, side: 2 as const }]
+          : []),
+      ];
+      const arrows = syncFilletArrows(group, specs);
+      filletArrowRef.current = { arrow: arrows[0]!, arrows, frame: startFrame };
+      if (cameraController) {
+        poseExtrudeArrows(arrows, cameraController.camera, containerRef.current?.clientHeight ?? 720);
+      }
+      return;
+    }
+
     const anchorVec = filletAnchor ? new THREE.Vector3(...filletAnchor) : null;
     const frame = filletGizmoFrame(edgeWire, solid, anchorVec);
     if (!frame) {
@@ -8417,8 +8455,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     }
 
     const arrow = syncFilletArrow(group, frame.origin, frame.direction, frame.air, frame.convex, travelMm);
-    filletArrowRef.current = { arrow, frame };
-  }, [filletActive, filletEdges, filletVertices, filletAnchor, filletAnchorEdge, solids, filletRadius, document, cameraController]);
+    filletArrowRef.current = { arrow, arrows: [arrow], frame };
+    if (cameraController) {
+      poseExtrudeArrows([arrow], cameraController.camera, containerRef.current?.clientHeight ?? 720);
+    }
+  }, [filletActive, filletEdges, filletVertices, filletAnchor, filletAnchorEdge, solids, filletRadius, filletType, filletRadiusEnd, document, cameraController]);
 
   useEffect(() => {
     const group = chamferPreviewRef.current;
@@ -13310,6 +13351,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         if (!face) useSelectionStore.getState().hoverFaceBody(null);
       },
       filletArrow: filletArrowRef.current?.arrow ?? null,
+      filletArrows: filletArrowRef.current?.arrows ?? [],
       chamferArrows: chamferArrowsRef.current,
       offsetArrow: offsetArrowRef.current,
       offsetArrows: offsetArrowsRef.current,
@@ -14111,7 +14153,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           sweepArrowsRef.current,
           holeArrowsRef.current,
         ];
-        if (filletArrowRef.current) arrowSets.push([filletArrowRef.current.arrow]);
+        if (filletArrowRef.current) arrowSets.push(filletArrowRef.current.arrows);
         if (offsetArrowsRef.current.length) arrowSets.push(offsetArrowsRef.current);
         const onArrow = arrowSets.some(
           (set) => set.length > 0 && Boolean(arrowUnderPointer(raycaster, set, cameraController.camera, height)),
@@ -14249,7 +14291,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         filletToolOn &&
         Boolean(
           filletArrowRef.current &&
-            arrowUnderPointer(raycaster, [filletArrowRef.current.arrow], cameraController.camera, pickHeight),
+            arrowUnderPointer(raycaster, filletArrowRef.current.arrows, cameraController.camera, pickHeight),
         );
       const onChamferArrow =
         chamferToolOn &&

@@ -60,8 +60,9 @@ export interface ToolGestureHost {
   rememberFace: (face: PickedFace) => void;
   /** Highlight a solid face under the pointer (e.g. while picking a sketch plane). */
   hoverFace?: (faceKey: string | null) => void;
-  /** The fillet radius arrow, when that tool is open. Extrude keeps using `arrows`. */
+  /** The fillet radius arrow(s), when that tool is open (1 for Constant/Chord/Vertex, 2 for Variable Start/End). */
   filletArrow?: ExtrudeArrow | null;
+  filletArrows?: ExtrudeArrow[];
   /** The solid chamfer arrows (1 for equal, 2 for two-distance), when Chamfer is open. */
   chamferArrows?: ExtrudeArrow[];
   /** The section analysis forward/backward arrows, when Section Analysis is open. */

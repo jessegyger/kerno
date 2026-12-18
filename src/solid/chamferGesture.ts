@@ -8,7 +8,7 @@ import { grabDragArrow, requestDragFocus } from '../ui/dragInput';
 import type { ExtrudeArrow } from '../viewport/loopFill';
 import { worldUnitsPerPixel } from '../viewport/planes';
 import { arrowUnderPointer, dragDistance, solidFaceUserData } from '../viewport/pointerMath';
-import { chamferChainRefs, edgeWireMidpoint } from './chamferGizmo';
+import { chamferChainRefs, chamferFaceBoundaryEdgeRefs, edgeWireMidpoint } from './chamferGizmo';
 import { useChamferStore } from './chamferSession';
 import { useSelectionStore } from '../session/selection';
 import { steerVertexCutAxis } from './vertexPick';
@@ -318,7 +318,12 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
       const mid = edgeWireMidpoint(wire.points);
       anchor = [mid.x, mid.y, mid.z];
     }
-    const chain = chamferChainRefs(curve.bodyId, curve.edgeName, solid as Pick<TessellatedSolid, 'edges' | 'nameTable'>);
+    const chain = chamferChainRefs(
+      curve.bodyId,
+      curve.edgeName,
+      solid as Pick<TessellatedSolid, 'edges' | 'nameTable'>,
+      state.tangentChain,
+    );
     if (chain.length === 0) return true;
     useChamferStore.getState().toggleEdgeChain(chain, anchor);
     return true;
@@ -353,7 +358,12 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
           const solid = host.solids.find((item) => item.bodyId === bestEdge.body);
           const fullChain =
             solid?.edges && solid.nameTable
-              ? chamferChainRefs(bestEdge.body, bestEdge.name, solid as Pick<TessellatedSolid, 'edges' | 'nameTable'>)
+              ? chamferChainRefs(
+                  bestEdge.body,
+                  bestEdge.name,
+                  solid as Pick<TessellatedSolid, 'edges' | 'nameTable'>,
+                  state.tangentChain,
+                )
               : [bestEdge];
           const toRemove = fullChain.filter((c) => state.edges.some((e) => e.body === c.body && e.name === c.name));
           useChamferStore.getState().toggleEdgeChain(toRemove.length > 0 ? toRemove : [bestEdge]);
@@ -371,10 +381,37 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
       const mid = edgeWireMidpoint(wire.points);
       anchor = [mid.x, mid.y, mid.z];
     }
-    const chain = chamferChainRefs(curve.bodyId, curve.edgeName, solid as Pick<TessellatedSolid, 'edges' | 'nameTable'>);
+    const chain = chamferChainRefs(
+      curve.bodyId,
+      curve.edgeName,
+      solid as Pick<TessellatedSolid, 'edges' | 'nameTable'>,
+      state.tangentChain,
+    );
     if (chain.length === 0) return true;
     useChamferStore.getState().toggleEdgeChain(chain, anchor);
     return true;
+  }
+  // Clicking a solid face inside Chamfer selects/deselects all sharp boundary edges of that face.
+  if (faceHit && faceData?.bodyId && faceData.faceName) {
+    const solid = host.solids.find((item) => item.bodyId === faceData.bodyId);
+    if (solid?.edges && solid.nameTable) {
+      const faceEdges = chamferFaceBoundaryEdgeRefs(
+        faceData.bodyId,
+        faceData.faceName,
+        solid as Pick<TessellatedSolid, 'faces' | 'edges' | 'nameTable'>,
+      );
+      if (faceEdges.length > 0) {
+        const firstWire = solid.edges.find((w) => w.edgeName === faceEdges[0].name);
+        const anchor: [number, number, number] | undefined = firstWire
+          ? (() => {
+              const mid = edgeWireMidpoint(firstWire.points);
+              return [mid.x, mid.y, mid.z];
+            })()
+          : [faceHit.point.x, faceHit.point.y, faceHit.point.z];
+        useChamferStore.getState().toggleEdgeChain(faceEdges, anchor);
+        return true;
+      }
+    }
   }
   return true;
 }

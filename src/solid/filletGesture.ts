@@ -9,13 +9,15 @@ import { grabDragArrow, requestDragFocus, snapFilletRadius } from '../ui/dragInp
 import type { ExtrudeArrow } from '../viewport/loopFill';
 import { worldUnitsPerPixel } from '../viewport/planes';
 import { arrowUnderPointer, dragDistance, solidFaceUserData } from '../viewport/pointerMath';
-import { edgeWireMidpoint, filletChainRefs } from './filletGizmo';
+import { edgeWireMidpoint, faceBoundaryEdgeRefs, filletChainRefs } from './filletGizmo';
 import { findOwningFilletFeature, useFilletStore } from './filletSession';
 import { useSelectionStore } from '../session/selection';
 import { steerVertexCutAxis } from './vertexPick';
 import type { VertexTargetRef } from './fillet';
 
 interface FilletDrag {
+  arrow: ExtrudeArrow;
+  side: 1 | 2;
   origin: THREE.Vector3;
   direction: THREE.Vector3;
   x: number;
@@ -68,11 +70,16 @@ function screenAlong(arrow: ExtrudeArrow, host: ToolGestureHost) {
   return { screenX, screenY, wpp };
 }
 
+function activeFilletArrows(host: ToolGestureHost): ExtrudeArrow[] {
+  if (host.filletArrows && host.filletArrows.length > 0) return host.filletArrows;
+  return host.filletArrow ? [host.filletArrow] : [];
+}
+
 function claimPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
   const state = useFilletStore.getState();
   if (!state.active || event.shiftKey) return false;
-  const live = host.filletArrow;
-  const arrow = live ? arrowUnderPointer(host.raycaster, [live], host.camera, host.pickHeight) : null;
+  const arrows = activeFilletArrows(host);
+  const arrow = arrows.length > 0 ? arrowUnderPointer(host.raycaster, arrows, host.camera, host.pickHeight) : null;
   if (!arrow) {
     const ball = host.vertexBallAt?.(event) ?? null;
     if (ball) {
@@ -112,16 +119,20 @@ function claimPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
     }
     return false;
   }
-  grabDragArrow('fillet');
+  const side: 1 | 2 = arrow.side === 2 ? 2 : 1;
+  grabDragArrow(side === 2 ? 'fillet-end' : 'fillet');
   useFilletStore.getState().beginDrag();
   let value = 0;
   try {
-    value = userLengthMm(useFilletStore.getState().radius || '0', parameterContext(useDocumentStore.getState().document));
+    const raw = side === 2 ? useFilletStore.getState().radiusEnd : useFilletStore.getState().radius;
+    value = userLengthMm(raw || '0', parameterContext(useDocumentStore.getState().document));
   } catch {
     value = 0;
   }
   const screen = screenAlong(arrow, host);
   drag = {
+    arrow,
+    side,
     origin: arrow.origin,
     direction: arrow.direction,
     x: event.clientX,
@@ -221,19 +232,23 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
       if (along != null) drag.grabAlong = along;
     }
 
-    requestDragFocus('fillet-radius');
-    const arrow = host.filletArrow;
-    if (arrow) {
-      arrow.travel = nextR;
-      host.poseArrow?.(arrow);
+    if (drag.side === 2) {
+      requestDragFocus('fillet-radius-end');
+      drag.arrow.travel = nextR;
+      host.poseArrow?.(drag.arrow);
+      useFilletStore.getState().setRadiusEnd(formatUserLength(nextR), 'drag');
+    } else {
+      requestDragFocus('fillet-radius');
+      drag.arrow.travel = nextR;
+      host.poseArrow?.(drag.arrow);
+      useFilletStore.getState().setRadius(formatUserLength(nextR), 'drag');
     }
-    useFilletStore.getState().setRadius(formatUserLength(nextR), 'drag');
     return true;
   }
   if (!useFilletStore.getState().active) return false;
-  const live = host.filletArrow;
-  const arrow = live ? arrowUnderPointer(host.raycaster, [live], host.camera, host.pickHeight) : null;
-  host.markArrow(live ? [live] : [], arrow);
+  const arrows = activeFilletArrows(host);
+  const arrow = arrows.length > 0 ? arrowUnderPointer(host.raycaster, arrows, host.camera, host.pickHeight) : null;
+  host.markArrow(arrows, arrow);
   if (arrow) {
     useFilletStore.getState().setHoveredVertex(null);
     host.setCursor('grab');
@@ -536,7 +551,12 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
       const mid = edgeWireMidpoint(wire.points);
       anchor = [mid.x, mid.y, mid.z];
     }
-    const chain = filletChainRefs(curve.bodyId, curve.edgeName, solid as Pick<TessellatedSolid, 'edges' | 'nameTable'>);
+    const chain = filletChainRefs(
+      curve.bodyId,
+      curve.edgeName,
+      solid as Pick<TessellatedSolid, 'edges' | 'nameTable'>,
+      state.tangentChain,
+    );
     if (chain.length === 0) return true;
     state.toggleEdgeChain(chain, anchor);
     return true;
@@ -567,7 +587,12 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
           const solid = host.solids.find((item) => item.bodyId === bestEdge.body);
           const fullChain =
             solid?.edges && solid.nameTable
-              ? filletChainRefs(bestEdge.body, bestEdge.name, solid as Pick<TessellatedSolid, 'edges' | 'nameTable'>)
+              ? filletChainRefs(
+                  bestEdge.body,
+                  bestEdge.name,
+                  solid as Pick<TessellatedSolid, 'edges' | 'nameTable'>,
+                  state.tangentChain,
+                )
               : [bestEdge];
           const toRemove = fullChain.filter((c) => state.edges.some((e) => e.body === c.body && e.name === c.name));
           state.toggleEdgeChain(toRemove.length > 0 ? toRemove : [bestEdge]);
@@ -585,10 +610,37 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
       const mid = edgeWireMidpoint(wire.points);
       anchor = [mid.x, mid.y, mid.z];
     }
-    const chain = filletChainRefs(curve.bodyId, curve.edgeName, solid as Pick<TessellatedSolid, 'edges' | 'nameTable'>);
+    const chain = filletChainRefs(
+      curve.bodyId,
+      curve.edgeName,
+      solid as Pick<TessellatedSolid, 'edges' | 'nameTable'>,
+      state.tangentChain,
+    );
     if (chain.length === 0) return true;
     state.toggleEdgeChain(chain, anchor);
     return true;
+  }
+  // Clicking a solid face inside Fillet selects/deselects all sharp boundary edges of that face.
+  if (faceHit && faceData?.bodyId && faceData.faceName && matchedRadius == null) {
+    const solid = host.solids.find((item) => item.bodyId === faceData.bodyId);
+    if (solid?.edges && solid.nameTable) {
+      const faceEdges = faceBoundaryEdgeRefs(
+        faceData.bodyId,
+        faceData.faceName,
+        solid as Pick<TessellatedSolid, 'faces' | 'edges' | 'nameTable'>,
+      );
+      if (faceEdges.length > 0) {
+        const firstWire = solid.edges.find((w) => w.edgeName === faceEdges[0].name);
+        const anchor: [number, number, number] | undefined = firstWire
+          ? (() => {
+              const mid = edgeWireMidpoint(firstWire.points);
+              return [mid.x, mid.y, mid.z];
+            })()
+          : [faceHit.point.x, faceHit.point.y, faceHit.point.z];
+        state.toggleEdgeChain(faceEdges, anchor);
+        return true;
+      }
+    }
   }
   if (matchedRadius != null) snapFilletRadius(matchedRadius);
   return true;

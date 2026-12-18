@@ -129,11 +129,22 @@ export interface WorkerExportImportedBodyRequest {
   options?: KernelExportOptions;
 }
 
+export interface WorkerFindMaxFilletOptions {
+  filletType?: 'constant' | 'chordLength' | 'variable';
+  continuity?: 'circular' | 'G2' | 'G3' | 'custom';
+  fullness?: number;
+  cornerFlavor?: 'patch' | 'mitre' | 'setback';
+  concentricWall?: boolean;
+  concentricWallRef?: 'outer' | 'inner';
+  propagate?: boolean;
+}
+
 export interface WorkerFindMaxFilletRequest {
   type: 'FIND_MAX_FILLET';
   requestId: number;
   document: DocumentModel;
   edges: FilletEdgeRef[];
+  options?: WorkerFindMaxFilletOptions;
 }
 
 export interface WorkerPreviewFacePullRequest {
@@ -666,7 +677,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       for (const [bodyId, group] of edgesByBody) {
         const host = bodies.find((b) => b.bodyId === bodyId)!;
         const resolved = resolveFilletEdges(host, group);
-        const found = adapter.findMaxFilletRadius(host.shape, resolved.names, 450);
+        const found = adapter.findMaxFilletRadius(host.shape, resolved.names, 450, data.options);
         if (found.error && !firstError) firstError = found.error;
         if (found.maxRadiusMm < minMaxRadius) minMaxRadius = found.maxRadiusMm;
       }

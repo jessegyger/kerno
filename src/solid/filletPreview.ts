@@ -6,6 +6,7 @@
  */
 import { DocumentModel, FeatureNode } from '../core/document/types';
 import {
+  ConcentricWallRef,
   FilletContinuity,
   FilletCornerFlavor,
   FilletEdgeRef,
@@ -42,7 +43,11 @@ export function filletPreviewDocument(
     filletType?: FilletType;
     radiusEndMm?: number;
     continuity?: FilletContinuity;
+    fullness?: number;
     cornerFlavor?: FilletCornerFlavor;
+    concentricWall?: boolean;
+    concentricWallRef?: ConcentricWallRef;
+    tangentChain?: boolean;
     exactPreview?: boolean;
   },
 ): DocumentModel {
@@ -65,7 +70,13 @@ export function filletPreviewDocument(
             ? { radiusEnd: `${opts.radiusEndMm}mm` }
             : {}),
           ...(opts?.continuity && opts.continuity !== 'circular' ? { continuity: opts.continuity } : {}),
+          ...(opts?.continuity === 'custom' && typeof opts.fullness === 'number' && Number.isFinite(opts.fullness)
+            ? { fullness: opts.fullness }
+            : {}),
           ...(opts?.cornerFlavor && opts.cornerFlavor !== 'patch' ? { cornerFlavor: opts.cornerFlavor } : {}),
+          ...(opts?.concentricWall ? { concentricWall: true } : {}),
+          ...(opts?.concentricWall && opts.concentricWallRef === 'inner' ? { concentricWallRef: 'inner' } : {}),
+          ...(opts?.tangentChain === false ? { tangentChain: false } : {}),
           ...(opts?.exactPreview ? { exactPreview: true } : {}),
           ...(vertices.length > 0 ? { vertices, vertexStyle } : {}),
         },

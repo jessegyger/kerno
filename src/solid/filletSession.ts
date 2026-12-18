@@ -10,6 +10,7 @@ import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdi
 import { formatUserLength } from '../core/expressions/units';
 import { formatSketchMm } from '../sketch/snaps';
 import {
+  ConcentricWallRef,
   FilletContinuity,
   FilletCornerFlavor,
   FilletEdgeRef,
@@ -18,15 +19,26 @@ import {
   VertexTargetRef,
 } from './fillet';
 import { cutAxisFromEdgeDistances, edgeDistancesFromAxis, sameVertexTarget } from './vertexPick';
-import { edgeWireMidpoint, filletChainRefs, projectPointToEdgeWire } from './filletGizmo';
+import { edgeWireMidpoint, faceBoundaryEdgeRefs, filletChainRefs, projectPointToEdgeWire } from './filletGizmo';
 import { filletPreviewDocument } from './filletPreview';
 import * as THREE from 'three';
 
 const TYPE_SETTLE_MS = 90;
 
+export type MaxFilletFinderOptions = {
+  filletType?: FilletType;
+  continuity?: FilletContinuity;
+  fullness?: number;
+  cornerFlavor?: FilletCornerFlavor;
+  concentricWall?: boolean;
+  concentricWallRef?: ConcentricWallRef;
+  propagate?: boolean;
+};
+
 export type MaxFilletFinder = (
   doc: DocumentModel,
   edges: FilletEdgeRef[],
+  options?: MaxFilletFinderOptions,
 ) => Promise<{ maxRadiusMm: number; error?: string }>;
 
 let maxFilletFinderOverride: MaxFilletFinder | null = null;
@@ -122,7 +134,16 @@ function startMaxRadiusSearch(edges: FilletEdgeRef[], force = false): void {
     const current = useFilletStore.getState();
     if (!current.active || (!force && current.dragging)) return;
     const baseDoc = baseDocumentForFillet(useDocumentStore.getState().document);
-    void finder(baseDoc, edges)
+    const maxOpts: MaxFilletFinderOptions = {
+      filletType: current.filletType,
+      continuity: current.continuity,
+      fullness: current.continuity === 'custom' ? current.fullness : undefined,
+      cornerFlavor: current.cornerFlavor,
+      concentricWall: current.concentricWall,
+      concentricWallRef: current.concentricWallRef,
+      propagate: current.tangentChain,
+    };
+    void finder(baseDoc, edges, maxOpts)
       .then((res) => {
       if (ver !== selectionVersion) return;
       const state = useFilletStore.getState();
@@ -224,7 +245,11 @@ function scheduleSettlePreview(radiusMm: number, delayMs: number): void {
             filletType: latest.filletType,
             radiusEndMm,
             continuity: latest.continuity,
+            fullness: latest.continuity === 'custom' ? latest.fullness : undefined,
             cornerFlavor: latest.cornerFlavor,
+            concentricWall: latest.concentricWall,
+            concentricWallRef: latest.concentricWallRef,
+            tangentChain: latest.tangentChain,
             exactPreview: !latest.dragging,
           },
         ),
@@ -367,10 +392,19 @@ interface FilletSession {
   /** Millimetres, as typed. Starts at 0. A fillet is drawn only after a drag or a typed radius. */
   radius: string;
   radiusTyped: boolean;
+  radiusEndTyped: boolean;
   filletType: FilletType;
   radiusEnd: string;
   continuity: FilletContinuity;
+  /** Custom profile tangency weight / fullness (0.25 = flatter, 1.0 = standard, 2.0 = fuller). */
+  fullness: number;
   cornerFlavor: FilletCornerFlavor;
+  concentricWall: boolean;
+  concentricWallRef: ConcentricWallRef;
+  /** When true, clicking an edge selects its smooth tangent chain; when false, selects only that single edge. */
+  tangentChain: boolean;
+  /** The exact edges clicked/seeded by the user before tangent-chain expansion. */
+  seedEdges: FilletEdgeRef[];
   edges: FilletEdgeRef[];
   vertices: VertexTargetRef[];
   vertexStyle: VertexFilletStyle;
@@ -409,10 +443,16 @@ interface FilletSession {
   endDrag: () => void;
   setRadius: (radius: string, source?: 'drag' | 'type' | 'snap') => void;
   setFilletType: (filletType: FilletType) => void;
-  setRadiusEnd: (radiusEnd: string) => void;
+  setRadiusEnd: (radiusEnd: string, source?: 'drag' | 'type') => void;
   setContinuity: (continuity: FilletContinuity) => void;
+  setFullness: (fullness: number) => void;
   setCornerFlavor: (cornerFlavor: FilletCornerFlavor) => void;
+  setConcentricWall: (on: boolean) => void;
+  swapConcentricWallRef: () => void;
+  setTangentChain: (on: boolean) => void;
+  clearEdges: () => void;
   armRadius: () => void;
+  armRadiusEnd: () => void;
   toggleEdge: (edge: FilletEdgeRef, anchor?: [number, number, number]) => void;
   toggleEdgeChain: (chain: FilletEdgeRef[], anchor?: [number, number, number]) => void;
   setEdges: (edges: FilletEdgeRef[]) => void;
@@ -432,10 +472,16 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
   editingId: null,
   radius: '0',
   radiusTyped: false,
+  radiusEndTyped: false,
   filletType: 'constant',
   radiusEnd: '2',
   continuity: 'circular',
+  fullness: 1.0,
   cornerFlavor: 'patch',
+  concentricWall: false,
+  concentricWallRef: 'outer',
+  tangentChain: true,
+  seedEdges: [],
   edges: [],
   vertices: [],
   vertexStyle: 'dome',
@@ -457,7 +503,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       get().close();
     } else if (get().active) return;
 
-    const initial = refsFromSelection();
+    let initial = refsFromSelection();
     if (initial.edges.length === 0) {
       const pickedFaces = pickedFacesOf(useSelectionStore.getState().items);
       if (pickedFaces.length > 0) {
@@ -470,6 +516,31 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
           get().edit(owningFillet);
           return;
         }
+        // Selecting a regular face and hitting F grabs all sharp boundary edges of that face.
+        const solids = useKernelStore.getState().solids;
+        const collected: FilletEdgeRef[] = [];
+        const seen = new Set<string>();
+        let anchor: [number, number, number] | null = null;
+        for (const pf of pickedFaces) {
+          const solid = solids.find((s) => s.bodyId === pf.bodyId);
+          if (!solid) continue;
+          for (const ref of faceBoundaryEdgeRefs(pf.bodyId, pf.faceName, solid)) {
+            const key = `${ref.body}:${ref.name}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            collected.push(ref);
+            if (!anchor) {
+              const wire = solid.edges.find((w) => w.edgeName === ref.name);
+              if (wire) {
+                const mid = edgeWireMidpoint(wire.points);
+                anchor = [mid.x, mid.y, mid.z];
+              }
+            }
+          }
+        }
+        if (collected.length > 0) {
+          initial = { edges: collected, anchor, anchorEdge: collected[0] ?? null };
+        }
       }
     }
 
@@ -480,10 +551,16 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       editingId: null,
       radius: '0',
       radiusTyped: false,
+      radiusEndTyped: false,
       filletType: 'constant',
       radiusEnd: '2',
       continuity: 'circular',
+      fullness: 1.0,
       cornerFlavor: 'patch',
+      concentricWall: false,
+      concentricWallRef: 'outer',
+      tangentChain: true,
+      seedEdges: initial.edges,
       edges: initial.edges,
       vertices: [],
       vertexStyle: 'dome',
@@ -520,7 +597,10 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       filletType: 'constant',
       radiusEnd: '2',
       continuity: 'circular',
+      fullness: 1.0,
       cornerFlavor: 'patch',
+      concentricWall: false,
+      concentricWallRef: 'outer',
       edges,
       vertices,
       vertexStyle: 'dome',
@@ -569,6 +649,9 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       feature.params.cornerFlavor === 'mitre' || feature.params.cornerFlavor === 'setback'
         ? feature.params.cornerFlavor
         : 'patch';
+    const concentricWall = feature.params.concentricWall === true;
+    const concentricWallRef: ConcentricWallRef =
+      feature.params.concentricWallRef === 'inner' ? 'inner' : 'outer';
     const radiusMm = parseRadiusMm(radius);
     set({ active: false, editingId: feature.id });
     if (vertices.length > 0 && existingSolids.length > 0) {
@@ -584,6 +667,8 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       set({
         active: false,
         editingId: null,
+        concentricWall: false,
+        concentricWallRef: 'outer',
         edges: [],
         vertices: [],
         hoveredVertex: null,
@@ -609,6 +694,8 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       radiusEnd,
       continuity,
       cornerFlavor,
+      concentricWall,
+      concentricWallRef,
       edges,
       vertices,
       vertexStyle,
@@ -649,6 +736,8 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     set({
       active: false,
       editingId: null,
+      concentricWall: false,
+      concentricWallRef: 'outer',
       edges: [],
       vertices: [],
       hoveredVertex: null,
@@ -686,6 +775,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
   },
 
   armRadius: () => set({ radiusTyped: false }),
+  armRadiusEnd: () => set({ radiusEndTyped: false }),
 
   setRadius: (radius, source = 'drag') => {
     if (source === 'drag' && get().radiusTyped) return;
@@ -808,17 +898,21 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
 
   toggleEdgeChain: (chain, anchor) => {
     if (chain.length === 0) return;
-    const { edges, radius } = get();
+    const { edges, seedEdges, radius } = get();
     const allExist = chain.every((item) => edges.some((edge) => sameEdge(edge, item)));
 
     let next: FilletEdgeRef[];
+    let nextSeeds: FilletEdgeRef[];
     let anchorEdge: FilletEdgeRef | null;
     if (allExist) {
       next = edges.filter((edge) => !chain.some((item) => sameEdge(edge, item)));
+      nextSeeds = seedEdges.filter((seed) => !chain.some((item) => sameEdge(seed, item)));
       anchorEdge = next[next.length - 1] ?? null;
     } else {
       const toAdd = chain.filter((item) => !edges.some((edge) => sameEdge(edge, item)));
       next = [...edges, ...toAdd];
+      const seed = chain[0]!;
+      nextSeeds = seedEdges.some((s) => sameEdge(s, seed)) ? seedEdges : [...seedEdges, seed];
       anchorEdge = chain[0] ?? next[next.length - 1] ?? null;
     }
 
@@ -827,6 +921,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     resetPreviewTracking(!keepPreview);
     set({
       edges: next,
+      seedEdges: nextSeeds,
       anchor: anchor ?? get().anchor,
       anchorEdge,
       error: null,
@@ -956,12 +1051,17 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
   setFilletType: (filletType) => {
     if (get().filletType === filletType) return;
     resetPreviewTracking(false);
+    if (useKernelStore.getState().previewError !== null) useKernelStore.setState({ previewError: null });
     const nextContinuity = filletType === 'variable' ? 'circular' : get().continuity;
     const nextCorner = filletType === 'variable' && get().cornerFlavor === 'setback' ? 'patch' : get().cornerFlavor;
+    const nextConcentric = filletType === 'constant' ? get().concentricWall : false;
     set({
       filletType,
       continuity: nextContinuity,
       cornerFlavor: nextCorner,
+      concentricWall: nextConcentric,
+      maxRadiusMm: null,
+      atMaxLimit: false,
       error: null,
       limitWarning: null,
       previewSuppressed: false,
@@ -973,10 +1073,13 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     }
   },
 
-  setRadiusEnd: (radiusEnd) => {
+  setRadiusEnd: (radiusEnd, source = 'type') => {
+    if (source === 'drag' && get().radiusEndTyped) return;
+    if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     resetPreviewTracking(false);
     set({
       radiusEnd,
+      radiusEndTyped: source === 'type',
       error: null,
       limitWarning: null,
       previewSuppressed: false,
@@ -985,15 +1088,36 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     const radiusMm = parseRadiusMm(get().radius);
     const endMm = parseRadiusMm(radiusEnd);
     if (radiusMm > 0 && endMm > 0 && get().edges.length > 0) {
-      scheduleSettlePreview(radiusMm, TYPE_SETTLE_MS);
+      scheduleSettlePreview(radiusMm, source === 'drag' ? 0 : TYPE_SETTLE_MS);
     }
   },
 
   setContinuity: (continuity) => {
     if (get().continuity === continuity) return;
     resetPreviewTracking(false);
+    if (useKernelStore.getState().previewError !== null) useKernelStore.setState({ previewError: null });
     set({
       continuity,
+      maxRadiusMm: null,
+      atMaxLimit: false,
+      error: null,
+      limitWarning: null,
+      previewSuppressed: false,
+      settledRadiusMm: null,
+    });
+    const radiusMm = parseRadiusMm(get().radius);
+    if (radiusMm > 0 && get().edges.length > 0) {
+      scheduleSettlePreview(radiusMm, 0);
+    }
+  },
+
+  setFullness: (rawFullness) => {
+    const fullness = Math.round(Math.min(2.0, Math.max(0.25, rawFullness)) * 100) / 100;
+    if (get().fullness === fullness) return;
+    resetPreviewTracking(false);
+    if (useKernelStore.getState().previewError !== null) useKernelStore.setState({ previewError: null });
+    set({
+      fullness,
       error: null,
       limitWarning: null,
       previewSuppressed: false,
@@ -1008,8 +1132,11 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
   setCornerFlavor: (cornerFlavor) => {
     if (get().cornerFlavor === cornerFlavor) return;
     resetPreviewTracking(false);
+    if (useKernelStore.getState().previewError !== null) useKernelStore.setState({ previewError: null });
     set({
       cornerFlavor,
+      maxRadiusMm: null,
+      atMaxLimit: false,
       error: null,
       limitWarning: null,
       previewSuppressed: false,
@@ -1018,6 +1145,122 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     const radiusMm = parseRadiusMm(get().radius);
     if (radiusMm > 0 && get().edges.length > 0) {
       scheduleSettlePreview(radiusMm, 0);
+    }
+  },
+
+  setConcentricWall: (concentricWall) => {
+    if (get().concentricWall === concentricWall) return;
+    resetPreviewTracking(false);
+    if (useKernelStore.getState().previewError !== null) useKernelStore.setState({ previewError: null });
+    set({
+      concentricWall,
+      maxRadiusMm: null,
+      atMaxLimit: false,
+      error: null,
+      limitWarning: null,
+      previewSuppressed: false,
+      settledRadiusMm: null,
+    });
+    const edges = get().edges;
+    const radiusMm = parseRadiusMm(get().radius);
+    if (edges.length > 0) {
+      startMaxRadiusSearch(edges, true);
+      if (radiusMm > 0) {
+        scheduleSettlePreview(radiusMm, 0);
+      }
+    }
+  },
+
+  swapConcentricWallRef: () => {
+    const nextRef: ConcentricWallRef = get().concentricWallRef === 'outer' ? 'inner' : 'outer';
+    resetPreviewTracking(false);
+    if (useKernelStore.getState().previewError !== null) useKernelStore.setState({ previewError: null });
+    set({
+      concentricWallRef: nextRef,
+      maxRadiusMm: null,
+      atMaxLimit: false,
+      error: null,
+      limitWarning: null,
+      previewSuppressed: false,
+      settledRadiusMm: null,
+    });
+    const edges = get().edges;
+    const radiusMm = parseRadiusMm(get().radius);
+    if (edges.length > 0) {
+      startMaxRadiusSearch(edges, true);
+      if (radiusMm > 0) {
+        scheduleSettlePreview(radiusMm, 0);
+      }
+    }
+  },
+
+  clearEdges: () => {
+    resetPreviewTracking(true);
+    if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
+    if (useKernelStore.getState().previewError !== null) useKernelStore.setState({ previewError: null });
+    set({
+      edges: [],
+      seedEdges: [],
+      anchor: null,
+      anchorEdge: null,
+      error: null,
+      maxRadiusMm: null,
+      atMaxLimit: false,
+      limitWarning: null,
+      previewSuppressed: false,
+      settledRadiusMm: null,
+    });
+    useSelectionStore.getState().replaceEdges([]);
+  },
+
+  setTangentChain: (tangentChain) => {
+    if (get().tangentChain === tangentChain) return;
+    const { edges, seedEdges, radius } = get();
+    const baseSeeds = seedEdges.length > 0 ? seedEdges : edges.length > 0 ? [edges[0]!] : [];
+    let nextEdges: FilletEdgeRef[] = edges;
+    if (baseSeeds.length > 0) {
+      if (!tangentChain) {
+        // Immediately shrink back to only the seed edge(s) the user actually clicked.
+        nextEdges = baseSeeds;
+      } else {
+        // Immediately expand each seed edge to its full smooth tangent chain.
+        const solids = useKernelStore.getState().solids;
+        const expanded: FilletEdgeRef[] = [];
+        const seen = new Set<string>();
+        for (const seed of baseSeeds) {
+          const solid = solids.find((s) => s.bodyId === seed.body);
+          const chain = solid ? filletChainRefs(seed.body, seed.name, solid, true) : [seed];
+          for (const ref of chain.length > 0 ? chain : [seed]) {
+            const key = `${ref.body}:${ref.name}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            expanded.push(ref);
+          }
+        }
+        nextEdges = expanded;
+      }
+    }
+    resetPreviewTracking(false);
+    if (useKernelStore.getState().previewError !== null) useKernelStore.setState({ previewError: null });
+    set({
+      tangentChain,
+      edges: nextEdges,
+      seedEdges: baseSeeds,
+      anchorEdge: nextEdges[0] ?? null,
+      maxRadiusMm: null,
+      atMaxLimit: false,
+      error: null,
+      limitWarning: null,
+      previewSuppressed: false,
+      settledRadiusMm: null,
+    });
+    useSelectionStore.getState().replaceEdges(nextEdges);
+    const radiusMm = parseRadiusMm(radius);
+    if (nextEdges.length > 0) {
+      startMaxRadiusSearch(nextEdges, true);
+      if (radiusMm > 0) {
+        scheduleSettlePreview(radiusMm, 0);
+      }
     }
   },
 
@@ -1078,6 +1321,8 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     const filletType = state.filletType;
     const continuity = state.continuity;
     const cornerFlavor = state.cornerFlavor;
+    const concentricWall = filletType === 'constant' && state.concentricWall;
+    const concentricWallRef = state.concentricWallRef;
     let radiusEndExpr: ReturnType<typeof toLengthExpression> | undefined;
     if (filletType === 'variable') {
       let endMm = 0;
@@ -1102,7 +1347,11 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       filletType: filletType !== 'constant' ? filletType : undefined,
       radiusEnd: filletType === 'variable' ? radiusEndExpr : undefined,
       continuity: continuity !== 'circular' ? continuity : undefined,
+      fullness: continuity === 'custom' ? get().fullness : undefined,
       cornerFlavor: cornerFlavor !== 'patch' ? cornerFlavor : undefined,
+      concentricWall: concentricWall ? true : undefined,
+      concentricWallRef: concentricWall && concentricWallRef === 'inner' ? 'inner' : undefined,
+      tangentChain: get().tangentChain ? undefined : false,
       // Clear chamfer-only params if converting a chamfer feature into a fillet in-place
       mode: undefined,
       distance1: undefined,
@@ -1131,7 +1380,11 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
             ...(filletType !== 'constant' ? { filletType } : {}),
             ...(filletType === 'variable' && radiusEndExpr ? { radiusEnd: radiusEndExpr.expr } : {}),
             ...(continuity !== 'circular' ? { continuity } : {}),
+            ...(continuity === 'custom' ? { fullness: get().fullness } : {}),
             ...(cornerFlavor !== 'patch' ? { cornerFlavor } : {}),
+            ...(concentricWall ? { concentricWall: true } : {}),
+            ...(concentricWall && concentricWallRef === 'inner' ? { concentricWallRef: 'inner' } : {}),
+            ...(!get().tangentChain ? { tangentChain: false } : {}),
             edges,
             ...(vertices.length > 0 ? { vertices, vertexStyle } : {}),
           },
@@ -1149,6 +1402,8 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       set({
         active: false,
         editingId: null,
+        concentricWall: false,
+        concentricWallRef: 'outer',
         edges: [],
         vertices: [],
         hoveredVertex: null,

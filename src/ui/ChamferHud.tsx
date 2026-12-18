@@ -141,6 +141,8 @@ function ChamferHudBody({
   clearSelection: () => void;
 }) {
   const layout = useHudLayout();
+  const tangentChain = useChamferStore((s) => s.tangentChain);
+  const setTangentChain = useChamferStore((s) => s.setTangentChain);
   const verticesCount = vertices.length;
   const parsedD1 = Number.parseFloat(distance1.replace(/mm$/i, '').trim());
   const baseD1Mm = Number.isFinite(parsedD1) && parsedD1 > 0 ? parsedD1 : 0;
@@ -301,6 +303,35 @@ function ChamferHudBody({
           </HudPair>
         </HudField>
       ) : null}
+
+      {!(edgesCount === 0 && vertices.length > 0) && (
+        <HudField label="Chain" hideLabelInHorizontal>
+          <label
+            title="Automatically follow smooth tangent-connected edges when clicking an edge"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              height: 24,
+              padding: '0 6px',
+              borderRadius: 5,
+              cursor: 'pointer',
+              fontSize: 11.5,
+              color: cssVar('text'),
+              userSelect: 'none',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={tangentChain}
+              onChange={(e) => setTangentChain(e.target.checked)}
+              style={{ margin: 0, cursor: 'pointer', accentColor: cssVar('accent') }}
+            />
+            <span>Tangent Chain</span>
+          </label>
+        </HudField>
+      )}
 
       {edgesCount === 0 && vertices.length === 1 && (
         <VertexSetbacksHud
