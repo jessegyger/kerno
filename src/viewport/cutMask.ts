@@ -426,12 +426,34 @@ export function injectSphereCutLineMask(shader: {
   shader.uniforms.uCoilCutEndRadius = uniforms.uCoilCutEndRadius;
 
   if (shader.vertexShader.includes('attribute vec3 instanceStart;')) {
-    shader.vertexShader =
-      `varying vec3 vSphereCutLinePos;\n` +
-      shader.vertexShader.replace(
-        'gl_Position = clip;',
-        `vSphereCutLinePos = (modelMatrix * vec4(position.y < 0.5 ? instanceStart : instanceEnd, 1.0)).xyz;\n\tgl_Position = clip;`,
+    let vs = `varying vec3 vSphereCutLinePos;\n` + shader.vertexShader;
+    // Pull solid edges slightly toward the camera along each vertex's exact view ray
+    // (zero screen-space XY parallax) so finer curved B-Rep edge polylines never get
+    // broken into dotted/dashed segments by coarser concave fillet/sphere face triangles.
+    // Capped at 0.30 mm in world space so back edges never bleed through thin walls.
+    if (vs.includes('vec4 clipStart = projectionMatrix * start;')) {
+      vs = vs.replace(
+        'vec4 clipStart = projectionMatrix * start;',
+        `if ( perspective ) {
+          float depthS = max( -start.z, 1e-4 );
+          float depthE = max( -end.z, 1e-4 );
+          float pullS = min( depthS * 0.0028, 0.30 );
+          float pullE = min( depthE * 0.0028, 0.30 );
+          start.xyz *= ( 1.0 - pullS / depthS );
+          end.xyz *= ( 1.0 - pullE / depthE );
+        } else {
+          float orthoSpan = 2.0 / max( abs( projectionMatrix[ 2 ][ 2 ] ), 1e-6 );
+          float orthoPull = min( orthoSpan * 0.0005, 0.30 );
+          start.z += orthoPull;
+          end.z += orthoPull;
+        }
+        vec4 clipStart = projectionMatrix * start;`,
       );
+    }
+    shader.vertexShader = vs.replace(
+      'gl_Position = clip;',
+      `vSphereCutLinePos = (modelMatrix * vec4(position.y < 0.5 ? instanceStart : instanceEnd, 1.0)).xyz;\n\tgl_Position = clip;`,
+    );
   } else if (shader.vertexShader.includes('#include <project_vertex>')) {
     shader.vertexShader =
       `varying vec3 vSphereCutLinePos;\n` +

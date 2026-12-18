@@ -731,4 +731,128 @@ describe('Uniform-wall concentric fillets, thin-wall ordering & G2/G3 handling',
       expect(dVs['Cust1.5']).toBeGreaterThan(50);
     }
   });
+
+  it('keeps concave vertex fillet preview identical to committed solid when filleting past pocket depth', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = await import('@classcad/smlibwasm');
+    // Slanted-face pocket: radius (20.75) exceeds pocket depth (~9mm) and short wall (19.5mm),
+    // triggering rim clipping + mergeSmoothSplits. Preview mode must NOT return oversized loose
+    // bboxes that introduce extra zero-area rim slivers and a phantom square outline.
+    const blk = smlib.Box(80, 80, 50);
+    const pkt = smlib.Pos(0, 0, 25).mul(smlib.Box(36, 19.5, 18));
+    const part = blk.cut(pkt).rotate(smlib.Axis.X, 45);
+    let concavePt: [number, number, number] | null = null;
+    for (const v of part.vertices()) {
+      const fs = [...v.faces()];
+      const es = [...v.edges()];
+      if (fs.length !== 3 || es.length !== 3) continue;
+      const pt = v.point;
+      let sx = 0, sy = 0, sz = 0;
+      for (const f of fs) {
+        const n = f.normalAt(pt).normalized();
+        sx += n.x; sy += n.y; sz += n.z;
+      }
+      const len = Math.hypot(sx, sy, sz);
+      if (len < 1e-4) continue;
+      const allPos = es.every((e) => {
+        const other = e.start.sub(pt).length < e.end.sub(pt).length ? e.end : e.start;
+        const d = other.sub(pt).normalized();
+        return (d.x * sx + d.y * sy + d.z * sz) / len > 1e-3;
+      });
+      if (allPos) {
+        concavePt = [pt.x, pt.y, pt.z];
+        break;
+      }
+    }
+    expect(concavePt).not.toBeNull();
+
+    const prevBuilt = adapter.withPreviewIndexMode(() =>
+      adapter.filletVertices(part, 20.75, [{ point: concavePt! }], 'dome', 'preview_fillet'),
+    );
+    const commitBuilt = adapter.filletVertices(part, 20.75, [{ point: concavePt! }], 'dome', 'feat_vf1');
+    const prevTess = adapter.tessellateDragPreview('body_vf', prevBuilt.shape);
+    const commitTess = adapter.tessellateSolid('body_vf', commitBuilt.shape, commitBuilt.nameTable);
+    expect(prevBuilt.part.faces().length).toBe(commitBuilt.part.faces().length);
+    const prevVisEdges = prevTess.edges.filter((e) => !e.isSeam && !e.splitsCoplanar).length;
+    const commitVisEdges = commitTess.edges.filter((e) => !e.isSeam && !e.splitsCoplanar).length;
+    expect(prevVisEdges).toBe(commitVisEdges);
+  });
+
+  it('stops vertical Forge convex fillets flush at a flat bottom cap above a lower cylinder', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = await import('@classcad/smlibwasm');
+    // Overhanging block (z = 54..114) fused onto a centered cylinder (z = 0..54, R = 37).
+    // Vertical edge at (-50, -40, 54..114) ends on z = 54 over open air outside the cylinder,
+    // so openAirEndMargin must NOT extend 0.5mm past z = 54 and gouge the cylinder below.
+    const cyl = smlib.Cylinder(37, 54, { align: ['center', 'center', 'min'] });
+    const blk = smlib.Pos(-5, -5, 54).mul(smlib.Box(90, 70, 60, { align: ['center', 'center', 'min'] }));
+    const part = cyl.fuse(blk);
+    const origLowFaces = [...part.faces()].filter((f) => f.bbox().min.z < 53.9).length;
+    const vertEdge = [...part.edges()].find(
+      (e) =>
+        e.geomType === 'line' &&
+        e.convexity === 'convex' &&
+        Math.abs(e.start.x - e.end.x) < 1e-3 &&
+        Math.abs(e.start.y - e.end.y) < 1e-3 &&
+        e.start.x < -40 &&
+        e.start.y < -30,
+    );
+    expect(vertEdge).toBeDefined();
+
+    for (const opts of [{}, { continuity: 'G2' }] as const) {
+      const res = part.fillet([vertEdge!], 62.5, opts as never);
+      expect(res.isValid()).toBe(true);
+      const lowFaces = [...res.faces()].filter((f) => f.bbox().min.z < 53.9).length;
+      expect(lowFaces).toBe(origLowFaces);
+      const upperBlends = [...res.faces()].filter(
+        (f) => (f.geomType === 'cylinder' || f.geomType === 'bspline') && f.bbox().max.z > 60,
+      );
+      expect(upperBlends.length).toBeGreaterThan(0);
+      expect(Math.min(...upperBlends.map((f) => f.bbox().min.z))).toBeGreaterThanOrEqual(53.99);
+    }
+  });
+
+  it('expands Forge convex cutter back-wall clearance to eliminate thin slit fins on a wider lower flange', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = await import('@classcad/smlibwasm');
+    // Sloped top block sitting on a wider circular base flange extending >5mm past the block's +X wall.
+    // A large fillet on the sloped +X edge sweeps into the flange and must clear the flange cleanly
+    // instead of stopping at compactPad = 5mm and leaving a detached fin/slit at x = xWall + 5.
+    const flange = smlib.Cylinder(46, 24, { align: ['center', 'center', 'min'] });
+    const post = smlib.Cylinder(36, 54, { align: ['center', 'center', 'min'] });
+    const rawBlk = smlib.Pos(-18, 0, 54).mul(smlib.Box(66, 70, 50, { align: ['center', 'center', 'min'] }));
+    // Bevel the +Y/+Z corner to create a sloped edge along +X wall (x = 15)
+    const bevelCut = smlib.Pos(-18, 35, 104)
+      .mul(smlib.Rot(45, 0, 0))
+      .mul(smlib.Box(90, 50, 50));
+    const part = flange.fuse(post).fuse(rawBlk.cut(bevelCut));
+    const slopedXEdge = [...part.edges()].find(
+      (e) =>
+        e.geomType === 'line' &&
+        e.convexity === 'convex' &&
+        Math.abs(e.start.x - 15) < 0.2 &&
+        Math.abs(e.end.x - 15) < 0.2 &&
+        Math.abs(e.start.z - e.end.z) > 10 &&
+        Math.abs(e.start.y - e.end.y) > 10,
+    );
+    expect(slopedXEdge).toBeDefined();
+
+    const res = part.fillet([slopedXEdge!], 60);
+    expect(res.isValid()).toBe(true);
+    // Must NOT leave a vertical slit wall at x ≈ 15 + 5 = 20 inside the flange (z < 25)
+    const slitWalls = [...res.faces()].filter((f) => {
+      const bb = f.bbox();
+      return (
+        f.geomType === 'plane' &&
+        bb.min.x > 19.5 &&
+        bb.max.x < 21.0 &&
+        bb.max.z < 26 &&
+        f.area > 20
+      );
+    });
+    expect(slitWalls.length).toBe(0);
+  });
 });

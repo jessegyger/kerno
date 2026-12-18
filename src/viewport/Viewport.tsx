@@ -7542,7 +7542,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           polygonOffset: true,
           ...MODEL_EDGE_DEPTH_BIAS,
         });
-        mat.customProgramCacheKey = () => 'gcad-edge-sphere-cut';
+        mat.customProgramCacheKey = () => 'gcad-edge-sphere-cut-v2';
         mat.onBeforeCompile = (shader) => {
           injectSphereCutLineMask(shader);
         };
@@ -7576,7 +7576,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               polygonOffset: true,
               ...MODEL_EDGE_DEPTH_BIAS,
             });
-            mat.customProgramCacheKey = () => 'gcad-edge-sphere-cut';
+            mat.customProgramCacheKey = () => 'gcad-edge-sphere-cut-v2';
             mat.onBeforeCompile = (shader) => {
               injectSphereCutLineMask(shader);
             };
@@ -7692,7 +7692,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               polygonOffset: true,
               ...MODEL_EDGE_DEPTH_BIAS,
             });
-            mat.customProgramCacheKey = () => 'gcad-edge-sphere-cut';
+            mat.customProgramCacheKey = () => 'gcad-edge-sphere-cut-v2';
             mat.onBeforeCompile = (shader) => {
               injectSphereCutLineMask(shader);
             };

@@ -9728,7 +9728,7 @@ export class SMLibKernelAdapter {
     // and added ~100ms per drag frame. Keep `dragAngle` smooth (<= 15deg with crispDragEdges).
     const dragFaceTol = this.tessQuality.dragTol;
     const dragFaceAngle = this.tessQuality.crispDragEdges
-      ? Math.min(this.tessQuality.dragAngle, 15)
+      ? Math.min(this.tessQuality.dragAngle, 10)
       : this.tessQuality.dragAngle;
     // Skip per-face fingerprinting on compact solids (< 24 faces) where curved fillet faces
     // invalidate subset meshing anyway — calling a single whole-part faceMeshes is faster.
@@ -17763,16 +17763,10 @@ function installFastKernelPropsOptimization(smlib: typeof import('@classcad/smli
   if (!proto || proto.__gcadFastPropsPatched) return;
   proto.__gcadFastPropsPatched = true;
 
-  const origBbox = proto.bbox as (() => unknown) | undefined;
-  const origLooseBox = proto._looseBox as (() => unknown) | undefined;
-  if (typeof origBbox === 'function' && typeof origLooseBox === 'function') {
-    proto.bbox = function (this: unknown) {
-      if (fastIndexDepth > 0) {
-        return origLooseBox.call(this);
-      }
-      return origBbox.call(this);
-    };
-  }
+  // Note: Do NOT override `proto.bbox` with `_looseBox` during preview (`fastIndexDepth > 0`).
+  // `_looseBox` returns the untrimmed surface control-point box (often 50-100mm oversized after
+  // booleans), which causes `vertexForge`, `mergeCoplanar`, and `Kernos Forge` to clip/focus
+  // differently in preview vs committed solids (e.g. leaving extra zero-area rim slivers).
 
   const origCheckVolumeChange = proto._checkVolumeChange as
     | ((
