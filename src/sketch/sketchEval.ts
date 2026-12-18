@@ -115,7 +115,7 @@ function refreshHostedOutline(
     const o = placement.origin;
     const c = entity.signature.centroid;
     const delta = (c[0] - o[0]) * n[0] + (c[1] - o[1]) * n[1] + (c[2] - o[2]) * n[2];
-    if (Math.abs(delta) > 1e-4) {
+    if (Math.abs(delta) > 1e-12) {
       placement = {
         ...placement,
         origin: [o[0] + n[0] * delta, o[1] + n[1] * delta, o[2] + n[2] * delta],
@@ -156,11 +156,11 @@ function refreshHostedOutline(
     const groups = coplanarFaceGroups(candidateFaces);
     const targetGroup = groups[targetFaceIdx];
     const groupMeshes = candidateFaces.filter((_, idx) => groups[idx] === targetGroup);
-    if (groupMeshes.length === 0) return params;
+    if (groupMeshes.length === 0) return placement && placement !== params.placement ? { ...params, placement } : params;
 
     freshLoops = unifiedFaceOutlineUv(groupMeshes, toUv);
   }
-  if (freshLoops.length === 0) return params;
+  if (freshLoops.length === 0) return placement && placement !== params.placement ? { ...params, placement } : params;
 
   const oldOutline = Array.isArray(params.outline) ? params.outline : [];
   const nextOutline = alignOutlineLoops(oldOutline, freshLoops);

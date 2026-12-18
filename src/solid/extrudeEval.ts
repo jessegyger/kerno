@@ -391,13 +391,21 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
         : null;
     for (const group of byPlane.values()) {
       const rawFrame = shiftedFrame(group.plane, group.placement);
+      const rawRange = withTaper(prismRange(span, depth, distance2));
       const prepped = alignHost
-        ? adapter.prepareJoinExtrusion(alignHost, rawFrame, group.profiles)
-        : { frame: rawFrame, profiles: group.profiles };
+        ? adapter.prepareJoinExtrusion(alignHost, rawFrame, group.profiles, rawRange)
+        : { frame: rawFrame, profiles: group.profiles, range: rawRange };
+      let pieceRange = prepped.range ?? rawRange;
+      if (span === 'one' && liveToFaceDistance !== null && prepped.frame !== rawFrame) {
+        const exactToFace = resolveToFaceDistance(feature, bodies, prepped.frame, depth);
+        if (exactToFace !== null) {
+          pieceRange = withTaper(prismRange(span, exactToFace, distance2));
+        }
+      }
       const piece = adapter.extrudeProfiles(
         prepped.frame,
         prepped.profiles,
-        withTaper(prismRange(span, depth, distance2)),
+        pieceRange,
         nameFaces ? { featureId: feature.id, planeTag: group.plane, curveHints: group.curveHints } : undefined,
       );
       prism = prism ? adapter.fuse(prism, piece) : piece;

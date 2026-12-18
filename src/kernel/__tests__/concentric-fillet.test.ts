@@ -1,4 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import '../../sketch/sketchEval';
+import '../../solid/extrudeEval';
+import '../../solid/filletEval';
+import { createNewDocument } from '../../core/document/types';
+import { buildDocumentBodies } from '../regen';
 import { SMLibKernelAdapter, type TessellatedSolid } from '../adapter';
 import { detectConcentricWallPairs } from '../../solid/filletGizmo';
 import { topoEdgeRef } from '../../solid/fillet';
@@ -222,13 +227,13 @@ describe('Uniform-wall concentric fillets, thin-wall ordering & G2/G3 handling',
     const topEdges = body.edges().filter((e) => Math.abs(e.start.z - 80) < 0.1 && Math.abs(e.end.z - 80) < 0.1);
     expect(topEdges).toHaveLength(6);
 
-    for (const r of [15, 30, 45, 55, 60]) {
+    for (const r of [15, 28, 30, 33, 35, 45, 55, 60]) {
       const res = body.fillet(topEdges, r);
       expect(res.isValid()).toBe(true);
-      if (r >= 45) {
-        // Previously 24 faces with petal slits & vertical radial cliff walls; 360° dome envelope yields <= 17 clean faces
-        expect(res.faces().length).toBeLessThanOrEqual(17);
-        // Zero vertical radial cliff planes inside the cylinder dome (x in [2, 46], z spanning > 20mm)
+      if (r >= 28) {
+        // Unified envelope handles both flat-bridge (r < hTab) and full 360° dome (r >= hTab)
+        // with zero petal slits or vertical radial cliff walls.
+        expect(res.faces().length).toBeLessThanOrEqual(18);
         const cliffPlanes = res.faces().filter((f) => {
           if (f.geomType !== 'plane') return false;
           const bb = f.bbox();
@@ -237,5 +242,219 @@ describe('Uniform-wall concentric fillets, thin-wall ordering & G2/G3 handling',
         expect(cliffPlanes).toHaveLength(0);
       }
     }
+  });
+
+  it('sequences mixed concave+convex 3-way corners cleanly (3-edge pocket G2/G3 & 7-edge cylinder+tab) with zero chopped staircases', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = await import('@classcad/smlibwasm');
+
+    // 1. 3-edge shallow pocket corner (2 convex rim edges + 1 concave vertical pocket edge)
+    const plate = smlib.Cylinder(50, 30, { align: ['center', 'center', 'min'] });
+    const pocket = smlib.Box(30, 30, 6.5, { align: ['center', 'center', 'max'] }).moved(smlib.Pos(0, 0, 30));
+    const pocketBody = plate.cut(pocket);
+    const cornerVert = pocketBody.vertices().find((v) => v.x > 14.9 && v.y > 14.9 && v.z > 29.9)!;
+    const e3 = [...cornerVert.edges()];
+    expect(e3).toHaveLength(3);
+
+    for (const cont of [undefined, 'G2' as const, 'G3' as const]) {
+      for (const r of [3.657, 4.2, 4.5, 5.0]) {
+        const opts = cont ? { continuity: cont } : {};
+        const f = pocketBody.fillet(e3, r, opts);
+        expect(f.isValid()).toBe(true);
+        // Never fall into a 23-face chopped Forge staircase; clean corner has 12 faces
+        expect(f.faces().length).toBeLessThanOrEqual(14);
+      }
+    }
+
+    // 2. 7-edge cylinder+tab (6 rim edges + 1 concave vertical cylinder-to-plane junction edge)
+    const cyl = smlib.Cylinder(60, 80, { align: ['center', 'center', 'min'] });
+    const tab = smlib.Box(100, 70, 80, { align: ['min', 'center', 'min'] });
+    const base = cyl.fuse(tab);
+    const tabVerts = base.edges().filter((e) => Math.abs(e.start.z - e.end.z) > 70 && e.center().x > 99);
+    const ctBody = base.fillet(tabVerts, 15);
+    const top6 = ctBody.edges().filter((e) => Math.abs(e.start.z - 80) < 0.1 && Math.abs(e.end.z - 80) < 0.1);
+    const concVert = ctBody
+      .edges()
+      .find((e) => e.convexity === 'concave' && Math.abs(e.start.z - e.end.z) > 70 && e.center().y > 0)!;
+    expect(concVert).toBeDefined();
+    for (const r of [5, 13.5, 20]) {
+      const f7 = ctBody.fillet([...top6, concVert], r);
+      expect(f7.isValid()).toBe(true);
+      expect(f7.faces().length).toBeLessThanOrEqual(19);
+    }
+  });
+
+  it('heals Float32-drifted face-hosted sketch placement and To Face join extrudes so both caps merge cleanly', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const doc = createNewDocument('Float32ToFaceTest');
+    const negY = -61.954023;
+    const posY = 40.038314;
+    const f32NegY = Math.fround(negY);
+    expect(Math.abs(f32NegY - negY)).toBeGreaterThan(1e-6);
+
+    const w = 66.758621 - -53.103448;
+    const h = posY - negY;
+    doc.features.push(
+      {
+        id: 'sk1',
+        type: 'sketch',
+        typeVersion: 1,
+        name: 'Sketch1',
+        suppressed: false,
+        params: {
+          plane: 'xy',
+          lines: [
+            { id: 'l1', start: [-53.103448, negY], length: { expr: `${w} mm`, unit: 'length' }, angle: { expr: '0 deg', unit: 'angle' } },
+            { id: 'l2', start: [66.758621, negY], length: { expr: `${h} mm`, unit: 'length' }, angle: { expr: '90 deg', unit: 'angle' } },
+            { id: 'l3', start: [66.758621, posY], length: { expr: `${w} mm`, unit: 'length' }, angle: { expr: '180 deg', unit: 'angle' } },
+            { id: 'l4', start: [-53.103448, posY], length: { expr: `${h} mm`, unit: 'length' }, angle: { expr: '270 deg', unit: 'angle' } },
+          ],
+        },
+        refs: {},
+      },
+      {
+        id: 'ex1',
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'Extrude1',
+        suppressed: false,
+        params: {
+          body: 'body1',
+          operation: 'new',
+          span: 'one',
+          distance: { expr: '-85.1659', unit: 'length' },
+          profiles: [{ sketch: 'sk1', plane: 'xy', lines: ['l1', 'l2', 'l3', 'l4'] }],
+        },
+        refs: {},
+      },
+      {
+        id: 'sk2',
+        type: 'sketch',
+        typeVersion: 1,
+        name: 'Sketch2',
+        suppressed: false,
+        params: {
+          plane: 'xz',
+          placement: {
+            origin: [0, f32NegY, 0],
+            normal: [0, -1, 0],
+            x: [1, 0, 0],
+            y: [0, 0, 1],
+          },
+          lines: [],
+          circles: [{ id: 'c1', center: [66.758621, -42.582951], radius: { expr: '69.823466 mm', unit: 'length' } }],
+        },
+        refs: {
+          host: {
+            kind: 'topo',
+            body: 'body1',
+            name: 'ex1/xy.side.negY',
+            policy: 'best',
+            signature: {
+              entity: 'face',
+              geomType: 'plane',
+              frame: [6.8, negY, -42.58, 0, -1, 0],
+              centroid: [6.8, negY, -42.58],
+              size: 10000,
+              bbox: [-53.2, negY, -85.2, 66.8, negY, 0],
+              neighborNames: [],
+            },
+          },
+        },
+      },
+      {
+        id: 'ex2',
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'Extrude2',
+        suppressed: false,
+        params: {
+          body: 'body1',
+          operation: 'join',
+          span: 'one',
+          distance: { expr: '-101.9923', unit: 'length' },
+          toFace: { body: 'body1', face: 'ex1/xy.side.posY' },
+          profiles: [
+            {
+              sketch: 'sk2',
+              plane: 'xz',
+              lines: ['c1'],
+              placement: {
+                origin: [0, f32NegY, 0],
+                normal: [0, -1, 0],
+                x: [1, 0, 0],
+                y: [0, 0, 1],
+              },
+            },
+          ],
+        },
+        refs: {
+          toFace: {
+            kind: 'topo',
+            body: 'body1',
+            name: 'ex1/xy.side.posY',
+            policy: 'best',
+            signature: {
+              entity: 'face',
+              geomType: 'plane',
+              frame: [6.8, posY, -42.58, 0, 1, 0],
+              centroid: [6.8, posY, -42.58],
+              size: 10000,
+              bbox: [-53.2, posY, -85.2, 66.8, posY, 0],
+              neighborNames: [],
+            },
+          },
+        },
+      },
+    );
+
+    const { bodies } = buildDocumentBodies(doc, adapter);
+    expect(bodies).toHaveLength(1);
+    const tess = adapter.tessellateSolid('body1', bodies[0]!.shape, bodies[0]!.nameTable);
+    const negYFaces = [...tess.nameTable.faces.values(), ...tess.nameTable.unnamedFaces].filter(
+      (f) => f.signature.geomType === 'plane' && Math.abs(f.signature.centroid[1] - negY) < 0.01,
+    );
+    const posYFaces = [...tess.nameTable.faces.values(), ...tess.nameTable.unnamedFaces].filter(
+      (f) => f.signature.geomType === 'plane' && Math.abs(f.signature.centroid[1] - posY) < 0.01,
+    );
+    // Both -Y and +Y must merge cleanly into 1 single planar cap face with identical area (zero 1.55e-6 mm micro-step)
+    expect(negYFaces).toHaveLength(1);
+    expect(posYFaces).toHaveLength(1);
+    expect(Math.abs(posYFaces[0]!.signature.size - negYFaces[0]!.signature.size)).toBeLessThan(1e-2);
+  });
+
+  it('builds a clean 360-degree dome in Forge even when a cylinder+tab cap is split into coplanar planar faces', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = await import('@classcad/smlibwasm');
+    // Simulate an imported STEP whose tab cap is offset by -5e-6 mm so the top cap stays split into 2 coplanar faces
+    const cyl = smlib.Cylinder(60, 80, { align: ['center', 'center', 'min'] });
+    const tab = smlib.Box(100, 70, 80 - 5e-6, { align: ['min', 'center', 'min'] });
+    const base = cyl.fuse(tab);
+    const tabVerts = base.edges().filter((e) => Math.abs(e.start.z - e.end.z) > 70 && e.center().x > 99);
+    const body = base.fillet(tabVerts, 15);
+    const topFaces = body.faces().filter((f) => f.geomType === 'plane' && f.center().z > 79.9);
+    expect(topFaces.length).toBeGreaterThanOrEqual(2);
+    // Select the 6 outer convex rim edges (excluding any internal coplanar step/seam edges)
+    const outerTopEdges = body
+      .edges()
+      .filter((e) => Math.abs(e.start.z - 80) < 0.1 && Math.abs(e.end.z - 80) < 0.1 && e.convexity === 'convex')
+      .filter((e) => {
+        const fs = [...e.faces()];
+        return fs.length === 2 && fs.some((f) => f.geomType !== 'plane' || Math.abs(f.normalAt().z) < 0.1);
+      });
+    expect(outerTopEdges).toHaveLength(6);
+
+    const domed = body.fillet(outerTopEdges, 58);
+    expect(domed.isValid()).toBe(true);
+    expect(domed.faces().length).toBeLessThanOrEqual(19);
+    const cliffPlanes = domed.faces().filter((f) => {
+      if (f.geomType !== 'plane') return false;
+      const bb = f.bbox();
+      return bb.min.x > 1 && bb.max.x < 49.5 && bb.max.z - bb.min.z > 20;
+    });
+    expect(cliffPlanes).toHaveLength(0);
   });
 });

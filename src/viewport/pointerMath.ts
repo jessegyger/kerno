@@ -310,13 +310,43 @@ export function faceFromHit(hit: THREE.Intersection): PickedFace | null {
   const normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
   if (normal.lengthSq() < 1e-8) return null;
   normal.normalize();
-  const origin: [number, number, number] = [hit.point.x, hit.point.y, hit.point.z];
+  let nx = normal.x;
+  let ny = normal.y;
+  let nz = normal.z;
+  let origin: [number, number, number] = [hit.point.x, hit.point.y, hit.point.z];
+  if (faceSig?.geomType === 'plane' && faceSig.centroid && faceSig.centroid.length >= 3) {
+    // Snap Float32 raycast hits on planar faces onto the kernel's exact Float64 face plane so
+    // face-hosted sketches do not inherit 1e-6 mm Float32 mesh discretization drift.
+    if (faceSig.frame && faceSig.frame.length >= 6) {
+      const fx = faceSig.frame[3]!;
+      const fy = faceSig.frame[4]!;
+      const fz = faceSig.frame[5]!;
+      const fLen = Math.hypot(fx, fy, fz);
+      if (fLen > 1e-12) {
+        const ux = fx / fLen;
+        const uy = fy / fLen;
+        const uz = fz / fLen;
+        if (ux * nx + uy * ny + uz * nz > 0.999) {
+          nx = ux;
+          ny = uy;
+          nz = uz;
+        }
+      }
+    }
+    const cx = faceSig.centroid[0]!;
+    const cy = faceSig.centroid[1]!;
+    const cz = faceSig.centroid[2]!;
+    const delta = (cx - origin[0]) * nx + (cy - origin[1]) * ny + (cz - origin[2]) * nz;
+    if (Number.isFinite(delta) && Math.abs(delta) < 1e-2) {
+      origin = [origin[0] + nx * delta, origin[1] + ny * delta, origin[2] + nz * delta];
+    }
+  }
   const signature = faceSig?.centroid ? faceSig : signatureFromOrigin(origin);
   return {
     bodyId,
     faceName,
     origin,
-    normal: [normal.x, normal.y, normal.z],
+    normal: [nx, ny, nz],
     ...(pickToken ? { pickToken } : {}),
     ref: topoFaceRef(bodyId, faceName, signature),
   };

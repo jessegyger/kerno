@@ -8479,37 +8479,72 @@ export class SMLibKernelAdapter {
     shape: ShapeHandle,
     frame: ProfileFrame,
     profiles: P[],
-  ): { frame: ProfileFrame; profiles: P[] } {
-    if (!this.smlib || profiles.length === 0) return { frame, profiles };
+    range?: ExtrudeRange,
+  ): { frame: ProfileFrame; profiles: P[]; range?: ExtrudeRange } {
+    if (!this.smlib || profiles.length === 0) return { frame, profiles, ...(range ? { range } : {}) };
     const SNAP_MM = 2e-5;
     const part = asPart(shape);
     const host = hostPlane(this.smlib, frame);
     const n = host.normal;
 
-    // 1. Snap frame origin onto a coplanar host face within SNAP_MM along extrusion normal.
-    let nextFrame = frame;
-    let bestEntryGap: number | null = null;
-    let bestEntryAbs = SNAP_MM;
+    // Collect coplanar planar host faces once for both entry-plane and far-cap snapping.
+    const coplanarOffsets: number[] = [];
     for (const face of part.faces()) {
       if (!face.isPlanar) continue;
       const fn = face.normalAt();
       if (Math.abs(fn.x * n.x + fn.y * n.y + fn.z * n.z) < 0.9999) continue;
       const at = facePoint(face);
-      const gap = (at.x - host.origin.x) * n.x + (at.y - host.origin.y) * n.y + (at.z - host.origin.z) * n.z;
+      coplanarOffsets.push(
+        (at.x - host.origin.x) * n.x + (at.y - host.origin.y) * n.y + (at.z - host.origin.z) * n.z,
+      );
+    }
+
+    // 1. Snap frame origin onto a coplanar host face within SNAP_MM along extrusion normal.
+    let nextFrame = frame;
+    let entryShift = 0;
+    let bestEntryAbs = SNAP_MM;
+    for (const gap of coplanarOffsets) {
       if (Math.abs(gap) <= bestEntryAbs) {
         bestEntryAbs = Math.abs(gap);
-        bestEntryGap = gap;
+        entryShift = gap;
       }
     }
-    if (bestEntryGap !== null && Math.abs(bestEntryGap) > 1e-12) {
+    if (Math.abs(entryShift) > 1e-12) {
       nextFrame = {
         ...frame,
         origin: [
-          frame.origin[0] + n.x * bestEntryGap,
-          frame.origin[1] + n.y * bestEntryGap,
-          frame.origin[2] + n.z * bestEntryGap,
+          frame.origin[0] + n.x * entryShift,
+          frame.origin[1] + n.y * entryShift,
+          frame.origin[2] + n.z * entryShift,
         ],
       };
+    }
+
+    // 1b. Snap non-zero cap endpoints onto coplanar host faces within SNAP_MM so join extrusions
+    // spanning to an opposite host face land at exact Float64 plane parity without 1e-6 mm steps.
+    let nextRange = range;
+    if (range && !range.both) {
+      let nextStart = range.start;
+      let nextEnd = range.end;
+      const snapCap = (cap: number): number => {
+        if (Math.abs(cap) <= 1e-9) return cap;
+        let bestTarget = cap;
+        let bestAbs = SNAP_MM;
+        for (const hostOff of coplanarOffsets) {
+          const targetInNextFrame = hostOff - entryShift;
+          const err = Math.abs(targetInNextFrame - cap);
+          if (err <= bestAbs) {
+            bestAbs = err;
+            bestTarget = targetInNextFrame;
+          }
+        }
+        return Math.abs(bestTarget - cap) > 1e-12 ? bestTarget : cap;
+      };
+      nextStart = snapCap(range.start);
+      nextEnd = snapCap(range.end);
+      if (nextStart !== range.start || nextEnd !== range.end) {
+        nextRange = { ...range, start: nextStart, end: nextEnd };
+      }
     }
 
     // 2. Collect host planar side walls perpendicular to the extrusion normal that meet this plane.
@@ -8519,7 +8554,7 @@ export class SMLibKernelAdapter {
       nextHost.origin.y * nextHost.normal.y +
       nextHost.origin.z * nextHost.normal.z;
     const sideLines = this.collectPerpSideLines(part, nextHost, originAlongN, originAlongN);
-    if (sideLines.length === 0) return { frame: nextFrame, profiles };
+    if (sideLines.length === 0) return { frame: nextFrame, profiles, ...(nextRange ? { range: nextRange } : {}) };
 
     const nextProfiles = profiles.map((p) => {
       let changed = false;
@@ -8543,7 +8578,7 @@ export class SMLibKernelAdapter {
       };
     });
 
-    return { frame: nextFrame, profiles: nextProfiles };
+    return { frame: nextFrame, profiles: nextProfiles, ...(nextRange ? { range: nextRange } : {}) };
   }
 
   /** Project host planar side walls perpendicular to `host.normal` into 2D sketch UV lines `ax*u + ay*v = c`. */
