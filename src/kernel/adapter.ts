@@ -4574,7 +4574,7 @@ export class SMLibKernelAdapter {
     if (edgeNames.length === 0) throw new Error('Fillet needs an edge name.');
 
     const solid = asPart(part);
-    const resolved = resolveNamedEdges(solid, edgeNames);
+    const resolved = resolveNamedEdgesCached(solid, edgeNames);
     const prepared = prepareClosedShellBlend(solid, resolved.map((r) => r.edge));
     const selected = prepared.workEdges ?? resolved.map((r) => r.edge);
     const sources = resolved.map((r) => r.source);
@@ -9635,13 +9635,13 @@ export class SMLibKernelAdapter {
         }
         if (splitsCoplanarFromFaces(adjFaces)) continue;
         let pts: Float32Array | undefined;
-        if (prevEdgePoints && prevEdgePoints.size > 0) {
+    if (prevEdgePoints && prevEdgePoints.size > 0) {
           const efp = edgeCurveFingerprint(edge);
           if (efp) pts = prevEdgePoints.get(efp);
         }
         if (!pts) {
           pts = this.tessQuality.crispDragEdges
-            ? sampleEdge(edge)
+            ? sampleEdge(edge, (6 * Math.PI) / 180, 64)
             : sampleEdge(edge, (12 * Math.PI) / 180, 24);
         }
         if (pts.length >= 6) {
@@ -9661,23 +9661,26 @@ export class SMLibKernelAdapter {
     }
 
     const faces = solid.faces();
-    // When crispDragEdges is enabled, keep curved preview faces close enough to the crisp edge
-    // polylines so conical chamfers and fillets never show mismatched jagged double silhouettes.
-    const dragFaceTol = this.tessQuality.crispDragEdges
-      ? Math.min(this.tessQuality.dragTol ?? 0.08, 0.08)
-      : this.tessQuality.dragTol;
+    // Use scale-invariant auto-tolerance (`null`) during live drag previews whenever the user
+    // hasn't explicitly configured a custom fixed mm tolerance — forcing a tiny fixed 0.08 mm
+    // absolute chord tolerance on 200mm+ parts emitted >2x more triangles than idle High quality
+    // and added ~100ms per drag frame. Keep `dragAngle` smooth (<= 15deg with crispDragEdges).
+    const dragFaceTol = this.tessQuality.dragTol;
     const dragFaceAngle = this.tessQuality.crispDragEdges
-      ? Math.min(this.tessQuality.dragAngle, 10)
+      ? Math.min(this.tessQuality.dragAngle, 15)
       : this.tessQuality.dragAngle;
+    // Skip per-face fingerprinting on compact solids (< 24 faces) where curved fillet faces
+    // invalidate subset meshing anyway — calling a single whole-part faceMeshes is faster.
+    const dragPrevFaceCache = faces.length >= 24 ? prevBodyCache?.faces : undefined;
     const faceGeoms = this.tessellateFacesIncremental(
       solid,
       faces,
       [
         [dragFaceTol, dragFaceAngle],
-        [Math.max(0.25, (dragFaceTol ?? 0.08) * 2), Math.max(18, dragFaceAngle + 6)],
+        [Math.max(0.25, (dragFaceTol ?? 0.12) * 2), Math.max(20, dragFaceAngle + 6)],
         [0.75, 30],
       ],
-      prevBodyCache?.faces,
+      dragPrevFaceCache,
     );
     for (let i = 0; i < faceGeoms.length; i += 1) {
       const fg = faceGeoms[i]!;
@@ -15557,6 +15560,27 @@ function blendSource(edgeName: string): string {
   if (!match) return 'round';
   const faces = match[1].split('~')[0].split('|').map((part) => part.trim()).filter(Boolean);
   return faces.join('+') || 'round';
+}
+
+const resolvedNamedEdgesCache = new Map<string, { edge: Edge; source: { name: string; at: [number, number, number] } }[]>();
+const MAX_RESOLVED_EDGE_CACHE = 24;
+
+function resolveNamedEdgesCached(
+  part: SmlibPart,
+  edgeNames: string[],
+): { edge: Edge; source: { name: string; at: [number, number, number] } }[] {
+  const partId = (part as unknown as { _h?: { id?: number } })._h?.id;
+  if (typeof partId !== 'number') return resolveNamedEdges(part, edgeNames);
+  const key = `${partId}|${edgeNames.join('\0')}`;
+  const hit = resolvedNamedEdgesCache.get(key);
+  if (hit) return hit;
+  const res = resolveNamedEdges(part, edgeNames);
+  if (resolvedNamedEdgesCache.size >= MAX_RESOLVED_EDGE_CACHE) {
+    const oldest = resolvedNamedEdgesCache.keys().next().value;
+    if (oldest !== undefined) resolvedNamedEdgesCache.delete(oldest);
+  }
+  resolvedNamedEdgesCache.set(key, res);
+  return res;
 }
 
 function resolveNamedEdges(

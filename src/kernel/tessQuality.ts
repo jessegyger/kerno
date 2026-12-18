@@ -130,22 +130,22 @@ export const DRAG_RESOLUTION_PRESETS: readonly DragPresetSpec[] = [
   {
     id: 'smart-fast',
     label: 'Smart Fast',
-    description: '20° · 0.25 mm faces, crisp edges — fastest live drag FPS.',
-    tolerance: 0.25,
+    description: '20° auto-scaled faces, crisp edges — fastest live drag FPS.',
+    tolerance: null,
     angle: 20,
   },
   {
     id: 'smart-balanced',
     label: 'Smart Balanced',
-    description: '15° · 0.14 mm faces, crisp edges — smooth look, fast drag (default).',
-    tolerance: 0.14,
+    description: '15° auto-scaled faces, crisp edges — smooth look, fast drag (default).',
+    tolerance: null,
     angle: 15,
   },
   {
     id: 'smart-smooth',
     label: 'Smart Smooth',
-    description: '12° · 0.08 mm faces, crisp edges — extra-smooth live fillets.',
-    tolerance: 0.08,
+    description: '12° auto-scaled faces, crisp edges — extra-smooth live fillets.',
+    tolerance: null,
     angle: 12,
   },
   {

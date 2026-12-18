@@ -50,6 +50,7 @@
 - [ ] **Defer heavy cosmetic fillets/chamfers during live variable/sketch drags** — skip or defer expensive downstream cosmetic blends while dragging sliders, then finish full-quality rebuild on pointer release.
 - [x] **Per-body dependency caching** — content-addressed per-feature/per-body step cache (`src/kernel/stepCache.ts`) with parameter-scoped invalidation, resolved sketch hashing, and pure-JS spatial cut probes (`extractSpatialProbe` / `bodyMayOverlapProbe`), verified with differential parity tests and `tools/bench-regen.mjs`.
 - [ ] **Lazy / lighter topological indexing (`adapter.index`)** — avoid computing full face/edge signatures, centroids, bboxes, and neighbor graphs for intermediate bodies whose faces/edges are not referenced downstream.
+- [ ] **Version-aware B-Rep checkpoint staleness banner** — store `kernosVersion` and a `geometryEpoch` in `.gcb` checkpoint metadata (`src/core/io/brepCheckpoint.ts`) without silently discarding cached checkpoints on load; when a loaded checkpoint was built with an older kernel/epoch, show a dismissible banner ("Geometry/kernel improvements available — click to rebuild model") so users keep instant load times and can opt into a fresh 1-click rebuild when they want.
 - [ ] **Native C++ / parallel multi-worker compute** — go beyond single-worker LAN Host PC offload with native C++ compute or parallel Web Workers for independent bodies.
 
 ## Architecture & Refactoring
