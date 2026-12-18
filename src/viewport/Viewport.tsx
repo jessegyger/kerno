@@ -1521,6 +1521,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const extrudePullMode = useExtrudeStore((s) => s.pullMode);
   const extrudeOffsetType = useExtrudeStore((s) => s.offsetType);
   const extrudeSketchFreeToMove = useExtrudeStore((s) => s.sketchFreeToMove);
+  const extrudeBindingAtTip = useExtrudeStore((s) => s.bindingAtTip);
   const filletEdges = useFilletStore((s) => s.edges);
   const filletVertices = useFilletStore((s) => s.vertices);
   const filletHoveredVertex = useFilletStore((s) => s.hoveredVertex);
@@ -7698,6 +7699,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         offsetType: extrudeOffsetType,
         faceBinding: extrudeFaceBinding,
         sketchFreeToMove: extrudeSketchFreeToMove,
+        bindingAtTip: extrudeBindingAtTip,
       });
       const featureIdx = activeFaceBinding
         ? document.features.findIndex((f) => f.id === activeFaceBinding.featureId)
@@ -8005,7 +8007,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       setExtrudePreviewBusy(previewRef.current, arrowsRef.current, true);
     }
     applyPullHideRef.current();
-  }, [extrudeActive, extrudeEditingId, editingSolidsPending, kernelCommitProbing, loops, loopSelected, extrudeDistance, extrudeDistance2, extrudeTaper, extrudeTaper2, extrudeSpan, extrudeOperation, extrudeReversed, extrudeFace, extrudeFaces, extrudeFaceBinding, extrudePullMode, extrudeOffsetType, extrudeSketchFreeToMove, solids, previewSolids, previewError, document, kernelStatus, kernelGeneration]);
+  }, [extrudeActive, extrudeEditingId, editingSolidsPending, kernelCommitProbing, loops, loopSelected, extrudeDistance, extrudeDistance2, extrudeTaper, extrudeTaper2, extrudeSpan, extrudeOperation, extrudeReversed, extrudeFace, extrudeFaces, extrudeFaceBinding, extrudePullMode, extrudeOffsetType, extrudeSketchFreeToMove, extrudeBindingAtTip, solids, previewSolids, previewError, document, kernelStatus, kernelGeneration]);
 
   useEffect(() => {
     if (!extrudeActive || !extrudeFace || extrudeFaces.length > 1 || editingSolidsPending) return;

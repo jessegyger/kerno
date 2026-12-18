@@ -14,7 +14,6 @@ import { faceSweepHitsOther, sweepHitsSolid } from './infer';
 import { landOnMeetingPlane, MEET_SNAP_MM } from './meet';
 import { effectiveFaceBinding, facesShareAxis, samePickedFace, useExtrudeStore } from './session';
 import { findOwningFilletFeature, useFilletStore } from './filletSession';
-import { findOwningChamferFeature, useChamferStore } from './chamferSession';
 
 interface ExtrudeDrag {
   side: 1 | 2;
@@ -274,12 +273,6 @@ function clickExtrude(event: ToolPointer, host: ToolGestureHost) {
       if (owningFillet) {
         useExtrudeStore.getState().close();
         useFilletStore.getState().edit(owningFillet);
-        return;
-      }
-      const owningChamfer = findOwningChamferFeature(picked.faceName, doc, picked.bodyId);
-      if (owningChamfer) {
-        useExtrudeStore.getState().close();
-        useChamferStore.getState().edit(owningChamfer);
         return;
       }
       picked.outline = outlineOnFace(faceHit, picked.origin, picked.normal);

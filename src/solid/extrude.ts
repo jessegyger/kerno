@@ -286,6 +286,53 @@ export function regionsForProfile(doc: DocumentModel, profile: ExtrudeProfile): 
       );
       if (mixedSuperset.length > 0) return mixedSuperset;
 
+      // When a sketch profile clipped by a host face outline widens past the outline
+      // (e.g. a rectangle overlapping a cylinder top widens so some edges move outside
+      // the circle), the interior region still bounded by the outline loses those sketch
+      // edges (becoming a subset of `sketchLines`, or the bare outline disk itself when
+      // all sketch edges clear it). Only activate when every original sketch line is
+      // still part of a closed loop so genuinely opened/deleted profiles still fail.
+      const allSketchLinesInLoops = sketchLines.every((id) =>
+        allLoops.some((item) => item.lineIds.includes(id)),
+      );
+      const sketchLineSet = new Set(sketchLines);
+      const enclosingSketchLoops = allSketchLinesInLoops
+        ? allLoops.filter(
+            (item) => item.holes.length > 0 && sketchLines.every((id) => item.lineIds.includes(id)),
+          )
+        : [];
+      const mixedSubset = allSketchLinesInLoops
+        ? allLoops.filter((item) => {
+            let hasWantedOutline = false;
+            let sketchCount = 0;
+            for (const id of item.lineIds) {
+              const p = facePrefixOf(id);
+              if (p) {
+                if (outlinePrefixes.has(p)) hasWantedOutline = true;
+              } else if (!sketchLineSet.has(id)) {
+                return false;
+              } else {
+                sketchCount += 1;
+              }
+            }
+            if (!hasWantedOutline) return false;
+            if (sketchCount > 0) return true;
+            // Pure-outline inner loop (e.g. cylinder top now wholly inside widened rectangle):
+            // only match when it has no holes and sits strictly inside an enclosing sketch loop.
+            if (item.holes.length > 0 || item.uv.length < 3) return false;
+            return (
+              Boolean(profile.at && pointInRegion(profile.at, item)) &&
+              enclosingSketchLoops.some((outer) =>
+                pointInRegion(item.uv[0]!, { uv: outer.uv, holes: [] }),
+              )
+            );
+          })
+        : [];
+      if (profile.at && mixedSubset.length > 0) {
+        const containing = mixedSubset.filter((item) => pointInRegion(profile.at!, item));
+        if (containing.length > 0) return containing;
+      }
+
       // If a sketch profile was previously clipped by a host face outline (e.g. a star spike
       // intersecting a cutout edge) and was moved/scaled clear of that outline, match the clean
       // sketch-only loop formed by those same sketch curves.
@@ -297,6 +344,7 @@ export function regionsForProfile(doc: DocumentModel, profile: ExtrudeProfile): 
         );
         if (sketchOnlySuperset.length > 0) return sketchOnlySuperset;
       }
+      if (mixedSubset.length > 0) return mixedSubset;
     }
   }
 
@@ -342,11 +390,43 @@ export function regionsForProfile(doc: DocumentModel, profile: ExtrudeProfile): 
   );
 }
 
+export function loopGeometryDedupKey(loop: SketchLoop): string {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let cx = 0;
+  let cy = 0;
+  for (const [x, y] of loop.uv) {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+    cx += x;
+    cy += y;
+  }
+  const n = Math.max(1, loop.uv.length);
+  const q = (v: number) => Math.round(v * 1e3);
+  const place = loop.placement
+    ? `${loop.placement.origin.map(q).join(',')}|${loop.placement.normal.map(q).join(',')}`
+    : '';
+  return `${loop.plane}|${place}|${loop.key}|${loop.uv.length}|${loop.holes.length}|${q(minX)},${q(minY)},${q(maxX)},${q(maxY)}|${q(cx / n)},${q(cy / n)}`;
+}
+
 /** The polygon is rebuilt from the sketches this profile names, including an outline loop. */
 export function loopsForProfiles(doc: DocumentModel, profiles: ExtrudeProfileInput[]): SketchLoop[] {
-  return profilesForExtrude(doc, profiles).map((profile) =>
-    chooseProfileRegion(regionsForProfile(doc, profile), profile.at),
-  );
+  const seenOutline = new Set<string>();
+  const out: SketchLoop[] = [];
+  for (const profile of profilesForExtrude(doc, profiles)) {
+    const picked = chooseProfileRegion(regionsForProfile(doc, profile), profile.at);
+    if (profile.lines.some((id) => id.startsWith('face:'))) {
+      const dedup = loopGeometryDedupKey(picked);
+      if (seenOutline.has(dedup)) continue;
+      seenOutline.add(dedup);
+    }
+    out.push(picked);
+  }
+  return out;
 }
 
 /**

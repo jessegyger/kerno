@@ -5,7 +5,7 @@ import { formatLengthNumber } from '../core/expressions/units';
 import { useKernelStore } from '../kernel/client';
 import { regionKeysOf, useSelectionStore } from '../session/selection';
 import { computeFacePinchLimit } from '../solid/facePinchLimit';
-import { isOpposingThinWallPair, type FaceOffsetType, type FacePullMode, useExtrudeStore } from '../solid/session';
+import { effectiveFaceBinding, isOpposingThinWallPair, type FaceOffsetType, type FacePullMode, useExtrudeStore } from '../solid/session';
 import { ExtrudeOperation, ExtrudeSpan } from '../solid/span';
 import { bindDraggedInput, autoFocusSelect } from './dragInput';
 import {
@@ -22,7 +22,7 @@ import {
   useHudLayout,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
-import { hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
+import { hudAccent, hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
 import { LengthUnitLabel, useDisplayLengthUnit } from './UnitLabel';
 
 /**
@@ -52,6 +52,7 @@ export function ExtrudeHud() {
   const offsetType = useExtrudeStore((s) => s.offsetType);
   const faceBinding = useExtrudeStore((s) => s.faceBinding);
   const sketchFreeToMove = useExtrudeStore((s) => s.sketchFreeToMove);
+  const bindingAtTip = useExtrudeStore((s) => s.bindingAtTip);
   const editingId = useExtrudeStore((s) => s.editingId);
   const editOriginFace = useExtrudeStore((s) => s.editOriginFace);
   const setPullMode = useExtrudeStore((s) => s.setPullMode);
@@ -67,6 +68,15 @@ export function ExtrudeHud() {
   const hasBoundFeature =
     faces.length <= 1 && (faceBinding?.kind === 'sketch-curve' || faceBinding?.kind === 'cap');
   const isCapBinding = faces.length <= 1 && faceBinding?.kind === 'cap';
+  const autoResolvedOffset: 'constrained' | 'new-offset' = effectiveFaceBinding({
+    pullMode,
+    offsetType: 'auto',
+    faceBinding: faces.length <= 1 ? faceBinding : null,
+    sketchFreeToMove,
+    bindingAtTip,
+  })
+    ? 'constrained'
+    : 'new-offset';
   const distanceRef = useRef<HTMLInputElement>(null);
   const distance2Ref = useRef<HTMLInputElement>(null);
   const [distanceHot, setDistanceHot] = useState(false);
@@ -168,6 +178,8 @@ export function ExtrudeHud() {
         hasSketchBinding={hasBoundFeature}
         isCapBinding={isCapBinding}
         sketchFreeToMove={isCapBinding ? true : sketchFreeToMove}
+        bindingAtTip={bindingAtTip}
+        autoResolvedOffset={autoResolvedOffset}
         isEditing={Boolean(editingId)}
         canBranchFromEdit={Boolean(editingId && editOriginFace)}
         branchFromEdit={branchFromEdit}
@@ -220,6 +232,8 @@ function ExtrudeHudBody({
   hasSketchBinding,
   isCapBinding,
   sketchFreeToMove,
+  bindingAtTip,
+  autoResolvedOffset,
   isEditing,
   canBranchFromEdit,
   branchFromEdit,
@@ -263,6 +277,8 @@ function ExtrudeHudBody({
   hasSketchBinding: boolean;
   isCapBinding: boolean;
   sketchFreeToMove: boolean;
+  bindingAtTip: boolean;
+  autoResolvedOffset: 'constrained' | 'new-offset';
   isEditing: boolean;
   canBranchFromEdit: boolean;
   branchFromEdit: (mode: FacePullMode) => void;
@@ -384,11 +400,13 @@ function ExtrudeHudBody({
                 'auto',
                 'Auto',
                 hasSketchBinding
-                  ? isCapBinding
-                    ? 'Automatic: updates the existing Extrude distance'
-                    : sketchFreeToMove
-                      ? 'Automatic: follows sketch constraints'
-                      : 'Automatic: locked in sketch — creating new offset'
+                  ? !bindingAtTip
+                    ? 'Automatic: downstream features exist — creating new offset'
+                    : isCapBinding
+                      ? 'Automatic: updates the existing Extrude distance'
+                      : sketchFreeToMove
+                        ? 'Automatic: follows sketch constraints'
+                        : 'Automatic: locked in sketch — creating new offset'
                   : 'Automatic: creating new offset',
               ],
               [
@@ -405,20 +423,39 @@ function ExtrudeHudBody({
                 'New Offset',
                 'Create a new tip-level Offset Face without changing the sketch',
               ],
-            ] as const).map(([id, label, tip]) => (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={offsetType === id}
-                disabled={id === 'constrained' && !hasSketchBinding}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setOffsetType(id)}
-                style={adaptiveModeBtnStyle('solid', offsetType === id, layout)}
-                title={tip}
-              >
-                {label}
-              </button>
-            ))}
+            ] as const).map(([id, label, tip]) => {
+              const isExplicit = offsetType === id;
+              const isDisabled = id === 'constrained' && !hasSketchBinding;
+              const isAutoChosen = !isDisabled && offsetType === 'auto' && id === autoResolvedOffset;
+              const solidAccent = hudAccent('solid');
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={isExplicit}
+                  data-auto-chosen={isAutoChosen ? 'true' : undefined}
+                  disabled={isDisabled}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setOffsetType(id)}
+                  style={adaptiveModeBtnStyle(
+                    'solid',
+                    isExplicit,
+                    layout,
+                    isDisabled
+                      ? { opacity: 0.38, cursor: 'not-allowed' }
+                      : isAutoChosen
+                        ? {
+                            border: `1px solid color-mix(in srgb, ${solidAccent} 65%, transparent)`,
+                            background: `color-mix(in srgb, ${solidAccent} 6%, transparent)`,
+                          }
+                        : undefined,
+                  )}
+                  title={tip}
+                >
+                  {label}
+                </button>
+              );
+            })}
           </HudSegmented>
         </HudSection>
       ) : null}
@@ -544,19 +581,27 @@ function ExtrudeHudBody({
 
       <HudSection title="Operation" divided={false}>
         <HudSegmented ariaLabel="Extrude mode">
-          {opChoices.map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              aria-pressed={operation === id}
-              disabled={id === 'cut' && !hasBody}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setOperation(id as ExtrudeOperation)}
-              style={adaptiveModeBtnStyle('solid', operation === id, layout)}
-            >
-              {label}
-            </button>
-          ))}
+          {opChoices.map(([id, label]) => {
+            const isDisabled = id === 'cut' && !hasBody;
+            return (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={operation === id}
+                disabled={isDisabled}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setOperation(id as ExtrudeOperation)}
+                style={adaptiveModeBtnStyle(
+                  'solid',
+                  operation === id,
+                  layout,
+                  isDisabled ? { opacity: 0.38, cursor: 'not-allowed' } : undefined,
+                )}
+              >
+                {label}
+              </button>
+            );
+          })}
         </HudSegmented>
       </HudSection>
 

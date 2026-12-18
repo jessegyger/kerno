@@ -5852,15 +5852,30 @@ export class SMLibKernelAdapter {
       }
     }
 
+    const isNonBenignCheck = (c: { message: string }) => !/EvalSTEP|EvalNurb/i.test(c.message);
+    const beforeProblemCounts = new Map<string, number>();
+    try {
+      for (const c of solid.check()) {
+        if (!isNonBenignCheck(c)) continue;
+        beforeProblemCounts.set(c.message, (beforeProblemCounts.get(c.message) ?? 0) + 1);
+      }
+    } catch {
+      // Ignore check failures on the input solid
+    }
+
     const beforeCount = allFaces.length;
     const beforeVol = solid.volume;
     const changed = (candidate: SmlibPart): boolean => {
       try {
-        if (
-          !candidate.isValid() ||
-          candidate.check().some((c) => !/EvalSTEP|EvalNurb/i.test(c.message))
-        ) {
-          return false;
+        if (!candidate.isValid()) return false;
+        const afterProblemCounts = new Map<string, number>();
+        for (const c of candidate.check()) {
+          if (!isNonBenignCheck(c)) continue;
+          const next = (afterProblemCounts.get(c.message) ?? 0) + 1;
+          afterProblemCounts.set(c.message, next);
+          if (next > (beforeProblemCounts.get(c.message) ?? 0)) {
+            return false;
+          }
         }
         const count = [...candidate.faces()].length;
         if (count === 0) return false;

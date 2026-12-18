@@ -947,4 +947,43 @@ describe('solid.removeFaces (delete hole)', () => {
     expect(healed.part.isValid()).toBe(true);
     expect(adapter.volume(healed.shape)).toBeCloseTo(stepVol, 1);
   });
+
+  it('heals planar bevel faces on a body whose untouched revolved base fillet carries a pre-existing seam check note', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const { createEmptyNameTable } = await import('../core/naming/names');
+    const smlib = await import('@classcad/smlibwasm');
+
+    // Filleted cylinder base + narrower stem + chamfered/beveled prism head (mirrors the
+    // revolved-base + faceted-head topology where the base fillet carries a benign seam note).
+    const base = smlib.Cylinder(45, 24).translate(0, 0, 12);
+    const topRim = [...base.edges()].find((e) => Math.abs(e.bbox().min.z - 24) < 0.2)!;
+    const filletedBase = base.fillet([topRim], 8);
+    const stem = smlib.Cylinder(35, 32).translate(0, 0, 38);
+    const head = smlib.Box(64, 68, 60).translate(0, 0, 84);
+    let combined = filletedBase.fuse(stem).fuse(head);
+
+    // Slice a slanted roof and a secondary top-corner bevel onto the prism head
+    const slopePlane = new smlib.Plane([0, 0, 96], [1, 0, 0], [0, 0.72, 0.6939]);
+    combined = combined.split(slopePlane, 'below');
+    const topBevelPlane = new smlib.Plane([0, -24, 110], [1, 0, 0], [0, -0.25, 0.9682]);
+    combined = combined.split(topBevelPlane, 'below');
+
+    const beforeFaces = [...combined.faces()].length;
+    const beforeVol = combined.volume;
+    const tess = adapter.tessellateSolid('body_1', combined, createEmptyNameTable());
+
+    // Pick the top-most bevel cap (highest centroid Z)
+    const topCap = tess.faces
+      .filter((f) => f.geomType === 'plane' && f.signature?.centroid)
+      .sort((a, b) => b.signature!.centroid[2] - a.signature!.centroid[2])[0];
+    expect(topCap).toBeTruthy();
+
+    const healed = adapter.removeNamedFaces(combined, [
+      { faceName: topCap!.faceName, at: topCap!.signature!.centroid },
+    ]);
+    expect(healed.part.isValid()).toBe(true);
+    expect([...healed.part.faces()].length).toBe(beforeFaces - 1);
+    expect(healed.part.volume).toBeGreaterThan(beforeVol + 10);
+  });
 });

@@ -64,41 +64,76 @@ export function isOpposingThinWallPair(
  * Resolve which face binding is actively driving the current face pull:
  * - `extrude` mode never drives an earlier sketch (always extrudes straight off the face).
  * - `new-offset` always creates a tip-level Kernos B-Rep Offset Face.
- * - `constrained` strictly drives the originating sketch curve (updating dimensions if present).
- * - `auto` drives the sketch curve when it is free to move without violating locked dimensions
- *   or constraints, and automatically breaks away (`null`) to a tip-level Offset Face when locked.
+ * - `constrained` strictly drives the originating sketch curve or cap depth (updating dimensions if present).
+ * - `auto` drives the originating sketch/cap only when that feature is still at the tip of the body's
+ *   timeline and (for sketch curves) free to move without violating locked dimensions or constraints;
+ *   otherwise it automatically breaks away (`null`) to a tip-level Offset Face.
  */
 export function effectiveFaceBinding(state: {
   pullMode: FacePullMode;
   offsetType: FaceOffsetType;
   faceBinding: ExtrudeFaceBinding | null;
   sketchFreeToMove: boolean;
+  bindingAtTip?: boolean;
 }): ExtrudeFaceBinding | null {
   if (state.pullMode === 'extrude' || state.pullMode === 'slide') return null;
   if (state.offsetType === 'new-offset') return null;
   const binding = state.faceBinding;
   if (!binding) return null;
   if (state.offsetType === 'constrained') return binding;
+  if (state.bindingAtTip === false) return null;
   if (binding.kind === 'sketch-curve') {
     return state.sketchFreeToMove ? binding : null;
   }
   return binding;
 }
 
+function isBindingAtBodyTip(doc: DocumentModel, binding: ExtrudeFaceBinding, bodyId: string): boolean {
+  const limit =
+    doc.rollbackIndex !== null && doc.rollbackIndex !== undefined
+      ? Math.min(doc.rollbackIndex, doc.features.length)
+      : doc.features.length;
+  const idx = doc.features.findIndex((f) => f.id === binding.featureId);
+  if (idx < 0 || idx >= limit) return false;
+  for (let i = idx + 1; i < limit; i += 1) {
+    const later = doc.features[i];
+    if (!later || later.suppressed) continue;
+    if (!featureTouchesBody(later, bodyId)) continue;
+    // Allow same-sketch through/pocket cuts (e.g. a hole drawn in the same sketch as the base block)
+    // to stay coupled to the tip sketch; any other downstream feature (chamfer, fillet, draft, later
+    // extrude/cut/combine, etc.) means Auto should create a tip-level New Offset instead of jumping back.
+    if (
+      binding.kind === 'sketch-curve' &&
+      later.type === 'solid.extrude' &&
+      later.params?.operation === 'cut'
+    ) {
+      const profs = (later.params?.profiles as ExtrudeProfile[] | undefined) ?? [];
+      if (profs.length > 0 && profs.every((p) => p.sketch === binding.sketchId)) {
+        continue;
+      }
+    }
+    return false;
+  }
+  return true;
+}
+
 function resolveFaceBindingState(
   doc: DocumentModel,
   faces: PickedFace[],
-): { faceBinding: ExtrudeFaceBinding | null; sketchFreeToMove: boolean } {
-  if (faces.length !== 1) return { faceBinding: null, sketchFreeToMove: false };
+): { faceBinding: ExtrudeFaceBinding | null; sketchFreeToMove: boolean; bindingAtTip: boolean } {
+  if (faces.length !== 1) return { faceBinding: null, sketchFreeToMove: false, bindingAtTip: false };
   const faceBinding = findFaceBinding(doc, faces[0]);
-  if (!faceBinding || faceBinding.kind !== 'sketch-curve') {
-    return { faceBinding, sketchFreeToMove: false };
+  if (!faceBinding) {
+    return { faceBinding: null, sketchFreeToMove: false, bindingAtTip: false };
+  }
+  const bindingAtTip = isBindingAtBodyTip(doc, faceBinding, faces[0].bodyId);
+  if (faceBinding.kind !== 'sketch-curve') {
+    return { faceBinding, sketchFreeToMove: false, bindingAtTip };
   }
   const sketchFreeToMove = canSketchEdgeMove(faceBinding, parameterContext(doc));
-  return { faceBinding, sketchFreeToMove };
+  return { faceBinding, sketchFreeToMove, bindingAtTip };
 }
 import { findOwningFilletFeature, useFilletStore } from './filletSession';
-import { findOwningChamferFeature, useChamferStore } from './chamferSession';
 import { computeDocumentRecipeHash } from '../session/meshCache';
 import '../core/commands/coreCommands';
 import './extrude';
@@ -137,6 +172,8 @@ interface ExtrudeSession {
   offsetType: FaceOffsetType;
   /** True when the bound sketch curve can move freely without violating locked dimensions/constraints. */
   sketchFreeToMove: boolean;
+  /** True when the bound originating feature has no downstream features modifying this body. */
+  bindingAtTip: boolean;
   /** When `open()` on a cap face jumped into `edit(Extrude1)`, remember that face so the user can 1-click switch to a new Push/Pull or Extrude on it. */
   editOriginFace: PickedFace | null;
   /** Persist this profile extrude in fast Mesh mode (manifold-3d) instead of SMLib B-Rep. */
@@ -188,6 +225,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
   pullMode: 'push-pull',
   offsetType: 'auto',
   sketchFreeToMove: false,
+  bindingAtTip: false,
   editOriginFace: null,
   meshMode: false,
   error: null,
@@ -218,14 +256,6 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
         useFilletStore.getState().edit(owningFillet);
         return;
       }
-      const owningChamfer = findOwningChamferFeature(picked[0].faceName, doc, picked[0].bodyId);
-      if (
-        owningChamfer &&
-        picked.every((pf) => findOwningChamferFeature(pf.faceName, doc, pf.bodyId)?.id === owningChamfer.id)
-      ) {
-        useChamferStore.getState().edit(owningChamfer);
-        return;
-      }
     }
     activateTool('extrude', 'Solid');
     let faces = selected.length === 0 && sketchLoops.length === 0 ? picked.map(copyFace) : [];
@@ -243,7 +273,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
         return;
       }
     }
-    const { faceBinding, sketchFreeToMove } = resolveFaceBindingState(doc, faces);
+    const { faceBinding, sketchFreeToMove, bindingAtTip } = resolveFaceBindingState(doc, faces);
     const autoSlide =
       initialPullMode === 'push-pull' &&
       isOpposingThinWallPair(faces, useKernelStore.getState().solids);
@@ -269,6 +299,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       pullMode: autoSlide ? 'slide' : initialPullMode,
       offsetType: 'auto',
       sketchFreeToMove,
+      bindingAtTip,
       editOriginFace: null,
       error: null,
     });
@@ -283,7 +314,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
     useSelectionStore.getState().clearRegions();
     useSelectionStore.getState().setFace(face);
     activateTool('extrude', 'Solid');
-    const { faceBinding, sketchFreeToMove } = resolveFaceBindingState(doc, [face]);
+    const { faceBinding, sketchFreeToMove, bindingAtTip } = resolveFaceBindingState(doc, [face]);
     set({
       active: true,
       editingId: null,
@@ -305,6 +336,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       pullMode: mode,
       offsetType: mode === 'push-pull' ? 'new-offset' : 'auto',
       sketchFreeToMove,
+      bindingAtTip,
       editOriginFace: null,
       error: null,
     });
@@ -329,6 +361,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       pullMode: 'push-pull',
       offsetType: 'auto',
       sketchFreeToMove: false,
+      bindingAtTip: false,
       editOriginFace: null,
     });
     if (editing) resumeFeatureTip();
@@ -491,8 +524,8 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
     if (face) useSelectionStore.getState().clearRegions();
     const doc = useDocumentStore.getState().document;
     const next = face ? [copyFace(face)] : [];
-    const { faceBinding, sketchFreeToMove } = resolveFaceBindingState(doc, next);
-    set({ face: next[0] ?? null, faces: next, toFace: null, faceBinding, sketchFreeToMove, error: null });
+    const { faceBinding, sketchFreeToMove, bindingAtTip } = resolveFaceBindingState(doc, next);
+    set({ face: next[0] ?? null, faces: next, toFace: null, faceBinding, sketchFreeToMove, bindingAtTip, error: null });
   },
   toggleFace: (face) => {
     const prev = get();
@@ -501,7 +534,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       ? current.filter((item) => !samePickedFace(item, face))
       : [...current, copyFace(face)];
     const doc = useDocumentStore.getState().document;
-    const { faceBinding, sketchFreeToMove } = resolveFaceBindingState(doc, next);
+    const { faceBinding, sketchFreeToMove, bindingAtTip } = resolveFaceBindingState(doc, next);
     const wallPair = isOpposingThinWallPair(next, useKernelStore.getState().solids);
     const nextPullMode: FacePullMode = wallPair
       ? prev.pullMode === 'extrude'
@@ -518,6 +551,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       toFace: null,
       faceBinding,
       sketchFreeToMove,
+      bindingAtTip,
       pullMode: nextPullMode,
       error: null,
     });
@@ -785,6 +819,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
           pullMode: 'push-pull',
           offsetType: 'auto',
           sketchFreeToMove: false,
+          bindingAtTip: false,
           error: null,
         });
       }, (message) => set({ error: message }));
@@ -849,6 +884,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
               pullMode: 'push-pull',
               offsetType: 'auto',
               sketchFreeToMove: false,
+              bindingAtTip: false,
               error: null,
             });
           }, (message) => set({ error: message }));

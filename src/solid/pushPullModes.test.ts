@@ -8,6 +8,7 @@ import { parameterContext, toExpression } from '../core/expressions/parameters';
 import { lineUv, readSketch } from '../sketch/model';
 import { SMLibKernelAdapter } from '../kernel/adapter';
 import { useSelectionStore } from '../session/selection';
+import { useChamferStore } from './chamferSession';
 import { effectiveFaceBinding, useExtrudeStore } from './session';
 import { canSketchEdgeMove, findFaceBinding, solveSketchForFaceDrag } from './sketchFaceLink';
 
@@ -350,5 +351,72 @@ describe('Push / Pull modes (Auto, Constrained, New Offset) and Extrude switch',
     useExtrudeStore.getState().open();
     expect(useExtrudeStore.getState().editingId).toBe(extrudeFeat.id);
     expect(useExtrudeStore.getState().distance).toBe('-20');
+  });
+
+  it('auto-routes to tip New Offset once downstream features exist on the body, while Constrained still drives the sketch', () => {
+    const { bodyId, extrudeFeat, armTopFace } = buildKDocument();
+
+    // Without downstream features, Auto on a free wall drives the tip sketch directly
+    useSelectionStore.getState().clickFace(armTopFace, false);
+    useExtrudeStore.getState().open();
+    expect(useExtrudeStore.getState().bindingAtTip).toBe(true);
+    expect(effectiveFaceBinding(useExtrudeStore.getState())?.kind).toBe('sketch-curve');
+    useExtrudeStore.getState().close();
+
+    // Add a downstream Chamfer on the same body
+    const chamferId = 'feat_chamfer_after';
+    useDocumentStore.setState((state) => ({
+      document: {
+        ...state.document,
+        features: [
+          ...state.document.features,
+          {
+            id: chamferId,
+            type: 'solid.chamfer',
+            typeVersion: 1,
+            name: 'Chamfer 1',
+            suppressed: false,
+            params: {
+              body: bodyId,
+              distance1: { expr: '2 mm', unit: 'length' },
+              mode: 'equal',
+              edges: [{ body: bodyId, edge: `E{${extrudeFeat.id}/xy.cap.end | ${extrudeFeat.id}/xy.side.posY}` }],
+            },
+            refs: {},
+            status: 'ok',
+            outputs: { bodies: [bodyId] },
+          },
+        ],
+      },
+    }));
+
+    // 1. Pulling the earlier extrude side wall in Auto now routes to tip New Offset (never jumps back in time)
+    useSelectionStore.getState().clickFace(armTopFace, false);
+    useExtrudeStore.getState().open();
+    const afterChamfer = useExtrudeStore.getState();
+    expect(afterChamfer.active).toBe(true);
+    expect(afterChamfer.offsetType).toBe('auto');
+    expect(afterChamfer.bindingAtTip).toBe(false);
+    expect(afterChamfer.faceBinding?.kind).toBe('sketch-curve');
+    expect(effectiveFaceBinding(afterChamfer)).toBeNull();
+
+    // Explicitly switching to Constrained still lets the user drive the originating sketch
+    afterChamfer.setOffsetType('constrained');
+    expect(effectiveFaceBinding(useExtrudeStore.getState())?.kind).toBe('sketch-curve');
+    useExtrudeStore.getState().close();
+
+    // 2. Pressing Q on the Chamfer face opens tip Push/Pull instead of rolling back into Edit Chamfer
+    const chamferFace = {
+      bodyId,
+      faceName: `${chamferId}/blend(${extrudeFeat.id}/xy.cap.end+${extrudeFeat.id}/xy.side.posY)`,
+      origin: [50, 99, 19] as [number, number, number],
+      normal: [0, 0.7071, 0.7071] as [number, number, number],
+    };
+    useSelectionStore.getState().clickFace(chamferFace, false);
+    useExtrudeStore.getState().open();
+    expect(useChamferStore.getState().active).toBe(false);
+    expect(useExtrudeStore.getState().active).toBe(true);
+    expect(useExtrudeStore.getState().editingId).toBeNull();
+    expect(useExtrudeStore.getState().face?.faceName).toBe(chamferFace.faceName);
   });
 });

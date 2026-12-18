@@ -6,7 +6,7 @@ import type { ExtrudeRange, ProfileFrame, ShapeHandle, SMLibKernelAdapter } from
 import { registerFeatureEvaluator, type BuiltBody } from '../kernel/featureEval';
 import { hasImportedMeshBodies, isImportedMeshBodyId } from '../kernel/meshImportEval';
 import type { PlaneId, SketchPlacement } from '../sketch/placement';
-import { chooseProfileRegion, type ExtrudeProfile, loopsForProfiles, regionsForProfile } from './extrude';
+import { chooseProfileRegion, type ExtrudeProfile, loopGeometryDedupKey, loopsForProfiles, regionsForProfile } from './extrude';
 import { landOnMeetingPlane, MEET_PLANE_MM } from './meet';
 import { extrudeSpanRange, type ExtrudeOperation, type ExtrudeSpan } from './span';
 import { extendThroughCut, extentAlong } from './throughCut';
@@ -725,21 +725,33 @@ function loopsMeetingSolid(
   const profiles = storedProfiles(feature);
   if (profiles.length === 0) return [];
   const out: ReturnType<typeof loopsForProfiles> = [];
+  const seenOutline = new Set<string>();
+  const pushProfileLoop = (loop: ReturnType<typeof loopsForProfiles>[number], fromOutline: boolean) => {
+    if (fromOutline) {
+      const dedup = loopGeometryDedupKey(loop);
+      if (seenOutline.has(dedup)) return;
+      seenOutline.add(dedup);
+    }
+    out.push(loop);
+  };
   for (const profile of profiles) {
+    const fromOutline = profile.lines.some((id) => id.startsWith('face:'));
     const matches = regionsForProfile(doc, profile);
     const picked = chooseProfileRegion(matches, profile.at);
     if (matches.length <= 1) {
-      if (picked) out.push(picked);
+      if (picked) pushProfileLoop(picked, fromOutline);
       continue;
     }
     if (loopOverlapsHost(adapter, host, picked, distance, distance2, span)) {
-      out.push(picked);
+      pushProfileLoop(picked, fromOutline);
       continue;
     }
     const onSolid = matches.filter(
       (item) => item.key !== picked.key && loopOverlapsHost(adapter, host, item, distance, distance2, span),
     );
-    out.push(...(onSolid.length > 0 ? onSolid : [picked]));
+    for (const item of onSolid.length > 0 ? onSolid : [picked]) {
+      pushProfileLoop(item, fromOutline);
+    }
   }
   return out;
 }

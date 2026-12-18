@@ -5,6 +5,7 @@ import '../solid/extrudeTool';
 import { globalCommandRegistry } from '../core/commands/registry';
 import { useDocumentStore } from '../core/commands/store';
 import { documentRecipeKey } from '../core/document/recipe';
+import { documentLoops, pointInRegion } from '../sketch/loops';
 import { sketchToolForKey, sketchTools } from '../sketch/registry';
 import { useSketchStore } from '../sketch/store';
 import { loopsForProfiles } from './extrude';
@@ -559,6 +560,96 @@ describe('extrude command', () => {
     expect(res.solids).toHaveLength(1);
     const expectedRingVolume = Math.PI * (20 * 20 - 10 * 10) * 10;
     expect(Math.abs(res.solids[0]!.volume - expectedRingVolume)).toBeLessThan(expectedRingVolume * 0.03);
+  });
+
+  it('self-heals multi-region sketch profiles split by a circular host outline when resized past or inside the outline', () => {
+    const sketchId = 'sk_on_cyl';
+    const radius = 37;
+    const circleOutline: [number, number][] = Array.from({ length: 60 }, (_, i) => {
+      const a = (i / 60) * Math.PI * 2;
+      return [Math.cos(a) * radius, Math.sin(a) * radius];
+    });
+    const makeRectDoc = (hx: number, hy: number, dropLeft = false) => ({
+      ...useDocumentStore.getState().document,
+      features: [
+        {
+          id: sketchId,
+          type: 'sketch',
+          typeVersion: 1,
+          name: 'SketchOnCyl',
+          visible: true,
+          suppressed: false,
+          refs: {},
+          params: {
+            plane: 'xy',
+            outline: [circleOutline],
+            lines: [
+              { id: 'l_bot', start: [-hx, -hy] as [number, number], length: `${hx * 2}`, angle: '0 deg' },
+              { id: 'l_right', start: [hx, -hy] as [number, number], length: `${hy * 2}`, angle: '90 deg' },
+              { id: 'l_top', start: [hx, hy] as [number, number], length: `${hx * 2}`, angle: '180 deg' },
+              ...(dropLeft
+                ? []
+                : [{ id: 'l_left', start: [-hx, hy] as [number, number], length: `${hy * 2}`, angle: '-90 deg' }]),
+            ],
+          },
+        },
+      ],
+    });
+    const ringArea = (uv: [number, number][]) => {
+      let twice = 0;
+      for (let i = 0; i < uv.length; i += 1) {
+        const p = uv[i]!;
+        const q = uv[(i + 1) % uv.length]!;
+        twice += p[0] * q[1] - q[0] * p[1];
+      }
+      return Math.abs(twice) * 0.5;
+    };
+    const totalArea = (loops: ReturnType<typeof loopsForProfiles>) =>
+      loops.reduce((sum, loop) => sum + ringArea(loop.uv) - loop.holes.reduce((hs, h) => hs + ringArea(h), 0), 0);
+
+    // Initial state: 66x62 rect overlaps R=37 circle -> 5 sub-regions (center + 4 corner ears)
+    const initialDoc = makeRectDoc(33, 31);
+    const initialLoops = documentLoops(initialDoc, true).filter((l) => l.sketchId === sketchId);
+    const rectPoints: [number, number][] = [
+      [0, 0],
+      [-31, -29],
+      [31, -29],
+      [31, 29],
+      [-31, 29],
+    ];
+    const selectedProfiles = rectPoints.map((pt) => {
+      const hit = initialLoops.find((l) => l.uv.length >= 3 && pointInRegion(pt, l));
+      expect(hit).toBeDefined();
+      return { sketch: sketchId, lines: [...hit!.lineIds], at: pt };
+    });
+    expect(selectedProfiles).toHaveLength(5);
+
+    // 1. Widening X past circle radius (hx=41 > 37, hy=31 < 37) merges 5 sub-regions into 3
+    const wideXDoc = makeRectDoc(41, 31);
+    const wideXLoops = loopsForProfiles(wideXDoc, selectedProfiles);
+    expect(wideXLoops).toHaveLength(3);
+    expect(Math.abs(totalArea(wideXLoops) - 82 * 62)).toBeLessThan(1);
+
+    // 2. Selecting ONLY the center sub-region keeps only the center region inside the circle
+    const centerOnly = loopsForProfiles(wideXDoc, [selectedProfiles[0]!]);
+    expect(centerOnly).toHaveLength(1);
+    expect(totalArea(centerOnly)).toBeLessThan(82 * 62 - 500);
+
+    // 3. Widening BOTH X and Y completely outside the circle keeps full solid rectangle (outer ring + inner disk)
+    const wideBothDoc = makeRectDoc(45, 45);
+    const wideBothLoops = loopsForProfiles(wideBothDoc, selectedProfiles);
+    expect(wideBothLoops).toHaveLength(2);
+    expect(Math.abs(totalArea(wideBothLoops) - 90 * 90)).toBeLessThan(2);
+
+    // 4. Shrinking strictly inside the circle deduplicates cleanly to 1 inner rectangle (not the outer circle ring)
+    const narrowDoc = makeRectDoc(15, 15);
+    const narrowLoops = loopsForProfiles(narrowDoc, selectedProfiles);
+    expect(narrowLoops).toHaveLength(1);
+    expect(Math.abs(totalArea(narrowLoops) - 30 * 30)).toBeLessThan(1);
+
+    // 5. Genuinely opening/deleting a sketch line still throws
+    const brokenDoc = makeRectDoc(41, 31, true);
+    expect(() => loopsForProfiles(brokenDoc, selectedProfiles)).toThrow(/no longer a closed loop/);
   });
 });
 
