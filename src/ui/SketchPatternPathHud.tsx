@@ -128,7 +128,7 @@ export function SketchPatternPathHud() {
   const pick = useSketchPatternPathStore((s) => s.pick);
   const objectIds = useSketchPatternPathStore((s) => s.objectIds);
   const path = useSketchPatternPathStore((s) => s.path);
-  const chain = useSketchPatternPathStore((s) => s.chain);
+  const tangentChain = useSketchPatternPathStore((s) => s.tangentChain);
   const count = useSketchPatternPathStore((s) => s.count);
   const distance = useSketchPatternPathStore((s) => s.distance);
   const spacingType = useSketchPatternPathStore((s) => s.spacingType);
@@ -141,7 +141,7 @@ export function SketchPatternPathHud() {
   const setPick = useSketchPatternPathStore((s) => s.setPick);
   const clearObjects = useSketchPatternPathStore((s) => s.clearObjects);
   const clearPath = useSketchPatternPathStore((s) => s.clearPath);
-  const setChain = useSketchPatternPathStore((s) => s.setChain);
+  const setTangentChain = useSketchPatternPathStore((s) => s.setTangentChain);
   const setCount = useSketchPatternPathStore((s) => s.setCount);
   const setDistance = useSketchPatternPathStore((s) => s.setDistance);
   const setSpacingType = useSketchPatternPathStore((s) => s.setSpacingType);
@@ -191,7 +191,7 @@ export function SketchPatternPathHud() {
         objectCount={objectIds.length}
         pathSelected={Boolean(path)}
         pathLabel={pathLabel}
-        chain={chain}
+        tangentChain={tangentChain}
         count={count}
         distance={distance}
         spacingType={spacingType}
@@ -205,7 +205,7 @@ export function SketchPatternPathHud() {
         setPick={setPick}
         clearObjects={clearObjects}
         clearPath={clearPath}
-        setChain={setChain}
+        setTangentChain={setTangentChain}
         setCount={setCount}
         setDistance={setDistance}
         setSpacingType={setSpacingType}
@@ -223,7 +223,7 @@ function SketchPatternPathHudBody({
   objectCount,
   pathSelected,
   pathLabel,
-  chain,
+  tangentChain,
   count,
   distance,
   spacingType,
@@ -237,7 +237,7 @@ function SketchPatternPathHudBody({
   setPick,
   clearObjects,
   clearPath,
-  setChain,
+  setTangentChain,
   setCount,
   setDistance,
   setSpacingType,
@@ -250,7 +250,7 @@ function SketchPatternPathHudBody({
   objectCount: number;
   pathSelected: boolean;
   pathLabel: string;
-  chain: boolean;
+  tangentChain: boolean;
   count: string;
   distance: string;
   spacingType: 'extent' | 'spacing';
@@ -264,7 +264,7 @@ function SketchPatternPathHudBody({
   setPick: (p: 'objects' | 'path') => void;
   clearObjects: () => void;
   clearPath: () => void;
-  setChain: (c: boolean) => void;
+  setTangentChain: (c: boolean) => void;
   setCount: (v: string) => void;
   setDistance: (v: string) => void;
   setSpacingType: (v: 'extent' | 'spacing') => void;
@@ -362,29 +362,31 @@ function SketchPatternPathHudBody({
         )}
       </HudField>
 
-      <HudField label="Path Pick">
-        <HudSegmented ariaLabel="Path selection mode">
-          <button
-            type="button"
-            aria-pressed={!chain}
-            title="Pick one line or edge at a time (click touching edges to add more)"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => setChain(false)}
-            style={adaptiveModeBtnStyle('sketch', !chain, layout, { height: 26 })}
-          >
-            Single
-          </button>
-          <button
-            type="button"
-            aria-pressed={chain}
-            title="Select the entire connected chain or loop at once"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => setChain(true)}
-            style={adaptiveModeBtnStyle('sketch', chain, layout, { height: 26 })}
-          >
-            Chain
-          </button>
-        </HudSegmented>
+      <HudField label="Chain" hideLabelInHorizontal>
+        <label
+          title="Automatically follow smooth tangent-connected curves and edges (stops at sharp corners; uncheck to pick one segment at a time)"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            height: 24,
+            padding: '0 6px',
+            borderRadius: 5,
+            cursor: 'pointer',
+            fontSize: 11.5,
+            color: cssVar('text'),
+            userSelect: 'none',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={tangentChain}
+            onChange={(e) => setTangentChain(e.target.checked)}
+            style={{ margin: 0, cursor: 'pointer', accentColor: cssVar('accent') }}
+          />
+          <span>Tangent Chain</span>
+        </label>
       </HudField>
 
       <HudField label="Count">

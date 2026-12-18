@@ -8,6 +8,7 @@ import { parameterContext } from '../core/expressions/parameters';
 import { useKernelStore } from '../kernel/client';
 import { runAcceptedCommand } from '../kernel/commitGate';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
+import { useSelectionStore } from '../session/selection';
 import './patternPath';
 import {
   patternPathFeatureRefs,
@@ -100,8 +101,9 @@ interface PatternPathSession {
   bodyIds: string[];
   faces: PatternFaceSelection[];
   path: PatternPathRef | null;
+  pathChunks: PatternPathRef[];
   hoveredPath: PatternPathRef | null;
-  chain: boolean;
+  tangentChain: boolean;
   count: string;
   distance: string;
   distanceTouched: boolean;
@@ -121,12 +123,13 @@ interface PatternPathSession {
   setPick: (pick: PatternPathPickStep) => void;
   setOperation: (op: PatternOperation) => void;
   toggleBodyPick: (bodyId: string) => void;
+  setBodyIds: (bodyIds: string[], additive?: boolean) => void;
   clearBodies: () => void;
   toggleFacePick: (face: PatternFaceSelection) => void;
   clearFaces: () => void;
   setPath: (path: PatternPathRef) => void;
   clearPath: () => void;
-  setChain: (chain: boolean) => void;
+  setTangentChain: (tangentChain: boolean) => void;
   setHoveredPath: (path: PatternPathRef | null) => void;
   setCount: (value: string) => void;
   setDistance: (value: string, source?: 'type' | 'drag') => void;
@@ -151,8 +154,9 @@ const INITIAL_STATE = {
   bodyIds: [] as string[],
   faces: [] as PatternFaceSelection[],
   path: null as PatternPathRef | null,
+  pathChunks: [] as PatternPathRef[],
   hoveredPath: null as PatternPathRef | null,
-  chain: false,
+  tangentChain: true,
   count: '4',
   distance: '0',
   distanceTouched: false,
@@ -179,35 +183,36 @@ function samePt3(a: [number, number, number], b: [number, number, number], tol =
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) <= tol;
 }
 
-/**
- * Joins a newly clicked path segment onto an existing open path if their endpoints touch
- * (including across sharp 90° corners). If they don't touch, replaces with the new path.
- */
-function mergeOrReplacePath(existing: PatternPathRef | null, next: PatternPathRef): PatternPathRef {
-  if (!existing || existing.closed || next.closed || existing.points.length < 2 || next.points.length < 2) {
-    return next;
+function pathChunkMatches(chunk: PatternPathRef, target: PatternPathRef): boolean {
+  if (
+    chunk.kind === 'edge' &&
+    target.kind === 'edge' &&
+    chunk.bodyId === target.bodyId &&
+    target.edgeNames?.length &&
+    chunk.edgeNames?.length
+  ) {
+    return target.edgeNames.every((e) => chunk.edgeNames!.includes(e));
   }
   if (
-    existing.kind === 'edge' &&
-    next.kind === 'edge' &&
-    existing.bodyId === next.bodyId &&
-    next.edgeNames &&
-    existing.edgeNames &&
-    next.edgeNames.every((e) => existing.edgeNames!.includes(e))
+    chunk.kind === 'sketch' &&
+    target.kind === 'sketch' &&
+    chunk.sketchId === target.sketchId &&
+    target.itemIds?.length &&
+    chunk.itemIds?.length
   ) {
-    return existing;
+    return target.itemIds.every((id) => chunk.itemIds!.includes(id));
   }
-  if (
-    existing.kind === 'sketch' &&
-    next.kind === 'sketch' &&
-    existing.sketchId === next.sketchId &&
-    next.itemIds &&
-    existing.itemIds &&
-    next.itemIds.every((id) => existing.itemIds!.includes(id))
-  ) {
-    return existing;
-  }
+  return false;
+}
 
+/**
+ * Joins two open path segments if their endpoints touch (including across sharp corners).
+ * Returns null if they cannot be joined.
+ */
+function tryJoinPath3(existing: PatternPathRef, next: PatternPathRef): PatternPathRef | null {
+  if (existing.closed || next.closed || existing.points.length < 2 || next.points.length < 2) {
+    return null;
+  }
   const pStart = existing.points[0]!;
   const pEnd = existing.points[existing.points.length - 1]!;
   const qStart = next.points[0]!;
@@ -223,7 +228,7 @@ function mergeOrReplacePath(existing: PatternPathRef | null, next: PatternPathRe
   } else if (samePt3(pStart, qStart)) {
     combinedPts = [...next.points.slice(1).reverse(), ...existing.points];
   }
-  if (!combinedPts) return next;
+  if (!combinedPts) return null;
 
   const closed = combinedPts.length > 3 && samePt3(combinedPts[0]!, combinedPts[combinedPts.length - 1]!);
   const sameKindEdge = existing.kind === 'edge' && next.kind === 'edge' && existing.bodyId === next.bodyId;
@@ -245,6 +250,54 @@ function mergeOrReplacePath(existing: PatternPathRef | null, next: PatternPathRe
   };
 }
 
+function rebuildPathFromChunks(chunks: PatternPathRef[]): { path: PatternPathRef | null; chunks: PatternPathRef[] } {
+  if (chunks.length === 0) return { path: null, chunks: [] };
+  let acc = chunks[0]!;
+  const kept: PatternPathRef[] = [acc];
+  const remaining = chunks.slice(1);
+  let progressed = true;
+  while (progressed && remaining.length > 0) {
+    progressed = false;
+    for (let i = 0; i < remaining.length; i += 1) {
+      const joined = tryJoinPath3(acc, remaining[i]!);
+      if (joined) {
+        acc = joined;
+        kept.push(remaining[i]!);
+        remaining.splice(i, 1);
+        progressed = true;
+        break;
+      }
+    }
+  }
+  return { path: acc, chunks: kept };
+}
+
+/**
+ * Toggles an already-selected segment/chain off, appends a touching segment onto the
+ * existing open path, or starts a fresh path if disconnected.
+ */
+function toggleOrMergePath(
+  existing: PatternPathRef | null,
+  chunks: PatternPathRef[],
+  next: PatternPathRef,
+): { path: PatternPathRef | null; chunks: PatternPathRef[] } {
+  const matchIdx = chunks.findIndex((c) => pathChunkMatches(c, next));
+  if (matchIdx >= 0) {
+    const nextChunks = chunks.filter((_, i) => i !== matchIdx);
+    return rebuildPathFromChunks(nextChunks);
+  }
+  if (existing && pathChunkMatches(existing, next)) {
+    return { path: null, chunks: [] };
+  }
+  if (existing) {
+    const joined = tryJoinPath3(existing, next);
+    if (joined) {
+      return { path: joined, chunks: [...(chunks.length > 0 ? chunks : [existing]), next] };
+    }
+  }
+  return { path: next, chunks: [next] };
+}
+
 export const usePatternPathStore = create<PatternPathSession>((set, get) => ({
   ...INITIAL_STATE,
 
@@ -253,6 +306,7 @@ export const usePatternPathStore = create<PatternPathSession>((set, get) => ({
     else if (get().active) return;
     activateTool('patternPath3d', 'Solid');
     const bodies = initialBodyIds ? stringIds(initialBodyIds) : [];
+    useSelectionStore.getState().clear();
     set({
       ...INITIAL_STATE,
       active: true,
@@ -374,6 +428,20 @@ export const usePatternPathStore = create<PatternPathSession>((set, get) => ({
     const exists = state.bodyIds.includes(bodyId);
     const bodyIds = exists ? state.bodyIds.filter((id) => id !== bodyId) : [...state.bodyIds, bodyId];
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
+    set({
+      bodyIds,
+      ...(exists && state.hoveredBodyId === bodyId ? { hoveredBodyId: null } : {}),
+      error: null,
+    });
+    get().syncPreview();
+  },
+
+  setBodyIds: (ids, additive = false) => {
+    const state = get();
+    if (state.type !== 'bodies') return;
+    const clean = stringIds(ids);
+    const bodyIds = additive ? stringIds([...state.bodyIds, ...clean]) : clean;
+    if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     set({ bodyIds, error: null });
     get().syncPreview();
   },
@@ -401,12 +469,14 @@ export const usePatternPathStore = create<PatternPathSession>((set, get) => ({
   setPath: (path) => {
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     const state = get();
-    const merged = mergeOrReplacePath(state.path, path);
+    const res = toggleOrMergePath(state.path, state.pathChunks, path);
     const hasObjects = state.type === 'bodies' ? state.bodyIds.length > 0 : state.faces.length > 0;
     set({
-      path: merged,
+      path: res.path,
+      pathChunks: res.chunks,
       hoveredPath: null,
-      distance: state.distanceTouched ? state.distance : '0',
+      distance: !res.path ? '0' : state.distanceTouched ? state.distance : '0',
+      distanceTouched: !res.path ? false : state.distanceTouched,
       pick: hasObjects ? 'path' : 'objects',
       error: null,
     });
@@ -414,13 +484,13 @@ export const usePatternPathStore = create<PatternPathSession>((set, get) => ({
   },
 
   clearPath: () => {
-    set({ path: null, hoveredPath: null, pick: 'path', distanceTouched: false, error: null });
+    set({ path: null, pathChunks: [], hoveredPath: null, pick: 'path', distance: '0', distanceTouched: false, error: null });
     get().syncPreview();
   },
 
-  setChain: (chain) => {
-    if (get().chain === chain) return;
-    set({ chain, hoveredPath: null });
+  setTangentChain: (tangentChain) => {
+    if (get().tangentChain === tangentChain) return;
+    set({ tangentChain, hoveredPath: null });
   },
 
   setHoveredPath: (hoveredPath) => {

@@ -17,31 +17,32 @@ function samePt2(a: [number, number], b: [number, number], tol = 0.15): boolean 
   return Math.hypot(a[0] - b[0], a[1] - b[1]) <= tol;
 }
 
-function mergeOrReplacePath2d(existing: SketchPathSpec | null, next: SketchPathSpec): SketchPathSpec {
-  if (!existing || existing.closed || next.closed || existing.points.length < 2 || next.points.length < 2) {
-    return next;
+function pathChunkMatches2d(chunk: SketchPathSpec, target: SketchPathSpec): boolean {
+  if (
+    chunk.sourceKind === 'edge' &&
+    target.sourceKind === 'edge' &&
+    chunk.bodyId === target.bodyId &&
+    target.edgeNames?.length &&
+    chunk.edgeNames?.length
+  ) {
+    return target.edgeNames.every((e) => chunk.edgeNames!.includes(e));
   }
   if (
-    existing.sourceKind === 'edge' &&
-    next.sourceKind === 'edge' &&
-    existing.bodyId === next.bodyId &&
-    next.edgeNames &&
-    existing.edgeNames &&
-    next.edgeNames.every((e) => existing.edgeNames!.includes(e))
+    chunk.sourceKind === 'sketch' &&
+    target.sourceKind === 'sketch' &&
+    chunk.sketchId === target.sketchId &&
+    target.itemIds?.length &&
+    chunk.itemIds?.length
   ) {
-    return existing;
+    return target.itemIds.every((id) => chunk.itemIds!.includes(id));
   }
-  if (
-    existing.sourceKind === 'sketch' &&
-    next.sourceKind === 'sketch' &&
-    existing.sketchId === next.sketchId &&
-    next.itemIds &&
-    existing.itemIds &&
-    next.itemIds.every((id) => existing.itemIds!.includes(id))
-  ) {
-    return existing;
-  }
+  return false;
+}
 
+function tryJoinPath2d(existing: SketchPathSpec, next: SketchPathSpec): SketchPathSpec | null {
+  if (existing.closed || next.closed || existing.points.length < 2 || next.points.length < 2) {
+    return null;
+  }
   const pStart = existing.points[0]!;
   const pEnd = existing.points[existing.points.length - 1]!;
   const qStart = next.points[0]!;
@@ -57,7 +58,7 @@ function mergeOrReplacePath2d(existing: SketchPathSpec | null, next: SketchPathS
   } else if (samePt2(pStart, qStart)) {
     combinedPts = [...next.points.slice(1).reverse(), ...existing.points];
   }
-  if (!combinedPts) return next;
+  if (!combinedPts) return null;
 
   const closed = combinedPts.length > 3 && samePt2(combinedPts[0]!, combinedPts[combinedPts.length - 1]!);
   const sameSketch = existing.sourceKind === 'sketch' && next.sourceKind === 'sketch' && existing.sketchId === next.sketchId;
@@ -82,6 +83,50 @@ function mergeOrReplacePath2d(existing: SketchPathSpec | null, next: SketchPathS
   };
 }
 
+function rebuildPath2dFromChunks(chunks: SketchPathSpec[]): { path: SketchPathSpec | null; chunks: SketchPathSpec[] } {
+  if (chunks.length === 0) return { path: null, chunks: [] };
+  let acc = chunks[0]!;
+  const kept: SketchPathSpec[] = [acc];
+  const remaining = chunks.slice(1);
+  let progressed = true;
+  while (progressed && remaining.length > 0) {
+    progressed = false;
+    for (let i = 0; i < remaining.length; i += 1) {
+      const joined = tryJoinPath2d(acc, remaining[i]!);
+      if (joined) {
+        acc = joined;
+        kept.push(remaining[i]!);
+        remaining.splice(i, 1);
+        progressed = true;
+        break;
+      }
+    }
+  }
+  return { path: acc, chunks: kept };
+}
+
+function toggleOrMergePath2d(
+  existing: SketchPathSpec | null,
+  chunks: SketchPathSpec[],
+  next: SketchPathSpec,
+): { path: SketchPathSpec | null; chunks: SketchPathSpec[] } {
+  const matchIdx = chunks.findIndex((c) => pathChunkMatches2d(c, next));
+  if (matchIdx >= 0) {
+    const nextChunks = chunks.filter((_, i) => i !== matchIdx);
+    return rebuildPath2dFromChunks(nextChunks);
+  }
+  if (existing && pathChunkMatches2d(existing, next)) {
+    return { path: null, chunks: [] };
+  }
+  if (existing) {
+    const joined = tryJoinPath2d(existing, next);
+    if (joined) {
+      return { path: joined, chunks: [...(chunks.length > 0 ? chunks : [existing]), next] };
+    }
+  }
+  return { path: next, chunks: [next] };
+}
+
 interface SketchPatternPathSession {
   active: boolean;
   sketchId: string | null;
@@ -90,8 +135,9 @@ interface SketchPatternPathSession {
   objectIds: string[];
   hoveredObjectId: string | null;
   path: SketchPathSpec | null;
+  pathChunks: SketchPathSpec[];
   hoveredPath: SketchPathSpec | null;
-  chain: boolean;
+  tangentChain: boolean;
   count: string;
   distance: string;
   spacingType: SketchPathSpacing;
@@ -106,11 +152,12 @@ interface SketchPatternPathSession {
   close: () => void;
   setPick: (pick: SketchPatternPathPick) => void;
   toggleObject: (entityId: string) => void;
+  setObjectIds: (entityIds: string[], additive?: boolean) => void;
   clearObjects: () => void;
   setHoveredObject: (entityId: string | null) => void;
   setPath: (path: SketchPathSpec) => void;
   clearPath: () => void;
-  setChain: (chain: boolean) => void;
+  setTangentChain: (tangentChain: boolean) => void;
   setHoveredPath: (path: SketchPathSpec | null) => void;
   setCount: (count: string) => void;
   setDistance: (distance: string) => void;
@@ -131,8 +178,9 @@ const INITIAL_STATE = {
   objectIds: [] as string[],
   hoveredObjectId: null as string | null,
   path: null as SketchPathSpec | null,
+  pathChunks: [] as SketchPathSpec[],
   hoveredPath: null as SketchPathSpec | null,
-  chain: false,
+  tangentChain: true,
   count: '4',
   distance: '0',
   spacingType: 'extent' as SketchPathSpacing,
@@ -169,6 +217,8 @@ export const useSketchPatternPathStore = create<SketchPatternPathSession>((set, 
         preselected.push(c.lineId);
       }
     }
+
+    useSelectionStore.getState().clear();
 
     set({
       ...INITIAL_STATE,
@@ -229,7 +279,23 @@ export const useSketchPatternPathStore = create<SketchPatternPathSession>((set, 
     const objectIds = exists
       ? state.objectIds.filter((id) => id !== entityId)
       : [...state.objectIds, entityId];
-    set({ objectIds, error: null });
+    set({
+      objectIds,
+      ...(exists && state.hoveredObjectId === entityId ? { hoveredObjectId: null } : {}),
+      error: null,
+    });
+  },
+
+  setObjectIds: (entityIds, additive = false) => {
+    const state = get();
+    const seen = new Set<string>(additive ? state.objectIds : []);
+    const next = additive ? [...state.objectIds] : [];
+    for (const id of entityIds) {
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      next.push(id);
+    }
+    set({ objectIds: next, error: null });
   },
 
   clearObjects: () => set({ objectIds: [], pick: 'objects', error: null }),
@@ -241,19 +307,21 @@ export const useSketchPatternPathStore = create<SketchPatternPathSession>((set, 
 
   setPath: (path) => {
     const state = get();
-    const merged = mergeOrReplacePath2d(state.path, path);
+    const res = toggleOrMergePath2d(state.path, state.pathChunks, path);
     set({
-      path: merged,
+      path: res.path,
+      pathChunks: res.chunks,
       hoveredPath: null,
+      distance: !res.path ? '0' : state.distance,
       error: null,
     });
   },
 
-  clearPath: () => set({ path: null, hoveredPath: null, pick: 'path', distance: '0', error: null }),
+  clearPath: () => set({ path: null, pathChunks: [], hoveredPath: null, pick: 'path', distance: '0', error: null }),
 
-  setChain: (chain) => {
-    if (get().chain === chain) return;
-    set({ chain, hoveredPath: null });
+  setTangentChain: (tangentChain) => {
+    if (get().tangentChain === tangentChain) return;
+    set({ tangentChain, hoveredPath: null });
   },
 
   setHoveredPath: (hoveredPath) => {

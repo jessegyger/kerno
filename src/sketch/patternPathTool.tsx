@@ -72,12 +72,12 @@ function snapHalfMm(mm: number): number {
 function pickSketchOrEdgePathProjected(
   host: ToolGestureHost,
   sketchId: string,
-  chain: boolean,
+  tangentChain: boolean,
 ): SketchPathSpec | null {
   const doc = useDocumentStore.getState().document;
   const sk = sketchById(doc, sketchId);
   if (!sk) return null;
-  const picked = pickPipePathUnderPointer(host, { chain });
+  const picked = pickPipePathUnderPointer(host, { chainMode: tangentChain ? 'tangent' : 'single' });
   if (!picked || picked.points.length < 2) return null;
 
   const uvPts: [number, number][] = [];
@@ -137,17 +137,18 @@ function claimPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
     }
   }
 
-  // 2. Objects step: pick sketch curves in the active sketch
+  // 2. Objects step: pick sketch curves in the active sketch (empty space lets Viewport marquee-select)
   if (state.pick === 'objects') {
     const hit = host.sketchCurveAt?.(event) ?? null;
     if (hit && hit.sketchId === state.sketchId && hit.lineId) {
       state.toggleObject(hit.lineId);
+      return true;
     }
-    return true;
+    return false;
   }
 
   // 3. Path step: pick sketch curve/chain/spline OR 3D body edge projected to sketch plane
-  const picked = pickSketchOrEdgePathProjected(host, state.sketchId, state.chain);
+  const picked = pickSketchOrEdgePathProjected(host, state.sketchId, state.tangentChain);
   if (picked) {
     state.setPath(picked);
   }
@@ -244,7 +245,7 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
 
   // Path hover
   state.setHoveredObject(null);
-  const picked = pickSketchOrEdgePathProjected(host, state.sketchId, state.chain);
+  const picked = pickSketchOrEdgePathProjected(host, state.sketchId, state.tangentChain);
   state.setHoveredPath(picked);
   host.setCursor(picked ? 'pointer' : '');
   return true;
@@ -258,7 +259,10 @@ function pointerUp(_event: ToolPointer, host: ToolGestureHost): void {
 }
 
 function fallbackPointerDown(): boolean {
-  return useSketchPatternPathStore.getState().active;
+  const state = useSketchPatternPathStore.getState();
+  if (!state.active) return false;
+  // Allow marquee box selection on empty space while picking objects
+  return state.pick !== 'objects';
 }
 
 export const sketchPatternPathGesture: ToolGesture = {

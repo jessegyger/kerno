@@ -5787,6 +5787,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         isPipeSketch ||
         isPatPathSketch ||
         (!cornerToolActive &&
+          !skPatPathActive &&
+          !patPathActive &&
           ((curveHover?.kind === 'line' && curveHover.sketchId === stroke.featureId && curveHover.lineId === stroke.lineId) ||
             curveSelected.some((item) => item.kind === 'line' && item.sketchId === stroke.featureId && item.lineId === stroke.lineId) ||
             constraintRelatedCurves.has(`${stroke.featureId}:${stroke.lineId}`))) ||
@@ -5825,7 +5827,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       );
       const featureLit =
         stroke.featureId === hoveredId ||
-        (!(inActiveSketch && (cornerToolActive || patternObjectPicking)) && stroke.featureId === selectedId);
+        (!inActiveSketch && stroke.featureId === selectedId);
       const regionLit = litLines.has(stroke.lineId);
       const isConstruction = Boolean(stroke.construction);
       const lockedSketch = fullyConstrainedSketches.has(stroke.featureId);
@@ -14475,7 +14477,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         !usePhysicsStore.getState().active &&
         !(useExtrudeStore.getState().active && loops.length > 0) &&
         !(textNow.active && (textNow.mode === 'sketch' || Boolean(textNow.solidTarget))) &&
-        !(assetPlaceNow.active && assetPlaceNow.step === 'adjust');
+        !(assetPlaceNow.active && assetPlaceNow.step === 'adjust') &&
+        !(useSketchPatternPathStore.getState().active && useSketchPatternPathStore.getState().pick === 'objects');
       if (holdingAllowed && rendererRef.current && cameraController) {
         const height = rendererRef.current.domElement.clientHeight;
         const arrowSets: ExtrudeArrow[][] = [
@@ -14988,6 +14991,26 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       };
       // A finger is not captured here. Capturing the first touch cancels the second
       // when the pinch moves quickly. Mouse and pen still capture for marquee.
+      if (e.pointerType !== 'touch') e.currentTarget.setPointerCapture(e.pointerId);
+      return;
+    }
+    const skPatPathObj =
+      useSketchPatternPathStore.getState().active &&
+      useSketchPatternPathStore.getState().pick === 'objects';
+    const patPathBodyObj =
+      usePatternPathStore.getState().active &&
+      usePatternPathStore.getState().pick === 'objects' &&
+      usePatternPathStore.getState().type === 'bodies';
+    if (skPatPathObj || patPathBodyObj) {
+      pressRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        shift: e.shiftKey,
+        ctrl: e.ctrlKey,
+        meta: e.metaKey,
+        moved: false,
+        orbit: false,
+      };
       if (e.pointerType !== 'touch') e.currentTarget.setPointerCapture(e.pointerId);
       return;
     }
@@ -15709,7 +15732,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     const pressTravel = Math.hypot(e.clientX - press.x, e.clientY - press.y);
     const modifierClick = (press.shift || press.ctrl || press.meta) && pressTravel <= MODIFIER_CLICK_SLOP_PX;
     const mirrorOwnsPointer =
-      useSketchStore.getState().mode === 'draw' && useSketchStore.getState().tool === 'mirror';
+      (useSketchStore.getState().mode === 'draw' && useSketchStore.getState().tool === 'mirror') ||
+      useSketchPatternPathStore.getState().active ||
+      usePatternPathStore.getState().active;
     if (press.orbit && !modifierClick) return;
     if (modifierClick) {
       if (!mirrorOwnsPointer) selectAt(e);
@@ -15833,6 +15858,23 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           }
           return;
         }
+        const skPatPathNow = useSketchPatternPathStore.getState();
+        if (skPatPathNow.active && skPatPathNow.sketchId) {
+          if (skPatPathNow.pick === 'objects') {
+            const ids = hits.flatMap((item) =>
+              item.kind === 'line' && item.sketchId === skPatPathNow.sketchId ? [item.lineId] : [],
+            );
+            skPatPathNow.setObjectIds(ids, pressSnap.ctrl || pressSnap.meta || pressSnap.shift);
+          }
+          return;
+        }
+        const patPathNow = usePatternPathStore.getState();
+        if (patPathNow.active) {
+          if (patPathNow.pick === 'objects' && patPathNow.type === 'bodies') {
+            patPathNow.setBodyIds(bodyHits, bodyAdditive);
+          }
+          return;
+        }
         if (acceptModel && bodyHits.length > 0) {
           useSelectionStore.getState().setBodies(bodyHits, bodyAdditive);
         } else if (acceptModel && !bodyAdditive) {
@@ -15866,11 +15908,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     }
     const sketchNow = useSketchStore.getState();
     if (
-      sketchNow.mode === 'draw' &&
-      (sketchNow.tool === 'sketchMove' ||
-        sketchNow.tool === 'patternRect' ||
-        sketchNow.tool === 'patternCirc' ||
-        sketchNow.tool === 'mirror')
+      useSketchPatternPathStore.getState().active ||
+      usePatternPathStore.getState().active ||
+      (sketchNow.mode === 'draw' &&
+        (sketchNow.tool === 'sketchMove' ||
+          sketchNow.tool === 'patternRect' ||
+          sketchNow.tool === 'patternCirc' ||
+          sketchNow.tool === 'mirror'))
     )
       return;
     selectAt(e);
@@ -16456,9 +16500,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         const slop = modifier ? MODIFIER_CLICK_SLOP_PX : 8;
         if (Math.hypot(dx, dy) > slop || press.moved) {
           const mirrorMarquee =
-            useSketchStore.getState().mode === 'draw' &&
-            useSketchStore.getState().tool === 'mirror' &&
-            useSketchStore.getState().mirrorPick === 'objects';
+            (useSketchStore.getState().mode === 'draw' &&
+              useSketchStore.getState().tool === 'mirror' &&
+              useSketchStore.getState().mirrorPick === 'objects') ||
+            (useSketchPatternPathStore.getState().active &&
+              useSketchPatternPathStore.getState().pick === 'objects') ||
+            (usePatternPathStore.getState().active &&
+              usePatternPathStore.getState().pick === 'objects' &&
+              usePatternPathStore.getState().type === 'bodies');
           if ((e.shiftKey || press.shift) && !mirrorMarquee && !press.moved) press.orbit = true;
           else if (!press.orbit && !press.sketchEntity && !useFilletStore.getState().active && !useChamferStore.getState().active) {
             // A press that began on a line or a node never becomes a marquee.
@@ -16495,9 +16544,18 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         }
         if (press.moved || press.orbit) {
           useSelectionStore.getState().hoverCurve(null);
+          useSelectionStore.getState().hoverRegion(null);
+          setHoveredFace(null);
           return;
         }
       }
+    }
+
+    if (useSketchPatternPathStore.getState().active || usePatternPathStore.getState().active) {
+      useSelectionStore.getState().hoverCurve(null);
+      useSelectionStore.getState().hoverRegion(null);
+      setHoveredFace(null);
+      return;
     }
 
     if (runToolPointer('hoverPointerMove', toolPointer(e), gestureHost(raycaster, e.currentTarget, e))) {

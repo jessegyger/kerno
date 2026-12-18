@@ -263,6 +263,7 @@ function collectSketchCurveCandidates(): SketchCurveCandidate[] {
 function traceConnectedSketchChain(
   seed: SketchCurveCandidate,
   all: SketchCurveCandidate[],
+  tangentOnly = false,
 ): PipePathSpec {
   if (seed.closed) {
     return {
@@ -274,7 +275,8 @@ function traceConnectedSketchChain(
       closed: true,
     };
   }
-  const sameSketch = all.filter((c) => c.sketchId === seed.sketchId && !c.closed);
+  const TANGENT_COS = 0.96;
+  const sameSketch = all.filter((c) => c.sketchId === seed.sketchId && !c.closed && c.points.length >= 2);
   const used = new Set<string>([seed.itemId]);
   const chain: { seg: PipePathSegment; pts: Vec3[]; id: string }[] = [
     { seg: seed.segment, pts: seed.points.slice(), id: seed.itemId },
@@ -291,31 +293,52 @@ function traceConnectedSketchChain(
   let extended = true;
   while (extended) {
     extended = false;
-    const headPt = chain[0].pts[0];
-    const tailPt = chain[chain.length - 1].pts[chain[chain.length - 1].pts.length - 1];
+    const head = chain[0].pts;
+    const headPt = head[0];
+    const headInDir = unitDir3(head[1], head[0]); // pointing out of head
+
+    const tail = chain[chain.length - 1].pts;
+    const tailPt = tail[tail.length - 1];
+    const tailOutDir = unitDir3(tail[tail.length - 2], tail[tail.length - 1]);
+
     for (const cand of sameSketch) {
       if (used.has(cand.itemId)) continue;
       const cStart = cand.points[0];
       const cEnd = cand.points[cand.points.length - 1];
-      if (samePt3(tailPt, cStart)) {
+      const cStartDir = unitDir3(cand.points[0], cand.points[1]);
+      const cEndDir = unitDir3(cand.points[cand.points.length - 2], cand.points[cand.points.length - 1]);
+
+      if (
+        samePt3(tailPt, cStart) &&
+        (!tangentOnly || dot3(tailOutDir, cStartDir) >= TANGENT_COS)
+      ) {
         chain.push({ seg: cand.segment, pts: cand.points.slice(), id: cand.itemId });
         used.add(cand.itemId);
         extended = true;
         break;
       }
-      if (samePt3(tailPt, cEnd)) {
+      if (
+        samePt3(tailPt, cEnd) &&
+        (!tangentOnly || dot3(tailOutDir, [-cEndDir[0], -cEndDir[1], -cEndDir[2]]) >= TANGENT_COS)
+      ) {
         chain.push({ seg: reverseSeg(cand.segment), pts: cand.points.slice().reverse(), id: cand.itemId });
         used.add(cand.itemId);
         extended = true;
         break;
       }
-      if (samePt3(headPt, cEnd)) {
+      if (
+        samePt3(headPt, cEnd) &&
+        (!tangentOnly || dot3(headInDir, [-cEndDir[0], -cEndDir[1], -cEndDir[2]]) >= TANGENT_COS)
+      ) {
         chain.unshift({ seg: cand.segment, pts: cand.points.slice(), id: cand.itemId });
         used.add(cand.itemId);
         extended = true;
         break;
       }
-      if (samePt3(headPt, cStart)) {
+      if (
+        samePt3(headPt, cStart) &&
+        (!tangentOnly || dot3(headInDir, cStartDir) >= TANGENT_COS)
+      ) {
         chain.unshift({ seg: reverseSeg(cand.segment), pts: cand.points.slice().reverse(), id: cand.itemId });
         used.add(cand.itemId);
         extended = true;
@@ -452,9 +475,9 @@ function traceTangentSolidEdgeChain(
 
 export function pickPipePathUnderPointer(
   host: ToolGestureHost,
-  options?: { chain?: boolean },
+  options?: { chainMode?: 'all' | 'tangent' | 'single' },
 ): PipePathSpec | null {
-  const chain = options?.chain ?? true;
+  const chainMode = options?.chainMode ?? 'all';
   const MAX_PX = 14;
   let bestScore = Infinity;
   let bestPath: PipePathSpec | null = null;
@@ -471,16 +494,17 @@ export function pickPipePathUnderPointer(
     );
     if (hit.px <= MAX_PX && hit.px < bestScore) {
       bestScore = hit.px;
-      bestPath = chain
-        ? traceConnectedSketchChain(cand, sketchCands)
-        : {
-            kind: 'sketch',
-            sketchId: cand.sketchId,
-            itemIds: [cand.itemId],
-            segments: [cand.segment],
-            points: cand.points,
-            closed: cand.closed,
-          };
+      bestPath =
+        chainMode === 'single'
+          ? {
+              kind: 'sketch',
+              sketchId: cand.sketchId,
+              itemIds: [cand.itemId],
+              segments: [cand.segment],
+              points: cand.points,
+              closed: cand.closed,
+            }
+          : traceConnectedSketchChain(cand, sketchCands, chainMode === 'tangent');
     }
   }
 
@@ -515,22 +539,23 @@ export function pickPipePathUnderPointer(
       const hit = distRayToPolylinePx(host.raycaster.ray, e.pts, host.camera, host.viewHeight, e.closed);
       if (hit.px <= MAX_PX && hit.px < bestScore) {
         bestScore = hit.px;
-        bestPath = chain
-          ? traceTangentSolidEdgeChain(i, bodyId, bodyEdges)
-          : {
-              kind: 'edge',
-              bodyId,
-              edgeName: e.edgeName,
-              edgeNames: [e.edgeName],
-              ...(e.edgeRef ? { edgeRef: e.edgeRef } : {}),
-              segments: [
-                e.pts.length === 2
-                  ? { kind: 'line', a: e.pts[0], b: e.pts[1] }
-                  : { kind: 'spline', points: e.pts, closed: e.closed },
-              ],
-              points: e.pts,
-              closed: e.closed,
-            };
+        bestPath =
+          chainMode === 'single'
+            ? {
+                kind: 'edge',
+                bodyId,
+                edgeName: e.edgeName,
+                edgeNames: [e.edgeName],
+                ...(e.edgeRef ? { edgeRef: e.edgeRef } : {}),
+                segments: [
+                  e.pts.length === 2
+                    ? { kind: 'line', a: e.pts[0], b: e.pts[1] }
+                    : { kind: 'spline', points: e.pts, closed: e.closed },
+                ],
+                points: e.pts,
+                closed: e.closed,
+              }
+            : traceTangentSolidEdgeChain(i, bodyId, bodyEdges);
       }
     }
   }
