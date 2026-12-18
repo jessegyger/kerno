@@ -85,6 +85,7 @@ import {
 import { applySketchMoveCopy } from './sketchMove';
 import { applySketchPatternRect } from './patternRect';
 import { applySketchPatternCirc } from './patternCirc';
+import { applySketchPatternPath } from './patternPath';
 import type { DragTarget } from './solver';
 import { propagateSketchEntityLinks } from './externalRefs';
 import type { PlaneId } from './store';
@@ -2656,6 +2657,53 @@ globalCommandRegistry.register({
         count: params.count,
         type: params.type,
         angle: params.angle,
+        flip: params.flip,
+      },
+      ctx,
+      params.patternId,
+    );
+    return updateSketchFeatureWithSolve(doc, found.feature, applied.params);
+  },
+});
+
+const SketchPatternPathSchema = z.object({
+  sketch: z.string(),
+  entityIds: z.array(z.string()).min(1),
+  pathPoints: z.array(z.tuple([z.number(), z.number()])).min(2),
+  pathClosed: z.boolean().optional(),
+  count: z.number().int().min(1).max(100),
+  distance: z.number(),
+  spacingType: z.enum(['extent', 'spacing']).default('extent'),
+  directionType: z.enum(['oneSide', 'symmetric']).default('oneSide'),
+  orientation: z.enum(['identical', 'keepOrientation', 'pathDirection']).default('pathDirection'),
+  startPoint: z.number().min(0).max(1).default(0),
+  flip: z.boolean().optional(),
+  patternId: z.string().optional(),
+});
+
+globalCommandRegistry.register({
+  type: 'sketch.patternPath',
+  version: 1,
+  description: 'Creates a pattern of selected sketch entities along a 2D path curve.',
+  schema: SketchPatternPathSchema,
+  execute: (doc, params) => {
+    const found = findSketch(doc, params.sketch);
+    if (!found) throw new Error(`No sketch named '${params.sketch}'.`);
+    const ctx = parameterContext(doc);
+    if (params.patternId && !(found.sketch.patterns ?? []).some((item) => item.id === params.patternId)) {
+      throw new Error(`No pattern '${params.patternId}' in '${found.sketch.name}'.`);
+    }
+    const applied = applySketchPatternPath(
+      found.sketch,
+      params.entityIds,
+      {
+        path: { points: params.pathPoints, closed: Boolean(params.pathClosed) },
+        count: params.count,
+        distance: params.distance,
+        spacingType: params.spacingType ?? 'extent',
+        directionType: params.directionType ?? 'oneSide',
+        orientation: params.orientation ?? 'pathDirection',
+        startPoint: params.startPoint ?? 0,
         flip: params.flip,
       },
       ctx,

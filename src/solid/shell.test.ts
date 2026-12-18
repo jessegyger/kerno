@@ -5,6 +5,7 @@ import { globalCommandRegistry } from '../core/commands/registry';
 import { useDocumentStore } from '../core/commands/store';
 import { createNewDocument, type DocumentModel, type FeatureNode } from '../core/document/types';
 import { SMLibKernelAdapter } from '../kernel/adapter';
+import { useKernelStore } from '../kernel/client';
 import { regenerateDocument } from '../kernel/regen';
 import '../kernel/features';
 import type { ToolGestureHost, ToolPointer } from '../sketch/gesture';
@@ -327,5 +328,84 @@ describe('shell', () => {
     expect(largeChamfer.part.isValid()).toBe(true);
     expect(largeChamfer.part.voids().length).toBe(0);
     expect(largeChamfer.part.shells().length).toBe(1);
+  });
+
+  it('hides the arrow until a face is picked, then anchors it on the opening rim pointing inward', () => {
+    const probed = regenerateDocument(boxDoc(), adapter);
+    const top = probed.solids[0]!.nameTable.faces.get('box/cap.end');
+    expect(top).toBeTruthy();
+
+    useDocumentStore.getState().reset(boxDoc());
+    useKernelStore.setState({ solids: probed.solids });
+
+    // Opening Shell in face mode with a sole body and no pre-selected face shows no arrow.
+    useShellStore.getState().open();
+    expect(useShellStore.getState().target).toBe('face');
+    expect(useShellStore.getState().bodyId).toBeNull();
+    expect(useShellStore.getState().anchor).toBeNull();
+
+    // Clicking the top face near the front edge (y = -15) places the arrow on that outer edge
+    // pointing inward (+Y) in the plane of the top face, with travel = thickness so the tail rides the inner rim.
+    useShellStore.getState().toggleOpening({
+      bodyId: 'body_main',
+      faceName: 'box/cap.end',
+      origin: [3, -12, 15],
+      normal: [0, 0, 1],
+      ref: {
+        kind: 'topo',
+        body: 'body_main',
+        name: 'box/cap.end',
+        signature: top!.signature,
+        policy: 'best',
+      },
+    });
+    const anchor = useShellStore.getState().anchor;
+    expect(anchor).not.toBeNull();
+    expect(anchor!.origin[0]).toBeCloseTo(0, 3);
+    expect(anchor!.origin[1]).toBeCloseTo(-15, 3);
+    expect(anchor!.origin[2]).toBeCloseTo(15, 3);
+    expect(anchor!.direction[0]).toBeCloseTo(0, 3);
+    expect(anchor!.direction[1]).toBeCloseTo(1, 3);
+    expect(anchor!.direction[2]).toBeCloseTo(0, 3);
+    expect(anchor!.travel).toBeCloseTo(2, 3);
+
+    // Adding the front face (y = -15) as a second opening removes the shared front rim,
+    // so the arrow moves onto one of the remaining walled rims of the top face.
+    const frontFace = probed.solids[0]!.faces.find(
+      (f) => f.signature && f.signature.centroid[1] < -14,
+    );
+    expect(frontFace).toBeTruthy();
+    useShellStore.getState().toggleOpening({
+      bodyId: 'body_main',
+      faceName: frontFace!.faceName,
+      origin: frontFace!.signature!.centroid,
+      normal: [0, -1, 0],
+      ref: {
+        kind: 'topo',
+        body: 'body_main',
+        name: frontFace!.faceName,
+        signature: frontFace!.signature!,
+        policy: 'best',
+      },
+    });
+    const twoOpenAnchor = useShellStore.getState().anchor;
+    expect(twoOpenAnchor).not.toBeNull();
+    expect(twoOpenAnchor!.origin[2]).toBeCloseTo(15, 3);
+    expect(twoOpenAnchor!.origin[1]).not.toBeCloseTo(-15, 1);
+    expect(twoOpenAnchor!.direction[2]).toBeCloseTo(0, 3);
+
+    // Clearing openings hides the arrow again.
+    useShellStore.getState().clearOpenings();
+    expect(useShellStore.getState().anchor).toBeNull();
+
+    // Switching to Body mode targets the sole body and provides an anchor; switching back clears it.
+    useShellStore.getState().setTarget('body');
+    expect(useShellStore.getState().bodyId).toBe('body_main');
+    expect(useShellStore.getState().anchor).not.toBeNull();
+    useShellStore.getState().setTarget('face');
+    expect(useShellStore.getState().anchor).toBeNull();
+
+    useShellStore.getState().close();
+    useKernelStore.setState({ solids: [] });
   });
 });

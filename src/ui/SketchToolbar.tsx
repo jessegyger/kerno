@@ -38,6 +38,7 @@ import '../sketch/chamferTool';
 import '../sketch/sketchMoveTool';
 import '../sketch/patternRectTool';
 import '../sketch/patternCircTool';
+import '../sketch/patternPathTool';
 import '../sketch/constraintTools';
 import '../solid/extrudeTool';
 import '../solid/revolveTool';
@@ -61,6 +62,7 @@ import '../solid/splitBodyTool';
 import '../solid/mirrorTool';
 import '../solid/patternRectTool';
 import '../solid/patternCircTool';
+import '../solid/patternPathTool';
 import '../solid/moveTool';
 import '../solid/headlessFeatureTools';
 import '../construction/constructionPlaneTools';
@@ -1668,21 +1670,21 @@ export function SketchToolbar() {
             compact={false}
             onClick={() => {
               setOpenMenu(null);
-              openSettings('import-export', 'insert');
-            }}
-          >
-            <FolderUp size={15} />
-            <span>Insert into Design…</span>
-          </MenuItem>
-          <MenuItem
-            compact={false}
-            onClick={() => {
-              setOpenMenu(null);
               openSettings('import-export', 'import');
             }}
           >
             <FolderUp size={15} />
             <span>Import…</span>
+          </MenuItem>
+          <MenuItem
+            compact={false}
+            onClick={() => {
+              setOpenMenu(null);
+              openSettings('import-export', 'insert');
+            }}
+          >
+            <FolderUp size={15} />
+            <span>Insert into Design…</span>
           </MenuItem>
           <MenuItem
             compact={false}

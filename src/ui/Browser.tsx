@@ -33,6 +33,8 @@ import { useSplitBodyStore } from '../solid/splitBodySession';
 import { useMirrorStore } from '../solid/mirrorSession';
 import { useScaleStore } from '../solid/scaleSession';
 import { usePatternCircStore } from '../solid/patternCircSession';
+import { usePatternPathStore } from '../solid/patternPathSession';
+import { useSketchPatternPathStore } from '../sketch/patternPathSession';
 import { usePatternRectStore } from '../solid/patternRectSession';
 import { useSectionAnalysisStore } from '../solid/sectionAnalysisSession';
 import { useConstructionPlaneStore } from '../construction/constructionPlaneSession';
@@ -67,7 +69,7 @@ type BrowserMenu =
 
 const EMPTY_ANALYSES: readonly SectionAnalysis[] = [];
 
-function PatternKindIcon({ kind }: { kind: 'rect' | 'circ' }) {
+function PatternKindIcon({ kind }: { kind: 'rect' | 'circ' | 'path' }) {
   const common = {
     width: 12,
     height: 12,
@@ -75,6 +77,16 @@ function PatternKindIcon({ kind }: { kind: 'rect' | 'circ' }) {
     'aria-hidden': true as const,
     style: { flex: 'none' as const, color: cssVar('accent') },
   };
+  if (kind === 'path') {
+    return (
+      <svg {...common}>
+        <path d="M2.5 13 C4.5 8.5 7.5 7.5 13.5 3" fill="none" stroke="currentColor" strokeWidth="1.2" strokeDasharray="1.8 1.6" opacity="0.7" />
+        <circle cx="3.5" cy="11.2" r="1.65" fill="currentColor" />
+        <circle cx="8" cy="7.3" r="1.55" fill="none" stroke="currentColor" strokeWidth="1.2" />
+        <circle cx="12.5" cy="3.5" r="1.55" fill="none" stroke="currentColor" strokeWidth="1.2" />
+      </svg>
+    );
+  }
   if (kind === 'circ') {
     return (
       <svg {...common}>
@@ -175,7 +187,7 @@ function PatternBrowserRow({
   onLeave,
 }: {
   title: string;
-  kind: 'rect' | 'circ' | 'fillet' | 'chamfer' | 'mirror' | 'offset';
+  kind: 'rect' | 'circ' | 'path' | 'fillet' | 'chamfer' | 'mirror' | 'offset';
   selected: boolean;
   hidden: boolean;
   onMenu: (event: MouseEvent<HTMLDivElement>) => void;
@@ -325,6 +337,13 @@ export function Browser() {
   const patCircHoveredFace = usePatternCircStore((s) => s.hoveredFace);
   const patCircToggleBodyPick = usePatternCircStore((s) => s.toggleBodyPick);
   const patCircSetHoveredBody = usePatternCircStore((s) => s.setHoveredBody);
+  const patPathActive = usePatternPathStore((s) => s.active);
+  const patPathType = usePatternPathStore((s) => s.type);
+  const patPathBodyIds = usePatternPathStore((s) => s.bodyIds);
+  const patPathHoveredBodyId = usePatternPathStore((s) => s.hoveredBodyId);
+  const patPathHoveredFace = usePatternPathStore((s) => s.hoveredFace);
+  const patPathToggleBodyPick = usePatternPathStore((s) => s.toggleBodyPick);
+  const patPathSetHoveredBody = usePatternPathStore((s) => s.setHoveredBody);
   const [open, setOpen] = useState({ settings: true, sketches: true, bodies: true, construction: true, analysis: true });
   const [expandedSketches, setExpandedSketches] = useState<Record<string, boolean>>({});
   const [expandedBodies, setExpandedBodies] = useState<Record<string, boolean>>({});
@@ -1186,7 +1205,11 @@ export function Browser() {
                           }}
                           onEdit={() => {
                             if (!kernelAcceptsModelEdits()) return;
-                            useSketchStore.getState().editPattern(sketch.id, pattern.id);
+                            if (pattern.kind === 'path') {
+                              useSketchPatternPathStore.getState().edit(sketch.id, pattern);
+                            } else {
+                              useSketchStore.getState().editPattern(sketch.id, pattern.id);
+                            }
                           }}
                           onMenu={(e) => {
                             e.preventDefault();
@@ -1426,7 +1449,8 @@ export function Browser() {
               const isScaleBody = scaleActive && scaleBodies.includes(body.id);
               const isPatternBody =
                 (patRectActive && patRectType === 'bodies' && patRectBodyIds.includes(body.id)) ||
-                (patCircActive && patCircType === 'bodies' && patCircBodyIds.includes(body.id));
+                (patCircActive && patCircType === 'bodies' && patCircBodyIds.includes(body.id)) ||
+                (patPathActive && patPathType === 'bodies' && patPathBodyIds.includes(body.id));
               const isPicked = combineActive
                 ? (isCombineTarget || isCombineTool)
                 : splitBodyActive
@@ -1435,7 +1459,9 @@ export function Browser() {
                     ? isScaleBody
                     : mirrorActive && mirrorType === 'bodies'
                       ? isMirrorBody
-                      : (patRectActive && patRectType === 'bodies') || (patCircActive && patCircType === 'bodies')
+                      : (patRectActive && patRectType === 'bodies') ||
+                          (patCircActive && patCircType === 'bodies') ||
+                          (patPathActive && patPathType === 'bodies')
                         ? isPatternBody
                         : selectedBodyIds.includes(body.id) ||
                           pickedFaceBodyId === body.id ||
@@ -1453,6 +1479,8 @@ export function Browser() {
                     (patRectHoveredBodyId === body.id || patRectHoveredFace?.bodyId === body.id)) ||
                   (patCircActive &&
                     (patCircHoveredBodyId === body.id || patCircHoveredFace?.bodyId === body.id)) ||
+                  (patPathActive &&
+                    (patPathHoveredBodyId === body.id || patPathHoveredFace?.bodyId === body.id)) ||
                   (sectionActive && sectionHoveredFace?.bodyId === body.id) ||
                   (constructionActive && constructionHoveredFace?.bodyId === body.id));
               const isRenaming = renamingBodyId === body.id;
@@ -1610,6 +1638,7 @@ export function Browser() {
                       } else if (mirrorActive && mirrorType === 'bodies') mirrorToggleBodyPick(body.id);
                       else if (patRectActive && patRectType === 'bodies') patRectToggleBodyPick(body.id);
                       else if (patCircActive && patCircType === 'bodies') patCircToggleBodyPick(body.id);
+                      else if (patPathActive && patPathType === 'bodies') patPathToggleBodyPick(body.id);
                       else if (moveActive && moveTarget === 'body') {
                         const already = moveBodyIds.includes(body.id);
                         // Before a move starts, each new body joins the set.
@@ -1632,7 +1661,8 @@ export function Browser() {
                         splitBodyActive ||
                         (mirrorActive && mirrorType === 'bodies') ||
                         (patRectActive && patRectType === 'bodies') ||
-                        (patCircActive && patCircType === 'bodies')
+                        (patCircActive && patCircType === 'bodies') ||
+                        (patPathActive && patPathType === 'bodies')
                       ) {
                         return;
                       }
@@ -1646,6 +1676,7 @@ export function Browser() {
                       } else if (mirrorActive && mirrorType === 'bodies') mirrorSetHoveredBody(body.id);
                       else if (patRectActive && patRectType === 'bodies') patRectSetHoveredBody(body.id);
                       else if (patCircActive && patCircType === 'bodies') patCircSetHoveredBody(body.id);
+                      else if (patPathActive && patPathType === 'bodies') patPathSetHoveredBody(body.id);
                       else hover(body.id);
                     }}
                     onMouseLeave={() => {
@@ -1655,6 +1686,7 @@ export function Browser() {
                       else if (mirrorActive && mirrorType === 'bodies') mirrorSetHoveredBody(null);
                       else if (patRectActive && patRectType === 'bodies') patRectSetHoveredBody(null);
                       else if (patCircActive && patCircType === 'bodies') patCircSetHoveredBody(null);
+                      else if (patPathActive && patPathType === 'bodies') patPathSetHoveredBody(null);
                       else hover(null);
                     }}
                     style={{
@@ -2272,7 +2304,11 @@ export function Browser() {
               <MenuItem
                 onClick={() => {
                   if (!kernelAcceptsModelEdits()) return;
-                  useSketchStore.getState().editPattern(menu.sketchId, menu.pattern.id);
+                  if (menu.pattern.kind === 'path') {
+                    useSketchPatternPathStore.getState().edit(menu.sketchId, menu.pattern);
+                  } else {
+                    useSketchStore.getState().editPattern(menu.sketchId, menu.pattern.id);
+                  }
                   setMenu(null);
                 }}
               >

@@ -40,8 +40,10 @@ import { stripMirrorCopies, withRegeneratedMirrors } from './mirrorRelation';
 import { coincidentJoins, offsetCurveSource, regenerateOffsets } from './offsetRelation';
 import type { OffsetPreviewShape } from './offset';
 import { computePatternCircAngles, rotateUvAround } from './patternCirc';
+import { computeSketchPathTransforms2d } from './patternPath';
 import {
   computePatternAxisOffsets,
+  computePatternSelectionOrigin,
   resolveBetweenAxisPair,
   type RectPatternAxes,
 } from './patternRect';
@@ -59,8 +61,9 @@ export function patternCopyPrefix(relationId: string): string {
 }
 
 /** Browser name. Numbered from 1 among patterns of the same kind, in list order. */
-export function patternDisplayTitle(kind: 'rect' | 'circ', index: number): string {
-  const name = kind === 'circ' ? 'Circular pattern' : 'Rectangular pattern';
+export function patternDisplayTitle(kind: 'rect' | 'circ' | 'path', index: number): string {
+  const name =
+    kind === 'circ' ? 'Circular pattern' : kind === 'path' ? 'Path pattern' : 'Rectangular pattern';
   return `${name} ${Math.max(1, index)}`;
 }
 
@@ -567,6 +570,31 @@ function instancesFor(
   ctx?: EvalContext,
 ): PatternInstance[] {
   if (relation.kind === 'circ') return circInstances(relation);
+  if (relation.kind === 'path') {
+    const pts = relation.pathPoints ?? [];
+    if (pts.length < 2) return [];
+    const objectCenter =
+      sketch && ctx
+        ? computePatternSelectionOrigin(sketch, relation.sourceIds, ctx) ?? undefined
+        : undefined;
+    return computeSketchPathTransforms2d(
+      {
+        path: { points: pts, closed: Boolean(relation.pathClosed) },
+        count: relation.count ?? 1,
+        distance: relation.pathDistance ?? 0,
+        spacingType: relation.pathSpacing ?? 'extent',
+        directionType: relation.pathDirection ?? 'oneSide',
+        orientation: relation.pathOrientation ?? 'pathDirection',
+        startPoint: relation.pathStartPoint ?? 0,
+        flip: Boolean(relation.flip),
+      },
+      objectCenter,
+    ).map((tr) => ({
+      key: tr.key,
+      map: tr.map,
+      ...(Math.abs(tr.spin) > 1e-9 ? { spin: tr.spin } : {}),
+    }));
+  }
   return rectInstances(resolveRectAxes(relation, sketch, ctx));
 }
 

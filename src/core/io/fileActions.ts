@@ -85,17 +85,23 @@ export async function exportGcadFile(baseName?: string): Promise<void> {
   downloadBlob(new Blob([json], { type: 'application/json' }), filename);
 }
 
+function designNameFromFilename(filename?: string): string | undefined {
+  if (!filename) return undefined;
+  const stem = filename.replace(/\.(krno|gcad|json)$/i, '').trim();
+  return stem || undefined;
+}
+
 /**
  * A `.krno` or `.gcad` file opened from disk becomes a new design in the library. It gets a
  * fresh document id, so importing the same file twice cannot overwrite the first.
  */
-export async function openGcadText(json: string): Promise<void> {
-  await useDesignStore.getState().importDocument(json);
+export async function openGcadText(json: string, fallbackName?: string): Promise<void> {
+  await useDesignStore.getState().importDocument(json, fallbackName);
 }
 
 export async function openGcadFile(file: File): Promise<void> {
   const text = await file.text();
-  await openGcadText(text);
+  await openGcadText(text, designNameFromFilename(file.name));
 }
 
 export async function importAnyFile(file: File): Promise<void> {

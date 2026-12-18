@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createNewDocument } from '../core/document/types';
+import { serializeGcad } from '../core/document/format';
 import { useDocumentStore } from '../core/commands/store';
 import { useDesignStore } from '../session/designStore';
 import { DesignBar } from './DesignBar';
@@ -158,5 +159,30 @@ describe('DesignBar tabbed interface & CloseTabPrompt', () => {
     expect(html).toContain('pointer-events:none');
     expect(html).not.toContain('inset:0');
     useDesignStore.setState({ switching: null });
+  });
+
+  it('names an imported .krno from its filename when internal name is Untitled and replaces an empty ephemeral tab', async () => {
+    seedTabs({ openTabIds: ['doc_a'], activeId: 'doc_a', namedA: false });
+    const state = useDesignStore.getState();
+    useDesignStore.setState({
+      index: {
+        ...state.index,
+        designs: state.index.designs.map((d) => (d.id === 'doc_a' ? { ...d, ephemeral: true } : d)),
+      },
+    });
+    const blankDoc = createNewDocument('Untitled');
+    blankDoc.id = 'doc_a';
+    useDocumentStore.getState().reset(blankDoc);
+
+    const exported = createNewDocument('Untitled 3');
+    const json = serializeGcad(exported);
+    await useDesignStore.getState().importDocument(json, 'MotorMount');
+
+    const after = useDesignStore.getState();
+    expect(after.openTabIds).toHaveLength(1);
+    expect(after.openTabIds[0]).toBe(after.activeId);
+    expect(after.activeId).not.toBe('doc_a');
+    expect(after.index.designs.some((d) => d.id === 'doc_a')).toBe(false);
+    expect(useDocumentStore.getState().document.name).toBe('MotorMount');
   });
 });

@@ -20,6 +20,7 @@ import '../solid/mirrorEval';
 import '../solid/moveEval';
 import '../solid/alignEval';
 import '../solid/patternCircEval';
+import '../solid/patternPathEval';
 import '../solid/patternRectEval';
 import '../solid/removeBodyEval';
 import '../solid/removeFacesEval';

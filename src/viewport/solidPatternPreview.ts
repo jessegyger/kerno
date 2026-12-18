@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { TessellatedSolid } from '../kernel/adapter';
-import type { ResolvedAxis3d, Vec3 } from '../kernel/pattern';
+import type { PathPatternTransform, ResolvedAxis3d, Vec3 } from '../kernel/pattern';
 
 function clearGroup(group: THREE.Group): void {
   const geometries = new Set<THREE.BufferGeometry>();
@@ -250,6 +250,174 @@ export function syncSolidPatternOverlay(
       line.renderOrder = 24;
       group.add(line);
     }
+  }
+}
+
+export function syncSolidPathPatternPreview(
+  group: THREE.Group,
+  solids: TessellatedSolid[],
+  bodyIds: string[],
+  transforms: PathPatternTransform[],
+  accentHex: number,
+): void {
+  clearGroup(group);
+  if (bodyIds.length === 0 || transforms.length === 0) return;
+
+  const sources = solids.filter((s) => bodyIds.includes(s.bodyId));
+  if (sources.length === 0) return;
+
+  const faceMat = new THREE.MeshStandardMaterial({
+    color: accentHex,
+    roughness: 0.45,
+    metalness: 0.1,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const edgeMat = new THREE.LineBasicMaterial({
+    color: accentHex,
+    transparent: true,
+    opacity: 0.85,
+  });
+
+  const maxCopies = Math.min(transforms.length, 200);
+  const rotMat = new THREE.Matrix4();
+  const t1 = new THREE.Matrix4();
+  const t2 = new THREE.Matrix4();
+  const axisVec = new THREE.Vector3();
+
+  for (const solid of sources) {
+    const proto = buildSolidPrototype(solid, faceMat, edgeMat);
+    for (let i = 0; i < maxCopies; i += 1) {
+      const tr = transforms[i]!;
+      const inst = i === 0 ? proto : proto.clone(true);
+      if (Math.abs(tr.rotAngleDeg) < 1e-5) {
+        inst.position.set(tr.translation[0], tr.translation[1], tr.translation[2]);
+      } else {
+        axisVec.set(tr.rotAxis[0], tr.rotAxis[1], tr.rotAxis[2]).normalize();
+        const rad = (tr.rotAngleDeg * Math.PI) / 180;
+        t1.makeTranslation(-tr.origin[0], -tr.origin[1], -tr.origin[2]);
+        rotMat.makeRotationAxis(axisVec, rad);
+        t2.makeTranslation(tr.target[0], tr.target[1], tr.target[2]);
+        const mat = new THREE.Matrix4().multiplyMatrices(t2, rotMat).multiply(t1);
+        inst.matrixAutoUpdate = false;
+        inst.matrix.copy(mat);
+        inst.matrixWorldNeedsUpdate = true;
+      }
+      group.add(inst);
+    }
+  }
+}
+
+export function syncSolidPathFacePatternPreview(
+  group: THREE.Group,
+  solids: TessellatedSolid[],
+  faces: Array<{ bodyId: string; faceName: string; pickToken?: string; at: Vec3 }>,
+  transforms: PathPatternTransform[],
+  accentHex: number,
+): void {
+  clearGroup(group);
+  if (faces.length === 0 || transforms.length === 0) return;
+
+  const matchedFaces: TessellatedSolid['faces'][number][] = [];
+  for (const picked of faces) {
+    const solid = solids.find((s) => s.bodyId === picked.bodyId);
+    if (!solid) continue;
+    const match = solid.faces.find((f) => {
+      if (picked.pickToken && f.pickToken) return picked.pickToken === f.pickToken;
+      if (picked.faceName && f.faceName && picked.faceName === f.faceName) return true;
+      const c = f.signature?.centroid;
+      return !!c && Math.hypot(c[0] - picked.at[0], c[1] - picked.at[1], c[2] - picked.at[2]) < 0.25;
+    });
+    if (match && match.positions.length > 0 && match.indices.length > 0) {
+      matchedFaces.push(match);
+    }
+  }
+  if (matchedFaces.length === 0) return;
+
+  const faceMat = new THREE.MeshStandardMaterial({
+    color: accentHex,
+    roughness: 0.45,
+    metalness: 0.1,
+    transparent: true,
+    opacity: 0.48,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+
+  const proto = new THREE.Group();
+  for (const face of matchedFaces) {
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(face.positions, 3));
+    if (face.normals.length === face.positions.length) {
+      geom.setAttribute('normal', new THREE.BufferAttribute(face.normals, 3));
+    } else {
+      geom.computeVertexNormals();
+    }
+    geom.setIndex(new THREE.BufferAttribute(face.indices, 1));
+    const mesh = new THREE.Mesh(geom, faceMat);
+    mesh.renderOrder = 2;
+    proto.add(mesh);
+  }
+
+  const maxCopies = Math.min(transforms.length, 200);
+  const rotMat = new THREE.Matrix4();
+  const t1 = new THREE.Matrix4();
+  const t2 = new THREE.Matrix4();
+  const axisVec = new THREE.Vector3();
+
+  for (let i = 0; i < maxCopies; i += 1) {
+    const tr = transforms[i]!;
+    const inst = i === 0 ? proto : proto.clone(true);
+    if (Math.abs(tr.rotAngleDeg) < 1e-5) {
+      inst.position.set(tr.translation[0], tr.translation[1], tr.translation[2]);
+    } else {
+      axisVec.set(tr.rotAxis[0], tr.rotAxis[1], tr.rotAxis[2]).normalize();
+      const rad = (tr.rotAngleDeg * Math.PI) / 180;
+      t1.makeTranslation(-tr.origin[0], -tr.origin[1], -tr.origin[2]);
+      rotMat.makeRotationAxis(axisVec, rad);
+      t2.makeTranslation(tr.target[0], tr.target[1], tr.target[2]);
+      const mat = new THREE.Matrix4().multiplyMatrices(t2, rotMat).multiply(t1);
+      inst.matrixAutoUpdate = false;
+      inst.matrix.copy(mat);
+      inst.matrixWorldNeedsUpdate = true;
+    }
+    group.add(inst);
+  }
+}
+
+export function syncSolidPathOverlay(
+  group: THREE.Group,
+  options: {
+    pathPoints?: Vec3[] | null;
+    pathClosed?: boolean;
+    hoveredPoints?: Vec3[] | null;
+    hoveredClosed?: boolean;
+    accentHex: number;
+  },
+): void {
+  clearGroup(group);
+  const drawPolyline = (pts: Vec3[], closed: boolean, color: number, opacity: number) => {
+    if (pts.length < 2) return;
+    const verts = pts.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
+    if (closed) verts.push(verts[0]!.clone());
+    const geom = new THREE.BufferGeometry().setFromPoints(verts);
+    const mat = new THREE.LineBasicMaterial({
+      color,
+      depthTest: false,
+      transparent: true,
+      opacity,
+    });
+    const line = new THREE.Line(geom, mat);
+    line.renderOrder = 25;
+    group.add(line);
+  };
+  if (options.hoveredPoints && options.hoveredPoints.length >= 2) {
+    drawPolyline(options.hoveredPoints, Boolean(options.hoveredClosed), options.accentHex, 0.55);
+  }
+  if (options.pathPoints && options.pathPoints.length >= 2) {
+    drawPolyline(options.pathPoints, Boolean(options.pathClosed), options.accentHex, 0.98);
   }
 }
 

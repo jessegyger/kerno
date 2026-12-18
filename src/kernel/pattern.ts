@@ -1,4 +1,4 @@
-import type { Face, Part } from '@classcad/smlibwasm';
+﻿import type { Face, Part } from '@classcad/smlibwasm';
 import { makeFaceName } from '../core/naming/names';
 import { MEET_PLANE_MM } from '../solid/meet';
 import { fuseTouchingParts } from './combine';
@@ -10,9 +10,41 @@ export type PatternOperation = 'join' | 'newBody';
 export type RectPatternSpacing = 'extent' | 'spacing';
 export type RectPatternDirection = 'oneSide' | 'symmetric';
 export type CircPatternType = 'full' | 'partial' | 'symmetric';
+export type PathPatternSpacing = 'extent' | 'spacing';
+export type PathPatternDirection = 'oneSide' | 'symmetric';
+export type PathPatternOrientation = 'identical' | 'keepOrientation' | 'pathDirection';
 export type PatternDatumAxis = 'x' | 'y' | 'z';
 
 export type Vec3 = [number, number, number];
+
+export interface PathPatternTransform {
+  /** Reference point on the path for the original instance (s0). */
+  origin: Vec3;
+  /** Target point on the path for this copy (si). */
+  target: Vec3;
+  /** Translation delta (target - origin). */
+  translation: Vec3;
+  /** Unit rotation axis (about origin before translating to target) for pathDirection. */
+  rotAxis: Vec3;
+  /** Rotation angle in degrees for pathDirection (0 when identical). */
+  rotAngleDeg: number;
+}
+
+export interface PathPatternMathInput {
+  points: Vec3[];
+  closed?: boolean;
+  count: number;
+  distance: number;
+  spacingType: PathPatternSpacing;
+  directionType: PathPatternDirection;
+  orientation: PathPatternOrientation;
+  /** World-space center of the source object(s), used by 'keepOrientation' to preserve path offset without rotating the object. */
+  objectCenter?: Vec3;
+  /** Normalized start position along the path [0..1], default 0. */
+  startPoint?: number;
+  /** Reverse direction along the path. */
+  flip?: boolean;
+}
 
 export interface PatternFaceRefSpec {
   faceName?: string;
@@ -177,6 +209,467 @@ export function computeCircPatternAnglesDeg(
     const ring = Math.floor(idx / 2) + 1;
     const sign = idx % 2 === 0 ? 1 : -1;
     out.push(round6(sign * ring * step));
+  }
+  return out;
+}
+
+function cross3(a: Vec3, b: Vec3): Vec3 {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+}
+
+function dot3(a: Vec3, b: Vec3): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function rotateVecAroundAxis(v: Vec3, axis: Vec3, angleRad: number): Vec3 {
+  const c = Math.cos(angleRad);
+  const s = Math.sin(angleRad);
+  const axv = cross3(axis, v);
+  const ad = dot3(axis, v);
+  return [
+    v[0] * c + axv[0] * s + axis[0] * ad * (1 - c),
+    v[1] * c + axv[1] * s + axis[1] * ad * (1 - c),
+    v[2] * c + axv[2] * s + axis[2] * ad * (1 - c),
+  ];
+}
+
+function parallelTransport(v: Vec3, tFrom: Vec3, tTo: Vec3): Vec3 {
+  const d = Math.max(-1, Math.min(1, dot3(tFrom, tTo)));
+  if (d > 1 - 1e-9) return v;
+  if (d < -1 + 1e-9) return [-v[0], -v[1], -v[2]];
+  const axis = normalizeVec3(cross3(tFrom, tTo), [0, 0, 1]);
+  const angle = Math.acos(d);
+  return normalizeVec3(rotateVecAroundAxis(v, axis, angle), v);
+}
+
+interface PathFrame3d {
+  point: Vec3;
+  tangent: Vec3;
+  normal: Vec3;
+  binormal: Vec3;
+}
+
+interface PreparedPath {
+  pts: Vec3[];
+  closed: boolean;
+  segCount: number;
+  cumLen: number[];
+  totalLength: number;
+  planarB: Vec3 | null;
+  segTangents: Vec3[];
+  segStartTan: Vec3[];
+  segEndTan: Vec3[];
+  segNormals: Vec3[];
+  segBinormals: Vec3[];
+}
+
+export function pathPolylineLength(points: Vec3[], closed = false): number {
+  if (points.length < 2) return 0;
+  const segCount = closed ? points.length : points.length - 1;
+  let total = 0;
+  for (let i = 0; i < segCount; i += 1) {
+    const a = points[i];
+    const b = points[(i + 1) % points.length];
+    total += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+  }
+  return total;
+}
+
+/**
+ * Samples a world-space point and unit tangent along a 3D polyline at arc-length `s` (in mm).
+ */
+export function samplePathPointAndTangent(
+  points: Vec3[],
+  closed: boolean,
+  s: number,
+): { point: Vec3; tangent: Vec3; normal: Vec3; totalLength: number } | null {
+  const prep = preparePath(points, closed);
+  if (!prep) return null;
+  const f = samplePreparedPath(prep, s);
+  return { point: f.point, tangent: f.tangent, normal: f.normal, totalLength: prep.totalLength };
+}
+
+function detectPlanarNormal(pts: Vec3[], segCount: number): Vec3 | null {
+  if (segCount < 2) return null;
+  let refTan: Vec3 | null = null;
+  let planeNorm: Vec3 | null = null;
+  for (let i = 0; i < segCount; i += 1) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const l = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    if (l < 1e-6) continue;
+    const t: Vec3 = [(b[0] - a[0]) / l, (b[1] - a[1]) / l, (b[2] - a[2]) / l];
+    if (!refTan) {
+      refTan = t;
+      continue;
+    }
+    const c = cross3(refTan, t);
+    const cl = Math.hypot(c[0], c[1], c[2]);
+    if (cl > 1e-4) {
+      planeNorm = [c[0] / cl, c[1] / cl, c[2] / cl];
+      break;
+    }
+  }
+  if (!planeNorm) return null;
+  const origin = pts[0];
+  for (let i = 1; i < pts.length; i += 1) {
+    const p = pts[i];
+    const off = Math.abs(
+      (p[0] - origin[0]) * planeNorm[0] +
+        (p[1] - origin[1]) * planeNorm[1] +
+        (p[2] - origin[2]) * planeNorm[2],
+    );
+    if (off > 1e-2) return null;
+  }
+  return planeNorm;
+}
+
+function preparePath(points: Vec3[], closed: boolean): PreparedPath | null {
+  if (points.length < 2) return null;
+  // Clean consecutive duplicates while preserving closing wrap
+  const pts: Vec3[] = [points[0]];
+  for (let i = 1; i < points.length; i += 1) {
+    const prev = pts[pts.length - 1];
+    const cur = points[i];
+    if (Math.hypot(cur[0] - prev[0], cur[1] - prev[1], cur[2] - prev[2]) > 1e-6) {
+      pts.push(cur);
+    }
+  }
+  if (closed && pts.length > 2) {
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    if (Math.hypot(first[0] - last[0], first[1] - last[1], first[2] - last[2]) <= 1e-5) {
+      pts.pop();
+    }
+  }
+  if (pts.length < 2) return null;
+
+  const segCount = closed ? pts.length : pts.length - 1;
+  const cumLen: number[] = [0];
+  const segTangents: Vec3[] = [];
+  for (let i = 0; i < segCount; i += 1) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const dz = b[2] - a[2];
+    const l = Math.hypot(dx, dy, dz);
+    cumLen.push(cumLen[i] + l);
+    segTangents.push(l > 1e-9 ? [dx / l, dy / l, dz / l] : segTangents[i - 1] ?? [1, 0, 0]);
+  }
+  const totalLength = cumLen[segCount];
+  if (totalLength < 1e-6) return null;
+
+  // Build rotation-minimizing (parallel-transport) frames per segment.
+  const planarB = detectPlanarNormal(pts, segCount);
+  const segNormals: Vec3[] = [];
+  const segBinormals: Vec3[] = [];
+
+  const t0 = segTangents[0];
+  let b0: Vec3;
+  let n0: Vec3;
+  if (planarB) {
+    b0 = planarB;
+    n0 = normalizeVec3(cross3(b0, t0), defaultOrthogonalDir(t0));
+    b0 = normalizeVec3(cross3(t0, n0), planarB);
+  } else {
+    n0 = defaultOrthogonalDir(t0);
+    b0 = normalizeVec3(cross3(t0, n0), [0, 0, 1]);
+  }
+  segNormals.push(n0);
+  segBinormals.push(b0);
+
+  for (let i = 1; i < segCount; i += 1) {
+    const ti = segTangents[i];
+    if (planarB) {
+      const ni = normalizeVec3(cross3(planarB, ti), segNormals[i - 1]);
+      const bi = normalizeVec3(cross3(ti, ni), planarB);
+      segNormals.push(ni);
+      segBinormals.push(bi);
+    } else {
+      const ni = parallelTransport(segNormals[i - 1], segTangents[i - 1], ti);
+      const bi = normalizeVec3(cross3(ti, ni), segBinormals[i - 1]);
+      segNormals.push(ni);
+      segBinormals.push(bi);
+    }
+  }
+
+  // Smooth vertex-interpolated tangents along curved segments (circles, arcs, splines)
+  // while keeping sharp corners (> ~31 deg) crisp.
+  const SMOOTH_COS = 0.85;
+  const segStartTan: Vec3[] = new Array(segCount);
+  const segEndTan: Vec3[] = new Array(segCount);
+  for (let i = 0; i < segCount; i += 1) {
+    const ti = segTangents[i]!;
+    // Start tangent of segment i
+    if (i > 0 || closed) {
+      const prev = segTangents[(i - 1 + segCount) % segCount]!;
+      if (dot3(prev, ti) > SMOOTH_COS) {
+        segStartTan[i] = normalizeVec3([prev[0] + ti[0], prev[1] + ti[1], prev[2] + ti[2]], ti);
+      } else {
+        segStartTan[i] = ti;
+      }
+    } else if (segCount >= 2 && dot3(ti, segTangents[1]!) > SMOOTH_COS) {
+      // Exact analytical end tangent reflection on an open smooth curve/arc
+      const t1 = segTangents[1]!;
+      const tJoin = normalizeVec3([ti[0] + t1[0], ti[1] + t1[1], ti[2] + t1[2]], ti);
+      const d = dot3(tJoin, ti);
+      segStartTan[i] = normalizeVec3(
+        [2 * d * ti[0] - tJoin[0], 2 * d * ti[1] - tJoin[1], 2 * d * ti[2] - tJoin[2]],
+        ti,
+      );
+    } else {
+      segStartTan[i] = ti;
+    }
+
+    // End tangent of segment i
+    if (i < segCount - 1 || closed) {
+      const next = segTangents[(i + 1) % segCount]!;
+      if (dot3(ti, next) > SMOOTH_COS) {
+        segEndTan[i] = normalizeVec3([ti[0] + next[0], ti[1] + next[1], ti[2] + next[2]], ti);
+      } else {
+        segEndTan[i] = ti;
+      }
+    } else if (segCount >= 2 && dot3(segTangents[i - 1]!, ti) > SMOOTH_COS) {
+      const tPrev = segTangents[i - 1]!;
+      const tJoin = normalizeVec3([tPrev[0] + ti[0], tPrev[1] + ti[1], tPrev[2] + ti[2]], ti);
+      const d = dot3(tJoin, ti);
+      segEndTan[i] = normalizeVec3(
+        [2 * d * ti[0] - tJoin[0], 2 * d * ti[1] - tJoin[1], 2 * d * ti[2] - tJoin[2]],
+        ti,
+      );
+    } else {
+      segEndTan[i] = ti;
+    }
+  }
+
+  return {
+    pts,
+    closed,
+    segCount,
+    cumLen,
+    totalLength,
+    planarB,
+    segTangents,
+    segStartTan,
+    segEndTan,
+    segNormals,
+    segBinormals,
+  };
+}
+
+function frameOnSegment(prep: PreparedPath, seg: number, u: number, point: Vec3): PathFrame3d {
+  const tA = prep.segStartTan[seg]!;
+  const tB = prep.segEndTan[seg]!;
+  const tangent = normalizeVec3(
+    [tA[0] + (tB[0] - tA[0]) * u, tA[1] + (tB[1] - tA[1]) * u, tA[2] + (tB[2] - tA[2]) * u],
+    prep.segTangents[seg]!,
+  );
+  if (prep.planarB) {
+    const normal = normalizeVec3(cross3(prep.planarB, tangent), prep.segNormals[seg]!);
+    const binormal = normalizeVec3(cross3(tangent, normal), prep.planarB);
+    return { point, tangent, normal, binormal };
+  }
+  const normal = parallelTransport(prep.segNormals[seg]!, prep.segTangents[seg]!, tangent);
+  const binormal = normalizeVec3(cross3(tangent, normal), prep.segBinormals[seg]!);
+  return { point, tangent, normal, binormal };
+}
+
+function samplePreparedPath(prep: PreparedPath, rawS: number): PathFrame3d {
+  const { pts, closed, segCount, cumLen, totalLength } = prep;
+  let s = rawS;
+  if (closed) {
+    s = ((s % totalLength) + totalLength) % totalLength;
+  } else if (s < 0) {
+    const f0 = frameOnSegment(prep, 0, 0, pts[0]!);
+    const t0 = f0.tangent;
+    const p0 = pts[0]!;
+    return {
+      ...f0,
+      point: [p0[0] + t0[0] * s, p0[1] + t0[1] * s, p0[2] + t0[2] * s],
+    };
+  } else if (s > totalLength) {
+    const last = segCount - 1;
+    const pEnd = pts[pts.length - 1]!;
+    const fEnd = frameOnSegment(prep, last, 1, pEnd);
+    const tLast = fEnd.tangent;
+    const extra = s - totalLength;
+    return {
+      ...fEnd,
+      point: [pEnd[0] + tLast[0] * extra, pEnd[1] + tLast[1] * extra, pEnd[2] + tLast[2] * extra],
+    };
+  }
+
+  // Binary search for segment containing s
+  let lo = 0;
+  let hi = segCount - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (cumLen[mid + 1] < s) lo = mid + 1;
+    else hi = mid;
+  }
+  const seg = lo;
+  const segLen = cumLen[seg + 1] - cumLen[seg];
+  const u = segLen > 1e-9 ? Math.max(0, Math.min(1, (s - cumLen[seg]) / segLen)) : 0;
+  const a = pts[seg]!;
+  const b = pts[(seg + 1) % pts.length]!;
+  const point: Vec3 = [
+    a[0] + (b[0] - a[0]) * u,
+    a[1] + (b[1] - a[1]) * u,
+    a[2] + (b[2] - a[2]) * u,
+  ];
+  return frameOnSegment(prep, seg, u, point);
+}
+
+/**
+ * Extracts exact axis-angle (in degrees) of the rotation matrix R = [T1 N1 B1] * [T0 N0 B0]^T.
+ */
+function rotationBetweenFrames(f0: PathFrame3d, f1: PathFrame3d): { axis: Vec3; angleDeg: number } {
+  // R_ij = T1_i*T0_j + N1_i*N0_j + B1_i*B0_j
+  const r00 = f1.tangent[0] * f0.tangent[0] + f1.normal[0] * f0.normal[0] + f1.binormal[0] * f0.binormal[0];
+  const r01 = f1.tangent[0] * f0.tangent[1] + f1.normal[0] * f0.normal[1] + f1.binormal[0] * f0.binormal[1];
+  const r02 = f1.tangent[0] * f0.tangent[2] + f1.normal[0] * f0.normal[2] + f1.binormal[0] * f0.binormal[2];
+  const r10 = f1.tangent[1] * f0.tangent[0] + f1.normal[1] * f0.normal[0] + f1.binormal[1] * f0.binormal[0];
+  const r11 = f1.tangent[1] * f0.tangent[1] + f1.normal[1] * f0.normal[1] + f1.binormal[1] * f0.binormal[1];
+  const r12 = f1.tangent[1] * f0.tangent[2] + f1.normal[1] * f0.normal[2] + f1.binormal[1] * f0.binormal[2];
+  const r20 = f1.tangent[2] * f0.tangent[0] + f1.normal[2] * f0.normal[0] + f1.binormal[2] * f0.binormal[0];
+  const r21 = f1.tangent[2] * f0.tangent[1] + f1.normal[2] * f0.normal[1] + f1.binormal[2] * f0.binormal[1];
+  const r22 = f1.tangent[2] * f0.tangent[2] + f1.normal[2] * f0.normal[2] + f1.binormal[2] * f0.binormal[2];
+
+  const trace = r00 + r11 + r22;
+  const cosAngle = Math.max(-1, Math.min(1, (trace - 1) * 0.5));
+  const angleRad = Math.acos(cosAngle);
+  const angleDeg = round6((angleRad * 180) / Math.PI);
+  if (Math.abs(angleDeg) < 1e-5) {
+    return { axis: [0, 0, 1], angleDeg: 0 };
+  }
+
+  let ax = r21 - r12;
+  let ay = r02 - r20;
+  let az = r10 - r01;
+  const len = Math.hypot(ax, ay, az);
+  if (len > 1e-6) {
+    return { axis: [ax / len, ay / len, az / len], angleDeg };
+  }
+  // 180-degree rotation fallback: extract axis from largest diagonal entry of (R + I)/2
+  const xx = Math.max(0, (r00 + 1) * 0.5);
+  const yy = Math.max(0, (r11 + 1) * 0.5);
+  const zz = Math.max(0, (r22 + 1) * 0.5);
+  if (xx >= yy && xx >= zz) {
+    ax = Math.sqrt(xx);
+    ay = ax > 1e-6 ? r01 / (2 * ax) : 0;
+    az = ax > 1e-6 ? r02 / (2 * ax) : 0;
+  } else if (yy >= xx && yy >= zz) {
+    ay = Math.sqrt(yy);
+    ax = ay > 1e-6 ? r01 / (2 * ay) : 0;
+    az = ay > 1e-6 ? r12 / (2 * ay) : 0;
+  } else {
+    az = Math.sqrt(zz);
+    ax = az > 1e-6 ? r02 / (2 * az) : 0;
+    ay = az > 1e-6 ? r12 / (2 * az) : 0;
+  }
+  return { axis: normalizeVec3([ax, ay, az], f0.binormal), angleDeg: 180 };
+}
+
+/**
+ * Computes rigid copy transforms along a 3D path polyline (open or closed).
+ * Skips the original instance at startPoint.
+ */
+export function computePathPatternTransforms(input: PathPatternMathInput): PathPatternTransform[] {
+  const prep = preparePath(input.points, Boolean(input.closed));
+  if (!prep) return [];
+
+  const c = Math.max(1, Math.min(MAX_PATTERN_COUNT, Math.round(input.count || 1)));
+  if (c <= 1 || !Number.isFinite(input.distance) || Math.abs(input.distance) < 1e-6) {
+    return [];
+  }
+
+  const totalLen = prep.totalLength;
+  const startRatio = Math.max(0, Math.min(1, Number.isFinite(input.startPoint) ? input.startPoint! : 0));
+  const s0 = startRatio * totalLen;
+  const sign = input.flip ? -1 : 1;
+
+  // On a closed path in extent mode where distance covers the full loop, distribute evenly
+  // around the loop (totalLen / c) so the last copy doesn't overlap the original.
+  const fullClosedLoop =
+    prep.closed &&
+    input.spacingType === 'extent' &&
+    input.directionType === 'oneSide' &&
+    Math.abs(Math.abs(input.distance) - totalLen) <= Math.max(1e-2, totalLen * 1e-3);
+
+  const step =
+    input.spacingType === 'extent'
+      ? fullClosedLoop
+        ? input.distance / c
+        : input.distance / (c - 1)
+      : input.distance;
+
+  const offsets: number[] = [];
+  if (input.directionType === 'symmetric') {
+    for (let idx = 0; idx < c - 1; idx += 1) {
+      const ring = Math.floor(idx / 2) + 1;
+      const side = idx % 2 === 0 ? 1 : -1;
+      offsets.push(sign * side * ring * step);
+    }
+  } else {
+    for (let k = 1; k < c; k += 1) {
+      offsets.push(sign * k * step);
+    }
+  }
+
+  const f0 = samplePreparedPath(prep, s0);
+  const out: PathPatternTransform[] = [];
+  for (const ds of offsets) {
+    const fi = samplePreparedPath(prep, s0 + ds);
+    const tx = round6(fi.point[0] - f0.point[0]);
+    const ty = round6(fi.point[1] - f0.point[1]);
+    const tz = round6(fi.point[2] - f0.point[2]);
+    if (input.orientation === 'pathDirection') {
+      const rot = rotationBetweenFrames(f0, fi);
+      if (Math.hypot(tx, ty, tz) < 1e-6 && Math.abs(rot.angleDeg) < 1e-5) continue;
+      out.push({
+        origin: f0.point,
+        target: fi.point,
+        translation: [tx, ty, tz],
+        rotAxis: rot.axis,
+        rotAngleDeg: rot.angleDeg,
+      });
+    } else if (input.orientation === 'keepOrientation' && input.objectCenter) {
+      const rot = rotationBetweenFrames(f0, fi);
+      const off0: Vec3 = [
+        input.objectCenter[0] - f0.point[0],
+        input.objectCenter[1] - f0.point[1],
+        input.objectCenter[2] - f0.point[2],
+      ];
+      const offI =
+        Math.abs(rot.angleDeg) < 1e-5
+          ? off0
+          : rotateVecAroundAxis(off0, rot.axis, (rot.angleDeg * Math.PI) / 180);
+      const dx = round6(fi.point[0] + offI[0] - input.objectCenter[0]);
+      const dy = round6(fi.point[1] + offI[1] - input.objectCenter[1]);
+      const dz = round6(fi.point[2] + offI[2] - input.objectCenter[2]);
+      if (Math.hypot(dx, dy, dz) < 1e-6) continue;
+      out.push({
+        origin: f0.point,
+        target: fi.point,
+        translation: [dx, dy, dz],
+        rotAxis: [0, 0, 1],
+        rotAngleDeg: 0,
+      });
+    } else {
+      if (Math.hypot(tx, ty, tz) < 1e-6) continue;
+      out.push({
+        origin: f0.point,
+        target: fi.point,
+        translation: [tx, ty, tz],
+        rotAxis: [0, 0, 1],
+        rotAngleDeg: 0,
+      });
+    }
   }
   return out;
 }
@@ -588,6 +1081,68 @@ export function patternCircFacesParts(
   return applyPatternedFaces(smlib, {
     featureId: options.featureId,
     prefix: 'patCirc',
+    operation: options.operation,
+    faceGroups: options.faceGroups,
+    allBodies: options.allBodies,
+    outputIds: options.outputIds,
+    transforms,
+  });
+}
+
+function buildPathPartTransforms(
+  smlib: typeof import('@classcad/smlibwasm'),
+  specs: PathPatternTransform[],
+): ((part: Part) => Part)[] {
+  return specs.map((spec) => (part: Part) => {
+    if (Math.abs(spec.rotAngleDeg) < 1e-5) {
+      return part.translate(spec.translation[0], spec.translation[1], spec.translation[2]);
+    }
+    const ax = new smlib.Axis([0, 0, 0], normalizeVec3(spec.rotAxis, [0, 0, 1]));
+    return part
+      .translate(-spec.origin[0], -spec.origin[1], -spec.origin[2])
+      .rotate(ax, spec.rotAngleDeg)
+      .translate(spec.target[0], spec.target[1], spec.target[2]);
+  });
+}
+
+export function patternPathBodiesParts(
+  smlib: typeof import('@classcad/smlibwasm'),
+  options: {
+    featureId: string;
+    operation: PatternOperation;
+    sources: { id: string; part: Part }[];
+    allBodies: { id: string; part: Part }[];
+    transforms: PathPatternTransform[];
+    outputIds?: string[];
+  },
+): { bodies: { id: string; part: Part }[]; touched: string[] } {
+  const transforms = buildPathPartTransforms(smlib, options.transforms);
+  return applyPatternedBodies(smlib, {
+    featureId: options.featureId,
+    prefix: 'patPath',
+    operation: options.operation,
+    sources: options.sources,
+    allBodies: options.allBodies,
+    outputIds: options.outputIds,
+    transforms,
+  });
+}
+
+export function patternPathFacesParts(
+  smlib: typeof import('@classcad/smlibwasm'),
+  options: {
+    featureId: string;
+    operation: PatternOperation;
+    faceGroups: { bodyId: string; faces: PatternFaceRefSpec[] }[];
+    allBodies: { id: string; part: Part }[];
+    transforms: PathPatternTransform[];
+    outputIds?: string[];
+  },
+): { bodies: { id: string; part: Part }[]; touched: string[] } {
+  const transforms = buildPathPartTransforms(smlib, options.transforms);
+  return applyPatternedFaces(smlib, {
+    featureId: options.featureId,
+    prefix: 'patPath',
     operation: options.operation,
     faceGroups: options.faceGroups,
     allBodies: options.allBodies,

@@ -117,7 +117,7 @@ export type SketchPatternAnchor =
  */
 export interface SketchPatternRelation {
   id: string;
-  kind: 'rect' | 'circ';
+  kind: 'rect' | 'circ' | 'path';
   /** Curves that stay the original. Constraints stay on these. */
   sourceIds: string[];
   /** Rectangular: instances along direction 1, including the original. */
@@ -148,6 +148,14 @@ export interface SketchPatternRelation {
   center?: [number, number];
   circType?: 'full' | 'partial' | 'symmetric';
   flip?: boolean;
+  /** Path pattern fields (kind === 'path'). */
+  pathPoints?: [number, number][];
+  pathClosed?: boolean;
+  pathDistance?: number;
+  pathSpacing?: 'extent' | 'spacing';
+  pathDirection?: 'oneSide' | 'symmetric';
+  pathOrientation?: 'identical' | 'keepOrientation' | 'pathDirection';
+  pathStartPoint?: number;
   /**
    * Copy curves the user edited. They stay as ordinary sketch geometry and
    * are not rebuilt when the original changes.
@@ -1339,7 +1347,7 @@ function readPatterns(value: unknown): SketchPatternRelation[] {
   for (const item of value) {
     if (!item || typeof item !== 'object') continue;
     const rel = item as Partial<SketchPatternRelation>;
-    if (typeof rel.id !== 'string' || (rel.kind !== 'rect' && rel.kind !== 'circ')) continue;
+    if (typeof rel.id !== 'string' || (rel.kind !== 'rect' && rel.kind !== 'circ' && rel.kind !== 'path')) continue;
     if (!Array.isArray(rel.sourceIds)) continue;
     const sourceIds = rel.sourceIds.filter((id): id is string => typeof id === 'string' && id.length > 0);
     if (sourceIds.length === 0) continue;
@@ -1450,6 +1458,40 @@ function readPatterns(value: unknown): SketchPatternRelation[] {
                 : {}),
             }
           : {}),
+        ...broken,
+      });
+      continue;
+    }
+    if (rel.kind === 'path') {
+      const rawPts = Array.isArray(rel.pathPoints) ? rel.pathPoints : [];
+      const pathPoints: [number, number][] = [];
+      for (const pt of rawPts) {
+        if (!Array.isArray(pt) || pt.length < 2) continue;
+        const x = Number(pt[0]);
+        const y = Number(pt[1]);
+        if (Number.isFinite(x) && Number.isFinite(y)) pathPoints.push([x, y]);
+      }
+      if (pathPoints.length < 2) continue;
+      out.push({
+        id: rel.id,
+        kind: 'path',
+        sourceIds,
+        count: readCount(rel.count, 1),
+        pathPoints,
+        ...(rel.pathClosed ? { pathClosed: true } : {}),
+        pathDistance: Number.isFinite(Number(rel.pathDistance)) ? Number(rel.pathDistance) : 0,
+        pathSpacing: rel.pathSpacing === 'spacing' ? 'spacing' : 'extent',
+        pathDirection: rel.pathDirection === 'symmetric' ? 'symmetric' : 'oneSide',
+        pathOrientation:
+          rel.pathOrientation === 'keepOrientation'
+            ? 'keepOrientation'
+            : rel.pathOrientation === 'identical'
+              ? 'identical'
+              : 'pathDirection',
+        pathStartPoint: Number.isFinite(Number(rel.pathStartPoint))
+          ? Math.max(0, Math.min(1, Number(rel.pathStartPoint)))
+          : 0,
+        ...(rel.flip ? { flip: true } : {}),
         ...broken,
       });
       continue;

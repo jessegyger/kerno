@@ -215,6 +215,7 @@ const SKETCH_TOOL_ORDER = [
   'sketchMove',
   'patternRect',
   'patternCirc',
+  'patternPath',
   'assetPlace',
 ];
 
@@ -237,6 +238,7 @@ const SOLID_TOOL_ORDER = [
   'mirror3d',
   'patternRect3d',
   'patternCirc3d',
+  'patternPath3d',
   'scale',
   'draft',
   'pipe',

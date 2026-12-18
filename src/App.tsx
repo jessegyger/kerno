@@ -45,6 +45,8 @@ import { SplitBodyHud } from './ui/SplitBodyHud';
 import { MirrorHud } from './ui/MirrorHud';
 import { PatternRectHud } from './ui/PatternRectHud';
 import { PatternCircHud } from './ui/PatternCircHud';
+import { PatternPathHud } from './ui/PatternPathHud';
+import { SketchPatternPathHud } from './ui/SketchPatternPathHud';
 import { MoveHud } from './ui/MoveHud';
 import { AlignHud } from './ui/AlignHud';
 import { AppearanceHud } from './ui/AppearanceHud';
@@ -124,6 +126,8 @@ import './solid/splitBodyTool';
 import './solid/mirrorTool';
 import './solid/patternRectTool';
 import './solid/patternCircTool';
+import './solid/patternPathTool';
+import './sketch/patternPathTool';
 import './solid/moveTool';
 import './solid/alignTool';
 import './solid/removeFaces';
@@ -608,6 +612,8 @@ export const App: React.FC = () => {
       <MirrorHud />
       <PatternRectHud />
       <PatternCircHud />
+      <PatternPathHud />
+      <SketchPatternPathHud />
       <MoveHud />
       <AlignHud />
       <AppearanceHud />

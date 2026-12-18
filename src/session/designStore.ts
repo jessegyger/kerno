@@ -39,6 +39,7 @@ import {
   deleteDesignFiles,
   deleteFolderInIndex,
   designById,
+  looksUnnamed,
   moveDesignToFolderInIndex,
   moveFolderToParentInIndex,
   nextDesignName,
@@ -723,21 +724,46 @@ export const useDesignStore = create<DesignState>((set, get) => ({
       set({ status: 'error', statusMessage: 'That file is not a readable .krno or .gcad document.' });
       return;
     }
-    const base = parsed.name.trim() || fallbackName || 'Imported';
+    const parsedName = parsed.name.trim();
+    const fileName = fallbackName?.trim() ?? '';
+    const base =
+      fileName && !looksUnnamed(fileName)
+        ? fileName
+        : parsedName && !looksUnnamed(parsedName)
+          ? parsedName
+          : fileName || parsedName || 'Imported';
     set({ switching: nextDesignName(get().index, base) });
     try {
       captureSketchSession();
       captureActiveTabSession();
       const prevId = get().activeId;
-      if (prevId && (dirtyThumbIds.has(prevId) || pendingThumbnailId === prevId)) {
+      const prevSummary = prevId ? designById(get().index, prevId) : undefined;
+      const prevDoc = useDocumentStore.getState().document;
+      const replaceBlankPrev =
+        Boolean(prevId) &&
+        Boolean(prevSummary?.ephemeral) &&
+        !get().dirtyTabIds[prevId!] &&
+        prevDoc.id === prevId &&
+        prevDoc.features.length === 0;
+      if (prevId && !replaceBlankPrev && (dirtyThumbIds.has(prevId) || pendingThumbnailId === prevId)) {
         await flushThumbnail();
       }
       leaveTransientState();
-      await flush();
+      if (!replaceBlankPrev) {
+        await flush();
+      }
+      const baseIndex = replaceBlankPrev && prevId ? withoutDesign(get().index, prevId) : get().index;
+      if (replaceBlankPrev && prevId) {
+        await deleteDesignFiles(prevId).catch(() => undefined);
+      }
       // A fresh document id: importing the same file twice must not overwrite the first.
-      const doc: DocumentModel = { ...parsed, id: mintId('doc_'), name: nextDesignName(get().index, base) };
-      const openTabIds = [...get().openTabIds.filter((tabId) => tabId !== doc.id), doc.id];
-      const index: LibraryIndex = { ...withDesign(get().index, summaryOf(doc, false, true)), activeId: doc.id, openTabIds };
+      const doc: DocumentModel = { ...parsed, id: mintId('doc_'), name: nextDesignName(baseIndex, base) };
+      const currentTabs = get().openTabIds;
+      const openTabIds =
+        replaceBlankPrev && prevId && currentTabs.includes(prevId)
+          ? currentTabs.map((tabId) => (tabId === prevId ? doc.id : tabId))
+          : [...currentTabs.filter((tabId) => tabId !== doc.id && (!replaceBlankPrev || tabId !== prevId)), doc.id];
+      const index: LibraryIndex = { ...withDesign(baseIndex, summaryOf(doc, false, true)), activeId: doc.id, openTabIds };
       pending = null;
       pendingHistoryOnly = null;
       pendingThumbnailId = doc.id;
@@ -1344,6 +1370,7 @@ function reportError(error: unknown): void {
 }
 
 function scheduleClean(): void {
+  if (typeof window === 'undefined') return;
   if (cleanTimer !== null) window.clearTimeout(cleanTimer);
   cleanTimer = window.setTimeout(() => {
     cleanTimer = null;
@@ -1596,6 +1623,7 @@ function safeParse(json: string): DocumentModel | null {
 }
 
 function applyDesignView(camera: PersistedCameraState | null): void {
+  if (typeof window === 'undefined') return;
   if (camera) {
     window.dispatchEvent(new CustomEvent('gcad:apply-design-view', { detail: { camera } }));
   } else {

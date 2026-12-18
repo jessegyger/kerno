@@ -1,0 +1,337 @@
+import { create } from 'zustand';
+import { useDocumentStore } from '../core/commands/store';
+import { parameterContext, userLengthMm } from '../core/expressions/parameters';
+import { curvesOf, useSelectionStore } from '../session/selection';
+import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
+import { sketchById, type SketchPatternRelation } from './model';
+import {
+  type SketchPathDirection,
+  type SketchPathOrientation,
+  type SketchPathSpacing,
+  type SketchPathSpec,
+  type SketchPatternPathPick,
+} from './patternPath';
+import { useSketchStore } from './store';
+
+function samePt2(a: [number, number], b: [number, number], tol = 0.15): boolean {
+  return Math.hypot(a[0] - b[0], a[1] - b[1]) <= tol;
+}
+
+function mergeOrReplacePath2d(existing: SketchPathSpec | null, next: SketchPathSpec): SketchPathSpec {
+  if (!existing || existing.closed || next.closed || existing.points.length < 2 || next.points.length < 2) {
+    return next;
+  }
+  if (
+    existing.sourceKind === 'edge' &&
+    next.sourceKind === 'edge' &&
+    existing.bodyId === next.bodyId &&
+    next.edgeNames &&
+    existing.edgeNames &&
+    next.edgeNames.every((e) => existing.edgeNames!.includes(e))
+  ) {
+    return existing;
+  }
+  if (
+    existing.sourceKind === 'sketch' &&
+    next.sourceKind === 'sketch' &&
+    existing.sketchId === next.sketchId &&
+    next.itemIds &&
+    existing.itemIds &&
+    next.itemIds.every((id) => existing.itemIds!.includes(id))
+  ) {
+    return existing;
+  }
+
+  const pStart = existing.points[0]!;
+  const pEnd = existing.points[existing.points.length - 1]!;
+  const qStart = next.points[0]!;
+  const qEnd = next.points[next.points.length - 1]!;
+
+  let combinedPts: [number, number][] | null = null;
+  if (samePt2(pEnd, qStart)) {
+    combinedPts = [...existing.points, ...next.points.slice(1)];
+  } else if (samePt2(pEnd, qEnd)) {
+    combinedPts = [...existing.points, ...next.points.slice(0, -1).reverse()];
+  } else if (samePt2(pStart, qEnd)) {
+    combinedPts = [...next.points.slice(0, -1), ...existing.points];
+  } else if (samePt2(pStart, qStart)) {
+    combinedPts = [...next.points.slice(1).reverse(), ...existing.points];
+  }
+  if (!combinedPts) return next;
+
+  const closed = combinedPts.length > 3 && samePt2(combinedPts[0]!, combinedPts[combinedPts.length - 1]!);
+  const sameSketch = existing.sourceKind === 'sketch' && next.sourceKind === 'sketch' && existing.sketchId === next.sketchId;
+  const sameEdge = existing.sourceKind === 'edge' && next.sourceKind === 'edge' && existing.bodyId === next.bodyId;
+
+  return {
+    points: combinedPts,
+    ...(closed ? { closed: true } : {}),
+    ...(sameSketch
+      ? {
+          sourceKind: 'sketch' as const,
+          sketchId: existing.sketchId,
+          itemIds: [...new Set([...(existing.itemIds ?? []), ...(next.itemIds ?? [])])],
+        }
+      : sameEdge
+        ? {
+            sourceKind: 'edge' as const,
+            bodyId: existing.bodyId,
+            edgeNames: [...new Set([...(existing.edgeNames ?? []), ...(next.edgeNames ?? [])])],
+          }
+        : {}),
+  };
+}
+
+interface SketchPatternPathSession {
+  active: boolean;
+  sketchId: string | null;
+  editingPatternId: string | null;
+  pick: SketchPatternPathPick;
+  objectIds: string[];
+  hoveredObjectId: string | null;
+  path: SketchPathSpec | null;
+  hoveredPath: SketchPathSpec | null;
+  count: string;
+  distance: string;
+  spacingType: SketchPathSpacing;
+  directionType: SketchPathDirection;
+  orientation: SketchPathOrientation;
+  startPoint: number;
+  flip: boolean;
+  error: string | null;
+
+  open: () => void;
+  edit: (sketchId: string, relation: SketchPatternRelation) => void;
+  close: () => void;
+  setPick: (pick: SketchPatternPathPick) => void;
+  toggleObject: (entityId: string) => void;
+  clearObjects: () => void;
+  setHoveredObject: (entityId: string | null) => void;
+  setPath: (path: SketchPathSpec) => void;
+  clearPath: () => void;
+  setHoveredPath: (path: SketchPathSpec | null) => void;
+  setCount: (count: string) => void;
+  setDistance: (distance: string) => void;
+  setSpacingType: (spacingType: SketchPathSpacing) => void;
+  setDirectionType: (directionType: SketchPathDirection) => void;
+  setOrientation: (orientation: SketchPathOrientation) => void;
+  setStartPoint: (startPoint: number) => void;
+  toggleFlip: () => void;
+  clearHovers: () => void;
+  commit: () => void;
+}
+
+const INITIAL_STATE = {
+  active: false,
+  sketchId: null as string | null,
+  editingPatternId: null as string | null,
+  pick: 'objects' as SketchPatternPathPick,
+  objectIds: [] as string[],
+  hoveredObjectId: null as string | null,
+  path: null as SketchPathSpec | null,
+  hoveredPath: null as SketchPathSpec | null,
+  count: '4',
+  distance: '0',
+  spacingType: 'extent' as SketchPathSpacing,
+  directionType: 'oneSide' as SketchPathDirection,
+  orientation: 'pathDirection' as SketchPathOrientation,
+  startPoint: 0,
+  flip: false,
+  error: null as string | null,
+};
+
+export const useSketchPatternPathStore = create<SketchPatternPathSession>((set, get) => ({
+  ...INITIAL_STATE,
+
+  open: () => {
+    const sketchStore = useSketchStore.getState();
+    const sketchId = sketchStore.sketchId;
+    if (!sketchId) {
+      return;
+    }
+    if (get().active) return;
+    // Exit any active sketch draw sub-tool cleanly while staying inside the active sketch.
+    if (sketchStore.mode === 'draw') {
+      sketchStore.cancel();
+    }
+    activateTool('patternPath', 'Draw');
+
+    // Pre-populate objects from currently selected curves in this sketch
+    const selectedCurves = curvesOf(useSelectionStore.getState().items);
+    const preselected: string[] = [];
+    const seen = new Set<string>();
+    for (const c of selectedCurves) {
+      if (c.kind === 'line' && c.sketchId === sketchId && c.lineId && !seen.has(c.lineId)) {
+        seen.add(c.lineId);
+        preselected.push(c.lineId);
+      }
+    }
+
+    set({
+      ...INITIAL_STATE,
+      active: true,
+      sketchId,
+      objectIds: preselected,
+      pick: preselected.length > 0 ? 'path' : 'objects',
+    });
+  },
+
+  edit: (sketchId, relation) => {
+    if (relation.kind !== 'path' || !relation.pathPoints || relation.pathPoints.length < 2) return;
+    const doc = useDocumentStore.getState().document;
+    const sk = sketchById(doc, sketchId);
+    if (!sk) return;
+    if (useSketchStore.getState().sketchId !== sketchId) {
+      useSketchStore.getState().openSketch(sketchId);
+    } else if (useSketchStore.getState().mode === 'draw') {
+      useSketchStore.getState().cancel();
+    }
+    activateTool('patternPath', 'Draw');
+    set({
+      ...INITIAL_STATE,
+      active: true,
+      sketchId,
+      editingPatternId: relation.id,
+      pick: 'path',
+      objectIds: [...relation.sourceIds],
+      path: {
+        points: relation.pathPoints.map((p) => [p[0], p[1]] as [number, number]),
+        ...(relation.pathClosed ? { closed: true } : {}),
+      },
+      count: String(relation.count ?? 4),
+      distance: String(relation.pathDistance ?? 0),
+      spacingType: relation.pathSpacing ?? 'extent',
+      directionType: relation.pathDirection ?? 'oneSide',
+      orientation: relation.pathOrientation ?? 'pathDirection',
+      startPoint: relation.pathStartPoint ?? 0,
+      flip: Boolean(relation.flip),
+    });
+  },
+
+  close: () => {
+    if (!get().active) return;
+    deactivateTool('patternPath');
+    set({ ...INITIAL_STATE });
+  },
+
+  setPick: (pick) => {
+    if (get().pick === pick) return;
+    set({ pick, hoveredObjectId: null, hoveredPath: null });
+  },
+
+  toggleObject: (entityId) => {
+    if (!entityId) return;
+    const state = get();
+    const exists = state.objectIds.includes(entityId);
+    const objectIds = exists
+      ? state.objectIds.filter((id) => id !== entityId)
+      : [...state.objectIds, entityId];
+    set({ objectIds, error: null });
+  },
+
+  clearObjects: () => set({ objectIds: [], pick: 'objects', error: null }),
+
+  setHoveredObject: (hoveredObjectId) => {
+    if (get().hoveredObjectId === hoveredObjectId) return;
+    set({ hoveredObjectId });
+  },
+
+  setPath: (path) => {
+    const state = get();
+    const merged = mergeOrReplacePath2d(state.path, path);
+    set({
+      path: merged,
+      hoveredPath: null,
+      error: null,
+    });
+  },
+
+  clearPath: () => set({ path: null, hoveredPath: null, pick: 'path', distance: '0', error: null }),
+
+  setHoveredPath: (hoveredPath) => {
+    if (get().hoveredPath === hoveredPath) return;
+    set({ hoveredPath });
+  },
+
+  setCount: (count) => set({ count, error: null }),
+  setDistance: (distance) => set({ distance, error: null }),
+  setSpacingType: (spacingType) => set({ spacingType, error: null }),
+  setDirectionType: (directionType) => set({ directionType, error: null }),
+  setOrientation: (orientation) => set({ orientation, error: null }),
+  setStartPoint: (value) => {
+    const clamped = Number.isFinite(value) ? Math.max(0, Math.min(1, Math.round(value * 1000) / 1000)) : 0;
+    if (Math.abs(get().startPoint - clamped) < 1e-6) return;
+    set({ startPoint: clamped, error: null });
+  },
+  toggleFlip: () => set((s) => ({ flip: !s.flip, error: null })),
+  clearHovers: () => {
+    const s = get();
+    if (s.hoveredObjectId || s.hoveredPath) set({ hoveredObjectId: null, hoveredPath: null });
+  },
+
+  commit: () => {
+    const state = get();
+    if (!state.active || !state.sketchId) return;
+    if (state.objectIds.length === 0) {
+      set({ error: 'Select at least one sketch curve to pattern.' });
+      return;
+    }
+    if (!state.path || state.path.points.length < 2) {
+      set({ error: 'Select a path (sketch curve or 3D edge).' });
+      return;
+    }
+    const doc = useDocumentStore.getState().document;
+    const ctx = parameterContext(doc);
+    const countNum = Math.max(1, Math.min(100, Math.round(Number(state.count) || 0)));
+    if (countNum < 2) {
+      set({ error: 'Pattern needs at least 2 instances.' });
+      return;
+    }
+    let distMm = 0;
+    try {
+      distMm = userLengthMm(state.distance || '0', ctx);
+    } catch {
+      distMm = Number(state.distance) || 0;
+    }
+    if (!Number.isFinite(distMm) || Math.abs(distMm) < 1e-6) {
+      set({ error: 'Drag the arrow or enter a distance greater than zero.' });
+      return;
+    }
+
+    try {
+      useDocumentStore.getState().dispatch({
+        type: 'sketch.patternPath',
+        version: 1,
+        params: {
+          sketch: state.sketchId,
+          entityIds: state.objectIds,
+          pathPoints: state.path.points,
+          ...(state.path.closed ? { pathClosed: true } : {}),
+          count: countNum,
+          distance: distMm,
+          spacingType: state.spacingType,
+          directionType: state.directionType,
+          orientation: state.orientation,
+          startPoint: state.startPoint,
+          flip: state.flip,
+          ...(state.editingPatternId ? { patternId: state.editingPatternId } : {}),
+        },
+        meta: {
+          source: 'ui',
+          label: state.editingPatternId ? 'Edit Sketch Path Pattern' : 'Sketch Pattern Along Path',
+        },
+      });
+      deactivateTool('patternPath');
+      set({ ...INITIAL_STATE });
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+}));
+
+registerToolSession({
+  id: 'patternPath',
+  section: 'Draw',
+  isActive: () => useSketchPatternPathStore.getState().active,
+  close: () => useSketchPatternPathStore.getState().close(),
+});

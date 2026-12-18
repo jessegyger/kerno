@@ -34,7 +34,9 @@ export interface PatternAxisHitResult {
 }
 
 export function patternPickGroup(host: ToolGestureHost): THREE.Object3D | null {
-  return host.mirrorPickGroup ?? host.solidGroup;
+  return host.mirrorPickGroup && host.mirrorPickGroup.children.length > 0
+    ? host.mirrorPickGroup
+    : host.solidGroup;
 }
 
 export function hitPatternBodyId(host: ToolGestureHost): string | null {

@@ -14,6 +14,7 @@ import { useHoleStore } from '../solid/holeSession';
 import { useLoftStore } from '../solid/loftSession';
 import { useMirrorStore } from '../solid/mirrorSession';
 import { usePatternCircStore } from '../solid/patternCircSession';
+import { usePatternPathStore } from '../solid/patternPathSession';
 import { usePatternRectStore } from '../solid/patternRectSession';
 import { useMoveStore } from '../solid/moveSession';
 import { useRevolveStore } from '../solid/revolveSession';
@@ -92,6 +93,7 @@ function planeEdgeAllowed(): boolean {
     useMirrorStore.getState().active ||
     usePatternRectStore.getState().active ||
     usePatternCircStore.getState().active ||
+    usePatternPathStore.getState().active ||
     useMoveStore.getState().active ||
     useSectionAnalysisStore.getState().active ||
     useMeasureStore.getState().active ||

@@ -323,7 +323,8 @@ export function analyzeFeatureDependencies(
   } else if (
     feature.type === 'solid.mirror' ||
     feature.type === 'solid.patternRect' ||
-    feature.type === 'solid.patternCirc'
+    feature.type === 'solid.patternCirc' ||
+    feature.type === 'solid.patternPath'
   ) {
     const op = typeof p.operation === 'string' ? p.operation : 'newBody';
     addStringId(p.body, bodyIds);

@@ -34,6 +34,8 @@ const TOOL_ALIASES: Record<string, string[]> = {
   mirror3d: ['mirror', 'reflect', 'flip', 'symmetry', 'solid mirror'],
   patternRect3d: ['rectangular pattern', 'rect pattern', 'linear pattern', 'pattern', 'array', 'grid', 'solid pattern', 'repeat'],
   patternCirc3d: ['circular pattern', 'circ pattern', 'radial pattern', 'polar pattern', 'pattern', 'array', 'radial', 'solid pattern', 'repeat'],
+  patternPath3d: ['pattern along path', 'path pattern', 'pattern on path', 'curve pattern', 'array along path', 'pattern', 'repeat'],
+  patternPath: ['pattern along path', 'path pattern', 'sketch path pattern', 'curve pattern', 'array along path', 'pattern', 'repeat'],
   sectionAnalysis: ['section', 'section analysis', 'cutaway', 'cross section', 'slice', 'analysis', 'inspect'],
   physics: ['physics', 'simulate', 'sim', 'fit', 'clearance', 'gravity', 'wiggle', 'rattle', 'joint', 'motion', 'motor', 'rpm', 'spin', 'test'],
   measure: ['i', 'measure', 'inspect', 'distance', 'angle', 'length', 'area', 'radius', 'diameter', 'tangent'],

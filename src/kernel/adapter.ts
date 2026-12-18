@@ -46,8 +46,11 @@ import {
 import {
   patternCircBodiesParts,
   patternCircFacesParts,
+  patternPathBodiesParts,
+  patternPathFacesParts,
   patternRectBodiesParts,
   patternRectFacesParts,
+  type PathPatternTransform,
   type PatternFaceRefSpec,
   type PatternOperation,
   type ResolvedAxis3d,
@@ -2383,6 +2386,60 @@ export class SMLibKernelAdapter {
       allBodies: options.allBodies.map((b) => ({ id: b.id, part: asPart(b.shape) })),
       axis: options.axis,
       anglesDeg: options.anglesDeg,
+      outputIds: options.outputIds,
+    });
+    return {
+      bodies: result.bodies.map((b) => ({
+        id: b.id,
+        shape: asShape(b.part),
+        nameTable: indexPart(b.part),
+      })),
+      touched: result.touched,
+    };
+  }
+
+  public patternPathBodies(options: {
+    featureId: string;
+    operation: PatternOperation;
+    sources: { id: string; shape: ShapeHandle }[];
+    allBodies: { id: string; shape: ShapeHandle }[];
+    transforms: PathPatternTransform[];
+    outputIds?: string[];
+  }): { bodies: { id: string; shape: ShapeHandle; nameTable: NameTable }[]; touched: string[] } {
+    if (!this.smlib) throw new Error('Kernel is not initialized');
+    const result = patternPathBodiesParts(this.smlib, {
+      featureId: options.featureId,
+      operation: options.operation,
+      sources: options.sources.map((s) => ({ id: s.id, part: asPart(s.shape) })),
+      allBodies: options.allBodies.map((b) => ({ id: b.id, part: asPart(b.shape) })),
+      transforms: options.transforms,
+      outputIds: options.outputIds,
+    });
+    return {
+      bodies: result.bodies.map((b) => ({
+        id: b.id,
+        shape: asShape(b.part),
+        nameTable: indexPart(b.part),
+      })),
+      touched: result.touched,
+    };
+  }
+
+  public patternPathFaces(options: {
+    featureId: string;
+    operation: PatternOperation;
+    faceGroups: { bodyId: string; faces: PatternFaceRefSpec[] }[];
+    allBodies: { id: string; shape: ShapeHandle }[];
+    transforms: PathPatternTransform[];
+    outputIds?: string[];
+  }): { bodies: { id: string; shape: ShapeHandle; nameTable: NameTable }[]; touched: string[] } {
+    if (!this.smlib) throw new Error('Kernel is not initialized');
+    const result = patternPathFacesParts(this.smlib, {
+      featureId: options.featureId,
+      operation: options.operation,
+      faceGroups: options.faceGroups,
+      allBodies: options.allBodies.map((b) => ({ id: b.id, part: asPart(b.shape) })),
+      transforms: options.transforms,
       outputIds: options.outputIds,
     });
     return {
