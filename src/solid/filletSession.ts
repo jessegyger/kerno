@@ -264,10 +264,16 @@ function scheduleSettlePreview(radiusMm: number, delayMs: number): void {
 }
 
 /** The selected edges, each widened to the tangent run the fillet will round. */
-function refsFromSelection(): { edges: FilletEdgeRef[]; anchor: [number, number, number] | null; anchorEdge: FilletEdgeRef | null } {
+function refsFromSelection(): {
+  edges: FilletEdgeRef[];
+  seedEdges: FilletEdgeRef[];
+  anchor: [number, number, number] | null;
+  anchorEdge: FilletEdgeRef | null;
+} {
   const solids = useKernelStore.getState().solids;
   const items = useSelectionStore.getState().items;
   const edges: FilletEdgeRef[] = [];
+  const seedEdges: FilletEdgeRef[] = [];
   let anchor: [number, number, number] | null = null;
   let anchorEdge: FilletEdgeRef | null = null;
   for (const curve of curvesOf(items)) {
@@ -292,9 +298,11 @@ function refsFromSelection(): { edges: FilletEdgeRef[]; anchor: [number, number,
     for (const ref of chain) {
       if (!edges.some((edge) => sameEdge(edge, ref))) edges.push(ref);
     }
-    anchorEdge = chain.find((ref) => ref.name === curve.edgeName) ?? chain[0] ?? anchorEdge;
+    const seed = chain.find((ref) => ref.name === curve.edgeName) ?? chain[0]!;
+    if (!seedEdges.some((edge) => sameEdge(edge, seed))) seedEdges.push(seed);
+    anchorEdge = seed ?? anchorEdge;
   }
-  return { edges, anchor, anchorEdge };
+  return { edges, seedEdges, anchor, anchorEdge };
 }
 
 function showEdges(edges: FilletEdgeRef[]) {
@@ -539,7 +547,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
           }
         }
         if (collected.length > 0) {
-          initial = { edges: collected, anchor, anchorEdge: collected[0] ?? null };
+          initial = { edges: collected, seedEdges: collected, anchor, anchorEdge: collected[0] ?? null };
         }
       }
     }
@@ -560,7 +568,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       concentricWall: false,
       concentricWallRef: 'outer',
       tangentChain: true,
-      seedEdges: initial.edges,
+      seedEdges: initial.seedEdges,
       edges: initial.edges,
       vertices: [],
       vertexStyle: 'dome',
@@ -1112,12 +1120,17 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
   },
 
   setFullness: (rawFullness) => {
-    const fullness = Math.round(Math.min(2.0, Math.max(0.25, rawFullness)) * 100) / 100;
+    const fullness = Math.round(Math.min(1.65, Math.max(0.25, rawFullness)) * 100) / 100;
     if (get().fullness === fullness) return;
     resetPreviewTracking(false);
-    if (useKernelStore.getState().previewError !== null) useKernelStore.setState({ previewError: null });
+    const ks = useKernelStore.getState();
+    if (ks.previewError !== null || ks.commitError !== null) {
+      useKernelStore.setState({ previewError: null, commitError: null });
+    }
     set({
       fullness,
+      maxRadiusMm: null,
+      atMaxLimit: false,
       error: null,
       limitWarning: null,
       previewSuppressed: false,

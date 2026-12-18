@@ -441,4 +441,65 @@ describe('Kernos Forge Tier 1 rolling-ball fillets', () => {
     expect(singleArmFillet.classify(stemProbe1)[0]).toBe('inside');
     expect(singleArmFillet.classify(stemProbe2)[0]).toBe('inside');
   });
+
+  it('rejects corrupted SMLib trim loops in live drag preview mode and falls back to Forge cleanly', () => {
+    const { Box, Cylinder, Pos } = smlib;
+    // Cylinder joined to a rounded-corner tab (same topology as cylinder-boss + rounded tab):
+    // at large radii near the vertical corner fillet, native SMLib corrupts the cylinder face
+    // with "Face Loop has bad orientation" / "UVEdge/UVEdge Gap". Live drag preview mode must
+    // still run fast `isValid()` so it rejects the corrupted solid and hands off to Forge.
+    const tabRaw = Box(65, 85, 102, { align: ['max', 'center', 'min'] }).moved(Pos(12, 0, 0));
+    const vertCorners = tabRaw
+      .edges()
+      .filter((e) => {
+        const c = e.center();
+        return Math.abs(c.x - (12 - 65)) < 1e-2 && Math.abs(c.z - 51) < 1e-2;
+      });
+    const tab = tabRaw.fillet(vertCorners, 25.8, { propagate: false });
+    const cyl = Cylinder(70, 102, { align: ['center', 'center', 'min'] }).moved(Pos(67, 0, 0));
+    const part = tab.fuse(cyl);
+    const beforeVol = part.volume;
+
+    // 5-edge outer tangent chain on the z=102 top face of the rounded tab (excluding the big cylinder rim).
+    const topChain = part.edges().filter((e) => {
+      const c = e.center();
+      return Math.abs(c.z - 102) < 1e-2 && c.x < 11.5 && e.faces().some((f) => Math.abs(f.normalAt().z) < 0.5);
+    });
+    expect(topChain.length).toBe(5);
+
+    const previewApi = smlib as typeof smlib & { setForgePreviewMode?: (on: boolean) => void };
+    previewApi.setForgePreviewMode?.(true);
+    try {
+      // Smooth progression across the vertical corner radius (25.8 mm) with zero dead zone (25.4 -> 30 -> 35 mm)
+      let prevVol = beforeVol;
+      for (const r of [25.4, 30, 35]) {
+        const filleted = part.fillet(topChain, r, { propagate: true });
+        expect(filleted.isValid()).toBe(true);
+        expect(filleted.volume).toBeGreaterThan(beforeVol * 0.95);
+        expect(filleted.volume).toBeLessThan(prevVol);
+        prevVol = filleted.volume;
+      }
+
+      // Single-edge non-tangent Circular, G2, G3, and Custom fillets at R=18mm:
+      // must terminate cleanly along the curved cylinder wall (never punch a flat notch into the cylinder)
+      const straightEdge = topChain.find((e) => e.geomType === 'line' && Math.abs(e.center().y - 42.5) < 1e-2)!;
+      expect(straightEdge).toBeDefined();
+      // Point inside the big cylinder (center=(67,0), R=70) near z=98, y=35, x=8 -> dist = hypot(59,35) = 68.6 < 70
+      const insideCylProbe = new smlib.Vector(8, 35, 98);
+      expect(part.classify(insideCylProbe)[0]).toBe('inside');
+      for (const opts of [
+        { propagate: false },
+        { propagate: false, continuity: 'G2' as const },
+        { propagate: false, continuity: 'G3' as const },
+        { propagate: false, continuity: 'G2' as const, fullness: 1.4 },
+      ]) {
+        const f = part.fillet([straightEdge], 18, opts);
+        expect(f.isValid()).toBe(true);
+        expect(f.volume).toBeLessThan(beforeVol);
+        expect(f.classify(insideCylProbe)[0]).toBe('inside');
+      }
+    } finally {
+      previewApi.setForgePreviewMode?.(false);
+    }
+  });
 });

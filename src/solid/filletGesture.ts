@@ -503,7 +503,10 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
             | { isSmooth?: boolean; isFilletTangent?: boolean }
             | undefined)
         : undefined;
-      const curveIsSharpEdge = Boolean(curve && !curveWire?.isSmooth && !curveWire?.isFilletTangent);
+      const curveIsOwnedBlendEdge = Boolean(curve && curve.edgeName.includes(`${owningFillet.id}/`));
+      const curveIsSharpEdge = Boolean(
+        curve && !curveIsOwnedBlendEdge && !curveWire?.isSmooth && !curveWire?.isFilletTangent,
+      );
       if (!curveIsSharpEdge) {
         state.edit(owningFillet);
         return true;

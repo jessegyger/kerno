@@ -169,19 +169,19 @@ describe('Uniform-wall concentric fillets, thin-wall ordering & G2/G3 handling',
     expect(uniG3.part.isValid({ strict: true })).toBe(true);
     expect(uniG3.part.faces()).toHaveLength(19);
 
-    // Oversized G3 gives a clear actionable message instead of bare "fillet failed"
-    expect(() =>
-      adapter.filletNamedEdges(shape, 35, all8, 'f_g3_fail', { continuity: 'G3' }),
-    ).toThrow(/G3 blend hit a kernel corner-solver limit/i);
+    // Large G3 (R = 35 mm) now succeeds cleanly via Forge G3 spline profile fallback
+    const largeG3 = adapter.filletNamedEdges(shape, 35, all8, 'f_g3_35', { continuity: 'G3' });
+    expect(largeG3.part.isValid()).toBe(true);
 
-    // Mode-aware max radius search for G3 finds a valid G3 radius that actually builds
+    // Mode-aware max radius search for G3 finds a valid G3 radius (or 0 = unbounded when Forge G3 carries past the cube)
     const maxG3 = adapter.findMaxFilletRadius(shape, all8, 1500, {
       continuity: 'G3',
       concentricWall: true,
       concentricWallRef: 'outer',
     });
-    expect(maxG3.maxRadiusMm).toBeGreaterThan(8);
-    const okG3 = adapter.filletNamedEdges(shape, maxG3.maxRadiusMm * 0.98, all8, 'f_g3_max', {
+    if (maxG3.maxRadiusMm > 0) expect(maxG3.maxRadiusMm).toBeGreaterThan(8);
+    const probeR = maxG3.maxRadiusMm > 0 ? maxG3.maxRadiusMm * 0.98 : 14;
+    const okG3 = adapter.filletNamedEdges(shape, probeR, all8, 'f_g3_max', {
       continuity: 'G3',
       concentricWall: true,
       concentricWallRef: 'outer',

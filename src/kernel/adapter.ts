@@ -4585,7 +4585,10 @@ export class SMLibKernelAdapter {
     if (useFastForgePreview) smlibPreview.setForgePreviewMode?.(true);
     let filleted: SmlibPart;
     try {
-      filleted = filletWithOverlapRetry(this.smlib, prepared.work, selected, radius, options);
+      filleted = filletWithOverlapRetry(this.smlib, prepared.work, selected, radius, {
+        ...options,
+        previewFast: useFastForgePreview,
+      });
       filleted = restoreClosedShellVoids(filleted, prepared.voids, 'Fillet');
     } finally {
       if (useFastForgePreview) smlibPreview.setForgePreviewMode?.(false);
@@ -4780,12 +4783,17 @@ export class SMLibKernelAdapter {
           options?.concentricWall ||
           options?.propagate === false,
       );
+      const smlibPreview = this.smlib as typeof this.smlib & { setForgePreviewMode?: (enabled: boolean) => void };
       const tryRadius = (r: number): { ok: boolean; hint: number | null; err: string | null } => {
+        smlibPreview.setForgePreviewMode?.(true);
         try {
           let filleted =
             !hasCustomMaxOpts && performance.now() - startedAt > budgetMs * 0.35
               ? prepared.work.fillet(selected, r)
-              : filletWithOverlapRetry(this.smlib!, prepared.work, selected, r, options);
+              : filletWithOverlapRetry(this.smlib!, prepared.work, selected, r, {
+                  ...options,
+                  previewFast: true,
+                });
           filleted = restoreClosedShellVoids(filleted, prepared.voids, 'Fillet');
           const valid = filleted.isValid();
           return valid ? { ok: true, hint: null, err: null } : { ok: false, hint: null, err: 'Fillet result is invalid.' };
@@ -4798,6 +4806,8 @@ export class SMLibKernelAdapter {
             hint: hint !== null && Number.isFinite(hint) && hint > 0 ? hint : null,
             err: msg,
           };
+        } finally {
+          smlibPreview.setForgePreviewMode?.(false);
         }
       };
 
@@ -9313,13 +9323,16 @@ export class SMLibKernelAdapter {
         const signature =
           signatureFromNameTable(rawFaceName) ??
           (fObj && !skipRichFaceSig ? faceSignature(fObj) : undefined);
+        const normals = cylinder
+          ? buildAnalyticCylinderNormals(fg.positions, fg.normals, cylinder)
+          : fg.normals;
         tessFaces.push({
           faceName,
           kernelFaceIndex: i,
           ...(signature ? { signature } : {}),
           geomType: fObj ? fObj.geomType : 'nurbs',
           positions: fg.positions,
-          normals: fg.normals,
+          normals,
           indices: fg.indices,
           ...(filletRadius != null ? { filletRadius } : {}),
           ...(isFillet ? { isFillet: true } : {}),
@@ -9600,13 +9613,35 @@ export class SMLibKernelAdapter {
     for (let i = 0; i < faceGeoms.length; i += 1) {
       const fg = faceGeoms[i]!;
       const fObj = faces[i];
+      let cylinder: TessellatedFaceMesh['cylinder'];
+      if (fObj && fObj.geomType === 'cylinder') {
+        try {
+          const r = fObj.radius;
+          const ax = fObj.axis;
+          const alen = Math.hypot(ax.direction.x, ax.direction.y, ax.direction.z);
+          if (typeof r === 'number' && Number.isFinite(r) && r > 1e-6 && alen > 1e-9) {
+            cylinder = {
+              origin: [ax.origin.x, ax.origin.y, ax.origin.z],
+              axis: [ax.direction.x / alen, ax.direction.y / alen, ax.direction.z / alen],
+              radius: r,
+            };
+          }
+        } catch {
+          cylinder = undefined;
+        }
+      }
+      const posCopy = new Float32Array(fg.positions);
+      const normCopy = cylinder
+        ? buildAnalyticCylinderNormals(posCopy, fg.normals, cylinder)
+        : new Float32Array(fg.normals);
       tessFaces.push({
         faceName: fObj?.name || `face_${i}`,
         kernelFaceIndex: i,
         geomType: fObj ? fObj.geomType : 'nurbs',
-        positions: new Float32Array(fg.positions),
-        normals: new Float32Array(fg.normals),
+        positions: posCopy,
+        normals: normCopy,
         indices: new Uint32Array(fg.indices),
+        ...(cylinder ? { cylinder } : {}),
       });
     }
 
@@ -9694,6 +9729,50 @@ export class SMLibKernelAdapter {
       return patches;
     });
   }
+}
+
+function buildAnalyticCylinderNormals(
+  positions: Float32Array,
+  fallbackNormals: Float32Array,
+  cylinder: NonNullable<TessellatedFaceMesh['cylinder']>,
+): Float32Array {
+  const [ox, oy, oz] = cylinder.origin;
+  const [ax, ay, az] = cylinder.axis;
+  // Determine outward (+1) vs inward (-1) sign from the existing oriented mesh normals.
+  let radialDotSum = 0;
+  for (let i = 0; i + 2 < positions.length; i += 3) {
+    const vx = positions[i]! - ox;
+    const vy = positions[i + 1]! - oy;
+    const vz = positions[i + 2]! - oz;
+    const vp = vx * ax + vy * ay + vz * az;
+    const rx = vx - vp * ax;
+    const ry = vy - vp * ay;
+    const rz = vz - vp * az;
+    radialDotSum += rx * fallbackNormals[i]! + ry * fallbackNormals[i + 1]! + rz * fallbackNormals[i + 2]!;
+  }
+  const sign = radialDotSum >= 0 ? 1 : -1;
+  const out = new Float32Array(positions.length);
+  for (let i = 0; i + 2 < positions.length; i += 3) {
+    const vx = positions[i]! - ox;
+    const vy = positions[i + 1]! - oy;
+    const vz = positions[i + 2]! - oz;
+    const vp = vx * ax + vy * ay + vz * az;
+    const rx = vx - vp * ax;
+    const ry = vy - vp * ay;
+    const rz = vz - vp * az;
+    const len = Math.hypot(rx, ry, rz);
+    if (len > 1e-8) {
+      const inv = sign / len;
+      out[i] = rx * inv;
+      out[i + 1] = ry * inv;
+      out[i + 2] = rz * inv;
+    } else {
+      out[i] = fallbackNormals[i]!;
+      out[i + 1] = fallbackNormals[i + 1]!;
+      out[i + 2] = fallbackNormals[i + 2]!;
+    }
+  }
+  return out;
 }
 
 function buildMeshVertexNormals(
@@ -15844,6 +15923,7 @@ function filletWithOverlapRetry(
     concentricWall?: boolean;
     concentricWallRef?: 'outer' | 'inner';
     propagate?: boolean;
+    previewFast?: boolean;
   },
 ): SmlibPart {
   const filletType = options?.filletType ?? 'constant';
@@ -16050,6 +16130,9 @@ function filletWithOverlapRetry(
     }
     // If non-default flavor/variable mode failed, rethrow directly so user sees the exact kernel reason
     if (isVariable || hasCustomOpts) throw err;
+    // During live drag preview, skip expensive multi-pass SMLib/Forge retries (reordering,
+    // connected-component splits, etc.) that multiply a single failing frame by 4-5x into a multi-second freeze.
+    if (options?.previewFast) throw err;
     const isOverlap = OVERLAP_FILLET_ERR_RE.test(msg);
     const isCornerOrKernelFail = /fillet failed|could not build the corner|could not build the round/i.test(msg);
     if (!isOverlap && !isCornerOrKernelFail) throw err;
@@ -16094,7 +16177,7 @@ function filletWithOverlapRetry(
         // Fall through to concave Boolean fallback.
       }
     }
-    if (isCornerOrKernelFail && !isOverlap) {
+    if (isCornerOrKernelFail && !isOverlap && canPropagate) {
       try {
         const nonProp = work.fillet(activeSelected, radiusArg as never, { propagate: false });
         if (nonProp.isValid() && (!inputStrict || nonProp.check().length === 0) && !bboxOvershoots(work, nonProp)) {

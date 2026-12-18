@@ -13,7 +13,13 @@ const EDGE_MEET_MM = 0.05;
 const coplanarGroupsCache = new WeakMap<object, number[]>();
 
 export function coplanarFaceGroups(
-  faces: { geomType?: string; positions: ArrayLike<number>; normals: ArrayLike<number>; indices?: ArrayLike<number> }[],
+  faces: {
+    geomType?: string;
+    positions: ArrayLike<number>;
+    normals: ArrayLike<number>;
+    indices?: ArrayLike<number>;
+    cylinder?: { origin: [number, number, number]; axis: [number, number, number]; radius: number };
+  }[],
 ): number[] {
   const cached = coplanarGroupsCache.get(faces);
   if (cached && cached.length === faces.length) return cached;
@@ -27,6 +33,7 @@ export function coplanarFaceGroups(
     if (left !== right) parent[left] = right;
   };
   const planes = faces.map((face) => planeOf(face));
+  const cylinders = faces.map((face) => cylinderOf(face));
   const vertices: (Set<string> | null)[] = new Array(count).fill(null);
   const boundaries: (Seg3[] | null)[] = new Array(count).fill(null);
   const getVerts = (idx: number): Set<string> => {
@@ -46,11 +53,19 @@ export function coplanarFaceGroups(
     return b;
   };
   for (let i = 0; i < count; i += 1) {
-    if (!planes[i]) continue;
-    for (let j = i + 1; j < count; j += 1) {
-      if (!planes[j] || !samePlane(planes[i]!, planes[j]!)) continue;
-      if (sharedVertices(getVerts(i), getVerts(j)) >= 2 || edgesOverlap(getBounds(i), getBounds(j))) {
-        unite(i, j);
+    if (planes[i]) {
+      for (let j = i + 1; j < count; j += 1) {
+        if (!planes[j] || !samePlane(planes[i]!, planes[j]!)) continue;
+        if (sharedVertices(getVerts(i), getVerts(j)) >= 2 || edgesOverlap(getBounds(i), getBounds(j))) {
+          unite(i, j);
+        }
+      }
+    } else if (cylinders[i]) {
+      for (let j = i + 1; j < count; j += 1) {
+        if (!cylinders[j] || !sameCylinder(cylinders[i]!, cylinders[j]!)) continue;
+        if (sharedVertices(getVerts(i), getVerts(j)) >= 2 || edgesOverlap(getBounds(i), getBounds(j))) {
+          unite(i, j);
+        }
       }
     }
   }
@@ -94,6 +109,147 @@ function samePlane(
   const align = a.normal[0] * b.normal[0] + a.normal[1] * b.normal[1] + a.normal[2] * b.normal[2];
   if (align < 0.999) return false;
   return Math.abs(a.offset - b.offset) <= SAME_PLANE_MM;
+}
+
+interface CylinderInfo {
+  axis: [number, number, number];
+  origin: [number, number, number];
+  /** Positive for outward-facing (convex) cylinders, negative for inward-facing (hole) cylinders. */
+  signedRadius: number;
+}
+
+const SAME_CYL_MM = 0.05;
+
+function cylinderOf(face: {
+  geomType?: string;
+  positions: ArrayLike<number>;
+  normals: ArrayLike<number>;
+  cylinder?: { origin: [number, number, number]; axis: [number, number, number]; radius: number };
+}): CylinderInfo | null {
+  if (face.geomType !== 'cylinder') return null;
+  const pos = face.positions;
+  const nrm = face.normals;
+  if (pos.length < 9 || nrm.length !== pos.length) return null;
+
+  // Prefer exact analytic cylinder data from the kernel when available (immune to mesh boundary normal tilt).
+  if (face.cylinder && face.cylinder.radius > 1e-3) {
+    let [ax, ay, az] = face.cylinder.axis;
+    const alen = Math.hypot(ax, ay, az);
+    if (alen > 1e-6) {
+      ax /= alen;
+      ay /= alen;
+      az /= alen;
+      const [ox, oy, oz] = face.cylinder.origin;
+      // Determine outward (+1) vs inward (-1) normal sign by summing dot(radial, normal) across vertices.
+      let radialDotSum = 0;
+      for (let i = 0; i + 2 < pos.length; i += 3) {
+        const vx = pos[i] - ox, vy = pos[i + 1] - oy, vz = pos[i + 2] - oz;
+        const vp = vx * ax + vy * ay + vz * az;
+        const rx = vx - vp * ax, ry = vy - vp * ay, rz = vz - vp * az;
+        radialDotSum += rx * nrm[i] + ry * nrm[i + 1] + rz * nrm[i + 2];
+      }
+      const sign = radialDotSum >= 0 ? 1 : -1;
+      if (ax < -1e-6 || (Math.abs(ax) <= 1e-6 && (ay < -1e-6 || (Math.abs(ay) <= 1e-6 && az < 0)))) {
+        ax = -ax;
+        ay = -ay;
+        az = -az;
+      }
+      return { axis: [ax, ay, az], origin: [ox, oy, oz], signedRadius: sign * face.cylinder.radius };
+    }
+  }
+
+  // Find first valid vertex normal and a second normal with maximum angular separation.
+  let iA = -1;
+  let nAx = 0, nAy = 0, nAz = 0;
+  for (let i = 0; i + 2 < nrm.length; i += 3) {
+    const l = Math.hypot(nrm[i], nrm[i + 1], nrm[i + 2]);
+    if (l > 1e-6) {
+      iA = i;
+      nAx = nrm[i] / l;
+      nAy = nrm[i + 1] / l;
+      nAz = nrm[i + 2] / l;
+      break;
+    }
+  }
+  if (iA < 0) return null;
+
+  let iB = -1;
+  let bestCross = 0.02;
+  let ax = 0, ay = 0, az = 0;
+  let nBx = 0, nBy = 0, nBz = 0;
+  for (let i = iA + 3; i + 2 < nrm.length; i += 3) {
+    const l = Math.hypot(nrm[i], nrm[i + 1], nrm[i + 2]);
+    if (l < 1e-6) continue;
+    const bx = nrm[i] / l, by = nrm[i + 1] / l, bz = nrm[i + 2] / l;
+    const cx = nAy * bz - nAz * by;
+    const cy = nAz * bx - nAx * bz;
+    const cz = nAx * by - nAy * bx;
+    const cl = Math.hypot(cx, cy, cz);
+    if (cl > bestCross) {
+      bestCross = cl;
+      iB = i;
+      ax = cx / cl;
+      ay = cy / cl;
+      az = cz / cl;
+      nBx = bx;
+      nBy = by;
+      nBz = bz;
+    }
+  }
+  if (iB < 0) return null;
+
+  // Solve for cylinder center in the plane perpendicular to axis:
+  // pA - signedR * nA == pB - signedR * nB (mod axis)  =>  (pA - pB)_perp = signedR * (nA - nB)
+  const dx = pos[iA] - pos[iB];
+  const dy = pos[iA + 1] - pos[iB + 1];
+  const dz = pos[iA + 2] - pos[iB + 2];
+  const dProj = dx * ax + dy * ay + dz * az;
+  const dpx = dx - dProj * ax;
+  const dpy = dy - dProj * ay;
+  const dpz = dz - dProj * az;
+  const dnx = nAx - nBx;
+  const dny = nAy - nBy;
+  const dnz = nAz - nBz;
+  const dnSq = dnx * dnx + dny * dny + dnz * dnz;
+  if (dnSq < 1e-6) return null;
+  const signedRadius = (dpx * dnx + dpy * dny + dpz * dnz) / dnSq;
+  const radius = Math.abs(signedRadius);
+  if (!(radius > 1e-3) || !Number.isFinite(radius)) return null;
+
+  const ox = pos[iA] - signedRadius * nAx;
+  const oy = pos[iA + 1] - signedRadius * nAy;
+  const oz = pos[iA + 2] - signedRadius * nAz;
+
+  // Verify vertices lie on the cylinder within tolerance.
+  const radTol = Math.max(SAME_CYL_MM, radius * 1e-3);
+  for (let i = 0; i + 2 < pos.length; i += 3) {
+    const vx = pos[i] - ox, vy = pos[i + 1] - oy, vz = pos[i + 2] - oz;
+    const vp = vx * ax + vy * ay + vz * az;
+    const rx = vx - vp * ax, ry = vy - vp * ay, rz = vz - vp * az;
+    if (Math.abs(Math.hypot(rx, ry, rz) - radius) > radTol) return null;
+  }
+
+  // Canonicalize axis sign so comparisons are order-independent.
+  if (ax < -1e-6 || (Math.abs(ax) <= 1e-6 && (ay < -1e-6 || (Math.abs(ay) <= 1e-6 && az < 0)))) {
+    ax = -ax;
+    ay = -ay;
+    az = -az;
+  }
+  return { axis: [ax, ay, az], origin: [ox, oy, oz], signedRadius };
+}
+
+function sameCylinder(a: CylinderInfo, b: CylinderInfo): boolean {
+  const align = Math.abs(a.axis[0] * b.axis[0] + a.axis[1] * b.axis[1] + a.axis[2] * b.axis[2]);
+  if (align < 0.999) return false;
+  if (Math.sign(a.signedRadius) !== Math.sign(b.signedRadius)) return false;
+  const rTol = Math.max(SAME_CYL_MM, Math.abs(a.signedRadius) * 1e-3);
+  if (Math.abs(a.signedRadius - b.signedRadius) > rTol) return false;
+  const dx = b.origin[0] - a.origin[0];
+  const dy = b.origin[1] - a.origin[1];
+  const dz = b.origin[2] - a.origin[2];
+  const proj = dx * a.axis[0] + dy * a.axis[1] + dz * a.axis[2];
+  const perpDist = Math.hypot(dx - proj * a.axis[0], dy - proj * a.axis[1], dz - proj * a.axis[2]);
+  return perpDist <= rTol;
 }
 
 function vertexKeys(positions: ArrayLike<number>): Set<string> {

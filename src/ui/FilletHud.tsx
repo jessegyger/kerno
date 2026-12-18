@@ -435,7 +435,7 @@ function FilletHudBody({
                             ? 'Curvature-continuous "squircle" blend — smooth reflections with no highlight crease'
                             : id === 'G3'
                               ? 'Ultra-smooth G3 blend — continuous rate of curvature change for Class-A surfaces (best for smaller radii)'
-                              : 'Custom tangency weight — adjust blend fullness continuously from flatter (0.25) to fuller (2.0)'
+                              : 'Custom tangency weight — adjust blend fullness continuously from flatter (0.25) to fuller (1.65)'
                     }
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => setContinuity(id)}
@@ -470,9 +470,9 @@ function FilletHudBody({
                 <input
                   type="range"
                   min={0.25}
-                  max={2.0}
+                  max={1.65}
                   step={0.05}
-                  value={fullness}
+                  value={Math.min(1.65, fullness)}
                   aria-label="Tangency weight"
                   title="Tangency weight: < 1.0 flatter, 1.0 balanced, > 1.0 fuller (double-click number to reset)"
                   onChange={(e) => setFullness(Number(e.target.value))}
