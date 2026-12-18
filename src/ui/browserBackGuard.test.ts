@@ -120,19 +120,19 @@ describe('browserBackGuard', () => {
     expect(shouldAutoCloseDesignDrawer('phone', 412, 915)).toBe(true);
   });
 
-  it('requests browser leave confirmation while dirty or actively sketching, and stays quiet when clean/idle', () => {
+  it('respects the Ask before closing or leaving setting (on by default, switchable off)', () => {
+    useSettingsStore.setState({ confirmBeforeClose: true });
     useDesignStore.setState({ status: 'clean' });
     useSketchStore.setState({ mode: 'idle' });
-    expect(shouldConfirmPageLeave()).toBe(false);
+    expect(shouldConfirmPageLeave()).toBe(true);
 
+    useSettingsStore.setState({ confirmBeforeClose: false });
     useDesignStore.setState({ status: 'pending' });
-    expect(shouldConfirmPageLeave()).toBe(true);
-
-    useDesignStore.setState({ status: 'clean' });
     useSketchStore.setState({ mode: 'draw' });
-    expect(shouldConfirmPageLeave()).toBe(true);
-
-    useSketchStore.setState({ mode: 'idle' });
     expect(shouldConfirmPageLeave()).toBe(false);
+
+    useSettingsStore.setState({ confirmBeforeClose: true });
+    useDesignStore.setState({ status: 'clean' });
+    useSketchStore.setState({ mode: 'idle' });
   });
 });

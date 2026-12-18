@@ -693,6 +693,8 @@ function GeneralSection() {
   const setTouchKeys = useSettingsStore((s) => s.setTouchKeys);
   const showPerfLog = useSettingsStore((s) => s.showPerfLog);
   const setShowPerfLog = useSettingsStore((s) => s.setShowPerfLog);
+  const confirmBeforeClose = useSettingsStore((s) => s.confirmBeforeClose);
+  const setConfirmBeforeClose = useSettingsStore((s) => s.setConfirmBeforeClose);
   const autoLookAtSketch = useSettingsStore((s) => s.autoLookAtSketch);
   const setAutoLookAtSketch = useSettingsStore((s) => s.setAutoLookAtSketch);
   const showGroundGrid = useSettingsStore((s) => s.showGroundGrid);
@@ -781,6 +783,16 @@ function GeneralSection() {
         <SwitchRow label="Show performance log" checked={showPerfLog} onChange={setShowPerfLog} />
         <span style={{ fontSize: 12, fontWeight: 600, color: showPerfLog ? cssVar('accent') : cssVar('text-faint') }}>
           {showPerfLog ? 'On' : 'Off'}
+        </span>
+      </PlaceholderCard>
+
+      <PlaceholderCard
+        title="Ask before closing or leaving"
+        body="Shows a browser confirmation dialog before closing the tab/window, reloading, or navigating away so you don't accidentally close Kerno. Turn off if you prefer instant tab closes and reloads. Saved locally in this browser."
+      >
+        <SwitchRow label="Ask before closing or leaving" checked={confirmBeforeClose} onChange={setConfirmBeforeClose} />
+        <span style={{ fontSize: 12, fontWeight: 600, color: confirmBeforeClose ? cssVar('accent') : cssVar('text-faint') }}>
+          {confirmBeforeClose ? 'On' : 'Off'}
         </span>
       </PlaceholderCard>
 

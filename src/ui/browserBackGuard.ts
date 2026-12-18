@@ -15,8 +15,6 @@ import { useDesignStore } from '../session/designStore';
 import { useAssetStore } from '../session/assetStore';
 import { useFusionLibraryStore } from '../fusion/fusionLibraryStore';
 import { usePrintStore } from '../print/printStore';
-import { useSketchStore } from '../sketch/store';
-import { toolSessionActive } from '../session/toolCoordinator';
 import { useSettingsStore } from './settingsStore';
 
 export type BackActionOutcome =
@@ -121,17 +119,13 @@ export function handleBrowserBack(ctx: BackHandlerContext): BackActionOutcome {
   return 'absorbed';
 }
 
-/** True when leaving the page right now would lose an active edit or unsaved work. */
+/** True when the browser should ask for confirmation before closing/reloading/leaving the tab. */
 export function shouldConfirmPageLeave(): boolean {
   try {
-    if (useDesignStore.getState().status === 'pending') return true;
-    const sketchMode = useSketchStore.getState().mode;
-    if (sketchMode === 'draw' || sketchMode === 'sketch') return true;
-    if (toolSessionActive()) return true;
+    return useSettingsStore.getState().confirmBeforeClose;
   } catch {
-    // Ignore store read issues during teardown
+    return false;
   }
-  return false;
 }
 
 function hasGuardState(): boolean {

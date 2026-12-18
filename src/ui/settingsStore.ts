@@ -26,6 +26,7 @@ export type TouchKeysSetting = 'auto' | 'on' | 'off';
 const PROJECTION_KEY = 'gcad:projection:v1';
 const TOUCH_KEYS_KEY = 'gcad:touchKeys:v1';
 const PERF_LOG_KEY = 'gcad:showPerfLog:v1';
+const CONFIRM_BEFORE_CLOSE_KEY = 'gcad:confirmBeforeClose:v1';
 const AUTO_LOOK_AT_SKETCH_KEY = 'gcad:autoLookAtSketch:v1';
 const SHOW_GROUND_GRID_KEY = 'gcad:showGroundGrid:v1';
 const DISPLAY_UNIT_KEY = 'gcad:displayUnit:v1';
@@ -255,6 +256,24 @@ function saveShowPerfLog(show: boolean): void {
   }
 }
 
+function loadConfirmBeforeClose(): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return true;
+  try {
+    return window.localStorage.getItem(CONFIRM_BEFORE_CLOSE_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+function saveConfirmBeforeClose(enabled: boolean): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(CONFIRM_BEFORE_CLOSE_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
 function loadProjection(): ProjectionMode {
   if (typeof window === 'undefined' || !window.localStorage) return 'isometric';
   try {
@@ -302,6 +321,7 @@ interface SettingsState {
   projection: ProjectionMode;
   touchKeys: TouchKeysSetting;
   showPerfLog: boolean;
+  confirmBeforeClose: boolean;
   autoLookAtSketch: boolean;
   showGroundGrid: boolean;
   displayUnit: DisplayLengthUnit;
@@ -319,6 +339,7 @@ interface SettingsState {
   applyProjection: (projection: ProjectionMode) => void;
   setTouchKeys: (mode: TouchKeysSetting) => void;
   setShowPerfLog: (show: boolean) => void;
+  setConfirmBeforeClose: (enabled: boolean) => void;
   setAutoLookAtSketch: (enabled: boolean) => void;
   setShowGroundGrid: (show: boolean) => void;
   setDisplayUnit: (unit: DisplayLengthUnit) => void;
@@ -342,6 +363,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   projection: loadProjection(),
   touchKeys: loadTouchKeys(),
   showPerfLog: loadShowPerfLog(),
+  confirmBeforeClose: loadConfirmBeforeClose(),
   autoLookAtSketch: loadAutoLookAtSketch(),
   showGroundGrid: loadShowGroundGrid(),
   displayUnit: loadDisplayUnit(),
@@ -409,6 +431,10 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   setShowPerfLog: (showPerfLog) => {
     saveShowPerfLog(showPerfLog);
     set({ showPerfLog });
+  },
+  setConfirmBeforeClose: (confirmBeforeClose) => {
+    saveConfirmBeforeClose(confirmBeforeClose);
+    set({ confirmBeforeClose });
   },
   setAutoLookAtSketch: (autoLookAtSketch) => {
     saveAutoLookAtSketch(autoLookAtSketch);
