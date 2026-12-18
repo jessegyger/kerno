@@ -171,6 +171,39 @@ describe('fillet command and gizmo', () => {
     expect(names).not.toContain('edgeC');
   });
 
+  it('stops tangent chain at a 3+-sharp-edge T/X-junction so a straight lip never grabs a crossing ring', () => {
+    const lipLeft: TessellatedEdgeWire = {
+      edgeName: 'lipLeft',
+      points: new Float32Array([0, 0, 0, 10, 0, 0]),
+    };
+    const lipRight: TessellatedEdgeWire = {
+      edgeName: 'lipRight',
+      points: new Float32Array([10, 0, 0, 20, 0, 0]),
+    };
+    // Crossing circular arc meeting (10, 0, 0) at ~18 degrees
+    const ringArc: TessellatedEdgeWire = {
+      edgeName: 'ringArc',
+      points: new Float32Array([10, 0, 0, 13, 1, 0, 16, 3, 0]),
+    };
+    // Smooth seam edge at (0, 0, 0) must NOT block a real tangent continuation
+    const smoothSeam: TessellatedEdgeWire = {
+      edgeName: 'smoothSeam',
+      isSmooth: true,
+      points: new Float32Array([0, 0, 0, 0, 0, 10]),
+    };
+    const cornerArc: TessellatedEdgeWire = {
+      edgeName: 'cornerArc',
+      points: new Float32Array([0, 0, 0, -3, 0.1, 0, -6, 1, 0]),
+    };
+
+    const chain = expandTangentChain(lipLeft, [lipLeft, lipRight, ringArc, smoothSeam, cornerArc]);
+    const names = chain.map((e) => e.edgeName);
+    expect(names).toContain('lipLeft');
+    expect(names).toContain('cornerArc');
+    expect(names).not.toContain('ringArc');
+    expect(names).not.toContain('lipRight');
+  });
+
   it('orients filletGizmoFrame inward and down into a cylinder at all angles around its top circular edge', () => {
     const R = 15;
     const H = 30;

@@ -711,17 +711,21 @@ function solidCentroid(solid: TessellatedSolid): THREE.Vector3 {
 }
 
 /**
- * Detects tangent-continuous chain of edges starting from a seed edge.
- * Propagates along adjacent edges meeting at shared endpoints until a hard corner
- * (non-tangent vertex where angle > ~25° or dot < 0.90) is encountered.
+ * Detects tangent-continuous chain of sharp edges starting from a seed edge.
+ * Propagates along adjacent sharp edges whose endpoint tangents align within `minDot`
+ * (~14° by default), and stops at hard corners, non-filletable edges, or 3+-sharp-edge
+ * T/X-junctions so clicking a straight lip never jumps onto a crossing ring or side wall.
  */
 export function expandTangentChain(
   seedEdge: TessellatedEdgeWire,
   allEdges: TessellatedEdgeWire[],
   toleranceMm = 0.1,
-  minDot = 0.90,
+  minDot = 0.96,
 ): TessellatedEdgeWire[] {
   if (allEdges.length <= 1) return [seedEdge];
+
+  const isSharpChainEdge = (w: TessellatedEdgeWire): boolean =>
+    w.edgeName === seedEdge.edgeName || (!w.isSeam && !w.isSmooth && !w.isFilletTangent && !w.splitsCoplanar);
 
   interface EdgeEndpoints {
     wire: TessellatedEdgeWire;
@@ -763,6 +767,7 @@ export function expandTangentChain(
 
   const edgeMap = new Map<string, EdgeEndpoints>();
   for (const e of allEdges) {
+    if (!isSharpChainEdge(e)) continue;
     const info = getEndpoints(e);
     if (info) edgeMap.set(e.edgeName, info);
   }
@@ -770,41 +775,40 @@ export function expandTangentChain(
   const seedInfo = edgeMap.get(seedEdge.edgeName);
   if (!seedInfo) return [seedEdge];
 
+  const allInfos = [...edgeMap.values()];
   const visited = new Set<string>([seedEdge.edgeName]);
   const result: TessellatedEdgeWire[] = [seedEdge];
   const queue: EdgeEndpoints[] = [seedInfo];
 
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-
-    for (const other of edgeMap.values()) {
-      if (visited.has(other.wire.edgeName)) continue;
-
-      let isTangent = false;
-
-      // Check current.p1 meeting other.p0
-      if (current.p1.distanceTo(other.p0) <= toleranceMm) {
-        if (current.t1.dot(other.t0) >= minDot) isTangent = true;
-      }
-      // Check current.p1 meeting other.p1
-      else if (current.p1.distanceTo(other.p1) <= toleranceMm) {
-        if (current.t1.dot(other.t1) <= -minDot) isTangent = true;
-      }
-      // Check current.p0 meeting other.p0
-      else if (current.p0.distanceTo(other.p0) <= toleranceMm) {
-        if (current.t0.dot(other.t0) <= -minDot) isTangent = true;
-      }
-      // Check current.p0 meeting other.p1
-      else if (current.p0.distanceTo(other.p1) <= toleranceMm) {
-        if (other.t1.dot(current.t0) >= minDot) isTangent = true;
-      }
-
-      if (isTangent) {
-        visited.add(other.wire.edgeName);
-        result.push(other.wire);
-        queue.push(other);
+  const tryStepFromEnd = (current: EdgeEndpoints, endPt: THREE.Vector3, outDir: THREE.Vector3): void => {
+    // Count sharp edges meeting `endPt` (excluding `current`). If 2+ other sharp edges meet
+    // here (a 3+-edge T/X-junction, e.g. a straight lip crossing a cylinder rim), stop the
+    // chain rather than branching onto a crossing edge.
+    let incidentCount = 0;
+    let tangentMatch: EdgeEndpoints | null = null;
+    for (const other of allInfos) {
+      if (other.wire.edgeName === current.wire.edgeName) continue;
+      const hitsP0 = endPt.distanceTo(other.p0) <= toleranceMm;
+      const hitsP1 = endPt.distanceTo(other.p1) <= toleranceMm;
+      if (!hitsP0 && !hitsP1) continue;
+      incidentCount += 1;
+      if (incidentCount > 1) return;
+      const otherOut = hitsP0 ? other.t0 : other.t1.clone().negate();
+      if (outDir.dot(otherOut) >= minDot) {
+        tangentMatch = other;
       }
     }
+    if (tangentMatch && !visited.has(tangentMatch.wire.edgeName)) {
+      visited.add(tangentMatch.wire.edgeName);
+      result.push(tangentMatch.wire);
+      queue.push(tangentMatch);
+    }
+  };
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    tryStepFromEnd(current, current.p1, current.t1);
+    tryStepFromEnd(current, current.p0, current.t0.clone().negate());
   }
 
   return result;

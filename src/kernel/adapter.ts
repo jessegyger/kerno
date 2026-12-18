@@ -9466,6 +9466,10 @@ export class SMLibKernelAdapter {
         });
       }
 
+      if (faces.length > 0 && fastIndexDepth > 0 && !tessFaces.some((f) => f.indices.length > 0)) {
+        throw new Error('Preview tessellation failed to mesh solid faces.');
+      }
+
       tessFaces.sort((a, b) => {
         const nameDiff = a.faceName.localeCompare(b.faceName);
         if (nameDiff !== 0) return nameDiff;
@@ -9698,8 +9702,8 @@ export class SMLibKernelAdapter {
         }
         if (!pts) {
           pts = this.tessQuality.crispDragEdges
-            ? sampleEdge(edge, (6 * Math.PI) / 180, 64)
-            : sampleEdge(edge, (12 * Math.PI) / 180, 24);
+            ? sampleEdge(edge, (5 * Math.PI) / 180, 96)
+            : sampleEdge(edge, (6 * Math.PI) / 180, 96);
         }
         if (pts.length >= 6) {
           edges.push({
@@ -9772,6 +9776,10 @@ export class SMLibKernelAdapter {
         indices: new Uint32Array(fg.indices),
         ...(cylinder ? { cylinder } : {}),
       });
+    }
+
+    if (faces.length > 0 && !tessFaces.some((f) => f.indices.length > 0)) {
+      throw new Error('Preview tessellation failed to mesh solid faces.');
     }
 
     return {
@@ -11186,6 +11194,73 @@ function trySampleCircleNurbs(
   return pts;
 }
 
+/**
+ * Breadth-first adaptive curve refinement: refines all segments exceeding `angleRad`
+ * level-by-level so a full 360° B-spline curve never burns its entire vertex budget
+ * on the first half and leaves the second half with coarse chords that clip into faces.
+ */
+function refineCurveBreadthFirst(
+  tsInit: number[],
+  psInit: { x: number; y: number; z: number }[],
+  evalAt: (t: number) => { x: number; y: number; z: number },
+  angleRad: number,
+  maxSteps: number,
+  maxDepth: number,
+): Float32Array {
+  let ts = tsInit;
+  let ps = psInit;
+  // For a circular arc spanning chord angle Δθ, the turn between its two half-chords is Δθ/2.
+  const halfAngleTol = Math.max(1e-3, angleRad * 0.5);
+  for (let depth = 0; depth < maxDepth; depth += 1) {
+    const segCount = ts.length - 1;
+    if (segCount >= maxSteps) break;
+    const mids: Array<{ idx: number; tm: number; pm: { x: number; y: number; z: number }; turn: number }> = [];
+    for (let i = 0; i < segCount; i += 1) {
+      const pa = ps[i]!;
+      const pb = ps[i + 1]!;
+      const tm = 0.5 * (ts[i]! + ts[i + 1]!);
+      const pm = evalAt(tm);
+      const d1 = { x: pm.x - pa.x, y: pm.y - pa.y, z: pm.z - pa.z };
+      const d2 = { x: pb.x - pm.x, y: pb.y - pm.y, z: pb.z - pm.z };
+      const turn = vecAngle(d1, d2);
+      if (turn > halfAngleTol) {
+        mids.push({ idx: i, tm, pm, turn });
+      }
+    }
+    if (mids.length === 0) break;
+    const budget = maxSteps - segCount;
+    let chosen = mids;
+    if (mids.length > budget) {
+      chosen = mids
+        .slice()
+        .sort((a, b) => b.turn - a.turn)
+        .slice(0, budget)
+        .sort((a, b) => a.idx - b.idx);
+    }
+    const nextTs: number[] = [ts[0]!];
+    const nextPs: { x: number; y: number; z: number }[] = [ps[0]!];
+    let cPtr = 0;
+    for (let i = 0; i < segCount; i += 1) {
+      if (cPtr < chosen.length && chosen[cPtr]!.idx === i) {
+        nextTs.push(chosen[cPtr]!.tm);
+        nextPs.push(chosen[cPtr]!.pm);
+        cPtr += 1;
+      }
+      nextTs.push(ts[i + 1]!);
+      nextPs.push(ps[i + 1]!);
+    }
+    ts = nextTs;
+    ps = nextPs;
+  }
+  const out = new Float32Array(ps.length * 3);
+  for (let i = 0; i < ps.length; i += 1) {
+    out[i * 3] = ps[i]!.x;
+    out[i * 3 + 1] = ps[i]!.y;
+    out[i * 3 + 2] = ps[i]!.z;
+  }
+  return out;
+}
+
 function trySampleBsplineNurbs(
   edge: Edge,
   start: { x: number; y: number; z: number },
@@ -11237,45 +11312,7 @@ function trySampleBsplineNurbs(
     }
   }
 
-  const out: number[] = [start.x, start.y, start.z];
-  let emittedSegments = 0;
-  const emitPoint = (pt: { x: number; y: number; z: number }) => {
-    out.push(pt.x, pt.y, pt.z);
-    emittedSegments += 1;
-  };
-  const subdivide = (
-    ua: number,
-    pa: { x: number; y: number; z: number },
-    ub: number,
-    pb: { x: number; y: number; z: number },
-    prevDir: { x: number; y: number; z: number } | null,
-    depth: number,
-  ) => {
-    const um = 0.5 * (ua + ub);
-    const pm = evaluateNurbsPoint(nurbs, um);
-    const d1 = { x: pm.x - pa.x, y: pm.y - pa.y, z: pm.z - pa.z };
-    const d2 = { x: pb.x - pm.x, y: pb.y - pm.y, z: pb.z - pm.z };
-    const turn = Math.max(vecAngle(d1, d2), prevDir ? vecAngle(prevDir, d1) : 0);
-    if (depth < maxDepth && turn > angleRad && emittedSegments < maxSteps) {
-      subdivide(ua, pa, um, pm, prevDir, depth + 1);
-      subdivide(um, pm, ub, pb, d1, depth + 1);
-      return;
-    }
-    if (turn > angleRad * 0.5) emitPoint(pm);
-    emitPoint(pb);
-  };
-  for (let i = 0; i < INITIAL_STEPS; i += 1) {
-    const prevDir =
-      i > 0
-        ? {
-            x: ps[i]!.x - ps[i - 1]!.x,
-            y: ps[i]!.y - ps[i - 1]!.y,
-            z: ps[i]!.z - ps[i - 1]!.z,
-          }
-        : null;
-    subdivide(ts[i]!, ps[i]!, ts[i + 1]!, ps[i + 1]!, prevDir, 0);
-  }
-  return new Float32Array(out);
+  return refineCurveBreadthFirst(ts, ps, (u) => evaluateNurbsPoint(nurbs, u), angleRad, maxSteps, maxDepth);
 }
 
 function sampleEdgeByAngle(
@@ -11319,49 +11356,7 @@ function sampleEdgeByAngle(
     }
   }
 
-  const out: number[] = [ps[0].x, ps[0].y, ps[0].z];
-  let emittedSegments = 0;
-  const emitPoint = (p: { x: number; y: number; z: number }) => {
-    out.push(p.x, p.y, p.z);
-    emittedSegments += 1;
-  };
-
-  const subdivide = (
-    ta: number,
-    pa: { x: number; y: number; z: number },
-    tb: number,
-    pb: { x: number; y: number; z: number },
-    prevDir: { x: number; y: number; z: number } | null,
-    depth: number,
-  ) => {
-    const tm = 0.5 * (ta + tb);
-    const pm = edge.pointAt(tm);
-    const d1 = { x: pm.x - pa.x, y: pm.y - pa.y, z: pm.z - pa.z };
-    const d2 = { x: pb.x - pm.x, y: pb.y - pm.y, z: pb.z - pm.z };
-    const maxTurn = Math.max(vecAngle(d1, d2), prevDir ? vecAngle(prevDir, d1) : 0);
-    if (depth < maxDepth && maxTurn > angleRad && emittedSegments < maxSteps) {
-      subdivide(ta, pa, tm, pm, prevDir, depth + 1);
-      subdivide(tm, pm, tb, pb, d1, depth + 1);
-      return;
-    }
-    if (maxTurn > angleRad * 0.5) {
-      emitPoint(pm);
-    }
-    emitPoint(pb);
-  };
-
-  for (let i = 0; i < INITIAL_STEPS; i += 1) {
-    const prevDir =
-      i > 0
-        ? {
-            x: ps[i].x - ps[i - 1].x,
-            y: ps[i].y - ps[i - 1].y,
-            z: ps[i].z - ps[i - 1].z,
-          }
-        : null;
-    subdivide(ts[i], ps[i], ts[i + 1], ps[i + 1], prevDir, 0);
-  }
-  return new Float32Array(out);
+  return refineCurveBreadthFirst(ts, ps, (t) => edge.pointAt(t), angleRad, maxSteps, maxDepth);
 }
 
 function sampleEdge(

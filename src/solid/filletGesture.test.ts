@@ -482,4 +482,90 @@ describe('fillet gesture on the tool', () => {
       setActiveLengthUnit('mm');
     }
   });
+
+  it('selects a sharp edge touching an earlier fillet face instead of jumping back to edit that fillet', () => {
+    const earlierFilletId = 'feat_fil_flange';
+    const sharpRingName = `E{feat_boss/xy.side.0 | ${earlierFilletId}/blend(flange/top+flange/side)}`;
+    useDocumentStore.setState({
+      document: {
+        ...useDocumentStore.getState().document,
+        features: [
+          { id: 'flange', type: 'solid.extrude', typeVersion: 1, name: 'Extrude 1', suppressed: false, params: {}, refs: {} },
+          {
+            id: earlierFilletId,
+            type: 'solid.fillet',
+            typeVersion: 1,
+            name: 'Fillet 1',
+            suppressed: false,
+            params: { radius: { expr: '8.43', unit: 'length' } },
+            refs: { edges: [] },
+          },
+          { id: 'feat_boss', type: 'solid.extrude', typeVersion: 1, name: 'Extrude 2', suppressed: false, params: {}, refs: {} },
+        ],
+      },
+    });
+    const solidGroup = new THREE.Group();
+    const filletMesh = new THREE.Mesh(new THREE.BoxGeometry(20, 20, 20));
+    filletMesh.userData = {
+      bodyId: 'body_1',
+      faceName: `${earlierFilletId}/blend(flange/top+flange/side)`,
+      geomType: 'revolution',
+    };
+    solidGroup.add(filletMesh);
+    filletMesh.updateMatrixWorld();
+
+    useFilletStore.setState({ active: true, editingId: null, edges: [], vertices: [], radius: '0' });
+    const h = {
+      ...host(rayThrough(0), cameraAt(0)),
+      solidGroup,
+      solids: [
+        {
+          bodyId: 'body_1',
+          faces: [],
+          edges: [
+            {
+              edgeName: sharpRingName,
+              points: new Float32Array([-10, -10, 0, 10, -10, 0]),
+              isSeam: false,
+              isSmooth: false,
+              isFilletTangent: false,
+            },
+          ],
+          nameTable: {
+            faces: new Map(),
+            vertices: new Map(),
+            edges: new Map([
+              [
+                sharpRingName,
+                {
+                  name: sharpRingName,
+                  signature: {
+                    entity: 'edge' as const,
+                    geomType: 'circle' as const,
+                    frame: [0, 0, 0] as [number, number, number],
+                    centroid: [0, -10, 0] as [number, number, number],
+                    size: 20,
+                    bbox: [-10, -10, 0, 10, -10, 0] as [number, number, number, number, number, number],
+                    neighborNames: [],
+                  },
+                },
+              ],
+            ]),
+            unnamedFaces: [],
+            unnamedEdges: [],
+            unnamedVertices: [],
+          },
+        },
+      ],
+      edgeAt: () => ({
+        bodyId: 'body_1',
+        edgeName: sharpRingName,
+        point: [0, -10, 0] as [number, number, number],
+      }),
+    };
+    expect(filletGesture.fallbackPointerDown?.(down, h)).toBe(true);
+    // Must stay in New Fillet mode with the sharp ring selected — never roll back to edit earlierFilletId!
+    expect(useFilletStore.getState().editingId).toBeNull();
+    expect(useFilletStore.getState().edges.map((e) => e.name)).toContain(sharpRingName);
+  });
 });

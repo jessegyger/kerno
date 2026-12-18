@@ -491,8 +491,14 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
     return true;
   }
   const curve = host.edgeAt?.(event) ?? null;
+  const curveOccludedByFace = Boolean(
+    curve?.point &&
+      faceHit &&
+      host.camera.position.distanceTo(new THREE.Vector3(...curve.point)) > faceHit.distance + 0.5,
+  );
   // Only enter Edit Fillet when clicking directly on a curved fillet face (never hijacking a
-  // hovered sharp edge or jumping back into an earlier chamfer feature).
+  // hovered sharp edge — including sharp edges created where a later boss/extrude meets an
+  // earlier fillet face — or jumping back into an earlier chamfer feature).
   if (state.edges.length === 0 && state.vertices.length === 0 && !state.editingId && faceData) {
     const owningFillet = findOwningFilletFeature(faceData.faceName, doc, faceData.geomType, faceData.bodyId);
     if (owningFillet) {
@@ -503,9 +509,8 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
             | { isSmooth?: boolean; isFilletTangent?: boolean }
             | undefined)
         : undefined;
-      const curveIsOwnedBlendEdge = Boolean(curve && curve.edgeName.includes(`${owningFillet.id}/`));
       const curveIsSharpEdge = Boolean(
-        curve && !curveIsOwnedBlendEdge && !curveWire?.isSmooth && !curveWire?.isFilletTangent,
+        curve && !curveOccludedByFace && !curveWire?.isSmooth && !curveWire?.isFilletTangent,
       );
       if (!curveIsSharpEdge) {
         state.edit(owningFillet);
@@ -524,19 +529,11 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
           | { isSmooth?: boolean; isFilletTangent?: boolean }
           | undefined)
       : undefined;
-    const resolvedFaceName = matched?.faceName ?? faceData?.faceName ?? '';
-    const facePrefix = resolvedFaceName.includes('/') ? resolvedFaceName.split('/')[0] : '';
-    const curveOccludedByFace = Boolean(
-      curve?.point &&
-        faceHit &&
-        host.camera.position.distanceTo(new THREE.Vector3(...curve.point)) > faceHit.distance + 0.5,
-    );
     const curveIsFilletBoundary =
       !curve ||
       curveOccludedByFace ||
       Boolean(curveWire?.isSmooth) ||
-      Boolean(curveWire?.isFilletTangent) ||
-      (Boolean(facePrefix) && curve.edgeName.includes(`${facePrefix}/`));
+      Boolean(curveWire?.isFilletTangent);
     if (curveIsFilletBoundary) {
       snapFilletRadius(matchedRadius);
       return true;

@@ -3,6 +3,7 @@ import '../../sketch/sketchEval';
 import '../../solid/extrudeEval';
 import '../../solid/filletEval';
 import { createNewDocument } from '../../core/document/types';
+import { createEmptyNameTable } from '../../core/naming/names';
 import { buildDocumentBodies } from '../regen';
 import { SMLibKernelAdapter, type TessellatedSolid } from '../adapter';
 import { detectConcentricWallPairs } from '../../solid/filletGizmo';
@@ -503,6 +504,231 @@ describe('Uniform-wall concentric fillets, thin-wall ordering & G2/G3 handling',
       expect(countUncutWallsAtCap(g3Preview)).toBe(0);
     } finally {
       smlib.setForgePreviewMode(false);
+    }
+  });
+
+  it('catches corrupted native fillets on coaxial cylinder-on-filleted-flange rings and builds a valid shaded concave ring in Forge', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = await import('@classcad/smlibwasm');
+    // Flange r=45.8, h=24.145 with top fillet R=8.4342 -> crest at r=37.3658, then coaxial boss rising directly from crest
+    const flange = smlib.Cylinder(45.8, 24.145, { align: ['center', 'center', 'min'] });
+    const topRim = flange.edges().filter((e) => Math.abs(e.center().z - 24.145) < 0.05);
+    const filletedFlange = flange.fillet(topRim, 8.4342);
+    const boss = smlib.Cylinder(45.8 - 8.4342, 30, { align: ['center', 'center', 'min'] }).moved(smlib.Pos(0, 0, 24.145));
+    const part = filletedFlange.fuse(boss);
+    const ring = [...part.edges()].find(
+      (e) => e.geomType === 'circle' && e.convexity === 'concave' && Math.abs(e.center().z - 24.145) < 0.2,
+    )!;
+    expect(ring).toBeDefined();
+
+    smlib.setForgePreviewMode(true);
+    try {
+      const res = part.fillet([ring], 5.8583);
+      expect(res.isValid()).toBe(true);
+      expect(res.volume).toBeGreaterThan(part.volume + 100);
+      const mesh = adapter.tessellateSolid('body1', res as never, createEmptyNameTable());
+      const totalTris = mesh.faces.reduce((s, f) => s + f.indices.length / 3, 0);
+      expect(totalTris).toBeGreaterThan(200);
+      // Verify breadth-first B-spline edge sampling never starves the second half of a 360-deg ring
+      const preview = adapter.tessellateDragPreview('body1', res as never);
+      const ringPreviewEdges = preview.edges.filter(
+        (ed) => ed.points.length >= 18 && ed.points[2]! > 18 && ed.points[2]! < 35,
+      );
+      expect(ringPreviewEdges.length).toBeGreaterThanOrEqual(2);
+      for (const ed of ringPreviewEdges) {
+        let maxStepDeg = 0;
+        for (let k = 3; k < ed.points.length; k += 3) {
+          const a0 = Math.atan2(ed.points[k - 2]!, ed.points[k - 3]!);
+          const a1 = Math.atan2(ed.points[k + 1]!, ed.points[k]!);
+          let da = Math.abs(a1 - a0);
+          if (da > Math.PI) da = 2 * Math.PI - da;
+          if ((da * 180) / Math.PI > maxStepDeg) maxStepDeg = (da * 180) / Math.PI;
+        }
+        expect(maxStepDeg).toBeLessThan(6.5);
+      }
+    } finally {
+      smlib.setForgePreviewMode(false);
+    }
+  });
+
+  it('rejects microscopic extDeg=2 sliver scratches when a straight Forge fillet crosses a pocket and cuts the full fillet volume', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = await import('@classcad/smlibwasm');
+    // Block with a rectangular pocket 17.5mm from one outer edge; fillet that outer edge past r > 17.5mm
+    const block = smlib.Box(90, 75, 50, { align: ['min', 'min', 'min'] });
+    const pocket = smlib.Box(36, 20, 10, { align: ['min', 'min', 'min'] }).moved(smlib.Pos(17.5, 25, 41));
+    const part = block.cut(pocket);
+    const edge = [...part.edges()].find(
+      (e) =>
+        e.geomType === 'line' &&
+        e.convexity === 'convex' &&
+        Math.abs(e.pointAt(0.5).x) < 0.1 &&
+        Math.abs(e.pointAt(0.5).z - 50) < 0.1,
+    )!;
+    expect(edge).toBeDefined();
+
+    smlib.setForgePreviewMode(true);
+    try {
+      for (const r of [19, 25, 30]) {
+        const res = part.fillet([edge], r);
+        expect(res.isValid()).toBe(true);
+        const dV = part.volume - res.volume;
+        const expected = (1 - Math.PI / 4) * r * r * edge.length;
+        expect(dV).toBeGreaterThan(expected * 0.5);
+      }
+    } finally {
+      smlib.setForgePreviewMode(false);
+    }
+  });
+
+  it('clips concave straight Forge fillets flush to adjacent convex cylinder walls and honors Circ/G2/G3/Custom profiles', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = await import('@classcad/smlibwasm');
+    const cylR = 37.35;
+    const cyl = smlib.Cylinder(cylR, 54.4, { align: ['center', 'center', 'min'] });
+    const topBox = smlib.Pos(-12.5, 0, 54.4).mul(smlib.Box(65, 90, 25.6, { align: ['center', 'center', 'min'] }));
+    const part = cyl.fuse(topBox);
+    const lipEdge = [...part.edges()].find(
+      (e) => e.geomType === 'line' && e.convexity === 'concave' && Math.abs(e.center().z - 54.4) < 0.1,
+    )!;
+    expect(lipEdge).toBeDefined();
+
+    const maxBlendRadius = (solid: typeof part): number => {
+      let maxR = 0;
+      for (const f of solid.faces()) {
+        if (f.isPlanar) continue;
+        // Blend faces sit above z = 54.4
+        const bb = f.bbox();
+        if (bb.max.z <= 54.45) continue;
+        for (const e of f.edges()) {
+          for (const t of [0, 0.25, 0.5, 0.75, 1]) {
+            const p = e.pointAt(t);
+            const r = Math.hypot(p.x, p.y);
+            if (r > maxR) maxR = r;
+          }
+        }
+      }
+      return maxR;
+    };
+
+    for (const r of [2.6441, 6.742]) {
+      const dVs: Record<string, number> = {};
+      for (const [label, opts] of [
+        ['Cust0.5', { continuity: 'G1', fullness: 0.5 }],
+        ['Circ', {}],
+        ['G2', { continuity: 'G2' }],
+        ['G3', { continuity: 'G3', fullness: 0.9 }],
+        ['Cust1.5', { continuity: 'G1', fullness: 1.5 }],
+      ] as const) {
+        const res = part.fillet([lipEdge], r, opts as never);
+        expect(res.isValid()).toBe(true);
+        expect(res.faces().length).toBe(10);
+        // Must clip flush to the cylinder exterior (zero floating half-pipe overhang)
+        expect(maxBlendRadius(res)).toBeLessThanOrEqual(cylR + 0.1);
+        dVs[label] = res.volume - part.volume;
+      }
+      expect(dVs['Cust0.5']).toBeGreaterThan(dVs['Circ']);
+      expect(dVs['Circ']).toBeGreaterThan(dVs['G2']);
+      expect(dVs['G2']).toBeGreaterThan(dVs['G3']);
+      expect(dVs['G3']).toBeGreaterThan(dVs['Cust1.5']);
+      expect(dVs['Cust1.5']).toBeGreaterThan(5);
+    }
+  });
+
+  it('honors Circ/G2/G3/Custom profiles on inner concave pocket edges', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = await import('@classcad/smlibwasm');
+    const blk = smlib.Box(60, 60, 40);
+    const pocket = smlib.Pos(0, 0, 10).mul(smlib.Box(20, 20, 30));
+    const part = blk.cut(pocket);
+    const floorEdge = [...part.edges()].find(
+      (e) => e.geomType === 'line' && e.convexity === 'concave' && Math.abs(e.start.z - e.end.z) < 0.1,
+    )!;
+    expect(floorEdge).toBeDefined();
+
+    const dVs: Record<string, number> = {};
+    for (const [label, opts] of [
+      ['Circ', {}],
+      ['G2', { continuity: 'G2' }],
+      ['G3', { continuity: 'G3', fullness: 0.9 }],
+      ['Cust1.5', { continuity: 'G1', fullness: 1.5 }],
+    ] as const) {
+      const res = part.fillet([floorEdge], 3, opts as never);
+      expect(res.isValid()).toBe(true);
+      dVs[label] = res.volume - part.volume;
+    }
+    expect(dVs['Circ']).toBeGreaterThan(dVs['G2']);
+    expect(dVs['G2']).toBeGreaterThan(dVs['G3']);
+    expect(dVs['G3']).toBeGreaterThan(dVs['Cust1.5']);
+    expect(dVs['Cust1.5']).toBeGreaterThan(5);
+  });
+
+  it('merges split/open concave cylinder+plane arcs, clips flush to overhanging walls, and honors Circ/G2/G3/Custom', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = await import('@classcad/smlibwasm');
+    // Cylinder r=37.35 meeting an overhanging top block whose back wall is only 4.2mm past the cylinder rim
+    const cyl = smlib.Cylinder(37.35, 54.4, { align: ['center', 'center', 'min'] });
+    const topBox = smlib.Pos(-10, 4.2, 54.4).mul(smlib.Box(80, 74.7, 26, { align: ['center', 'center', 'min'] }));
+    const part = cyl.fuse(topBox);
+    const concArcs = [...part.edges()].filter(
+      (e) => e.convexity === 'concave' && e.geomType !== 'line' && Math.abs(e.pointAt(0.5).z - 54.4) < 0.2,
+    );
+    expect(concArcs.length).toBeGreaterThan(0);
+
+    const dVs: Record<string, number> = {};
+    for (const [label, opts] of [
+      ['Circ', {}],
+      ['G2', { continuity: 'G2' }],
+      ['G3', { continuity: 'G3', fullness: 0.9 }],
+      ['Cust1.5', { continuity: 'G1', fullness: 1.5 }],
+    ] as const) {
+      const res = part.fillet(concArcs, 8.05, opts as never);
+      expect(res.isValid()).toBe(true);
+      // Must never protrude past the overhanging block's outer bounding box
+      expect(res.bbox().max.y).toBeLessThanOrEqual(part.bbox().max.y + 0.05);
+      expect(res.bbox().max.x).toBeLessThanOrEqual(part.bbox().max.x + 0.05);
+      dVs[label] = res.volume - part.volume;
+    }
+    expect(dVs['Circ']).toBeGreaterThan(dVs['G2']);
+    expect(dVs['G2']).toBeGreaterThan(dVs['G3']);
+    expect(dVs['G3']).toBeGreaterThan(dVs['Cust1.5']);
+    expect(dVs['Cust1.5']).toBeGreaterThan(10);
+  });
+
+  it('solves multi-edge inside pocket corners (3-edge U and 4-edge loop) across Circ/G2/G3/Custom', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = await import('@classcad/smlibwasm');
+    // Rotated block with 10mm-deep pocket (mirrors slanted pockets where native SMLib fails on 3-edge G2 and 4-edge G3)
+    const blk = smlib.Box(80, 80, 50);
+    const pkt = smlib.Pos(0, 0, 25).mul(smlib.Box(36, 20, 20));
+    const part = blk.cut(pkt).rotate(smlib.Axis.X, 22);
+    const floorEdges = [...part.edges()].filter(
+      (e) => e.geomType === 'line' && e.convexity === 'concave' && e.length > 15 && e.length < 38,
+    );
+    expect(floorEdges.length).toBe(4);
+
+    for (const subset of [floorEdges.slice(0, 3), floorEdges]) {
+      const dVs: Record<string, number> = {};
+      for (const [label, opts] of [
+        ['Circ', {}],
+        ['G2', { continuity: 'G2' }],
+        ['G3', { continuity: 'G3', fullness: 0.9 }],
+        ['Cust1.5', { continuity: 'G1', fullness: 1.5 }],
+      ] as const) {
+        const res = part.fillet(subset, 4, opts as never);
+        expect(res.isValid()).toBe(true);
+        dVs[label] = res.volume - part.volume;
+      }
+      expect(dVs['Circ']).toBeGreaterThan(dVs['G2']);
+      expect(dVs['G2']).toBeGreaterThan(dVs['G3']);
+      expect(dVs['G3']).toBeGreaterThan(dVs['Cust1.5']);
+      expect(dVs['Cust1.5']).toBeGreaterThan(50);
     }
   });
 });

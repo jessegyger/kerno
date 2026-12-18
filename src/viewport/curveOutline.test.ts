@@ -157,4 +157,40 @@ describe('curve outline edges', () => {
       expect(curveSilhouette(concaveFilletFace!, dir)).toEqual([]);
     }
   });
+
+  it('produces clean unbranched silhouettes with zero crow-foot whiskers on saddle-shaped concave torus rings', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const sm = await import('@classcad/smlibwasm');
+    const flange = sm.Cylinder(45.8, 24.145, { align: ['center', 'center', 'min'] });
+    const topRim = flange.edges().filter((e) => Math.abs(e.center().z - 24.145) < 0.05);
+    const filletedFlange = flange.fillet(topRim, 8.4342);
+    const boss = sm.Cylinder(45.8 - 8.4342, 30, { align: ['center', 'center', 'min'] }).moved(sm.Pos(0, 0, 24.145));
+    const part = filletedFlange.fuse(boss);
+    const ring = [...part.edges()].find(
+      (e) => e.geomType === 'circle' && e.convexity === 'concave' && Math.abs(e.center().z - 24.145) < 0.2,
+    )!;
+    const filleted = part.fillet([ring], 10.28);
+    const preview = adapter.tessellateDragPreview('body_ring', filleted as never);
+    const torusFaces = preview.faces.filter((f) => {
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (let k = 2; k < f.positions.length; k += 3) {
+        if (f.positions[k]! < minZ) minZ = f.positions[k]!;
+        if (f.positions[k]! > maxZ) maxZ = f.positions[k]!;
+      }
+      return f.geomType !== 'plane' && f.geomType !== 'cylinder' && maxZ > 24 && minZ < 32;
+    });
+    expect(torusFaces.length).toBeGreaterThan(0);
+
+    for (const ang of [0, 0.4, 1.1, 2.3]) {
+      const dir: [number, number, number] = [Math.cos(ang), Math.sin(ang), 0.35];
+      const cam: [number, number, number] = [Math.cos(ang) * 200, Math.sin(ang) * 200, 95];
+      for (const tf of torusFaces) {
+        const lines = curveSilhouette(tf, dir, cam);
+        // Clean left + right silhouette curves only — never 3+ branching crow's-foot whiskers.
+        expect(lines.length).toBeLessThanOrEqual(2);
+      }
+    }
+  });
 });
