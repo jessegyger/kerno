@@ -502,4 +502,56 @@ describe('Kernos Forge Tier 1 rolling-ball fillets', () => {
       previewApi.setForgePreviewMode?.(false);
     }
   });
+
+  it('keeps a continuous flat bridge at medium radii and removes the pie-slice wedge at large radii on a 6-edge cylinder+tab outer loop', () => {
+    const { Box, Cylinder, Pos, Vector } = smlib;
+    const tabRaw = Box(65, 85, 102, { align: ['max', 'center', 'min'] }).moved(Pos(12, 0, 0));
+    const vertCorners = tabRaw
+      .edges()
+      .filter((e) => {
+        const c = e.center();
+        return Math.abs(c.x - (12 - 65)) < 1e-2 && Math.abs(c.z - 51) < 1e-2;
+      });
+    const tab = tabRaw.fillet(vertCorners, 25.8, { propagate: false });
+    const cyl = Cylinder(70, 102, { align: ['center', 'center', 'min'] }).moved(Pos(67, 0, 0));
+    const part = tab.fuse(cyl);
+
+    const allTopEdges = part
+      .edges()
+      .filter((e) => Math.abs(e.center().z - 102) < 1e-2 && e.convexity === 'convex');
+    expect(allTopEdges.length).toBeGreaterThanOrEqual(6);
+
+    // Small/medium radius (r = 20.68): full outer loop succeeds cleanly
+    const r20 = part.fillet(allTopEdges, 20.68, { propagate: false });
+    expect(r20.isValid()).toBe(true);
+
+    // Medium radius (r = 39 < half tab width 42.5):
+    // Flat top bridge between cylinder and tab stays intact, while the corner inside the
+    // bridge sector is smoothly filleted (no sticking-out corner wedge).
+    const r39 = part.fillet(allTopEdges, 39, { propagate: false });
+    expect(r39.isValid()).toBe(true);
+    expect(r39.classify(new Vector(15, 0, 100))[0]).toBe('inside');
+    expect(r39.classify(new Vector(15, 0, 101.8))[0]).toBe('inside');
+    expect(r39.classify(new Vector(67, 0, 101.8))[0]).toBe('inside');
+    expect(r39.classify(new Vector(15, 32.5, 100))[0]).toBe('outside');
+
+    // Large radius (r = 54.73): cylinder flat-top circle (r_core = 15.27) stays completely
+    // unbroken with zero inverted crescent cuts, while the bridge wedge is removed.
+    const r55 = part.fillet(allTopEdges, 54.73, { propagate: false });
+    expect(r55.isValid()).toBe(true);
+    expect(r55.classify(new Vector(67 - 10, 0, 101.8))[0]).toBe('inside');
+    expect(r55.classify(new Vector(67 + 10, 0, 101.8))[0]).toBe('inside');
+    expect(r55.classify(new Vector(67, 10, 101.8))[0]).toBe('inside');
+    expect(r55.classify(new Vector(67, -10, 101.8))[0]).toBe('inside');
+    expect(r55.classify(new Vector(35, 0, 101.5))[0]).toBe('outside');
+    expect(r55.classify(new Vector(35, 0, 100))[0]).toBe('inside');
+
+    // Very large radius (r = 60.6 > half tab width 42.5):
+    // The 75-degree pie-slice wedge on top of the cylinder is completely removed.
+    const r60 = part.fillet(allTopEdges, 60.6, { propagate: false });
+    expect(r60.isValid()).toBe(true);
+    expect(r60.classify(new Vector(35, 0, 100))[0]).toBe('outside');
+    expect(r60.classify(new Vector(25, 17, 100))[0]).toBe('outside');
+    expect(r60.classify(new Vector(67, 0, 101.8))[0]).toBe('inside');
+  });
 });
