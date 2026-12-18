@@ -137,6 +137,8 @@ export interface WorkerFindMaxFilletOptions {
   concentricWall?: boolean;
   concentricWallRef?: 'outer' | 'inner';
   propagate?: boolean;
+  loHintMm?: number;
+  hiHintMm?: number;
 }
 
 export interface WorkerFindMaxFilletRequest {
@@ -677,7 +679,11 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       for (const [bodyId, group] of edgesByBody) {
         const host = bodies.find((b) => b.bodyId === bodyId)!;
         const resolved = resolveFilletEdges(host, group);
-        const found = adapter.findMaxFilletRadius(host.shape, resolved.names, 450, data.options);
+        const budgetMs =
+          data.options?.loHintMm && data.options?.hiHintMm && data.options.hiHintMm > data.options.loHintMm
+            ? 900
+            : 450;
+        const found = adapter.findMaxFilletRadius(host.shape, resolved.names, budgetMs, data.options);
         if (found.error && !firstError) firstError = found.error;
         if (found.maxRadiusMm < minMaxRadius) minMaxRadius = found.maxRadiusMm;
       }

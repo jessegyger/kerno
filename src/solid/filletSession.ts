@@ -33,6 +33,8 @@ export type MaxFilletFinderOptions = {
   concentricWall?: boolean;
   concentricWallRef?: ConcentricWallRef;
   propagate?: boolean;
+  loHintMm?: number;
+  hiHintMm?: number;
 };
 
 export type MaxFilletFinder = (
@@ -46,7 +48,10 @@ let selectionVersion = 0;
 let settlePreviewTimer: ReturnType<typeof setTimeout> | null = null;
 let maxSearchTimer: ReturnType<typeof setTimeout> | null = null;
 let maxSearchLaunchedVer = -1;
+let maxSearchInFlightVer = -1;
 let lastGoodDragRadiusMm: number | null = null;
+let highestGoodRadiusMm: number | null = null;
+let overshotDragRadiusMm: number | null = null;
 let requestedPreview: { ver: number; radiusMm: number } | null = null;
 /** Snapshot of the already-rendered solid held across rollback when entering Edit mode (zero flash, zero recompute). */
 let heldEditSolids: ReturnType<typeof useKernelStore.getState>['solids'] | null = null;
@@ -102,8 +107,11 @@ function resetPreviewTracking(clearKernelPreview = true): void {
   selectionVersion += 1;
   clearSettleTimer();
   clearMaxSearchTimer();
+  maxSearchInFlightVer = -1;
   requestedPreview = null;
   lastGoodDragRadiusMm = null;
+  highestGoodRadiusMm = null;
+  overshotDragRadiusMm = null;
   if (clearKernelPreview && !useKernelStore.getState().previewCommitHeld) {
     useKernelStore.getState().clearPreview();
   }
@@ -114,7 +122,11 @@ function activeMaxFinder(): MaxFilletFinder | null {
   return typeof Worker !== 'undefined' ? findMaxFilletRadius : null;
 }
 
-function startMaxRadiusSearch(edges: FilletEdgeRef[], force = false): void {
+function startMaxRadiusSearch(
+  edges: FilletEdgeRef[],
+  force = false,
+  bracket?: { loHintMm?: number; hiHintMm?: number },
+): void {
   clearMaxSearchTimer();
   if (edges.length === 0) return;
   // Never fire an eager 8-probe binary search onto the single Web Worker on every edge click —
@@ -127,6 +139,7 @@ function startMaxRadiusSearch(edges: FilletEdgeRef[], force = false): void {
   if (!finder) return;
   const ver = selectionVersion;
   maxSearchLaunchedVer = ver;
+  maxSearchInFlightVer = ver;
 
   const launch = () => {
     maxSearchTimer = null;
@@ -142,15 +155,19 @@ function startMaxRadiusSearch(edges: FilletEdgeRef[], force = false): void {
       concentricWall: current.concentricWall,
       concentricWallRef: current.concentricWallRef,
       propagate: current.tangentChain,
+      ...(bracket?.loHintMm && bracket.loHintMm > 0 ? { loHintMm: bracket.loHintMm } : {}),
+      ...(bracket?.hiHintMm && bracket.hiHintMm > 0 ? { hiHintMm: bracket.hiHintMm } : {}),
     };
     void finder(baseDoc, edges, maxOpts)
       .then((res) => {
+      if (maxSearchInFlightVer === ver) maxSearchInFlightVer = -1;
       if (ver !== selectionVersion) return;
       const state = useFilletStore.getState();
       if (!state.active) return;
 
       const maxR = Number.isFinite(res.maxRadiusMm) && res.maxRadiusMm > 0 ? res.maxRadiusMm : 0;
       if (maxR <= 0) {
+        overshotDragRadiusMm = null;
         if (res.error) {
           useFilletStore.setState({
             maxRadiusMm: 0,
@@ -164,8 +181,15 @@ function startMaxRadiusSearch(edges: FilletEdgeRef[], force = false): void {
       }
 
       const curR = parseRadiusMm(state.radius);
+      const overshot = overshotDragRadiusMm;
+      const shouldRefineOvershoot =
+        !state.radiusTyped &&
+        overshot !== null &&
+        overshot >= maxR - 1e-4 &&
+        Math.abs(curR - maxR) > 1e-3;
       const shouldClampToMax =
         curR > maxR + 1e-4 ||
+        shouldRefineOvershoot ||
         (state.atMaxLimit &&
           state.dragging &&
           !state.radiusTyped &&
@@ -174,18 +198,21 @@ function startMaxRadiusSearch(edges: FilletEdgeRef[], force = false): void {
       if (shouldClampToMax) {
         if (!state.radiusTyped) {
           // User dragged past the true limit before the background max finished:
-          // snap cleanly onto the exact max detent so the fillet never disappears.
-          const clamped = formatUserLength(maxR);
+          // snap cleanly onto the exact refined max detent so fast drags never stop early.
+          const targetR = overshot !== null && curR <= maxR + 1e-4 ? Math.min(maxR, overshot) : maxR;
+          overshotDragRadiusMm = null;
+          const clamped = formatUserLength(targetR);
           useFilletStore.setState({
             maxRadiusMm: maxR,
             radius: clamped,
-            atMaxLimit: true,
+            atMaxLimit: targetR >= maxR - 1e-4,
             previewSuppressed: false,
             limitWarning: null,
             settledRadiusMm: null,
           });
-          scheduleSettlePreview(maxR, 0);
+          scheduleSettlePreview(targetR, 0);
         } else {
+          overshotDragRadiusMm = null;
           useFilletStore.setState({
             maxRadiusMm: maxR,
             atMaxLimit: false,
@@ -195,6 +222,7 @@ function startMaxRadiusSearch(edges: FilletEdgeRef[], force = false): void {
           });
         }
       } else {
+        overshotDragRadiusMm = null;
         useFilletStore.setState({
           maxRadiusMm: maxR,
           atMaxLimit: curR > 0 && curR >= maxR - 1e-4,
@@ -204,6 +232,8 @@ function startMaxRadiusSearch(edges: FilletEdgeRef[], force = false): void {
       }
     })
     .catch(() => {
+      if (maxSearchInFlightVer === ver) maxSearchInFlightVer = -1;
+      overshotDragRadiusMm = null;
       // Non-fatal: dragging and settle previews still function normally.
     });
   };
@@ -777,6 +807,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     if (!state.active || (state.edges.length === 0 && state.vertices.length === 0)) return;
     const radiusMm = parseRadiusMm(state.radius);
     if (!(radiusMm > 0)) return;
+    if (maxSearchInFlightVer === selectionVersion && overshotDragRadiusMm !== null) return;
     if (state.edges.length > 0 && state.maxRadiusMm !== null && radiusMm > state.maxRadiusMm + 1e-4) return;
     if (state.settledRadiusMm !== null && Math.abs(state.settledRadiusMm - radiusMm) < 1e-4) return;
     scheduleSettlePreview(radiusMm, 0);
@@ -793,6 +824,19 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     let effectiveRadiusStr = radius;
     let radiusMm = parseRadiusMm(radius);
     const maxR = prev.maxRadiusMm;
+
+    if (source !== 'drag') {
+      overshotDragRadiusMm = null;
+    } else if (maxR === null && maxSearchInFlightVer === selectionVersion && overshotDragRadiusMm !== null) {
+      // While the worker is bisecting [lastGoodDragRadiusMm, failedRadius], don't flood the worker
+      // queue with doomed previews at even larger radii; if the user drags back inward, cancel the
+      // overshoot hold and resume live streaming immediately.
+      if (lastGoodDragRadiusMm !== null && radiusMm >= lastGoodDragRadiusMm + 1e-4) {
+        overshotDragRadiusMm = Math.max(overshotDragRadiusMm, radiusMm);
+        return;
+      }
+      overshotDragRadiusMm = null;
+    }
 
     // Hard-stop detent while dragging: clamp at maxRadiusMm so the fillet stays visible at the farthest valid size.
     let atMaxLimit = false;
@@ -1492,10 +1536,17 @@ useKernelStore.subscribe((state, prev) => {
 
   if (state.previewError) {
     requestedPreview = null;
+    const loHint =
+      highestGoodRadiusMm !== null && highestGoodRadiusMm > 0 && highestGoodRadiusMm < req.radiusMm - 1e-4
+        ? highestGoodRadiusMm
+        : undefined;
+    const hiHint = req.radiusMm > 0 ? req.radiusMm : undefined;
     if (fillet.dragging) {
       useKernelStore.setState({ previewError: null });
+      overshotDragRadiusMm = Math.max(overshotDragRadiusMm ?? 0, curR, req.radiusMm);
       // Immediately bump the radius input back to the last valid preview so pressing Enter
-      // commits cleanly instead of failing, and lazily find the exact max radius in the background.
+      // commits cleanly instead of failing, and refine [loHint, hiHint] in the worker to land
+      // on the exact true max radius instead of stopping early at lastGoodDragRadiusMm.
       if (!fillet.radiusTyped && lastGoodDragRadiusMm !== null && lastGoodDragRadiusMm > 0 && curR > lastGoodDragRadiusMm + 1e-4) {
         useFilletStore.setState({
           radius: formatUserLength(lastGoodDragRadiusMm),
@@ -1505,7 +1556,7 @@ useKernelStore.subscribe((state, prev) => {
         });
       }
       if (fillet.maxRadiusMm === null && fillet.edges.length > 0 && maxSearchTimer === null) {
-        startMaxRadiusSearch(fillet.edges, true);
+        startMaxRadiusSearch(fillet.edges, true, { loHintMm: loHint, hiHintMm: hiHint });
       }
       return;
     }
@@ -1516,7 +1567,7 @@ useKernelStore.subscribe((state, prev) => {
         settledRadiusMm: null,
       });
       if (fillet.maxRadiusMm === null && fillet.edges.length > 0 && maxSearchTimer === null) {
-        startMaxRadiusSearch(fillet.edges, true);
+        startMaxRadiusSearch(fillet.edges, true, { loHintMm: loHint, hiHintMm: hiHint });
       }
     }
     return;
@@ -1526,6 +1577,7 @@ useKernelStore.subscribe((state, prev) => {
     requestedPreview = null;
     if (req.radiusMm > 0) {
       lastGoodDragRadiusMm = req.radiusMm;
+      highestGoodRadiusMm = highestGoodRadiusMm === null ? req.radiusMm : Math.max(highestGoodRadiusMm, req.radiusMm);
     }
     if (Math.abs(curR - req.radiusMm) < 1e-4) {
       useFilletStore.setState({

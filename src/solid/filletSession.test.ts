@@ -463,5 +463,77 @@ describe('filletSession store', () => {
       useKernelStore.setState({ regeneratePreview: origRegen, clearPreview: origClear });
     }
   });
+
+  it('brackets [lastGoodDragRadiusMm, failedRadius] on fast drag overshoot and refines cleanly to true max', async () => {
+    const requestedRadii: number[] = [];
+    const origRegen = useKernelStore.getState().regeneratePreview;
+    const origClear = useKernelStore.getState().clearPreview;
+    const regenMock = vi.fn((doc: { features: Array<{ params: Record<string, unknown> }> }) => {
+      const f = doc.features[doc.features.length - 1];
+      requestedRadii.push(parseFloat(String(f.params.radius)));
+    });
+    const origWorker = (globalThis as { Worker?: unknown }).Worker;
+    (globalThis as { Worker?: unknown }).Worker = function MockWorker() {};
+    useKernelStore.setState({
+      regeneratePreview: regenMock,
+      clearPreview: vi.fn(),
+      previewSolids: null,
+      previewError: null,
+      previewBusy: false,
+      previewCommitHeld: false,
+    });
+
+    let resolveMax!: (v: { maxRadiusMm: number }) => void;
+    let receivedBracket: { loHintMm?: number; hiHintMm?: number } | undefined;
+
+    try {
+      useFilletStore.getState().open();
+      useFilletStore.getState().toggleEdge(topoEdgeRef('body_a', 'E{box/top | box/right}', blank));
+
+      // Wire finder after edge selection to mirror real lazy-on-error worker search
+      setMaxFilletFinder(async (_doc, _edges, opts) => {
+        receivedBracket = { loHintMm: opts?.loHintMm, hiHintMm: opts?.hiHintMm };
+        return new Promise((resolve) => {
+          resolveMax = resolve;
+        });
+      });
+
+      useFilletStore.getState().beginDrag();
+      useFilletStore.getState().setRadius('18', 'drag');
+      useKernelStore.setState({
+        previewSolids: [{ bodyId: 'body_a', marker: 'ok_18' }] as never,
+        previewError: null,
+        previewBusy: false,
+      });
+
+      // Fast drag jumps straight from 18 to 28 (past true max 23.5)
+      useFilletStore.getState().setRadius('28', 'drag');
+      useKernelStore.setState({ previewError: 'Fillet failed.', previewBusy: false });
+
+      // Must pass the exact [18, 28] bracket to findMaxFilletRadius and hold 18 while refining
+      expect(receivedBracket).toEqual({ loHintMm: 18, hiHintMm: 28 });
+      expect(useFilletStore.getState().radius).toBe('18');
+      expect(useFilletStore.getState().atMaxLimit).toBe(true);
+
+      // Pointer jitter further past limit while refining must NOT spam doomed previews
+      const countBeforeJitter = requestedRadii.length;
+      useFilletStore.getState().setRadius('31', 'drag');
+      expect(requestedRadii.length).toBe(countBeforeJitter);
+
+      // Even if user releases the mouse button before refinement returns, resolving 23.5 snaps right to 23.5
+      useFilletStore.getState().endDrag();
+      resolveMax({ maxRadiusMm: 23.5 });
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(useFilletStore.getState().maxRadiusMm).toBeCloseTo(23.5, 4);
+      expect(useFilletStore.getState().radius).toBe('23.5');
+      expect(useFilletStore.getState().atMaxLimit).toBe(true);
+      expect(requestedRadii[requestedRadii.length - 1]).toBeCloseTo(23.5, 4);
+    } finally {
+      (globalThis as { Worker?: unknown }).Worker = origWorker;
+      setMaxFilletFinder(null);
+      useKernelStore.setState({ regeneratePreview: origRegen, clearPreview: origClear });
+    }
+  });
 });
 

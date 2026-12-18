@@ -1343,6 +1343,8 @@ export function findMaxFilletRadius(
     concentricWall?: boolean;
     concentricWallRef?: 'outer' | 'inner';
     propagate?: boolean;
+    loHintMm?: number;
+    hiHintMm?: number;
   },
 ): Promise<{ maxRadiusMm: number; error?: string }> {
   if (!workerInstance && typeof Worker !== 'undefined') {

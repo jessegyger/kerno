@@ -187,5 +187,55 @@ describe('Uniform-wall concentric fillets, thin-wall ordering & G2/G3 handling',
       concentricWallRef: 'outer',
     });
     expect(okG3.part.isValid()).toBe(true);
+
+    // Tight bracketed max-radius search [loHintMm, hiHintMm] nails the exact Mitre limit on a 20mm cube (~5.78mm)
+    const cube20 = adapter.createBox('cube20', 20, 20, 20);
+    const all12 = [...cube20.nameTable.edges.keys()];
+    const bracketed = adapter.findMaxFilletRadius(cube20.shape, all12, 1200, {
+      cornerFlavor: 'mitre',
+      loHintMm: 4,
+      hiHintMm: 14,
+    });
+    expect(bracketed.maxRadiusMm).toBeGreaterThan(5.5);
+    expect(bracketed.maxRadiusMm).toBeLessThan(6.2);
+    const okBracket = adapter.filletNamedEdges(cube20.shape, bracketed.maxRadiusMm, all12, 'f_bracket_max', {
+      cornerFlavor: 'mitre',
+    });
+    expect(okBracket.part.isValid()).toBe(true);
+    expect(() =>
+      adapter.filletNamedEdges(cube20.shape, bracketed.maxRadiusMm + 0.5, all12, 'f_bracket_over', {
+        cornerFlavor: 'mitre',
+      }),
+    ).toThrow();
+  });
+
+  it('builds a seamless 360-degree revolved dome on a cylinder+tab 6-edge outer loop at large radii with zero petal slits', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    // Build via Kernos cylinder + rounded-end tab matching the 6-edge outer loop
+    const smlib = await import('@classcad/smlibwasm');
+    const cyl = smlib.Cylinder(60, 80, { align: ['center', 'center', 'min'] });
+    const tab = smlib.Box(100, 70, 80, { align: ['min', 'center', 'min'] });
+    const base = cyl.fuse(tab);
+    const tabVerts = base.edges().filter((e) => Math.abs(e.start.z - e.end.z) > 70 && e.center().x > 99);
+    const body = base.fillet(tabVerts, 15);
+    const topEdges = body.edges().filter((e) => Math.abs(e.start.z - 80) < 0.1 && Math.abs(e.end.z - 80) < 0.1);
+    expect(topEdges).toHaveLength(6);
+
+    for (const r of [15, 30, 45, 55, 60]) {
+      const res = body.fillet(topEdges, r);
+      expect(res.isValid()).toBe(true);
+      if (r >= 45) {
+        // Previously 24 faces with petal slits & vertical radial cliff walls; 360° dome envelope yields <= 17 clean faces
+        expect(res.faces().length).toBeLessThanOrEqual(17);
+        // Zero vertical radial cliff planes inside the cylinder dome (x in [2, 46], z spanning > 20mm)
+        const cliffPlanes = res.faces().filter((f) => {
+          if (f.geomType !== 'plane') return false;
+          const bb = f.bbox();
+          return bb.min.x > 1 && bb.max.x < 49.5 && bb.max.z - bb.min.z > 20;
+        });
+        expect(cliffPlanes).toHaveLength(0);
+      }
+    }
   });
 });

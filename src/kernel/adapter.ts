@@ -4738,6 +4738,10 @@ export class SMLibKernelAdapter {
       concentricWall?: boolean;
       concentricWallRef?: 'outer' | 'inner';
       propagate?: boolean;
+      /** Known-working lower bound from live drag preview so search skips probing below it. */
+      loHintMm?: number;
+      /** Known-failing upper bound from live drag preview so search bisects [loHintMm, hiHintMm] directly. */
+      hiHintMm?: number;
     },
   ): { maxRadiusMm: number; error?: string } {
     if (!this.smlib) throw new Error('Kernel not initialized');
@@ -4811,6 +4815,16 @@ export class SMLibKernelAdapter {
         }
       };
 
+      const loHint =
+        options?.loHintMm !== undefined && Number.isFinite(options.loHintMm) && options.loHintMm > 0
+          ? options.loHintMm
+          : null;
+      const hiHint =
+        options?.hiHintMm !== undefined && Number.isFinite(options.hiHintMm) && options.hiHintMm > 0
+          ? options.hiHintMm
+          : null;
+      const hasTightBracket = loHint !== null && hiHint !== null && hiHint > loHint + 1e-4;
+
       // Start from a local geometric scale instead of the full solid diagonal so we avoid
       // wasting seconds probing absurd radii (e.g. 400mm on a 15mm hole or thin wall).
       const localSeed = Number.isFinite(adjSpan)
@@ -4818,91 +4832,109 @@ export class SMLibKernelAdapter {
         : Number.isFinite(minEdgeLen)
           ? minEdgeLen * 0.25
           : 1;
-      const r0 = Math.max(0.05, Math.min(maxSearchHi * 0.25, localSeed));
+      const searchCeiling = hiHint !== null ? Math.min(maxSearchHi, hiHint) : maxSearchHi;
+      const r0 = Math.max(
+        0.05,
+        Math.min(searchCeiling * 0.5, maxSearchHi * 0.25, localSeed),
+      );
 
       let lo = 0;
       let hi: number | null = null;
       let lastError: string | null = null;
-      let smallestFailed = Infinity;
+      let smallestFailed = hiHint ?? Infinity;
 
-      const first = tryRadius(r0);
-      if (first.ok) {
-        lo = r0;
-        // Exponentially double until we bracket a failing upper bound (or reach maxSearchHi).
-        let cand = Math.min(maxSearchHi, lo * 2);
-        while (cand > lo + 0.02 && performance.now() - startedAt < budgetMs) {
-          const res = tryRadius(cand);
-          if (res.ok) {
-            lo = cand;
-            if (cand >= maxSearchHi - 0.02) {
-              return { maxRadiusMm: Math.floor(lo * 100) / 100 };
-            }
-            cand = Math.min(maxSearchHi, lo * 2);
-          } else {
-            const nudge = Math.min(maxSearchHi, cand * 1.02);
-            if (nudge > cand + 0.02 && performance.now() - startedAt < budgetMs * 0.5) {
-              const past = tryRadius(nudge);
-              if (past.ok) {
-                lo = nudge;
-                if (nudge >= maxSearchHi - 0.02) {
-                  return { maxRadiusMm: Math.floor(lo * 100) / 100 };
-                }
-                cand = Math.min(maxSearchHi, lo * 2);
-                continue;
-              }
-            }
-            hi = cand;
-            lastError = res.err;
-            break;
-          }
-        }
-        // If we hit the time ceiling before finding a failing upper bound, return indeterminate
-        // (maxRadiusMm: 0 without error) rather than clamping the user at a jitter-dependent ceiling.
-        if (hi === null) {
-          return { maxRadiusMm: 0 };
-        }
+      if (hasTightBracket) {
+        // Caller already proved `loHint` succeeds and `hiHint` fails for this exact selection/mode:
+        // skip exponential probing entirely and bisect [loHint, hiHint] immediately.
+        lo = loHint!;
+        hi = hiHint!;
       } else {
-        if (first.err && FATAL_UNFILLETABLE_RE.test(first.err)) {
-          return { maxRadiusMm: 0, error: first.err };
-        }
-        hi = r0;
-        smallestFailed = r0;
-        lastError = first.err;
-
-        // Step down geometrically (following setback hints when smaller than hi) to find a working lower bound.
-        let probe = first.hint !== null && first.hint > 0 && first.hint < hi ? first.hint * 0.9 : hi * 0.25;
-        for (let i = 0; i < 5 && performance.now() - startedAt < budgetMs; i += 1) {
-          if (probe <= 0.01) break;
-          const res = tryRadius(probe);
-          if (res.ok) {
-            lo = probe;
-            break;
-          }
-          if (res.err && FATAL_UNFILLETABLE_RE.test(res.err)) {
-            return { maxRadiusMm: 0, error: res.err };
-          }
-          hi = probe;
-          smallestFailed = Math.min(smallestFailed, probe);
-          lastError = res.err;
-          probe = res.hint !== null && res.hint > 0 && res.hint < hi ? res.hint * 0.9 : probe * 0.25;
-        }
-
-        // Only declare the edge un-filletable if a tiny radius actually fails; otherwise return
-        // indeterminate so a slow probe never blocks valid radii like 1 mm.
-        if (lo === 0) {
-          const tinyR = Math.min(0.05, Number.isFinite(minEdgeLen) ? minEdgeLen * 0.02 : 0.05, hi * 0.5);
-          if (tinyR > 1e-4 && tinyR < smallestFailed - 1e-5) {
-            if (performance.now() - startedAt >= budgetMs) {
-              return { maxRadiusMm: 0 };
+        const first = tryRadius(r0);
+        if (first.ok) {
+          lo = r0;
+          // Exponentially double until we bracket a failing upper bound (or reach searchCeiling).
+          let cand = Math.min(searchCeiling, lo * 2);
+          while (cand > lo + 0.02 && performance.now() - startedAt < budgetMs) {
+            if (hiHint !== null && cand >= hiHint - 1e-4) {
+              hi = hiHint;
+              break;
             }
-            const tinyRes = tryRadius(tinyR);
-            if (tinyRes.ok) {
-              lo = tinyR;
+            const res = tryRadius(cand);
+            if (res.ok) {
+              lo = cand;
+              if (cand >= maxSearchHi - 0.02) {
+                return { maxRadiusMm: Math.floor(lo * 100) / 100 };
+              }
+              cand = Math.min(searchCeiling, lo * 2);
             } else {
-              return { maxRadiusMm: 0, error: tinyRes.err ?? lastError ?? 'Selected edge(s) cannot be filleted.' };
+              const nudge = Math.min(searchCeiling, cand * 1.02);
+              if (nudge > cand + 0.02 && performance.now() - startedAt < budgetMs * 0.5) {
+                const past = tryRadius(nudge);
+                if (past.ok) {
+                  lo = nudge;
+                  if (nudge >= maxSearchHi - 0.02) {
+                    return { maxRadiusMm: Math.floor(lo * 100) / 100 };
+                  }
+                  cand = Math.min(searchCeiling, lo * 2);
+                  continue;
+                }
+              }
+              hi = cand;
+              lastError = res.err;
+              break;
             }
-          } else {
-            return { maxRadiusMm: 0, error: lastError ?? 'Selected edge(s) cannot be filleted.' };
+          }
+          if (hi === null && hiHint !== null && lo < hiHint) {
+            hi = hiHint;
+          }
+          // If we hit the time ceiling before finding a failing upper bound, return indeterminate
+          // (maxRadiusMm: 0 without error) rather than clamping the user at a jitter-dependent ceiling.
+          if (hi === null) {
+            return { maxRadiusMm: 0 };
+          }
+        } else {
+          if (first.err && FATAL_UNFILLETABLE_RE.test(first.err)) {
+            return { maxRadiusMm: 0, error: first.err };
+          }
+          hi = r0;
+          smallestFailed = Math.min(smallestFailed, r0);
+          lastError = first.err;
+
+          // Step down geometrically (following setback hints when smaller than hi) to find a working lower bound.
+          let probe = first.hint !== null && first.hint > 0 && first.hint < hi ? first.hint * 0.9 : hi * 0.25;
+          for (let i = 0; i < 5 && performance.now() - startedAt < budgetMs; i += 1) {
+            if (probe <= 0.01) break;
+            const res = tryRadius(probe);
+            if (res.ok) {
+              lo = probe;
+              break;
+            }
+            if (res.err && FATAL_UNFILLETABLE_RE.test(res.err)) {
+              return { maxRadiusMm: 0, error: res.err };
+            }
+            hi = probe;
+            smallestFailed = Math.min(smallestFailed, probe);
+            lastError = res.err;
+            probe = res.hint !== null && res.hint > 0 && res.hint < hi ? res.hint * 0.9 : probe * 0.25;
+          }
+
+          // Only declare the edge un-filletable if a tiny radius actually fails; otherwise return
+          // indeterminate so a slow probe never blocks valid radii like 1 mm.
+          if (lo === 0) {
+            const tinyR = Math.min(0.05, Number.isFinite(minEdgeLen) ? minEdgeLen * 0.02 : 0.05, hi * 0.5);
+            if (tinyR > 1e-4 && tinyR < smallestFailed - 1e-5) {
+              if (performance.now() - startedAt >= budgetMs) {
+                return { maxRadiusMm: 0 };
+              }
+              const tinyRes = tryRadius(tinyR);
+              if (tinyRes.ok) {
+                lo = tinyR;
+              } else {
+                return { maxRadiusMm: 0, error: tinyRes.err ?? lastError ?? 'Selected edge(s) cannot be filleted.' };
+              }
+            } else {
+              return { maxRadiusMm: 0, error: lastError ?? 'Selected edge(s) cannot be filleted.' };
+            }
           }
         }
       }
@@ -4911,8 +4943,10 @@ export class SMLibKernelAdapter {
       let hiBound: number = hi;
 
       // Deterministic bisection of [lo, hiBound] to nail the true max radius cleanly.
-      for (let i = 0; i < 6 && performance.now() - startedAt < budgetMs; i += 1) {
-        if (hiBound - lo <= Math.max(0.02, hiBound * 0.015)) break;
+      const maxBisectIters = hasTightBracket ? 7 : 6;
+      const stopTol = Math.max(0.02, hiBound * (hasTightBracket ? 0.005 : 0.015));
+      for (let i = 0; i < maxBisectIters && performance.now() - startedAt < budgetMs; i += 1) {
+        if (hiBound - lo <= stopTol) break;
         const mid = (lo + hiBound) / 2;
         const res = tryRadius(mid);
         if (res.ok) {
