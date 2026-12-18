@@ -1626,9 +1626,9 @@
     },
     {
       "faceCount": 379,
-      "edgeCount": 1092,
+      "edgeCount": 1093,
       "volume": 4058.196,
-      "surfaceArea": 4799.716,
+      "surfaceArea": 4799.717,
       "bbox": [
         -32.7,
         -24.325,
@@ -7374,7 +7374,7 @@
         },
         {
           "geomType": "plane",
-          "area": 0.171,
+          "area": 0.172,
           "centroid": [
             -21.125,
             -24.31,
