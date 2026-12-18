@@ -71,6 +71,8 @@ export interface KernelClientState {
   previewBusy: boolean;
   /** Enter has committed. The preview mesh stays until that rebuild's solids arrive. */
   previewCommitHeld: boolean;
+  /** Feature edit rolled back the timeline; keep the currently rendered solid on screen until a real edit preview replaces it or edit closes. */
+  previewEditHeld: boolean;
   /** True while commitGate is probing an edit before applying it. */
   commitProbing: boolean;
   /** Shown after a failed edit is cancelled. Cleared by the next user edit, not by the rebuild that follows the undo. */
@@ -118,6 +120,8 @@ export interface KernelClientState {
   setTessQuality: (quality: ResolvedTessQuality) => void;
   clearPreview: () => void;
   holdPreview: () => void;
+  /** Freeze the currently rendered solids in `previewSolids` across a feature-edit rollback so editing never flashes pre-feature geometry. */
+  holdSolidsForEdit: (solids?: TessellatedSolid[]) => boolean;
   /** Drop the preview and remember why the edit was cancelled. The document is left unchanged. */
   failCommit: (message: string) => void;
 }
@@ -138,6 +142,10 @@ let inFlightRegenActive = false;
 let inFlightRegenDocId: string | null = null;
 let inFlightRegenFeatureCount = 0;
 let inFlightRegenStartedAt = 0;
+/** True between `holdSolidsForEdit()` and the ensuing React-effect rollback `regenerate()` dispatch. */
+let keepPreviewForEditRollback = false;
+/** Regen generations belonging to an edit rollback whose completion must preserve `previewSolids`. */
+const regenKeepsPreview = new Set<number>();
 let pendingRegenDoc: DocumentModel | null = null;
 let pendingRegenGen = 0;
 let pendingRegenSkipTess = false;
@@ -379,6 +387,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
   previewError: null,
   previewBusy: false,
   previewCommitHeld: false,
+  previewEditHeld: false,
   commitProbing: false,
   commitError: null,
   lastSolveTimeMs: 0,
@@ -426,6 +435,8 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     if (current.status === 'ready' && !current.hydratedFromCache && current.displayRecipeHash === recipeHash) {
       return;
     }
+    keepPreviewForEditRollback = false;
+    regenKeepsPreview.clear();
     set({
       solids,
       features: [],
@@ -435,6 +446,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       previewError: null,
       commitError: null,
       previewCommitHeld: false,
+      previewEditHeld: false,
       status: 'loading_model',
       errorMessage: null,
       progress: 0.05,
@@ -443,6 +455,8 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
   },
 
   clearForDocumentSwitch: () => {
+    keepPreviewForEditRollback = false;
+    regenKeepsPreview.clear();
     set({
       solids: [],
       features: [],
@@ -452,6 +466,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       previewError: null,
       commitError: null,
       previewCommitHeld: false,
+      previewEditHeld: false,
       status: 'loading_model',
       errorMessage: null,
       progress: 0.08,
@@ -652,6 +667,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
           previewSolids: merged,
           previewError: null,
           previewBusy: previewWorkerBusy,
+          previewEditHeld: false,
         });
         return;
       }
@@ -715,7 +731,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
             next.error && (!next.solids || next.solids.length === 0) && get().previewSolids?.length
               ? get().previewSolids
               : next.solids;
-          set({ previewSolids: keptSolids, previewError: next.error, previewBusy: previewWorkerBusy });
+          set({ previewSolids: keptSolids, previewError: next.error, previewBusy: previewWorkerBusy, previewEditHeld: false });
           return;
         }
 
@@ -783,6 +799,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
             previewSolids: null,
             previewError: null,
             previewCommitHeld: false,
+            previewEditHeld: false,
             commitError: revert,
             errorMessage: data.error ?? revert,
             lastSolveTimeMs: data.solveTimeMs,
@@ -835,10 +852,15 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
             );
           const incomingSolids =
             data.reusedCachedSolids && get().solids.length > 0 ? get().solids : data.solids;
-          // Only keep previewSolids if a NEW preview was started AFTER this committed regen began.
+          // Keep previewSolids if an edit rollback is holding the current solid on screen,
+          // if this regen itself was the edit rollback (whose initial preview may have already
+          // finished before rollback completed), or if a NEW preview started after dispatch.
           // Never let an old preview block Undo/Redo or any committed rebuild from refreshing the viewport.
+          const wasEditRollbackRegen = regenKeepsPreview.delete(data.generation);
           const keepNewerPreview =
-            !get().previewCommitHeld && currentPreviewGeneration > previewGenAtDispatch;
+            get().previewEditHeld ||
+            wasEditRollbackRegen ||
+            (!get().previewCommitHeld && currentPreviewGeneration > previewGenAtDispatch);
           const handed = commitRegenState(incomingSolids, get().previewSolids, keepNewerPreview);
           reresolveSelection(handed.solids);
           let activeDoc = docForGen;
@@ -982,7 +1004,13 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     currentGeneration++;
     const gen = currentGeneration;
     regenDocsByGen.set(gen, doc);
-    if (!get().previewCommitHeld) {
+    const fromEditRollback = keepPreviewForEditRollback;
+    if (fromEditRollback) {
+      keepPreviewForEditRollback = false;
+      regenKeepsPreview.add(gen);
+    }
+    const keepHeldPreview = get().previewCommitHeld || get().previewEditHeld || fromEditRollback;
+    if (!keepHeldPreview) {
       currentPreviewGeneration++;
       pendingPreviewDoc = null;
       pendingPreviewGen = 0;
@@ -1019,7 +1047,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       generation: gen,
       progress: hasLoadedOnce ? 0.1 : 0.12,
       progressDetail: null,
-      ...(!get().previewCommitHeld
+      ...(!keepHeldPreview
         ? { previewSolids: null, previewError: null, previewBusy: false }
         : {}),
     });
@@ -1076,7 +1104,13 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
     currentGeneration++;
     const gen = currentGeneration;
     regenDocsByGen.set(gen, doc);
-    if (!get().previewCommitHeld) {
+    const fromEditRollback = keepPreviewForEditRollback;
+    if (fromEditRollback) {
+      keepPreviewForEditRollback = false;
+      regenKeepsPreview.add(gen);
+    }
+    const keepHeldPreview = get().previewCommitHeld || get().previewEditHeld || fromEditRollback;
+    if (!keepHeldPreview) {
       currentPreviewGeneration++;
       pendingPreviewDoc = null;
       pendingPreviewGen = 0;
@@ -1207,26 +1241,53 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
   },
 
   clearPreview: () => {
+    keepPreviewForEditRollback = false;
+    regenKeepsPreview.clear();
     currentPreviewGeneration++;
     pendingPreviewDoc = null;
     pendingPreviewGen = 0;
     pendingFacePullReq = null;
     minAcceptedFacePullGen = currentPreviewGeneration;
     lastDisplayedFacePullGen = currentPreviewGeneration;
-    set({ previewSolids: null, previewError: null, previewBusy: false, previewCommitHeld: false });
+    set({ previewSolids: null, previewError: null, previewBusy: false, previewCommitHeld: false, previewEditHeld: false });
   },
 
   holdPreview: () => {
+    keepPreviewForEditRollback = false;
+    regenKeepsPreview.clear();
     currentPreviewGeneration++;
     pendingPreviewDoc = null;
     pendingPreviewGen = 0;
     pendingFacePullReq = null;
     minAcceptedFacePullGen = currentPreviewGeneration;
     lastDisplayedFacePullGen = currentPreviewGeneration;
-    set({ previewBusy: false, previewCommitHeld: true });
+    set({ previewBusy: false, previewCommitHeld: true, previewEditHeld: false });
+  },
+
+  holdSolidsForEdit: (solids?: TessellatedSolid[]) => {
+    const held = solids ?? get().previewSolids ?? get().solids;
+    if (!held || held.length === 0) return false;
+    keepPreviewForEditRollback = true;
+    regenKeepsPreview.clear();
+    currentPreviewGeneration++;
+    pendingPreviewDoc = null;
+    pendingPreviewGen = 0;
+    pendingFacePullReq = null;
+    minAcceptedFacePullGen = currentPreviewGeneration;
+    lastDisplayedFacePullGen = currentPreviewGeneration;
+    set({
+      previewSolids: held,
+      previewError: null,
+      previewBusy: false,
+      previewEditHeld: true,
+      previewCommitHeld: false,
+    });
+    return true;
   },
 
   failCommit: (message: string) => {
+    keepPreviewForEditRollback = false;
+    regenKeepsPreview.clear();
     currentPreviewGeneration++;
     pendingPreviewDoc = null;
     pendingPreviewGen = 0;
@@ -1238,6 +1299,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
       previewError: null,
       previewBusy: false,
       previewCommitHeld: false,
+      previewEditHeld: false,
       commitError: message,
     });
   },

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import '../core/commands/coreCommands';
-import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
+import { beginFeatureEditHold, resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import { useDocumentStore } from '../core/commands/store';
 import { mintId } from '../core/document/edit';
 import type { FeatureNode } from '../core/document/types';
@@ -339,7 +339,9 @@ export const usePatternPathStore = create<PatternPathSession>((set, get) => ({
     const flip = Boolean(feature.params.flip);
 
     set({ active: false, editingId: feature.id });
+    const { atTip, held } = beginFeatureEditHold(feature.id);
     if (!rollBeforeFeature(feature.id)) {
+      useKernelStore.getState().clearPreview();
       deactivateTool('patternPath3d');
       set({ ...INITIAL_STATE });
       resumeFeatureTip();
@@ -382,17 +384,17 @@ export const usePatternPathStore = create<PatternPathSession>((set, get) => ({
       startPoint,
       flip,
     });
-    get().syncPreview();
+    if (!(held && atTip)) get().syncPreview();
   },
 
   close: () => {
     const editing = get().editingId;
     cancelPreviewTimer();
     deactivateTool('patternPath3d');
+    if (editing) resumeFeatureTip();
     if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     set({ ...INITIAL_STATE });
-    if (editing) resumeFeatureTip();
   },
 
   setType: (type) => {

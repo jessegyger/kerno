@@ -6,7 +6,7 @@ import { activateTool, deactivateTool, registerToolSession } from '../session/to
 import { findMaxFilletRadius, useKernelStore } from '../kernel/client';
 import { runAcceptedCommand } from '../kernel/commitGate';
 import { DocumentModel, FeatureNode } from '../core/document/types';
-import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
+import { beginFeatureEditHold, resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import { formatUserLength } from '../core/expressions/units';
 import { formatSketchMm } from '../sketch/snaps';
 import {
@@ -692,12 +692,8 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       feature.params.concentricWallRef === 'inner' ? 'inner' : 'outer';
     const radiusMm = parseRadiusMm(radius);
     set({ active: false, editingId: feature.id });
-    if (vertices.length > 0 && existingSolids.length > 0) {
-      heldEditSolids = existingSolids;
-      useKernelStore.setState({ previewSolids: existingSolids, previewError: null, previewCommitHeld: true });
-    } else {
-      heldEditSolids = null;
-    }
+    const { atTip, held } = beginFeatureEditHold(feature.id);
+    heldEditSolids = held && atTip ? existingSolids : null;
     if (!rollBeforeFeature(feature.id)) {
       heldEditSolids = null;
       useKernelStore.getState().clearPreview();
@@ -751,7 +747,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     if (edges.length > 0) {
       showEdges(edges);
       startMaxRadiusSearch(edges);
-      if (radiusMm > 0) scheduleSettlePreview(radiusMm, TYPE_SETTLE_MS);
+      if (!heldEditSolids && radiusMm > 0) scheduleSettlePreview(radiusMm, 0);
     } else if (!heldEditSolids && radiusMm > 0) {
       scheduleSettlePreview(radiusMm, 0);
     }

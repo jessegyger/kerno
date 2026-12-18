@@ -7,7 +7,7 @@ import { activateTool, deactivateTool, registerToolSession } from '../session/to
 import { useKernelStore } from '../kernel/client';
 import { runAcceptedCommand } from '../kernel/commitGate';
 import { DocumentModel, FeatureNode } from '../core/document/types';
-import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
+import { beginFeatureEditHold, resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import './chamfer';
 import { type ChamferEdgeRef, type ChamferMode } from './chamfer';
 import { type VertexTargetRef } from './fillet';
@@ -430,12 +430,8 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     const rawSwapped = Array.isArray(feature.params.swapped) ? feature.params.swapped : [];
     const swapped = edges.map((_, i) => Boolean(rawSwapped[i]));
     set({ active: false, editingId: feature.id });
-    if (vertices.length > 0 && existingSolids.length > 0) {
-      heldEditSolids = existingSolids;
-      useKernelStore.setState({ previewSolids: existingSolids, previewError: null, previewCommitHeld: true });
-    } else {
-      heldEditSolids = null;
-    }
+    const { atTip, held } = beginFeatureEditHold(feature.id);
+    heldEditSolids = held && atTip ? existingSolids : null;
     if (!rollBeforeFeature(feature.id)) {
       heldEditSolids = null;
       useKernelStore.getState().clearPreview();
@@ -470,7 +466,7 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     });
     if (edges.length > 0) {
       showEdges(edges);
-      refreshChamferPreview('type');
+      if (!heldEditSolids) refreshChamferPreview('type');
     } else if (!heldEditSolids) {
       refreshChamferPreview('type');
     }

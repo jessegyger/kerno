@@ -5,7 +5,7 @@
  * The preview is the real command on a throw-away branch, so it matches the commit.
  */
 import { create } from 'zustand';
-import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
+import { beginFeatureEditHold, resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import { useDocumentStore } from '../core/commands/store';
 import type { FeatureNode } from '../core/document/types';
 import type { TopoRef } from '../core/naming/topoRef';
@@ -241,17 +241,19 @@ export const useLoftStore = create<LoftSession>((set, get) => {
     close: () => {
       const editing = get().editingId;
       deactivateTool('loft');
+      if (editing) resumeFeatureTip();
       if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
       set({ ...idle });
       useSelectionStore.getState().clearRegions();
       useSelectionStore.getState().setFace(null);
-      if (editing) resumeFeatureTip();
     },
 
     edit: (feature) => {
       activateTool('loft', 'Solid');
       set({ ...idle, editingId: feature.id });
+      const { atTip, held } = beginFeatureEditHold(feature.id);
       if (!rollBeforeFeature(feature.id)) {
+        useKernelStore.getState().clearPreview();
         deactivateTool('loft');
         set({ ...idle });
         resumeFeatureTip();
@@ -299,7 +301,7 @@ export const useLoftStore = create<LoftSession>((set, get) => {
         operationLocked: true,
       });
       highlight(sections);
-      get().syncPreview();
+      if (!(held && atTip)) get().syncPreview();
     },
 
     toggleProfile: (loop) => {

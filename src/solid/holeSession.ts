@@ -3,7 +3,7 @@ import '../core/commands/coreCommands';
 import { useDocumentStore } from '../core/commands/store';
 import { type ExpressionInput, asExprString, lengthMm, parameterContext, toExpression } from '../core/expressions/parameters';
 import { FeatureNode, type Ref } from '../core/document/types';
-import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
+import { beginFeatureEditHold, resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import { useKernelStore } from '../kernel/client';
 import { runAcceptedCommand } from '../kernel/commitGate';
 import { signatureFromOrigin, topoFaceRef, type TopoRef } from '../core/naming/topoRef';
@@ -423,7 +423,9 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
     const placementMode: HolePlacementMode = feature.params.placementMode === 'multiple' ? 'multiple' : 'single';
     const spots = spotsOf(feature, placement);
     set({ active: false, editingId: feature.id });
+    const { atTip, held } = beginFeatureEditHold(feature.id);
     if (!rollBeforeFeature(feature.id)) {
+      useKernelStore.getState().clearPreview();
       deactivateTool('hole');
       set({
         active: false,
@@ -463,16 +465,16 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
       error: null as string | null,
     };
     set({ ...next, ...withArrows({ ...get(), ...next }) });
-    get().syncPreview();
+    if (!(held && atTip)) get().syncPreview();
   },
 
   close: () => {
     const editing = get().editingId;
     deactivateTool('hole');
+    if (editing) resumeFeatureTip();
     if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     set({ active: false, editingId: null, placement: null, spots: [], arrow: null, diameterArrow: null, previewDrag: false, error: null });
-    if (editing) resumeFeatureTip();
   },
 
   setSize: (size) => {

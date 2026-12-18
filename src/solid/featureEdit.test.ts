@@ -333,4 +333,101 @@ describe('feature edit and the two hovers', () => {
     ).toBeNull();
     expect(allBodiesCenter([])).toBeNull();
   });
+
+  it('holds rendered solids across rollback and skips redundant preview on tip Fillet & Extrude edits', () => {
+    const fakeSolid = {
+      bodyId: 'body_main',
+      faces: [],
+      edges: [],
+      volume: 1000,
+      memory: { usedMb: 1, peakMb: 1, allocCount: 1 },
+      nameTable: { faces: new Map(), edges: new Map(), vertices: new Map(), unnamedFaces: [], unnamedEdges: [], unnamedVertices: [] },
+    };
+    const sketch = square('sk_hold', false);
+    const lines = ['sk_holda', 'sk_holdb', 'sk_holdc', 'sk_holdd'];
+    const extrude = feature({
+      id: 'ex_hold',
+      type: 'solid.extrude',
+      name: 'Extrude 1',
+      params: {
+        profiles: [{ sketch: 'sk_hold', lines }],
+        distance: '12',
+        distance2: '0',
+        span: 'one',
+        operation: 'new',
+        body: 'body_main',
+      },
+    });
+    const fillet = feature({
+      id: 'fil_hold',
+      type: 'solid.fillet',
+      name: 'Fillet 1',
+      params: { radius: { expr: '3', unit: 'length' } },
+      refs: { edges: [topoEdgeRef('body_main', 'E{top|front}', blank)] },
+    });
+    const prevSolids = useKernelStore.getState().solids;
+    try {
+      useDocumentStore.setState({
+        document: { ...createNewDocument('Part'), features: [sketch, extrude, fillet] },
+      });
+      useKernelStore.setState({
+        solids: [fakeSolid] as unknown as typeof prevSolids,
+        previewSolids: null,
+        previewEditHeld: false,
+        previewCommitHeld: false,
+      });
+
+      // 1. Editing the tip edge Fillet holds the rendered solid on screen and marks settledRadiusMm
+      useFilletStore.getState().edit(fillet);
+      expect(useDocumentStore.getState().document.rollbackIndex).toBe(2);
+      expect(useKernelStore.getState().previewEditHeld).toBe(true);
+      expect(useKernelStore.getState().previewSolids).toHaveLength(1);
+      expect(useFilletStore.getState().settledRadiusMm).toBe(3);
+
+      // Canceling converts previewEditHeld -> previewCommitHeld so returning to tip never flashes either
+      useFilletStore.getState().close();
+      expect(useDocumentStore.getState().document.rollbackIndex).toBeNull();
+      expect(useKernelStore.getState().previewCommitHeld).toBe(true);
+      expect(useKernelStore.getState().previewEditHeld).toBe(false);
+
+      // 2. Editing an earlier (non-tip) Extrude does NOT set editHeldUnchanged (because Fillet 1 follows it)
+      useKernelStore.setState({
+        solids: [fakeSolid] as unknown as typeof prevSolids,
+        previewSolids: null,
+        previewEditHeld: false,
+        previewCommitHeld: false,
+      });
+      useExtrudeStore.getState().edit(extrude);
+      expect(useDocumentStore.getState().document.rollbackIndex).toBe(1);
+      expect(useExtrudeStore.getState().editHeldUnchanged).toBe(false);
+      useExtrudeStore.getState().close();
+
+      // 3. Editing a tip Extrude holds the rendered solid with editHeldUnchanged until distance changes
+      useDocumentStore.setState({
+        document: { ...createNewDocument('Part'), features: [sketch, extrude] },
+      });
+      useKernelStore.setState({
+        solids: [fakeSolid] as unknown as typeof prevSolids,
+        previewSolids: null,
+        previewEditHeld: false,
+        previewCommitHeld: false,
+      });
+      useExtrudeStore.getState().edit(extrude);
+      expect(useKernelStore.getState().previewEditHeld).toBe(true);
+      expect(useKernelStore.getState().previewSolids).toHaveLength(1);
+      expect(useExtrudeStore.getState().editHeldUnchanged).toBe(true);
+
+      // First edit clears editHeldUnchanged so live preview takes over immediately
+      useExtrudeStore.getState().setDistance('18', 'drag');
+      expect(useExtrudeStore.getState().editHeldUnchanged).toBe(false);
+      useExtrudeStore.getState().close();
+    } finally {
+      useKernelStore.setState({
+        solids: prevSolids,
+        previewSolids: null,
+        previewEditHeld: false,
+        previewCommitHeld: false,
+      });
+    }
+  });
 });

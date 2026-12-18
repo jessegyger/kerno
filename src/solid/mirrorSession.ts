@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import '../core/commands/coreCommands';
-import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
+import { beginFeatureEditHold, resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import { useDocumentStore } from '../core/commands/store';
 import { mintId } from '../core/document/edit';
 import { FeatureNode, GeomSignature } from '../core/document/types';
@@ -196,7 +196,9 @@ export const useMirrorStore = create<MirrorSession>((set, get) => ({
     const bodyIds = mirrorType === 'bodies' ? stringIds(feature.params.bodies) : [];
 
     set({ active: false, editingId: feature.id });
+    const { atTip, held } = beginFeatureEditHold(feature.id);
     if (!rollBeforeFeature(feature.id)) {
+      useKernelStore.getState().clearPreview();
       deactivateTool('mirror3d');
       set(defaultState());
       resumeFeatureTip();
@@ -262,15 +264,15 @@ export const useMirrorStore = create<MirrorSession>((set, get) => ({
       hoveredFace: null,
       error: null,
     });
-    get().syncPreview();
+    if (!(held && atTip)) get().syncPreview();
   },
 
   close: () => {
     const editingId = get().editingId;
     deactivateTool('mirror3d');
+    if (editingId) resumeFeatureTip();
     if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
     set(defaultState());
-    if (editingId) resumeFeatureTip();
   },
 
   setType: (type) => {

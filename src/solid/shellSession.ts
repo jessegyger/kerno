@@ -3,7 +3,7 @@ import '../core/commands/coreCommands';
 import { useDocumentStore } from '../core/commands/store';
 import { type ExpressionInput, asExprString, parameterContext, toLengthExpression, userLengthMm } from '../core/expressions/parameters';
 import { FeatureNode, type Ref } from '../core/document/types';
-import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
+import { beginFeatureEditHold, resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import { useKernelStore } from '../kernel/client';
 import { runAcceptedCommand } from '../kernel/commitGate';
 import { signatureFromOrigin, topoFaceRef, type TopoRef } from '../core/naming/topoRef';
@@ -513,7 +513,9 @@ export const useShellStore = create<ShellSession>((set, get) => ({
     const target: ShellTarget = openings.length === 0 ? 'body' : 'face';
     const thickness = asExprString((feature.params.thickness as ExpressionInput | undefined) ?? '2');
     set({ active: false, editingId: feature.id });
+    const { atTip, held } = beginFeatureEditHold(feature.id);
     if (!rollBeforeFeature(feature.id)) {
+      useKernelStore.getState().clearPreview();
       deactivateTool('shell');
       set({ active: false, editingId: null, target: 'face', openings: [], bodyId: null, anchor: null, hoveredBodyId: null, error: null });
       resumeFeatureTip();
@@ -530,16 +532,16 @@ export const useShellStore = create<ShellSession>((set, get) => ({
       error: null as string | null,
     };
     set({ ...next, anchor: computeAnchor(next) });
-    get().syncPreview();
+    if (!(held && atTip)) get().syncPreview();
   },
 
   close: () => {
     const editing = get().editingId;
     deactivateTool('shell');
+    if (editing) resumeFeatureTip();
     if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     set({ active: false, editingId: null, target: 'face', openings: [], bodyId: null, anchor: null, hoveredBodyId: null, error: null });
-    if (editing) resumeFeatureTip();
   },
 
   setTarget: (target) => {

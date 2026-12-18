@@ -1563,6 +1563,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const extrudeFaceBinding = useExtrudeStore((s) => s.faceBinding);
   const extrudePullMode = useExtrudeStore((s) => s.pullMode);
   const extrudeOffsetType = useExtrudeStore((s) => s.offsetType);
+  const extrudeEditHeldUnchanged = useExtrudeStore((s) => s.editHeldUnchanged);
   const extrudeSketchFreeToMove = useExtrudeStore((s) => s.sketchFreeToMove);
   const extrudeBindingAtTip = useExtrudeStore((s) => s.bindingAtTip);
   const filletEdges = useFilletStore((s) => s.edges);
@@ -7747,7 +7748,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       facePullSettleKeyRef.current = null;
       facePullReleaseTriggerRef.current = null;
       const kernelState = useKernelStore.getState();
-      const holdingBrepPreview = Boolean(kernelState.previewCommitHeld && kernelState.previewSolids);
+      const holdingBrepPreview = Boolean((kernelState.previewCommitHeld || kernelState.previewEditHeld) && kernelState.previewSolids);
       if (!decision.clear && !holdingBrepPreview) {
         setExtrudePreviewBusy(previewRef.current, arrowsRef.current, true);
         return;
@@ -7765,6 +7766,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     }
     const chosen = new Set(loopSelected);
     const profiles = loops.filter((loop) => chosen.has(loop.key));
+    const holdingUnchangedEdit = Boolean(extrudeEditHeldUnchanged && useKernelStore.getState().previewEditHeld);
     let distance = 0;
     let distance2 = 0;
     if (extrudeDistance.trim()) {
@@ -7835,14 +7837,16 @@ function disposeThreeObject(obj: THREE.Object3D): void {
                   },
                 ],
               };
-              useKernelStore.getState().regeneratePreview(previewDoc);
+              if (!holdingUnchangedEdit) {
+                useKernelStore.getState().regeneratePreview(previewDoc);
+              }
             }
           }
         } else {
           facePullSettleKeyRef.current = null;
           facePullReleaseTriggerRef.current = null;
           const ks = useKernelStore.getState();
-          if (ks.previewSolids && !ks.previewCommitHeld) ks.clearPreview();
+          if (ks.previewSolids && !ks.previewCommitHeld && !holdingUnchangedEdit) ks.clearPreview();
         }
       } else {
         const built = multiFacePullPreview(document, solids, extrudeFaces, distance, {
@@ -7921,7 +7925,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         const isCutFeature = feat?.params.operation === 'cut';
         if (feat && !isCutFeature && featProfiles.length > 0 && !(operationNow === 'cut' && distance > 0)) {
           const ks = useKernelStore.getState();
-          if ((ks.previewSolids || ks.previewError) && !ks.previewCommitHeld) ks.clearPreview();
+          if ((ks.previewSolids || ks.previewError) && !ks.previewCommitHeld && !holdingUnchangedEdit) ks.clearPreview();
           if (Math.abs(distance) > 1e-4) {
             try {
               const ctx = parameterContext(document);
@@ -8055,7 +8059,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
                 }
                 facePullSettleKeyRef.current = settleKey;
                 facePullReleaseTriggerRef.current = null;
-                if (!kernelCommitProbing) {
+                if (!kernelCommitProbing && !holdingUnchangedEdit) {
                   triggerExactBrepPreview();
                 }
               }
@@ -8067,11 +8071,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               facePullSettleKeyRef.current = null;
               facePullReleaseTriggerRef.current = null;
               const ks = useKernelStore.getState();
-              if (ks.previewSolids && !ks.previewCommitHeld) ks.clearPreview();
+              if (ks.previewSolids && !ks.previewCommitHeld && !holdingUnchangedEdit) ks.clearPreview();
             }
           } else {
             const ks = useKernelStore.getState();
-            if ((ks.previewSolids || ks.previewError) && !ks.previewCommitHeld) ks.clearPreview();
+            if ((ks.previewSolids || ks.previewError) && !ks.previewCommitHeld && !holdingUnchangedEdit) ks.clearPreview();
             const pickedFaces =
               pickedIndices.length > 0
                 ? pickedIndices.map((idx) => solid.faces[idx])
@@ -8142,7 +8146,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       taperDegVal = parseDeg(extrudeTaper);
       taper2DegVal = extrudeSpan === 'two' ? parseDeg(extrudeTaper2) : taperDegVal;
     }
-    const extrudeMeshT0 = profiles.length > 0 && Math.abs(distance) > 1e-4 ? performance.now() : 0;
+    if (!holdingUnchangedEdit && profiles.length > 0) {
+      const ks = useKernelStore.getState();
+      if (ks.previewEditHeld) ks.clearPreview();
+    }
+    const extrudeMeshT0 = !holdingUnchangedEdit && profiles.length > 0 && Math.abs(distance) > 1e-4 ? performance.now() : 0;
     arrowsRef.current = syncExtrudePreview(
       previewRef.current,
       profiles,
@@ -8156,7 +8164,22 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       taperDegVal,
       taper2DegVal,
     );
-    if (operationNow !== 'cut') {
+    if (holdingUnchangedEdit) {
+      // The real committed solid is already held in `previewSolids`; keep only the 3D drag
+      // arrows visible and hide the duplicate procedural overlay mesh to prevent z-fighting.
+      const arrowRoots = new Set<THREE.Object3D>(arrowsRef.current.map((a) => a.root));
+      previewRef.current.traverse((obj) => {
+        if (obj === previewRef.current) return;
+        let cur: THREE.Object3D | null = obj;
+        while (cur && cur !== previewRef.current) {
+          if (arrowRoots.has(cur)) return;
+          cur = cur.parent;
+        }
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.LineSegments) {
+          obj.visible = false;
+        }
+      });
+    } else if (operationNow !== 'cut') {
       const pullBodyId = extrudeFace?.bodyId ?? extrudeFaces[0]?.bodyId;
       const bodyAppearance = pullBodyId ? document.bodies[pullBodyId]?.appearance : undefined;
       if (bodyAppearance) {
@@ -8189,7 +8212,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       setExtrudePreviewBusy(previewRef.current, arrowsRef.current, true);
     }
     applyPullHideRef.current();
-  }, [extrudeActive, extrudeEditingId, editingSolidsPending, kernelCommitProbing, loops, loopSelected, extrudeDistance, extrudeDistance2, extrudeTaper, extrudeTaper2, extrudeSpan, extrudeOperation, extrudeReversed, extrudeFace, extrudeFaces, extrudeFaceBinding, extrudePullMode, extrudeOffsetType, extrudeSketchFreeToMove, extrudeBindingAtTip, solids, previewSolids, previewError, document, kernelStatus, kernelGeneration]);
+  }, [extrudeActive, extrudeEditingId, extrudeEditHeldUnchanged, editingSolidsPending, kernelCommitProbing, loops, loopSelected, extrudeDistance, extrudeDistance2, extrudeTaper, extrudeTaper2, extrudeSpan, extrudeOperation, extrudeReversed, extrudeFace, extrudeFaces, extrudeFaceBinding, extrudePullMode, extrudeOffsetType, extrudeSketchFreeToMove, extrudeBindingAtTip, solids, previewSolids, previewError, document, kernelStatus, kernelGeneration]);
 
   useEffect(() => {
     if (!extrudeActive || !extrudeFace || extrudeFaces.length > 1 || editingSolidsPending) return;

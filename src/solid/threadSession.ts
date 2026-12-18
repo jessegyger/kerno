@@ -9,7 +9,7 @@ import {
   userLengthMm,
 } from '../core/expressions/parameters';
 import { FeatureNode, type Ref } from '../core/document/types';
-import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
+import { beginFeatureEditHold, resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import { useKernelStore } from '../kernel/client';
 import type { TessellatedFaceMesh } from '../kernel/adapter';
 import { runAcceptedCommand } from '../kernel/commitGate';
@@ -372,7 +372,9 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       : 'metric';
     const side: ThreadSide = feature.params.side === 'internal' ? 'internal' : 'external';
     set({ active: false, editingId: feature.id });
+    const { atTip, held } = beginFeatureEditHold(feature.id);
     if (!rollBeforeFeature(feature.id)) {
+      useKernelStore.getState().clearPreview();
       deactivateTool('thread');
       set({
         active: false,
@@ -403,12 +405,13 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       face: faceRef ? enrichPickFromRef(faceRef, side) : null,
       error: null,
     });
-    get().syncPreview();
+    if (!(held && atTip)) get().syncPreview();
   },
 
   close: () => {
     const editing = get().editingId;
     deactivateTool('thread');
+    if (editing) resumeFeatureTip();
     if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     set({
@@ -418,7 +421,6 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       error: null,
       sideLocked: false,
     });
-    if (editing) resumeFeatureTip();
   },
 
   pickFace: (face) => {

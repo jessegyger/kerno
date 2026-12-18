@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import '../core/commands/coreCommands';
-import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
+import { beginFeatureEditHold, resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import { useDocumentStore } from '../core/commands/store';
 import { FeatureNode, Ref } from '../core/document/types';
 import { parameterContext, toLengthExpression, userLengthMm } from '../core/expressions/parameters';
@@ -167,7 +167,9 @@ export const useCombineStore = create<CombineSession>((set, get) => ({
         : [];
 
     set({ active: false, editingId: feature.id });
+    const { atTip, held } = beginFeatureEditHold(feature.id);
     if (!rollBeforeFeature(feature.id)) {
+      useKernelStore.getState().clearPreview();
       deactivateTool('combine');
       set({
         active: false,
@@ -205,13 +207,14 @@ export const useCombineStore = create<CombineSession>((set, get) => ({
       hoveredFace: null,
       error: null,
     });
-    get().syncPreview();
+    if (!(held && atTip)) get().syncPreview();
   },
 
   close: () => {
     clearClearancePreviewTimer();
     const editingId = get().editingId;
     deactivateTool('combine');
+    if (editingId) resumeFeatureTip();
     if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
     set({
       active: false,
@@ -230,7 +233,6 @@ export const useCombineStore = create<CombineSession>((set, get) => ({
       hoveredFace: null,
       error: null,
     });
-    if (editingId) resumeFeatureTip();
   },
 
   setPick: (pick) => set({ pick, hoveredBodyId: null, hoveredFace: null, error: null }),

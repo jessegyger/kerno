@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { useDocumentStore } from '../core/commands/store';
 import { mintId } from '../core/document/edit';
 import { DocumentModel, FeatureNode } from '../core/document/types';
-import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
+import { beginFeatureEditHold, resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import { angleDeg, asExprString, type ExpressionInput, lengthMm, parameterContext, toExpression, toLengthExpression, userLengthMm } from '../core/expressions/parameters';
 import { useKernelStore } from '../kernel/client';
 import { runAcceptedCommand } from '../kernel/commitGate';
@@ -176,6 +176,8 @@ interface ExtrudeSession {
   bindingAtTip: boolean;
   /** When `open()` on a cap face jumped into `edit(Extrude1)`, remember that face so the user can 1-click switch to a new Push/Pull or Extrude on it. */
   editOriginFace: PickedFace | null;
+  /** True while editing a tip extrude/push-pull before any parameter changes; holds the already-rendered solid on screen with zero flash or re-solve. */
+  editHeldUnchanged: boolean;
   /** Persist this profile extrude in fast Mesh mode (manifold-3d) instead of SMLib B-Rep. */
   meshMode: boolean;
   error: string | null;
@@ -227,6 +229,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
   sketchFreeToMove: false,
   bindingAtTip: false,
   editOriginFace: null,
+  editHeldUnchanged: false,
   meshMode: false,
   error: null,
 
@@ -301,6 +304,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       sketchFreeToMove,
       bindingAtTip,
       editOriginFace: null,
+      editHeldUnchanged: false,
       error: null,
     });
   },
@@ -338,6 +342,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       sketchFreeToMove,
       bindingAtTip,
       editOriginFace: null,
+      editHeldUnchanged: false,
       error: null,
     });
   },
@@ -345,6 +350,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
   close: () => {
     const editing = get().editingId;
     const face = get().face;
+    const wasHeld = get().editHeldUnchanged;
     deactivateTool('extrude');
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     set({
@@ -363,17 +369,26 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       sketchFreeToMove: false,
       bindingAtTip: false,
       editOriginFace: null,
+      editHeldUnchanged: false,
     });
     if (editing) resumeFeatureTip();
-    if (face && !useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
+    const ks = useKernelStore.getState();
+    if ((face || wasHeld || ks.previewEditHeld) && !ks.previewCommitHeld) ks.clearPreview();
   },
 
   edit: (feature) => {
     activateTool('extrude', 'Solid');
     const profiles = storedProfiles(feature);
-    set({ active: false, editingId: feature.id, editSketchIds: [] });
+    set({ active: false, editingId: feature.id, editSketchIds: [], editHeldUnchanged: false });
+    const { atTip, held } = beginFeatureEditHold(feature.id);
+    if (held && !atTip && profiles.length > 0) {
+      // Mid-timeline sketch-profile extrude uses a procedural preview on top of the rolled-back solid:
+      // hold only until rollback finishes so the procedural mesh takes over in the same frame.
+      useKernelStore.getState().holdPreview();
+    }
     if (!rollBeforeFeature(feature.id)) {
-      set({ active: false, editingId: null, editSketchIds: [], error: null });
+      useKernelStore.getState().clearPreview();
+      set({ active: false, editingId: null, editSketchIds: [], editHeldUnchanged: false, error: null });
       resumeFeatureTip();
       return;
     }
@@ -452,6 +467,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
             ? 'slide'
             : 'push-pull',
       offsetType: 'new-offset',
+      editHeldUnchanged: held && atTip,
       error: null,
     });
   },
@@ -482,50 +498,51 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       error: null,
       distanceTyped: source === 'type',
       toFace: nextToFace,
+      editHeldUnchanged: false,
     });
   },
   setDistance2: (distance2) => {
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
-    set({ distance2, error: null });
+    set({ distance2, error: null, editHeldUnchanged: false });
   },
   setTaper: (taper) => {
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
-    set({ taper, error: null });
+    set({ taper, error: null, editHeldUnchanged: false });
   },
   setTaper2: (taper2) => {
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
-    set({ taper2, error: null });
+    set({ taper2, error: null, editHeldUnchanged: false });
   },
   setOperation: (operation) => {
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
-    set({ operation, operationLocked: true, error: null });
+    set({ operation, operationLocked: true, error: null, editHeldUnchanged: false });
   },
   setPullMode: (pullMode) => {
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     const prev = get();
     const nextOp =
       pullMode === 'push-pull' && prev.operation === 'new' ? 'join' : prev.operation;
-    set({ pullMode, operation: nextOp, error: null });
+    set({ pullMode, operation: nextOp, error: null, editHeldUnchanged: false });
   },
   setOffsetType: (offsetType) => {
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
-    set({ offsetType, error: null });
+    set({ offsetType, error: null, editHeldUnchanged: false });
   },
   setMeshMode: (meshMode) => {
-    set({ meshMode, error: null });
+    set({ meshMode, error: null, editHeldUnchanged: false });
   },
   nudgeOperation: (signed, cutsMaterial = false) => {
     if (get().operationLocked) return;
     const hasBody = !!lastSolidBodyId(useDocumentStore.getState().document);
     const next = inferExtrudeOperation(hasBody, !!get().face, signed, cutsMaterial);
-    if (get().operation !== next) set({ operation: next });
+    if (get().operation !== next) set({ operation: next, editHeldUnchanged: false });
   },
   setFace: (face) => {
     if (face) useSelectionStore.getState().clearRegions();
     const doc = useDocumentStore.getState().document;
     const next = face ? [copyFace(face)] : [];
     const { faceBinding, sketchFreeToMove, bindingAtTip } = resolveFaceBindingState(doc, next);
-    set({ face: next[0] ?? null, faces: next, toFace: null, faceBinding, sketchFreeToMove, bindingAtTip, error: null });
+    set({ face: next[0] ?? null, faces: next, toFace: null, faceBinding, sketchFreeToMove, bindingAtTip, editHeldUnchanged: false, error: null });
   },
   toggleFace: (face) => {
     const prev = get();
@@ -553,26 +570,28 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
       sketchFreeToMove,
       bindingAtTip,
       pullMode: nextPullMode,
+      editHeldUnchanged: false,
       error: null,
     });
   },
   setSpan: (span) => {
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
-    if (span === 'two') set({ span, distance2: '', toFace: null, error: null, pendingFocus: 2 });
-    else set({ span, ...(span !== 'one' ? { toFace: null } : {}), error: null, pendingFocus: null });
+    if (span === 'two') set({ span, distance2: '', toFace: null, error: null, pendingFocus: 2, editHeldUnchanged: false });
+    else set({ span, ...(span !== 'one' ? { toFace: null } : {}), error: null, pendingFocus: null, editHeldUnchanged: false });
   },
 
   flip: () => {
     const distance = get().distance.trim();
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     if (!distance || distance === '0' || distance === '-0' || distance === '-') {
-      set({ reversed: !get().reversed, distance: '', distanceTyped: false, toFace: null, error: null });
+      set({ reversed: !get().reversed, distance: '', distanceTyped: false, toFace: null, editHeldUnchanged: false, error: null });
       return;
     }
     set({
       reversed: false,
       distance: distance.startsWith('-') ? distance.slice(1) : `-${distance}`,
       distanceTyped: false,
+      editHeldUnchanged: false,
       toFace: null,
       error: null,
     });

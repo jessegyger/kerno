@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import '../core/commands/coreCommands';
-import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
+import { beginFeatureEditHold, resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import { useDocumentStore } from '../core/commands/store';
 import { mintId } from '../core/document/edit';
 import type { FeatureNode, GeomSignature } from '../core/document/types';
@@ -320,7 +320,9 @@ export const usePatternRectStore = create<PatternRectSession>((set, get) => ({
     const bodyIds = patternType === 'bodies' ? stringIds(feature.params.bodies) : [];
 
     set({ active: false, editingId: feature.id });
+    const { atTip, held } = beginFeatureEditHold(feature.id);
     if (!rollBeforeFeature(feature.id)) {
+      useKernelStore.getState().clearPreview();
       deactivateTool('patternRect3d');
       set(defaultState());
       resumeFeatureTip();
@@ -375,15 +377,15 @@ export const usePatternRectStore = create<PatternRectSession>((set, get) => ({
       spacingType2: sp2,
       directionType2: feature.params.directionType2 === 'symmetric' ? 'symmetric' : 'oneSide',
     });
-    get().syncPreview();
+    if (!(held && atTip)) get().syncPreview();
   },
 
   close: () => {
     const editingId = get().editingId;
     deactivateTool('patternRect3d');
+    if (editingId) resumeFeatureTip();
     if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
     set(defaultState());
-    if (editingId) resumeFeatureTip();
   },
 
   setMode: (mode) => {

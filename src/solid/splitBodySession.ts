@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import '../core/commands/coreCommands';
-import { resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
+import { beginFeatureEditHold, resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import { useDocumentStore } from '../core/commands/store';
 import type { FeatureNode } from '../core/document/types';
 import { useKernelStore } from '../kernel/client';
@@ -167,7 +167,9 @@ export const useSplitBodyStore = create<SplitBodySession>((set, get) => ({
     const extendTool = feature.params.extendTool !== false;
 
     set({ active: false, editingId: feature.id });
+    const { atTip, held } = beginFeatureEditHold(feature.id);
     if (!rollBeforeFeature(feature.id)) {
+      useKernelStore.getState().clearPreview();
       deactivateTool('splitBody');
       set(resetFields());
       resumeFeatureTip();
@@ -183,15 +185,15 @@ export const useSplitBodyStore = create<SplitBodySession>((set, get) => ({
       tool,
       extendTool,
     });
-    get().syncPreview();
+    if (!(held && atTip)) get().syncPreview();
   },
 
   close: () => {
     const editingId = get().editingId;
     deactivateTool('splitBody');
+    if (editingId) resumeFeatureTip();
     if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
     set(resetFields());
-    if (editingId) resumeFeatureTip();
   },
 
   setPick: (pick) =>
