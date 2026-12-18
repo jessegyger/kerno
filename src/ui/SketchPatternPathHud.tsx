@@ -128,6 +128,7 @@ export function SketchPatternPathHud() {
   const pick = useSketchPatternPathStore((s) => s.pick);
   const objectIds = useSketchPatternPathStore((s) => s.objectIds);
   const path = useSketchPatternPathStore((s) => s.path);
+  const chain = useSketchPatternPathStore((s) => s.chain);
   const count = useSketchPatternPathStore((s) => s.count);
   const distance = useSketchPatternPathStore((s) => s.distance);
   const spacingType = useSketchPatternPathStore((s) => s.spacingType);
@@ -140,6 +141,7 @@ export function SketchPatternPathHud() {
   const setPick = useSketchPatternPathStore((s) => s.setPick);
   const clearObjects = useSketchPatternPathStore((s) => s.clearObjects);
   const clearPath = useSketchPatternPathStore((s) => s.clearPath);
+  const setChain = useSketchPatternPathStore((s) => s.setChain);
   const setCount = useSketchPatternPathStore((s) => s.setCount);
   const setDistance = useSketchPatternPathStore((s) => s.setDistance);
   const setSpacingType = useSketchPatternPathStore((s) => s.setSpacingType);
@@ -189,6 +191,7 @@ export function SketchPatternPathHud() {
         objectCount={objectIds.length}
         pathSelected={Boolean(path)}
         pathLabel={pathLabel}
+        chain={chain}
         count={count}
         distance={distance}
         spacingType={spacingType}
@@ -202,6 +205,7 @@ export function SketchPatternPathHud() {
         setPick={setPick}
         clearObjects={clearObjects}
         clearPath={clearPath}
+        setChain={setChain}
         setCount={setCount}
         setDistance={setDistance}
         setSpacingType={setSpacingType}
@@ -219,6 +223,7 @@ function SketchPatternPathHudBody({
   objectCount,
   pathSelected,
   pathLabel,
+  chain,
   count,
   distance,
   spacingType,
@@ -232,6 +237,7 @@ function SketchPatternPathHudBody({
   setPick,
   clearObjects,
   clearPath,
+  setChain,
   setCount,
   setDistance,
   setSpacingType,
@@ -244,6 +250,7 @@ function SketchPatternPathHudBody({
   objectCount: number;
   pathSelected: boolean;
   pathLabel: string;
+  chain: boolean;
   count: string;
   distance: string;
   spacingType: 'extent' | 'spacing';
@@ -257,6 +264,7 @@ function SketchPatternPathHudBody({
   setPick: (p: 'objects' | 'path') => void;
   clearObjects: () => void;
   clearPath: () => void;
+  setChain: (c: boolean) => void;
   setCount: (v: string) => void;
   setDistance: (v: string) => void;
   setSpacingType: (v: 'extent' | 'spacing') => void;
@@ -352,6 +360,31 @@ function SketchPatternPathHudBody({
           pathSelected ? clearPath : undefined,
           'Clear path',
         )}
+      </HudField>
+
+      <HudField label="Path Pick">
+        <HudSegmented ariaLabel="Path selection mode">
+          <button
+            type="button"
+            aria-pressed={!chain}
+            title="Pick one line or edge at a time (click touching edges to add more)"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setChain(false)}
+            style={adaptiveModeBtnStyle('sketch', !chain, layout, { height: 26 })}
+          >
+            Single
+          </button>
+          <button
+            type="button"
+            aria-pressed={chain}
+            title="Select the entire connected chain or loop at once"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setChain(true)}
+            style={adaptiveModeBtnStyle('sketch', chain, layout, { height: 26 })}
+          >
+            Chain
+          </button>
+        </HudSegmented>
       </HudField>
 
       <HudField label="Count">

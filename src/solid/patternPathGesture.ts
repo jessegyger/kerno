@@ -139,7 +139,7 @@ function claimPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
   }
 
   // 3. Path picking: sketch curve/chain/spline or 3D solid edge/chain
-  const picked = toPatternPathRef(pickPipePathUnderPointer(host));
+  const picked = toPatternPathRef(pickPipePathUnderPointer(host, { chain: state.chain }));
   if (picked) {
     state.setPath(picked);
   }
@@ -262,7 +262,7 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
   // Hover path (sketch curve/spline or 3D edge/chain)
   state.setHoveredBody(null);
   state.setHoveredFace(null);
-  const picked = toPatternPathRef(pickPipePathUnderPointer(host));
+  const picked = toPatternPathRef(pickPipePathUnderPointer(host, { chain: state.chain }));
   state.setHoveredPath(picked);
   host.setCursor(picked ? 'pointer' : '');
   return true;

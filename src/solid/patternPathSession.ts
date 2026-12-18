@@ -101,6 +101,7 @@ interface PatternPathSession {
   faces: PatternFaceSelection[];
   path: PatternPathRef | null;
   hoveredPath: PatternPathRef | null;
+  chain: boolean;
   count: string;
   distance: string;
   distanceTouched: boolean;
@@ -125,6 +126,7 @@ interface PatternPathSession {
   clearFaces: () => void;
   setPath: (path: PatternPathRef) => void;
   clearPath: () => void;
+  setChain: (chain: boolean) => void;
   setHoveredPath: (path: PatternPathRef | null) => void;
   setCount: (value: string) => void;
   setDistance: (value: string, source?: 'type' | 'drag') => void;
@@ -150,6 +152,7 @@ const INITIAL_STATE = {
   faces: [] as PatternFaceSelection[],
   path: null as PatternPathRef | null,
   hoveredPath: null as PatternPathRef | null,
+  chain: false,
   count: '4',
   distance: '0',
   distanceTouched: false,
@@ -413,6 +416,11 @@ export const usePatternPathStore = create<PatternPathSession>((set, get) => ({
   clearPath: () => {
     set({ path: null, hoveredPath: null, pick: 'path', distanceTouched: false, error: null });
     get().syncPreview();
+  },
+
+  setChain: (chain) => {
+    if (get().chain === chain) return;
+    set({ chain, hoveredPath: null });
   },
 
   setHoveredPath: (hoveredPath) => {

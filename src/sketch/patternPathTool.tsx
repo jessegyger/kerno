@@ -72,11 +72,12 @@ function snapHalfMm(mm: number): number {
 function pickSketchOrEdgePathProjected(
   host: ToolGestureHost,
   sketchId: string,
+  chain: boolean,
 ): SketchPathSpec | null {
   const doc = useDocumentStore.getState().document;
   const sk = sketchById(doc, sketchId);
   if (!sk) return null;
-  const picked = pickPipePathUnderPointer(host);
+  const picked = pickPipePathUnderPointer(host, { chain });
   if (!picked || picked.points.length < 2) return null;
 
   const uvPts: [number, number][] = [];
@@ -146,7 +147,7 @@ function claimPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
   }
 
   // 3. Path step: pick sketch curve/chain/spline OR 3D body edge projected to sketch plane
-  const picked = pickSketchOrEdgePathProjected(host, state.sketchId);
+  const picked = pickSketchOrEdgePathProjected(host, state.sketchId, state.chain);
   if (picked) {
     state.setPath(picked);
   }
@@ -243,7 +244,7 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
 
   // Path hover
   state.setHoveredObject(null);
-  const picked = pickSketchOrEdgePathProjected(host, state.sketchId);
+  const picked = pickSketchOrEdgePathProjected(host, state.sketchId, state.chain);
   state.setHoveredPath(picked);
   host.setCursor(picked ? 'pointer' : '');
   return true;

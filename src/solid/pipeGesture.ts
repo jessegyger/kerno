@@ -450,7 +450,11 @@ function traceTangentSolidEdgeChain(
   };
 }
 
-export function pickPipePathUnderPointer(host: ToolGestureHost): PipePathSpec | null {
+export function pickPipePathUnderPointer(
+  host: ToolGestureHost,
+  options?: { chain?: boolean },
+): PipePathSpec | null {
+  const chain = options?.chain ?? true;
   const MAX_PX = 14;
   let bestScore = Infinity;
   let bestPath: PipePathSpec | null = null;
@@ -467,11 +471,20 @@ export function pickPipePathUnderPointer(host: ToolGestureHost): PipePathSpec | 
     );
     if (hit.px <= MAX_PX && hit.px < bestScore) {
       bestScore = hit.px;
-      bestPath = traceConnectedSketchChain(cand, sketchCands);
+      bestPath = chain
+        ? traceConnectedSketchChain(cand, sketchCands)
+        : {
+            kind: 'sketch',
+            sketchId: cand.sketchId,
+            itemIds: [cand.itemId],
+            segments: [cand.segment],
+            points: cand.points,
+            closed: cand.closed,
+          };
     }
   }
 
-  // 2. 3D solid edges (with automatic tangent chain tracing along fillets/curves)
+  // 2. 3D solid edges (with optional tangent chain tracing along fillets/curves)
   const doc = useDocumentStore.getState().document;
   for (const solid of host.solids) {
     const bodyId = solid.bodyId;
@@ -502,7 +515,22 @@ export function pickPipePathUnderPointer(host: ToolGestureHost): PipePathSpec | 
       const hit = distRayToPolylinePx(host.raycaster.ray, e.pts, host.camera, host.viewHeight, e.closed);
       if (hit.px <= MAX_PX && hit.px < bestScore) {
         bestScore = hit.px;
-        bestPath = traceTangentSolidEdgeChain(i, bodyId, bodyEdges);
+        bestPath = chain
+          ? traceTangentSolidEdgeChain(i, bodyId, bodyEdges)
+          : {
+              kind: 'edge',
+              bodyId,
+              edgeName: e.edgeName,
+              edgeNames: [e.edgeName],
+              ...(e.edgeRef ? { edgeRef: e.edgeRef } : {}),
+              segments: [
+                e.pts.length === 2
+                  ? { kind: 'line', a: e.pts[0], b: e.pts[1] }
+                  : { kind: 'spline', points: e.pts, closed: e.closed },
+              ],
+              points: e.pts,
+              closed: e.closed,
+            };
       }
     }
   }

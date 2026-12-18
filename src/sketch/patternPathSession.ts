@@ -91,6 +91,7 @@ interface SketchPatternPathSession {
   hoveredObjectId: string | null;
   path: SketchPathSpec | null;
   hoveredPath: SketchPathSpec | null;
+  chain: boolean;
   count: string;
   distance: string;
   spacingType: SketchPathSpacing;
@@ -109,6 +110,7 @@ interface SketchPatternPathSession {
   setHoveredObject: (entityId: string | null) => void;
   setPath: (path: SketchPathSpec) => void;
   clearPath: () => void;
+  setChain: (chain: boolean) => void;
   setHoveredPath: (path: SketchPathSpec | null) => void;
   setCount: (count: string) => void;
   setDistance: (distance: string) => void;
@@ -130,6 +132,7 @@ const INITIAL_STATE = {
   hoveredObjectId: null as string | null,
   path: null as SketchPathSpec | null,
   hoveredPath: null as SketchPathSpec | null,
+  chain: false,
   count: '4',
   distance: '0',
   spacingType: 'extent' as SketchPathSpacing,
@@ -247,6 +250,11 @@ export const useSketchPatternPathStore = create<SketchPatternPathSession>((set, 
   },
 
   clearPath: () => set({ path: null, hoveredPath: null, pick: 'path', distance: '0', error: null }),
+
+  setChain: (chain) => {
+    if (get().chain === chain) return;
+    set({ chain, hoveredPath: null });
+  },
 
   setHoveredPath: (hoveredPath) => {
     if (get().hoveredPath === hoveredPath) return;

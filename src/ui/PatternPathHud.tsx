@@ -132,6 +132,7 @@ export function PatternPathHud() {
   const bodyIds = usePatternPathStore((s) => s.bodyIds);
   const faces = usePatternPathStore((s) => s.faces);
   const path = usePatternPathStore((s) => s.path);
+  const chain = usePatternPathStore((s) => s.chain);
   const count = usePatternPathStore((s) => s.count);
   const distance = usePatternPathStore((s) => s.distance);
   const spacingType = usePatternPathStore((s) => s.spacingType);
@@ -148,6 +149,7 @@ export function PatternPathHud() {
   const clearBodies = usePatternPathStore((s) => s.clearBodies);
   const clearFaces = usePatternPathStore((s) => s.clearFaces);
   const clearPath = usePatternPathStore((s) => s.clearPath);
+  const setChain = usePatternPathStore((s) => s.setChain);
   const setCount = usePatternPathStore((s) => s.setCount);
   const setDistance = usePatternPathStore((s) => s.setDistance);
   const setSpacingType = usePatternPathStore((s) => s.setSpacingType);
@@ -202,6 +204,7 @@ export function PatternPathHud() {
         faceCount={faces.length}
         pathSelected={Boolean(path)}
         pathLabel={pathLabel}
+        chain={chain}
         count={count}
         distance={distance}
         spacingType={spacingType}
@@ -218,6 +221,7 @@ export function PatternPathHud() {
         clearBodies={clearBodies}
         clearFaces={clearFaces}
         clearPath={clearPath}
+        setChain={setChain}
         setCount={setCount}
         setDistance={setDistance}
         setSpacingType={setSpacingType}
@@ -238,6 +242,7 @@ function PatternPathHudBody({
   faceCount,
   pathSelected,
   pathLabel,
+  chain,
   count,
   distance,
   spacingType,
@@ -254,6 +259,7 @@ function PatternPathHudBody({
   clearBodies,
   clearFaces,
   clearPath,
+  setChain,
   setCount,
   setDistance,
   setSpacingType,
@@ -269,6 +275,7 @@ function PatternPathHudBody({
   faceCount: number;
   pathSelected: boolean;
   pathLabel: string;
+  chain: boolean;
   count: string;
   distance: string;
   spacingType: 'extent' | 'spacing';
@@ -285,6 +292,7 @@ function PatternPathHudBody({
   clearBodies: () => void;
   clearFaces: () => void;
   clearPath: () => void;
+  setChain: (c: boolean) => void;
   setCount: (v: string) => void;
   setDistance: (v: string) => void;
   setSpacingType: (v: 'extent' | 'spacing') => void;
@@ -433,6 +441,31 @@ function PatternPathHudBody({
             </button>
           ) : null}
         </div>
+      </HudField>
+
+      <HudField label="Path Pick">
+        <HudSegmented ariaLabel="Path selection mode">
+          <button
+            type="button"
+            aria-pressed={!chain}
+            title="Pick one edge or line at a time (click touching edges to add more)"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setChain(false)}
+            style={adaptiveModeBtnStyle('solid', !chain, layout, { height: 26 })}
+          >
+            Single
+          </button>
+          <button
+            type="button"
+            aria-pressed={chain}
+            title="Select the entire connected chain or loop at once"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setChain(true)}
+            style={adaptiveModeBtnStyle('solid', chain, layout, { height: 26 })}
+          >
+            Chain
+          </button>
+        </HudSegmented>
       </HudField>
 
       <HudField label="Count">
