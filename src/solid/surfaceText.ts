@@ -1534,9 +1534,9 @@ export function buildConformalCurvedGlyphMeshes(
     const kV = Math.acos(Math.max(-1, Math.min(1, dot(nC, nV)))) / Math.max(probeDv, 1e-4);
     const maxCurv = Math.max(kU, kV);
     if (maxCurv > 1e-4) {
-      // Keep adjacent cap triangles below ~10° normal turn on tight cylinders/spheres.
-      const curvLimit = ((10 * Math.PI) / 180) / maxCurv;
-      effectiveMaxEdge = Math.max(0.45, Math.min(maxEdgeMm, curvLimit));
+      // Keep adjacent cap triangles below ~6° normal turn even on tiny Ø3 mm cylinders/spheres.
+      const curvLimit = ((6 * Math.PI) / 180) / maxCurv;
+      effectiveMaxEdge = Math.max(0.1, Math.min(maxEdgeMm, curvLimit));
     }
   }
 

@@ -24,7 +24,7 @@ function addSolidTextPreviewMeshes(
   bodyId: string,
   previewGeo: THREE.BufferGeometry,
   depth: number,
-  meshTint: boolean,
+  meshTint = false,
 ): void {
   const isCut = depth < 0;
   if (isCut) {
@@ -227,7 +227,7 @@ export function syncTextOverlay(
         wrapMode: pending.wrapMode,
         viewFrame: pending.viewFrame,
       });
-      addSolidTextPreviewMeshes(group, doc, pending.target.bodyId, previewGeo, depth);
+      addSolidTextPreviewMeshes(group, doc, pending.target.bodyId, previewGeo, depth, session.meshMode);
     }
     return;
   }
