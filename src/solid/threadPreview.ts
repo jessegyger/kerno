@@ -15,9 +15,10 @@ export function threadPreviewDocument(
   doc: DocumentModel,
   params: Record<string, unknown>,
   face: ThreadFaceRef,
+  mateFace?: ThreadFaceRef,
 ): DocumentModel {
   const baseFeatures = doc.rollbackIndex !== null ? doc.features.slice(0, doc.rollbackIndex) : doc.features;
-  const refs: Record<string, Ref | Ref[]> = { face };
+  const refs: Record<string, Ref | Ref[]> = mateFace ? { face, mateFace } : { face };
   return {
     ...doc,
     rollbackIndex: null,

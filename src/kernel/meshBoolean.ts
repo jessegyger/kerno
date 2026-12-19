@@ -1926,7 +1926,7 @@ function boxesOverlap(a: { min: Vec3; max: Vec3 }, b: { min: Vec3; max: Vec3 }, 
 }
 
 /** Apply a single Manifold boolean (`add` or `subtract`) onto a TessellatedSolid, preserving B-Rep faces & smooth normals. */
-function applySingleManifoldOpToSolid(
+export function applySingleManifoldOpToSolid(
   M: ManifoldToplevel,
   solid: TessellatedSolid,
   featureId: string,

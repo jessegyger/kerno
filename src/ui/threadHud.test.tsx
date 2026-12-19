@@ -4,22 +4,31 @@ import { useThreadStore } from '../solid/threadSession';
 import { ThreadHud } from './ThreadHud';
 
 describe('ThreadHud', () => {
-  it('renders series, size, side, modeled, and print options', () => {
+  it('renders 3D-print clearance presets, flank angles, side, and modeled options', () => {
     useThreadStore.setState({
       active: true,
       editingId: null,
       series: 'print',
       size: 'P8',
+      pitchOverride: '',
       side: 'external',
       hand: 'right',
       fit: 'loose',
+      clearance: '',
       profile: 'print',
       modeled: false,
       sideLocked: false,
       fullLength: true,
       length: '10',
       offset: '',
+      flipEnd: false,
+      leadIn: true,
+      leadOut: false,
       face: null,
+      mateFace: null,
+      suggestedMate: null,
+      pickingMate: false,
+      draggingLength: false,
       error: null,
     });
     const opened = useThreadStore.getState();
@@ -33,6 +42,9 @@ describe('ThreadHud', () => {
     expect(html).toContain('Thread');
     expect(html).toContain('3D Print');
     expect(html).toContain('Print Ø8');
+    expect(html).toContain('45° Print');
+    expect(html).toContain('Snug');
+    expect(html).toContain('Loose');
     expect(html).toContain('External');
     expect(html).toContain('Internal');
     expect(html).toContain('Modeled helix');
@@ -41,21 +53,26 @@ describe('ThreadHud', () => {
     expect(html).not.toContain('feat_');
   });
 
-  it('shows a human face label, never a raw feat_ id', () => {
+  it('shows a human face label, length slider, and never a raw feat_ id', () => {
     useThreadStore.setState({
       active: true,
       editingId: null,
       series: 'metric',
-      size: 'M8x1.25',
+      size: 'M8',
+      pitchOverride: '',
       side: 'internal',
       hand: 'right',
       fit: 'standard',
+      clearance: '',
       profile: 'sharp',
-      modeled: false,
+      modeled: true,
       sideLocked: false,
       fullLength: true,
       length: '10',
       offset: '',
+      flipEnd: false,
+      leadIn: true,
+      leadOut: false,
       face: {
         bodyId: 'body1',
         faceName: 'feat_b28934598-29382-23bla',
@@ -77,9 +94,20 @@ describe('ThreadHud', () => {
           },
         },
         radius: 4,
+        cylinder: {
+          origin: [0, 0, 0],
+          axis: [0, 0, 1],
+          radius: 4,
+          tMin: 0,
+          tMax: 16,
+        },
         label: 'Ø8 internal',
         suggestedSide: 'internal',
       },
+      mateFace: null,
+      suggestedMate: null,
+      pickingMate: false,
+      draggingLength: false,
       error: null,
     });
     const opened = useThreadStore.getState();
@@ -91,6 +119,8 @@ describe('ThreadHud', () => {
     useThreadStore.setState({ active: false, face: null, error: null });
 
     expect(html).toContain('Ø8 internal');
+    expect(html).toContain('Thread length slider');
+    expect(html).toContain('Flip end');
     expect(html).not.toContain('feat_b28934598');
   });
 });

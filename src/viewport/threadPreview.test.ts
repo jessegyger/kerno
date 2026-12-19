@@ -6,33 +6,43 @@ const baseSpec: ThreadPreviewSpec = {
   origin: [0, 0, 0],
   axis: [0, 0, 1],
   radius: 5,
-  tMin: 0,
-  tMax: 12,
-  pitch: 1.25,
+  tMin: 2,
+  tMax: 14,
+  pitch: 2,
   depth: 0.7,
   side: 'external',
   hand: 'right',
-  profile: 'sharp',
+  profile: 'print',
+  chamferStart: true,
+  chamferEnd: false,
 };
 
 describe('syncThreadPreview', () => {
-  it('builds a helical V-thread mesh with crest/root guides', () => {
+  it('builds a strictly clipped helical thread mesh that never sticks out past [tMin, tMax]', () => {
     const group = new THREE.Group();
     syncThreadPreview(group, baseSpec);
-    expect(group.children.length).toBe(4);
+    expect(group.children.length).toBe(2);
     const mesh = group.children.find((c) => c instanceof THREE.Mesh) as THREE.Mesh;
     expect(mesh).toBeTruthy();
     const pos = mesh.geometry.getAttribute('position');
     expect(pos.count).toBeGreaterThan(200);
-    const lines = group.children.filter((c) => c instanceof THREE.Line);
-    expect(lines.length).toBeGreaterThanOrEqual(2);
+    for (let i = 0; i < pos.count; i += 1) {
+      const z = pos.getZ(i);
+      expect(z).toBeGreaterThanOrEqual(baseSpec.tMin - 1e-6);
+      expect(z).toBeLessThanOrEqual(baseSpec.tMax + 1e-6);
+    }
+    const edges = group.children.find((c) => c instanceof THREE.LineSegments);
+    expect(edges).toBeTruthy();
   });
 
-  it('builds a truncated print profile without exploding', () => {
+  it('supports rendering a mating pair of external + internal specs together', () => {
     const group = new THREE.Group();
-    syncThreadPreview(group, { ...baseSpec, profile: 'print', side: 'internal' });
-    const mesh = group.children.find((c) => c instanceof THREE.Mesh) as THREE.Mesh;
-    expect(mesh.geometry.getAttribute('position').count).toBeGreaterThan(200);
+    syncThreadPreview(group, [
+      baseSpec,
+      { ...baseSpec, side: 'internal', radius: 4.5, phaseShift: baseSpec.pitch / 2 },
+    ]);
+    const meshes = group.children.filter((c) => c instanceof THREE.Mesh);
+    expect(meshes.length).toBe(2);
   });
 
   it('clears the group when the spec is null', () => {

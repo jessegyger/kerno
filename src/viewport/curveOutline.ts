@@ -394,10 +394,10 @@ function addOutline(
     polygonOffset: true,
     ...MODEL_EDGE_DEPTH_BIAS,
   });
-  mat.customProgramCacheKey = () => 'gcad-edge-sphere-cut-v3';
+  mat.customProgramCacheKey = () => 'gcad-edge-sphere-cut-v5-curved';
   mat.onBeforeCompile = (shader) => {
     injectSphereCutLineMask(shader);
-    injectEdgeDepthPull(shader);
+    injectEdgeDepthPull(shader, { curved: true });
   };
   const line = new Line2(geo, mat);
   line.userData = { bodyId, faceIndex };

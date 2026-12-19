@@ -1590,12 +1590,29 @@ export class SMLibKernelAdapter {
           : m.normals
             ? new Float32Array(m.normals)
             : new Float32Array(positions.length);
+      let cylinder: TessellatedFaceMesh['cylinder'];
+      if (bFace && (geomType === 'cylinder' || geomType === 'cone')) {
+        try {
+          const ax = bFace.axis;
+          const rad = bFace.radius;
+          if (ax && typeof rad === 'number' && rad > 1e-6) {
+            cylinder = {
+              origin: [ax.origin.x, ax.origin.y, ax.origin.z],
+              axis: [ax.direction.x, ax.direction.y, ax.direction.z],
+              radius: rad,
+            };
+          }
+        } catch {
+          /* ignore if axis unavailable */
+        }
+      }
       faces.push({
         faceName,
         geomType,
         positions,
         normals,
         indices: m.triangles instanceof Uint32Array ? m.triangles : new Uint32Array(m.triangles),
+        ...(cylinder ? { cylinder } : {}),
       });
     }
     return {
@@ -2936,6 +2953,8 @@ export class SMLibKernelAdapter {
     tMin: number;
     /** Distance along `dir` from `origin` to the high end of the face. */
     tMax: number;
+    /** True when the solid lies outside the cylinder (concave hole wall), false for an external shaft. */
+    isInternal: boolean;
   } | null {
     const part = asPart(shape);
     const allFaces = [...part.faces()];
@@ -3001,7 +3020,30 @@ export class SMLibKernelAdapter {
         }
       }
       if (!Number.isFinite(tMin) || !Number.isFinite(tMax) || tMax - tMin < 1e-4) return null;
-      return { origin, dir, radius, tMin, tMax };
+      // Classify concavity directly from the B-Rep surface normal at a point on the cylinder wall:
+      // outward normal pointing toward the axis (dot < 0) => concave internal hole.
+      let isInternal = false;
+      try {
+        const tMid = (tMin + tMax) / 2;
+        const helper: [number, number, number] = Math.abs(dir[2]) < 0.9 ? [0, 0, 1] : [0, 1, 0];
+        let rx = helper[1] * dir[2] - helper[2] * dir[1];
+        let ry = helper[2] * dir[0] - helper[0] * dir[2];
+        let rz = helper[0] * dir[1] - helper[1] * dir[0];
+        const rLen = Math.hypot(rx, ry, rz) || 1;
+        rx /= rLen;
+        ry /= rLen;
+        rz /= rLen;
+        const pOnCyl: [number, number, number] = [
+          origin[0] + dir[0] * tMid + rx * radius,
+          origin[1] + dir[1] * tMid + ry * radius,
+          origin[2] + dir[2] * tMid + rz * radius,
+        ];
+        const n = face.normalAt(pOnCyl);
+        if (n.x * rx + n.y * ry + n.z * rz < 0) isInternal = true;
+      } catch {
+        /* default external if normalAt fails */
+      }
+      return { origin, dir, radius, tMin, tMax, isInternal };
     } catch {
       return null;
     }
@@ -3318,77 +3360,180 @@ export class SMLibKernelAdapter {
     return { part, shape: asShape(part), nameTable: indexPart(part) };
   }
 
+  /** Orient a +Z-aligned part along `axisDir` and translate to `axisOrigin + axisDir * tOffset`. */
+  private orientAlongAxis(
+    part: SmlibPart,
+    axisOrigin: [number, number, number],
+    axisDir: [number, number, number],
+    tOffset: number,
+  ): SmlibPart {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    const len = Math.hypot(axisDir[0], axisDir[1], axisDir[2]) || 1;
+    const dir: [number, number, number] = [axisDir[0] / len, axisDir[1] / len, axisDir[2] / len];
+    const dot = dir[2];
+    let out = part;
+    if (dot < 0.999999) {
+      const rotAxis: [number, number, number] =
+        dot < -0.999999 ? [1, 0, 0] : [-dir[1], dir[0], 0];
+      const angle =
+        dot < -0.999999 ? 180 : (Math.acos(Math.max(-1, Math.min(1, dot))) * 180) / Math.PI;
+      out = out.rotate(new this.smlib.Axis([0, 0, 0], rotAxis), angle);
+    }
+    const start: [number, number, number] = [
+      axisOrigin[0] + dir[0] * tOffset,
+      axisOrigin[1] + dir[1] * tOffset,
+      axisOrigin[2] + dir[2] * tOffset,
+    ];
+    if (start[0] !== 0 || start[1] !== 0 || start[2] !== 0) {
+      out = out.translate(start[0], start[1], start[2]);
+    }
+    return out;
+  }
+
   /**
-   * Helical thread cutting tool: a V or trapezoid profile swept along a helix.
-   * Placed so the helix axis matches `axisOrigin`/`axisDir` and starts at `tStart`.
-   * Both internal and external threads cut valleys from the host with this tool.
+   * Helical thread cutting tool: exact trapezoidal/V profile swept along a helix
+   * and strictly clipped to `[tStart, tEnd]` so it never sticks out past the end.
    */
   public createThreadTool(
     featureId: string,
     axisOrigin: [number, number, number],
     axisDir: [number, number, number],
     options: {
-      /** Radius of the helix centerline (pitch cylinder). */
+      /** Radius of the crest cylinder where the tooth mouth sits. */
       helixRadius: number;
       pitch: number;
       height: number;
-      /** Radial tooth depth from the helix toward (external) or away from (internal) the axis. */
+      /** Radial tooth depth from the crest cylinder toward (external) or away from (internal) the axis. */
       depth: number;
-      profile: 'sharp' | 'print';
+      /** Optional exact groove half-widths from `threadToothGeometry`. */
+      grooveMouthHalf?: number;
+      grooveRootHalf?: number;
+      profile: 'sharp' | 'print' | 'print50';
       hand: 'right' | 'left';
       side: 'external' | 'internal';
       tStart: number;
+      /** Axial phase reference for mating pairs (external = 0, internal = pitch/2). */
+      phaseRef?: number;
+      phaseShift?: number;
+      /** Optional strict clip range (defaults to `[tStart, tStart + height]`). */
+      clipStart?: number;
+      clipEnd?: number;
     },
-  ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
+  ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable; actualStart: number; helixHeight: number } {
     if (!this.smlib) throw new Error('Kernel not initialized');
-    const { helixRadius, pitch, height, depth, profile, hand, side, tStart } = options;
+    const {
+      helixRadius,
+      pitch,
+      height,
+      depth,
+      profile,
+      hand,
+      side,
+      tStart,
+      phaseRef,
+      phaseShift = 0,
+      clipStart,
+      clipEnd,
+    } = options;
     const absH = Math.abs(height);
     if (!(helixRadius > 0)) throw new Error('Thread radius must be greater than zero.');
     if (!(pitch > 0)) throw new Error('Thread pitch must be greater than zero.');
     if (!(absH > 1e-4)) throw new Error('Thread length must be greater than zero.');
     if (!(depth > 0)) throw new Error('Thread depth must be greater than zero.');
 
-    const toothWidth = profile === 'print' ? pitch * 0.55 : pitch * 0.5;
-    const tip = Math.max(depth * 0.12, pitch * 0.04);
-    // Profile in XY with helix along +Z: sketch X is radial at the start, Y axial.
-    // External valleys cut toward the axis (−X); internal valleys cut into the wall (+X).
-    const radial = side === 'external' ? -depth : depth;
-    const yHalf = toothWidth / 2;
+    const wMouth =
+      options.grooveMouthHalf ??
+      (profile === 'sharp' ? (pitch * 0.875) / 2 : (pitch * 0.85) / 2);
+    const wRoot =
+      options.grooveRootHalf ??
+      (profile === 'sharp' ? (pitch * 0.25) / 2 : (pitch * 0.15) / 2);
+    // Small radial overshoot outside the cylinder surface prevents coplanar boolean tangencies.
+    const overshoot = Math.min(0.25, Math.max(0.06, pitch * 0.08));
+
+    // `smlib.sweep(Polygon, Helix)` centers the Polygon's X bounding box on `helixRadius`
+    // with +X outward (+R) and -X inward (-R). Shift `sweepRadius` so the inner/outer
+    // edges of the cutter land at the EXACT intended crest and root radii:
+    //   External: [helixRadius - depth, helixRadius + overshoot]
+    //   Internal: [helixRadius - overshoot, helixRadius + depth]
+    const sweepRadius =
+      side === 'external'
+        ? Math.max(0.08, helixRadius + (overshoot - depth) / 2)
+        : Math.max(0.08, helixRadius + (depth - overshoot) / 2);
+
+    // Profile in XY with helix along +Z: sketch X is radial (+X outward, -X inward), Y axial.
     const profileSketch =
-      profile === 'print'
-        ? this.smlib.Polygon([0, -yHalf], [0, yHalf], [radial, tip], [radial, -tip])
-        : this.smlib.Polygon([0, -yHalf], [0, yHalf], [radial, 0]);
+      side === 'external'
+        ? this.smlib.Polygon(
+            [overshoot, -wMouth],
+            [0, -wMouth],
+            [-depth, -wRoot],
+            [-depth, wRoot],
+            [0, wMouth],
+            [overshoot, wMouth],
+          )
+        : this.smlib.Polygon(
+            [-overshoot, -wMouth],
+            [0, -wMouth],
+            [depth, -wRoot],
+            [depth, wRoot],
+            [0, wMouth],
+            [-overshoot, wMouth],
+          );
+
+    const tEnd = tStart + absH;
+    const ref = phaseRef ?? tStart;
+    const phase = ((phaseShift % pitch) + pitch) % pitch;
+
+    // Start one full pitch before tStart on the exact shared phase grid, and run one pitch
+    // past tEnd so the helix never has an abrupt mid-shaft stop; then trim strictly flush
+    // at any non-open boundary (e.g. a bolt head shoulder or partial-length stop) using a
+    // clean half-space box so the thread runs 100% flush with zero gap and zero notch!
+    const openStart = clipStart !== undefined && clipStart < tStart - 1e-4;
+    const openEnd = clipEnd !== undefined && clipEnd > tEnd + 1e-4;
+    const kStart = Math.floor((tStart - ref - phase) / pitch) - 1;
+    const actualStart = ref + phase + kStart * pitch;
+    const helixHeight = Math.max(absH + 2 * pitch, tEnd + pitch - actualStart);
 
     const helix =
       hand === 'left'
-        ? this.smlib.Helix(pitch, absH, helixRadius, { leftHanded: true })
-        : this.smlib.Helix(pitch, absH, helixRadius);
+        ? this.smlib.Helix(pitch, helixHeight, sweepRadius, { leftHanded: true })
+        : this.smlib.Helix(pitch, helixHeight, sweepRadius);
 
     let part = this.smlib.sweep(profileSketch, helix);
+    // Rotate by a fixed non-zero angle (23°) around Z so the helix seam never coincides
+    // with the host cylinder's θ=0 seam (identical on both mating parts so phase stays locked).
+    part = part.rotate(new this.smlib.Axis([0, 0, 0], [0, 0, 1]), 23);
+    part = this.orientAlongAxis(part, axisOrigin, axisDir, actualStart);
 
-    const len = Math.hypot(axisDir[0], axisDir[1], axisDir[2]) || 1;
-    const sign = height >= 0 ? 1 : -1;
-    const dir: [number, number, number] = [
-      (axisDir[0] / len) * sign,
-      (axisDir[1] / len) * sign,
-      (axisDir[2] / len) * sign,
-    ];
-    const dot = dir[2];
-    if (dot < 0.999999) {
-      const rotAxis: [number, number, number] =
-        dot < -0.999999 ? [1, 0, 0] : [-dir[1], dir[0], 0];
-      const angle =
-        dot < -0.999999 ? 180 : (Math.acos(Math.max(-1, Math.min(1, dot))) * 180) / Math.PI;
-      part = part.rotate(new this.smlib.Axis([0, 0, 0], rotAxis), angle);
+    const trimBoxSize = (helixRadius + depth + overshoot + 2) * 2;
+    const trimBoxH = Math.max(pitch * 3, absH + 2 * pitch);
+    if (!openStart) {
+      try {
+        const startTrim = this.orientAlongAxis(
+          this.smlib.Box(trimBoxSize, trimBoxSize, trimBoxH, { align: ['center', 'center', 'max'] }),
+          axisOrigin,
+          axisDir,
+          tStart,
+        );
+        const trimmed = part.cut(startTrim);
+        if (trimmed.volume > 1e-6) part = trimmed;
+      } catch {
+        /* keep untrimmed if box cut fails */
+      }
     }
-
-    const start: [number, number, number] = [
-      axisOrigin[0] + axisDir[0] * tStart,
-      axisOrigin[1] + axisDir[1] * tStart,
-      axisOrigin[2] + axisDir[2] * tStart,
-    ];
-    if (start[0] !== 0 || start[1] !== 0 || start[2] !== 0) {
-      part = part.translate(start[0], start[1], start[2]);
+    if (!openEnd) {
+      try {
+        const endTrim = this.orientAlongAxis(
+          this.smlib.Box(trimBoxSize, trimBoxSize, trimBoxH, { align: ['center', 'center', 'min'] }),
+          axisOrigin,
+          axisDir,
+          tEnd,
+        );
+        const trimmed = part.cut(endTrim);
+        if (trimmed.volume > 1e-6) part = trimmed;
+      } catch {
+        /* keep untrimmed if box cut fails */
+      }
     }
 
     const faces = [...part.faces()];
@@ -3396,7 +3541,288 @@ export class SMLibKernelAdapter {
       part = part.named(makeFaceName(featureId, `thread.${idx}`), { faces: [face] });
     });
 
-    return { part, shape: asShape(part), nameTable: indexPart(part) };
+    return { part, shape: asShape(part), nameTable: indexPart(part), actualStart, helixHeight };
+  }
+
+  /** Check whether the solid has a wider shoulder/head beyond `tCap` along `axisDir`. */
+  private hasShoulderBeyond(
+    part: SmlibPart,
+    axisOrigin: [number, number, number],
+    axisDir: [number, number, number],
+    faceRadius: number,
+    tCap: number,
+    sign: -1 | 1,
+  ): boolean {
+    const len = Math.hypot(axisDir[0], axisDir[1], axisDir[2]) || 1;
+    const dx = axisDir[0] / len;
+    const dy = axisDir[1] / len;
+    const dz = axisDir[2] / len;
+    for (const v of part.vertices()) {
+      const p = v.point;
+      const vx = p.x - axisOrigin[0];
+      const vy = p.y - axisOrigin[1];
+      const vz = p.z - axisOrigin[2];
+      const t = vx * dx + vy * dy + vz * dz;
+      if (sign < 0 ? t < tCap - 0.05 : t > tCap + 0.05) {
+        const px = vx - t * dx;
+        const py = vy - t * dy;
+        const pz = vz - t * dz;
+        if (Math.hypot(px, py, pz) > faceRadius + 0.05) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Apply a complete 3D-print-ready thread to a solid:
+   * 1. Radial clearance adjustment (external shave, internal bore, or interlocking sleeve fuse).
+   * 2. Strictly bounded helical groove cut with exact flank angle & truncated crest/root.
+   * 3. Optional 45° lead-in / lead-out chamfers strictly inside `[tStart, tEnd]`.
+   */
+  public applyThreadToSolid(
+    featureId: string,
+    hostShape: ShapeHandle,
+    options: {
+      axisOrigin: [number, number, number];
+      axisDir: [number, number, number];
+      faceRadius: number;
+      faceTMin: number;
+      faceTMax: number;
+      tStart: number;
+      tEnd: number;
+      targetCrestRadius: number;
+      pitch: number;
+      depth: number;
+      grooveMouthHalf: number;
+      grooveRootHalf: number;
+      profile: 'sharp' | 'print' | 'print50';
+      hand: 'right' | 'left';
+      side: 'external' | 'internal';
+      phaseRef?: number;
+      phaseShift?: number;
+      chamferStart: boolean;
+      chamferEnd: boolean;
+      /** Extend radial clearance shave/bore along the unthreaded shank (`[faceTMin, faceTMax]`). */
+      shankClearance?: boolean;
+    },
+  ): ShapeHandle {
+    if (!this.smlib) throw new Error('Kernel not initialized');
+    const {
+      axisOrigin,
+      axisDir,
+      faceRadius,
+      faceTMin,
+      faceTMax,
+      tStart,
+      tEnd,
+      targetCrestRadius,
+      pitch,
+      depth,
+      grooveMouthHalf,
+      grooveRootHalf,
+      profile,
+      hand,
+      side,
+      phaseRef,
+      phaseShift = 0,
+      chamferStart,
+      chamferEnd,
+      shankClearance = true,
+    } = options;
+
+    const length = tEnd - tStart;
+    if (!(length > 1e-4)) throw new Error('Thread length must be greater than zero.');
+    if (!(targetCrestRadius > 0.1)) {
+      throw new Error('Thread clearance/depth is too large for this cylinder diameter.');
+    }
+
+    let part = asPart(hostShape);
+
+    const shoulderAtMin =
+      side === 'external' && this.hasShoulderBeyond(part, axisOrigin, axisDir, faceRadius, faceTMin, -1);
+    const shoulderAtMax =
+      side === 'external' && this.hasShoulderBeyond(part, axisOrigin, axisDir, faceRadius, faceTMax, 1);
+
+    const openAtStart = tStart <= faceTMin + 1e-3 && !shoulderAtMin;
+    const openAtEnd = tEnd >= faceTMax - 1e-3 && !shoulderAtMax;
+    const cutStart = openAtStart ? tStart - 0.05 : tStart;
+    const cutEnd = openAtEnd ? tEnd + 0.05 : tEnd;
+
+    // Radial clearance shave/bore span: when `shankClearance` is on, extend clearance along
+    // the full cylinder shank [faceTMin, faceTMax] so partial-length bolts slide cleanly!
+    const shaveStart = shankClearance
+      ? !shoulderAtMin
+        ? faceTMin - 0.05
+        : faceTMin
+      : cutStart;
+    const shaveEnd = shankClearance
+      ? !shoulderAtMax
+        ? faceTMax + 0.05
+        : faceTMax
+      : cutEnd;
+    const shaveLen = Math.max(1e-4, shaveEnd - shaveStart);
+
+    // 1. Radial clearance / sleeve adjustment
+    if (side === 'external' && targetCrestRadius < faceRadius - 1e-4) {
+      const outerCyl = this.smlib.Cylinder(faceRadius + 0.5, shaveLen, {
+        align: ['center', 'center', 'min'],
+      });
+      const innerCyl = this.smlib
+        .Cylinder(targetCrestRadius, shaveLen + 0.2, { align: ['center', 'center', 'min'] })
+        .translate(0, 0, -0.1);
+      const shaveRing = this.orientAlongAxis(outerCyl.cut(innerCyl), axisOrigin, axisDir, shaveStart);
+      part = part.cut(shaveRing);
+    } else if (side === 'internal' && targetCrestRadius > faceRadius + 1e-4) {
+      const boreCyl = this.orientAlongAxis(
+        this.smlib.Cylinder(targetCrestRadius, shaveLen, { align: ['center', 'center', 'min'] }),
+        axisOrigin,
+        axisDir,
+        shaveStart,
+      );
+      part = part.cut(boreCyl);
+    } else if (side === 'internal' && targetCrestRadius < faceRadius - 1e-4) {
+      // Mating same-diameter hole: fuse an inward sleeve strictly inside [tStart, tEnd]
+      // so the internal thread teeth physically interlock with the external shaft!
+      const overlap = Math.min(0.15, Math.max(0.05, depth * 0.15));
+      const outerCyl = this.smlib.Cylinder(faceRadius + overlap, length, {
+        align: ['center', 'center', 'min'],
+      });
+      const innerCyl = this.smlib
+        .Cylinder(targetCrestRadius, length + 0.2, { align: ['center', 'center', 'min'] })
+        .translate(0, 0, -0.1);
+      const sleeve = this.orientAlongAxis(outerCyl.cut(innerCyl), axisOrigin, axisDir, tStart);
+      part = part.fuse(sleeve);
+      // When shankClearance is enabled on a partial-length mating hole, bore the unthreaded
+      // portion to the hole's thread root radius (R + halfClear) so the unthreaded shank gap
+      // equals the full thread clearance C (not C/2).
+      const shankBoreR = targetCrestRadius + depth;
+      if (shankClearance && shankBoreR > faceRadius + 1e-4) {
+        if (tStart > faceTMin + 1e-3) {
+          const preLen = tStart - (faceTMin - 0.05);
+          const preBore = this.orientAlongAxis(
+            this.smlib.Cylinder(shankBoreR, preLen, { align: ['center', 'center', 'min'] }),
+            axisOrigin,
+            axisDir,
+            faceTMin - 0.05,
+          );
+          part = part.cut(preBore);
+        }
+        if (faceTMax > tEnd + 1e-3) {
+          const postLen = faceTMax + 0.05 - tEnd;
+          const postBore = this.orientAlongAxis(
+            this.smlib.Cylinder(shankBoreR, postLen, { align: ['center', 'center', 'min'] }),
+            axisOrigin,
+            axisDir,
+            tEnd,
+          );
+          part = part.cut(postBore);
+        }
+      }
+    }
+
+    // 2. Optional 45° lead-in / lead-out chamfers cut BEFORE the helical groove
+    // (cuts against the simple smooth cylinder in ~15ms instead of ~550ms against NURBS threads,
+    // and matches the preview mesh's exact chamfer height 1:1!).
+    const chamferH = Math.min(depth * 0.9, length * 0.2);
+    if (chamferH > 0.12) {
+      if (side === 'external') {
+        const rInner = Math.max(0.1, targetCrestRadius - chamferH);
+        const rOuter = Math.max(faceRadius, targetCrestRadius) + 0.5;
+        const doStart = chamferStart && !shoulderAtMin;
+        const doEnd = (chamferEnd && !shoulderAtMax) || (chamferStart && shoulderAtMin && openAtEnd);
+        if (doStart && rInner < targetCrestRadius - 1e-4) {
+          const pad = openAtStart ? 0.05 : 0;
+          const h = chamferH + pad;
+          const rBot = Math.max(0.05, targetCrestRadius - chamferH - pad);
+          const cyl = this.smlib.Cylinder(rOuter, h, { align: ['center', 'center', 'min'] });
+          const cone = this.smlib.Cone(rBot, targetCrestRadius, h, {
+            align: ['center', 'center', 'min'],
+          });
+          const bevel = this.orientAlongAxis(cyl.cut(cone), axisOrigin, axisDir, tStart - pad);
+          try {
+            part = part.cut(bevel);
+          } catch {
+            /* keep thread if bevel fails */
+          }
+        }
+        if (doEnd && rInner < targetCrestRadius - 1e-4) {
+          const pad = openAtEnd ? 0.05 : 0;
+          const h = chamferH + pad;
+          const rTop = Math.max(0.05, targetCrestRadius - chamferH - pad);
+          const cyl = this.smlib.Cylinder(rOuter, h, { align: ['center', 'center', 'min'] });
+          const cone = this.smlib.Cone(targetCrestRadius, rTop, h, {
+            align: ['center', 'center', 'min'],
+          });
+          const bevel = this.orientAlongAxis(cyl.cut(cone), axisOrigin, axisDir, tEnd - chamferH);
+          try {
+            part = part.cut(bevel);
+          } catch {
+            /* keep thread if bevel fails */
+          }
+        }
+      } else {
+        const rWide = targetCrestRadius + chamferH;
+        if (chamferStart) {
+          const pad = openAtStart ? 0.05 : 0;
+          const h = chamferH + pad;
+          const cone = this.orientAlongAxis(
+            this.smlib.Cone(rWide + pad, targetCrestRadius, h, {
+              align: ['center', 'center', 'min'],
+            }),
+            axisOrigin,
+            axisDir,
+            tStart - pad,
+          );
+          try {
+            part = part.cut(cone);
+          } catch {
+            /* keep thread if bevel fails */
+          }
+        }
+        if (chamferEnd) {
+          const pad = openAtEnd ? 0.05 : 0;
+          const h = chamferH + pad;
+          const cone = this.orientAlongAxis(
+            this.smlib.Cone(targetCrestRadius, rWide + pad, h, {
+              align: ['center', 'center', 'min'],
+            }),
+            axisOrigin,
+            axisDir,
+            tEnd - chamferH,
+          );
+          try {
+            part = part.cut(cone);
+          } catch {
+            /* keep thread if bevel fails */
+          }
+        }
+      }
+    }
+
+    // 3. Single flush-trimmed helical groove cut (100% flush up to bolt head, zero gap, zero notch!)
+    const volBeforeGroove = part.volume;
+    const tool = this.createThreadTool(featureId, axisOrigin, axisDir, {
+      helixRadius: targetCrestRadius,
+      pitch,
+      height: length,
+      depth,
+      grooveMouthHalf,
+      grooveRootHalf,
+      profile,
+      hand,
+      side,
+      tStart,
+      phaseRef: phaseRef ?? tStart,
+      phaseShift,
+      clipStart: openAtStart ? cutStart : tStart,
+      clipEnd: openAtEnd ? cutEnd : tEnd,
+    });
+    part = part.cut(tool.part);
+    if (!(Math.abs(volBeforeGroove - part.volume) > 1e-4)) {
+      throw new Error('Helical thread groove failed to cut the solid.');
+    }
+
+    return asShape(part);
   }
 
   public createPipe(

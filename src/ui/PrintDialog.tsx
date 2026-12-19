@@ -8,6 +8,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { PrintLoadingOverlay } from './PrintLoadingOverlay';
 import * as THREE from 'three';
 import {
   Check,
@@ -2354,36 +2355,7 @@ function PrintPreview({
           }}
         />
       ) : null}
-      {loading ? (
-        <div
-          style={{
-            position: 'absolute',
-            inset: 0,
-            zIndex: 2,
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 10,
-            background: 'rgba(0,0,0,0.22)',
-            pointerEvents: 'none',
-          }}
-        >
-          <div
-            style={{
-              width: 28,
-              height: 28,
-              borderRadius: '50%',
-              border: `3px solid ${cssVar('border')}`,
-              borderTopColor: cssVar('accent'),
-              animation: 'gcad-print-spin 0.9s linear infinite',
-            }}
-          />
-          <span style={{ fontSize: 11, color: cssVar('text'), opacity: 0.9 }}>
-            Preparing meshes…
-          </span>
-        </div>
-      ) : null}
+      {loading ? <PrintLoadingOverlay /> : null}
     </div>
   );
 }

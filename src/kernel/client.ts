@@ -226,7 +226,11 @@ const pendingProbes = new Map<
 let nextPrintRequestId = 1;
 const pendingPrintMeshes = new Map<
   number,
-  { resolve: (meshes: PrintMesh[]) => void; reject: (err: Error) => void }
+  {
+    resolve: (meshes: PrintMesh[]) => void;
+    reject: (err: Error) => void;
+    onProgress?: (progress: number, detail: string) => void;
+  }
 >();
 const pendingImportPreviews = new Map<
   number,
@@ -325,6 +329,7 @@ export function requestPrintMeshes(
   doc: DocumentModel,
   bodyIds: string[],
   quality: { angle: number; tolerance: number | null },
+  onProgress?: (progress: number, detail: string) => void,
 ): Promise<PrintMesh[]> {
   if (!workerInstance) {
     useKernelStore.getState().initWorker();
@@ -334,7 +339,7 @@ export function requestPrintMeshes(
   }
   const requestId = nextPrintRequestId++;
   return new Promise<PrintMesh[]>((resolve, reject) => {
-    pendingPrintMeshes.set(requestId, { resolve, reject });
+    pendingPrintMeshes.set(requestId, { resolve, reject, onProgress });
     postToWorker({
       type: 'PRINT_MESHES',
       requestId,
@@ -565,6 +570,13 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
             exportedBodyIds: data.exportedBodyIds ?? [],
             exportedBodyNames: data.exportedBodyNames ?? [],
           });
+        }
+        return;
+      }
+      if (data.type === 'PRINT_MESHES_PROGRESS') {
+        const pending = pendingPrintMeshes.get(data.requestId);
+        if (pending?.onProgress) {
+          pending.onProgress(data.progress, data.detail);
         }
         return;
       }

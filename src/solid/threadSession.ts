@@ -25,15 +25,16 @@ import { formatSketchMm } from '../sketch/snaps';
 import { lastSolidBodyId } from './extrude';
 import './thread';
 import type { ThreadFaceRef } from './thread';
-import { threadPreviewDocument } from './threadPreview';
 import {
   THREAD_SERIES,
+  autoPrintPitchMm,
   defaultThreadFit,
   defaultThreadProfile,
   defaultThreadSize,
-  threadDepthMm,
+  effectiveRadialClearanceMm,
   threadSizeSpec,
   threadSizesFor,
+  threadToothGeometry,
   type ThreadFit,
   type ThreadHand,
   type ThreadProfile,
@@ -66,14 +67,33 @@ export interface ThreadFacePick {
   suggestedSide: ThreadSide;
 }
 
+export interface ExistingThreadOption {
+  id: string;
+  name: string;
+  series: ThreadSeries;
+  size: string;
+  pitch?: number;
+  side: ThreadSide;
+  hand: ThreadHand;
+  fit: ThreadFit;
+  clearance?: string;
+  profile: ThreadProfile;
+  leadIn: boolean;
+  leadOut: boolean;
+}
+
 interface ThreadSession {
   active: boolean;
   editingId: string | null;
   series: ThreadSeries;
   size: string;
+  /** Optional custom pitch override (mm). Blank uses catalog or Auto-fit pitch. */
+  pitchOverride: string;
   side: ThreadSide;
   hand: ThreadHand;
   fit: ThreadFit;
+  /** Optional custom radial clearance override (mm). Blank uses fit preset. */
+  clearance: string;
   profile: ThreadProfile;
   modeled: boolean;
   /** User overrode auto internal/external after pick. */
@@ -81,24 +101,61 @@ interface ThreadSession {
   fullLength: boolean;
   length: string;
   offset: string;
+  flipEnd: boolean;
+  leadIn: boolean;
+  leadOut: boolean;
+  /** Extend radial clearance along the unthreaded shank when partial length is used. */
+  shankClearance: boolean;
   face: ThreadFacePick | null;
+  /** All selected cylindrical faces (multi-bolt, multi-hole, or multi-pair). */
+  faces: ThreadFacePick[];
+  /** Optional 2nd coaxial mating face (kept in sync with `faces` for compatibility). */
+  mateFace: ThreadFacePick | null;
+  /** Auto-detected coaxial mating face on another body (for 1-click pairing). */
+  suggestedMate: ThreadFacePick | null;
+  /** All auto-detected coaxial mating faces for currently selected faces. */
+  suggestedMates: ThreadFacePick[];
+  /** When true, next viewport face click sets mateFace instead of primary face. */
+  pickingMate: boolean;
+  /** When true, make bodies translucent so hidden mating shafts/holes can be seen & picked. */
+  xray: boolean;
+  /** True while dragging the 3D length arrow or HUD slider (defers B-Rep regen). */
+  draggingLength: boolean;
+  /** Kernel generation to wait past when editing a modeled thread before reading cylinder frames. */
+  editWaitGen: number | null;
   error: string | null;
 
   open: () => void;
   edit: (feature: FeatureNode) => void;
   close: () => void;
   pickFace: (face: PickedFace) => void;
+  removeFaceAt: (index: number) => void;
   clearFace: () => void;
+  setPickingMate: (picking: boolean) => void;
+  setXray: (xray: boolean) => void;
+  acceptSuggestedMate: () => void;
+  acceptAllSuggestedMates: () => void;
+  clearMateFace: () => void;
+  matchExistingThread: (featureId: string) => void;
   setSeries: (series: ThreadSeries) => void;
   setSize: (size: string) => void;
+  setPitchOverride: (pitch: string) => void;
   setSide: (side: ThreadSide) => void;
   setHand: (hand: ThreadHand) => void;
   setFit: (fit: ThreadFit) => void;
+  setClearance: (clearance: string) => void;
   setProfile: (profile: ThreadProfile) => void;
   setModeled: (modeled: boolean) => void;
   setFullLength: (fullLength: boolean) => void;
   setLength: (length: string) => void;
   setOffset: (offset: string) => void;
+  setFlipEnd: (flipEnd: boolean) => void;
+  setLeadIn: (leadIn: boolean) => void;
+  setLeadOut: (leadOut: boolean) => void;
+  setShankClearance: (shankClearance: boolean) => void;
+  setDraggingLength: (dragging: boolean) => void;
+  /** Re-resolve cylinder frame from live `solids` after an async edit-rollback finishes. */
+  refreshFacesFromSolids: () => void;
   commit: () => void;
   syncPreview: () => void;
 }
@@ -212,8 +269,181 @@ function enrichPickFromRef(ref: TopoRef, side: ThreadSide): ThreadFacePick {
   };
 }
 
+/**
+ * Scan other bodies for a coaxial cylindrical face of opposite concavity
+ * (e.g. a hole wrapping a picked shaft, or a shaft inside a picked hole).
+ */
+export function findCoaxialMateFace(
+  primary: ThreadFacePick | null,
+  primarySide: ThreadSide,
+): ThreadFacePick | null {
+  const cyl = primary?.cylinder;
+  if (!primary || !cyl) return null;
+  const wantSide: ThreadSide = primarySide === 'external' ? 'internal' : 'external';
+  const solids = useKernelStore.getState().solids;
+  let best: { pick: ThreadFacePick; score: number } | null = null;
+
+  for (const solid of solids) {
+    if (!solid.bodyId || solid.bodyId === primary.bodyId) continue;
+    for (const mesh of solid.faces) {
+      if (mesh.geomType !== 'cylinder') continue;
+      const mc = cylinderFrameFromMesh(mesh);
+      if (!mc) continue;
+      const side: ThreadSide = isConcaveHoleFace(mesh) ? 'internal' : 'external';
+      if (side !== wantSide) continue;
+
+      // Coaxial check: parallel axes + axis-to-axis perpendicular distance < 0.5 mm
+      const dot =
+        cyl.axis[0] * mc.axis[0] + cyl.axis[1] * mc.axis[1] + cyl.axis[2] * mc.axis[2];
+      if (Math.abs(dot) < 0.995) continue;
+
+      const dx = mc.origin[0] - cyl.origin[0];
+      const dy = mc.origin[1] - cyl.origin[1];
+      const dz = mc.origin[2] - cyl.origin[2];
+      const along = dx * cyl.axis[0] + dy * cyl.axis[1] + dz * cyl.axis[2];
+      const px = dx - along * cyl.axis[0];
+      const py = dy - along * cyl.axis[1];
+      const pz = dz - along * cyl.axis[2];
+      const axisDist = Math.hypot(px, py, pz);
+      if (axisDist > 0.5) continue;
+
+      // Check axial overlap along primary axis
+      const proj = (t: number) => {
+        const vx = mc.origin[0] + mc.axis[0] * t - cyl.origin[0];
+        const vy = mc.origin[1] + mc.axis[1] * t - cyl.origin[1];
+        const vz = mc.origin[2] + mc.axis[2] * t - cyl.origin[2];
+        return vx * cyl.axis[0] + vy * cyl.axis[1] + vz * cyl.axis[2];
+      };
+      const p1 = proj(mc.tMin);
+      const p2 = proj(mc.tMax);
+      const overlap = Math.min(cyl.tMax, Math.max(p1, p2)) - Math.max(cyl.tMin, Math.min(p1, p2));
+      if (overlap < 0.5) continue;
+
+      const rDiff = Math.abs(mc.radius - cyl.radius);
+      if (rDiff > Math.max(4, cyl.radius * 0.45)) continue;
+
+      const centroid = mesh.signature?.centroid ?? mc.origin;
+      const ref = topoFaceRef(
+        solid.bodyId,
+        mesh.faceName,
+        mesh.signature ?? signatureFromOrigin(centroid),
+      );
+      const pick: ThreadFacePick = {
+        bodyId: solid.bodyId,
+        faceName: mesh.faceName,
+        origin: [centroid[0], centroid[1], centroid[2]],
+        normal: [0, 0, 1],
+        ref,
+        radius: mc.radius,
+        cylinder: mc,
+        label: humanFaceLabel(wantSide, mc.radius),
+        suggestedSide: wantSide,
+      };
+      const score = rDiff + axisDist * 2;
+      if (!best || score < best.score) {
+        best = { pick, score };
+      }
+    }
+  }
+  return best?.pick ?? null;
+}
+
+/** Find all unselected coaxial mating faces for a list of selected thread faces. */
+export function findAllSuggestedMates(
+  selected: readonly ThreadFacePick[],
+  primarySide: ThreadSide,
+): ThreadFacePick[] {
+  const already = new Set(selected.map((f) => `${f.bodyId}|${f.faceName}`));
+  const out: ThreadFacePick[] = [];
+  for (let i = 0; i < selected.length; i += 1) {
+    const f = selected[i];
+    const side: ThreadSide = i === 0 ? primarySide : f.suggestedSide;
+    const mate = findCoaxialMateFace(f, side);
+    if (!mate) continue;
+    const key = `${mate.bodyId}|${mate.faceName}`;
+    if (already.has(key)) continue;
+    already.add(key);
+    out.push(mate);
+  }
+  return out;
+}
+
+function areCoaxialFrames(a: ThreadCylinderFrame, b: ThreadCylinderFrame): boolean {
+  const dot = a.axis[0] * b.axis[0] + a.axis[1] * b.axis[1] + a.axis[2] * b.axis[2];
+  if (Math.abs(dot) < 0.995) return false;
+  const dx = b.origin[0] - a.origin[0];
+  const dy = b.origin[1] - a.origin[1];
+  const dz = b.origin[2] - a.origin[2];
+  const along = dx * a.axis[0] + dy * a.axis[1] + dz * a.axis[2];
+  const px = dx - along * a.axis[0];
+  const py = dy - along * a.axis[1];
+  const pz = dz - along * a.axis[2];
+  if (Math.hypot(px, py, pz) > 0.5) return false;
+  const proj = (t: number) => {
+    const vx = b.origin[0] + b.axis[0] * t - a.origin[0];
+    const vy = b.origin[1] + b.axis[1] * t - a.origin[1];
+    const vz = b.origin[2] + b.axis[2] * t - a.origin[2];
+    return vx * a.axis[0] + vy * a.axis[1] + vz * a.axis[2];
+  };
+  const p1 = proj(b.tMin);
+  const p2 = proj(b.tMax);
+  const overlap = Math.min(a.tMax, Math.max(p1, p2)) - Math.max(a.tMin, Math.min(p1, p2));
+  return overlap > 0.25;
+}
+
+/** Count how many coaxial mating pairs exist among the selected faces. */
+export function countMatedPairs(selected: readonly ThreadFacePick[]): number {
+  const used = new Set<number>();
+  let count = 0;
+  for (let i = 0; i < selected.length; i += 1) {
+    if (used.has(i) || !selected[i].cylinder) continue;
+    for (let j = i + 1; j < selected.length; j += 1) {
+      if (used.has(j) || !selected[j].cylinder) continue;
+      if (selected[i].bodyId === selected[j].bodyId) continue;
+      if (areCoaxialFrames(selected[i].cylinder!, selected[j].cylinder!)) {
+        used.add(i);
+        used.add(j);
+        count += 1;
+        break;
+      }
+    }
+  }
+  return count;
+}
+
+/** List existing `solid.thread` features in the document for 1-click Match. */
+export function existingThreadOptions(excludeId: string | null): ExistingThreadOption[] {
+  const doc = useDocumentStore.getState().document;
+  const out: ExistingThreadOption[] = [];
+  for (const feat of doc.features) {
+    if (feat.type !== 'solid.thread' || feat.suppressed || feat.id === excludeId) continue;
+    const series = THREAD_SERIES.includes(feat.params.series as ThreadSeries)
+      ? (feat.params.series as ThreadSeries)
+      : 'print';
+    out.push({
+      id: feat.id,
+      name: feat.name || 'Thread',
+      series,
+      size: typeof feat.params.size === 'string' ? feat.params.size : defaultThreadSize(series),
+      pitch: typeof feat.params.pitch === 'number' ? feat.params.pitch : undefined,
+      side: feat.params.side === 'internal' ? 'internal' : 'external',
+      hand: feat.params.hand === 'left' ? 'left' : 'right',
+      fit: (feat.params.fit as ThreadFit | undefined) ?? defaultThreadFit(series),
+      clearance:
+        feat.params.clearance != null
+          ? asExprString(feat.params.clearance as ExpressionInput)
+          : undefined,
+      profile: (feat.params.profile as ThreadProfile | undefined) ?? defaultThreadProfile(series),
+      leadIn: feat.params.leadIn !== false,
+      leadOut: feat.params.leadOut === true,
+    });
+  }
+  return out;
+}
+
 function nearestSize(series: ThreadSeries, radiusMm: number | undefined): string {
-  const list = threadSizesFor(series);
+  if (series === 'print') return 'AUTO';
+  const list = threadSizesFor(series).filter((s) => s.majorDiameter > 0);
   if (!radiusMm || !(radiusMm > 0) || list.length === 0) return defaultThreadSize(series);
   let best = list[0];
   let bestDist = Math.abs(best.majorDiameter / 2 - radiusMm);
@@ -227,7 +457,36 @@ function nearestSize(series: ThreadSeries, radiusMm: number | undefined): string
   return best.id;
 }
 
+export function resolvedThreadPitchMm(state: {
+  series: ThreadSeries;
+  size: string;
+  pitchOverride: string;
+  face: ThreadFacePick | null;
+}): number {
+  const custom = Number(state.pitchOverride.trim());
+  if (state.pitchOverride.trim() && Number.isFinite(custom) && custom > 0.1) return custom;
+  if (state.size === 'AUTO') {
+    const dia = state.face?.radius ? state.face.radius * 2 : 12;
+    return autoPrintPitchMm(dia);
+  }
+  const catalog = threadSizeSpec(state.series, state.size);
+  return catalog?.pitch ?? 2.5;
+}
+
+function resolvedClearanceOverrideMm(clearance: string): number | null {
+  if (!clearance.trim()) return null;
+  try {
+    const doc = useDocumentStore.getState().document;
+    const mm = userLengthMm(clearance, parameterContext(doc));
+    return Number.isFinite(mm) && mm >= 0 ? mm : null;
+  } catch {
+    return null;
+  }
+}
+
 function featureParams(state: ThreadSession): Record<string, unknown> {
+  const doc = useDocumentStore.getState().document;
+  const ctx = parameterContext(doc);
   const params: Record<string, unknown> = {
     series: state.series,
     size: state.size,
@@ -237,89 +496,644 @@ function featureParams(state: ThreadSession): Record<string, unknown> {
     profile: state.profile,
     modeled: state.modeled,
     fullLength: state.fullLength,
+    flipEnd: state.flipEnd,
+    leadIn: state.leadIn,
+    leadOut: state.leadOut,
+    shankClearance: state.shankClearance,
     body: state.face?.bodyId ?? soleBodyId() ?? '',
   };
+  const customPitch = Number(state.pitchOverride.trim());
+  if (state.pitchOverride.trim() && Number.isFinite(customPitch) && customPitch > 0.1) {
+    params.pitch = customPitch;
+  }
+  if (state.clearance.trim()) {
+    params.clearance = toLengthExpression(state.clearance, ctx).expr;
+  }
   if (!state.fullLength) {
-    const doc = useDocumentStore.getState().document;
-    params.length = toLengthExpression(state.length || '10', parameterContext(doc)).expr;
+    params.length = toLengthExpression(state.length || '10', ctx).expr;
   }
   if (state.offset.trim()) {
-    const doc = useDocumentStore.getState().document;
-    params.offset = toLengthExpression(state.offset, parameterContext(doc)).expr;
+    params.offset = toLengthExpression(state.offset, ctx).expr;
+  }
+  if (state.mateFace) {
+    params.mateBody = state.mateFace.bodyId;
   }
   return params;
 }
 
-/** Live mesh preview inputs for the viewport (works for deferred and modeled). */
-export function threadViewportPreviewSpec(state: {
-  face: ThreadFacePick | null;
-  series: ThreadSeries;
-  size: string;
-  side: ThreadSide;
-  hand: ThreadHand;
-  fit: ThreadFit;
-  profile: ThreadProfile;
-  fullLength: boolean;
-  length: string;
-  offset: string;
-}): ThreadPreviewSpec | null {
-  const cyl = state.face?.cylinder;
-  if (!cyl) return null;
-  const catalog = threadSizeSpec(state.series, state.size);
-  const pitch = catalog?.pitch;
-  if (!(pitch && pitch > 0)) return null;
-  const depth = threadDepthMm(pitch, state.profile, state.fit);
-  let tMin = cyl.tMin;
-  let tMax = cyl.tMax;
+function computeSpan(
+  tMin: number,
+  tMax: number,
+  fullLength: boolean,
+  flipEnd: boolean,
+  offsetStr: string,
+  lengthStr: string,
+): { tStart: number; tEnd: number } | null {
   const doc = useDocumentStore.getState().document;
   const ctx = parameterContext(doc);
+  const height = tMax - tMin;
   let offsetMm = 0;
-  if (state.offset.trim()) {
+  if (offsetStr.trim()) {
     try {
-      offsetMm = Math.max(0, userLengthMm(state.offset, ctx));
+      offsetMm = Math.max(0, Math.min(height, userLengthMm(offsetStr, ctx)));
     } catch {
       offsetMm = 0;
     }
   }
-  tMin += offsetMm;
-  if (!state.fullLength) {
+  const avail = Math.max(0, height - offsetMm);
+  let len = avail;
+  if (!fullLength) {
     try {
-      const len = userLengthMm(state.length || '0', ctx);
-      if (len > 0) tMax = Math.min(cyl.tMax, tMin + len);
+      const parsed = userLengthMm(lengthStr || '0', ctx);
+      if (parsed > 0) len = Math.min(avail, parsed);
     } catch {
-      /* keep full */
+      /* keep avail */
     }
   }
-  if (!(tMax > tMin + 1e-4)) return null;
-  return {
-    origin: cyl.origin,
-    axis: cyl.axis,
-    radius: cyl.radius,
-    tMin,
-    tMax,
-    pitch,
-    depth,
-    side: state.side,
-    hand: state.hand,
-    profile: state.profile,
+  if (!(len > 1e-4)) return null;
+  if (flipEnd) {
+    const tEnd = tMax - offsetMm;
+    const tStart = Math.max(tMin, tEnd - len);
+    return { tStart, tEnd };
+  }
+  const tStart = tMin + offsetMm;
+  const tEnd = Math.min(tMax, tStart + len);
+  return { tStart, tEnd };
+}
+
+/** Detect if the host solid has a wider shoulder/head beyond `tCap` along `axis`. */
+function meshHasShoulderBeyond(
+  bodyId: string,
+  cyl: ThreadCylinderFrame,
+  tCap: number,
+  sign: -1 | 1,
+): boolean {
+  const solid = useKernelStore.getState().solids.find((s) => s.bodyId === bodyId);
+  if (!solid) return false;
+  const [ox, oy, oz] = cyl.origin;
+  const [dx, dy, dz] = cyl.axis;
+  const rThresh = cyl.radius + 0.08;
+  for (const f of solid.faces) {
+    const pos = f.positions;
+    for (let i = 0; i + 2 < pos.length; i += 3) {
+      const vx = pos[i] - ox;
+      const vy = pos[i + 1] - oy;
+      const vz = pos[i + 2] - oz;
+      const t = vx * dx + vy * dy + vz * dz;
+      if (sign < 0 ? t < tCap - 0.05 : t > tCap + 0.05) {
+        const px = vx - t * dx;
+        const py = vy - t * dy;
+        const pz = vz - t * dz;
+        if (Math.hypot(px, py, pz) > rThresh) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Live mesh preview inputs for the viewport (exact 1:1 match with B-Rep kernel, <5 ms). */
+export function threadViewportPreviewSpecs(state: {
+  face: ThreadFacePick | null;
+  faces?: readonly ThreadFacePick[];
+  mateFace?: ThreadFacePick | null;
+  series: ThreadSeries;
+  size: string;
+  pitchOverride?: string;
+  side: ThreadSide;
+  hand: ThreadHand;
+  fit: ThreadFit;
+  clearance?: string;
+  profile: ThreadProfile;
+  fullLength: boolean;
+  length: string;
+  offset: string;
+  flipEnd?: boolean;
+  leadIn?: boolean;
+  leadOut?: boolean;
+  shankClearance?: boolean;
+}): ThreadPreviewSpec[] {
+  const selected: ThreadFacePick[] =
+    state.faces && state.faces.length > 0
+      ? [...state.faces]
+      : state.face
+        ? state.mateFace
+          ? [state.face, state.mateFace]
+          : [state.face]
+        : [];
+  const valid = selected.filter((f) => Boolean(f.cylinder));
+  if (valid.length === 0) return [];
+
+  const flipEnd = state.flipEnd === true;
+  const shankClearance = state.shankClearance !== false;
+  const clearanceOverride = resolvedClearanceOverrideMm(state.clearance ?? '');
+
+  // Assign effective side per face: primary uses `state.side`, every additional face uses
+  // its own detected concavity (convex shaft = external, concave hole = internal).
+  const sideOf = (f: ThreadFacePick, idx: number): ThreadSide => {
+    if (idx === 0) return state.side;
+    return f.suggestedSide;
   };
+
+  // Auto-pair coaxial opposite-side faces on different bodies into phase-locked mating pairs.
+  const paired = new Set<number>();
+  const pairs: [number, number][] = [];
+  for (let i = 0; i < valid.length; i += 1) {
+    if (paired.has(i)) continue;
+    const si = sideOf(valid[i], i);
+    for (let j = i + 1; j < valid.length; j += 1) {
+      if (paired.has(j)) continue;
+      if (valid[i].bodyId === valid[j].bodyId) continue;
+      const sj = sideOf(valid[j], j);
+      if (si === sj) continue;
+      if (areCoaxialFrames(valid[i].cylinder!, valid[j].cylinder!)) {
+        paired.add(i);
+        paired.add(j);
+        pairs.push([i, j]);
+        break;
+      }
+    }
+  }
+
+  const specs: ThreadPreviewSpec[] = [];
+
+  const makeEndFlags = (
+    bodyId: string,
+    cyl: ThreadCylinderFrame,
+    span: { tStart: number; tEnd: number },
+    side: ThreadSide,
+  ) => {
+    const shoulderMin = side === 'external' && meshHasShoulderBeyond(bodyId, cyl, cyl.tMin, -1);
+    const shoulderMax = side === 'external' && meshHasShoulderBeyond(bodyId, cyl, cyl.tMax, 1);
+    const openStart = span.tStart <= cyl.tMin + 1e-3 && !shoulderMin;
+    const openEnd = span.tEnd >= cyl.tMax - 1e-3 && !shoulderMax;
+    const wantStart = flipEnd ? state.leadOut === true : state.leadIn !== false;
+    const wantEnd = flipEnd ? state.leadIn !== false : state.leadOut === true;
+    const chamferStart = side === 'external' ? wantStart && !shoulderMin : wantStart;
+    const chamferEnd =
+      side === 'external'
+        ? (wantEnd && !shoulderMax) || (wantStart && shoulderMin && openEnd)
+        : wantEnd;
+    return { openStart, openEnd, chamferStart, chamferEnd };
+  };
+
+  // Emit phase-locked mating pairs
+  for (const [i, j] of pairs) {
+    const si = sideOf(valid[i], i);
+    const extPick = si === 'external' ? valid[i] : valid[j];
+    const intPick = si === 'external' ? valid[j] : valid[i];
+    const cyl = extPick.cylinder!;
+    const mateCyl = intPick.cylinder!;
+    const pitch = resolvedThreadPitchMm({
+      series: state.series,
+      size: state.size,
+      pitchOverride: state.pitchOverride ?? '',
+      face: extPick,
+    });
+    if (!(pitch > 0)) continue;
+    const tooth = threadToothGeometry(pitch, state.profile, state.fit, clearanceOverride);
+    const span = computeSpan(cyl.tMin, cyl.tMax, state.fullLength, flipEnd, state.offset, state.length);
+    if (!span) continue;
+
+    const effClear = effectiveRadialClearanceMm(
+      tooth.clearance,
+      cyl.radius,
+      'external',
+      clearanceOverride !== null,
+    );
+    const halfClear = effClear / 2;
+    const extCrest = Math.max(0.2, cyl.radius - halfClear);
+    const effDepth = Math.min(tooth.depth, Math.max(0.1, extCrest * 0.65));
+    const intCrest = Math.max(0.2, cyl.radius - effDepth + halfClear);
+    const effTooth = { ...tooth, depth: effDepth };
+
+    const proj = (t: number) => {
+      const vx = mateCyl.origin[0] + mateCyl.axis[0] * t - cyl.origin[0];
+      const vy = mateCyl.origin[1] + mateCyl.axis[1] * t - cyl.origin[1];
+      const vz = mateCyl.origin[2] + mateCyl.axis[2] * t - cyl.origin[2];
+      return vx * cyl.axis[0] + vy * cyl.axis[1] + vz * cyl.axis[2];
+    };
+    const p1 = proj(mateCyl.tMin);
+    const p2 = proj(mateCyl.tMax);
+    const mateTMin = Math.min(p1, p2);
+    const mateTMax = Math.max(p1, p2);
+    const mateStart = Math.max(mateTMin, span.tStart);
+    const mateEnd = Math.min(mateTMax, span.tEnd);
+
+    const extFlags = makeEndFlags(extPick.bodyId, cyl, span, 'external');
+    specs.push({
+      bodyId: extPick.bodyId,
+      origin: cyl.origin,
+      axis: cyl.axis,
+      radius: extCrest,
+      faceRadius: cyl.radius,
+      faceTMin: cyl.tMin,
+      faceTMax: cyl.tMax,
+      tMin: span.tStart,
+      tMax: span.tEnd,
+      pitch,
+      depth: effDepth,
+      tooth: effTooth,
+      side: 'external',
+      hand: state.hand,
+      profile: state.profile,
+      phaseRef: span.tStart,
+      phaseShift: 0,
+      chamferStart: extFlags.chamferStart,
+      chamferEnd: extFlags.chamferEnd,
+      runoutStart: !extFlags.openStart,
+      runoutEnd: !extFlags.openEnd,
+      shankClearance,
+    });
+    if (mateEnd > mateStart + 1e-4) {
+      specs.push({
+        bodyId: intPick.bodyId,
+        origin: cyl.origin,
+        axis: cyl.axis,
+        radius: intCrest,
+        faceRadius: mateCyl.radius,
+        faceTMin: mateTMin,
+        faceTMax: mateTMax,
+        tMin: mateStart,
+        tMax: mateEnd,
+        pitch,
+        depth: effDepth,
+        tooth: effTooth,
+        side: 'internal',
+        hand: state.hand,
+        profile: state.profile,
+        phaseRef: span.tStart,
+        phaseShift: pitch / 2,
+        chamferStart: extFlags.chamferStart,
+        chamferEnd: extFlags.chamferEnd,
+        runoutStart: mateStart > mateTMin + 1e-3,
+        runoutEnd: mateEnd < mateTMax - 1e-3,
+        shankClearance,
+      });
+    }
+  }
+
+  // Emit unpaired single faces
+  for (let i = 0; i < valid.length; i += 1) {
+    if (paired.has(i)) continue;
+    const pick = valid[i];
+    const cyl = pick.cylinder!;
+    const side = sideOf(pick, i);
+    const pitch = resolvedThreadPitchMm({
+      series: state.series,
+      size: state.size,
+      pitchOverride: state.pitchOverride ?? '',
+      face: pick,
+    });
+    if (!(pitch > 0)) continue;
+    const tooth = threadToothGeometry(pitch, state.profile, state.fit, clearanceOverride);
+    const span = computeSpan(cyl.tMin, cyl.tMax, state.fullLength, flipEnd, state.offset, state.length);
+    if (!span) continue;
+
+    const effectiveClearance = effectiveRadialClearanceMm(
+      tooth.clearance,
+      cyl.radius,
+      side,
+      clearanceOverride !== null,
+    );
+    const targetCrest =
+      side === 'external'
+        ? Math.max(0.2, cyl.radius - effectiveClearance)
+        : cyl.radius + effectiveClearance;
+    const effectiveDepth =
+      side === 'external'
+        ? Math.min(tooth.depth, Math.max(0.1, targetCrest * 0.65))
+        : tooth.depth;
+    const flags = makeEndFlags(pick.bodyId, cyl, span, side);
+    specs.push({
+      bodyId: pick.bodyId,
+      origin: cyl.origin,
+      axis: cyl.axis,
+      radius: targetCrest,
+      faceRadius: cyl.radius,
+      faceTMin: cyl.tMin,
+      faceTMax: cyl.tMax,
+      tMin: span.tStart,
+      tMax: span.tEnd,
+      pitch,
+      depth: effectiveDepth,
+      tooth: { ...tooth, depth: effectiveDepth },
+      side,
+      hand: state.hand,
+      profile: state.profile,
+      phaseRef: span.tStart,
+      phaseShift: side === 'external' ? 0 : pitch / 2,
+      chamferStart: flags.chamferStart,
+      chamferEnd: flags.chamferEnd,
+      runoutStart: !flags.openStart,
+      runoutEnd: !flags.openEnd,
+      shankClearance,
+    });
+  }
+
+  return specs;
+}
+
+/** Single-spec convenience wrapper kept for compatibility. */
+export function threadViewportPreviewSpec(
+  state: Parameters<typeof threadViewportPreviewSpecs>[0],
+): ThreadPreviewSpec | null {
+  return threadViewportPreviewSpecs(state)[0] ?? null;
+}
+
+/** True if the far end of the picked cylinder is an open end (not attached to a bolt head). */
+export function threadHasOpenFarEnd(state: {
+  face: ThreadFacePick | null;
+  side: ThreadSide;
+  flipEnd: boolean;
+}): boolean {
+  const cyl = state.face?.cylinder;
+  if (!state.face || !cyl) return false;
+  if (state.side === 'internal') return true;
+  const farCap = state.flipEnd ? cyl.tMin : cyl.tMax;
+  const farSign: -1 | 1 = state.flipEnd ? -1 : 1;
+  return !meshHasShoulderBeyond(state.face.bodyId, cyl, farCap, farSign);
+}
+
+/** Find all downstream bodyIds copied from `sourceBodyIds` via `solid.move` (`copy: true`). */
+function copiedBodyMap(
+  sourceBodyIds: Iterable<string>,
+  downstreamFeatures: readonly FeatureNode[] | undefined,
+): Map<string, string[]> {
+  const result = new Map<string, string[]>();
+  if (!downstreamFeatures || downstreamFeatures.length === 0) return result;
+  const lineage = new Map<string, string>(); // bodyId -> original sourceBodyId
+  for (const id of sourceBodyIds) lineage.set(id, id);
+
+  for (const f of downstreamFeatures) {
+    if (f.suppressed || f.type !== 'solid.move' || f.params.copy !== true || f.params.target === 'faces') {
+      continue;
+    }
+    const rawBodies = Array.isArray(f.params.bodies)
+      ? f.params.bodies.filter((b): b is string => typeof b === 'string' && b.length > 0)
+      : [];
+    const primaryBody = typeof f.params.body === 'string' && f.params.body ? f.params.body : '';
+    const srcIds = rawBodies.length > 0 ? rawBodies : primaryBody ? [primaryBody] : [];
+    const rawCopyBodies = Array.isArray(f.params.copyBodies)
+      ? f.params.copyBodies.filter((b): b is string => typeof b === 'string' && b.length > 0)
+      : [];
+    const fallbackOut = f.outputs?.bodies ?? [];
+    const singleCopy =
+      typeof f.params.copyBody === 'string' && f.params.copyBody
+        ? f.params.copyBody
+        : fallbackOut[0] || `body_${f.id}`;
+
+    srcIds.forEach((srcId, i) => {
+      const root = lineage.get(srcId);
+      if (!root) return;
+      const outId = rawCopyBodies[i] ?? fallbackOut[i] ?? (i === 0 ? singleCopy : `body_${f.id}_${i}`);
+      if (!outId || lineage.has(outId)) return;
+      lineage.set(outId, root);
+      const list = result.get(root) ?? [];
+      list.push(outId);
+      result.set(root, list);
+    });
+  }
+  return result;
+}
+
+/** Build `ThreadPreviewSpec`s for a committed deferred (`modeled: false`) `solid.thread` feature. */
+export function committedDeferredThreadSpecs(
+  feature: FeatureNode,
+  solids: readonly { bodyId: string; faces: TessellatedFaceMesh[] }[],
+  downstreamFeatures?: readonly FeatureNode[],
+): { specs: ThreadPreviewSpec[]; maskedFaces: { bodyId: string; faceName: string; cylinder?: ThreadCylinderFrame; side: ThreadSide; runoutStart?: boolean; runoutEnd?: boolean }[] } {
+  if (feature.type !== 'solid.thread' || feature.suppressed || feature.params.modeled === true) {
+    return { specs: [], maskedFaces: [] };
+  }
+  const rawFaces = feature.refs.faces;
+  const faceRefs: TopoRef[] = [];
+  if (Array.isArray(rawFaces) && rawFaces.length > 0) {
+    for (const item of rawFaces) {
+      if (item && item.kind === 'topo') faceRefs.push(item as TopoRef);
+    }
+  } else {
+    const rawFace = feature.refs.face;
+    const faceRef =
+      rawFace && !Array.isArray(rawFace) && rawFace.kind === 'topo' ? (rawFace as TopoRef) : null;
+    if (faceRef) faceRefs.push(faceRef);
+    const rawMate = feature.refs.mateFace;
+    const mateRef =
+      rawMate && !Array.isArray(rawMate) && rawMate.kind === 'topo' ? (rawMate as TopoRef) : null;
+    if (mateRef) faceRefs.push(mateRef);
+  }
+  if (faceRefs.length === 0) return { specs: [], maskedFaces: [] };
+
+  const series = THREAD_SERIES.includes(feature.params.series as ThreadSeries)
+    ? (feature.params.series as ThreadSeries)
+    : 'print';
+  const side: ThreadSide = feature.params.side === 'internal' ? 'internal' : 'external';
+  const mateSide: ThreadSide = side === 'external' ? 'internal' : 'external';
+
+  const findPick = (ref: TopoRef, fallbackSide: ThreadSide, detectSide: boolean, targetBodyId?: string): ThreadFacePick | null => {
+    const bodyId = targetBodyId ?? ref.body;
+    const solid = solids.find((item) => item.bodyId === bodyId);
+    if (!solid) return null;
+    let mesh = solid.faces.find((f) => f.faceName === ref.name && (f.geomType === 'cylinder' || f.geomType === 'cone'));
+    if (!mesh && !targetBodyId) {
+      const c = ref.signature?.centroid;
+      let bestDist = Infinity;
+      for (const f of solid.faces) {
+        if (f.geomType !== 'cylinder' && f.geomType !== 'cone') continue;
+        const fc = f.signature?.centroid ?? f.cylinder?.origin;
+        if (!fc || !c) continue;
+        const d = Math.hypot(fc[0] - c[0], fc[1] - c[1], fc[2] - c[2]);
+        if (d < bestDist) {
+          bestDist = d;
+          mesh = f;
+        }
+      }
+    }
+    if (!mesh) return null;
+    const cylinder = cylinderFrameFromMesh(mesh);
+    if (!cylinder) return null;
+    const s: ThreadSide = detectSide ? (isConcaveHoleFace(mesh) ? 'internal' : 'external') : fallbackSide;
+    return {
+      bodyId,
+      faceName: mesh.faceName,
+      origin: [cylinder.origin[0], cylinder.origin[1], cylinder.origin[2]],
+      normal: [0, 0, 1],
+      ref: targetBodyId ? { ...ref, body: bodyId } : ref,
+      radius: cylinder.radius,
+      cylinder,
+      label: humanFaceLabel(s, cylinder.radius),
+      suggestedSide: s,
+    };
+  };
+
+  const resolvedFaces: ThreadFacePick[] = [];
+  for (let i = 0; i < faceRefs.length; i += 1) {
+    const p = findPick(
+      faceRefs[i],
+      i === 0 ? side : mateSide,
+      i > 0 && Array.isArray(rawFaces) && rawFaces.length > 0,
+    );
+    if (p) resolvedFaces.push(p);
+  }
+  // Propagate deferred threads to any bodies copied from these threaded bodies via `solid.move (copy: true)`.
+  const copies = copiedBodyMap(
+    faceRefs.map((r) => r.body),
+    downstreamFeatures,
+  );
+  for (let i = 0; i < faceRefs.length; i += 1) {
+    const ref = faceRefs[i];
+    const copiedIds = copies.get(ref.body);
+    if (!copiedIds) continue;
+    for (const copyId of copiedIds) {
+      const p = findPick(
+        ref,
+        i === 0 ? side : mateSide,
+        i > 0 && Array.isArray(rawFaces) && rawFaces.length > 0,
+        copyId,
+      );
+      if (p) resolvedFaces.push(p);
+    }
+  }
+  if (resolvedFaces.length === 0) return { specs: [], maskedFaces: [] };
+
+  const specs = threadViewportPreviewSpecs({
+    face: resolvedFaces[0],
+    faces: resolvedFaces,
+    mateFace: resolvedFaces.length === 2 ? resolvedFaces[1] : null,
+    series,
+    size: typeof feature.params.size === 'string' ? feature.params.size : defaultThreadSize(series),
+    pitchOverride:
+      typeof feature.params.pitch === 'number' && feature.params.pitch > 0
+        ? String(feature.params.pitch)
+        : '',
+    side,
+    hand: feature.params.hand === 'left' ? 'left' : 'right',
+    fit: (feature.params.fit as ThreadFit | undefined) ?? defaultThreadFit(series),
+    clearance: asExprString((feature.params.clearance as ExpressionInput | undefined) ?? ''),
+    profile: (feature.params.profile as ThreadProfile | undefined) ?? defaultThreadProfile(series),
+    fullLength: feature.params.fullLength !== false,
+    length: asExprString((feature.params.length as ExpressionInput | undefined) ?? '10'),
+    offset: asExprString((feature.params.offset as ExpressionInput | undefined) ?? ''),
+    flipEnd: feature.params.flipEnd === true,
+    leadIn: feature.params.leadIn !== false,
+    leadOut: feature.params.leadOut === true,
+    shankClearance: feature.params.shankClearance !== false,
+  });
+
+  const maskedFaces: { bodyId: string; faceName: string; cylinder?: ThreadCylinderFrame; side: ThreadSide; runoutStart?: boolean; runoutEnd?: boolean }[] = [];
+  for (const rf of resolvedFaces) {
+    const spec = specs.find(
+      (sp) =>
+        sp.bodyId === rf.bodyId &&
+        rf.cylinder &&
+        Math.hypot(
+          sp.origin[0] - rf.cylinder.origin[0],
+          sp.origin[1] - rf.cylinder.origin[1],
+          sp.origin[2] - rf.cylinder.origin[2],
+        ) < 50,
+    );
+    maskedFaces.push({
+      bodyId: rf.bodyId,
+      faceName: rf.faceName,
+      cylinder: rf.cylinder,
+      side: spec?.side ?? rf.suggestedSide,
+      runoutStart: spec?.runoutStart,
+      runoutEnd: spec?.runoutEnd,
+    });
+  }
+  return { specs, maskedFaces };
+}
+
+/** 3D drag arrow geometry along the cylinder axis for interactive length dragging. */
+export function threadLengthArrowGeometry(state: {
+  face: ThreadFacePick | null;
+  fullLength: boolean;
+  length: string;
+  offset: string;
+  flipEnd: boolean;
+}): {
+  origin: Vec3;
+  dir: Vec3;
+  distance: number;
+  maxDistance: number;
+  offsetMm: number;
+} | null {
+  const cyl = state.face?.cylinder;
+  if (!cyl) return null;
+  const height = cyl.tMax - cyl.tMin;
+  if (!(height > 1e-4)) return null;
+  const span = computeSpan(
+    cyl.tMin,
+    cyl.tMax,
+    state.fullLength,
+    state.flipEnd,
+    state.offset,
+    state.length,
+  );
+  if (!span) return null;
+
+  const doc = useDocumentStore.getState().document;
+  let offsetMm = 0;
+  if (state.offset.trim()) {
+    try {
+      offsetMm = Math.max(0, Math.min(height, userLengthMm(state.offset, parameterContext(doc))));
+    } catch {
+      offsetMm = 0;
+    }
+  }
+  const maxDistance = Math.max(0.5, height - offsetMm);
+  const distance = span.tEnd - span.tStart;
+
+  // Offset arrow slightly outside the cylinder surface so it's easy to grab.
+  const a = cyl.axis;
+  const helper: Vec3 = Math.abs(a[2]) < 0.9 ? [0, 0, 1] : [0, 1, 0];
+  let rx = helper[1] * a[2] - helper[2] * a[1];
+  let ry = helper[2] * a[0] - helper[0] * a[2];
+  let rz = helper[0] * a[1] - helper[1] * a[0];
+  const rLen = Math.hypot(rx, ry, rz) || 1;
+  rx /= rLen;
+  ry /= rLen;
+  rz /= rLen;
+  const radialPad = cyl.radius + Math.max(2, cyl.radius * 0.25);
+
+  const dir: Vec3 = state.flipEnd ? [-a[0], -a[1], -a[2]] : [a[0], a[1], a[2]];
+  const startT = state.flipEnd ? span.tEnd : span.tStart;
+  const origin: Vec3 = [
+    cyl.origin[0] + a[0] * startT + rx * radialPad,
+    cyl.origin[1] + a[1] * startT + ry * radialPad,
+    cyl.origin[2] + a[2] * startT + rz * radialPad,
+  ];
+  return { origin, dir, distance, maxDistance, offsetMm };
 }
 
 export const useThreadStore = create<ThreadSession>((set, get) => ({
   active: false,
   editingId: null,
-  series: 'metric',
-  size: defaultThreadSize('metric'),
+  series: 'print',
+  size: defaultThreadSize('print'),
+  pitchOverride: '',
   side: 'external',
   hand: 'right',
-  fit: defaultThreadFit('metric'),
-  profile: defaultThreadProfile('metric'),
+  fit: defaultThreadFit('print'),
+  clearance: '',
+  profile: defaultThreadProfile('print'),
   modeled: false,
   sideLocked: false,
   fullLength: true,
   length: '10',
   offset: '',
+  flipEnd: false,
+  leadIn: true,
+  leadOut: false,
+  shankClearance: true,
   face: null,
+  faces: [],
+  mateFace: null,
+  suggestedMate: null,
+  suggestedMates: [],
+  pickingMate: false,
+  xray: false,
+  draggingLength: false,
+  editWaitGen: null,
   error: null,
 
   open: () => {
@@ -330,32 +1144,62 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
     let face: ThreadFacePick | null = null;
     let error: string | null = null;
     let side: ThreadSide = 'external';
-    let size = defaultThreadSize('metric');
+    const series: ThreadSeries = 'print';
+    let size = defaultThreadSize(series);
+    let length = '10';
+    let flipEnd = false;
+    let suggestedMate: ThreadFacePick | null = null;
+    let suggestedMates: ThreadFacePick[] = [];
     if (picked) {
       face = pickFromFace(picked);
       if (!face) {
         error = 'Select a cylindrical face.';
       } else {
         side = face.suggestedSide;
-        size = nearestSize('metric', face.radius);
+        size = nearestSize(series, face.radius);
         face = { ...face, label: humanFaceLabel(side, face.radius) };
+        if (face.cylinder) {
+          length = formatSketchMm(face.cylinder.tMax - face.cylinder.tMin);
+          if (side === 'external') {
+            const shoulderMin = meshHasShoulderBeyond(face.bodyId, face.cylinder, face.cylinder.tMin, -1);
+            const shoulderMax = meshHasShoulderBeyond(face.bodyId, face.cylinder, face.cylinder.tMax, 1);
+            // Always start from the open bolt tip (if head is at tMin and tip is at tMax, flipEnd = true)
+            if (shoulderMin && !shoulderMax) flipEnd = true;
+          }
+        }
+        suggestedMates = findAllSuggestedMates([face], side);
+        suggestedMate = suggestedMates[0] ?? null;
       }
     }
     set({
       active: true,
       editingId: null,
-      series: 'metric',
+      series,
       size,
+      pitchOverride: '',
       side,
       hand: 'right',
-      fit: defaultThreadFit('metric'),
-      profile: defaultThreadProfile('metric'),
+      fit: defaultThreadFit(series),
+      clearance: '',
+      profile: defaultThreadProfile(series),
       modeled: false,
       sideLocked: false,
       fullLength: true,
-      length: '10',
+      length,
       offset: '',
+      flipEnd,
+      leadIn: true,
+      leadOut: false,
+      shankClearance: true,
       face,
+      faces: face ? [face] : [],
+      mateFace: null,
+      suggestedMate,
+      suggestedMates,
+      pickingMate: false,
+      xray: false,
+      draggingLength: false,
+      editWaitGen: null,
       error,
     });
     get().syncPreview();
@@ -364,15 +1208,31 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
   edit: (feature) => {
     if (feature.type !== 'solid.thread') return;
     activateTool('thread', 'Solid');
-    const rawFace = feature.refs.face;
-    const faceRef =
-      rawFace && !Array.isArray(rawFace) && rawFace.kind === 'topo' ? (rawFace as TopoRef) : null;
+    const rawFaces = feature.refs.faces;
+    const faceRefs: TopoRef[] = [];
+    if (Array.isArray(rawFaces) && rawFaces.length > 0) {
+      for (const item of rawFaces) {
+        if (item && item.kind === 'topo') faceRefs.push(item as TopoRef);
+      }
+    } else {
+      const rawFace = feature.refs.face;
+      const faceRef =
+        rawFace && !Array.isArray(rawFace) && rawFace.kind === 'topo' ? (rawFace as TopoRef) : null;
+      if (faceRef) faceRefs.push(faceRef);
+      const rawMate = feature.refs.mateFace;
+      const mateRef =
+        rawMate && !Array.isArray(rawMate) && rawMate.kind === 'topo' ? (rawMate as TopoRef) : null;
+      if (mateRef) faceRefs.push(mateRef);
+    }
     const series = THREAD_SERIES.includes(feature.params.series as ThreadSeries)
       ? (feature.params.series as ThreadSeries)
-      : 'metric';
+      : 'print';
     const side: ThreadSide = feature.params.side === 'internal' ? 'internal' : 'external';
+    const mateSide: ThreadSide = side === 'external' ? 'internal' : 'external';
     set({ active: false, editingId: feature.id });
     const { atTip, held } = beginFeatureEditHold(feature.id);
+    const isModeled = feature.params.modeled === true;
+    const waitGen = isModeled ? useKernelStore.getState().generation : null;
     if (!rollBeforeFeature(feature.id)) {
       useKernelStore.getState().clearPreview();
       deactivateTool('thread');
@@ -380,32 +1240,102 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
         active: false,
         editingId: null,
         face: null,
+        faces: [],
+        mateFace: null,
+        suggestedMate: null,
+        suggestedMates: [],
+        pickingMate: false,
+        draggingLength: false,
+        editWaitGen: null,
         error: null,
       });
       resumeFeatureTip();
       return;
     }
+    const stubPick = (ref: TopoRef, s: ThreadSide): ThreadFacePick => ({
+      bodyId: ref.body,
+      faceName: ref.name,
+      origin: [ref.signature.centroid[0], ref.signature.centroid[1], ref.signature.centroid[2]],
+      normal: [0, 0, 1],
+      ref,
+      label: humanFaceLabel(s, undefined),
+      suggestedSide: s,
+    });
+    // For modeled threads, wait for the rollback rebuild (generation > waitGen) before
+    // reading `face.cylinder` — otherwise we'd accidentally match a tiny 0.8mm crest ribbon
+    // from the still-threaded solid!
+    const faces: ThreadFacePick[] = faceRefs.map((ref, idx) => {
+      const s = idx === 0 ? side : mateSide;
+      if (isModeled) return stubPick(ref, s);
+      const enriched = enrichPickFromRef(ref, s);
+      if (idx > 0 && Array.isArray(rawFaces) && rawFaces.length > 0) {
+        const live = pickFromFace({
+          bodyId: ref.body,
+          faceName: ref.name,
+          origin: [ref.signature.centroid[0], ref.signature.centroid[1], ref.signature.centroid[2]],
+          normal: [0, 0, 1],
+          ref,
+        });
+        if (live) return live;
+      }
+      return enriched;
+    });
+    const face = faces[0] ?? null;
+    const mateFace = faces.length === 2 ? faces[1] : null;
+    const suggestedMates = isModeled ? [] : findAllSuggestedMates(faces, side);
+    const suggestedMate = suggestedMates[0] ?? null;
     set({
       active: true,
       editingId: feature.id,
       series,
       size: typeof feature.params.size === 'string' ? feature.params.size : defaultThreadSize(series),
+      pitchOverride:
+        typeof feature.params.pitch === 'number' && feature.params.pitch > 0
+          ? String(feature.params.pitch)
+          : '',
       side,
       hand: feature.params.hand === 'left' ? 'left' : 'right',
       fit:
-        feature.params.fit === 'close' || feature.params.fit === 'loose'
+        feature.params.fit === 'exact' ||
+        feature.params.fit === 'snug' ||
+        feature.params.fit === 'standard' ||
+        feature.params.fit === 'loose' ||
+        feature.params.fit === 'close'
           ? feature.params.fit
           : defaultThreadFit(series),
-      profile: feature.params.profile === 'print' ? 'print' : defaultThreadProfile(series),
-      modeled: feature.params.modeled === true,
+      clearance: asExprString((feature.params.clearance as ExpressionInput | undefined) ?? ''),
+      profile:
+        feature.params.profile === 'print' ||
+        feature.params.profile === 'print50' ||
+        feature.params.profile === 'sharp'
+          ? feature.params.profile
+          : defaultThreadProfile(series),
+      modeled: isModeled,
       sideLocked: true,
       fullLength: feature.params.fullLength !== false,
-      length: asExprString((feature.params.length as ExpressionInput | undefined) ?? '10'),
+      length: asExprString(
+        (feature.params.length as ExpressionInput | undefined) ??
+          (face?.cylinder ? formatSketchMm(face.cylinder.tMax - face.cylinder.tMin) : '10'),
+      ),
       offset: asExprString((feature.params.offset as ExpressionInput | undefined) ?? ''),
-      face: faceRef ? enrichPickFromRef(faceRef, side) : null,
+      flipEnd: feature.params.flipEnd === true,
+      leadIn: feature.params.leadIn === true,
+      leadOut: feature.params.leadOut === true,
+      shankClearance: feature.params.shankClearance !== false,
+      face,
+      faces,
+      mateFace,
+      suggestedMate,
+      suggestedMates,
+      pickingMate: false,
+      xray: false,
+      draggingLength: false,
+      editWaitGen: waitGen,
       error: null,
     });
-    if (!(held && atTip)) get().syncPreview();
+    void atTip;
+    void held;
+    get().syncPreview();
   },
 
   close: () => {
@@ -418,6 +1348,14 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       active: false,
       editingId: null,
       face: null,
+      faces: [],
+      mateFace: null,
+      suggestedMate: null,
+      suggestedMates: [],
+      pickingMate: false,
+      xray: false,
+      draggingLength: false,
+      editWaitGen: null,
       error: null,
       sideLocked: false,
     });
@@ -430,22 +1368,230 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       return;
     }
     const state = get();
+    const existing = state.faces.length > 0 ? state.faces : state.face ? [state.face] : [];
+    const sameIdx = existing.findIndex(
+      (f) => f.bodyId === pick.bodyId && f.faceName === pick.faceName,
+    );
+
+    // Clicking an already-selected face removes it (toggle behavior like fillet/chamfer)
+    if (sameIdx >= 0) {
+      get().removeFaceAt(sameIdx);
+      return;
+    }
+
+    if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
+
+    // Adding a 2nd..Nth cylindrical face (either via multi-select click or "+ Pair mating")
+    if (existing.length > 0) {
+      const nextFaces = [...existing, pick];
+      const nextMate =
+        nextFaces.length === 2 &&
+        nextFaces[0].bodyId !== nextFaces[1].bodyId &&
+        nextFaces[0].cylinder &&
+        nextFaces[1].cylinder &&
+        areCoaxialFrames(nextFaces[0].cylinder, nextFaces[1].cylinder)
+          ? nextFaces[1]
+          : null;
+      const suggestedMates = findAllSuggestedMates(nextFaces, state.side);
+      set({
+        face: nextFaces[0],
+        faces: nextFaces,
+        mateFace: nextMate,
+        suggestedMate: suggestedMates[0] ?? null,
+        suggestedMates,
+        pickingMate: false,
+        error: null,
+      });
+      get().syncPreview();
+      return;
+    }
+
+    // First face picked: auto-detect side, size, full length, and open-tip orientation
     const side = state.sideLocked ? state.side : pick.suggestedSide;
     const labeled = { ...pick, label: humanFaceLabel(side, pick.radius), suggestedSide: pick.suggestedSide };
     const size = nearestSize(state.series, pick.radius);
-    if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
+    const length = pick.cylinder
+      ? formatSketchMm(pick.cylinder.tMax - pick.cylinder.tMin)
+      : state.length;
+    let flipEnd = false;
+    if (pick.cylinder && side === 'external') {
+      const shoulderMin = meshHasShoulderBeyond(pick.bodyId, pick.cylinder, pick.cylinder.tMin, -1);
+      const shoulderMax = meshHasShoulderBeyond(pick.bodyId, pick.cylinder, pick.cylinder.tMax, 1);
+      if (shoulderMin && !shoulderMax) flipEnd = true;
+    }
+    const suggestedMates = findAllSuggestedMates([labeled], side);
     set({
       face: labeled,
+      faces: [labeled],
+      mateFace: null,
+      suggestedMate: suggestedMates[0] ?? null,
+      suggestedMates,
+      pickingMate: false,
       size,
       side,
+      length,
+      flipEnd,
       sideLocked: state.sideLocked,
       error: null,
     });
     get().syncPreview();
   },
 
+  removeFaceAt: (index) => {
+    const state = get();
+    const existing = state.faces.length > 0 ? state.faces : state.face ? [state.face] : [];
+    const nextFaces = existing.filter((_, i) => i !== index);
+    const nextPrimary = nextFaces[0] ?? null;
+    const nextSide = nextPrimary ? (index === 0 ? nextPrimary.suggestedSide : state.side) : state.side;
+    const suggestedMates = findAllSuggestedMates(nextFaces, nextSide);
+    set({
+      face: nextPrimary,
+      faces: nextFaces,
+      mateFace: nextFaces.length === 2 ? nextFaces[1] : null,
+      side: nextSide,
+      suggestedMate: suggestedMates[0] ?? null,
+      suggestedMates,
+      pickingMate: false,
+      error: null,
+      sideLocked: nextFaces.length === 0 ? false : state.sideLocked,
+    });
+    get().syncPreview();
+  },
+
   clearFace: () => {
-    set({ face: null, error: null, sideLocked: false });
+    set({
+      face: null,
+      faces: [],
+      mateFace: null,
+      suggestedMate: null,
+      suggestedMates: [],
+      pickingMate: false,
+      error: null,
+      sideLocked: false,
+    });
+    get().syncPreview();
+  },
+
+  setPickingMate: (picking) => set({ pickingMate: picking, error: null }),
+
+  setXray: (xray) => set({ xray }),
+
+  refreshFacesFromSolids: () => {
+    const state = get();
+    if (!state.active) return;
+    if (state.editWaitGen !== null && useKernelStore.getState().generation <= state.editWaitGen) {
+      return;
+    }
+    const existing = state.faces.length > 0 ? state.faces : state.face ? [state.face] : [];
+    let changed = false;
+    const nextFaces = existing.map((item, idx) => {
+      if (item.cylinder) return item;
+      const live = pickFromFace({
+        bodyId: item.bodyId,
+        faceName: item.faceName,
+        origin: item.origin,
+        normal: item.normal,
+        ref: item.ref,
+      });
+      if (live?.cylinder) {
+        changed = true;
+        const s = idx === 0 ? state.side : live.suggestedSide;
+        return { ...live, label: humanFaceLabel(s, live.radius), suggestedSide: live.suggestedSide };
+      }
+      return item;
+    });
+    if (changed) {
+      const nextPrimary = nextFaces[0] ?? null;
+      const nextMate = nextFaces.length === 2 ? nextFaces[1] : null;
+      const suggestedMates = findAllSuggestedMates(nextFaces, state.side);
+      const nextLength =
+        state.fullLength && nextPrimary?.cylinder
+          ? formatSketchMm(nextPrimary.cylinder.tMax - nextPrimary.cylinder.tMin)
+          : state.length;
+      set({
+        face: nextPrimary,
+        faces: nextFaces,
+        mateFace: nextMate,
+        suggestedMate: suggestedMates[0] ?? null,
+        suggestedMates,
+        length: nextLength,
+        editWaitGen: null,
+      });
+    }
+  },
+
+  acceptSuggestedMate: () => {
+    get().acceptAllSuggestedMates();
+  },
+
+  acceptAllSuggestedMates: () => {
+    const state = get();
+    const toAdd = state.suggestedMates.length > 0
+      ? state.suggestedMates
+      : state.suggestedMate
+        ? [state.suggestedMate]
+        : [];
+    if (toAdd.length === 0) return;
+    const existing = state.faces.length > 0 ? state.faces : state.face ? [state.face] : [];
+    const seen = new Set(existing.map((f) => `${f.bodyId}|${f.faceName}`));
+    const nextFaces = [...existing];
+    for (const m of toAdd) {
+      const k = `${m.bodyId}|${m.faceName}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        nextFaces.push(m);
+      }
+    }
+    const nextSuggested = findAllSuggestedMates(nextFaces, state.side);
+    set({
+      face: nextFaces[0] ?? null,
+      faces: nextFaces,
+      mateFace: nextFaces.length === 2 ? nextFaces[1] : null,
+      suggestedMate: nextSuggested[0] ?? null,
+      suggestedMates: nextSuggested,
+      pickingMate: false,
+      error: null,
+    });
+    get().syncPreview();
+  },
+
+  clearMateFace: () => {
+    const state = get();
+    const primary = state.faces[0] ?? state.face;
+    const nextFaces = primary ? [primary] : [];
+    const suggestedMates = findAllSuggestedMates(nextFaces, state.side);
+    set({
+      face: primary,
+      faces: nextFaces,
+      mateFace: null,
+      suggestedMate: suggestedMates[0] ?? null,
+      suggestedMates,
+      pickingMate: false,
+      error: null,
+    });
+    get().syncPreview();
+  },
+
+  matchExistingThread: (featureId) => {
+    const match = existingThreadOptions(get().editingId).find((item) => item.id === featureId);
+    if (!match) return;
+    const oppositeSide: ThreadSide = match.side === 'external' ? 'internal' : 'external';
+    const face = get().face;
+    set({
+      series: match.series,
+      size: match.size,
+      pitchOverride: match.pitch != null ? String(match.pitch) : '',
+      side: oppositeSide,
+      sideLocked: true,
+      hand: match.hand,
+      fit: match.fit,
+      clearance: match.clearance ?? '',
+      profile: match.profile,
+      leadIn: match.leadIn,
+      leadOut: match.leadOut,
+      face: face ? { ...face, label: humanFaceLabel(oppositeSide, face.radius) } : null,
+      error: null,
+    });
     get().syncPreview();
   },
 
@@ -454,6 +1600,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
     set({
       series,
       size,
+      pitchOverride: '',
       fit: defaultThreadFit(series),
       profile: defaultThreadProfile(series),
       error: null,
@@ -462,16 +1609,25 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
   },
 
   setSize: (size) => {
-    set({ size, error: null });
+    set({ size, pitchOverride: '', error: null });
+    get().syncPreview();
+  },
+
+  setPitchOverride: (pitchOverride) => {
+    set({ pitchOverride, error: null });
     get().syncPreview();
   },
 
   setSide: (side) => {
-    const face = get().face;
+    const state = get();
+    const face = state.face;
+    const mateFace = state.mateFace;
+    const mateSide: ThreadSide = side === 'external' ? 'internal' : 'external';
     set({
       side,
       sideLocked: true,
       face: face ? { ...face, label: humanFaceLabel(side, face.radius) } : null,
+      mateFace: mateFace ? { ...mateFace, label: humanFaceLabel(mateSide, mateFace.radius) } : null,
       error: null,
     });
     get().syncPreview();
@@ -483,7 +1639,12 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
   },
 
   setFit: (fit) => {
-    set({ fit, error: null });
+    set({ fit, clearance: '', error: null });
+    get().syncPreview();
+  },
+
+  setClearance: (clearance) => {
+    set({ clearance, error: null });
     get().syncPreview();
   },
 
@@ -498,13 +1659,18 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
   },
 
   setFullLength: (fullLength) => {
-    set({ fullLength, error: null });
+    const cyl = get().face?.cylinder;
+    const nextLength =
+      !fullLength && cyl && !get().length.trim()
+        ? formatSketchMm(cyl.tMax - cyl.tMin)
+        : get().length;
+    set({ fullLength, length: nextLength, error: null });
     get().syncPreview();
   },
 
   setLength: (length) => {
-    set({ length, error: null });
-    get().syncPreview();
+    set({ length, fullLength: false, error: null });
+    if (!get().draggingLength) get().syncPreview();
   },
 
   setOffset: (offset) => {
@@ -512,21 +1678,40 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
     get().syncPreview();
   },
 
+  setFlipEnd: (flipEnd) => {
+    set({ flipEnd, error: null });
+    get().syncPreview();
+  },
+
+  setLeadIn: (leadIn) => {
+    set({ leadIn, error: null });
+    get().syncPreview();
+  },
+
+  setLeadOut: (leadOut) => {
+    set({ leadOut, error: null });
+    get().syncPreview();
+  },
+
+  setShankClearance: (shankClearance) => {
+    set({ shankClearance, error: null });
+    get().syncPreview();
+  },
+
+  setDraggingLength: (draggingLength) => {
+    const wasDragging = get().draggingLength;
+    set({ draggingLength });
+    if (wasDragging && !draggingLength) {
+      get().syncPreview();
+    }
+  },
+
   syncPreview: () => {
-    const state = get();
-    if (!state.active || !state.face) {
-      if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
-      return;
-    }
-    // Modeled: also kick a BREP preview when cheap enough; mesh preview is always viewport-side.
-    if (!state.modeled) {
-      if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
-      return;
-    }
-    const doc = useDocumentStore.getState().document;
-    useKernelStore.getState().regeneratePreview(
-      threadPreviewDocument(doc, featureParams(state), state.face.ref),
-    );
+    // Interactive preview is driven at 60 FPS (<5 ms) by the exact helical-coordinate
+    // mesh in `Viewport.tsx` (which masks the original cylinder face). Never stall the UI
+    // with a 4–5 second B-Rep helical boolean on every click or slider tweak — the real
+    // B-Rep helix runs cleanly once on OK (when `modeled: true`) or on export.
+    if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
   },
 
   commit: () => {
@@ -535,7 +1720,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       set({ error: 'Select a cylindrical face.' });
       return;
     }
-    if (!threadSizeSpec(state.series, state.size)) {
+    if (state.size !== 'AUTO' && !threadSizeSpec(state.series, state.size) && !state.pitchOverride.trim()) {
       set({ error: 'Pick a thread size from the list.' });
       return;
     }
@@ -561,10 +1746,37 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
         return;
       }
     }
+    if (state.clearance.trim()) {
+      try {
+        const c = userLengthMm(state.clearance, ctx);
+        if (c < 0) {
+          set({ error: 'Clearance must be zero or positive.' });
+          return;
+        }
+      } catch (err) {
+        set({ error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+    }
 
     const params = featureParams(state);
-    const face = state.face.ref;
+    const allFaces = state.faces.length > 0 ? state.faces : [state.face];
+    const face = allFaces[0].ref;
+    const mateFace = state.mateFace?.ref;
+    const extraFaces = allFaces.length > 1 ? allFaces.map((f) => f.ref) : undefined;
     const editingId = state.editingId;
+    const refs: Record<string, Ref | Ref[]> = extraFaces
+      ? { face, ...(mateFace ? { mateFace } : {}), faces: extraFaces }
+      : { face };
+    const pairCount = countMatedPairs(allFaces);
+    const label =
+      pairCount > 1
+        ? `Mating Threads (${pairCount} pairs)`
+        : pairCount === 1
+          ? 'Mating Thread'
+          : allFaces.length > 1
+            ? `Threads (${allFaces.length})`
+            : 'Thread';
     const cmd = editingId
       ? {
           type: 'feature.update' as const,
@@ -572,21 +1784,38 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
           params: {
             id: editingId,
             params,
-            refs: { face } as Record<string, Ref | Ref[]>,
+            refs,
           },
           meta: { source: 'ui' as const, label: 'Edit Thread' },
         }
       : {
           type: 'solid.thread' as const,
           version: 1,
-          params: { ...params, face },
-          meta: { source: 'ui' as const, label: 'Thread' },
+          params: {
+            ...params,
+            face,
+            ...(mateFace ? { mateFace } : {}),
+            ...(extraFaces ? { faces: extraFaces } : {}),
+          },
+          meta: { source: 'ui' as const, label },
         };
 
     runAcceptedCommand(cmd, () => {
       useKernelStore.getState().holdPreview();
       deactivateTool('thread');
-      set({ active: false, editingId: null, face: null, error: null, sideLocked: false });
+      set({
+        active: false,
+        editingId: null,
+        face: null,
+        faces: [],
+        mateFace: null,
+        suggestedMate: null,
+        suggestedMates: [],
+        pickingMate: false,
+        draggingLength: false,
+        error: null,
+        sideLocked: false,
+      });
       try {
         useDocumentStore.getState().dispatch(cmd);
         if (editingId) resumeFeatureTip();
@@ -597,17 +1826,27 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
           active: true,
           editingId,
           face: state.face,
+          faces: state.faces,
+          mateFace: state.mateFace,
+          suggestedMate: state.suggestedMate,
+          suggestedMates: state.suggestedMates,
           series: state.series,
           size: state.size,
+          pitchOverride: state.pitchOverride,
           side: state.side,
           hand: state.hand,
           fit: state.fit,
+          clearance: state.clearance,
           profile: state.profile,
           modeled: state.modeled,
           sideLocked: state.sideLocked,
           fullLength: state.fullLength,
           length: state.length,
           offset: state.offset,
+          flipEnd: state.flipEnd,
+          leadIn: state.leadIn,
+          leadOut: state.leadOut,
+          shankClearance: state.shankClearance,
           error: err instanceof Error ? err.message : String(err),
         });
       }

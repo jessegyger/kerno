@@ -48,7 +48,7 @@ function findTopoRefDependents(featureId: string): string[] {
 }
 
 export function supportsMeshRepresentation(feature: FeatureNode): boolean {
-  if (feature.type === 'solid.text') return true;
+  if (feature.type === 'solid.text' || feature.type === 'solid.thread') return true;
   if (
     feature.type === 'solid.extrude' &&
     Array.isArray(feature.params.profiles) &&
@@ -59,9 +59,35 @@ export function supportsMeshRepresentation(feature: FeatureNode): boolean {
   return false;
 }
 
+export function isMeshRepresentation(feature: FeatureNode): boolean {
+  if (feature.type === 'solid.thread') return feature.params.modeled !== true;
+  return feature.params.representation === 'mesh';
+}
+
 export function toggleFeatureRepresentation(feature: FeatureNode): void {
   if (!kernelAcceptsModelEdits()) return;
   if (!supportsMeshRepresentation(feature)) return;
+  if (feature.type === 'solid.thread') {
+    const nextModeled = feature.params.modeled !== true;
+    const deps = !nextModeled ? findTopoRefDependents(feature.id) : [];
+    useDocumentStore.getState().dispatch({
+      type: 'feature.update',
+      version: 1,
+      params: {
+        id: feature.id,
+        params: { ...feature.params, modeled: nextModeled },
+        refs: feature.refs,
+      },
+      meta: { source: 'ui', label: nextModeled ? 'Switch to B-Rep' : 'Switch to Mesh' },
+    });
+    if (deps.length > 0) {
+      toast(
+        `Switched to Mesh — ${deps.join(', ')} depend on its faces until switched back to B-Rep.`,
+        { ms: 4200 },
+      );
+    }
+    return;
+  }
   const nextRep: 'brep' | 'mesh' = feature.params.representation === 'mesh' ? 'brep' : 'mesh';
   const deps = nextRep === 'mesh' ? findTopoRefDependents(feature.id) : [];
 
@@ -126,7 +152,7 @@ export function featureActions(feature: FeatureNode): { id: FeatureActionId; lab
   if (supportsMeshRepresentation(feature)) {
     actions.push({
       id: 'toggleMesh',
-      label: feature.params.representation === 'mesh' ? 'Switch to B-Rep' : 'Switch to Mesh',
+      label: isMeshRepresentation(feature) ? 'Switch to B-Rep' : 'Switch to Mesh',
       danger: false,
     });
   }

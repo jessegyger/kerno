@@ -176,6 +176,8 @@ interface PrintState {
   /** Untouched meshes from the kernel; mirrors replay on these. */
   baseMeshes: Record<string, PrintMesh>;
   loading: boolean;
+  loadProgress: number | null;
+  loadDetail: string | null;
   error: string | null;
   note: string | null;
   /** Place all was pressed before the meshes arrived; lay out once they do. */
@@ -935,6 +937,8 @@ export const usePrintStore = create<PrintState>((set, get) => ({
   meshes: {},
   baseMeshes: {},
   loading: false,
+  loadProgress: null,
+  loadDetail: null,
   error: null,
   note: null,
   arrangePending: false,
@@ -1322,6 +1326,7 @@ export const usePrintStore = create<PrintState>((set, get) => ({
     );
     const bodies = state.bodies.map((item) => (item.bodyId === id ? next : item));
     const count = selectedCount(bodies, { ...state, activePlateId: targetPlateId }, targetPlateId);
+    const needsLoad = !state.baseMeshes[sourceIdOf(body)];
     set({
       ...historyOf(state),
       bodies,
@@ -1331,7 +1336,9 @@ export const usePrintStore = create<PrintState>((set, get) => ({
       format: state.formatChosen ? state.format : count > 1 ? '3mf' : 'stl',
       error: null,
       note: offPlateNote(next, targetSize),
+      ...(needsLoad ? { loading: true } : {}),
     });
+    if (needsLoad) void get().loadMeshes();
   },
 
   placeAll: () => {
@@ -1343,6 +1350,9 @@ export const usePrintStore = create<PrintState>((set, get) => ({
     );
     const arranged = arrangeBodies(state, bodies, targetSize, targetPlateId);
     const count = selectedCount(arranged.bodies, state, targetPlateId);
+    const needsLoad = arranged.bodies.some(
+      (body) => body.selected && !state.baseMeshes[sourceIdOf(body)],
+    );
     set({
       ...historyOf(state),
       bodies: arranged.bodies,
@@ -1353,7 +1363,9 @@ export const usePrintStore = create<PrintState>((set, get) => ({
         (body) => body.selected && plateIdOf(body, state) === targetPlateId && !state.meshes[body.bodyId],
       ),
       note: arranged.note,
+      ...(needsLoad ? { loading: true } : {}),
     });
+    if (needsLoad) void get().loadMeshes();
   },
 
   clearPlate: (plateId) => {
@@ -2504,14 +2516,21 @@ export const usePrintStore = create<PrintState>((set, get) => ({
     }
   },
 
-  /** Load the plate meshes at the current quality. */
+  /** Load the plate meshes at the current quality (selected bodies only; hidden bodies load on demand). */
   loadMeshes: async () => {
     const doc = useDocumentStore.getState().document;
-    const sourceIds = Array.from(new Set(get().bodies.map(sourceIdOf)));
+    const selectedBodies = get().bodies.filter((b) => b.selected);
+    const sourceIds = Array.from(
+      new Set((selectedBodies.length > 0 ? selectedBodies : get().bodies).map(sourceIdOf)),
+    );
+    if (sourceIds.length === 0) {
+      set({ loading: false, error: null });
+      return;
+    }
     const quality = get().quality;
     const seq = ++loadSeq;
     const apply = (list: PrintMesh[]) => {
-      const bySource: Record<string, PrintMesh> = {};
+      const bySource: Record<string, PrintMesh> = { ...get().baseMeshes };
       for (const mesh of list) bySource[mesh.bodyId] = mesh;
       const base: Record<string, PrintMesh> = { ...bySource };
       for (const body of get().bodies) {
@@ -2631,6 +2650,8 @@ export const usePrintStore = create<PrintState>((set, get) => ({
         paintRev: get().paintRev + 1,
         format: !get().formatChosen && inheritedFacePaint ? '3mf' : get().format,
         loading: false,
+        loadProgress: null,
+        loadDetail: null,
         error: null,
       });
       // Measure every body at its stored place; no layout is invented here.
@@ -2657,7 +2678,16 @@ export const usePrintStore = create<PrintState>((set, get) => ({
           }
         }
       }
-      const meshes = await requestPrintMeshes(doc, sourceIds, PRINT_QUALITIES[quality]);
+      set({ loadProgress: 0.05, loadDetail: 'Preparing meshes…' });
+      const meshes = await requestPrintMeshes(
+        doc,
+        sourceIds,
+        PRINT_QUALITIES[quality],
+        (progress, detail) => {
+          if (!get().active || seq !== loadSeq) return;
+          set({ loadProgress: progress, loadDetail: detail });
+        },
+      );
       // A newer quality request wins; a closed dialog keeps the result out.
       if (!get().active || seq !== loadSeq || get().quality !== quality) return;
       apply(meshes);
@@ -2672,7 +2702,7 @@ export const usePrintStore = create<PrintState>((set, get) => ({
           return;
         }
       }
-      set({ loading: false, error: messageOf(err) });
+      set({ loading: false, loadProgress: null, loadDetail: null, error: messageOf(err) });
     }
   },
 }));

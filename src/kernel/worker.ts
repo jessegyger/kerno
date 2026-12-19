@@ -237,6 +237,13 @@ export interface WorkerPrintMeshResponse {
   error?: string;
 }
 
+export interface WorkerPrintMeshProgressResponse {
+  type: 'PRINT_MESHES_PROGRESS';
+  requestId: number;
+  progress: number;
+  detail: string;
+}
+
 export interface WorkerPreviewImportResponse {
   type: 'PREVIEW_IMPORT_RESULT';
   requestId: number;
@@ -303,6 +310,7 @@ export type WorkerResponse =
   | WorkerProbeResponse
   | WorkerExportResponse
   | WorkerPrintMeshResponse
+  | WorkerPrintMeshProgressResponse
   | WorkerPreviewImportResponse
   | WorkerTessellateDocResponse
   | WorkerRefineRegionResponse
@@ -770,7 +778,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       if (!isInitialized) {
         await ensureWorkerInitialized();
       }
-      const exportDoc = documentWithRealizedThreads(data.document);
+      const exportDoc = documentWithRealizedThreads(data.document, data.bodyIds);
       await hydrateCheckpointsForDoc(exportDoc);
       const { exported, exportedBodyIds, exportedBodyNames } = adapter.withScope(() => {
         const built = buildDocumentShapesWithMeta(exportDoc, adapter, data.bodyIds);
@@ -800,14 +808,40 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   }
 
   if (data.type === 'PRINT_MESHES') {
+    const postPrintProgress = (progress: number, detail: string) => {
+      self.postMessage({
+        type: 'PRINT_MESHES_PROGRESS',
+        requestId: data.requestId,
+        progress,
+        detail,
+      } satisfies WorkerPrintMeshProgressResponse);
+    };
     try {
+      const totalRequested = data.bodyIds.length;
+      const bodyScope = totalRequested === 1 ? '1 body' : `${totalRequested} bodies`;
+      postPrintProgress(0.05, `Preparing ${bodyScope} · Initializing kernel…`);
       if (!isInitialized) {
         await ensureWorkerInitialized();
       }
-      const printDoc = documentWithRealizedThreads(data.document);
+      postPrintProgress(0.1, `Preparing ${bodyScope} · Checking document…`);
+      // Realize deferred threads via exact B-Rep ONLY for the requested/selected bodies
+      // (skipping hidden bodies) so 3D Print matches Modeled B-Rep 100% identically!
+      const printDoc = documentWithRealizedThreads(data.document, data.bodyIds);
       await hydrateCheckpointsForDoc(printDoc);
       const meshes = adapter.withScope(() => {
-        const { bodies, features: printReports, resolvedSketches } = buildDocumentBodies(printDoc, adapter);
+        const { bodies, features: printReports, resolvedSketches } = buildDocumentBodies(
+          printDoc,
+          adapter,
+          (done, total, detail) => {
+            const frac = total > 0 ? done / total : 1;
+            postPrintProgress(
+              0.12 + frac * 0.58,
+              detail
+                ? `${bodyScope} · ${detail} (${done}/${total})`
+                : `${bodyScope} · Building geometry (${done}/${total})…`,
+            );
+          },
+        );
         const wanted = new Set(data.bodyIds);
         const printLimit =
           printDoc.rollbackIndex !== null ? printDoc.rollbackIndex : printDoc.features.length;
@@ -816,8 +850,14 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
             ? (applyResolvedSketches(printDoc, resolvedSketches) ?? printDoc)
             : printDoc;
         const solids: TessellatedSolid[] = [];
-        for (const body of bodies) {
-          if (!wanted.has(body.bodyId)) continue;
+        const wantedBodies = bodies.filter((b) => wanted.has(b.bodyId));
+        for (let bi = 0; bi < wantedBodies.length; bi += 1) {
+          const body = wantedBodies[bi]!;
+          const bodyLabel = printDoc.bodies[body.bodyId]?.name || body.bodyId;
+          postPrintProgress(
+            0.72 + (bi / Math.max(1, wantedBodies.length)) * 0.22,
+            `Body ${bi + 1} of ${wantedBodies.length} · Tessellating ${bodyLabel}…`,
+          );
           solids.push(
             adapter.tessellatePrintSolid(
               body.bodyId,
@@ -830,6 +870,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         }
         const M = getManifold();
         if (M) {
+          postPrintProgress(0.95, `${bodyScope} · Applying mesh features…`);
           applyMeshFeaturesToSolids(
             M,
             resolvedPrintDoc,
@@ -839,6 +880,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
             printReports,
           );
         }
+        postPrintProgress(0.98, `${bodyScope} · Finalizing print meshes…`);
         return printMeshesFromSolids(solids, data.bodyIds) ?? [];
       });
       const response: WorkerPrintMeshResponse = {

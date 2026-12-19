@@ -176,7 +176,12 @@ import {
   parseCoilSignedMm,
   useCoilStore,
 } from '../solid/coilSession';
-import { threadViewportPreviewSpec, useThreadStore } from '../solid/threadSession';
+import {
+  committedDeferredThreadSpecs,
+  threadLengthArrowGeometry,
+  threadViewportPreviewSpecs,
+  useThreadStore,
+} from '../solid/threadSession';
 import {
   parsePipeDistance,
   parsePipePositiveMm,
@@ -311,7 +316,11 @@ import { syncCylinderPreview } from './cylinderPreview';
 import { syncTorusPreview } from './torusPreview';
 import { syncBoxPreview } from './boxPreview';
 import { coilEndRadius, syncCoilPreview } from './coilPreview';
-import { syncThreadPreview } from './threadPreview';
+import {
+  MESH_MODE_TINT_HEX,
+  MESH_MODE_TINT_STRENGTH,
+  syncThreadPreview,
+} from './threadPreview';
 import { syncPipePreview } from './pipePreview';
 import { syncSweepPreview } from './sweepPreview';
 import { clearPrimitiveSnapIndicator, getPrimitiveSnapIndicator } from '../solid/primitiveSnap';
@@ -772,16 +781,28 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const coilOperation = useCoilStore((s) => s.operation);
   const coilShowOriginPicker = useCoilStore((s) => s.showOriginPicker);
   const threadActive = useThreadStore((s) => s.active);
+  const threadEditingId = useThreadStore((s) => s.editingId);
   const threadFace = useThreadStore((s) => s.face);
+  const threadFaces = useThreadStore((s) => s.faces);
+  const threadMateFace = useThreadStore((s) => s.mateFace);
   const threadSeries = useThreadStore((s) => s.series);
   const threadSize = useThreadStore((s) => s.size);
+  const threadPitchOverride = useThreadStore((s) => s.pitchOverride);
   const threadSide = useThreadStore((s) => s.side);
   const threadHand = useThreadStore((s) => s.hand);
   const threadFit = useThreadStore((s) => s.fit);
+  const threadClearance = useThreadStore((s) => s.clearance);
   const threadProfile = useThreadStore((s) => s.profile);
+  const threadModeled = useThreadStore((s) => s.modeled);
   const threadFullLength = useThreadStore((s) => s.fullLength);
   const threadLength = useThreadStore((s) => s.length);
   const threadOffset = useThreadStore((s) => s.offset);
+  const threadFlipEnd = useThreadStore((s) => s.flipEnd);
+  const threadLeadIn = useThreadStore((s) => s.leadIn);
+  const threadLeadOut = useThreadStore((s) => s.leadOut);
+  const threadShankClearance = useThreadStore((s) => s.shankClearance);
+  const threadPickingMate = useThreadStore((s) => s.pickingMate);
+  const threadXray = useThreadStore((s) => s.xray);
   const pipeActive = usePipeStore((s) => s.active);
   const pipeStep = usePipeStore((s) => s.step);
   const pipePath = usePipeStore((s) => s.path);
@@ -1312,6 +1333,10 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const coilAngleGizmoGroupRef = useRef<THREE.Group>(new THREE.Group());
   const coilAngleGizmoRef = useRef<AngleGizmoHandle | null>(null);
   const threadPreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const committedThreadsGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const [threadSectionTick, setThreadSectionTick] = useState(0);
+  const threadArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const threadArrowsRef = useRef<ExtrudeArrow[]>([]);
   const pipePreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
   const pipeArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
   const pipeArrowsRef = useRef<ExtrudeArrow[]>([]);
@@ -1392,26 +1417,52 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     | { mode: 'sketch-body'; bodyId: string; bodyIds?: string[] }
     | null;
   const pullHideRef = useRef<PullHideState>(null);
+  const threadHiddenFaceKeysRef = useRef<Set<string>>(new Set());
+  const committedThreadHiddenFaceKeysRef = useRef<Set<string>>(new Set());
+  const threadGhostBodiesRef = useRef<boolean>(false);
   const applyPullHideRef = useRef<() => void>(() => {});
   applyPullHideRef.current = () => {
     const hide = pullHideRef.current;
+    const threadHidden = threadHiddenFaceKeysRef.current;
+    const committedThreadHidden = committedThreadHiddenFaceKeysRef.current;
+    const isThreadMasked = (bodyId?: string, faceName?: string) =>
+      !!bodyId &&
+      !!faceName &&
+      (threadHidden.has(`${bodyId}|${faceName}`) || committedThreadHidden.has(`${bodyId}|${faceName}`));
     const faceGroups =
       hide?.mode === 'faces' ? (hide.groups ?? [{ bodyId: hide.bodyId, faceIndices: hide.faceIndices, movedEdgeKeys: hide.movedEdgeKeys }]) : [];
     const sketchBodies = hide?.mode === 'sketch-body' ? new Set(hide.bodyIds ?? [hide.bodyId]) : null;
-    const faceHidden = (bodyId?: string, faceIndex?: number) =>
-      !!bodyId && faceIndex != null && faceGroups.some((group) => group.bodyId === bodyId && group.faceIndices.has(faceIndex));
+    const threadHiddenIndices = new Map<string, Set<number>>();
+    if (threadHidden.size > 0 || committedThreadHidden.size > 0) {
+      for (const obj of solidGroupRef.current.children) {
+        const ud = obj.userData as { bodyId?: string; faceIndex?: number; faceName?: string };
+        if (ud.bodyId && ud.faceName && ud.faceIndex != null && isThreadMasked(ud.bodyId, ud.faceName)) {
+          let s = threadHiddenIndices.get(ud.bodyId);
+          if (!s) {
+            s = new Set<number>();
+            threadHiddenIndices.set(ud.bodyId, s);
+          }
+          s.add(ud.faceIndex);
+        }
+      }
+    }
+    const faceHidden = (bodyId?: string, faceIndex?: number, faceName?: string) =>
+      (!!bodyId && faceIndex != null && faceGroups.some((group) => group.bodyId === bodyId && group.faceIndices.has(faceIndex))) ||
+      isThreadMasked(bodyId, faceName) ||
+      (!!bodyId && faceIndex != null && !!threadHiddenIndices.get(bodyId)?.has(faceIndex));
     const sketchHidden = (bodyId?: string) => !!bodyId && !!sketchBodies?.has(bodyId);
     for (const obj of solidGroupRef.current.children) {
       const mesh = obj as THREE.Mesh;
       const ud = mesh.userData as {
         bodyId?: string;
         faceIndex?: number;
+        faceName?: string;
         origOpacity?: number;
         origTransparent?: boolean;
       };
       const mat = mesh.material as THREE.MeshStandardMaterial | undefined;
       const draftHidden = !!ud.bodyId && draftPreviewBodyIdRef.current === ud.bodyId;
-      if (faceHidden(ud.bodyId, ud.faceIndex)) {
+      if (faceHidden(ud.bodyId, ud.faceIndex, ud.faceName)) {
         mesh.visible = false;
       } else if (draftHidden) {
         mesh.visible = true;
@@ -1421,13 +1472,14 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
           mat.depthWrite = false;
           if (changed) mat.needsUpdate = true;
         }
-      } else if (sketchHidden(ud.bodyId)) {
+      } else if (sketchHidden(ud.bodyId) || threadGhostBodiesRef.current) {
         mesh.visible = true;
         if (mat) {
-          const changed = !mat.transparent || mat.opacity !== 0.18 || mat.depthWrite !== false || mat.colorWrite !== true;
+          const ghostOpacity = threadGhostBodiesRef.current ? 0.25 : 0.18;
+          const changed = !mat.transparent || mat.opacity !== ghostOpacity || mat.depthWrite !== false || mat.colorWrite !== true;
           mat.colorWrite = true;
           mat.transparent = true;
-          mat.opacity = 0.18;
+          mat.opacity = ghostOpacity;
           mat.depthWrite = false;
           if (changed) mat.needsUpdate = true;
         }
@@ -2337,6 +2389,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     scene.add(coilArrowGroupRef.current);
     scene.add(coilAngleGizmoGroupRef.current);
     scene.add(threadPreviewGroupRef.current);
+    scene.add(committedThreadsGroupRef.current);
+    scene.add(threadArrowGroupRef.current);
     scene.add(pipePreviewGroupRef.current);
     scene.add(pipeArrowGroupRef.current);
     scene.add(sweepPreviewGroupRef.current);
@@ -2953,6 +3007,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       if (boxArrowsRef.current.length) poseExtrudeArrows(boxArrowsRef.current, camera, container.clientHeight);
       if (coilArrowsRef.current.length) poseExtrudeArrows(coilArrowsRef.current, camera, container.clientHeight);
       if (coilAngleGizmoRef.current) coilAngleGizmoRef.current.pose(camera, container.clientHeight);
+      if (threadArrowsRef.current.length) poseExtrudeArrows(threadArrowsRef.current, camera, container.clientHeight);
       if (pipeArrowsRef.current.length) poseExtrudeArrows(pipeArrowsRef.current, camera, container.clientHeight);
       if (sweepArrowsRef.current.length) poseExtrudeArrows(sweepArrowsRef.current, camera, container.clientHeight);
       if (holeArrowsRef.current.length) poseExtrudeArrows(holeArrowsRef.current, camera, container.clientHeight);
@@ -3147,6 +3202,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       coilArrowGroupRef.current,
       coilAngleGizmoGroupRef.current,
       threadPreviewGroupRef.current,
+      committedThreadsGroupRef.current,
+      threadArrowGroupRef.current,
       pipePreviewGroupRef.current,
       pipeArrowGroupRef.current,
       sweepPreviewGroupRef.current,
@@ -4854,6 +4911,16 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             0.12,
             shellGhost ? SHELL_GHOST_NEAR_OPACITY : faceStyle.opacity,
           );
+          if (
+            !isAppearancePaintHover &&
+            !faceSelected &&
+            !facePointer &&
+            faceStyle === baseStyle &&
+            typeof mesh.userData.faceName === 'string' &&
+            mesh.userData.faceName.includes('/mesh')
+          ) {
+            mat.color.lerp(new THREE.Color(MESH_MODE_TINT_HEX), MESH_MODE_TINT_STRENGTH);
+          }
           if (isAppearancePaintHover) {
             mat.emissive.set('#3b82f6');
             mat.emissiveIntensity = 0.28;
@@ -7535,8 +7602,71 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         if (directHot) hotGroups.add(edgeGroups[index]);
       });
       const normalEdgePolylines: EdgePolylineEntry[] = [];
+      const maskedThreadCyls: { bodyId: string; cylinder: NonNullable<typeof threadFace>['cylinder'] }[] = [];
+      if (threadActive && (threadFaces.length > 0 || threadFace)) {
+        const activeThreadFaces =
+          threadFaces.length > 0
+            ? threadFaces
+            : threadFace
+              ? [threadFace, ...(threadMateFace ? [threadMateFace] : [])]
+              : [];
+        for (let pi = 0; pi < activeThreadFaces.length; pi += 1) {
+          const p = activeThreadFaces[pi];
+          const pSide = pi === 0 ? threadSide : p.suggestedSide;
+          // Only mask the oversized outer rim circle on external shafts — internal holes keep their crisp mouth edge!
+          if (pSide === 'external' && p.bodyId === solid.bodyId && p.cylinder) {
+            maskedThreadCyls.push({ bodyId: p.bodyId, cylinder: p.cylinder });
+          }
+        }
+      }
+      // Also mask end-rim halo circles of committed deferred external threads on this body
+      const commitLimit = document.rollbackIndex !== null ? document.rollbackIndex : document.features.length;
+      for (let fi = 0; fi < commitLimit; fi += 1) {
+        const feat = document.features[fi];
+        if (feat.type !== 'solid.thread' || feat.suppressed || feat.params.modeled === true || feat.id === threadEditingId) continue;
+        const { maskedFaces } = committedDeferredThreadSpecs(
+          feat,
+          displaySolids,
+          document.features.slice(fi + 1, commitLimit),
+        );
+        for (const mf of maskedFaces) {
+          if (mf.side === 'external' && mf.bodyId === solid.bodyId && mf.cylinder) {
+            maskedThreadCyls.push({ bodyId: mf.bodyId, cylinder: mf.cylinder });
+          }
+        }
+      }
       solid.edges.forEach((edge, index) => {
         if (edge.points.length < 6 || edge.splitsCoplanar) return;
+        // Skip the original un-cut cylinder's circular end-rim halo edges while the instant
+        // helical thread preview mesh is replacing that cylinder face.
+        if (maskedThreadCyls.length > 0) {
+          let isMaskedRim = false;
+          for (const pick of maskedThreadCyls) {
+            const c = pick.cylinder!;
+            const pts = edge.points;
+            let allOnRim = true;
+            for (let i = 0; i + 2 < pts.length; i += 3) {
+              const vx = pts[i] - c.origin[0];
+              const vy = pts[i + 1] - c.origin[1];
+              const vz = pts[i + 2] - c.origin[2];
+              const t = vx * c.axis[0] + vy * c.axis[1] + vz * c.axis[2];
+              const px = vx - t * c.axis[0];
+              const py = vy - t * c.axis[1];
+              const pz = vz - t * c.axis[2];
+              const r = Math.hypot(px, py, pz);
+              const atCap = Math.abs(t - c.tMin) < 0.08 || Math.abs(t - c.tMax) < 0.08;
+              if (!atCap || Math.abs(r - c.radius) > 0.08) {
+                allOnRim = false;
+                break;
+              }
+            }
+            if (allOnRim) {
+              isMaskedRim = true;
+              break;
+            }
+          }
+          if (isMaskedRim) return;
+        }
         const gIdx = edgeGroups[index];
         const hot = hotGroups.has(gIdx);
         if (!drawnModelEdge(edge) && !hot) return;
@@ -7548,7 +7678,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         // Batch all non-hot edges of the solid into ONE draw call instead of creating
         // thousands of individual Line2 meshes + LineMaterials (which crashes WebGL on large STEPs).
         if (!hot) {
-          normalEdgePolylines.push({ points: edgePts, edgeName: edge.edgeName });
+          normalEdgePolylines.push({
+            points: edgePts,
+            edgeName: edge.edgeName,
+            boundsCurve: Boolean(edge.boundsCurve),
+          });
           return;
         }
 
@@ -7575,10 +7709,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           polygonOffset: true,
           ...MODEL_EDGE_DEPTH_BIAS,
         });
-        mat.customProgramCacheKey = () => 'gcad-edge-sphere-cut-v3';
+        const hotCurved = Boolean(edge.boundsCurve);
+        mat.customProgramCacheKey = () =>
+          hotCurved ? 'gcad-edge-sphere-cut-v5-curved' : 'gcad-edge-sphere-cut-v3';
         mat.onBeforeCompile = (shader) => {
           injectSphereCutLineMask(shader);
-          injectEdgeDepthPull(shader);
+          injectEdgeDepthPull(shader, hotCurved ? { curved: true } : undefined);
         };
         const line = new Line2(geo, mat);
         guardModelRaycast(line);
@@ -7607,7 +7743,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         const allowBackfaceCull =
           solid.volume > 0 && !isShellGhost && !bodyTranslucent;
         const faceLookup = allowBackfaceCull ? buildFaceNormalLookup(solid.faces) : null;
-        const { segments, normalsA, normalsB, segmentCount } = packEdgePolylinesWithFaceNormals(
+        const { segments, normalsA, normalsB, curved, segmentCount } = packEdgePolylinesWithFaceNormals(
           normalEdgePolylines,
           faceLookup,
         );
@@ -7617,6 +7753,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           if (segmentCount <= BATCHED_EDGE_LINE2_MAX_SEGMENTS) {
             const geo = new LineSegmentsGeometry();
             geo.setPositions(segments);
+            geo.setAttribute('instanceEdgeCurved', new THREE.InstancedBufferAttribute(curved, 1));
             if (allowBackfaceCull) {
               geo.setAttribute('instanceFaceNormalA', new THREE.InstancedBufferAttribute(normalsA, 3));
               geo.setAttribute('instanceFaceNormalB', new THREE.InstancedBufferAttribute(normalsB, 3));
@@ -7634,11 +7771,11 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               ...MODEL_EDGE_DEPTH_BIAS,
             });
             mat.customProgramCacheKey = () =>
-              allowBackfaceCull ? 'gcad-edge-sphere-cut-v4-bfc' : 'gcad-edge-sphere-cut-v3';
+              allowBackfaceCull ? 'gcad-edge-sphere-cut-v5-bfc' : 'gcad-edge-sphere-cut-v5';
             mat.onBeforeCompile = (shader) => {
               injectSphereCutLineMask(shader);
               if (allowBackfaceCull) injectBackfaceEdgeCull(shader);
-              injectEdgeDepthPull(shader);
+              injectEdgeDepthPull(shader, { perSegmentCurved: true });
             };
             const lines = new LineSegments2(geo, mat);
             guardModelRaycast(lines);
@@ -7771,7 +7908,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     applyClippingToObject(group, clipPlanesRef.current);
     applyMoveTransformRef.current();
     applyPullHideRef.current();
-  }, [displaySolids, solids, document.bodies, hoveredFace, curveHover, curveSelected, filletActive, filletEdges, filletDragging, chamferActive, chamferEdges, chamferDragging, featureLit, bodyLit, combineActive, combineTargetBodies, combineToolBodies, combineHoveredBodyId, splitBodyActive, splitBodyTargets, splitBodyHoveredBodyId, mirrorActive, mirrorType, mirrorBodyIds, mirrorHoveredBodyId, patRectActive, patRectType, patRectBodyIds, patRectHoveredBodyId, patRectHoveredEdge, patCircActive, patCircType, patCircBodyIds, patCircAxis, patCircHoveredBodyId, patCircHoveredEdge, patPathActive, patPathType, patPathBodyIds, patPathPath, patPathHoveredPath, patPathHoveredBodyId, skPatPathActive, skPatPathPath, skPatPathHoveredPath, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceSelectedBodyIds, appearanceSelectedFaces, revolveActive, revolveAxis, revolveHoveredEdge, pipeActive, pipePath, pipeHoverPath, previewSolids, previewError, themeMode, themeOverrides, measureActive, measureSelections, measureHovered]);
+  }, [displaySolids, solids, document.bodies, hoveredFace, curveHover, curveSelected, filletActive, filletEdges, filletDragging, chamferActive, chamferEdges, chamferDragging, featureLit, bodyLit, combineActive, combineTargetBodies, combineToolBodies, combineHoveredBodyId, splitBodyActive, splitBodyTargets, splitBodyHoveredBodyId, mirrorActive, mirrorType, mirrorBodyIds, mirrorHoveredBodyId, patRectActive, patRectType, patRectBodyIds, patRectHoveredBodyId, patRectHoveredEdge, patCircActive, patCircType, patCircBodyIds, patCircAxis, patCircHoveredBodyId, patCircHoveredEdge, patPathActive, patPathType, patPathBodyIds, patPathPath, patPathHoveredPath, patPathHoveredBodyId, skPatPathActive, skPatPathPath, skPatPathHoveredPath, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceSelectedBodyIds, appearanceSelectedFaces, revolveActive, revolveAxis, revolveHoveredEdge, pipeActive, pipePath, pipeHoverPath, threadActive, threadFace, threadFaces, threadMateFace, threadSide, previewSolids, previewError, themeMode, themeOverrides, measureActive, measureSelections, measureHovered]);
 
   const profileFaces = solids.flatMap((solid) => solid.faces);
   const profilesCuts = (regions: SketchLoop[], reach: number) => {
@@ -10468,7 +10605,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       };
     }
 
-    const capSolids =
+    const baseCapSolids =
       !previewSolids && refinedFaceDataRef.current.size > 0
         ? displaySolids.map((solid) => {
             let changed = false;
@@ -10487,6 +10624,50 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             return changed ? { ...solid, faces } : solid;
           })
         : displaySolids;
+
+    // When the instant helical thread preview mesh (or committed deferred thread mesh) is active,
+    // swap out the masked un-cut cylinder/cap faces for the exact helical mesh triangles so
+    // Section Analysis builds a 100% solid, watertight cross-section cap through the teeth!
+    const threadPreviewFacesByBody = new Map<string, (typeof displaySolids)[number]['faces']>();
+    const collectThreadMeshes = (grp: THREE.Group) => {
+      for (const child of grp.children) {
+        const mesh = child as THREE.Mesh;
+        const ud = mesh.userData as { threadPreviewSolid?: boolean; bodyId?: string } | undefined;
+        if (!ud?.threadPreviewSolid || !ud.bodyId || !mesh.geometry) continue;
+        const posAttr = mesh.geometry.getAttribute('position');
+        const normAttr = mesh.geometry.getAttribute('normal');
+        const idxAttr = mesh.geometry.getIndex();
+        if (!posAttr || !idxAttr) continue;
+        const list = threadPreviewFacesByBody.get(ud.bodyId) ?? [];
+        list.push({
+          faceName: `thread_preview_${list.length}`,
+          geomType: 'nurbs',
+          positions: new Float32Array(posAttr.array as ArrayLike<number>),
+          normals: normAttr
+            ? new Float32Array(normAttr.array as ArrayLike<number>)
+            : new Float32Array(posAttr.count * 3),
+          indices: new Uint32Array(idxAttr.array as ArrayLike<number>),
+        });
+        threadPreviewFacesByBody.set(ud.bodyId, list);
+      }
+    };
+    if (threadActive && threadFace) collectThreadMeshes(threadPreviewGroupRef.current);
+    collectThreadMeshes(committedThreadsGroupRef.current);
+    const threadHiddenKeys = threadHiddenFaceKeysRef.current;
+    const committedHiddenKeys = committedThreadHiddenFaceKeysRef.current;
+    const capSolids =
+      threadPreviewFacesByBody.size > 0
+        ? baseCapSolids.map((solid) => {
+            const extra = threadPreviewFacesByBody.get(solid.bodyId);
+            if (!extra || extra.length === 0) return solid;
+            const kept = solid.faces.filter(
+              (f) =>
+                !threadHiddenKeys.has(`${solid.bodyId}|${f.faceName}`) &&
+                !committedHiddenKeys.has(`${solid.bodyId}|${f.faceName}`),
+            );
+            return { ...solid, faces: [...kept, ...extra] };
+          })
+        : baseCapSolids;
 
     const matrixSignature = (transforms?: ReadonlyMap<string, THREE.Matrix4>): string => {
       if (!transforms || transforms.size === 0) return 'rest';
@@ -10570,7 +10751,36 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       clear();
       rebuildSectionCapsRef.current = null;
     };
-  }, [activeSectionEntries, activeClipPlanes, displaySolids, previewSolids, zoomRefineTick, document.bodies, themeMode, themeOverrides]);
+  }, [
+    activeSectionEntries,
+    activeClipPlanes,
+    displaySolids,
+    previewSolids,
+    zoomRefineTick,
+    document.bodies,
+    themeMode,
+    themeOverrides,
+    threadSectionTick,
+    threadActive,
+    threadFace,
+    threadFaces,
+    threadMateFace,
+    threadSeries,
+    threadSize,
+    threadPitchOverride,
+    threadSide,
+    threadHand,
+    threadFit,
+    threadClearance,
+    threadProfile,
+    threadFullLength,
+    threadLength,
+    threadOffset,
+    threadFlipEnd,
+    threadLeadIn,
+    threadLeadOut,
+    threadShankClearance,
+  ]);
 
   useEffect(() => {
     const overlayGroup = sectionOverlayGroupRef.current;
@@ -11839,39 +12049,261 @@ function disposeThreeObject(obj: THREE.Object3D): void {
 
   useEffect(() => {
     const previewGroup = threadPreviewGroupRef.current;
-    if (!threadActive || !threadFace) {
+    const arrowGroup = threadArrowGroupRef.current;
+
+    const activeThreadFaces =
+      threadFaces.length > 0
+        ? threadFaces
+        : threadFace
+          ? [threadFace, ...(threadMateFace ? [threadMateFace] : [])]
+          : [];
+
+    // When editing an existing thread, the edit rollback finishes asynchronously in the worker;
+    // re-enrich cylinder frames as soon as the rolled-back solids arrive.
+    if (threadActive && activeThreadFaces.some((f) => !f.cylinder)) {
+      useThreadStore.getState().refreshFacesFromSolids();
+    }
+
+    if (!threadActive || activeThreadFaces.length === 0) {
+      threadHiddenFaceKeysRef.current.clear();
+      threadGhostBodiesRef.current = Boolean(threadActive && (threadXray || threadPickingMate));
+      applyPullHideRef.current();
       syncThreadPreview(previewGroup, null);
+      threadArrowsRef.current = syncMultiArrows(arrowGroup, []);
       return;
     }
-    const spec = threadViewportPreviewSpec({
-      face: threadFace,
+
+    // Filter out any thread preview spec whose host body is currently hidden in the Browser!
+    const allSpecs = threadViewportPreviewSpecs({
+      face: activeThreadFaces[0],
+      faces: activeThreadFaces,
+      mateFace: threadMateFace,
       series: threadSeries,
       size: threadSize,
+      pitchOverride: threadPitchOverride,
       side: threadSide,
       hand: threadHand,
       fit: threadFit,
+      clearance: threadClearance,
       profile: threadProfile,
       fullLength: threadFullLength,
       length: threadLength,
       offset: threadOffset,
+      flipEnd: threadFlipEnd,
+      leadIn: threadLeadIn,
+      leadOut: threadLeadOut,
+      shankClearance: threadShankClearance,
     });
-    syncThreadPreview(previewGroup, spec);
-    return () => {
-      syncThreadPreview(previewGroup, null);
-    };
+    const specs = allSpecs
+      .filter((s) => !s.bodyId || document.bodies[s.bodyId]?.visible !== false)
+      .map((s) => ({ ...s, meshTint: !threadModeled }));
+    syncThreadPreview(previewGroup, specs);
+    applyClippingToObject(previewGroup, clipPlanesRef.current);
+
+    // Mask all original un-cut cylindrical face(s) AND any open-tip cap faces (so their oversized
+    // caps & silhouette lines don't cover the chamfered/shaved thread tips!).
+    const nextHidden = new Set<string>();
+    if (specs.length > 0) {
+      for (const tf of activeThreadFaces) {
+        nextHidden.add(`${tf.bodyId}|${tf.faceName}`);
+        if (!tf.cylinder) continue;
+        const cyl = tf.cylinder;
+        const matchingSpec = specs.find(
+          (sp) =>
+            sp.bodyId === tf.bodyId &&
+            Math.hypot(
+              sp.origin[0] - cyl.origin[0],
+              sp.origin[1] - cyl.origin[1],
+              sp.origin[2] - cyl.origin[2],
+            ) < 50,
+        );
+        if (matchingSpec && matchingSpec.side === 'external') {
+          const solid = displaySolids.find((s) => s.bodyId === tf.bodyId);
+          if (solid) {
+            for (const f of solid.faces) {
+              if (f.geomType !== 'plane') continue;
+              const pos = f.positions;
+              if (pos.length < 9) continue;
+              let tMinF = Infinity, tMaxF = -Infinity, rMaxF = 0;
+              for (let i = 0; i + 2 < pos.length; i += 3) {
+                const vx = pos[i] - cyl.origin[0];
+                const vy = pos[i + 1] - cyl.origin[1];
+                const vz = pos[i + 2] - cyl.origin[2];
+                const t = vx * cyl.axis[0] + vy * cyl.axis[1] + vz * cyl.axis[2];
+                if (t < tMinF) tMinF = t;
+                if (t > tMaxF) tMaxF = t;
+                const px = vx - t * cyl.axis[0];
+                const py = vy - t * cyl.axis[1];
+                const pz = vz - t * cyl.axis[2];
+                const r = Math.hypot(px, py, pz);
+                if (r > rMaxF) rMaxF = r;
+              }
+              const isOpenTipCap =
+                rMaxF <= cyl.radius + 0.08 &&
+                tMaxF - tMinF < 0.05 &&
+                ((!matchingSpec.runoutStart && Math.abs(tMinF - cyl.tMin) < 0.05) ||
+                  (!matchingSpec.runoutEnd && Math.abs(tMaxF - cyl.tMax) < 0.05));
+              if (isOpenTipCap) {
+                nextHidden.add(`${tf.bodyId}|${f.faceName}`);
+              }
+            }
+          }
+        }
+      }
+    }
+    threadHiddenFaceKeysRef.current = nextHidden;
+    threadGhostBodiesRef.current = Boolean(threadXray || threadPickingMate);
+    applyPullHideRef.current();
+    if (activeClipPlanes.length > 0) setThreadSectionTick((t) => t + 1);
+
+    const arrowGeom = threadLengthArrowGeometry({
+      face: threadFace,
+      fullLength: threadFullLength,
+      length: threadLength,
+      offset: threadOffset,
+      flipEnd: threadFlipEnd,
+    });
+    const arrowSpecs = arrowGeom
+      ? [
+          {
+            id: 0,
+            origin: new THREE.Vector3(...arrowGeom.origin),
+            direction: new THREE.Vector3(...arrowGeom.dir).normalize(),
+            normal: new THREE.Vector3(...arrowGeom.dir).normalize(),
+            travel: arrowGeom.distance,
+          },
+        ]
+      : [];
+    threadArrowsRef.current = syncMultiArrows(arrowGroup, arrowSpecs);
+    if (cameraController && rendererRef.current && threadArrowsRef.current.length) {
+      poseExtrudeArrows(
+        threadArrowsRef.current,
+        cameraController.camera,
+        rendererRef.current.domElement.clientHeight,
+      );
+    }
   }, [
     threadActive,
     threadFace,
+    threadFaces,
+    threadMateFace,
     threadSeries,
     threadSize,
+    threadPitchOverride,
     threadSide,
     threadHand,
     threadFit,
+    threadClearance,
     threadProfile,
+    threadModeled,
     threadFullLength,
     threadLength,
     threadOffset,
+    threadFlipEnd,
+    threadLeadIn,
+    threadLeadOut,
+    threadShankClearance,
+    threadPickingMate,
+    threadXray,
+    activeClipPlanes,
+    displaySolids,
+    solids,
+    document.bodies,
+    cameraController,
     kernelGeneration,
+    themeMode,
+    themeOverrides,
+  ]);
+
+  useEffect(() => {
+    const previewGroup = threadPreviewGroupRef.current;
+    const arrowGroup = threadArrowGroupRef.current;
+    return () => {
+      threadHiddenFaceKeysRef.current.clear();
+      threadGhostBodiesRef.current = false;
+      applyPullHideRef.current();
+      syncThreadPreview(previewGroup, null);
+      threadArrowsRef.current = syncMultiArrows(arrowGroup, []);
+    };
+  }, []);
+
+  // Render committed deferred (`modeled: false`) threads permanently as exact 3D helical meshes
+  // so clicking OK with Modeled helix OFF keeps realistic threads visible in the viewport!
+  useEffect(() => {
+    const group = committedThreadsGroupRef.current;
+    const limit = document.rollbackIndex !== null ? document.rollbackIndex : document.features.length;
+    const deferredSpecs: import('./threadPreview').ThreadPreviewSpec[] = [];
+    const nextHidden = new Set<string>();
+
+    for (let i = 0; i < limit; i += 1) {
+      const feat = document.features[i];
+      if (feat.type !== 'solid.thread' || feat.suppressed || feat.params.modeled === true) continue;
+      if (threadActive && feat.id === threadEditingId) continue;
+      const { specs, maskedFaces } = committedDeferredThreadSpecs(
+        feat,
+        displaySolids,
+        document.features.slice(i + 1, limit),
+      );
+      for (const spec of specs) {
+        if (!spec.bodyId || document.bodies[spec.bodyId]?.visible !== false) {
+          deferredSpecs.push({ ...spec, meshTint: true });
+        }
+      }
+      for (const mf of maskedFaces) {
+        if (document.bodies[mf.bodyId]?.visible === false) continue;
+        nextHidden.add(`${mf.bodyId}|${mf.faceName}`);
+        // Also mask open-tip cap face on external bolts
+        if (mf.side === 'external' && mf.cylinder) {
+          const solid = displaySolids.find((s) => s.bodyId === mf.bodyId);
+          const cyl = mf.cylinder;
+          if (solid) {
+            for (const f of solid.faces) {
+              if (f.geomType !== 'plane' || f.positions.length < 9) continue;
+              let tMinF = Infinity, tMaxF = -Infinity, rMaxF = 0;
+              for (let p = 0; p + 2 < f.positions.length; p += 3) {
+                const vx = f.positions[p] - cyl.origin[0];
+                const vy = f.positions[p + 1] - cyl.origin[1];
+                const vz = f.positions[p + 2] - cyl.origin[2];
+                const t = vx * cyl.axis[0] + vy * cyl.axis[1] + vz * cyl.axis[2];
+                if (t < tMinF) tMinF = t;
+                if (t > tMaxF) tMaxF = t;
+                const px = vx - t * cyl.axis[0];
+                const py = vy - t * cyl.axis[1];
+                const pz = vz - t * cyl.axis[2];
+                const r = Math.hypot(px, py, pz);
+                if (r > rMaxF) rMaxF = r;
+              }
+              const isOpenTipCap =
+                rMaxF <= cyl.radius + 0.08 &&
+                tMaxF - tMinF < 0.05 &&
+                ((!mf.runoutStart && Math.abs(tMinF - cyl.tMin) < 0.05) ||
+                  (!mf.runoutEnd && Math.abs(tMaxF - cyl.tMax) < 0.05));
+              if (isOpenTipCap) nextHidden.add(`${mf.bodyId}|${f.faceName}`);
+            }
+          }
+        }
+      }
+    }
+
+    syncThreadPreview(group, deferredSpecs.length > 0 ? deferredSpecs : null);
+    applyClippingToObject(group, clipPlanesRef.current);
+    committedThreadHiddenFaceKeysRef.current = nextHidden;
+    applyPullHideRef.current();
+    if (activeClipPlanes.length > 0) setThreadSectionTick((t) => t + 1);
+
+    return () => {
+      committedThreadHiddenFaceKeysRef.current.clear();
+      applyPullHideRef.current();
+      syncThreadPreview(group, null);
+    };
+  }, [
+    document.features,
+    document.rollbackIndex,
+    document.bodies,
+    displaySolids,
+    threadActive,
+    threadEditingId,
+    activeClipPlanes,
     themeMode,
     themeOverrides,
   ]);
@@ -13790,6 +14222,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       boxArrows: boxArrowsRef.current,
       coilArrows: coilArrowsRef.current,
       coilAngleGizmo: coilAngleGizmoRef.current,
+      threadArrows: threadArrowsRef.current,
       pipeArrows: pipeArrowsRef.current,
       sweepArrows: sweepArrowsRef.current,
       holeArrows: holeArrowsRef.current,
@@ -14577,6 +15010,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           torusArrowsRef.current,
           boxArrowsRef.current,
           coilArrowsRef.current,
+          threadArrowsRef.current,
           pipeArrowsRef.current,
           sweepArrowsRef.current,
           holeArrowsRef.current,
