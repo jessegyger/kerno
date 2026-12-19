@@ -27,6 +27,7 @@ const TopoEdgeSchema = z.object({
 });
 
 export type ChamferMode = 'equal' | 'twoDistance';
+export type ChamferCornerFlavor = 'patch' | 'mitre' | 'setback';
 
 const VertexTargetSchema = z.object({
   body: z.string(),
@@ -49,6 +50,9 @@ const ChamferSchema = z
     edges: z.array(TopoEdgeSchema).default([]),
     vertices: z.array(VertexTargetSchema).optional(),
     swapped: z.array(z.boolean()).optional(),
+    cornerFlavor: z.enum(['patch', 'mitre', 'setback']).optional(),
+    concentricWall: z.boolean().optional(),
+    concentricWallRef: z.enum(['outer', 'inner']).optional(),
   })
   .refine((data) => data.edges.length > 0 || (data.vertices?.length ?? 0) > 0, {
     message: 'Chamfer needs at least one edge or vertex.',
@@ -101,6 +105,15 @@ globalCommandRegistry.register({
     }
     if (params.vertices && params.vertices.length > 0) {
       featParams.vertices = params.vertices;
+    }
+    if (params.cornerFlavor && params.cornerFlavor !== 'patch') {
+      featParams.cornerFlavor = params.cornerFlavor;
+    }
+    if (params.concentricWall) {
+      featParams.concentricWall = true;
+      if (params.concentricWallRef === 'inner') {
+        featParams.concentricWallRef = 'inner';
+      }
     }
     const feat: FeatureNode = {
       id: params.id || mintId('feat_'),

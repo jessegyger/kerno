@@ -2,8 +2,8 @@ import type { FeatureNode, Ref } from '../core/document/types';
 import { type ExpressionInput, lengthMm } from '../core/expressions/parameters';
 import { resolveTopoRef } from '../core/naming/names';
 import { registerFeatureEvaluator, type BuiltBody } from '../kernel/featureEval';
-import type { ChamferMode } from './chamfer';
-import type { VertexTargetRef } from './fillet';
+import type { ChamferCornerFlavor, ChamferMode } from './chamfer';
+import type { ConcentricWallRef, VertexTargetRef } from './fillet';
 
 function vertexTargetsOf(feature: FeatureNode): VertexTargetRef[] {
   const raw = feature.params.vertices;
@@ -21,6 +21,13 @@ function vertexTargetsOf(feature: FeatureNode): VertexTargetRef[] {
 registerFeatureEvaluator('solid.chamfer', (adapter, _doc, feature, bodies, ctx) => {
   if (!bodies.length) throw new Error('A chamfer needs a solid before it.');
   const mode: ChamferMode = feature.params.mode === 'twoDistance' ? 'twoDistance' : 'equal';
+  const cornerFlavor: ChamferCornerFlavor =
+    feature.params.cornerFlavor === 'mitre' || feature.params.cornerFlavor === 'setback'
+      ? feature.params.cornerFlavor
+      : 'patch';
+  const concentricWall = feature.params.concentricWall === true;
+  const concentricWallRef: ConcentricWallRef =
+    feature.params.concentricWallRef === 'inner' ? 'inner' : 'outer';
   const distance1 = lengthMm((feature.params.distance1 as ExpressionInput | undefined) ?? '0', ctx);
   if (distance1 <= 0) throw new Error('Chamfer distance must be greater than zero.');
   const distance2 = mode === 'twoDistance'
@@ -90,6 +97,9 @@ registerFeatureEvaluator('solid.chamfer', (adapter, _doc, feature, bodies, ctx) 
       mode,
       edgeNames: resolved.names,
       swapped: resolved.swapped,
+      cornerFlavor,
+      concentricWall,
+      concentricWallRef,
       featureId: feature.id,
     });
     next[index] = { bodyId: host.bodyId, shape: built.shape, nameTable: built.nameTable };

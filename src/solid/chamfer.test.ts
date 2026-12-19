@@ -7,6 +7,7 @@ import { createNewDocument, type DocumentModel } from '../core/document/types';
 import { nextDisplayName } from '../core/document/edit';
 import { useDocumentStore } from '../core/commands/store';
 import { canonicalEdgeFaceNames, chamferEdgeRef } from './chamfer';
+import { alignedWallCornerSwaps } from './filletGizmo';
 import { chamferGizmoFrame } from './chamferGizmo';
 import { SMLibKernelAdapter, type TessellatedEdgeWire, type TessellatedSolid } from '../kernel/adapter';
 import { regenerateDocument } from '../kernel/regen';
@@ -985,5 +986,146 @@ describe('chamfer command, gizmo, and kernel evaluation', () => {
       return Math.abs(y0) < 0.1 && Math.abs(y1) < 0.1 && Math.abs(z0 - 50) < 0.1 && Math.abs(z1 - 50) < 0.1;
     });
     expect(unchamferedBottom).toHaveLength(0);
+  });
+
+  it('evaluates Mitre, Setback, Uniform Wall, and auto-aligned Two-Distance wall corner chamfers', () => {
+    useDocumentStore.getState().reset();
+    const { dispatch } = useDocumentStore.getState();
+    dispatch({ type: 'sketch.create', version: 1, params: { id: 'sk_c', plane: 'xy' }, meta: { source: 'test' } });
+    const rect: [number, number][] = [
+      [0, 0],
+      [40, 0],
+      [40, 40],
+      [0, 40],
+    ];
+    for (let i = 0; i < 4; i += 1) {
+      const a = rect[i]!;
+      const b = rect[(i + 1) % 4]!;
+      dispatch({
+        type: 'sketch.addLine',
+        version: 1,
+        params: {
+          sketch: 'sk_c',
+          plane: 'xy',
+          start: a,
+          length: '40',
+          angle: `${(Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI} deg`,
+        },
+        meta: { source: 'test' },
+      });
+    }
+    const skLines = (useDocumentStore.getState().document.features[0].params.lines as { id: string }[]).map((l) => l.id);
+    dispatch({
+      type: 'solid.extrude',
+      version: 1,
+      params: { profiles: [{ sketch: 'sk_c', lines: skLines }], distance: '40', span: 'one', operation: 'new' },
+      meta: { source: 'test' },
+    });
+    const base = regenerateDocument(useDocumentStore.getState().document, adapter);
+    const boxSolid = base.solids[0]!;
+    const cornerEdges = boxSolid.edges.filter((e) => {
+      if (e.isSeam || e.points.length < 6) return false;
+      const p0 = [e.points[0]!, e.points[1]!, e.points[2]!];
+      const p1 = [e.points[e.points.length - 3]!, e.points[e.points.length - 2]!, e.points[e.points.length - 1]!];
+      const near = (p: number[]) => Math.hypot(p[0] - 40, p[1] - 40, p[2] - 40) < 0.1;
+      return near(p0) || near(p1);
+    });
+    expect(cornerEdges.length).toBe(3);
+    const cornerRefs = cornerEdges.map((e) =>
+      chamferEdgeRef(boxSolid.bodyId, e.edgeName, boxSolid.nameTable.edges.get(e.edgeName)!.signature),
+    );
+    const runCorner = (cornerFlavor: 'patch' | 'mitre' | 'setback') => {
+      const doc: DocumentModel = {
+        ...useDocumentStore.getState().document,
+        features: [
+          ...useDocumentStore.getState().document.features,
+          {
+            id: `ch_${cornerFlavor}`,
+            type: 'solid.chamfer',
+            typeVersion: 1,
+            name: `Chamfer ${cornerFlavor}`,
+            suppressed: false,
+            params: { mode: 'equal', distance1: { expr: '5mm', unit: 'length' }, cornerFlavor },
+            refs: { edges: cornerRefs },
+            status: 'ok',
+          },
+        ],
+      };
+      const r = regenerateDocument(doc, adapter);
+      expect(r.features.find((f) => f.id === `ch_${cornerFlavor}`)?.status).toBe('ok');
+      return r.solids[0]!;
+    };
+    const patchSolid = runCorner('patch');
+    const mitreSolid = runCorner('mitre');
+    const setbackSolid = runCorner('setback');
+    expect(mitreSolid.faces.length).toBe(9);
+    expect(patchSolid.faces.length).toBe(10);
+    expect(setbackSolid.faces.length).toBeGreaterThan(patchSolid.faces.length);
+
+    const topFace = boxSolid.faces.find((f) => (f.normals[2] ?? 0) > 0.9)!;
+    const shellDoc: DocumentModel = {
+      ...useDocumentStore.getState().document,
+      features: [
+        ...useDocumentStore.getState().document.features,
+        {
+          id: 'sh_1',
+          type: 'solid.shell',
+          typeVersion: 1,
+          name: 'Shell 1',
+          suppressed: false,
+          params: { body: boxSolid.bodyId, thickness: { expr: '2mm', unit: 'length' } },
+          refs: {
+            openings: [
+              {
+                kind: 'topo',
+                body: boxSolid.bodyId,
+                name: topFace.faceName,
+                policy: 'best',
+                signature: boxSolid.nameTable.faces.get(topFace.faceName)!.signature,
+              },
+            ],
+          },
+          status: 'ok',
+        },
+      ],
+    };
+    const shelled = regenerateDocument(shellDoc, adapter);
+    const shSolid = shelled.solids[0]!;
+    const vertEdges = shSolid.edges.filter((e) => {
+      if (e.isSeam || e.points.length < 6) return false;
+      return Math.abs(e.points[2]! - e.points[e.points.length - 1]!) > 30;
+    });
+    expect(vertEdges.length).toBe(8);
+    const vertRefs = vertEdges.map((e) =>
+      chamferEdgeRef(shSolid.bodyId, e.edgeName, shSolid.nameTable.edges.get(e.edgeName)!.signature),
+    );
+
+    const uniformDoc: DocumentModel = {
+      ...shellDoc,
+      features: [
+        ...shellDoc.features,
+        {
+          id: 'ch_uniform',
+          type: 'solid.chamfer',
+          typeVersion: 1,
+          name: 'Chamfer Uniform',
+          suppressed: false,
+          params: {
+            mode: 'equal',
+            distance1: { expr: '8mm', unit: 'length' },
+            concentricWall: true,
+            concentricWallRef: 'outer',
+          },
+          refs: { edges: vertRefs },
+          status: 'ok',
+        },
+      ],
+    };
+    const uniformRegen = regenerateDocument(uniformDoc, adapter);
+    expect(uniformRegen.features.find((f) => f.id === 'ch_uniform')?.status).toBe('ok');
+    expect(uniformRegen.solids[0]!.faces.length).toBe(19);
+
+    const aligned = alignedWallCornerSwaps(vertRefs, vertRefs.map(() => false), [shSolid]);
+    expect(aligned).toHaveLength(8);
   });
 });

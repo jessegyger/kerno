@@ -3,6 +3,7 @@ import { drawnModelEdge, type TessellatedEdgeWire, type TessellatedFaceMesh, typ
 import { type ChamferEdgeRef, type ChamferMode } from '../solid/chamfer';
 import {
   adjacentEdgeFaces,
+  detectConcentricWallPairs,
   edgeConvexity,
   faceDistSqToPoint,
   faceNormalNear,
@@ -175,6 +176,11 @@ export function buildChamferPreview(
     hiddenSet.add(ref.name);
   }
 
+  const pairedInnerIndices =
+    mode === 'twoDistance'
+      ? new Set((detectConcentricWallPairs(edges, solids).pairs ?? []).map((p) => p.inIndex))
+      : null;
+
   const prepared: PreparedEdgeChamfer[] = [];
   for (const item of resolved) {
     const prep = prepareEdgeChamfer(
@@ -190,7 +196,7 @@ export function buildChamferPreview(
     );
     if (prep) {
       prepared.push(prep);
-      if (mode === 'twoDistance') {
+      if (mode === 'twoDistance' && !pairedInnerIndices?.has(item.edgeIndex)) {
         const midIdx = Math.floor(prep.stations.length / 2);
         const st = prep.stations[midIdx];
         const midPt = st.tA.clone().add(st.tB).multiplyScalar(0.5);

@@ -1,6 +1,14 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { formatLength } from '../core/expressions/units';
+import { useKernelStore } from '../kernel/client';
+import type { ChamferCornerFlavor } from '../solid/chamfer';
 import { useChamferStore } from '../solid/chamferSession';
-import type { VertexTargetRef } from '../solid/fillet';
+import type { ConcentricWallRef, VertexTargetRef } from '../solid/fillet';
+import {
+  type ConcentricWallInfo,
+  detectConcentricWallPairs,
+  filletCornerAvailability,
+} from '../solid/filletGizmo';
 import { switchChamferToFillet } from '../solid/filletChamferSwitch';
 import { VertexSetbacksHud } from './VertexSetbacksHud';
 import { autoFocusSelect, bindDraggedInput } from './dragInput';
@@ -19,7 +27,7 @@ import {
 import { VariableOfferInput } from './VariableOfferInput';
 import { hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
-import { LengthUnitLabel } from './UnitLabel';
+import { LengthUnitLabel, useDisplayLengthUnit } from './UnitLabel';
 import { useToolDockStore } from './toolDockStore';
 
 export function ChamferHud() {
@@ -30,6 +38,15 @@ export function ChamferHud() {
   const d1Typed = useChamferStore((s) => s.d1Typed);
   const edges = useChamferStore((s) => s.edges);
   const vertices = useChamferStore((s) => s.vertices);
+  const cornerFlavor = useChamferStore((s) => s.cornerFlavor);
+  const setCornerFlavor = useChamferStore((s) => s.setCornerFlavor);
+  const concentricWall = useChamferStore((s) => s.concentricWall);
+  const concentricWallRef = useChamferStore((s) => s.concentricWallRef);
+  const setConcentricWall = useChamferStore((s) => s.setConcentricWall);
+  const swapConcentricWallRef = useChamferStore((s) => s.swapConcentricWallRef);
+  const solids = useKernelStore((s) => s.solids);
+  const { canMitre, canSetback } = useMemo(() => filletCornerAvailability(edges, solids), [edges, solids]);
+  const wallInfo = useMemo(() => detectConcentricWallPairs(edges, solids), [edges, solids]);
   const error = useChamferStore((s) => s.error);
   const setMode = useChamferStore((s) => s.setMode);
   const setDistance1 = useChamferStore((s) => s.setDistance1);
@@ -64,6 +81,13 @@ export function ChamferHud() {
     autoFocusSelect(d1Ref.current);
   }, [active, distance1, d1Typed]);
 
+  useEffect(() => {
+    if (!active || solids.length === 0) return;
+    if (cornerFlavor === 'mitre' && !canMitre) setCornerFlavor('patch');
+    else if (cornerFlavor === 'setback' && (!canSetback || mode === 'twoDistance')) setCornerFlavor('patch');
+    if (concentricWall && wallInfo.pairCount === 0) setConcentricWall(false);
+  }, [active, solids.length, cornerFlavor, canMitre, canSetback, mode, setCornerFlavor, concentricWall, wallInfo.pairCount, setConcentricWall]);
+
   if (!active) return null;
 
   return (
@@ -79,6 +103,12 @@ export function ChamferHud() {
     >
       <ChamferHudBody
         mode={mode}
+        cornerFlavor={cornerFlavor}
+        concentricWall={concentricWall}
+        concentricWallRef={concentricWallRef}
+        wallInfo={wallInfo}
+        canMitre={canMitre}
+        canSetback={canSetback}
         distance1={distance1}
         distance2={distance2}
         edgesCount={edges.length}
@@ -89,6 +119,9 @@ export function ChamferHud() {
         snapEnabled={vertexSnapEnabled}
         setHot={setHot}
         setMode={setMode}
+        setCornerFlavor={setCornerFlavor}
+        setConcentricWall={setConcentricWall}
+        swapConcentricWallRef={swapConcentricWallRef}
         setDistance1={setDistance1}
         setDistance2={setDistance2}
         swapDistances={swapDistances}
@@ -105,6 +138,12 @@ export function ChamferHud() {
 
 function ChamferHudBody({
   mode,
+  cornerFlavor,
+  concentricWall,
+  concentricWallRef,
+  wallInfo,
+  canMitre,
+  canSetback,
   distance1,
   distance2,
   edgesCount,
@@ -115,6 +154,9 @@ function ChamferHudBody({
   snapEnabled,
   setHot,
   setMode,
+  setCornerFlavor,
+  setConcentricWall,
+  swapConcentricWallRef,
   setDistance1,
   setDistance2,
   swapDistances,
@@ -123,6 +165,12 @@ function ChamferHudBody({
   clearSelection,
 }: {
   mode: 'equal' | 'twoDistance';
+  cornerFlavor: ChamferCornerFlavor;
+  concentricWall: boolean;
+  concentricWallRef: ConcentricWallRef;
+  wallInfo: ConcentricWallInfo;
+  canMitre: boolean;
+  canSetback: boolean;
   distance1: string;
   distance2: string;
   edgesCount: number;
@@ -133,6 +181,9 @@ function ChamferHudBody({
   snapEnabled: boolean;
   setHot: (hot: 'd1' | 'd2' | null) => void;
   setMode: (mode: 'equal' | 'twoDistance') => void;
+  setCornerFlavor: (cornerFlavor: ChamferCornerFlavor) => void;
+  setConcentricWall: (on: boolean) => void;
+  swapConcentricWallRef: () => void;
   setDistance1: (v: string, source: 'type' | 'drag') => void;
   setDistance2: (v: string, source: 'type' | 'drag') => void;
   swapDistances: () => void;
@@ -141,14 +192,18 @@ function ChamferHudBody({
   clearSelection: () => void;
 }) {
   const layout = useHudLayout();
+  const displayUnit = useDisplayLengthUnit();
   const tangentChain = useChamferStore((s) => s.tangentChain);
   const setTangentChain = useChamferStore((s) => s.setTangentChain);
+  const kUniform = 2 - Math.SQRT2;
   const verticesCount = vertices.length;
-  const parsedD1 = Number.parseFloat(distance1.replace(/mm$/i, '').trim());
-  const baseD1Mm = Number.isFinite(parsedD1) && parsedD1 > 0 ? parsedD1 : 0;
   const totalSelected = edgesCount + verticesCount;
   const vertexOnly = verticesCount > 0 && edgesCount === 0;
   const effectiveMode = vertexOnly ? 'equal' : mode;
+  const parsedD1 = Number.parseFloat(distance1.replace(/mm$/i, '').trim());
+  const baseD1Mm = Number.isFinite(parsedD1) && parsedD1 > 0 ? parsedD1 : 0;
+  const parsedD2 = Number.parseFloat(distance2.replace(/mm$/i, '').trim());
+  const baseD2Mm = effectiveMode === 'twoDistance' ? (Number.isFinite(parsedD2) && parsedD2 > 0 ? parsedD2 : 0) : baseD1Mm;
   const selectionLabel =
     totalSelected === 0
       ? 'Click edges or corners to select'
@@ -303,6 +358,148 @@ function ChamferHudBody({
           </HudPair>
         </HudField>
       ) : null}
+
+      {!(edgesCount === 0 && vertices.length > 0) && (
+        <HudField label="Corner" hideLabelInHorizontal>
+          <HudSegmented ariaLabel="Chamfer corner flavor">
+            {(
+              [
+                ['patch', 'Patch'],
+                ['mitre', 'Mitre'],
+                ['setback', 'Blend'],
+              ] as const
+            ).map(([id, label]) => {
+              const disabled =
+                (id === 'mitre' && !canMitre) ||
+                (id === 'setback' && (effectiveMode === 'twoDistance' || !canSetback));
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  disabled={disabled}
+                  aria-pressed={cornerFlavor === id}
+                  title={
+                    id === 'patch'
+                      ? 'Standard bevel corner patch'
+                      : id === 'mitre'
+                        ? canMitre
+                          ? 'Sharp mitred seams (3 convex or 3 concave edges meeting at a corner)'
+                          : 'Select all 3 edges meeting at a corner to use Mitre'
+                        : effectiveMode === 'twoDistance'
+                          ? 'Two Distances does not support Blend'
+                          : canSetback
+                            ? 'Smooth blended setback corner (3+ edges meeting at a corner)'
+                            : 'Select all 3+ edges meeting at a corner to use Blend'
+                  }
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => setCornerFlavor(id)}
+                  style={{
+                    ...adaptiveModeBtnStyle('solid', cornerFlavor === id, layout),
+                    opacity: disabled ? 0.38 : 1,
+                    cursor: disabled ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </HudSegmented>
+        </HudField>
+      )}
+
+      {!(edgesCount === 0 && vertices.length > 0) && wallInfo.pairCount > 0 && (
+        <>
+          <HudField label="Wall" hideLabelInHorizontal>
+            <HudSegmented ariaLabel="Uniform wall thickness chamfer">
+              {concentricWall && (
+                <button
+                  type="button"
+                  title={
+                    concentricWallRef === 'outer'
+                      ? 'Distance controls Outer corner — click to swap so Distance controls Inner corner'
+                      : 'Distance controls Inner corner — click to swap so Distance controls Outer corner'
+                  }
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => swapConcentricWallRef()}
+                  style={adaptiveModeBtnStyle('solid', false, layout)}
+                >
+                  {concentricWallRef === 'outer' ? 'Outer ⇄' : 'Inner ⇄'}
+                </button>
+              )}
+              <button
+                type="button"
+                aria-pressed={concentricWall}
+                title="Keep uniform wall thickness across paired outer/inner corners"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setConcentricWall(!concentricWall)}
+                style={adaptiveModeBtnStyle('solid', concentricWall, layout)}
+              >
+                Uniform
+              </button>
+            </HudSegmented>
+          </HudField>
+          {concentricWall && layout === 'vertical' && (
+            <div
+              style={{
+                fontSize: 10.5,
+                color: cssVar('text-muted'),
+                marginTop: -4,
+                textAlign: 'right',
+                lineHeight: 1.35,
+              }}
+            >
+              {wallInfo.wallThicknessMm !== null && baseD1Mm > 0 && baseD2Mm > 0 ? (
+                effectiveMode === 'twoDistance' ? (
+                  (() => {
+                    const r12 = baseD1Mm / baseD2Mm;
+                    const r21 = baseD2Mm / baseD1Mm;
+                    const d1Delta = wallInfo.wallThicknessMm * (1 + r12 - Math.hypot(1, r12));
+                    const d2Delta = wallInfo.wallThicknessMm * (1 + r21 - Math.hypot(1, r21));
+                    if (concentricWallRef === 'outer') {
+                      const in1 = baseD1Mm - d1Delta;
+                      const in2 = baseD2Mm - d2Delta;
+                      return in1 >= 0.05 && in2 >= 0.05 ? (
+                        <>
+                          Out {formatLength(baseD1Mm, displayUnit)}×{formatLength(baseD2Mm, displayUnit)} · In{' '}
+                          {formatLength(in1, displayUnit)}×{formatLength(in2, displayUnit)}
+                        </>
+                      ) : (
+                        <>
+                          Out {formatLength(baseD1Mm, displayUnit)}×{formatLength(baseD2Mm, displayUnit)} · In sharp
+                        </>
+                      );
+                    }
+                    return (
+                      <>
+                        Out {formatLength(baseD1Mm + d1Delta, displayUnit)}×{formatLength(baseD2Mm + d2Delta, displayUnit)} · In{' '}
+                        {formatLength(baseD1Mm, displayUnit)}×{formatLength(baseD2Mm, displayUnit)}
+                      </>
+                    );
+                  })()
+                ) : concentricWallRef === 'outer' ? (
+                  baseD1Mm - kUniform * wallInfo.wallThicknessMm >= 0.05 ? (
+                    <>
+                      Out {formatLength(baseD1Mm, displayUnit)} · In{' '}
+                      {formatLength(baseD1Mm - kUniform * wallInfo.wallThicknessMm, displayUnit)}
+                    </>
+                  ) : (
+                    <>Out {formatLength(baseD1Mm, displayUnit)} · In sharp</>
+                  )
+                ) : (
+                  <>
+                    Out {formatLength(baseD1Mm + kUniform * wallInfo.wallThicknessMm, displayUnit)} · In{' '}
+                    {formatLength(baseD1Mm, displayUnit)}
+                  </>
+                )
+              ) : wallInfo.wallThicknessMm !== null ? (
+                <>Wall {formatLength(wallInfo.wallThicknessMm, displayUnit)} ({wallInfo.pairCount} {wallInfo.pairCount === 1 ? 'pair' : 'pairs'})</>
+              ) : (
+                <>{wallInfo.pairCount} wall pairs ({formatLength(wallInfo.minWallThicknessMm ?? 0, displayUnit)}–{formatLength(wallInfo.maxWallThicknessMm ?? 0, displayUnit)})</>
+              )}
+            </div>
+          )}
+        </>
+      )}
 
       {!(edgesCount === 0 && vertices.length > 0) && (
         <HudField label="Chain" hideLabelInHorizontal>

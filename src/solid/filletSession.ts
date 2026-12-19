@@ -472,6 +472,9 @@ interface FilletSession {
     anchor: [number, number, number] | null;
     anchorEdge: FilletEdgeRef | null;
     radius: string;
+    cornerFlavor?: FilletCornerFlavor;
+    concentricWall?: boolean;
+    concentricWallRef?: ConcentricWallRef;
     editingId?: string | null;
   }) => void;
   /** Roll back to this fillet and show its arrow again. */
@@ -619,7 +622,7 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     }
   },
 
-  openWithHandoff: ({ edges, vertices = [], anchor, anchorEdge, radius, editingId = null }) => {
+  openWithHandoff: ({ edges, vertices = [], anchor, anchorEdge, radius, cornerFlavor = 'patch', concentricWall = false, concentricWallRef = 'outer', editingId = null }) => {
     if (get().editingId) {
       get().close();
     } else if (get().active) return;
@@ -636,9 +639,9 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       radiusEnd: '2',
       continuity: 'circular',
       fullness: 1.0,
-      cornerFlavor: 'patch',
-      concentricWall: false,
-      concentricWallRef: 'outer',
+      cornerFlavor,
+      concentricWall,
+      concentricWallRef,
       edges,
       vertices,
       vertexStyle: 'dome',

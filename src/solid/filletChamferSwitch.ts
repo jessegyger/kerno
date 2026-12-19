@@ -14,6 +14,9 @@ export function switchFilletToChamfer(): void {
     anchor: fillet.anchor ? ([...fillet.anchor] as [number, number, number]) : null,
     anchorEdge: fillet.anchorEdge,
     distance: fillet.radius,
+    cornerFlavor: fillet.cornerFlavor,
+    concentricWall: fillet.concentricWall,
+    concentricWallRef: fillet.concentricWallRef,
     editingId: fillet.editingId,
   };
   fillet.close({ keepRollback: Boolean(fillet.editingId) });
@@ -33,6 +36,9 @@ export function switchChamferToFillet(): void {
     anchor: chamfer.anchor ? ([...chamfer.anchor] as [number, number, number]) : null,
     anchorEdge: chamfer.anchorEdge,
     radius: chamfer.distance1,
+    cornerFlavor: chamfer.cornerFlavor,
+    concentricWall: chamfer.concentricWall,
+    concentricWallRef: chamfer.concentricWallRef,
     editingId: chamfer.editingId,
   };
   chamfer.close({ keepRollback: Boolean(chamfer.editingId) });

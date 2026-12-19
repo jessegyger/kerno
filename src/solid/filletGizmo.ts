@@ -73,11 +73,20 @@ export function filletCornerAvailability(
   return { canMitre, canSetback };
 }
 
+export interface ConcentricWallPair {
+  outIndex: number;
+  inIndex: number;
+  thickness: number;
+  /** True when the inner edge's canonical faceA is opposite the outer edge's faceB (so D1/D2 should be swapped to stay aligned). */
+  oppositeCanonicalOrder: boolean;
+}
+
 export interface ConcentricWallInfo {
   pairCount: number;
   wallThicknessMm: number | null;
   minWallThicknessMm: number | null;
   maxWallThicknessMm: number | null;
+  pairs?: ConcentricWallPair[];
 }
 
 /**
@@ -93,14 +102,16 @@ export function detectConcentricWallPairs(
   if (edges.length < 2) {
     return { pairCount: 0, wallThicknessMm: null, minWallThicknessMm: null, maxWallThicknessMm: null };
   }
-  const byBody = new Map<string, FilletEdgeRef[]>();
-  for (const e of edges) {
+  const byBody = new Map<string, Array<{ ref: FilletEdgeRef; index: number }>>();
+  for (let idx = 0; idx < edges.length; idx += 1) {
+    const e = edges[idx]!;
     const list = byBody.get(e.body) ?? [];
-    list.push(e);
+    list.push({ ref: e, index: idx });
     byBody.set(e.body, list);
   }
 
   interface WallEdgeInfo {
+    index: number;
     name: string;
     convex: boolean;
     p0: THREE.Vector3;
@@ -116,13 +127,14 @@ export function detectConcentricWallPairs(
   }
 
   const thicknesses: number[] = [];
+  const matchedPairs: ConcentricWallPair[] = [];
   for (const [bodyId, group] of byBody) {
     if (group.length < 2) continue;
     const solid = solids.find((s) => s.bodyId === bodyId);
     if (!solid) continue;
 
     const infos: WallEdgeInfo[] = [];
-    for (const ref of group) {
+    for (const { ref, index } of group) {
       const wire = solid.edges.find((w) => w.edgeName === ref.name);
       if (!wire || wire.isSeam || wire.points.length < 6) continue;
       const pts = wire.points;
@@ -138,7 +150,7 @@ export function detectConcentricWallPairs(
       if (chordLen < 0.05 || chordLen < polyLen * 0.995) continue;
       const dir = chord.divideScalar(chordLen);
       const mid = edgeWireMidpoint(pts);
-      const { faceA, faceB } = adjacentEdgeFaces(wire.edgeName, solid, mid, dir);
+      const { faceA, faceB } = adjacentEdgeFaces(wire.edgeName, solid, mid, dir, true);
       if (!faceA || !faceB) continue;
       const nA = faceNormalNear(faceA, mid);
       const nB = faceNormalNear(faceB, mid);
@@ -150,6 +162,7 @@ export function detectConcentricWallPairs(
       const proj0 = p0.dot(dir);
       const proj1 = p1.dot(dir);
       infos.push({
+        index,
         name: wire.edgeName,
         convex,
         p0,
@@ -169,7 +182,15 @@ export function detectConcentricWallPairs(
     const inners = infos.filter((x) => !x.convex);
     if (outers.length === 0 || inners.length === 0) continue;
 
-    const candidates: Array<{ outName: string; inName: string; perpLen: number; thickness: number }> = [];
+    const candidates: Array<{
+      outIndex: number;
+      inIndex: number;
+      outName: string;
+      inName: string;
+      perpLen: number;
+      thickness: number;
+      oppositeCanonicalOrder: boolean;
+    }> = [];
     for (const out of outers) {
       for (const inn of inners) {
         if (Math.abs(out.dir.dot(inn.dir)) < 0.99) continue;
@@ -187,11 +208,17 @@ export function detectConcentricWallPairs(
         const tB = perp.dot(out.nB);
         if (tA <= 0.05 || tB <= 0.05) continue;
         if (Math.abs(tA - tB) / Math.max(tA, tB) > 0.2) continue;
+        // On a matching shell corner, parallel walls have anti-parallel outward normals.
+        // If out.nA is anti-parallel to inn.nB (rather than inn.nA), canonical face order is flipped.
+        const oppositeCanonicalOrder = out.nA.dot(inn.nB) < out.nA.dot(inn.nA);
         candidates.push({
+          outIndex: out.index,
+          inIndex: inn.index,
           outName: out.name,
           inName: inn.name,
           perpLen,
           thickness: (tA + tB) * 0.5,
+          oppositeCanonicalOrder,
         });
       }
     }
@@ -203,11 +230,17 @@ export function detectConcentricWallPairs(
       usedOut.add(c.outName);
       usedIn.add(c.inName);
       thicknesses.push(c.thickness);
+      matchedPairs.push({
+        outIndex: c.outIndex,
+        inIndex: c.inIndex,
+        thickness: c.thickness,
+        oppositeCanonicalOrder: c.oppositeCanonicalOrder,
+      });
     }
   }
 
   if (thicknesses.length === 0) {
-    return { pairCount: 0, wallThicknessMm: null, minWallThicknessMm: null, maxWallThicknessMm: null };
+    return { pairCount: 0, wallThicknessMm: null, minWallThicknessMm: null, maxWallThicknessMm: null, pairs: [] };
   }
   const minT = Math.min(...thicknesses);
   const maxT = Math.max(...thicknesses);
@@ -217,7 +250,27 @@ export function detectConcentricWallPairs(
     wallThicknessMm: maxT - minT <= 0.05 ? avgT : null,
     minWallThicknessMm: minT,
     maxWallThicknessMm: maxT,
+    pairs: matchedPairs,
   };
+}
+
+/**
+ * Align Two-Distance chamfer `swapped` flags across paired outer/inner shell wall corners
+ * so D1 and D2 point along the same wall sides on both outer and inner edges by default.
+ * Non-paired edges are left untouched.
+ */
+export function alignedWallCornerSwaps(
+  edges: readonly FilletEdgeRef[],
+  swapped: readonly boolean[],
+  solids: readonly TessellatedSolid[],
+): boolean[] {
+  const next = edges.map((_, i) => Boolean(swapped[i]));
+  const info = detectConcentricWallPairs(edges, solids);
+  for (const p of info.pairs ?? []) {
+    const outSwapped = next[p.outIndex] ?? false;
+    next[p.inIndex] = p.oppositeCanonicalOrder ? !outSwapped : outSwapped;
+  }
+  return next;
 }
 
 export function edgeWirePointAtFraction(points: Float32Array, fraction: number): THREE.Vector3 {

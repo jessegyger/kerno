@@ -2,8 +2,8 @@
  * The drag preview is a throw-away chamfer on a copy of the part.
  */
 import { DocumentModel, FeatureNode } from '../core/document/types';
-import type { ChamferEdgeRef, ChamferMode } from './chamfer';
-import type { VertexTargetRef } from './fillet';
+import type { ChamferCornerFlavor, ChamferEdgeRef, ChamferMode } from './chamfer';
+import type { ConcentricWallRef, VertexTargetRef } from './fillet';
 
 export const CHAMFER_PREVIEW_ID = 'preview_chamfer';
 
@@ -23,6 +23,9 @@ export function chamferPreviewDocument(
   edges: ChamferEdgeRef[],
   swapped: boolean[] = [],
   vertices: VertexTargetRef[] = [],
+  cornerFlavor: ChamferCornerFlavor = 'patch',
+  concentricWall = false,
+  concentricWallRef: ConcentricWallRef = 'outer',
 ): DocumentModel {
   const baseFeatures = doc.rollbackIndex !== null ? doc.features.slice(0, doc.rollbackIndex) : doc.features;
   return {
@@ -42,6 +45,8 @@ export function chamferPreviewDocument(
           ...(mode === 'twoDistance' ? { distance2: `${distance2Mm}mm` } : {}),
           ...(mode === 'twoDistance' && swapped.some(Boolean) ? { swapped } : {}),
           ...(vertices.length > 0 ? { vertices } : {}),
+          ...(cornerFlavor !== 'patch' ? { cornerFlavor } : {}),
+          ...(concentricWall ? { concentricWall: true, ...(concentricWallRef === 'inner' ? { concentricWallRef: 'inner' } : {}) } : {}),
         },
         refs: { edges },
       },

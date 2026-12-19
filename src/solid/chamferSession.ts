@@ -9,8 +9,9 @@ import { runAcceptedCommand } from '../kernel/commitGate';
 import { DocumentModel, FeatureNode } from '../core/document/types';
 import { beginFeatureEditHold, resumeFeatureTip, rollBeforeFeature } from '../core/commands/featureEdit';
 import './chamfer';
-import { type ChamferEdgeRef, type ChamferMode } from './chamfer';
-import { type VertexTargetRef } from './fillet';
+import { type ChamferCornerFlavor, type ChamferEdgeRef, type ChamferMode } from './chamfer';
+import { type ConcentricWallRef, type VertexTargetRef } from './fillet';
+import { alignedWallCornerSwaps, detectConcentricWallPairs } from './filletGizmo';
 import { cutAxisFromEdgeDistances, edgeDistancesFromAxis, sameVertexTarget } from './vertexPick';
 import { formatSketchMm } from '../sketch/snaps';
 import { chamferChainRefs, chamferFaceBoundaryEdgeRefs, edgeWireMidpoint, projectPointToEdgeWire } from './chamferGizmo';
@@ -40,6 +41,9 @@ function chamferPreviewKey(
   d2Mm: number,
   swapped: boolean[],
   vertices: readonly VertexTargetRef[] = [],
+  cornerFlavor: ChamferCornerFlavor = 'patch',
+  concentricWall = false,
+  concentricWallRef: ConcentricWallRef = 'outer',
 ): string {
   const sw = mode === 'twoDistance' ? swapped.map((s) => (s ? '1' : '0')).join('') : '';
   const vx = vertices
@@ -49,7 +53,8 @@ function chamferPreviewKey(
       return `${ax}:${ed}`;
     })
     .join('|');
-  return `${mode}:${d1Mm.toFixed(4)}:${d2Mm.toFixed(4)}:${sw}:${vx}`;
+  const cw = concentricWall ? (concentricWallRef === 'inner' ? 'ci' : 'co') : 'n';
+  return `${mode}:${cornerFlavor}:${cw}:${d1Mm.toFixed(4)}:${d2Mm.toFixed(4)}:${sw}:${vx}`;
 }
 
 function clearSettleTimer(): void {
@@ -80,7 +85,16 @@ function scheduleChamferPreview(delayMs: number): void {
     const d1Mm = parseDistanceMm(latest.distance1);
     const d2Mm = latest.mode === 'twoDistance' ? parseDistanceMm(latest.distance2) : d1Mm;
     if (!(d1Mm > 0 && d2Mm > 0)) return;
-    const key = chamferPreviewKey(latest.mode, d1Mm, d2Mm, latest.swapped, latest.vertices);
+    const key = chamferPreviewKey(
+      latest.mode,
+      d1Mm,
+      d2Mm,
+      latest.swapped,
+      latest.vertices,
+      latest.cornerFlavor,
+      latest.concentricWall,
+      latest.concentricWallRef,
+    );
     if (latest.settledKey === key) return;
 
     requestedChamferPreview = { ver, key };
@@ -95,6 +109,9 @@ function scheduleChamferPreview(delayMs: number): void {
           latest.edges,
           latest.swapped,
           latest.vertices.length > 0 ? latest.vertices : undefined,
+          latest.cornerFlavor,
+          latest.concentricWall,
+          latest.concentricWallRef,
         ),
       );
   };
@@ -242,6 +259,9 @@ interface ChamferSession {
   active: boolean;
   editingId: string | null;
   mode: ChamferMode;
+  cornerFlavor: ChamferCornerFlavor;
+  concentricWall: boolean;
+  concentricWallRef: ConcentricWallRef;
   /** Millimetres, as typed. Starts at 0. A chamfer is drawn only after a drag or typed distance. */
   distance1: string;
   distance2: string;
@@ -270,6 +290,9 @@ interface ChamferSession {
     anchor: [number, number, number] | null;
     anchorEdge: ChamferEdgeRef | null;
     distance: string;
+    cornerFlavor?: ChamferCornerFlavor;
+    concentricWall?: boolean;
+    concentricWallRef?: ConcentricWallRef;
     editingId?: string | null;
   }) => void;
   edit: (feature: FeatureNode) => void;
@@ -277,6 +300,9 @@ interface ChamferSession {
   beginDrag: () => void;
   endDrag: () => void;
   setMode: (mode: ChamferMode) => void;
+  setCornerFlavor: (cornerFlavor: ChamferCornerFlavor) => void;
+  setConcentricWall: (on: boolean) => void;
+  swapConcentricWallRef: () => void;
   setTangentChain: (on: boolean) => void;
   setDistance1: (distance: string, source?: 'drag' | 'type' | 'snap') => void;
   setDistance2: (distance: string, source?: 'drag' | 'type' | 'snap') => void;
@@ -301,6 +327,9 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
   active: false,
   editingId: null,
   mode: 'equal',
+  cornerFlavor: 'patch',
+  concentricWall: false,
+  concentricWallRef: 'outer',
   distance1: '0',
   distance2: '0',
   d1Typed: false,
@@ -361,6 +390,9 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       active: true,
       editingId: null,
       mode: 'equal',
+      cornerFlavor: 'patch',
+      concentricWall: false,
+      concentricWallRef: 'outer',
       distance1: '0',
       distance2: '0',
       d1Typed: false,
@@ -381,7 +413,7 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
   },
 
-  openWithHandoff: ({ edges, vertices = [], anchor, anchorEdge, distance, editingId = null }) => {
+  openWithHandoff: ({ edges, vertices = [], anchor, anchorEdge, distance, cornerFlavor = 'patch', concentricWall = false, concentricWallRef = 'outer', editingId = null }) => {
     if (get().editingId) {
       get().close();
     } else if (get().active) return;
@@ -392,6 +424,9 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       active: true,
       editingId,
       mode: 'equal',
+      cornerFlavor,
+      concentricWall,
+      concentricWallRef,
       distance1: distStr,
       distance2: distStr,
       d1Typed: false,
@@ -423,6 +458,13 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     activateTool('chamfer3d', 'Solid');
     resetPreviewTracking(false);
     const mode: ChamferMode = feature.params.mode === 'twoDistance' ? 'twoDistance' : 'equal';
+    const cornerFlavor: ChamferCornerFlavor =
+      feature.params.cornerFlavor === 'mitre' || feature.params.cornerFlavor === 'setback'
+        ? feature.params.cornerFlavor
+        : 'patch';
+    const concentricWall = feature.params.concentricWall === true;
+    const concentricWallRef: ConcentricWallRef =
+      feature.params.concentricWallRef === 'inner' ? 'inner' : 'outer';
     const distance1 = asExprString((feature.params.distance1 as ExpressionInput | undefined) ?? '0');
     const distance2 = mode === 'twoDistance'
       ? asExprString((feature.params.distance2 as ExpressionInput | undefined) ?? (feature.params.distance1 as ExpressionInput | undefined) ?? '0')
@@ -444,12 +486,15 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     const d2Mm = mode === 'twoDistance' ? parseDistanceMm(distance2) : d1Mm;
     const initialKey =
       heldEditSolids && d1Mm > 0 && d2Mm > 0
-        ? chamferPreviewKey(mode, d1Mm, d2Mm, swapped, vertices)
+        ? chamferPreviewKey(mode, d1Mm, d2Mm, swapped, vertices, cornerFlavor, concentricWall, concentricWallRef)
         : null;
     set({
       active: true,
       editingId: feature.id,
       mode,
+      cornerFlavor,
+      concentricWall,
+      concentricWallRef,
       distance1,
       distance2,
       d1Typed: false,
@@ -517,7 +562,16 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     const d1Mm = parseDistanceMm(state.distance1);
     const d2Mm = state.mode === 'twoDistance' ? parseDistanceMm(state.distance2) : d1Mm;
     if (!(d1Mm > 0 && d2Mm > 0)) return;
-    const key = chamferPreviewKey(state.mode, d1Mm, d2Mm, state.swapped, state.vertices);
+    const key = chamferPreviewKey(
+      state.mode,
+      d1Mm,
+      d2Mm,
+      state.swapped,
+      state.vertices,
+      state.cornerFlavor,
+      state.concentricWall,
+      state.concentricWallRef,
+    );
     if (state.settledKey === key) return;
     scheduleChamferPreview(0);
   },
@@ -569,10 +623,45 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     if (mode === 'twoDistance') {
       const d2 = state.distance2 === '0' && state.distance1 !== '0' ? state.distance1 : state.distance2;
-      set({ mode, distance2: d2, d1Typed: false, d2Typed: false, error: null });
+      const nextCorner = state.cornerFlavor === 'setback' ? 'patch' : state.cornerFlavor;
+      const alignedSwapped = alignedWallCornerSwaps(state.edges, state.swapped, useKernelStore.getState().solids);
+      set({
+        mode,
+        cornerFlavor: nextCorner,
+        distance2: d2,
+        swapped: alignedSwapped,
+        d1Typed: false,
+        d2Typed: false,
+        error: null,
+        settledKey: null,
+      });
     } else {
-      set({ mode, d1Typed: false, d2Typed: false, error: null });
+      set({ mode, d1Typed: false, d2Typed: false, error: null, settledKey: null });
     }
+    refreshChamferPreview('type');
+  },
+
+  setCornerFlavor: (cornerFlavor) => {
+    const state = get();
+    if (state.cornerFlavor === cornerFlavor) return;
+    if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
+    set({ cornerFlavor, error: null, settledKey: null });
+    refreshChamferPreview('type');
+  },
+
+  setConcentricWall: (concentricWall) => {
+    const state = get();
+    if (state.concentricWall === concentricWall) return;
+    if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
+    set({ concentricWall, error: null, settledKey: null });
+    refreshChamferPreview('type');
+  },
+
+  swapConcentricWallRef: () => {
+    const state = get();
+    const nextRef: ConcentricWallRef = state.concentricWallRef === 'outer' ? 'inner' : 'outer';
+    if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
+    set({ concentricWallRef: nextRef, error: null, settledKey: null });
     refreshChamferPreview('type');
   },
 
@@ -624,7 +713,15 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     const { swapped, edges } = get();
     if (index < 0 || index >= edges.length) return;
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
-    const next = edges.map((_, i) => (i === index ? !swapped[i] : Boolean(swapped[i])));
+    const toggleIndices = new Set<number>([index]);
+    const wallInfo = detectConcentricWallPairs(edges, useKernelStore.getState().solids);
+    for (const pair of wallInfo.pairs ?? []) {
+      if (pair.outIndex === index || pair.inIndex === index) {
+        toggleIndices.add(pair.outIndex);
+        toggleIndices.add(pair.inIndex);
+      }
+    }
+    const next = edges.map((_, i) => (toggleIndices.has(i) ? !swapped[i] : Boolean(swapped[i])));
     set({ swapped: next, error: null });
     refreshChamferPreview('snap');
   },
@@ -660,6 +757,9 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       const toAdd = chain.filter((item) => !edges.some((edge) => sameEdge(edge, item)));
       next = [...edges, ...toAdd];
       nextSwapped = [...edges.map((_, i) => Boolean(swapped[i])), ...toAdd.map(() => false)];
+      if (get().mode === 'twoDistance' && toAdd.length > 0) {
+        nextSwapped = alignedWallCornerSwaps(next, nextSwapped, useKernelStore.getState().solids);
+      }
       const seed = chain[0]!;
       nextSeeds = seedEdges.some((s) => sameEdge(s, seed)) ? seedEdges : [...seedEdges, seed];
       anchorEdge = chain[0] ?? next[next.length - 1] ?? null;
@@ -831,6 +931,9 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     const nextParams: Record<string, unknown> = {
       mode,
       distance1: distance1Expr,
+      cornerFlavor: state.cornerFlavor !== 'patch' ? state.cornerFlavor : undefined,
+      concentricWall: state.concentricWall ? true : undefined,
+      concentricWallRef: state.concentricWall && state.concentricWallRef === 'inner' ? 'inner' : undefined,
       // Clear fillet-only params if converting a fillet feature into a chamfer in-place
       radius: undefined,
       vertexStyle: undefined,
@@ -860,6 +963,10 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
             ...(mode === 'twoDistance' && swapped.some(Boolean) ? { swapped } : {}),
             edges,
             ...(vertices.length > 0 ? { vertices } : {}),
+            ...(state.cornerFlavor !== 'patch' ? { cornerFlavor: state.cornerFlavor } : {}),
+            ...(state.concentricWall
+              ? { concentricWall: true, ...(state.concentricWallRef === 'inner' ? { concentricWallRef: 'inner' as const } : {}) }
+              : {}),
           },
           meta: { source: 'ui' as const, label: vertices.length > 0 && edges.length === 0 ? 'Vertex Chamfer' : 'Chamfer' },
         };
@@ -928,7 +1035,19 @@ useKernelStore.subscribe((state, prev) => {
   const req = requestedChamferPreview;
   const d1Mm = parseDistanceMm(chamfer.distance1);
   const d2Mm = chamfer.mode === 'twoDistance' ? parseDistanceMm(chamfer.distance2) : d1Mm;
-  const curKey = d1Mm > 0 && d2Mm > 0 ? chamferPreviewKey(chamfer.mode, d1Mm, d2Mm, chamfer.swapped, chamfer.vertices) : '';
+  const curKey =
+    d1Mm > 0 && d2Mm > 0
+      ? chamferPreviewKey(
+          chamfer.mode,
+          d1Mm,
+          d2Mm,
+          chamfer.swapped,
+          chamfer.vertices,
+          chamfer.cornerFlavor,
+          chamfer.concentricWall,
+          chamfer.concentricWallRef,
+        )
+      : '';
 
   if (state.previewError) {
     requestedChamferPreview = null;

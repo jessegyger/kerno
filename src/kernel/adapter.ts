@@ -5033,11 +5033,24 @@ export class SMLibKernelAdapter {
       mode?: 'equal' | 'twoDistance';
       edgeNames: string[];
       swapped?: boolean[];
+      cornerFlavor?: 'patch' | 'mitre' | 'setback';
+      concentricWall?: boolean;
+      concentricWallRef?: 'outer' | 'inner';
       featureId?: string;
     },
   ): { part: SmlibPart; shape: ShapeHandle; nameTable: NameTable } {
     if (!this.smlib) throw new Error('Kernel not initialized');
-    const { distance1, distance2, mode = 'equal', edgeNames, swapped = [], featureId } = options;
+    const {
+      distance1,
+      distance2,
+      mode = 'equal',
+      edgeNames,
+      swapped = [],
+      cornerFlavor = 'patch',
+      concentricWall = false,
+      concentricWallRef = 'outer',
+      featureId,
+    } = options;
     if (edgeNames.length === 0) throw new Error('Chamfer needs an edge name.');
     if (!(distance1 > 0)) throw new Error('Chamfer distance must be greater than zero.');
     const effectiveD2 = mode === 'twoDistance' ? (distance2 ?? distance1) : distance1;
@@ -5051,38 +5064,85 @@ export class SMLibKernelAdapter {
     if (isEqual) {
       const selected = expandCollinearCoplanarEdges(prepared.workEdges ?? resolved.map((r) => r.edge));
       const sources = resolved.map((r) => r.source);
-      let chamfered: SmlibPart;
-      const conicalEqual = tryConvexConicalArcChamfer(
-        this.smlib,
-        prepared.work,
-        selected,
-        distance1,
-        distance1,
-        null,
-      );
-      if (conicalEqual) {
-        chamfered = conicalEqual;
-      } else {
+      const runEqualPass = (targetPart: SmlibPart, passEdges: Edge[], dist: number): SmlibPart => {
+        const conicalEqual =
+          cornerFlavor === 'patch'
+            ? tryConvexConicalArcChamfer(this.smlib!, targetPart, passEdges, dist, dist, null)
+            : null;
+        if (conicalEqual) return conicalEqual;
+        const chamferOpts: { propagate: boolean; corners?: 'patch' | 'mitre'; setback?: number } = {
+          propagate: false,
+        };
+        if (cornerFlavor === 'mitre' && hasThreeWayCornerInSubset(passEdges)) {
+          chamferOpts.corners = 'mitre';
+        } else if (cornerFlavor === 'setback' && hasThreeWayCornerInSubset(passEdges)) {
+          chamferOpts.setback = dist * 1.5;
+        }
         try {
-          chamfered = prepared.work.chamfer(selected, distance1, { propagate: false });
+          return targetPart.chamfer(passEdges, dist, chamferOpts);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          // Try exact planar chamfer prism cutter FIRST before tangent-propagation,
-          // because propagate:true can pull in an entire closed perimeter loop and crash SMLib.
-          let recovered = tryConvexPlanarChamfer(this.smlib, prepared.work, selected, distance1);
+          let recovered =
+            cornerFlavor === 'patch'
+              ? tryConvexPlanarChamfer(this.smlib!, targetPart, passEdges, dist)
+              : null;
           if (!recovered && /runs on tangentially into an edge that is not selected/i.test(msg)) {
             try {
-              recovered = prepared.work.chamfer(selected, distance1, { propagate: true });
+              recovered = targetPart.chamfer(passEdges, dist, { ...chamferOpts, propagate: true });
             } catch {
               recovered = null;
             }
           }
-          if (recovered) {
-            chamfered = recovered;
+          if (recovered) return recovered;
+          throw err;
+        }
+      };
+
+      const wallPairs = concentricWall ? findWallCornerPairs(selected) : [];
+      let chamfered: SmlibPart;
+      if (concentricWall && wallPairs.length > 0) {
+        // Uniform-wall chamfer: on a 90° shell corner of wall thickness t,
+        // s_out - s_in = (2 - sqrt(2)) * t keeps the 45° corner wall exactly t thick.
+        const kUniform = 2 - Math.SQRT2;
+        const assigned = new Map<number, { dist: number | null; isInner: boolean }>();
+        for (const p of wallPairs) {
+          if (concentricWallRef === 'inner') {
+            assigned.set(p.inIdx, { dist: distance1, isInner: true });
+            assigned.set(p.outIdx, { dist: distance1 + kUniform * p.thickness, isInner: false });
           } else {
-            throw err;
+            assigned.set(p.outIdx, { dist: distance1, isInner: false });
+            const innerDist = distance1 - kUniform * p.thickness;
+            assigned.set(p.inIdx, { dist: innerDist >= 0.05 ? innerDist : null, isInner: true });
           }
         }
+        // Group into inner (concave first) and outer/unpaired (convex second) buckets by rounded distance.
+        const makeBuckets = (isInnerBucket: boolean) => {
+          const map = new Map<string, { dist: number; edges: Edge[] }>();
+          for (let i = 0; i < selected.length; i += 1) {
+            const info = assigned.get(i);
+            const isInner = info ? info.isInner : false;
+            if (isInner !== isInnerBucket) continue;
+            const d = info ? info.dist : distance1;
+            if (d === null || !(d > 0)) continue;
+            const key = d.toFixed(4);
+            const bucket = map.get(key) ?? { dist: d, edges: [] };
+            bucket.edges.push(selected[i]!);
+            map.set(key, bucket);
+          }
+          return [...map.values()];
+        };
+        const orderedBuckets = [...makeBuckets(true), ...makeBuckets(false)];
+        let cur = prepared.work;
+        for (let bIdx = 0; bIdx < orderedBuckets.length; bIdx += 1) {
+          const bucket = orderedBuckets[bIdx]!;
+          const passEdges = bIdx === 0 ? bucket.edges : reResolveEdgesOnPart(cur, bucket.edges);
+          if (passEdges.length > 0) {
+            cur = runEqualPass(cur, passEdges, bucket.dist);
+          }
+        }
+        chamfered = cur;
+      } else {
+        chamfered = runEqualPass(prepared.work, selected, distance1);
       }
       chamfered = restoreClosedShellVoids(chamfered, prepared.voids, 'Chamfer');
       if (featureId) chamfered = nameBlendFaces(chamfered, featureId, sources);
@@ -5115,6 +5175,9 @@ export class SMLibKernelAdapter {
         refName,
         otherName,
         source: r.source,
+        d1: distance1,
+        d2: effectiveD2,
+        isInner: false,
       };
     });
 
@@ -5156,24 +5219,71 @@ export class SMLibKernelAdapter {
           refName: matchedRefName,
           otherName: matchedOtherName,
           source: matchedSource,
+          d1: distance1,
+          d2: effectiveD2,
+          isInner: false,
         });
       }
     }
 
+    let activeEntries = entries;
+    if (concentricWall && entries.length >= 2) {
+      const wallPairs = findWallCornerPairs(entries.map((e) => e.edge));
+      if (wallPairs.length > 0) {
+        const r12 = distance1 / effectiveD2;
+        const r21 = effectiveD2 / distance1;
+        const k1 = 1 + r12 - Math.hypot(1, r12);
+        const k2 = 1 + r21 - Math.hypot(1, r21);
+        for (const p of wallPairs) {
+          const inEntry = entries[p.inIdx];
+          const outEntry = entries[p.outIdx];
+          if (!inEntry || !outEntry) continue;
+          inEntry.isInner = true;
+          if (concentricWallRef === 'inner') {
+            outEntry.d1 = distance1 + p.thickness * k1;
+            outEntry.d2 = effectiveD2 + p.thickness * k2;
+          } else {
+            inEntry.d1 = distance1 - p.thickness * k1;
+            inEntry.d2 = effectiveD2 - p.thickness * k2;
+          }
+        }
+        activeEntries = [
+          ...entries.filter((e) => e.isInner && e.d1 >= 0.05 && e.d2 >= 0.05),
+          ...entries.filter((e) => !e.isInner && e.d1 >= 0.05 && e.d2 >= 0.05),
+        ];
+      }
+    }
+
     // Two-distance mode: partition entries into conflict-free batches where no edge's
-    // non-reference face is in the batch's reference-face set (which SMLib rejects).
+    // non-reference face is in the batch's reference-face set (which SMLib rejects),
+    // keeping inner concave passes ahead of outer convex passes and matching (d1, d2).
     type Batch = {
       items: typeof entries;
       refNames: Set<string>;
       otherNames: Set<string>;
+      d1: number;
+      d2: number;
+      isInner: boolean;
     };
     const batches: Batch[] = [];
-    for (const entry of entries) {
+    for (const entry of activeEntries) {
       let target = batches.find(
-        (b) => !b.otherNames.has(entry.refName) && !b.refNames.has(entry.otherName),
+        (b) =>
+          b.isInner === entry.isInner &&
+          Math.abs(b.d1 - entry.d1) < 1e-4 &&
+          Math.abs(b.d2 - entry.d2) < 1e-4 &&
+          !b.otherNames.has(entry.refName) &&
+          !b.refNames.has(entry.otherName),
       );
       if (!target) {
-        target = { items: [], refNames: new Set(), otherNames: new Set() };
+        target = {
+          items: [],
+          refNames: new Set(),
+          otherNames: new Set(),
+          d1: entry.d1,
+          d2: entry.d2,
+          isInner: entry.isInner,
+        };
         batches.push(target);
       }
       target.items.push(entry);
@@ -5186,7 +5296,7 @@ export class SMLibKernelAdapter {
     // batches, SMLib cannot chamfer across the smooth tangent junction in separate calls. Unify
     // ONLY when a cross-batch edge pair is actually smoothly tangent-continuous; sharp-corner
     // and non-adjacent edges keep their own independent per-edge swap direction in separate batches.
-    if (batches.length > 1 && entries.length > 1) {
+    if (!concentricWall && batches.length > 1 && entries.length > 1) {
       let hasCrossBatchTangent = false;
       const batchOfEntry = new Map<(typeof entries)[number], number>();
       batches.forEach((b, bIdx) => {
@@ -5286,14 +5396,14 @@ export class SMLibKernelAdapter {
         this.smlib,
         current,
         batchEdges,
-        distance1,
-        effectiveD2,
+        batch.d1,
+        batch.d2,
         refFaceSet,
       );
       current =
         conicalChamfer ??
-        current.chamfer(batchEdges, distance1, {
-          length2: effectiveD2,
+        current.chamfer(batchEdges, batch.d1, {
+          length2: batch.d2,
           reference: [...refFaceSet],
           propagate: false,
         });
@@ -15755,6 +15865,46 @@ function expandCollinearCoplanarEdges(edges: Edge[]): Edge[] {
     }
   }
   return result;
+}
+
+function reResolveEdgesOnPart(part: SmlibPart, targets: Edge[]): Edge[] {
+  const candidates = [...part.edges()];
+  const used = new Set<number>();
+  const matched: Edge[] = [];
+  for (const target of targets) {
+    const mid = target.pointAt(0.5);
+    const s = target.start;
+    const en = target.end;
+    const dx = en.x - s.x;
+    const dy = en.y - s.y;
+    const dz = en.z - s.z;
+    const len = Math.hypot(dx, dy, dz) || 1;
+    const dir = { x: dx / len, y: dy / len, z: dz / len };
+    let bestIdx = -1;
+    let bestDist = 0.5;
+    for (let j = 0; j < candidates.length; j += 1) {
+      if (used.has(j)) continue;
+      const cand = candidates[j]!;
+      const cm = cand.pointAt(0.5);
+      const d = Math.hypot(cm.x - mid.x, cm.y - mid.y, cm.z - mid.z);
+      if (d >= bestDist) continue;
+      const cs = cand.start;
+      const ce = cand.end;
+      const cdx = ce.x - cs.x;
+      const cdy = ce.y - cs.y;
+      const cdz = ce.z - cs.z;
+      const clen = Math.hypot(cdx, cdy, cdz) || 1;
+      const align = Math.abs((dir.x * cdx + dir.y * cdy + dir.z * cdz) / clen);
+      if (align < 0.98) continue;
+      bestDist = d;
+      bestIdx = j;
+    }
+    if (bestIdx >= 0) {
+      used.add(bestIdx);
+      matched.push(candidates[bestIdx]!);
+    }
+  }
+  return matched;
 }
 
 const resolvedNamedEdgesCache = new Map<string, { edge: Edge; source: { name: string; at: [number, number, number] } }[]>();
