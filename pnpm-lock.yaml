@@ -167,8 +167,8 @@ importers:
   .:
     dependencies:
       '@classcad/smlibwasm':
-        specifier: file:./vendor/kernos-0.6.75.tgz
-        version: file:vendor/kernos-0.6.75.tgz
+        specifier: file:./vendor/kernos-0.6.78.tgz
+        version: file:vendor/kernos-0.6.78.tgz
       '@dimforge/rapier3d-compat':
         specifier: ^0.21.0
         version: 0.21.0
@@ -334,9 +334,9 @@ packages:
     resolution: {integrity: sha512-WCsemW40Cpc6gouC1SrY6PBaZ+oLRlEVY9XBvZBI7il/HyUrb2nJ505wE1MHEFyDZNnrWDEuy4jL50WVHfTTSQ==}
     engines: {node: '>=6.9.0'}
 
-  '@classcad/smlibwasm@file:vendor/kernos-0.6.75.tgz':
-    resolution: {integrity: sha512-P/CsR8s7vk/gPBiR5n8Kov4F1jRlvIue0lLDF/raHWVVco3zPzyrAZq0hW/qoNJHr6MLN0ztZ77WlvAV1jGZbA==, tarball: file:vendor/kernos-0.6.75.tgz}
-    version: 0.6.75
+  '@classcad/smlibwasm@file:vendor/kernos-0.6.78.tgz':
+    resolution: {integrity: sha512-2GTFPl1HaYHLn3V+eX19afSzuAReO0/KULetwJVnZdTsP56XoXj5bPMepIbySpBXjQdPo1bXTbYNb4DT1p4mLA==, tarball: file:vendor/kernos-0.6.78.tgz}
+    version: 0.6.78
     engines: {node: '>=22.18'}
 
   '@dimforge/rapier3d-compat@0.12.0':
@@ -1697,7 +1697,7 @@ snapshots:
       '@babel/helper-string-parser': 7.29.13
       '@babel/helper-validator-identifier': 7.29.7
 
-  '@classcad/smlibwasm@file:vendor/kernos-0.6.75.tgz': {}
+  '@classcad/smlibwasm@file:vendor/kernos-0.6.78.tgz': {}
 
   '@dimforge/rapier3d-compat@0.12.0': {}
 

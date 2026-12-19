@@ -181,4 +181,38 @@ describe('trimSketchAt and extendSketchAt', () => {
     expect(res!.arcs).toHaveLength(1);
     expect(res!.arcs[0]!.mid[0]).toBeLessThan(-10);
   });
+
+  it('preserves horizontal/vertical constraints and adds coincident at trimmed corners', () => {
+    // Vertical line ln_v trimmed at the endpoint of horizontal line ln_h (0, 30)
+    const sketch = baseSketch({
+      lines: [
+        { id: 'ln_v', start: [0, 100], length: '100', angle: '-90 deg' },
+        { id: 'ln_h', start: [0, 30], length: '60', angle: '180 deg' },
+      ],
+      constraints: {
+        c_v: { id: 'c_v', kind: 'vertical', refs: ['ln_v'] },
+        c_h: { id: 'c_h', kind: 'horizontal', refs: ['ln_h'] },
+      },
+    });
+    // Trim the lower tail of ln_v below y=30
+    const res = trimSketchAt(sketch, [0, 10], ctx);
+    expect(res).not.toBeNull();
+    const trimmedV = res!.lines.find((l) => l.id === 'ln_v')!;
+    const { start, end } = lineUv(trimmedV, ctx);
+    expect(start[1]).toBeCloseTo(100, 3);
+    expect(end[1]).toBeCloseTo(30, 3);
+
+    const cons = Object.values(res!.constraints);
+    // Vertical constraint on ln_v must survive the trim
+    expect(cons.some((c) => c.kind === 'vertical' && c.refs.includes('ln_v'))).toBe(true);
+    // Coincident constraint must join the trimmed endpoint ln_v_p2 to ln_h_p1 at (0, 30)
+    expect(
+      cons.some(
+        (c) =>
+          c.kind === 'coincident' &&
+          c.refs.includes('ln_v_p2') &&
+          c.refs.includes('ln_h_p1'),
+      ),
+    ).toBe(true);
+  });
 });

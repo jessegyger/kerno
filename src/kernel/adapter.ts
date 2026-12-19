@@ -5049,7 +5049,7 @@ export class SMLibKernelAdapter {
 
     const isEqual = mode !== 'twoDistance' || Math.abs(effectiveD2 - distance1) <= 1e-6;
     if (isEqual) {
-      const selected = prepared.workEdges ?? resolved.map((r) => r.edge);
+      const selected = expandCollinearCoplanarEdges(prepared.workEdges ?? resolved.map((r) => r.edge));
       const sources = resolved.map((r) => r.source);
       let chamfered: SmlibPart;
       const conicalEqual = tryConvexConicalArcChamfer(
@@ -5117,6 +5117,48 @@ export class SMLibKernelAdapter {
         source: r.source,
       };
     });
+
+    // Also include collinear continuation edges across hidden coplanar face splits
+    // in two-distance mode, aligning their reference face by matching face normal.
+    const expandedTwo = expandCollinearCoplanarEdges(entries.map((e) => e.edge));
+    if (expandedTwo.length > entries.length) {
+      const clickList = clickableEdges(current);
+      for (const extra of expandedTwo.slice(entries.length)) {
+        const extraFaces = [...extra.faces()];
+        if (extraFaces.length !== 2) continue;
+        // Find an already-selected collinear entry whose faces match extra's normals
+        let matchedRefName = extraFaces[0]?.name ?? '';
+        let matchedOtherName = extraFaces[1]?.name ?? '';
+        let matchedSource = entries[0]!.source;
+        let matchedSwapped = false;
+        const nExtra0 = extraFaces[0].normalAt(extra.center());
+        for (const base of entries) {
+          const baseFaces = [...base.edge.faces()];
+          const baseRef = baseFaces.find((f) => (f.name ?? '') === base.refName);
+          if (!baseRef || !baseRef.isPlanar) continue;
+          const nRef = baseRef.normalAt(base.edge.center());
+          const d0 = nRef.x * nExtra0.x + nRef.y * nExtra0.y + nRef.z * nExtra0.z;
+          const nExtra1 = extraFaces[1].normalAt(extra.center());
+          const d1 = nRef.x * nExtra1.x + nRef.y * nExtra1.y + nRef.z * nExtra1.z;
+          if (d0 > 0.999 || d1 > 0.999) {
+            matchedRefName = d0 > 0.999 ? (extraFaces[0].name ?? '') : (extraFaces[1].name ?? '');
+            matchedOtherName = d0 > 0.999 ? (extraFaces[1].name ?? '') : (extraFaces[0].name ?? '');
+            matchedSource = base.source;
+            matchedSwapped = base.swapped;
+            break;
+          }
+        }
+        const outerName = clickList.find((item) => item.edge.equals(extra))?.edgeName ?? '';
+        entries.push({
+          edgeName: outerName,
+          edge: extra,
+          swapped: matchedSwapped,
+          refName: matchedRefName,
+          otherName: matchedOtherName,
+          source: matchedSource,
+        });
+      }
+    }
 
     // Two-distance mode: partition entries into conflict-free batches where no edge's
     // non-reference face is in the batch's reference-face set (which SMLib rejects).
@@ -11992,6 +12034,47 @@ function snapRevolveToPlane(
   };
 }
 
+function simplifyCollinearLoop(uv: [number, number][]): [number, number][] {
+  if (uv.length <= 3) return uv;
+  let pts = uv.slice();
+  let changed = true;
+  while (changed && pts.length > 3) {
+    changed = false;
+    const next: [number, number][] = [];
+    const n = pts.length;
+    for (let i = 0; i < n; i += 1) {
+      const prev = pts[(i - 1 + n) % n]!;
+      const curr = pts[i]!;
+      const after = pts[(i + 1) % n]!;
+      const v1x = curr[0] - prev[0];
+      const v1y = curr[1] - prev[1];
+      const v2x = after[0] - curr[0];
+      const v2y = after[1] - curr[1];
+      const l1 = Math.hypot(v1x, v1y);
+      const l2 = Math.hypot(v2x, v2y);
+      if (l1 < 1e-6 || l2 < 1e-6) {
+        changed = true;
+        continue;
+      }
+      const dot = (v1x * v2x + v1y * v2y) / (l1 * l2);
+      if (dot > 1 - 1e-8) {
+        const sx = after[0] - prev[0];
+        const sy = after[1] - prev[1];
+        const sl = Math.hypot(sx, sy);
+        const perp = sl > 1e-9 ? Math.abs(v1x * sy - v1y * sx) / sl : 0;
+        if (perp < 1e-4) {
+          changed = true;
+          continue;
+        }
+      }
+      next.push(curr);
+    }
+    if (next.length >= 3) pts = next;
+    else break;
+  }
+  return pts;
+}
+
 function buildRegionWire(
   smlib: typeof import('@classcad/smlibwasm'),
   uv: [number, number][],
@@ -12002,13 +12085,14 @@ function buildRegionWire(
     const wires = [...sk.wires()];
     if (wires.length === 1) return wires[0];
   }
-  const wireEdges = loopToEdges(smlib, uv);
+  const cleanUv = simplifyCollinearLoop(uv);
+  const wireEdges = loopToEdges(smlib, cleanUv);
   if (wireEdges && wireEdges.length >= 2) {
     try {
       return new smlib.Wire(wireEdges);
     } catch {}
   }
-  const poly = smlib.Polygon(...uv.map(([u, v]) => [u, v, 0] as [number, number, number]));
+  const poly = smlib.Polygon(...cleanUv.map(([u, v]) => [u, v, 0] as [number, number, number]));
   const wires = [...poly.wires()];
   return wires[0] ?? null;
 }
@@ -12820,14 +12904,15 @@ function buildRegion(
       // Fall back to arc/polygon path below.
     }
   }
-  const wireEdges = loopToEdges(smlib, uv);
+  const cleanUv = simplifyCollinearLoop(uv);
+  const wireEdges = loopToEdges(smlib, cleanUv);
   if (wireEdges && wireEdges.length >= 2) {
     try {
       const wire = new smlib.Wire(wireEdges);
       return wire.toSketch().on(host);
     } catch {}
   }
-  return polygonOn(smlib.Polygon, host, uv);
+  return polygonOn(smlib.Polygon, host, cleanUv);
 }
 
 function polygonOn(
@@ -15612,6 +15697,64 @@ function blendSource(edgeName: string): string {
   if (!match) return 'round';
   const faces = match[1].split('~')[0].split('|').map((part) => part.trim()).filter(Boolean);
   return faces.join('+') || 'round';
+}
+
+/**
+ * Expand a selection of edges to include any collinear straight continuation edges
+ * meeting across a hidden coplanar face split (same two planar face normals).
+ * Because Kerno hides coplanar seam edges visually, two collinear split segments
+ * appear as one continuous edge to the user and must chamfer seamlessly together.
+ */
+function expandCollinearCoplanarEdges(edges: Edge[]): Edge[] {
+  const result: Edge[] = [...edges];
+  const hasEdge = (cand: Edge): boolean => result.some((existing) => existing.equals(cand));
+  const queue: Edge[] = [...edges];
+
+  const unitDir = (e: Edge): [number, number, number] | null => {
+    const s = e.start;
+    const t = e.end;
+    const dx = t.x - s.x;
+    const dy = t.y - s.y;
+    const dz = t.z - s.z;
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 1e-6) return null;
+    return [dx / len, dy / len, dz / len];
+  };
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (cur.geomType !== 'line') continue;
+    const dir = unitDir(cur);
+    if (!dir) continue;
+    const curFaces = [...cur.faces()];
+    if (curFaces.length !== 2 || !curFaces[0].isPlanar || !curFaces[1].isPlanar) continue;
+    const n0 = curFaces[0].normalAt(cur.center());
+    const n1 = curFaces[1].normalAt(cur.center());
+
+    for (const v of cur.vertices()) {
+      for (const other of v.edges()) {
+        if (other.geomType !== 'line' || hasEdge(other)) continue;
+        const oDir = unitDir(other);
+        if (!oDir) continue;
+        const align = Math.abs(dir[0] * oDir[0] + dir[1] * oDir[1] + dir[2] * oDir[2]);
+        if (align < 1 - 1e-4) continue;
+        const oFaces = [...other.faces()];
+        if (oFaces.length !== 2 || !oFaces[0].isPlanar || !oFaces[1].isPlanar) continue;
+        const m0 = oFaces[0].normalAt(other.center());
+        const m1 = oFaces[1].normalAt(other.center());
+        const sameOrder =
+          n0.x * m0.x + n0.y * m0.y + n0.z * m0.z > 0.999 &&
+          n1.x * m1.x + n1.y * m1.y + n1.z * m1.z > 0.999;
+        const swapOrder =
+          n0.x * m1.x + n0.y * m1.y + n0.z * m1.z > 0.999 &&
+          n1.x * m0.x + n1.y * m0.y + n1.z * m0.z > 0.999;
+        if (!sameOrder && !swapOrder) continue;
+        result.push(other);
+        queue.push(other);
+      }
+    }
+  }
+  return result;
 }
 
 const resolvedNamedEdgesCache = new Map<string, { edge: Edge; source: { name: string; at: [number, number, number] } }[]>();

@@ -902,4 +902,88 @@ describe('chamfer command, gizmo, and kernel evaluation', () => {
     // Only the single newly created vertex chamfer triangle should belong to feat_vch
     expect(ownedByChamfer).toHaveLength(1);
   });
+
+  it('merges collinear sketch segments on extrude and miters reflex L-corners without curved patches', () => {
+    useDocumentStore.getState().reset();
+    const { dispatch } = useDocumentStore.getState();
+    dispatch({ type: 'sketch.create', version: 1, params: { id: 'sk_l7', plane: 'xy' }, meta: { source: 'test' } });
+    // 7-edge L-shape with collinear bottom segments meeting at (0, 0)
+    const pts: [number, number][] = [
+      [0, 0],
+      [40, 0],
+      [40, 100],
+      [0, 100],
+      [0, 30],
+      [-60, 30],
+      [-60, 0],
+    ];
+    for (let i = 0; i < pts.length; i += 1) {
+      const a = pts[i]!;
+      const b = pts[(i + 1) % pts.length]!;
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      dispatch({
+        type: 'sketch.addLine',
+        version: 1,
+        params: {
+          sketch: 'sk_l7',
+          plane: 'xy',
+          start: a,
+          length: String(Math.hypot(dx, dy)),
+          angle: `${(Math.atan2(dy, dx) * 180) / Math.PI} deg`,
+        },
+        meta: { source: 'test' },
+      });
+    }
+    const skDoc = useDocumentStore.getState().document;
+    const lines = (skDoc.features[0].params.lines as { id: string }[]).map((l) => l.id);
+    dispatch({
+      type: 'solid.extrude',
+      version: 1,
+      params: { profiles: [{ sketch: 'sk_l7', lines }], distance: '50', span: 'one', operation: 'new' },
+      meta: { source: 'test' },
+    });
+
+    const base = regenerateDocument(useDocumentStore.getState().document, adapter);
+    const solid = base.solids[0]!;
+    // Collinear bottom segments must merge into 1 clean bottom face (6 perimeter edges, not 7)
+    const topCapEdges = solid.edges.filter((e) => {
+      if (e.isSeam || e.splitsCoplanar || e.points.length < 6) return false;
+      const z0 = e.points[2]!;
+      const z1 = e.points[e.points.length - 1]!;
+      return Math.abs(z0 - 50) < 0.1 && Math.abs(z1 - 50) < 0.1;
+    });
+    expect(topCapEdges.length).toBe(6);
+
+    const refs = topCapEdges.map((e) => chamferEdgeRef(solid.bodyId, e.edgeName, solid.nameTable.edges.get(e.edgeName)!.signature));
+    const chDoc: DocumentModel = {
+      ...useDocumentStore.getState().document,
+      features: [
+        ...useDocumentStore.getState().document.features,
+        {
+          id: 'ch_l7',
+          type: 'solid.chamfer',
+          typeVersion: 1,
+          name: 'Chamfer L7',
+          suppressed: false,
+          params: { mode: 'equal', distance1: { expr: '8mm', unit: 'length' } },
+          refs: { edges: refs },
+          status: 'ok',
+        },
+      ],
+    };
+    const regen = regenerateDocument(chDoc, adapter);
+    expect(regen.features.find((f) => f.id === 'ch_l7')?.status).toBe('ok');
+    const outSolid = regen.solids[0]!;
+    // All faces must remain planar (no curved bspline fillet patch at the reflex inner corner)
+    expect(outSolid.faces.filter((f) => f.geomType !== 'plane')).toHaveLength(0);
+    // Entire bottom edge must be chamfered cleanly
+    const unchamferedBottom = outSolid.edges.filter((e) => {
+      if (e.points.length < 6) return false;
+      const y0 = e.points[1]!, z0 = e.points[2]!;
+      const y1 = e.points[e.points.length - 2]!, z1 = e.points[e.points.length - 1]!;
+      return Math.abs(y0) < 0.1 && Math.abs(y1) < 0.1 && Math.abs(z0 - 50) < 0.1 && Math.abs(z1 - 50) < 0.1;
+    });
+    expect(unchamferedBottom).toHaveLength(0);
+  });
 });

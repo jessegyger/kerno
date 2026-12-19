@@ -381,6 +381,115 @@ export function findFaceBinding(doc: DocumentModel, face: PickedFace): ExtrudeFa
   };
 }
 
+const TEMP_COINC_PREFIX = '__faceDrag_coinc_';
+
+/**
+ * Add temporary coincident constraints for curve endpoints that touch geometrically
+ * in the base sketch (e.g. after Trim or imported/unconstrained loops) so dragging
+ * a face via the 2D solver never tears a closed profile open.
+ */
+function withImplicitCoincidentConstraints(
+  params: SketchParams,
+  ctx: EvalContext,
+): { params: SketchParams; tempIds: string[] } {
+  const endpoints: { id: string; x: number; y: number }[] = [];
+  const seen = new Set<string>();
+  const entities = params.entities ?? {};
+
+  const pushPoint = (id: string, fallback?: [number, number]) => {
+    if (seen.has(id)) return;
+    const ent = entities[id];
+    if (ent && ent.kind === 'point' && Number.isFinite(ent.x) && Number.isFinite(ent.y)) {
+      seen.add(id);
+      endpoints.push({ id, x: ent.x, y: ent.y });
+      return;
+    }
+    if (fallback && Number.isFinite(fallback[0]) && Number.isFinite(fallback[1])) {
+      seen.add(id);
+      endpoints.push({ id, x: fallback[0], y: fallback[1] });
+    }
+  };
+
+  for (const line of params.lines ?? []) {
+    let uv: { start: [number, number]; end: [number, number] } | null = null;
+    try {
+      uv = lineUv(line, ctx);
+    } catch {
+      uv = null;
+    }
+    pushPoint(line.p1 ?? `${line.id}_p1`, uv?.start);
+    pushPoint(line.p2 ?? `${line.id}_p2`, uv?.end);
+  }
+  for (const arc of params.arcs ?? []) {
+    pushPoint(`${arc.id}_p1`);
+    pushPoint(`${arc.id}_p2`);
+  }
+
+  if (endpoints.length < 2) return { params, tempIds: [] };
+
+  const parent = new Map<string, string>();
+  const find = (x: string): string => {
+    let cur = x;
+    while (parent.has(cur) && parent.get(cur) !== cur) {
+      cur = parent.get(cur)!;
+    }
+    let walk = x;
+    while (parent.has(walk) && parent.get(walk) !== cur) {
+      const next = parent.get(walk)!;
+      parent.set(walk, cur);
+      walk = next;
+    }
+    return cur;
+  };
+  const union = (a: string, b: string) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent.set(ra, rb);
+  };
+
+  const existingConstraints = params.constraints ?? {};
+  for (const con of Object.values(existingConstraints)) {
+    if (con.kind !== 'coincident' || con.refs.length < 2) continue;
+    union(con.refs[0], con.refs[1]);
+  }
+
+  const tempIds: string[] = [];
+  let nextConstraints: NonNullable<SketchParams['constraints']> | null = null;
+  const tol = 1e-3;
+
+  for (let i = 0; i < endpoints.length; i += 1) {
+    const a = endpoints[i];
+    for (let j = i + 1; j < endpoints.length; j += 1) {
+      const b = endpoints[j];
+      if (Math.hypot(a.x - b.x, a.y - b.y) > tol) continue;
+      if (find(a.id) === find(b.id)) continue;
+      union(a.id, b.id);
+      if (!nextConstraints) nextConstraints = { ...existingConstraints };
+      const id = `${TEMP_COINC_PREFIX}${tempIds.length}`;
+      tempIds.push(id);
+      nextConstraints[id] = {
+        id,
+        kind: 'coincident',
+        refs: [a.id, b.id],
+        inferred: true,
+      };
+    }
+  }
+
+  if (!nextConstraints || tempIds.length === 0) return { params, tempIds: [] };
+  return { params: { ...params, constraints: nextConstraints }, tempIds };
+}
+
+function stripTempConstraints(params: SketchParams, tempIds: string[]): SketchParams {
+  if (tempIds.length === 0 || !params.constraints) return params;
+  const drop = new Set(tempIds);
+  const next: NonNullable<SketchParams['constraints']> = {};
+  for (const [id, con] of Object.entries(params.constraints)) {
+    if (!drop.has(id)) next[id] = con;
+  }
+  return { ...params, constraints: next };
+}
+
 /**
  * Pulling a face that carries a midpoint drops that lock, so the face moves on
  * its own. The host of the midpoint is left alone. A face that is not the
@@ -446,10 +555,19 @@ function computeLineDragTargets(
   }
 
   const lines = binding.baseSketchParams.lines ?? [];
-  // Collect the dragged line plus any lines transitively constrained `collinear` to it,
-  // so `buildDragPinTiers` does not pin collinear peers at their old elevation.
+  // Collect the dragged line plus any lines transitively constrained `collinear` to it
+  // OR geometrically collinear and touching end-to-end (e.g. 2+ back-to-back lines that
+  // extruded into one merged flat wall), so all collinear segments move together as one wall.
   const collinearGroup = new Set<string>([binding.curveId]);
   const constraints = Object.values(binding.baseSketchParams.constraints ?? {});
+  const resolvedLineUvs = new Map<string, { start: [number, number]; end: [number, number] }>();
+  for (const l of lines) {
+    try {
+      resolvedLineUvs.set(l.id, lineUv(l, ctx));
+    } catch {
+      // Ignore unresolvable lines
+    }
+  }
   let grew = true;
   while (grew) {
     grew = false;
@@ -462,6 +580,32 @@ function computeLineDragTargets(
       } else if (collinearGroup.has(b) && !collinearGroup.has(a)) {
         collinearGroup.add(a);
         grew = true;
+      }
+    }
+    for (const memberId of [...collinearGroup]) {
+      const mUv = resolvedLineUvs.get(memberId);
+      if (!mUv) continue;
+      const mdx = mUv.end[0] - mUv.start[0];
+      const mdy = mUv.end[1] - mUv.start[1];
+      const mLen = Math.hypot(mdx, mdy);
+      if (mLen < 1e-6) continue;
+      for (const [otherId, oUv] of resolvedLineUvs) {
+        if (collinearGroup.has(otherId)) continue;
+        const odx = oUv.end[0] - oUv.start[0];
+        const ody = oUv.end[1] - oUv.start[1];
+        const oLen = Math.hypot(odx, ody);
+        if (oLen < 1e-6) continue;
+        const align = Math.abs((mdx * odx + mdy * ody) / (mLen * oLen));
+        if (align < 1 - 1e-4) continue;
+        const touches =
+          Math.hypot(mUv.start[0] - oUv.start[0], mUv.start[1] - oUv.start[1]) <= 1e-3 ||
+          Math.hypot(mUv.start[0] - oUv.end[0], mUv.start[1] - oUv.end[1]) <= 1e-3 ||
+          Math.hypot(mUv.end[0] - oUv.start[0], mUv.end[1] - oUv.start[1]) <= 1e-3 ||
+          Math.hypot(mUv.end[0] - oUv.end[0], mUv.end[1] - oUv.end[1]) <= 1e-3;
+        if (touches) {
+          collinearGroup.add(otherId);
+          grew = true;
+        }
       }
     }
   }
@@ -635,22 +779,26 @@ export function solveSketchForFaceDrag(
     );
   }
 
-  const inputParams: SketchParams = releaseMidpointsOnDraggedPoints(
+  const withImplicit = withImplicitCoincidentConstraints(
     {
       ...binding.baseSketchParams,
       ...(updatedCircles ? { circles: updatedCircles } : {}),
       ...(updatedDimensions ? { dimensions: updatedDimensions } : {}),
     },
+    ctx,
+  );
+  const inputParams: SketchParams = releaseMidpointsOnDraggedPoints(
+    withImplicit.params,
     (dragTargets ?? []).map((target) => target.pointId),
   );
 
-  const { params: solvedParams, result } = solveAndRebuildSketch(
+  const { params: solvedRaw, result } = solveAndRebuildSketch(
     binding.sketchFeature,
     inputParams,
     ctx,
     dragTargets,
   );
-  return { solvedParams, result };
+  return { solvedParams: stripTempConstraints(solvedRaw, withImplicit.tempIds), result };
 }
 
 /**
@@ -766,20 +914,24 @@ export function solveSketchForFaceDrags(
     }
   }
 
-  const inputParams: SketchParams = releaseMidpointsOnDraggedPoints(
+  const withImplicit = withImplicitCoincidentConstraints(
     {
       ...base,
       ...(updatedCircles ? { circles: updatedCircles } : {}),
       ...(updatedDimensions ? { dimensions: updatedDimensions } : {}),
     },
+    ctx,
+  );
+  const inputParams: SketchParams = releaseMidpointsOnDraggedPoints(
+    withImplicit.params,
     dragTargets.map((target) => target.pointId),
   );
-  const { params: solvedParams, result } = solveAndRebuildSketch(
+  const { params: solvedRaw, result } = solveAndRebuildSketch(
     bindings[0].sketchFeature,
     inputParams,
     ctx,
     dragTargets.length > 0 ? dragTargets : undefined,
   );
-  return { solvedParams, result };
+  return { solvedParams: stripTempConstraints(solvedRaw, withImplicit.tempIds), result };
 }
 

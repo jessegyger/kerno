@@ -453,6 +453,59 @@ export function trimSketchAt(
       dead.add(`${orig.id}_p2`);
     }
     const pruned = pruneRefs(sketch.constraints, sketch.dimensions, dead);
+
+    // Preserve horizontal / vertical orientation constraints from the original line
+    // onto every surviving trimmed segment.
+    const origOrientKinds = new Set<'horizontal' | 'vertical'>();
+    for (const con of Object.values(sketch.constraints)) {
+      if ((con.kind === 'horizontal' || con.kind === 'vertical') && con.refs.includes(orig.id)) {
+        origOrientKinds.add(con.kind);
+      }
+    }
+    for (const rep of replacement) {
+      for (const kind of origOrientKinds) {
+        const cid = mintId('con_');
+        pruned.constraints[cid] = { id: cid, kind, refs: [rep.id], inferred: true };
+      }
+    }
+
+    // Attach coincident constraints at newly created trim endpoints whenever they meet
+    // an existing curve endpoint so trimmed corners stay closed during 2D/3D drags.
+    const otherEndpoints: { id: string; pt: Uv }[] = [];
+    for (const c of curves) {
+      if (c.id === orig.id) continue;
+      if ((c.kind === 'line' || c.kind === 'arc') && c.a && c.b) {
+        otherEndpoints.push({ id: `${c.id}_p1`, pt: c.a });
+        otherEndpoints.push({ id: `${c.id}_p2`, pt: c.b });
+      }
+    }
+    const existingCoinc = new Set<string>();
+    for (const con of Object.values(pruned.constraints)) {
+      if (con.kind === 'coincident' && con.refs.length >= 2) {
+        existingCoinc.add(`${con.refs[0]}|${con.refs[1]}`);
+        existingCoinc.add(`${con.refs[1]}|${con.refs[0]}`);
+      }
+    }
+    const linkCutEnd = (ptId: string, pt: Uv) => {
+      for (const oe of otherEndpoints) {
+        if (dist2(pt, oe.pt) <= 1e-3 && !existingCoinc.has(`${ptId}|${oe.id}`)) {
+          const cid = mintId('con_');
+          pruned.constraints[cid] = { id: cid, kind: 'coincident', refs: [ptId, oe.id], inferred: true };
+          existingCoinc.add(`${ptId}|${oe.id}`);
+          existingCoinc.add(`${oe.id}|${ptId}`);
+          break;
+        }
+      }
+    };
+    if (k > 0) {
+      const leftSeg = replacement[0]!;
+      linkCutEnd(`${leftSeg.id}_p2`, ptAt(ts[k]));
+    }
+    if (k < ts.length - 2) {
+      const rightSeg = replacement[replacement.length - 1]!;
+      linkCutEnd(`${rightSeg.id}_p1`, ptAt(ts[k + 1]));
+    }
+
     const nextLines: SketchLine[] = [];
     for (const l of sketch.lines) {
       if (l.id === orig.id) nextLines.push(...replacement);

@@ -10,6 +10,8 @@ import { SMLibKernelAdapter } from '../kernel/adapter';
 import { useSelectionStore } from '../session/selection';
 import { useChamferStore } from './chamferSession';
 import { effectiveFaceBinding, useExtrudeStore } from './session';
+import { loopsForProfiles } from './extrude';
+import type { ExtrudeProfile } from './extrude';
 import { canSketchEdgeMove, findFaceBinding, solveSketchForFaceDrag } from './sketchFaceLink';
 
 /**
@@ -418,5 +420,124 @@ describe('Push / Pull modes (Auto, Constrained, New Offset) and Extrude switch',
     expect(useExtrudeStore.getState().active).toBe(true);
     expect(useExtrudeStore.getState().editingId).toBeNull();
     expect(useExtrudeStore.getState().face?.faceName).toBe(chamferFace.faceName);
+  });
+
+  it('preserves geometrically touching sketch corners (no explicit coincident constraint) during Push/Pull face drag', () => {
+    const { dispatch } = useDocumentStore.getState();
+    dispatch({
+      type: 'sketch.create',
+      version: 1,
+      params: { id: 'sk_l', plane: 'xy' },
+      meta: { source: 'test' },
+    });
+
+    // L-shape whose inner corner (0, 30) and bottom split (0, 0) touch geometrically
+    // without explicit coincident constraints (e.g. after Trim on overlapping rectangles).
+    const segs: [[number, number], [number, number]][] = [
+      [[0, 0], [40, 0]],
+      [[40, 0], [40, 100]],
+      [[40, 100], [0, 100]],
+      [[0, 100], [0, 30]],
+      [[0, 30], [-60, 30]],
+      [[-60, 30], [-60, 0]],
+      [[-60, 0], [0, 0]],
+    ];
+    const ids: string[] = [];
+    for (const [a, b] of segs) {
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const deg = (Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI;
+      dispatch({
+        type: 'sketch.addLine',
+        version: 1,
+        params: {
+          sketch: 'sk_l',
+          plane: 'xy',
+          start: a,
+          length: `${len} mm`,
+          angle: `${deg} deg`,
+        },
+        meta: { source: 'test' },
+      });
+      const sk = readSketch(useDocumentStore.getState().document.features[0])!;
+      ids.push(sk.lines[sk.lines.length - 1].id);
+    }
+
+    // Add horizontal/vertical + coincident constraints everywhere EXCEPT the trimmed corners
+    // (ids[3]_p2 <-> ids[4]_p1 at (0, 30) and ids[6]_p2 <-> ids[0]_p1 at (0, 0)).
+    const constraints: Record<string, { id: string; kind: string; refs: string[] }> = {
+      c_h0: { id: 'c_h0', kind: 'horizontal', refs: [ids[0]] },
+      c_v1: { id: 'c_v1', kind: 'vertical', refs: [ids[1]] },
+      c_h2: { id: 'c_h2', kind: 'horizontal', refs: [ids[2]] },
+      c_h4: { id: 'c_h4', kind: 'horizontal', refs: [ids[4]] },
+      c_v5: { id: 'c_v5', kind: 'vertical', refs: [ids[5]] },
+      c_h6: { id: 'c_h6', kind: 'horizontal', refs: [ids[6]] },
+      c_01: { id: 'c_01', kind: 'coincident', refs: [`${ids[0]}_p2`, `${ids[1]}_p1`] },
+      c_12: { id: 'c_12', kind: 'coincident', refs: [`${ids[1]}_p2`, `${ids[2]}_p1`] },
+      c_23: { id: 'c_23', kind: 'coincident', refs: [`${ids[2]}_p2`, `${ids[3]}_p1`] },
+      c_45: { id: 'c_45', kind: 'coincident', refs: [`${ids[4]}_p2`, `${ids[5]}_p1`] },
+      c_56: { id: 'c_56', kind: 'coincident', refs: [`${ids[5]}_p2`, `${ids[6]}_p1`] },
+    };
+    const skParams = useDocumentStore.getState().document.features[0].params as Record<string, unknown>;
+    dispatch({
+      type: 'feature.update',
+      version: 1,
+      params: { id: 'sk_l', params: { ...skParams, constraints } },
+      meta: { source: 'test' },
+    });
+    dispatch({
+      type: 'solid.extrude',
+      version: 1,
+      params: {
+        profiles: [{ sketch: 'sk_l', plane: 'xy', lines: ids, at: [-20, 15] }],
+        distance: '50 mm',
+        span: 'one',
+        operation: 'new',
+      },
+      meta: { source: 'test' },
+    });
+
+    const doc = useDocumentStore.getState().document;
+    const extrudeFeat = doc.features[1];
+    const bodyId = extrudeFeat.outputs?.bodies?.[0] ?? 'body_1';
+    const ctx = parameterContext(doc);
+
+    // Pick the inner shelf face (ids[4]: y=30, normal +Y) and push it down by -5 mm
+    const binding = findFaceBinding(doc, {
+      bodyId,
+      faceName: `${extrudeFeat.id}/xy.side.posY`,
+      origin: [-30, 30, 25],
+      normal: [0, 1, 0],
+    });
+    expect(binding?.kind).toBe('sketch-curve');
+    if (binding?.kind !== 'sketch-curve') return;
+
+    expect(canSketchEdgeMove(binding, ctx)).toBe(true);
+    const { solvedParams, result } = solveSketchForFaceDrag(binding, -5, ctx, {
+      allowDimensionEdit: false,
+      slideAlongAdjacent: true,
+    });
+    expect(result.status === 'ok' || result.status === 'redundant').toBe(true);
+
+    // Temporary coincident constraints must not leak into saved constraints
+    expect(Object.keys(solvedParams.constraints ?? {}).some((k) => k.startsWith('__faceDrag_'))).toBe(false);
+
+    // Both the dragged shelf (ids[4]) AND the adjacent untied riser endpoint (ids[3]_p2) must move to y = 25
+    const shelfUv = lineUv(solvedParams.lines!.find((l) => l.id === ids[4])!, ctx);
+    const riserUv = lineUv(solvedParams.lines!.find((l) => l.id === ids[3])!, ctx);
+    expect(shelfUv.start[1]).toBeCloseTo(25, 3);
+    expect(shelfUv.end[1]).toBeCloseTo(25, 3);
+    expect(riserUv.end[0]).toBeCloseTo(0, 3);
+    expect(riserUv.end[1]).toBeCloseTo(25, 3);
+
+    // The extruded profile must remain a single closed loop
+    const solvedDoc = {
+      ...doc,
+      rollbackIndex: null,
+      features: doc.features.map((f) =>
+        f.id === 'sk_l' ? { ...f, params: { ...f.params, ...(solvedParams as unknown as Record<string, unknown>) } } : f,
+      ),
+    };
+    const loops = loopsForProfiles(solvedDoc, extrudeFeat.params.profiles as ExtrudeProfile[]);
+    expect(loops.length).toBe(1);
   });
 });
