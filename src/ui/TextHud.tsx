@@ -102,6 +102,12 @@ export function TextHud() {
   const cancel = useTextSession((s) => s.cancel);
   const close = useTextSession((s) => s.close);
 
+  const depthRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!active || mode !== 'solid') return;
+    return bindDraggedInput('solid-text-depth', () => depthRef.current);
+  }, [active, mode]);
+
   if (!active) return null;
 
   const isSolid = mode === 'solid';
@@ -153,12 +159,6 @@ export function TextHud() {
     if (Math.abs(next) < 1e-4) next = delta > 0 ? 0.05 : -0.05;
     setDepthText(String(next));
   };
-
-  const depthRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (!active || mode !== 'solid') return;
-    return bindDraggedInput('solid-text-depth', () => depthRef.current);
-  }, [active, mode]);
 
   const commitHeight = (rawText = sizeMmText) => {
     try {
