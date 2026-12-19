@@ -12,7 +12,10 @@ import { faceFromHit, solidFaceUserData } from '../viewport/pointerMath';
 import { fromPlaneUv, toPlaneUv } from '../viewport/planes';
 import type { ToolGesture, ToolGestureHost, ToolPointer } from './gesture';
 import { readSketch, sketchById } from './model';
-import type { Uv } from './snaps';
+import { lengthMm, parameterContext } from '../core/expressions/parameters';
+import { grabDragArrow } from '../ui/dragInput';
+import { arrowUnderPointer, dragDistance } from '../viewport/pointerMath';
+import { formatSketchMm, type Uv } from './snaps';
 import { useSketchStore } from './store';
 import {
   bboxOfLoops,
@@ -418,10 +421,77 @@ function hitHandleScreen(
   return null;
 }
 
+/** 3D white drag arrow geometry along the surface normal for Solid Text extrude depth. */
+export function textDepthArrowGeometry(session: ReturnType<typeof useTextSession.getState>): {
+  origin: [number, number, number];
+  dir: [number, number, number];
+  distance: number;
+} | null {
+  if (!session.active || session.mode !== 'solid' || !session.solidTarget) return null;
+  const active = findActiveTextItem(session);
+  if (!active) return null;
+  const center = textBboxCenter(active.bbox);
+  const surf = uvToMappedSurface(
+    session.solidTarget.frame,
+    center[0],
+    center[1],
+    session.wrapMode,
+    session.viewFrame,
+    center,
+  );
+  let depth = 1;
+  try {
+    depth = lengthMm(
+      session.depthText.trim() || '1',
+      parameterContext(useDocumentStore.getState().document),
+    );
+  } catch {
+    const parsed = Number(session.depthText);
+    depth = Number.isFinite(parsed) ? parsed : 1;
+  }
+  return {
+    origin: [surf.point[0], surf.point[1], surf.point[2]],
+    dir: [surf.normal[0], surf.normal[1], surf.normal[2]],
+    distance: depth,
+  };
+}
+
+let activeDepthDrag: {
+  origin: THREE.Vector3;
+  direction: THREE.Vector3;
+  startDepth: number;
+  grabAlong: number | null;
+} | null = null;
+
 export const textGesture: ToolGesture = {
   claimPointerDown(event, host) {
     const session = useTextSession.getState();
     if (!session.active) return false;
+    if (session.mode === 'solid') {
+      const arrow = arrowUnderPointer(
+        host.raycaster,
+        host.textDepthArrows ?? [],
+        host.camera,
+        host.viewHeight,
+      );
+      if (arrow) {
+        const geom = textDepthArrowGeometry(session);
+        if (geom) {
+          const origin = new THREE.Vector3(...geom.origin);
+          const direction = new THREE.Vector3(...geom.dir).normalize();
+          const grabAlong = dragDistance(host.raycaster.ray, origin, direction, host.camera);
+          activeDepthDrag = {
+            origin,
+            direction,
+            startDepth: geom.distance,
+            grabAlong,
+          };
+          grabDragArrow('solid-text-depth');
+          host.setCursor('grabbing');
+          return true;
+        }
+      }
+    }
     const active = findActiveTextItem(session);
     if (!active) return false;
     const center = textBboxCenter(active.bbox);
@@ -469,6 +539,28 @@ export const textGesture: ToolGesture = {
   claimPointerMove(event, host) {
     const session = useTextSession.getState();
     if (!session.active) return false;
+
+    if (activeDepthDrag) {
+      const along = dragDistance(
+        host.raycaster.ray,
+        activeDepthDrag.origin,
+        activeDepthDrag.direction,
+        host.camera,
+      );
+      if (along !== null) {
+        const delta =
+          activeDepthDrag.grabAlong !== null
+            ? along - activeDepthDrag.grabAlong
+            : along - activeDepthDrag.startDepth;
+        const raw = activeDepthDrag.startDepth + delta;
+        const step = Math.abs(raw) < 2 ? 0.05 : 0.1;
+        let snapped = Math.round(raw / step) * step;
+        if (Math.abs(snapped) < 0.05) snapped = raw >= 0 ? 0.05 : -0.05;
+        session.setDepthText(formatSketchMm(snapped));
+      }
+      host.setCursor('grabbing');
+      return true;
+    }
 
     if (activeDrag) {
       const drag = activeDrag;
@@ -759,6 +851,11 @@ export const textGesture: ToolGesture = {
   },
 
   pointerUp(event, host) {
+    if (activeDepthDrag) {
+      activeDepthDrag = null;
+      host.setCursor('default');
+      return;
+    }
     if (activeDrag) {
       const kind = activeDrag.kind;
       activeDrag = null;

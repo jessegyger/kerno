@@ -1,4 +1,5 @@
-import type { CSSProperties } from 'react';
+import { useEffect, useRef, type CSSProperties, type RefObject } from 'react';
+import { bindDraggedInput } from './dragInput';
 import { SKETCH_FONTS, fontById, type FontCategory } from '../sketch/fonts';
 import { findActiveTextItem, useTextSession } from '../sketch/textSession';
 import { useDocumentStore } from '../core/commands/store';
@@ -117,8 +118,22 @@ export function TextHud() {
     return Number.isFinite(parsed) && parsed >= 0.5 ? parsed : 12;
   };
 
+  const heightStep = (shiftKey: boolean): number => {
+    const h = currentHeightMm();
+    if (shiftKey) return h < 5 ? 0.05 : 0.1;
+    return h < 5 ? 0.1 : h < 20 ? 0.5 : 1;
+  };
+
+  const depthStep = (shiftKey: boolean): number => {
+    const d = Math.abs(currentDepthMm());
+    if (shiftKey) return 0.01;
+    return d < 2 ? 0.05 : d < 10 ? 0.1 : 0.5;
+  };
+
+  const spacingStep = (shiftKey: boolean): number => (shiftKey ? 0.01 : 0.05);
+
   const nudgeHeight = (delta: number) => {
-    const next = Math.max(0.5, Math.round((currentHeightMm() + delta) * 100) / 100);
+    const next = Math.max(0.2, Math.round((currentHeightMm() + delta) * 100) / 100);
     setSizeMmText(String(next));
     void applyStylePatch({ sizeMm: next });
   };
@@ -135,9 +150,15 @@ export function TextHud() {
 
   const nudgeDepth = (delta: number) => {
     let next = Math.round((currentDepthMm() + delta) * 100) / 100;
-    if (Math.abs(next) < 1e-4) next = delta > 0 ? 0.5 : -0.5;
+    if (Math.abs(next) < 1e-4) next = delta > 0 ? 0.05 : -0.05;
     setDepthText(String(next));
   };
+
+  const depthRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!active || mode !== 'solid') return;
+    return bindDraggedInput('solid-text-depth', () => depthRef.current);
+  }, [active, mode]);
 
   const commitHeight = (rawText = sizeMmText) => {
     try {
@@ -191,6 +212,10 @@ export function TextHud() {
         close={close}
         nudgeHeight={nudgeHeight}
         nudgeDepth={nudgeDepth}
+        heightStep={heightStep}
+        depthStep={depthStep}
+        spacingStep={spacingStep}
+        depthRef={depthRef}
         commitHeight={commitHeight}
       />
     </ToolHudShell>
@@ -227,6 +252,10 @@ function TextHudBody({
   close,
   nudgeHeight,
   nudgeDepth,
+  heightStep,
+  depthStep,
+  spacingStep,
+  depthRef,
   commitHeight,
 }: {
   isSolid: boolean;
@@ -266,6 +295,10 @@ function TextHudBody({
   close: () => void;
   nudgeHeight: (delta: number) => void;
   nudgeDepth: (delta: number) => void;
+  heightStep: (shiftKey: boolean) => number;
+  depthStep: (shiftKey: boolean) => number;
+  spacingStep: (shiftKey: boolean) => number;
+  depthRef: RefObject<HTMLInputElement | null>;
   commitHeight: (rawText?: string) => void;
 }) {
   const layout = useHudLayout();
@@ -432,10 +465,10 @@ function TextHudBody({
                 onKeyDown={(e) => {
                   if (e.key === 'ArrowUp') {
                     e.preventDefault();
-                    nudgeHeight(e.shiftKey ? 0.5 : 1);
+                    nudgeHeight(heightStep(e.shiftKey));
                   } else if (e.key === 'ArrowDown') {
                     e.preventDefault();
-                    nudgeHeight(e.shiftKey ? -0.5 : -1);
+                    nudgeHeight(-heightStep(e.shiftKey));
                   } else if (e.key === 'Enter') {
                     e.preventDefault();
                     commitHeight();
@@ -451,8 +484,8 @@ function TextHudBody({
                 <button
                   type="button"
                   aria-label="Increase text size"
-                  title="Increase size (+1 mm, Shift +0.5)"
-                  onClick={(e) => nudgeHeight(e.shiftKey ? 0.5 : 1)}
+                  title="Increase size (auto-scaled step, Shift for finer)"
+                  onClick={(e) => nudgeHeight(heightStep(e.shiftKey))}
                   style={nudgeBtnStyle}
                 >
                   ▲
@@ -460,8 +493,8 @@ function TextHudBody({
                 <button
                   type="button"
                   aria-label="Decrease text size"
-                  title="Decrease size (-1 mm, Shift -0.5)"
-                  onClick={(e) => nudgeHeight(e.shiftKey ? -0.5 : -1)}
+                  title="Decrease size (auto-scaled step, Shift for finer)"
+                  onClick={(e) => nudgeHeight(-heightStep(e.shiftKey))}
                   style={nudgeBtnStyle}
                 >
                   ▼
@@ -475,16 +508,17 @@ function TextHudBody({
               <label style={adaptiveFieldBoxStyle('solid', false, layout)} title="Positive = outward emboss, Negative = cut">
                 {!isVertical && <span style={hudUnitStyle}>Extrude</span>}
                 <VariableOfferInput
+                  ref={depthRef}
                   value={depthText}
                   aria-label="Extrude depth (mm)"
                   onChange={(e) => setDepthText(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'ArrowUp') {
                       e.preventDefault();
-                      nudgeDepth(e.shiftKey ? 0.1 : 0.5);
+                      nudgeDepth(depthStep(e.shiftKey));
                     } else if (e.key === 'ArrowDown') {
                       e.preventDefault();
-                      nudgeDepth(e.shiftKey ? -0.1 : -0.5);
+                      nudgeDepth(-depthStep(e.shiftKey));
                     } else if (e.key === 'Enter') {
                       e.preventDefault();
                       commitSolidText();
@@ -497,8 +531,8 @@ function TextHudBody({
                   <button
                     type="button"
                     aria-label="Increase extrude depth"
-                    title="Increase extrude (+0.5 mm, Shift +0.1)"
-                    onClick={(e) => nudgeDepth(e.shiftKey ? 0.1 : 0.5)}
+                    title="Increase extrude (auto-scaled step, Shift +0.01)"
+                    onClick={(e) => nudgeDepth(depthStep(e.shiftKey))}
                     style={nudgeBtnStyle}
                   >
                     ▲
@@ -506,8 +540,8 @@ function TextHudBody({
                   <button
                     type="button"
                     aria-label="Decrease extrude depth"
-                    title="Decrease extrude (-0.5 mm, Shift -0.1)"
-                    onClick={(e) => nudgeDepth(e.shiftKey ? -0.1 : -0.5)}
+                    title="Decrease extrude (auto-scaled step, Shift -0.01)"
+                    onClick={(e) => nudgeDepth(-depthStep(e.shiftKey))}
                     style={nudgeBtnStyle}
                   >
                     ▼
@@ -537,10 +571,10 @@ function TextHudBody({
                 onKeyDown={(e) => {
                   if (e.key === 'ArrowUp') {
                     e.preventDefault();
-                    void applyStylePatch({ tracking: Math.round((tracking + (e.shiftKey ? 0.05 : 0.2)) * 100) / 100 });
+                    void applyStylePatch({ tracking: Math.round((tracking + spacingStep(e.shiftKey)) * 100) / 100 });
                   } else if (e.key === 'ArrowDown') {
                     e.preventDefault();
-                    void applyStylePatch({ tracking: Math.round((tracking - (e.shiftKey ? 0.05 : 0.2)) * 100) / 100 });
+                    void applyStylePatch({ tracking: Math.round((tracking - spacingStep(e.shiftKey)) * 100) / 100 });
                   } else if (e.key === 'Enter' && isSolid && solidTarget && solidOrLiveText) {
                     e.preventDefault();
                     commitSolidText();
@@ -553,9 +587,9 @@ function TextHudBody({
                 <button
                   type="button"
                   aria-label="Increase letter spacing"
-                  title="Increase spacing (+0.2 mm, Shift +0.05)"
-                  onClick={() =>
-                    void applyStylePatch({ tracking: Math.round((tracking + 0.2) * 100) / 100 })
+                  title="Increase spacing (+0.05 mm, Shift +0.01)"
+                  onClick={(e) =>
+                    void applyStylePatch({ tracking: Math.round((tracking + spacingStep(e.shiftKey)) * 100) / 100 })
                   }
                   style={nudgeBtnStyle}
                 >
@@ -564,9 +598,9 @@ function TextHudBody({
                 <button
                   type="button"
                   aria-label="Decrease letter spacing"
-                  title="Decrease spacing (-0.2 mm, Shift -0.05)"
-                  onClick={() =>
-                    void applyStylePatch({ tracking: Math.round((tracking - 0.2) * 100) / 100 })
+                  title="Decrease spacing (-0.05 mm, Shift -0.01)"
+                  onClick={(e) =>
+                    void applyStylePatch({ tracking: Math.round((tracking - spacingStep(e.shiftKey)) * 100) / 100 })
                   }
                   style={nudgeBtnStyle}
                 >

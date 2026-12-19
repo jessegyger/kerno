@@ -128,7 +128,8 @@ import { polygonVertices } from '../sketch/polygon';
 import { duplicateSketchText, duplicateSolidText, useTextSession } from '../sketch/textSession';
 import { useAssetPlaceStore } from '../sketch/assetPlaceSession';
 import { registerActiveCameraViewReader } from '../solid/surfaceText';
-import { syncTextOverlay } from './textOverlay';
+import { poseTextOverlayHandles, syncTextOverlay } from './textOverlay';
+import { textDepthArrowGeometry } from '../sketch/textGesture';
 import { syncAssetPlaceOverlay } from './assetPlaceOverlay';
 import { syncSketchCanvasesOverlay } from './sketchCanvasOverlay';
 import { effectiveFaceBinding, featureTouchesBody, useExtrudeStore } from '../solid/session';
@@ -1337,6 +1338,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const [threadSectionTick, setThreadSectionTick] = useState(0);
   const threadArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
   const threadArrowsRef = useRef<ExtrudeArrow[]>([]);
+  const textDepthArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const textDepthArrowsRef = useRef<ExtrudeArrow[]>([]);
   const pipePreviewGroupRef = useRef<THREE.Group>(new THREE.Group());
   const pipeArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
   const pipeArrowsRef = useRef<ExtrudeArrow[]>([]);
@@ -2391,6 +2394,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     scene.add(threadPreviewGroupRef.current);
     scene.add(committedThreadsGroupRef.current);
     scene.add(threadArrowGroupRef.current);
+    scene.add(textDepthArrowGroupRef.current);
     scene.add(pipePreviewGroupRef.current);
     scene.add(pipeArrowGroupRef.current);
     scene.add(sweepPreviewGroupRef.current);
@@ -3008,6 +3012,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       if (coilArrowsRef.current.length) poseExtrudeArrows(coilArrowsRef.current, camera, container.clientHeight);
       if (coilAngleGizmoRef.current) coilAngleGizmoRef.current.pose(camera, container.clientHeight);
       if (threadArrowsRef.current.length) poseExtrudeArrows(threadArrowsRef.current, camera, container.clientHeight);
+      if (textDepthArrowsRef.current.length) poseExtrudeArrows(textDepthArrowsRef.current, camera, container.clientHeight);
+      if (textOverlayGroupRef.current.children.length) poseTextOverlayHandles(textOverlayGroupRef.current, camera, container.clientHeight);
       if (pipeArrowsRef.current.length) poseExtrudeArrows(pipeArrowsRef.current, camera, container.clientHeight);
       if (sweepArrowsRef.current.length) poseExtrudeArrows(sweepArrowsRef.current, camera, container.clientHeight);
       if (holeArrowsRef.current.length) poseExtrudeArrows(holeArrowsRef.current, camera, container.clientHeight);
@@ -3204,6 +3210,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       threadPreviewGroupRef.current,
       committedThreadsGroupRef.current,
       threadArrowGroupRef.current,
+      textDepthArrowGroupRef.current,
       pipePreviewGroupRef.current,
       pipeArrowGroupRef.current,
       sweepPreviewGroupRef.current,
@@ -9348,6 +9355,26 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         cameraController.camera,
         rendererRef.current.domElement.clientHeight,
       );
+      const depthGeom = textDepthArrowGeometry(useTextSession.getState());
+      const depthSpecs = depthGeom
+        ? [
+            {
+              id: 0,
+              origin: new THREE.Vector3(...depthGeom.origin),
+              direction: new THREE.Vector3(...depthGeom.dir).normalize(),
+              normal: new THREE.Vector3(...depthGeom.dir).normalize(),
+              travel: depthGeom.distance,
+            },
+          ]
+        : [];
+      textDepthArrowsRef.current = syncMultiArrows(textDepthArrowGroupRef.current, depthSpecs);
+      if (textDepthArrowsRef.current.length) {
+        poseExtrudeArrows(
+          textDepthArrowsRef.current,
+          cameraController.camera,
+          rendererRef.current.domElement.clientHeight,
+        );
+      }
     };
     sync();
     const unsubText = useTextSession.subscribe(sync);
@@ -14223,6 +14250,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       coilArrows: coilArrowsRef.current,
       coilAngleGizmo: coilAngleGizmoRef.current,
       threadArrows: threadArrowsRef.current,
+      textDepthArrows: textDepthArrowsRef.current,
       pipeArrows: pipeArrowsRef.current,
       sweepArrows: sweepArrowsRef.current,
       holeArrows: holeArrowsRef.current,
@@ -15011,6 +15039,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           boxArrowsRef.current,
           coilArrowsRef.current,
           threadArrowsRef.current,
+          textDepthArrowsRef.current,
           pipeArrowsRef.current,
           sweepArrowsRef.current,
           holeArrowsRef.current,

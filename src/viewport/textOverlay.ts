@@ -391,38 +391,74 @@ export function syncTextOverlay(
     group.add(aLine);
 
     const tipPos = toWorld(arrow.to);
-    const tipGeo = new THREE.CircleGeometry(Math.max(wpp * (isActiveAxis ? 5.0 : 3.5), 0.01), 14);
+    const tipPx = isActiveAxis ? 5.0 : 3.5;
+    const tipGeo = new THREE.CircleGeometry(1, 14);
     const tipMat = new THREE.MeshBasicMaterial({ color: arrowColor, depthTest: false, side: THREE.DoubleSide });
     const tip = new THREE.Mesh(tipGeo, tipMat);
     tip.position.copy(tipPos);
     tip.quaternion.copy(camera.quaternion);
+    tip.scale.setScalar(Math.max(wpp * tipPx, 0.01));
+    tip.userData = { textHandleBasePx: tipPx, textHandleMinWorld: 0.01 };
     tip.renderOrder = isActiveAxis ? 94 : 91;
     group.add(tip);
   }
 
-  // Corner squares, right spacing square, and blue circle rotate handle (zoom-invariant screen size)
-  const sqSize = Math.max(wpp * 9, 0.02);
-  const rotRadius = Math.max(wpp * 6, 0.015);
+  // Corner squares, right spacing square, and blue circle rotate handle (unit geometry scaled smoothly every frame)
+  const sqPx = 9;
+  const rotPx = 6;
+  const sqSize = Math.max(wpp * sqPx, 0.02);
+  const rotRadius = Math.max(wpp * rotPx, 0.015);
   for (const h of handles) {
     if (h.kind === 'move') continue;
     const pos = toWorld(h.uv);
     if (h.kind === 'rotate') {
-      const geo = new THREE.CircleGeometry(rotRadius, 24);
+      const geo = new THREE.CircleGeometry(1, 24);
       const mat = new THREE.MeshBasicMaterial({ color: 0x4da3ff, depthTest: false, side: THREE.DoubleSide });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.copy(pos);
       mesh.quaternion.copy(camera.quaternion);
+      mesh.scale.setScalar(rotRadius);
+      mesh.userData = { textHandleBasePx: rotPx, textHandleMinWorld: 0.015 };
       mesh.renderOrder = 92;
       group.add(mesh);
     } else {
       const color = h.kind === 'corner' ? 0xf3dca2 : 0x6ea8fe;
-      const geo = new THREE.PlaneGeometry(sqSize, sqSize);
+      const geo = new THREE.PlaneGeometry(1, 1);
       const mat = new THREE.MeshBasicMaterial({ color, depthTest: false, side: THREE.DoubleSide });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.copy(pos);
       mesh.quaternion.copy(camera.quaternion);
+      mesh.scale.setScalar(sqSize);
+      mesh.userData = { textHandleBasePx: sqPx, textHandleMinWorld: 0.02 };
       mesh.renderOrder = 92;
       group.add(mesh);
     }
+  }
+}
+
+/**
+ * Smoothly rescale & billboard all text grab handles on every render frame so they
+ * stay the exact same screen pixel size while zooming and orbiting (like the Move gizmo).
+ */
+export function poseTextOverlayHandles(
+  group: THREE.Group,
+  camera: THREE.Camera,
+  viewHeight: number,
+): void {
+  if (group.children.length === 0) return;
+  const vh = Math.max(viewHeight, 1);
+  for (const child of group.children) {
+    const ud = child.userData as { textHandleBasePx?: number; textHandleMinWorld?: number } | undefined;
+    if (!ud?.textHandleBasePx) continue;
+    const dist = Math.max(camera.position.distanceTo(child.position), 0.1);
+    const wpp =
+      camera instanceof THREE.PerspectiveCamera
+        ? (2 * dist * Math.tan((camera.fov * Math.PI) / 360)) / vh
+        : camera instanceof THREE.OrthographicCamera
+          ? (camera.top - camera.bottom) / (camera.zoom * vh)
+          : 0.1;
+    const s = Math.max(wpp * ud.textHandleBasePx, ud.textHandleMinWorld ?? 0.01);
+    child.scale.setScalar(s);
+    child.quaternion.copy(camera.quaternion);
   }
 }
