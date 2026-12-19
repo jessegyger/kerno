@@ -6,9 +6,15 @@ import '../solid/fillet';
 import '../kernel/features';
 import { useDocumentStore } from '../core/commands/store';
 import { createNewDocument } from '../core/document/types';
-import { decodeBrepCheckpoint, encodeBrepCheckpoint, readCheckpointPrefixKeys } from '../core/io/brepCheckpoint';
+import {
+  decodeBrepCheckpoint,
+  decodeBrepCheckpointWithStamp,
+  encodeBrepCheckpoint,
+  readCheckpointPrefixKeys,
+} from '../core/io/brepCheckpoint';
 import { topoEdgeRef } from '../solid/fillet';
 import { SMLibKernelAdapter } from './adapter';
+import { currentGeometryStamp, KERNOS_PACKAGE_VERSION } from './geometryVersion';
 import { computePrefixKeys, regenerateDocument } from './regen';
 
 function buildBoxWithStore() {
@@ -263,6 +269,28 @@ describe('B-Rep checkpoint hydration in SMLibKernelAdapter', () => {
     const staleV1 = new Uint8Array(encoded);
     new DataView(staleV1.buffer).setUint32(4, 1, true);
     expect(decodeBrepCheckpoint(staleV1)).toBeNull();
+  });
+
+  it('stamps rebuild checkpoints with the running Kernos version, or an inherited stale stamp', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const doc = buildBoxWithStore();
+
+    const fresh = regenerateDocument(doc, adapter, undefined, { captureCheckpoint: true, forceCheckpoint: true });
+    expect(decodeBrepCheckpointWithStamp(fresh.checkpointBytes!)?.stamp).toEqual(currentGeometryStamp());
+    expect(KERNOS_PACKAGE_VERSION).toMatch(/^\d+\.\d+\.\d+/);
+
+    const adapter2 = new SMLibKernelAdapter();
+    await adapter2.init();
+    const inherited = regenerateDocument(doc, adapter2, undefined, {
+      captureCheckpoint: true,
+      forceCheckpoint: true,
+      checkpointStamp: { kernosVersion: '0.6.1', geometryEpoch: null },
+    });
+    expect(decodeBrepCheckpointWithStamp(inherited.checkpointBytes!)?.stamp).toEqual({
+      kernosVersion: '0.6.1',
+      geometryEpoch: null,
+    });
   });
 
   it('skips redundant tessellation on full checkpoint hit when skipTessellateIfCacheHit is set', async () => {

@@ -5,6 +5,9 @@
 - Tools register how to edit their feature and which geometry the timeline highlights in the same place they register their command; `Timeline.tsx` uses that registration rather than per-tool special cases.
 - Dragging a 3D arrow handle focuses and selects its numeric input so typing immediately replaces the value.
 - Run `pnpm test` and `npx tsc --noEmit` before committing changes.
+- Every geometry-affecting release gets one `GEOMETRY_CHANGES` entry in `src/kernel/geometryVersion.ts` naming the feature types it can change (`features: 'all'` for something every design goes through, `[]` for none). Designs that use those features show a pulsing rebuild button in the timeline; others are left alone.
+  - Kernos tarball bump: add `{ kernos: '<ver>', features: [...], note }` (a test fails until the installed version has an entry).
+  - Kerno-side evaluator change (`src/solid/`, `src/sketch/`, `src/kernel/`) that changes the geometry existing designs rebuild to: bump `GEOMETRY_EPOCH` and add `{ epoch: <n>, features: [...], note }`.
 - No attribution lines in git commits (no `Co-Authored-By` or `Generated with ...`).
 
 ## Multi-Agent Git Hygiene (Local & Cloud)

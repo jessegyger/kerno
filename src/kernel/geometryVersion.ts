@@ -1,0 +1,121 @@
+/**
+ * The geometry stamp written into B-Rep checkpoints, and the list of geometry changes it is
+ * compared against.
+ *
+ * A checkpoint is reused by recipe hash alone, so it does not notice that the kernel or
+ * Kerno's own evaluation changed. The stamp records both. When a design opens from a
+ * checkpoint with an older stamp, the changes listed below since that stamp are checked
+ * against the feature types the design uses. Only a change that touches one of them asks
+ * for a rebuild; the model still opens instantly from the checkpoint either way.
+ */
+import smlibPackage from '@classcad/smlibwasm/package.json';
+import type { CheckpointGeometryStamp, StoredCheckpointStamp } from '../core/io/brepCheckpoint';
+import type { DocumentModel } from '../core/document/types';
+
+/**
+ * Bump when a change in Kerno (an evaluator in `src/solid/`, `src/sketch/`, or
+ * `src/kernel/`) changes the geometry an existing design rebuilds to, without a Kernos
+ * version bump, and add a `GEOMETRY_CHANGES` entry with the new epoch.
+ */
+export const GEOMETRY_EPOCH = 1;
+
+/** One release that changes the geometry some designs rebuild to. */
+export interface GeometryChange {
+  /** Kernos version that introduced the change (a tarball bump). */
+  kernos?: string;
+  /** Kerno geometry epoch that introduced the change (a Kerno-side evaluator fix). */
+  epoch?: number;
+  /**
+   * Feature types whose result can differ (`solid.chamfer`, `sketch`, ...). `all` for a
+   * change to something every design goes through (Booleans, extrude, tessellation of
+   * B-Reps). An empty list records a release with no geometry change.
+   */
+  features: readonly string[] | 'all';
+  /** Shown in the rebuild button's tooltip. Plain words, e.g. "Chamfer corners". */
+  note: string;
+}
+
+/**
+ * Every geometry-affecting release, newest last. Each Kernos version Kerno ships needs an
+ * entry (`geometryVersion.test.ts` fails otherwise), even with `features: []`, so a bump
+ * always says what it changes. Older entries are not needed: checkpoints from before stamps
+ * existed are always flagged once.
+ */
+export const GEOMETRY_CHANGES: readonly GeometryChange[] = [
+  { kernos: '0.6.79', features: ['solid.chamfer'], note: 'Chamfer corners and walls' },
+];
+
+/** Installed Kernos (`@classcad/smlibwasm`) version, e.g. `0.6.79`. */
+export const KERNOS_PACKAGE_VERSION: string =
+  typeof (smlibPackage as { version?: unknown }).version === 'string'
+    ? (smlibPackage as { version: string }).version
+    : 'unknown';
+
+export function currentGeometryStamp(): CheckpointGeometryStamp {
+  return { kernosVersion: KERNOS_PACKAGE_VERSION, geometryEpoch: GEOMETRY_EPOCH };
+}
+
+/** Compares dotted versions numerically (`0.6.10` > `0.6.9`). Suffixes after `-` are ignored. */
+export function compareVersions(a: string, b: string): number {
+  const parse = (v: string) => v.split('-')[0].split('.').map((p) => Number.parseInt(p, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d < 0 ? -1 : 1;
+  }
+  return 0;
+}
+
+export interface GeometryStaleness {
+  stale: boolean;
+  /** Why, for the tooltip. Empty when not stale. */
+  reasons: string[];
+}
+
+/**
+ * Whether a checkpoint built under `stored` can differ from what the running kernel builds
+ * for `featureTypes`. A checkpoint without a stamp (made before stamps existed) or from a
+ * newer kernel than the running one is always stale.
+ */
+export function geometryStaleness(
+  stored: StoredCheckpointStamp,
+  featureTypes: ReadonlySet<string>,
+  current: CheckpointGeometryStamp = currentGeometryStamp(),
+  changes: readonly GeometryChange[] = GEOMETRY_CHANGES,
+): GeometryStaleness {
+  if (stored.kernosVersion === null || stored.geometryEpoch === null) {
+    return { stale: true, reasons: ['Built before geometry versions were tracked'] };
+  }
+  if (
+    compareVersions(stored.kernosVersion, current.kernosVersion) > 0 ||
+    stored.geometryEpoch > current.geometryEpoch
+  ) {
+    return { stale: true, reasons: [`Built with a newer Kerno (Kernos ${stored.kernosVersion})`] };
+  }
+  const reasons: string[] = [];
+  for (const change of changes) {
+    const newerKernos =
+      change.kernos !== undefined &&
+      compareVersions(change.kernos, stored.kernosVersion) > 0 &&
+      compareVersions(change.kernos, current.kernosVersion) <= 0;
+    const newerEpoch =
+      change.epoch !== undefined &&
+      change.epoch > stored.geometryEpoch &&
+      change.epoch <= current.geometryEpoch;
+    if (!newerKernos && !newerEpoch) continue;
+    const touches =
+      change.features === 'all' || change.features.some((type) => featureTypes.has(type));
+    if (touches && !reasons.includes(change.note)) reasons.push(change.note);
+  }
+  return { stale: reasons.length > 0, reasons };
+}
+
+/** Feature types a design evaluates (suppressed features left out). */
+export function documentFeatureTypes(doc: DocumentModel): Set<string> {
+  const types = new Set<string>();
+  for (const feature of doc.features) {
+    if (feature && !feature.suppressed) types.add(feature.type);
+  }
+  return types;
+}

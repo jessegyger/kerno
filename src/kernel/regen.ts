@@ -12,7 +12,12 @@ import { applyResolvedSketches } from '../core/document/resolvedSketches';
 import { parameterContext } from '../core/expressions/parameters';
 import { browserBodyRows } from '../ui/browserBodies';
 import { SMLibKernelAdapter, ShapeHandle, TessellatedSolid } from './adapter';
-import { encodeBrepCheckpoint, type CheckpointSnapshotData } from '../core/io/brepCheckpoint';
+import {
+  encodeBrepCheckpoint,
+  type CheckpointSnapshotData,
+  type StoredCheckpointStamp,
+} from '../core/io/brepCheckpoint';
+import { currentGeometryStamp } from './geometryVersion';
 import { BuiltBody, featureEvaluator } from './featureEval';
 import { applyMeshFeaturesToSolids, getManifold } from './meshBoolean';
 import { applyImportedMeshBodiesToSolids } from './meshImportEval';
@@ -74,6 +79,12 @@ export interface RegenOptions {
   skipTessellateIfCacheHit?: boolean;
   bypassCache?: boolean;
   fastTess?: boolean;
+  /**
+   * Stamp written into this rebuild's checkpoint. Defaults to the running kernel's. The
+   * worker passes an older stamp when the rebuild reused geometry hydrated from a stale
+   * checkpoint, so stale geometry is never relabelled as current.
+   */
+  checkpointStamp?: StoredCheckpointStamp;
 }
 
 const SLOW_MILESTONE_THRESHOLD_MS = 600;
@@ -485,7 +496,12 @@ export function regenerateDocument(
   const useFastDragTess =
     Boolean(options?.fastTess) ||
     (Boolean(options?.preview) &&
-      reports.some((r) => r.id === 'preview_face_pull' || r.id === 'preview_fillet' || r.id === 'preview_chamfer'));
+      reports.some(
+        (r) =>
+          r.id === 'preview_face_pull' ||
+          r.id === 'preview_fillet' ||
+          r.id === 'preview_chamfer',
+      ));
   const tessStarted = performance.now();
   const solids: TessellatedSolid[] =
     previewFailed || reusedCachedSolids
@@ -603,7 +619,7 @@ export function regenerateDocument(
       for (const s of milestoneSnaps) snaps.push(s);
       if (tipSnap) snaps.push(withAliasKey(tipSnap, tipIndex));
       if (snaps.length > 0) {
-        const encoded = encodeBrepCheckpoint(snaps);
+        const encoded = encodeBrepCheckpoint(snaps, options?.checkpointStamp ?? currentGeometryStamp());
         if (encoded.byteLength > 0) {
           return {
             checkpointBytes: encoded,

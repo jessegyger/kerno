@@ -43,6 +43,7 @@ import { ConstructionMark, SketchMark } from './marks';
 import { FeatureMenu, featureForFace } from './featureMenu';
 import { cssVar } from './theme';
 import { TIMELINE_BOTTOM, TIMELINE_HEIGHT_PX } from './chromeLayout';
+import { RebuildButton } from './RebuildButton';
 
 /** Painted thumb. Thinner than the rejected 12px rail, thicker than the native 4px edge bar. */
 export const TIMELINE_THUMB_PX = 6;
@@ -591,6 +592,8 @@ export const Timeline: React.FC = () => {
           <SkipForward size={12} />
         </button>
       </div>
+      <div style={{ width: 1, height: 16, background: cssVar('divider'), margin: '0 2px', flex: 'none' }} />
+      <RebuildButton />
       <div style={{ width: 1, height: 16, background: cssVar('divider'), margin: '0 2px', flex: 'none' }} />
       <div
         style={{

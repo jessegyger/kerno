@@ -11,6 +11,7 @@ import { DEFAULT_RESOLVED_TESS_QUALITY, type ResolvedTessQuality } from './tessQ
 import type { RawBbox } from '../fusion/bodyMatch';
 import type { PrintMesh } from '../print/printMesh';
 import type {
+  CheckpointStaleInfo,
   WorkerExportImportedBodyRequest,
   WorkerExportRequest,
   WorkerPreviewFacePullRequest,
@@ -91,6 +92,11 @@ export interface KernelClientState {
   computeHostName: string | null;
   /** Set when remote compute disconnected and fell back to onboard WASM. */
   computeFallbackReason: string | null;
+  /**
+   * The last committed rebuild reused a checkpoint made by another Kernos version or
+   * geometry epoch. The timeline's rebuild button pulses while this matches the open design.
+   */
+  geometryStale: CheckpointStaleInfo | null;
 
   initWorker: (forceLocal?: boolean) => void;
   setComputeMode: (mode: ComputeMode, hostName?: string | null) => void;
@@ -400,6 +406,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
   computeBackend: 'local',
   computeHostName: null,
   computeFallbackReason: null,
+  geometryStale: null,
 
   setComputeHostName: (hostName: string | null) => {
     set({ computeHostName: hostName });
@@ -887,6 +894,7 @@ export const useKernelStore = create<KernelClientState>((set, get) => ({
             errorMessage: null,
             progress: null,
             progressDetail: null,
+            geometryStale: data.checkpointStale ?? null,
           });
           if (activeDoc && recipeHash && !data.reusedCachedSolids) {
             void saveCachedRegen(recipeHash, handed.solids, reports);

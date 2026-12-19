@@ -4,11 +4,19 @@
  * Stores SMLib native `.smb` geometry + face topological names + feature reports
  * keyed by `prefixKeys` so reopening or editing downstream features skips
  * replaying expensive upstream STEP imports, face removals, and booleans.
+ *
+ * Version 3 adds a geometry stamp (Kernos version + Kerno geometry epoch) after the
+ * header. Prefix keys hash the document recipe only, so without the stamp a checkpoint
+ * built by an older kernel would keep serving old geometry after an upgrade. Version 2
+ * files still load, with an unknown stamp, so old designs open as fast as before and the
+ * app can offer a rebuild.
  */
 import type { FeatureReport } from '../../kernel/regen';
 
 const MAGIC = [0x47, 0x43, 0x42, 0x31]; // GCB1
-const VERSION = 2;
+const VERSION = 3;
+/** Oldest header version still read. Its files carry no geometry stamp. */
+const LEGACY_UNSTAMPED_VERSION = 2;
 const MAX_MULTI_SNAPSHOT_RAW_BYTES = 32 * 1024 * 1024;
 const MAX_CHECKPOINT_RAW_BYTES = 96 * 1024 * 1024;
 
@@ -24,6 +32,35 @@ export interface CheckpointSnapshotData {
   reports: FeatureReport[];
   bodies: CheckpointBodyData[];
 }
+
+/** Which kernel and which Kerno geometry rules produced a checkpoint. */
+export interface CheckpointGeometryStamp {
+  /** Kernos package version, e.g. `0.6.79`. */
+  kernosVersion: string;
+  /** Bumped in Kerno when its own evaluation changes geometry without a kernel bump. */
+  geometryEpoch: number;
+}
+
+/** Stamp read back from a file. Fields are null when the file predates stamps. */
+export interface StoredCheckpointStamp {
+  kernosVersion: string | null;
+  geometryEpoch: number | null;
+}
+
+export interface DecodedBrepCheckpoint {
+  snapshots: CheckpointSnapshotData[];
+  stamp: StoredCheckpointStamp;
+}
+
+/** True when a stored stamp matches the running kernel and geometry epoch exactly. */
+export function isCheckpointStampCurrent(
+  stored: StoredCheckpointStamp,
+  current: CheckpointGeometryStamp,
+): boolean {
+  return stored.kernosVersion === current.kernosVersion && stored.geometryEpoch === current.geometryEpoch;
+}
+
+const UNKNOWN_STAMP: StoredCheckpointStamp = { kernosVersion: null, geometryEpoch: null };
 
 /** Gzip-compresses binary bytes when browser CompressionStream is available. */
 export async function compressSidecarBytes(bytes: Uint8Array): Promise<Uint8Array> {
@@ -48,16 +85,24 @@ export async function maybeDecompressSidecarBytes(bytes: Uint8Array): Promise<Ui
   return bytes;
 }
 
-export function encodeBrepCheckpoint(snapshots: readonly CheckpointSnapshotData[]): Uint8Array {
+/**
+ * Encodes snapshots with the stamp of the geometry they hold. Without a stamp the file is
+ * written as unknown and reads back as stale.
+ */
+export function encodeBrepCheckpoint(
+  snapshots: readonly CheckpointSnapshotData[],
+  stamp?: StoredCheckpointStamp | CheckpointGeometryStamp,
+): Uint8Array {
   let candidates = snapshots.filter((s) => s.bodies.length > 0 && s.prefixKey.length > 0);
   if (candidates.length === 0) return new Uint8Array(0);
+  const writtenStamp = stamp ?? UNKNOWN_STAMP;
 
-  let encoded = encodeSnapshots(candidates);
+  let encoded = encodeSnapshots(candidates, writtenStamp);
   // If multiple snapshots exceed the multi-snapshot budget, progressively drop the earliest
   // milestones while keeping the latest milestones + tip.
   while (candidates.length > 1 && encoded.byteLength > MAX_MULTI_SNAPSHOT_RAW_BYTES) {
     candidates = candidates.slice(1);
-    encoded = encodeSnapshots(candidates);
+    encoded = encodeSnapshots(candidates, writtenStamp);
   }
   if (encoded.byteLength > MAX_CHECKPOINT_RAW_BYTES) {
     console.warn(
@@ -68,10 +113,16 @@ export function encodeBrepCheckpoint(snapshots: readonly CheckpointSnapshotData[
   return encoded;
 }
 
-function encodeSnapshots(snapshots: readonly CheckpointSnapshotData[]): Uint8Array {
+function encodeSnapshots(
+  snapshots: readonly CheckpointSnapshotData[],
+  stamp: StoredCheckpointStamp | CheckpointGeometryStamp,
+): Uint8Array {
   const w = new Writer();
   w.bytes(new Uint8Array(MAGIC));
   w.u32(VERSION);
+  // Unknown is written as an empty version and epoch 0; both read back as null.
+  w.str(stamp.kernosVersion ?? '');
+  w.u32(stamp.geometryEpoch ?? 0);
   w.u32(snapshots.length);
   for (const snap of snapshots) {
     w.str(snap.prefixKey);
@@ -98,17 +149,7 @@ export function readCheckpointPrefixKeys(bytes: Uint8Array): Set<string> | null 
   try {
     if (bytes.byteLength < 12) return null;
     const r = new Reader(bytes);
-    const magic = r.raw(4);
-    if (
-      magic.length !== 4 ||
-      magic[0] !== MAGIC[0] ||
-      magic[1] !== MAGIC[1] ||
-      magic[2] !== MAGIC[2] ||
-      magic[3] !== MAGIC[3]
-    ) {
-      return null;
-    }
-    if (r.u32() !== VERSION) return null;
+    if (!readHeader(r)) return null;
     const snapCount = r.u32();
     if (snapCount === 0 || snapCount > 32) return null;
     const keys = new Set<string>();
@@ -139,20 +180,16 @@ export function readCheckpointPrefixKeys(bytes: Uint8Array): Set<string> | null 
 }
 
 export function decodeBrepCheckpoint(bytes: Uint8Array): CheckpointSnapshotData[] | null {
+  return decodeBrepCheckpointWithStamp(bytes)?.snapshots ?? null;
+}
+
+/** Decodes snapshots and the stamp of the kernel that built them. */
+export function decodeBrepCheckpointWithStamp(bytes: Uint8Array): DecodedBrepCheckpoint | null {
   try {
     if (bytes.byteLength < 12) return null;
     const r = new Reader(bytes);
-    const magic = r.raw(4);
-    if (
-      magic.length !== 4 ||
-      magic[0] !== MAGIC[0] ||
-      magic[1] !== MAGIC[1] ||
-      magic[2] !== MAGIC[2] ||
-      magic[3] !== MAGIC[3]
-    ) {
-      return null;
-    }
-    if (r.u32() !== VERSION) return null;
+    const stamp = readHeader(r);
+    if (!stamp) return null;
     const snapCount = r.u32();
     if (snapCount === 0 || snapCount > 32) return null;
     const snapshots: CheckpointSnapshotData[] = [];
@@ -179,10 +216,33 @@ export function decodeBrepCheckpoint(bytes: Uint8Array): CheckpointSnapshotData[
       snapshots.push({ prefixKey, featureIndex, reports, bodies });
     }
     if (r.remaining() !== 0) return null;
-    return snapshots;
+    return { snapshots, stamp };
   } catch {
     return null;
   }
+}
+
+/** Reads magic, version and (v3) stamp. Null for a foreign or unsupported file. */
+function readHeader(r: Reader): StoredCheckpointStamp | null {
+  const magic = r.raw(4);
+  if (
+    magic.length !== 4 ||
+    magic[0] !== MAGIC[0] ||
+    magic[1] !== MAGIC[1] ||
+    magic[2] !== MAGIC[2] ||
+    magic[3] !== MAGIC[3]
+  ) {
+    return null;
+  }
+  const version = r.u32();
+  if (version === LEGACY_UNSTAMPED_VERSION) return { ...UNKNOWN_STAMP };
+  if (version !== VERSION) return null;
+  const kernosVersion = r.str();
+  const geometryEpoch = r.u32();
+  return {
+    kernosVersion: kernosVersion.length > 0 ? kernosVersion : null,
+    geometryEpoch: geometryEpoch > 0 ? geometryEpoch : null,
+  };
 }
 
 class Writer {

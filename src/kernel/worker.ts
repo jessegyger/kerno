@@ -12,9 +12,11 @@ import {
 import { DocumentModel } from '../core/document/types';
 import {
   compressSidecarBytes,
-  decodeBrepCheckpoint,
+  decodeBrepCheckpointWithStamp,
   maybeDecompressSidecarBytes,
+  type StoredCheckpointStamp,
 } from '../core/io/brepCheckpoint';
+import { currentGeometryStamp, documentFeatureTypes, geometryStaleness } from './geometryVersion';
 import { readDesignCheckpoint } from '../core/io/designLibrary';
 import { prewarmMeshImports } from './meshImportEval';
 import { loadCachedCheckpoint, saveCachedCheckpoint } from '../session/meshCache';
@@ -195,6 +197,21 @@ export interface WorkerRegenResponse {
   stepTimings?: Array<{ name: string; type: string; ms: number; forge?: boolean }>;
   tessTimeMs?: number;
   checkpointStatus?: string;
+  /**
+   * Set when this rebuild reused geometry from a checkpoint made by another kernel or
+   * geometry epoch. Cleared by a full rebuild (`bypassCache`) of the whole timeline.
+   */
+  checkpointStale?: CheckpointStaleInfo;
+}
+
+export interface CheckpointStaleInfo {
+  docId: string;
+  storedVersion: string | null;
+  storedEpoch: number | null;
+  currentVersion: string;
+  currentEpoch: number;
+  /** Geometry changes since the checkpoint that touch this design's features. */
+  reasons: string[];
 }
 
 export interface WorkerProbeResponse {
@@ -311,6 +328,13 @@ type HydrationOutcome =
 /** Tip prefix keys already persisted to durable storage (OPFS / host disk) in this worker session. */
 const persistedTipKeys = new Set<string>();
 
+/**
+ * Designs whose RAM cache holds geometry hydrated from a checkpoint that a later geometry
+ * change affects, keyed by document id. Checkpoints saved for them keep the old stamp until
+ * a full rebuild.
+ */
+const staleCheckpointDocs = new Map<string, { stamp: StoredCheckpointStamp; reasons: string[] }>();
+
 async function hydrateCheckpointsForDoc(
   doc: DocumentModel,
   onRestoring?: () => void,
@@ -335,8 +359,9 @@ async function hydrateCheckpointsForDoc(
   ): Promise<HydrationOutcome | null> => {
     if (!rawCkpt || rawCkpt.byteLength === 0) return null;
     const plain = await maybeDecompressSidecarBytes(rawCkpt);
-    const snaps = decodeBrepCheckpoint(plain);
-    if (!snaps || snaps.length === 0) {
+    const decoded = decodeBrepCheckpointWithStamp(plain);
+    const snaps = decoded?.snapshots;
+    if (!decoded || !snaps || snaps.length === 0) {
       console.warn(`[gcad:checkpoint] corrupt/unreadable checkpoint from ${source} for ${doc.id}`);
       if (lastMissReason === 'no-file') lastMissReason = 'corrupt';
       return null;
@@ -359,6 +384,13 @@ async function hydrateCheckpointsForDoc(
     }
     const hydrated = adapter.hydratePrefixCheckpoints(matchingSnaps);
     if (hydrated > 0) {
+      const staleness = doc.id ? geometryStaleness(decoded.stamp, documentFeatureTypes(doc)) : null;
+      if (doc.id && staleness?.stale) {
+        staleCheckpointDocs.set(doc.id, { stamp: decoded.stamp, reasons: staleness.reasons });
+        console.info(
+          `[gcad:checkpoint] ${source} checkpoint for ${doc.id} was built with Kernos ${decoded.stamp.kernosVersion ?? 'unknown'} / epoch ${decoded.stamp.geometryEpoch ?? 'unknown'} — rebuild offered (${staleness.reasons.join('; ')})`,
+        );
+      }
       const matchedTip = Boolean(tipKey && adapter.getPrefixCache(tipKey));
       if (matchedTip && tipKey && durableForDoc) {
         persistedTipKeys.add(tipKey);
@@ -469,6 +501,13 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           docTipKey &&
           !persistedTipKeys.has(docTipKey),
       );
+      // A full cold rebuild of the whole timeline replaces every hydrated entry, so its
+      // checkpoint carries the current stamp and overwrites the stale file.
+      const freshFullRebuild = Boolean(
+        data.bypassCache && !data.preview && !data.fastTess && data.document.rollbackIndex === null,
+      );
+      const staleEntry = freshFullRebuild ? undefined : staleCheckpointDocs.get(data.document.id);
+      const staleStamp = staleEntry?.stamp;
 
       const base = wasInit ? 0.1 : 0.65;
       let lastProgressPost = 0;
@@ -493,7 +532,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         },
         {
           deferCheckpoint: !data.preview && !data.fastTess,
-          forceCheckpoint: needsDurableCheckpoint,
+          forceCheckpoint: needsDurableCheckpoint || freshFullRebuild,
+          ...(staleStamp ? { checkpointStamp: staleStamp } : {}),
           preview: Boolean(data.preview),
           skipTessellateIfCacheHit: Boolean(data.skipTessellateIfCacheHit && !data.preview && !data.bypassCache),
           bypassCache: Boolean(data.bypassCache),
@@ -513,6 +553,20 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         }
       }
 
+      if (freshFullRebuild) staleCheckpointDocs.delete(data.document.id);
+      const currentStamp = currentGeometryStamp();
+      const checkpointStale: CheckpointStaleInfo | undefined =
+        staleEntry && !data.preview
+          ? {
+              docId: data.document.id,
+              storedVersion: staleEntry.stamp.kernosVersion,
+              storedEpoch: staleEntry.stamp.geometryEpoch,
+              currentVersion: currentStamp.kernosVersion,
+              currentEpoch: currentStamp.geometryEpoch,
+              reasons: staleEntry.reasons,
+            }
+          : undefined;
+
       const response: WorkerRegenResponse = {
         type: 'REGEN_RESULT',
         generation: data.generation,
@@ -528,6 +582,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         ...(rebuilt.stepTimings ? { stepTimings: rebuilt.stepTimings } : {}),
         ...(rebuilt.tessTimeMs !== undefined ? { tessTimeMs: rebuilt.tessTimeMs } : {}),
         ...(checkpointStatus ? { checkpointStatus } : {}),
+        ...(checkpointStale ? { checkpointStale } : {}),
       };
 
       // Collect transferable Float32Arrays / Uint32Arrays
