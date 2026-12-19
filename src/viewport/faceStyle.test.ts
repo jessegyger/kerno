@@ -28,5 +28,7 @@ describe('solidFaceDepthBias', () => {
     expect(def.polygonOffsetFactor).toBeLessThanOrEqual(1.5);
     expect(MODEL_EDGE_DEPTH_BIAS.polygonOffsetFactor).toBe(0);
     expect(MODEL_EDGE_DEPTH_BIAS.polygonOffsetUnits).toBeLessThan(0);
+    // A fixed step bias grows on screen as you zoom in; edges are held in front in pixels instead.
+    expect(MODEL_EDGE_DEPTH_BIAS.polygonOffsetUnits).toBeGreaterThanOrEqual(-4);
   });
 });

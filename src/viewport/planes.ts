@@ -163,14 +163,22 @@ export function worldUnitsPerPixel(camera: THREE.Camera, viewHeight: number, dis
   return (2 * Math.tan(fov / 2) * Math.max(distance, 1e-6)) / (Math.max(persp.zoom ?? 1, 1e-6) * h);
 }
 
+/**
+ * Orthographic pick rays start this far behind the camera plane, so a ray finds geometry and
+ * planes on both sides of the camera. The camera's own near plane is fitted to the content
+ * (depthFit.ts) and can lie in front of a sketch or drag plane, so it is not used as the origin.
+ */
+const ORTHO_RAY_BACKOFF = 10000;
+
 export function setRaycasterFromCamera(
   raycaster: THREE.Raycaster,
   ndc: THREE.Vector2,
   camera: THREE.Camera,
 ): void {
   raycaster.setFromCamera(ndc, camera);
-  if (isOrthographicCamera(camera) && camera.near < 0) {
-    raycaster.ray.origin.set(ndc.x, ndc.y, -1).unproject(camera);
+  if (isOrthographicCamera(camera)) {
+    // setFromCamera puts an orthographic origin on the camera plane.
+    raycaster.ray.origin.addScaledVector(raycaster.ray.direction, -Math.max(ORTHO_RAY_BACKOFF, -camera.near));
   }
 }
 

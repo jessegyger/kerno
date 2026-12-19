@@ -10,7 +10,7 @@ import { extrudeSpanRange, ExtrudeOperation, ExtrudeSpan } from '../solid/span';
 import { clearCutMask, cutExits, showCutMask, showFaceCutMask } from './cutMask';
 import { findArcsInLoop } from '../sketch/circle';
 import { themeColor } from '../ui/theme';
-import { MODEL_EDGE_DEPTH_BIAS, solidFaceDepthBias } from './faceStyle';
+import { injectEdgeDepthPull, MODEL_EDGE_DEPTH_BIAS, solidFaceDepthBias } from './faceStyle';
 import { holeSizeHotColor } from './holeSizeGrabber';
 
 export const ARROW_FILL = '#ffffff';
@@ -369,6 +369,8 @@ function paintFacePull(
         polygonOffset: true,
         ...MODEL_EDGE_DEPTH_BIAS,
       });
+      lineMat.customProgramCacheKey = () => 'gcad-edge-depth-pull-v1';
+      lineMat.onBeforeCompile = (shader) => injectEdgeDepthPull(shader);
       const lines = new LineSegments2(lineGeo, lineMat);
       lines.frustumCulled = false;
       lines.renderOrder = 7;
@@ -782,6 +784,8 @@ function ghostMesh(
         polygonOffset: true,
         ...MODEL_EDGE_DEPTH_BIAS,
       });
+      lineMat.customProgramCacheKey = () => 'gcad-edge-depth-pull-v1';
+      lineMat.onBeforeCompile = (shader) => injectEdgeDepthPull(shader);
       const edges = new LineSegments2(lineGeo, lineMat);
       edges.frustumCulled = false;
       edges.raycast = () => null;

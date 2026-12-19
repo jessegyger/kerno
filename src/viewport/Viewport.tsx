@@ -39,7 +39,6 @@ import {
   buildFaceOverlayGeometry,
   COLLINEAR_GROUP_MAX_EDGES,
   COPLANAR_GROUP_MAX_FACES,
-  packEdgePolylinesToSegments,
 } from './batchedSolid';
 import { buildFaceKeyMap, expandFaceSelection, positionsBbox, resolveFaceAppearance } from '../core/appearance/faceSelect';
 import { useAppearanceStore } from '../ui/appearanceSession';
@@ -97,7 +96,9 @@ import type { DocumentModel } from '../core/document/types';
 import { ConstraintRef, CurveRef, PickedFace, bodyIdsOf, constraintsOf, curvesOf, featureIdOf, pickedFaceOf, pickedFacesOf, regionKeysOf, sameCurve, useSelectionStore } from '../session/selection';
 import { allBodiesCenter, bodyCenter, bodyOwnsSolid, highlightBody } from '../ui/bodyHighlight';
 import { FeatureMenu, featureForFace } from '../ui/featureMenu';
-import { MODEL_EDGE_DEPTH_BIAS, modelEdgeStyle, solidFaceDepthBias, solidFaceStyle } from './faceStyle';
+import { injectBackfaceEdgeCull, injectEdgeDepthPull, MODEL_EDGE_DEPTH_BIAS, modelEdgeStyle, solidFaceDepthBias, solidFaceStyle } from './faceStyle';
+import { buildFaceNormalLookup, type EdgePolylineEntry, packEdgePolylinesWithFaceNormals } from './edgeFaceNormals';
+import { depthRangeChanged, fitOrthoDepthRange, visibleContentBounds } from './depthFit';
 import { bindShellGhost, closedShellGhostBody, SHELL_GHOST_NEAR_OPACITY, updateShellGhostDepth } from './shellGhost';
 import {
   isWorldCurveOnPlane,
@@ -2698,6 +2699,37 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       dirLight2.target.position.copy(lightFocus);
     };
     let lastSpaceMouseMs = 0;
+    /**
+     * Orthographic near/far follow the content so edge depth bias stays sub-pixel on small
+     * parts (depthFit.ts). Content bounds are re-measured at most every 250 ms; the margin in
+     * fitOrthoDepthRange covers anything added in between.
+     */
+    let depthFitBounds: THREE.Box3 | null = null;
+    let depthFitMeasuredAt = -Infinity;
+    const depthFitExclude = new Set<THREE.Object3D>([grid.group, groundGrid.group]);
+    const depthFitEye = new THREE.Vector3();
+    const fitOrthoDepth = (ortho: THREE.OrthographicCamera, nowMs: number) => {
+      if (nowMs - depthFitMeasuredAt > 250) {
+        depthFitMeasuredAt = nowMs;
+        const measured = visibleContentBounds(scene, depthFitExclude);
+        depthFitBounds = measured.isEmpty() ? null : measured;
+      }
+      ortho.getWorldDirection(depthFitEye);
+      const zoom = Math.max(ortho.zoom, 1e-6);
+      const next = fitOrthoDepthRange({
+        bounds: depthFitBounds,
+        target: controller.target,
+        cameraPosition: ortho.position,
+        viewDirection: depthFitEye,
+        visibleExtent: Math.max(ortho.top - ortho.bottom, ortho.right - ortho.left) / zoom,
+      });
+      if (depthRangeChanged(ortho, next)) {
+        ortho.near = next.near;
+        ortho.far = next.far;
+        ortho.updateProjectionMatrix();
+      }
+    };
+
     const animate = () => {
       rafScheduled = false;
       if (disposed) return;
@@ -3053,6 +3085,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
         edgeRef.current,
         shellNow.active && shellNow.target === 'body' && shellNow.openings.length === 0 ? shellNow.bodyId : null,
       );
+      if (isOrthographicCamera(camera)) fitOrthoDepth(camera, nowMs);
       renderer.clear();
       renderer.render(scene, camera);
       viewCubeHUD.update(renderer);
@@ -7501,7 +7534,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             curveSelected.some((item) => sameCurve(item, { kind: 'edge', bodyId: solid.bodyId, edgeName: edge.edgeName })));
         if (directHot) hotGroups.add(edgeGroups[index]);
       });
-      const normalEdgePolylines: (Float32Array | number[])[] = [];
+      const normalEdgePolylines: EdgePolylineEntry[] = [];
       solid.edges.forEach((edge, index) => {
         if (edge.points.length < 6 || edge.splitsCoplanar) return;
         const gIdx = edgeGroups[index];
@@ -7515,7 +7548,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         // Batch all non-hot edges of the solid into ONE draw call instead of creating
         // thousands of individual Line2 meshes + LineMaterials (which crashes WebGL on large STEPs).
         if (!hot) {
-          normalEdgePolylines.push(edgePts);
+          normalEdgePolylines.push({ points: edgePts, edgeName: edge.edgeName });
           return;
         }
 
@@ -7542,9 +7575,10 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           polygonOffset: true,
           ...MODEL_EDGE_DEPTH_BIAS,
         });
-        mat.customProgramCacheKey = () => 'gcad-edge-sphere-cut-v2';
+        mat.customProgramCacheKey = () => 'gcad-edge-sphere-cut-v3';
         mat.onBeforeCompile = (shader) => {
           injectSphereCutLineMask(shader);
+          injectEdgeDepthPull(shader);
         };
         const line = new Line2(geo, mat);
         guardModelRaycast(line);
@@ -7557,13 +7591,36 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       });
 
       if (normalEdgePolylines.length > 0) {
-        const { segments, segmentCount } = packEdgePolylinesToSegments(normalEdgePolylines);
+        const bodyMeta = document.bodies[solid.bodyId];
+        const bodyMat = bodyMeta?.appearance?.material;
+        const bodyOpacity = bodyMeta?.appearance?.opacity;
+        const bodyTranslucent =
+          bodyMat === 'glass' || (typeof bodyOpacity === 'number' && bodyOpacity < 0.99);
+        const shellNow = useShellStore.getState();
+        const isShellGhost = closedShellGhostBody({
+          active: shellNow.active,
+          target: shellNow.target,
+          openingCount: shellNow.openings.length,
+          selectedBodyId: shellNow.bodyId,
+          bodyId: solid.bodyId,
+        });
+        const allowBackfaceCull =
+          solid.volume > 0 && !isShellGhost && !bodyTranslucent;
+        const faceLookup = allowBackfaceCull ? buildFaceNormalLookup(solid.faces) : null;
+        const { segments, normalsA, normalsB, segmentCount } = packEdgePolylinesWithFaceNormals(
+          normalEdgePolylines,
+          faceLookup,
+        );
         if (segmentCount > 0) {
           const edgeStyle = modelEdgeStyle({ through: throughEdges, hot: false });
           const edgeColor = themeColor('solid-edge');
           if (segmentCount <= BATCHED_EDGE_LINE2_MAX_SEGMENTS) {
             const geo = new LineSegmentsGeometry();
             geo.setPositions(segments);
+            if (allowBackfaceCull) {
+              geo.setAttribute('instanceFaceNormalA', new THREE.InstancedBufferAttribute(normalsA, 3));
+              geo.setAttribute('instanceFaceNormalB', new THREE.InstancedBufferAttribute(normalsB, 3));
+            }
             const mat = new LineMaterial({
               color: edgeColor,
               linewidth: 2.25,
@@ -7576,9 +7633,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               polygonOffset: true,
               ...MODEL_EDGE_DEPTH_BIAS,
             });
-            mat.customProgramCacheKey = () => 'gcad-edge-sphere-cut-v2';
+            mat.customProgramCacheKey = () =>
+              allowBackfaceCull ? 'gcad-edge-sphere-cut-v4-bfc' : 'gcad-edge-sphere-cut-v3';
             mat.onBeforeCompile = (shader) => {
               injectSphereCutLineMask(shader);
+              if (allowBackfaceCull) injectBackfaceEdgeCull(shader);
+              injectEdgeDepthPull(shader);
             };
             const lines = new LineSegments2(geo, mat);
             guardModelRaycast(lines);
@@ -7692,9 +7752,10 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               polygonOffset: true,
               ...MODEL_EDGE_DEPTH_BIAS,
             });
-            mat.customProgramCacheKey = () => 'gcad-edge-sphere-cut-v2';
+            mat.customProgramCacheKey = () => 'gcad-edge-sphere-cut-v3';
             mat.onBeforeCompile = (shader) => {
               injectSphereCutLineMask(shader);
+              injectEdgeDepthPull(shader);
             };
             const line = new Line2(geo, mat);
             guardModelRaycast(line);

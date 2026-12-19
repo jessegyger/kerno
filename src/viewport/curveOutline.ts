@@ -10,7 +10,7 @@ import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { drawnModelEdge } from '../kernel/adapter';
 import { themeColor } from '../ui/theme';
-import { MODEL_EDGE_DEPTH_BIAS } from './faceStyle';
+import { injectEdgeDepthPull, MODEL_EDGE_DEPTH_BIAS } from './faceStyle';
 import { injectSphereCutLineMask } from './cutMask';
 
 export interface OutlineFace {
@@ -394,9 +394,10 @@ function addOutline(
     polygonOffset: true,
     ...MODEL_EDGE_DEPTH_BIAS,
   });
-  mat.customProgramCacheKey = () => 'gcad-edge-sphere-cut-v2';
+  mat.customProgramCacheKey = () => 'gcad-edge-sphere-cut-v3';
   mat.onBeforeCompile = (shader) => {
     injectSphereCutLineMask(shader);
+    injectEdgeDepthPull(shader);
   };
   const line = new Line2(geo, mat);
   line.userData = { bodyId, faceIndex };
