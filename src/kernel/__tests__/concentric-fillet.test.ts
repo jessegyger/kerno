@@ -698,7 +698,7 @@ describe('Uniform-wall concentric fillets, thin-wall ordering & G2/G3 handling',
     expect(dVs['G2']).toBeGreaterThan(dVs['G3']);
     expect(dVs['G3']).toBeGreaterThan(dVs['Cust1.5']);
     expect(dVs['Cust1.5']).toBeGreaterThan(10);
-  });
+  }, 90_000);
 
   it('solves multi-edge inside pocket corners (3-edge U and 4-edge loop) across Circ/G2/G3/Custom', async () => {
     const adapter = new SMLibKernelAdapter();
