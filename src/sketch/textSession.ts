@@ -77,6 +77,8 @@ export interface TextSessionState {
   wrapMode: SolidWrapMode;
   viewFrame: ViewPlaneFrame | null;
   depthText: string;
+  /** True once the user manually edits the extrude depth so auto-scaling doesn't overwrite it. */
+  depthUserEdited: boolean;
   editingFeatureId: string | null;
   boxDraftStart: Uv | null;
   boxDraftEnd: Uv | null;
@@ -809,6 +811,7 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
   wrapMode: 'curved',
   viewFrame: null,
   depthText: '2',
+  depthUserEdited: false,
   editingFeatureId: null,
   boxDraftStart: null,
   boxDraftEnd: null,
@@ -888,6 +891,7 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
       wrapMode: 'curved',
       viewFrame: captureViewFrame(solidTarget),
       depthText: '2',
+      depthUserEdited: false,
       editingFeatureId: null,
       boxDraftStart: null,
       boxDraftEnd: null,
@@ -1167,11 +1171,13 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
         }
         if (placedGen === textSessionGen) {
           pushSolidDraftUndo();
+          const autoDepth = Math.max(0.15, Math.round(fitted.sizeMm * 0.15 * 100) / 100);
           set({
             solidTarget: nextTarget,
             solidText: fitted,
             liveText: null,
             sizeMmText: String(round2(fitted.sizeMm)),
+            ...(state.depthUserEdited ? {} : { depthText: String(autoDepth) }),
             angleDeg: 0,
             content: fitted.content,
             loading: false,
@@ -1457,7 +1463,7 @@ export const useTextSession = create<TextSessionState>((set, get) => ({
     if (prev.mode === 'solid' && prev.solidTarget && prev.depthText !== value && depthIsCommittable(value)) {
       pushSolidDraftUndo(captureSolidDraftSnapshot(prev));
     }
-    set({ depthText: value });
+    set({ depthText: value, depthUserEdited: true });
   },
 
   commitSolidText: () => {

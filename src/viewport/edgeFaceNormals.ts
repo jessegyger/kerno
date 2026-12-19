@@ -12,8 +12,6 @@ import type { TessellatedFaceMesh } from '../kernel/adapter';
 export type Vec3 = readonly [number, number, number];
 export type FaceNormalEvaluator = (mx: number, my: number, mz: number) => Vec3 | null;
 
-const MAX_CURVED_VERTEX_SCAN = 500;
-
 /**
  * Extracts `[faceA, faceB]` from Kerno's canonical `E{faceA | faceB}` edge name
  * (with optional `~disambiguator` and/or `#N` duplicate suffix).
@@ -74,26 +72,10 @@ function makeFaceEvaluator(face: TessellatedFaceMesh): FaceNormalEvaluator | nul
     }
   }
 
-  // Small curved faces (fillets, cones, spheres, etc.): nearest vertex normal to segment midpoint.
-  const vertCount = Math.floor(Math.min(positions.length, normals.length) / 3);
-  if (vertCount === 0 || vertCount > MAX_CURVED_VERTEX_SCAN) return null;
-  return (mx, my, mz) => {
-    let bestIdx = -1;
-    let bestDistSq = Infinity;
-    for (let i = 0; i < vertCount; i += 1) {
-      const o = i * 3;
-      const dx = positions[o] - mx;
-      const dy = positions[o + 1] - my;
-      const dz = positions[o + 2] - mz;
-      const dSq = dx * dx + dy * dy + dz * dz;
-      if (dSq < bestDistSq) {
-        bestDistSq = dSq;
-        bestIdx = o;
-      }
-    }
-    if (bestIdx < 0) return null;
-    return unitVec3(normals[bestIdx], normals[bestIdx + 1], normals[bestIdx + 2]);
-  };
+  // General NURBS/B-spline faces (helical threads, lofts, variable fillets) are left out of
+  // back-face edge culling: a coarse mesh's nearest-vertex normal can be 10-20 deg off near a
+  // silhouette and falsely cull a visible curved seam. Analytic planes and cylinders are exact.
+  return null;
 }
 
 export interface FaceNormalLookup {
@@ -195,19 +177,23 @@ export function buildFaceNormalLookup(
 export interface EdgePolylineEntry {
   points: Float32Array | number[];
   edgeName?: string;
+  /** True when the edge lies on at least one curved face (needs chord-sagitta clearance). */
+  boundsCurve?: boolean;
 }
 
 export interface PackedEdgesWithNormals {
   segments: Float32Array;
   normalsA: Float32Array;
   normalsB: Float32Array;
+  /** Per-segment flag: 1.0 when the edge lies on a curved face, 0.0 for straight planar edges. */
+  curved: Float32Array;
   segmentCount: number;
 }
 
 /**
  * Packs edge polylines into `[x0,y0,z0,x1,y1,z1,...]` segments alongside per-segment
  * adjacent face normals `normalsA` and `normalsB` (zero vectors when unavailable so the
- * shader safely skips culling for those segments).
+ * shader safely skips culling for those segments) and a `curved` flag.
  */
 export function packEdgePolylinesWithFaceNormals(
   entries: readonly EdgePolylineEntry[],
@@ -221,13 +207,16 @@ export function packEdgePolylinesWithFaceNormals(
   const segments = new Float32Array(segmentCount * 6);
   const normalsA = new Float32Array(segmentCount * 3);
   const normalsB = new Float32Array(segmentCount * 3);
-  if (segmentCount === 0) return { segments, normalsA, normalsB, segmentCount: 0 };
+  const curved = new Float32Array(segmentCount);
+  if (segmentCount === 0) return { segments, normalsA, normalsB, curved, segmentCount: 0 };
 
   let segOffset = 0;
   let normOffset = 0;
-  for (const { points, edgeName } of entries) {
+  let segIndex = 0;
+  for (const { points, edgeName, boundsCurve } of entries) {
     const verts = Math.floor(points.length / 3);
     if (verts < 2) continue;
+    const curvedFlag = boundsCurve ? 1 : 0;
     let evalA: FaceNormalEvaluator | null = null;
     let evalB: FaceNormalEvaluator | null = null;
     if (faceLookup && edgeName) {
@@ -253,6 +242,8 @@ export function packEdgePolylinesWithFaceNormals(
       segments[segOffset + 4] = y1;
       segments[segOffset + 5] = z1;
       segOffset += 6;
+      curved[segIndex] = curvedFlag;
+      segIndex += 1;
 
       let segA = evalA;
       let segB = evalB;
@@ -282,5 +273,5 @@ export function packEdgePolylinesWithFaceNormals(
       normOffset += 3;
     }
   }
-  return { segments, normalsA, normalsB, segmentCount };
+  return { segments, normalsA, normalsB, curved, segmentCount };
 }

@@ -54,8 +54,14 @@ export function solidFaceDepthBias(input: {
  */
 export const MODEL_EDGE_DEPTH_BIAS = { polygonOffsetFactor: 0, polygonOffsetUnits: -2 } as const;
 
-/** How far solid edges are pulled toward the viewer, in screen pixels. */
+/** How far straight planar edges are pulled toward the viewer, in screen pixels. */
 export const EDGE_DEPTH_PULL_PX = 0.5;
+/** How far curved-face edges are pulled toward the viewer, in screen pixels (clears concave face chords). */
+export const CURVED_EDGE_DEPTH_PULL_PX = 4.0;
+/** Minimum world-space pull (mm) for curved edges so coarse concave face chords never dot the seam. */
+export const CURVED_EDGE_MIN_PULL_MM = 0.06;
+/** Maximum world-space pull (mm) for curved edges so zoomed-out curves never bleed through thin walls. */
+export const CURVED_EDGE_MAX_PULL_MM = 0.22;
 
 const EDGE_PULL_ANCHOR = 'vec4 end = modelViewMatrix * vec4( instanceEnd, 1.0 );';
 const EDGE_ATTR_ANCHOR = 'attribute vec3 instanceEnd;';
@@ -101,15 +107,50 @@ export function injectBackfaceEdgeCull(shader: { vertexShader: string }): void {
     );
 }
 
+export interface EdgeDepthPullOptions {
+  /** Use per-segment `instanceEdgeCurved` attribute (1.0 = curved, 0.0 = planar). */
+  perSegmentCurved?: boolean;
+  /** Treat the entire line as curved (e.g. silhouette outlines of curved faces). */
+  curved?: boolean;
+}
+
 /**
- * Pulls a LineMaterial's segment ends toward the viewer by `EDGE_DEPTH_PULL_PX` pixels of
- * world distance at their depth, along the view ray so the line does not move on screen.
- * Because the pull is measured in pixels, a hidden edge can show at most that far past a
- * corner at any zoom. Call from `onBeforeCompile`; a shader without the anchor is left as is.
+ * Pulls a LineMaterial's segment ends toward the viewer along the view ray so the line does
+ * not shift on screen. Straight planar edges use `EDGE_DEPTH_PULL_PX` (0.5 px); edges lying
+ * on curved faces use `clamp(CURVED_EDGE_DEPTH_PULL_PX * px, MIN_MM, MAX_MM)` so coarser
+ * concave face triangles (thread roots, concave fillets, holes) never break curved seams
+ * into dotted lines. Call from `onBeforeCompile`; a shader without the anchor is left as is.
  */
-export function injectEdgeDepthPull(shader: { vertexShader: string }): void {
+export function injectEdgeDepthPull(
+  shader: { vertexShader: string },
+  options?: EdgeDepthPullOptions,
+): void {
   if (!shader.vertexShader.includes(EDGE_PULL_ANCHOR)) return;
-  const pull = EDGE_DEPTH_PULL_PX.toFixed(3);
+  const perSeg = Boolean(options?.perSegmentCurved && shader.vertexShader.includes(EDGE_ATTR_ANCHOR));
+  const alwaysCurved = Boolean(options?.curved) && !perSeg;
+  const flatPull = EDGE_DEPTH_PULL_PX.toFixed(3);
+  const curvedPull = CURVED_EDGE_DEPTH_PULL_PX.toFixed(3);
+  const curvedMin = CURVED_EDGE_MIN_PULL_MM.toFixed(3);
+  const curvedMax = CURVED_EDGE_MAX_PULL_MM.toFixed(3);
+
+  if (perSeg) {
+    shader.vertexShader = shader.vertexShader.replace(
+      EDGE_ATTR_ANCHOR,
+      `${EDGE_ATTR_ANCHOR}
+		attribute float instanceEdgeCurved;`,
+    );
+  }
+
+  const distExpr = (mmPerPxExpr: string) => {
+    if (perSeg) {
+      return `( instanceEdgeCurved > 0.5 ? clamp( ${curvedPull} * ${mmPerPxExpr}, ${curvedMin}, ${curvedMax} ) : ${flatPull} * ${mmPerPxExpr} )`;
+    }
+    if (alwaysCurved) {
+      return `clamp( ${curvedPull} * ${mmPerPxExpr}, ${curvedMin}, ${curvedMax} )`;
+    }
+    return `${flatPull} * ${mmPerPxExpr}`;
+  };
+
   shader.vertexShader = shader.vertexShader.replace(
     EDGE_PULL_ANCHOR,
     `${EDGE_PULL_ANCHOR}
@@ -119,11 +160,12 @@ export function injectEdgeDepthPull(shader: { vertexShader: string }): void {
 				if ( kernoPersp ) {
 					float kernoLenS = length( start.xyz );
 					float kernoLenE = length( end.xyz );
-					if ( start.z < 0.0 && kernoLenS > 0.0 ) start.xyz -= start.xyz / kernoLenS * min( ${pull} * kernoPx * - start.z, kernoLenS * 0.5 );
-					if ( end.z < 0.0 && kernoLenE > 0.0 ) end.xyz -= end.xyz / kernoLenE * min( ${pull} * kernoPx * - end.z, kernoLenE * 0.5 );
+					if ( start.z < 0.0 && kernoLenS > 0.0 ) start.xyz -= start.xyz / kernoLenS * min( ${distExpr('( kernoPx * - start.z )')}, kernoLenS * 0.5 );
+					if ( end.z < 0.0 && kernoLenE > 0.0 ) end.xyz -= end.xyz / kernoLenE * min( ${distExpr('( kernoPx * - end.z )')}, kernoLenE * 0.5 );
 				} else {
-					start.z += ${pull} * kernoPx;
-					end.z += ${pull} * kernoPx;
+					float kernoDist = ${distExpr('kernoPx')};
+					start.z += kernoDist;
+					end.z += kernoDist;
 				}
 			}`,
   );

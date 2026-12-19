@@ -37,12 +37,13 @@ describe('buildFaceNormalLookup & packEdgePolylinesWithFaceNormals', () => {
     ]);
     const packed = packEdgePolylinesWithFaceNormals(
       [
-        { points: [1, 0, 1, 1, 5, 1], edgeName: 'E{side | top}' },
-        { points: [0, 0, 0, 1, 0, 0], edgeName: 'edge_unnamed' },
+        { points: [1, 0, 1, 1, 5, 1], edgeName: 'E{side | top}', boundsCurve: false },
+        { points: [0, 0, 0, 1, 0, 0], edgeName: 'edge_unnamed', boundsCurve: true },
       ],
       lookup,
     );
     expect(packed.segmentCount).toBe(2);
+    expect(Array.from(packed.curved)).toEqual([0, 1]);
     expect(Array.from(packed.normalsA.slice(0, 3))).toEqual([1, 0, 0]);
     expect(Array.from(packed.normalsB.slice(0, 3))).toEqual([0, 0, 1]);
     // Unnamed edge sharing vertices (0,0,0) and (1,0,0) with both faces still resolves via fallback.

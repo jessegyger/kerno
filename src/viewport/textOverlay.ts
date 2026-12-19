@@ -16,6 +16,7 @@ import {
 import { themeColor } from '../ui/theme';
 import { applyAppearanceToMaterial, ensureBoxProjectedUvs } from './appearanceTextures';
 import { fromPlaneUv } from './planes';
+import { MESH_MODE_TINT_HEX, MESH_MODE_TINT_STRENGTH } from './threadPreview';
 
 function addSolidTextPreviewMeshes(
   group: THREE.Group,
@@ -23,6 +24,7 @@ function addSolidTextPreviewMeshes(
   bodyId: string,
   previewGeo: THREE.BufferGeometry,
   depth: number,
+  meshTint: boolean,
 ): void {
   const isCut = depth < 0;
   if (isCut) {
@@ -71,8 +73,12 @@ function addSolidTextPreviewMeshes(
   const faceColor = themeColor('solid-face');
   const bodyApp = doc.bodies?.[bodyId]?.appearance;
   ensureBoxProjectedUvs(previewGeo);
+  const baseColor = new THREE.Color(faceColor);
+  if (meshTint && !bodyApp) {
+    baseColor.lerp(new THREE.Color(MESH_MODE_TINT_HEX), MESH_MODE_TINT_STRENGTH);
+  }
   const previewMat = new THREE.MeshStandardMaterial({
-    color: faceColor,
+    color: baseColor,
     transparent: false,
     opacity: 1,
     roughness: 0.34,
@@ -332,7 +338,7 @@ export function syncTextOverlay(
         wrapMode: session.wrapMode,
         viewFrame: session.viewFrame,
       });
-      addSolidTextPreviewMeshes(group, doc, session.solidTarget.bodyId, previewGeo, depth);
+      addSolidTextPreviewMeshes(group, doc, session.solidTarget.bodyId, previewGeo, depth, session.meshMode);
       drewSolidMeshPreview = true;
     }
   }
@@ -385,7 +391,7 @@ export function syncTextOverlay(
     group.add(aLine);
 
     const tipPos = toWorld(arrow.to);
-    const tipGeo = new THREE.CircleGeometry(Math.max(wpp * (isActiveAxis ? 5.0 : 3.5), isActiveAxis ? 0.5 : 0.35), 14);
+    const tipGeo = new THREE.CircleGeometry(Math.max(wpp * (isActiveAxis ? 5.0 : 3.5), 0.01), 14);
     const tipMat = new THREE.MeshBasicMaterial({ color: arrowColor, depthTest: false, side: THREE.DoubleSide });
     const tip = new THREE.Mesh(tipGeo, tipMat);
     tip.position.copy(tipPos);
@@ -394,9 +400,9 @@ export function syncTextOverlay(
     group.add(tip);
   }
 
-  // Corner squares, right spacing square, and blue circle rotate handle
-  const sqSize = Math.max(wpp * 9, 0.7);
-  const rotRadius = Math.max(wpp * 6, 0.55);
+  // Corner squares, right spacing square, and blue circle rotate handle (zoom-invariant screen size)
+  const sqSize = Math.max(wpp * 9, 0.02);
+  const rotRadius = Math.max(wpp * 6, 0.015);
   for (const h of handles) {
     if (h.kind === 'move') continue;
     const pos = toWorld(h.uv);

@@ -42,9 +42,8 @@ export function handlesForTextBbox(
 ): { handles: TextHandlePoint[]; rotateStem: [Uv, Uv]; moveArrows: { dir: Uv; from: Uv; to: Uv }[] } {
   const midX = (min[0] + max[0]) * 0.5;
   const midY = (min[1] + max[1]) * 0.5;
-  const h = Math.max(max[1] - min[1], 1e-3);
-  const rotateOffset = Math.max(h * 0.25, wpp * 24, 2);
-  const arrowLen = Math.max(wpp * 28, 3);
+  const rotateOffset = Math.max(wpp * 24, 0.05);
+  const arrowLen = Math.max(wpp * 28, 0.06);
   return {
     handles: [
       { kind: 'corner', corner: 0, uv: [min[0], min[1]] },
