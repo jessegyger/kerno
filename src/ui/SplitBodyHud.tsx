@@ -1,6 +1,7 @@
 import React from 'react';
 import { useDocumentStore } from '../core/commands/store';
 import { useKernelStore } from '../kernel/client';
+import { browserBodyRows } from './browserBodies';
 import { planeForDatumId, type SplitBodyToolRef } from '../solid/splitBody';
 import { useSplitBodyStore } from '../solid/splitBodySession';
 import { HudActions, HudCheckbox, HudSteps, ToolHudShell, useHudLayout } from './ToolHudShell';
@@ -21,7 +22,13 @@ function toolLabel(tool: SplitBodyToolRef | null): string {
     return datum?.name ?? 'Construction Plane';
   }
   if (tool.kind === 'face') {
-    const bodyName = useDocumentStore.getState().document.bodies[tool.body]?.name ?? 'Body';
+    const doc = useDocumentStore.getState().document;
+    const kernel = useKernelStore.getState();
+    const row = browserBodyRows(doc.bodies, kernel.solids, kernel.generation, doc.bodyOrder).find(
+      (b) => b.id === tool.body,
+    );
+    const rawName = row?.name ?? doc.bodies[tool.body]?.name;
+    const bodyName = rawName && rawName !== tool.body && !rawName.startsWith('body_') ? rawName : 'Body';
     return `Face on ${bodyName}`;
   }
   const sketch = useDocumentStore

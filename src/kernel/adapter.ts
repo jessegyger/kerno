@@ -1575,7 +1575,22 @@ export class SMLibKernelAdapter {
     if (!this.smlib) throw new Error('Kernel is not initialized.');
     const part = asPart(shape);
     const bFaces = [...part.faces()];
-    const rawMeshes = this.smlib.faceMeshes(part, tolerance, angle, { watertight: true });
+    if (bFaces.length === 0) {
+      return {
+        bodyId,
+        faces: [],
+        edges: [],
+        volume: 0,
+        memory: this.smlib.memoryUsage(),
+        nameTable,
+      };
+    }
+    let rawMeshes: ReturnType<NonNullable<SMLibKernelAdapter['smlib']>['faceMeshes']>;
+    try {
+      rawMeshes = this.smlib.faceMeshes(part, tolerance, angle, { watertight: true });
+    } catch {
+      rawMeshes = this.smlib.faceMeshes(part, tolerance, angle);
+    }
     const faces: TessellatedFaceMesh[] = [];
     for (let i = 0; i < rawMeshes.length; i += 1) {
       const m = rawMeshes[i]!;
@@ -1606,12 +1621,16 @@ export class SMLibKernelAdapter {
           /* ignore if axis unavailable */
         }
       }
+      const sig =
+        (faceName ? nameTable.faces.get(faceName)?.signature : undefined) ??
+        (bFace ? fastFaceSignature(bFace) : undefined);
       faces.push({
         faceName,
         geomType,
         positions,
         normals,
         indices: m.triangles instanceof Uint32Array ? m.triangles : new Uint32Array(m.triangles),
+        ...(sig ? { signature: sig } : {}),
         ...(cylinder ? { cylinder } : {}),
       });
     }
