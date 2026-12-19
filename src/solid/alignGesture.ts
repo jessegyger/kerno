@@ -9,6 +9,7 @@ import type { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gestur
 import { useSelectionStore } from '../session/selection';
 import { browserBodyRows } from '../ui/browserBodies';
 import { faceFromHit, solidFaceUserData } from '../viewport/pointerMath';
+import { intersectUnclipped } from '../viewport/sectionMesh';
 import type { AlignPick, Vec3 } from './alignMath';
 import { useAlignStore } from './alignSession';
 
@@ -116,7 +117,7 @@ function pickAlignEntity(event: ToolPointer, host: ToolGestureHost): AlignPick |
   }
 
   // 3. Solid face (planar or cylindrical)
-  const hits = host.raycaster.intersectObjects(host.solidGroup.children, true);
+  const hits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes, true);
   const faceHit = hits.find((hit) => {
     if (!hit.object.visible || !solidFaceUserData(hit.object.userData)) return false;
     const bId = hit.object.userData?.bodyId as string | undefined;

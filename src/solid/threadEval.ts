@@ -95,7 +95,7 @@ registerFeatureEvaluator('solid.thread', (adapter, _doc, feature, bodies, ctx) =
   const flipEnd = feature.params.flipEnd === true;
   const leadIn = feature.params.leadIn === true;
   const leadOut = feature.params.leadOut === true;
-  const shankClearance = feature.params.shankClearance !== false;
+  const shankClearance = feature.params.shankClearance === true;
   const onlyBodies = Array.isArray(feature.params._onlyBodies)
     ? new Set(feature.params._onlyBodies.filter((b): b is string => typeof b === 'string'))
     : null;
@@ -126,6 +126,10 @@ registerFeatureEvaluator('solid.thread', (adapter, _doc, feature, bodies, ctx) =
   const clearanceOverride =
     feature.params.clearance != null
       ? Math.max(0, lengthMm(feature.params.clearance as ExpressionInput, ctx))
+      : null;
+  const depthOverride =
+    feature.params.depth != null
+      ? Math.max(0.05, lengthMm(feature.params.depth as ExpressionInput, ctx))
       : null;
   const offsetMm =
     feature.params.offset != null ? lengthMm(feature.params.offset as ExpressionInput, ctx) : 0;
@@ -220,7 +224,7 @@ registerFeatureEvaluator('solid.thread', (adapter, _doc, feature, bodies, ctx) =
       (sizeId === 'AUTO' ? autoPrintPitchMm(cyl.radius * 2) : catalog?.pitch);
     if (!(pitch && pitch > 0)) throw new Error('Thread needs a known size or a pitch.');
 
-    const tooth = threadToothGeometry(pitch, profile, fit, clearanceOverride);
+    const tooth = threadToothGeometry(pitch, profile, fit, clearanceOverride, depthOverride);
     const { tStart, tEnd } = resolveSpan(
       cyl.tMin,
       cyl.tMax,
@@ -331,7 +335,7 @@ registerFeatureEvaluator('solid.thread', (adapter, _doc, feature, bodies, ctx) =
       pitchOverride ??
       (sizeId === 'AUTO' ? autoPrintPitchMm(cyl.radius * 2) : catalog?.pitch);
     if (!(pitch && pitch > 0)) throw new Error('Thread needs a known size or a pitch.');
-    const tooth = threadToothGeometry(pitch, profile, fit, clearanceOverride);
+    const tooth = threadToothGeometry(pitch, profile, fit, clearanceOverride, depthOverride);
     const { tStart, tEnd } = resolveSpan(
       cyl.tMin,
       cyl.tMax,

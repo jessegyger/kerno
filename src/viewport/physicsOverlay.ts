@@ -4,6 +4,7 @@ import { buildMergedBodyGeometry } from '../physics/physicsEngine';
 import type { HoveredPhysicsFace } from '../physics/physicsSession';
 
 const MAX_SHADER_HOTSPOTS = 24;
+const MAX_CLIP_PLANES = 4;
 
 const STRESS_VERTEX_SHADER = /* glsl */ `
 varying vec3 vWorldPos;
@@ -18,9 +19,16 @@ const STRESS_FRAGMENT_SHADER = /* glsl */ `
 uniform vec4 uHotspots[${MAX_SHADER_HOTSPOTS}];
 uniform int uHotspotCount;
 uniform float uRadiusMm;
+uniform vec4 uClipPlanes[${MAX_CLIP_PLANES}];
+uniform int uClipCount;
 varying vec3 vWorldPos;
 
 void main() {
+  for (int i = 0; i < ${MAX_CLIP_PLANES}; i++) {
+    if (i >= uClipCount) break;
+    if (dot(vWorldPos, uClipPlanes[i].xyz) + uClipPlanes[i].w < 0.0) discard;
+  }
+
   float glow = 0.0;
   float peakStress = 0.0;
   float sigma = uRadiusMm * 0.42;
@@ -58,6 +66,8 @@ interface BodySurfaceOverlay {
     uHotspots: { value: THREE.Vector4[] };
     uHotspotCount: { value: number };
     uRadiusMm: { value: number };
+    uClipPlanes: { value: THREE.Vector4[] };
+    uClipCount: { value: number };
   };
   stressMesh: THREE.Mesh;
   pinMesh: THREE.Mesh;
@@ -88,6 +98,7 @@ export class PhysicsViewportOverlay {
   private pinMaterial: THREE.MeshBasicMaterial;
   private hoverPinMaterial: THREE.MeshBasicMaterial;
   private weldMaterial: THREE.MeshBasicMaterial;
+  private clipPlanes: THREE.Plane[] = [];
 
   private grabLine: THREE.Line;
   private grabLineGeo: THREE.BufferGeometry;
@@ -250,6 +261,33 @@ export class PhysicsViewportOverlay {
     this.gravityArrow.visible = false;
   }
 
+  /** Apply Section Analysis clipping planes to body highlights, face hovers, and stress glow (leaving floor & motor arrows visible). */
+  setClippingPlanes(planes: readonly THREE.Plane[]): void {
+    this.clipPlanes = planes.length > 0 ? [...planes] : [];
+    const clippedMats = [this.pinMaterial, this.hoverPinMaterial, this.weldMaterial, this.floorHoverMat];
+    for (const m of clippedMats) {
+      const hadLen = m.clippingPlanes?.length ?? 0;
+      if (this.clipPlanes.length === 0) {
+        if (hadLen > 0 || m.clippingPlanes !== null) {
+          m.clippingPlanes = null;
+          if (hadLen > 0) m.needsUpdate = true;
+        }
+      } else {
+        m.clippingPlanes = this.clipPlanes;
+        if (hadLen !== this.clipPlanes.length) m.needsUpdate = true;
+      }
+    }
+    const count = Math.min(this.clipPlanes.length, MAX_CLIP_PLANES);
+    for (const rec of this.bodyOverlays.values()) {
+      const vecs = rec.stressUniforms.uClipPlanes.value;
+      for (let i = 0; i < count; i += 1) {
+        const p = this.clipPlanes[i]!;
+        vecs[i]!.set(p.normal.x, p.normal.y, p.normal.z, p.constant);
+      }
+      rec.stressUniforms.uClipCount.value = count;
+    }
+  }
+
   /** Build per-body surface meshes for per-pixel stress glow and pinned-base tinting. */
   setSolids(solids: PhysicsSolidInput[]): void {
     this.disposeSurfaces();
@@ -265,10 +303,22 @@ export class PhysicsViewportOverlay {
       for (let i = 0; i < MAX_SHADER_HOTSPOTS; i += 1) {
         hotspotVecs.push(new THREE.Vector4(0, 0, 0, 0));
       }
+      const clipVecs: THREE.Vector4[] = [];
+      const clipCount = Math.min(this.clipPlanes.length, MAX_CLIP_PLANES);
+      for (let i = 0; i < MAX_CLIP_PLANES; i += 1) {
+        if (i < clipCount) {
+          const p = this.clipPlanes[i]!;
+          clipVecs.push(new THREE.Vector4(p.normal.x, p.normal.y, p.normal.z, p.constant));
+        } else {
+          clipVecs.push(new THREE.Vector4(0, 0, 0, 0));
+        }
+      }
       const stressUniforms = {
         uHotspots: { value: hotspotVecs },
         uHotspotCount: { value: 0 },
         uRadiusMm: { value: 3.0 },
+        uClipPlanes: { value: clipVecs },
+        uClipCount: { value: clipCount },
       };
       const stressMaterial = new THREE.ShaderMaterial({
         vertexShader: STRESS_VERTEX_SHADER,

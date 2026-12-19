@@ -15,7 +15,6 @@ import {
   countMatedPairs,
   existingThreadOptions,
   resolvedThreadPitchMm,
-  threadHasOpenFarEnd,
   threadLengthArrowGeometry,
   useThreadStore,
   type ExistingThreadOption,
@@ -27,7 +26,6 @@ import { autoFocusSelect, bindDraggedInput } from './dragInput';
 import {
   HudActions,
   HudCheckbox,
-  HudField,
   HudSection,
   HudSegmented,
   HudStatusPill,
@@ -48,7 +46,7 @@ const FITS: { value: ThreadFit; label: string; title: string }[] = [
   { value: 'exact', label: '0', title: 'Exact (0.00 mm radial clearance)' },
   { value: 'snug', label: 'Snug', title: 'Snug 3D-print fit (0.08 mm radial clearance)' },
   { value: 'standard', label: 'Std', title: 'Standard 3D-print fit (0.15 mm radial clearance)' },
-  { value: 'loose', label: 'Loose', title: 'Loose 3D-print fit (0.25 mm radial clearance)' },
+  { value: 'loose', label: 'Loose', title: 'Loose 3D-print fit (0.30 mm radial clearance)' },
 ];
 
 const PROFILES: { value: ThreadProfile; label: string; title: string }[] = [
@@ -70,6 +68,62 @@ const selectStyle: CSSProperties = {
   boxSizing: 'border-box',
 };
 
+const nudgeColStyle: CSSProperties = {
+  display: 'inline-flex',
+  flexDirection: 'column',
+  lineHeight: 1,
+  marginLeft: 2,
+  flexShrink: 0,
+};
+
+const nudgeBtnStyle: CSSProperties = {
+  background: 'transparent',
+  border: 'none',
+  color: cssVar('text'),
+  cursor: 'pointer',
+  fontSize: 8,
+  lineHeight: '9px',
+  padding: '0 2px',
+  opacity: 0.78,
+};
+
+function InlineStepper({
+  upLabel,
+  downLabel,
+  onUp,
+  onDown,
+}: {
+  upLabel: string;
+  downLabel: string;
+  onUp: () => void;
+  onDown: () => void;
+}) {
+  return (
+    <span style={nudgeColStyle}>
+      <button
+        type="button"
+        aria-label={upLabel}
+        title={upLabel}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onUp}
+        style={nudgeBtnStyle}
+      >
+        ▲
+      </button>
+      <button
+        type="button"
+        aria-label={downLabel}
+        title={downLabel}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onDown}
+        style={nudgeBtnStyle}
+      >
+        ▼
+      </button>
+    </span>
+  );
+}
+
 export function ThreadHud() {
   const active = useThreadStore((s) => s.active);
   const editingId = useThreadStore((s) => s.editingId);
@@ -80,6 +134,7 @@ export function ThreadHud() {
   const hand = useThreadStore((s) => s.hand);
   const fit = useThreadStore((s) => s.fit);
   const clearance = useThreadStore((s) => s.clearance);
+  const depth = useThreadStore((s) => s.depth);
   const profile = useThreadStore((s) => s.profile);
   const modeled = useThreadStore((s) => s.modeled);
   const fullLength = useThreadStore((s) => s.fullLength);
@@ -87,7 +142,6 @@ export function ThreadHud() {
   const offset = useThreadStore((s) => s.offset);
   const flipEnd = useThreadStore((s) => s.flipEnd);
   const leadIn = useThreadStore((s) => s.leadIn);
-  const leadOut = useThreadStore((s) => s.leadOut);
   const shankClearance = useThreadStore((s) => s.shankClearance);
   const face = useThreadStore((s) => s.face);
   const faces = useThreadStore((s) => s.faces);
@@ -107,6 +161,7 @@ export function ThreadHud() {
   const setHand = useThreadStore((s) => s.setHand);
   const setFit = useThreadStore((s) => s.setFit);
   const setClearance = useThreadStore((s) => s.setClearance);
+  const setDepth = useThreadStore((s) => s.setDepth);
   const setProfile = useThreadStore((s) => s.setProfile);
   const setModeled = useThreadStore((s) => s.setModeled);
   const setFullLength = useThreadStore((s) => s.setFullLength);
@@ -114,23 +169,28 @@ export function ThreadHud() {
   const setOffset = useThreadStore((s) => s.setOffset);
   const setFlipEnd = useThreadStore((s) => s.setFlipEnd);
   const setLeadIn = useThreadStore((s) => s.setLeadIn);
-  const setLeadOut = useThreadStore((s) => s.setLeadOut);
   const setShankClearance = useThreadStore((s) => s.setShankClearance);
-  const setDraggingLength = useThreadStore((s) => s.setDraggingLength);
   const clearFace = useThreadStore((s) => s.clearFace);
   const setPickingMate = useThreadStore((s) => s.setPickingMate);
   const setXray = useThreadStore((s) => s.setXray);
   const acceptAllSuggestedMates = useThreadStore((s) => s.acceptAllSuggestedMates);
   const matchExistingThread = useThreadStore((s) => s.matchExistingThread);
+  const resetSettings = useThreadStore((s) => s.resetSettings);
   const commit = useThreadStore((s) => s.commit);
   const close = useThreadStore((s) => s.close);
 
   const lengthRef = useRef<HTMLInputElement>(null);
+  const offsetRef = useRef<HTMLInputElement>(null);
   const shown = error || previewError;
 
   useEffect(() => {
     if (!active) return;
-    return bindDraggedInput('thread-length', () => lengthRef.current);
+    const unbindLen = bindDraggedInput('thread-length', () => lengthRef.current);
+    const unbindOff = bindDraggedInput('thread-offset', () => offsetRef.current);
+    return () => {
+      unbindLen();
+      unbindOff();
+    };
   }, [active]);
 
   useLayoutEffect(() => {
@@ -163,6 +223,7 @@ export function ThreadHud() {
         hand={hand}
         fit={fit}
         clearance={clearance}
+        depth={depth}
         profile={profile}
         modeled={modeled}
         fullLength={fullLength}
@@ -170,7 +231,6 @@ export function ThreadHud() {
         offset={offset}
         flipEnd={flipEnd}
         leadIn={leadIn}
-        leadOut={leadOut}
         shankClearance={shankClearance}
         face={face}
         faces={faces}
@@ -182,6 +242,7 @@ export function ThreadHud() {
         commitProbing={commitProbing}
         existingThreads={existing}
         lengthRef={lengthRef}
+        offsetRef={offsetRef}
         setSeries={setSeries}
         setSize={setSize}
         setPitchOverride={setPitchOverride}
@@ -189,6 +250,7 @@ export function ThreadHud() {
         setHand={setHand}
         setFit={setFit}
         setClearance={setClearance}
+        setDepth={setDepth}
         setProfile={setProfile}
         setModeled={setModeled}
         setFullLength={setFullLength}
@@ -196,14 +258,13 @@ export function ThreadHud() {
         setOffset={setOffset}
         setFlipEnd={setFlipEnd}
         setLeadIn={setLeadIn}
-        setLeadOut={setLeadOut}
         setShankClearance={setShankClearance}
-        setDraggingLength={setDraggingLength}
         clearFace={clearFace}
         setPickingMate={setPickingMate}
         setXray={setXray}
         acceptAllSuggestedMates={acceptAllSuggestedMates}
         matchExistingThread={matchExistingThread}
+        resetSettings={resetSettings}
       />
     </ToolHudShell>
   );
@@ -217,6 +278,7 @@ function ThreadHudBody({
   hand,
   fit,
   clearance,
+  depth,
   profile,
   modeled,
   fullLength,
@@ -224,7 +286,6 @@ function ThreadHudBody({
   offset,
   flipEnd,
   leadIn,
-  leadOut,
   shankClearance,
   face,
   faces,
@@ -236,6 +297,7 @@ function ThreadHudBody({
   commitProbing,
   existingThreads,
   lengthRef,
+  offsetRef,
   setSeries,
   setSize,
   setPitchOverride,
@@ -243,6 +305,7 @@ function ThreadHudBody({
   setHand,
   setFit,
   setClearance,
+  setDepth,
   setProfile,
   setModeled,
   setFullLength,
@@ -250,14 +313,13 @@ function ThreadHudBody({
   setOffset,
   setFlipEnd,
   setLeadIn,
-  setLeadOut,
   setShankClearance,
-  setDraggingLength,
   clearFace,
   setPickingMate,
   setXray,
   acceptAllSuggestedMates,
   matchExistingThread,
+  resetSettings,
 }: {
   series: ThreadSeries;
   size: string;
@@ -266,6 +328,7 @@ function ThreadHudBody({
   hand: ThreadHand;
   fit: ThreadFit;
   clearance: string;
+  depth: string;
   profile: ThreadProfile;
   modeled: boolean;
   fullLength: boolean;
@@ -273,7 +336,6 @@ function ThreadHudBody({
   offset: string;
   flipEnd: boolean;
   leadIn: boolean;
-  leadOut: boolean;
   shankClearance: boolean;
   face: ThreadFacePick | null;
   faces: readonly ThreadFacePick[];
@@ -285,6 +347,7 @@ function ThreadHudBody({
   commitProbing: boolean;
   existingThreads: ExistingThreadOption[];
   lengthRef: React.RefObject<HTMLInputElement | null>;
+  offsetRef: React.RefObject<HTMLInputElement | null>;
   setSeries: (series: ThreadSeries) => void;
   setSize: (size: string) => void;
   setPitchOverride: (pitch: string) => void;
@@ -292,6 +355,7 @@ function ThreadHudBody({
   setHand: (hand: ThreadHand) => void;
   setFit: (fit: ThreadFit) => void;
   setClearance: (clearance: string) => void;
+  setDepth: (depth: string) => void;
   setProfile: (profile: ThreadProfile) => void;
   setModeled: (modeled: boolean) => void;
   setFullLength: (fullLength: boolean) => void;
@@ -299,14 +363,13 @@ function ThreadHudBody({
   setOffset: (offset: string) => void;
   setFlipEnd: (flipEnd: boolean) => void;
   setLeadIn: (leadIn: boolean) => void;
-  setLeadOut: (leadOut: boolean) => void;
   setShankClearance: (shankClearance: boolean) => void;
-  setDraggingLength: (dragging: boolean) => void;
   clearFace: () => void;
   setPickingMate: (picking: boolean) => void;
   setXray: (xray: boolean) => void;
   acceptAllSuggestedMates: () => void;
   matchExistingThread: (featureId: string) => void;
+  resetSettings: () => void;
 }) {
   const layout = useHudLayout();
   const sizes = threadSizesFor(series);
@@ -319,16 +382,45 @@ function ThreadHudBody({
 
   const pitchMm = resolvedThreadPitchMm({ series, size, pitchOverride, face: primaryFace });
   const customClear = clearance.trim() ? Number(clearance.trim()) : null;
+  const customDepth = depth.trim() ? Number(depth.trim()) : null;
   const tooth = threadToothGeometry(
     pitchMm,
     profile,
     fit,
     customClear != null && Number.isFinite(customClear) && customClear >= 0 ? customClear : null,
+    customDepth != null && Number.isFinite(customDepth) && customDepth > 0 ? customDepth : null,
   );
   const arrowGeom = threadLengthArrowGeometry({ face: primaryFace, fullLength, length, offset, flipEnd });
   const maxLen = arrowGeom?.maxDistance ?? 50;
   const curLen = arrowGeom?.distance ?? (Number(length) || maxLen);
-  const turns = curLen / Math.max(0.2, pitchMm);
+
+  const pitchStep = pitchMm < 1.5 ? 0.1 : 0.25;
+  const stepPitch = (dir: -1 | 1) => {
+    const next = Math.max(0.2, Math.round((pitchMm + dir * pitchStep) * 100) / 100);
+    setPitchOverride(formatSketchMm(next));
+  };
+  const stepDepth = (dir: -1 | 1) => {
+    const cur = customDepth != null && Number.isFinite(customDepth) && customDepth > 0 ? customDepth : tooth.depth;
+    const next = Math.max(0.1, Math.round((cur + dir * 0.05) * 100) / 100);
+    setDepth(formatSketchMm(next));
+  };
+  const compactInputStyle: CSSProperties = {
+    ...adaptiveInputStyle(layout, 24, ''),
+    width: 0,
+    minWidth: 0,
+    flex: 1,
+  };
+  const stepLength = (dir: -1 | 1) => {
+    const step = curLen < 5 ? 0.25 : 0.5;
+    const next = Math.max(0.5, Math.min(maxLen, Math.round((curLen + dir * step) * 100) / 100));
+    setLength(formatSketchMm(next));
+  };
+  const stepOffset = (dir: -1 | 1) => {
+    const curOff = Number(offset.trim()) || 0;
+    const maxOff = Math.max(0, (arrowGeom?.totalHeight ?? maxLen) - 0.5);
+    const next = Math.max(0, Math.min(maxOff, Math.round((curOff + dir * 0.5) * 100) / 100));
+    setOffset(next === 0 ? '' : formatSketchMm(next));
+  };
 
   const selectionLabel =
     activeFaces.length === 1
@@ -390,6 +482,7 @@ function ThreadHudBody({
           title="Add all coaxial mating shafts/holes with phase-locked pitch and clearance"
           style={{
             ...adaptiveModeBtnStyle('solid', false, layout),
+            flex: '0 0 auto',
             width: '100%',
             fontSize: 11,
             padding: '5px 8px',
@@ -410,6 +503,7 @@ function ThreadHudBody({
           title="Click additional cylindrical faces (or hidden mating holes/shafts with X-Ray) to thread them together"
           style={{
             ...adaptiveModeBtnStyle('solid', pickingMate, layout),
+            flex: '0 0 auto',
             width: '100%',
             fontSize: 11,
             padding: '4px 8px',
@@ -467,33 +561,61 @@ function ThreadHudBody({
         ))}
       </HudSegmented>
 
-      {/* Size & Pitch */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 86px', gap: 6, alignItems: 'end' }}>
-        <HudSection title="Size">
-          <select
-            aria-label="Thread size"
-            value={size}
-            onChange={(e) => setSize(e.target.value)}
-            style={selectStyle}
-          >
-            {sizes.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-        </HudSection>
+      {/* Size */}
+      <HudSection title="Size">
+        <select
+          aria-label="Thread size"
+          value={size}
+          onChange={(e) => setSize(e.target.value)}
+          style={selectStyle}
+        >
+          {sizes.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.label}
+            </option>
+          ))}
+        </select>
+      </HudSection>
 
+      {/* Pitch & Depth */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 6, alignItems: 'end' }}>
         <HudSection title="Pitch">
-          <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 3 }}>
+          <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
             <input
               aria-label="Thread pitch"
               value={pitchOverride}
               onChange={(e) => setPitchOverride(e.target.value)}
               placeholder={formatSketchMm(pitchMm)}
-              style={{ ...adaptiveInputStyle(layout, 42, pitchOverride), flex: 1, minWidth: 0 }}
+              style={compactInputStyle}
             />
             <span style={hudUnitStyle}>mm</span>
+            <InlineStepper
+              upLabel={`Increase pitch by ${pitchStep} mm`}
+              downLabel={`Decrease pitch by ${pitchStep} mm`}
+              onUp={() => stepPitch(1)}
+              onDown={() => stepPitch(-1)}
+            />
+          </div>
+        </HudSection>
+
+        <HudSection title="Depth">
+          <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
+            <VariableOfferInput
+              aria-label="Thread depth"
+              value={depth}
+              onChange={(e) => setDepth(e.target.value)}
+              placeholder={formatSketchMm(tooth.depth)}
+              style={compactInputStyle}
+            />
+            <span style={hudUnitStyle}>
+              <LengthUnitLabel />
+            </span>
+            <InlineStepper
+              upLabel="Increase thread depth by 0.05 mm"
+              downLabel="Decrease thread depth by 0.05 mm"
+              onUp={() => stepDepth(1)}
+              onDown={() => stepDepth(-1)}
+            />
           </div>
         </HudSection>
       </div>
@@ -516,58 +638,32 @@ function ThreadHudBody({
               </button>
             ))}
           </HudSegmented>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-            <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 4, flex: 1, minWidth: 0 }}>
-              <span style={{ fontSize: 10.5, color: cssVar('text-faint'), paddingLeft: 4 }}>Gap</span>
-              <VariableOfferInput
-                aria-label="Thread clearance"
-                value={clearance}
-                onChange={(e) => setClearance(e.target.value)}
-                placeholder={formatSketchMm(threadClearanceMm(fit))}
-                style={{ ...adaptiveInputStyle(layout, 42, clearance), flex: 1 }}
-              />
-              <span style={hudUnitStyle}>
-                <LengthUnitLabel />
-              </span>
-            </div>
-            <button
-              type="button"
-              aria-label="Decrease clearance by 0.01 mm"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                const cur = customClear != null && Number.isFinite(customClear) ? customClear : threadClearanceMm(fit);
-                const next = Math.max(0, Math.round((cur - 0.01) * 100) / 100);
-                setClearance(formatSketchMm(next));
-              }}
-              style={{
-                ...adaptiveModeBtnStyle('solid', false, layout),
-                flex: '0 0 auto',
-                padding: '3px 7px',
-                fontSize: 12,
-                lineHeight: 1,
-              }}
-            >
-              −
-            </button>
-            <button
-              type="button"
-              aria-label="Increase clearance by 0.01 mm"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
+          <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+            <span style={{ fontSize: 10.5, color: cssVar('text-faint'), paddingLeft: 4 }}>Gap</span>
+            <VariableOfferInput
+              aria-label="Thread clearance"
+              value={clearance}
+              onChange={(e) => setClearance(e.target.value)}
+              placeholder={formatSketchMm(threadClearanceMm(fit))}
+              style={compactInputStyle}
+            />
+            <span style={hudUnitStyle}>
+              <LengthUnitLabel />
+            </span>
+            <InlineStepper
+              upLabel="Increase clearance by 0.01 mm"
+              downLabel="Decrease clearance by 0.01 mm"
+              onUp={() => {
                 const cur = customClear != null && Number.isFinite(customClear) ? customClear : threadClearanceMm(fit);
                 const next = Math.round((cur + 0.01) * 100) / 100;
                 setClearance(formatSketchMm(next));
               }}
-              style={{
-                ...adaptiveModeBtnStyle('solid', false, layout),
-                flex: '0 0 auto',
-                padding: '3px 7px',
-                fontSize: 12,
-                lineHeight: 1,
+              onDown={() => {
+                const cur = customClear != null && Number.isFinite(customClear) ? customClear : threadClearanceMm(fit);
+                const next = Math.max(0, Math.round((cur - 0.01) * 100) / 100);
+                setClearance(formatSketchMm(next));
               }}
-            >
-              +
-            </button>
+            />
           </div>
         </div>
       </HudSection>
@@ -655,93 +751,93 @@ function ThreadHudBody({
       </div>
 
       {face && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-          <HudField label="Length">
-            <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 4 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 6, alignItems: 'end' }}>
+          <HudSection title="Start (Tip)">
+            <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
+              <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#f5c451', flexShrink: 0, marginLeft: 3 }} />
+              <VariableOfferInput
+                ref={offsetRef}
+                aria-label="Thread offset"
+                value={offset}
+                onChange={(e) => setOffset(e.target.value)}
+                placeholder="0"
+                style={compactInputStyle}
+              />
+              <span style={hudUnitStyle}>
+                <LengthUnitLabel />
+              </span>
+              <InlineStepper
+                upLabel="Increase start offset by 0.5 mm"
+                downLabel="Decrease start offset by 0.5 mm"
+                onUp={() => stepOffset(1)}
+                onDown={() => stepOffset(-1)}
+              />
+            </div>
+          </HudSection>
+
+          <HudSection title="Length">
+            <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
+              <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#ffffff', border: '1px solid #121418', flexShrink: 0, marginLeft: 3 }} />
               <VariableOfferInput
                 ref={lengthRef}
                 aria-label="Thread length"
                 value={fullLength ? formatSketchMm(maxLen) : length}
                 onChange={(e) => setLength(e.target.value)}
-                style={{ ...adaptiveInputStyle(layout, 52, length), flex: 1 }}
+                style={compactInputStyle}
               />
               <span style={hudUnitStyle}>
                 <LengthUnitLabel />
               </span>
+              <InlineStepper
+                upLabel="Increase thread length"
+                downLabel="Decrease thread length"
+                onUp={() => stepLength(1)}
+                onDown={() => stepLength(-1)}
+              />
             </div>
-          </HudField>
-          <input
-            type="range"
-            aria-label="Thread length slider"
-            min={0.5}
-            max={Math.max(1, maxLen)}
-            step={0.05}
-            value={Math.min(maxLen, Math.max(0.5, curLen))}
-            onPointerDown={() => setDraggingLength(true)}
-            onPointerUp={() => setDraggingLength(false)}
-            onBlur={() => setDraggingLength(false)}
-            onChange={(e) => setLength(formatSketchMm(Number(e.target.value)))}
-            style={{ width: '100%', accentColor: cssVar('solid-accent'), margin: 0 }}
-          />
+          </HudSection>
         </div>
       )}
 
-      <HudField label="Offset">
-        <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 4 }}>
-          <VariableOfferInput
-            aria-label="Thread offset"
-            value={offset}
-            onChange={(e) => setOffset(e.target.value)}
-            placeholder="0"
-            style={{ ...adaptiveInputStyle(layout, 52, offset), flex: 1 }}
-          />
-          <span style={hudUnitStyle}>
-            <LengthUnitLabel />
-          </span>
-        </div>
-      </HudField>
-
-      {/* Tip chamfer + shank clearance */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+      {/* Tip chamfer + shank clearance + modeled */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         <HudCheckbox
           checked={leadIn}
           onChange={setLeadIn}
           label="Chamfered tip"
-          title="45° lead-in chamfer on the open tip of the bolt (or mouth of the hole) for easy engagement"
+          title="45° lead-in chamfer on the gold Start (Tip) end of the thread"
         />
-        {threadHasOpenFarEnd({ face: primaryFace, side, flipEnd }) && (
-          <HudCheckbox
-            checked={leadOut}
-            onChange={setLeadOut}
-            label="Far chamfer"
-            title="45° exit chamfer at the far open end of the thread"
-          />
-        )}
         {!fullLength && (
           <HudCheckbox
             checked={shankClearance}
             onChange={setShankClearance}
-            label="Clearance on shank"
-            title="Extend radial clearance along the unthreaded shank so partial-length bolts slide freely into the hole"
+            label="Shank clearance"
+            title="Extend radial clearance along the unthreaded shank so partial-length bolts slide freely"
           />
         )}
-      </div>
-
-      <HudCheckbox
-        checked={modeled}
-        onChange={setModeled}
-        label="Modeled helix"
-        title="Cut real helical geometry now. Turn off to defer until STEP/STL/3MF export."
-      />
-
-      {/* Live spec readout */}
-      <div style={{ fontSize: 11, color: cssVar('text-faint'), lineHeight: 1.35 }}>
-        {`P ${formatSketchMm(pitchMm)} · ${tooth.flankAngleDeg}° flank · Depth ${formatSketchMm(tooth.depth)} · Gap ${formatSketchMm(tooth.clearance)} mm`}
-        {face ? ` · ${turns.toFixed(1)} turns` : ''}
-        {!modeled ? ' · Deferred (realized on export)' : ''}
+        <HudCheckbox
+          checked={modeled}
+          onChange={setModeled}
+          label="Modeled helix"
+          title="Cut real helical geometry now. Turn off to defer until STEP/STL/3MF export."
+        />
       </div>
 
       <HudActions>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={resetSettings}
+          title="Reset thread size, pitch, depth, clearance, and span to defaults"
+          style={{
+            ...adaptiveModeBtnStyle('solid', false, layout),
+            flex: '0 0 auto',
+            fontSize: 11,
+            padding: '5px 9px',
+          }}
+        >
+          Reset
+        </button>
         <button
           type="submit"
           disabled={commitProbing}

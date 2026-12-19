@@ -47,8 +47,18 @@ describe('threadPresets', () => {
     expect(p60.clearance).toBe(0);
 
     expect(threadClearanceMm('snug')).toBeCloseTo(0.08, 4);
-    expect(threadClearanceMm('loose')).toBeCloseTo(0.25, 4);
+    expect(threadClearanceMm('loose')).toBeCloseTo(0.3, 4);
     expect(threadClearanceMm('standard', 0.32)).toBeCloseTo(0.32, 4);
     expect(threadDepthMm(2.5, 'print', 'loose')).toBeCloseTo(2.5 * 0.35, 4);
+
+    // Custom depth override: shallower keeps 45° flank angle and 50/50 mating symmetry; deeper stays valid
+    const shallow = threadToothGeometry(4, 'print', 'standard', null, 0.8);
+    expect(shallow.depth).toBeCloseTo(0.8, 4);
+    expect(shallow.flankAngleDeg).toBe(45);
+    expect(shallow.grooveMouthHalf + shallow.grooveRootHalf).toBeCloseTo(2, 4);
+
+    const deep = threadToothGeometry(4, 'print', 'standard', null, 2.2);
+    expect(deep.depth).toBeCloseTo(2.2, 4);
+    expect(deep.grooveMouthHalf + deep.grooveRootHalf).toBeCloseTo(2, 4);
   });
 });

@@ -996,4 +996,124 @@ describe('PhysicsWorldController', () => {
     expect(peakStress).toBeGreaterThan(0.25);
     loadCtrl.dispose();
   });
+
+  it('overrides part-on-part friction live via setFriction(0..1) and restores material defaults with null', async () => {
+    await ensureRapier();
+    const blockA = makeBoxSolid('a', 0, 0, 5, 20, 20, 10);
+    const blockB = makeBoxSolid('b', 0, 0, 16, 12, 12, 10);
+    const ctrl = new PhysicsWorldController({
+      solids: [blockA, blockB],
+      fixedBodyIds: new Set(['a']),
+      materialByBodyId: { a: 'rubber', b: 'rubber' },
+      friction: 0.0,
+      gravityScale: 0,
+      floorPlane: null,
+    });
+
+    const bodies = (ctrl as unknown as { bodies: Map<string, { colliders: Array<{ friction: () => number }> }> }).bodies;
+    expect(bodies.get('a')!.colliders[0]!.friction()).toBeCloseTo(0, 6);
+    expect(bodies.get('b')!.colliders[0]!.friction()).toBeCloseTo(0, 6);
+
+    ctrl.setFriction(0.42);
+    expect(bodies.get('a')!.colliders[0]!.friction()).toBeCloseTo(0.42, 6);
+    expect(bodies.get('b')!.colliders[0]!.friction()).toBeCloseTo(0.42, 6);
+
+    ctrl.setFriction(null);
+    expect(bodies.get('a')!.colliders[0]!.friction()).toBeCloseTo(materialPropsForAppearance('rubber').friction, 6);
+    expect(bodies.get('b')!.colliders[0]!.friction()).toBeCloseTo(materialPropsForAppearance('rubber').friction, 6);
+
+    ctrl.dispose();
+  });
+
+  it('couples mated threads along an exact helix, stops at seating depth, scales with friction, and releases cleanly', async () => {
+    await ensureRapier();
+    const jar = makeShaftSolid('jar', 12, 20);
+    const lid = makeShaftSolid('lid', 12.1, 10);
+
+    const run = (reversed: boolean, friction: number, rpm: number, frames: number) => {
+      const c = new PhysicsWorldController({
+        solids: [jar, lid],
+        fixedBodyIds: new Set(['jar']),
+        motors: [{ bodyId: 'lid', axis: [0, 0, 1], rpm, reversed, torqueScale: 2.0 }],
+        friction,
+        threadPairs: [
+          {
+            bodyA: 'jar',
+            bodyB: 'lid',
+            axisOriginMm: [0, 0, 0],
+            axisDir: [0, 0, 1],
+            pitchMm: 4,
+            hand: 'right',
+            releaseMm: 8,
+          },
+        ],
+        gravityScale: 0,
+        floorPlane: null,
+      });
+      let peakStress = 0;
+      let peakEngagedStress = 0;
+      let dz = 0;
+      for (let f = 0; f < frames; f += 1) {
+        const out = c.step(1 / 60);
+        const isEngaged = (c as unknown as { threadPairs: Array<{ engaged: boolean }> }).threadPairs[0]!.engaged;
+        if (out.maxStress > peakStress) peakStress = out.maxStress;
+        if (isEngaged && out.maxStress > peakEngagedStress) peakEngagedStress = out.maxStress;
+        const m = out.matrices.get('lid')!;
+        dz = m.elements[14]!;
+      }
+      const engaged = (c as unknown as { threadPairs: Array<{ engaged: boolean }> }).threadPairs[0]!.engaged;
+      c.dispose();
+      return { dz, peakStress, peakEngagedStress, engaged };
+    };
+
+    // High torque CCW unscrews cleanly past 8 mm and releases with zero stress while engaged
+    const released = run(false, 0.0, 200, 90);
+    expect(released.engaged).toBe(false);
+    expect(released.dz).toBeGreaterThan(8);
+    expect(released.peakEngagedStress).toBe(0);
+
+    // Lower friction advances farther than high friction in the same time
+    const lowF = run(false, 0.0, 60, 45);
+    const highF = run(false, 0.9, 60, 45);
+    expect(lowF.engaged).toBe(true);
+    expect(lowF.dz).toBeGreaterThan(highF.dz);
+
+    // CW tightening stops dead at seating depth (0 mm) and surfaces contact stress
+    const stopped = run(true, 0.0, 120, 30);
+    expect(stopped.engaged).toBe(true);
+    expect(Math.abs(stopped.dz)).toBeLessThan(0.01);
+    expect(stopped.peakStress).toBeGreaterThan(0.3);
+
+    // Dynamite (turbo) mode ramps rapidly and carries upward launch momentum under gravity after release
+    const turboCtrl = new PhysicsWorldController({
+      solids: [jar, lid],
+      fixedBodyIds: new Set(['jar']),
+      motors: [{ bodyId: 'lid', axis: [0, 0, 1], rpm: 3000, reversed: false, torqueScale: 1.0, turbo: true }],
+      friction: 0.0,
+      threadPairs: [
+        {
+          bodyA: 'jar',
+          bodyB: 'lid',
+          axisOriginMm: [0, 0, 0],
+          axisDir: [0, 0, 1],
+          pitchMm: 4,
+          hand: 'right',
+          releaseMm: 8,
+        },
+      ],
+      gravityDir: [0, 0, -1],
+      gravityScale: 1,
+      floorPlane: null,
+    });
+    let maxDz = 0;
+    for (let f = 0; f < 45; f += 1) {
+      const out = turboCtrl.step(1 / 60);
+      const dz = out.matrices.get('lid')!.elements[14]!;
+      if (dz > maxDz) maxDz = dz;
+    }
+    const turboEngaged = (turboCtrl as unknown as { threadPairs: Array<{ engaged: boolean }> }).threadPairs[0]!.engaged;
+    turboCtrl.dispose();
+    expect(turboEngaged).toBe(false);
+    expect(maxDz).toBeGreaterThan(15); // Launched well past the 8 mm thread top under gravity!
+  });
 });

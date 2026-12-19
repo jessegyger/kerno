@@ -793,6 +793,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const threadHand = useThreadStore((s) => s.hand);
   const threadFit = useThreadStore((s) => s.fit);
   const threadClearance = useThreadStore((s) => s.clearance);
+  const threadDepth = useThreadStore((s) => s.depth);
   const threadProfile = useThreadStore((s) => s.profile);
   const threadModeled = useThreadStore((s) => s.modeled);
   const threadFullLength = useThreadStore((s) => s.fullLength);
@@ -5061,6 +5062,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           group.add(overlay);
         }
       }
+      applyClippingToObject(group, clipPlanesRef.current);
       return;
     }
 
@@ -5091,6 +5093,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       overlay.renderOrder = 12;
       group.add(overlay);
     }
+    applyClippingToObject(group, clipPlanesRef.current);
   }, [xrayKeys, displaySolids, solids, bodyVisibilityKey, document.bodies, extrudeActive, extrudeFace, extrudePullMode, extrudeDistance, themeMode, themeOverrides, moveActive]);
 
   useEffect(() => {
@@ -10603,6 +10606,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     applyClippingToObject(curveOutlineRef.current, activeClipPlanes);
     applyClippingToObject(combineOverlayGroupRef.current, activeClipPlanes);
     applyClippingToObject(mirrorOverlayGroupRef.current, activeClipPlanes);
+    applyClippingToObject(xrayGroupRef.current, activeClipPlanes);
+    physicsOverlayRef.current?.setClippingPlanes(activeClipPlanes);
   }, [activeClipPlanes]);
 
   useEffect(() => {
@@ -10701,7 +10706,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       let sig = '';
       for (const [id, m] of transforms) {
         const e = m.elements;
-        sig += `${id}:${e[0].toFixed(3)},${e[1].toFixed(3)},${e[4].toFixed(3)},${e[5].toFixed(3)},${e[12].toFixed(2)},${e[13].toFixed(2)},${e[14].toFixed(2)}|`;
+        sig += `${id}:${e[0].toFixed(3)},${e[1].toFixed(3)},${e[2].toFixed(3)},${e[4].toFixed(3)},${e[5].toFixed(3)},${e[10].toFixed(3)},${e[12].toFixed(2)},${e[13].toFixed(2)},${e[14].toFixed(2)}|`;
       }
       return sig;
     };
@@ -10799,6 +10804,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     threadHand,
     threadFit,
     threadClearance,
+    threadDepth,
     threadProfile,
     threadFullLength,
     threadLength,
@@ -12092,6 +12098,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     }
 
     if (!threadActive || activeThreadFaces.length === 0) {
+      if (
+        (kernelPreviewCommitHeld || useKernelStore.getState().previewCommitHeld) &&
+        previewGroup.children.length > 0
+      ) {
+        threadArrowsRef.current = syncMultiArrows(arrowGroup, []);
+        return;
+      }
       threadHiddenFaceKeysRef.current.clear();
       threadGhostBodiesRef.current = Boolean(threadActive && (threadXray || threadPickingMate));
       applyPullHideRef.current();
@@ -12112,6 +12125,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       hand: threadHand,
       fit: threadFit,
       clearance: threadClearance,
+      depth: threadDepth,
       profile: threadProfile,
       fullLength: threadFullLength,
       length: threadLength,
@@ -12132,6 +12146,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     const nextHidden = new Set<string>();
     if (specs.length > 0) {
       for (const tf of activeThreadFaces) {
+        if (!specs.some((sp) => sp.bodyId === tf.bodyId)) continue;
         nextHidden.add(`${tf.bodyId}|${tf.faceName}`);
         if (!tf.cylinder) continue;
         const cyl = tf.cylinder;
@@ -12199,6 +12214,15 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             normal: new THREE.Vector3(...arrowGeom.dir).normalize(),
             travel: arrowGeom.distance,
           },
+          {
+            id: 1,
+            origin: new THREE.Vector3(...arrowGeom.origin),
+            direction: new THREE.Vector3(...arrowGeom.dir).normalize().negate(),
+            normal: new THREE.Vector3(...arrowGeom.dir).normalize().negate(),
+            travel: 0,
+            color: '#f5c451',
+            hotColor: '#ffd978',
+          },
         ]
       : [];
     threadArrowsRef.current = syncMultiArrows(arrowGroup, arrowSpecs);
@@ -12221,6 +12245,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     threadHand,
     threadFit,
     threadClearance,
+    threadDepth,
     threadProfile,
     threadModeled,
     threadFullLength,
@@ -12238,6 +12263,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     document.bodies,
     cameraController,
     kernelGeneration,
+    kernelPreviewCommitHeld,
     themeMode,
     themeOverrides,
   ]);
@@ -13975,6 +14001,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         copyGroup.matrixAutoUpdate = false;
         copyGroup.matrix.copy(moveMat);
         copyGroup.matrixWorldNeedsUpdate = true;
+        rebuildSectionCapsRef.current?.(undefined);
+        markSceneDirtyRef.current();
         return;
       }
 
@@ -14004,6 +14032,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           }
         }
       }
+      if (moveMat && movingSet && movingSet.size > 0) {
+        const transforms = new Map<string, THREE.Matrix4>();
+        for (const id of movingSet) transforms.set(id, moveMat);
+        rebuildSectionCapsRef.current?.(transforms);
+      } else {
+        rebuildSectionCapsRef.current?.(undefined);
+      }
+      markSceneDirtyRef.current();
     };
 
     applyMoveTransformRef.current = apply;
@@ -14072,6 +14108,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           }
         }
       }
+      if (scaleMat && scalingSet.size > 0) {
+        const transforms = new Map<string, THREE.Matrix4>();
+        for (const id of scalingSet) transforms.set(id, scaleMat);
+        rebuildSectionCapsRef.current?.(transforms);
+      } else {
+        rebuildSectionCapsRef.current?.(undefined);
+      }
       markSceneDirtyRef.current?.();
     };
     applyScaleTransformRef.current = applyScale;
@@ -14113,10 +14156,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             }
           }
         }
+        rebuildSectionCapsRef.current?.(new Map([[transform.bodyId, transform.matrix]]));
       } else if (!moveActive && !scaleActive && !usePhysicsStore.getState().active) {
         for (const container of [solidGroupRef.current, edgeRef.current, curveOutlineRef.current]) {
           for (const child of container.children) resetObj(child);
         }
+        rebuildSectionCapsRef.current?.(undefined);
       }
     };
     applyAlignTransformRef.current = applyAlign;
@@ -14479,6 +14524,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       },
       moveGizmo: moveGizmoRef.current,
       sketchMoveGizmo: sketchMoveGizmoRef.current,
+      orbiting: cameraController?.isOrbiting() ?? false,
       patternCircAngleGizmo: patternCircAngleGizmoRef.current,
       solidPatternRectArrows: solidPatternRectArrowsRef.current,
       solidPatternCircAngleGizmo: solidPatternCircAngleGizmoRef.current,

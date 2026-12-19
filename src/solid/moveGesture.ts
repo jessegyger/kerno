@@ -7,6 +7,7 @@ import { formatSketchMm } from '../sketch/snaps';
 import { grabDragArrow, requestDragFocus, type MoveDragInputId } from '../ui/dragInput';
 import { worldUnitsPerPixel } from '../viewport/planes';
 import { dragDistance, faceFromHit, solidFaceUserData } from '../viewport/pointerMath';
+import { intersectUnclipped } from '../viewport/sectionMesh';
 import type { MoveHitPart } from './moveGizmo';
 import {
   axisMateToFaceTranslation,
@@ -243,6 +244,61 @@ function findEdgeInfo(
   return edgeInfoFromWire(edge, edgeRef.bodyId);
 }
 
+function pointUnclipped(pt: readonly [number, number, number], clipPlanes: readonly THREE.Plane[]): boolean {
+  if (!clipPlanes || clipPlanes.length === 0) return true;
+  const v = new THREE.Vector3(pt[0], pt[1], pt[2]);
+  for (const plane of clipPlanes) {
+    if (plane.distanceToPoint(v) < -1e-3) return false;
+  }
+  return true;
+}
+
+function collectVisibleMoveSnapTargets(host: ToolGestureHost): MoveSnapTargets {
+  const raw = collectMoveSnapTargets(host.solids, true);
+  const clipPlanes = host.clipPlanes;
+  if (!clipPlanes || clipPlanes.length === 0) return raw;
+  return {
+    ...raw,
+    points: raw.points.filter((p) => pointUnclipped(p.point, clipPlanes)),
+  };
+}
+
+/**
+ * Narrow snap points when hovering or planting on a picked face so occluded points behind
+ * the face, the world origin behind the body, or a curved face's hollow centroid never yank
+ * the Move gizmo away from the face the user is pointing at.
+ */
+function filterFaceSnapTargets(
+  targets: MoveSnapTargets,
+  faceHit: THREE.Intersection | undefined,
+  sourceFace: FacePlaneInfo | null,
+  camera: THREE.Camera,
+): MoveSnapTargets {
+  if (!faceHit) return targets;
+  const faceBodyId = (faceHit.object.userData?.bodyId as string | undefined) ?? null;
+  const maxVisibleDepth = faceHit.distance + 0.45;
+  const tmp = new THREE.Vector3();
+  return {
+    ...targets,
+    points: targets.points.filter((p) => {
+      if (faceBodyId && p.bodyId !== faceBodyId) return false;
+      tmp.set(p.point[0], p.point[1], p.point[2]);
+      if (camera.position.distanceTo(tmp) > maxVisibleDepth) return false;
+      if (p.label === 'Face Center') {
+        if (!sourceFace) return false;
+        const dx = p.point[0] - sourceFace.origin[0];
+        const dy = p.point[1] - sourceFace.origin[1];
+        const dz = p.point[2] - sourceFace.origin[2];
+        const planeDist = Math.abs(
+          dx * sourceFace.normal[0] + dy * sourceFace.normal[1] + dz * sourceFace.normal[2],
+        );
+        if (planeDist > 0.05) return false;
+      }
+      return true;
+    }),
+  };
+}
+
 function pickExactMarkerPoint(
   event: ToolPointer,
   host: ToolGestureHost,
@@ -307,7 +363,7 @@ function startDrag(hit: MoveHitPart, event: ToolPointer, host: ToolGestureHost):
       screenX: screen.screenX,
       screenY: screen.screenY,
       wpp: screen.wpp,
-      targets: collectMoveSnapTargets(host.solids, true),
+      targets: collectVisibleMoveSnapTargets(host),
       inputId,
     };
     gizmo.setHot(hit);
@@ -423,7 +479,7 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
       if (snapActive) {
         const rect = canvasRect(host);
         const excludedSet = new Set(excludeBodyIds);
-        const faceHits = host.raycaster.intersectObjects(host.solidGroup.children, true);
+        const faceHits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes, true);
         const faceHit = faceHits.find((entry) => {
           if (!solidFaceUserData(entry.object.userData)) return false;
           const bId = entry.object.userData?.bodyId as string | undefined;
@@ -596,6 +652,14 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
   const state = useMoveStore.getState();
   if (!state.active) return false;
 
+  if (host.orbiting) {
+    host.moveGizmo?.setHot(null);
+    state.setHoverPivot(null);
+    state.setSnapIndicator(null);
+    host.hoverFace?.(null);
+    return false;
+  }
+
   if (state.moveType !== 'pointToPoint' && state.pivot && host.moveGizmo && host.dom) {
     const hit = host.moveGizmo.hitTest(event.clientX, event.clientY, host.camera, host.dom);
     host.moveGizmo.setHot(hit);
@@ -615,12 +679,12 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
   }
 
   const snapActive = !event.shiftKey;
-  const targets = collectMoveSnapTargets(host.solids, true);
+  const targets = collectVisibleMoveSnapTargets(host);
 
   if (state.moveType === 'pointToPoint' && state.target === 'body') {
     host.moveGizmo?.setHot(null);
     state.setHoverPivot(null);
-    const frontHits = host.raycaster.intersectObjects(host.solidGroup.children, true);
+    const frontHits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes, true);
     const frontHit = frontHits.find((entry) => solidFaceUserData(entry.object.userData));
     const maxVisibleDepth = frontHit ? frontHit.distance + 0.45 : Infinity;
     const excludeSet = state.p2pOrigin && !state.copy ? new Set(state.bodyIds) : null;
@@ -650,10 +714,12 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
   }
 
   if (state.bodyIds.length === 0) {
-    const faceHits = host.raycaster.intersectObjects(host.solidGroup.children, true);
+    const faceHits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes, true);
     const faceHit = faceHits.find((entry) => solidFaceUserData(entry.object.userData));
     const faceBodyId = (faceHit?.object.userData?.bodyId as string | undefined) ?? null;
-    const picked = pickBestSnapPoint(event.clientX, event.clientY, host.camera, canvasRect(host), targets, {
+    const hoverFace = faceHit ? extractPickedFacePlane(faceHit) : null;
+    const hoverTargets = filterFaceSnapTargets(targets, faceHit, hoverFace, host.camera);
+    const picked = pickBestSnapPoint(event.clientX, event.clientY, host.camera, canvasRect(host), hoverTargets, {
       snapEnabled: snapActive,
       maxPx: 14,
       fallbackPoint: faceHit ? [faceHit.point.x, faceHit.point.y, faceHit.point.z] : null,
@@ -669,7 +735,7 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
         : null,
     );
     host.setCursor('');
-    return false;
+    return true;
   }
 
   state.setHoverPivot(null);
@@ -677,7 +743,7 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
   if (hasMoveStarted(state)) {
     const excludeBodyIds = state.copy ? [] : state.bodyIds;
     const excludedSet = new Set(excludeBodyIds);
-    const faceHits = host.raycaster.intersectObjects(host.solidGroup.children, true);
+    const faceHits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes, true);
     const faceHit = faceHits.find((entry) => {
       if (!solidFaceUserData(entry.object.userData)) return false;
       const bId = entry.object.userData?.bodyId as string | undefined;
@@ -746,8 +812,16 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
   const state = useMoveStore.getState();
   if (!state.active) return false;
 
+  if (host.orbiting) {
+    host.moveGizmo?.setHot(null);
+    state.setHoverPivot(null);
+    state.setSnapIndicator(null);
+    host.hoverFace?.(null);
+    return false;
+  }
+
   if (state.target === 'faces') {
-    const faceHits = host.raycaster.intersectObjects(host.solidGroup.children, true);
+    const faceHits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes, true);
     const faceHit = faceHits.find((entry) => solidFaceUserData(entry.object.userData));
     if (faceHit) {
       const pickedFace = extractMoveFaceSelection(faceHit);
@@ -761,10 +835,10 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
   const modifier = event.ctrlKey || event.metaKey || event.shiftKey;
   const snapActive = !event.shiftKey;
   const moveStarted = state.bodyIds.length > 0 && hasMoveStarted(state);
-  const targets = collectMoveSnapTargets(host.solids, true);
+  const targets = collectVisibleMoveSnapTargets(host);
 
   if (state.moveType === 'pointToPoint' && state.target === 'body') {
-    const frontHits = host.raycaster.intersectObjects(host.solidGroup.children, true);
+    const frontHits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes, true);
     const frontHit = frontHits.find((entry) => solidFaceUserData(entry.object.userData));
     const maxVisibleDepth = frontHit ? frontHit.distance + 0.45 : Infinity;
 
@@ -829,7 +903,7 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
   if (moveStarted && !modifier) {
     const excludeBodyIds = state.copy ? [] : state.bodyIds;
     const excludedSet = new Set(excludeBodyIds);
-    const faceHits = host.raycaster.intersectObjects(host.solidGroup.children, true);
+    const faceHits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes, true);
     const faceHit = faceHits.find((entry) => {
       if (!solidFaceUserData(entry.object.userData)) return false;
       const bId = entry.object.userData?.bodyId as string | undefined;
@@ -933,21 +1007,20 @@ function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean
   }
 
   // Initial plant / additive multi-body pick
-  const faceHits = host.raycaster.intersectObjects(host.solidGroup.children, true);
+  const faceHits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes, true);
   const faceHit = faceHits.find((entry) => solidFaceUserData(entry.object.userData));
   const edgeRef = host.edgeAt?.(event) ?? null;
   const sourceEdge = edgeRef ? findEdgeInfo(edgeRef, host) : null;
   const sourceFace = faceHit ? extractPickedFacePlane(faceHit) : null;
   const faceBodyId = (faceHit?.object.userData?.bodyId as string | undefined) ?? null;
 
+  const plantTargets = filterFaceSnapTargets(targets, faceHit, sourceFace, host.camera);
   const snapped = pickBestSnapPoint(
     event.clientX,
     event.clientY,
     host.camera,
     canvasRect(host),
-    faceBodyId
-      ? { ...targets, points: targets.points.filter((p) => p.bodyId === faceBodyId || p.bodyId === null) }
-      : targets,
+    plantTargets,
     {
       snapEnabled: snapActive,
       fallbackPoint: faceHit ? [faceHit.point.x, faceHit.point.y, faceHit.point.z] : sourceEdge?.mid ?? null,

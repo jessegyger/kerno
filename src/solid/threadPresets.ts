@@ -182,7 +182,7 @@ export function threadClearanceMm(fit: ThreadFit, customClearanceMm?: number | n
     case 'snug':
       return 0.08;
     case 'loose':
-      return 0.25;
+      return 0.3;
     case 'standard':
     default:
       return 0.15;
@@ -237,59 +237,55 @@ export function threadToothGeometry(
   profile: ThreadProfile,
   fit: ThreadFit,
   customClearanceMm?: number | null,
+  customDepthMm?: number | null,
 ): ThreadToothGeometry {
   const p = Math.max(0.2, pitch);
   const clearance = threadClearanceMm(fit, customClearanceMm);
 
-  if (profile === 'print') {
-    // 90° included (45° overhang from vertical): tan(45°) = 1.0
-    const crestFlat = p * 0.15;
-    const rootFlat = p * 0.15;
-    const flankAxial = (p - crestFlat - rootFlat) / 2; // 0.35·P
-    const depth = flankAxial; // 0.35·P → exact 45° overhang
+  const baseFlankDeg = profile === 'print' ? 45 : profile === 'print50' ? 50 : 60;
+  const crestFlat = profile === 'sharp' ? p * 0.125 : p * 0.15;
+  const defaultRootFlat = profile === 'sharp' ? p * 0.25 : p * 0.15;
+  const grooveMouthHalf = (p - crestFlat) / 2;
+  const defaultFlankAxial = (p - crestFlat - defaultRootFlat) / 2;
+  const tanBase = Math.tan((baseFlankDeg * Math.PI) / 180);
+  const defaultDepth = defaultFlankAxial * tanBase;
+
+  if (
+    typeof customDepthMm === 'number' &&
+    Number.isFinite(customDepthMm) &&
+    customDepthMm > 0
+  ) {
+    const depth = Math.max(0.05, customDepthMm);
+    // Keep exact 50/50 pitch symmetry (grooveMouthHalf + grooveRootHalf === p / 2)
+    // so phase-locked external + internal threads maintain identical flank clearance
+    // at any custom depth instead of opening an extra axial gap.
+    const maxFlankAxial = p * 0.42;
+    const flankAxial = Math.min(maxFlankAxial, depth / tanBase);
+    const customMouthHalf = p * 0.25 + flankAxial * 0.5;
+    const customRootHalf = p * 0.25 - flankAxial * 0.5;
+    const customCrestFlat = p - customMouthHalf * 2;
+    const customRootFlat = customRootHalf * 2;
+    const flankAngleDeg = Math.round((Math.atan2(depth, Math.max(1e-4, flankAxial)) * 180) / Math.PI);
     return {
       pitch: p,
       depth,
-      flankAngleDeg: 45,
-      crestFlat,
-      rootFlat,
-      grooveMouthHalf: (p - crestFlat) / 2,
-      grooveRootHalf: rootFlat / 2,
+      flankAngleDeg,
+      crestFlat: customCrestFlat,
+      rootFlat: customRootFlat,
+      grooveMouthHalf: customMouthHalf,
+      grooveRootHalf: customRootHalf,
       clearance,
     };
   }
 
-  if (profile === 'print50') {
-    // 80° included (50° overhang from vertical): tan(50°) ≈ 1.19175
-    const crestFlat = p * 0.15;
-    const rootFlat = p * 0.15;
-    const flankAxial = (p - crestFlat - rootFlat) / 2; // 0.35·P
-    const depth = flankAxial * Math.tan((50 * Math.PI) / 180); // ~0.4171·P → exact 50° overhang
-    return {
-      pitch: p,
-      depth,
-      flankAngleDeg: 50,
-      crestFlat,
-      rootFlat,
-      grooveMouthHalf: (p - crestFlat) / 2,
-      grooveRootHalf: rootFlat / 2,
-      clearance,
-    };
-  }
-
-  // Standard 60° ISO V-thread (60° included, 60° overhang from vertical)
-  const crestFlat = p * 0.125;
-  const rootFlat = p * 0.25;
-  const flankAxial = (p - crestFlat - rootFlat) / 2; // 0.3125·P
-  const depth = flankAxial * Math.tan((60 * Math.PI) / 180); // 0.541266·P (exact 5/8 H)
   return {
     pitch: p,
-    depth,
-    flankAngleDeg: 60,
+    depth: defaultDepth,
+    flankAngleDeg: baseFlankDeg,
     crestFlat,
-    rootFlat,
-    grooveMouthHalf: (p - crestFlat) / 2,
-    grooveRootHalf: rootFlat / 2,
+    rootFlat: defaultRootFlat,
+    grooveMouthHalf,
+    grooveRootHalf: defaultRootFlat / 2,
     clearance,
   };
 }

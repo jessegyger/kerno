@@ -77,6 +77,7 @@ export interface ExistingThreadOption {
   hand: ThreadHand;
   fit: ThreadFit;
   clearance?: string;
+  depth?: string;
   profile: ThreadProfile;
   leadIn: boolean;
   leadOut: boolean;
@@ -94,6 +95,8 @@ interface ThreadSession {
   fit: ThreadFit;
   /** Optional custom radial clearance override (mm). Blank uses fit preset. */
   clearance: string;
+  /** Optional custom radial tooth depth override (mm). Blank uses pitch + flank angle. */
+  depth: string;
   profile: ThreadProfile;
   modeled: boolean;
   /** User overrode auto internal/external after pick. */
@@ -144,16 +147,19 @@ interface ThreadSession {
   setHand: (hand: ThreadHand) => void;
   setFit: (fit: ThreadFit) => void;
   setClearance: (clearance: string) => void;
+  setDepth: (depth: string) => void;
   setProfile: (profile: ThreadProfile) => void;
   setModeled: (modeled: boolean) => void;
   setFullLength: (fullLength: boolean) => void;
   setLength: (length: string) => void;
   setOffset: (offset: string) => void;
+  setSpan: (offset: string, length?: string) => void;
   setFlipEnd: (flipEnd: boolean) => void;
   setLeadIn: (leadIn: boolean) => void;
   setLeadOut: (leadOut: boolean) => void;
   setShankClearance: (shankClearance: boolean) => void;
   setDraggingLength: (dragging: boolean) => void;
+  resetSettings: () => void;
   /** Re-resolve cylinder frame from live `solids` after an async edit-rollback finishes. */
   refreshFacesFromSolids: () => void;
   commit: () => void;
@@ -433,6 +439,10 @@ export function existingThreadOptions(excludeId: string | null): ExistingThreadO
         feat.params.clearance != null
           ? asExprString(feat.params.clearance as ExpressionInput)
           : undefined,
+      depth:
+        feat.params.depth != null
+          ? asExprString(feat.params.depth as ExpressionInput)
+          : undefined,
       profile: (feat.params.profile as ThreadProfile | undefined) ?? defaultThreadProfile(series),
       leadIn: feat.params.leadIn !== false,
       leadOut: feat.params.leadOut === true,
@@ -484,6 +494,17 @@ function resolvedClearanceOverrideMm(clearance: string): number | null {
   }
 }
 
+function resolvedDepthOverrideMm(depth: string): number | null {
+  if (!depth.trim()) return null;
+  try {
+    const doc = useDocumentStore.getState().document;
+    const mm = userLengthMm(depth, parameterContext(doc));
+    return Number.isFinite(mm) && mm > 0 ? mm : null;
+  } catch {
+    return null;
+  }
+}
+
 function featureParams(state: ThreadSession): Record<string, unknown> {
   const doc = useDocumentStore.getState().document;
   const ctx = parameterContext(doc);
@@ -508,6 +529,9 @@ function featureParams(state: ThreadSession): Record<string, unknown> {
   }
   if (state.clearance.trim()) {
     params.clearance = toLengthExpression(state.clearance, ctx).expr;
+  }
+  if (state.depth.trim()) {
+    params.depth = toLengthExpression(state.depth, ctx).expr;
   }
   if (!state.fullLength) {
     params.length = toLengthExpression(state.length || '10', ctx).expr;
@@ -591,6 +615,39 @@ function meshHasShoulderBeyond(
   return false;
 }
 
+/**
+ * Detect a ceiling or floor closing a hole at `tCap`: a flat face lying at that end whose rim
+ * sits on the bore radius. A hole end with one is blocked (a lid's top plate, a blind floor).
+ */
+function meshHasCapDisc(bodyId: string, cyl: ThreadCylinderFrame, tCap: number): boolean {
+  const solid = useKernelStore.getState().solids.find((s) => s.bodyId === bodyId);
+  if (!solid) return false;
+  const [ox, oy, oz] = cyl.origin;
+  const [dx, dy, dz] = cyl.axis;
+  for (const f of solid.faces) {
+    if (f.geomType !== 'plane') continue;
+    const pos = f.positions;
+    if (pos.length < 9) continue;
+    let tMinF = Infinity;
+    let tMaxF = -Infinity;
+    let rMaxF = 0;
+    for (let i = 0; i + 2 < pos.length; i += 3) {
+      const vx = pos[i] - ox;
+      const vy = pos[i + 1] - oy;
+      const vz = pos[i + 2] - oz;
+      const t = vx * dx + vy * dy + vz * dz;
+      if (t < tMinF) tMinF = t;
+      if (t > tMaxF) tMaxF = t;
+      const r = Math.hypot(vx - t * dx, vy - t * dy, vz - t * dz);
+      if (r > rMaxF) rMaxF = r;
+    }
+    if (tMaxF - tMinF < 0.05 && Math.abs((tMinF + tMaxF) * 0.5 - tCap) < 0.05 && Math.abs(rMaxF - cyl.radius) < 0.1) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Live mesh preview inputs for the viewport (exact 1:1 match with B-Rep kernel, <5 ms). */
 export function threadViewportPreviewSpecs(state: {
   face: ThreadFacePick | null;
@@ -603,6 +660,7 @@ export function threadViewportPreviewSpecs(state: {
   hand: ThreadHand;
   fit: ThreadFit;
   clearance?: string;
+  depth?: string;
   profile: ThreadProfile;
   fullLength: boolean;
   length: string;
@@ -624,8 +682,9 @@ export function threadViewportPreviewSpecs(state: {
   if (valid.length === 0) return [];
 
   const flipEnd = state.flipEnd === true;
-  const shankClearance = state.shankClearance !== false;
+  const shankClearance = state.shankClearance === true;
   const clearanceOverride = resolvedClearanceOverrideMm(state.clearance ?? '');
+  const depthOverride = resolvedDepthOverrideMm(state.depth ?? '');
 
   // Assign effective side per face: primary uses `state.side`, every additional face uses
   // its own detected concavity (convex shaft = external, concave hole = internal).
@@ -656,6 +715,46 @@ export function threadViewportPreviewSpecs(state: {
 
   const specs: ThreadPreviewSpec[] = [];
 
+  const endCapInnerRadius = (
+    bodyId: string,
+    cyl: ThreadCylinderFrame,
+    tEnd: number,
+  ): number => {
+    const solid = useKernelStore.getState().solids.find((s) => s.bodyId === bodyId);
+    if (!solid) return 0;
+    for (const f of solid.faces) {
+      if (f.geomType !== 'plane') continue;
+      const pos = f.positions;
+      if (pos.length < 9) continue;
+      let tMinF = Infinity;
+      let tMaxF = -Infinity;
+      let rMinF = Infinity;
+      let rMaxF = 0;
+      for (let i = 0; i + 2 < pos.length; i += 3) {
+        const vx = pos[i] - cyl.origin[0];
+        const vy = pos[i + 1] - cyl.origin[1];
+        const vz = pos[i + 2] - cyl.origin[2];
+        const t = vx * cyl.axis[0] + vy * cyl.axis[1] + vz * cyl.axis[2];
+        if (t < tMinF) tMinF = t;
+        if (t > tMaxF) tMaxF = t;
+        const px = vx - t * cyl.axis[0];
+        const py = vy - t * cyl.axis[1];
+        const pz = vz - t * cyl.axis[2];
+        const r = Math.hypot(px, py, pz);
+        if (r < rMinF) rMinF = r;
+        if (r > rMaxF) rMaxF = r;
+      }
+      if (
+        rMaxF <= cyl.radius + 0.08 &&
+        tMaxF - tMinF < 0.05 &&
+        Math.abs((tMinF + tMaxF) * 0.5 - tEnd) < 0.05
+      ) {
+        return rMinF > 0.05 && rMinF < cyl.radius - 0.05 ? rMinF : 0;
+      }
+    }
+    return 0;
+  };
+
   const makeEndFlags = (
     bodyId: string,
     cyl: ThreadCylinderFrame,
@@ -664,16 +763,21 @@ export function threadViewportPreviewSpecs(state: {
   ) => {
     const shoulderMin = side === 'external' && meshHasShoulderBeyond(bodyId, cyl, cyl.tMin, -1);
     const shoulderMax = side === 'external' && meshHasShoulderBeyond(bodyId, cyl, cyl.tMax, 1);
-    const openStart = span.tStart <= cyl.tMin + 1e-3 && !shoulderMin;
-    const openEnd = span.tEnd >= cyl.tMax - 1e-3 && !shoulderMax;
-    const wantStart = flipEnd ? state.leadOut === true : state.leadIn !== false;
-    const wantEnd = flipEnd ? state.leadIn !== false : state.leadOut === true;
-    const chamferStart = side === 'external' ? wantStart && !shoulderMin : wantStart;
-    const chamferEnd =
-      side === 'external'
-        ? (wantEnd && !shoulderMax) || (wantStart && shoulderMin && openEnd)
-        : wantEnd;
-    return { openStart, openEnd, chamferStart, chamferEnd };
+    // A hole whose end meets a ceiling/floor/plate is blocked there, not open.
+    const ceilingMin = side === 'internal' && meshHasCapDisc(bodyId, cyl, cyl.tMin);
+    const ceilingMax = side === 'internal' && meshHasCapDisc(bodyId, cyl, cyl.tMax);
+    const openStart = span.tStart <= cyl.tMin + 1e-3 && !shoulderMin && !ceilingMin;
+    const openEnd = span.tEnd >= cyl.tMax - 1e-3 && !shoulderMax && !ceilingMax;
+    const wantStart = flipEnd ? state.leadOut === true : state.leadIn === true;
+    const wantEnd = flipEnd ? state.leadIn === true : state.leadOut === true;
+    // "Chamfered tip" lands on whichever end of the thread is actually open (never mid-wall).
+    const chamferStart = wantStart && openStart;
+    const chamferEnd = (wantEnd && openEnd) || (wantStart && !openStart && openEnd);
+    const capInnerRadiusStart =
+      side === 'external' && openStart ? endCapInnerRadius(bodyId, cyl, cyl.tMin) : 0;
+    const capInnerRadiusEnd =
+      side === 'external' && openEnd ? endCapInnerRadius(bodyId, cyl, cyl.tMax) : 0;
+    return { openStart, openEnd, chamferStart, chamferEnd, capInnerRadiusStart, capInnerRadiusEnd };
   };
 
   // Emit phase-locked mating pairs
@@ -690,7 +794,7 @@ export function threadViewportPreviewSpecs(state: {
       face: extPick,
     });
     if (!(pitch > 0)) continue;
-    const tooth = threadToothGeometry(pitch, state.profile, state.fit, clearanceOverride);
+    const tooth = threadToothGeometry(pitch, state.profile, state.fit, clearanceOverride, depthOverride);
     const span = computeSpan(cyl.tMin, cyl.tMax, state.fullLength, flipEnd, state.offset, state.length);
     if (!span) continue;
 
@@ -720,6 +824,15 @@ export function threadViewportPreviewSpecs(state: {
     const mateEnd = Math.min(mateTMax, span.tEnd);
 
     const extFlags = makeEndFlags(extPick.bodyId, cyl, span, 'external');
+    const extRunoutDz = Math.min(pitch * 0.45, (span.tEnd - span.tStart) * 0.22);
+    const extTaperStart = !extFlags.openStart && span.tStart > cyl.tMin + 1e-3 ? span.tStart : undefined;
+    const extTaperEnd = !extFlags.openEnd && span.tEnd < cyl.tMax - 1e-3 ? span.tEnd : undefined;
+    const intFlags = makeEndFlags(
+      intPick.bodyId,
+      { ...mateCyl, origin: cyl.origin, axis: cyl.axis, tMin: mateTMin, tMax: mateTMax },
+      { tStart: mateStart, tEnd: mateEnd },
+      'internal',
+    );
     specs.push({
       bodyId: extPick.bodyId,
       origin: cyl.origin,
@@ -742,6 +855,8 @@ export function threadViewportPreviewSpecs(state: {
       chamferEnd: extFlags.chamferEnd,
       runoutStart: !extFlags.openStart,
       runoutEnd: !extFlags.openEnd,
+      capInnerRadiusStart: extFlags.capInnerRadiusStart,
+      capInnerRadiusEnd: extFlags.capInnerRadiusEnd,
       shankClearance,
     });
     if (mateEnd > mateStart + 1e-4) {
@@ -763,10 +878,13 @@ export function threadViewportPreviewSpecs(state: {
         profile: state.profile,
         phaseRef: span.tStart,
         phaseShift: pitch / 2,
-        chamferStart: extFlags.chamferStart,
-        chamferEnd: extFlags.chamferEnd,
-        runoutStart: mateStart > mateTMin + 1e-3,
-        runoutEnd: mateEnd < mateTMax - 1e-3,
+        chamferStart: intFlags.chamferStart,
+        chamferEnd: intFlags.chamferEnd,
+        runoutStart: mateStart > mateTMin + 1e-3 || (span.tStart > cyl.tMin + 1e-3 && Math.abs(mateStart - span.tStart) < 1e-2),
+        runoutEnd: mateEnd < mateTMax - 1e-3 || (span.tEnd < cyl.tMax - 1e-3 && Math.abs(mateEnd - span.tEnd) < 1e-2),
+        partnerTaperStart: extTaperStart,
+        partnerTaperEnd: extTaperEnd,
+        partnerTaperDz: extRunoutDz,
         shankClearance,
       });
     }
@@ -785,7 +903,7 @@ export function threadViewportPreviewSpecs(state: {
       face: pick,
     });
     if (!(pitch > 0)) continue;
-    const tooth = threadToothGeometry(pitch, state.profile, state.fit, clearanceOverride);
+    const tooth = threadToothGeometry(pitch, state.profile, state.fit, clearanceOverride, depthOverride);
     const span = computeSpan(cyl.tMin, cyl.tMax, state.fullLength, flipEnd, state.offset, state.length);
     if (!span) continue;
 
@@ -826,6 +944,8 @@ export function threadViewportPreviewSpecs(state: {
       chamferEnd: flags.chamferEnd,
       runoutStart: !flags.openStart,
       runoutEnd: !flags.openEnd,
+      capInnerRadiusStart: flags.capInnerRadiusStart,
+      capInnerRadiusEnd: flags.capInnerRadiusEnd,
       shankClearance,
     });
   }
@@ -1009,6 +1129,7 @@ export function committedDeferredThreadSpecs(
     hand: feature.params.hand === 'left' ? 'left' : 'right',
     fit: (feature.params.fit as ThreadFit | undefined) ?? defaultThreadFit(series),
     clearance: asExprString((feature.params.clearance as ExpressionInput | undefined) ?? ''),
+    depth: asExprString((feature.params.depth as ExpressionInput | undefined) ?? ''),
     profile: (feature.params.profile as ThreadProfile | undefined) ?? defaultThreadProfile(series),
     fullLength: feature.params.fullLength !== false,
     length: asExprString((feature.params.length as ExpressionInput | undefined) ?? '10'),
@@ -1056,6 +1177,7 @@ export function threadLengthArrowGeometry(state: {
   distance: number;
   maxDistance: number;
   offsetMm: number;
+  totalHeight: number;
 } | null {
   const cyl = state.face?.cylinder;
   if (!cyl) return null;
@@ -1102,7 +1224,7 @@ export function threadLengthArrowGeometry(state: {
     cyl.origin[1] + a[1] * startT + ry * radialPad,
     cyl.origin[2] + a[2] * startT + rz * radialPad,
   ];
-  return { origin, dir, distance, maxDistance, offsetMm };
+  return { origin, dir, distance, maxDistance, offsetMm, totalHeight: height };
 }
 
 export const useThreadStore = create<ThreadSession>((set, get) => ({
@@ -1115,6 +1237,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
   hand: 'right',
   fit: defaultThreadFit('print'),
   clearance: '',
+  depth: '',
   profile: defaultThreadProfile('print'),
   modeled: false,
   sideLocked: false,
@@ -1122,9 +1245,9 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
   length: '10',
   offset: '',
   flipEnd: false,
-  leadIn: true,
+  leadIn: false,
   leadOut: false,
-  shankClearance: true,
+  shankClearance: false,
   face: null,
   faces: [],
   mateFace: null,
@@ -1181,6 +1304,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       hand: 'right',
       fit: defaultThreadFit(series),
       clearance: '',
+      depth: '',
       profile: defaultThreadProfile(series),
       modeled: false,
       sideLocked: false,
@@ -1188,9 +1312,9 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       length,
       offset: '',
       flipEnd,
-      leadIn: true,
+      leadIn: false,
       leadOut: false,
-      shankClearance: true,
+      shankClearance: false,
       face,
       faces: face ? [face] : [],
       mateFace: null,
@@ -1304,6 +1428,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
           ? feature.params.fit
           : defaultThreadFit(series),
       clearance: asExprString((feature.params.clearance as ExpressionInput | undefined) ?? ''),
+      depth: asExprString((feature.params.depth as ExpressionInput | undefined) ?? ''),
       profile:
         feature.params.profile === 'print' ||
         feature.params.profile === 'print50' ||
@@ -1321,7 +1446,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       flipEnd: feature.params.flipEnd === true,
       leadIn: feature.params.leadIn === true,
       leadOut: feature.params.leadOut === true,
-      shankClearance: feature.params.shankClearance !== false,
+      shankClearance: feature.params.shankClearance === true,
       face,
       faces,
       mateFace,
@@ -1586,6 +1711,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       hand: match.hand,
       fit: match.fit,
       clearance: match.clearance ?? '',
+      depth: match.depth ?? '',
       profile: match.profile,
       leadIn: match.leadIn,
       leadOut: match.leadOut,
@@ -1601,6 +1727,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
       series,
       size,
       pitchOverride: '',
+      depth: '',
       fit: defaultThreadFit(series),
       profile: defaultThreadProfile(series),
       error: null,
@@ -1609,7 +1736,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
   },
 
   setSize: (size) => {
-    set({ size, pitchOverride: '', error: null });
+    set({ size, pitchOverride: '', depth: '', error: null });
     get().syncPreview();
   },
 
@@ -1648,8 +1775,13 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
     get().syncPreview();
   },
 
+  setDepth: (depth) => {
+    set({ depth, error: null });
+    get().syncPreview();
+  },
+
   setProfile: (profile) => {
-    set({ profile, error: null });
+    set({ profile, depth: '', error: null });
     get().syncPreview();
   },
 
@@ -1675,6 +1807,15 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
 
   setOffset: (offset) => {
     set({ offset, error: null });
+    get().syncPreview();
+  },
+
+  setSpan: (offset, length) => {
+    if (length !== undefined) {
+      set({ offset, length, fullLength: false, error: null });
+    } else {
+      set({ offset, error: null });
+    }
     get().syncPreview();
   },
 
@@ -1704,6 +1845,39 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
     if (wasDragging && !draggingLength) {
       get().syncPreview();
     }
+  },
+
+  resetSettings: () => {
+    const state = get();
+    const series: ThreadSeries = 'print';
+    const face = state.face;
+    const size = nearestSize(series, face?.radius) || defaultThreadSize(series);
+    const length = face?.cylinder ? formatSketchMm(face.cylinder.tMax - face.cylinder.tMin) : '10';
+    let flipEnd = false;
+    if (face?.cylinder && state.side === 'external') {
+      const shoulderMin = meshHasShoulderBeyond(face.bodyId, face.cylinder, face.cylinder.tMin, -1);
+      const shoulderMax = meshHasShoulderBeyond(face.bodyId, face.cylinder, face.cylinder.tMax, 1);
+      if (shoulderMin && !shoulderMax) flipEnd = true;
+    }
+    set({
+      series,
+      size,
+      pitchOverride: '',
+      depth: '',
+      hand: 'right',
+      fit: defaultThreadFit(series),
+      clearance: '',
+      profile: defaultThreadProfile(series),
+      fullLength: true,
+      length,
+      offset: '',
+      flipEnd,
+      leadIn: false,
+      leadOut: false,
+      shankClearance: false,
+      error: null,
+    });
+    get().syncPreview();
   },
 
   syncPreview: () => {
@@ -1751,6 +1925,18 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
         const c = userLengthMm(state.clearance, ctx);
         if (c < 0) {
           set({ error: 'Clearance must be zero or positive.' });
+          return;
+        }
+      } catch (err) {
+        set({ error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+    }
+    if (state.depth.trim()) {
+      try {
+        const d = userLengthMm(state.depth, ctx);
+        if (!(d > 0)) {
+          set({ error: 'Thread depth must be greater than zero.' });
           return;
         }
       } catch (err) {
@@ -1837,6 +2023,7 @@ export const useThreadStore = create<ThreadSession>((set, get) => ({
           hand: state.hand,
           fit: state.fit,
           clearance: state.clearance,
+          depth: state.depth,
           profile: state.profile,
           modeled: state.modeled,
           sideLocked: state.sideLocked,

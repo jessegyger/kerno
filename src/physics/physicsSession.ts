@@ -19,6 +19,8 @@ export interface PhysicsMotorSpec {
   reversed: boolean;
   /** Torque multiplier [0.2..3.0]. */
   torqueScale: number;
+  /** Dynamite mode: unlocks 1–10,000 RPM with high-impulse instant spin-up. */
+  turbo?: boolean;
 }
 
 export interface PhysicsFloorSpec {
@@ -74,6 +76,8 @@ interface PhysicsState {
   floorPlane: PhysicsFloorSpec | null;
   soundEnabled: boolean;
   stressEnabled: boolean;
+  /** Optional global part-on-part friction override [0..1] (null = per-material default). */
+  frictionOverride: number | null;
   /** Live telemetry for the HUD readout. */
   maxStress: number;
   isBinding: boolean;
@@ -99,7 +103,7 @@ interface PhysicsState {
   cancelWeld: () => void;
   removeWeldGroup: (index: number) => void;
   addOrSelectMotor: (bodyId: string, autoAxis: [number, number, number]) => void;
-  updateMotor: (bodyId: string, patch: Partial<Pick<PhysicsMotorSpec, 'rpm' | 'reversed' | 'torqueScale' | 'axisMode'>>) => void;
+  updateMotor: (bodyId: string, patch: Partial<Pick<PhysicsMotorSpec, 'rpm' | 'reversed' | 'torqueScale' | 'axisMode' | 'turbo'>>) => void;
   removeMotor: (bodyId: string) => void;
   setBottomFace: (pointMm: [number, number, number], outwardNormal: [number, number, number]) => void;
   clearBottomFace: () => void;
@@ -107,6 +111,7 @@ interface PhysicsState {
   setFloorEnabled: (enabled: boolean) => void;
   setSoundEnabled: (enabled: boolean) => void;
   setStressEnabled: (enabled: boolean) => void;
+  setFrictionOverride: (friction: number | null) => void;
   setHoveredBodyId: (bodyId: string | null) => void;
   setHoveredFloorFace: (face: HoveredPhysicsFace | null) => void;
   setGrabbedBodyId: (bodyId: string | null) => void;
@@ -130,6 +135,7 @@ export const usePhysicsStore = create<PhysicsState>((set, get) => ({
   floorPlane: null,
   soundEnabled: true,
   stressEnabled: true,
+  frictionOverride: null,
   maxStress: 0,
   isBinding: false,
   contactCount: 0,
@@ -380,6 +386,13 @@ export const usePhysicsStore = create<PhysicsState>((set, get) => ({
     set({ soundEnabled });
   },
   setStressEnabled: (stressEnabled) => set({ stressEnabled }),
+  setFrictionOverride: (frictionOverride) =>
+    set({
+      frictionOverride:
+        frictionOverride === null
+          ? null
+          : Math.max(0, Math.min(1, Number.isFinite(frictionOverride) ? frictionOverride : 0)),
+    }),
   setHoveredBodyId: (hoveredBodyId) => set({ hoveredBodyId }),
   setHoveredFloorFace: (hoveredFloorFace) => set({ hoveredFloorFace }),
   setGrabbedBodyId: (grabbedBodyId) => set({ grabbedBodyId }),

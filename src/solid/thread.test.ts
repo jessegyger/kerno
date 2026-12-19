@@ -197,6 +197,44 @@ describe('thread command, tool, deferred vs modeled, export realize', () => {
     expect(zMaxAfter).toBeLessThanOrEqual(zMaxBefore + 1e-3);
   });
 
+  it('cuts a full-length modeled thread on a large Ø114 × 66 mm cylinder (jar lid)', () => {
+    // Regression: the groove cutter used to kink into a flat lip exactly on the crest cylinder,
+    // leaving a helical edge lying on the host surface. SMLib rejected that cut ("faces on or
+    // tangent" / tool taken for outside) on large diameters such as this jar lid.
+    const cyl = globalCommandRegistry.get('solid.cylinder')!;
+    const bigDoc = () =>
+      cyl.execute(createNewDocument(), {
+        id: 'cyl',
+        diameter: '114.30345 mm',
+        height: '66.135 mm',
+        center: [0, 0, 0],
+        plane: {
+          kind: 'datum',
+          datum: 'xy',
+          origin: [0, 0, 0],
+          x: [1, 0, 0],
+          y: [0, 1, 0],
+          normal: [0, 0, 1],
+        },
+        operation: 'new_body',
+      });
+    const probed = regenerateDocument(bigDoc(), adapter);
+    const face = sideFaceRef(probed);
+    const doc = globalCommandRegistry.get('solid.thread')!.execute(bigDoc(), {
+      id: 'feat_thread_big',
+      series: 'print',
+      size: 'AUTO',
+      side: 'external',
+      modeled: true,
+      body: face.body,
+      face,
+    });
+    const regen = regenerateDocument(doc, adapter);
+    const report = regen.features.find((f) => f.id === 'feat_thread_big');
+    expect(report?.status, report?.statusMessage).not.toBe('error');
+    expect(regen.solids[0].volume).toBeLessThan(probed.solids[0].volume - 100);
+  }, 120000);
+
   it('threads a mating shaft + hole pair simultaneously with interlocking clearance', () => {
     const plane = {
       kind: 'datum' as const,

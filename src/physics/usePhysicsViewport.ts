@@ -5,6 +5,7 @@ import type { TessellatedSolid } from '../kernel/client';
 import { PhysicsAudioEngine } from './physicsAudio';
 import { ensureRapier, PhysicsWorldController } from './physicsEngine';
 import { setPhysicsRuntimeBridge, usePhysicsStore } from './physicsSession';
+import { extractPhysicsThreadPairs } from './threadCoupling';
 import type { PhysicsViewportOverlay } from '../viewport/physicsOverlay';
 
 interface UsePhysicsViewportArgs {
@@ -136,6 +137,7 @@ export function usePhysicsViewport({
   const floorPlane = usePhysicsStore((s) => s.floorPlane);
   const soundEnabled = usePhysicsStore((s) => s.soundEnabled);
   const stressEnabled = usePhysicsStore((s) => s.stressEnabled);
+  const frictionOverride = usePhysicsStore((s) => s.frictionOverride);
   const resetNonce = usePhysicsStore((s) => s.resetNonce);
   const shakeNonce = usePhysicsStore((s) => s.shakeNonce);
 
@@ -221,6 +223,7 @@ export function usePhysicsViewport({
             : { pointMm: bounds.autoFloorPointMm, normal: floorNormal }
           : null;
 
+        const threadPairs = extractPhysicsThreadPairs(curDoc, visibleSolids);
         const ctrl = new PhysicsWorldController({
           solids: visibleSolids,
           fixedBodyIds: new Set(state.pinnedBodyIds),
@@ -229,6 +232,8 @@ export function usePhysicsViewport({
           materialByBodyId,
           gravityDir: state.gravityDir,
           gravityScale: state.gravityEnabled ? 1 : 0,
+          friction: state.frictionOverride,
+          threadPairs,
           floorPlane: activeFloor,
         });
         const audio = new PhysicsAudioEngine();
@@ -337,6 +342,7 @@ export function usePhysicsViewport({
       lastMatricesRef.current.size > 0 ? lastMatricesRef.current : undefined,
     );
     ctrl.setGravity(gravityDir, gravityEnabled ? 1 : 0);
+    ctrl.setFriction(frictionOverride);
 
     const visibleSolids = displaySolids.filter((s) => document.bodies[s.bodyId]?.visible !== false);
     const bounds = computeSceneBounds(visibleSolids, gravityDir);
@@ -373,6 +379,7 @@ export function usePhysicsViewport({
     floorPlane,
     soundEnabled,
     stressEnabled,
+    frictionOverride,
     displaySolids,
     document,
     physicsOverlayRef,

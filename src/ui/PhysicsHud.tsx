@@ -7,8 +7,8 @@ import {
   Pause,
   Play,
   RefreshCw,
-  RotateCcw,
   RotateCw,
+  Square,
   Volume2,
   VolumeX,
   X,
@@ -43,11 +43,13 @@ export function PhysicsHud() {
   const floorPlane = usePhysicsStore((s) => s.floorPlane);
   const soundEnabled = usePhysicsStore((s) => s.soundEnabled);
   const stressEnabled = usePhysicsStore((s) => s.stressEnabled);
+  const frictionOverride = usePhysicsStore((s) => s.frictionOverride);
   const isBinding = usePhysicsStore((s) => s.isBinding);
   const maxStress = usePhysicsStore((s) => s.maxStress);
   const error = usePhysicsStore((s) => s.error);
 
   const toggleRunning = usePhysicsStore((s) => s.toggleRunning);
+  const setRunning = usePhysicsStore((s) => s.setRunning);
   const setMode = usePhysicsStore((s) => s.setMode);
   const togglePinnedBody = usePhysicsStore((s) => s.togglePinnedBody);
   const clearPinnedBodies = usePhysicsStore((s) => s.clearPinnedBodies);
@@ -62,6 +64,7 @@ export function PhysicsHud() {
   const setFloorEnabled = usePhysicsStore((s) => s.setFloorEnabled);
   const setSoundEnabled = usePhysicsStore((s) => s.setSoundEnabled);
   const setStressEnabled = usePhysicsStore((s) => s.setStressEnabled);
+  const setFrictionOverride = usePhysicsStore((s) => s.setFrictionOverride);
   const requestReset = usePhysicsStore((s) => s.requestReset);
   const close = usePhysicsStore((s) => s.close);
 
@@ -105,9 +108,14 @@ export function PhysicsHud() {
         hasCustomFloor={Boolean(floorPlane)}
         soundEnabled={soundEnabled}
         stressEnabled={stressEnabled}
+        frictionOverride={frictionOverride}
         isBinding={isBinding}
         maxStress={maxStress}
         toggleRunning={toggleRunning}
+        onStop={() => {
+          setRunning(false);
+          requestReset();
+        }}
         setMode={setMode}
         togglePinnedBody={togglePinnedBody}
         clearPinnedBodies={clearPinnedBodies}
@@ -122,7 +130,7 @@ export function PhysicsHud() {
         setFloorEnabled={setFloorEnabled}
         setSoundEnabled={setSoundEnabled}
         setStressEnabled={setStressEnabled}
-        requestReset={requestReset}
+        setFrictionOverride={setFrictionOverride}
         onClose={close}
       />
     </ToolHudShell>
@@ -167,9 +175,11 @@ function PhysicsHudBody({
   hasCustomFloor,
   soundEnabled,
   stressEnabled,
+  frictionOverride,
   isBinding,
   maxStress,
   toggleRunning,
+  onStop,
   setMode,
   togglePinnedBody,
   clearPinnedBodies,
@@ -184,7 +194,7 @@ function PhysicsHudBody({
   setFloorEnabled,
   setSoundEnabled,
   setStressEnabled,
-  requestReset,
+  setFrictionOverride,
   onClose,
 }: {
   running: boolean;
@@ -199,9 +209,11 @@ function PhysicsHudBody({
   hasCustomFloor: boolean;
   soundEnabled: boolean;
   stressEnabled: boolean;
+  frictionOverride: number | null;
   isBinding: boolean;
   maxStress: number;
   toggleRunning: () => void;
+  onStop: () => void;
   setMode: (mode: PhysicsInteractMode) => void;
   togglePinnedBody: (id: string) => void;
   clearPinnedBodies: () => void;
@@ -211,7 +223,7 @@ function PhysicsHudBody({
   removeWeldGroup: (index: number) => void;
   updateMotor: (
     bodyId: string,
-    patch: Partial<Pick<PhysicsMotorSpec, 'rpm' | 'reversed' | 'torqueScale' | 'axisMode'>>,
+    patch: Partial<Pick<PhysicsMotorSpec, 'rpm' | 'reversed' | 'torqueScale' | 'axisMode' | 'turbo'>>,
   ) => void;
   removeMotor: (bodyId: string) => void;
   clearBottomFace: () => void;
@@ -219,7 +231,7 @@ function PhysicsHudBody({
   setFloorEnabled: (enabled: boolean) => void;
   setSoundEnabled: (enabled: boolean) => void;
   setStressEnabled: (enabled: boolean) => void;
-  requestReset: () => void;
+  setFrictionOverride: (friction: number | null) => void;
   onClose: () => void;
 }) {
   const layout = useHudLayout();
@@ -465,22 +477,54 @@ function PhysicsHudBody({
                     </button>
                   </div>
                 </div>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: cssVar('text-muted') }}>
-                  <span style={{ minWidth: 28 }}>RPM</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: cssVar('text-muted') }}>
+                  <span style={{ minWidth: 26 }}>RPM</span>
                   <input
                     type="range"
                     aria-label={`${bodyLabel(motor.bodyId)} RPM`}
-                    min={0}
-                    max={200}
-                    step={5}
+                    min={motor.turbo ? 1 : 0}
+                    max={motor.turbo ? 10000 : 200}
+                    step={motor.turbo ? 50 : 5}
                     value={motor.rpm}
                     onChange={(e) => updateMotor(motor.bodyId, { rpm: Number(e.target.value) })}
-                    style={{ flex: 1, accentColor: '#22c55e' }}
+                    style={{ flex: 1, minWidth: 0, accentColor: motor.turbo ? '#ef4444' : '#22c55e' }}
                   />
-                  <span style={{ minWidth: 32, textAlign: 'right', color: cssVar('text'), fontVariantNumeric: 'tabular-nums' }}>
+                  <span
+                    style={{
+                      minWidth: motor.turbo ? 38 : 28,
+                      textAlign: 'right',
+                      color: motor.turbo ? '#f87171' : cssVar('text'),
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
                     {motor.rpm}
                   </span>
-                </label>
+                  <button
+                    type="button"
+                    aria-label={`Dynamite RPM mode for ${bodyLabel(motor.bodyId)}`}
+                    aria-pressed={Boolean(motor.turbo)}
+                    title={motor.turbo ? 'Exit dynamite mode (back to 0–200 RPM)' : 'Dynamite mode: unlock 1–10,000 RPM'}
+                    onClick={() => {
+                      const nextTurbo = !motor.turbo;
+                      if (nextTurbo) {
+                        updateMotor(motor.bodyId, { turbo: true, rpm: Math.max(1, motor.rpm) });
+                      } else {
+                        updateMotor(motor.bodyId, { turbo: false, rpm: Math.min(200, motor.rpm) });
+                      }
+                    }}
+                    style={{
+                      ...clearXBtnStyle,
+                      width: 22,
+                      height: 20,
+                      fontSize: 12,
+                      lineHeight: 1,
+                      borderColor: motor.turbo ? 'rgba(239,68,68,0.65)' : 'rgba(255,255,255,0.12)',
+                      background: motor.turbo ? 'rgba(239,68,68,0.22)' : 'rgba(255,255,255,0.04)',
+                    }}
+                  >
+                    🧨
+                  </button>
+                </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10.5 }}>
                   <span style={{ color: cssVar('text-muted') }}>Axis</span>
                   {(['auto', 'x', 'y', 'z'] as MotorAxisMode[]).map((ax) => (
@@ -550,7 +594,46 @@ function PhysicsHudBody({
         </div>
       </div>
 
-      {/* 4. Options row cleanly at the bottom */}
+      {/* 4. Friction override (0.00 = frictionless sliding for threads & gears) */}
+      <div style={sectionCardStyle}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11 }}>
+          <span style={{ color: cssVar('text-muted'), minWidth: 44 }}>Friction</span>
+          <input
+            type="range"
+            aria-label="Part friction"
+            min={0}
+            max={1}
+            step={0.01}
+            value={frictionOverride ?? 0.03}
+            onChange={(e) => setFrictionOverride(Number(e.target.value))}
+            style={{ flex: 1, accentColor: '#22c55e' }}
+            title="Override part-on-part friction (0.00 = frictionless)"
+          />
+          <span
+            style={{
+              minWidth: 32,
+              textAlign: 'right',
+              color: cssVar('text'),
+              fontVariantNumeric: 'tabular-nums',
+            }}
+          >
+            {frictionOverride === null ? 'Auto' : frictionOverride.toFixed(2)}
+          </span>
+          {frictionOverride !== null ? (
+            <button
+              type="button"
+              onClick={() => setFrictionOverride(null)}
+              style={{ ...clearXBtnStyle, width: 20, height: 20 }}
+              title="Restore per-material friction"
+              aria-label="Reset friction to material default"
+            >
+              <X size={11} />
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {/* 5. Options row cleanly at the bottom */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', paddingTop: 2 }}>
         <button
           type="button"
@@ -609,30 +692,37 @@ function PhysicsHudBody({
         </button>
         <button
           type="button"
-          onClick={requestReset}
+          onClick={onStop}
+          aria-label="Stop and reset"
+          title="Stop and reset all bodies to their CAD positions"
           style={{
             ...hudModeBtnStyle('analysis', false),
             display: 'inline-flex',
             alignItems: 'center',
-            gap: 4,
+            justifyContent: 'center',
+            width: 34,
+            height: 30,
+            padding: 0,
           }}
-          title="Reset all bodies to their CAD positions"
         >
-          <RotateCcw size={13} />
-          Reset
+          <Square size={13} fill="currentColor" />
         </button>
         <button
           type="button"
           onClick={toggleRunning}
+          aria-label={running ? 'Pause' : 'Play'}
+          title={running ? 'Pause simulation' : 'Play simulation'}
           style={{
             ...hudCommitBtnStyle('analysis', false),
             display: 'inline-flex',
             alignItems: 'center',
-            gap: 5,
+            justifyContent: 'center',
+            width: 38,
+            height: 30,
+            padding: 0,
           }}
         >
-          {running ? <Pause size={13} /> : <Play size={13} />}
-          {running ? 'Pause' : 'Simulate'}
+          {running ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" />}
         </button>
       </HudActions>
     </>

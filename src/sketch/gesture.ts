@@ -60,6 +60,8 @@ export interface ToolGestureHost {
   rememberFace: (face: PickedFace) => void;
   /** Highlight a solid face under the pointer (e.g. while picking a sketch plane). */
   hoverFace?: (faceKey: string | null) => void;
+  /** True while the camera is actively orbiting/panning so tools skip hover updates. */
+  orbiting?: boolean;
   /** The fillet radius arrow(s), when that tool is open (1 for Constant/Chord/Vertex, 2 for Variable Start/End). */
   filletArrow?: ExtrudeArrow | null;
   filletArrows?: ExtrudeArrow[];

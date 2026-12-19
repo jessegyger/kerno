@@ -48,12 +48,15 @@ describe('ThreadHud', () => {
     expect(html).toContain('External');
     expect(html).toContain('Internal');
     expect(html).toContain('Modeled helix');
-    expect(html).toContain('Deferred');
+    expect(html).toContain('Reset');
+    expect(html).not.toContain('Deferred');
+    expect(html).not.toContain('Turns');
+    expect(html).not.toContain('Far chamfer');
     expect(html).toContain('Pick a cylinder face');
     expect(html).not.toContain('feat_');
   });
 
-  it('shows a human face label, length slider, and never a raw feat_ id', () => {
+  it('shows a human face label, start and length inputs, and never a raw feat_ id', () => {
     useThreadStore.setState({
       active: true,
       editingId: null,
@@ -67,7 +70,7 @@ describe('ThreadHud', () => {
       profile: 'sharp',
       modeled: true,
       sideLocked: false,
-      fullLength: true,
+      fullLength: false,
       length: '10',
       offset: '',
       flipEnd: false,
@@ -119,7 +122,11 @@ describe('ThreadHud', () => {
     useThreadStore.setState({ active: false, face: null, error: null });
 
     expect(html).toContain('Ø8 internal');
-    expect(html).toContain('Thread length slider');
+    expect(html).toContain('Thread length');
+    expect(html).toContain('Thread offset');
+    expect(html).toContain('Start (Tip)');
+    expect(html).not.toContain('Thread length slider');
+    expect(html).toContain('Shank clearance');
     expect(html).toContain('Flip end');
     expect(html).not.toContain('feat_b28934598');
   });

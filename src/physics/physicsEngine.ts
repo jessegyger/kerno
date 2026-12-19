@@ -3,6 +3,9 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import type { AppearanceMaterialId } from '../core/document/types';
 import type { TessellatedSolid } from '../kernel/client';
 import { buildExactSlabConvexPrisms, isNearlyConvexSolid } from './solidPrismDecomp';
+import type { PhysicsThreadPair } from './threadCoupling';
+
+export type { PhysicsThreadPair } from './threadCoupling';
 
 export type PhysicsSolidInput = Pick<TessellatedSolid, 'bodyId' | 'faces'>;
 
@@ -99,6 +102,8 @@ export interface PhysicsMotorConfig {
   reversed?: boolean;
   /** Torque multiplier [0.2 .. 3.0], default 1.0. */
   torqueScale?: number;
+  /** Dynamite mode: unlocks 1–10,000 RPM with high-impulse instant spin-up. */
+  turbo?: boolean;
 }
 
 export interface PhysicsWorldOptions {
@@ -113,6 +118,10 @@ export interface PhysicsWorldOptions {
   gravityDir?: [number, number, number];
   /** Gravity strength multiplier (1 = Earth gravity, 0 = zero-G). */
   gravityScale?: number;
+  /** Optional global part-on-part friction override in [0, 1] (null/undefined = per-material default). */
+  friction?: number | null;
+  /** Optional mated helical thread pairs driven by exact analytic screw kinematics while engaged. */
+  threadPairs?: PhysicsThreadPair[];
   /** Optional floor plane in CAD mm. */
   floorPlane?: { pointMm: [number, number, number]; normal: [number, number, number] } | null;
 }
@@ -467,8 +476,28 @@ export class PhysicsWorldController {
   private floorInitialPointMm: [number, number, number] | null = null;
   private grab: ActiveGrab | null = null;
   private motors = new Map<string, PhysicsMotorConfig>();
+  private threadPairs: Array<{
+    cfg: PhysicsThreadPair;
+    engaged: boolean;
+    theta: number;
+    /** Unclamped spin speed while engaged so Dynamite >1,800 RPM isn't capped by Rapier's internal maxAngvel. */
+    omega: number;
+    anchorId: string;
+    dynId: string;
+    /** Sign relating +dTheta around axisDir to +unscrew (separating dyn from anchor). */
+    unscrewThetaSign: number;
+    /** True when +axisDir separates dyn from anchor (otherwise -axisDir). */
+    travelSign: number;
+    origin0Phys: THREE.Vector3;
+    axis0: THREE.Vector3;
+    dynCom0Phys: THREE.Vector3;
+    anchorCom0Phys: THREE.Vector3;
+    lastStopStress: number;
+  }> = [];
+  private threadBodyBit = new Map<string, number>();
   private gravityDir: [number, number, number] = [0, 0, -1];
   private gravityScale = 1;
+  private frictionOverride: number | null = null;
   private disposed = false;
 
   // Non-inertial base reference frame (D'Alembert inertial forcing):
@@ -484,20 +513,24 @@ export class PhysicsWorldController {
   constructor(opts: PhysicsWorldOptions) {
     this.gravityDir = normalize3(opts.gravityDir ?? [0, 0, -1]);
     this.gravityScale = opts.gravityScale ?? 1;
+    this.frictionOverride =
+      typeof opts.friction === 'number' && Number.isFinite(opts.friction)
+        ? Math.max(0, Math.min(1, opts.friction))
+        : null;
 
     const g = this.computeGravityVec();
     this.world = new RAPIER.World(g);
 
-    // Crisp, stable sub-mm CAD solver for slots, bearings, and meshing gears:
+    // Crisp, stable sub-mm CAD solver for slots, bearings, threads, and meshing gears:
     // - contact_natural_frequency = 30 Hz stays well below the 1/240s Nyquist limit (zero bounce explosions!)
-    // - normalizedPredictionDistance = 0.012 (0.12 mm) catches approaching gear teeth before impact
-    //   (preventing 5 mm tooth clipping!) while staying below tight 0.15 mm slot clearances.
+    // - normalizedPredictionDistance = 0.002 (0.02 mm) prevents speculative contact wedging inside
+    //   tight 0.075-0.15 mm/side 3D-printed thread clearances while remaining well above allowed error (0.002 mm).
     const ip = this.world.integrationParameters;
     ip.dt = 1 / 240;
     ip.numSolverIterations = 12;
     ip.numInternalPgsIterations = 2;
     ip.normalizedAllowedLinearError = 0.0002; // 0.002 mm
-    ip.normalizedPredictionDistance = 0.012; // 0.12 mm predictive contact margin
+    ip.normalizedPredictionDistance = 0.002; // 0.02 mm predictive contact margin
     ip.contact_natural_frequency = 30;
 
     // Pre-merge all solid geometries
@@ -645,7 +678,7 @@ export class PhysicsWorldController {
         const createdColliders: RAPIER.Collider[] = [];
         for (const desc of colliderDescs) {
           desc
-            .setFriction(mat.friction)
+            .setFriction(this.frictionOverride ?? mat.friction)
             .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
             .setRestitution(mat.restitution)
             .setContactSkin(0)
@@ -684,8 +717,103 @@ export class PhysicsWorldController {
       this.setMotors(opts.motors);
     }
 
+    if (opts.threadPairs && opts.threadPairs.length > 0) {
+      this.initThreadPairs(opts.threadPairs);
+    }
+
     if (opts.floorPlane) {
       this.setFloorPlane(opts.floorPlane.pointMm, opts.floorPlane.normal);
+    }
+  }
+
+  private initThreadPairs(pairs: PhysicsThreadPair[]): void {
+    this.threadPairs = [];
+    this.threadBodyBit.clear();
+    let nextBitIdx = 1;
+    for (const cfg of pairs) {
+      const recA = this.bodies.get(cfg.bodyA);
+      const recB = this.bodies.get(cfg.bodyB);
+      if (!recA || !recB) continue;
+      if (recA.rigidBody.handle === recB.rigidBody.handle) continue;
+
+      // Anchor = fixed body when one is pinned, otherwise bodyA (external/bolt/jar)
+      const aFixed = recA.meta.fixed;
+      const bFixed = recB.meta.fixed;
+      const anchorId = bFixed && !aFixed ? cfg.bodyB : cfg.bodyA;
+      const dynId = anchorId === cfg.bodyA ? cfg.bodyB : cfg.bodyA;
+      const anchorRec = this.bodies.get(anchorId)!;
+      const dynRec = this.bodies.get(dynId)!;
+
+      // cfg.axisDir always points from bodyA (ext) toward bodyB (int) release direction.
+      // If bodyB is the anchor (nut pinned, bolt spins), moving bodyA opposite axisDir pulls it free.
+      const travelSign = dynId === cfg.bodyB ? 1 : -1;
+      const unscrewThetaSign = cfg.hand === 'right' ? travelSign : -travelSign;
+
+      const assignBit = (id: string) => {
+        if (this.threadBodyBit.has(id)) return;
+        if (nextBitIdx <= 15) {
+          this.threadBodyBit.set(id, 1 << nextBitIdx);
+          nextBitIdx += 1;
+        }
+      };
+      assignBit(anchorId);
+      assignBit(dynId);
+
+      this.threadPairs.push({
+        cfg,
+        engaged: true,
+        theta: 0,
+        omega: 0,
+        anchorId,
+        dynId,
+        unscrewThetaSign,
+        travelSign,
+        origin0Phys: new THREE.Vector3(
+          cfg.axisOriginMm[0] * MM_TO_PHYS,
+          cfg.axisOriginMm[1] * MM_TO_PHYS,
+          cfg.axisOriginMm[2] * MM_TO_PHYS,
+        ),
+        axis0: new THREE.Vector3(...normalize3(cfg.axisDir)),
+        dynCom0Phys: new THREE.Vector3(
+          dynRec.groupInitialComMm[0] * MM_TO_PHYS,
+          dynRec.groupInitialComMm[1] * MM_TO_PHYS,
+          dynRec.groupInitialComMm[2] * MM_TO_PHYS,
+        ),
+        anchorCom0Phys: new THREE.Vector3(
+          anchorRec.groupInitialComMm[0] * MM_TO_PHYS,
+          anchorRec.groupInitialComMm[1] * MM_TO_PHYS,
+          anchorRec.groupInitialComMm[2] * MM_TO_PHYS,
+        ),
+        lastStopStress: 0,
+      });
+    }
+    this.syncThreadCollisionGroups();
+  }
+
+  /** Updates Rapier CollisionGroups so engaged thread pairs skip raw TriMesh snagging while still colliding with everything else. */
+  private syncThreadCollisionGroups(): void {
+    const exclByBody = new Map<string, number>();
+    const activeBodies = new Set<string>();
+    for (const pair of this.threadPairs) {
+      if (!pair.engaged) continue;
+      const bitA = this.threadBodyBit.get(pair.anchorId);
+      const bitB = this.threadBodyBit.get(pair.dynId);
+      if (!bitA || !bitB) continue;
+      activeBodies.add(pair.anchorId);
+      activeBodies.add(pair.dynId);
+      exclByBody.set(pair.anchorId, (exclByBody.get(pair.anchorId) ?? 0) | bitB);
+      exclByBody.set(pair.dynId, (exclByBody.get(pair.dynId) ?? 0) | bitA);
+    }
+    for (const [id, rec] of this.bodies) {
+      let groups = 0xffff_ffff;
+      if (activeBodies.has(id)) {
+        const mem = this.threadBodyBit.get(id) ?? 0x0001;
+        const filter = 0xffff & ~(exclByBody.get(id) ?? 0);
+        groups = ((mem & 0xffff) << 16) | (filter & 0xffff);
+      }
+      for (const col of rec.colliders) {
+        col.setCollisionGroups(groups);
+      }
     }
   }
 
@@ -706,6 +834,26 @@ export class PhysicsWorldController {
     this.world.gravity.x = g.x;
     this.world.gravity.y = g.y;
     this.world.gravity.z = g.z;
+  }
+
+  /** Override part-on-part friction live across all bodies (null restores per-material defaults). */
+  setFriction(friction: number | null): void {
+    if (this.disposed) return;
+    const next =
+      typeof friction === 'number' && Number.isFinite(friction)
+        ? Math.max(0, Math.min(1, friction))
+        : null;
+    if (this.frictionOverride === next) return;
+    this.frictionOverride = next;
+    for (const rec of this.bodies.values()) {
+      const value = next ?? rec.meta.material.friction;
+      for (const col of rec.colliders) {
+        col.setFriction(value);
+      }
+      if (!rec.meta.fixed) {
+        rec.rigidBody.wakeUp();
+      }
+    }
   }
 
   setFloorPlane(pointMm: [number, number, number] | null, normal?: [number, number, number]): void {
@@ -805,6 +953,15 @@ export class PhysicsWorldController {
         rec.rigidBody.setBodyType(RAPIER.RigidBodyType.Fixed, true);
       }
     }
+    for (const pair of this.threadPairs) {
+      pair.engaged = true;
+      pair.theta = 0;
+      pair.omega = 0;
+      pair.lastStopStress = 0;
+    }
+    if (this.threadPairs.length > 0) {
+      this.syncThreadCollisionGroups();
+    }
   }
 
   /** Current visual world-space base-shake offset in CAD mm. */
@@ -886,7 +1043,7 @@ export class PhysicsWorldController {
     this.motors.clear();
     for (const m of motors) {
       const axis = normalize3(m.axis);
-      const rpm = Number.isFinite(m.rpm) ? Math.max(0, Math.min(600, m.rpm)) : 0;
+      const rpm = Number.isFinite(m.rpm) ? Math.max(0, Math.min(10000, m.rpm)) : 0;
       const torqueScale = Number.isFinite(m.torqueScale) ? Math.max(0.15, Math.min(5, m.torqueScale!)) : 1;
       this.motors.set(m.bodyId, {
         bodyId: m.bodyId,
@@ -894,6 +1051,7 @@ export class PhysicsWorldController {
         rpm,
         reversed: Boolean(m.reversed),
         torqueScale,
+        turbo: Boolean(m.turbo),
       });
       const rec = this.bodies.get(m.bodyId);
       if (rec && !rec.meta.fixed && rpm > 0) {
@@ -971,6 +1129,7 @@ export class PhysicsWorldController {
 
       this.applyGrabSpring(subDt);
       this.applyMotors(subDt);
+      this.applyThreadConstraints(subDt);
 
       // Snapshot velocities AFTER applyGrabSpring (right before Rapier step) so dvContact measures
       // PURE collision impulse from walls/floor — NEVER our own mouse grab-spring reversing mid-slide!
@@ -982,6 +1141,7 @@ export class PhysicsWorldController {
       }
 
       this.world.step();
+      this.enforceThreadPoseAfterStep();
 
       // Emit a bump clack ONLY when a genuinely fast-moving body abruptly stops/bounces
       // from a real collision impulse (never from gentle touches, mid-slide mouse reversals, or holding against a wall).
@@ -1042,7 +1202,208 @@ export class PhysicsWorldController {
     this.world.gravity.y = baseG.y;
     this.world.gravity.z = baseG.z;
 
-    return this.collectOutput(frameBodyPeakImpactSpeedMmS, subDt);
+    const output = this.collectOutput(frameBodyPeakImpactSpeedMmS, subDt);
+    // Surface subtle red stress at the rim when tightening pushes against the seated lower stop
+    for (const pair of this.threadPairs) {
+      if (!pair.engaged || pair.lastStopStress <= 0.05) continue;
+      const dynRec = this.bodies.get(pair.dynId);
+      const anchorRec = this.bodies.get(pair.anchorId);
+      if (!dynRec || !anchorRec) continue;
+      const p = pair.origin0Phys.clone().multiplyScalar(PHYS_TO_MM);
+      output.hotspots.push({
+        pointMm: [p.x, p.y, p.z],
+        stress: pair.lastStopStress,
+        penetrationMm: 0,
+        slideSpeedMmS: 0,
+        bodyA: pair.dynId,
+        bodyB: pair.anchorId,
+      });
+      if (pair.lastStopStress > output.maxStress) output.maxStress = pair.lastStopStress;
+      if (pair.lastStopStress > 0.4) output.isBinding = true;
+    }
+    return output;
+  }
+
+  /**
+   * Advances engaged coaxial thread pairs along their exact analytic helix:
+   * - Supports motors, hand-dragging, and arbitrary friction (0.00 = frictionless glide).
+   * - Hard-stops cleanly at seated depth (progress = 0) with contact stress.
+   * - Releases cleanly into free Rapier rigid-body motion once unscrewed past releaseMm.
+   */
+  private applyThreadConstraints(subDt: number): void {
+    if (this.threadPairs.length === 0) return;
+    let releasedAny = false;
+
+    for (const pair of this.threadPairs) {
+      if (!pair.engaged) continue;
+      const anchorRec = this.bodies.get(pair.anchorId);
+      const dynRec = this.bodies.get(pair.dynId);
+      if (!anchorRec || !dynRec || dynRec.meta.fixed) continue;
+
+      // Current anchor world transform
+      const aT = anchorRec.rigidBody.translation();
+      const aR = anchorRec.rigidBody.rotation();
+      const qAnchor = new THREE.Quaternion(aR.x, aR.y, aR.z, aR.w);
+      const axisW = pair.axis0.clone().applyQuaternion(qAnchor).normalize();
+      const originW = new THREE.Vector3(aT.x, aT.y, aT.z).add(
+        pair.origin0Phys.clone().sub(pair.anchorCom0Phys).applyQuaternion(qAnchor),
+      );
+
+      // Extract spin angular velocity around the screw axis (driven by motor or hand drag).
+      // For Dynamite motors >1,700 RPM (above Rapier's internal 188.5 rad/s angvel cap), ramp
+      // `pair.omega` directly toward the target RPM so 2,000–10,000 RPM truly launches proportionally!
+      const av = dynRec.rigidBody.angvel();
+      let omega = av.x * axisW.x + av.y * axisW.y + av.z * axisW.z;
+      const motor = this.motors.get(pair.dynId);
+      if (motor && motor.rpm > 1700 && !(this.grab && !this.grab.isBaseGrab && this.grab.bodyId === pair.dynId)) {
+        const sign = motor.reversed ? -1 : 1;
+        const targetOmega = ((motor.rpm * Math.PI * 2) / 60) * sign;
+        const accel = Math.max(1200, Math.abs(targetOmega) * 18) * (motor.torqueScale ?? 1);
+        const cur = Math.abs(pair.omega) > Math.abs(omega) ? pair.omega : omega;
+        const diff = targetOmega - cur;
+        const step = accel * subDt;
+        omega = Math.abs(diff) <= step ? targetOmega : cur + Math.sign(diff) * step;
+      }
+
+      // Apply Coulomb drag scaled by active friction setting (0.00 = completely frictionless!)
+      const friction =
+        this.frictionOverride ??
+        Math.min(anchorRec.meta.material.friction, dynRec.meta.material.friction);
+      if (friction > 0 && Math.abs(omega) > 1e-4) {
+        const dragDecel = friction * 42;
+        const maxDelta = dragDecel * subDt;
+        omega = Math.abs(omega) <= maxDelta ? 0 : omega - Math.sign(omega) * maxDelta;
+      }
+      pair.omega = omega;
+
+      const pitchPhys = pair.cfg.pitchMm * MM_TO_PHYS;
+      const nextTheta = pair.theta + omega * subDt;
+      const nextProgressMm = (pair.unscrewThetaSign * nextTheta * pair.cfg.pitchMm) / (Math.PI * 2);
+      pair.lastStopStress = 0;
+
+      if (nextProgressMm < 0) {
+        // Seated flush at lower shoulder/ceiling stop
+        pair.theta = 0;
+        const pushingTight = omega * pair.unscrewThetaSign < -0.1;
+        if (pushingTight) {
+          pair.lastStopStress = Math.min(1, Math.abs(omega) * 0.25 + 0.35);
+        }
+        omega = 0;
+        pair.omega = 0;
+      } else if (nextProgressMm >= pair.cfg.releaseMm) {
+        // Completely unscrewed past thread engagement! Immediately restore full Rapier A<->B
+        // rigid-body collisions and keep exact linear + angular momentum (and motor active).
+        pair.engaged = false;
+        pair.theta = nextTheta;
+        releasedAny = true;
+        const releasePosMm = pair.cfg.releaseMm + 0.1;
+        const qSpin = new THREE.Quaternion().setFromAxisAngle(axisW, pair.theta);
+        const qDyn = qSpin.clone().multiply(qAnchor);
+        const dynOffset0 = pair.dynCom0Phys.clone().sub(pair.origin0Phys).applyQuaternion(qDyn);
+        const releasePos = originW
+          .clone()
+          .add(dynOffset0)
+          .addScaledVector(axisW, pair.travelSign * releasePosMm * MM_TO_PHYS);
+        const exitSpeedPhys = (pair.unscrewThetaSign * omega * pitchPhys) / (Math.PI * 2);
+        dynRec.rigidBody.setTranslation(
+          { x: releasePos.x, y: releasePos.y, z: releasePos.z },
+          true,
+        );
+        dynRec.rigidBody.setRotation({ x: qDyn.x, y: qDyn.y, z: qDyn.z, w: qDyn.w }, true);
+        dynRec.rigidBody.setLinvel(
+          {
+            x: axisW.x * exitSpeedPhys * pair.travelSign,
+            y: axisW.y * exitSpeedPhys * pair.travelSign,
+            z: axisW.z * exitSpeedPhys * pair.travelSign,
+          },
+          true,
+        );
+        // Compute real launch velocity from unclamped omega; keep Rapier angvel below 188.5 rad/s
+        // (exact 180°/frame strobe freeze at 60 FPS) so high-RPM launches visually keep spinning!
+        // Add a subtle asymmetric tip wobble perpendicular to the thread axis at the exact side
+        // where the final thread tooth exits so the freed lid/nut wobbles naturally instead of
+        // flying off laser-straight.
+        const visualOmega = Math.max(-155, Math.min(155, omega));
+        const ref = Math.abs(axisW.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+        const u = new THREE.Vector3().crossVectors(axisW, ref).normalize();
+        const v = new THREE.Vector3().crossVectors(axisW, u).normalize();
+        const wobbleDir = u
+          .multiplyScalar(Math.cos(pair.theta))
+          .addScaledVector(v, Math.sin(pair.theta));
+        const wobbleMag = Math.min(14, Math.abs(visualOmega) * 0.06);
+        dynRec.rigidBody.setAngvel(
+          {
+            x: axisW.x * visualOmega + wobbleDir.x * wobbleMag,
+            y: axisW.y * visualOmega + wobbleDir.y * wobbleMag,
+            z: axisW.z * visualOmega + wobbleDir.z * wobbleMag,
+          },
+          true,
+        );
+        dynRec.rigidBody.wakeUp();
+        continue;
+      } else {
+        pair.theta = nextTheta;
+      }
+
+      const clampedProgressMm = Math.max(
+        0,
+        (pair.unscrewThetaSign * pair.theta * pair.cfg.pitchMm) / (Math.PI * 2),
+      );
+      const qSpin = new THREE.Quaternion().setFromAxisAngle(axisW, pair.theta);
+      const qDyn = qSpin.clone().multiply(qAnchor);
+      const dynOffset0 = pair.dynCom0Phys.clone().sub(pair.origin0Phys).applyQuaternion(qDyn);
+      const dynPos = originW
+        .clone()
+        .add(dynOffset0)
+        .addScaledVector(axisW, pair.travelSign * clampedProgressMm * MM_TO_PHYS);
+
+      const axialVelPhys = (pair.unscrewThetaSign * omega * pitchPhys) / (Math.PI * 2);
+      dynRec.rigidBody.setTranslation({ x: dynPos.x, y: dynPos.y, z: dynPos.z }, true);
+      dynRec.rigidBody.setRotation({ x: qDyn.x, y: qDyn.y, z: qDyn.z, w: qDyn.w }, true);
+      dynRec.rigidBody.setLinvel(
+        {
+          x: axisW.x * axialVelPhys * pair.travelSign,
+          y: axisW.y * axialVelPhys * pair.travelSign,
+          z: axisW.z * axialVelPhys * pair.travelSign,
+        },
+        true,
+      );
+      dynRec.rigidBody.setAngvel({ x: axisW.x * omega, y: axisW.y * omega, z: axisW.z * omega }, true);
+    }
+
+    if (releasedAny) {
+      this.syncThreadCollisionGroups();
+    }
+  }
+
+  private enforceThreadPoseAfterStep(): void {
+    for (const pair of this.threadPairs) {
+      if (!pair.engaged) continue;
+      const anchorRec = this.bodies.get(pair.anchorId);
+      const dynRec = this.bodies.get(pair.dynId);
+      if (!anchorRec || !dynRec || dynRec.meta.fixed) continue;
+      const aT = anchorRec.rigidBody.translation();
+      const aR = anchorRec.rigidBody.rotation();
+      const qAnchor = new THREE.Quaternion(aR.x, aR.y, aR.z, aR.w);
+      const axisW = pair.axis0.clone().applyQuaternion(qAnchor).normalize();
+      const originW = new THREE.Vector3(aT.x, aT.y, aT.z).add(
+        pair.origin0Phys.clone().sub(pair.anchorCom0Phys).applyQuaternion(qAnchor),
+      );
+
+      const progressMm = Math.max(
+        0,
+        (pair.unscrewThetaSign * pair.theta * pair.cfg.pitchMm) / (Math.PI * 2),
+      );
+      const qSpin = new THREE.Quaternion().setFromAxisAngle(axisW, pair.theta);
+      const qDyn = qSpin.clone().multiply(qAnchor);
+      const dynOffset0 = pair.dynCom0Phys.clone().sub(pair.origin0Phys).applyQuaternion(qDyn);
+      const dynPos = originW
+        .clone()
+        .add(dynOffset0)
+        .addScaledVector(axisW, pair.travelSign * progressMm * MM_TO_PHYS);
+      dynRec.rigidBody.setTranslation({ x: dynPos.x, y: dynPos.y, z: dynPos.z }, true);
+      dynRec.rigidBody.setRotation({ x: qDyn.x, y: qDyn.y, z: qDyn.z, w: qDyn.w }, true);
+    }
   }
 
   private applyMotors(subDt: number): void {
@@ -1070,13 +1431,19 @@ export class PhysicsWorldController {
       const errOmega = targetOmega - curOmega;
 
       const [sxMm, syMm, szMm] = rec.meta.bboxSizeMm;
-      const rEffPhys = Math.max(Math.max(sxMm, syMm, szMm) * 0.38 * MM_TO_PHYS, 0.5);
-      const inertiaEst = rec.groupMassKg * rEffPhys * rEffPhys * 0.55;
+      const rEffPhys = Math.max(Math.max(sxMm, syMm, szMm) * 0.45 * MM_TO_PHYS, 0.5);
+      const inertiaEst = rec.groupMassKg * rEffPhys * rEffPhys;
 
-      // Proportional velocity controller with realistic torque limit so jammed mechanisms stall & glow red
+      // Responsive velocity controller with realistic torque limit so jammed mechanisms stall & glow red.
+      // Scales cleanly for both normal (0–200 RPM) and Dynamite (1–10,000 RPM) speeds without sluggish ramp-up.
       const torqueScale = motor.torqueScale ?? 1;
-      const maxTorquePhys = inertiaEst * 135 * torqueScale;
-      const desiredTorquePhys = inertiaEst * errOmega * 28;
+      const isTurbo = Boolean(motor.turbo) || motor.rpm > 200;
+      const accelCap = isTurbo
+        ? Math.max(1200, Math.abs(targetOmega) * 18) * torqueScale
+        : 1200 * torqueScale;
+      const maxTorquePhys = inertiaEst * accelCap;
+      const gain = isTurbo ? 75 : 48;
+      const desiredTorquePhys = inertiaEst * errOmega * gain;
       const clampedTorquePhys = Math.max(-maxTorquePhys, Math.min(maxTorquePhys, desiredTorquePhys));
       const jMag = clampedTorquePhys * subDt;
 
@@ -1086,10 +1453,11 @@ export class PhysicsWorldController {
       );
       rec.rigidBody.wakeUp();
 
-      // Safety cap on angular tip speed so extreme RPM never tunnels gear teeth
+      // Cap angular velocity slightly below Rapier's 188.5 rad/s (1,800 RPM = exact 180°/frame
+      // strobe freeze at 60 FPS) so high-RPM Dynamite motors stay visibly spinning!
       const avNext = rec.rigidBody.angvel();
       const angMag = Math.hypot(avNext.x, avNext.y, avNext.z);
-      const maxAng = Math.max(Math.abs(targetOmega) * 1.15, 22);
+      const maxAng = Math.min(Math.max(Math.abs(targetOmega) * 1.15, 22), 155);
       if (angMag > maxAng) {
         const s = maxAng / angMag;
         rec.rigidBody.setAngvel({ x: avNext.x * s, y: avNext.y * s, z: avNext.z * s }, true);

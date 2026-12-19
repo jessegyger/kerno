@@ -51,6 +51,8 @@ const ThreadSchema = z.object({
   fit: z.enum(THREAD_FITS).optional(),
   /** Optional custom radial clearance override (mm). */
   clearance: ExprInputSchema.optional(),
+  /** Optional custom radial tooth depth override (mm). */
+  depth: ExprInputSchema.optional(),
   profile: z.enum(THREAD_PROFILES).optional(),
   /** When false, regen leaves BREP unchanged; export/print force realization. */
   modeled: z.boolean().optional(),
@@ -113,14 +115,17 @@ globalCommandRegistry.register({
       modeled: params.modeled ?? true,
       fullLength: params.fullLength !== false,
       flipEnd: params.flipEnd === true,
-      leadIn: params.leadIn !== false,
+      leadIn: params.leadIn === true,
       leadOut: params.leadOut === true,
-      shankClearance: params.shankClearance !== false,
+      shankClearance: params.shankClearance === true,
       body: params.body,
     };
     if (params.pitch != null) featParams.pitch = params.pitch;
     if (params.clearance !== undefined) {
       featParams.clearance = toExpression(params.clearance, 'length');
+    }
+    if (params.depth !== undefined) {
+      featParams.depth = toExpression(params.depth, 'length');
     }
     if (params.fullLength === false && params.length !== undefined) {
       featParams.length = toExpression(params.length, 'length');

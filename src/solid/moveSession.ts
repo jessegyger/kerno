@@ -631,7 +631,11 @@ export const useMoveStore = create<MoveSession>((set, get) => ({
       return;
     }
 
-    const plantPivot = !get().pivot || current.length === 0 || (!additive && !already);
+    const plantPivot =
+      !get().pivot ||
+      current.length === 0 ||
+      (!additive && !already) ||
+      (!additive && already && current.length === 1 && clickedPivot != null);
     if (plantPivot) {
       const solids = useKernelStore.getState().solids;
       const solid = solids.find((s) => s.bodyId === bodyId);

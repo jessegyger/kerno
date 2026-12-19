@@ -48,6 +48,17 @@ export interface ThreadPreviewSpec {
   /** True when the start/end touches an attached shoulder (bolt head) or partial stop. */
   runoutStart?: boolean;
   runoutEnd?: boolean;
+  /** Inner bore radius at open ends (hollow tube/jar/lid) so cap emits an annular ring, not a solid disc. */
+  capInnerRadiusStart?: number;
+  capInnerRadiusEnd?: number;
+  /**
+   * Mating internal thread only: the external partner's runout stops (and taper length). The
+   * internal teeth taper with the same law so they can never stand proud of a shaft groove that
+   * is already running out.
+   */
+  partnerTaperStart?: number;
+  partnerTaperEnd?: number;
+  partnerTaperDz?: number;
   /** When true (default), extend radial clearance along the unthreaded shank too. */
   shankClearance?: boolean;
   /** Subtle cool-blue tint to distinguish deferred mesh geometry from modeled B-Rep. */
@@ -88,12 +99,6 @@ function resolvedTooth(spec: ThreadPreviewSpec): ThreadToothGeometry {
   };
 }
 
-/** Smoothstep [0..1]. */
-function smoothstep(u: number): number {
-  const t = Math.max(0, Math.min(1, u));
-  return t * t * (3 - 2 * t);
-}
-
 /**
  * Compute radial coordinate for a point on the helical tooth profile at `(z, grooveDepthFactor)`
  * with smooth taper-out runout at closed ends and 45° lead-in/lead-out bevels at open ends.
@@ -110,7 +115,7 @@ function evalRadius(
   const fMax = spec.faceTMax ?? spec.tMax;
   const faceR = spec.faceRadius ?? spec.radius;
   const shankR =
-    spec.shankClearance !== false
+    spec.shankClearance === true
       ? spec.side === 'external'
         ? Math.min(faceR, spec.radius)
         : spec.radius < faceR - 1e-3
@@ -118,37 +123,22 @@ function evalRadius(
           : Math.max(faceR, spec.radius)
       : faceR;
 
-  // Smooth radial taper-out runout ONLY at partial-length stops (not at full-length
-  // shoulders/bolt heads, where the B-Rep helix runs cleanly flush to the head with zero conflict).
-  let depthScale = 1;
-  const runoutDz = Math.min(spec.pitch * 0.45, height * 0.22);
-  if (runoutDz > 0.05) {
-    if (spec.runoutEnd && fMax > spec.tMax + 1e-3) {
-      const dist = spec.tMax - z;
-      if (dist < runoutDz) depthScale *= smoothstep(dist / runoutDz);
-    }
-    if (spec.runoutStart && spec.tMin > fMin + 1e-3) {
-      const dist = z - spec.tMin;
-      if (dist < runoutDz) depthScale *= smoothstep(dist / runoutDz);
-    }
-  }
-
-  const groove = d * grooveFrac * depthScale;
-  // On a mating internal thread (where crests sit inside faceR), smoothly blend the crest
-  // radius back out to shankR during partial-length runout so it meets the unthreaded bore cleanly!
-  const baseRadius =
-    spec.side === 'internal' && spec.radius < shankR - 1e-3 && depthScale < 1
-      ? shankR + (spec.radius - shankR) * depthScale
-      : spec.radius;
+  // Keep full uniform tooth depth all the way to [tMin, tMax] and cut cleanly flat,
+  // matching the B-Rep thread cutter 1:1 with zero taper mismatch, zero diagonal seam creases,
+  // and zero crossing teeth anywhere along the span!
+  const groove = d * grooveFrac;
   let r =
     spec.side === 'external'
-      ? Math.max(0.05, baseRadius - groove)
-      : baseRadius + groove;
+      ? Math.max(0.05, spec.radius - groove)
+      : spec.radius + groove;
+  void fMin;
+  void fMax;
+  void shankR;
 
-  // 45° lead-in / lead-out bevel strictly inside [tMin, tMax] (exact 1:1 with adapter.ts)
+  // 45° lead-in / lead-out bevel strictly at actual open tips (never mid-wall!)
   const chamferH = Math.min(d * 0.9, height * 0.2);
   if (chamferH > 0.12) {
-    if (spec.chamferStart) {
+    if (spec.chamferStart && spec.tMin <= fMin + 1e-3) {
       const dz = z - spec.tMin;
       if (dz < chamferH) {
         const bevel = chamferH - dz;
@@ -158,7 +148,7 @@ function evalRadius(
             : Math.min(Math.max(faceR, spec.radius + chamferH), Math.max(r, spec.radius + bevel));
       }
     }
-    if (spec.chamferEnd) {
+    if (spec.chamferEnd && spec.tMax >= fMax - 1e-3) {
       const dz = spec.tMax - z;
       if (dz < chamferH) {
         const bevel = chamferH - dz;
@@ -220,10 +210,7 @@ function buildHelicalThreadGeometry(
   const indices: number[] = [];
   const edgePositions: number[] = [];
 
-  const ptAt = (theta: number, s: number, g: number): [number, number, number] => {
-    const rawZ = phaseRef + phaseShift + (theta / (Math.PI * 2)) * p + s;
-    const z = Math.max(spec.tMin, Math.min(spec.tMax, rawZ));
-    const r = evalRadius(spec, tooth, z, g);
+  const ptAtZR = (theta: number, z: number, r: number): [number, number, number] => {
     const ang = hand * theta;
     const cos = Math.cos(ang);
     const sin = Math.sin(ang);
@@ -234,14 +221,52 @@ function buildHelicalThreadGeometry(
     ];
   };
 
+  /**
+   * Evaluate one clipped end-pair `(p0, p1)` for segment `[s0, g0] -> [s1, g1]` at `theta`.
+   * Unlike naive `clamp(rawZ)` (which kept the unclipped `g` and warped top/bottom teeth
+   * into flat slanted wedges + black triangles), this intersects the flank line with
+   * `[tMin, tMax]` and interpolates `g` exactly!
+   */
+  const clippedPairAt = (
+    theta: number,
+    s0: number,
+    g0: number,
+    s1: number,
+    g1: number,
+  ): [[number, number, number], [number, number, number]] => {
+    const baseZ = phaseRef + phaseShift + (theta / (Math.PI * 2)) * p;
+    let z0 = baseZ + s0;
+    let z1 = baseZ + s1;
+    let gg0 = g0;
+    let gg1 = g1;
+    const dz = z1 - z0;
+    if (dz > 1e-9) {
+      if (z0 < spec.tMin && z1 > spec.tMin) {
+        const t = (spec.tMin - z0) / dz;
+        z0 = spec.tMin;
+        gg0 = g0 + (g1 - g0) * t;
+      }
+      if (z1 > spec.tMax && z0 < spec.tMax) {
+        const t = (spec.tMax - z0) / (z1 - z0);
+        z1 = spec.tMax;
+        gg1 = gg0 + (g1 - gg0) * t;
+      }
+    }
+    z0 = Math.max(spec.tMin, Math.min(spec.tMax, z0));
+    z1 = Math.max(spec.tMin, Math.min(spec.tMax, z1));
+    return [
+      ptAtZR(theta, z0, evalRadius(spec, tooth, z0, gg0)),
+      ptAtZR(theta, z1, evalRadius(spec, tooth, z1, gg1)),
+    ];
+  };
+
   // Emit each of the 5 helical ribbon strips with its own vertices so crest/flank/root
   // corners have crisp CAD-style hard creases while remaining smooth around the cylinder!
   for (const seg of segs) {
     const baseVert = positions.length / 3;
     for (let i = 0; i <= steps; i += 1) {
       const th = theta0 + (thetaSpan * i) / steps;
-      const p0 = ptAt(th, seg.s0, seg.g0);
-      const p1 = ptAt(th, seg.s1, seg.g1);
+      const [p0, p1] = clippedPairAt(th, seg.s0, seg.g0, seg.s1, seg.g1);
       positions.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2]);
 
       if (i > 0) {
@@ -317,7 +342,7 @@ function buildHelicalThreadGeometry(
   };
 
   const shankR =
-    spec.shankClearance !== false
+    spec.shankClearance === true
       ? spec.side === 'external'
         ? Math.min(faceR, spec.radius)
         : spec.radius < faceR - 1e-3
@@ -325,18 +350,64 @@ function buildHelicalThreadGeometry(
           : Math.max(faceR, spec.radius)
       : faceR;
 
+  const rHelixAt = (ang: number, z: number): number => {
+    const th = hand * ang;
+    const rawPhase = z - phaseRef - phaseShift - (th / (Math.PI * 2)) * p;
+    let s = ((rawPhase % p) + p) % p;
+    if (s > p * 0.5) s -= p;
+    const absS = Math.abs(s);
+    const g =
+      absS <= wRoot
+        ? 1
+        : absS >= wMouth
+          ? 0
+          : (wMouth - absS) / Math.max(1e-6, wMouth - wRoot);
+    return evalRadius(spec, tooth, z, g);
+  };
+  const pushHelixSealBand = (zCap: number, rOuter: number, normalUp: boolean) => {
+    const segsRing = 128;
+    const base = positions.length / 3;
+    for (let i = 0; i <= segsRing; i += 1) {
+      const ang = (Math.PI * 2 * i) / segsRing;
+      const cos = Math.cos(ang);
+      const sin = Math.sin(ang);
+      const rx = x.x * cos + y.x * sin;
+      const ry = x.y * cos + y.y * sin;
+      const rz = x.z * cos + y.z * sin;
+      const rIn = rHelixAt(ang, zCap);
+      positions.push(
+        origin.x + axis.x * zCap + rx * rIn,
+        origin.y + axis.y * zCap + ry * rIn,
+        origin.z + axis.z * zCap + rz * rIn,
+        origin.x + axis.x * zCap + rx * rOuter,
+        origin.y + axis.y * zCap + ry * rOuter,
+        origin.z + axis.z * zCap + rz * rOuter,
+      );
+      if (i > 0) {
+        const prev = base + (i - 1) * 2;
+        const cur = base + i * 2;
+        const wantFlip = (rOuter >= rIn) === normalUp;
+        if (wantFlip) {
+          indices.push(prev, prev + 1, cur, prev + 1, cur + 1, cur);
+        } else {
+          indices.push(prev, cur, prev + 1, prev + 1, cur, cur + 1);
+        }
+      }
+    }
+  };
+
   if (spec.tMin > fMin + 1e-3) {
     if (Math.abs(faceR - shankR) > 1e-3) {
       pushCylinderBand(fMin, shankR, fMin, faceR);
     }
     pushCylinderBand(fMin, shankR, spec.tMin, shankR);
-    if (Math.abs(shankR - spec.radius) > 1e-3 && !(spec.side === 'internal' && spec.runoutStart)) {
-      pushCylinderBand(spec.tMin, shankR, spec.tMin, spec.radius);
+    if (Math.abs(shankR - spec.radius) > 1e-3 || spec.side === 'external') {
+      pushHelixSealBand(spec.tMin, shankR, true);
     }
   }
   if (fMax > spec.tMax + 1e-3) {
-    if (Math.abs(shankR - spec.radius) > 1e-3 && !(spec.side === 'internal' && spec.runoutEnd)) {
-      pushCylinderBand(spec.tMax, spec.radius, spec.tMax, shankR);
+    if (Math.abs(shankR - spec.radius) > 1e-3 || spec.side === 'external') {
+      pushHelixSealBand(spec.tMax, shankR, false);
     }
     pushCylinderBand(spec.tMax, shankR, fMax, shankR);
     if (Math.abs(faceR - shankR) > 1e-3) {
@@ -345,9 +416,55 @@ function buildHelicalThreadGeometry(
   }
 
   // Close small step ring at tMin/tMax if clearance shaved the diameter against a cap/shoulder,
-  // and emit exact flat end cap discs for open external tips (since Viewport masks the oversized old cap).
-  const pushCapDisc = (zCap: number, rCap: number, flipNormal: boolean) => {
+  // and emit exact flat end cap discs (or annular rings for hollow jars/tubes!) for open external tips.
+  const pushCapDisc = (zCap: number, rCap: number, flipNormal: boolean, rInner = 0) => {
     if (!(rCap > 0.05)) return;
+    if (rInner > 0.05) {
+      // Hollow tube / jar / lid: emit an annular ring from rInner to rCap so the bore stays open
+      // in both the 3D viewport and Section Analysis!
+      if (rInner >= rCap - 1e-3) return;
+      const innerBase = positions.length / 3;
+      for (let i = 0; i <= ringSteps; i += 1) {
+        const ang = (Math.PI * 2 * i) / ringSteps;
+        const cos = Math.cos(ang);
+        const sin = Math.sin(ang);
+        positions.push(
+          origin.x + axis.x * zCap + (x.x * cos + y.x * sin) * rInner,
+          origin.y + axis.y * zCap + (x.y * cos + y.y * sin) * rInner,
+          origin.z + axis.z * zCap + (x.z * cos + y.z * sin) * rInner,
+        );
+      }
+      const outerBase = positions.length / 3;
+      for (let i = 0; i <= ringSteps; i += 1) {
+        const ang = (Math.PI * 2 * i) / ringSteps;
+        const cos = Math.cos(ang);
+        const sin = Math.sin(ang);
+        const px = origin.x + axis.x * zCap + (x.x * cos + y.x * sin) * rCap;
+        const py = origin.y + axis.y * zCap + (x.y * cos + y.y * sin) * rCap;
+        const pz = origin.z + axis.z * zCap + (x.z * cos + y.z * sin) * rCap;
+        positions.push(px, py, pz);
+        if (i > 0) {
+          const i0 = innerBase + i - 1;
+          const i1 = innerBase + i;
+          const o0 = outerBase + i - 1;
+          const o1 = outerBase + i;
+          if (flipNormal) {
+            indices.push(i0, o1, o0, i0, i1, o1);
+          } else {
+            indices.push(i0, o0, o1, i0, o1, i1);
+          }
+          edgePositions.push(
+            positions[o0 * 3],
+            positions[o0 * 3 + 1],
+            positions[o0 * 3 + 2],
+            px,
+            py,
+            pz,
+          );
+        }
+      }
+      return;
+    }
     const centerIdx = positions.length / 3;
     positions.push(origin.x + axis.x * zCap, origin.y + axis.y * zCap, origin.z + axis.z * zCap);
     const ringBase = positions.length / 3;
@@ -383,8 +500,14 @@ function buildHelicalThreadGeometry(
     const rRoot = Math.max(0.05, spec.radius - tooth.depth);
     if (spec.tMin <= fMin + 1e-3) {
       if (!spec.runoutStart) {
-        const rTip = spec.chamferStart && chamferH > 0.12 ? Math.max(0.05, spec.radius - chamferH) : spec.radius;
-        pushCapDisc(spec.tMin, rTip, true);
+        const useChamfer = spec.chamferStart && chamferH > 0.12;
+        const rInner = spec.capInnerRadiusStart ?? 0;
+        if (!useChamfer && rInner > 0.05) {
+          pushHelixSealBand(spec.tMin, rInner, false);
+        } else {
+          const rTip = useChamfer ? Math.max(0.05, spec.radius - chamferH) : spec.radius;
+          pushCapDisc(spec.tMin, rTip, true, rInner);
+        }
       } else {
         // Tuck the shoulder seal 0.002 mm inside the bolt head and overlap faceR by +0.04 mm
         // so there is zero polygonal hairline crack and zero z-fighting against the flat head face.
@@ -393,33 +516,28 @@ function buildHelicalThreadGeometry(
     }
     if (spec.tMax >= fMax - 1e-3) {
       if (!spec.runoutEnd) {
-        const rTip = spec.chamferEnd && chamferH > 0.12 ? Math.max(0.05, spec.radius - chamferH) : spec.radius;
-        pushCapDisc(spec.tMax, rTip, false);
+        const useChamfer = spec.chamferEnd && chamferH > 0.12;
+        const rInner = spec.capInnerRadiusEnd ?? 0;
+        if (!useChamfer && rInner > 0.05) {
+          pushHelixSealBand(spec.tMax, rInner, true);
+        } else {
+          const rTip = useChamfer ? Math.max(0.05, spec.radius - chamferH) : spec.radius;
+          pushCapDisc(spec.tMax, rTip, false, rInner);
+        }
       } else {
         // Tuck the shoulder seal 0.002 mm inside the bolt head and overlap faceR by +0.04 mm
         // so there is zero polygonal hairline crack and zero z-fighting against the flat head face.
         pushCylinderBand(spec.tMax + 0.002, faceR + 0.04, spec.tMax + 0.002, rRoot);
       }
     }
-  } else if (Math.abs(faceR - spec.radius) > 1e-3) {
-    const chamferH = Math.min(tooth.depth * 0.9, height * 0.2);
-    if (spec.tMin <= fMin + 1e-3) {
-      const rMouth =
-        spec.chamferStart && chamferH > 0.12
-          ? Math.min(Math.max(faceR, spec.radius + chamferH), spec.radius + chamferH)
-          : spec.radius;
-      if (Math.abs(faceR - rMouth) > 1e-3) {
-        pushCylinderBand(spec.tMin, rMouth, spec.tMin, faceR);
-      }
+  } else {
+    // Emit an EXACT angle-matched end-seal band connecting `rHelix(ang, z)` to `faceR`
+    // (NOT a constant 55.48..57.15 ring that juts across the gap and slices into the mating part!).
+    if (spec.tMin <= fMin + 1e-3 && Math.abs(faceR - spec.radius) > 1e-3) {
+      pushHelixSealBand(spec.tMin, faceR, false);
     }
-    if (spec.tMax >= fMax - 1e-3) {
-      const rMouth =
-        spec.chamferEnd && chamferH > 0.12
-          ? Math.min(Math.max(faceR, spec.radius + chamferH), spec.radius + chamferH)
-          : spec.radius;
-      if (Math.abs(faceR - rMouth) > 1e-3) {
-        pushCylinderBand(spec.tMax, faceR, spec.tMax, rMouth);
-      }
+    if (spec.tMax >= fMax - 1e-3 && Math.abs(faceR - spec.radius) > 1e-3) {
+      pushHelixSealBand(spec.tMax, faceR, true);
     }
   }
 
