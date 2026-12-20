@@ -6,7 +6,7 @@ import { createEmptyNameTable } from '../core/naming/names';
 import { TessellatedEdgeWire, TessellatedSolid } from '../kernel/adapter';
 import { useKernelStore } from '../kernel/client';
 import { setCommitProbe } from '../kernel/commitGate';
-import { curvesOf, useSelectionStore } from '../session/selection';
+import { bodyIdsOf, curvesOf, pickedFacesOf, useSelectionStore } from '../session/selection';
 import { FilletEdgeRef, topoEdgeRef } from './fillet';
 import { filletChainRefs } from './filletGizmo';
 import './fillet';
@@ -534,6 +534,63 @@ describe('filletSession store', () => {
       setMaxFilletFinder(null);
       useKernelStore.setState({ regeneratePreview: origRegen, clearPreview: origClear });
     }
+  });
+
+  it('deselects pre-selected faces when F converts them into fillet edges', () => {
+    const solid = solidWith('body_cube', [
+      { edgeName: 'E{top | front}', points: new Float32Array([-10, -10, 10, 10, -10, 10]) },
+      { edgeName: 'E{top | right}', points: new Float32Array([10, -10, 10, 10, 10, 10]) },
+      { edgeName: 'E{top | back}', points: new Float32Array([10, 10, 10, -10, 10, 10]) },
+      { edgeName: 'E{top | left}', points: new Float32Array([-10, 10, 10, -10, -10, 10]) },
+      { edgeName: 'E{front | bottom}', points: new Float32Array([-10, -10, -10, 10, -10, -10]) },
+    ]);
+    useKernelStore.setState({ solids: [solid] });
+    useSelectionStore.getState().clickFace(
+      { bodyId: 'body_cube', faceName: 'top', origin: [0, 0, 10], normal: [0, 0, 1] },
+      false,
+    );
+    useSelectionStore.getState().clickFace(
+      { bodyId: 'body_cube', faceName: 'front', origin: [0, -10, 0], normal: [0, -1, 0] },
+      true,
+    );
+    expect(pickedFacesOf(useSelectionStore.getState().items)).toHaveLength(2);
+
+    useFilletStore.getState().open();
+
+    expect(pickedFacesOf(useSelectionStore.getState().items)).toHaveLength(0);
+    const selectedEdgeNames = curvesOf(useSelectionStore.getState().items).map((c) =>
+      c.kind === 'edge' ? c.edgeName : '',
+    );
+    expect(selectedEdgeNames).toEqual([
+      'E{top | front}',
+      'E{top | right}',
+      'E{top | back}',
+      'E{top | left}',
+      'E{front | bottom}',
+    ]);
+    expect(useFilletStore.getState().edges.map((e) => e.name)).toEqual(selectedEdgeNames);
+  });
+
+  it('converts a pre-selected body into all sharp filletable edges and clears body selection', () => {
+    const solid = solidWith('body_cube', [
+      { edgeName: 'E{top | front}', points: new Float32Array([-10, -10, 10, 10, -10, 10]) },
+      { edgeName: 'E{top | right}', points: new Float32Array([10, -10, 10, 10, 10, 10]) },
+      { edgeName: 'E{front | bottom}', points: new Float32Array([-10, -10, -10, 10, -10, -10]) },
+      { edgeName: 'E{seam}', points: new Float32Array([0, 0, -10, 0, 0, 10]), isSeam: true },
+      { edgeName: 'E{smooth}', points: new Float32Array([0, 0, -10, 0, 0, 10]), isSmooth: true },
+    ]);
+    useKernelStore.setState({ solids: [solid] });
+    useSelectionStore.getState().setBodies(['body_cube']);
+    expect(bodyIdsOf(useSelectionStore.getState().items)).toEqual(['body_cube']);
+
+    useFilletStore.getState().open();
+
+    expect(bodyIdsOf(useSelectionStore.getState().items)).toHaveLength(0);
+    const expected = ['E{top | front}', 'E{top | right}', 'E{front | bottom}'];
+    expect(useFilletStore.getState().edges.map((e) => e.name)).toEqual(expected);
+    expect(
+      curvesOf(useSelectionStore.getState().items).map((c) => (c.kind === 'edge' ? c.edgeName : '')),
+    ).toEqual(expected);
   });
 });
 

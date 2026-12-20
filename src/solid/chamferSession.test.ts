@@ -4,7 +4,7 @@ import { useDocumentStore } from '../core/commands/store';
 import { createEmptyNameTable } from '../core/naming/names';
 import { useKernelStore } from '../kernel/client';
 import { setCommitProbe } from '../kernel/commitGate';
-import { curvesOf, useSelectionStore } from '../session/selection';
+import { bodyIdsOf, curvesOf, pickedFacesOf, useSelectionStore } from '../session/selection';
 import { chamferEdgeRef } from './chamfer';
 import { chamferGesture } from './chamferGesture';
 import { useChamferStore } from './chamferSession';
@@ -243,6 +243,114 @@ describe('chamferSession and chamferGesture', () => {
     } finally {
       setCommitProbe(null);
     }
+  });
+
+  it('deselects pre-selected faces when chamfer opens and converts them into edges', () => {
+    const edges = [
+      { edgeName: 'E{top | front}', points: new Float32Array([-10, -10, 10, 10, -10, 10]) },
+      { edgeName: 'E{top | right}', points: new Float32Array([10, -10, 10, 10, 10, 10]) },
+      { edgeName: 'E{top | back}', points: new Float32Array([10, 10, 10, -10, 10, 10]) },
+      { edgeName: 'E{top | left}', points: new Float32Array([-10, 10, 10, -10, -10, 10]) },
+      { edgeName: 'E{front | bottom}', points: new Float32Array([-10, -10, -10, 10, -10, -10]) },
+    ];
+    const nameTable = createEmptyNameTable();
+    for (const wire of edges) {
+      nameTable.edges.set(wire.edgeName, {
+        name: wire.edgeName,
+        signature: {
+          entity: 'edge',
+          geomType: 'line',
+          frame: [0, 0, 0],
+          centroid: [wire.points[0], wire.points[1], wire.points[2]],
+          size: 1,
+          bbox: [wire.points[0], wire.points[1], wire.points[2], wire.points[0], wire.points[1], wire.points[2]],
+          neighborNames: [],
+        },
+      });
+    }
+    useKernelStore.setState({
+      solids: [
+        {
+          bodyId: 'body_cube',
+          faces: [],
+          edges,
+          volume: 1,
+          memory: { used: 0, heap: 0, limit: 0, handles: 0, crashes: 0 },
+          nameTable,
+        },
+      ],
+    });
+    useSelectionStore.getState().clickFace(
+      { bodyId: 'body_cube', faceName: 'top', origin: [0, 0, 10], normal: [0, 0, 1] },
+      false,
+    );
+    useSelectionStore.getState().clickFace(
+      { bodyId: 'body_cube', faceName: 'front', origin: [0, -10, 0], normal: [0, -1, 0] },
+      true,
+    );
+    expect(pickedFacesOf(useSelectionStore.getState().items)).toHaveLength(2);
+
+    useChamferStore.getState().open();
+
+    expect(pickedFacesOf(useSelectionStore.getState().items)).toHaveLength(0);
+    const selectedEdgeNames = curvesOf(useSelectionStore.getState().items).map((c) =>
+      c.kind === 'edge' ? c.edgeName : '',
+    );
+    expect(selectedEdgeNames).toEqual([
+      'E{top | front}',
+      'E{top | right}',
+      'E{top | back}',
+      'E{top | left}',
+      'E{front | bottom}',
+    ]);
+    expect(useChamferStore.getState().edges.map((e) => e.name)).toEqual(selectedEdgeNames);
+  });
+
+  it('converts a pre-selected body into all sharp chamferable edges and clears body selection', () => {
+    const edges = [
+      { edgeName: 'E{top | front}', points: new Float32Array([-10, -10, 10, 10, -10, 10]) },
+      { edgeName: 'E{top | right}', points: new Float32Array([10, -10, 10, 10, 10, 10]) },
+      { edgeName: 'E{front | bottom}', points: new Float32Array([-10, -10, -10, 10, -10, -10]) },
+      { edgeName: 'E{seam}', points: new Float32Array([0, 0, -10, 0, 0, 10]), isSeam: true },
+    ];
+    const nameTable = createEmptyNameTable();
+    for (const wire of edges) {
+      nameTable.edges.set(wire.edgeName, {
+        name: wire.edgeName,
+        signature: {
+          entity: 'edge',
+          geomType: 'line',
+          frame: [0, 0, 0],
+          centroid: [wire.points[0], wire.points[1], wire.points[2]],
+          size: 1,
+          bbox: [wire.points[0], wire.points[1], wire.points[2], wire.points[0], wire.points[1], wire.points[2]],
+          neighborNames: [],
+        },
+      });
+    }
+    useKernelStore.setState({
+      solids: [
+        {
+          bodyId: 'body_cube',
+          faces: [],
+          edges,
+          volume: 1,
+          memory: { used: 0, heap: 0, limit: 0, handles: 0, crashes: 0 },
+          nameTable,
+        },
+      ],
+    });
+    useSelectionStore.getState().setBodies(['body_cube']);
+    expect(bodyIdsOf(useSelectionStore.getState().items)).toEqual(['body_cube']);
+
+    useChamferStore.getState().open();
+
+    expect(bodyIdsOf(useSelectionStore.getState().items)).toHaveLength(0);
+    const expected = ['E{top | front}', 'E{top | right}', 'E{front | bottom}'];
+    expect(useChamferStore.getState().edges.map((e) => e.name)).toEqual(expected);
+    expect(
+      curvesOf(useSelectionStore.getState().items).map((c) => (c.kind === 'edge' ? c.edgeName : '')),
+    ).toEqual(expected);
   });
 });
 

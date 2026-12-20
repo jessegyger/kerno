@@ -8,6 +8,7 @@ import { TessellatedEdgeWire, TessellatedSolid } from '../kernel/adapter';
 import { chamferEdgeRef, type ChamferEdgeRef } from './chamfer';
 import {
   adjacentEdgeFaces,
+  bodyEdgeRefs,
   edgeConvexity,
   edgeTangentNear,
   edgeWireMidpoint,
@@ -152,6 +153,15 @@ export function chamferFaceBoundaryEdgeRefs(
   solid: Pick<TessellatedSolid, 'faces' | 'edges' | 'nameTable'>,
 ): ChamferEdgeRef[] {
   return faceBoundaryEdgeRefs(bodyId, faceName, solid).map((ref) =>
+    chamferEdgeRef(ref.body, ref.name, ref.signature),
+  );
+}
+
+export function chamferBodyEdgeRefs(
+  bodyId: string,
+  solid: Pick<TessellatedSolid, 'edges' | 'nameTable'>,
+): ChamferEdgeRef[] {
+  return bodyEdgeRefs(bodyId, solid).map((ref) =>
     chamferEdgeRef(ref.body, ref.name, ref.signature),
   );
 }

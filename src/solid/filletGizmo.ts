@@ -900,6 +900,10 @@ function edgeAdjacentFaceNames(edgeName: string): [string, string] | null {
   return [inner.slice(0, sep), inner.slice(sep + 3)];
 }
 
+function isFilletableWire(w: TessellatedEdgeWire): boolean {
+  return !w.isSeam && !w.isSmooth && !w.isFilletTangent && !w.splitsCoplanar;
+}
+
 /**
  * Collect all sharp, filletable boundary edges belonging to a picked face.
  * Matches canonical `E{faceA | faceB}` edge names first, with a geometric fallback
@@ -910,9 +914,6 @@ export function faceBoundaryEdgeRefs(
   faceName: string,
   solid: Pick<TessellatedSolid, 'faces' | 'edges' | 'nameTable'>,
 ): FilletEdgeRef[] {
-  const isFilletableWire = (w: TessellatedEdgeWire) =>
-    !w.isSeam && !w.isSmooth && !w.isFilletTangent && !w.splitsCoplanar;
-
   const matchedNames: string[] = [];
   for (const wire of solid.edges) {
     if (!isFilletableWire(wire)) continue;
@@ -962,6 +963,24 @@ export function faceBoundaryEdgeRefs(
     const signature = solid.nameTable.edges.get(name)?.signature;
     if (!signature) continue;
     refs.push(topoEdgeRef(bodyId, name, signature));
+  }
+  return refs;
+}
+
+/** All sharp, filletable edges of a solid body (e.g. when pressing F with a whole body selected). */
+export function bodyEdgeRefs(
+  bodyId: string,
+  solid: Pick<TessellatedSolid, 'edges' | 'nameTable'>,
+): FilletEdgeRef[] {
+  const refs: FilletEdgeRef[] = [];
+  const seen = new Set<string>();
+  for (const wire of solid.edges) {
+    if (!isFilletableWire(wire)) continue;
+    if (seen.has(wire.edgeName)) continue;
+    seen.add(wire.edgeName);
+    const signature = solid.nameTable.edges.get(wire.edgeName)?.signature;
+    if (!signature) continue;
+    refs.push(topoEdgeRef(bodyId, wire.edgeName, signature));
   }
   return refs;
 }

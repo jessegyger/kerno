@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { useDocumentStore } from '../core/commands/store';
 import { type ExpressionInput, asExprString, parameterContext, toLengthExpression, userLengthMm } from '../core/expressions/parameters';
-import { curvesOf, edgePickOf, pickedFacesOf, useSelectionStore } from '../session/selection';
+import { bodyIdsOf, curvesOf, edgePickOf, pickedFacesOf, useSelectionStore } from '../session/selection';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
 import { findMaxFilletRadius, useKernelStore } from '../kernel/client';
 import { runAcceptedCommand } from '../kernel/commitGate';
@@ -19,7 +19,7 @@ import {
   VertexTargetRef,
 } from './fillet';
 import { cutAxisFromEdgeDistances, edgeDistancesFromAxis, sameVertexTarget } from './vertexPick';
-import { edgeWireMidpoint, faceBoundaryEdgeRefs, filletChainRefs, projectPointToEdgeWire } from './filletGizmo';
+import { bodyEdgeRefs, edgeWireMidpoint, faceBoundaryEdgeRefs, filletChainRefs, projectPointToEdgeWire } from './filletGizmo';
 import { filletPreviewDocument } from './filletPreview';
 import * as THREE from 'three';
 
@@ -545,8 +545,11 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     } else if (get().active) return;
 
     let initial = refsFromSelection();
+    let pickedFacesConverted = false;
+    let pickedBodiesConverted = false;
     if (initial.edges.length === 0) {
-      const pickedFaces = pickedFacesOf(useSelectionStore.getState().items);
+      const selItems = useSelectionStore.getState().items;
+      const pickedFaces = pickedFacesOf(selItems);
       if (pickedFaces.length > 0) {
         const doc = useDocumentStore.getState().document;
         const owningFillet = findOwningFilletFeature(pickedFaces[0].faceName, doc, undefined, pickedFaces[0].bodyId);
@@ -581,6 +584,37 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
         }
         if (collected.length > 0) {
           initial = { edges: collected, seedEdges: collected, anchor, anchorEdge: collected[0] ?? null };
+          pickedFacesConverted = true;
+        }
+      } else {
+        // Double-clicking a body and hitting F grabs all sharp filletable edges of that body.
+        const bodyIds = bodyIdsOf(selItems);
+        if (bodyIds.length > 0) {
+          const solids = useKernelStore.getState().solids;
+          const collected: FilletEdgeRef[] = [];
+          const seen = new Set<string>();
+          let anchor: [number, number, number] | null = null;
+          for (const bodyId of bodyIds) {
+            const solid = solids.find((s) => s.bodyId === bodyId);
+            if (!solid) continue;
+            for (const ref of bodyEdgeRefs(bodyId, solid)) {
+              const key = `${ref.body}:${ref.name}`;
+              if (seen.has(key)) continue;
+              seen.add(key);
+              collected.push(ref);
+              if (!anchor) {
+                const wire = solid.edges.find((w) => w.edgeName === ref.name);
+                if (wire) {
+                  const mid = edgeWireMidpoint(wire.points);
+                  anchor = [mid.x, mid.y, mid.z];
+                }
+              }
+            }
+          }
+          if (collected.length > 0) {
+            initial = { edges: collected, seedEdges: collected, anchor, anchorEdge: collected[0] ?? null };
+            pickedBodiesConverted = true;
+          }
         }
       }
     }
@@ -617,6 +651,12 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       settledRadiusMm: null,
     });
     if (initial.edges.length > 0) {
+      if (pickedFacesConverted) {
+        useSelectionStore.getState().setFace(null);
+      }
+      if (pickedBodiesConverted) {
+        useSelectionStore.getState().clearBodies();
+      }
       showEdges(initial.edges);
       startMaxRadiusSearch(initial.edges);
     }

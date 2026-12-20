@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import '../core/commands/coreCommands';
 import { useDocumentStore } from '../core/commands/store';
 import { type ExpressionInput, asExprString, parameterContext, toLengthExpression, userLengthMm } from '../core/expressions/parameters';
-import { curvesOf, edgePickOf, pickedFacesOf, useSelectionStore } from '../session/selection';
+import { bodyIdsOf, curvesOf, edgePickOf, pickedFacesOf, useSelectionStore } from '../session/selection';
 import { activateTool, deactivateTool, registerToolSession } from '../session/toolCoordinator';
 import { useKernelStore } from '../kernel/client';
 import { runAcceptedCommand } from '../kernel/commitGate';
@@ -14,7 +14,7 @@ import { type ConcentricWallRef, type VertexTargetRef } from './fillet';
 import { alignedWallCornerSwaps, detectConcentricWallPairs } from './filletGizmo';
 import { cutAxisFromEdgeDistances, edgeDistancesFromAxis, sameVertexTarget } from './vertexPick';
 import { formatSketchMm } from '../sketch/snaps';
-import { chamferChainRefs, chamferFaceBoundaryEdgeRefs, edgeWireMidpoint, projectPointToEdgeWire } from './chamferGizmo';
+import { chamferBodyEdgeRefs, chamferChainRefs, chamferFaceBoundaryEdgeRefs, edgeWireMidpoint, projectPointToEdgeWire } from './chamferGizmo';
 import { chamferPreviewDocument } from './chamferPreview';
 import * as THREE from 'three';
 
@@ -354,8 +354,11 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
     } else if (get().active) return;
 
     let initial = refsFromSelection();
+    let pickedFacesConverted = false;
+    let pickedBodiesConverted = false;
     if (initial.edges.length === 0) {
-      const pickedFaces = pickedFacesOf(useSelectionStore.getState().items);
+      const selItems = useSelectionStore.getState().items;
+      const pickedFaces = pickedFacesOf(selItems);
       if (pickedFaces.length > 0) {
         const solids = useKernelStore.getState().solids;
         const collected: ChamferEdgeRef[] = [];
@@ -380,6 +383,37 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
         }
         if (collected.length > 0) {
           initial = { edges: collected, anchor, anchorEdge: collected[0] ?? null };
+          pickedFacesConverted = true;
+        }
+      } else {
+        // Double-clicking a body and opening Chamfer grabs all sharp edges of that body.
+        const bodyIds = bodyIdsOf(selItems);
+        if (bodyIds.length > 0) {
+          const solids = useKernelStore.getState().solids;
+          const collected: ChamferEdgeRef[] = [];
+          const seen = new Set<string>();
+          let anchor: [number, number, number] | null = null;
+          for (const bodyId of bodyIds) {
+            const solid = solids.find((s) => s.bodyId === bodyId);
+            if (!solid) continue;
+            for (const ref of chamferBodyEdgeRefs(bodyId, solid)) {
+              const key = `${ref.body}:${ref.name}`;
+              if (seen.has(key)) continue;
+              seen.add(key);
+              collected.push(ref);
+              if (!anchor) {
+                const wire = solid.edges.find((w) => w.edgeName === ref.name);
+                if (wire) {
+                  const mid = edgeWireMidpoint(wire.points);
+                  anchor = [mid.x, mid.y, mid.z];
+                }
+              }
+            }
+          }
+          if (collected.length > 0) {
+            initial = { edges: collected, anchor, anchorEdge: collected[0] ?? null };
+            pickedBodiesConverted = true;
+          }
         }
       }
     }
@@ -409,7 +443,15 @@ export const useChamferStore = create<ChamferSession>((set, get) => ({
       dragging: false,
       settledKey: null,
     });
-    if (initial.edges.length > 0) showEdges(initial.edges);
+    if (initial.edges.length > 0) {
+      if (pickedFacesConverted) {
+        useSelectionStore.getState().setFace(null);
+      }
+      if (pickedBodiesConverted) {
+        useSelectionStore.getState().clearBodies();
+      }
+      showEdges(initial.edges);
+    }
     if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
   },
 
