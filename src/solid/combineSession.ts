@@ -511,7 +511,9 @@ export const useCombineStore = create<CombineSession>((set, get) => ({
 
     const applyCommit = () => {
       const kernel = useKernelStore.getState();
-      if (kernel.previewSolids?.length) {
+      // Only hold the preview mesh across commit if it is settled (not mid-update with a stale
+      // pre-clearance mesh while a clearance preview is still computing).
+      if (kernel.previewSolids?.length && !kernel.previewBusy) {
         // Ensure kept tool bodies never vanish while the final rebuild runs.
         if (keepTools) {
           const kept = kernel.solids.filter(

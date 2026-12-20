@@ -1081,4 +1081,46 @@ describe('SMLib solid.combine kernel evaluation', () => {
       expect(dist).toBeLessThan(1.02);
     }
   }, 60000);
+
+  it('clips a tall cylindrical tool with upper cross-holes to the target region so clearance cuts fast on both bottom and radial wall', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = await import('@classcad/smlibwasm');
+
+    // Base block: 60x60x20 centered at z=[0..20]
+    const basePart = smlib.Box(60, 60, 20).translate(0, 0, 10);
+    // Tall cylinder tool: r=10, z=[12..72], with two intersecting cross-holes high up at z=50 & z=52
+    let toolPart = smlib.Cylinder(10, 60).translate(0, 0, 42);
+    const hole1 = smlib.Cylinder(4, 30).rotate(smlib.Axis.Y, 90).translate(0, 0, 50);
+    const hole2 = smlib.Cylinder(4, 30).rotate(smlib.Axis.X, 90).translate(0, 0, 52);
+    toolPart = toolPart.cut(hole1).cut(hole2);
+
+    const clearance = 0.5;
+    const t0 = performance.now();
+    const cutRes = adapter.combineBodies({
+      operation: 'cut',
+      targets: [{ id: 'base', shape: basePart as any }],
+      tools: [{ id: 'cyl', shape: toolPart as any, clearance }],
+    });
+    const elapsedMs = performance.now() - t0;
+    expect(cutRes).toHaveLength(1);
+    expect(elapsedMs).toBeLessThan(4000);
+
+    // Nominal cut removes pi * 10^2 * 8 = 2513.27 mm^3.
+    // Exact 0.5 mm clearance removes pi * 10.5^2 * 8.5 = 2944.06 mm^3 (both bottom cap AND radial wall!).
+    const outPart = cutRes[0].shape as any;
+    const removed = basePart.volume - outPart.volume;
+    const expectedRemoved = Math.PI * 10.5 * 10.5 * 8.5;
+    expect(removed).toBeCloseTo(expectedRemoved, 0);
+
+    // Second identical call (simulating Enter right after preview) hits combineResultCache immediately.
+    const t1 = performance.now();
+    const cachedRes = adapter.combineBodies({
+      operation: 'cut',
+      targets: [{ id: 'base', shape: basePart as any }],
+      tools: [{ id: 'cyl', shape: toolPart as any, clearance }],
+    });
+    expect(cachedRes[0].shape).toBe(cutRes[0].shape);
+    expect(performance.now() - t1).toBeLessThan(200);
+  });
 });

@@ -2120,6 +2120,19 @@ export class SMLibKernelAdapter {
     return asShape(mergeSmoothSplits(asPart(trimmed), focus, toolMergeStepLimit(toolPart)));
   }
 
+  /**
+   * Small preview-to-commit result cache for `combineBodies`, keyed by exact input Part
+   * references + operation + clearance. When a Combine preview finishes and the user hits
+   * Enter, the committed rebuild gets an instant 0 ms B-Rep hit instead of re-running the
+   * entire boolean/clearance offset a second time.
+   */
+  private combineResultCache: Array<{
+    operation: CombineOperation;
+    targets: { id: string; part: SmlibPart }[];
+    tools: { id: string; part: SmlibPart; clearance: number; faceKey: string }[];
+    surviving: { id: string; part: SmlibPart }[];
+  }> = [];
+
   public combineBodies(options: {
     operation: CombineOperation;
     targets: { id: string; shape: ShapeHandle }[];
@@ -2133,40 +2146,77 @@ export class SMLibKernelAdapter {
     if (!this.smlib) throw new Error('Kernel is not initialized');
     const smlib = this.smlib;
     const targetParts = options.targets.map((t) => ({ id: t.id, part: asPart(t.shape) }));
+    const toolEntries = options.tools.map((t) => ({
+      id: t.id,
+      part: asPart(t.shape),
+      clearance: typeof t.clearance === 'number' && Math.abs(t.clearance) > 1e-6 ? t.clearance : 0,
+      faceKey: t.clearanceFaceNames?.length ? [...t.clearanceFaceNames].sort().join('\0') : '',
+      clearanceFaceNames: t.clearanceFaceNames,
+    }));
 
-    if (options.operation === 'cut') {
-      const hasClearance = options.tools.some(
-        (t) => typeof t.clearance === 'number' && Math.abs(t.clearance) > 1e-6,
-      );
-      if (hasClearance) {
-        const surviving = cutPartsWithClearance(
-          smlib,
-          targetParts,
-          options.tools.map((t) => ({
-            id: t.id,
-            part: asPart(t.shape),
-            clearance: t.clearance ?? 0,
-            clearanceFaceNames: t.clearanceFaceNames,
-          })),
-        );
-        return surviving.map((item) => ({
-          id: item.id,
-          shape: asShape(item.part),
-          nameTable: indexPart(item.part),
-        }));
-      }
+    const cached = this.combineResultCache.find(
+      (entry) =>
+        entry.operation === options.operation &&
+        entry.targets.length === targetParts.length &&
+        entry.tools.length === toolEntries.length &&
+        entry.targets.every((et, i) => et.id === targetParts[i].id && et.part === targetParts[i].part) &&
+        entry.tools.every(
+          (et, i) =>
+            et.id === toolEntries[i].id &&
+            et.part === toolEntries[i].part &&
+            Math.abs(et.clearance - toolEntries[i].clearance) <= 1e-9 &&
+            et.faceKey === toolEntries[i].faceKey,
+        ),
+    );
+    if (
+      cached &&
+      cached.surviving.every((item) => {
+        try {
+          return item.part.isValid();
+        } catch {
+          return false;
+        }
+      })
+    ) {
+      return cached.surviving.map((item) => ({
+        id: item.id,
+        shape: asShape(item.part),
+        nameTable: indexPart(item.part),
+      }));
     }
 
-    const toolParts = options.tools.map((t) => ({ id: t.id, part: asPart(t.shape) }));
+    let surviving: { id: string; part: SmlibPart }[];
+    if (options.operation === 'cut' && toolEntries.some((t) => t.clearance > 1e-6)) {
+      surviving = cutPartsWithClearance(
+        smlib,
+        targetParts,
+        toolEntries.map((t) => ({
+          id: t.id,
+          part: t.part,
+          clearance: t.clearance,
+          clearanceFaceNames: t.clearanceFaceNames,
+        })),
+      );
+    } else {
+      const toolParts = toolEntries.map((t) => ({ id: t.id, part: t.part }));
+      const result =
+        options.operation === 'join'
+          ? joinPartsGroup(smlib, targetParts, toolParts)
+          : options.operation === 'cut'
+            ? cutParts(targetParts, toolParts.map((t) => t.part), smlib)
+            : intersectParts(targetParts, toolParts.map((t) => t.part));
+      surviving = result.survivingTargets;
+    }
 
-    const result =
-      options.operation === 'join'
-        ? joinPartsGroup(smlib, targetParts, toolParts)
-        : options.operation === 'cut'
-          ? cutParts(targetParts, toolParts.map((t) => t.part), smlib)
-          : intersectParts(targetParts, toolParts.map((t) => t.part));
+    this.combineResultCache.unshift({
+      operation: options.operation,
+      targets: targetParts,
+      tools: toolEntries.map(({ id, part, clearance, faceKey }) => ({ id, part, clearance, faceKey })),
+      surviving,
+    });
+    if (this.combineResultCache.length > 4) this.combineResultCache.pop();
 
-    return result.survivingTargets.map((item) => ({
+    return surviving.map((item) => ({
       id: item.id,
       shape: asShape(item.part),
       nameTable: indexPart(item.part),

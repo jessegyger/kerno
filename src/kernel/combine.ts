@@ -465,6 +465,60 @@ function tryWholeSolidOffset(
   return null;
 }
 
+/**
+ * When a tool extends well outside the target body and carries extra geometry out there
+ * (cross-holes, upper fillets, threads, etc.), clip the tool to a box padded around
+ * `targetBox` before running whole-solid offset. That avoids spending 10-30s failing to
+ * offset irrelevant far-away features while keeping every artificial clip face strictly
+ * outside `targetBox` even after offsetting outward by `clearance`.
+ */
+function tryClippedToolOffset(
+  smlib: typeof import('@classcad/smlibwasm'),
+  toolPart: Part,
+  toolBox: BoxLike,
+  targetBox: BoxLike,
+  clearance: number,
+): Part | null {
+  const clipMargin = Math.max(2, clearance * 4);
+  const extMinX = toolBox.min.x < targetBox.min.x - clipMargin;
+  const extMaxX = toolBox.max.x > targetBox.max.x + clipMargin;
+  const extMinY = toolBox.min.y < targetBox.min.y - clipMargin;
+  const extMaxY = toolBox.max.y > targetBox.max.y + clipMargin;
+  const extMinZ = toolBox.min.z < targetBox.min.z - clipMargin;
+  const extMaxZ = toolBox.max.z > targetBox.max.z + clipMargin;
+  if (!extMinX && !extMaxX && !extMinY && !extMaxY && !extMinZ && !extMaxZ) return null;
+
+  const allFaces = [...toolPart.faces()];
+  const hasFarFace = allFaces.some((f) => !boxesNear(f.bbox(), targetBox, clipMargin));
+  if (!hasFarFace) return null;
+
+  const pad = 1.0;
+  const minX = extMinX ? targetBox.min.x - clipMargin : toolBox.min.x - pad;
+  const maxX = extMaxX ? targetBox.max.x + clipMargin : toolBox.max.x + pad;
+  const minY = extMinY ? targetBox.min.y - clipMargin : toolBox.min.y - pad;
+  const maxY = extMaxY ? targetBox.max.y + clipMargin : toolBox.max.y + pad;
+  const minZ = extMinZ ? targetBox.min.z - clipMargin : toolBox.min.z - pad;
+  const maxZ = extMaxZ ? targetBox.max.z + clipMargin : toolBox.max.z + pad;
+  if (!(maxX > minX + 1e-4 && maxY > minY + 1e-4 && maxZ > minZ + 1e-4)) return null;
+
+  try {
+    const clipBox = smlib
+      .Box(maxX - minX, maxY - minY, maxZ - minZ)
+      .translate((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2);
+    const clipped = toolPart.intersect(clipBox);
+    const clippedFaces = [...clipped.faces()];
+    if (clippedFaces.length === 0 || clippedFaces.length >= allFaces.length || !clipped.isValid()) {
+      return null;
+    }
+    return (
+      tryWholeSolidOffset(clipped, clearance, 'sharp') ??
+      tryWholeSolidOffset(clipped, clearance, 'round')
+    );
+  } catch {
+    return null;
+  }
+}
+
 function cutWithPerFaceSlabs(
   smlib: typeof import('@classcad/smlibwasm'),
   baseCut: Part,
@@ -883,6 +937,14 @@ export function cutPartsWithClearance(
       }
 
       // All-faces clearance:
+      // 0. If the tool has complex features outside the target's padded bbox, clip it to the
+      //    target region first so whole-solid offset stays fast and exact.
+      const clippedWhole = tryClippedToolOffset(smlib, tool.part, toolBox, targetBox, clearance);
+      if (clippedWhole) {
+        batchCutTools.push(clippedWhole);
+        continue;
+      }
+
       // 1. Whole-solid sharp offset (reusing translated result for congruent patterned tools)
       let whole: Part | null = null;
       const toolSig = useCongruenceCache ? toolTranslationSignature(tool.part) : null;
@@ -1116,7 +1178,10 @@ export function cutPartsWithClearance(
           }
         }
 
-        // 3c. Planar-only pocket face offset (only when all-face and rolling-ball offsets failed)
+        // 3c. If ALL pocket faces failed together and rolling-ball also failed, apply planar
+        //     offsets only as a starting base and still run translate-offset cuts for the
+        //     remaining curved walls so cylindrical/curved faces are never silently skipped.
+        let fallbackBase = baseCut;
         const planarPocketFaces = pocketFaces.filter((f) => f.isPlanar);
         if (planarPocketFaces.length > 0 && planarPocketFaces.length < pocketFaces.length) {
           try {
@@ -1125,16 +1190,15 @@ export function cutPartsWithClearance(
               Number.isFinite(expandedPocket.volume) &&
               [...expandedPocket.faces()].length > 0
             ) {
-              current = expandedPocket;
-              continue;
+              fallbackBase = expandedPocket;
             }
           } catch {
-            // Fall through to translate-offset fallback
+            // Fall through to translate-offset fallback on baseCut
           }
         }
 
         // 4. Last-resort rigid-translate cuts (+/-d in X/Y diagonals and +/-d in Z)
-        current = cutWithTranslateOffsets(baseCut, tool.part, clearance);
+        current = cutWithTranslateOffsets(fallbackBase, tool.part, clearance);
       }
     }
 
