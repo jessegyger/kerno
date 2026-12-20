@@ -268,6 +268,7 @@ export function snapSketchPoint(
   /** Circle center to draw while the snap is an arc endpoint or midpoint. */
   showCenter: THREE.Vector3 | null;
   targets: SnapTargetWorld[];
+  inferredAngle?: { kind: 'parallel' | 'perpendicular'; target: SnapTargetWorld };
 } {
   const raw = toPlaneUv(hit, plane, placement);
   const endUv = endpoints.map((p) => toPlaneUv(new THREE.Vector3(...p), plane, placement));
@@ -351,6 +352,17 @@ export function snapSketchPoint(
       }
     }
   }
+  let inferredAngle: { kind: 'parallel' | 'perpendicular'; target: SnapTargetWorld } | undefined;
+  if (snapped.inferredAngle && snapped.inferredAngle.target.kind === 'line') {
+    inferredAngle = {
+      kind: snapped.inferredAngle.kind,
+      target: {
+        kind: 'line',
+        a: toWorld(snapped.inferredAngle.target.a),
+        b: toWorld(snapped.inferredAngle.target.b),
+      },
+    };
+  }
   return {
     point: fromPlaneUv(snapped.uv, plane, placement),
     kind: snapped.kind,
@@ -359,6 +371,7 @@ export function snapSketchPoint(
     raw,
     showCenter: snapped.showCenter ? fromPlaneUv(snapped.showCenter, plane, placement) : null,
     targets,
+    ...(inferredAngle ? { inferredAngle } : {}),
   };
 }
 

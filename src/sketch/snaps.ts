@@ -320,7 +320,13 @@ export function snapSketchUv(
    * line or arc makes the circle tangent to that curve, not perpendicular to it.
    */
   circleRadiusSnap = false,
-): { uv: Uv; kind: SnapKind; showCenter?: Uv; targets?: SnapTargetUv[] } {
+): {
+  uv: Uv;
+  kind: SnapKind;
+  showCenter?: Uv;
+  targets?: SnapTargetUv[];
+  inferredAngle?: { kind: 'parallel' | 'perpendicular'; target: SnapTargetUv };
+} {
   const pointTol = px(worldPerPixel, ENDPOINT_PX);
   const midTol = px(worldPerPixel, MID_PX);
   const onTol = px(worldPerPixel, ONCURVE_PX);
@@ -366,6 +372,24 @@ export function snapSketchUv(
   // The stroke already leaves a line. Within the same angle window as horizontal
   // and vertical, lock it to 90° off that line. A start in empty space only offers
   // perpendicular lock to explicitly armed (`trackedLines`) lines.
+  let inferredDir: Uv | null = null;
+  let inferredAngle: { kind: 'parallel' | 'perpendicular'; target: SnapTargetUv } | null = null;
+  let inferredBestScore = -1;
+  let inferredBestDist = Infinity;
+  const recordInferredDir = (
+    dir: Uv,
+    kind: 'parallel' | 'perpendicular',
+    target: SnapTargetUv,
+    score: number,
+    d: number,
+  ) => {
+    if (score > inferredBestScore || (score === inferredBestScore && d < inferredBestDist)) {
+      inferredDir = dir;
+      inferredAngle = { kind, target };
+      inferredBestScore = score;
+      inferredBestDist = d;
+    }
+  };
   if (from && allowOrtho && lockConnectedPerp) {
     const vx = raw[0] - from[0];
     const vy = raw[1] - from[1];
@@ -388,14 +412,19 @@ export function snapSketchUv(
           const dot = (vx * nx + vy * ny) / vLen;
           if (Math.abs(dot) >= cosTol) {
             const sign = dot >= 0 ? 1 : -1;
-            const uv: Uv = [from[0] + nx * sign * vLen, from[1] + ny * sign * vLen];
+            const dir: Uv = [nx * sign, ny * sign];
+            const uv: Uv = [from[0] + dir[0] * vLen, from[1] + dir[1] * vLen];
+            const score = seg.host ? 84 : 87;
+            const d = dist(raw, uv);
+            const target = targetOfSeg(seg);
+            recordInferredDir(dir, 'perpendicular', target, score, d);
             candidates.push({
               uv,
-              score: seg.host ? 84 : 87,
-              d: dist(raw, uv),
+              score,
+              d,
               kind: 'perpendicular',
               host: seg.host === true,
-              target: targetOfSeg(seg),
+              target,
             });
           }
           continue;
@@ -408,14 +437,18 @@ export function snapSketchUv(
           const dotPar = (vx * ux + vy * uy) / vLen;
           if (Math.abs(dotPar) >= cosTol) {
             const sign = dotPar >= 0 ? 1 : -1;
-            const uv: Uv = [from[0] + ux * sign * vLen, from[1] + uy * sign * vLen];
+            const dir: Uv = [ux * sign, uy * sign];
+            const uv: Uv = [from[0] + dir[0] * vLen, from[1] + dir[1] * vLen];
+            const d = dist(raw, uv);
+            const target = targetOfSeg(seg);
+            recordInferredDir(dir, 'parallel', target, 83, d);
             candidates.push({
               uv,
               score: 83,
-              d: dist(raw, uv),
+              d,
               kind: 'parallel',
               host: false,
-              target: targetOfSeg(seg),
+              target,
             });
           }
         }
@@ -436,28 +469,37 @@ export function snapSketchUv(
         const dot = (vx * nx + vy * ny) / vLen;
         if (Math.abs(dot) >= cosTol) {
           const sign = dot >= 0 ? 1 : -1;
-          const uv: Uv = [from[0] + nx * sign * vLen, from[1] + ny * sign * vLen];
+          const dir: Uv = [nx * sign, ny * sign];
+          const uv: Uv = [from[0] + dir[0] * vLen, from[1] + dir[1] * vLen];
+          const score = seg.host ? 78 : 82;
+          const d = dist(raw, uv);
+          const target = targetOfSeg(seg);
+          recordInferredDir(dir, 'perpendicular', target, score, d);
           candidates.push({
             uv,
-            score: seg.host ? 78 : 82,
-            d: dist(raw, uv),
+            score,
+            d,
             kind: 'perpendicular',
             host: seg.host === true,
-            target: targetOfSeg(seg),
+            target,
           });
         }
         if (seg.host && projectToLine(from, seg.a, seg.b).dist > onTol) {
           const dotPar = (vx * ux + vy * uy) / vLen;
           if (Math.abs(dotPar) >= cosTol) {
             const sign = dotPar >= 0 ? 1 : -1;
-            const uv: Uv = [from[0] + ux * sign * vLen, from[1] + uy * sign * vLen];
+            const dir: Uv = [ux * sign, uy * sign];
+            const uv: Uv = [from[0] + dir[0] * vLen, from[1] + dir[1] * vLen];
+            const d = dist(raw, uv);
+            const target = targetOfSeg(seg);
+            recordInferredDir(dir, 'parallel', target, 79, d);
             candidates.push({
               uv,
               score: 79,
-              d: dist(raw, uv),
+              d,
               kind: 'parallel',
               host: true,
-              target: targetOfSeg(seg),
+              target,
             });
           }
         }
@@ -622,10 +664,11 @@ export function snapSketchUv(
 
   for (const seg of guidedSegments) addGuideCandidates(seg, seg.host === true);
 
-  // A locked direction (typed angle) or an ortho rubber-band cannot leave its ray,
-  // so a crossing is only reachable by its distance along that ray. The x still
-  // marks the crossing — including when a horizontal stroke crosses an angled line.
-  const guideDir = lockedDir ?? orthoDir;
+  // A locked direction (typed angle), an ortho rubber-band, or an inferred parallel/perp
+  // ray cannot leave its ray, so a crossing is reachable by its distance along that ray.
+  // The × marks the exact intersection — including when an angled perpendicular/parallel
+  // stroke runs into a wall or another sketch line.
+  const guideDir = lockedDir ?? orthoDir ?? inferredDir;
   if (from && guideDir) {
     const reach = dist(from, raw);
     const lockedTol = px(worldPerPixel, CORNER_PX);
@@ -949,11 +992,22 @@ export function snapSketchUv(
     }
   }
   const showCenter = arcCenterBeside(winner.uv, winner.kind, arcs);
+  let activeInferredAngle: { kind: 'parallel' | 'perpendicular'; target: SnapTargetUv } | undefined;
+  if (from && inferredDir && inferredAngle && winner.kind !== 'free') {
+    const dx = winner.uv[0] - from[0];
+    const dy = winner.uv[1] - from[1];
+    const along = dx * inferredDir[0] + dy * inferredDir[1];
+    const lateral = Math.abs(dx * -inferredDir[1] + dy * inferredDir[0]);
+    if (along > 1e-3 && lateral <= 1e-3) {
+      activeInferredAngle = inferredAngle;
+    }
+  }
   return {
     uv: winner.uv,
     kind: winner.kind,
     ...(showCenter ? { showCenter } : {}),
     ...(targets.length ? { targets } : {}),
+    ...(activeInferredAngle ? { inferredAngle: activeInferredAngle } : {}),
   };
 }
 

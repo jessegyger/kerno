@@ -853,6 +853,38 @@ describe('live parallel & armed perpendicular angle inference', () => {
     expect(armed.uv[1]).toBeCloseTo(farStart[1] + Math.sin(perpAng) * reach, 5);
     expect(armed.targets?.[0]).toEqual({ kind: 'line', a: line.a, b: line.b });
   });
+
+  it('magnetically snaps an inferred perpendicular ray to an intersecting vertical wall edge with an X crossing', () => {
+    // Angled sketch line from (0, 10) to (12, 26) (dir (0.6, 0.8), perp dir (0.8, -0.6))
+    const angled = { a: [0, 10] as [number, number], b: [12, 26] as [number, number] };
+    // Vertical host wall at x = 32, y in [-20, 40]
+    const wall = { a: [32, -20] as [number, number], b: [32, 40] as [number, number], host: true };
+    // Start at (12, 26), draw along perpendicular dir (0.8, -0.6) -> meets wall x=32 at t=25 -> (32, 11)
+    const from: [number, number] = [12, 26];
+    const nearCrossing: [number, number] = [31.5, 11.4];
+    const snap = snapSketchUv(
+      nearCrossing,
+      [],
+      wpp,
+      from,
+      [],
+      [angled, wall],
+      [],
+      [],
+      true,
+      true,
+      [],
+      null,
+      true,
+    );
+    expect(snap.kind).toBe('infer');
+    expect(snap.uv[0]).toBeCloseTo(32, 5);
+    expect(snap.uv[1]).toBeCloseTo(11, 5);
+    expect(snap.inferredAngle).toEqual({
+      kind: 'perpendicular',
+      target: { kind: 'line', a: angled.a, b: angled.b },
+    });
+  });
 });
 
 

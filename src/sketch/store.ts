@@ -258,6 +258,8 @@ interface SketchState {
   tracked: TrackRef[];
   guides: [Pt, Pt][];
   snapTargets: SnapTargetWorld[];
+  /** Active inferred perpendicular/parallel angle relation, kept even when an X crossing wins. */
+  snapInferredAngle: { kind: 'parallel' | 'perpendicular'; target: SnapTargetWorld } | null;
   /** Bumps when a sketch should be looked at flat, such as a double click in the browser. */
   focusPlane: number;
   /** Active explicit constraint or dimension tool waiting for entity picks. */
@@ -531,7 +533,13 @@ interface SketchState {
    * Null leaves the point the stroke already has.
    */
   previewTangentLine: (start: Pt | null, end: Pt, endKind?: SnapKind | null) => void;
-  setCursor: (point: Pt | null, kind?: SnapKind | null, guides?: [Pt, Pt][], snapTargets?: SnapTargetWorld[]) => void;
+  setCursor: (
+    point: Pt | null,
+    kind?: SnapKind | null,
+    guides?: [Pt, Pt][],
+    snapTargets?: SnapTargetWorld[],
+    inferredAngle?: { kind: 'parallel' | 'perpendicular'; target: SnapTargetWorld } | null,
+  ) => void;
   /** Dotted guides for a drag; the drag does not go through the draw cursor. */
   setGuides: (guides: [Pt, Pt][]) => void;
   setTracked: (tracked: TrackRef[]) => void;
@@ -703,6 +711,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
   tracked: [],
   guides: [],
   snapTargets: [],
+  snapInferredAngle: null,
   focusPlane: 0,
   constraintTool: null,
   constraintSketchId: null,
@@ -813,6 +822,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       tracked: [],
       guides: [],
       snapTargets: [],
+  snapInferredAngle: null,
       trimExtendPreview: null,
       selectedSplinePoint: null,
     });
@@ -857,6 +867,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       tracked: [],
       guides: [],
       snapTargets: [],
+  snapInferredAngle: null,
       constraintTool: null,
       constraintSketchId: null,
       constraintPicks: [],
@@ -892,6 +903,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       tracked: [],
       guides: [],
       snapTargets: [],
+  snapInferredAngle: null,
     });
   },
   startRectangle: () => {
@@ -912,6 +924,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       tracked: [],
       guides: [],
       snapTargets: [],
+  snapInferredAngle: null,
     });
   },
   startCircle: () => {
@@ -934,6 +947,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       tracked: [],
       guides: [],
       snapTargets: [],
+  snapInferredAngle: null,
     });
   },
   setCircleTangentHoverCurveId: (circleTangentHoverCurveId) => set({ circleTangentHoverCurveId }),
@@ -1093,6 +1107,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       tracked: [],
       guides: [],
       snapTargets: [],
+  snapInferredAngle: null,
     });
   },
   startSpline: () => armDraw(set, get, 'spline'),
@@ -1111,6 +1126,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       tracked: [],
       guides: [],
       snapTargets: [],
+  snapInferredAngle: null,
       cursor: null,
       rawCursor: null,
       snapKind: null,
@@ -2625,6 +2641,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       draftSnaps: [],
       cursor: null,
       snapTargets: [],
+  snapInferredAngle: null,
       constraintTool: null,
       constraintSketchId: null,
       constraintPicks: [],
@@ -2663,6 +2680,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       draftSnaps: [],
       cursor: null,
       snapTargets: [],
+  snapInferredAngle: null,
       constraintTool: null,
       constraintSketchId: null,
       constraintPicks: [],
@@ -2707,6 +2725,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       draftSnaps: [],
       cursor: null,
       snapTargets: [],
+  snapInferredAngle: null,
       constraintTool: null,
       constraintSketchId: null,
       constraintPicks: [],
@@ -3132,6 +3151,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
         snapKind: endKind,
         guides: [],
         snapTargets: [],
+  snapInferredAngle: null,
       });
       return;
     }
@@ -3143,17 +3163,20 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       snapKind: endKind,
       guides: [],
       snapTargets: [],
+  snapInferredAngle: null,
     });
   },
 
-  setCursor: (raw, snapKind = null, guides, snapTargets) => {
+  setCursor: (raw, snapKind = null, guides, snapTargets, inferredAngle = null) => {
     const state = get();
     const nextTargets = raw ? (snapTargets ?? []) : [];
+    const nextInferredAngle = raw ? (inferredAngle ?? null) : null;
     set({
       rawCursor: raw,
       snapKind,
       guides: raw ? (guides ?? state.guides) : [],
       snapTargets: state.snapTargets.length === 0 && nextTargets.length === 0 ? state.snapTargets : nextTargets,
+      snapInferredAngle: nextInferredAngle,
       cursor: lockedCursor(state, raw),
     });
   },
@@ -3257,6 +3280,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
             rawCursor: null,
             snapKind: null,
             snapTargets: [],
+  snapInferredAngle: null,
             constraintTool: tool,
             constraintSketchId: activeSketchId,
             constraintPicks: spec.refs,
@@ -3285,6 +3309,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       rawCursor: null,
       snapKind: null,
       snapTargets: [],
+  snapInferredAngle: null,
       constraintTool: tool,
       constraintSketchId: activeSketchId,
       constraintPicks: [],
@@ -4431,6 +4456,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       guides: [],
       tracked: [],
       snapTargets: [],
+  snapInferredAngle: null,
       ...(session.isPointDrag ? { cursor: null, snapKind: null } : {}),
     });
     applyingCommand = true;
@@ -4538,6 +4564,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       guides: [],
       tracked: [],
       snapTargets: [],
+  snapInferredAngle: null,
       ...(session.isPointDrag ? { cursor: null, snapKind: null } : {}),
     });
     applyingCommand = true;
@@ -4591,6 +4618,7 @@ export const useSketchStore = create<SketchState>((set, get) => ({
       tracked: [],
       guides: [],
       snapTargets: [],
+  snapInferredAngle: null,
       trimExtendPreview: null,
       selectedSplinePoint: null,
       mirrorPick: 'objects',
@@ -5479,6 +5507,7 @@ function ensureSketchForModifyTool(
     tracked: [],
     guides: [],
     snapTargets: [],
+    snapInferredAngle: null,
     constraintTool: null,
     constraintSketchId: null,
     constraintPicks: [],
@@ -5536,6 +5565,7 @@ function armDraw(
   set({
     tool,
     snapTargets: [],
+  snapInferredAngle: null,
     constraintTool: null,
     constraintSketchId: null,
     constraintPicks: [],
@@ -5627,6 +5657,7 @@ function armDraw(
       tracked: [],
       guides: [],
       snapTargets: [],
+  snapInferredAngle: null,
     });
     return;
   }
@@ -5643,6 +5674,7 @@ function armDraw(
       snapKind: null,
       guides: [],
       snapTargets: [],
+  snapInferredAngle: null,
     });
     return;
   }
@@ -5659,6 +5691,7 @@ function armDraw(
     snapKind: null,
     guides: [],
     snapTargets: [],
+  snapInferredAngle: null,
   });
 }
 
@@ -5890,6 +5923,7 @@ function inferLineConstraints(
   endSnap: SnapKind | null,
   ctx: ReturnType<typeof parameterContext>,
   snapTargetLines: readonly [[number, number], [number, number]][] = [],
+  inferredAngleKind: 'parallel' | 'perpendicular' | null = null,
 ): InferredCon[] {
   const out: InferredCon[] = [
     ...inferPointConstraints(sketch, `${lineId}_p1`, a, startSnap, ctx),
@@ -5913,7 +5947,7 @@ function inferLineConstraints(
   if (!sketch) return out;
 
   // Perpendicular snap to an existing line (connected or armed reference line)
-  if (endSnap === 'perpendicular') {
+  if (endSnap === 'perpendicular' || inferredAngleKind === 'perpendicular') {
     let connectedMatch: string | null = null;
     let targetMatch: string | null = null;
     for (const other of sketch.lines) {
@@ -5945,7 +5979,7 @@ function inferLineConstraints(
   }
 
   // Live parallel angle-inference snap to an existing angled sketch line
-  if (endSnap === 'parallel') {
+  if (endSnap === 'parallel' || inferredAngleKind === 'parallel') {
     let targetMatch: string | null = null;
     let fallbackMatch: string | null = null;
     let fallbackDist = Infinity;
@@ -6657,7 +6691,23 @@ function saveLine(
       toPlaneUv(new THREE.Vector3(...target.b), plane, state.placement),
     ]);
   }
-  const constraints = inferLineConstraints(sketch, lineId, a, b, startSnap, endSnap, ctx, snapTargetLines);
+  if (state.snapInferredAngle?.target.kind === 'line') {
+    snapTargetLines.push([
+      toPlaneUv(new THREE.Vector3(...state.snapInferredAngle.target.a), plane, state.placement),
+      toPlaneUv(new THREE.Vector3(...state.snapInferredAngle.target.b), plane, state.placement),
+    ]);
+  }
+  const constraints = inferLineConstraints(
+    sketch,
+    lineId,
+    a,
+    b,
+    startSnap,
+    endSnap,
+    ctx,
+    snapTargetLines,
+    state.snapInferredAngle?.kind ?? null,
+  );
   const dimensions = [];
   if (state.lockLength != null) {
     dimensions.push({
@@ -6704,6 +6754,7 @@ function blankSession(): Pick<
   | 'tracked'
   | 'guides'
   | 'snapTargets'
+  | 'snapInferredAngle'
   | 'constraintTool'
   | 'constraintSketchId'
   | 'constraintPicks'
@@ -6747,6 +6798,7 @@ function blankSession(): Pick<
     tracked: [],
     guides: [],
     snapTargets: [],
+    snapInferredAngle: null,
     constraintTool: null,
     constraintSketchId: null,
     constraintPicks: [],

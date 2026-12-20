@@ -160,6 +160,10 @@ export interface ToolGestureHost {
     raw: [number, number];
     showCenter: THREE.Vector3 | null;
     targets?: { kind: 'line'; a: [number, number, number]; b: [number, number, number] }[] | ({ kind: 'line'; a: [number, number, number]; b: [number, number, number] } | { kind: 'polyline'; points: [number, number, number][] })[];
+    inferredAngle?: {
+      kind: 'parallel' | 'perpendicular';
+      target: { kind: 'line'; a: [number, number, number]; b: [number, number, number] } | { kind: 'polyline'; points: [number, number, number][] };
+    };
   };
   /** Sketch and host segments on the plane, in plane coordinates. Inference tracking uses these. */
   planeSegments?: (plane: PlaneId) => Seg[];

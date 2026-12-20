@@ -1849,89 +1849,141 @@ export function LineToolHud() {
         </span>
       ) : (
         <HudField label={primaryFieldLabel} hideLabelInHorizontal>
-          <SketchBoxLabel hot={focused === 'length'}>
-            <SketchOfferInput
-              ref={lengthRef}
-              horizontalWidth={66}
-              value={length}
-              aria-label={primaryFieldLabel}
-              inputMode="decimal"
-              autoComplete="off"
-              spellCheck={false}
-              onFocus={() => setFocused('length')}
-              onChange={(event) => {
-                const value = event.target.value;
-                editingLength.current = true;
-                setLength(value);
-                setTypedLengthExpr(isParametricExpr(value) ? value.trim() : null);
-                setLockLength(heldLength(value));
+          <div style={lockFieldRowStyle}>
+            <SketchBoxLabel hot={focused === 'length'}>
+              <SketchOfferInput
+                ref={lengthRef}
+                horizontalWidth={66}
+                value={length}
+                aria-label={primaryFieldLabel}
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
+                onFocus={() => setFocused('length')}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (value.trim() === '') {
+                    editingLength.current = false;
+                    setLength('');
+                    setTypedLengthExpr(null);
+                    setLockLength(null);
+                    return;
+                  }
+                  editingLength.current = true;
+                  setLength(value);
+                  setTypedLengthExpr(isParametricExpr(value) ? value.trim() : null);
+                  setLockLength(heldLength(value));
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    commit();
+                    return;
+                  }
+                  if (event.key === 'Tab' && !event.shiftKey && !circle && !((arc || ellipse) && draft.length >= 2)) {
+                    event.preventDefault();
+                    angleRef.current?.focus();
+                    angleRef.current?.select();
+                    return;
+                  }
+                }}
+              />
+              <span style={unitStyle}>{circle || polygon ? 'mm Ø' : 'mm'}</span>
+            </SketchBoxLabel>
+            <button
+              type="button"
+              aria-label={`Reset ${primaryFieldLabel.toLowerCase()}`}
+              title={`Reset ${primaryFieldLabel.toLowerCase()} (follow mouse)`}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                editingLength.current = false;
+                setTypedLengthExpr(null);
+                setLockLength(null);
+                setLength(liveLength);
               }}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault();
-                  commit();
-                  return;
-                }
-                if (event.key === 'Tab' && !event.shiftKey && !circle && !((arc || ellipse) && draft.length >= 2)) {
-                  event.preventDefault();
-                  angleRef.current?.focus();
-                  angleRef.current?.select();
-                  return;
-                }
-              }}
-            />
-            <span style={unitStyle}>{circle || polygon ? 'mm Ø' : 'mm'}</span>
-          </SketchBoxLabel>
+              style={lockClearBtnStyle(lockLength != null)}
+            >
+              ×
+            </button>
+          </div>
         </HudField>
       )}
 
       {(hasFirstPoint || polygon) && !circle && !((arc || ellipse || (rectangle && rectMode === 'threePoint')) && draft.length >= 2) ? (
         <HudField label={secondaryFieldLabel} hideLabelInHorizontal>
-          <SketchBoxLabel hot={focused === 'angle'}>
-            <SketchOfferInput
-              ref={angleRef}
-              horizontalWidth={66}
-              value={angle}
-              aria-label={secondaryFieldLabel}
-              inputMode={polygon ? 'numeric' : 'decimal'}
-              autoComplete="off"
-              spellCheck={false}
-              onFocus={() => setFocused('angle')}
-              onBlur={() => {
-                if (polygon) {
+          <div style={lockFieldRowStyle}>
+            <SketchBoxLabel hot={focused === 'angle'}>
+              <SketchOfferInput
+                ref={angleRef}
+                horizontalWidth={66}
+                value={angle}
+                aria-label={secondaryFieldLabel}
+                inputMode={polygon ? 'numeric' : 'decimal'}
+                autoComplete="off"
+                spellCheck={false}
+                onFocus={() => setFocused('angle')}
+                onBlur={() => {
+                  if (polygon) {
+                    editingAngle.current = false;
+                    setAngle(String(useSketchStore.getState().polygonSides));
+                  }
+                }}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (polygon) {
+                    editingAngle.current = true;
+                    setAngle(value);
+                    setTypedAngleExpr(null);
+                    const sides = heldCount(value);
+                    if (sides != null) setPolygonSides(clampPolygonSides(sides));
+                    return;
+                  }
+                  if (value.trim() === '') {
+                    editingAngle.current = false;
+                    setAngle('');
+                    setTypedAngleExpr(null);
+                    setLockAngle(null);
+                    return;
+                  }
+                  editingAngle.current = true;
+                  setAngle(value);
+                  setTypedAngleExpr(isParametricExpr(value) ? value.trim() : null);
+                  setLockAngle(rectangle && rectMode !== 'threePoint' ? heldLength(value) : heldAngle(value));
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    commit();
+                    return;
+                  }
+                  if (event.key === 'Tab' && hasFirstPoint) {
+                    event.preventDefault();
+                    lengthRef.current?.focus();
+                    lengthRef.current?.select();
+                    return;
+                  }
+                }}
+              />
+              <span style={unitStyle}>{polygon ? 'sides' : rectangle && rectMode !== 'threePoint' ? 'mm' : '°'}</span>
+            </SketchBoxLabel>
+            {!polygon ? (
+              <button
+                type="button"
+                aria-label={`Reset ${secondaryFieldLabel.toLowerCase()}`}
+                title={`Reset ${secondaryFieldLabel.toLowerCase()} (follow mouse)`}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
                   editingAngle.current = false;
-                  setAngle(String(useSketchStore.getState().polygonSides));
-                }
-              }}
-              onChange={(event) => {
-                const value = event.target.value;
-                editingAngle.current = true;
-                setAngle(value);
-                if (polygon) {
                   setTypedAngleExpr(null);
-                  const sides = heldCount(value);
-                  if (sides != null) setPolygonSides(clampPolygonSides(sides));
-                  return;
-                }
-                setTypedAngleExpr(isParametricExpr(value) ? value.trim() : null);
-                setLockAngle(rectangle && rectMode !== 'threePoint' ? heldLength(value) : heldAngle(value));
-              }}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault();
-                  commit();
-                  return;
-                }
-                if (event.key === 'Tab' && hasFirstPoint) {
-                  event.preventDefault();
-                  lengthRef.current?.focus();
-                  lengthRef.current?.select();
-                  return;
-                }
-              }}
-            />
-            <span style={unitStyle}>{polygon ? 'sides' : rectangle && rectMode !== 'threePoint' ? 'mm' : '°'}</span>
-          </SketchBoxLabel>
+                  setLockAngle(null);
+                  setAngle(liveAngle);
+                }}
+                style={lockClearBtnStyle(lockAngle != null)}
+              >
+                ×
+              </button>
+            ) : null}
+          </div>
         </HudField>
       ) : null}
     </ToolHudShell>
@@ -1939,6 +1991,34 @@ export function LineToolHud() {
 }
 
 const unitStyle: React.CSSProperties = hudUnitStyle;
+
+const lockFieldRowStyle: React.CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 4,
+  minWidth: 0,
+};
+
+function lockClearBtnStyle(locked: boolean): React.CSSProperties {
+  return {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: 18,
+    height: 18,
+    padding: 0,
+    border: 'none',
+    borderRadius: 4,
+    background: 'transparent',
+    color: locked ? cssVar('text') : cssVar('text-muted'),
+    opacity: locked ? 1 : 0.45,
+    font: 'inherit',
+    fontSize: 14,
+    lineHeight: 1,
+    cursor: 'pointer',
+    flexShrink: 0,
+  };
+}
 
 function PolygonModeIcon({ mode, on, onPick }: { mode: PolygonMode; on: boolean; onPick: () => void }) {
   const label =

@@ -702,7 +702,13 @@ function drawMove(event: ToolPointer, host: ToolGestureHost): boolean {
     buildInferenceGuides(guideRefs(sketch.tool, useSketchStore.getState().tracked), from, snapped.uv, snapped.wpp),
   );
   host.setArcCenter?.(snapped.showCenter);
-  sketch.setCursor([snapped.point.x, snapped.point.y, snapped.point.z], snapped.kind, worldGuides, snapped.targets);
+  sketch.setCursor(
+    [snapped.point.x, snapped.point.y, snapped.point.z],
+    snapped.kind,
+    worldGuides,
+    snapped.targets,
+    snapped.inferredAngle ?? null,
+  );
   return true;
 }
 

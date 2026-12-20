@@ -89,7 +89,6 @@ import { placementOnFace, projectWorldOriginToPlane, type PlaneId, type SketchPl
 import { applySketchDoubleClick } from '../sketch/loopSelect';
 import { documentLoopsForEdit, loopCentroid, pointInRegion, SketchLoop } from '../sketch/loops';
 import { lastCommandTool, toolForFeature } from '../sketch/registry';
-import { ConstraintIcon } from '../sketch/constraintIcons';
 import { runToolPointer, ToolGestureHost, ToolPointer } from '../sketch/gesture';
 import { documentRecipeKey } from '../core/document/recipe';
 import type { DocumentModel } from '../core/document/types';
@@ -373,6 +372,7 @@ import { unifiedFaceOutlineUv } from './faceOutline';
 import { arrowUnderPointer, faceFromHit, outlineOnFace, solidFaceUserData } from './pointerMath';
 import { stableFaceHit } from './stableFaceHit';
 import { SnapGlyph } from './SnapGlyph';
+import { SketchAngleSnapBadges } from './SketchAngleSnapBadges';
 import { EndpointNodes, uniquePoints } from './EndpointNodes';
 import { snapMarkColor, snapMarker } from './marker';
 import { sketchCurveColor, SKETCH_CURVE_WIDTH, sketchDraftColor, SKETCH_DRAFT_WIDTH, sketchGuideColor, SKETCH_GUIDE_WIDTH, sketchHighlightColor, SKETCH_HIGHLIGHT_WIDTH, sketchLockedColor, sketchSnapHighlightColor } from '../sketch/style';
@@ -2089,6 +2089,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const snapKind = useSketchStore((s) => s.snapKind);
   const guides = useSketchStore((s) => s.guides);
   const snapTargets = useSketchStore((s) => s.snapTargets);
+  const snapInferredAngle = useSketchStore((s) => s.snapInferredAngle);
   const trimExtendPreview = useSketchStore((s) => s.trimExtendPreview);
   const activeSketchId = useSketchStore((s) => s.sketchId);
   const mirrorObjectIds = useSketchStore((s) => s.mirrorObjectIds);
@@ -17651,79 +17652,20 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         </div>
       ) : null}
       {sketchMode === 'draw' &&
-      (snapKind === 'parallel' || snapKind === 'perpendicular') &&
+      (snapInferredAngle != null || snapKind === 'parallel' || snapKind === 'perpendicular') &&
       draft.length > 0 &&
       cursor &&
       viewCamera &&
-      rendererRef.current ? (() => {
-        const rect = rendererRef.current!.domElement.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) return null;
-        const fromPt = draft[draft.length - 1]!;
-        const draftMid = new THREE.Vector3(
-          (fromPt[0] + cursor[0]) * 0.5,
-          (fromPt[1] + cursor[1]) * 0.5,
-          (fromPt[2] + cursor[2]) * 0.5,
-        );
-        const draftScr = toScreen(draftMid, viewCamera, rect.width, rect.height);
-        const refLine = snapTargets.find((t) => t.kind === 'line');
-        const refScr = refLine && refLine.kind === 'line'
-          ? toScreen(
-              new THREE.Vector3(
-                (refLine.a[0] + refLine.b[0]) * 0.5,
-                (refLine.a[1] + refLine.b[1]) * 0.5,
-                (refLine.a[2] + refLine.b[2]) * 0.5,
-              ),
-              viewCamera,
-              rect.width,
-              rect.height,
-            )
-          : null;
-        const badgeColor = cssVar('palette-constraints');
-        const iconBadgeStyle: React.CSSProperties = {
-          position: 'absolute',
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          width: 20,
-          height: 20,
-          borderRadius: 5,
-          background: cssVar('surface'),
-          border: `1.5px solid ${badgeColor}`,
-          color: badgeColor,
-          boxShadow: cssVar('shadow'),
-        };
-        return (
-          <div
-            aria-hidden="true"
-            style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 12 }}
-          >
-            {!draftScr.behind ? (
-              <div
-                style={{
-                  ...iconBadgeStyle,
-                  left: draftScr.x,
-                  top: draftScr.y,
-                  transform: 'translate(-50%, -100%) translateY(-8px)',
-                }}
-              >
-                <ConstraintIcon kind={snapKind} size={12} />
-              </div>
-            ) : null}
-            {refScr && !refScr.behind ? (
-              <div
-                style={{
-                  ...iconBadgeStyle,
-                  left: refScr.x,
-                  top: refScr.y,
-                  transform: 'translate(-50%, -50%)',
-                }}
-              >
-                <ConstraintIcon kind={snapKind} size={12} />
-              </div>
-            ) : null}
-          </div>
-        );
-      })() : null}
+      rendererRef.current ? (
+        <SketchAngleSnapBadges
+          kind={snapInferredAngle?.kind ?? (snapKind === 'parallel' ? 'parallel' : 'perpendicular')}
+          fromPt={draft[draft.length - 1]!}
+          cursor={cursor}
+          snapTargets={snapInferredAngle ? [snapInferredAngle.target] : snapTargets}
+          camera={viewCamera}
+          domElement={rendererRef.current.domElement}
+        />
+      ) : null}
       {moveDragBadge ? (
         <div
           aria-hidden="true"
