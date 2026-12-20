@@ -102,9 +102,10 @@ function FilletHudInner() {
   }, [active, solids.length, concentricWall, wallInfo.pairCount, setConcentricWall]);
 
   useLayoutEffect(() => {
-    if (!active || radiusTyped) return;
+    const hasSelection = edges.length > 0 || vertices.length > 0;
+    if (!active || radiusTyped || !hasSelection) return;
     autoFocusSelect(radiusRef.current);
-  }, [active, radius, radiusTyped]);
+  }, [active, radius, radiusTyped, edges.length, vertices.length]);
 
   return (
     <ToolHudShell

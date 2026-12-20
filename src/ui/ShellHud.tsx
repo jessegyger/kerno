@@ -43,9 +43,10 @@ export function ShellHud() {
   }, [active]);
 
   useLayoutEffect(() => {
-    if (!active || thicknessTyped) return;
+    const hasSelection = target !== null || openings.length > 0;
+    if (!active || thicknessTyped || !hasSelection) return;
     autoFocusSelect(thicknessRef.current);
-  }, [active, thickness, thicknessTyped]);
+  }, [active, thickness, thicknessTyped, target, openings.length]);
 
   if (!active) return null;
 

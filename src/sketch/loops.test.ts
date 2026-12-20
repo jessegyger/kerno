@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createNewDocument } from '../core/document/types';
-import { boundaryCycle, closedLoops, documentLoops, loopAt, loopCentroid } from './loops';
+import { boundaryCycle, closedLoops, documentLoops, findInnerLoops, loopAt, loopCentroid } from './loops';
 import { placementOnFace } from './placement';
 
 type Seg = { sketchId: string; lineId: string; a: [number, number]; b: [number, number] };
@@ -422,5 +422,46 @@ describe('closed sketch loops', () => {
       return Math.abs(a) * 0.5;
     });
     expect(areas.some((a) => Math.abs(a - 117.675) < 0.5)).toBe(true);
+  });
+
+  it('finds all nested inner loops inside a container loop and ignores outside loops', () => {
+    const doc = createNewDocument('InnerLoops');
+    doc.features = [
+      {
+        id: 'sk_grid',
+        type: 'sketch',
+        typeVersion: 1,
+        name: 'Sketch1',
+        suppressed: false,
+        params: {
+          plane: 'xy',
+          lines: [
+            { id: 'r1', start: [0, 0], length: '100 mm', angle: '0 deg' },
+            { id: 'r2', start: [100, 0], length: '60 mm', angle: '90 deg' },
+            { id: 'r3', start: [100, 60], length: '100 mm', angle: '180 deg' },
+            { id: 'r4', start: [0, 60], length: '60 mm', angle: '-90 deg' },
+          ],
+          circles: [
+            { id: 'c1', center: [20, 30], radius: '5 mm' },
+            { id: 'c2', center: [50, 30], radius: '8 mm' },
+            { id: 'c3', center: [50, 30], radius: '3 mm' },
+            { id: 'c_out', center: [150, 30], radius: '5 mm' },
+          ],
+        },
+        refs: {},
+      },
+    ];
+    const loops = documentLoops(doc);
+    const outer = loops.find((l) => l.uv.length === 4)!;
+    expect(outer).toBeDefined();
+    const inner = findInnerLoops(outer, loops);
+    expect(inner.map((l) => l.key).sort()).toEqual([
+      'sk_grid|c1',
+      'sk_grid|c2',
+      'sk_grid|c3',
+    ]);
+    // A leaf circle has no inner loops
+    const leaf = loops.find((l) => l.key === 'sk_grid|c1')!;
+    expect(findInnerLoops(leaf, loops)).toHaveLength(0);
   });
 });

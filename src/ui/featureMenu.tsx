@@ -217,6 +217,7 @@ export function FeatureMenu({
   onExport,
   sketchConstructionAction,
   sketchConstraintActions,
+  loopSelectionActions,
   placement = 'up',
   ariaLabel,
 }: {
@@ -235,21 +236,33 @@ export function FeatureMenu({
   onExport?: () => void;
   sketchConstructionAction?: { label: string; onClick: () => void };
   sketchConstraintActions?: { kind: ConstraintKind; label: string; onClick: () => void }[];
+  loopSelectionActions?: {
+    label: string;
+    count: number;
+    onSelect: () => void;
+    onPreview: () => void;
+    onPreviewEnd: () => void;
+  }[];
   placement?: 'up' | 'down';
   ariaLabel?: string;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [menuSize, setMenuSize] = useState<{ w: number; h: number } | null>(null);
+  const committedLoopPreviewRef = useRef(false);
+  const previewEndRef = useRef<(() => void) | null>(null);
+  const isLoopPreviewingRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     const onPointer = (event: PointerEvent) => {
       if (menuRef.current?.contains(event.target as Node)) return;
-      onClose();
+      onCloseRef.current();
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
       event.stopPropagation();
-      onClose();
+      onCloseRef.current();
     };
     window.addEventListener('pointerdown', onPointer, true);
     window.addEventListener('keydown', onKey, true);
@@ -257,16 +270,25 @@ export function FeatureMenu({
       window.removeEventListener('pointerdown', onPointer, true);
       window.removeEventListener('keydown', onKey, true);
     };
-  }, [onClose]);
+  }, []);
+  useEffect(() => {
+    return () => {
+      if (isLoopPreviewingRef.current && !committedLoopPreviewRef.current) {
+        previewEndRef.current?.();
+      }
+    };
+  }, []);
 
   const actions = feature ? featureActions(feature) : [];
   const constraintCount = sketchConstraintActions?.length ?? 0;
+  const loopSelectionCount = loopSelectionActions?.length ?? 0;
   const hasTopItems = Boolean(
     repeatAction ||
       selectionMode ||
       onCreateSketch ||
       sketchConstructionAction ||
       constraintCount > 0 ||
+      loopSelectionCount > 0 ||
       onSelectThrough ||
       onGenerateOutlines ||
       onCenterOrbit ||
@@ -282,6 +304,7 @@ export function FeatureMenu({
     (onCreateSketch ? 1 : 0) +
     (sketchConstructionAction ? 1 : 0) +
     constraintCount +
+    loopSelectionCount +
     (onSelectThrough ? 1 : 0) +
     (onGenerateOutlines ? 1 : 0) +
     (onCenterOrbit ? 1 : 0) +
@@ -561,8 +584,51 @@ export function FeatureMenu({
     </MenuItem>
   ));
 
+  const loopSelectionSection: ReactNode[] = [];
+  if (loopSelectionActions && loopSelectionActions.length > 0) {
+    for (let i = 0; i < loopSelectionActions.length; i += 1) {
+      const act = loopSelectionActions[i];
+      loopSelectionSection.push(
+        <MenuItem
+          key={`loop-sel-${i}`}
+          onMouseEnter={() => {
+            isLoopPreviewingRef.current = true;
+            previewEndRef.current = act.onPreviewEnd;
+            act.onPreview();
+          }}
+          onMouseLeave={() => {
+            if (!committedLoopPreviewRef.current && isLoopPreviewingRef.current) {
+              isLoopPreviewingRef.current = false;
+              act.onPreviewEnd();
+            }
+          }}
+          onClick={() => {
+            committedLoopPreviewRef.current = true;
+            isLoopPreviewingRef.current = false;
+            act.onSelect();
+            onClose();
+          }}
+        >
+          <span style={{ flex: 1 }}>{act.label}</span>
+          <span
+            style={{
+              marginLeft: 10,
+              fontSize: 10.5,
+              fontWeight: 500,
+              fontVariantNumeric: 'tabular-nums',
+              color: cssVar('text-faint'),
+            }}
+          >
+            {act.count}
+          </span>
+        </MenuItem>,
+      );
+    }
+  }
+
   const sections = [
     repeatSection,
+    loopSelectionSection,
     sketchSection,
     constraintSection,
     selectionSection,

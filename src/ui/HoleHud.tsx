@@ -86,9 +86,10 @@ export function HoleHud() {
   }, [active]);
 
   useLayoutEffect(() => {
-    if (!active || depthMode !== 'blind' || depthTyped) return;
+    const hasSelection = placement !== null || spotCount > 0;
+    if (!active || depthMode !== 'blind' || depthTyped || !hasSelection) return;
     autoFocusSelect(depthRef.current);
-  }, [active, depth, depthTyped, depthMode]);
+  }, [active, depth, depthTyped, depthMode, placement, spotCount]);
 
   // The diameter is a controlled field updated on every drag step. Keep its text
   // selected after each render so releasing the arrow and typing replaces it.

@@ -74,6 +74,8 @@ export function MenuItem({
   children,
   onClick,
   onPointerDown,
+  onMouseEnter,
+  onMouseLeave,
   danger = false,
   active = false,
   disabled = false,
@@ -84,6 +86,8 @@ export function MenuItem({
   children: ReactNode;
   onClick: () => void;
   onPointerDown?: PointerEventHandler<HTMLButtonElement>;
+  onMouseEnter?: () => void;
+  onMouseLeave?: () => void;
   danger?: boolean;
   active?: boolean;
   disabled?: boolean;
@@ -97,8 +101,14 @@ export function MenuItem({
       type="button"
       role={role}
       disabled={disabled}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onMouseEnter={() => {
+        setHovered(true);
+        onMouseEnter?.();
+      }}
+      onMouseLeave={() => {
+        setHovered(false);
+        onMouseLeave?.();
+      }}
       onPointerDown={onPointerDown}
       onClick={onClick}
       style={{

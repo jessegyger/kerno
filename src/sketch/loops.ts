@@ -1454,3 +1454,45 @@ function signedArea(poly: [number, number][]): number {
   return area / 2;
 }
 
+/**
+ * Find every closed loop nested inside `target` on the same sketch plane
+ * (e.g. circles inside a rectangle, or nested rings).
+ *
+ * Uses `target.uv` (its outer boundary) rather than `pointInRegion` so that
+ * holes belonging to `target` are included as inner loops.
+ */
+export function findInnerLoops(
+  target: SketchLoop,
+  allLoops: readonly SketchLoop[],
+): SketchLoop[] {
+  if (target.uv.length < 3) return [];
+  const targetArea = Math.abs(signedArea(target.uv));
+  if (targetArea < 1e-6) return [];
+
+  const inner: SketchLoop[] = [];
+  for (const candidate of allLoops) {
+    if (candidate.key === target.key) continue;
+    if (candidate.uv.length < 3) continue;
+    if (candidate.plane !== target.plane) continue;
+    if (!samePlacement(candidate.placement, target.placement)) continue;
+
+    const candArea = Math.abs(signedArea(candidate.uv));
+    if (candArea < 1e-6 || candArea >= targetArea - 1e-6) continue;
+
+    let cx = 0;
+    let cy = 0;
+    let insideCount = 0;
+    for (const pt of candidate.uv) {
+      cx += pt[0];
+      cy += pt[1];
+      if (pointInPolygon(pt, target.uv)) insideCount += 1;
+    }
+    const n = candidate.uv.length;
+    const centroidInside = pointInPolygon([cx / n, cy / n], target.uv);
+    if (insideCount > n * 0.5 && (centroidInside || insideCount >= n - 1)) {
+      inner.push(candidate);
+    }
+  }
+  return inner;
+}
+

@@ -38,9 +38,24 @@ export const KernelBusyIndicator: React.FC = () => {
   const progressDetail = useKernelStore((s) => s.progressDetail);
   const cancelRegen = useKernelStore((s) => s.cancelRegen);
   const [showStop, setShowStop] = useState(false);
+  const [visible, setVisible] = useState(false);
   const label = kernelBusyLabel(status, hydratedFromCache, progressDetail);
   const busy = label !== null;
+  const isFastRegen = status === 'regenerating' && !hydratedFromCache;
   const stepDetail = progressDetail && !PHASE_DETAILS.has(progressDetail) ? progressDetail : null;
+
+  useEffect(() => {
+    if (!busy) {
+      setVisible(false);
+      return;
+    }
+    if (!isFastRegen) {
+      setVisible(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setVisible(true), 350);
+    return () => window.clearTimeout(timer);
+  }, [busy, isFastRegen]);
 
   useEffect(() => {
     if (!busy) {
@@ -51,7 +66,7 @@ export const KernelBusyIndicator: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [busy]);
 
-  if (!label) return null;
+  if (!label || !visible) return null;
 
   const pct = Math.max(4, Math.min(100, Math.round((progress ?? 0.06) * 100)));
 

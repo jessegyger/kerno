@@ -194,9 +194,10 @@ export function ThreadHud() {
   }, [active]);
 
   useLayoutEffect(() => {
-    if (!active || fullLength) return;
+    const hasSelection = face !== null || faces.length > 0;
+    if (!active || fullLength || !hasSelection) return;
     autoFocusSelect(lengthRef.current);
-  }, [active, fullLength]);
+  }, [active, fullLength, face, faces.length]);
 
   if (!active) return null;
 

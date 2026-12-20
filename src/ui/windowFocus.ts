@@ -11,7 +11,7 @@ import { useSyncExternalStore } from 'react';
 /** Where the shared floating-surface band starts. Modals live above this. */
 export const Z_SURFACE_BASE = 160;
 /** Menus and the command palette sit above the whole surface band. */
-export const Z_MENU = 200;
+export const Z_MENU = 500;
 
 let sequence = 0;
 const ranks = new Map<string, number>();

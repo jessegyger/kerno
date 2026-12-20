@@ -143,10 +143,11 @@ export function ExtrudeHud() {
   }, [active]);
 
   useLayoutEffect(() => {
-    if (!active || distanceTyped || pendingFocus === 2) return;
+    const hasSelection = selected > 0 || faces.length > 0;
+    if (!active || distanceTyped || pendingFocus === 2 || !hasSelection) return;
     if (distance2Ref.current && document.activeElement === distance2Ref.current) return;
     autoFocusSelect(distanceRef.current);
-  }, [active, distance, distanceTyped, pendingFocus]);
+  }, [active, distance, distanceTyped, pendingFocus, selected, faces.length]);
 
   useLayoutEffect(() => {
     if (!active || span !== 'two' || pendingFocus !== 2) return;

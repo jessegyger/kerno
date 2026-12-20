@@ -87,7 +87,7 @@ import { curveIdsInConstraintRefs, ORIGIN_POINT_ID } from '../sketch/constraints
 import { contextConstraintsForSelection } from '../sketch/contextConstraints';
 import { placementOnFace, projectWorldOriginToPlane, type PlaneId, type SketchPlacement } from '../sketch/placement';
 import { applySketchDoubleClick } from '../sketch/loopSelect';
-import { documentLoopsForEdit, loopCentroid, pointInRegion, SketchLoop } from '../sketch/loops';
+import { documentLoopsForEdit, findInnerLoops, loopCentroid, pointInRegion, SketchLoop } from '../sketch/loops';
 import { lastCommandTool, toolForFeature } from '../sketch/registry';
 import { runToolPointer, ToolGestureHost, ToolPointer } from '../sketch/gesture';
 import { documentRecipeKey } from '../core/document/recipe';
@@ -584,6 +584,12 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     };
     /** Sketch curves targeted by right-click (either selected curves or the curve under pointer). */
     sketchCurves?: { sketchId: string; lineId: string }[];
+    /** Closed sketch profile loop under right-click that contains nested inner loops. */
+    loopSelection?: {
+      outerKey: string;
+      innerKeys: string[];
+      initialKeys: string[];
+    };
   } | null>(null);
   /** Set while the orbit cursor is showing, so it is cleared on the first move after. */
   const orbitingCursorRef = useRef(false);
@@ -16650,6 +16656,23 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         }
       }
     }
+    // Detect a closed sketch loop under the right-click pointer that contains inner loops
+    let loopSelection:
+      | { outerKey: string; innerKeys: string[]; initialKeys: string[] }
+      | undefined;
+    if (loops.length > 0) {
+      const hit = loopUnderPointer(raycaster, loops);
+      if (hit) {
+        const innerLoops = findInnerLoops(hit.loop, loops);
+        if (innerLoops.length > 0) {
+          loopSelection = {
+            outerKey: hit.loop.key,
+            innerKeys: innerLoops.map((l) => l.key),
+            initialKeys: regionKeysOf(useSelectionStore.getState().items),
+          };
+        }
+      }
+    }
     // Right-clicking a face opens its menu without selecting/highlighting the entire feature on the body.
     setSolidMenu({
       bodyId,
@@ -16661,6 +16684,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         : null,
       ...(sketchFace ? { sketchFace } : {}),
       ...(menuSketchCurves.length > 0 ? { sketchCurves: menuSketchCurves } : {}),
+      ...(loopSelection ? { loopSelection } : {}),
     });
   };
 
@@ -17817,6 +17841,34 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           x={solidMenu.x}
           y={solidMenu.y}
           placement="down"
+          loopSelectionActions={
+            solidMenu.loopSelection
+              ? (() => {
+                  const { outerKey, innerKeys, initialKeys } = solidMenu.loopSelection!;
+                  const allKeys = [outerKey, ...innerKeys];
+                  const applyKeys = (keys: string[]) =>
+                    useSelectionStore.getState().setRegions(keys);
+                  const restore = () =>
+                    useSelectionStore.getState().setRegions(initialKeys);
+                  return [
+                    {
+                      label: 'Select all loops inside',
+                      count: allKeys.length,
+                      onPreview: () => applyKeys(allKeys),
+                      onPreviewEnd: restore,
+                      onSelect: () => applyKeys(allKeys),
+                    },
+                    {
+                      label: 'Select inner loops only',
+                      count: innerKeys.length,
+                      onPreview: () => applyKeys(innerKeys),
+                      onPreviewEnd: restore,
+                      onSelect: () => applyKeys(innerKeys),
+                    },
+                  ];
+                })()
+              : undefined
+          }
           repeatAction={(() => {
             const last = lastCommandTool();
             if (!last) return undefined;

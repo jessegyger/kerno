@@ -77,9 +77,10 @@ export function ChamferHud() {
   }, [active]);
 
   useLayoutEffect(() => {
-    if (!active || d1Typed) return;
+    const hasSelection = edges.length > 0 || vertices.length > 0;
+    if (!active || d1Typed || !hasSelection) return;
     autoFocusSelect(d1Ref.current);
-  }, [active, distance1, d1Typed]);
+  }, [active, distance1, d1Typed, edges.length, vertices.length]);
 
   useEffect(() => {
     if (!active || solids.length === 0) return;
