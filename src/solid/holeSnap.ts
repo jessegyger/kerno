@@ -7,7 +7,7 @@ import type { DocumentModel } from '../core/document/types';
 import { sketchById } from '../sketch/model';
 import { fromPlaneUv } from '../viewport/planes';
 
-export type HoleSnapKind = 'point' | 'sketchPoint' | 'midpoint' | 'onSketch';
+export type HoleSnapKind = 'point' | 'sketchPoint' | 'midpoint' | 'center' | 'onSketch';
 
 export interface HoleSnapPoint {
   at: [number, number, number];
@@ -90,7 +90,8 @@ export function snapHoleAlongAxis(
     origin[1] + dir[1] * travel,
     origin[2] + dir[2] * travel,
   ];
-  return snapHolePoint(onAxis, points, segments, maxDist) ?? { at: onAxis, kind: 'point' };
+  const hit = snapHolePoint(onAxis, points, segments, maxDist);
+  return hit ?? { at: onAxis, kind: 'point' };
 }
 
 function uvOf(sketch: NonNullable<ReturnType<typeof sketchById>>, id: string): [number, number] | null {

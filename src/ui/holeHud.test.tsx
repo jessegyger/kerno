@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { useHoleStore } from '../solid/holeSession';
 import { HoleHud } from './HoleHud';
 
-describe('hole pictures', () => {
-  it('draws hole type, tap, thread, offset, and drill point as pictures', () => {
+describe('hole hud', () => {
+  it('renders the revamped vertical Hole HUD with X-Ray, Purpose presets, Size picker, and Drill & Tap chart', () => {
     useHoleStore.getState().open();
     const opened = useHoleStore.getState();
     const initial = useHoleStore.getInitialState();
@@ -13,37 +13,41 @@ describe('hole pictures', () => {
     const html = renderToStaticMarkup(<HoleHud />);
     Object.assign(initial, saved);
     useHoleStore.getState().close();
-    for (const label of [
-      'Clearance',
-      'Counterbore',
-      'Countersink',
-      'Heat-set',
-      'No tap',
-      'Straight tap',
-      'Bottoming tap',
-      'No thread',
-      'Coarse thread',
-      'Fine thread',
-      'No offset',
-      'Offset hole',
-      'Flat drill point',
-      '118 degree drill point',
-      '135 degree drill point',
-    ]) {
-      expect(html).toContain(`aria-label="${label}"`);
-      expect(html).not.toContain(`>${label}<`);
+
+    expect(html).toContain('>X-Ray<');
+    expect(html).toContain('aria-label="Hole purpose"');
+    expect(html).toContain('>Clear<');
+    expect(html).toContain('>PLA<');
+    expect(html).toContain('>Tap<');
+    expect(html).toContain('>Insert<');
+    expect(html).toContain('>Press<');
+    expect(html).toContain('>Custom<');
+    expect(html).toContain('aria-label="Hole size"');
+    for (const size of ['M2', 'M2.5', 'M3', 'M4', 'M5', 'M6', 'M8', 'M10']) {
+      expect(html).toContain(`value="${size}"`);
     }
-    expect(html).toContain('<svg');
-    for (const size of ['M2', 'M3', 'M4', 'M5']) expect(html).toContain(`>${size}<`);
-    const diameterAt = html.indexOf('aria-label="Hole diameter in millimeters"');
-    const depthAt = html.indexOf('aria-label="Hole depth"');
-    const sizeAt = html.indexOf('>M2<');
-    const typeAt = html.indexOf('aria-label="Clearance"');
-    expect(diameterAt).toBeGreaterThan(-1);
-    expect(diameterAt).toBeLessThan(depthAt);
-    expect(depthAt).toBeLessThan(sizeAt);
-    expect(sizeAt).toBeLessThan(typeAt);
-    const typeButton = html.slice(Math.max(0, typeAt - 800), typeAt + 400);
-    expect(typeButton).toContain('height:46px');
+    expect(html).toContain('aria-label="Hole diameter in millimeters"');
+    expect(html).toContain('aria-label="Hole depth"');
+    expect(html).toContain('>Simple<');
+    expect(html).toContain('>C&#x27;bore<');
+    expect(html).toContain('>C&#x27;sink<');
+    expect(html).toContain('Drill &amp; Tap Chart');
+    expect(html).toContain('Point / Offset');
+  });
+
+  it('auto-enables X-Ray and shows a clear note when below-face start offset is turned on', () => {
+    useHoleStore.getState().open();
+    useHoleStore.getState().setOffsetMode('offset');
+    expect(useHoleStore.getState().xray).toBe(true);
+    const opened = useHoleStore.getState();
+    const initial = useHoleStore.getInitialState();
+    const saved = { ...initial };
+    Object.assign(initial, opened);
+    const html = renderToStaticMarkup(<HoleHud />);
+    Object.assign(initial, saved);
+    useHoleStore.getState().close();
+
+    expect(html).toContain('Below face');
+    expect(html).toContain('aria-label="Hole offset in millimeters"');
   });
 });

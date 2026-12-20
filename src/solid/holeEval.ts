@@ -30,6 +30,18 @@ registerFeatureEvaluator('solid.hole', (adapter, doc, feature, bodies, ctx) => {
   const diameterMm = feature.params.diameter != null
     ? lengthMm(feature.params.diameter as ExpressionInput, ctx)
     : undefined;
+  const headDiameterMm = feature.params.headDiameter != null
+    ? lengthMm(feature.params.headDiameter as ExpressionInput, ctx)
+    : undefined;
+  const headDepthMm = feature.params.headDepth != null
+    ? lengthMm(feature.params.headDepth as ExpressionInput, ctx)
+    : undefined;
+  const angleDeg = typeof feature.params.countersinkAngle === 'number' && Number.isFinite(feature.params.countersinkAngle)
+    ? feature.params.countersinkAngle
+    : undefined;
+  const headOverrides = headDiameterMm != null || headDepthMm != null || angleDeg != null
+    ? { headDiameterMm, headDepthMm, angleDeg }
+    : undefined;
   const offsetMm = feature.params.offsetMode === 'offset' && feature.params.offset != null
     ? lengthMm(feature.params.offset as ExpressionInput, ctx)
     : 0;
@@ -55,7 +67,7 @@ registerFeatureEvaluator('solid.hole', (adapter, doc, feature, bodies, ctx) => {
       ? throughHoleDepth(start, inward, adapter.bbox(host.shape))
       : lengthMm((feature.params.depth as ExpressionInput | undefined) ?? `${preset.defaultDepth}mm`, ctx);
     if (!(depth > 0)) throw new Error('Hole depth must be greater than zero.');
-    const spec = holeToolSpec(preset, depth, diameterMm, drillPointAngle);
+    const spec = holeToolSpec(preset, depth, diameterMm, drillPointAngle, headOverrides);
     const cut = cutHole(adapter, host.shape, start, inward, spec, feature.id, reversed, offsetMm === 0);
     next = next.slice();
     const at = next.findIndex((body) => body.bodyId === host.bodyId);
@@ -118,7 +130,7 @@ function locateSpot(
   const normal = asVec3(spot.normal);
   if (!at || !normal) throw new Error('Hole needs a point.');
   const kind = spot.placement === 'sketchPoint' ? 'sketchPoint' : spot.placement === 'onSketch' ? 'onSketch' : 'face';
-  if (kind === 'onSketch') {
+  if (kind === 'onSketch' && spot.movedFromSketch !== true) {
     const sketchId = typeof spot.sketchId === 'string' ? spot.sketchId : '';
     const lineId = typeof spot.lineId === 'string' ? spot.lineId : '';
     const t = typeof spot.t === 'number' ? spot.t : 0.5;
@@ -126,7 +138,7 @@ function locateSpot(
     const bodyId = typeof spot.body === 'string' ? spot.body : typeof feature.params.body === 'string' ? feature.params.body : solved.hostBody;
     return { host: hostBody(bodies, bodyId), origin: solved.origin, outward: solved.outward };
   }
-  if (kind === 'sketchPoint') {
+  if (kind === 'sketchPoint' && spot.movedFromSketch !== true) {
     const sketchId = typeof spot.sketchId === 'string' ? spot.sketchId : '';
     const pointId = typeof spot.pointId === 'string' ? spot.pointId : '';
     const sketch = sketchById(doc, sketchId);
@@ -158,7 +170,7 @@ function locateHole(
 ): { host: BuiltBody; origin: Vec3; outward: Vec3; faceName?: string } {
   const storedAt = asVec3(feature.params.at);
   const storedNormal = asVec3(feature.params.normal);
-  if (placement === 'onSketch') {
+  if (placement === 'onSketch' && feature.params.movedFromSketch !== true) {
     const sketchId = typeof feature.params.sketchId === 'string' ? feature.params.sketchId : '';
     const lineId = typeof feature.params.lineId === 'string' ? feature.params.lineId : '';
     const t = typeof feature.params.t === 'number' ? feature.params.t : 0.5;
@@ -166,7 +178,7 @@ function locateHole(
     const bodyId = typeof feature.params.body === 'string' ? feature.params.body : solved.hostBody;
     return { host: hostBody(bodies, bodyId), origin: solved.origin, outward: solved.outward };
   }
-  if (placement === 'sketchPoint') {
+  if (placement === 'sketchPoint' && feature.params.movedFromSketch !== true) {
     const sketchId = typeof feature.params.sketchId === 'string' ? feature.params.sketchId : '';
     const pointId = typeof feature.params.pointId === 'string' ? feature.params.pointId : '';
     const sketch = sketchById(doc, sketchId);
@@ -194,6 +206,11 @@ function locateHole(
     return { host, origin, outward };
   }
 
+  if ((placement === 'onSketch' || placement === 'sketchPoint') && feature.params.movedFromSketch === true) {
+    const host = hostBody(bodies, typeof feature.params.body === 'string' ? feature.params.body : undefined);
+    if (!storedAt || !storedNormal) throw new Error('Hole needs a point.');
+    return { host, origin: storedAt, outward: storedNormal };
+  }
   const face = oneTopo(feature.refs.face);
   if (!face) throw new Error('Hole needs a face.');
   const host = hostBody(bodies, typeof feature.params.body === 'string' ? feature.params.body : face.body);

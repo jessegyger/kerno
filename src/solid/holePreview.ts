@@ -20,6 +20,9 @@ export function holePreviewDocument(
     depthMode: 'blind' | 'through';
     depth?: string;
     diameter?: string;
+    headDiameter?: string;
+    headDepth?: string;
+    countersinkAngle?: number;
     tap?: 'none' | 'straight' | 'bottoming';
     thread?: 'none' | 'coarse' | 'fine';
     offsetMode?: 'none' | 'offset';
@@ -30,6 +33,7 @@ export function holePreviewDocument(
     spots?: {
       at: [number, number, number];
       normal: [number, number, number];
+      movedFromSketch?: boolean;
       body?: string;
       placement?: 'face' | 'sketchPoint' | 'onSketch';
       faceName?: string;
@@ -40,6 +44,7 @@ export function holePreviewDocument(
     }[];
     body: string;
     placement: 'face' | 'sketchPoint' | 'onSketch';
+    movedFromSketch?: boolean;
     lineId?: string;
     t?: number;
     at: [number, number, number];
@@ -62,6 +67,9 @@ export function holePreviewDocument(
   };
   if (params.depthMode === 'blind' && params.depth !== undefined) featParams.depth = params.depth;
   if (params.diameter) featParams.diameter = params.diameter;
+  if (params.headDiameter) featParams.headDiameter = params.headDiameter;
+  if (params.headDepth) featParams.headDepth = params.headDepth;
+  if (params.countersinkAngle != null) featParams.countersinkAngle = params.countersinkAngle;
   if (params.tap) featParams.tap = params.tap;
   if (params.thread) featParams.thread = params.thread;
   if (params.offsetMode) featParams.offsetMode = params.offsetMode;
@@ -73,6 +81,7 @@ export function holePreviewDocument(
     featParams.sketchId = params.sketchId;
     featParams.pointId = params.pointId;
   }
+  if (params.movedFromSketch) featParams.movedFromSketch = true;
   if (params.placement === 'onSketch') {
     featParams.sketchId = params.sketchId;
     featParams.lineId = params.lineId;

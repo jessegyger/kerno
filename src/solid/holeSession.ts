@@ -15,13 +15,31 @@ import { lastSolidBodyId } from './extrude';
 import './hole';
 import type { HoleFaceRef } from './hole';
 import {
+  COUNTERSINK_ANGLE,
+  HEATSET_INSERTS,
   HOLE_DEFAULT_DIAMETER_MM,
+  HOLE_SIZES,
+  PRESSFIT_ITEMS,
+  TAP_DRILL_TABLE,
+  clearanceDiameter,
   explicitPresetDepth,
+  formatMmShort,
+  heatsetInsertFor,
   holePreset,
+  pilotDiameter,
+  pressFitDiameter,
+  roundMm,
+  selfTapDiameter,
+  suggestedHoleDiameter,
+  type ClearanceFit,
   type DrillPoint,
   type HoleKind,
+  type HolePurpose,
   type HoleSize,
   type OffsetMode,
+  type PressFit,
+  type SelfTapFit,
+  type TapStandard,
   type TapType,
   type ThreadChoice,
 } from './holePresets';
@@ -45,6 +63,7 @@ export type HolePlacement =
       normal: Vec3;
       sketchId: string;
       pointId: string;
+      movedFromSketch?: boolean;
     }
   | {
       kind: 'onSketch';
@@ -55,6 +74,7 @@ export type HolePlacement =
       lineId: string;
       /** 0 at the line start, 1 at the line end. */
       t: number;
+      movedFromSketch?: boolean;
     };
 
 export interface HoleArrow {
@@ -68,8 +88,18 @@ export type HolePlacementMode = 'single' | 'multiple';
 interface HoleSession {
   active: boolean;
   editingId: string | null;
+  purpose: HolePurpose;
   size: HoleSize;
   kind: HoleKind;
+  clearanceFit: ClearanceFit;
+  selfTapFit: SelfTapFit;
+  tapStandard: TapStandard;
+  tapEntryId: string;
+  insertId: string;
+  pressItemId: string;
+  pressFit: PressFit;
+  /** 3D-print diametral compensation in mm (added to calculated diameter). */
+  printTol: string;
   depthMode: 'blind' | 'through';
   depth: string;
   depthTyped: boolean;
@@ -78,6 +108,18 @@ interface HoleSession {
   /** Pilot diameter in millimetres, as typed text. The resize arrow edits this. */
   diameter: string;
   diameterTyped: boolean;
+  /** False until the user picks a preset/size/chart or types/drags diameter. */
+  diameterPicked: boolean;
+  /** Live hover snap reticle while picking where to place a hole. */
+  hoverSnap: { at: Vec3; normal: Vec3; kind: 'point' | 'sketchPoint' | 'midpoint' | 'center' | 'onSketch' | 'face' } | null;
+  /** Optional custom head overrides for counterbore / countersink. Empty string = preset. */
+  headDiameter: string;
+  headDepth: string;
+  countersinkAngle: string;
+  /** See-through body ghosting toggle (matches Thread tool). */
+  xray: boolean;
+  /** Expandable drill & tap chart inside the HUD. */
+  chartOpen: boolean;
   tap: TapType;
   thread: ThreadChoice;
   offsetMode: OffsetMode;
@@ -92,15 +134,33 @@ interface HoleSession {
   arrow: HoleArrow | null;
   /** Radius arrow in the face plane. */
   diameterArrow: HoleArrow | null;
-  /** While a move or size drag is down, the viewport draws a mesh instead of a B-rep. */
+  /** While a move or size drag is down, the viewport draws a see-through sleeve instead of a B-rep. */
   previewDrag: boolean;
+  /** Which drag handle is currently active, so we can smartly ghost depth drags. */
+  dragHandle: 'depth' | 'diameter' | 'move' | null;
   error: string | null;
 
   open: () => void;
   edit: (feature: FeatureNode) => void;
   close: () => void;
+  setPurpose: (purpose: HolePurpose) => void;
   setSize: (size: HoleSize) => void;
   setKind: (kind: HoleKind) => void;
+  setClearanceFit: (fit: ClearanceFit) => void;
+  setSelfTapFit: (fit: SelfTapFit) => void;
+  setTapStandard: (standard: TapStandard) => void;
+  setTapEntryId: (id: string) => void;
+  setInsertId: (id: string) => void;
+  setPressItemId: (id: string) => void;
+  setPressFit: (fit: PressFit) => void;
+  setPrintTol: (tol: string) => void;
+  setHeadDiameter: (value: string) => void;
+  setHeadDepth: (value: string) => void;
+  setCountersinkAngle: (value: string) => void;
+  setXray: (xray: boolean) => void;
+  toggleXray: () => void;
+  setChartOpen: (open: boolean) => void;
+  applyChartEntry: (diameterMm: number, opts?: { depthMm?: number; blind?: boolean; kind?: HoleKind; purpose?: HolePurpose; size?: HoleSize }) => void;
   setDepthMode: (mode: 'blind' | 'through') => void;
   setDepth: (depth: string, source?: 'drag' | 'type') => void;
   armDepth: () => void;
@@ -112,14 +172,22 @@ interface HoleSession {
   setOffset: (offset: string, source?: 'drag' | 'type') => void;
   setDrillPoint: (point: DrillPoint) => void;
   setPlacementMode: (mode: HolePlacementMode) => void;
+  removeLastSpot: () => void;
+  clearSpots: () => void;
   toggleReversed: () => void;
   placeOnFace: (face: PickedFace) => void;
   placeOnSketchPoint: (sketchId: string, pointId: string, uv?: [number, number]) => void;
   placeOnSketchCurve: (sketchId: string, lineId: string, t: number) => void;
   moveActive: (at: Vec3) => void;
-  setPreviewDrag: (dragging: boolean) => void;
+  setPreviewDrag: (dragging: boolean, handle?: 'depth' | 'diameter' | 'move' | null) => void;
+  setHoverSnap: (snap: HoleSession['hoverSnap']) => void;
   commit: () => void;
   syncPreview: () => void;
+}
+
+function parseTolMm(text: string): number {
+  const n = Number(text.trim());
+  return Number.isFinite(n) ? n : 0;
 }
 
 function soleBodyId(): string | null {
@@ -133,6 +201,15 @@ function lengthText(text: string): string {
   const trimmed = text.trim();
   if (!trimmed) return '0mm';
   if (/[a-z]/i.test(trimmed)) return trimmed;
+  return `${trimmed}mm`;
+}
+
+function optionalLengthText(text: string): string | undefined {
+  const trimmed = text.trim();
+  if (!trimmed) return undefined;
+  if (/[a-z]/i.test(trimmed)) return trimmed;
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || !(num > 0)) return undefined;
   return `${trimmed}mm`;
 }
 
@@ -232,26 +309,11 @@ function spotsOf(feature: FeatureNode, fallback: HolePlacement | null): HolePlac
     if (!at || !normal || !bodyId) continue;
     if (rec.placement === 'onSketch' && typeof rec.sketchId === 'string' && typeof rec.lineId === 'string') {
       const t = typeof rec.t === 'number' ? rec.t : 0.5;
-      spots.push({
-        kind: 'onSketch',
-        bodyId,
-        at,
-        normal,
-        sketchId: rec.sketchId,
-        lineId: rec.lineId,
-        t,
-      });
+      spots.push({ kind: 'onSketch', bodyId, at, normal, sketchId: rec.sketchId, lineId: rec.lineId, t });
       continue;
     }
     if (rec.placement === 'sketchPoint' && typeof rec.sketchId === 'string' && typeof rec.pointId === 'string') {
-      spots.push({
-        kind: 'sketchPoint',
-        bodyId,
-        at,
-        normal,
-        sketchId: rec.sketchId,
-        pointId: rec.pointId,
-      });
+      spots.push({ kind: 'sketchPoint', bodyId, at, normal, sketchId: rec.sketchId, pointId: rec.pointId });
       continue;
     }
     const faceName = typeof rec.faceName === 'string' ? rec.faceName : fallback?.kind === 'face' ? fallback.faceName : '';
@@ -265,13 +327,7 @@ function spotsOf(feature: FeatureNode, fallback: HolePlacement | null): HolePlac
 
 function spotRecord(spot: HolePlacement) {
   if (spot.kind === 'face') {
-    return {
-      at: spot.at,
-      normal: spot.normal,
-      body: spot.bodyId,
-      placement: spot.kind,
-      faceName: spot.faceName,
-    };
+    return { at: spot.at, normal: spot.normal, body: spot.bodyId, placement: spot.kind, faceName: spot.faceName };
   }
   if (spot.kind === 'onSketch') {
     return {
@@ -282,6 +338,7 @@ function spotRecord(spot: HolePlacement) {
       sketchId: spot.sketchId,
       lineId: spot.lineId,
       t: spot.t,
+      ...(spot.movedFromSketch ? { movedFromSketch: true } : {}),
     };
   }
   return {
@@ -291,6 +348,7 @@ function spotRecord(spot: HolePlacement) {
     placement: spot.kind,
     sketchId: spot.sketchId,
     pointId: spot.pointId,
+    ...(spot.movedFromSketch ? { movedFromSketch: true } : {}),
   };
 }
 
@@ -328,6 +386,53 @@ function placementOf(feature: FeatureNode): HolePlacement | null {
   return { kind: 'face', bodyId, faceName: face.name, at, normal, ref: face };
 }
 
+function computePresetDiameter(state: Pick<HoleSession, 'purpose' | 'size' | 'kind' | 'clearanceFit' | 'selfTapFit' | 'tapEntryId' | 'insertId' | 'pressItemId' | 'pressFit' | 'printTol'>): number {
+  const tol = parseTolMm(state.printTol);
+  if (state.purpose === 'selftap') {
+    return selfTapDiameter(state.size, state.selfTapFit, tol);
+  }
+  if (state.purpose === 'tap') {
+    const entry = TAP_DRILL_TABLE.find((item) => item.id === state.tapEntryId) ?? TAP_DRILL_TABLE[2];
+    return Math.max(0.2, roundMm(entry.tapDrillMm + tol));
+  }
+  if (state.purpose === 'insert' || state.kind === 'heatset') {
+    const ins = HEATSET_INSERTS.find((item) => item.id === state.insertId) ?? heatsetInsertFor(state.size);
+    return Math.max(0.2, roundMm(ins.pilotMm + tol));
+  }
+  if (state.purpose === 'pressfit') {
+    const item = PRESSFIT_ITEMS.find((p) => p.id === state.pressItemId) ?? PRESSFIT_ITEMS[2];
+    return pressFitDiameter(item.nominalOdMm, state.pressFit, tol);
+  }
+  return clearanceDiameter(state.size, state.clearanceFit, tol);
+}
+
+function autoDiameterForBody(bodyId: string): number | null {
+  const solid = useKernelStore.getState().solids.find((s) => s.bodyId === bodyId);
+  if (!solid || !solid.faces.length) return null;
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (const face of solid.faces) {
+    const pos = face.positions;
+    for (let i = 0; i + 2 < pos.length; i += 3) {
+      const x = pos[i]!;
+      const y = pos[i + 1]!;
+      const z = pos[i + 2]!;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+  }
+  if (!Number.isFinite(minX)) return null;
+  const dims = [maxX - minX, maxY - minY, maxZ - minZ].filter((d) => d > 0.1).sort((a, b2) => b2 - a);
+  if (dims.length === 0) return null;
+  // Use the smaller face extent (second-largest axis) so thin plates still get sensible holes.
+  const ref = dims.length >= 2 ? dims[1]! : dims[0]!;
+  return suggestedHoleDiameter(ref);
+}
+
 function publish(
   set: (partial: Partial<HoleSession>) => void,
   get: () => HoleSession,
@@ -342,14 +447,30 @@ function publish(
 export const useHoleStore = create<HoleSession>((set, get) => ({
   active: false,
   editingId: null,
+  purpose: 'clearance',
   size: 'M3',
   kind: 'clearance',
+  clearanceFit: 'medium',
+  selfTapFit: 'tight',
+  tapStandard: 'metric-coarse',
+  tapEntryId: 'M3x0.5',
+  insertId: 'M3-5.7',
+  pressItemId: 'dowel-5',
+  pressFit: 'snug',
+  printTol: '0',
   depthMode: 'through',
   depth: '10',
   depthTyped: false,
   depthTouched: false,
   diameter: String(HOLE_DEFAULT_DIAMETER_MM),
   diameterTyped: false,
+  diameterPicked: false,
+  hoverSnap: null,
+  headDiameter: '',
+  headDepth: '',
+  countersinkAngle: String(COUNTERSINK_ANGLE),
+  xray: false,
+  chartOpen: false,
   tap: 'none',
   thread: 'none',
   offsetMode: 'none',
@@ -363,6 +484,7 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
   arrow: null,
   diameterArrow: null,
   previewDrag: false,
+  dragHandle: null,
   error: null,
 
   open: () => {
@@ -375,17 +497,34 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
     // through-body highlight film over the hole preview.
     if (picked) useSelectionStore.getState().setFace(null);
     const spots = placement ? [placement] : [];
+    const autoDia = placement ? autoDiameterForBody(placement.bodyId) : null;
     const next = {
       active: true,
       editingId: null as string | null,
+      purpose: autoDia != null ? ('custom' as HolePurpose) : ('clearance' as HolePurpose),
       size: 'M3' as HoleSize,
       kind: 'clearance' as HoleKind,
+      clearanceFit: 'medium' as ClearanceFit,
+      selfTapFit: 'tight' as SelfTapFit,
+      tapStandard: 'metric-coarse' as TapStandard,
+      tapEntryId: 'M3x0.5',
+      insertId: 'M3-5.7',
+      pressItemId: 'dowel-5',
+      pressFit: 'snug' as PressFit,
+      printTol: '0',
       depthMode: 'through' as const,
       depth: '10',
       depthTyped: false,
       depthTouched: false,
-      diameter: String(HOLE_DEFAULT_DIAMETER_MM),
+      diameter: autoDia != null ? String(autoDia) : String(HOLE_DEFAULT_DIAMETER_MM),
       diameterTyped: false,
+      diameterPicked: false,
+      hoverSnap: null as HoleSession['hoverSnap'],
+      headDiameter: '',
+      headDepth: '',
+      countersinkAngle: String(COUNTERSINK_ANGLE),
+      xray: false,
+      chartOpen: false,
       tap: 'none' as const,
       thread: 'none' as const,
       offsetMode: 'none' as const,
@@ -397,6 +536,7 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
       activeSpot: 0,
       placement,
       previewDrag: false,
+      dragHandle: null,
       error: null as string | null,
     };
     set({ ...next, ...withArrows({ ...get(), ...next }) });
@@ -408,18 +548,33 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
     const placement = placementOf(feature);
     if (!placement) return;
     activateTool('hole', 'Solid');
-    const size = (feature.params.size as HoleSize) || 'M3';
+    const rawSize = feature.params.size as HoleSize;
+    const size: HoleSize = HOLE_SIZES.includes(rawSize) ? rawSize : 'M3';
     const kind = (feature.params.kind as HoleKind) || 'clearance';
-    const depthMode = feature.params.depthMode === 'blind' ? 'blind' : 'through';
-    const depth = asExprString((feature.params.depth as ExpressionInput | undefined) ?? String(holePreset(size, kind).defaultDepth));
+    const rawPurpose = feature.params.purpose as HolePurpose | undefined;
     const tap: TapType = feature.params.tap === 'straight' || feature.params.tap === 'bottoming' ? feature.params.tap : 'none';
     const thread: ThreadChoice = feature.params.thread === 'coarse' || feature.params.thread === 'fine' ? feature.params.thread : 'none';
+    const purpose: HolePurpose =
+      rawPurpose && ['clearance', 'selftap', 'tap', 'insert', 'pressfit', 'custom'].includes(rawPurpose)
+        ? rawPurpose
+        : kind === 'heatset'
+          ? 'insert'
+          : tap !== 'none' || thread !== 'none'
+            ? 'tap'
+            : 'clearance';
+    const depthMode = feature.params.depthMode === 'blind' ? 'blind' : 'through';
+    const depth = asExprString((feature.params.depth as ExpressionInput | undefined) ?? String(holePreset(size, kind).defaultDepth));
     const offsetMode: OffsetMode = feature.params.offsetMode === 'offset' ? 'offset' : 'none';
     const offset = asExprString((feature.params.offset as ExpressionInput | undefined) ?? '2');
     const drillPoint: DrillPoint = feature.params.drillPoint === '118' || feature.params.drillPoint === '135' ? feature.params.drillPoint : 'flat';
     const diameter = asExprString(
       (feature.params.diameter as ExpressionInput | undefined) ?? String(holePreset(size, kind).diameter),
     );
+    const headDiameter = feature.params.headDiameter != null ? asExprString(feature.params.headDiameter as ExpressionInput) : '';
+    const headDepth = feature.params.headDepth != null ? asExprString(feature.params.headDepth as ExpressionInput) : '';
+    const countersinkAngle = typeof feature.params.countersinkAngle === 'number'
+      ? String(feature.params.countersinkAngle)
+      : String(COUNTERSINK_ANGLE);
     const placementMode: HolePlacementMode = feature.params.placementMode === 'multiple' ? 'multiple' : 'single';
     const spots = spotsOf(feature, placement);
     set({ active: false, editingId: feature.id });
@@ -435,6 +590,7 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
         arrow: null,
         diameterArrow: null,
         previewDrag: false,
+        dragHandle: null,
         error: null,
       });
       resumeFeatureTip();
@@ -443,14 +599,26 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
     const next = {
       active: true,
       editingId: feature.id,
+      purpose,
       size,
       kind,
+      clearanceFit: 'medium' as ClearanceFit,
+      tapStandard: thread === 'fine' ? ('metric-fine' as TapStandard) : ('metric-coarse' as TapStandard),
+      tapEntryId: TAP_DRILL_TABLE.find((e) => e.label.startsWith(`${size}×`))?.id ?? 'M3x0.5',
+      insertId: heatsetInsertFor(size).id,
       depthMode: depthMode as 'blind' | 'through',
       depth,
       depthTyped: false,
       depthTouched: true,
       diameter,
       diameterTyped: false,
+      diameterPicked: true,
+      hoverSnap: null as HoleSession['hoverSnap'],
+      headDiameter,
+      headDepth,
+      countersinkAngle,
+      xray: offsetMode === 'offset',
+      chartOpen: false,
       tap,
       thread,
       offsetMode,
@@ -462,6 +630,7 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
       activeSpot: Math.max(0, spots.length - 1),
       placement: spots[spots.length - 1] ?? placement,
       previewDrag: false,
+      dragHandle: null,
       error: null as string | null,
     };
     set({ ...next, ...withArrows({ ...get(), ...next }) });
@@ -474,7 +643,68 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
     if (editing) resumeFeatureTip();
     if (!useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
-    set({ active: false, editingId: null, placement: null, spots: [], arrow: null, diameterArrow: null, previewDrag: false, error: null });
+    set({
+      active: false,
+      editingId: null,
+      placement: null,
+      spots: [],
+      arrow: null,
+      diameterArrow: null,
+      previewDrag: false,
+      dragHandle: null,
+      xray: false,
+      chartOpen: false,
+      hoverSnap: null,
+      error: null,
+    });
+  },
+
+  setPurpose: (purpose) => {
+    const state = get();
+    const kind: HoleKind =
+      purpose === 'insert'
+        ? 'heatset'
+        : state.kind === 'heatset'
+          ? 'clearance'
+          : state.kind;
+    if (purpose === 'custom') {
+      publish(set, get, { purpose, kind, tap: 'none', thread: 'none', diameterPicked: true, error: null });
+      return;
+    }
+    const diameter = formatMmShort(computePresetDiameter({ ...state, purpose, kind }));
+    const patch: Partial<HoleSession> = {
+      purpose,
+      kind,
+      diameter,
+      diameterTyped: false,
+      diameterPicked: true,
+      headDiameter: '',
+      headDepth: '',
+      tap: purpose === 'tap' ? (state.tap === 'none' ? 'straight' : state.tap) : 'none',
+      thread: purpose === 'tap' ? (state.tapStandard === 'metric-fine' ? 'fine' : 'coarse') : 'none',
+      error: null,
+    };
+    if (purpose === 'insert') {
+      const ins = HEATSET_INSERTS.find((item) => item.id === state.insertId) ?? heatsetInsertFor(state.size);
+      patch.insertId = ins.id;
+      patch.size = ins.size;
+      if (!state.depthTouched) {
+        patch.depthMode = 'blind';
+        patch.depth = formatMmShort(ins.depthMm);
+      }
+    } else if (purpose === 'pressfit') {
+      const item = PRESSFIT_ITEMS.find((p) => p.id === state.pressItemId) ?? PRESSFIT_ITEMS[2];
+      if (!state.depthTouched) {
+        patch.depthMode = 'blind';
+        patch.depth = formatMmShort(item.depthMm);
+      }
+    } else if (purpose === 'tap') {
+      const entry = TAP_DRILL_TABLE.find((e) => e.id === state.tapEntryId) ?? TAP_DRILL_TABLE[2];
+      if (entry.standard === 'unc' || entry.standard === 'unf') {
+        patch.countersinkAngle = '82';
+      }
+    }
+    publish(set, get, patch);
   },
 
   setSize: (size) => {
@@ -482,17 +712,176 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
     const preset = holePreset(size, state.kind);
     const explicit = explicitPresetDepth(size, state.kind);
     const applyDepth = explicit != null && !state.depthTouched;
+    const isTap = state.purpose === 'tap';
+    const nextDiameter = state.purpose === 'selftap'
+      ? selfTapDiameter(size, state.selfTapFit, parseTolMm(state.printTol))
+      : isTap
+        ? Math.max(0.2, roundMm(pilotDiameter(size, state.kind, state.tap === 'none' ? 'straight' : state.tap, state.thread) + parseTolMm(state.printTol)))
+        : state.kind === 'heatset' || state.purpose === 'insert'
+          ? Math.max(0.2, roundMm(preset.diameter + parseTolMm(state.printTol)))
+          : clearanceDiameter(size, state.clearanceFit, parseTolMm(state.printTol));
+    const insertMatch = state.kind === 'heatset' || state.purpose === 'insert' ? heatsetInsertFor(size) : null;
     publish(set, get, {
       size,
-      diameter: String(preset.diameter),
+      diameter: formatMmShort(nextDiameter),
       diameterTyped: false,
+      diameterPicked: true,
+      headDiameter: '',
+      headDepth: '',
+      ...(insertMatch ? { insertId: insertMatch.id } : {}),
       ...(applyDepth ? { depth: String(explicit), depthMode: 'blind' as const } : {}),
       error: null,
     });
   },
 
   setKind: (kind) => {
-    publish(set, get, { kind, error: null });
+    const state = get();
+    const purpose: HolePurpose = kind === 'heatset' ? 'insert' : state.purpose === 'insert' ? 'clearance' : state.purpose;
+    const patch: Partial<HoleSession> = {
+      kind,
+      purpose,
+      headDiameter: '',
+      headDepth: '',
+      error: null,
+    };
+    if (kind === 'heatset' && state.kind !== 'heatset') {
+      const ins = heatsetInsertFor(state.size);
+      patch.insertId = ins.id;
+      patch.diameter = formatMmShort(Math.max(0.2, roundMm(ins.pilotMm + parseTolMm(state.printTol))));
+      patch.diameterTyped = false;
+    } else if (kind !== 'heatset' && state.kind === 'heatset') {
+      patch.diameter = formatMmShort(clearanceDiameter(state.size, state.clearanceFit, parseTolMm(state.printTol)));
+      patch.diameterTyped = false;
+    }
+    publish(set, get, patch);
+  },
+
+  setClearanceFit: (clearanceFit) => {
+    const state = get();
+    const diameter = formatMmShort(clearanceDiameter(state.size, clearanceFit, parseTolMm(state.printTol)));
+    publish(set, get, { clearanceFit, purpose: 'clearance', diameter, diameterTyped: false, error: null });
+  },
+
+  setSelfTapFit: (selfTapFit) => {
+    const state = get();
+    const diameter = formatMmShort(selfTapDiameter(state.size, selfTapFit, parseTolMm(state.printTol)));
+    publish(set, get, { selfTapFit, purpose: 'selftap', diameter, diameterTyped: false, error: null });
+  },
+
+  setTapStandard: (tapStandard) => {
+    const state = get();
+    const matching = TAP_DRILL_TABLE.filter((e) => e.standard === tapStandard);
+    const first = matching.find((e) => e.label.startsWith(`${state.size}×`)) ?? matching[0];
+    if (!first) return;
+    const diameter = formatMmShort(Math.max(0.2, roundMm(first.tapDrillMm + parseTolMm(state.printTol))));
+    publish(set, get, {
+      tapStandard,
+      tapEntryId: first.id,
+      purpose: 'tap',
+      tap: state.tap === 'none' ? 'straight' : state.tap,
+      thread: tapStandard === 'metric-fine' ? 'fine' : 'coarse',
+      diameter,
+      diameterTyped: false,
+      countersinkAngle: tapStandard === 'unc' || tapStandard === 'unf' ? '82' : '90',
+      error: null,
+    });
+  },
+
+  setTapEntryId: (tapEntryId) => {
+    const state = get();
+    const entry = TAP_DRILL_TABLE.find((e) => e.id === tapEntryId);
+    if (!entry) return;
+    const diameter = formatMmShort(Math.max(0.2, roundMm(entry.tapDrillMm + parseTolMm(state.printTol))));
+    const sizeMatch = HOLE_SIZES.find((s) => entry.label.startsWith(`${s}×`));
+    publish(set, get, {
+      tapEntryId: entry.id,
+      tapStandard: entry.standard,
+      ...(sizeMatch ? { size: sizeMatch } : {}),
+      purpose: 'tap',
+      tap: state.tap === 'none' ? 'straight' : state.tap,
+      thread: entry.standard === 'metric-fine' ? 'fine' : 'coarse',
+      diameter,
+      diameterTyped: false,
+      headDiameter: '',
+      headDepth: '',
+      countersinkAngle: entry.standard === 'unc' || entry.standard === 'unf' ? '82' : '90',
+      error: null,
+    });
+  },
+
+  setInsertId: (insertId) => {
+    const state = get();
+    const ins = HEATSET_INSERTS.find((item) => item.id === insertId);
+    if (!ins) return;
+    const diameter = formatMmShort(Math.max(0.2, roundMm(ins.pilotMm + parseTolMm(state.printTol))));
+    publish(set, get, {
+      insertId: ins.id,
+      size: ins.size,
+      purpose: 'insert',
+      kind: 'heatset',
+      diameter,
+      diameterTyped: false,
+      depthMode: 'blind',
+      depth: formatMmShort(ins.depthMm),
+      error: null,
+    });
+  },
+
+  setPressItemId: (pressItemId) => {
+    const state = get();
+    const item = PRESSFIT_ITEMS.find((p) => p.id === pressItemId);
+    if (!item) return;
+    const diameter = formatMmShort(pressFitDiameter(item.nominalOdMm, state.pressFit, parseTolMm(state.printTol)));
+    publish(set, get, {
+      pressItemId: item.id,
+      purpose: 'pressfit',
+      kind: state.kind === 'heatset' ? 'clearance' : state.kind,
+      diameter,
+      diameterTyped: false,
+      ...(state.depthTouched ? {} : { depthMode: 'blind' as const, depth: formatMmShort(item.depthMm) }),
+      error: null,
+    });
+  },
+
+  setPressFit: (pressFit) => {
+    const state = get();
+    const item = PRESSFIT_ITEMS.find((p) => p.id === state.pressItemId) ?? PRESSFIT_ITEMS[2];
+    const diameter = formatMmShort(pressFitDiameter(item.nominalOdMm, pressFit, parseTolMm(state.printTol)));
+    publish(set, get, { pressFit, purpose: 'pressfit', diameter, diameterTyped: false, error: null });
+  },
+
+  setPrintTol: (printTol) => {
+    const state = get();
+    if (state.purpose === 'custom') {
+      publish(set, get, { printTol, error: null });
+      return;
+    }
+    const diameter = formatMmShort(computePresetDiameter({ ...state, printTol }));
+    publish(set, get, { printTol, diameter, diameterTyped: false, error: null });
+  },
+
+  setHeadDiameter: (headDiameter) => publish(set, get, { headDiameter, error: null }),
+  setHeadDepth: (headDepth) => publish(set, get, { headDepth, error: null }),
+  setCountersinkAngle: (countersinkAngle) => publish(set, get, { countersinkAngle, error: null }),
+
+  setXray: (xray) => set({ xray }),
+  toggleXray: () => set((s) => ({ xray: !s.xray })),
+  setChartOpen: (chartOpen) => set({ chartOpen }),
+
+  applyChartEntry: (diameterMm, opts) => {
+    const state = get();
+    const nextDia = formatMmShort(Math.max(0.2, roundMm(diameterMm + parseTolMm(state.printTol))));
+    const patch: Partial<HoleSession> = {
+      diameter: nextDia,
+      diameterTyped: true,
+      purpose: opts?.purpose ?? 'custom',
+      kind: opts?.kind ?? (state.kind === 'heatset' ? 'clearance' : state.kind),
+      ...(opts?.size ? { size: opts.size } : {}),
+      ...(opts?.depthMm ? { depth: formatMmShort(opts.depthMm), depthMode: 'blind' as const } : {}),
+      ...(opts?.blind ? { depthMode: 'blind' as const } : {}),
+      error: null,
+    };
+    publish(set, get, patch);
   },
 
   setDepthMode: (depthMode) => {
@@ -507,31 +896,54 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
   setDiameter: (diameter, source = 'drag') => {
     if (source === 'drag' && get().diameterTyped) return;
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
-    publish(set, get, { diameter, diameterTyped: source === 'type', error: null });
+    publish(set, get, { diameter, diameterTyped: source === 'type', diameterPicked: true, error: null });
   },
 
   setTap: (tap) => {
     const state = get();
     const thread: ThreadChoice = tap === 'none' ? 'none' : state.thread === 'none' ? 'coarse' : state.thread;
     const depthMode = tap === 'bottoming' ? 'blind' : state.depthMode;
-    publish(set, get, { tap, thread, depthMode, error: null });
+    const purpose: HolePurpose = tap === 'none' && thread === 'none' ? (state.kind === 'heatset' ? 'insert' : 'clearance') : 'tap';
+    const nextDia = tap === 'none'
+      ? clearanceDiameter(state.size, state.clearanceFit, parseTolMm(state.printTol))
+      : Math.max(0.2, roundMm(pilotDiameter(state.size, state.kind, tap, thread) + parseTolMm(state.printTol)));
+    publish(set, get, {
+      tap,
+      thread,
+      purpose,
+      depthMode,
+      ...(state.diameterTyped ? {} : { diameter: formatMmShort(nextDia) }),
+      error: null,
+    });
   },
 
   setThread: (thread) => {
     const state = get();
     const tap: TapType = thread === 'none' ? 'none' : state.tap === 'none' ? 'straight' : state.tap;
-    publish(set, get, { thread, tap, error: null });
+    const purpose: HolePurpose = tap === 'none' && thread === 'none' ? (state.kind === 'heatset' ? 'insert' : 'clearance') : 'tap';
+    const nextDia = thread === 'none'
+      ? clearanceDiameter(state.size, state.clearanceFit, parseTolMm(state.printTol))
+      : Math.max(0.2, roundMm(pilotDiameter(state.size, state.kind, tap, thread) + parseTolMm(state.printTol)));
+    publish(set, get, {
+      thread,
+      tap,
+      purpose,
+      ...(state.diameterTyped ? {} : { diameter: formatMmShort(nextDia) }),
+      error: null,
+    });
   },
 
   setOffsetMode: (offsetMode) => {
     const state = get();
     const offset = offsetMode === 'offset' && !(Number(state.offset) > 0) ? '2' : state.offset;
-    publish(set, get, { offsetMode, offset, error: null });
+    // Automatically enable X-Ray when offsetting below the face so the hole never disappears.
+    const xray = offsetMode === 'offset' ? true : state.xray;
+    publish(set, get, { offsetMode, offset, xray, error: null });
   },
 
   setOffset: (offset, source = 'type') => {
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
-    publish(set, get, { offset, offsetMode: 'offset', error: null });
+    publish(set, get, { offset, offsetMode: 'offset', xray: true, error: null });
     void source;
   },
 
@@ -548,6 +960,18 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
       ? [state.spots[state.activeSpot] ?? state.spots[state.spots.length - 1]]
       : state.spots;
     publish(set, get, { placementMode, spots, activeSpot: 0, error: null });
+  },
+
+  removeLastSpot: () => {
+    const state = get();
+    if (state.spots.length === 0) return;
+    const spots = state.spots.slice(0, -1);
+    const activeSpot = Math.max(0, spots.length - 1);
+    publish(set, get, { spots, activeSpot, placement: spots[activeSpot] ?? null, error: null });
+  },
+
+  clearSpots: () => {
+    publish(set, get, { spots: [], activeSpot: 0, placement: null, error: null });
   },
 
   setDepth: (depth, source = 'drag') => {
@@ -571,9 +995,20 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
     const placement = facePlacement(face);
     const state = get();
     const spots = state.placementMode === 'multiple' ? [...state.spots, placement] : [placement];
+    // Auto-scale starting diameter to the solid on the first placement if user hasn't picked a preset/size yet.
+    const autoDia = !state.diameterPicked && !state.diameterTyped && state.spots.length === 0
+      ? autoDiameterForBody(placement.bodyId)
+      : null;
     // Keep the host face out of the selection so its highlight does not cover the hole.
     useSelectionStore.getState().setFace(null);
-    publish(set, get, { spots, activeSpot: spots.length - 1, placement, error: null });
+    publish(set, get, {
+      spots,
+      activeSpot: spots.length - 1,
+      placement,
+      hoverSnap: null,
+      ...(autoDia != null ? { diameter: String(autoDia), purpose: 'custom' as HolePurpose } : {}),
+      error: null,
+    });
   },
 
   placeOnSketchPoint: (sketchId, pointId, uv) => {
@@ -658,17 +1093,35 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
     if (state.spots.length === 0) return;
     const index = Math.min(state.activeSpot, state.spots.length - 1);
     const current = state.spots[index];
-    const moved = { ...current, at: [at[0], at[1], at[2]] as Vec3 };
+    const moved =
+      current.kind === 'sketchPoint' || current.kind === 'onSketch'
+        ? { ...current, at: [at[0], at[1], at[2]] as Vec3, movedFromSketch: true }
+        : { ...current, at: [at[0], at[1], at[2]] as Vec3 };
     const spots = state.spots.slice();
     spots[index] = moved;
     if (useKernelStore.getState().commitError !== null) useKernelStore.setState({ commitError: null });
     publish(set, get, { spots, activeSpot: index, placement: moved, error: null });
   },
 
-  setPreviewDrag: (previewDrag) => {
-    if (get().previewDrag === previewDrag) return;
+  setHoverSnap: (hoverSnap) => {
+    const prev = get().hoverSnap;
+    if (prev === hoverSnap) return;
+    if (
+      prev &&
+      hoverSnap &&
+      prev.kind === hoverSnap.kind &&
+      Math.hypot(prev.at[0] - hoverSnap.at[0], prev.at[1] - hoverSnap.at[1], prev.at[2] - hoverSnap.at[2]) < 1e-4
+    ) {
+      return;
+    }
+    set({ hoverSnap });
+  },
+
+  setPreviewDrag: (previewDrag, handle = null) => {
+    const nextHandle = previewDrag ? handle : null;
+    if (get().previewDrag === previewDrag && get().dragHandle === nextHandle) return;
     if (previewDrag && !useKernelStore.getState().previewCommitHeld) useKernelStore.getState().clearPreview();
-    publish(set, get, { previewDrag });
+    publish(set, get, { previewDrag, dragHandle: nextHandle });
   },
 
   syncPreview: () => {
@@ -691,6 +1144,10 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
       }
     }
     const placement = state.placement;
+    const csAngle = Number(state.countersinkAngle);
+    const headDia = state.kind === 'counterbore' || state.kind === 'countersink' ? optionalLengthText(state.headDiameter) : undefined;
+    const headDep = state.kind === 'counterbore' ? optionalLengthText(state.headDepth) : undefined;
+    const angle = state.kind === 'countersink' && Number.isFinite(csAngle) && csAngle > 0 && csAngle < 180 ? csAngle : undefined;
     useKernelStore.getState().regeneratePreview(
       holePreviewDocument(useDocumentStore.getState().document, {
         size: state.size,
@@ -698,6 +1155,9 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
         depthMode: state.depthMode,
         depth: state.depthMode === 'blind' ? lengthText(state.depth) : undefined,
         diameter: lengthText(state.diameter),
+        headDiameter: headDia,
+        headDepth: headDep,
+        countersinkAngle: angle,
         tap: state.tap,
         thread: state.thread,
         offsetMode: state.offsetMode,
@@ -710,6 +1170,7 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
         placement: placement.kind,
         at: placement.at,
         normal: placement.normal,
+        movedFromSketch: placement.kind !== 'face' && placement.movedFromSketch ? true : undefined,
         face: placement.kind === 'face' ? placement.ref : undefined,
         sketchId: placement.kind === 'face' ? undefined : placement.sketchId,
         pointId: placement.kind === 'sketchPoint' ? placement.pointId : undefined,
@@ -749,16 +1210,25 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
     }
     const placement = state.placement;
     const editingId = state.editingId;
+    const csAngle = Number(state.countersinkAngle);
+    const headDiaText = state.kind === 'counterbore' || state.kind === 'countersink' ? optionalLengthText(state.headDiameter) : undefined;
+    const headDepText = state.kind === 'counterbore' ? optionalLengthText(state.headDepth) : undefined;
+    const angleVal = state.kind === 'countersink' && Number.isFinite(csAngle) && csAngle > 0 && csAngle < 180 ? csAngle : undefined;
     const shared = {
       size: state.size,
       kind: state.kind,
+      purpose: state.purpose,
       depthMode: state.depthMode,
       reversed: state.reversed,
       body: placement.bodyId,
       placement: placement.kind,
       at: placement.at,
       normal: placement.normal,
+      ...(placement.kind !== 'face' && placement.movedFromSketch ? { movedFromSketch: true } : {}),
       diameter: lengthText(state.diameter),
+      ...(headDiaText ? { headDiameter: headDiaText } : {}),
+      ...(headDepText ? { headDepth: headDepText } : {}),
+      ...(angleVal != null ? { countersinkAngle: angleVal } : {}),
       tap: state.tap,
       thread: state.thread,
       offsetMode: state.offsetMode,
@@ -776,8 +1246,12 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
     const nextParams: Record<string, unknown> = {
       size: state.size,
       kind: state.kind,
+      purpose: state.purpose,
       depthMode: state.depthMode,
       diameter: toExpression(lengthText(state.diameter), 'length'),
+      headDiameter: headDiaText ? toExpression(headDiaText, 'length') : undefined,
+      headDepth: headDepText ? toExpression(headDepText, 'length') : undefined,
+      countersinkAngle: angleVal,
       tap: state.tap,
       thread: state.thread,
       offsetMode: state.offsetMode,
@@ -790,6 +1264,7 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
       placement: placement.kind,
       at: placement.at,
       normal: placement.normal,
+      movedFromSketch: placement.kind !== 'face' && placement.movedFromSketch ? true : undefined,
       depth: state.depthMode === 'blind' ? toExpression(lengthText(state.depth), 'length') : undefined,
       sketchId: placement.kind === 'face' ? undefined : placement.sketchId,
       pointId: placement.kind === 'sketchPoint' ? placement.pointId : undefined,
@@ -814,7 +1289,20 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
     runAcceptedCommand(cmd, () => {
       useKernelStore.getState().holdPreview();
       deactivateTool('hole');
-      set({ active: false, editingId: null, placement: null, spots: [], arrow: null, diameterArrow: null, previewDrag: false, error: null });
+      set({
+        active: false,
+        editingId: null,
+        placement: null,
+        spots: [],
+        arrow: null,
+        diameterArrow: null,
+        previewDrag: false,
+        dragHandle: null,
+        xray: false,
+        chartOpen: false,
+        hoverSnap: null,
+        error: null,
+      });
       try {
         useDocumentStore.getState().dispatch(cmd);
         if (editingId) resumeFeatureTip();
@@ -824,14 +1312,28 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
         set({
           active: true,
           editingId,
+          purpose: state.purpose,
           size: state.size,
           kind: state.kind,
+          clearanceFit: state.clearanceFit,
+          selfTapFit: state.selfTapFit,
+          tapStandard: state.tapStandard,
+          tapEntryId: state.tapEntryId,
+          insertId: state.insertId,
+          pressItemId: state.pressItemId,
+          pressFit: state.pressFit,
+          printTol: state.printTol,
           depthMode: state.depthMode,
           depth: state.depth,
           depthTyped: state.depthTyped,
           depthTouched: state.depthTouched,
           diameter: state.diameter,
           diameterTyped: state.diameterTyped,
+          headDiameter: state.headDiameter,
+          headDepth: state.headDepth,
+          countersinkAngle: state.countersinkAngle,
+          xray: state.xray,
+          chartOpen: state.chartOpen,
           tap: state.tap,
           thread: state.thread,
           offsetMode: state.offsetMode,

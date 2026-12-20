@@ -202,7 +202,8 @@ import { resolveSweepProfileFrame } from '../solid/sweep';
 import { alignSweepPolylinePoints } from '../solid/sweepAlign';
 import { isPrimitivePreviewHeld } from '../solid/primitivePreviewHold';
 import { holeFaceAxes, useHoleStore } from '../solid/holeSession';
-import { drillPointAngleOf, holePreset, holeToolSpec } from '../solid/holePresets';
+import { buildHoleDragMesh, warmupHoleDragPreview } from '../kernel/holeDragPreview';
+import { HOLE_THROUGH_PAST_MM, drillPointAngleOf, holePreset, holeToolSpec, throughHoleDepth } from '../solid/holePresets';
 import { useCombineStore } from '../solid/combineSession';
 import { SPLIT_BODY_PREVIEW_ID } from '../solid/splitBodyPreview';
 import { useSplitBodyStore } from '../solid/splitBodySession';
@@ -842,6 +843,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const holeArrow = useHoleStore((s) => s.arrow);
   const holeDiameterArrow = useHoleStore((s) => s.diameterArrow);
   const holePreviewDrag = useHoleStore((s) => s.previewDrag);
+  const holeDragHandle = useHoleStore((s) => s.dragHandle);
   const holeDiameterText = useHoleStore((s) => s.diameter);
   const holeDepthText = useHoleStore((s) => s.depth);
   const holeDepthMode = useHoleStore((s) => s.depthMode);
@@ -849,6 +851,13 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const holeSize = useHoleStore((s) => s.size);
   const holeDrillPoint = useHoleStore((s) => s.drillPoint);
   const holeReversed = useHoleStore((s) => s.reversed);
+  const holeOffsetMode = useHoleStore((s) => s.offsetMode);
+  const holeOffsetText = useHoleStore((s) => s.offset);
+  const holeHeadDiameterText = useHoleStore((s) => s.headDiameter);
+  const holeHeadDepthText = useHoleStore((s) => s.headDepth);
+  const holeCountersinkAngleText = useHoleStore((s) => s.countersinkAngle);
+  const holeXray = useHoleStore((s) => s.xray);
+  const holeSpots = useHoleStore((s) => s.spots);
   const holePlacement = useHoleStore((s) => s.placement);
   const holeFaceName = useHoleStore((s) => (s.placement?.kind === 'face' ? s.placement.faceName : ''));
   const holeBodyId = useHoleStore((s) => s.placement?.bodyId ?? '');
@@ -1438,6 +1447,13 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const threadHiddenFaceKeysRef = useRef<Set<string>>(new Set());
   const committedThreadHiddenFaceKeysRef = useRef<Set<string>>(new Set());
   const threadGhostBodiesRef = useRef<boolean>(false);
+  const holeGhostBodiesRef = useRef<boolean>(false);
+  const holeDragReplaceBodyIdRef = useRef<string | null>(null);
+  const holeDragMeshGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const holeWasDraggingRef = useRef<boolean>(false);
+  const holeHandoffPreviewRef = useRef<typeof previewSolids | undefined>(undefined);
+  const holeHandoffActiveRef = useRef<boolean>(false);
+  const [holeManifoldReady, setHoleManifoldReady] = useState(false);
   const applyPullHideRef = useRef<() => void>(() => {});
   applyPullHideRef.current = () => {
     const hide = pullHideRef.current;
@@ -1480,7 +1496,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       };
       const mat = mesh.material as THREE.MeshStandardMaterial | undefined;
       const draftHidden = !!ud.bodyId && draftPreviewBodyIdRef.current === ud.bodyId;
-      if (faceHidden(ud.bodyId, ud.faceIndex, ud.faceName)) {
+      const holeReplaced = !!ud.bodyId && holeDragReplaceBodyIdRef.current === ud.bodyId;
+      if (faceHidden(ud.bodyId, ud.faceIndex, ud.faceName) || holeReplaced) {
         mesh.visible = false;
       } else if (draftHidden) {
         mesh.visible = true;
@@ -1490,10 +1507,10 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
           mat.depthWrite = false;
           if (changed) mat.needsUpdate = true;
         }
-      } else if (sketchHidden(ud.bodyId) || threadGhostBodiesRef.current) {
+      } else if (sketchHidden(ud.bodyId) || threadGhostBodiesRef.current || holeGhostBodiesRef.current) {
         mesh.visible = true;
         if (mat) {
-          const ghostOpacity = threadGhostBodiesRef.current ? 0.25 : 0.18;
+          const ghostOpacity = threadGhostBodiesRef.current || holeGhostBodiesRef.current ? 0.28 : 0.18;
           const changed = !mat.transparent || mat.opacity !== ghostOpacity || mat.depthWrite !== false || mat.colorWrite !== true;
           mat.colorWrite = true;
           mat.transparent = true;
@@ -1524,7 +1541,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     for (const obj of edgeRef.current.children) {
       const ud = obj.userData as { bodyId?: string; edgeName?: string; points?: Float32Array };
       let visible = true;
-      if (ud.bodyId && draftPreviewBodyIdRef.current === ud.bodyId) {
+      if (ud.bodyId && (draftPreviewBodyIdRef.current === ud.bodyId || holeDragReplaceBodyIdRef.current === ud.bodyId)) {
         visible = false;
       }
       if (visible && ud.bodyId && ud.edgeName && filletHidden.get(ud.bodyId)?.has(ud.edgeName)) {
@@ -2418,6 +2435,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     scene.add(holeArrowGroupRef.current);
     scene.add(holeDiameterArrowGroupRef.current);
     scene.add(holeCutPreviewGroupRef.current);
+    scene.add(holeDragMeshGroupRef.current);
     scene.add(holeMoveGroupRef.current);
     scene.add(constructionPlanesGroupRef.current);
     scene.add(constructionPreviewGroupRef.current);
@@ -3129,6 +3147,24 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
           glyphRef.current.show(
             snap.kind,
             new THREE.Vector3(...snap.point),
+            camera,
+            container.clientWidth,
+            container.clientHeight,
+          );
+          arcCenterGlyphRef.current?.hide();
+        } else if (useHoleStore.getState().active && useHoleStore.getState().hoverSnap && useHoleStore.getState().hoverSnap!.kind !== 'face') {
+          const snap = useHoleStore.getState().hoverSnap!;
+          const snapKind =
+            snap.kind === 'center'
+              ? 'center'
+              : snap.kind === 'midpoint'
+                ? 'midpoint'
+                : snap.kind === 'onSketch'
+                  ? 'onCurve'
+                  : 'endpoint';
+          glyphRef.current.show(
+            snapKind,
+            new THREE.Vector3(...snap.at),
             camera,
             container.clientWidth,
             container.clientHeight,
@@ -12654,38 +12690,273 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     themeOverrides,
   ]);
 
+  // Warm up manifold-3d WASM immediately when opening Hole so live drags are instant (<3 ms).
+  useEffect(() => {
+    if (!holeActive || holeManifoldReady) return;
+    let cancelled = false;
+    void warmupHoleDragPreview()
+      .then(() => {
+        if (!cancelled) setHoleManifoldReady(true);
+      })
+      .catch(() => {
+        // Fallback preview still works if manifold fails to initialize.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [holeActive, holeManifoldReady]);
+
+  // Ensure drag mesh & handoff state always clear cleanly when Hole tool closes or unmounts.
+  useEffect(() => {
+    if (holeActive) return;
+    holeHandoffActiveRef.current = false;
+    holeHandoffPreviewRef.current = undefined;
+    holeWasDraggingRef.current = false;
+    holeGhostBodiesRef.current = false;
+    holeDragReplaceBodyIdRef.current = null;
+    const meshGroup = holeDragMeshGroupRef.current;
+    while (meshGroup.children.length > 0) {
+      const child = meshGroup.children[0];
+      meshGroup.remove(child);
+      child.traverse((node) => {
+        const obj = node as THREE.Mesh | LineSegments2;
+        obj.geometry?.dispose();
+        const m = obj.material;
+        if (Array.isArray(m)) m.forEach((item) => item.dispose());
+        else m?.dispose();
+      });
+    }
+    syncHoleCutPreview(holeCutPreviewGroupRef.current, null);
+    applyPullHideRef.current();
+  }, [holeActive]);
+
   useEffect(() => {
     const group = holeCutPreviewGroupRef.current;
-    if (!holePreviewDrag || !holePlacement) {
+    const meshGroup = holeDragMeshGroupRef.current;
+    const clearDragMesh = () => {
+      while (meshGroup.children.length > 0) {
+        const child = meshGroup.children[0];
+        meshGroup.remove(child);
+        child.traverse((node) => {
+          const obj = node as THREE.Mesh | LineSegments2;
+          obj.geometry?.dispose();
+          const m = obj.material;
+          if (Array.isArray(m)) m.forEach((item) => item.dispose());
+          else m?.dispose();
+        });
+      }
+      holeDragReplaceBodyIdRef.current = null;
+    };
+
+    const shouldGhost = Boolean(
+      holeActive &&
+        (holeXray ||
+          (holeOffsetMode === 'offset' && Number(holeOffsetText) > 0) ||
+          (holePreviewDrag && holeDragHandle === 'depth')),
+    );
+    holeGhostBodiesRef.current = shouldGhost;
+
+    // Seamless zero-flash handoff: when dragging ends, KEEP the exact manifold cut mesh
+    // visible (and original body hidden) until the fresh B-Rep `previewSolids` arrives!
+    if (holeWasDraggingRef.current && !holePreviewDrag && holeDragMeshGroupRef.current.children.length > 0) {
+      holeHandoffActiveRef.current = true;
+      holeHandoffPreviewRef.current = previewSolids;
+    }
+    holeWasDraggingRef.current = holePreviewDrag;
+    if (holeHandoffActiveRef.current && !holePreviewDrag) {
+      if (previewSolids !== holeHandoffPreviewRef.current && previewSolids && previewSolids.length > 0) {
+        // Fresh B-Rep hole just arrived — swap cleanly in this exact frame!
+        holeHandoffActiveRef.current = false;
+        holeHandoffPreviewRef.current = undefined;
+        clearDragMesh();
+      } else {
+        // Still waiting for the ~20ms worker reply — keep showing our exact cut mesh (zero flash!).
+        applyPullHideRef.current();
+        return;
+      }
+    }
+
+    if (!holeActive || (!holePreviewDrag && !holeXray && holeOffsetMode !== 'offset') || !holePlacement) {
+      holeHandoffActiveRef.current = false;
+      holeHandoffPreviewRef.current = undefined;
+      clearDragMesh();
       syncHoleCutPreview(group, null);
+      applyPullHideRef.current();
       return;
     }
+
+    // Measure the real host body bounding box & material so through-hole previews
+    // stop flush on the opposite face and carved drag meshes match the part identically.
+    const hostBox = new THREE.Box3();
+    let sampleMat: THREE.MeshStandardMaterial | null = null;
+    let solidColor: string | undefined;
+    for (const child of solidGroupRef.current.children) {
+      const mesh = child as THREE.Mesh;
+      const ud = mesh.userData as { bodyId?: string };
+      if (!mesh.isMesh || !mesh.geometry) continue;
+      if (holeBodyId && ud.bodyId && ud.bodyId !== holeBodyId) continue;
+      if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+      if (mesh.geometry.boundingBox) {
+        hostBox.union(mesh.geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld));
+      }
+      if (!sampleMat && mesh.material instanceof THREE.MeshStandardMaterial) {
+        sampleMat = mesh.material;
+        solidColor = `#${sampleMat.color.getHexString()}`;
+      }
+    }
+
     const preset = holePreset(holeSize, holeKind);
     const diameter = Number(holeDiameterText);
     const radius = Number.isFinite(diameter) && diameter > 0 ? diameter / 2 : 0;
     const typedDepth = Number(holeDepthText);
-    const depth = holeDepthMode === 'blind' && Number.isFinite(typedDepth) && typedDepth > 0 ? typedDepth : 80;
-    const inward = (holeReversed ? holePlacement.normal : holePlacement.normal.map((value) => -value)) as [number, number, number];
-    const tool = holeToolSpec(
-      preset,
-      depth,
-      radius > 0 ? radius * 2 : undefined,
-      holeDepthMode === 'blind' ? drillPointAngleOf(holeDrillPoint) : undefined,
-    );
-    syncHoleCutPreview(group, {
-      origin: holePlacement.at,
-      inward,
-      radius: tool.radius,
-      depth: tool.depth,
-      counterBoreRadius: tool.counterBoreRadius,
-      counterBoreDepth: tool.counterBoreDepth,
-      counterSinkRadius: tool.counterSinkRadius,
-      angle: tool.angle,
-      drillPointAngle: tool.drillPointAngle,
+    const offsetRaw = holeOffsetMode === 'offset' ? Number(holeOffsetText) : 0;
+    const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? offsetRaw : 0;
+    const headDiaRaw = Number(holeHeadDiameterText);
+    const headDepRaw = Number(holeHeadDepthText);
+    const csAngleRaw = Number(holeCountersinkAngleText);
+    const activeSpots = holeSpots.length > 0 ? holeSpots : [holePlacement];
+    const specs = activeSpots.map((spot) => {
+      const inward = (holeReversed ? spot.normal : spot.normal.map((value) => -value)) as [number, number, number];
+      const start: [number, number, number] =
+        offset > 0
+          ? [spot.at[0] + inward[0] * offset, spot.at[1] + inward[1] * offset, spot.at[2] + inward[2] * offset]
+          : spot.at;
+      let depth = holeDepthMode === 'blind' && Number.isFinite(typedDepth) && typedDepth > 0 ? typedDepth : 0;
+      if (holeDepthMode === 'through') {
+        if (!hostBox.isEmpty()) {
+          const rawThrough = throughHoleDepth(start, inward, hostBox) - HOLE_THROUGH_PAST_MM;
+          depth = rawThrough > 0.1 ? rawThrough : 10;
+        } else {
+          depth = 20;
+        }
+      } else if (!(depth > 0)) {
+        depth = preset.defaultDepth;
+      }
+      const tool = holeToolSpec(
+        preset,
+        depth,
+        radius > 0 ? radius * 2 : undefined,
+        holeDepthMode === 'blind' ? drillPointAngleOf(holeDrillPoint) : undefined,
+        {
+          headDiameterMm: Number.isFinite(headDiaRaw) && headDiaRaw > 0 ? headDiaRaw : undefined,
+          headDepthMm: Number.isFinite(headDepRaw) && headDepRaw > 0 ? headDepRaw : undefined,
+          angleDeg: Number.isFinite(csAngleRaw) && csAngleRaw > 0 && csAngleRaw < 180 ? csAngleRaw : undefined,
+        },
+      );
+      return {
+        origin: spot.at,
+        inward,
+        radius: tool.radius,
+        depth: tool.depth,
+        offset,
+        isThrough: holeDepthMode === 'through',
+        xray: shouldGhost,
+        solidColor,
+        counterBoreRadius: tool.counterBoreRadius,
+        counterBoreDepth: tool.counterBoreDepth,
+        counterSinkRadius: tool.counterSinkRadius,
+        angle: tool.angle,
+        drillPointAngle: tool.drillPointAngle,
+      };
     });
+
+    // During live drag (move / diameter / depth), cut the REAL host body via manifold-3d
+    // (~1–3 ms) so it looks 100% identical to the final B-Rep hole (real see-through
+    // entry & exit openings, real shadows, real counterbore/countersink, real edges).
+    clearDragMesh();
+    let usedManifold = false;
+    if (holePreviewDrag && holeManifoldReady) {
+      const hostSolid =
+        solids.find((s) => s.bodyId === (holeBodyId || holePlacement.bodyId)) ??
+        (solids.length === 1 ? solids[0] : null);
+      if (hostSolid) {
+        const cutMesh = buildHoleDragMesh(hostSolid, specs);
+        if (cutMesh) {
+          usedManifold = true;
+          holeDragReplaceBodyIdRef.current = hostSolid.bodyId;
+
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute('position', new THREE.BufferAttribute(cutMesh.positions, 3));
+          geo.setAttribute('normal', new THREE.BufferAttribute(cutMesh.normals, 3));
+          geo.computeBoundingSphere();
+
+          const mat = sampleMat
+            ? sampleMat.clone()
+            : new THREE.MeshStandardMaterial({
+                color: solidColor ?? '#9ea6b2',
+                roughness: 0.62,
+                metalness: 0.08,
+              });
+          mat.colorWrite = true;
+          mat.vertexColors = false;
+          mat.flatShading = false;
+          if (shouldGhost) {
+            mat.transparent = true;
+            mat.opacity = 0.28;
+            mat.depthWrite = false;
+          } else {
+            mat.transparent = false;
+            mat.opacity = 1;
+            mat.depthWrite = true;
+          }
+          const solidMesh = new THREE.Mesh(geo, mat);
+          solidMesh.castShadow = !shouldGhost;
+          solidMesh.receiveShadow = !shouldGhost;
+          solidMesh.raycast = () => null;
+          solidMesh.frustumCulled = false;
+          meshGroup.add(solidMesh);
+
+          if (cutMesh.edgePositions.length > 0) {
+            const resolution = new THREE.Vector2();
+            rendererRef.current?.getSize(resolution);
+            if (resolution.x < 1) resolution.set(window.innerWidth, window.innerHeight);
+            const edgeStyle = modelEdgeStyle({ through: false, hot: false });
+            const edgeGeo = new LineSegmentsGeometry();
+            edgeGeo.setPositions(cutMesh.edgePositions);
+            const edgeMat = new LineMaterial({
+              color: themeColor('solid-edge'),
+              linewidth: 2.25,
+              depthTest: edgeStyle.depthTest,
+              depthWrite: false,
+              transparent: shouldGhost || edgeStyle.opacity < 1,
+              opacity: shouldGhost ? 0.35 : edgeStyle.opacity,
+              toneMapped: false,
+              resolution,
+              polygonOffset: true,
+              ...MODEL_EDGE_DEPTH_BIAS,
+            });
+            const lines = new LineSegments2(edgeGeo, edgeMat);
+            lines.renderOrder = 3;
+            lines.raycast = () => null;
+            lines.frustumCulled = false;
+            meshGroup.add(lines);
+          }
+        }
+      }
+    }
+
+    if (usedManifold && sampleMat?.map) {
+      ensureBoxProjectedUvs(meshGroup.children[0] instanceof THREE.Mesh ? meshGroup.children[0].geometry : new THREE.BufferGeometry());
+    }
+
+    // Show cyan wireframe sleeve/axis/offset leader in X-Ray/offset mode, or if manifold
+    // isn't ready yet as a fallback.
+    if (shouldGhost || (!usedManifold && holePreviewDrag)) {
+      syncHoleCutPreview(group, specs);
+    } else {
+      syncHoleCutPreview(group, null);
+    }
+    applyPullHideRef.current();
+    markSceneDirtyRef.current?.();
   }, [
+    holeActive,
+    holeXray,
     holePreviewDrag,
+    holeDragHandle,
+    holeManifoldReady,
     holePlacement,
+    holeBodyId,
+    holeSpots,
     holeDiameterText,
     holeDepthText,
     holeDepthMode,
@@ -12693,6 +12964,16 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     holeSize,
     holeDrillPoint,
     holeReversed,
+    holeOffsetMode,
+    holeOffsetText,
+    holeHeadDiameterText,
+    holeHeadDepthText,
+    holeCountersinkAngleText,
+    solids,
+    previewSolids,
+    displaySolids,
+    themeMode,
+    themeOverrides,
   ]);
 
   useEffect(() => {
@@ -15146,6 +15427,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           pipeArrowsRef.current,
           sweepArrowsRef.current,
           holeArrowsRef.current,
+          holeDiameterArrowsRef.current,
           solidPatternRectArrowsRef.current,
         ];
         if (filletArrowRef.current) arrowSets.push(filletArrowRef.current.arrows);
@@ -15172,7 +15454,15 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             rendererRef.current.domElement,
           ),
         );
-        const onGizmo = onMoveGizmo || onDraftGizmo;
+        const onHoleMoveGizmo = Boolean(
+          holeMoveGizmoRef.current?.hitTest(
+            e.clientX,
+            e.clientY,
+            cameraController.camera,
+            rendererRef.current.domElement,
+          ),
+        );
+        const onGizmo = onMoveGizmo || onDraftGizmo || onHoleMoveGizmo;
         const onVertex =
           (useFilletStore.getState().active || useChamferStore.getState().active) &&
           (Boolean(

@@ -1,24 +1,39 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
 import { useKernelStore } from '../kernel/client';
+import { formatSketchMm } from '../sketch/snaps';
 import {
+  CLEARANCE_FITS,
+  COUNTERSINK_ANGLE,
   DRILL_POINTS,
-  HOLE_KINDS,
+  HEATSET_INSERTS,
   HOLE_SIZES,
   OFFSET_MODES,
-  TAP_TYPES,
-  THREADS,
-  holeKindLabel,
+  PRESSFIT_ITEMS,
+  PRESS_FITS,
+  PRESS_FIT_LABEL,
+  PRESS_FIT_OFFSET_MM,
+  PRESS_FIT_TITLE,
+  PRINT_TOL_PRESETS,
+  SELFTAP_FITS,
+  SELFTAP_FIT_LABEL,
+  STANDARD_DRILL_TABLE,
+  TAP_DRILL_TABLE,
+  formatMmShort,
+  headDiameterForHole,
+  holePreset,
+  tapEntriesFor,
+  type ClearanceFit,
   type DrillPoint,
-  type OffsetMode,
-  type TapType,
-  type ThreadChoice,
+  type HoleKind,
+  type HolePurpose,
+  type SelfTapFit,
+  type TapStandard,
 } from '../solid/holePresets';
 import { useHoleStore } from '../solid/holeSession';
 import { autoFocusSelect, bindDraggedInput } from './dragInput';
 import {
   HudActions,
-  HudField,
-  HudPair,
   HudSection,
   HudSegmented,
   HudStatusPill,
@@ -29,21 +44,145 @@ import {
   useHudLayout,
 } from './ToolHudShell';
 import { VariableOfferInput } from './VariableOfferInput';
-import { hudCommitBtnStyle, hudModeBtnStyle, hudUnitStyle } from './hudStyles';
+import { hudCommitBtnStyle, hudUnitStyle } from './hudStyles';
 import { cssVar } from './theme';
 import { LengthUnitLabel } from './UnitLabel';
 
-/** Hole uses the unified draggable ToolHudShell layout. */
+const selectStyle: CSSProperties = {
+  background: cssVar('chrome'),
+  color: cssVar('text'),
+  border: `1px solid ${cssVar('border')}`,
+  borderRadius: 6,
+  padding: '4px 6px',
+  fontSize: 12,
+  fontFamily: 'inherit',
+  width: '100%',
+  minWidth: 0,
+  boxSizing: 'border-box',
+};
+
+const nudgeColStyle: CSSProperties = {
+  display: 'inline-flex',
+  flexDirection: 'column',
+  lineHeight: 1,
+  marginLeft: 2,
+  flexShrink: 0,
+};
+
+const nudgeBtnStyle: CSSProperties = {
+  background: 'transparent',
+  border: 'none',
+  color: cssVar('text'),
+  cursor: 'pointer',
+  fontSize: 8,
+  lineHeight: '9px',
+  padding: '0 2px',
+  opacity: 0.78,
+};
+
+const specNoteStyle: CSSProperties = {
+  fontSize: 11,
+  lineHeight: 1.35,
+  color: cssVar('text-muted'),
+  background: cssVar('chrome'),
+  border: `1px solid ${cssVar('border')}`,
+  borderRadius: 6,
+  padding: '5px 7px',
+};
+
+const PURPOSES: { value: HolePurpose; label: string; title: string }[] = [
+  { value: 'clearance', label: 'Clear', title: 'ISO 273 bolt/screw clearance hole' },
+  { value: 'selftap', label: 'PLA', title: 'Self-tap metal screw directly into PLA / PETG (e.g. M3 tight = 2.8 mm)' },
+  { value: 'tap', label: 'Tap', title: 'Tap-drill pilot size (Metric / UNC / UNF). Use Thread (T) for modeled spiral threads.' },
+  { value: 'insert', label: 'Insert', title: 'Brass heat-set insert pilot hole with depth & boss guidance' },
+  { value: 'pressfit', label: 'Press', title: 'Press-fit / slip-fit hole for bearings, dowels & bushings' },
+  { value: 'custom', label: 'Custom', title: 'Enter any custom hole diameter or expression' },
+];
+
+const TAP_STANDARDS: { value: TapStandard; label: string }[] = [
+  { value: 'metric-coarse', label: 'M Coarse' },
+  { value: 'metric-fine', label: 'M Fine' },
+  { value: 'unc', label: 'UNC' },
+  { value: 'unf', label: 'UNF' },
+];
+
+const CLEARANCE_LABELS: Record<ClearanceFit, { label: string; title: string }> = {
+  close: { label: 'Close', title: 'ISO 273 fine / close clearance fit' },
+  medium: { label: 'Medium', title: 'ISO 273 medium / standard clearance fit' },
+  loose: { label: 'Loose', title: 'ISO 273 coarse / loose clearance fit' },
+};
+
+const SEAT_OPTIONS: { kind: HoleKind; label: string; title: string; path: string }[] = [
+  { kind: 'clearance', label: 'Simple', title: 'Straight cylindrical hole', path: 'M8 3 V19 H18 V3' },
+  { kind: 'counterbore', label: "C'bore", title: 'Flat-bottomed socket-head counterbore', path: 'M4 3 V8 H8.5 V19 H17.5 V8 H22 V3' },
+  { kind: 'countersink', label: "C'sink", title: 'Conical countersink (90° metric / 82° imperial)', path: 'M4 3 L9 10 V19 H17 V10 L22 3' },
+];
+
+const CHART_TABS = ['metric', 'imperial', 'inserts', 'press', 'drills'] as const;
+type ChartTab = (typeof CHART_TABS)[number];
+
+function InlineStepper({
+  upLabel,
+  downLabel,
+  onUp,
+  onDown,
+}: {
+  upLabel: string;
+  downLabel: string;
+  onUp: () => void;
+  onDown: () => void;
+}) {
+  return (
+    <span style={nudgeColStyle}>
+      <button
+        type="button"
+        aria-label={upLabel}
+        title={upLabel}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onUp}
+        style={nudgeBtnStyle}
+      >
+        ▲
+      </button>
+      <button
+        type="button"
+        aria-label={downLabel}
+        title={downLabel}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onDown}
+        style={nudgeBtnStyle}
+      >
+        ▼
+      </button>
+    </span>
+  );
+}
+
+/** Hole uses the unified vertical ToolHudShell layout matching ThreadHud. */
 export function HoleHud() {
   const active = useHoleStore((s) => s.active);
+  const editingId = useHoleStore((s) => s.editingId);
+  const purpose = useHoleStore((s) => s.purpose);
   const size = useHoleStore((s) => s.size);
   const kind = useHoleStore((s) => s.kind);
+  const clearanceFit = useHoleStore((s) => s.clearanceFit);
+  const selfTapFit = useHoleStore((s) => s.selfTapFit);
+  const tapStandard = useHoleStore((s) => s.tapStandard);
+  const tapEntryId = useHoleStore((s) => s.tapEntryId);
+  const insertId = useHoleStore((s) => s.insertId);
+  const pressItemId = useHoleStore((s) => s.pressItemId);
+  const pressFit = useHoleStore((s) => s.pressFit);
+  const printTol = useHoleStore((s) => s.printTol);
   const depthMode = useHoleStore((s) => s.depthMode);
   const depth = useHoleStore((s) => s.depth);
   const depthTyped = useHoleStore((s) => s.depthTyped);
   const diameter = useHoleStore((s) => s.diameter);
-  const tap = useHoleStore((s) => s.tap);
-  const thread = useHoleStore((s) => s.thread);
+  const diameterTyped = useHoleStore((s) => s.diameterTyped);
+  const headDiameter = useHoleStore((s) => s.headDiameter);
+  const headDepth = useHoleStore((s) => s.headDepth);
+  const countersinkAngle = useHoleStore((s) => s.countersinkAngle);
+  const xray = useHoleStore((s) => s.xray);
+  const chartOpen = useHoleStore((s) => s.chartOpen);
   const offsetMode = useHoleStore((s) => s.offsetMode);
   const offset = useHoleStore((s) => s.offset);
   const drillPoint = useHoleStore((s) => s.drillPoint);
@@ -53,17 +192,33 @@ export function HoleHud() {
   const placement = useHoleStore((s) => s.placement);
   const error = useHoleStore((s) => s.error);
   const previewError = useKernelStore((s) => (active ? s.previewError : null));
+
+  const setPurpose = useHoleStore((s) => s.setPurpose);
   const setSize = useHoleStore((s) => s.setSize);
   const setKind = useHoleStore((s) => s.setKind);
+  const setClearanceFit = useHoleStore((s) => s.setClearanceFit);
+  const setSelfTapFit = useHoleStore((s) => s.setSelfTapFit);
+  const setTapStandard = useHoleStore((s) => s.setTapStandard);
+  const setTapEntryId = useHoleStore((s) => s.setTapEntryId);
+  const setInsertId = useHoleStore((s) => s.setInsertId);
+  const setPressItemId = useHoleStore((s) => s.setPressItemId);
+  const setPressFit = useHoleStore((s) => s.setPressFit);
+  const setPrintTol = useHoleStore((s) => s.setPrintTol);
   const setDepthMode = useHoleStore((s) => s.setDepthMode);
   const setDepth = useHoleStore((s) => s.setDepth);
   const setDiameter = useHoleStore((s) => s.setDiameter);
-  const setTap = useHoleStore((s) => s.setTap);
-  const setThread = useHoleStore((s) => s.setThread);
+  const setHeadDiameter = useHoleStore((s) => s.setHeadDiameter);
+  const setHeadDepth = useHoleStore((s) => s.setHeadDepth);
+  const setCountersinkAngle = useHoleStore((s) => s.setCountersinkAngle);
+  const setXray = useHoleStore((s) => s.setXray);
+  const setChartOpen = useHoleStore((s) => s.setChartOpen);
+  const applyChartEntry = useHoleStore((s) => s.applyChartEntry);
   const setOffsetMode = useHoleStore((s) => s.setOffsetMode);
   const setOffset = useHoleStore((s) => s.setOffset);
   const setDrillPoint = useHoleStore((s) => s.setDrillPoint);
   const setPlacementMode = useHoleStore((s) => s.setPlacementMode);
+  const removeLastSpot = useHoleStore((s) => s.removeLastSpot);
+  const clearSpots = useHoleStore((s) => s.clearSpots);
   const toggleReversed = useHoleStore((s) => s.toggleReversed);
   const commit = useHoleStore((s) => s.commit);
   const close = useHoleStore((s) => s.close);
@@ -72,6 +227,8 @@ export function HoleHud() {
   const diameterRef = useRef<HTMLInputElement>(null);
   const [hot, setHot] = useState(false);
   const [diameterHot, setDiameterHot] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(() => offsetMode === 'offset' || drillPoint !== 'flat');
+  const [chartTab, setChartTab] = useState<ChartTab>('metric');
   const shown = error || previewError;
   const placed = placement !== null;
 
@@ -91,19 +248,23 @@ export function HoleHud() {
     autoFocusSelect(depthRef.current);
   }, [active, depth, depthTyped, depthMode, placement, spotCount]);
 
-  // The diameter is a controlled field updated on every drag step. Keep its text
-  // selected after each render so releasing the arrow and typing replaces it.
+  // Only re-select when the value came from dragging a 3D arrow handle,
+  // never while the user is typing multi-digit numbers like "10" or "12.5".
   useLayoutEffect(() => {
-    if (!active) return;
+    if (!active || diameterTyped) return;
     const field = diameterRef.current;
     if (field && document.activeElement === field) field.select();
-  }, [active, diameter]);
+  }, [active, diameter, diameterTyped]);
 
   useLayoutEffect(() => {
-    if (!active || depthMode !== 'blind') return;
+    if (!active || depthMode !== 'blind' || depthTyped) return;
     const field = depthRef.current;
     if (field && document.activeElement === field) field.select();
-  }, [active, depth, depthMode]);
+  }, [active, depth, depthMode, depthTyped]);
+
+  useEffect(() => {
+    if (offsetMode === 'offset' || drillPoint !== 'flat') setAdvancedOpen(true);
+  }, [offsetMode, drillPoint]);
 
   if (!active) return null;
 
@@ -111,22 +272,39 @@ export function HoleHud() {
     <ToolHudShell
       category="solid"
       toolId="hole"
-      title="Hole"
+      title={editingId ? 'Edit Hole' : 'Hole'}
       onSubmit={commit}
       onClose={close}
       closeLabel="Cancel hole"
       error={shown}
+      verticalWidth={292}
+      minWidth={268}
+      forceVertical
     >
       <HoleHudBody
         placementKind={placement?.kind ?? null}
         placed={placed}
+        purpose={purpose}
         size={size}
         kind={kind}
+        clearanceFit={clearanceFit}
+        selfTapFit={selfTapFit}
+        tapStandard={tapStandard}
+        tapEntryId={tapEntryId}
+        insertId={insertId}
+        pressItemId={pressItemId}
+        pressFit={pressFit}
+        printTol={printTol}
         depthMode={depthMode}
         depth={depth}
         diameter={diameter}
-        tap={tap}
-        thread={thread}
+        headDiameter={headDiameter}
+        headDepth={headDepth}
+        countersinkAngle={countersinkAngle}
+        xray={xray}
+        chartOpen={chartOpen}
+        chartTab={chartTab}
+        advancedOpen={advancedOpen}
         offsetMode={offsetMode}
         offset={offset}
         drillPoint={drillPoint}
@@ -139,94 +317,64 @@ export function HoleHud() {
         diameterRef={diameterRef}
         setHot={setHot}
         setDiameterHot={setDiameterHot}
+        setPurpose={setPurpose}
         setSize={setSize}
         setKind={setKind}
+        setClearanceFit={setClearanceFit}
+        setSelfTapFit={setSelfTapFit}
+        setTapStandard={setTapStandard}
+        setTapEntryId={setTapEntryId}
+        setInsertId={setInsertId}
+        setPressItemId={setPressItemId}
+        setPressFit={setPressFit}
+        setPrintTol={setPrintTol}
         setDepthMode={setDepthMode}
         setDepth={setDepth}
         setDiameter={setDiameter}
-        setTap={setTap}
-        setThread={setThread}
+        setHeadDiameter={setHeadDiameter}
+        setHeadDepth={setHeadDepth}
+        setCountersinkAngle={setCountersinkAngle}
+        setXray={setXray}
+        setChartOpen={setChartOpen}
+        setChartTab={setChartTab}
+        setAdvancedOpen={setAdvancedOpen}
+        applyChartEntry={applyChartEntry}
         setOffsetMode={setOffsetMode}
         setOffset={setOffset}
         setDrillPoint={setDrillPoint}
         setPlacementMode={setPlacementMode}
+        removeLastSpot={removeLastSpot}
+        clearSpots={clearSpots}
         toggleReversed={toggleReversed}
       />
     </ToolHudShell>
   );
 }
 
-function HoleProfile({ kind }: { kind: (typeof HOLE_KINDS)[number] }) {
-  const d =
-    kind === 'counterbore'
-      ? 'M7 3 V9 H12 V25 H24 V9 H29 V3'
-      : kind === 'countersink'
-        ? 'M6 3 L13 12 V25 H23 V12 L30 3'
-        : kind === 'heatset'
-          ? 'M11 3 V8 H8 V18 H11 V25 H25 V18 H28 V8 H25 V3'
-          : 'M11 3 V25 H25 V3';
-  return (
-    <svg width="36" height="28" viewBox="0 0 36 28" aria-hidden="true">
-      <path d={d} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function HoleCountPicture({ many }: { many: boolean }) {
-  return (
-    <svg width="36" height="18" viewBox="0 0 36 18" aria-hidden="true">
-      <circle cx={many ? 8 : 18} cy="9" r="4" fill="none" stroke="currentColor" strokeWidth="1.6" />
-      {many ? (
-        <>
-          <circle cx="18" cy="9" r="4" fill="none" stroke="currentColor" strokeWidth="1.6" />
-          <circle cx="28" cy="9" r="4" fill="none" stroke="currentColor" strokeWidth="1.6" />
-        </>
-      ) : null}
-    </svg>
-  );
-}
-
-function ChoicePicture({ d }: { d: string }) {
-  return (
-    <svg width="36" height="22" viewBox="0 0 36 22" aria-hidden="true">
-      <path d={d} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-const TAP_PICTURE: Record<TapType, { label: string; d: string }> = {
-  none: { label: 'No tap', d: 'M12 4 H24 M12 4 V18 H24 V4' },
-  straight: { label: 'Straight tap', d: 'M12 3 V19 H24 V3 M12 8 H24 M12 13 H24' },
-  bottoming: { label: 'Bottoming tap', d: 'M12 3 V16 H24 V3 M12 8 H24 M12 12 H24 M10 19 H26' },
-};
-
-const THREAD_PICTURE: Record<ThreadChoice, { label: string; d: string }> = {
-  none: { label: 'No thread', d: 'M8 11 H28' },
-  coarse: { label: 'Coarse thread', d: 'M4 16 L10 6 L16 16 L22 6 L28 16 L34 6' },
-  fine: { label: 'Fine thread', d: 'M3 15 L6 7 L9 15 L12 7 L15 15 L18 7 L21 15 L24 7 L27 15 L30 7 L33 15' },
-};
-
-const OFFSET_PICTURE: Record<OffsetMode, { label: string; d: string }> = {
-  none: { label: 'No offset', d: 'M6 4 H30 M12 4 V18 H24 V4' },
-  offset: { label: 'Offset hole', d: 'M6 3 H30 M12 9 V19 H24 V9' },
-};
-
-const POINT_PICTURE: Record<DrillPoint, { label: string; d: string }> = {
-  flat: { label: 'Flat drill point', d: 'M10 3 V16 H26 V3' },
-  '118': { label: '118 degree drill point', d: 'M10 3 V10 L18 18 L26 10 V3' },
-  '135': { label: '135 degree drill point', d: 'M8 3 V12 L18 18 L28 12 V3' },
-};
-
 function HoleHudBody({
   placementKind,
   placed,
+  purpose,
   size,
   kind,
+  clearanceFit,
+  selfTapFit,
+  tapStandard,
+  tapEntryId,
+  insertId,
+  pressItemId,
+  pressFit,
+  printTol,
   depthMode,
   depth,
   diameter,
-  tap,
-  thread,
+  headDiameter,
+  headDepth,
+  countersinkAngle,
+  xray,
+  chartOpen,
+  chartTab,
+  advancedOpen,
   offsetMode,
   offset,
   drillPoint,
@@ -239,29 +387,60 @@ function HoleHudBody({
   diameterRef,
   setHot,
   setDiameterHot,
+  setPurpose,
   setSize,
   setKind,
+  setClearanceFit,
+  setSelfTapFit,
+  setTapStandard,
+  setTapEntryId,
+  setInsertId,
+  setPressItemId,
+  setPressFit,
+  setPrintTol,
   setDepthMode,
   setDepth,
   setDiameter,
-  setTap,
-  setThread,
+  setHeadDiameter,
+  setHeadDepth,
+  setCountersinkAngle,
+  setXray,
+  setChartOpen,
+  setChartTab,
+  setAdvancedOpen,
+  applyChartEntry,
   setOffsetMode,
   setOffset,
   setDrillPoint,
   setPlacementMode,
+  removeLastSpot,
+  clearSpots,
   toggleReversed,
 }: {
   placementKind: string | null;
   placed: boolean;
+  purpose: HolePurpose;
   size: (typeof HOLE_SIZES)[number];
-  kind: (typeof HOLE_KINDS)[number];
+  kind: HoleKind;
+  clearanceFit: ClearanceFit;
+  selfTapFit: SelfTapFit;
+  tapStandard: TapStandard;
+  tapEntryId: string;
+  insertId: string;
+  pressItemId: string;
+  pressFit: (typeof PRESS_FITS)[number];
+  printTol: string;
   depthMode: 'through' | 'blind';
   depth: string;
   diameter: string;
-  tap: TapType;
-  thread: ThreadChoice;
-  offsetMode: OffsetMode;
+  headDiameter: string;
+  headDepth: string;
+  countersinkAngle: string;
+  xray: boolean;
+  chartOpen: boolean;
+  chartTab: ChartTab;
+  advancedOpen: boolean;
+  offsetMode: (typeof OFFSET_MODES)[number];
   offset: string;
   drillPoint: DrillPoint;
   placementMode: 'single' | 'multiple';
@@ -273,287 +452,894 @@ function HoleHudBody({
   diameterRef: React.RefObject<HTMLInputElement | null>;
   setHot: (hot: boolean) => void;
   setDiameterHot: (hot: boolean) => void;
+  setPurpose: (purpose: HolePurpose) => void;
   setSize: (size: (typeof HOLE_SIZES)[number]) => void;
-  setKind: (kind: (typeof HOLE_KINDS)[number]) => void;
+  setKind: (kind: HoleKind) => void;
+  setClearanceFit: (fit: ClearanceFit) => void;
+  setSelfTapFit: (fit: SelfTapFit) => void;
+  setTapStandard: (standard: TapStandard) => void;
+  setTapEntryId: (id: string) => void;
+  setInsertId: (id: string) => void;
+  setPressItemId: (id: string) => void;
+  setPressFit: (fit: (typeof PRESS_FITS)[number]) => void;
+  setPrintTol: (tol: string) => void;
   setDepthMode: (mode: 'through' | 'blind') => void;
   setDepth: (value: string, source: 'type' | 'drag') => void;
   setDiameter: (value: string, source: 'type' | 'drag') => void;
-  setTap: (tap: TapType) => void;
-  setThread: (thread: ThreadChoice) => void;
-  setOffsetMode: (mode: OffsetMode) => void;
+  setHeadDiameter: (value: string) => void;
+  setHeadDepth: (value: string) => void;
+  setCountersinkAngle: (value: string) => void;
+  setXray: (xray: boolean) => void;
+  setChartOpen: (open: boolean) => void;
+  setChartTab: (tab: ChartTab) => void;
+  setAdvancedOpen: (open: boolean) => void;
+  applyChartEntry: (
+    diameterMm: number,
+    opts?: { depthMm?: number; blind?: boolean; kind?: HoleKind; purpose?: HolePurpose; size?: (typeof HOLE_SIZES)[number] },
+  ) => void;
+  setOffsetMode: (mode: (typeof OFFSET_MODES)[number]) => void;
   setOffset: (value: string, source: 'type' | 'drag') => void;
   setDrillPoint: (point: DrillPoint) => void;
   setPlacementMode: (mode: 'single' | 'multiple') => void;
+  removeLastSpot: () => void;
+  clearSpots: () => void;
   toggleReversed: () => void;
 }) {
   const layout = useHudLayout();
-  const isVertical = layout === 'vertical';
+  const compactInputStyle: CSSProperties = {
+    ...adaptiveInputStyle(layout, 24, ''),
+    width: 0,
+    minWidth: 0,
+    flex: 1,
+  };
+
+  const preset = holePreset(size, kind);
+  const diaNum = Number(diameter.replace(/mm$/i, '')) || preset.diameter;
+  const depthNum = Number(depth.replace(/mm$/i, '')) || 10;
+  const tolNum = Number(printTol.trim()) || 0;
+  const autoHeadDia = headDiameterForHole(preset, diaNum);
+  const seatKind: HoleKind = kind === 'heatset' ? 'clearance' : kind;
+
+  const tapOptions = useMemo(() => tapEntriesFor(tapStandard), [tapStandard]);
+  const activeTap = useMemo(
+    () => TAP_DRILL_TABLE.find((e) => e.id === tapEntryId) ?? tapOptions[0],
+    [tapEntryId, tapOptions],
+  );
+  const activeInsert = useMemo(
+    () => HEATSET_INSERTS.find((e) => e.id === insertId) ?? HEATSET_INSERTS[3],
+    [insertId],
+  );
+  const activePress = useMemo(
+    () => PRESSFIT_ITEMS.find((e) => e.id === pressItemId) ?? PRESSFIT_ITEMS[2],
+    [pressItemId],
+  );
+
+  const stepDiameter = (dir: -1 | 1) => {
+    const step = diaNum < 6 ? 0.1 : 0.25;
+    const next = Math.max(0.2, Math.round((diaNum + dir * step) * 100) / 100);
+    setDiameter(formatSketchMm(next), 'type');
+  };
+  const stepDepth = (dir: -1 | 1) => {
+    const step = depthNum < 10 ? 0.5 : 1;
+    const next = Math.max(0.2, Math.round((depthNum + dir * step) * 100) / 100);
+    setDepth(formatSketchMm(next), 'type');
+  };
+  const stepTol = (dir: -1 | 1) => {
+    const next = Math.round((tolNum + dir * 0.05) * 100) / 100;
+    setPrintTol(next === 0 ? '0' : formatSketchMm(next));
+  };
+  const stepOffset = (dir: -1 | 1) => {
+    const cur = Number(offset.replace(/mm$/i, '')) || 0;
+    const next = Math.max(0, Math.round((cur + dir * 0.5) * 100) / 100);
+    setOffset(formatSketchMm(next), 'type');
+  };
+
+  const statusText =
+    placementMode === 'multiple' && spotCount > 0
+      ? `${spotCount} hole${spotCount === 1 ? '' : 's'}`
+      : placementKind === 'onSketch'
+        ? 'Sketch line'
+        : placementKind === 'sketchPoint'
+          ? 'Sketch point'
+          : placed
+            ? 'Face'
+            : 'Click a face or point';
+
+  const guidanceText = useMemo(() => {
+    if (purpose === 'selftap') {
+      return `Self-tap ${size} in PLA/PETG (${SELFTAP_FIT_LABEL[selfTapFit].label.toLowerCase()}) · Ø${formatMmShort(diaNum)} mm · Min boss Ø${formatMmShort(preset.minBossOd ?? diaNum * 2.3)} mm`;
+    }
+    if (purpose === 'tap' && activeTap) {
+      return `${activeTap.label} → ${activeTap.drillName} drill (${activeTap.engagementPct}% thread). Use Thread (T) for modeled spiral threads.`;
+    }
+    if (purpose === 'insert' && activeInsert) {
+      return `Pilot Ø${formatMmShort(activeInsert.pilotMm)} × ${formatMmShort(activeInsert.depthMm)} deep · Min boss Ø${formatMmShort(activeInsert.minBossOdMm)} mm · ${activeInsert.note}`;
+    }
+    if (purpose === 'pressfit' && activePress) {
+      const off = PRESS_FIT_OFFSET_MM[pressFit];
+      const sign = off >= 0 ? `+${off.toFixed(2)}` : off.toFixed(2);
+      return `Nom OD Ø${formatMmShort(activePress.nominalOdMm)} ${sign} mm fit · Min boss Ø${formatMmShort(activePress.minBossOdMm)} mm`;
+    }
+    if (purpose === 'clearance') {
+      return `ISO 273 ${CLEARANCE_LABELS[clearanceFit].label.toLowerCase()} · Rec. min boss Ø${formatMmShort(preset.minBossOd ?? diaNum * 2.2)} mm`;
+    }
+    return `Custom hole Ø${formatMmShort(diaNum)} mm`;
+  }, [purpose, size, selfTapFit, activeTap, activeInsert, activePress, pressFit, clearanceFit, preset.minBossOd, diaNum]);
 
   return (
     <>
-      <HudStatusPill filled={placed}>
-        <span
-          style={{
-            padding: isVertical ? 0 : '0 6px',
-            fontSize: 12,
-            color: placed ? cssVar('text') : cssVar('text-muted'),
-          }}
-        >
-          {placementMode === 'multiple' && spotCount > 0
-            ? `${spotCount} hole${spotCount === 1 ? '' : 's'}`
-            : placementKind === 'onSketch'
-              ? 'Sketch line'
-              : placementKind === 'sketchPoint'
-                ? 'Sketch point'
-                : placed
-                  ? 'Face'
-                  : 'Click a face or point'}
-        </span>
-      </HudStatusPill>
-
-      <HudField label="Diameter" hideLabelInHorizontal>
-        <label style={adaptiveFieldBoxStyle('solid', diameterHot, layout)}>
-          <VariableOfferInput
-            ref={diameterRef}
-            value={diameter.replace(/mm$/i, '')}
-            placeholder="0"
-            aria-label="Hole diameter in millimeters"
-            inputMode="decimal"
-            autoComplete="off"
-            spellCheck={false}
-            onFocus={() => setDiameterHot(true)}
-            onBlur={() => setDiameterHot(false)}
-            onChange={(event) => setDiameter(event.target.value, 'type')}
-            style={adaptiveInputStyle(layout, 52, diameter.replace(/mm$/i, ''))}
-          />
-          <LengthUnitLabel style={hudUnitStyle} />
-        </label>
-      </HudField>
-
-      <HudSection title="Depth" divided={false}>
-        <HudSegmented ariaLabel="Hole depth">
-          <button
-            type="button"
-            aria-pressed={depthMode === 'through'}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => setDepthMode('through')}
-            style={adaptiveModeBtnStyle('solid', depthMode === 'through', layout)}
-          >
-            Through
-          </button>
-          <button
-            type="button"
-            aria-pressed={depthMode === 'blind'}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => setDepthMode('blind')}
-            style={adaptiveModeBtnStyle('solid', depthMode === 'blind', layout)}
-          >
-            Blind
-          </button>
-        </HudSegmented>
-      </HudSection>
-
-      {depthMode === 'blind' ? (
-        <HudField label="Depth" hideLabelInHorizontal>
-          <HudPair>
-            <label style={adaptiveFieldBoxStyle('solid', hot, layout)}>
-              <VariableOfferInput
-                ref={depthRef}
-                value={depth.replace(/mm$/i, '')}
-                placeholder="0"
-                aria-label="Hole depth in millimeters"
-                inputMode="decimal"
-                autoComplete="off"
-                spellCheck={false}
-                onFocus={() => setHot(true)}
-                onBlur={() => setHot(false)}
-                onChange={(event) => setDepth(event.target.value, 'type')}
-                style={adaptiveInputStyle(layout, 52, depth.replace(/mm$/i, ''))}
-              />
-              <LengthUnitLabel style={hudUnitStyle} />
-            </label>
-
-            <button
-              type="button"
-              aria-pressed={reversed}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={toggleReversed}
-              style={{ ...hudModeBtnStyle('solid', reversed), flexShrink: 0 }}
-            >
-              Flip
-            </button>
-          </HudPair>
-        </HudField>
-      ) : (
-        <HudPair>
-          <button
-            type="button"
-            aria-pressed={reversed}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={toggleReversed}
-            style={adaptiveModeBtnStyle('solid', reversed, layout)}
-          >
-            Flip
-          </button>
-        </HudPair>
-      )}
-
-      <HudSection title="Size" divided={false}>
-        <HudSegmented ariaLabel="Hole size">
-          {HOLE_SIZES.map((item) => (
-            <button
-              key={item}
-              type="button"
-              aria-pressed={size === item}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => setSize(item)}
-              style={adaptiveModeBtnStyle('solid', size === item, layout)}
-            >
-              {item}
-            </button>
-          ))}
-        </HudSegmented>
-      </HudSection>
-
-      <HudSection title="Place" divided={false}>
-        <HudSegmented ariaLabel="Hole placement">
-          {(['single', 'multiple'] as const).map((mode) => (
-            <button
-              key={mode}
-              type="button"
-              aria-label={mode === 'single' ? 'Single hole' : 'Multiple holes'}
-              aria-pressed={placementMode === mode}
-              title={mode === 'single' ? 'Single hole' : 'Multiple holes'}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => setPlacementMode(mode)}
-              style={{ ...adaptiveModeBtnStyle('solid', placementMode === mode, layout), padding: 4 }}
-            >
-              <HoleCountPicture many={mode === 'multiple'} />
-            </button>
-          ))}
-        </HudSegmented>
-      </HudSection>
-
-      <HudSection title="Type" divided={false}>
-        <HudSegmented ariaLabel="Hole kind">
-          {HOLE_KINDS.map((item) => (
-            <button
-              key={item}
-              type="button"
-              aria-label={holeKindLabel(item)}
-              aria-pressed={kind === item}
-              title={holeKindLabel(item)}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => setKind(item)}
+      {/* Status pill + X-Ray toggle (matches ThreadHud) */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <HudStatusPill filled={placed}>
+            <span
               style={{
-                ...adaptiveModeBtnStyle('solid', kind === item, layout),
-                height: 46,
-                minHeight: 46,
-                padding: '6px 4px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
+                padding: '0 4px',
+                fontSize: 12,
+                color: placed ? cssVar('text') : cssVar('text-muted'),
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
               }}
             >
-              <HoleProfile kind={item} />
-            </button>
-          ))}
-        </HudSegmented>
-      </HudSection>
+              {statusText}
+            </span>
+          </HudStatusPill>
+        </div>
+        <button
+          type="button"
+          aria-pressed={xray}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setXray(!xray)}
+          title="See through bodies to inspect hole depth, drill point, and offset holes"
+          style={{
+            ...adaptiveModeBtnStyle('solid', xray, layout),
+            flex: '0 0 auto',
+            fontSize: 10.5,
+            padding: '3px 7px',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          X-Ray
+        </button>
+      </div>
 
-      <HudSection title="Tap" divided={false}>
-        <HudSegmented ariaLabel="Tap type">
-          {TAP_TYPES.map((item) => (
+      {/* Purpose */}
+      <HudSection title="Purpose" divided={false}>
+        <HudSegmented ariaLabel="Hole purpose">
+          {PURPOSES.map((item) => (
             <button
-              key={item}
+              key={item.value}
               type="button"
-              aria-label={TAP_PICTURE[item].label}
-              aria-pressed={tap === item}
-              title={TAP_PICTURE[item].label}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => setTap(item)}
-              style={{ ...adaptiveModeBtnStyle('solid', tap === item, layout), padding: 4 }}
+              aria-pressed={purpose === item.value}
+              title={item.title}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setPurpose(item.value)}
+              style={{
+                ...adaptiveModeBtnStyle('solid', purpose === item.value, layout),
+                fontSize: 11,
+                padding: '4px 4px',
+              }}
             >
-              <ChoicePicture d={TAP_PICTURE[item].d} />
+              {item.label}
             </button>
           ))}
         </HudSegmented>
       </HudSection>
 
-      <HudSection title="Thread" divided={false}>
-        <HudSegmented ariaLabel="Thread">
-          {THREADS.map((item) => (
-            <button
-              key={item}
-              type="button"
-              aria-label={THREAD_PICTURE[item].label}
-              aria-pressed={thread === item}
-              title={THREAD_PICTURE[item].label}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => setThread(item)}
-              style={{ ...adaptiveModeBtnStyle('solid', thread === item, layout), padding: 4 }}
+      {/* Purpose-specific selector */}
+      {purpose === 'clearance' && (
+        <div style={{ display: 'grid', gridTemplateColumns: '90px minmax(0, 1fr)', gap: 6, alignItems: 'end' }}>
+          <HudSection title="Size" divided={false}>
+            <select
+              aria-label="Hole size"
+              value={size}
+              onChange={(e) => setSize(e.target.value as (typeof HOLE_SIZES)[number])}
+              style={selectStyle}
             >
-              <ChoicePicture d={THREAD_PICTURE[item].d} />
-            </button>
-          ))}
-        </HudSegmented>
-      </HudSection>
+              {HOLE_SIZES.map((item) => (
+                <option key={item} value={item}>
+                  {item}
+                </option>
+              ))}
+            </select>
+          </HudSection>
+          <HudSection title="Fit" divided={false}>
+            <HudSegmented ariaLabel="Clearance fit">
+              {CLEARANCE_FITS.map((fit) => (
+                <button
+                  key={fit}
+                  type="button"
+                  aria-pressed={clearanceFit === fit}
+                  title={CLEARANCE_LABELS[fit].title}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setClearanceFit(fit)}
+                  style={{
+                    ...adaptiveModeBtnStyle('solid', clearanceFit === fit, layout),
+                    fontSize: 10.5,
+                    padding: '4px 3px',
+                  }}
+                >
+                  {CLEARANCE_LABELS[fit].label}
+                </button>
+              ))}
+            </HudSegmented>
+          </HudSection>
+        </div>
+      )}
 
-      <HudSection title="Offset" divided={false}>
-        <HudSegmented ariaLabel="Offset">
-          {OFFSET_MODES.map((item) => (
-            <button
-              key={item}
-              type="button"
-              aria-label={OFFSET_PICTURE[item].label}
-              aria-pressed={offsetMode === item}
-              title={OFFSET_PICTURE[item].label}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => setOffsetMode(item)}
-              style={{ ...adaptiveModeBtnStyle('solid', offsetMode === item, layout), padding: 4 }}
+      {purpose === 'selftap' && (
+        <div style={{ display: 'grid', gridTemplateColumns: '90px minmax(0, 1fr)', gap: 6, alignItems: 'end' }}>
+          <HudSection title="Screw Size" divided={false}>
+            <select
+              aria-label="Self-tap screw size"
+              value={size}
+              onChange={(e) => setSize(e.target.value as (typeof HOLE_SIZES)[number])}
+              style={selectStyle}
             >
-              <ChoicePicture d={OFFSET_PICTURE[item].d} />
-            </button>
-          ))}
-        </HudSegmented>
-      </HudSection>
+              {HOLE_SIZES.map((item) => (
+                <option key={item} value={item}>
+                  {item}
+                </option>
+              ))}
+            </select>
+          </HudSection>
+          <HudSection title="Plastic Grip" divided={false}>
+            <HudSegmented ariaLabel="Self-tap plastic fit">
+              {SELFTAP_FITS.map((fit) => (
+                <button
+                  key={fit}
+                  type="button"
+                  aria-pressed={selfTapFit === fit}
+                  title={SELFTAP_FIT_LABEL[fit].title}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setSelfTapFit(fit)}
+                  style={{
+                    ...adaptiveModeBtnStyle('solid', selfTapFit === fit, layout),
+                    fontSize: 10.5,
+                    padding: '4px 3px',
+                  }}
+                >
+                  {SELFTAP_FIT_LABEL[fit].label}
+                </button>
+              ))}
+            </HudSegmented>
+          </HudSection>
+        </div>
+      )}
 
-      {offsetMode === 'offset' ? (
-        <HudField label="Offset" hideLabelInHorizontal>
-          <label style={adaptiveFieldBoxStyle('solid', false, layout)}>
+      {purpose === 'tap' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+          <HudSegmented ariaLabel="Tap thread standard">
+            {TAP_STANDARDS.map((std) => (
+              <button
+                key={std.value}
+                type="button"
+                aria-pressed={tapStandard === std.value}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setTapStandard(std.value)}
+                style={{
+                  ...adaptiveModeBtnStyle('solid', tapStandard === std.value, layout),
+                  fontSize: 10,
+                  padding: '4px 2px',
+                }}
+              >
+                {std.label}
+              </button>
+            ))}
+          </HudSegmented>
+          <select
+            aria-label="Tap drill size"
+            value={tapEntryId}
+            onChange={(e) => setTapEntryId(e.target.value)}
+            style={selectStyle}
+          >
+            {tapOptions.map((entry) => (
+              <option key={entry.id} value={entry.id}>
+                {entry.label} — Ø{entry.tapDrillMm} mm ({entry.drillName}, {entry.engagementPct}%)
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {purpose === 'insert' && (
+        <HudSection title="Heat-Set Insert" divided={false}>
+          <select
+            aria-label="Heat-set insert size"
+            value={insertId}
+            onChange={(e) => setInsertId(e.target.value)}
+            style={selectStyle}
+          >
+            {HEATSET_INSERTS.map((ins) => (
+              <option key={ins.id} value={ins.id}>
+                {ins.label} — Ø{ins.pilotMm} × {ins.depthMm} mm
+              </option>
+            ))}
+          </select>
+        </HudSection>
+      )}
+
+      {purpose === 'pressfit' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+          <select
+            aria-label="Press-fit hardware"
+            value={pressItemId}
+            onChange={(e) => setPressItemId(e.target.value)}
+            style={selectStyle}
+          >
+            {PRESSFIT_ITEMS.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.label} — OD {item.nominalOdMm} mm
+              </option>
+            ))}
+          </select>
+          <HudSegmented ariaLabel="Press fit class">
+            {PRESS_FITS.map((fit) => (
+              <button
+                key={fit}
+                type="button"
+                aria-pressed={pressFit === fit}
+                title={PRESS_FIT_TITLE[fit]}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setPressFit(fit)}
+                style={{
+                  ...adaptiveModeBtnStyle('solid', pressFit === fit, layout),
+                  fontSize: 9.5,
+                  padding: '4px 2px',
+                }}
+              >
+                {PRESS_FIT_LABEL[fit]}
+              </button>
+            ))}
+          </HudSegmented>
+        </div>
+      )}
+
+      {/* 3D-Print Compensation */}
+      {purpose !== 'custom' && (
+        <HudSection title="3D-Print Tolerance" divided={false}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 82px', gap: 5, alignItems: 'center' }}>
+            <HudSegmented ariaLabel="3D-print tolerance preset">
+              {PRINT_TOL_PRESETS.map((p) => {
+                const activeTol = Math.abs(tolNum - p.mm) < 1e-4;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    aria-pressed={activeTol}
+                    title={p.title}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setPrintTol(String(p.mm))}
+                    style={{
+                      ...adaptiveModeBtnStyle('solid', activeTol, layout),
+                      fontSize: 10,
+                      padding: '4px 2px',
+                    }}
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
+            </HudSegmented>
+            <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
+              <input
+                aria-label="3D-print diametral tolerance"
+                value={printTol}
+                onChange={(e) => setPrintTol(e.target.value)}
+                placeholder="0"
+                style={compactInputStyle}
+              />
+              <InlineStepper
+                upLabel="Increase print tolerance by 0.05 mm"
+                downLabel="Decrease print tolerance by 0.05 mm"
+                onUp={() => stepTol(1)}
+                onDown={() => stepTol(-1)}
+              />
+            </div>
+          </div>
+        </HudSection>
+      )}
+
+      {/* Diameter & Depth row */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 6, alignItems: 'end' }}>
+        <HudSection title="Diameter" divided={false}>
+          <label style={{ ...adaptiveFieldBoxStyle('solid', diameterHot, layout), display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
             <VariableOfferInput
-              value={offset.replace(/mm$/i, '')}
+              ref={diameterRef}
+              value={diameter.replace(/mm$/i, '')}
               placeholder="0"
-              aria-label="Hole offset in millimeters"
+              aria-label="Hole diameter in millimeters"
               inputMode="decimal"
               autoComplete="off"
               spellCheck={false}
-              onChange={(event) => setOffset(event.target.value, 'type')}
-              style={adaptiveInputStyle(layout, 52, offset.replace(/mm$/i, ''))}
+              onFocus={() => setDiameterHot(true)}
+              onBlur={() => setDiameterHot(false)}
+              onChange={(event) => setDiameter(event.target.value, 'type')}
+              style={compactInputStyle}
             />
             <LengthUnitLabel style={hudUnitStyle} />
+            <InlineStepper
+              upLabel="Increase hole diameter"
+              downLabel="Decrease hole diameter"
+              onUp={() => stepDiameter(1)}
+              onDown={() => stepDiameter(-1)}
+            />
           </label>
-        </HudField>
-      ) : null}
+        </HudSection>
 
-      <HudSection title="Point" divided={false}>
-        <HudSegmented ariaLabel="Drill point">
-          {DRILL_POINTS.map((item) => (
+        <HudSection title="Depth Mode" divided={false}>
+          <HudSegmented ariaLabel="Hole depth">
             <button
-              key={item}
               type="button"
-              aria-label={POINT_PICTURE[item].label}
-              aria-pressed={drillPoint === item}
-              title={POINT_PICTURE[item].label}
+              aria-pressed={depthMode === 'through'}
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => setDrillPoint(item)}
-              style={{ ...adaptiveModeBtnStyle('solid', drillPoint === item, layout), padding: 4 }}
+              onClick={() => setDepthMode('through')}
+              style={{ ...adaptiveModeBtnStyle('solid', depthMode === 'through', layout), fontSize: 11, padding: '4px 3px' }}
             >
-              <ChoicePicture d={POINT_PICTURE[item].d} />
+              Through
             </button>
-          ))}
+            <button
+              type="button"
+              aria-pressed={depthMode === 'blind'}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setDepthMode('blind')}
+              style={{ ...adaptiveModeBtnStyle('solid', depthMode === 'blind', layout), fontSize: 11, padding: '4px 3px' }}
+            >
+              Blind
+            </button>
+          </HudSegmented>
+        </HudSection>
+      </div>
+
+      {/* Blind depth + Flip direction */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        {depthMode === 'blind' ? (
+          <label style={{ ...adaptiveFieldBoxStyle('solid', hot, layout), display: 'flex', alignItems: 'center', gap: 2, flex: 1, minWidth: 0 }}>
+            <span style={{ fontSize: 10.5, color: cssVar('text-faint'), paddingLeft: 4 }}>Depth</span>
+            <VariableOfferInput
+              ref={depthRef}
+              value={depth.replace(/mm$/i, '')}
+              placeholder="0"
+              aria-label="Hole depth in millimeters"
+              inputMode="decimal"
+              autoComplete="off"
+              spellCheck={false}
+              onFocus={() => setHot(true)}
+              onBlur={() => setHot(false)}
+              onChange={(event) => setDepth(event.target.value, 'type')}
+              style={compactInputStyle}
+            />
+            <LengthUnitLabel style={hudUnitStyle} />
+            <InlineStepper
+              upLabel="Increase hole depth"
+              downLabel="Decrease hole depth"
+              onUp={() => stepDepth(1)}
+              onDown={() => stepDepth(-1)}
+            />
+          </label>
+        ) : (
+          <div style={{ flex: 1, fontSize: 11, color: cssVar('text-faint') }}>Cuts completely through body</div>
+        )}
+        <button
+          type="button"
+          aria-pressed={reversed}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={toggleReversed}
+          title="Flip drill direction"
+          style={{ ...adaptiveModeBtnStyle('solid', reversed, layout), flexShrink: 0, fontSize: 11, padding: '4px 9px' }}
+        >
+          Flip
+        </button>
+      </div>
+
+      {/* Guidance / Spec summary */}
+      <div style={specNoteStyle}>{guidanceText}</div>
+
+      {/* Seat / Shape (Simple / Counterbore / Countersink) */}
+      <HudSection title="Seat Shape" divided={false}>
+        <HudSegmented ariaLabel="Hole seat shape">
+          {SEAT_OPTIONS.map((item) => {
+            const activeSeat = seatKind === item.kind;
+            return (
+              <button
+                key={item.kind}
+                type="button"
+                aria-label={item.label}
+                aria-pressed={activeSeat}
+                title={item.title}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setKind(item.kind)}
+                style={{
+                  ...adaptiveModeBtnStyle('solid', activeSeat, layout),
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 2,
+                  padding: '4px 4px',
+                  height: 44,
+                  minHeight: 44,
+                  fontSize: 10.5,
+                }}
+              >
+                <svg width="26" height="20" viewBox="0 0 26 22" aria-hidden="true">
+                  <path d={item.path} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round" />
+                </svg>
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
         </HudSegmented>
       </HudSection>
+
+      {/* Editable Counterbore / Countersink dims */}
+      {seatKind === 'counterbore' && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 6 }}>
+          <HudSection title="Head Ø" divided={false}>
+            <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
+              <VariableOfferInput
+                aria-label="Counterbore head diameter"
+                value={headDiameter}
+                onChange={(e) => setHeadDiameter(e.target.value)}
+                placeholder={formatMmShort(autoHeadDia)}
+                style={compactInputStyle}
+              />
+              <LengthUnitLabel style={hudUnitStyle} />
+            </div>
+          </HudSection>
+          <HudSection title="Head Depth" divided={false}>
+            <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
+              <VariableOfferInput
+                aria-label="Counterbore head depth"
+                value={headDepth}
+                onChange={(e) => setHeadDepth(e.target.value)}
+                placeholder={formatMmShort(preset.headDepth ?? 3.5)}
+                style={compactInputStyle}
+              />
+              <LengthUnitLabel style={hudUnitStyle} />
+            </div>
+          </HudSection>
+        </div>
+      )}
+
+      {seatKind === 'countersink' && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 6 }}>
+          <HudSection title="Head Ø" divided={false}>
+            <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
+              <VariableOfferInput
+                aria-label="Countersink head diameter"
+                value={headDiameter}
+                onChange={(e) => setHeadDiameter(e.target.value)}
+                placeholder={formatMmShort(autoHeadDia)}
+                style={compactInputStyle}
+              />
+              <LengthUnitLabel style={hudUnitStyle} />
+            </div>
+          </HudSection>
+          <HudSection title="Angle" divided={false}>
+            <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
+              <input
+                aria-label="Countersink angle in degrees"
+                value={countersinkAngle}
+                onChange={(e) => setCountersinkAngle(e.target.value)}
+                placeholder={String(COUNTERSINK_ANGLE)}
+                style={compactInputStyle}
+              />
+              <span style={hudUnitStyle}>°</span>
+            </div>
+          </HudSection>
+        </div>
+      )}
+
+      {/* Placement mode */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <HudSegmented ariaLabel="Hole placement">
+            <button
+              type="button"
+              aria-pressed={placementMode === 'single'}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setPlacementMode('single')}
+              style={{ ...adaptiveModeBtnStyle('solid', placementMode === 'single', layout), fontSize: 11, padding: '4px 6px' }}
+            >
+              Single
+            </button>
+            <button
+              type="button"
+              aria-pressed={placementMode === 'multiple'}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setPlacementMode('multiple')}
+              style={{ ...adaptiveModeBtnStyle('solid', placementMode === 'multiple', layout), fontSize: 11, padding: '4px 6px' }}
+            >
+              Multiple{spotCount > 1 ? ` (${spotCount})` : ''}
+            </button>
+          </HudSegmented>
+        </div>
+        {placementMode === 'multiple' && spotCount > 0 && (
+          <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={removeLastSpot}
+              title="Remove last placed hole"
+              style={{ ...adaptiveModeBtnStyle('solid', false, layout), fontSize: 10.5, padding: '4px 6px' }}
+            >
+              Pop
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={clearSpots}
+              title="Clear all placed holes"
+              style={{ ...adaptiveModeBtnStyle('solid', false, layout), fontSize: 10.5, padding: '4px 6px' }}
+            >
+              Clear
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Collapsible toggles: Drill & Tap Table + Advanced */}
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+        <button
+          type="button"
+          aria-expanded={chartOpen}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setChartOpen(!chartOpen)}
+          style={{
+            ...adaptiveModeBtnStyle('solid', chartOpen, layout),
+            fontSize: 10.5,
+            padding: '4px 6px',
+          }}
+        >
+          {chartOpen ? '▾ Drill & Tap Chart' : '▸ Drill & Tap Chart'}
+        </button>
+        <button
+          type="button"
+          aria-expanded={advancedOpen}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setAdvancedOpen(!advancedOpen)}
+          style={{
+            ...adaptiveModeBtnStyle('solid', advancedOpen, layout),
+            fontSize: 10.5,
+            padding: '4px 6px',
+          }}
+        >
+          {advancedOpen ? '▾ Point / Offset' : '▸ Point / Offset'}
+        </button>
+      </div>
+
+      {/* Reference Drill & Tap Table */}
+      {chartOpen && (
+        <div
+          style={{
+            border: `1px solid ${cssVar('border')}`,
+            borderRadius: 6,
+            background: cssVar('chrome'),
+            padding: 6,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 5,
+          }}
+        >
+          <HudSegmented ariaLabel="Drill table category">
+            {([
+              ['metric', 'Metric'],
+              ['imperial', 'UNC/F'],
+              ['inserts', 'Inserts'],
+              ['press', 'Press'],
+              ['drills', 'Drills'],
+            ] as const).map(([tab, label]) => (
+              <button
+                key={tab}
+                type="button"
+                aria-pressed={chartTab === tab}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setChartTab(tab)}
+                style={{
+                  ...adaptiveModeBtnStyle('solid', chartTab === tab, layout),
+                  fontSize: 9.5,
+                  padding: '3px 2px',
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </HudSegmented>
+          <div style={{ maxHeight: 168, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
+            {(chartTab === 'metric' || chartTab === 'imperial') &&
+              TAP_DRILL_TABLE.filter((e) =>
+                chartTab === 'metric'
+                  ? e.standard === 'metric-coarse' || e.standard === 'metric-fine'
+                  : e.standard === 'unc' || e.standard === 'unf',
+              ).map((entry) => (
+                <button
+                  key={entry.id}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setTapEntryId(entry.id)}
+                  title={`Click to use ${entry.label} tap drill (Ø${entry.tapDrillMm} mm)`}
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr auto auto',
+                    gap: 6,
+                    padding: '3px 5px',
+                    borderRadius: 4,
+                    border: 'none',
+                    background: tapEntryId === entry.id && purpose === 'tap' ? cssVar('accent') : 'transparent',
+                    color: tapEntryId === entry.id && purpose === 'tap' ? cssVar('accent-text') : cssVar('text'),
+                    fontSize: 10.5,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <span style={{ fontWeight: 600 }}>{entry.label}</span>
+                  <span>Ø{entry.tapDrillMm} ({entry.drillName})</span>
+                  <span style={{ opacity: 0.75 }}>{entry.engagementPct}%</span>
+                </button>
+              ))}
+            {chartTab === 'inserts' &&
+              HEATSET_INSERTS.map((ins) => (
+                <button
+                  key={ins.id}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setInsertId(ins.id)}
+                  title={`Click to use ${ins.label} pilot Ø${ins.pilotMm} × ${ins.depthMm} mm`}
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr auto auto',
+                    gap: 6,
+                    padding: '3px 5px',
+                    borderRadius: 4,
+                    border: 'none',
+                    background: insertId === ins.id && purpose === 'insert' ? cssVar('accent') : 'transparent',
+                    color: insertId === ins.id && purpose === 'insert' ? cssVar('accent-text') : cssVar('text'),
+                    fontSize: 10.5,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <span style={{ fontWeight: 600 }}>{ins.label}</span>
+                  <span>Ø{ins.pilotMm}×{ins.depthMm}</span>
+                  <span style={{ opacity: 0.75 }}>boss {ins.minBossOdMm}</span>
+                </button>
+              ))}
+            {chartTab === 'press' &&
+              PRESSFIT_ITEMS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setPressItemId(item.id)}
+                  title={`Click to use ${item.label}`}
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr auto auto',
+                    gap: 6,
+                    padding: '3px 5px',
+                    borderRadius: 4,
+                    border: 'none',
+                    background: pressItemId === item.id && purpose === 'pressfit' ? cssVar('accent') : 'transparent',
+                    color: pressItemId === item.id && purpose === 'pressfit' ? cssVar('accent-text') : cssVar('text'),
+                    fontSize: 10.5,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <span style={{ fontWeight: 600 }}>{item.label}</span>
+                  <span>OD {item.nominalOdMm}</span>
+                  <span style={{ opacity: 0.75 }}>×{item.depthMm}</span>
+                </button>
+              ))}
+            {chartTab === 'drills' &&
+              STANDARD_DRILL_TABLE.map((drill) => (
+                <button
+                  key={`${drill.group}-${drill.name}`}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyChartEntry(drill.diameterMm, { purpose: 'custom' })}
+                  title={`Click to set diameter to ${drill.diameterMm} mm (${drill.name})`}
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr auto auto',
+                    gap: 6,
+                    padding: '3px 5px',
+                    borderRadius: 4,
+                    border: 'none',
+                    background: 'transparent',
+                    color: cssVar('text'),
+                    fontSize: 10.5,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <span style={{ fontWeight: 600 }}>{drill.name}</span>
+                  <span>Ø{drill.diameterMm} mm</span>
+                  <span style={{ opacity: 0.65, textTransform: 'capitalize' }}>{drill.group}</span>
+                </button>
+              ))}
+          </div>
+        </div>
+      )}
+
+      {/* Advanced: Drill Point & Start Offset */}
+      {advancedOpen && (
+        <div
+          style={{
+            border: `1px solid ${cssVar('border')}`,
+            borderRadius: 6,
+            padding: 6,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+          }}
+        >
+          <HudSection title="Drill Point (Blind)" divided={false}>
+            <HudSegmented ariaLabel="Drill point">
+              {DRILL_POINTS.map((item) => (
+                <button
+                  key={item}
+                  type="button"
+                  aria-pressed={drillPoint === item}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => setDrillPoint(item)}
+                  style={{ ...adaptiveModeBtnStyle('solid', drillPoint === item, layout), fontSize: 11, padding: '4px 4px' }}
+                >
+                  {item === 'flat' ? 'Flat' : `${item}°`}
+                </button>
+              ))}
+            </HudSegmented>
+          </HudSection>
+
+          <HudSection title="Start Offset" divided={false}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <HudSegmented ariaLabel="Start offset">
+                {OFFSET_MODES.map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    aria-pressed={offsetMode === item}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => setOffsetMode(item)}
+                    style={{ ...adaptiveModeBtnStyle('solid', offsetMode === item, layout), fontSize: 11, padding: '4px 4px' }}
+                  >
+                    {item === 'none' ? 'At face' : 'Below face'}
+                  </button>
+                ))}
+              </HudSegmented>
+              {offsetMode === 'offset' && (
+                <>
+                  <label style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
+                    <span style={{ fontSize: 10.5, color: '#f5c451', paddingLeft: 4 }}>Offset</span>
+                    <VariableOfferInput
+                      value={offset.replace(/mm$/i, '')}
+                      placeholder="0"
+                      aria-label="Hole offset in millimeters"
+                      inputMode="decimal"
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={(event) => setOffset(event.target.value, 'type')}
+                      style={compactInputStyle}
+                    />
+                    <LengthUnitLabel style={hudUnitStyle} />
+                    <InlineStepper
+                      upLabel="Increase start offset by 0.5 mm"
+                      downLabel="Decrease start offset by 0.5 mm"
+                      onUp={() => stepOffset(1)}
+                      onDown={() => stepOffset(-1)}
+                    />
+                  </label>
+                  <div style={{ fontSize: 10.5, color: '#f5c451', lineHeight: 1.3 }}>
+                    Starts inside the solid (hidden from outside unless hollow). X-Ray stays enabled while offsetting.
+                  </div>
+                </>
+              )}
+            </div>
+          </HudSection>
+        </div>
+      )}
 
       <HudActions>
         <button type="submit" style={hudCommitBtnStyle('solid')} title="Apply hole (Enter)">

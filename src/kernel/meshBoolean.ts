@@ -343,7 +343,7 @@ function frameMat4(
  * Weld vertices from a list of triangle meshes into a single indexed Manifold `Mesh`
  * with per-triangle `faceID`s and a single `runOriginalID`.
  */
-function buildWeldedManifold(
+export function buildWeldedManifold(
   M: ManifoldToplevel,
   groups: { positions: Float32Array; indices?: Uint32Array | null; faceId: number }[],
   originalId: number,

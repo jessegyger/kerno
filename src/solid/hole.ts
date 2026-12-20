@@ -40,6 +40,14 @@ const HoleSchema = z.object({
   depth: ExprInputSchema.optional(),
   /** Pilot diameter. Omitted means the preset diameter for `size` and `kind`. */
   diameter: ExprInputSchema.optional(),
+  /** Optional custom counterbore / countersink head diameter. */
+  headDiameter: ExprInputSchema.optional(),
+  /** Optional custom counterbore depth. */
+  headDepth: ExprInputSchema.optional(),
+  /** Optional custom countersink included angle in degrees. */
+  countersinkAngle: z.number().finite().positive().lt(180).optional(),
+  /** Optional UI metadata so re-editing restores the exact preset selection. */
+  purpose: z.enum(['clearance', 'selftap', 'tap', 'insert', 'pressfit', 'custom']).optional(),
   tap: z.enum(TAP_TYPES).optional(),
   thread: z.enum(THREADS).optional(),
   offsetMode: z.enum(OFFSET_MODES).optional(),
@@ -53,6 +61,8 @@ const HoleSchema = z.object({
   placementMode: z.enum(['single', 'multiple']).optional(),
   at: Vec3,
   normal: Vec3,
+  /** True when the user dragged the hole off its initial sketch point/line anchor. */
+  movedFromSketch: z.boolean().optional(),
   face: TopoFaceSchema.optional(),
   sketchId: z.string().optional(),
   pointId: z.string().optional(),
@@ -64,6 +74,7 @@ const HoleSchema = z.object({
       z.object({
         at: Vec3,
         normal: Vec3,
+        movedFromSketch: z.boolean().optional(),
         body: z.string().optional(),
         placement: z.enum(['face', 'sketchPoint', 'onSketch']).optional(),
         faceName: z.string().optional(),
@@ -119,12 +130,17 @@ globalCommandRegistry.register({
       featParams.depth = toExpression(params.depth, 'length');
     }
     if (params.diameter !== undefined) featParams.diameter = toExpression(params.diameter, 'length');
+    if (params.headDiameter !== undefined) featParams.headDiameter = toExpression(params.headDiameter, 'length');
+    if (params.headDepth !== undefined) featParams.headDepth = toExpression(params.headDepth, 'length');
+    if (params.countersinkAngle !== undefined) featParams.countersinkAngle = params.countersinkAngle;
+    if (params.purpose) featParams.purpose = params.purpose;
     if (params.tap) featParams.tap = params.tap;
     if (params.thread) featParams.thread = params.thread;
     if (params.offsetMode) featParams.offsetMode = params.offsetMode;
     if (params.offsetMode === 'offset' && params.offset !== undefined) {
       featParams.offset = toExpression(params.offset, 'length');
     }
+    if (params.movedFromSketch) featParams.movedFromSketch = true;
     if (params.drillPoint) featParams.drillPoint = params.drillPoint;
     if (params.placementMode) featParams.placementMode = params.placementMode;
     if (params.spots && params.spots.length > 0) featParams.spots = params.spots;

@@ -255,11 +255,21 @@ describe('hole', () => {
 
     useDocumentStore.getState().reset(boxDoc());
     useHoleStore.getState().open();
-    expect(useHoleStore.getState().diameter).toBe('20');
+    expect(useHoleStore.getState().diameter).toBe('3.4');
     useHoleStore.getState().setThread('coarse');
     useHoleStore.getState().setTap('straight');
-    expect(useHoleStore.getState().diameter).toBe('20');
-    expect(commitHole()).toBeCloseTo(Math.PI * 10 ** 2 * 30, 0);
+    // Tapping sizes the pilot hole to M3×0.5 tap drill (2.5 mm) automatically.
+    expect(useHoleStore.getState().diameter).toBe('2.5');
+    expect(commitHole()).toBeCloseTo(Math.PI * 1.25 ** 2 * 30, 0);
+
+    // Typed diameter is preserved when switching thread/tap afterward.
+    useDocumentStore.getState().reset(boxDoc());
+    useHoleStore.getState().open();
+    useHoleStore.getState().setDiameter('10', 'type');
+    useHoleStore.getState().setThread('coarse');
+    useHoleStore.getState().setTap('straight');
+    expect(useHoleStore.getState().diameter).toBe('10');
+    expect(commitHole()).toBeCloseTo(Math.PI * 5 ** 2 * 30, 0);
 
     useDocumentStore.getState().reset(boxDoc());
     useHoleStore.getState().open();
@@ -323,6 +333,7 @@ describe('hole', () => {
     useHoleStore.getState().setKind('heatset');
     expect(useHoleStore.getState().depth).toBe('10');
     expect(useHoleStore.getState().depthMode).toBe('blind');
+    expect(useHoleStore.getState().diameter).toBe('4');
     useHoleStore.getState().setSize('M3');
     expect(useHoleStore.getState().depth).toBe('5.7');
     expect(useHoleStore.getState().diameter).toBe('4');
