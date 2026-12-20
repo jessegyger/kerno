@@ -59,7 +59,7 @@ type BrowserMenu =
   | { kind: 'svgGroup'; sketchId: string; group: SketchSvgGroup; x: number; y: number }
   | { kind: 'canvas'; sketchId: string; canvas: SketchImageCanvas; x: number; y: number }
   | { kind: 'body'; id: string; name: string; visible: boolean; deletable: boolean; x: number; y: number }
-  | { kind: 'appearance'; id: string; label: string; x: number; y: number }
+  | { kind: 'appearance'; id: string; bodyId: string; bodyName: string; isLinked: boolean; label: string; x: number; y: number }
   | { kind: 'analysis'; item: SectionAnalysis; x: number; y: number }
   | { kind: 'construction'; feature: FeatureNode; x: number; y: number }
   | { kind: 'pattern'; sketchId: string; pattern: SketchPatternRelation; title: string; x: number; y: number }
@@ -1811,9 +1811,16 @@ export function Browser() {
                         onContextMenu={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
+                          const distinctBodies =
+                            appItem.targetMode === 'body'
+                              ? new Set(appItem.bodyIds).size
+                              : new Set(appItem.faces.map((f) => f.bodyId)).size;
                           setMenu({
                             kind: 'appearance',
                             id: appItem.id,
+                            bodyId: body.id,
+                            bodyName: body.name,
+                            isLinked: distinctBodies > 1,
                             label: appLabel,
                             x: e.clientX,
                             y: e.clientY,
@@ -2156,13 +2163,29 @@ export function Browser() {
               <MenuItem
                 danger
                 onClick={() => {
-                  const id = menu.id;
+                  const { id, bodyId, isLinked } = menu;
                   setMenu(null);
-                  useAppearanceStore.getState().deleteGroup(id);
+                  if (isLinked) {
+                    useAppearanceStore.getState().deleteGroupFromBody(id, bodyId);
+                  } else {
+                    useAppearanceStore.getState().deleteGroup(id);
+                  }
                 }}
               >
-                Delete Appearance
+                {menu.isLinked ? `Delete from ${menu.bodyName}` : 'Delete Appearance'}
               </MenuItem>
+              {menu.isLinked ? (
+                <MenuItem
+                  danger
+                  onClick={() => {
+                    const id = menu.id;
+                    setMenu(null);
+                    useAppearanceStore.getState().deleteGroup(id);
+                  }}
+                >
+                  Delete from all linked bodies
+                </MenuItem>
+              ) : null}
             </>
           ) : menu.kind === 'offset' ? (
             <>

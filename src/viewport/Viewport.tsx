@@ -4769,11 +4769,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         // Only fill-highlight the whole body during Step 1 (picking a body).
         // Once a body is chosen and you are applying colors, highlight only its edge lines
         // so the real material/color stays completely clean.
+        const curHoveredFaceBody = useSelectionStore.getState().hoveredFaceBody;
         const isAppearanceBodyHover =
           appearanceActive &&
-          appearancePickingBody &&
-          hoveredFace != null &&
-          solid.faces.some((f) => f.pickToken === hoveredFace || (f.faceName.length > 0 && f.faceName === hoveredFace));
+          (appearancePickingBody || appearanceTargetMode === 'body') &&
+          ((curHoveredFaceBody != null && curHoveredFaceBody === solid.bodyId) ||
+            (hoveredFace != null &&
+              solid.faces.some((f) => f.pickToken === hoveredFace || (f.faceName.length > 0 && f.faceName === hoveredFace))));
         const isAppearanceFaceHover =
           isAppearanceFaceMode &&
           appearanceHoverKeySet !== null &&
@@ -4919,13 +4921,20 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           }
           return bodySpec;
         })();
+        const isAppearancePaintHover = isAppearanceFaceHover || isAppearanceBodyHover;
+        const hoverPreviewSpec =
+          isAppearancePaintHover && appearanceAction === 'paint'
+            ? useAppearanceStore.getState().currentSpec()
+            : null;
         const faceAppearance = livePreviewActive
           ? appearanceAction === 'clear'
             ? undefined
             : useAppearanceStore.getState().currentSpec()
-          : resolvedStoredAppearance;
-        const isAppearancePaintHover = isAppearanceFaceHover || isAppearanceBodyHover;
-        const hoverHighlightOnAppearance = facePointer || (lit && !solidTextOnFace);
+          : isAppearancePaintHover && appearanceAction === 'clear'
+            ? undefined
+            : hoverPreviewSpec ?? resolvedStoredAppearance;
+        const hoverHighlightOnAppearance =
+          (facePointer && !isAppearancePaintHover) || (lit && !solidTextOnFace);
         const useAppearance = !faceSelected && faceStyle === baseStyle && !shellGhost;
         mesh.userData.hasAppearance = Boolean(useAppearance && faceAppearance);
         if (useAppearance && faceAppearance) {
@@ -4938,14 +4947,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             faceStyle.opacity,
           );
           if (hoverHighlightOnAppearance) {
-            mat.emissive.set(
-              isAppearancePaintHover || isAppearanceGroupHighlight ? '#60a5fa' : '#ffffff',
-            );
-            mat.emissiveIntensity = isAppearancePaintHover
-              ? 0.42
-              : isAppearanceGroupHighlight
-                ? 0.28
-                : 0.14;
+            mat.emissive.set(isAppearanceGroupHighlight ? '#60a5fa' : '#ffffff');
+            mat.emissiveIntensity = isAppearanceGroupHighlight ? 0.28 : 0.14;
           } else {
             mat.emissive.set('#000000');
             mat.emissiveIntensity = 0;
@@ -4955,7 +4958,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           applyAppearanceToMaterial(
             mat,
             undefined,
-            isAppearancePaintHover ? '#7cc4fa' : faceStyle.color,
+            faceStyle.color,
             0.34,
             0.12,
             shellGhost ? SHELL_GHOST_NEAR_OPACITY : faceStyle.opacity,
@@ -16041,8 +16044,8 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               clickedKey = faceKeys[matchedIdx];
             }
           }
-          if (appState.pickingBody) {
-            appState.selectBody(picked.bodyId, clickedKey ?? undefined, additive);
+          if (appState.pickingBody && appState.targetMode === 'body') {
+            appState.toggleBodyInSelection(picked.bodyId, clickedKey ?? undefined);
           } else if (appState.targetMode === 'face' && clickedKey) {
             const expandedKeys = solid
               ? expandFaceSelection(

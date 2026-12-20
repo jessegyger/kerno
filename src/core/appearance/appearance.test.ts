@@ -444,15 +444,17 @@ describe('Appearance & 3D Print integration', () => {
     app.setColor('#2563eb');
     expect(useDocumentStore.getState().document.bodies.body_a?.appearance?.color).toBe('#2563eb');
 
-    // Plain-clicking body_b paints body_b independently (does NOT link to body_a)
+    // Clicking body_b adds it to the same active group and paints immediately
     app.selectHit('body_b', ['other_face'], false);
-    expect(useAppearanceStore.getState().selectedBodyIds).toEqual(['body_b']);
+    expect(useAppearanceStore.getState().selectedBodyIds).toEqual(['body_a', 'body_b']);
     app.setColor('#dc2626');
     expect(useDocumentStore.getState().document.bodies.body_b?.appearance?.color).toBe('#dc2626');
-    expect(useDocumentStore.getState().document.bodies.body_a?.appearance?.color).toBe('#2563eb');
+    expect(useDocumentStore.getState().document.bodies.body_a?.appearance?.color).toBe('#dc2626');
 
-    // Shift+clicking body_a explicitly links body_b and body_a into one shared group
-    app.selectHit('body_a', ['f1'], true);
+    // Clicking body_a again toggles it off (removes it from the group)
+    app.selectHit('body_a', ['f1'], false);
+    expect(useAppearanceStore.getState().selectedBodyIds).toEqual(['body_b']);
+    app.selectHit('body_a', ['f1'], false);
     expect(useAppearanceStore.getState().selectedBodyIds).toEqual(['body_b', 'body_a']);
     app.setColor('#16a34a');
     expect(useDocumentStore.getState().document.bodies.body_a?.appearance?.color).toBe('#16a34a');
@@ -490,17 +492,14 @@ describe('Appearance & 3D Print integration', () => {
     expect(afterBodies.bodies.body_3?.appearance?.color).toBe('#2563eb');
     expect(afterBodies.bodies.body_4?.appearance?.color).toBe('#2563eb');
 
-    // 2. Re-open Appearance and click any body from a linked 2-body group — must NOT get stuck on pickingBody!
+    // 2. Re-open Appearance and switch directly to Faces mode without losing the linked [body_1, body_2] group
     app.open();
     expect(useAppearanceStore.getState().pickingBody).toBe(true);
-    app.selectHit('body_1', ['top_face'], false);
-    expect(useAppearanceStore.getState().pickingBody).toBe(false);
-    expect(useAppearanceStore.getState().activeBodyId).toBe('body_1');
-    expect(useAppearanceStore.getState().selectedBodyIds).toEqual(['body_1']);
-
-    // 3. Switching to Faces mode and painting a face preserves the linked [body_1, body_2] group!
     app.setTargetMode('face');
+    expect(useAppearanceStore.getState().pickingBody).toBe(false);
     expect(useAppearanceStore.getState().targetMode).toBe('face');
+
+    // 3. Painting a face on body_1 preserves the linked [body_1, body_2] group!
     app.setColor('#facc15');
     app.selectHit('body_1', ['top_face'], false);
     const afterFace = useDocumentStore.getState().document;

@@ -168,7 +168,6 @@ export const COMMON_FILAMENT_COLORS: FilamentColorSwatch[] = [
   { id: 'fil_jet_black', name: 'Jet Black', color: '#08080a' },
   { id: 'fil_charcoal', name: 'Matte Charcoal', color: '#27272a' },
   { id: 'fil_ash_gray', name: 'Ash Gray', color: '#9ca3af' },
-  { id: 'fil_bone_white', name: 'Bone White', color: '#e7e5e0' },
   { id: 'fil_pure_white', name: 'Jade White', color: '#f8fafc' },
   { id: 'fil_red', name: 'Scarlet Red', color: '#dc2626' },
   { id: 'fil_orange', name: 'Signal Orange', color: '#f97316' },

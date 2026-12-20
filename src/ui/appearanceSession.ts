@@ -28,6 +28,42 @@ export interface AppearanceFaceTarget {
   faceKey: string;
 }
 
+function dispatchPatchToGroups(
+  groupIds: string[],
+  patch: Partial<AppearanceSpec>,
+  label: string,
+): void {
+  const doc = useDocumentStore.getState().document;
+  const allGroups = deriveAppearanceAssignments(doc);
+  const commands = [];
+  for (const id of groupIds) {
+    const group = allGroups.find((g) => g.id === id);
+    if (!group) continue;
+    const nextAppearance: AppearanceSpec = {
+      ...group.appearance,
+      ...patch,
+    };
+    commands.push({
+      type: 'appearance.upsertGroup' as const,
+      version: 1,
+      params: {
+        id: group.id,
+        targetMode: group.targetMode,
+        appearance: nextAppearance,
+        bodyIds: group.bodyIds,
+        faces: group.faces,
+      },
+      meta: { source: 'ui' as const, label },
+    });
+  }
+  if (commands.length === 0) return;
+  if (commands.length === 1) {
+    useDocumentStore.getState().dispatch(commands[0]);
+  } else {
+    useDocumentStore.getState().dispatchTransaction({ label, commands });
+  }
+}
+
 interface AppearanceSessionState {
   active: boolean;
   /** Currently chosen body in the body-first Appearance workflow. */
@@ -53,6 +89,8 @@ interface AppearanceSessionState {
 
   /** Active appearance assignment set ID being created or edited. */
   editingGroupId: string | null;
+  /** Additional group IDs multi-selected via Shift or Cmd/Ctrl click for batch material/texture/color edits. */
+  selectedGroupIds: string[];
   /** Group ID currently hovered in the Appearance HUD list or Browser (highlights its targets in viewport). */
   hoveredGroupId: string | null;
   /** Group ID single-clicked in the Browser (highlights its targets in viewport until dismissed or edited). */
@@ -73,6 +111,7 @@ interface AppearanceSessionState {
 
   open: () => void;
   close: () => void;
+  toggleBodyInSelection: (bodyId: string, clickedFaceKey?: string) => void;
   selectBody: (bodyId: string, clickedFaceKey?: string, additive?: boolean) => void;
   selectBodies: (bodyIds: string[], keepPicking?: boolean) => void;
   selectAllBodies: (bodyIds: string[]) => void;
@@ -85,7 +124,9 @@ interface AppearanceSessionState {
   startNewGroup: () => void;
   cancelDraftGroup: () => void;
   editGroup: (groupId: string) => void;
+  toggleGroupSelection: (groupId: string, rangeIds?: string[]) => void;
   deleteGroup: (groupId: string) => void;
+  deleteGroupFromBody: (groupId: string, bodyId: string) => void;
   setHoveredGroupId: (groupId: string | null) => void;
   setBrowserSelectedGroupId: (groupId: string | null) => void;
   toggleHideAllAppearances: () => void;
@@ -219,6 +260,7 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
   savedColors: loadSavedColors(),
 
   editingGroupId: null,
+  selectedGroupIds: [],
   hoveredGroupId: null,
   browserSelectedGroupId: null,
   hideAllAppearances: false,
@@ -318,6 +360,45 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
       hasPendingPreview: false,
       brushPrimed: true,
     });
+  },
+
+  toggleBodyInSelection: (bodyId, clickedFaceKey) => {
+    const s = get();
+    const isAlready = s.selectedBodyIds.includes(bodyId);
+    const nextIds = isAlready
+      ? s.selectedBodyIds.filter((id) => id !== bodyId)
+      : [...s.selectedBodyIds, bodyId];
+    const nextClickedMap: Record<string, string> = { ...s.bodyClickedFaceKeys };
+    if (clickedFaceKey && !isAlready) {
+      nextClickedMap[bodyId] = clickedFaceKey;
+    } else if (isAlready) {
+      delete nextClickedMap[bodyId];
+    }
+    const nextGroupId = s.editingGroupId ?? mintId('app_');
+    set({
+      activeBodyId: nextIds[0] ?? null,
+      pickingBody: false,
+      targetMode: 'body',
+      editingGroupId: nextGroupId,
+      hoveredGroupId: null,
+      browserSelectedGroupId: null,
+      selectedBodyIds: nextIds,
+      selectedFaces: [],
+      bodyClickedFaceKeys: nextClickedMap,
+      hasPendingPreview: false,
+      brushPrimed: false,
+    });
+    if (nextIds.length > 0) {
+      dispatchToTargets(
+        nextGroupId,
+        'body',
+        nextIds,
+        [],
+        s.action,
+        s.currentSpec(),
+        nextClickedMap,
+      );
+    }
   },
 
   selectBody: (bodyId, clickedFaceKey, additive = false) => {
@@ -498,6 +579,7 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
       activeBodyId: null,
       pickingBody: true,
       editingGroupId: null,
+  selectedGroupIds: [],
       hoveredGroupId: null,
       selectedBodyIds: [],
       selectedFaces: [],
@@ -522,10 +604,11 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
     }
     set({
       editingGroupId: mintId('app_'),
+      selectedGroupIds: [],
       hoveredGroupId: null,
       browserSelectedGroupId: null,
-      pickingBody: s.activeBodyId ? false : true,
-      targetMode: s.activeBodyId ? 'face' : s.targetMode,
+      pickingBody: false,
+      targetMode: s.targetMode,
       action: 'paint',
       selectedBodyIds: [],
       selectedFaces: [],
@@ -538,6 +621,7 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
   cancelDraftGroup: () => {
     set({
       editingGroupId: null,
+  selectedGroupIds: [],
       hoveredGroupId: null,
       selectedBodyIds: [],
       selectedFaces: [],
@@ -574,6 +658,7 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
       activeBodyId: ownerBodyId ?? s.activeBodyId,
       pickingBody: false,
       editingGroupId: group.id,
+      selectedGroupIds: [group.id],
       hoveredGroupId: null,
       browserSelectedGroupId: null,
       targetMode: group.targetMode,
@@ -587,6 +672,51 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
       bodyClickedFaceKeys: {},
       hasPendingPreview: false,
       brushPrimed: true,
+    });
+  },
+
+  toggleGroupSelection: (groupId, rangeIds) => {
+    const s = get();
+    const doc = useDocumentStore.getState().document;
+    const allGroups = deriveAppearanceAssignments(doc);
+    let nextIds: string[];
+    if (rangeIds && rangeIds.length > 0) {
+      nextIds = Array.from(new Set([...s.selectedGroupIds, ...rangeIds]));
+    } else if (s.selectedGroupIds.includes(groupId)) {
+      nextIds = s.selectedGroupIds.filter((id) => id !== groupId);
+    } else {
+      const base =
+        s.selectedGroupIds.length > 0
+          ? s.selectedGroupIds
+          : s.editingGroupId && allGroups.some((g) => g.id === s.editingGroupId)
+            ? [s.editingGroupId]
+            : [];
+      nextIds = Array.from(new Set([...base, groupId]));
+    }
+    const primary = nextIds.includes(groupId) ? groupId : (nextIds[nextIds.length - 1] ?? null);
+    const primaryGroup = primary ? allGroups.find((g) => g.id === primary) : null;
+    const preset = primaryGroup
+      ? (MATERIAL_PRESET_BY_ID[primaryGroup.appearance.material] ?? defaultPreset)
+      : null;
+    set({
+      editingGroupId: primary,
+      selectedGroupIds: nextIds,
+      hoveredGroupId: null,
+      browserSelectedGroupId: null,
+      ...(primaryGroup && preset
+        ? {
+            material: primaryGroup.appearance.material,
+            color: normalizeHex(primaryGroup.appearance.color),
+            shininess: Math.round((1 - (primaryGroup.appearance.roughness ?? preset.roughness)) * 100),
+            textureScale: Math.round((primaryGroup.appearance.textureScale ?? 1) * 100),
+            selectedBodyIds: nextIds.length === 1 ? [...primaryGroup.bodyIds] : [],
+            selectedFaces:
+              nextIds.length === 1
+                ? primaryGroup.faces.map((f) => ({ bodyId: f.bodyId, faceKey: f.faceKey }))
+                : [],
+          }
+        : {}),
+      hasPendingPreview: false,
     });
   },
 
@@ -613,10 +743,57 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
     });
   },
 
+  deleteGroupFromBody: (groupId, bodyId) => {
+    const doc = useDocumentStore.getState().document;
+    const group = deriveAppearanceAssignments(doc).find((g) => g.id === groupId);
+    if (!group) return;
+    const remainingBodyIds =
+      group.targetMode === 'body' ? group.bodyIds.filter((id) => id !== bodyId) : group.bodyIds;
+    const remainingFaces =
+      group.targetMode === 'face' ? group.faces.filter((f) => f.bodyId !== bodyId) : group.faces;
+    const isEmpty =
+      group.targetMode === 'body' ? remainingBodyIds.length === 0 : remainingFaces.length === 0;
+    if (isEmpty) {
+      get().deleteGroup(groupId);
+      return;
+    }
+    useDocumentStore.getState().dispatch({
+      type: 'appearance.upsertGroup',
+      version: 1,
+      params: {
+        id: group.id,
+        targetMode: group.targetMode,
+        appearance: group.appearance,
+        bodyIds: remainingBodyIds,
+        faces: remainingFaces,
+      },
+      meta: { source: 'ui', label: 'Remove Appearance from Body' },
+    });
+    const s = get();
+    if (s.editingGroupId === groupId) {
+      set({
+        selectedBodyIds: remainingBodyIds,
+        selectedFaces: remainingFaces,
+      });
+    }
+  },
+
   commitPendingShine: () => {
     const s = get();
-    if (!s.hasPendingPreview || !hasActiveTargets(s)) {
-      if (s.hasPendingPreview) set({ hasPendingPreview: false });
+    if (!s.hasPendingPreview) return;
+    if (s.selectedGroupIds.length > 1) {
+      const roughness = Math.max(0.03, Math.min(0.98, 1 - s.shininess / 100));
+      const textureScale = Math.max(0.25, Math.min(4, s.textureScale / 100));
+      dispatchPatchToGroups(
+        s.selectedGroupIds,
+        { roughness, ...(Math.abs(textureScale - 1) > 1e-4 ? { textureScale } : { textureScale: undefined }) },
+        'Update Group Finish',
+      );
+      set({ hasPendingPreview: false });
+      return;
+    }
+    if (!hasActiveTargets(s)) {
+      set({ hasPendingPreview: false });
       return;
     }
     const groupId = s.editingGroupId ?? mintId('app_');
@@ -703,6 +880,7 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
       activeBodyId: null,
       pickingBody: true,
       editingGroupId: null,
+  selectedGroupIds: [],
       selectedBodyIds: [],
       selectedFaces: [],
       bodyClickedFaceKeys: {},
@@ -759,8 +937,9 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
     }
     set({
       targetMode,
-      ...(s.activeBodyId ? { pickingBody: false } : {}),
+      pickingBody: false,
       editingGroupId: mintId('app_'),
+      selectedGroupIds: [],
       selectedBodyIds: [],
       selectedFaces: [],
       bodyClickedFaceKeys: {},
@@ -861,6 +1040,26 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
       material === 'metal-chrome' ||
       material === 'glass';
     const prev = get();
+    if (prev.selectedGroupIds.length > 1) {
+      set({
+        material,
+        shininess,
+        action: 'paint',
+        hasPendingPreview: false,
+        brushPrimed: true,
+      });
+      dispatchPatchToGroups(
+        prev.selectedGroupIds,
+        {
+          material,
+          roughness: preset.roughness,
+          metalness: preset.metalness,
+          opacity: preset.opacity,
+        },
+        'Apply Material to Groups',
+      );
+      return;
+    }
     const live = hasActiveTargets(prev);
     const groupId = prev.editingGroupId ?? mintId('app_');
     set({
@@ -890,6 +1089,34 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
   setColor: (rawColor, materialOverride) => {
     const color = normalizeHex(rawColor);
     const prev = get();
+    if (prev.selectedGroupIds.length > 1) {
+      const patch: Partial<AppearanceSpec> = materialOverride
+        ? (() => {
+            const preset = MATERIAL_PRESET_BY_ID[materialOverride];
+            return {
+              color,
+              material: materialOverride,
+              roughness: preset.roughness,
+              metalness: preset.metalness,
+              opacity: preset.opacity,
+            };
+          })()
+        : { color };
+      set({
+        color,
+        ...(materialOverride
+          ? {
+              material: materialOverride,
+              shininess: Math.round((1 - MATERIAL_PRESET_BY_ID[materialOverride].roughness) * 100),
+            }
+          : {}),
+        action: 'paint',
+        hasPendingPreview: false,
+        brushPrimed: true,
+      });
+      dispatchPatchToGroups(prev.selectedGroupIds, patch, 'Apply Color to Groups');
+      return;
+    }
     const live = hasActiveTargets(prev);
     const groupId = prev.editingGroupId ?? mintId('app_');
     if (materialOverride) {
@@ -933,7 +1160,7 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
     set((s) => ({
       shininess: clamped,
       action: 'paint',
-      hasPendingPreview: hasActiveTargets(s) ? true : s.hasPendingPreview,
+      hasPendingPreview: hasActiveTargets(s) || s.selectedGroupIds.length > 1 ? true : s.hasPendingPreview,
       brushPrimed: true,
     }));
   },
@@ -943,7 +1170,7 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
     set((s) => ({
       textureScale: clamped,
       action: 'paint',
-      hasPendingPreview: hasActiveTargets(s) ? true : s.hasPendingPreview,
+      hasPendingPreview: hasActiveTargets(s) || s.selectedGroupIds.length > 1 ? true : s.hasPendingPreview,
       brushPrimed: true,
     }));
   },
@@ -997,10 +1224,11 @@ export const useAppearanceStore = create<AppearanceSessionState>((set, get) => (
     const s = get();
     if (!s.active) return;
 
-    // Step 1: when choosing bodies, plain click locks 1 body; Shift+click builds a linked multi-body selection.
-    if (s.pickingBody) {
+    // Direct paint: clicking a body in Whole Body mode always toggles it in the active linked group
+    // and paints immediately on every click (no Shift/Ctrl or second click needed).
+    if (s.targetMode === 'body') {
       const firstFaceKey = Array.isArray(rawFaceKeys) ? rawFaceKeys[0] : rawFaceKeys;
-      get().selectBody(bodyId, firstFaceKey, additive);
+      get().toggleBodyInSelection(bodyId, firstFaceKey);
       return;
     }
 
