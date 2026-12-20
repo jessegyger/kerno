@@ -693,6 +693,8 @@ function GeneralSection() {
   const setTouchKeys = useSettingsStore((s) => s.setTouchKeys);
   const showPerfLog = useSettingsStore((s) => s.showPerfLog);
   const setShowPerfLog = useSettingsStore((s) => s.setShowPerfLog);
+  const showVersionStamp = useSettingsStore((s) => s.showVersionStamp);
+  const setShowVersionStamp = useSettingsStore((s) => s.setShowVersionStamp);
   const confirmBeforeClose = useSettingsStore((s) => s.confirmBeforeClose);
   const setConfirmBeforeClose = useSettingsStore((s) => s.setConfirmBeforeClose);
   const autoLookAtSketch = useSettingsStore((s) => s.autoLookAtSketch);
@@ -783,6 +785,16 @@ function GeneralSection() {
         <SwitchRow label="Show performance log" checked={showPerfLog} onChange={setShowPerfLog} />
         <span style={{ fontSize: 12, fontWeight: 600, color: showPerfLog ? cssVar('accent') : cssVar('text-faint') }}>
           {showPerfLog ? 'On' : 'Off'}
+        </span>
+      </PlaceholderCard>
+
+      <PlaceholderCard
+        title="Version stamp"
+        body="Shows the Kerno and Kernos Forge version numbers and last-updated time in the lower-right corner. Even when hidden, the orange update package icon still appears whenever a new version is available. Saved locally in this browser."
+      >
+        <SwitchRow label="Show version stamp" checked={showVersionStamp} onChange={setShowVersionStamp} />
+        <span style={{ fontSize: 12, fontWeight: 600, color: showVersionStamp ? cssVar('accent') : cssVar('text-faint') }}>
+          {showVersionStamp ? 'On' : 'Off'}
         </span>
       </PlaceholderCard>
 

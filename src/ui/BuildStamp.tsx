@@ -1,8 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ExternalLink, History, Package, RefreshCw } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ExternalLink, Flame, History, Package, RefreshCw } from 'lucide-react';
 import { cssVar } from './theme';
 import { STAMP_BOTTOM } from './chromeLayout';
 import { ToolHudShell } from './ToolHudShell';
+import { useSettingsStore } from './settingsStore';
 import { Z_MENU } from './windowFocus';
 
 export interface ChangelogEntry {
@@ -12,15 +13,55 @@ export interface ChangelogEntry {
 }
 
 declare const __BUILD_TIME__: number | undefined;
+declare const __APP_VERSION__: string | undefined;
 declare const __KERNEL_VERSION__: string | undefined;
 declare const __BUILD_CHANGELOG__: ChangelogEntry[] | undefined;
 
 const INITIAL_BUILD_MS = typeof __BUILD_TIME__ === 'number' ? __BUILD_TIME__ : Date.now();
+export const APP_VERSION =
+  typeof __APP_VERSION__ === 'string' && __APP_VERSION__.length > 0 ? __APP_VERSION__ : '0.1.0';
 export const KERNEL_VERSION =
   typeof __KERNEL_VERSION__ === 'string' && __KERNEL_VERSION__.length > 0
     ? __KERNEL_VERSION__.replace(/\.(tgz|tar\.gz)$/i, '')
     : 'Kernos';
 const BUILD_CHANGELOG: ChangelogEntry[] = Array.isArray(__BUILD_CHANGELOG__) ? __BUILD_CHANGELOG__ : [];
+const CHANGELOG_PAGE_SIZE = 30;
+
+function kernelNumberOf(label: string): string {
+  const m = label.match(/([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.]+)?)/);
+  return m ? m[1] : label;
+}
+
+function KernoLogoMark() {
+  return (
+    <img
+      src="/brand/kerno-icon-32.png"
+      alt=""
+      aria-hidden="true"
+      width={14}
+      height={14}
+      draggable={false}
+      style={{
+        display: 'block',
+        width: 14,
+        height: 14,
+        borderRadius: 3,
+        flexShrink: 0,
+      }}
+    />
+  );
+}
+
+function ForgeLogoMark() {
+  return (
+    <Flame
+      size={13}
+      strokeWidth={2.2}
+      aria-hidden="true"
+      style={{ color: '#c084fc', display: 'block', flexShrink: 0 }}
+    />
+  );
+}
 
 function formatRelative(ms: number): string {
   const sec = Math.max(0, Math.floor(ms / 1000));
@@ -60,13 +101,63 @@ function currentMainBundle(): string | null {
 }
 
 export const BuildStamp: React.FC = () => {
+  const showVersionStamp = useSettingsStore((s) => s.showVersionStamp);
   const [buildMs, setBuildMs] = useState(INITIAL_BUILD_MS);
   const [kernelVersion, setKernelVersion] = useState(KERNEL_VERSION);
   const [now, setNow] = useState(() => Date.now());
   const [open, setOpen] = useState(false);
+  const [fullChangelog, setFullChangelog] = useState<ChangelogEntry[] | null>(null);
+  const [visibleCount, setVisibleCount] = useState(() => BUILD_CHANGELOG.length);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const loadingOlderRef = useRef(false);
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [updatePopoverOpen, setUpdatePopoverOpen] = useState(false);
   const updateRef = useRef<HTMLDivElement>(null);
+
+  const loadOlderCommits = useCallback(() => {
+    if (fullChangelog !== null) {
+      setVisibleCount((prev) => Math.min(prev + CHANGELOG_PAGE_SIZE, fullChangelog.length));
+      return;
+    }
+    if (loadingOlderRef.current) return;
+    loadingOlderRef.current = true;
+    setLoadingOlder(true);
+    void fetch('/changelog.json')
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data: unknown) => {
+        const list = Array.isArray(data)
+          ? data.filter(
+              (item): item is ChangelogEntry =>
+                !!item &&
+                typeof item === 'object' &&
+                typeof (item as ChangelogEntry).sha === 'string' &&
+                typeof (item as ChangelogEntry).message === 'string',
+            )
+          : [];
+        const resolved = list.length > 0 ? list : BUILD_CHANGELOG;
+        setFullChangelog(resolved);
+        setVisibleCount((prev) => Math.min(prev + CHANGELOG_PAGE_SIZE, resolved.length));
+      })
+      .catch(() => {
+        setFullChangelog(BUILD_CHANGELOG);
+      })
+      .finally(() => {
+        loadingOlderRef.current = false;
+        setLoadingOlder(false);
+      });
+  }, [fullChangelog]);
+
+  const changelogSource = fullChangelog ?? BUILD_CHANGELOG;
+  const visibleChangelog = changelogSource.slice(0, visibleCount);
+  const hasMoreChangelog = fullChangelog === null ? BUILD_CHANGELOG.length >= 20 : visibleCount < fullChangelog.length;
+
+  const handleChangelogScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    if (!hasMoreChangelog || loadingOlder) return;
+    const el = e.currentTarget;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) {
+      loadOlderCommits();
+    }
+  };
 
   useEffect(() => {
     if (import.meta.hot) return;
@@ -192,7 +283,7 @@ export const BuildStamp: React.FC = () => {
             }}
           >
             <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>
-              {kernelVersion} · updated {formatRelative(now - buildMs)}
+              Kerno {APP_VERSION} · {kernelVersion} · updated {formatRelative(now - buildMs)}
             </span>
             <a
               href="https://github.com/jessegyger/kerno/commits/main"
@@ -217,6 +308,7 @@ export const BuildStamp: React.FC = () => {
           <div
             className="gcad-tool-hud-scroll"
             onPointerDown={(e) => e.stopPropagation()}
+            onScroll={handleChangelogScroll}
             style={{
               display: 'flex',
               flexDirection: 'column',
@@ -227,40 +319,72 @@ export const BuildStamp: React.FC = () => {
               paddingTop: 6,
             }}
           >
-            {BUILD_CHANGELOG.length > 0 ? (
-              BUILD_CHANGELOG.map((entry) => (
-                <a
-                  key={entry.sha}
-                  href={`https://github.com/jessegyger/kerno/commit/${entry.sha}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 2,
-                    padding: '6px 8px',
-                    borderRadius: 7,
-                    background: cssVar('surface-raised'),
-                    border: `1px solid ${cssVar('border')}`,
-                    textDecoration: 'none',
-                    color: cssVar('text'),
-                  }}
-                >
-                  <div style={{ fontSize: 11.5, lineHeight: 1.35, color: cssVar('text') }}>{entry.message}</div>
-                  <div
+            {visibleChangelog.length > 0 ? (
+              <>
+                {visibleChangelog.map((entry) => (
+                  <a
+                    key={entry.sha}
+                    href={`https://github.com/jessegyger/kerno/commit/${entry.sha}`}
+                    target="_blank"
+                    rel="noreferrer"
                     style={{
                       display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      fontSize: 10,
-                      color: cssVar('text-muted'),
+                      flexDirection: 'column',
+                      gap: 2,
+                      padding: '6px 8px',
+                      borderRadius: 7,
+                      background: cssVar('surface-raised'),
+                      border: `1px solid ${cssVar('border')}`,
+                      textDecoration: 'none',
+                      color: cssVar('text'),
                     }}
                   >
-                    <span style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>{entry.sha}</span>
-                    <span>{formatCommitDate(entry.date, now)}</span>
+                    <div style={{ fontSize: 11.5, lineHeight: 1.35, color: cssVar('text') }}>{entry.message}</div>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        fontSize: 10,
+                        color: cssVar('text-muted'),
+                      }}
+                    >
+                      <span style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>{entry.sha}</span>
+                      <span>{formatCommitDate(entry.date, now)}</span>
+                    </div>
+                  </a>
+                ))}
+                {hasMoreChangelog ? (
+                  <button
+                    type="button"
+                    onClick={loadOlderCommits}
+                    disabled={loadingOlder}
+                    style={{
+                      marginTop: 2,
+                      padding: '6px 8px',
+                      borderRadius: 7,
+                      background: 'transparent',
+                      border: `1px solid ${cssVar('border')}`,
+                      color: cssVar('text-muted'),
+                      fontSize: 10.5,
+                      cursor: loadingOlder ? 'default' : 'pointer',
+                    }}
+                  >
+                    {loadingOlder ? 'Loading older updates…' : 'Load older updates'}
+                  </button>
+                ) : fullChangelog && fullChangelog.length > BUILD_CHANGELOG.length ? (
+                  <div
+                    style={{
+                      textAlign: 'center',
+                      fontSize: 10,
+                      color: cssVar('text-muted'),
+                      padding: '4px 0 2px',
+                    }}
+                  >
+                    Showing all {fullChangelog.length} commits
                   </div>
-                </a>
-              ))
+                ) : null}
+              </>
             ) : (
               <div style={{ fontSize: 11.5, color: cssVar('text-muted'), padding: '8px 4px', lineHeight: 1.45 }}>
                 View the latest updates and commit history on GitHub.
@@ -360,28 +484,54 @@ export const BuildStamp: React.FC = () => {
           </div>
         ) : null}
 
-        <button
-          type="button"
-          title="Click to view recent changes"
-          aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
-          style={{
-            padding: '2px 5px',
-            margin: '-2px -5px',
-            borderRadius: 5,
-            border: 'none',
-            background: open ? cssVar('section-bg') : 'transparent',
-            userSelect: 'none',
-            fontSize: 11,
-            lineHeight: 1.2,
-            color: open ? cssVar('text') : cssVar('text-muted'),
-            opacity: open ? 1 : 0.85,
-            cursor: 'pointer',
-            fontFamily: 'system-ui, -apple-system, sans-serif',
-          }}
-        >
-          {kernelVersion} · {formatRelative(now - buildMs)}
-        </button>
+        {showVersionStamp ? (
+          <button
+            type="button"
+            title="Click to view What's New"
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '2px 6px',
+              margin: '-2px -6px',
+              borderRadius: 5,
+              border: 'none',
+              background: open ? cssVar('section-bg') : 'transparent',
+              userSelect: 'none',
+              fontSize: 11,
+              lineHeight: 1,
+              color: open ? cssVar('text') : cssVar('text-muted'),
+              opacity: open ? 1 : 0.9,
+              cursor: 'pointer',
+              fontFamily: 'system-ui, -apple-system, sans-serif',
+            }}
+          >
+            <span
+              title={`Kerno software version ${APP_VERSION}`}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, lineHeight: 1 }}
+            >
+              <KernoLogoMark />
+              <span style={{ display: 'inline-block', lineHeight: 1 }}>{APP_VERSION}</span>
+            </span>
+            <span style={{ opacity: 0.4, lineHeight: 1 }}>·</span>
+            <span
+              title={`Kernos Forge kernel version ${kernelNumberOf(kernelVersion)}`}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, lineHeight: 1 }}
+            >
+              <ForgeLogoMark />
+              <span style={{ display: 'inline-block', lineHeight: 1 }}>{kernelNumberOf(kernelVersion)}</span>
+            </span>
+            <span style={{ opacity: 0.4, lineHeight: 1 }}>·</span>
+            <span
+              title="Last updated — click to view What's New"
+              style={{ display: 'inline-block', lineHeight: 1 }}
+            >
+              {formatRelative(now - buildMs)}
+            </span>
+          </button>
+        ) : null}
       </div>
     </>
   );

@@ -71,6 +71,30 @@ function devBuildTimePlugin(): Plugin {
   };
 }
 
+function readAppVersion(repoDir: string): string {
+  let base = '0.1';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(repoDir, 'package.json'), 'utf8')) as {
+      version?: string;
+    };
+    const parts = (pkg.version ?? '0.1.0').split('.');
+    if (parts.length >= 2) base = `${parts[0]}.${parts[1]}`;
+  } catch {
+    // Keep default base
+  }
+  try {
+    const count = execFileSync('git', ['-C', repoDir, 'rev-list', '--count', 'HEAD'], {
+      encoding: 'utf8',
+      timeout: 3000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (/^\d+$/.test(count)) return `${base}.${count}`;
+  } catch {
+    // Fall back to base.0 when git metadata is unavailable
+  }
+  return `${base}.0`;
+}
+
 function readKernelVersion(): string {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')) as {
@@ -86,13 +110,20 @@ function readKernelVersion(): string {
   return 'Kernos';
 }
 
-function readBuildChangelog(repoDir: string): Array<{ sha: string; date: string; message: string }> {
+function readBuildChangelog(
+  repoDir: string,
+  limit = 20,
+): Array<{ sha: string; date: string; message: string }> {
   try {
-    const out = execFileSync(
-      'git',
-      ['-C', repoDir, 'log', '-n', '20', '--pretty=format:%h%x1f%cI%x1f%s'],
-      { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] },
-    );
+    const args = ['-C', repoDir, 'log'];
+    if (limit > 0) args.push('-n', String(limit));
+    args.push('--pretty=format:%h%x1f%cI%x1f%s');
+    const out = execFileSync('git', args, {
+      encoding: 'utf8',
+      timeout: 5000,
+      maxBuffer: 16 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
     return out
       .split(/\r?\n/)
       .map((line) => line.split('\x1f'))
@@ -107,15 +138,37 @@ function readBuildChangelog(repoDir: string): Array<{ sha: string; date: string;
   }
 }
 
+function changelogJsonPlugin(repoDir: string): Plugin {
+  return {
+    name: 'kerno-changelog-json',
+    configureServer(server) {
+      server.middlewares.use('/changelog.json', (_req, res) => {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(JSON.stringify(readBuildChangelog(repoDir, 0)));
+      });
+    },
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'changelog.json',
+        source: JSON.stringify(readBuildChangelog(repoDir, 0)),
+      });
+    },
+  };
+}
+
 export default defineConfig({
   ...(process.env.VITE_CACHE_DIR ? { cacheDir: process.env.VITE_CACHE_DIR } : {}),
   define: {
     __BUILD_TIME__: JSON.stringify(Date.now()),
+    __APP_VERSION__: JSON.stringify(readAppVersion(__dirname)),
     __KERNEL_VERSION__: JSON.stringify(readKernelVersion()),
     __BUILD_CHANGELOG__: JSON.stringify(readBuildChangelog(__dirname)),
   },
   plugins: [
     devBuildTimePlugin(),
+    changelogJsonPlugin(__dirname),
     lanNetworkPlugin(__dirname),
     localUpdatePlugin(__dirname),
     localFusionLibraryPlugin(),

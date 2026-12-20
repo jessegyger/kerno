@@ -4,6 +4,7 @@ import { useKernelStore } from '../kernel/client';
 import { useDesignStore } from '../session/designStore';
 import { useFilletStore } from '../solid/filletSession';
 import { cssVar } from './theme';
+import { latestHudError, useHudErrorStore } from './hudErrorStore';
 import { ERROR_BOTTOM } from './chromeLayout';
 
 /**
@@ -16,10 +17,13 @@ export function ErrorCopy() {
   const drawerWidth = useDesignStore((s) => s.drawerWidth);
   const filletActive = useFilletStore((s) => s.active);
   const filletError = useFilletStore((s) => s.error || s.limitWarning);
+  const hudError = useHudErrorStore(latestHudError);
+  const pulseNonce = useHudErrorStore((s) => s.pulseNonce);
   const previewError = useKernelStore((s) => s.previewError);
   const commitError = useKernelStore((s) => s.commitError);
   const features = useKernelStore((s) => s.features);
   const [copied, setCopied] = useState(false);
+  const [pulsing, setPulsing] = useState(false);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [browserClearLeft, setBrowserClearLeft] = useState<number>(0);
   const rootRef = useRef<HTMLParagraphElement | null>(null);
@@ -27,7 +31,19 @@ export function ErrorCopy() {
   const featureError = [...features].reverse().find((feature) => feature.status === 'error' && feature.statusMessage);
   // A cancelled edit keeps its message after the tool closes and the feature is gone.
   // A working fillet preview must not keep an older feature error on screen.
-  const message = commitError || (filletActive ? filletError || previewError : featureError?.statusMessage || null);
+  // Active tool HUDs report their errors here via useHudErrorStore so every tool uses one place.
+  const message =
+    commitError ||
+    hudError ||
+    (filletActive ? filletError || previewError : featureError?.statusMessage || null);
+
+  useEffect(() => {
+    if (pulseNonce === 0) return;
+    setDismissed(null);
+    setPulsing(true);
+    const id = window.setTimeout(() => setPulsing(false), 650);
+    return () => window.clearTimeout(id);
+  }, [pulseNonce]);
 
   // Reset dismissal when switching designs or when the error clears/changes.
   useEffect(() => {
@@ -132,17 +148,18 @@ export function ErrorCopy() {
         zIndex: 60,
         maxWidth: 320,
         margin: 0,
-        padding: '4px 8px',
+        padding: '5px 22px 5px 8px',
         borderRadius: 6,
         background: cssVar('chrome'),
         border: `1px solid ${cssVar('danger-border')}`,
+        boxShadow: pulsing ? `0 0 0 2px ${cssVar('danger-border')}` : 'none',
         fontSize: 11,
         lineHeight: 1.35,
         color: cssVar('danger'),
         userSelect: 'text',
         WebkitUserSelect: 'text',
         cursor: 'text',
-        transition: 'left 140ms ease',
+        transition: 'left 140ms ease, box-shadow 180ms ease',
       }}
     >
       {message}{' '}
@@ -160,7 +177,12 @@ export function ErrorCopy() {
         aria-label="Dismiss error"
         title="Dismiss"
         onClick={dismiss}
-        style={iconBtnStyle}
+        style={{
+          ...iconBtnStyle,
+          position: 'absolute',
+          top: 4,
+          right: 4,
+        }}
       >
         <X size={11} strokeWidth={2} />
       </button>

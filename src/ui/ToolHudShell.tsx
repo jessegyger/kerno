@@ -1,7 +1,8 @@
 import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { GripHorizontal, Minus } from 'lucide-react';
+import { AlertTriangle, Check, GripHorizontal, Minus } from 'lucide-react';
 import { sketchTools } from '../sketch/registry';
 import { cssVar } from './theme';
+import { useHudErrorStore } from './hudErrorStore';
 import { HudCloseButton } from './HudCloseButton';
 import { HudWindowButton } from './HudWindowButton';
 import { TrayPill, WindowTrayPortal } from './windowTray';
@@ -10,7 +11,6 @@ import { Z_SURFACE_BASE, raiseSurface, releaseSurface, useSurfaceZIndex } from '
 import {
   hudAccent,
   hudCheckboxLabelStyle,
-  hudErrorStyle,
   hudFieldBoxStyle,
   hudInputStyle,
   hudModeBtnStyle,
@@ -201,6 +201,27 @@ export function ToolHudShell({
   children,
 }: ToolHudShellProps) {
   const layoutKey = toolId ?? title.toLowerCase();
+  const setHudError = useHudErrorStore((s) => s.setHudError);
+  const pulseHudError = useHudErrorStore((s) => s.pulseHudError);
+  const [copiedHudError, setCopiedHudError] = useState(false);
+  useEffect(() => {
+    setHudError(layoutKey, error ?? null);
+    return () => setHudError(layoutKey, null);
+  }, [layoutKey, error, setHudError]);
+  useEffect(() => {
+    setCopiedHudError(false);
+  }, [error]);
+  const handleHudErrorClick = () => {
+    pulseHudError();
+    if (!error) return;
+    void navigator.clipboard?.writeText(error).then(
+      () => {
+        setCopiedHudError(true);
+        window.setTimeout(() => setCopiedHudError(false), 1200);
+      },
+      () => {},
+    );
+  };
   const isPanel = variant === 'panel';
   // Panels are windows: their own position, always the top-header card layout.
   const independent = independentPosition || isPanel;
@@ -233,11 +254,14 @@ export function ToolHudShell({
   const [drag, setDrag] = useState<ActiveDragState | null>(null);
   const [resize, setResize] = useState<ActiveResizeState | null>(null);
   // Panels only. A tool bar has no window chrome to minimize or maximize.
-  const [minimized, setMinimized] = useState(false);
+  // Minimized state persists across page reloads in useToolDockStore.
+  const minimized = useToolDockStore((s) => !!s.panelMinimized[layoutKey]);
+  const setPanelMinimized = useToolDockStore((s) => s.setPanelMinimized);
   const [maximized, setMaximized] = useState(false);
   const panelMinimized = isPanel && minimized;
   const panelMaximized = isPanel && maximized;
-  const restorePanel = () => setMinimized(false);
+  const restorePanel = () => setPanelMinimized(layoutKey, false);
+  const setMinimized = (next: boolean) => setPanelMinimized(layoutKey, next);
   const toggleMaximized = () => setMaximized((value) => !value);
   const surfaceId = `${variant}:${layoutKey}`;
   const surfaceZ = useSurfaceZIndex(surfaceId, zIndex);
@@ -690,7 +714,7 @@ export function ToolHudShell({
             title={title}
             style={{
               minWidth: 0,
-              flex: '1 1 auto',
+              flex: '0 1 auto',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
@@ -702,6 +726,48 @@ export function ToolHudShell({
           >
             {title}
           </strong>
+          {hasTopHeaderBar && error ? (
+            <span
+              role="alert"
+              onPointerDown={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0, marginLeft: 2 }}
+            >
+              <button
+                type="button"
+                onClick={handleHudErrorClick}
+                title={copiedHudError ? 'Copied error' : `${error}\n(Click to copy)`}
+                aria-label={copiedHudError ? 'Copied error' : 'Copy error'}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 3,
+                  padding: '1px 6px',
+                  borderRadius: 999,
+                  border: `1px solid ${cssVar('danger-border')}`,
+                  background: cssVar('danger-soft'),
+                  color: cssVar('danger'),
+                  fontSize: 10,
+                  fontWeight: 600,
+                  lineHeight: 1.25,
+                  cursor: 'pointer',
+                }}
+              >
+                {copiedHudError ? (
+                  <>
+                    <Check size={10} strokeWidth={2.4} />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <AlertTriangle size={10} strokeWidth={2.2} />
+                    <span>Error</span>
+                  </>
+                )}
+              </button>
+              {errorActions}
+            </span>
+          ) : null}
         </span>
         {hasTopHeaderBar ? (
           <span
@@ -736,26 +802,35 @@ export function ToolHudShell({
 
       <div style={bodyStyle}>
         {children}
+      </div>
 
-        {error ? (
-          <div
-            role="alert"
+      {!hasTopHeaderBar && error ? (
+        <span
+          role="alert"
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0 }}
+        >
+          <button
+            type="button"
+            onClick={handleHudErrorClick}
+            title={copiedHudError ? 'Copied error' : `${error}\n(Click to copy)`}
+            aria-label={copiedHudError ? 'Copied error' : 'Copy error'}
             style={{
-              ...hudErrorStyle,
-              width: '100%',
-              display: 'flex',
+              display: 'inline-flex',
               alignItems: 'center',
-              justifyContent: isVertical ? 'space-between' : 'center',
-              gap: 6,
-              textAlign: isVertical ? 'left' : 'center',
-              padding: isVertical ? '2px 0' : '0 4px',
+              justifyContent: 'center',
+              padding: 3,
+              borderRadius: 999,
+              border: `1px solid ${cssVar('danger-border')}`,
+              background: cssVar('danger-soft'),
+              color: cssVar('danger'),
+              cursor: 'pointer',
             }}
           >
-            <span style={{ minWidth: 0, flex: isVertical ? 1 : undefined }}>{error}</span>
-            {errorActions}
-          </div>
-        ) : null}
-      </div>
+            {copiedHudError ? <Check size={11} strokeWidth={2.4} /> : <AlertTriangle size={11} strokeWidth={2.2} />}
+          </button>
+          {errorActions}
+        </span>
+      ) : null}
 
       {!hasTopHeaderBar && onClose ? (
         <HudCloseButton onClick={onClose} title={closeTitle} ariaLabel={closeLabel} />

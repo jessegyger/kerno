@@ -36,6 +36,7 @@ const VIEWCUBE_KEY = 'gcad:viewCube:v1';
 const LEGACY_HOME_VIEW_KEY = 'gcad:homeView:v1';
 const HOME_VIEWS_BY_DESIGN_KEY = 'gcad:homeViewsByDesign:v1';
 const SHOW_VIEWCUBE_HOME_KEY = 'gcad:showViewCubeHome:v1';
+const SHOW_VERSION_STAMP_KEY = 'gcad:showVersionStamp:v1';
 
 export type ViewCubePrefs = ViewCubePreferenceSync;
 export interface CustomHomeView {
@@ -96,6 +97,24 @@ function loadShowViewCubeHome(): boolean {
     return window.localStorage.getItem(SHOW_VIEWCUBE_HOME_KEY) !== 'false';
   } catch {
     return true;
+  }
+}
+
+function loadShowVersionStamp(): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return true;
+  try {
+    return window.localStorage.getItem(SHOW_VERSION_STAMP_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+function saveShowVersionStamp(show: boolean): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(SHOW_VERSION_STAMP_KEY, show ? 'true' : 'false');
+  } catch {
+    // Ignore storage quota / privacy mode errors
   }
 }
 
@@ -321,6 +340,7 @@ interface SettingsState {
   projection: ProjectionMode;
   touchKeys: TouchKeysSetting;
   showPerfLog: boolean;
+  showVersionStamp: boolean;
   confirmBeforeClose: boolean;
   autoLookAtSketch: boolean;
   showGroundGrid: boolean;
@@ -339,6 +359,7 @@ interface SettingsState {
   applyProjection: (projection: ProjectionMode) => void;
   setTouchKeys: (mode: TouchKeysSetting) => void;
   setShowPerfLog: (show: boolean) => void;
+  setShowVersionStamp: (show: boolean) => void;
   setConfirmBeforeClose: (enabled: boolean) => void;
   setAutoLookAtSketch: (enabled: boolean) => void;
   setShowGroundGrid: (show: boolean) => void;
@@ -363,6 +384,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   projection: loadProjection(),
   touchKeys: loadTouchKeys(),
   showPerfLog: loadShowPerfLog(),
+  showVersionStamp: loadShowVersionStamp(),
   confirmBeforeClose: loadConfirmBeforeClose(),
   autoLookAtSketch: loadAutoLookAtSketch(),
   showGroundGrid: loadShowGroundGrid(),
@@ -431,6 +453,10 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   setShowPerfLog: (showPerfLog) => {
     saveShowPerfLog(showPerfLog);
     set({ showPerfLog });
+  },
+  setShowVersionStamp: (showVersionStamp) => {
+    saveShowVersionStamp(showVersionStamp);
+    set({ showVersionStamp });
   },
   setConfirmBeforeClose: (confirmBeforeClose) => {
     saveConfirmBeforeClose(confirmBeforeClose);

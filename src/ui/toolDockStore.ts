@@ -329,6 +329,7 @@ export interface ToolHudLayoutSnapshot {
   docks: DockMap;
   toolDocks: ToolDockMap;
   toolSizes: ToolSizeMap;
+  panelMinimized?: Record<string, boolean>;
 }
 
 function isValidSpec(v: unknown): v is ToolDockSpec {
@@ -384,8 +385,8 @@ function sanitizeDockMap(raw: unknown): DockMap {
 export function sanitizeToolHudLayout(raw: unknown): ToolHudLayoutSnapshot | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const obj = raw as Record<string, unknown>;
-  // New structured format: { docks, toolDocks, toolSizes }
-  if ('docks' in obj || 'toolDocks' in obj || 'toolSizes' in obj) {
+  // New structured format: { docks, toolDocks, toolSizes, panelMinimized }
+  if ('docks' in obj || 'toolDocks' in obj || 'toolSizes' in obj || 'panelMinimized' in obj) {
     const docks = sanitizeDockMap(obj.docks);
     const toolDocks: ToolDockMap = {};
     if (obj.toolDocks && typeof obj.toolDocks === 'object') {
@@ -407,7 +408,15 @@ export function sanitizeToolHudLayout(raw: unknown): ToolHudLayoutSnapshot | und
         };
       }
     }
-    return { docks, toolDocks, toolSizes };
+    const panelMinimized: Record<string, boolean> = {};
+    if (obj.panelMinimized && typeof obj.panelMinimized === 'object') {
+      for (const [toolId, rawFlag] of Object.entries(obj.panelMinimized as Record<string, unknown>)) {
+        const cleanId = toolId.trim().slice(0, 80);
+        if (!cleanId || rawFlag !== true) continue;
+        panelMinimized[cleanId] = true;
+      }
+    }
+    return { docks, toolDocks, toolSizes, panelMinimized };
   }
   // Legacy flat DockMap format
   const legacyDocks = sanitizeDockMap(obj);
@@ -418,13 +427,13 @@ export function sanitizeToolHudLayout(raw: unknown): ToolHudLayoutSnapshot | und
 }
 
 function loadPersistedLayout(): ToolHudLayoutSnapshot {
-  if (typeof window === 'undefined') return { docks: {}, toolDocks: {}, toolSizes: {} };
+  if (typeof window === 'undefined') return { docks: {}, toolDocks: {}, toolSizes: {}, panelMinimized: {} };
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { docks: {}, toolDocks: {}, toolSizes: {} };
-    return sanitizeToolHudLayout(JSON.parse(raw)) ?? { docks: {}, toolDocks: {}, toolSizes: {} };
+    if (!raw) return { docks: {}, toolDocks: {}, toolSizes: {}, panelMinimized: {} };
+    return sanitizeToolHudLayout(JSON.parse(raw)) ?? { docks: {}, toolDocks: {}, toolSizes: {}, panelMinimized: {} };
   } catch {
-    return { docks: {}, toolDocks: {}, toolSizes: {} };
+    return { docks: {}, toolDocks: {}, toolSizes: {}, panelMinimized: {} };
   }
 }
 
@@ -441,11 +450,13 @@ interface ToolDockStoreState {
   docks: DockMap;
   toolDocks: ToolDockMap;
   toolSizes: ToolSizeMap;
+  panelMinimized: Record<string, boolean>;
   setDockForBucket: (bucket: DockBucket, spec: ToolDockSpec) => void;
   resetDockForBucket: (bucket: DockBucket) => void;
   setToolDock: (toolId: string, bucket: DockBucket, spec: ToolDockSpec) => void;
   setToolSize: (toolId: string, size: DockSize) => void;
   clearToolSize: (toolId: string) => void;
+  setPanelMinimized: (toolId: string, minimized: boolean) => void;
   resetToolLayout: (toolId: string, bucket: DockBucket) => void;
   applyLayoutSnapshot: (snapshot: ToolHudLayoutSnapshot) => void;
   resetAllToolLayouts: () => void;
@@ -457,10 +468,11 @@ export const useToolDockStore = create<ToolDockStoreState>((set) => ({
   docks: initialLayout.docks,
   toolDocks: initialLayout.toolDocks,
   toolSizes: initialLayout.toolSizes,
+  panelMinimized: initialLayout.panelMinimized ?? {},
   setDockForBucket: (bucket, spec) =>
     set((state) => {
       const next = { ...state.docks, [bucket]: spec };
-      savePersistedLayout({ docks: next, toolDocks: state.toolDocks, toolSizes: state.toolSizes });
+      savePersistedLayout({ docks: next, toolDocks: state.toolDocks, toolSizes: state.toolSizes, panelMinimized: state.panelMinimized });
       return { docks: next };
     }),
   resetDockForBucket: (bucket) =>
@@ -468,7 +480,7 @@ export const useToolDockStore = create<ToolDockStoreState>((set) => ({
       if (!(bucket in state.docks)) return state;
       const next = { ...state.docks };
       delete next[bucket];
-      savePersistedLayout({ docks: next, toolDocks: state.toolDocks, toolSizes: state.toolSizes });
+      savePersistedLayout({ docks: next, toolDocks: state.toolDocks, toolSizes: state.toolSizes, panelMinimized: state.panelMinimized });
       return { docks: next };
     }),
   setToolDock: (toolId, bucket, spec) =>
@@ -478,14 +490,14 @@ export const useToolDockStore = create<ToolDockStoreState>((set) => ({
         ...state.toolDocks,
         [toolId]: { ...prevForTool, [bucket]: spec },
       };
-      savePersistedLayout({ docks: state.docks, toolDocks: nextToolDocks, toolSizes: state.toolSizes });
+      savePersistedLayout({ docks: state.docks, toolDocks: nextToolDocks, toolSizes: state.toolSizes, panelMinimized: state.panelMinimized });
       return { toolDocks: nextToolDocks };
     }),
   setToolSize: (toolId, size) =>
     set((state) => {
       const cleanSize: DockSize = { width: Math.round(size.width), height: Math.round(size.height) };
       const nextToolSizes: ToolSizeMap = { ...state.toolSizes, [toolId]: cleanSize };
-      savePersistedLayout({ docks: state.docks, toolDocks: state.toolDocks, toolSizes: nextToolSizes });
+      savePersistedLayout({ docks: state.docks, toolDocks: state.toolDocks, toolSizes: nextToolSizes, panelMinimized: state.panelMinimized });
       return { toolSizes: nextToolSizes };
     }),
   clearToolSize: (toolId) =>
@@ -493,8 +505,26 @@ export const useToolDockStore = create<ToolDockStoreState>((set) => ({
       if (!state.toolSizes[toolId]) return state;
       const nextToolSizes: ToolSizeMap = { ...state.toolSizes };
       delete nextToolSizes[toolId];
-      savePersistedLayout({ docks: state.docks, toolDocks: state.toolDocks, toolSizes: nextToolSizes });
+      savePersistedLayout({ docks: state.docks, toolDocks: state.toolDocks, toolSizes: nextToolSizes, panelMinimized: state.panelMinimized });
       return { toolSizes: nextToolSizes };
+    }),
+  setPanelMinimized: (toolId, minimized) =>
+    set((state) => {
+      const currently = !!state.panelMinimized[toolId];
+      if (currently === minimized) return state;
+      const nextPanelMinimized: Record<string, boolean> = { ...state.panelMinimized };
+      if (minimized) {
+        nextPanelMinimized[toolId] = true;
+      } else {
+        delete nextPanelMinimized[toolId];
+      }
+      savePersistedLayout({
+        docks: state.docks,
+        toolDocks: state.toolDocks,
+        toolSizes: state.toolSizes,
+        panelMinimized: nextPanelMinimized,
+      });
+      return { panelMinimized: nextPanelMinimized };
     }),
   resetToolLayout: (toolId, bucket) =>
     set((state) => {
@@ -510,12 +540,19 @@ export const useToolDockStore = create<ToolDockStoreState>((set) => ({
       }
       const nextToolSizes = { ...state.toolSizes };
       delete nextToolSizes[toolId];
-      savePersistedLayout({ docks: state.docks, toolDocks: nextToolDocks, toolSizes: nextToolSizes });
-      return { toolDocks: nextToolDocks, toolSizes: nextToolSizes };
+      const nextPanelMinimized = { ...state.panelMinimized };
+      delete nextPanelMinimized[toolId];
+      savePersistedLayout({
+        docks: state.docks,
+        toolDocks: nextToolDocks,
+        toolSizes: nextToolSizes,
+        panelMinimized: nextPanelMinimized,
+      });
+      return { toolDocks: nextToolDocks, toolSizes: nextToolSizes, panelMinimized: nextPanelMinimized };
     }),
   applyLayoutSnapshot: (snapshot) =>
     set(() => {
-      const clean: ToolHudLayoutSnapshot = {
+      const clean = {
         docks: { ...snapshot.docks },
         toolDocks: Object.fromEntries(
           Object.entries(snapshot.toolDocks).map(([k, v]) => [k, { ...v }]),
@@ -523,13 +560,14 @@ export const useToolDockStore = create<ToolDockStoreState>((set) => ({
         toolSizes: Object.fromEntries(
           Object.entries(snapshot.toolSizes).map(([k, v]) => [k, { ...v }]),
         ),
+        panelMinimized: { ...(snapshot.panelMinimized ?? {}) },
       };
       savePersistedLayout(clean);
       return clean;
     }),
   resetAllToolLayouts: () =>
     set(() => {
-      const empty: ToolHudLayoutSnapshot = { docks: {}, toolDocks: {}, toolSizes: {} };
+      const empty = { docks: {}, toolDocks: {}, toolSizes: {}, panelMinimized: {} };
       savePersistedLayout(empty);
       return empty;
     }),
@@ -545,6 +583,7 @@ export function exportToolHudLayout(): ToolHudLayoutSnapshot {
     toolSizes: Object.fromEntries(
       Object.entries(s.toolSizes).map(([k, v]) => [k, { ...v }]),
     ),
+    panelMinimized: { ...s.panelMinimized },
   };
 }
 
