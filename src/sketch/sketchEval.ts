@@ -79,7 +79,12 @@ registerFeatureEvaluator('sketch', (adapter, doc, feature, bodies, ctx) => {
         : mirrored;
     const regenerated = regenerateOffsets(feature, forOffsets, ctx);
     const finalParams = stampPatternCopiesOfOffsets(regenerated, ctx);
-    feature.params = finalParams as unknown as Record<string, unknown>;
+    feature.params = {
+      ...finalParams,
+      ...(refreshed.outlineCurves && refreshed.outlineCurves.length > 0
+        ? { outlineCurves: refreshed.outlineCurves }
+        : {}),
+    } as unknown as Record<string, unknown>;
     if (result.status === 'conflict') {
       return {
         kind: 'pass',
@@ -128,12 +133,25 @@ function refreshHostedOutline(
     return [uv[0], uv[1]];
   };
 
-  let freshLoops: [number, number][][] | null = adapter.extractSinglePlanarFaceOutlineUv(
+  let freshLoops: [number, number][][] | null = null;
+  let freshCurves: import('./outlineCurves').SketchOutlineCurve[][] | null = null;
+  const exactBRep = adapter.extractPlanarFaceOutlineBRep(
     hostBody.shape,
     entity.name,
     entity.signature.centroid,
     toUv,
   );
+  if (exactBRep) {
+    freshLoops = exactBRep.loops;
+    freshCurves = exactBRep.curves;
+  } else {
+    freshLoops = adapter.extractSinglePlanarFaceOutlineUv(
+      hostBody.shape,
+      entity.name,
+      entity.signature.centroid,
+      toUv,
+    );
+  }
   if (!freshLoops) {
     let candidateFaces: { faceName: string; geomType?: string; positions: Float32Array; normals: Float32Array; indices: Uint32Array }[];
     let targetFaceIdx: number;
@@ -163,7 +181,9 @@ function refreshHostedOutline(
   if (freshLoops.length === 0) return placement && placement !== params.placement ? { ...params, placement } : params;
 
   const oldOutline = Array.isArray(params.outline) ? params.outline : [];
-  const nextOutline = alignOutlineLoops(oldOutline, freshLoops);
+  const aligned = alignOutlineLoopsWithCurves(oldOutline, freshLoops, freshCurves);
+  const nextOutline = aligned.loops;
+  const nextOutlineCurves = aligned.curves;
   const nextPatterns =
     params.patterns && params.patterns.length > 0
       ? remapPatternOutlineAnchors(params.patterns, oldOutline, nextOutline)
@@ -172,6 +192,7 @@ function refreshHostedOutline(
     ...params,
     ...(placement ? { placement } : {}),
     outline: nextOutline,
+    ...(nextOutlineCurves && nextOutlineCurves.length > 0 ? { outlineCurves: nextOutlineCurves } : {}),
     ...(nextPatterns !== params.patterns ? { patterns: nextPatterns } : {}),
   };
 }
@@ -411,11 +432,12 @@ function alignLoopOrder(
   return [...oriented.slice(bestShift), ...oriented.slice(0, bestShift)];
 }
 
-export function alignOutlineLoops(
+export function alignOutlineLoopsWithCurves(
   oldLoops: [number, number][][],
   freshLoops: [number, number][][],
-): [number, number][][] {
-  if (oldLoops.length === 0) return freshLoops;
+  freshCurves: import('./outlineCurves').SketchOutlineCurve[][] | null,
+): { loops: [number, number][][]; curves: import('./outlineCurves').SketchOutlineCurve[][] | null } {
+  if (oldLoops.length === 0) return { loops: freshLoops, curves: freshCurves };
   const oldStats = oldLoops.map((loop) => (loop.length >= 3 ? loopMetrics(loop) : null));
   const freshStats = freshLoops.map((loop) => loopMetrics(loop));
 
@@ -433,17 +455,38 @@ export function alignOutlineLoops(
   pairs.sort((a, b) => a.cost - b.cost);
 
   const matched = new Array<[number, number][] | undefined>(oldLoops.length).fill(undefined);
+  const matchedCurves = freshCurves
+    ? new Array<import('./outlineCurves').SketchOutlineCurve[] | undefined>(oldLoops.length).fill(undefined)
+    : null;
   const usedFresh = new Set<number>();
   for (const pair of pairs) {
     if (matched[pair.oi] !== undefined || usedFresh.has(pair.fi)) continue;
     matched[pair.oi] = alignLoopOrder(oldLoops[pair.oi], freshLoops[pair.fi]);
+    if (matchedCurves && freshCurves && pair.fi < freshCurves.length) {
+      matchedCurves[pair.oi] = freshCurves[pair.fi];
+    }
     usedFresh.add(pair.fi);
   }
 
   const out: [number, number][][] = matched.map((loop) => loop ?? []);
+  const outCurves: import('./outlineCurves').SketchOutlineCurve[][] | null = matchedCurves
+    ? matchedCurves.map((c) => c ?? [])
+    : null;
   for (let fi = 0; fi < freshLoops.length; fi += 1) {
-    if (!usedFresh.has(fi)) out.push(freshLoops[fi]);
+    if (!usedFresh.has(fi)) {
+      out.push(freshLoops[fi]);
+      if (outCurves && freshCurves && fi < freshCurves.length) {
+        outCurves.push(freshCurves[fi]!);
+      }
+    }
   }
-  return out;
+  return { loops: out, curves: outCurves };
+}
+
+export function alignOutlineLoops(
+  oldLoops: [number, number][][],
+  freshLoops: [number, number][][],
+): [number, number][][] {
+  return alignOutlineLoopsWithCurves(oldLoops, freshLoops, null).loops;
 }
 

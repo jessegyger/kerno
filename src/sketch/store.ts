@@ -5036,6 +5036,7 @@ export function wouldDimensionOverconstrain(
     solved: sketch.solved,
     ...(sketch.placement ? { placement: sketch.placement } : {}),
     ...(sketch.outline.length ? { outline: sketch.outline } : {}),
+    ...(sketch.outlineCurves?.length ? { outlineCurves: sketch.outlineCurves } : {}),
   };
 
   const { result: baseResult } = solveSketchParams(baseParams, ctx);
@@ -5074,6 +5075,7 @@ export function wouldDimensionOverconstrain(
     solved: sketch.solved,
     ...(sketch.placement ? { placement: sketch.placement } : {}),
     ...(sketch.outline.length ? { outline: sketch.outline } : {}),
+    ...(sketch.outlineCurves?.length ? { outlineCurves: sketch.outlineCurves } : {}),
   };
 
   const { result } = solveSketchParams(probeParams, ctx);

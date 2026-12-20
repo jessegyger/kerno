@@ -10,6 +10,7 @@ import type {
   MemoryUsage,
 } from '@classcad/smlibwasm';
 import { NameTable, createEmptyNameTable, makeEdgeName, makeFaceName, sideRole } from '../core/naming/names';
+import { outlineLoopsFromCurves, type SketchOutlineCurve } from '../sketch/outlineCurves';
 import { inflatePolygon, unionProfiles2D } from './polygonInflate';
 import { DEFAULT_RESOLVED_TESS_QUALITY, type ResolvedTessQuality } from './tessQuality';
 import { GeomSignature, type DocumentModel } from '../core/document/types';
@@ -8758,10 +8759,21 @@ export class SMLibKernelAdapter {
       Math.min(nextOriginAlongN, nextOriginAlongN + cutSign * cutSpan),
       Math.max(nextOriginAlongN, nextOriginAlongN + cutSign * cutSpan),
     );
+    const hasFaceOutlineEdges = profiles.some((p) => p.edgeIds?.some((id) => id?.startsWith('face:')));
+    const cutSideCylinders = hasFaceOutlineEdges
+      ? this.withScope(() =>
+          this.collectCoaxialSideCylinders(
+            part,
+            nextHost,
+            Math.min(nextOriginAlongN, nextOriginAlongN + cutSign * cutSpan),
+            Math.max(nextOriginAlongN, nextOriginAlongN + cutSign * cutSpan),
+          ),
+        )
+      : [];
     const CUT_SNAP_MM = 2e-5;
 
     const nextProfiles = profiles.map((p) => {
-      const edgeIds = p.edgeIds;
+      let edgeIds = p.edgeIds;
       const nPts = p.uv.length;
       if (nPts < 3 || detectCircle(p.uv) != null) {
         return strip(p);
@@ -8775,6 +8787,26 @@ export class SMLibKernelAdapter {
           if (snapped !== pt) snappedAny = true;
           return snapped;
         });
+      }
+      if (curvedProfile && cutSideCylinders.length > 0 && nPts >= 4) {
+        const snapRes = this.snapArcRunsToSideCylinders(
+          baseUv,
+          cutSideCylinders,
+          part,
+          toWorldAt,
+          entrySign,
+          cutSign,
+          cutSpan,
+          edgeIds,
+        );
+        if (snapRes.snapped) {
+          baseUv = snapRes.uv;
+          if (snapRes.edgeIds) {
+            edgeIds = snapRes.edgeIds;
+            p = { ...p, edgeIds: snapRes.edgeIds };
+          }
+          snappedAny = true;
+        }
       }
       // Mark chord edges belonging to circular arc runs so curved cut boundaries stay exact
       // while straight open-air boundary edges (e.g. fillet spandrel outer walls) can clear
@@ -9423,6 +9455,270 @@ export class SMLibKernelAdapter {
     return sideLines;
   }
 
+  /** Project host cylindrical side walls coaxial with `host.normal` into 2D sketch UV circles `{ cx, cy, r }`. */
+  private collectCoaxialSideCylinders(
+    part: SmlibPart,
+    host: ReturnType<typeof hostPlane>,
+    minAlongN: number,
+    maxAlongN: number,
+  ): { cx: number; cy: number; r: number }[] {
+    const nn = host.normal;
+    const ox = host.origin.x;
+    const oy = host.origin.y;
+    const oz = host.origin.z;
+    const cyls: { cx: number; cy: number; r: number }[] = [];
+    for (const face of part.faces()) {
+      if (face.geomType !== 'cylinder') continue;
+      let ax: { origin: { x: number; y: number; z: number }; direction: { x: number; y: number; z: number } };
+      let radius: number;
+      try {
+        ax = face.axis;
+        radius = face.radius;
+      } catch {
+        continue;
+      }
+      if (typeof radius !== 'number' || !(radius > 1e-4)) continue;
+      const dLen = Math.hypot(ax.direction.x, ax.direction.y, ax.direction.z);
+      if (!(dLen > 1e-9)) continue;
+      const dot =
+        Math.abs(ax.direction.x * nn.x + ax.direction.y * nn.y + ax.direction.z * nn.z) / dLen;
+      if (dot < 0.9999) continue;
+      const fb = face.bbox();
+      const minN =
+        (nn.x >= 0 ? fb.min.x : fb.max.x) * nn.x +
+        (nn.y >= 0 ? fb.min.y : fb.max.y) * nn.y +
+        (nn.z >= 0 ? fb.min.z : fb.max.z) * nn.z;
+      const maxN =
+        (nn.x >= 0 ? fb.max.x : fb.min.x) * nn.x +
+        (nn.y >= 0 ? fb.max.y : fb.min.y) * nn.y +
+        (nn.z >= 0 ? fb.max.z : fb.min.z) * nn.z;
+      if (maxAlongN < minN - 0.1 || minAlongN > maxN + 0.1) continue;
+      const dx = ax.origin.x - ox;
+      const dy = ax.origin.y - oy;
+      const dz = ax.origin.z - oz;
+      const cx = dx * host.xDir.x + dy * host.xDir.y + dz * host.xDir.z;
+      const cy = dx * host.yDir.x + dy * host.yDir.y + dz * host.yDir.z;
+      const dup = cyls.some(
+        (c) => Math.hypot(c.cx - cx, c.cy - cy) < 1e-5 && Math.abs(c.r - radius) < 1e-5,
+      );
+      if (!dup) cyls.push({ cx, cy, r: radius });
+    }
+    return cyls;
+  }
+
+  /**
+   * Snap vertices of `face:` circular arc runs (including mid-chord clipped endpoints) onto
+   * their matching exact Float64 host cylinder circle — and, when one side of that cylinder is
+   * verified open air, step the arc radially outward into open air by 0.05 mm (matching how
+   * straight open-air edges are cleared) so the boolean cut never leaves coincident curved skins
+   * or razor-thin chord slivers.
+   */
+  private snapArcRunsToSideCylinders(
+    uv: [number, number][],
+    cyls: { cx: number; cy: number; r: number }[],
+    part: SmlibPart,
+    toWorldAt: (uv: [number, number], depthOffset: number) => [number, number, number],
+    entrySign: number,
+    cutSign: number,
+    cutSpan: number,
+    edgeIds?: string[],
+  ): { uv: [number, number][]; edgeIds?: string[]; snapped: boolean } {
+    const n = uv.length;
+    if (n < 4 || cyls.length === 0 || !edgeIds || edgeIds.length !== n) return { uv, snapped: false };
+    const out = uv.map((pt) => [pt[0], pt[1]] as [number, number]);
+    let snapped = false;
+    let firstArcInteriorIdx = -1;
+    const isFaceIdx = (idx: number): boolean => {
+      const prevE = edgeIds[(idx - 1 + n) % n] ?? '';
+      const currE = edgeIds[idx] ?? '';
+      return prevE.startsWith('face:') || currE.startsWith('face:');
+    };
+    const isAirAtUv = (probeUv: [number, number]): boolean => {
+      try {
+        const pAbove = toWorldAt(probeUv, entrySign * 0.05);
+        const pShallow = toWorldAt(probeUv, cutSign * Math.min(0.1, cutSpan * 0.25));
+        const pQuarter = toWorldAt(probeUv, cutSign * cutSpan * 0.25);
+        const pMid = toWorldAt(probeUv, cutSign * cutSpan * 0.5);
+        const pThreeQuarter = toWorldAt(probeUv, cutSign * cutSpan * 0.75);
+        const pDeep = toWorldAt(probeUv, cutSign * Math.max(cutSpan - 0.1, cutSpan * 0.9));
+        return (
+          !part.contains(pAbove) &&
+          !part.contains(pShallow) &&
+          !part.contains(pQuarter) &&
+          !part.contains(pMid) &&
+          !part.contains(pThreeQuarter) &&
+          !part.contains(pDeep)
+        );
+      } catch {
+        return false;
+      }
+    };
+    const intersectLineCircle = (
+      a: [number, number],
+      b: [number, number],
+      cyl: { cx: number; cy: number; r: number },
+    ): [number, number] | null => {
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const len2 = dx * dx + dy * dy;
+      if (len2 < 1e-12) return null;
+      const fx = a[0] - cyl.cx;
+      const fy = a[1] - cyl.cy;
+      const B = 2 * (fx * dx + fy * dy);
+      const C = fx * fx + fy * fy - cyl.r * cyl.r;
+      const disc = B * B - 4 * len2 * C;
+      if (disc < 0) return null;
+      const s = Math.sqrt(disc);
+      const t1 = (-B - s) / (2 * len2);
+      const t2 = (-B + s) / (2 * len2);
+      const bestT = Math.abs(t1 - 1) <= Math.abs(t2 - 1) ? t1 : t2;
+      return [a[0] + dx * bestT, a[1] + dy * bestT];
+    };
+
+    const visited = new Array<boolean>(n).fill(false);
+    for (let i = 0; i < n; i += 1) {
+      if (visited[i]) continue;
+      // Only consider runs whose chords are actually `face:` edges when edgeIds are present.
+      if (edgeIds && edgeIds.length === n && !(edgeIds[i]?.startsWith('face:'))) continue;
+      let matchedCyl: { cx: number; cy: number; r: number } | null = null;
+      for (const cyl of cyls) {
+        const tol = Math.min(0.02, 0.005 * cyl.r);
+        let ok = true;
+        for (let k = 0; k < 4; k += 1) {
+          const p = out[(i + k) % n]!;
+          const err = Math.abs(Math.hypot(p[0] - cyl.cx, p[1] - cyl.cy) - cyl.r);
+          if (err > tol) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) {
+          matchedCyl = cyl;
+          break;
+        }
+      }
+      if (!matchedCyl) continue;
+
+      const tol = Math.min(0.02, 0.005 * matchedCyl.r);
+      // Expand run backward & forward across vertices lying on the exact cylinder within Float32 tol.
+      let runStart = i;
+      let runEnd = (i + 3) % n;
+      let len = 4;
+      for (let step = 0; step < n && len < n; step += 1) {
+        const prevIdx = (runStart - 1 + n) % n;
+        if (visited[prevIdx]) break;
+        const p = out[prevIdx]!;
+        if (Math.abs(Math.hypot(p[0] - matchedCyl.cx, p[1] - matchedCyl.cy) - matchedCyl.r) > tol) break;
+        runStart = prevIdx;
+        len += 1;
+      }
+      for (let step = 0; step < n && len < n; step += 1) {
+        const nextIdx = (runEnd + 1) % n;
+        if (visited[nextIdx]) break;
+        const p = out[nextIdx]!;
+        if (Math.abs(Math.hypot(p[0] - matchedCyl.cx, p[1] - matchedCyl.cy) - matchedCyl.r) > tol) break;
+        runEnd = nextIdx;
+        len += 1;
+      }
+      if (len >= 4 && firstArcInteriorIdx < 0) {
+        firstArcInteriorIdx = (runStart + Math.min(2, len - 2)) % n;
+      }
+      // Estimate max chord length across the run to compute true worst-case chord sagitta
+      // (SMLib outline polygons can have non-uniform chord spacing around a circle).
+      let maxChordLen = 0;
+      for (let k = 0; k + 1 < len; k += 1) {
+        const a = out[(runStart + k) % n]!;
+        const b = out[(runStart + k + 1) % n]!;
+        const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (d > maxChordLen) maxChordLen = d;
+      }
+      const maxSagitta = (maxChordLen * maxChordLen) / (8 * matchedCyl.r);
+      const clipTol = Math.min(Math.max(0.05, maxSagitta * 1.5), 0.03 * matchedCyl.r);
+
+      // Probe radially outside & inside across the full arc span at both 0.05 mm and 0.12 mm
+      // to verify genuine open air (never expanding into a stepped wall or adjacent fillet).
+      const airOffset = Math.min(0.05, matchedCyl.r * 0.1);
+      const airClear = Math.min(0.12, matchedCyl.r * 0.2);
+      let targetR = matchedCyl.r;
+      const sampleIdxs = [
+        runStart % n,
+        (runStart + Math.floor(len * 0.25)) % n,
+        (runStart + Math.floor(len * 0.5)) % n,
+        (runStart + Math.floor(len * 0.75)) % n,
+        runEnd % n,
+      ];
+      const probeSide = (rProbe: number) =>
+        sampleIdxs.every((idx) => {
+          const p = out[idx]!;
+          const rc = Math.hypot(p[0] - matchedCyl.cx, p[1] - matchedCyl.cy);
+          if (rc <= 1e-6) return false;
+          const u = matchedCyl.cx + ((p[0] - matchedCyl.cx) / rc) * rProbe;
+          const v = matchedCyl.cy + ((p[1] - matchedCyl.cy) / rc) * rProbe;
+          return isAirAtUv([u, v]);
+        });
+      const outAir = probeSide(matchedCyl.r + airOffset) && probeSide(matchedCyl.r + airClear);
+      const inAir =
+        matchedCyl.r > airClear * 2 &&
+        probeSide(matchedCyl.r - airOffset) &&
+        probeSide(matchedCyl.r - airClear);
+      if (outAir && !inAir) {
+        targetR = matchedCyl.r + airOffset;
+      } else if (inAir && !outAir) {
+        targetR = matchedCyl.r - airOffset;
+      }
+      const targetCyl = { cx: matchedCyl.cx, cy: matchedCyl.cy, r: targetR };
+
+      // Snap interior vertices radially onto the target cylinder circle.
+      for (let k = 0; k < len; k += 1) {
+        const idx = (runStart + k) % n;
+        visited[idx] = true;
+        if (!isFaceIdx(idx)) continue;
+        const p = out[idx]!;
+        const rCur = Math.hypot(p[0] - matchedCyl.cx, p[1] - matchedCyl.cy);
+        if (rCur > 1e-6 && Math.abs(rCur - targetR) > 1e-7) {
+          out[idx] = [
+            matchedCyl.cx + ((p[0] - matchedCyl.cx) / rCur) * targetR,
+            matchedCyl.cy + ((p[1] - matchedCyl.cy) / rCur) * targetR,
+          ];
+          snapped = true;
+        }
+      }
+
+      // Snap immediately preceding/following mid-chord clipped endpoints onto the target circle
+      // along their adjacent straight cut line direction so radial wall angles stay unchanged.
+      const trySnapClipped = (clipIdx: number, lineAnchorIdx: number) => {
+        if (visited[clipIdx] || !isFaceIdx(clipIdx)) return;
+        const cp = out[clipIdx]!;
+        const radErr = Math.hypot(cp[0] - matchedCyl.cx, cp[1] - matchedCyl.cy) - matchedCyl.r;
+        if (radErr > 0.005 || Math.abs(radErr) > clipTol) return;
+        const hit = intersectLineCircle(out[lineAnchorIdx]!, cp, targetCyl);
+        if (!hit) return;
+        if (Math.hypot(hit[0] - cp[0], hit[1] - cp[1]) <= Math.max(clipTol * 2.5, 0.25) + airOffset) {
+          out[clipIdx] = hit;
+          visited[clipIdx] = true;
+          snapped = true;
+        }
+      };
+      if (len < n - 1) {
+        const prevClip = (runStart - 1 + n) % n;
+        const prevAnchor = (runStart - 2 + n) % n;
+        trySnapClipped(prevClip, prevAnchor);
+        const nextClip = (runEnd + 1) % n;
+        const nextAnchor = (runEnd + 2) % n;
+        trySnapClipped(nextClip, nextAnchor);
+      }
+    }
+    if (!snapped) return { uv, snapped: false };
+    // Rotate so index 0 starts cleanly inside a verified circular arc; loopToEdges then
+    // marches to the true arc end corner without tripping on radial-corner trapezoids.
+    if (firstArcInteriorIdx > 0 && firstArcInteriorIdx < n) {
+      const rotUv = [...out.slice(firstArcInteriorIdx), ...out.slice(0, firstArcInteriorIdx)];
+      const rotEdgeIds = [...edgeIds.slice(firstArcInteriorIdx), ...edgeIds.slice(0, firstArcInteriorIdx)];
+      return { uv: rotUv, edgeIds: rotEdgeIds, snapped: true };
+    }
+    return { uv: out, snapped: true };
+  }
+
   /** Snap a 2D sketch UV point onto up to two intersecting perpendicular host side walls within `snapMm`. */
   private snapUvToSideLines(
     pt: [number, number],
@@ -9820,6 +10116,457 @@ export class SMLibKernelAdapter {
     } finally {
       for (const fm of faceMeshesData) fm.dispose();
     }
+  }
+
+  /**
+   * Extract exact analytic B-Rep boundary curves (`line`, `circle`, `arc`, and densely sampled
+   * exact B-Rep `polyline` for splines/ellipses) for a planar face — or its connected coplanar
+   * planar face group — without ever scraping display-mesh triangles.
+   *
+   * Also returns `loops` derived directly from those exact Float64 curves so polygon-based
+   * sketch consumers stay 1:1 synchronized with `curves`.
+   * Returns null only for non-planar faces or degenerate/un-chainable geometry (caller falls back).
+   */
+  public extractPlanarFaceOutlineBRep(
+    part: SmlibPart | ShapeHandle,
+    targetName: string,
+    centroid: [number, number, number],
+    toUv: (x: number, y: number, z: number) => [number, number],
+    fallbackNormal?: [number, number, number],
+  ): { loops: [number, number][][]; curves: SketchOutlineCurve[][] } | null {
+    if (!this.smlib) return null;
+    const solidObj = asPart(part);
+    return this.withScope(() => {
+      const faces = solidObj.faces();
+      if (faces.length === 0) return null;
+      const baseName = targetName.replace(/#\d+$/, '');
+      let targetFaceIdx = -1;
+      let bestDist = Infinity;
+      for (let i = 0; i < faces.length; i += 1) {
+        const f = faces[i]!;
+        if (!f.isPlanar) continue;
+        const fn = f.name || '';
+        if (targetName ? fn !== targetName && fn !== baseName : fn !== '') continue;
+        const c = f.center();
+        const d = Math.hypot(c.x - centroid[0], c.y - centroid[1], c.z - centroid[2]);
+        if (d < bestDist) {
+          bestDist = d;
+          targetFaceIdx = i;
+        }
+      }
+      // Fallback lookup by plane normal + world origin (e.g. unnamed face picked from viewport).
+      if (targetFaceIdx < 0 && fallbackNormal) {
+        const fnLen = Math.hypot(fallbackNormal[0], fallbackNormal[1], fallbackNormal[2]);
+        if (fnLen > 1e-6) {
+          const fnx = fallbackNormal[0] / fnLen;
+          const fny = fallbackNormal[1] / fnLen;
+          const fnz = fallbackNormal[2] / fnLen;
+          const targetD = centroid[0] * fnx + centroid[1] * fny + centroid[2] * fnz;
+          for (let i = 0; i < faces.length; i += 1) {
+            const f = faces[i]!;
+            if (!f.isPlanar) continue;
+            const n = f.normalAt();
+            if (n.x * fnx + n.y * fny + n.z * fnz <= 0.999) continue;
+            const c = f.center();
+            const fd = c.x * fnx + c.y * fny + c.z * fnz;
+            if (Math.abs(fd - targetD) > 0.02) continue;
+            const bb = f.bbox();
+            const inBox =
+              centroid[0] >= bb.min.x - 0.1 &&
+              centroid[0] <= bb.max.x + 0.1 &&
+              centroid[1] >= bb.min.y - 0.1 &&
+              centroid[1] <= bb.max.y + 0.1 &&
+              centroid[2] >= bb.min.z - 0.1 &&
+              centroid[2] <= bb.max.z + 0.1;
+            const d = Math.hypot(c.x - centroid[0], c.y - centroid[1], c.z - centroid[2]) + (inBox ? 0 : 1e4);
+            if (d < bestDist) {
+              bestDist = d;
+              targetFaceIdx = i;
+            }
+          }
+        }
+      }
+      if (targetFaceIdx < 0) return null;
+      const targetFace = faces[targetFaceIdx]!;
+      if (!targetFace.isPlanar) return null;
+      const tn = targetFace.normalAt();
+      const tc = targetFace.center();
+      const td = tc.x * tn.x + tc.y * tn.y + tc.z * tn.z;
+
+      // Gather all coplanar planar faces on this solid.
+      const coplanarIndices: number[] = [targetFaceIdx];
+      for (let i = 0; i < faces.length; i += 1) {
+        if (i === targetFaceIdx) continue;
+        const f = faces[i]!;
+        if (!f.isPlanar) continue;
+        const n = f.normalAt();
+        if (n.x * tn.x + n.y * tn.y + n.z * tn.z <= 0.999) continue;
+        const c = f.center();
+        if (Math.abs(c.x * tn.x + c.y * tn.y + c.z * tn.z - td) <= 0.005) {
+          coplanarIndices.push(i);
+        }
+      }
+
+      const ptDist2 = (a: [number, number], b: [number, number]) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+      const extractEdgeCurves = (edge: Edge): SketchOutlineCurve[] => {
+        if (edge.isSeam) return [];
+        const len = edge.length;
+        if (!(len > 1e-6)) return [];
+        const gt = edge.geomType;
+        if (gt === 'line') {
+          const s = edge.start;
+          const e = edge.end;
+          const a = toUv(s.x, s.y, s.z);
+          const b = toUv(e.x, e.y, e.z);
+          return ptDist2(a, b) > 1e-6 ? [{ kind: 'line', a, b }] : [];
+        }
+        if (gt === 'circle') {
+          let r = 0;
+          let cUv: [number, number] | null = null;
+          try {
+            r = edge.radius;
+            const ac = edge.arcCenter;
+            cUv = toUv(ac.x, ac.y, ac.z);
+          } catch {
+            r = 0;
+            cUv = null;
+          }
+          if (cUv && r > 1e-6 && Number.isFinite(r) && Number.isFinite(cUv[0]) && Number.isFinite(cUv[1])) {
+            const s = edge.start;
+            const e = edge.end;
+            const start = toUv(s.x, s.y, s.z);
+            const end = toUv(e.x, e.y, e.z);
+            const closed = Boolean(edge.isClosed) || (ptDist2(start, end) < 1e-4 && len > Math.PI * r);
+            if (closed) {
+              return [{ kind: 'circle', center: cUv, radius: r }];
+            }
+            const m = edge.pointAt(0.5);
+            const mid = toUv(m.x, m.y, m.z);
+            // If an open arc nearly closes on itself (> ~350°), split into two well-conditioned arcs.
+            if (ptDist2(start, end) < Math.max(1e-3 * r, 1e-3) && len > Math.PI * r) {
+              const q1 = edge.pointAt(0.25);
+              const q3 = edge.pointAt(0.75);
+              return [
+                { kind: 'arc', start, mid: toUv(q1.x, q1.y, q1.z), end: mid, center: cUv, radius: r },
+                { kind: 'arc', start: mid, mid: toUv(q3.x, q3.y, q3.z), end, center: cUv, radius: r },
+              ];
+            }
+            return [{ kind: 'arc', start, mid, end, center: cUv, radius: r }];
+          }
+        }
+        // Ellipses, B-splines, and other analytic curves: sample exact Float64 points from B-Rep curve.
+        const closed = Boolean(edge.isClosed);
+        const steps = Math.max(16, Math.min(96, Math.ceil(len / 0.5)));
+        const pts: [number, number][] = [];
+        if (closed) {
+          for (let k = 0; k < steps; k += 1) {
+            const p = edge.pointAt(k / steps);
+            pts.push(toUv(p.x, p.y, p.z));
+          }
+          return pts.length >= 3 ? [{ kind: 'polyline', points: pts, closed: true }] : [];
+        }
+        const s = edge.start;
+        const e = edge.end;
+        pts.push(toUv(s.x, s.y, s.z));
+        for (let k = 1; k < steps; k += 1) {
+          const p = edge.pointAt(k / steps);
+          pts.push(toUv(p.x, p.y, p.z));
+        }
+        pts.push(toUv(e.x, e.y, e.z));
+        return pts.length >= 2 ? [{ kind: 'polyline', points: pts }] : [];
+      };
+
+      const curveEndpoints = (c: SketchOutlineCurve): { a: [number, number]; b: [number, number] } | null => {
+        if (c.kind === 'line') return { a: c.a, b: c.b };
+        if (c.kind === 'arc') return { a: c.start, b: c.end };
+        if (c.kind === 'polyline' && !c.closed && c.points.length >= 2) {
+          return { a: c.points[0]!, b: c.points[c.points.length - 1]! };
+        }
+        return null;
+      };
+
+      const reverseCurve = (c: SketchOutlineCurve): SketchOutlineCurve => {
+        if (c.kind === 'line') return { kind: 'line', a: c.b, b: c.a };
+        if (c.kind === 'arc') {
+          return { kind: 'arc', start: c.end, mid: c.mid, end: c.start, center: c.center, radius: c.radius };
+        }
+        if (c.kind === 'polyline') {
+          return { kind: 'polyline', points: [...c.points].reverse(), ...(c.closed ? { closed: true } : {}) };
+        }
+        return c;
+      };
+
+      /** Collapse a closed chain of co-circular arcs into one exact full circle. */
+      const simplifyArcChain = (chain: SketchOutlineCurve[]): SketchOutlineCurve[] => {
+        if (chain.length >= 2 && chain.every((c) => c.kind === 'arc')) {
+          const arcs = chain as Extract<SketchOutlineCurve, { kind: 'arc' }>[];
+          const c0 = arcs[0]!;
+          const sameCircle = arcs.every(
+            (a) => ptDist2(a.center, c0.center) <= 1e-3 && Math.abs(a.radius - c0.radius) <= 1e-3,
+          );
+          if (sameCircle) {
+            let totalSweep = 0;
+            for (const a of arcs) {
+              const tau = Math.PI * 2;
+              const wrap = (ang: number) => ((ang % tau) + tau) % tau;
+              const sa = wrap(Math.atan2(a.start[1] - c0.center[1], a.start[0] - c0.center[0]));
+              const ma = wrap(Math.atan2(a.mid[1] - c0.center[1], a.mid[0] - c0.center[0]));
+              const ea = wrap(Math.atan2(a.end[1] - c0.center[1], a.end[0] - c0.center[0]));
+              const ccwEnd = (ea - sa + tau) % tau;
+              const ccwMid = (ma - sa + tau) % tau;
+              const sweep = ccwMid <= ccwEnd + 1e-3 ? ccwEnd : tau - ccwEnd;
+              totalSweep += sweep;
+            }
+            if (Math.abs(totalSweep - Math.PI * 2) <= 0.05) {
+              return [{ kind: 'circle', center: c0.center, radius: c0.radius }];
+            }
+          }
+        }
+        return chain;
+      };
+
+      const chainOpenCurves = (curves: SketchOutlineCurve[]): SketchOutlineCurve[][] | null => {
+        const result: SketchOutlineCurve[][] = [];
+        const open: SketchOutlineCurve[] = [];
+        for (const c of curves) {
+          if (c.kind === 'circle' || (c.kind === 'polyline' && c.closed)) {
+            result.push([c]);
+          } else {
+            open.push(c);
+          }
+        }
+        const used = new Array<boolean>(open.length).fill(false);
+        const EPS = 1e-3;
+        for (let seed = 0; seed < open.length; seed += 1) {
+          if (used[seed]) continue;
+          used[seed] = true;
+          const chain: SketchOutlineCurve[] = [open[seed]!];
+          const seedEnds = curveEndpoints(open[seed]!);
+          if (!seedEnds) return null;
+          const startPt = seedEnds.a;
+          let tip = seedEnds.b;
+          let closed = false;
+          for (let guard = 0; guard < open.length + 1; guard += 1) {
+            if (chain.length >= 2 && ptDist2(tip, startPt) <= EPS) {
+              closed = true;
+              break;
+            }
+            let bestIdx = -1;
+            let bestRev = false;
+            let bestD = EPS;
+            for (let j = 0; j < open.length; j += 1) {
+              if (used[j]) continue;
+              const ends = curveEndpoints(open[j]!);
+              if (!ends) continue;
+              const da = ptDist2(ends.a, tip);
+              if (da <= bestD) {
+                bestD = da;
+                bestIdx = j;
+                bestRev = false;
+              }
+              const db = ptDist2(ends.b, tip);
+              if (db <= bestD) {
+                bestD = db;
+                bestIdx = j;
+                bestRev = true;
+              }
+            }
+            if (bestIdx < 0) break;
+            used[bestIdx] = true;
+            const nextCurve = bestRev ? reverseCurve(open[bestIdx]!) : open[bestIdx]!;
+            chain.push(nextCurve);
+            const nextEnds = curveEndpoints(nextCurve)!;
+            tip = nextEnds.b;
+          }
+          if (!closed && !(chain.length >= 2 && ptDist2(tip, startPt) <= EPS)) {
+            return null;
+          }
+          result.push(simplifyArcChain(chain));
+        }
+        return result.length > 0 ? result : null;
+      };
+
+      const extractFaceCurves = (face: Face): SketchOutlineCurve[][] | null => {
+        const wires = [face.outerWire(), ...face.innerWires()];
+        const loopsOut: SketchOutlineCurve[][] = [];
+        for (const wire of wires) {
+          const edges = wire.edges();
+          if (edges.length === 0) continue;
+          const wireCurves: SketchOutlineCurve[] = [];
+          for (const e of edges) {
+            wireCurves.push(...extractEdgeCurves(e));
+          }
+          if (wireCurves.length === 0) return null;
+          const chained = chainOpenCurves(wireCurves);
+          if (!chained) return null;
+          loopsOut.push(...chained);
+        }
+        return loopsOut.length > 0 ? loopsOut : null;
+      };
+
+      // Fast path: single coplanar face on this plane.
+      if (coplanarIndices.length === 1) {
+        const curveLoops = extractFaceCurves(targetFace);
+        if (!curveLoops) return null;
+        const loops = outlineLoopsFromCurves(curveLoops);
+        return loops.length === curveLoops.length && loops.length > 0 ? { loops, curves: curveLoops } : null;
+      }
+
+      // Multiple coplanar faces exist: find the connected component touching targetFace.
+      const faceCurvesList = coplanarIndices.map((fi) => {
+        const f = faces[fi]!;
+        const wires = [f.outerWire(), ...f.innerWires()];
+        const list: SketchOutlineCurve[] = [];
+        for (const w of wires) {
+          for (const e of w.edges()) list.push(...extractEdgeCurves(e));
+        }
+        return list;
+      });
+      const sampleCurvePoints = (c: SketchOutlineCurve): [number, number][] => {
+        if (c.kind === 'line') return [c.a, c.b, [(c.a[0] + c.b[0]) * 0.5, (c.a[1] + c.b[1]) * 0.5]];
+        if (c.kind === 'arc') return [c.start, c.mid, c.end];
+        if (c.kind === 'circle') {
+          return [
+            [c.center[0] + c.radius, c.center[1]],
+            [c.center[0] - c.radius, c.center[1]],
+            [c.center[0], c.center[1] + c.radius],
+            [c.center[0], c.center[1] - c.radius],
+          ];
+        }
+        return c.points;
+      };
+      const curvesOverlap = (a: SketchOutlineCurve, b: SketchOutlineCurve): boolean => {
+        if (a.kind === 'line' && b.kind === 'line') {
+          const dx = a.b[0] - a.a[0], dy = a.b[1] - a.a[1];
+          const lenA = Math.hypot(dx, dy);
+          const bx = b.b[0] - b.a[0], by = b.b[1] - b.a[1];
+          const lenB = Math.hypot(bx, by);
+          if (lenA < 1e-5 || lenB < 1e-5) return false;
+          const ux = dx / lenA, uy = dy / lenA;
+          if (Math.abs((ux * bx + uy * by) / lenB) < 0.999) return false;
+          const wx = b.a[0] - a.a[0], wy = b.a[1] - a.a[1];
+          const s0 = wx * ux + wy * uy;
+          if (Math.hypot(wx - s0 * ux, wy - s0 * uy) > 1e-3) return false;
+          const s1 = (b.b[0] - a.a[0]) * ux + (b.b[1] - a.a[1]) * uy;
+          return Math.min(lenA, Math.max(s0, s1)) - Math.max(0, Math.min(s0, s1)) > 1e-3;
+        }
+        if (a.kind === 'arc' && b.kind === 'arc') {
+          if (ptDist2(a.center, b.center) > 1e-3 || Math.abs(a.radius - b.radius) > 1e-3) return false;
+          const sameEnds =
+            (ptDist2(a.start, b.start) <= 1e-3 && ptDist2(a.end, b.end) <= 1e-3) ||
+            (ptDist2(a.start, b.end) <= 1e-3 && ptDist2(a.end, b.start) <= 1e-3);
+          return sameEnds && ptDist2(a.mid, b.mid) <= 1e-2;
+        }
+        if (a.kind === 'circle' && b.kind === 'circle') {
+          return ptDist2(a.center, b.center) <= 1e-3 && Math.abs(a.radius - b.radius) <= 1e-3;
+        }
+        const pa = sampleCurvePoints(a);
+        const pb = sampleCurvePoints(b);
+        let matches = 0;
+        for (const p of pa) {
+          if (pb.some((q) => ptDist2(p, q) <= 1e-3)) matches += 1;
+        }
+        return matches >= 2;
+      };
+      const facesTouch = (ia: number, ib: number): boolean => {
+        for (const ca of faceCurvesList[ia]!) {
+          for (const cb of faceCurvesList[ib]!) {
+            if (curvesOverlap(ca, cb)) return true;
+          }
+        }
+        return false;
+      };
+
+      const visited = new Set<number>([0]);
+      const queue = [0];
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        for (let j = 0; j < coplanarIndices.length; j += 1) {
+          if (visited.has(j)) continue;
+          if (facesTouch(cur, j)) {
+            visited.add(j);
+            queue.push(j);
+          }
+        }
+      }
+
+      if (visited.size === 1) {
+        // Other coplanar faces are disconnected islands — just return targetFace!
+        const curveLoops = extractFaceCurves(targetFace);
+        if (!curveLoops) return null;
+        const loops = outlineLoopsFromCurves(curveLoops);
+        return loops.length === curveLoops.length && loops.length > 0 ? { loops, curves: curveLoops } : null;
+      }
+
+      // Connected coplanar group: subtract shared internal line overlaps and cancel shared arcs/curves.
+      const subtractLineOverlaps = (
+        line: Extract<SketchOutlineCurve, { kind: 'line' }>,
+        others: SketchOutlineCurve[],
+      ): SketchOutlineCurve[] => {
+        const dx = line.b[0] - line.a[0], dy = line.b[1] - line.a[1];
+        const len = Math.hypot(dx, dy);
+        if (len < 1e-4) return [];
+        const ux = dx / len, uy = dy / len;
+        const cuts: [number, number][] = [];
+        for (const o of others) {
+          if (o.kind !== 'line') continue;
+          const odx = o.b[0] - o.a[0], ody = o.b[1] - o.a[1];
+          const olen = Math.hypot(odx, ody);
+          if (olen < 1e-4) continue;
+          if (Math.abs((ux * odx + uy * ody) / olen) < 0.999) continue;
+          const wx = o.a[0] - line.a[0], wy = o.a[1] - line.a[1];
+          const s0 = wx * ux + wy * uy;
+          if (Math.hypot(wx - s0 * ux, wy - s0 * uy) > 1e-3) continue;
+          const s1 = (o.b[0] - line.a[0]) * ux + (o.b[1] - line.a[1]) * uy;
+          const lo = Math.max(0, Math.min(s0, s1));
+          const hi = Math.min(len, Math.max(s0, s1));
+          if (hi - lo > 1e-4) cuts.push([lo, hi]);
+        }
+        if (cuts.length === 0) return [line];
+        cuts.sort((x, y) => x[0] - y[0]);
+        const out: SketchOutlineCurve[] = [];
+        let cursor = 0;
+        for (const [lo, hi] of cuts) {
+          if (lo > cursor + 1e-4) {
+            out.push({
+              kind: 'line',
+              a: [line.a[0] + ux * cursor, line.a[1] + uy * cursor],
+              b: [line.a[0] + ux * lo, line.a[1] + uy * lo],
+            });
+          }
+          if (hi > cursor) cursor = hi;
+        }
+        if (len > cursor + 1e-4) {
+          out.push({
+            kind: 'line',
+            a: [line.a[0] + ux * cursor, line.a[1] + uy * cursor],
+            b: line.b,
+          });
+        }
+        return out;
+      };
+
+      const groupIdx = [...visited];
+      const kept: SketchOutlineCurve[] = [];
+      for (const gi of groupIdx) {
+        const others: SketchOutlineCurve[] = [];
+        for (const gj of groupIdx) {
+          if (gj !== gi) others.push(...faceCurvesList[gj]!);
+        }
+        for (const c of faceCurvesList[gi]!) {
+          if (c.kind === 'line') {
+            kept.push(...subtractLineOverlaps(c, others));
+          } else if (!others.some((o) => curvesOverlap(c, o))) {
+            kept.push(c);
+          }
+        }
+      }
+      const curveLoops = chainOpenCurves(kept);
+      if (!curveLoops) return null;
+      const loops = outlineLoopsFromCurves(curveLoops);
+      return loops.length === curveLoops.length && loops.length > 0 ? { loops, curves: curveLoops } : null;
+    });
   }
 
   /**

@@ -7,6 +7,8 @@ import { SketchPlacement, type PlaneId } from './placement';
 import { playheadLimit, sketchSuppressedAtPlayhead } from './visibility';
 import type { Pt } from './store';
 import type { OutlineState } from './outlineEdit';
+import { readOutlineCurves, type SketchOutlineCurve } from './outlineCurves';
+export type { SketchOutlineCurve } from './outlineCurves';
 import type { SketchText } from './text';
 import * as THREE from 'three';
 
@@ -278,6 +280,8 @@ export interface SketchParams {
   placement?: SketchPlacement;
   /** Face boundary, in sketch coordinates, so a sketch on a face can extrude the border. */
   outline?: [number, number][][];
+  /** Exact analytic B-Rep boundary curves for each projected face outline loop (parallel to `outline`). */
+  outlineCurves?: SketchOutlineCurve[][];
   /** Dimensions and corner edits that rebuild `outline`. Segment indexes refer to `source`. */
   outlineState?: OutlineState;
   /**
@@ -318,6 +322,7 @@ export interface SketchRecord {
   solved: Record<string, number[]>;
   placement: SketchPlacement | null;
   outline: [number, number][][];
+  outlineCurves?: SketchOutlineCurve[][];
   outlineState?: OutlineState;
   host: SketchHost | null;
   offsets?: SketchOffsetRelation[];
@@ -1209,6 +1214,7 @@ export function readSketch(feature: FeatureNode): SketchRecord | null {
     solved: hydrated.solved,
     placement: readPlacement(params.placement),
     outline: readOutline(params.outline),
+    outlineCurves: readOutlineCurves(params.outlineCurves),
     outlineState: readOutlineState(params.outlineState),
     host: readHost(feature.refs.host),
     offsets: readOffsets(params.offsets),

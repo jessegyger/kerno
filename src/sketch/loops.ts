@@ -108,6 +108,7 @@ interface DeferredArc {
   start: [number, number];
   end: [number, number];
   mid: [number, number];
+  boundaryId?: string;
 }
 
 interface CircleCandidate {
@@ -120,6 +121,7 @@ interface CircleCandidate {
   minY: number;
   maxX: number;
   maxY: number;
+  boundaryId?: string;
 }
 
 interface PolyStats {
@@ -219,23 +221,117 @@ export function documentLoops(doc: DocumentModel, includeHidden = false): Sketch
         // A bad expression does not close a region.
       }
     }
-    sketch.outline.forEach((loop, loopIndex) => {
-      const boundaryId = sketch.host
-        ? `host:${sketch.host.body}:${sketch.host.name}`
-        : `face:${sketch.id}:${loopIndex}`;
-      for (let point = 0; point < loop.length; point += 1) {
-        const a = into(loop[point]);
-        const b = into(loop[(point + 1) % loop.length]);
-        group.segs.push({
-          sketchId: sketch.id,
-          lineId: outlineEdgeId(sketch.id, loopIndex, point),
-          a,
-          b,
-          boundaryId,
+    const hasEditedOutlineState = Boolean(
+      sketch.outlineState &&
+        (sketch.outlineState.dimensions.length > 0 ||
+          sketch.outlineState.fillets.length > 0 ||
+          sketch.outlineState.chamfers.length > 0 ||
+          sketch.outlineState.offsets.length > 0),
+    );
+    const useExactOutlineCurves = Boolean(
+      !hasEditedOutlineState && sketch.outlineCurves && sketch.outlineCurves.length > 0,
+    );
+    if (useExactOutlineCurves) {
+      sketch.outlineCurves!.forEach((curveLoop, loopIndex) => {
+        const boundaryId = sketch.host
+          ? `host:${sketch.host.body}:${sketch.host.name}`
+          : `face:${sketch.id}:${loopIndex}`;
+        curveLoop.forEach((curve, curveIndex) => {
+          const lineId = outlineEdgeId(sketch.id, loopIndex, curveIndex);
+          if (curve.kind === 'line') {
+            const a = into(curve.a);
+            const b = into(curve.b);
+            group.segs.push({
+              sketchId: sketch.id,
+              lineId,
+              a,
+              b,
+              boundaryId,
+            });
+            group.endpoints.push(a, b);
+          } else if (curve.kind === 'circle') {
+            const r = curve.radius;
+            if (!(r > 1e-6)) return;
+            const poly = circlePolygonPoints(curve.center, r, 64);
+            const uv = sameFrame ? poly : poly.map(into);
+            const center = sameFrame ? curve.center : into(curve.center);
+            if (!sameFrame && signedArea(uv) < 0) uv.reverse();
+            let minX = Infinity;
+            let minY = Infinity;
+            let maxX = -Infinity;
+            let maxY = -Infinity;
+            for (const p of uv) {
+              if (p[0] < minX) minX = p[0];
+              if (p[0] > maxX) maxX = p[0];
+              if (p[1] < minY) minY = p[1];
+              if (p[1] > maxY) maxY = p[1];
+            }
+            group.circles.push({
+              sketchId: sketch.id,
+              lineId,
+              center,
+              radius: r,
+              uv,
+              minX,
+              minY,
+              maxX,
+              maxY,
+              boundaryId,
+            });
+          } else if (curve.kind === 'arc') {
+            const start = into(curve.start);
+            const end = into(curve.end);
+            const mid = into(curve.mid);
+            group.arcs.push({
+              sketchId: sketch.id,
+              lineId,
+              start,
+              end,
+              mid,
+              boundaryId,
+            });
+            group.endpoints.push(start, end);
+          } else if (curve.kind === 'polyline' && curve.points.length >= 2) {
+            const pts = curve.points.map(into);
+            const count = curve.closed ? pts.length : pts.length - 1;
+            if (!curve.closed) {
+              group.endpoints.push(pts[0]!, pts[pts.length - 1]!);
+            }
+            for (let k = 0; k < count; k += 1) {
+              const a = pts[k]!;
+              const b = pts[(k + 1) % pts.length]!;
+              group.segs.push({
+                sketchId: sketch.id,
+                lineId,
+                a,
+                b,
+                boundaryId,
+                aInterior: Boolean(curve.closed) || k > 0,
+                bInterior: Boolean(curve.closed) || k + 1 < count,
+              });
+            }
+          }
         });
-        group.endpoints.push(a);
-      }
-    });
+      });
+    } else {
+      sketch.outline.forEach((loop, loopIndex) => {
+        const boundaryId = sketch.host
+          ? `host:${sketch.host.body}:${sketch.host.name}`
+          : `face:${sketch.id}:${loopIndex}`;
+        for (let point = 0; point < loop.length; point += 1) {
+          const a = into(loop[point]);
+          const b = into(loop[(point + 1) % loop.length]);
+          group.segs.push({
+            sketchId: sketch.id,
+            lineId: outlineEdgeId(sketch.id, loopIndex, point),
+            a,
+            b,
+            boundaryId,
+          });
+          group.endpoints.push(a);
+        }
+      });
+    }
     for (const circle of sketch.circles) {
       if (circle.construction || sketch.entities[circle.id]?.construction) continue;
       try {
@@ -533,7 +629,7 @@ function closedLoopsFromGroup(
     if (!disjoint[i]) {
       emitSplitCircleSegments(c, endpoints, straightSegs, combinedSegs, arcs);
     } else {
-      let key = `${c.sketchId}|${c.lineId}`;
+      let key = `${c.sketchId}|${c.boundaryId ?? c.lineId}`;
       if (usedKeys.has(key)) {
         let suffix = 2;
         while (usedKeys.has(`${key}~${suffix}`)) suffix += 1;
@@ -660,6 +756,7 @@ function emitSplitCircleSegments(
         lineId: circle.lineId,
         a: circle.uv[point],
         b: circle.uv[(point + 1) % circle.uv.length],
+        ...(circle.boundaryId ? { boundaryId: circle.boundaryId } : {}),
         aInterior: true,
         bInterior: true,
       });
@@ -688,6 +785,7 @@ function emitSplitCircleSegments(
         lineId: circle.lineId,
         a: prev,
         b: pt,
+        ...(circle.boundaryId ? { boundaryId: circle.boundaryId } : {}),
         aInterior: j - 1 > 0,
         bInterior: j < steps,
       });
@@ -709,6 +807,7 @@ function emitSplitArcSegments(
         lineId: arc.lineId,
         a: poly[point],
         b: poly[point + 1],
+        ...(arc.boundaryId ? { boundaryId: arc.boundaryId } : {}),
         aInterior: point > 0,
         bInterior: point + 1 < poly.length - 1,
       });
@@ -770,7 +869,7 @@ function emitSplitArcSegments(
       const throughCenter =
         seg.sketchId === arc.sketchId &&
         Math.hypot(fx + tClose * dx, fy + tClose * dy) <= centerTol;
-      if (!nearArc && !fromCenter && !throughCenter) continue;
+      if (!nearArc && !fromCenter && !throughCenter && !arc.boundaryId) continue;
       const bCoef = 2 * (fx * dx + fy * dy);
       const cCoef = fx * fx + fy * fy - radius * radius;
       const disc = bCoef * bCoef - 4 * lenSq * cCoef;

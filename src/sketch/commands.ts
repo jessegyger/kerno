@@ -226,6 +226,24 @@ const OutlineSchema = z.preprocess(
   z.array(z.array(XyPoint).min(3)).min(1),
 );
 
+const OutlineCurveSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('line'), a: z.tuple([z.number(), z.number()]), b: z.tuple([z.number(), z.number()]) }),
+  z.object({ kind: z.literal('circle'), center: z.tuple([z.number(), z.number()]), radius: z.number().positive() }),
+  z.object({
+    kind: z.literal('arc'),
+    start: z.tuple([z.number(), z.number()]),
+    mid: z.tuple([z.number(), z.number()]),
+    end: z.tuple([z.number(), z.number()]),
+    center: z.tuple([z.number(), z.number()]),
+    radius: z.number().positive(),
+  }),
+  z.object({
+    kind: z.literal('polyline'),
+    points: z.array(z.tuple([z.number(), z.number()])).min(2),
+    closed: z.boolean().optional(),
+  }),
+]);
+
 const CreateSchema = z.object({
   id: z.string().optional(),
   name: z.string().optional(),
@@ -240,6 +258,7 @@ const CreateSchema = z.object({
     })
     .optional(),
   outline: OutlineSchema.optional(),
+  outlineCurves: z.array(z.array(OutlineCurveSchema)).optional(),
   /**
    * Dimensions on an outline loop, by vertex index. The loop stays the profile.
    * a and b are vertex indexes. expr is "20", "20 mm", or { expr, unit }.
@@ -283,6 +302,7 @@ globalCommandRegistry.register({
     const plane = params.plane as PlaneId;
     const placement = params.placement as SketchPlacement | undefined;
     const outline = params.outline as [number, number][][] | undefined;
+    const outlineCurves = params.outlineCurves;
     const host = params.host as SketchHost | undefined;
     const ctx = parameterContext(doc);
     let outlineState: OutlineState | undefined;
@@ -315,6 +335,7 @@ globalCommandRegistry.register({
         lines: [] as SketchParams['lines'],
         ...(placement ? { placement } : {}),
         ...(solvedOutline && solvedOutline.length > 0 ? { outline: solvedOutline } : {}),
+        ...(outlineCurves && outlineCurves.length > 0 ? { outlineCurves } : {}),
         ...(outlineState ? { outlineState } : {}),
       }) as unknown as Record<string, unknown>,
       refs: {

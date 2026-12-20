@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import * as ClipperModule from 'clipper-lib';
+import type ClipperLibType from 'clipper-lib';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
@@ -21,6 +23,143 @@ const ARROW_SCREEN_PX = 70;
 const UP = new THREE.Vector3(0, 1, 0);
 const _toCam = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
+const LOOP_UNION_SCALE = 10_000;
+
+function getClipperLib(): typeof ClipperLibType | null {
+  const mod = ClipperModule as unknown as {
+    Clipper?: unknown;
+    default?: { Clipper?: unknown; default?: { Clipper?: unknown } };
+  };
+  if (mod?.Clipper) return mod as unknown as typeof ClipperLibType;
+  if (mod?.default?.Clipper) return mod.default as unknown as typeof ClipperLibType;
+  if (mod?.default?.default?.Clipper) return mod.default.default as unknown as typeof ClipperLibType;
+  const g = globalThis as {
+    ClipperLib?: typeof ClipperLibType;
+    self?: { ClipperLib?: typeof ClipperLibType };
+  };
+  if (g.ClipperLib?.Clipper) return g.ClipperLib;
+  if (g.self?.ClipperLib?.Clipper) return g.self.ClipperLib;
+  return null;
+}
+
+function signedLoopArea(ring: readonly [number, number][]): number {
+  let s = 0;
+  for (let i = 0; i < ring.length; i += 1) {
+    const a = ring[i]!;
+    const b = ring[(i + 1) % ring.length]!;
+    s += a[0] * b[1] - b[0] * a[1];
+  }
+  return s * 0.5;
+}
+
+function loopGroupKey(loop: SketchLoop): string {
+  const p = loop.placement;
+  const pk = p
+    ? `${p.origin.map((v) => v.toFixed(4)).join(',')}|${p.normal.map((v) => v.toFixed(4)).join(',')}|${p.x.map((v) => v.toFixed(4)).join(',')}`
+    : '';
+  return `${loop.plane}|${pk}`;
+}
+
+/**
+ * Union adjacent/overlapping coplanar sketch loops into clean outer+hole regions so the
+ * live extrude preview renders a single smooth cap without internal design-loop seam lines.
+ */
+export function unionCoplanarLoopsForPreview(loops: SketchLoop[]): SketchLoop[] {
+  if (loops.length <= 1) return loops;
+  const Clipper = getClipperLib();
+  if (!Clipper) return loops;
+
+  const groups = new Map<string, SketchLoop[]>();
+  for (const loop of loops) {
+    const key = loopGroupKey(loop);
+    const list = groups.get(key);
+    if (list) list.push(loop);
+    else groups.set(key, [loop]);
+  }
+
+  const result: SketchLoop[] = [];
+  for (const group of groups.values()) {
+    if (group.length <= 1) {
+      result.push(...group);
+      continue;
+    }
+    try {
+      const clipper = new Clipper.Clipper();
+      let added = 0;
+      const toPath = (ring: readonly [number, number][], wantCCW: boolean) => {
+        if (ring.length < 3) return null;
+        const area = signedLoopArea(ring);
+        if (Math.abs(area) < 1e-8) return null;
+        const pts = area > 0 === wantCCW ? ring : [...ring].reverse();
+        return pts.map(([u, v]) => ({
+          X: Math.round(u * LOOP_UNION_SCALE),
+          Y: Math.round(v * LOOP_UNION_SCALE),
+        }));
+      };
+      for (const loop of group) {
+        const outer = toPath(loop.uv, true);
+        if (!outer) continue;
+        clipper.AddPath(outer, Clipper.PolyType.ptSubject, true);
+        added += 1;
+        for (const hole of loop.holes ?? []) {
+          const hp = toPath(hole, false);
+          if (hp) clipper.AddPath(hp, Clipper.PolyType.ptSubject, true);
+        }
+      }
+      if (added < 2) {
+        result.push(...group);
+        continue;
+      }
+
+      const tree = new Clipper.PolyTree();
+      const ok = clipper.Execute(
+        Clipper.ClipType.ctUnion,
+        tree,
+        Clipper.PolyFillType.pftNonZero,
+        Clipper.PolyFillType.pftNonZero,
+      );
+      if (!ok) {
+        result.push(...group);
+        continue;
+      }
+
+      const base = group[0]!;
+      const anySharesFace = group.some((l) => l.lineIds.some((id) => id.startsWith('face:')));
+      const baseLineIds = anySharesFace
+        ? ['face:merged', ...base.lineIds]
+        : base.lineIds;
+      const toUv = (path: Array<{ X: number; Y: number }>): [number, number][] =>
+        path.map((pt) => [pt.X / LOOP_UNION_SCALE, pt.Y / LOOP_UNION_SCALE]);
+
+      const merged: SketchLoop[] = [];
+      const collect = (node: ClipperLibType.PolyNode) => {
+        for (const child of node.Childs()) {
+          if (child.IsHole()) continue;
+          const outerPath = Clipper.Clipper.CleanPolygon(child.Contour(), 1.5);
+          if (outerPath.length < 3) continue;
+          const holes: [number, number][][] = [];
+          for (const holeNode of child.Childs()) {
+            const holePath = Clipper.Clipper.CleanPolygon(holeNode.Contour(), 1.5);
+            if (holePath.length >= 3) holes.push(toUv(holePath));
+            // Any islands inside this hole become their own outer regions
+            collect(holeNode);
+          }
+          merged.push({
+            ...base,
+            uv: toUv(outerPath),
+            holes,
+            lineIds: baseLineIds,
+          });
+        }
+      };
+      collect(tree);
+      result.push(...(merged.length > 0 ? merged : group));
+    } catch {
+      result.push(...group);
+    }
+  }
+  return result;
+}
 
 export interface ExtrudeArrow {
   side: number;
@@ -268,7 +407,8 @@ function extrudeLoopsIntoGroup(
         ]
       : [{ start: range.start, end: range.end, taper: taperDeg }];
 
-  for (const item of loops) {
+  const mergedLoops = unionCoplanarLoopsForPreview(loops);
+  for (const item of mergedLoops) {
     try {
       const shape = shapeFrom(item.uv, item.holes);
       if (!shape) continue;

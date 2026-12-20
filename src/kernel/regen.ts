@@ -265,11 +265,14 @@ export function buildDocumentBodies(
           const nextSolved = (feature.params as { solved?: unknown }).solved;
           const prevOutline = (prevParams as { outline?: unknown }).outline;
           const nextOutline = (feature.params as { outline?: unknown }).outline;
+          const prevOutlineCurves = (prevParams as { outlineCurves?: unknown }).outlineCurves;
+          const nextOutlineCurves = (feature.params as { outlineCurves?: unknown }).outlineCurves;
           const prevPlace = (prevParams as { placement?: unknown }).placement;
           const nextPlace = (feature.params as { placement?: unknown }).placement;
           if (
             JSON.stringify(prevSolved) !== JSON.stringify(nextSolved) ||
             JSON.stringify(prevOutline) !== JSON.stringify(nextOutline) ||
+            JSON.stringify(prevOutlineCurves) !== JSON.stringify(nextOutlineCurves) ||
             JSON.stringify(prevPlace) !== JSON.stringify(nextPlace)
           ) {
             resolvedSketches[feature.id] = feature.params;

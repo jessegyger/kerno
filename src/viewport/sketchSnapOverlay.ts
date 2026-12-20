@@ -721,6 +721,7 @@ let hostGeometryCache: {
   plane: PlaneId;
   placementKey: string;
   outline: unknown;
+  outlineCurves: unknown;
   result: HostSnapGeometry;
 } | null = null;
 
@@ -870,6 +871,10 @@ export function hostGeometry(
     record && record.plane === plane && coplanarPlacement(record.placement, sketch.placement)
       ? record.outline
       : null;
+  const activeOutlineCurves =
+    record && record.plane === plane && coplanarPlacement(record.placement, sketch.placement)
+      ? (record.outlineCurves ?? null)
+      : null;
 
   const frame = frameVectors(plane, sketch.placement);
   const camSide = straightOnCamSide(camera, frame.normal);
@@ -977,12 +982,48 @@ export function hostGeometry(
     hostGeometryCache.bodyVisKey === bodyVisKey &&
     hostGeometryCache.plane === plane &&
     hostGeometryCache.placementKey === pKey &&
-    hostGeometryCache.outline === activeOutline
+    hostGeometryCache.outline === activeOutline &&
+    hostGeometryCache.outlineCurves === activeOutlineCurves
   ) {
     base = hostGeometryCache.result;
   } else {
     const uv: UvSeg[] = [];
-    if (activeOutline) {
+    const exactLines: UvSeg[] = [];
+    const exactArcs: HostArc[] = [];
+    if (activeOutlineCurves && activeOutlineCurves.length > 0) {
+      for (const loop of activeOutlineCurves) {
+        for (const c of loop) {
+          if (c.kind === 'line') {
+            exactLines.push({ a: c.a, b: c.b });
+          } else if (c.kind === 'circle') {
+            const rim: Uv = [c.center[0] + c.radius, c.center[1]];
+            const opp: Uv = [c.center[0] - c.radius, c.center[1]];
+            exactArcs.push({
+              center: c.center,
+              radius: c.radius,
+              a: rim,
+              b: rim,
+              mid: opp,
+              closed: true,
+            });
+          } else if (c.kind === 'arc') {
+            exactArcs.push({
+              center: c.center,
+              radius: c.radius,
+              a: c.start,
+              b: c.end,
+              mid: c.mid,
+              closed: false,
+            });
+          } else if (c.kind === 'polyline' && c.points.length >= 2) {
+            const count = c.closed ? c.points.length : c.points.length - 1;
+            for (let i = 0; i < count; i += 1) {
+              uv.push({ a: c.points[i]!, b: c.points[(i + 1) % c.points.length]! });
+            }
+          }
+        }
+      }
+    } else if (activeOutline) {
       for (const loop of activeOutline) {
         for (let i = 0; i < loop.length; i += 1) {
           uv.push({ a: loop[i], b: loop[(i + 1) % loop.length] });
@@ -1008,9 +1049,33 @@ export function hostGeometry(
       if (uv.length > 1500) break;
     }
     const curves = uv.length > 1500 ? { lines: uv.slice(0, 600), arcs: [] } : curvesOnPlane(uv);
+    // Prefer exact Float64 B-Rep arcs/circles from outlineCurves over fitted display-mesh arcs.
+    const mergedArcs: HostArc[] = [...exactArcs];
+    for (const fitted of curves.arcs) {
+      const dup = exactArcs.some(
+        (ex) =>
+          Math.hypot(ex.center[0] - fitted.center[0], ex.center[1] - fitted.center[1]) <= 0.05 &&
+          Math.abs(ex.radius - fitted.radius) <= 0.05,
+      );
+      if (!dup) mergedArcs.push(fitted);
+    }
+    const mergedLines: UvSeg[] = [...exactLines];
+    for (const seg of curves.lines) {
+      const onExactArc = exactArcs.some((ex) => {
+        const ra = Math.abs(Math.hypot(seg.a[0] - ex.center[0], seg.a[1] - ex.center[1]) - ex.radius);
+        const rb = Math.abs(Math.hypot(seg.b[0] - ex.center[0], seg.b[1] - ex.center[1]) - ex.radius);
+        const mx = (seg.a[0] + seg.b[0]) * 0.5;
+        const my = (seg.a[1] + seg.b[1]) * 0.5;
+        const rm = Math.abs(Math.hypot(mx - ex.center[0], my - ex.center[1]) - ex.radius);
+        const len = Math.hypot(seg.b[0] - seg.a[0], seg.b[1] - seg.a[1]);
+        const sag = (len * len) / (8 * Math.max(ex.radius, 1e-3));
+        return ra <= 0.05 && rb <= 0.05 && rm <= sag + 0.05;
+      });
+      if (!onExactArc) mergedLines.push(seg);
+    }
     base = {
-      lines: curves.lines.map((seg) => ({ a: toWorld(seg.a, plane, sketch.placement), b: toWorld(seg.b, plane, sketch.placement) })),
-      arcs: curves.arcs.map((arc) => worldArc(arc, plane, sketch.placement)),
+      lines: mergedLines.map((seg) => ({ a: toWorld(seg.a, plane, sketch.placement), b: toWorld(seg.b, plane, sketch.placement) })),
+      arcs: mergedArcs.map((arc) => worldArc(arc, plane, sketch.placement)),
     };
     hostGeometryCache = {
       solids,
@@ -1019,6 +1084,7 @@ export function hostGeometry(
       plane,
       placementKey: pKey,
       outline: activeOutline,
+      outlineCurves: activeOutlineCurves,
       result: base,
     };
   }

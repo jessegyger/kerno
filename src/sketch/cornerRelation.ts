@@ -846,6 +846,7 @@ function paramsOf(sketch: SketchRecord): SketchParams {
     solved: sketch.solved,
     ...(sketch.placement ? { placement: sketch.placement } : {}),
     ...(sketch.outline.length ? { outline: sketch.outline } : {}),
+    ...(sketch.outlineCurves?.length ? { outlineCurves: sketch.outlineCurves } : {}),
     ...(sketch.outlineState ? { outlineState: sketch.outlineState } : {}),
     ...(sketch.offsets?.length ? { offsets: sketch.offsets } : {}),
     ...(sketch.patterns?.length ? { patterns: sketch.patterns } : {}),

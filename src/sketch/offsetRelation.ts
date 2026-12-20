@@ -600,6 +600,7 @@ function paramsKeepingRelations(sketch: SketchRecord, patch: Partial<SketchParam
     solved: patch.solved ?? sketch.solved,
     ...(sketch.placement ? { placement: sketch.placement } : {}),
     ...(sketch.outline.length ? { outline: sketch.outline } : {}),
+    ...(sketch.outlineCurves?.length ? { outlineCurves: sketch.outlineCurves } : {}),
     offsets,
     ...(patch.patterns ?? (sketch.patterns?.length ? sketch.patterns : undefined)
       ? { patterns: patch.patterns ?? sketch.patterns }
