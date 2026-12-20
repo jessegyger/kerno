@@ -41,6 +41,7 @@ import {
   COPLANAR_GROUP_MAX_FACES,
 } from './batchedSolid';
 import { buildFaceKeyMap, expandFaceSelection, positionsBbox, resolveFaceAppearance } from '../core/appearance/faceSelect';
+import { signatureFromOrigin, topoFaceRef } from '../core/naming/topoRef';
 import { useAppearanceStore } from '../ui/appearanceSession';
 import { computeDocumentRecipeHash } from '../session/meshCache';
 import { useDocumentStore } from '../core/commands/store';
@@ -589,6 +590,11 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       outerKey: string;
       innerKeys: string[];
       initialKeys: string[];
+    };
+    /** Coplanar solid faces on the right-clicked face's plane (outside sketch mode). */
+    planeFaces?: {
+      faces: PickedFace[];
+      initialFaces: PickedFace[];
     };
   } | null>(null);
   /** Set while the orbit cursor is showing, so it is cleared on the first move after. */
@@ -16611,14 +16617,18 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           host?: PickedFace['ref'];
         }
       | undefined;
+    let planeFaces: { faces: PickedFace[]; initialFaces: PickedFace[] } | undefined;
     if (faceHit && useSketchStore.getState().mode !== 'draw') {
       const pickToken = faceHit.object.userData?.pickToken as string | undefined;
       const geomType = faceHit.object.userData?.geomType as string | undefined;
       const solid = displaySolids.find((s) => s.bodyId === bodyId);
-      const faceMesh = solid?.faces.find((f) => {
-        const tf = f as { pickToken?: string; faceName?: string };
-        return pickToken && tf.pickToken ? tf.pickToken === pickToken : tf.faceName === faceName;
-      });
+      const faceMeshIdx = solid
+        ? solid.faces.findIndex((f) => {
+            const tf = f as { pickToken?: string; faceName?: string };
+            return pickToken && tf.pickToken ? tf.pickToken === pickToken : tf.faceName === faceName;
+          })
+        : -1;
+      const faceMesh = solid && faceMeshIdx >= 0 ? solid.faces[faceMeshIdx] : undefined;
       const planar =
         geomType === 'plane' ||
         (faceMesh ? isPlanarFace(faceMesh as Parameters<typeof isPlanarFace>[0]) : geomType === undefined);
@@ -16632,6 +16642,43 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             outline: outlineOnFace(faceHit, planeOrigin, picked.normal),
             host: picked.ref,
           };
+          if (solid && faceMeshIdx >= 0) {
+            const keys = buildFaceKeyMap(solid);
+            const startKey = keys[faceMeshIdx];
+            if (startKey) {
+              const matched = new Set(expandFaceSelection(solid, startKey, 'plane'));
+              if (matched.size > 1) {
+                const facesOnPlane: PickedFace[] = [];
+                for (let i = 0; i < solid.faces.length; i += 1) {
+                  if (!matched.has(keys[i])) continue;
+                  const f = solid.faces[i];
+                  const origin: [number, number, number] = f.signature?.centroid
+                    ? [f.signature.centroid[0], f.signature.centroid[1], f.signature.centroid[2]]
+                    : picked.origin;
+                  const n = picked.normal;
+                  const ref = topoFaceRef(
+                    solid.bodyId,
+                    f.faceName,
+                    f.signature ?? signatureFromOrigin(origin),
+                  );
+                  facesOnPlane.push({
+                    bodyId: solid.bodyId,
+                    faceName: f.faceName,
+                    ...(f.pickToken ? { pickToken: f.pickToken } : {}),
+                    origin,
+                    normal: [n[0], n[1], n[2]],
+                    ref,
+                  });
+                }
+                if (facesOnPlane.length > 1) {
+                  planeFaces = {
+                    faces: facesOnPlane,
+                    initialFaces: pickedFacesOf(useSelectionStore.getState().items),
+                  };
+                }
+              }
+            }
+          }
         }
       }
     }
@@ -16685,6 +16732,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       ...(sketchFace ? { sketchFace } : {}),
       ...(menuSketchCurves.length > 0 ? { sketchCurves: menuSketchCurves } : {}),
       ...(loopSelection ? { loopSelection } : {}),
+      ...(planeFaces ? { planeFaces } : {}),
     });
   };
 
@@ -17867,7 +17915,24 @@ function disposeThreeObject(obj: THREE.Object3D): void {
                     },
                   ];
                 })()
-              : undefined
+              : solidMenu.planeFaces
+                ? (() => {
+                    const { faces, initialFaces } = solidMenu.planeFaces!;
+                    const applyFaces = (next: PickedFace[]) =>
+                      useSelectionStore.getState().setFaces(next);
+                    const restore = () =>
+                      useSelectionStore.getState().setFaces(initialFaces);
+                    return [
+                      {
+                        label: 'Select all on this plane',
+                        count: faces.length,
+                        onPreview: () => applyFaces(faces),
+                        onPreviewEnd: restore,
+                        onSelect: () => applyFaces(faces),
+                      },
+                    ];
+                  })()
+                : undefined
           }
           repeatAction={(() => {
             const last = lastCommandTool();

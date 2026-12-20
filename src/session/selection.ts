@@ -108,6 +108,8 @@ interface SelectionState {
   /** Drops the feature highlight only. A selected face stays. */
   clearFeature: () => void;
   setFace: (face: PickedFace | null) => void;
+  /** Replace the selected faces with a batch (e.g. "Select all on this plane"). */
+  setFaces: (faces: PickedFace[]) => void;
   /** Shift or Ctrl click: add a face, or take it away when it is already picked. */
   clickFace: (face: PickedFace, additive: boolean) => void;
   /** Select a whole body. Shift/Ctrl adds to the body set. */
@@ -406,6 +408,14 @@ export const useSelectionStore = create<SelectionState>((set) => ({
       items: face
         ? [...withoutBodies(withoutFaces(state.items)), faceItem(face)]
         : withoutFaces(state.items),
+    })),
+
+  setFaces: (faces) =>
+    set((state) => ({
+      items:
+        faces.length > 0
+          ? [...withoutBodies(withoutFaces(state.items)), ...faces.map(faceItem)]
+          : withoutFaces(state.items),
     })),
 
   clickFace: (face, additive) =>
