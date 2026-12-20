@@ -2,7 +2,7 @@
  * Right-click actions for a feature. Edit comes from the tool that registered it.
  * Hide is not an action.
  */
-import { Fragment, useEffect, useRef, type ReactNode } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Crosshair, Download, Focus, Layers, Orbit, Pencil, RotateCcw } from 'lucide-react';
 import '../core/commands/coreCommands';
@@ -239,6 +239,7 @@ export function FeatureMenu({
   ariaLabel?: string;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
+  const [menuSize, setMenuSize] = useState<{ w: number; h: number } | null>(null);
   useEffect(() => {
     const onPointer = (event: PointerEvent) => {
       if (menuRef.current?.contains(event.target as Node)) return;
@@ -288,8 +289,21 @@ export function FeatureMenu({
     (onResetOrbit ? 1 : 0) +
     (onExport ? 1 : 0);
   const estimatedHeight = topCount * 28 + actions.length * 28 + 44;
-  const maxLeft = typeof window !== 'undefined' ? window.innerWidth - 224 : x;
-  const maxTop = typeof window !== 'undefined' ? window.innerHeight - estimatedHeight - 8 : y;
+  const maxLeft =
+    typeof window !== 'undefined' ? window.innerWidth - (menuSize?.w ?? 224) - 8 : x;
+  const maxTop =
+    typeof window !== 'undefined' ? window.innerHeight - (menuSize?.h ?? estimatedHeight) - 8 : y;
+
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    setMenuSize((prev) =>
+      prev && Math.abs(prev.w - rect.width) < 1 && Math.abs(prev.h - rect.height) < 1
+        ? prev
+        : { w: rect.width, h: rect.height },
+    );
+  }, [x, y, placement, topCount, actions.length]);
 
   const repeatSection: ReactNode[] = [];
   if (repeatAction) {
@@ -562,6 +576,7 @@ export function FeatureMenu({
     <div
       ref={menuRef}
       role="menu"
+      className="gcad-chrome-scroll"
       aria-label={ariaLabel ?? feature?.name ?? 'Viewport'}
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
@@ -572,6 +587,8 @@ export function FeatureMenu({
         position: 'fixed',
         left: Math.max(8, Math.min(x, maxLeft)),
         top: placement === 'down' ? Math.max(8, Math.min(y, maxTop)) : y,
+        maxHeight: 'calc(100dvh - 16px)',
+        overflowY: 'auto',
         ...(placement === 'up' ? { transform: 'translateY(calc(-100% - 6px))' } : {}),
         zIndex: Z_MENU,
       }}

@@ -285,6 +285,7 @@ import { topoEdgeRef } from '../solid/fillet';
 import {
   buildSwipeEdgeCandidates,
   collectSwipedEdges,
+  collectSwipedFaces,
   collectSwipedLoops,
   SWIPE_START_SLOP_PX,
   type SwipeEdgeCandidate,
@@ -1257,11 +1258,11 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     points: { x: number; y: number }[];
     throughAll: boolean;
     hitCount: number;
-    mode?: 'edge' | 'extrude';
+    mode?: 'edge' | 'extrude' | 'face';
   } | null>(null);
   const swipeSelectRef = useRef<{
     pointerId: number;
-    tool: 'fillet' | 'chamfer' | 'extrude';
+    tool: 'fillet' | 'chamfer' | 'extrude' | 'face';
     startX: number;
     startY: number;
     lastX: number;
@@ -15351,12 +15352,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       }
     }
 
-    // Swipe-to-Select for Extrude (sketch profile loops):
-    // Left-click & drag across loops selects every crossed loop while omitting whatever loop the drag started inside.
-    // Hold Shift while swiping to deselect crossed loops. Releasing without dragging (< 6px) replays a normal click.
+    // Swipe-to-Select for Extrude (sketch profile loops) or Press/Pull (Q) solid faces:
+    // - Sketch loops present under cursor -> loop swipe (omits outer starting loop).
+    // - Solid faces (Q / Press-Pull) -> visible face swipe; Shift+drag selects all through behind.
+    // Releasing without dragging (< 6px) replays a normal click.
     if (
       useExtrudeStore.getState().active &&
-      loops.length > 0 &&
       e.button === 0 &&
       e.pointerType !== 'touch' &&
       rendererRef.current &&
@@ -15370,17 +15371,18 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       if (!onExtrudeArrow) {
         const localX = e.clientX - rect.left;
         const localY = e.clientY - rect.top;
-        const startLoop = loopUnderPointer(raycaster, loops);
+        const startLoop = loops.length > 0 ? loopUnderPointer(raycaster, loops) : null;
         const existingRegionKeys = regionKeysOf(useSelectionStore.getState().items);
         const firstSelectedLoop =
           existingRegionKeys.length > 0
             ? loops.find((l) => existingRegionKeys.includes(l.key))
             : undefined;
+        const useFaceSwipe = loops.length === 0 || !startLoop;
         setMarquee(null);
         pressRef.current = null;
         swipeSelectRef.current = {
           pointerId: e.pointerId,
-          tool: 'extrude',
+          tool: useFaceSwipe ? 'face' : 'extrude',
           startX: localX,
           startY: localY,
           lastX: localX,
@@ -16784,7 +16786,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             clearTimeout(stackTimerRef.current);
             stackTimerRef.current = null;
           }
-          if (swipe.tool !== 'extrude') {
+          if (swipe.tool !== 'extrude' && swipe.tool !== 'face') {
             const hiddenBodyIds = new Set(
               Object.values(useDocumentStore.getState().document.bodies)
                 .filter((b) => b.visible === false)
@@ -16807,6 +16809,61 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           } catch {
             // Ignore capture errors on synthetic events
           }
+        }
+        if (swipe.active && swipe.tool === 'face') {
+          const from = { x: swipe.lastX, y: swipe.lastY };
+          const to = { x: localX, y: localY };
+          swipe.lastX = localX;
+          swipe.lastY = localY;
+          const prevPt = swipe.points[swipe.points.length - 1];
+          if (!prevPt || Math.hypot(to.x - prevPt.x, to.y - prevPt.y) >= 3) {
+            swipe.points.push(to);
+            if (swipe.points.length > 240) swipe.points.shift();
+          }
+          const { hits } = collectSwipedFaces({
+            from,
+            to,
+            width: rect.width,
+            height: rect.height,
+            camera: cameraController.camera,
+            objects: solidGroupRef.current.children,
+            throughAll: swipe.throughAll,
+            acceptHit: (hit) => Boolean(solidFaceUserData(hit.object.userData)),
+            keyOfHit: (hit) => {
+              const ud = hit.object.userData;
+              if (!ud?.bodyId) return null;
+              const token = ud.pickToken ?? ud.faceName;
+              return token ? `${ud.bodyId}|${token}` : null;
+            },
+          });
+          if (hits.length > 0) {
+            const extrudeStore = useExtrudeStore.getState();
+            const existingFaces = extrudeStore.faces;
+            for (const { key, hit } of hits) {
+              if (swipe.swipedKeys.has(key)) continue;
+              swipe.swipedKeys.add(key);
+              const picked = faceFromHit(hit);
+              if (!picked) continue;
+              picked.outline = outlineOnFace(hit, picked.origin, picked.normal);
+              const already = existingFaces.some(
+                (f) =>
+                  f.bodyId === picked.bodyId &&
+                  ((picked.pickToken && f.pickToken === picked.pickToken) ||
+                    (picked.faceName && f.faceName === picked.faceName)),
+              );
+              if (!already) {
+                swipe.hitCount += 1;
+                extrudeStore.toggleFace(picked);
+              }
+            }
+          }
+          setSwipeTrail({
+            points: [...swipe.points],
+            throughAll: swipe.throughAll,
+            hitCount: swipe.hitCount,
+            mode: 'face',
+          });
+          return;
         }
         if (swipe.active && swipe.tool === 'extrude') {
           const from = { x: swipe.lastX, y: swipe.lastY };
@@ -17074,8 +17131,15 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       // Open hand over an arrow, closed hand only while a button is held on it.
       if (e.buttons !== 0 && e.currentTarget.style.cursor === 'grab') e.currentTarget.style.cursor = 'grabbing';
       useSelectionStore.getState().hoverFaceBody(null);
-      if (useSketchStore.getState().mode === 'draw' || usePhysicsStore.getState().active) {
-        useSelectionStore.getState().hoverCurve(null);
+      const sketchNow = useSketchStore.getState();
+      const toolManagesHover =
+        sketchNow.mode === 'draw' &&
+        (sketchNow.tool === 'patternRect' ||
+          sketchNow.tool === 'patternCirc' ||
+          sketchNow.tool === 'sketchMove' ||
+          sketchNow.tool === 'mirror');
+      if (sketchNow.mode === 'draw' || usePhysicsStore.getState().active) {
+        if (!toolManagesHover) useSelectionStore.getState().hoverCurve(null);
         useSelectionStore.getState().hoverRegion(null);
         useSelectionStore.getState().hoverFeature(null);
         setHoveredFace((cur) => (cur === null ? cur : null));
@@ -17687,9 +17751,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
                   ? swipeTrail.throughAll
                     ? 'Swipe Deselect (Shift)'
                     : 'Swipe Select'
-                  : swipeTrail.throughAll
-                    ? 'Through All (Shift)'
-                    : 'Plane Lock'}
+                  : swipeTrail.mode === 'face'
+                    ? swipeTrail.throughAll
+                      ? 'Through All (Shift)'
+                      : 'Visible Faces'
+                    : swipeTrail.throughAll
+                      ? 'Through All (Shift)'
+                      : 'Plane Lock'}
                 {swipeTrail.hitCount > 0
                   ? ` · ${swipeTrail.mode === 'extrude' && swipeTrail.throughAll ? '-' : '+'}${swipeTrail.hitCount}`
                   : ''}

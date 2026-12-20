@@ -282,8 +282,32 @@ export const BuildStamp: React.FC = () => {
               flex: 'none',
             }}
           >
-            <span style={{ fontSize: 10.5, color: cssVar('text-muted') }}>
-              Kerno {APP_VERSION} · {kernelVersion} · updated {formatRelative(now - buildMs)}
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: 10.5,
+                lineHeight: 1,
+                color: cssVar('text-muted'),
+                minWidth: 0,
+              }}
+            >
+              <span
+                title={`Kerno software version ${APP_VERSION}`}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, lineHeight: 1 }}
+              >
+                <KernoLogoMark />
+                <span>Kerno {APP_VERSION}</span>
+              </span>
+              <span style={{ opacity: 0.4, lineHeight: 1 }}>·</span>
+              <span
+                title={`Kernos Forge kernel version ${kernelNumberOf(kernelVersion)}`}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 3, lineHeight: 1 }}
+              >
+                <ForgeLogoMark />
+                <span>Kernos Forge {kernelNumberOf(kernelVersion)}</span>
+              </span>
             </span>
             <a
               href="https://github.com/jessegyger/kerno/commits/main"

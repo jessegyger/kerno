@@ -460,3 +460,59 @@ export function collectSwipedLoops(args: {
 
   return { hitKeys, lockedLoopPlane: plane };
 }
+
+/**
+ * Sample a 2D swipe segment (`from -> to`) against Three.js solid face meshes.
+ *
+ * - Default (`throughAll = false`): selects only the closest visible face under each sample.
+ * - Shift (`throughAll = true`): selects EVERY unique face crossed along each ray (front & back).
+ *
+ * Keeps `omittedKey` skipped for the entire drag when provided (e.g. starting inside a large front wall).
+ */
+export function collectSwipedFaces(args: {
+  from: ScreenPoint;
+  to: ScreenPoint;
+  width: number;
+  height: number;
+  camera: THREE.Camera;
+  objects: readonly THREE.Object3D[];
+  throughAll: boolean;
+  keyOfHit: (hit: THREE.Intersection) => string | null;
+  acceptHit?: (hit: THREE.Intersection) => boolean;
+  omittedKey?: string | null;
+  stepPx?: number;
+}): { hits: { key: string; hit: THREE.Intersection }[] } {
+  const { from, to, width, height, camera, objects, throughAll, keyOfHit, acceptHit, omittedKey, stepPx = 4 } = args;
+  if (objects.length === 0 || width <= 0 || height <= 0) {
+    return { hits: [] };
+  }
+  const dist = Math.hypot(to.x - from.x, to.y - from.y);
+  const steps = Math.max(1, Math.ceil(dist / Math.max(1, stepPx)));
+  const out: { key: string; hit: THREE.Intersection }[] = [];
+  const seen = new Set<string>();
+
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps;
+    const sx = from.x + (to.x - from.x) * t;
+    const sy = from.y + (to.y - from.y) * t;
+    const raycaster = rayThroughPixel(camera, sx, sy, width, height);
+    const rawHits = raycaster.intersectObjects(objects as THREE.Object3D[], true);
+    if (rawHits.length === 0) continue;
+    for (const hit of rawHits) {
+      if (acceptHit && !acceptHit(hit)) continue;
+      const key = keyOfHit(hit);
+      if (!key) continue;
+      if (omittedKey && key === omittedKey) {
+        if (!throughAll) break;
+        continue;
+      }
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push({ key, hit });
+      }
+      if (!throughAll) break;
+    }
+  }
+
+  return { hits: out };
+}

@@ -98,6 +98,7 @@ export function HistoryMenu({
       }}
     >
       <div
+        className="gcad-chrome-scroll"
         style={{
           maxHeight: 268,
           overflowY: 'auto',

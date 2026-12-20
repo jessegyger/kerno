@@ -275,6 +275,12 @@ function PatternRectHudBody(props: {
           ? 'Axis 2 ✓'
           : 'Pick Axis 2';
 
+  const d2Num = Number(props.distance2.replace(/mm$/i, ''));
+  const showAxis2Qty =
+    props.mode === 'distance'
+      ? (Number.isFinite(d2Num) && Math.abs(d2Num) > 1e-6) || Number(props.count2) > 1
+      : Boolean(props.axis2Start && props.axis2End) || Number(props.count2) > 1;
+
   const axisRowStyle: React.CSSProperties = {
     display: 'flex',
     alignItems: 'center',
@@ -396,14 +402,16 @@ function PatternRectHudBody(props: {
 
           <HudSection title="Axis 2">
             <div style={axisRowStyle}>
-              <QtyStepper
-                value={props.count2}
-                min={1}
-                max={100}
-                ariaLabel="Axis 2 quantity"
-                title="Axis 2 quantity"
-                onChange={props.setCount2}
-              />
+              {showAxis2Qty && (
+                <QtyStepper
+                  value={props.count2}
+                  min={1}
+                  max={100}
+                  ariaLabel="Axis 2 quantity"
+                  title="Axis 2 quantity"
+                  onChange={props.setCount2}
+                />
+              )}
               <label
                 style={{
                   ...adaptiveFieldBoxStyle('solid', hotField === 'd2', layout),
@@ -572,14 +580,16 @@ function PatternRectHudBody(props: {
             </HudSteps>
 
             <div style={axisRowStyle}>
-              <QtyStepper
-                value={props.count2}
-                min={1}
-                max={100}
-                ariaLabel="Axis 2 quantity"
-                title="Axis 2 quantity"
-                onChange={props.setCount2}
-              />
+              {showAxis2Qty && (
+                <QtyStepper
+                  value={props.count2}
+                  min={1}
+                  max={100}
+                  ariaLabel="Axis 2 quantity"
+                  title="Axis 2 quantity"
+                  onChange={props.setCount2}
+                />
+              )}
               {props.mode === 'first' && (
                 <label
                   style={{

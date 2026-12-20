@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
   collectSwipedEdges,
+  collectSwipedFaces,
   collectSwipedLoops,
   edgeLiesOnPlane,
   segmentToSegmentDistance2D,
@@ -273,5 +274,55 @@ describe('swipeSelect', () => {
       candidatePlanes: step2.candidatePlanes,
     });
     expect(step3.hits).toHaveLength(0);
+  });
+
+  it('collectSwipedFaces picks only visible faces by default and all front+back faces with throughAll', () => {
+    const mkQuad = (name: string, z: number) => {
+      const mesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(20, 20),
+        new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+      );
+      mesh.position.set(0, 0, z);
+      mesh.userData = { bodyId: 'body_1', faceName: name, pickToken: name };
+      mesh.updateMatrixWorld(true);
+      return mesh;
+    };
+    const front = mkQuad('front', 10);
+    const back = mkQuad('back', -10);
+
+    const camera = new THREE.OrthographicCamera(-50, 50, 50, -50, 0.1, 200);
+    camera.position.set(0, 0, 100);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld(true);
+    camera.updateProjectionMatrix();
+
+    const keyOfHit = (hit: THREE.Intersection) =>
+      `${hit.object.userData.bodyId}|${hit.object.userData.faceName}`;
+
+    // Visible-only: stops at front face
+    const visible = collectSwipedFaces({
+      from: { x: 40, y: 50 },
+      to: { x: 60, y: 50 },
+      width: 100,
+      height: 100,
+      camera,
+      objects: [front, back],
+      throughAll: false,
+      keyOfHit,
+    });
+    expect(visible.hits.map((h) => h.key)).toEqual(['body_1|front']);
+
+    // Through-all (Shift): grabs both front and back faces
+    const through = collectSwipedFaces({
+      from: { x: 40, y: 50 },
+      to: { x: 60, y: 50 },
+      width: 100,
+      height: 100,
+      camera,
+      objects: [front, back],
+      throughAll: true,
+      keyOfHit,
+    });
+    expect(through.hits.map((h) => h.key)).toEqual(['body_1|front', 'body_1|back']);
   });
 });

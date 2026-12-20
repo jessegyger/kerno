@@ -505,6 +505,10 @@ export function LineToolHud() {
     const ctx = parameterContext(documentState);
     const d1Val = parseSketchLength(patternDist1, 0);
     const d2Val = parseSketchLength(patternDist2, 0);
+    const showAxis2Qty =
+      patternMode === 'distance'
+        ? Math.abs(d2Val) > 1e-6
+        : Boolean(patternAxis2Start && patternAxis2End);
     const patternDirs = activePatternDistanceDirs(patternEditDirs, patternAxisSwap);
     const offsetsResult = sk
       ? computePatternAxisOffsets(
@@ -665,12 +669,14 @@ export function LineToolHud() {
 
               <AdaptiveRectAxisRow title="Axis 2">
                 <HorizontalOnlyAxisLabel style={axisLabelStyle}>Axis 2</HorizontalOnlyAxisLabel>
-                <QtyNumberField
-                  title="Axis 2 quantity"
-                  ariaLabel="Axis 2 quantity"
-                  value={patternCount2}
-                  onChange={setPatternCount2}
-                />
+                {showAxis2Qty ? (
+                  <QtyNumberField
+                    title="Axis 2 quantity"
+                    ariaLabel="Axis 2 quantity"
+                    value={patternCount2}
+                    onChange={setPatternCount2}
+                  />
+                ) : null}
                 <SketchBoxLabel hot={patternHot === 'd2'}>
                   <SketchOfferInput
                     ref={patternD2Ref}
@@ -793,12 +799,14 @@ export function LineToolHud() {
                   </button>
                 ) : null}
               </AdaptivePill>
-              <QtyNumberField
-                title="Axis 2 quantity"
-                ariaLabel="Axis 2 quantity"
-                value={patternCount2}
-                onChange={setPatternCount2}
-              />
+              {showAxis2Qty ? (
+                <QtyNumberField
+                  title="Axis 2 quantity"
+                  ariaLabel="Axis 2 quantity"
+                  value={patternCount2}
+                  onChange={setPatternCount2}
+                />
+              ) : null}
               <SketchBoxLabel hot={patternHot === 'd2'} title="Spacing between the first and second copy">
                 <SketchOfferInput
                   ref={patternD2Ref}
@@ -899,12 +907,14 @@ export function LineToolHud() {
                   </button>
                 ) : null}
               </AdaptivePill>
-              <QtyNumberField
-                title="Axis 2 quantity"
-                ariaLabel="Axis 2 quantity"
-                value={patternCount2}
-                onChange={setPatternCount2}
-              />
+              {showAxis2Qty ? (
+                <QtyNumberField
+                  title="Axis 2 quantity"
+                  ariaLabel="Axis 2 quantity"
+                  value={patternCount2}
+                  onChange={setPatternCount2}
+                />
+              ) : null}
               <span
                 style={{
                   fontSize: 11,

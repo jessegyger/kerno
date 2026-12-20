@@ -65,7 +65,8 @@ type BrowserMenu =
   | { kind: 'pattern'; sketchId: string; pattern: SketchPatternRelation; title: string; x: number; y: number }
   | { kind: 'corner'; sketchId: string; relation: SketchCornerRelation; title: string; x: number; y: number }
   | { kind: 'mirror'; sketchId: string; relation: SketchMirrorRelation; title: string; x: number; y: number }
-  | { kind: 'offset'; sketchId: string; relation: SketchOffsetRelation; title: string; x: number; y: number };
+  | { kind: 'offset'; sketchId: string; relation: SketchOffsetRelation; title: string; x: number; y: number }
+  | { kind: 'section'; section: 'settings' | 'sketches' | 'bodies'; x: number; y: number };
 
 const EMPTY_ANALYSES: readonly SectionAnalysis[] = [];
 
@@ -744,7 +745,14 @@ export function Browser() {
       >
       <div style={browserScrollInner}>
       <section style={group}>
-        <div style={headerRow}>
+        <div
+          style={headerRow}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setMenu({ kind: 'section', section: 'settings', x: e.clientX, y: e.clientY });
+          }}
+        >
           <button
             type="button"
             style={header}
@@ -863,7 +871,14 @@ export function Browser() {
       </section>
       {sketches.length > 0 && (
         <section style={group}>
-          <div style={headerRow}>
+          <div
+            style={headerRow}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setMenu({ kind: 'section', section: 'sketches', x: e.clientX, y: e.clientY });
+            }}
+          >
             <button type="button" style={header} aria-expanded={open.sketches} onClick={() => setOpen((s) => ({ ...s, sketches: !s.sketches }))}>
               {open.sketches ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
               Sketches
@@ -1405,7 +1420,14 @@ export function Browser() {
       )}
       {bodyList.length > 0 && (
         <section style={group}>
-          <div style={headerRow}>
+          <div
+            style={headerRow}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setMenu({ kind: 'section', section: 'bodies', x: e.clientX, y: e.clientY });
+            }}
+          >
             <button type="button" style={header} aria-expanded={open.bodies} onClick={() => setOpen((s) => ({ ...s, bodies: !s.bodies }))}>
               {open.bodies ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
               Bodies
@@ -1428,15 +1450,38 @@ export function Browser() {
                 onClick={toggleHideAllAppearances}
                 style={{
                   ...eye,
-                  width: 'auto',
-                  padding: '0 4px',
-                  gap: 2,
+                  width: 18,
+                  padding: 0,
                   borderRadius: 4,
+                  position: 'relative',
                   color: appearanceHideAll ? cssVar('accent') : cssVar('text-muted'),
                 }}
               >
-                <Palette size={11} />
-                {appearanceHideAll ? <EyeOff size={11} /> : <Eye size={11} />}
+                <Palette size={12} />
+                {appearanceHideAll ? (
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 14 14"
+                    aria-hidden="true"
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      margin: 'auto',
+                      pointerEvents: 'none',
+                    }}
+                  >
+                    <line
+                      x1="1.5"
+                      y1="12.5"
+                      x2="12.5"
+                      y2="1.5"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                ) : null}
               </button>
             ) : null}
           </div>
@@ -2061,7 +2106,13 @@ export function Browser() {
                       ? menu.canvas.name
                       : menu.kind === 'pattern' || menu.kind === 'corner' || menu.kind === 'mirror' || menu.kind === 'offset'
                         ? menu.title
-                        : menu.name
+                        : menu.kind === 'section'
+                          ? menu.section === 'settings'
+                            ? 'Design Settings'
+                            : menu.section === 'sketches'
+                              ? 'Sketches'
+                              : 'Bodies'
+                          : menu.name
           }
           onPointerDown={(e) => e.stopPropagation()}
           onPointerUp={(e) => e.stopPropagation()}
@@ -2092,7 +2143,52 @@ export function Browser() {
             zIndex: 90,
           }}
         >
-          {menu.kind === 'solidText' ? (
+          {menu.kind === 'section' ? (
+            <>
+              <MenuItem
+                onClick={() => {
+                  if (menu.section === 'settings') {
+                    setOpen({
+                      settings: true,
+                      sketches: true,
+                      bodies: true,
+                      construction: true,
+                      analysis: true,
+                    });
+                  } else if (menu.section === 'sketches') {
+                    setOpen((s) => ({ ...s, sketches: true }));
+                    setExpandedSketches(Object.fromEntries(sketches.map((s) => [s.id, true])));
+                  } else {
+                    setOpen((s) => ({ ...s, bodies: true }));
+                    setExpandedBodies(Object.fromEntries(bodyList.map((b) => [b.id, true])));
+                  }
+                  setMenu(null);
+                }}
+              >
+                Expand All
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  if (menu.section === 'settings') {
+                    setOpen({
+                      settings: false,
+                      sketches: false,
+                      bodies: false,
+                      construction: false,
+                      analysis: false,
+                    });
+                  } else if (menu.section === 'sketches') {
+                    setExpandedSketches(Object.fromEntries(sketches.map((s) => [s.id, false])));
+                  } else {
+                    setExpandedBodies(Object.fromEntries(bodyList.map((b) => [b.id, false])));
+                  }
+                  setMenu(null);
+                }}
+              >
+                Collapse All
+              </MenuItem>
+            </>
+          ) : menu.kind === 'solidText' ? (
             <>
               <MenuItem
                 onClick={() => {
