@@ -1269,6 +1269,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     active: boolean;
     throughAll: boolean;
     lockedPlane: SwipePlane | null;
+    candidatePlanes: SwipePlane[] | null;
     candidates: SwipeEdgeCandidate[] | null;
     omittedLoopKey: string | null;
     lockedLoopPlane: SwipeLoopPlane | null;
@@ -15328,6 +15329,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           active: false,
           throughAll: e.shiftKey,
           lockedPlane: null,
+          candidatePlanes: null,
           candidates: null,
           omittedLoopKey: null,
           lockedLoopPlane: null,
@@ -15383,6 +15385,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           active: false,
           throughAll: e.shiftKey,
           lockedPlane: null,
+          candidatePlanes: null,
           candidates: null,
           omittedLoopKey: startLoop?.loop.key ?? null,
           lockedLoopPlane: firstSelectedLoop
@@ -16878,7 +16881,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           const camDir = new THREE.Vector3();
           cameraController.camera.getWorldDirection(camDir);
           const currentSolids = useKernelStore.getState().solids;
-          const { hits, lockedPlane } = collectSwipedEdges({
+          const { hits, lockedPlane, candidatePlanes } = collectSwipedEdges({
             from,
             to,
             candidates: swipe.candidates,
@@ -16886,8 +16889,10 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             cameraViewDir: camDir,
             throughAll: swipe.throughAll,
             lockedPlane: swipe.lockedPlane,
+            candidatePlanes: swipe.candidatePlanes,
           });
           swipe.lockedPlane = lockedPlane;
+          swipe.candidatePlanes = candidatePlanes;
           if (hits.length > 0) {
             const newRefs: ReturnType<typeof topoEdgeRef>[] = [];
             for (const h of hits) {

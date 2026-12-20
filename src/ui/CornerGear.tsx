@@ -1,9 +1,6 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
-import { ArrowLeftRight, ChevronDown, ClipboardCopy, ClipboardPaste, FlaskConical, Play, Settings2 } from 'lucide-react';
-import { parseGcad, serializeGcad } from '../core/document/format';
-import { useDocumentStore } from '../core/commands/store';
-import { openGcadText } from '../core/io/fileActions';
-import { VIEWPORT_TESTS } from '../testFixtures/viewportTests';
+import { ArrowLeftRight, Download, Settings2 } from 'lucide-react';
+import { exportGcadFile } from '../core/io/fileActions';
 import {
   ARC_END_DEG,
   ARC_RADIUS_NARROW_PX,
@@ -15,7 +12,7 @@ import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
 import { useToastStore } from './Toast';
 
-type MenuAction = 'import-export' | 'settings' | 'copy';
+type MenuAction = 'import-export' | 'settings' | 'save-krno';
 
 interface RadialItem {
   id: MenuAction;
@@ -27,7 +24,7 @@ interface RadialItem {
 const MENU_ITEMS: RadialItem[] = [
   { id: 'import-export', label: 'Import / Export', icon: <ArrowLeftRight size={14} /> },
   { id: 'settings', label: 'Settings', icon: <Settings2 size={14} /> },
-  { id: 'copy', label: 'Copy design', icon: <ClipboardCopy size={14} /> },
+  { id: 'save-krno', label: 'Save .krno', icon: <Download size={14} /> },
 ];
 
 /** Equal chip width so edge gaps track equal angular/chord spacing. */
@@ -39,8 +36,6 @@ const CHIP_WIDTH = 132;
  */
 export function CornerGear() {
   const [menuOpen, setMenuOpen] = useState(false);
-  const [copyMenuOpen, setCopyMenuOpen] = useState(false);
-  const [loadingTestId, setLoadingTestId] = useState<string | null>(null);
   const [hovered, setHovered] = useState(false);
   const [hoveredItem, setHoveredItem] = useState<MenuAction | null>(null);
   const [narrow, setNarrow] = useState(() =>
@@ -60,23 +55,17 @@ export function CornerGear() {
   useEffect(() => {
     if (!menuOpen) {
       setHoveredItem(null);
-      setCopyMenuOpen(false);
       return;
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       e.preventDefault();
       e.stopPropagation();
-      if (copyMenuOpen) {
-        setCopyMenuOpen(false);
-      } else {
-        setMenuOpen(false);
-      }
+      setMenuOpen(false);
     };
     const onPointer = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
       if (target?.closest('[data-corner-gear-root]')) return;
-      setCopyMenuOpen(false);
       setMenuOpen(false);
     };
     window.addEventListener('keydown', onKey, true);
@@ -85,19 +74,14 @@ export function CornerGear() {
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('pointerdown', onPointer, true);
     };
-  }, [menuOpen, copyMenuOpen]);
+  }, [menuOpen]);
 
   const closeAll = () => {
-    setCopyMenuOpen(false);
     setMenuOpen(false);
     setHoveredItem(null);
   };
 
   const run = async (action: MenuAction) => {
-    if (action === 'copy') {
-      setCopyMenuOpen((v) => !v);
-      return;
-    }
     closeAll();
     if (action === 'import-export') {
       openSettings('import-export', 'export');
@@ -105,50 +89,15 @@ export function CornerGear() {
     }
     if (action === 'settings') {
       openSettings('general');
+      return;
     }
-  };
-
-  const handleCopyJson = async () => {
-    closeAll();
-    try {
-      const json = serializeGcad(useDocumentStore.getState().document);
-      await navigator.clipboard.writeText(json);
-      showToast('Copied');
-    } catch {
-      showToast('Copy failed');
-    }
-  };
-
-  const handlePasteJson = async () => {
-    closeAll();
-    try {
-      const text = await navigator.clipboard.readText();
-      if (!text.trim()) {
-        showToast('Clipboard is empty');
-        return;
+    if (action === 'save-krno') {
+      try {
+        await exportGcadFile();
+        showToast('Saved .krno');
+      } catch {
+        showToast('Save failed');
       }
-      parseGcad(text);
-      await openGcadText(text);
-      showToast('Loaded design from clipboard');
-    } catch {
-      showToast('Invalid design JSON in clipboard');
-    }
-  };
-
-  const handleOpenTest = async (id: string, label: string, stepByStep: boolean) => {
-    if (loadingTestId) return;
-    setLoadingTestId(id);
-    try {
-      const test = VIEWPORT_TESTS.find((item) => item.id === id);
-      if (!test) throw new Error(`Unknown test: ${id}`);
-      const json = await test.load(stepByStep);
-      await openGcadText(json);
-      closeAll();
-      showToast(stepByStep ? `Stepping: ${label}` : `Running: ${label}`);
-    } catch {
-      showToast('Failed to load test');
-    } finally {
-      setLoadingTestId(null);
     }
   };
 
@@ -158,7 +107,6 @@ export function CornerGear() {
   const nudge = !menuOpen && hovered ? 6 : 0;
   const itemRadius = narrow ? ARC_RADIUS_NARROW_PX : ARC_RADIUS_PX;
   const discR = itemRadius + (narrow ? 28 : 32);
-  const copyOffset = menuItemOffset(n - 1, n, itemRadius, ARC_START_DEG, ARC_END_DEG);
 
   return (
     <div
@@ -258,13 +206,11 @@ export function CornerGear() {
       {menuOpen &&
         MENU_ITEMS.map((item, index) => {
           const { dx, dy } = menuItemOffset(index, n, itemRadius, ARC_START_DEG, ARC_END_DEG);
-          const isCopy = item.id === 'copy';
-          const active = hoveredItem === item.id || (isCopy && copyMenuOpen);
+          const active = hoveredItem === item.id;
           return (
             <button
               key={item.id}
               type="button"
-              aria-expanded={isCopy ? copyMenuOpen : undefined}
               onClick={() => void run(item.id)}
               onMouseEnter={() => setHoveredItem(item.id)}
               onMouseLeave={() => setHoveredItem((prev) => (prev === item.id ? null : prev))}
@@ -281,187 +227,12 @@ export function CornerGear() {
             >
               <span style={{ color: active ? cssVar('accent-text') : cssVar('accent'), display: 'inline-flex' }}>{item.icon}</span>
               <span>{item.label}</span>
-              {isCopy && (
-                <ChevronDown
-                  size={12}
-                  style={{
-                    marginLeft: -2,
-                    transform: copyMenuOpen ? 'rotate(180deg)' : 'none',
-                    transition: 'transform 140ms ease',
-                  }}
-                />
-              )}
             </button>
           );
         })}
-
-      {menuOpen && copyMenuOpen && (
-        <div
-          role="menu"
-          aria-label="Design copy and test actions"
-          style={{
-            position: 'absolute',
-            top: hubInset + copyOffset.dy + 24,
-            right: Math.max(12, hubInset + copyOffset.dx - CHIP_WIDTH / 2),
-            width: 276,
-            maxHeight: 'calc(100vh - 220px)',
-            overflowY: 'auto',
-            padding: 6,
-            borderRadius: 10,
-            background: cssVar('surface-raised'),
-            border: `1px solid ${cssVar('border-strong')}`,
-            boxShadow: cssVar('shadow'),
-            pointerEvents: 'auto',
-            zIndex: 12,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 2,
-          }}
-        >
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => void handleCopyJson()}
-            style={dropdownBtnStyle}
-          >
-            <ClipboardCopy size={14} style={{ color: cssVar('accent'), flex: 'none' }} />
-            <span style={{ flex: 1, textAlign: 'left' }}>Copy design JSON</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => void handlePasteJson()}
-            style={dropdownBtnStyle}
-          >
-            <ClipboardPaste size={14} style={{ color: cssVar('accent'), flex: 'none' }} />
-            <span style={{ flex: 1, textAlign: 'left' }}>Load design from clipboard</span>
-          </button>
-
-          <div
-            style={{
-              height: 1,
-              background: cssVar('divider'),
-              margin: '4px 4px',
-            }}
-          />
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 5,
-              padding: '3px 8px 4px',
-              fontSize: 10,
-              fontWeight: 600,
-              letterSpacing: '0.04em',
-              textTransform: 'uppercase',
-              color: cssVar('text-muted'),
-            }}
-          >
-            <FlaskConical size={11} />
-            <span>Run test in viewport</span>
-          </div>
-
-          {VIEWPORT_TESTS.map((test, index) => {
-            const busy = loadingTestId === test.id;
-            const firstOfGroup = index === 0 || VIEWPORT_TESTS[index - 1].group !== test.group;
-            return (
-              <div key={test.id} style={{ display: 'flex', flexDirection: 'column' }}>
-              {firstOfGroup ? (
-                <div
-                  style={{
-                    padding: '5px 8px 2px',
-                    fontSize: 10,
-                    fontWeight: 600,
-                    color: cssVar('text-muted'),
-                  }}
-                >
-                  {test.group}
-                </div>
-              ) : null}
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'stretch',
-                  gap: 4,
-                  borderRadius: 6,
-                  padding: 2,
-                }}
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={loadingTestId !== null}
-                  onClick={() => void handleOpenTest(test.id, test.label, false)}
-                  title={test.description}
-                  style={{
-                    ...dropdownBtnStyle,
-                    flex: 1,
-                    minWidth: 0,
-                    padding: '6px 7px',
-                    flexDirection: 'column',
-                    alignItems: 'flex-start',
-                    gap: 1,
-                    opacity: busy ? 0.6 : 1,
-                  }}
-                >
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 500 }}>
-                    <Play size={11} style={{ color: cssVar('accent'), flex: 'none' }} />
-                    <span>{busy ? 'Loading…' : test.label}</span>
-                  </span>
-                  <span
-                    style={{
-                      fontSize: 10,
-                      color: cssVar('text-muted'),
-                      lineHeight: 1.25,
-                      paddingLeft: 16,
-                    }}
-                  >
-                    {test.description}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  disabled={loadingTestId !== null}
-                  onClick={() => void handleOpenTest(test.id, test.label, true)}
-                  title={test.stepHint}
-                  style={{
-                    flex: 'none',
-                    alignSelf: 'center',
-                    padding: '5px 7px',
-                    borderRadius: 5,
-                    border: `1px solid ${cssVar('border')}`,
-                    background: cssVar('section-bg'),
-                    color: cssVar('text-secondary'),
-                    fontSize: 10,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                  }}
-                >
-                  Step 1
-                </button>
-              </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
     </div>
   );
 }
-
-const dropdownBtnStyle: CSSProperties = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: 8,
-  width: '100%',
-  padding: '7px 8px',
-  border: 'none',
-  borderRadius: 6,
-  background: 'transparent',
-  color: cssVar('text'),
-  fontSize: 12,
-  cursor: 'pointer',
-};
 
 /**
  * Solid spur gear with an empty keyed hub:

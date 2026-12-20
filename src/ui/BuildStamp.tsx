@@ -404,6 +404,8 @@ export const BuildStamp: React.FC = () => {
           alignItems: 'center',
           gap: 6,
           pointerEvents: 'auto',
+          userSelect: 'none',
+          WebkitUserSelect: 'none',
         }}
       >
         {updateAvailable ? (
@@ -489,6 +491,7 @@ export const BuildStamp: React.FC = () => {
             type="button"
             title="Click to view What's New"
             aria-expanded={open}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => setOpen((v) => !v)}
             style={{
               display: 'inline-flex',
@@ -498,8 +501,10 @@ export const BuildStamp: React.FC = () => {
               margin: '-2px -6px',
               borderRadius: 5,
               border: 'none',
+              outline: 'none',
               background: open ? cssVar('section-bg') : 'transparent',
               userSelect: 'none',
+              WebkitUserSelect: 'none',
               fontSize: 11,
               lineHeight: 1,
               color: open ? cssVar('text') : cssVar('text-muted'),

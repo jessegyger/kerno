@@ -2,7 +2,7 @@
  * Unified theme-driven dropdown and context menu primitives.
  * Shared across the toolbar menus, Browser context menus, and Timeline / Viewport menus.
  */
-import { useState, type CSSProperties, type ReactNode } from 'react';
+import { useState, type CSSProperties, type PointerEventHandler, type ReactNode } from 'react';
 import { cssVar } from './theme';
 
 export const menuPanelStyle: CSSProperties = {
@@ -73,6 +73,7 @@ export function menuItemStyle({
 export function MenuItem({
   children,
   onClick,
+  onPointerDown,
   danger = false,
   active = false,
   disabled = false,
@@ -82,6 +83,7 @@ export function MenuItem({
 }: {
   children: ReactNode;
   onClick: () => void;
+  onPointerDown?: PointerEventHandler<HTMLButtonElement>;
   danger?: boolean;
   active?: boolean;
   disabled?: boolean;
@@ -97,6 +99,7 @@ export function MenuItem({
       disabled={disabled}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
+      onPointerDown={onPointerDown}
       onClick={onClick}
       style={{
         ...menuItemStyle({ active, danger, disabled, hovered, compact }),

@@ -5,11 +5,10 @@
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertCircle, CheckCircle2, GripVertical } from 'lucide-react';
+import { AlertCircle, CheckCircle2, GripVertical, X } from 'lucide-react';
 import { create } from 'zustand';
 import { TIMELINE_HEIGHT_PX } from './chromeLayout';
 import { cssVar } from './theme';
-import { RestoreGlyph } from './windowGlyphs';
 
 const TRAY_STORAGE_KEY = 'gcad.minimizedTray.v1';
 
@@ -85,6 +84,7 @@ export function TrayPill({
   done = false,
   error = false,
   onRestore,
+  onClose,
   restoreLabel,
   pillTitle,
 }: {
@@ -95,13 +95,15 @@ export function TrayPill({
   done?: boolean;
   error?: boolean;
   onRestore: () => void;
+  onClose?: () => void;
   restoreLabel?: string;
   pillTitle?: string;
 }) {
   const label = restoreLabel ?? title ?? 'Panel';
   return (
-    <button
-      type="button"
+    <div
+      role="button"
+      tabIndex={0}
       data-window-tray-pill="true"
       aria-label={`Restore ${label}`}
       title={pillTitle ?? `Restore ${label}`}
@@ -109,13 +111,20 @@ export function TrayPill({
         event.stopPropagation();
         onRestore();
       }}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          event.stopPropagation();
+          onRestore();
+        }
+      }}
       style={{
         display: 'inline-flex',
         alignItems: 'center',
         gap: 6,
         height: 30,
         maxWidth: 360,
-        padding: '0 8px 0 10px',
+        padding: onClose ? '0 5px 0 10px' : '0 10px',
         borderRadius: 999,
         border: `1px solid ${error ? cssVar('danger-border') : cssVar('border-strong')}`,
         background: error ? cssVar('danger-soft') : cssVar('chrome-inset'),
@@ -172,13 +181,35 @@ export function TrayPill({
       ) : done ? (
         <CheckCircle2 size={12} style={{ color: '#22c55e', flexShrink: 0 }} />
       ) : null}
-      <span
-        aria-hidden="true"
-        style={{ display: 'inline-flex', color: cssVar('text-muted'), flexShrink: 0, marginLeft: 2 }}
-      >
-        <RestoreGlyph size={11} />
-      </span>
-    </button>
+      {onClose ? (
+        <button
+          type="button"
+          aria-label={`Close ${label}`}
+          title={`Close ${label}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onClose();
+          }}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            width: 18,
+            height: 18,
+            padding: 0,
+            marginLeft: 2,
+            borderRadius: 999,
+            border: 'none',
+            background: 'transparent',
+            color: cssVar('text-muted'),
+            cursor: 'pointer',
+            flexShrink: 0,
+          }}
+        >
+          <X size={12} strokeWidth={2.2} />
+        </button>
+      ) : null}
+    </div>
   );
 }
 

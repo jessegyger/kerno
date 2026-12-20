@@ -5,9 +5,9 @@
  * geometric hit-tester so additional tools and face-swipe modes can plug in.
  *
  * Modes:
- * - Default (`throughAll = false`): locks to a target 3D plane (either the planar
- *   face where the swipe began or the most camera-facing planar face adjacent to
- *   the first crossed edge) and selects only edges lying on that plane.
+ * - Default (`throughAll = false`): records all candidate planar faces adjacent to
+ *   the first crossed edge without guessing from camera angle; the next edge that
+ *   narrows them down locks the exact plane.
  * - Shift (`throughAll = true`): selects EVERY visible/hidden edge whose 2D
  *   projection crosses or falls within `brushRadiusPx` of the swipe segment,
  *   regardless of plane or depth.
@@ -170,18 +170,30 @@ export function buildSwipeEdgeCandidates(
   return out;
 }
 
+function sameSwipePlane(a: SwipePlane, b: SwipePlane): boolean {
+  const dot = Math.abs(
+    a.normal[0] * b.normal[0] + a.normal[1] * b.normal[1] + a.normal[2] * b.normal[2],
+  );
+  if (dot < 0.999) return false;
+  const dist = Math.abs(
+    (b.origin[0] - a.origin[0]) * a.normal[0] +
+      (b.origin[1] - a.origin[1]) * a.normal[1] +
+      (b.origin[2] - a.origin[2]) * a.normal[2],
+  );
+  return dist <= SWIPE_PLANE_TOL_MM;
+}
+
 /**
- * Infer the best locking plane for an edge by looking at the planar faces of its solid
- * that contain the edge, picking the face most aligned with the camera view direction.
+ * Collect all unique planar faces of `solid` that contain the given edge (or a fitted
+ * plane for curved edges that span 3D).
  */
-export function inferPlaneForEdge(
+export function candidatePlanesForEdge(
   solid: TessellatedSolid | undefined,
   points3D: Float32Array,
-  cameraViewDir: THREE.Vector3,
-): SwipePlane | null {
-  if (!solid || points3D.length < 6) return null;
-  let bestPlane: SwipePlane | null = null;
-  let bestAlignment = -1;
+  cameraViewDir?: THREE.Vector3,
+): SwipePlane[] {
+  if (!solid || points3D.length < 6) return [];
+  const planes: SwipePlane[] = [];
 
   for (const face of solid.faces) {
     let origin: [number, number, number] | null = null;
@@ -195,7 +207,6 @@ export function inferPlaneForEdge(
         const ux = nx / len;
         const uy = ny / len;
         const uz = nz / len;
-        // Verify the face is actually planar (every vertex normal agrees with the first).
         let planar = face.geomType === 'plane';
         if (!planar) {
           planar = true;
@@ -228,19 +239,22 @@ export function inferPlaneForEdge(
       }
     }
     if (!origin || !normal) continue;
+    // Skip faces strictly facing away from the camera so silhouette edges never lock to hidden back faces.
+    if (
+      cameraViewDir &&
+      normal[0] * cameraViewDir.x + normal[1] * cameraViewDir.y + normal[2] * cameraViewDir.z > 0.05
+    ) {
+      continue;
+    }
     const candidatePlane: SwipePlane = { origin, normal };
     if (!edgeLiesOnPlane(points3D, candidatePlane, SWIPE_PLANE_TOL_MM)) continue;
-    const alignment = Math.abs(
-      normal[0] * cameraViewDir.x + normal[1] * cameraViewDir.y + normal[2] * cameraViewDir.z,
-    );
-    if (alignment > bestAlignment) {
-      bestAlignment = alignment;
-      bestPlane = candidatePlane;
+    if (!planes.some((p) => sameSwipePlane(p, candidatePlane))) {
+      planes.push(candidatePlane);
     }
   }
 
   // Fallback for curved/circular edges (e.g. a hole on a non-planar face): fit plane from 3 edge points
-  if (!bestPlane && points3D.length >= 9) {
+  if (planes.length === 0 && points3D.length >= 9) {
     const n = Math.floor(points3D.length / 3);
     const p0 = new THREE.Vector3(points3D[0]!, points3D[1]!, points3D[2]!);
     const p1 = new THREE.Vector3(
@@ -261,17 +275,40 @@ export function inferPlaneForEdge(
         normal: [cross.x, cross.y, cross.z],
       };
       if (edgeLiesOnPlane(points3D, cand, SWIPE_PLANE_TOL_MM)) {
-        bestPlane = cand;
+        planes.push(cand);
       }
     }
   }
 
+  return planes;
+}
+
+/**
+ * Infer the best locking plane for an edge by looking at the planar faces of its solid
+ * that contain the edge, picking the face most aligned with the camera view direction.
+ */
+export function inferPlaneForEdge(
+  solid: TessellatedSolid | undefined,
+  points3D: Float32Array,
+  cameraViewDir: THREE.Vector3,
+): SwipePlane | null {
+  const candidates = candidatePlanesForEdge(solid, points3D);
+  let bestPlane: SwipePlane | null = null;
+  let bestAlignment = -1;
+  for (const candidatePlane of candidates) {
+    const n = candidatePlane.normal;
+    const alignment = Math.abs(n[0] * cameraViewDir.x + n[1] * cameraViewDir.y + n[2] * cameraViewDir.z);
+    if (alignment > bestAlignment) {
+      bestAlignment = alignment;
+      bestPlane = candidatePlane;
+    }
+  }
   return bestPlane;
 }
 
 /**
  * Evaluate a single 2D swipe step `(from -> to)` against pre-projected edge candidates.
- * Returns newly crossed edges plus the resolved/locked plane (if plane-locking is active).
+ * Returns newly crossed edges plus the resolved/locked plane and remaining candidate planes.
  */
 export function collectSwipedEdges(params: {
   from: ScreenPoint;
@@ -281,11 +318,13 @@ export function collectSwipedEdges(params: {
   cameraViewDir: THREE.Vector3;
   throughAll: boolean;
   lockedPlane: SwipePlane | null;
+  candidatePlanes?: SwipePlane[] | null;
   brushRadiusPx?: number;
-}): { hits: SwipeHitEdge[]; lockedPlane: SwipePlane | null } {
+}): { hits: SwipeHitEdge[]; lockedPlane: SwipePlane | null; candidatePlanes: SwipePlane[] | null } {
   const { from, to, candidates, solids, cameraViewDir, throughAll } = params;
   const brushRadiusPx = params.brushRadiusPx ?? SWIPE_BRUSH_RADIUS_PX;
   let plane = params.lockedPlane;
+  let candidatePlanes = params.candidatePlanes ?? null;
 
   const touched: SwipeEdgeCandidate[] = [];
   for (const cand of candidates) {
@@ -293,21 +332,45 @@ export function collectSwipedEdges(params: {
       touched.push(cand);
     }
   }
-  if (touched.length === 0) return { hits: [], lockedPlane: plane };
+  if (touched.length === 0) return { hits: [], lockedPlane: plane, candidatePlanes };
 
-  // Sort front-to-back so plane-locking always latches onto the closest visible edge first.
+  // Sort front-to-back so plane narrowing always starts with the closest visible edge.
   touched.sort((a, b) => a.minDepth - b.minDepth);
 
-  if (!throughAll && !plane) {
-    const first = touched[0]!;
-    const solid = solids.find((s) => s.bodyId === first.bodyId);
-    plane = inferPlaneForEdge(solid, first.points3D, cameraViewDir);
+  if (!throughAll && !plane && !candidatePlanes) {
+    // Pick the closest edge that belongs to at least one camera-visible planar face
+    // (never fall back to accepting arbitrary edges without a plane).
+    for (const cand of touched) {
+      const solid = solids.find((s) => s.bodyId === cand.bodyId);
+      const initialPlanes = candidatePlanesForEdge(solid, cand.points3D, cameraViewDir);
+      if (initialPlanes.length > 0) {
+        candidatePlanes = initialPlanes;
+        if (initialPlanes.length === 1) {
+          plane = initialPlanes[0]!;
+        }
+        break;
+      }
+    }
+    if (!plane && (!candidatePlanes || candidatePlanes.length === 0)) {
+      return { hits: [], lockedPlane: null, candidatePlanes: null };
+    }
   }
 
   const hits: SwipeHitEdge[] = [];
   for (const cand of touched) {
-    if (!throughAll && plane && !edgeLiesOnPlane(cand.points3D, plane, SWIPE_PLANE_TOL_MM)) {
-      continue;
+    if (!throughAll) {
+      if (plane) {
+        if (!edgeLiesOnPlane(cand.points3D, plane, SWIPE_PLANE_TOL_MM)) continue;
+      } else if (candidatePlanes && candidatePlanes.length > 0) {
+        const matching = candidatePlanes.filter((p) =>
+          edgeLiesOnPlane(cand.points3D, p, SWIPE_PLANE_TOL_MM),
+        );
+        if (matching.length === 0) continue;
+        candidatePlanes = matching;
+        if (matching.length === 1) {
+          plane = matching[0]!;
+        }
+      }
     }
     const midIdx = Math.floor(cand.points3D.length / 6) * 3;
     hits.push({
@@ -323,7 +386,7 @@ export function collectSwipedEdges(params: {
     });
   }
 
-  return { hits, lockedPlane: plane };
+  return { hits, lockedPlane: plane, candidatePlanes };
 }
 
 export interface SwipeLoopPlane {

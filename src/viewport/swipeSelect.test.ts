@@ -181,4 +181,97 @@ describe('swipeSelect', () => {
     expect(res.hitKeys).toEqual(['circle_1', 'circle_2', 'circle_3']);
     expect(res.lockedLoopPlane?.plane).toBe('xy');
   });
+
+  it('waits for the second edge on a cube to lock the exact plane regardless of camera angle', () => {
+    const mkPlaneFace = (
+      faceName: string,
+      positions: number[],
+      normal: [number, number, number],
+    ) => ({
+      faceName,
+      kernelFaceIndex: 0,
+      geomType: 'plane',
+      positions: new Float32Array(positions),
+      normals: new Float32Array([...normal, ...normal, ...normal]),
+      indices: new Uint32Array([0, 1, 2]),
+      signature: {
+        entity: 'face',
+        geomType: 'plane',
+        centroid: [positions[0], positions[1], positions[2]],
+        frame: [positions[0], positions[1], positions[2], normal[0], normal[1], normal[2]],
+        size: 100,
+        bbox: [0, 0, 0, 10, 10, 10],
+        neighborNames: [],
+      },
+    });
+    const cube = {
+      bodyId: 'body_cube',
+      faces: [
+        mkPlaneFace('top', [0, 0, 10, 10, 0, 10, 0, 10, 10], [0, 0, 1]),
+        mkPlaneFace('front', [0, 0, 0, 10, 0, 0, 0, 0, 10], [0, -1, 0]),
+        mkPlaneFace('right', [10, 0, 0, 10, 10, 0, 10, 0, 10], [1, 0, 0]),
+      ],
+      edges: [],
+      volume: 1000,
+      memory: { used: 0, limit: 0 },
+      nameTable: { faces: new Map(), edges: new Map(), unnamedFaces: [], unnamedEdges: [] },
+    } as unknown as TessellatedSolid;
+
+    const makeCubeEdge = (name: string, x: number, pts: number[]) => ({
+      ...makeCandidate(name, [{ x, y: 0 }, { x, y: 100 }], pts, 10),
+      bodyId: 'body_cube',
+    });
+    // Shared edge between top (z=10) and front (y=0)
+    const eTopFront = makeCubeEdge('E_top_front', 20, [0, 0, 10, 10, 0, 10]);
+    // Edge only on top (z=10), right side
+    const eTopRight = makeCubeEdge('E_top_right', 50, [10, 0, 10, 10, 10, 10]);
+    // Edge only on front (y=0), right vertical
+    const eFrontRight = makeCubeEdge('E_front_right', 80, [10, 0, 0, 10, 0, 10]);
+
+    // Camera heavily favors Front (y=-1), NOT Top (z=+1)
+    const frontBiasedCam = new THREE.Vector3(0, 0.95, -0.31).normalize();
+
+    // Step 1: cross only E_top_front — must keep BOTH [top, front] as candidates and NOT lock yet
+    const step1 = collectSwipedEdges({
+      from: { x: 0, y: 50 },
+      to: { x: 30, y: 50 },
+      candidates: [eTopFront, eTopRight, eFrontRight],
+      solids: [cube],
+      cameraViewDir: frontBiasedCam,
+      throughAll: false,
+      lockedPlane: null,
+      candidatePlanes: null,
+    });
+    expect(step1.hits.map((h) => h.edgeName)).toEqual(['E_top_front']);
+    expect(step1.lockedPlane).toBeNull();
+    expect(step1.candidatePlanes).toHaveLength(2);
+
+    // Step 2: cross E_top_right — narrows to Top plane even though camera favors Front!
+    const step2 = collectSwipedEdges({
+      from: { x: 30, y: 50 },
+      to: { x: 60, y: 50 },
+      candidates: [eTopFront, eTopRight, eFrontRight],
+      solids: [cube],
+      cameraViewDir: frontBiasedCam,
+      throughAll: false,
+      lockedPlane: step1.lockedPlane,
+      candidatePlanes: step1.candidatePlanes,
+    });
+    expect(step2.hits.map((h) => h.edgeName)).toEqual(['E_top_right']);
+    expect(step2.lockedPlane).not.toBeNull();
+    expect(Math.abs(step2.lockedPlane!.normal[2])).toBeCloseTo(1, 3);
+
+    // Step 3: swiping across E_front_right (not on Top plane) is rejected!
+    const step3 = collectSwipedEdges({
+      from: { x: 60, y: 50 },
+      to: { x: 95, y: 50 },
+      candidates: [eTopFront, eTopRight, eFrontRight],
+      solids: [cube],
+      cameraViewDir: frontBiasedCam,
+      throughAll: false,
+      lockedPlane: step2.lockedPlane,
+      candidatePlanes: step2.candidatePlanes,
+    });
+    expect(step3.hits).toHaveLength(0);
+  });
 });

@@ -367,6 +367,96 @@ export function SketchToolbar() {
     registerGroup(primitivesGroup);
     registerGroup(constructionGroup);
 
+    // Extra draggable actions that live outside sketchSections() (Variables + File menu).
+    const extraTools: Array<{ id: string; label: string; section: string; color: string; icon: ReactNode; start: () => void }> = [
+      {
+        id: 'variables',
+        label: 'Variables',
+        section: 'Construction',
+        color: cssVar('palette-analysis'),
+        icon: <FxMark size={15} />,
+        start: () => useVariablesWindow.getState().show(),
+      },
+      {
+        id: 'file:new-part',
+        label: 'New Part',
+        section: 'File',
+        color: cssVar('text-secondary'),
+        icon: <FilePlus2 size={15} />,
+        start: () => void newGcadDocument(),
+      },
+      {
+        id: 'file:import',
+        label: 'Import…',
+        section: 'File',
+        color: cssVar('text-secondary'),
+        icon: <FolderUp size={15} />,
+        start: () => useSettingsStore.getState().openSettings('import-export', 'import'),
+      },
+      {
+        id: 'file:insert',
+        label: 'Insert into Design…',
+        section: 'File',
+        color: cssVar('text-secondary'),
+        icon: <FolderUp size={15} />,
+        start: () => useSettingsStore.getState().openSettings('import-export', 'insert'),
+      },
+      {
+        id: 'file:fusion-library',
+        label: 'My Fusion Library…',
+        section: 'File',
+        color: cssVar('accent'),
+        icon: <FusionLibraryIcon size={15} />,
+        start: () => void useFusionLibraryStore.getState().openPage(),
+      },
+      {
+        id: 'file:assets',
+        label: 'Assets…',
+        section: 'File',
+        color: cssVar('accent'),
+        icon: <AssetsIcon size={15} />,
+        start: () => useAssetStore.getState().openPage(),
+      },
+      {
+        id: 'file:print',
+        label: '3D Print…',
+        section: 'File',
+        color: cssVar('accent'),
+        icon: <PrintIcon size={15} />,
+        start: () => usePrintStore.getState().open(),
+      },
+      {
+        id: 'file:export-krno',
+        label: 'Export .krno',
+        section: 'File',
+        color: cssVar('text-secondary'),
+        icon: <Save size={15} />,
+        start: () => void exportGcadFile(),
+      },
+      {
+        id: 'file:export',
+        label: 'Export…',
+        section: 'File',
+        color: cssVar('text-secondary'),
+        icon: <Download size={15} />,
+        start: () => useSettingsStore.getState().openSettings('import-export', 'export'),
+      },
+    ];
+    for (const extra of extraTools) {
+      byId.set(extra.id, {
+        tool: {
+          id: extra.id,
+          label: extra.label,
+          section: extra.section,
+          family: 'solid',
+          icon: extra.icon,
+          start: extra.start,
+        },
+        section: extra.section,
+        color: extra.color,
+      });
+    }
+
     return {
       groups: {
         sketch: sketchGroup,
@@ -1655,88 +1745,50 @@ export function SketchToolbar() {
           style={computeMenuStyle(openMenu)}
           onPointerDownCapture={raiseToolbar}
         >
-          <MenuItem
-            compact={false}
-            onClick={() => {
-              setOpenMenu(null);
-              void newGcadDocument();
-            }}
-          >
-            <FilePlus2 size={15} />
-            <span>New Part</span>
-          </MenuItem>
-          <div style={menuDividerStyle} />
-          <MenuItem
-            compact={false}
-            onClick={() => {
-              setOpenMenu(null);
-              openSettings('import-export', 'import');
-            }}
-          >
-            <FolderUp size={15} />
-            <span>Import…</span>
-          </MenuItem>
-          <MenuItem
-            compact={false}
-            onClick={() => {
-              setOpenMenu(null);
-              openSettings('import-export', 'insert');
-            }}
-          >
-            <FolderUp size={15} />
-            <span>Insert into Design…</span>
-          </MenuItem>
-          <MenuItem
-            compact={false}
-            onClick={() => {
-              setOpenMenu(null);
-              void useFusionLibraryStore.getState().openPage();
-            }}
-          >
-            <FusionLibraryIcon size={15} />
-            <span>My Fusion Library…</span>
-          </MenuItem>
-          <MenuItem
-            compact={false}
-            onClick={() => {
-              setOpenMenu(null);
-              useAssetStore.getState().openPage();
-            }}
-          >
-            <AssetsIcon size={15} />
-            <span>Assets…</span>
-          </MenuItem>
-          <MenuItem
-            compact={false}
-            onClick={() => {
-              setOpenMenu(null);
-              usePrintStore.getState().open();
-            }}
-          >
-            <PrintIcon size={15} />
-            <span>3D Print…</span>
-          </MenuItem>
-          <div style={menuDividerStyle} />
-          <MenuItem
-            compact={false}
-            onClick={() => {
-              setOpenMenu(null);
-              void exportGcadFile();
-            }}
-          >
-            <Save size={15} />
-            <span>Export .krno</span>
-          </MenuItem>
-          <MenuItem
-            compact={false}
-            onClick={() => {
-              setOpenMenu(null);
-              openSettings('import-export', 'export');
-            }}
-          >
-            <Download size={15} />
-            <span>Export…</span>
-          </MenuItem>
+          {(
+            [
+              { id: 'file:new-part', dividerAfter: true },
+              { id: 'file:import' },
+              { id: 'file:insert' },
+              { id: 'file:fusion-library' },
+              { id: 'file:assets' },
+              { id: 'file:print', dividerAfter: true },
+              { id: 'file:export-krno' },
+              { id: 'file:export' },
+            ] as Array<{ id: string; dividerAfter?: boolean }>
+          ).map(({ id, dividerAfter }) => {
+            const entry = toolsById.get(id);
+            if (!entry) return null;
+            return (
+              <div key={id} style={{ display: 'contents' }}>
+                <MenuItem
+                  compact={false}
+                  onPointerDown={(ev) =>
+                    beginItemDrag(
+                      {
+                        kind: 'catalog-tool',
+                        toolId: id,
+                        label: entry.tool.label,
+                        icon: entry.tool.icon,
+                        color: entry.color,
+                      },
+                      ev,
+                    )
+                  }
+                  onClick={() => {
+                    if (!customizing) {
+                      setOpenMenu(null);
+                      entry.tool.start();
+                    }
+                  }}
+                >
+                  {entry.tool.icon}
+                  <span>{entry.tool.label}</span>
+                </MenuItem>
+                {dividerAfter ? <div style={menuDividerStyle} /> : null}
+              </div>
+            );
+          })}
         </div>
       ) : null}
 
@@ -1773,15 +1825,29 @@ export function SketchToolbar() {
                       aria-pressed={variablesOpen}
                       onMouseEnter={() => setHoveredItemId('variables')}
                       onMouseLeave={() => setHoveredItemId(null)}
+                      onPointerDown={(ev) =>
+                        beginItemDrag(
+                          {
+                            kind: 'catalog-tool',
+                            toolId: 'variables',
+                            label: 'Variables',
+                            icon: <FxMark size={15} />,
+                            color: cssVar('palette-analysis'),
+                          },
+                          ev,
+                        )
+                      }
                       onClick={() => {
-                        setOpenMenu(null);
-                        useVariablesWindow.getState().show();
+                        if (!customizing) {
+                          setOpenMenu(null);
+                          useVariablesWindow.getState().show();
+                        }
                       }}
                       style={{
                         ...menuItemBtn(variablesOpen, false, hoveredItemId === 'variables'),
                         borderLeft: `3px solid ${cssVar('palette-analysis')}`,
                         paddingLeft: 8,
-                        cursor: 'pointer',
+                        cursor: customizing ? 'grab' : 'pointer',
                       }}
                     >
                       <span

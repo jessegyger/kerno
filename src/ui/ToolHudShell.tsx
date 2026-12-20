@@ -528,6 +528,7 @@ export function ToolHudShell({
           done={minimizedDone}
           error={minimizedError}
           onRestore={restorePanel}
+          onClose={onClose}
           restoreLabel={title}
           pillTitle={minimizedTooltip}
         />
