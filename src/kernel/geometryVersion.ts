@@ -46,6 +46,7 @@ export const GEOMETRY_CHANGES: readonly GeometryChange[] = [
   { epoch: 2, features: ['solid.thread'], note: '3D-print threads, mating pairs, and shank clearance' },
   { epoch: 3, features: ['solid.thread'], note: 'Straight-flank thread cutter and clean end overlaps' },
   { epoch: 4, features: ['solid.extrude'], note: 'Clean curved-wall sector cuts without slivers' },
+  { kernos: '0.6.80', features: [], note: 'Concave fillets through tangent-pinched flush side walls' },
 ];
 
 /** Installed Kernos (`@classcad/smlibwasm`) version, e.g. `0.6.79`. */

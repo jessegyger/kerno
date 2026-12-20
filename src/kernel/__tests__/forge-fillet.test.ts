@@ -554,4 +554,51 @@ describe('Kernos Forge Tier 1 rolling-ball fillets', () => {
     expect(r60.classify(new Vector(25, 17, 100))[0]).toBe('outside');
     expect(r60.classify(new Vector(67, 0, 101.8))[0]).toBe('inside');
   });
+
+  it('fillets a concave chain on a flush-width angled rounded hook that pinches tangentially into the side walls', () => {
+    const { Box, Polygon, Plane, Vector } = smlib;
+    const plate = Box(50, 100, 20, { align: ['center', 'center', 'min'] });
+    // Angled hook arm in YZ plane, extruded across the full 50mm plate width (x in [-25, 25])
+    const arm = Polygon([
+      [-50, 20],
+      [-8.766872, 69.139729],
+      [6.554017, 56.283977],
+      [-23.89, 20],
+    ])
+      .on(new Plane(new Vector(-25, 0, 0), new Vector(0, 1, 0), new Vector(1, 0, 0)))
+      .extrude(50) as smlib.Part;
+    // Round the two upper side edges of the hook arm (flush at x = ±25)
+    const armUpperSideEdges = arm
+      .edges()
+      .filter(
+        (e) =>
+          e.convexity === 'convex' &&
+          Math.abs(Math.abs(e.center().x) - 25) < 0.1 &&
+          e.center().y > -20 &&
+          e.center().z > 25 &&
+          e.length > 30,
+      );
+    expect(armUpperSideEdges.length).toBe(2);
+    const roundedArm = arm.fillet(armUpperSideEdges, 14.4, { propagate: false });
+    const hook = plate.fuse(roundedArm);
+    const beforeVol = hook.volume;
+
+    // Concave 3-edge chain on z = 20 (two ellipses pinching tangentially into x = ±25 + flat top bridge)
+    const z20Concave = hook
+      .edges()
+      .filter((e) => e.convexity === 'concave' && Math.abs(e.center().z - 20) < 0.05);
+    expect(z20Concave.length).toBe(3);
+
+    for (const r of [1, 4.9625]) {
+      const filleted = hook.fillet(z20Concave, r, { propagate: true });
+      expect(filleted.isValid()).toBe(true);
+      expect([...filleted.solids()].length).toBe(1);
+      expect(filleted.volume).toBeGreaterThan(beforeVol + r * r * 30);
+      // Must stay flush within x in [-25, 25] and y >= -50 (no pad or fillet overhang)
+      const bb = filleted.bbox();
+      expect(bb.min.x).toBeGreaterThanOrEqual(-25.02);
+      expect(bb.max.x).toBeLessThanOrEqual(25.02);
+      expect(bb.min.y).toBeGreaterThanOrEqual(-50.02);
+    }
+  });
 });

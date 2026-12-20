@@ -2828,14 +2828,42 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
         scheduleZoomRefineRef.current();
       }
       const hudFlashing = viewCubeHUD.isFlashing;
-      const previewPulsing =
-        (previewHold.current !== null || useKernelStore.getState().commitProbing) && arrowsRef.current.length > 0;
+      const kState = useKernelStore.getState();
+      const globalPreviewBusy = kState.previewBusy || kState.commitProbing;
+      const busyArrowsToPulse: ExtrudeArrow[] = [];
+      const idleArrowsToClear: ExtrudeArrow[] = [];
+      const classifyArrows = (list: readonly ExtrudeArrow[] | undefined, busy: boolean) => {
+        if (!list?.length) return;
+        for (const a of list) {
+          if (busy) busyArrowsToPulse.push(a);
+          else if (a.root.userData.busy) idleArrowsToClear.push(a);
+        }
+      };
+      classifyArrows(arrowsRef.current, globalPreviewBusy || previewHold.current !== null);
+      classifyArrows(filletArrowRef.current?.arrows, globalPreviewBusy || filletHold.current !== null);
+      classifyArrows(chamferArrowsRef.current, globalPreviewBusy || chamferHold.current !== null);
+      classifyArrows(shellArrowsRef.current, globalPreviewBusy);
+      classifyArrows(scaleArrowsRef.current, globalPreviewBusy);
+      classifyArrows(sphereArrowsRef.current, globalPreviewBusy);
+      classifyArrows(cylinderArrowsRef.current, globalPreviewBusy);
+      classifyArrows(torusArrowsRef.current, globalPreviewBusy);
+      classifyArrows(boxArrowsRef.current, globalPreviewBusy);
+      classifyArrows(coilArrowsRef.current, globalPreviewBusy);
+      classifyArrows(threadArrowsRef.current, globalPreviewBusy);
+      classifyArrows(textDepthArrowsRef.current, globalPreviewBusy);
+      classifyArrows(pipeArrowsRef.current, globalPreviewBusy);
+      classifyArrows(sweepArrowsRef.current, globalPreviewBusy);
+      classifyArrows(holeArrowsRef.current, globalPreviewBusy);
+      classifyArrows(holeDiameterArrowsRef.current, globalPreviewBusy);
+      classifyArrows(solidPatternRectArrowsRef.current, globalPreviewBusy);
+      const previewPulsing = busyArrowsToPulse.length > 0;
       const shouldRender =
         sceneDirty ||
         camMoved ||
         cameraAnimating ||
         hudFlashing ||
         previewPulsing ||
+        idleArrowsToClear.length > 0 ||
         spaceMouseActive;
       if (!shouldRender) return;
 
@@ -2951,12 +2979,17 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       if (nodesRef.current) nodesRef.current.update(camera, container.clientHeight);
       if (arrowsRef.current.length) {
         poseExtrudeArrows(arrowsRef.current, camera, container.clientHeight);
-        if (previewHold.current !== null || useKernelStore.getState().commitProbing) {
-          pulseBusyArrows(arrowsRef.current, nowMs);
-        }
       }
       if (filletArrowRef.current) poseExtrudeArrows(filletArrowRef.current.arrows, camera, container.clientHeight);
       if (chamferArrowsRef.current.length) poseExtrudeArrows(chamferArrowsRef.current, camera, container.clientHeight);
+      if (busyArrowsToPulse.length) {
+        const toMark = busyArrowsToPulse.filter((a) => !a.root.userData.busy);
+        if (toMark.length) setExtrudePreviewBusy(previewRef.current, toMark, true);
+        pulseBusyArrows(busyArrowsToPulse, nowMs);
+      }
+      if (idleArrowsToClear.length) {
+        setExtrudePreviewBusy(previewRef.current, idleArrowsToClear, false);
+      }
       if (vertexMarkersGroupRef.current.children.length > 0) {
         for (const child of vertexMarkersGroupRef.current.children) {
           const ud = child.userData as {
@@ -3157,6 +3190,11 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       }
     };
     setSpaceMouseMotionCallback(() => scheduleRender(true, true));
+    const unsubKernelBusy = useKernelStore.subscribe((state, prev) => {
+      if (state.previewBusy !== prev.previewBusy || state.commitProbing !== prev.commitProbing) {
+        scheduleRender(true, false);
+      }
+    });
     void useSpaceMouseStore.getState().autoReconnect();
     scheduleRender(true, true);
 
@@ -3915,6 +3953,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     return () => {
       disposed = true;
       setSpaceMouseMotionCallback(null);
+      unsubKernelBusy();
       applyProjectionRef.current = null;
       unsubTheme();
       if (animId) cancelAnimationFrame(animId);
