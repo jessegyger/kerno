@@ -54,6 +54,10 @@ const HoleSchema = z.object({
   /** Distance from the face to where the hole starts, when offsetMode is offset. */
   offset: ExprInputSchema.optional(),
   drillPoint: z.enum(DRILL_POINTS).optional(),
+  /** Optional 3D-print support-free horizontal hole roof ('off' | 'peak' | 'flat'). */
+  teardrop: z.enum(['off', 'peak', 'flat']).optional(),
+  /** Smooth teardrop arch peak amount (0 = original circle, 1 = full 45° teardrop point). */
+  teardropPeak: z.number().finite().min(0).max(1).optional(),
   reversed: z.boolean().optional(),
   body: z.string(),
   placement: z.enum(['face', 'sketchPoint', 'onSketch']),
@@ -142,6 +146,10 @@ globalCommandRegistry.register({
     }
     if (params.movedFromSketch) featParams.movedFromSketch = true;
     if (params.drillPoint) featParams.drillPoint = params.drillPoint;
+    if (params.teardrop && params.teardrop !== 'off') {
+      featParams.teardrop = params.teardrop;
+      if (params.teardropPeak !== undefined) featParams.teardropPeak = params.teardropPeak;
+    }
     if (params.placementMode) featParams.placementMode = params.placementMode;
     if (params.spots && params.spots.length > 0) featParams.spots = params.spots;
     if (params.placement === 'sketchPoint') {

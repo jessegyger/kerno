@@ -84,6 +84,7 @@ export interface HoleArrow {
 }
 
 export type HolePlacementMode = 'single' | 'multiple';
+export type HoleTeardropMode = 'off' | 'peak' | 'flat';
 
 interface HoleSession {
   active: boolean;
@@ -125,6 +126,10 @@ interface HoleSession {
   offsetMode: OffsetMode;
   offset: string;
   drillPoint: DrillPoint;
+  /** Support-free horizontal hole roof ('off' | 'peak' | 'flat'). */
+  teardrop: HoleTeardropMode;
+  /** Smooth curved teardrop arch height in [0, 1] (0 = original circle, 1 = full 45° peak). */
+  teardropPeak: number;
   reversed: boolean;
   placementMode: HolePlacementMode;
   spots: HolePlacement[];
@@ -171,6 +176,8 @@ interface HoleSession {
   setOffsetMode: (mode: OffsetMode) => void;
   setOffset: (offset: string, source?: 'drag' | 'type') => void;
   setDrillPoint: (point: DrillPoint) => void;
+  setTeardrop: (mode: HoleTeardropMode) => void;
+  setTeardropPeak: (peak: number) => void;
   setPlacementMode: (mode: HolePlacementMode) => void;
   removeLastSpot: () => void;
   clearSpots: () => void;
@@ -476,6 +483,8 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
   offsetMode: 'none',
   offset: '2',
   drillPoint: 'flat',
+  teardrop: 'off',
+  teardropPeak: 0.2,
   reversed: false,
   placementMode: 'single',
   spots: [],
@@ -530,6 +539,8 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
       offsetMode: 'none' as const,
       offset: '2',
       drillPoint: 'flat' as const,
+      teardrop: 'off' as HoleTeardropMode,
+      teardropPeak: 0.2,
       reversed: false,
       placementMode: 'single' as const,
       spots,
@@ -567,6 +578,12 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
     const offsetMode: OffsetMode = feature.params.offsetMode === 'offset' ? 'offset' : 'none';
     const offset = asExprString((feature.params.offset as ExpressionInput | undefined) ?? '2');
     const drillPoint: DrillPoint = feature.params.drillPoint === '118' || feature.params.drillPoint === '135' ? feature.params.drillPoint : 'flat';
+    const teardrop: HoleTeardropMode =
+      feature.params.teardrop === 'peak' || feature.params.teardrop === 'flat' ? feature.params.teardrop : 'off';
+    const teardropPeak =
+      typeof feature.params.teardropPeak === 'number' && Number.isFinite(feature.params.teardropPeak)
+        ? Math.max(0, Math.min(1, feature.params.teardropPeak))
+        : 0.2;
     const diameter = asExprString(
       (feature.params.diameter as ExpressionInput | undefined) ?? String(holePreset(size, kind).diameter),
     );
@@ -624,6 +641,8 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
       offsetMode,
       offset,
       drillPoint,
+      teardrop,
+      teardropPeak,
       reversed: feature.params.reversed === true,
       placementMode,
       spots,
@@ -953,6 +972,15 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
     publish(set, get, { drillPoint, depthMode, error: null });
   },
 
+  setTeardrop: (teardrop) => {
+    publish(set, get, { teardrop, error: null });
+  },
+
+  setTeardropPeak: (rawPeak) => {
+    const teardropPeak = Math.round(Math.max(0, Math.min(1, rawPeak)) * 100) / 100;
+    publish(set, get, { teardropPeak, error: null });
+  },
+
   setPlacementMode: (placementMode) => {
     const state = get();
     if (state.placementMode === placementMode) return;
@@ -1163,6 +1191,8 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
         offsetMode: state.offsetMode,
         offset: state.offsetMode === 'offset' ? lengthText(state.offset) : undefined,
         drillPoint: state.drillPoint,
+        teardrop: state.teardrop,
+        teardropPeak: state.teardropPeak,
         reversed: state.reversed,
         placementMode: state.placementMode,
         spots: state.spots.map(spotRecord),
@@ -1233,6 +1263,7 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
       thread: state.thread,
       offsetMode: state.offsetMode,
       drillPoint: state.drillPoint,
+      ...(state.teardrop !== 'off' ? { teardrop: state.teardrop, teardropPeak: state.teardropPeak } : {}),
       placementMode: state.placementMode,
       spots: state.spots.map(spotRecord),
       ...(state.offsetMode === 'offset' ? { offset: lengthText(state.offset) } : {}),
@@ -1257,6 +1288,8 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
       offsetMode: state.offsetMode,
       offset: state.offsetMode === 'offset' ? toExpression(lengthText(state.offset), 'length') : undefined,
       drillPoint: state.drillPoint,
+      teardrop: state.teardrop !== 'off' ? state.teardrop : undefined,
+      teardropPeak: state.teardrop !== 'off' ? state.teardropPeak : undefined,
       reversed: state.reversed,
       placementMode: state.placementMode,
       spots: state.spots.map(spotRecord),
@@ -1339,6 +1372,8 @@ export const useHoleStore = create<HoleSession>((set, get) => ({
           offsetMode: state.offsetMode,
           offset: state.offset,
           drillPoint: state.drillPoint,
+          teardrop: state.teardrop,
+          teardropPeak: state.teardropPeak,
           reversed: state.reversed,
           placementMode: state.placementMode,
           spots: state.spots,

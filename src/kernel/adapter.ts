@@ -5250,6 +5250,15 @@ export class SMLibKernelAdapter {
       featureId?: string;
       /** Start the cutter just above the face. Off by default for holes that start inside the material. */
       leadIn?: boolean;
+      /** Optional 3D-print support-free teardrop roof oriented along the body's Print Up axis. */
+      teardrop?: {
+        mode: 'peak' | 'flat';
+        /** Smooth arch peak factor in [0, 1]: 0 = original circle, 1 = full 45° point. */
+        peak?: number;
+        upAxis: [number, number, number];
+        angleDeg: number;
+        flatWidthMm: number;
+      };
     },
   ): { shape: ShapeHandle; nameTable: NameTable } {
     if (!this.smlib) throw new Error('Kernel not initialized');
@@ -5268,6 +5277,110 @@ export class SMLibKernelAdapter {
       spec.origin[2] - inward[2] * lead,
     ];
     const depth = tool.depth + lead;
+
+    // Teardrop horizontal hole path: project the body's Print Up axis onto the hole's
+    // cross-section plane. If the hole is nearly vertical (|up·inward| > 0.98) or peak <= 0.005,
+    // fall back cleanly to a standard round hole.
+    const tdPeak = spec.teardrop
+      ? Math.max(0, Math.min(1, spec.teardrop.peak ?? 1))
+      : 0;
+    if (spec.teardrop && (spec.teardrop.mode === 'flat' || tdPeak > 0.005)) {
+      const upRaw = spec.teardrop.upAxis;
+      const uLen = Math.hypot(upRaw[0], upRaw[1], upRaw[2]) || 1;
+      const ux = upRaw[0] / uLen;
+      const uy = upRaw[1] / uLen;
+      const uz = upRaw[2] / uLen;
+      const dot = ux * inward[0] + uy * inward[1] + uz * inward[2];
+      const px = ux - dot * inward[0];
+      const py = uy - dot * inward[1];
+      const pz = uz - dot * inward[2];
+      const pLen = Math.hypot(px, py, pz);
+      if (pLen > 0.15) {
+        const up2D: [number, number, number] = [px / pLen, py / pLen, pz / pLen];
+        // xDir = up2D × inward => normal × xDir = inward × (up2D × inward) = up2D (+Y is Print Up!)
+        const rx = up2D[1] * inward[2] - up2D[2] * inward[1];
+        const ry = up2D[2] * inward[0] - up2D[0] * inward[2];
+        const rz = up2D[0] * inward[1] - up2D[1] * inward[0];
+        const rLen = Math.hypot(rx, ry, rz) || 1;
+        const xDir: [number, number, number] = [rx / rLen, ry / rLen, rz / rLen];
+        const alpha = (Math.max(30, Math.min(60, spec.teardrop.angleDeg)) * Math.PI) / 180;
+        const buildTeardropSolid = (radius: number, extrudeDepth: number): SmlibPart => {
+          const sinA = Math.sin(alpha);
+          const cosA = Math.cos(alpha);
+          const tx = radius * sinA;
+          const ty = radius * cosA;
+          const midR = -alpha * 0.5;
+          const midL = Math.PI + alpha * 0.5;
+          const pTR: [number, number, number] = [tx, ty, 0];
+          const pMidR: [number, number, number] = [radius * Math.cos(midR), radius * Math.sin(midR), 0];
+          const pBot: [number, number, number] = [0, -radius, 0];
+          const pMidL: [number, number, number] = [radius * Math.cos(midL), radius * Math.sin(midL), 0];
+          const pTL: [number, number, number] = [-tx, ty, 0];
+          const edges = [
+            this.smlib!.ThreePointArc(pTR, pMidR, pBot),
+            this.smlib!.ThreePointArc(pBot, pMidL, pTL),
+          ];
+          const yPeak = radius / cosA;
+          if (spec.teardrop!.mode === 'flat') {
+            const halfW = Math.min(Math.max(0.2, spec.teardrop!.flatWidthMm * 0.5), 0.7 * tx);
+            const yFlat = (radius - halfW * sinA) / cosA;
+            const pFL: [number, number, number] = [-halfW, yFlat, 0];
+            const pFR: [number, number, number] = [halfW, yFlat, 0];
+            edges.push(
+              this.smlib!.Line(pTL, pFL),
+              this.smlib!.Line(pFL, pFR),
+              this.smlib!.Line(pFR, pTR),
+            );
+          } else if (tdPeak >= 0.995) {
+            const pPeak: [number, number, number] = [0, yPeak, 0];
+            edges.push(
+              this.smlib!.Line(pTL, pPeak),
+              this.smlib!.Line(pPeak, pTR),
+            );
+          } else {
+            // Smooth all-curved G1-tangent conic arch from T_left through (0, yCrown) to T_right.
+            // Rational quadratic Bezier with P0 = T_left, P1 = (0, yPeak), P2 = T_right and weight w:
+            //   y(0.5) = (ty + w * yPeak) / (1 + w) = yCrown = radius + tdPeak * (yPeak - radius).
+            const yCrown = radius + tdPeak * (yPeak - radius);
+            const w = Math.max(cosA, (yCrown - ty) / Math.max(1e-6, yPeak - yCrown));
+            const samples: [number, number, number][] = [];
+            const steps = 12;
+            for (let i = 0; i <= steps; i += 1) {
+              const u = i / steps;
+              const om = 1 - u;
+              const b0 = om * om;
+              const b1 = 2 * om * u * w;
+              const b2 = u * u;
+              const denom = b0 + b1 + b2;
+              const sx = (b0 * -tx + b2 * tx) / denom;
+              const sy = (b0 * ty + b1 * yPeak + b2 * ty) / denom;
+              samples.push([sx, sy, 0]);
+            }
+            edges.push(this.smlib!.Spline(...samples, { closed: false }));
+          }
+          const plane = new this.smlib!.Plane(entry, xDir, inward);
+          const wire = new this.smlib!.Wire(edges);
+          return wire.toSketch().on(plane).extrude(extrudeDepth);
+        };
+
+        let cut = asPart(this.cutFlush(shape, asShape(buildTeardropSolid(tool.radius, depth))));
+        if (tool.primitive === 'counterbore') {
+          const headRadius = tool.counterBoreRadius ?? tool.radius;
+          const headDepth = (tool.counterBoreDepth ?? tool.depth) + lead;
+          if (!(headRadius > tool.radius)) throw new Error('Counterbore must be wider than the hole.');
+          cut = asPart(this.cutFlush(asShape(cut), asShape(buildTeardropSolid(headRadius, headDepth))));
+        } else if (tool.primitive === 'countersink') {
+          const headRadius = tool.counterSinkRadius ?? tool.radius;
+          if (!(headRadius > tool.radius)) throw new Error('Countersink must be wider than the hole.');
+          const cskDrill = this.smlib.CounterSinkHole(tool.radius, headRadius, depth, tool.angle ?? 90);
+          const placedCsk = placeDrill(this.smlib, cskDrill, entry, inward);
+          cut = asPart(this.cutFlush(asShape(cut), asShape(placedCsk)));
+        }
+        const named = spec.featureId ? nameOwnedFaces(cut, spec.featureId, 'hole') : cut;
+        return { shape: asShape(named), nameTable: indexPart(named) };
+      }
+    }
+
     let drill: SmlibPart;
     if (tool.primitive === 'counterbore') {
       const headRadius = tool.counterBoreRadius ?? tool.radius;

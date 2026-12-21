@@ -114,6 +114,8 @@ function PrintProfilesPageInner() {
   const printers = usePrintProfileStore((s) => s.printers);
   const materials = usePrintProfileStore((s) => s.materials);
   const cloudSignedIn = useCloudStore((s) => Boolean(s.user));
+  const prefsSyncStatus = useCloudStore((s) => s.prefsSyncStatus);
+  const lastPrefsSyncedAt = useCloudStore((s) => s.lastPrefsSyncedAt);
   const selectedPrinterId = usePrintProfileStore((s) => s.selectedPrinterId);
   const selectedMaterialId = usePrintProfileStore((s) => s.selectedMaterialId);
   const closePage = usePrintProfileStore((s) => s.closePage);
@@ -429,9 +431,37 @@ function PrintProfilesPageInner() {
             </div>
             <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: 15.5, fontWeight: 700, color: cssVar('text') }}>Print Profiles</div>
-              <div style={{ fontSize: 11.5, color: cssVar('text-muted'), marginTop: 1 }}>
-                {printers.length} printer{printers.length === 1 ? '' : 's'} · {materials.length} filament
-                {materials.length === 1 ? '' : 's'} {cloudSignedIn ? 'synced to cloud' : 'saved in browser'}
+              <div style={{ fontSize: 11.5, color: cssVar('text-muted'), marginTop: 1, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span>
+                  {printers.length} printer{printers.length === 1 ? '' : 's'} · {materials.length} filament
+                  {materials.length === 1 ? '' : 's'}
+                </span>
+                <span>·</span>
+                {cloudSignedIn ? (
+                  <>
+                    <span
+                      style={{
+                        color:
+                          prefsSyncStatus === 'error'
+                            ? '#ef4444'
+                            : prefsSyncStatus === 'synced'
+                              ? '#22c55e'
+                              : cssVar('text-muted'),
+                        fontWeight: 500,
+                      }}
+                    >
+                      {prefsSyncStatus === 'syncing'
+                        ? 'Syncing…'
+                        : prefsSyncStatus === 'error'
+                          ? 'Sync error'
+                          : prefsSyncStatus === 'synced' && lastPrefsSyncedAt
+                            ? `Synced (${new Date(lastPrefsSyncedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })})`
+                            : 'Cloud sync ready'}
+                    </span>
+                  </>
+                ) : (
+                  <span>saved in browser (sign in on mycad.space to sync)</span>
+                )}
               </div>
             </div>
           </div>

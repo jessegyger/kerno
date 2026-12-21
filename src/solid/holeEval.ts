@@ -2,6 +2,7 @@ import type { Ref } from '../core/document/types';
 import { type ExpressionInput, lengthMm } from '../core/expressions/parameters';
 import { resolveTopoRef } from '../core/naming/names';
 import { registerFeatureEvaluator, type BuiltBody } from '../kernel/featureEval';
+import { bodyPrintUpAxis, effectiveLineWidthMm, resolveBodyPrintProfile } from '../print/printProfiles';
 import { sketchById } from '../sketch/model';
 import { frameVectors, fromPlaneUv } from '../viewport/planes';
 import './hole';
@@ -46,6 +47,14 @@ registerFeatureEvaluator('solid.hole', (adapter, doc, feature, bodies, ctx) => {
     ? lengthMm(feature.params.offset as ExpressionInput, ctx)
     : 0;
   const drillPointAngle = depthMode === 'blind' ? drillPointAngleOf(feature.params.drillPoint) : undefined;
+  const teardrop: 'off' | 'peak' | 'flat' =
+    feature.params.teardrop === 'peak' || feature.params.teardrop === 'flat'
+      ? feature.params.teardrop
+      : 'off';
+  const teardropPeak =
+    typeof feature.params.teardropPeak === 'number' && Number.isFinite(feature.params.teardropPeak)
+      ? Math.max(0, Math.min(1, feature.params.teardropPeak))
+      : 0.2;
   const located = locateSpots(adapter, doc, feature, bodies, placement);
   let next = bodies.slice();
   const touched = new Set<string>();
@@ -68,7 +77,20 @@ registerFeatureEvaluator('solid.hole', (adapter, doc, feature, bodies, ctx) => {
       : lengthMm((feature.params.depth as ExpressionInput | undefined) ?? `${preset.defaultDepth}mm`, ctx);
     if (!(depth > 0)) throw new Error('Hole depth must be greater than zero.');
     const spec = holeToolSpec(preset, depth, diameterMm, drillPointAngle, headOverrides);
-    const cut = cutHole(adapter, host.shape, start, inward, spec, feature.id, reversed, offsetMm === 0);
+    const bodyPrint = resolveBodyPrintProfile(doc, host.bodyId);
+    const teardropOptions =
+      teardrop !== 'off'
+        ? {
+            mode: teardrop,
+            peak: teardropPeak,
+            upAxis: bodyPrintUpAxis(doc.bodies[host.bodyId]),
+            angleDeg: bodyPrint
+              ? Math.max(30, Math.min(60, 90 - bodyPrint.profile.printer.maxOverhangDeg))
+              : 45,
+            flatWidthMm: bodyPrint ? Math.max(0.8, 2 * effectiveLineWidthMm(bodyPrint.profile)) : 0.84,
+          }
+        : undefined;
+    const cut = cutHole(adapter, host.shape, start, inward, spec, feature.id, reversed, offsetMm === 0, teardropOptions);
     next = next.slice();
     const at = next.findIndex((body) => body.bodyId === host.bodyId);
     next[at] = { bodyId: host.bodyId, shape: cut.shape, nameTable: cut.nameTable };
@@ -82,7 +104,20 @@ function cutHole(
     volume: (shape: BuiltBody['shape']) => number;
     cutStandardHole: (
       shape: BuiltBody['shape'],
-      spec: { origin: Vec3; inward: Vec3; spec: ReturnType<typeof holeToolSpec>; featureId: string; leadIn?: boolean },
+      spec: {
+        origin: Vec3;
+        inward: Vec3;
+        spec: ReturnType<typeof holeToolSpec>;
+        featureId: string;
+        leadIn?: boolean;
+        teardrop?: {
+          mode: 'peak' | 'flat';
+          peak?: number;
+          upAxis: Vec3;
+          angleDeg: number;
+          flatWidthMm: number;
+        };
+      },
     ) => { shape: BuiltBody['shape']; nameTable: BuiltBody['nameTable'] };
   },
   shape: BuiltBody['shape'],
@@ -92,12 +127,19 @@ function cutHole(
   featureId: string,
   reversed: boolean,
   leadIn: boolean,
+  teardrop?: {
+    mode: 'peak' | 'flat';
+    peak?: number;
+    upAxis: Vec3;
+    angleDeg: number;
+    flatWidthMm: number;
+  },
 ) {
   const before = adapter.volume(shape);
-  let built = adapter.cutStandardHole(shape, { origin, inward, spec, featureId, leadIn });
+  let built = adapter.cutStandardHole(shape, { origin, inward, spec, featureId, leadIn, teardrop });
   let removed = before - adapter.volume(built.shape);
   if (removed < 1e-4 && !reversed) {
-    const retry = adapter.cutStandardHole(shape, { origin, inward: negate(inward), spec, featureId, leadIn });
+    const retry = adapter.cutStandardHole(shape, { origin, inward: negate(inward), spec, featureId, leadIn, teardrop });
     const retryRemoved = before - adapter.volume(retry.shape);
     if (retryRemoved > removed) built = retry;
   }

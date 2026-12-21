@@ -28,6 +28,8 @@ export function holePreviewDocument(
     offsetMode?: 'none' | 'offset';
     offset?: string;
     drillPoint?: 'flat' | '118' | '135';
+    teardrop?: 'off' | 'peak' | 'flat';
+    teardropPeak?: number;
     reversed: boolean;
     placementMode?: 'single' | 'multiple';
     spots?: {
@@ -75,6 +77,10 @@ export function holePreviewDocument(
   if (params.offsetMode) featParams.offsetMode = params.offsetMode;
   if (params.offsetMode === 'offset' && params.offset) featParams.offset = params.offset;
   if (params.drillPoint) featParams.drillPoint = params.drillPoint;
+  if (params.teardrop && params.teardrop !== 'off') {
+    featParams.teardrop = params.teardrop;
+    if (params.teardropPeak !== undefined) featParams.teardropPeak = params.teardropPeak;
+  }
   if (params.placementMode) featParams.placementMode = params.placementMode;
   if (params.spots && params.spots.length > 0) featParams.spots = params.spots;
   if (params.placement === 'sketchPoint') {

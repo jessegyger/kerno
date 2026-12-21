@@ -33,7 +33,7 @@ import {
   type SelfTapFit,
   type TapStandard,
 } from '../solid/holePresets';
-import { useHoleStore } from '../solid/holeSession';
+import { useHoleStore, type HoleTeardropMode } from '../solid/holeSession';
 import { autoFocusSelect, bindDraggedInput } from './dragInput';
 import {
   HudActions,
@@ -189,6 +189,8 @@ export function HoleHud() {
   const offsetMode = useHoleStore((s) => s.offsetMode);
   const offset = useHoleStore((s) => s.offset);
   const drillPoint = useHoleStore((s) => s.drillPoint);
+  const teardrop = useHoleStore((s) => s.teardrop);
+  const teardropPeak = useHoleStore((s) => s.teardropPeak);
   const reversed = useHoleStore((s) => s.reversed);
   const placementMode = useHoleStore((s) => s.placementMode);
   const spotCount = useHoleStore((s) => s.spots.length);
@@ -219,6 +221,8 @@ export function HoleHud() {
   const setOffsetMode = useHoleStore((s) => s.setOffsetMode);
   const setOffset = useHoleStore((s) => s.setOffset);
   const setDrillPoint = useHoleStore((s) => s.setDrillPoint);
+  const setTeardrop = useHoleStore((s) => s.setTeardrop);
+  const setTeardropPeak = useHoleStore((s) => s.setTeardropPeak);
   const setPlacementMode = useHoleStore((s) => s.setPlacementMode);
   const removeLastSpot = useHoleStore((s) => s.removeLastSpot);
   const clearSpots = useHoleStore((s) => s.clearSpots);
@@ -247,9 +251,21 @@ export function HoleHud() {
     };
   }, [active]);
 
+  // Focus and select the Diameter input as soon as a hole is placed so the user can type a size immediately.
+  const prevPlacedRef = useRef(false);
+  const prevSpotCountRef = useRef(0);
+  useLayoutEffect(() => {
+    const justPlaced = placed && (!prevPlacedRef.current || spotCount > prevSpotCountRef.current);
+    prevPlacedRef.current = placed;
+    prevSpotCountRef.current = spotCount;
+    if (!active || !justPlaced) return;
+    autoFocusSelect(diameterRef.current);
+  }, [active, placed, spotCount]);
+
   useLayoutEffect(() => {
     const hasSelection = placement !== null || spotCount > 0;
     if (!active || depthMode !== 'blind' || depthTyped || !hasSelection) return;
+    if (diameterRef.current && document.activeElement === diameterRef.current) return;
     autoFocusSelect(depthRef.current);
   }, [active, depth, depthTyped, depthMode, placement, spotCount]);
 
@@ -314,6 +330,8 @@ export function HoleHud() {
         offsetMode={offsetMode}
         offset={offset}
         drillPoint={drillPoint}
+        teardrop={teardrop}
+        teardropPeak={teardropPeak}
         placementMode={placementMode}
         spotCount={spotCount}
         reversed={reversed}
@@ -348,6 +366,8 @@ export function HoleHud() {
         setOffsetMode={setOffsetMode}
         setOffset={setOffset}
         setDrillPoint={setDrillPoint}
+        setTeardrop={setTeardrop}
+        setTeardropPeak={setTeardropPeak}
         setPlacementMode={setPlacementMode}
         removeLastSpot={removeLastSpot}
         clearSpots={clearSpots}
@@ -385,6 +405,8 @@ function HoleHudBody({
   offsetMode,
   offset,
   drillPoint,
+  teardrop,
+  teardropPeak,
   placementMode,
   spotCount,
   reversed,
@@ -419,6 +441,8 @@ function HoleHudBody({
   setOffsetMode,
   setOffset,
   setDrillPoint,
+  setTeardrop,
+  setTeardropPeak,
   setPlacementMode,
   removeLastSpot,
   clearSpots,
@@ -451,6 +475,8 @@ function HoleHudBody({
   offsetMode: (typeof OFFSET_MODES)[number];
   offset: string;
   drillPoint: DrillPoint;
+  teardrop: HoleTeardropMode;
+  teardropPeak: number;
   placementMode: 'single' | 'multiple';
   spotCount: number;
   reversed: boolean;
@@ -488,6 +514,8 @@ function HoleHudBody({
   setOffsetMode: (mode: (typeof OFFSET_MODES)[number]) => void;
   setOffset: (value: string, source: 'type' | 'drag') => void;
   setDrillPoint: (point: DrillPoint) => void;
+  setTeardrop: (mode: HoleTeardropMode) => void;
+  setTeardropPeak: (peak: number) => void;
   setPlacementMode: (mode: 'single' | 'multiple') => void;
   removeLastSpot: () => void;
   clearSpots: () => void;
@@ -1028,6 +1056,72 @@ function HoleHudBody({
           })}
         </HudSegmented>
       </HudSection>
+
+      {/* 3D-Print Teardrop Roof (for support-free horizontal bores) */}
+      {(printProfile || teardrop !== 'off') && (
+        <HudSection title="3D-Print Roof" divided={false}>
+          <HudSegmented ariaLabel="3D-print horizontal hole roof">
+            {(
+              [
+                ['off', 'Round', 'Standard circular bore'],
+                ['peak', 'Teardrop', 'Smooth curved teardrop roof aligned with Print Up'],
+              ] as const
+            ).map(([mode, label, title]) => {
+              const isSelected = mode === 'off' ? teardrop === 'off' : teardrop !== 'off';
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={isSelected}
+                  title={title}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setTeardrop(mode)}
+                  style={{
+                    ...adaptiveModeBtnStyle('solid', isSelected, layout),
+                    fontSize: 10.5,
+                    padding: '4px 4px',
+                  }}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </HudSegmented>
+          {teardrop !== 'off' && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
+              <span style={{ fontSize: 10.5, color: cssVar('text-muted'), whiteSpace: 'nowrap' }}>Arch</span>
+              <input
+                type="range"
+                aria-label="Teardrop arch height"
+                min={0}
+                max={100}
+                step={1}
+                value={Math.round(teardropPeak * 100)}
+                onChange={(e) => setTeardropPeak(Number(e.target.value) / 100)}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  accentColor: cssVar('palette-solid'),
+                  cursor: 'pointer',
+                  height: 16,
+                }}
+              />
+              <span
+                style={{
+                  fontSize: 11,
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                  color: cssVar('text'),
+                  width: 34,
+                  textAlign: 'right',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                {Math.round(teardropPeak * 100)}%
+              </span>
+            </div>
+          )}
+        </HudSection>
+      )}
 
       {/* Editable Counterbore / Countersink dims */}
       {seatKind === 'counterbore' && (
