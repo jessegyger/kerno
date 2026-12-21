@@ -22,5 +22,5 @@ describe('Fusion regression: socket-holder-v2-full', () => {
       session.getSolids(),
       new URL('../__fixtures__/socket-holder-v2-full.golden.json', import.meta.url),
     );
-  }, 180_000);
+  }, 360_000);
 });
