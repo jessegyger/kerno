@@ -52,6 +52,7 @@ import {
 } from './printMath';
 import { closestFilamentColor } from '../core/appearance/presets';
 import { resolveFaceAppearance } from '../core/appearance/faceSelect';
+import { NO_PRINT_PROFILE_ID, resolveBodyPrintProfile } from './printProfiles';
 
 export type { PrintFormat } from './printMesh';
 export type { PrintPlate } from './printMath';
@@ -617,6 +618,21 @@ function effectiveMeshes(
 }
 
 /** Lay the on-plate bodies for targetPlateId out on the bed (0°/90°, falling back to ±45° polygon nesting). No history of its own. */
+function bodyDocumentPrintQuaternion(
+  doc: ReturnType<typeof useDocumentStore.getState>['document'],
+  sourceBodyId: string,
+): [number, number, number, number] | null {
+  const bn = doc.bodies[sourceBodyId]?.printOrientation?.bottomNormal;
+  if (!bn) return null;
+  const len = Math.hypot(bn[0], bn[1], bn[2]);
+  if (len < 1e-6) return null;
+  const q = layFlatQuaternion(
+    new THREE.Quaternion(),
+    new THREE.Vector3(bn[0] / len, bn[1] / len, bn[2] / len),
+  );
+  return quaternionToTuple(q);
+}
+
 function arrangeBodies(
   state: PrintState,
   bodies: PrintBody[],
@@ -624,12 +640,17 @@ function arrangeBodies(
   targetPlateId = state.activePlateId,
   autoOrient = false,
 ): { bodies: PrintBody[]; note: string | null } {
+  const doc = useDocumentStore.getState().document;
   const baseQuats = new Map<string, [number, number, number, number]>();
   const items = bodies
     .filter((body) => body.selected && plateIdOf(body, state) === targetPlateId && state.meshes[body.bodyId])
     .map((body) => {
       const mesh = state.meshes[body.bodyId];
-      const baseQuat = autoOrient ? autoOrientQuaternion(mesh, plate.height) : body.quaternion;
+      // Respect explicit Print Orientation from the design: Auto-Place must never flip it off its chosen bottom face.
+      const customQuat = bodyDocumentPrintQuaternion(doc, body.sourceBodyId ?? body.bodyId);
+      const baseQuat = autoOrient
+        ? (customQuat ?? autoOrientQuaternion(mesh, plate.height))
+        : body.quaternion;
       baseQuats.set(body.bodyId, baseQuat);
       return { bodyId: body.bodyId, hull: footprintHull2D(mesh, baseQuat) };
     });
@@ -956,17 +977,43 @@ export const usePrintStore = create<PrintState>((set, get) => ({
     closeAllTools();
     const onlyBodyId = opts?.onlyBodyId;
     const layout = onlyBodyId ? null : readPrintLayout(doc.id);
+    const docProfiles = doc.printProfiles ?? [];
     const savedPlateSize = layout?.plate ?? { ...DEFAULT_PLATE };
     const plates: PrintPlate[] =
-      layout?.plates && layout.plates.length > 0
-        ? layout.plates.map((entry) => ({
-            id: entry.id,
-            name: entry.name,
-            size: { ...entry.size },
+      docProfiles.length > 0
+        ? docProfiles.map((dp) => ({
+            id: `profile-${dp.id}`,
+            name: dp.printer.name,
+            printProfileId: dp.id,
+            size: {
+              width: dp.printer.bedX,
+              depth: dp.printer.bedY,
+              height: dp.printer.bedZ,
+            },
           }))
-        : defaultPlates(savedPlateSize);
+        : layout?.plates && layout.plates.length > 0
+          ? layout.plates.map((entry) => ({
+              id: entry.id,
+              name: entry.name,
+              size: { ...entry.size },
+            }))
+          : defaultPlates(savedPlateSize);
+
+    const onlyBodyProfilePlateId =
+      onlyBodyId && docProfiles.length > 0
+        ? (() => {
+            const resolved = resolveBodyPrintProfile(doc, onlyBodyId);
+            return resolved ? `profile-${resolved.profile.id}` : undefined;
+          })()
+        : undefined;
+    const defaultProfilePlateId =
+      docProfiles.length > 0
+        ? `profile-${(docProfiles.find((p) => p.isDefault) ?? docProfiles[0]!).id}`
+        : undefined;
     const activePlate =
+      (onlyBodyProfilePlateId ? plates.find((p) => p.id === onlyBodyProfilePlateId) : undefined) ??
       (layout?.activePlateId ? plates.find((p) => p.id === layout.activePlateId) : undefined) ??
+      (defaultProfilePlateId ? plates.find((p) => p.id === defaultProfilePlateId) : undefined) ??
       plates[0];
     const validPlateIds = new Set(plates.map((p) => p.id));
 
@@ -975,7 +1022,14 @@ export const usePrintStore = create<PrintState>((set, get) => ({
     const hasSavedSelection = Boolean(
       layout?.bodies && Object.values(layout.bodies).some((b) => b.selected),
     );
-    const shouldAutoPlace = Boolean(onlyBodyId) || !hasSavedSelection;
+    const plateAssignmentChanged =
+      docProfiles.length > 0 &&
+      rows.some((row) => {
+        const resolved = resolveBodyPrintProfile(doc, row.id);
+        const expectedPlateId = resolved ? `profile-${resolved.profile.id}` : activePlate.id;
+        return layout?.bodies?.[row.id]?.plateId !== expectedPlateId;
+      });
+    const shouldAutoPlace = Boolean(onlyBodyId) || !hasSavedSelection || plateAssignmentChanged;
     autoOrientPendingIds = new Set<string>();
 
     const bodyFilamentColor = (bodyId: string): string => {
@@ -986,14 +1040,22 @@ export const usePrintStore = create<PrintState>((set, get) => ({
 
     const bodies: PrintBody[] = rows.map((row) => {
       const saved = layout?.bodies[row.id];
+      const resolvedProfile = docProfiles.length > 0 ? resolveBodyPrintProfile(doc, row.id) : null;
+      const profilePlateId = resolvedProfile ? `profile-${resolvedProfile.profile.id}` : null;
       const plateId =
-        saved?.plateId && validPlateIds.has(saved.plateId) ? saved.plateId : activePlate.id;
+        profilePlateId && validPlateIds.has(profilePlateId)
+          ? profilePlateId
+          : saved?.plateId && validPlateIds.has(saved.plateId)
+            ? saved.plateId
+            : activePlate.id;
+      const isNonPrinted = doc.bodies[row.id]?.printProfileId === NO_PRINT_PROFILE_ID;
       const selected = onlyBodyId
         ? row.id === onlyBodyId
         : hasSavedSelection
-          ? saved?.selected === true
-          : row.visible;
-      if (shouldAutoPlace && selected) {
+          ? saved?.selected === true && !isNonPrinted
+          : row.visible && !isNonPrinted;
+      const customQuat = bodyDocumentPrintQuaternion(doc, row.id);
+      if (shouldAutoPlace && selected && !customQuat) {
         autoOrientPendingIds.add(row.id);
       }
       return {
@@ -1004,7 +1066,7 @@ export const usePrintStore = create<PrintState>((set, get) => ({
         color: bodyFilamentColor(row.id),
         visible: row.visible,
         selected,
-        quaternion: shouldAutoPlace ? [0, 0, 0, 1] : (saved?.quaternion ?? [0, 0, 0, 1]),
+        quaternion: customQuat ?? (shouldAutoPlace ? [0, 0, 0, 1] : (saved?.quaternion ?? [0, 0, 0, 1])),
         position: shouldAutoPlace ? [0, 0] : (saved?.position ?? [0, 0]),
         offset: [0, 0, 0],
         width: 0,
@@ -2659,8 +2721,17 @@ export const usePrintStore = create<PrintState>((set, get) => ({
       const after = get();
       set({ bodies: measured, note: noteFor(measured.filter((b) => b.selected), after.plate, after) });
       if (after.arrangePending) {
-        const arranged = arrangeBodies(after, after.bodies, after.plate, after.activePlateId);
-        set({ arrangePending: false, bodies: arranged.bodies, note: arranged.note });
+        let nextBodies = after.bodies;
+        let lastNote: string | null = null;
+        for (const p of after.plates) {
+          const size = p.id === after.activePlateId ? after.plate : p.size;
+          const res = arrangeBodies(after, nextBodies, size, p.id);
+          nextBodies = res.bodies;
+          if (p.id === after.activePlateId || res.note) {
+            lastNote = res.note ?? lastNote;
+          }
+        }
+        set({ arrangePending: false, bodies: nextBodies, note: lastNote });
       }
     };
     // Always request watertight print meshes from the worker (even at Standard

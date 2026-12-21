@@ -77,7 +77,8 @@ registerFeatureEvaluator('solid.fillet', (adapter, _doc, feature, bodies, ctx) =
   const continuity: FilletContinuity =
     feature.params.continuity === 'G2' ||
     feature.params.continuity === 'G3' ||
-    feature.params.continuity === 'custom'
+    feature.params.continuity === 'custom' ||
+    feature.params.continuity === 'print'
       ? feature.params.continuity
       : 'circular';
   const fullness =
@@ -116,6 +117,11 @@ registerFeatureEvaluator('solid.fillet', (adapter, _doc, feature, bodies, ctx) =
       filletType,
       radiusEnd,
       continuity,
+      printFlip: feature.params.printFlip === true,
+      printAngle:
+        typeof feature.params.printAngle === 'number' && Number.isFinite(feature.params.printAngle)
+          ? feature.params.printAngle
+          : 45,
       fullness,
       cornerFlavor,
       concentricWall,

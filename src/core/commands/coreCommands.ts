@@ -4,6 +4,7 @@
  */
 import { z } from 'zod';
 import { setActiveLengthUnit } from '../expressions/units';
+import { NO_PRINT_PROFILE_ID } from '../../print/printProfiles';
 import { globalCommandRegistry } from './registry';
 import { mintId, insertFeature, nextDisplayName, reorderFeature, uniqueBodyName } from '../document/edit';
 import {
@@ -915,6 +916,309 @@ globalCommandRegistry.register({
     return {
       ...doc,
       ...synced,
+    };
+  },
+});
+
+const PrinterSnapshotSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  brand: z.string(),
+  model: z.string(),
+  type: z.enum(['fdm', 'resin']),
+  bedX: z.number().positive(),
+  bedY: z.number().positive(),
+  bedZ: z.number().positive(),
+  nozzleMm: z.number().positive(),
+  layerHeightMm: z.number().positive(),
+  maxOverhangDeg: z.number().min(0).max(90),
+  xyToleranceMm: z.number().min(0),
+  presetId: z.string().optional(),
+});
+
+const FilamentSnapshotSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  brand: z.string(),
+  family: z.enum(['PLA', 'PETG', 'ABS', 'ASA', 'TPU', 'Nylon', 'PC', 'Resin', 'Other']),
+  shrinkagePct: z.number().min(0).max(20),
+  clearanceSnugMm: z.number().min(0),
+  clearanceStandardMm: z.number().min(0),
+  clearanceLooseMm: z.number().min(0),
+  threadTightOffsetMm: z.number(),
+  threadLooseOffsetMm: z.number(),
+  elephantFootMm: z.number().min(0),
+  minWallMm: z.number().min(0),
+  color: z.string().optional(),
+  autoApplyColor: z.boolean().optional(),
+  notes: z.string().optional(),
+  presetId: z.string().optional(),
+});
+
+const DocumentPrintProfileSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().optional(),
+  printerId: z.string().optional(),
+  materialId: z.string().optional(),
+  printer: PrinterSnapshotSchema,
+  material: FilamentSnapshotSchema,
+  materials: z.array(FilamentSnapshotSchema).optional(),
+  nozzleMm: z.number().positive().optional(),
+  layerHeightMm: z.number().positive().optional(),
+  isDefault: z.boolean().optional(),
+});
+
+globalCommandRegistry.register({
+  type: 'doc.addPrintProfile',
+  version: 1,
+  description: 'Adds a Printer + Filament profile to Design Settings and optionally assigns it to bodies.',
+  schema: z.object({
+    profile: DocumentPrintProfileSchema,
+    assignBodyIds: z.array(z.string().min(1)).optional(),
+    applyColor: z.boolean().optional(),
+  }),
+  execute: (doc, { profile, assignBodyIds, applyColor }) => {
+    const existing = doc.printProfiles ?? [];
+    const makeDefault = existing.length === 0 || profile.isDefault === true;
+    const normalized = makeDefault ? { ...profile, isDefault: true } : { ...profile, isDefault: undefined };
+    const nextProfiles = makeDefault
+      ? [...existing.map((p) => (p.isDefault ? { ...p, isDefault: undefined } : p)), normalized]
+      : [...existing, normalized];
+
+    let nextBodies = doc.bodies;
+    if (assignBodyIds && assignBodyIds.length > 0) {
+      nextBodies = { ...doc.bodies };
+      const shouldColor = Boolean(
+        profile.material.color && (applyColor === true || (applyColor !== false && profile.material.autoApplyColor === true)),
+      );
+      for (const bodyId of assignBodyIds) {
+        const prev = nextBodies[bodyId] ?? {
+          id: bodyId,
+          name: bodyId,
+          color: '#ded8ce',
+          visible: true,
+          opacity: 1,
+        };
+        nextBodies[bodyId] = {
+          ...prev,
+          printProfileId: profile.id,
+          ...(shouldColor && profile.material.color
+            ? {
+                color: profile.material.color,
+                appearance: { color: profile.material.color, material: '3d-printed' as const },
+              }
+            : {}),
+        };
+      }
+    }
+
+    return {
+      ...doc,
+      printProfiles: nextProfiles,
+      bodies: nextBodies,
+    };
+  },
+});
+
+globalCommandRegistry.register({
+  type: 'doc.updatePrintProfile',
+  version: 1,
+  description: 'Updates a document print profile label, quick nozzle/layer height override, default flag, or snapshots.',
+  schema: z.object({
+    id: z.string().min(1),
+    label: z.string().nullable().optional(),
+    nozzleMm: z.number().positive().nullable().optional(),
+    layerHeightMm: z.number().positive().nullable().optional(),
+    isDefault: z.boolean().optional(),
+    printerId: z.string().optional(),
+    materialId: z.string().optional(),
+    printer: PrinterSnapshotSchema.optional(),
+    material: FilamentSnapshotSchema.optional(),
+    materials: z.array(FilamentSnapshotSchema).optional(),
+  }),
+  execute: (doc, params) => {
+    const existing = doc.printProfiles ?? [];
+    if (!existing.some((p) => p.id === params.id)) return doc;
+    const nextProfiles = existing.map((p) => {
+      if (p.id !== params.id) {
+        return params.isDefault === true && p.isDefault ? { ...p, isDefault: undefined } : p;
+      }
+      const hasMaterialsParam = Array.isArray(params.materials);
+      const nextMaterials = hasMaterialsParam ? params.materials : undefined;
+      const updated = {
+        ...p,
+        ...(params.printerId !== undefined ? { printerId: params.printerId } : {}),
+        ...(params.materialId !== undefined ? { materialId: params.materialId } : {}),
+        ...(params.printer ? { printer: params.printer } : {}),
+        ...(hasMaterialsParam
+          ? {
+              ...(nextMaterials && nextMaterials.length > 0 ? { material: nextMaterials[0]! } : {}),
+              materials: nextMaterials,
+            }
+          : params.material
+            ? { material: params.material, materials: undefined }
+            : {}),
+        ...(params.isDefault === true ? { isDefault: true } : params.isDefault === false ? { isDefault: undefined } : {}),
+      };
+      if (updated.materials && updated.materials.length === 1) {
+        delete updated.materials;
+      }
+      if (params.label === null) delete updated.label;
+      else if (params.label !== undefined) {
+        const trimmed = params.label.trim();
+        if (trimmed) updated.label = trimmed;
+        else delete updated.label;
+      }
+      if (params.nozzleMm === null) delete updated.nozzleMm;
+      else if (params.nozzleMm !== undefined) updated.nozzleMm = params.nozzleMm;
+      if (params.layerHeightMm === null) delete updated.layerHeightMm;
+      else if (params.layerHeightMm !== undefined) updated.layerHeightMm = params.layerHeightMm;
+      return updated;
+    });
+    return {
+      ...doc,
+      printProfiles: nextProfiles,
+    };
+  },
+});
+
+globalCommandRegistry.register({
+  type: 'doc.removePrintProfile',
+  version: 1,
+  description: 'Removes a print profile from Design Settings and clears body assignments pointing to it.',
+  schema: z.object({
+    id: z.string().min(1),
+  }),
+  execute: (doc, { id }) => {
+    const existing = doc.printProfiles ?? [];
+    const target = existing.find((p) => p.id === id);
+    if (!target) return doc;
+    const remaining = existing.filter((p) => p.id !== id);
+    const nextProfiles =
+      remaining.length === 0
+        ? undefined
+        : target.isDefault && !remaining.some((p) => p.isDefault)
+          ? remaining.map((p, idx) => (idx === 0 ? { ...p, isDefault: true } : p))
+          : remaining;
+
+    let bodiesChanged = false;
+    const nextBodies = { ...doc.bodies };
+    for (const [bodyId, meta] of Object.entries(nextBodies)) {
+      if (meta.printProfileId === id) {
+        const copy = { ...meta };
+        delete copy.printProfileId;
+        nextBodies[bodyId] = copy;
+        bodiesChanged = true;
+      }
+    }
+
+    return {
+      ...doc,
+      printProfiles: nextProfiles,
+      bodies: bodiesChanged ? nextBodies : doc.bodies,
+    };
+  },
+});
+
+globalCommandRegistry.register({
+  type: 'body.setPrintProfile',
+  version: 1,
+  description: 'Assigns a document print profile (or clears back to document default) on one or more bodies.',
+  schema: z.object({
+    bodyIds: z.array(z.string().min(1)).min(1),
+    printProfileId: z.string().min(1).nullable(),
+    applyColor: z.boolean().optional(),
+  }),
+  execute: (doc, { bodyIds, printProfileId, applyColor }) => {
+    const isExclude = printProfileId === NO_PRINT_PROFILE_ID;
+    const profile =
+      printProfileId !== null && !isExclude
+        ? (doc.printProfiles ?? []).find((p) => p.id === printProfileId) ?? null
+        : null;
+    if (printProfileId !== null && !isExclude && !profile) {
+      throw new Error(`Print profile '${printProfileId}' is not attached to this design.`);
+    }
+    const shouldColor = Boolean(
+      profile?.material.color &&
+        (applyColor === true || (applyColor !== false && profile.material.autoApplyColor === true)),
+    );
+    const nextBodies = { ...doc.bodies };
+    for (const bodyId of bodyIds) {
+      const prev = nextBodies[bodyId] ?? {
+        id: bodyId,
+        name: bodyId,
+        color: '#ded8ce',
+        visible: true,
+        opacity: 1,
+      };
+      if (printProfileId === null) {
+        const copy = { ...prev };
+        delete copy.printProfileId;
+        nextBodies[bodyId] = copy;
+      } else {
+        nextBodies[bodyId] = {
+          ...prev,
+          printProfileId,
+          ...(shouldColor && profile?.material.color
+            ? {
+                color: profile.material.color,
+                appearance: { color: profile.material.color, material: '3d-printed' as const },
+              }
+            : {}),
+        };
+      }
+    }
+    return {
+      ...doc,
+      bodies: nextBodies,
+    };
+  },
+});
+
+globalCommandRegistry.register({
+  type: 'body.setPrintOrientation',
+  version: 1,
+  description: 'Sets or clears the custom 3D-print bottom orientation on a body.',
+  schema: z.object({
+    bodyId: z.string().min(1),
+    orientation: z
+      .object({
+        bottomNormal: z.tuple([z.number(), z.number(), z.number()]),
+        bottomPoint: z.tuple([z.number(), z.number(), z.number()]).optional(),
+        faceName: z.string().optional(),
+      })
+      .nullable(),
+  }),
+  execute: (doc, { bodyId, orientation }) => {
+    const prev = doc.bodies[bodyId] ?? {
+      id: bodyId,
+      name: bodyId,
+      color: '#ded8ce',
+      visible: true,
+      opacity: 1,
+    };
+    const nextBodies = { ...doc.bodies };
+    if (orientation === null) {
+      const copy = { ...prev };
+      delete copy.printOrientation;
+      nextBodies[bodyId] = copy;
+    } else {
+      const [nx, ny, nz] = orientation.bottomNormal;
+      const len = Math.hypot(nx, ny, nz);
+      const norm: [number, number, number] =
+        len > 1e-6 ? [nx / len, ny / len, nz / len] : [0, 0, -1];
+      nextBodies[bodyId] = {
+        ...prev,
+        printOrientation: {
+          bottomNormal: norm,
+          ...(orientation.bottomPoint ? { bottomPoint: orientation.bottomPoint } : {}),
+          ...(orientation.faceName ? { faceName: orientation.faceName } : {}),
+        },
+      };
+    }
+    return {
+      ...doc,
+      bodies: nextBodies,
     };
   },
 });

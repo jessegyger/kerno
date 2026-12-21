@@ -4,6 +4,8 @@
 - Route all document mutations through the command pipeline (`useDocumentStore.getState().dispatch(...)`) so undo/redo and validation stay consistent.
 - Tools register how to edit their feature and which geometry the timeline highlights in the same place they register their command; `Timeline.tsx` uses that registration rather than per-tool special cases.
 - Dragging a 3D arrow handle focuses and selects its numeric input so typing immediately replaces the value.
+- Always style numeric steppers (never unstyled native `<input type="number">` spinners): use `type="text" inputMode="decimal"` with Kerno's custom styled `▲` / `▼` stepper buttons (matching `CoilHud.tsx` / `FilletHud.tsx`) and explicit decimal rounding so OS hover arrows never overlap text and HTML `min + k * step` arithmetic never skips values (like `0.20`).
+- Always style scrollbars: every scrollable panel, modal, list, or popover must apply thin themed scrollbars (`scrollbar-width: thin`, `scrollbar-color: var(--gcad-border-strong) transparent`, plus matching `::-webkit-scrollbar` rounded thumb styling) rather than raw OS scrollbars.
 - Run `pnpm test` and `npx tsc --noEmit` before committing changes.
 - Every geometry-affecting release gets one `GEOMETRY_CHANGES` entry in `src/kernel/geometryVersion.ts` naming the feature types it can change (`features: 'all'` for something every design goes through, `[]` for none). Designs that use those features show a pulsing rebuild button in the timeline; others are left alone.
   - Kernos tarball bump: add `{ kernos: '<ver>', features: [...], note }` (a test fails until the installed version has an entry).

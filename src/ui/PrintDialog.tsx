@@ -39,10 +39,15 @@ import {
   X,
 } from 'lucide-react';
 import { createMoveGizmo, type MoveGizmoHandle } from '../solid/moveGizmo';
+import { useDocumentStore } from '../core/commands/store';
+import { usePrintProfileStore } from '../session/printProfileStore';
+import { PRINTER_PRESETS, type DocumentPrintProfile } from '../print/printProfiles';
 import { CadCameraController } from '../viewport/camera';
+import { DEFAULT_NAVIGATION_SETTINGS } from '../viewport/navigationConfig';
+
+const EMPTY_PRINT_PROFILES: DocumentPrintProfile[] = [];
 import { dragDistance } from '../viewport/pointerMath';
 import {
-  PLATE_PRESETS,
   computePlateOrigins,
   findPlateAtWorld,
   quaternionFromTuple,
@@ -339,7 +344,16 @@ function PrintPreview({
     // the pointer, right / Shift-drag orbits, middle pans. Left-drag on empty
     // bed still orbits below so parts keep the left button for moves.
     // Two fingers keep panning here. The design view orbits with two fingers instead.
-    const controls = new CadCameraController(camera, renderer.domElement, { twoFingerOrbit: false });
+    const controls = new CadCameraController(camera, renderer.domElement, {
+      twoFingerOrbit: false,
+      navigation: {
+        ...DEFAULT_NAVIGATION_SETTINGS,
+        pan: 'right',
+        panAlt: 'middle',
+        orbit: 'shift+right',
+        orbitAlt: 'shift+middle',
+      },
+    });
     controls.target.set(0, 0, 0);
 
     const hemi = new THREE.HemisphereLight(themeColor('hemi-sky'), themeColor('hemi-ground'), 0.6);
@@ -369,13 +383,29 @@ function PrintPreview({
     const frame = () => {
       const s = usePrintStore.getState();
       const origins = computePlateOrigins(s.plates);
-      const origin = origins.get(s.activePlateId) ?? { x: 0, y: 0 };
-      const span = Math.max(s.plate.width, s.plate.depth, 40);
-      const dist = span * 1.55;
-      camera.position.set(origin.x + dist * 0.6, origin.y - dist * 0.74, dist * 0.55);
-      controls.target.set(origin.x, origin.y, 0);
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const p of s.plates) {
+        const origin = origins.get(p.id) ?? { x: 0, y: 0 };
+        const sz = p.id === s.activePlateId ? s.plate : p.size;
+        minX = Math.min(minX, origin.x - sz.width / 2);
+        maxX = Math.max(maxX, origin.x + sz.width / 2);
+        minY = Math.min(minY, origin.y - sz.depth / 2);
+        maxY = Math.max(maxY, origin.y + sz.depth / 2);
+      }
+      const cx = Number.isFinite(minX) ? (minX + maxX) * 0.5 : 0;
+      const cy = Number.isFinite(minY) ? (minY + maxY) * 0.5 : 0;
+      const totalW = Number.isFinite(minX) ? maxX - minX : s.plate.width;
+      const totalD = Number.isFinite(minY) ? maxY - minY : s.plate.depth;
+      const aspect = Math.max(0.6, camera.aspect || 1.4);
+      const effectiveSpan = Math.max(totalW / Math.min(aspect, 1.35), totalD, 40);
+      const dist = effectiveSpan * (s.plates.length > 1 ? 1.55 : 1.72);
+      camera.position.set(cx + dist * 0.56, cy - dist * 0.76, dist * 0.58);
+      controls.target.set(cx, cy, 0);
       camera.up.set(0, 0, 1);
-      camera.lookAt(origin.x, origin.y, 0);
+      camera.lookAt(cx, cy, 0);
     };
 
     const centerAt = (pt: [number, number, number]) => {
@@ -2274,18 +2304,44 @@ function PrintPreview({
         </div>
         </div>
 
-        {/* Upper-right Appearance shortcut (color parts in CAD Appearance; auto-maps to 3MF filaments) */}
+        {/* Upper-right Fit + Appearance shortcuts */}
         <div
           style={{
             flex: '0 0 auto',
             marginLeft: 'auto',
             display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'flex-end',
-            gap: 8,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 6,
             maxWidth: '100%',
           }}
         >
+          <button
+            type="button"
+            title="Fit all build plates in view"
+            aria-label="Fit view"
+            onClick={() => worldRef.current?.frame()}
+            style={{
+              pointerEvents: 'auto',
+              height: 36,
+              padding: '0 11px',
+              borderRadius: 10,
+              border: `1px solid ${cssVar('border')}`,
+              background: cssVar('chrome-inset'),
+              color: cssVar('text'),
+              boxShadow: cssVar('shadow'),
+              fontSize: 12,
+              fontWeight: 600,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <Focus size={14} />
+            <span>Fit</span>
+          </button>
           <button
             type="button"
             title="Edit part & face colors in Appearance (colors automatically export to multi-color 3MF)"
@@ -3495,12 +3551,39 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
   const placedSelected = selectedBodies.filter((body) => body.selected && body.width > 0);
   const canTransform = placedSelected.length > 0;
   const triangles = onActivePlate.reduce((sum, body) => sum + (meshes[body.bodyId] ? body.triangles : 0), 0);
-  const presetId = PLATE_PRESETS.find(
-    (preset) =>
-      Math.abs(preset.width - plate.width) < 0.5 &&
-      Math.abs(preset.depth - plate.depth) < 0.5 &&
-      Math.abs(preset.height - plate.height) < 0.5,
-  )?.id;
+  const docProfiles = useDocumentStore((s) => s.document.printProfiles ?? EMPTY_PRINT_PROFILES);
+  const savedPrinters = usePrintProfileStore((s) => s.printers);
+  const renamePlate = usePrintStore((s) => s.renamePlate);
+  const dimsMatch = (w: number, d: number, h: number) =>
+    Math.abs(w - plate.width) < 0.5 &&
+    Math.abs(d - plate.depth) < 0.5 &&
+    Math.abs(h - plate.height) < 0.5;
+  const matchedProfile =
+    (activePlate?.printProfileId
+      ? docProfiles.find(
+          (dp) =>
+            dp.id === activePlate.printProfileId &&
+            dimsMatch(dp.printer.bedX, dp.printer.bedY, dp.printer.bedZ),
+        )
+      : undefined) ??
+    docProfiles.find((dp) => dimsMatch(dp.printer.bedX, dp.printer.bedY, dp.printer.bedZ));
+  const extraSavedPrinters = savedPrinters.filter(
+    (sp) => !docProfiles.some((dp) => dp.printerId === sp.id || dp.printer.name === sp.name),
+  );
+  const matchedSavedPrinter = !matchedProfile
+    ? extraSavedPrinters.find((sp) => dimsMatch(sp.bedX, sp.bedY, sp.bedZ))
+    : undefined;
+  const matchedBuiltinPreset =
+    !matchedProfile && !matchedSavedPrinter
+      ? PRINTER_PRESETS.find((preset) => dimsMatch(preset.bedX, preset.bedY, preset.bedZ))
+      : undefined;
+  const plateSelectValue = matchedProfile
+    ? `profile:${matchedProfile.id}`
+    : matchedSavedPrinter
+      ? `saved:${matchedSavedPrinter.id}`
+      : matchedBuiltinPreset
+        ? `preset:${matchedBuiltinPreset.presetId}`
+        : 'custom';
 
   return (
     <div
@@ -4045,10 +4128,31 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
             <Section title={plates.length > 1 ? `Build plate · ${activePlate?.name ?? ''}` : 'Build plate'}>
               <select
                 aria-label="Plate preset"
-                value={presetId ?? 'custom'}
+                value={plateSelectValue}
                 onChange={(event) => {
-                  const preset = PLATE_PRESETS.find((item) => item.id === event.target.value);
-                  if (preset) setPlate({ width: preset.width, depth: preset.depth, height: preset.height });
+                  const val = event.target.value;
+                  if (val.startsWith('profile:')) {
+                    const id = val.slice('profile:'.length);
+                    const dp = docProfiles.find((item) => item.id === id);
+                    if (dp) {
+                      setPlate({ width: dp.printer.bedX, depth: dp.printer.bedY, height: dp.printer.bedZ });
+                      if (activePlate) renamePlate(activePlate.id, dp.printer.name);
+                    }
+                  } else if (val.startsWith('saved:')) {
+                    const id = val.slice('saved:'.length);
+                    const sp = extraSavedPrinters.find((item) => item.id === id);
+                    if (sp) {
+                      setPlate({ width: sp.bedX, depth: sp.bedY, height: sp.bedZ });
+                      if (activePlate) renamePlate(activePlate.id, sp.name);
+                    }
+                  } else if (val.startsWith('preset:')) {
+                    const id = val.slice('preset:'.length);
+                    const preset = PRINTER_PRESETS.find((item) => item.presetId === id);
+                    if (preset) {
+                      setPlate({ width: preset.bedX, depth: preset.bedY, height: preset.bedZ });
+                      if (activePlate) renamePlate(activePlate.id, preset.name);
+                    }
+                  }
                 }}
                 style={{
                   height: 28,
@@ -4060,12 +4164,46 @@ function PrintDialogShell({ onClose }: { onClose: () => void }) {
                   padding: '0 6px',
                 }}
               >
-                {PLATE_PRESETS.map((preset) => (
-                  <option key={preset.id} value={preset.id}>
-                    {preset.label}
-                  </option>
-                ))}
-                <option value="custom">Custom</option>
+                {docProfiles.length > 0 ? (
+                  <optgroup label="Design Print Profiles" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
+                    {docProfiles.map((dp) => (
+                      <option
+                        key={dp.id}
+                        value={`profile:${dp.id}`}
+                        style={{ background: cssVar('surface-solid'), color: cssVar('text') }}
+                      >
+                        {dp.printer.name} ({dp.printer.bedX} × {dp.printer.bedY})
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null}
+                {extraSavedPrinters.length > 0 ? (
+                  <optgroup label="My Printers" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
+                    {extraSavedPrinters.map((sp) => (
+                      <option
+                        key={sp.id}
+                        value={`saved:${sp.id}`}
+                        style={{ background: cssVar('surface-solid'), color: cssVar('text') }}
+                      >
+                        {sp.name} ({sp.bedX} × {sp.bedY})
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null}
+                <optgroup label="Printer Presets" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
+                  {PRINTER_PRESETS.map((preset) => (
+                    <option
+                      key={preset.presetId}
+                      value={`preset:${preset.presetId}`}
+                      style={{ background: cssVar('surface-solid'), color: cssVar('text') }}
+                    >
+                      {preset.name} ({preset.bedX} × {preset.bedY})
+                    </option>
+                  ))}
+                </optgroup>
+                <option value="custom" style={{ background: cssVar('surface-solid'), color: cssVar('text') }}>
+                  Custom
+                </option>
               </select>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                 <PlateNumber label="W" value={plate.width} onChange={(width) => setPlate({ width })} />

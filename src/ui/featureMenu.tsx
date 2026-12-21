@@ -4,7 +4,7 @@
  */
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Crosshair, Download, Focus, Layers, Orbit, Pencil, RotateCcw } from 'lucide-react';
+import { ArrowDownToLine, Check, Crosshair, Download, Focus, Layers, Orbit, Pencil, RotateCcw } from 'lucide-react';
 import '../core/commands/coreCommands';
 import type { FeatureNode } from '../core/document/types';
 import { useDocumentStore } from '../core/commands/store';
@@ -209,6 +209,7 @@ export function FeatureMenu({
   repeatAction,
   selectionMode,
   onCreateSketch,
+  onSetPrintBottom,
   onSelectThrough,
   onCenterOrbit,
   onCenterHere,
@@ -228,6 +229,7 @@ export function FeatureMenu({
   repeatAction?: { label: string; onClick: () => void };
   selectionMode?: { mode: SelectionMode; onChange: (mode: SelectionMode) => void };
   onCreateSketch?: () => void;
+  onSetPrintBottom?: () => void;
   onSelectThrough?: () => void;
   onCenterOrbit?: () => void;
   onCenterHere?: () => void;
@@ -286,6 +288,7 @@ export function FeatureMenu({
     repeatAction ||
       selectionMode ||
       onCreateSketch ||
+      onSetPrintBottom ||
       sketchConstructionAction ||
       constraintCount > 0 ||
       loopSelectionCount > 0 ||
@@ -302,6 +305,7 @@ export function FeatureMenu({
     (repeatAction ? 1 : 0) +
     (selectionMode ? 3 : 0) +
     (onCreateSketch ? 1 : 0) +
+    (onSetPrintBottom ? 1 : 0) +
     (sketchConstructionAction ? 1 : 0) +
     constraintCount +
     loopSelectionCount +
@@ -435,6 +439,20 @@ export function FeatureMenu({
       >
         <Pencil size={14} style={{ flex: 'none', color: cssVar('palette-sketch') }} />
         <span>Create Sketch</span>
+      </MenuItem>,
+    );
+  }
+  if (onSetPrintBottom) {
+    sketchSection.push(
+      <MenuItem
+        key="set-print-bottom"
+        onClick={() => {
+          onSetPrintBottom();
+          onClose();
+        }}
+      >
+        <ArrowDownToLine size={14} style={{ flex: 'none', color: cssVar('accent') }} />
+        <span>Set as Print Bottom</span>
       </MenuItem>,
     );
   }

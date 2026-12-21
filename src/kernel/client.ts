@@ -1419,7 +1419,7 @@ export function findMaxFilletRadius(
   edges: FilletEdgeRef[],
   options?: {
     filletType?: 'constant' | 'chordLength' | 'variable';
-    continuity?: 'circular' | 'G2' | 'G3' | 'custom';
+    continuity?: 'circular' | 'G2' | 'G3' | 'custom' | 'print';
     fullness?: number;
     cornerFlavor?: 'patch' | 'mitre' | 'setback';
     concentricWall?: boolean;

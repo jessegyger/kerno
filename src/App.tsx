@@ -61,6 +61,8 @@ import { useMcpStore } from './ui/ai/mcpBridge';
 import { CornerGear } from './ui/CornerGear';
 import { SettingsApp } from './ui/SettingsApp';
 import { AssetsPage } from './ui/AssetsPage';
+import { PrintOrientationHud } from './ui/PrintOrientationHud';
+import { PrintProfilesPage } from './ui/PrintProfilesPage';
 import { PrintDialog } from './ui/PrintDialog';
 import { VariablesWindow } from './ui/VariablesWindow';
 import { ToastHost, toast } from './ui/Toast';
@@ -133,6 +135,7 @@ import './solid/alignTool';
 import './solid/removeFaces';
 import './construction/constructionPlaneTools';
 import './solid/sectionAnalysisTool';
+import './print/printOrientationTool';
 import './physics/physicsTool';
 import './measure/measureTool';
 import './measure/comparatorTool';
@@ -618,6 +621,7 @@ export const App: React.FC = () => {
       <AlignHud />
       <AppearanceHud />
       <SectionAnalysisHud />
+      <PrintOrientationHud />
       <PhysicsHud />
       <ConstructionPlaneHud />
       <MeasureHud />
@@ -630,6 +634,7 @@ export const App: React.FC = () => {
       <CornerGear />
       <SettingsApp />
       <AssetsPage />
+      <PrintProfilesPage />
       <PrintDialog />
       <VariablesWindow />
       <ComparatorWindow />

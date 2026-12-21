@@ -75,9 +75,10 @@ import { sketchSections, type SketchToolDef } from '../sketch/registry';
 import { useSketchStore } from '../sketch/store';
 import { useToolCoordinator } from '../session/toolCoordinator';
 import { usePrintStore } from '../print/printStore';
+import { usePrintProfileStore } from '../session/printProfileStore';
 import { useVariablesWindow } from './variablesStore';
 import { ConstraintsMark, FxMark, PrimitivesMark, SketchMark, SolidMark, ToolsMark } from './marks';
-import { AssetsIcon, FusionLibraryIcon, PrintIcon } from './menuChromeIcons';
+import { AssetsIcon, FusionLibraryIcon, PrintIcon, PrintProfilesIcon } from './menuChromeIcons';
 import { MenuItem, menuDividerStyle, menuItemStyle, menuPanelStyle } from './Menu';
 import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
@@ -416,6 +417,14 @@ export function SketchToolbar() {
         color: cssVar('accent'),
         icon: <AssetsIcon size={15} />,
         start: () => useAssetStore.getState().openPage(),
+      },
+      {
+        id: 'file:print-profiles',
+        label: 'Print Profiles…',
+        section: 'File',
+        color: cssVar('accent'),
+        icon: <PrintProfilesIcon size={15} />,
+        start: () => usePrintProfileStore.getState().openPage(),
       },
       {
         id: 'file:print',
@@ -1752,6 +1761,7 @@ export function SketchToolbar() {
               { id: 'file:insert' },
               { id: 'file:fusion-library' },
               { id: 'file:assets' },
+              { id: 'file:print-profiles' },
               { id: 'file:print', dividerAfter: true },
               { id: 'file:export-krno' },
               { id: 'file:export' },

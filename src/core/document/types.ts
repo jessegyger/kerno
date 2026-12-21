@@ -4,6 +4,7 @@
  */
 import { mintId } from './edit';
 import { getActiveLengthUnit } from '../expressions/units';
+import type { DocumentPrintProfile } from '../../print/printProfiles';
 
 export type FeatureId = string;
 export type ParamId = string;
@@ -152,6 +153,15 @@ export interface AppearanceAssignment {
   appearance: AppearanceSpec;
 }
 
+export interface BodyPrintOrientation {
+  /** Outward unit normal of the face sitting on the build plate (print-up is `-bottomNormal`). */
+  bottomNormal: [number, number, number];
+  /** Point on the chosen bottom face (used for ghost bed plane preview). */
+  bottomPoint?: [number, number, number];
+  /** Optional face label / key for display. */
+  faceName?: string;
+}
+
 export interface BodyMeta {
   id: BodyId;
   name: string;
@@ -159,6 +169,10 @@ export interface BodyMeta {
   visible: boolean;
   opacity: number;
   appearance?: AppearanceSpec;
+  /** Optional override referencing `DocumentModel.printProfiles[].id`. */
+  printProfileId?: string;
+  /** Optional custom 3D-print bottom face orientation (defaults to World -Z when omitted). */
+  printOrientation?: BodyPrintOrientation;
 }
 
 export interface SectionAnalysis {
@@ -195,6 +209,8 @@ export interface DocumentModel {
   faceAppearanceAnchors?: Record<BodyId, Record<string, [number, number, number]>>;
   /** Grouped appearance selection sets (synced with bodies[*].appearance & faceAppearances). */
   appearanceAssignments?: AppearanceAssignment[];
+  /** Printer + filament profiles attached to this design's Design Settings (with self-contained snapshots). */
+  printProfiles?: DocumentPrintProfile[];
   analyses?: SectionAnalysis[];
   metadata: {
     createdWith: string;

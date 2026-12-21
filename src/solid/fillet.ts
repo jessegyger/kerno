@@ -56,7 +56,7 @@ export interface VertexTargetRef {
 
 export type VertexFilletStyle = 'dome' | 'smooth';
 export type FilletType = 'constant' | 'chordLength' | 'variable';
-export type FilletContinuity = 'circular' | 'G2' | 'G3' | 'custom';
+export type FilletContinuity = 'circular' | 'G2' | 'G3' | 'custom' | 'print';
 export type FilletCornerFlavor = 'patch' | 'mitre' | 'setback';
 export type ConcentricWallRef = 'outer' | 'inner';
 
@@ -67,7 +67,9 @@ const FilletSchema = z
     radius: ExprInputSchema,
     filletType: z.enum(['constant', 'chordLength', 'variable']).optional(),
     radiusEnd: ExprInputSchema.optional(),
-    continuity: z.enum(['circular', 'G2', 'G3', 'custom']).optional(),
+    continuity: z.enum(['circular', 'G2', 'G3', 'custom', 'print']).optional(),
+    printFlip: z.boolean().optional(),
+    printAngle: z.number().min(15).max(75).optional(),
     fullness: z.number().min(0.1).max(2.5).optional(),
     cornerFlavor: z.enum(['patch', 'mitre', 'setback']).optional(),
     concentricWall: z.boolean().optional(),
@@ -107,6 +109,12 @@ globalCommandRegistry.register({
     }
     if (params.continuity && params.continuity !== 'circular') {
       featParams.continuity = params.continuity;
+    }
+    if (params.continuity === 'print' && params.printFlip) {
+      featParams.printFlip = true;
+    }
+    if (params.continuity === 'print' && typeof params.printAngle === 'number' && Number.isFinite(params.printAngle) && Math.abs(params.printAngle - 45) > 0.05) {
+      featParams.printAngle = params.printAngle;
     }
     if (params.continuity === 'custom' && typeof params.fullness === 'number' && Number.isFinite(params.fullness)) {
       featParams.fullness = params.fullness;

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
-/** The adapter owns the kernel. mergeCoplanar, combine, split, mirror, loft, pattern, and vertexForge are helpers it calls. */
+/** The adapter owns the kernel. mergeCoplanar, combine, split, mirror, loft, pattern, vertexForge, and printFillet are helpers it calls. */
 const ALLOWED = new Set([
   'kernel/adapter.ts',
   'kernel/mergeCoplanar.ts',
@@ -15,6 +15,7 @@ const ALLOWED = new Set([
   'kernel/loft.ts',
   'kernel/pattern.ts',
   'kernel/vertexForge.ts',
+  'kernel/printFillet.ts',
 ]);
 
 const KERNEL_IMPORT = /(?:from\s+|import\s*\(\s*|require\s*\(\s*)['"]@classcad\/smlibwasm['"]/;

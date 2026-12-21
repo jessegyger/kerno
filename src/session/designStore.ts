@@ -94,6 +94,7 @@ import { toast } from '../ui/Toast';
 import { isColorMode } from '../ui/theme';
 import { readWorkspaceSyncSlice, sanitizeWorkspaceProfile, useToolbarStore } from '../ui/toolbarStore';
 import { useAppearanceStore } from '../ui/appearanceSession';
+import { usePrintProfileStore } from './printProfileStore';
 import { useThemeStore } from '../ui/themeStore';
 import { useSettingsStore } from '../ui/settingsStore';
 import { applyAiCloudPreferences, readAiSyncSlice } from '../ui/ai/aiStore';
@@ -1974,6 +1975,10 @@ function registerDesignCloudBridge(): void {
           folders: folderList,
           assignments,
         },
+        printProfiles: {
+          printers: usePrintProfileStore.getState().printers as unknown as Record<string, unknown>[],
+          materials: usePrintProfileStore.getState().materials as unknown as Record<string, unknown>[],
+        },
         autoSyncAll: useCloudStore.getState().autoSyncAll,
       };
     },
@@ -2015,6 +2020,9 @@ function registerDesignCloudBridge(): void {
       }
       if (prefs.viewCube) {
         useSettingsStore.getState().applyViewCube(prefs.viewCube);
+      }
+      if (prefs.printProfiles && typeof prefs.printProfiles === 'object') {
+        usePrintProfileStore.getState().applyCloudLibrary(prefs.printProfiles);
       }
       if (typeof prefs.autoSyncAll === 'boolean') {
         useCloudStore.setState({ autoSyncAll: prefs.autoSyncAll });

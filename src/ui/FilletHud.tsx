@@ -112,7 +112,7 @@ function FilletHudInner() {
       category="solid"
       toolId="fillet"
       title={isVertexMode ? 'Fillet Vertex' : 'Fillet'}
-      verticalWidth={248}
+      verticalWidth={268}
       autoHeight
       onSubmit={commit}
       onClose={close}
@@ -217,6 +217,10 @@ function FilletHudBody({
   const setTangentChain = useFilletStore((s) => s.setTangentChain);
   const fullness = useFilletStore((s) => s.fullness);
   const setFullness = useFilletStore((s) => s.setFullness);
+  const printFlip = useFilletStore((s) => s.printFlip);
+  const togglePrintFlip = useFilletStore((s) => s.togglePrintFlip);
+  const printAngle = useFilletStore((s) => s.printAngle);
+  const setPrintAngle = useFilletStore((s) => s.setPrintAngle);
   const clearEdges = useFilletStore((s) => s.clearEdges);
   const clearVertices = useFilletStore((s) => s.clearVertices);
   const displayUnit = useDisplayLengthUnit();
@@ -410,13 +414,36 @@ function FilletHudBody({
 
       {!isVertexMode && (
         <>
-          <HudField label="Profile" hideLabelInHorizontal>
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: layout === 'vertical' ? 'column' : 'row',
+              alignItems: layout === 'vertical' ? 'stretch' : 'center',
+              gap: layout === 'vertical' ? 4 : 6,
+              width: layout === 'vertical' ? '100%' : 'auto',
+            }}
+          >
+            {layout === 'vertical' && (
+              <span
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  letterSpacing: '0.04em',
+                  textTransform: 'uppercase',
+                  color: cssVar('text-muted'),
+                  paddingLeft: 1,
+                }}
+              >
+                Profile
+              </span>
+            )}
             <HudSegmented ariaLabel="Fillet profile flavor">
               {(
                 [
                   ['circular', 'Circ'],
                   ['G2', 'G2'],
                   ['G3', 'G3'],
+                  ['print', 'Printable'],
                   ['custom', 'Custom'],
                 ] as const
               ).map(([id, label]) => {
@@ -436,7 +463,9 @@ function FilletHudBody({
                             ? 'Curvature-continuous "squircle" blend — smooth reflections with no highlight crease'
                             : id === 'G3'
                               ? 'Ultra-smooth G3 blend — continuous rate of curvature change for Class-A surfaces (best for smaller radii)'
-                              : 'Custom tangency weight — adjust blend fullness continuously from flatter (0.25) to fuller (1.65)'
+                              : id === 'print'
+                                ? '3D-Print support-free hybrid fillet — 45° chamfer into a tangent circular radius (no overhang > 45°)'
+                                : 'Custom tangency weight — adjust blend fullness continuously from flatter (0.25) to fuller (1.65)'
                     }
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => setContinuity(id)}
@@ -444,7 +473,7 @@ function FilletHudBody({
                       ...adaptiveModeBtnStyle('solid', continuity === id, layout),
                       padding: layout === 'vertical' ? '0 7px' : undefined,
                       fontSize: layout === 'vertical' ? 11.5 : undefined,
-                      flex: '0 0 auto',
+                      flex: layout === 'vertical' ? (id === 'print' ? '1.35 1 auto' : '1 1 auto') : '0 0 auto',
                       whiteSpace: 'nowrap',
                       opacity: disabled ? 0.4 : 1,
                       cursor: disabled ? 'default' : 'pointer',
@@ -455,7 +484,85 @@ function FilletHudBody({
                 );
               })}
             </HudSegmented>
-          </HudField>
+          </div>
+
+          {continuity === 'print' && filletType !== 'variable' && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                width: layout === 'vertical' ? '100%' : 'auto',
+              }}
+            >
+              <button
+                type="button"
+                aria-pressed={printFlip}
+                title="Flip which adjacent face gets the angled chamfer"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => togglePrintFlip()}
+                style={{
+                  ...adaptiveModeBtnStyle('solid', printFlip, layout),
+                  padding: '0 10px',
+                  fontSize: layout === 'vertical' ? 11.5 : undefined,
+                  whiteSpace: 'nowrap',
+                  flex: '0 0 auto',
+                }}
+              >
+                Flip
+              </button>
+              <label
+                style={{
+                  ...adaptiveFieldBoxStyle('solid', false, layout),
+                  width: 'auto',
+                  flex: '0 0 auto',
+                  gap: 2,
+                }}
+                title="Chamfer angle from the bed face (15°–75°, default 45°; Shift+click arrows for 1°)"
+              >
+                <span style={{ fontSize: 10.5, color: cssVar('text-muted'), paddingLeft: 4 }}>Angle</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={printAngle}
+                  aria-label="Printable chamfer angle"
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v)) setPrintAngle(v);
+                  }}
+                  style={{
+                    ...adaptiveInputStyle(layout, 28, String(printAngle)),
+                    width: 30,
+                    textAlign: 'right',
+                    paddingRight: 0,
+                  }}
+                />
+                <span style={unitStyle}>°</span>
+                <span style={angleStepperWrapStyle}>
+                  <button
+                    type="button"
+                    aria-label="Increase chamfer angle"
+                    title="Increase angle (Shift for +1°)"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={(e) => setPrintAngle(printAngle + (e.shiftKey ? 1 : 5))}
+                    style={angleStepperBtnStyle}
+                  >
+                    ▲
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Decrease chamfer angle"
+                    title="Decrease angle (Shift for -1°)"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={(e) => setPrintAngle(printAngle - (e.shiftKey ? 1 : 5))}
+                    style={angleStepperBtnStyle}
+                  >
+                    ▼
+                  </button>
+                </span>
+              </label>
+            </div>
+          )}
 
           {continuity === 'custom' && filletType !== 'variable' && (
             <HudField label="Weight" hideLabelInHorizontal>
@@ -666,5 +773,22 @@ function FilletHudBody({
 }
 
 const unitStyle: React.CSSProperties = hudUnitStyle;
+
+const angleStepperWrapStyle: React.CSSProperties = {
+  display: 'inline-flex',
+  flexDirection: 'column',
+  marginLeft: 2,
+  lineHeight: 1,
+};
+
+const angleStepperBtnStyle: React.CSSProperties = {
+  border: 'none',
+  background: 'transparent',
+  color: cssVar('text-muted'),
+  fontSize: 7,
+  lineHeight: '8px',
+  padding: '1px 3px',
+  cursor: 'pointer',
+};
 
 const commitBtn: React.CSSProperties = hudCommitBtnStyle('solid');

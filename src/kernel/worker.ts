@@ -133,7 +133,7 @@ export interface WorkerExportImportedBodyRequest {
 
 export interface WorkerFindMaxFilletOptions {
   filletType?: 'constant' | 'chordLength' | 'variable';
-  continuity?: 'circular' | 'G2' | 'G3' | 'custom';
+  continuity?: 'circular' | 'G2' | 'G3' | 'custom' | 'print';
   fullness?: number;
   cornerFlavor?: 'patch' | 'mitre' | 'setback';
   concentricWall?: boolean;

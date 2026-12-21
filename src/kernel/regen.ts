@@ -372,9 +372,11 @@ export function buildDocumentBodies(
           continue;
         }
         const touched: string[] = [];
+        const prevById = new Map(bodies.map((b) => [b.bodyId, b]));
         const taken = new Set(built.bodies.map((body) => body.bodyId));
         bodies = built.bodies.flatMap((body) => {
-          const pieces = separateLumps(adapter, body, taken);
+          const prevBody = prevById.get(body.bodyId);
+          const pieces = separateLumps(adapter, body, taken, prevBody?.shape);
           if (!built.touched.includes(body.bodyId)) return pieces;
           for (const piece of pieces) touched.push(piece.bodyId);
           return pieces;
@@ -741,8 +743,33 @@ function failedReport(feature: FeatureNode, message: string, bodies: BuiltBody[]
   };
 }
 
-/** A cut can leave two solids that share no face. Each one is a body of its own. */
-function separateLumps(adapter: SMLibKernelAdapter, body: BuiltBody, taken: Set<string>): BuiltBody[] {
+type ShapeBBox = {
+  min: { x: number; y: number; z: number };
+  max: { x: number; y: number; z: number };
+};
+
+function bboxOverlapVolume(a: ShapeBBox, b: ShapeBBox): number {
+  const dx = Math.max(0, Math.min(a.max.x, b.max.x) - Math.max(a.min.x, b.min.x));
+  const dy = Math.max(0, Math.min(a.max.y, b.max.y) - Math.max(a.min.y, b.min.y));
+  const dz = Math.max(0, Math.min(a.max.z, b.max.z) - Math.max(a.min.z, b.min.z));
+  return dx * dy * dz;
+}
+
+function bboxVolume(b: ShapeBBox): number {
+  return (
+    Math.max(0, b.max.x - b.min.x) *
+    Math.max(0, b.max.y - b.min.y) *
+    Math.max(0, b.max.z - b.min.z)
+  );
+}
+
+/** A cut or disjoint join can leave two solids that share no face. Each one is a body of its own. */
+function separateLumps(
+  adapter: SMLibKernelAdapter,
+  body: BuiltBody,
+  taken: Set<string>,
+  prevShape?: ShapeHandle,
+): BuiltBody[] {
   const lumps = adapter.lumps(body.shape);
   if (!lumps || lumps.length <= 1) return [body];
   const withVol = lumps
@@ -763,6 +790,37 @@ function separateLumps(adapter: SMLibKernelAdapter, body: BuiltBody, taken: Set<
   if (kept.length === 1) {
     return [{ bodyId: body.bodyId, shape: kept[0].shape, nameTable: adapter.index(kept[0].shape) }];
   }
+
+  // If the body already existed before this feature ran (e.g. disjoint Join extrude adding a
+  // second separate solid), keep `body.bodyId` on the lump that best matches the previous body's
+  // bounding box so a larger newly created body never steals Body1's ID, color, or print profile.
+  if (prevShape) {
+    try {
+      const prevBox = adapter.bbox(prevShape);
+      const prevBoxVol = bboxVolume(prevBox);
+      if (prevBoxVol > 1e-6) {
+        let bestIdx = 0;
+        let bestScore = -1;
+        for (let i = 0; i < kept.length; i += 1) {
+          const lb = adapter.bbox(kept[i]!.shape);
+          const inter = bboxOverlapVolume(prevBox, lb);
+          const union = prevBoxVol + bboxVolume(lb) - inter;
+          const iou = union > 1e-9 ? inter / union : 0;
+          if (iou > bestScore + 1e-6) {
+            bestScore = iou;
+            bestIdx = i;
+          }
+        }
+        if (bestScore > 0.05 && bestIdx > 0) {
+          const [matched] = kept.splice(bestIdx, 1);
+          kept.unshift(matched!);
+        }
+      }
+    } catch {
+      // Fall back to volume ordering if bbox lookup fails.
+    }
+  }
+
   return kept.map((item, index) => ({
     bodyId: index === 0 ? body.bodyId : nextLumpId(body.bodyId, taken),
     shape: item.shape,

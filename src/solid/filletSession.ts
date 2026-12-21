@@ -275,6 +275,8 @@ function scheduleSettlePreview(radiusMm: number, delayMs: number): void {
             filletType: latest.filletType,
             radiusEndMm,
             continuity: latest.continuity,
+            printFlip: latest.continuity === 'print' ? latest.printFlip : undefined,
+            printAngle: latest.continuity === 'print' ? latest.printAngle : undefined,
             fullness: latest.continuity === 'custom' ? latest.fullness : undefined,
             cornerFlavor: latest.cornerFlavor,
             concentricWall: latest.concentricWall,
@@ -434,6 +436,10 @@ interface FilletSession {
   filletType: FilletType;
   radiusEnd: string;
   continuity: FilletContinuity;
+  /** When `continuity === 'print'`, flips which adjacent face gets the 45° chamfer. */
+  printFlip: boolean;
+  /** When `continuity === 'print'`, chamfer angle from the bed face in degrees (15–75, default 45). */
+  printAngle: number;
   /** Custom profile tangency weight / fullness (0.25 = flatter, 1.0 = standard, 2.0 = fuller). */
   fullness: number;
   cornerFlavor: FilletCornerFlavor;
@@ -486,6 +492,8 @@ interface FilletSession {
   setFilletType: (filletType: FilletType) => void;
   setRadiusEnd: (radiusEnd: string, source?: 'drag' | 'type') => void;
   setContinuity: (continuity: FilletContinuity) => void;
+  togglePrintFlip: () => void;
+  setPrintAngle: (angleDeg: number) => void;
   setFullness: (fullness: number) => void;
   setCornerFlavor: (cornerFlavor: FilletCornerFlavor) => void;
   setConcentricWall: (on: boolean) => void;
@@ -517,6 +525,8 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
   filletType: 'constant',
   radiusEnd: '2',
   continuity: 'circular',
+  printFlip: false,
+  printAngle: 45,
   fullness: 1.0,
   cornerFlavor: 'patch',
   concentricWall: false,
@@ -630,6 +640,8 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       filletType: 'constant',
       radiusEnd: '2',
       continuity: 'circular',
+      printFlip: false,
+      printAngle: 45,
       fullness: 1.0,
       cornerFlavor: 'patch',
       concentricWall: false,
@@ -678,6 +690,8 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       filletType: 'constant',
       radiusEnd: '2',
       continuity: 'circular',
+      printFlip: false,
+      printAngle: 45,
       fullness: 1.0,
       cornerFlavor,
       concentricWall,
@@ -723,9 +737,17 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
         : 'constant';
     const radiusEnd = asExprString((feature.params.radiusEnd as ExpressionInput | undefined) ?? '2');
     const continuity: FilletContinuity =
-      feature.params.continuity === 'G2' || feature.params.continuity === 'G3'
+      feature.params.continuity === 'G2' ||
+      feature.params.continuity === 'G3' ||
+      feature.params.continuity === 'custom' ||
+      feature.params.continuity === 'print'
         ? feature.params.continuity
         : 'circular';
+    const printFlip = feature.params.printFlip === true;
+    const printAngle =
+      typeof feature.params.printAngle === 'number' && Number.isFinite(feature.params.printAngle)
+        ? Math.max(15, Math.min(75, feature.params.printAngle))
+        : 45;
     const cornerFlavor: FilletCornerFlavor =
       feature.params.cornerFlavor === 'mitre' || feature.params.cornerFlavor === 'setback'
         ? feature.params.cornerFlavor
@@ -770,6 +792,8 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       filletType,
       radiusEnd,
       continuity,
+      printFlip,
+      printAngle,
       cornerFlavor,
       concentricWall,
       concentricWallRef,
@@ -1202,6 +1226,40 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     }
   },
 
+  togglePrintFlip: () => {
+    resetPreviewTracking(false);
+    if (useKernelStore.getState().previewError !== null) useKernelStore.setState({ previewError: null });
+    set((prev) => ({
+      printFlip: !prev.printFlip,
+      error: null,
+      limitWarning: null,
+      previewSuppressed: false,
+      settledRadiusMm: null,
+    }));
+    const radiusMm = parseRadiusMm(get().radius);
+    if (radiusMm > 0 && get().edges.length > 0) {
+      scheduleSettlePreview(radiusMm, 0);
+    }
+  },
+
+  setPrintAngle: (angleDeg) => {
+    const next = Math.max(15, Math.min(75, Math.round(angleDeg)));
+    if (!Number.isFinite(next) || get().printAngle === next) return;
+    resetPreviewTracking(false);
+    if (useKernelStore.getState().previewError !== null) useKernelStore.setState({ previewError: null });
+    set({
+      printAngle: next,
+      error: null,
+      limitWarning: null,
+      previewSuppressed: false,
+      settledRadiusMm: null,
+    });
+    const radiusMm = parseRadiusMm(get().radius);
+    if (radiusMm > 0 && get().edges.length > 0) {
+      scheduleSettlePreview(radiusMm, 0);
+    }
+  },
+
   setFullness: (rawFullness) => {
     const fullness = Math.round(Math.min(1.65, Math.max(0.25, rawFullness)) * 100) / 100;
     if (get().fullness === fullness) return;
@@ -1443,6 +1501,8 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
       filletType: filletType !== 'constant' ? filletType : undefined,
       radiusEnd: filletType === 'variable' ? radiusEndExpr : undefined,
       continuity: continuity !== 'circular' ? continuity : undefined,
+      printFlip: continuity === 'print' && get().printFlip ? true : undefined,
+      printAngle: continuity === 'print' && Math.abs(get().printAngle - 45) > 0.05 ? get().printAngle : undefined,
       fullness: continuity === 'custom' ? get().fullness : undefined,
       cornerFlavor: cornerFlavor !== 'patch' ? cornerFlavor : undefined,
       concentricWall: concentricWall ? true : undefined,

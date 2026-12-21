@@ -228,6 +228,11 @@ export interface DesignFoldersPreferenceSync {
   assignments: Record<string, string>;
 }
 
+export interface PrintProfilesPreferenceSync {
+  printers: Record<string, unknown>[];
+  materials: Record<string, unknown>[];
+}
+
 export interface CloudPreferencesPayload {
   updatedAt: string;
   theme?: { mode: string; overrides: Record<string, string> };
@@ -240,6 +245,7 @@ export interface CloudPreferencesPayload {
   savedAppearanceColors?: string[];
   viewCube?: ViewCubePreferenceSync;
   designFolders?: DesignFoldersPreferenceSync;
+  printProfiles?: PrintProfilesPreferenceSync;
   autoSyncAll?: boolean;
 }
 
@@ -256,6 +262,7 @@ export function preferenceSyncBody(prefs: CloudPreferencesPayload): {
   savedAppearanceColors?: string[];
   viewCube?: ViewCubePreferenceSync;
   designFolders?: DesignFoldersPreferenceSync;
+  printProfiles?: PrintProfilesPreferenceSync;
   autoSyncAll?: boolean;
 } {
   const body: {
@@ -269,6 +276,7 @@ export function preferenceSyncBody(prefs: CloudPreferencesPayload): {
     savedAppearanceColors?: string[];
     viewCube?: ViewCubePreferenceSync;
     designFolders?: DesignFoldersPreferenceSync;
+    printProfiles?: PrintProfilesPreferenceSync;
     autoSyncAll?: boolean;
   } = {
     theme: prefs.theme,
@@ -287,8 +295,34 @@ export function preferenceSyncBody(prefs: CloudPreferencesPayload): {
   if (vc) body.viewCube = vc;
   const df = sanitizeDesignFoldersPreference(prefs.designFolders);
   if (df) body.designFolders = df;
+  const pp = sanitizePrintProfilesPreference(prefs.printProfiles);
+  if (pp) body.printProfiles = pp;
   if (typeof prefs.autoSyncAll === 'boolean') body.autoSyncAll = prefs.autoSyncAll;
   return body;
+}
+
+export function sanitizePrintProfilesPreference(
+  incoming: PrintProfilesPreferenceSync | undefined,
+): PrintProfilesPreferenceSync | undefined {
+  if (!incoming || typeof incoming !== 'object') return undefined;
+  const filterEntries = (arr: unknown, max: number): Record<string, unknown>[] => {
+    if (!Array.isArray(arr)) return [];
+    const out: Record<string, unknown>[] = [];
+    const seen = new Set<string>();
+    for (const raw of arr.slice(0, max)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const rec = raw as Record<string, unknown>;
+      if (typeof rec.id !== 'string' || !rec.id.trim() || seen.has(rec.id)) continue;
+      if (typeof rec.name !== 'string' || !rec.name.trim()) continue;
+      seen.add(rec.id);
+      out.push(rec);
+    }
+    return out;
+  };
+  const printers = filterEntries(incoming.printers, 200);
+  const materials = filterEntries(incoming.materials, 400);
+  if (printers.length === 0 && materials.length === 0) return undefined;
+  return { printers, materials };
 }
 
 export function sanitizeDesignFoldersPreference(

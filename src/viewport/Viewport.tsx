@@ -235,6 +235,8 @@ import {
 } from './solidPatternPreview';
 import { createMoveGizmo, type MoveGizmoHandle } from '../solid/moveGizmo';
 import { useSectionAnalysisStore, parseSectionOffsetMm } from '../solid/sectionAnalysisSession';
+import { usePrintOrientationStore } from '../print/printOrientationSession';
+import { bodyPrintUpAxis, effectiveLayerHeightMm, resolveBodyPrintProfile } from '../print/printProfiles';
 import { usePhysicsStore } from '../physics/physicsSession';
 import { usePhysicsViewport } from '../physics/usePhysicsViewport';
 import { PhysicsViewportOverlay } from './physicsOverlay';
@@ -962,6 +964,10 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const sectionHoveredDatum = useSectionAnalysisStore((s) => s.hoveredDatum);
   const sectionHoveredFace = useSectionAnalysisStore((s) => s.hoveredFace);
   const sectionHoveredConstructionId = useSectionAnalysisStore((s) => s.hoveredConstructionId);
+  const printOrientActive = usePrintOrientationStore((s) => s.active);
+  const printOrientTargetBodyId = usePrintOrientationStore((s) => s.targetBodyId);
+  const printOrientHoveredFace = usePrintOrientationStore((s) => s.hoveredFace);
+  const printOrientBrowserHoveredBodyId = usePrintOrientationStore((s) => s.browserHoveredBodyId);
   const measureActive = useMeasureStore((s) => s.active);
   const measureSelections = useMeasureStore((s) => s.selections);
   const measureHovered = useMeasureStore((s) => s.hovered);
@@ -1328,6 +1334,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const sectionTransformsRef = useRef<ReadonlyMap<string, THREE.Matrix4> | undefined>(undefined);
   const lastSectionMatSigRef = useRef<string>('');
   const sectionOverlayGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const printOrientOverlayGroupRef = useRef<THREE.Group>(new THREE.Group());
   const sectionArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
   const sectionArrowsRef = useRef<ExtrudeArrow[]>([]);
   const sectionBallRef = useRef<THREE.Group | null>(null);
@@ -2408,6 +2415,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     scene.add(mirrorOverlayGroupRef.current);
     scene.add(sectionCapGroupRef.current);
     scene.add(sectionOverlayGroupRef.current);
+    scene.add(printOrientOverlayGroupRef.current);
     scene.add(sectionArrowGroupRef.current);
     scene.add(shellArrowGroupRef.current);
     scene.add(scaleArrowGroupRef.current);
@@ -3281,6 +3289,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       mirrorOverlayGroupRef.current,
       sectionCapGroupRef.current,
       sectionOverlayGroupRef.current,
+      printOrientOverlayGroupRef.current,
       sectionArrowGroupRef.current,
       shellArrowGroupRef.current,
       scaleArrowGroupRef.current,
@@ -4338,11 +4347,19 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               ? undefined
               : useAppearanceStore.getState().currentSpec()
             : storedBodyAppearance;
-        if (effectiveBodyAppearance && !batchedMesh.geometry.getAttribute('uv')) {
-          ensureBoxProjectedUvs(batchedMesh.geometry);
+        const bodyUpAxis = bodyPrintUpAxis(bodyMeta);
+        const bodyUpKey = `${bodyUpAxis[0].toFixed(4)},${bodyUpAxis[1].toFixed(4)},${bodyUpAxis[2].toFixed(4)}`;
+        if (
+          effectiveBodyAppearance &&
+          (!batchedMesh.geometry.getAttribute('uv') || batchedMesh.geometry.userData.uvUpKey !== bodyUpKey)
+        ) {
+          ensureBoxProjectedUvs(batchedMesh.geometry, 0.025, bodyUpAxis, true);
+          batchedMesh.geometry.userData.uvUpKey = bodyUpKey;
         }
         const useBodyAppearance = Boolean(effectiveBodyAppearance && !bodySelected);
         batchedMesh.userData.hasAppearance = useBodyAppearance;
+        const resolvedPrint = resolveBodyPrintProfile(document, solid.bodyId);
+        const bodyLayerHeightMm = resolvedPrint ? effectiveLayerHeightMm(resolvedPrint.profile) : undefined;
         applyAppearanceToMaterial(
           mat,
           useBodyAppearance ? effectiveBodyAppearance : undefined,
@@ -4350,6 +4367,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           0.34,
           0.12,
           opacity,
+          bodyLayerHeightMm,
         );
         if (useBodyAppearance && bodyHovered) {
           mat.emissive.set('#ffffff');
@@ -4694,6 +4712,18 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             !hasMirrorPreview &&
             (activeHoveredBodyId === solid.bodyId || isMirrorHoveredFace)) ||
           isScaleHoveredFace;
+        const isPrintOrientHoveredFace =
+          printOrientActive &&
+          printOrientHoveredFace != null &&
+          solid.bodyId === printOrientHoveredFace.bodyId &&
+          ((printOrientHoveredFace.pickToken && face.pickToken && printOrientHoveredFace.pickToken === face.pickToken) ||
+            (printOrientHoveredFace.faceName && face.faceName && printOrientHoveredFace.faceName === face.faceName) ||
+            (!!face.signature?.centroid &&
+              Math.hypot(
+                face.signature.centroid[0] - printOrientHoveredFace.origin[0],
+                face.signature.centroid[1] - printOrientHoveredFace.origin[1],
+                face.signature.centroid[2] - printOrientHoveredFace.origin[2],
+              ) < 0.25));
         const isSectionHoveredFace =
           sectionActive &&
           sectionHoveredFace != null &&
@@ -4901,7 +4931,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
                   ...baseStyle,
                   color: '#2dd4bf',
                 }
-              : isSplitHoveredFace || isSectionHoveredFace || isMeasureHoveredFace
+              : isSplitHoveredFace || isSectionHoveredFace || isPrintOrientHoveredFace || isMeasureHoveredFace
             ? {
                 ...baseStyle,
                 color: '#7dd3fc',
@@ -4987,6 +5017,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         const useAppearance = !faceSelected && faceStyle === baseStyle && !shellGhost;
         mesh.userData.hasAppearance = Boolean(useAppearance && faceAppearance);
         if (useAppearance && faceAppearance) {
+          const faceUpAxis = bodyPrintUpAxis(document.bodies[solid.bodyId]);
+          const faceUpKey = `${faceUpAxis[0].toFixed(4)},${faceUpAxis[1].toFixed(4)},${faceUpAxis[2].toFixed(4)}`;
+          if (mesh.geometry.userData.uvUpKey !== faceUpKey) {
+            ensureBoxProjectedUvs(mesh.geometry, 0.025, faceUpAxis, true);
+            mesh.geometry.userData.uvUpKey = faceUpKey;
+          }
+          const resolvedPrint = resolveBodyPrintProfile(document, solid.bodyId);
+          const faceLayerHeightMm = resolvedPrint ? effectiveLayerHeightMm(resolvedPrint.profile) : undefined;
           applyAppearanceToMaterial(
             mat,
             faceAppearance,
@@ -4994,6 +5032,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
             0.34,
             0.12,
             faceStyle.opacity,
+            faceLayerHeightMm,
           );
           if (hoverHighlightOnAppearance) {
             mat.emissive.set(isAppearanceGroupHighlight ? '#60a5fa' : '#ffffff');
@@ -5052,7 +5091,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       });
     }
     applyPullHideRef.current();
-  }, [displaySolids, bodyVisibilityKey, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, extrudeActive, extrudeFace, extrudeDistance, document.bodies, document.faceAppearances, document.faceAppearanceAnchors, resolvedFaceAppsBySolid, document.appearanceAssignments, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAngleMaxHops, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceHideAll, appearanceHiddenGroupIds, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, shellActive, shellTarget, shellBodyId, shellOpenings, shellHoveredBodyId, scaleActive, scaleBodies, scaleHoveredBodyId, scalePickStep, scaleRefFace, scaleHoveredFace, draftActive, draftFaces, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, splitBodyActive, splitBodyPick, splitBodyTargets, splitBodyTool, splitBodyHoveredBodyId, splitBodyHoveredFace, mirrorActive, mirrorType, mirrorBodyIds, mirrorFaces, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, patPathActive, patPathType, patPathBodyIds, patPathFaces, patPathHoveredBodyId, patPathHoveredFace, sectionActive, sectionHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
+  }, [displaySolids, bodyVisibilityKey, coplanarGroupsBySolid, selectedFace, selectedToken, selectedBody, pickedFaces, selectedBodySet, hoveredFace, solidTextOnFace, extrudeActive, extrudeFace, extrudeDistance, document.bodies, document.printProfiles, document.faceAppearances, document.faceAppearanceAnchors, resolvedFaceAppsBySolid, document.appearanceAssignments, appearanceActive, appearanceActiveBodyId, appearancePickingBody, appearanceTargetMode, appearanceFaceSelectMode, appearanceAngleThresholdDeg, appearanceAngleMaxHops, appearanceAction, appearanceMaterial, appearanceColor, appearanceShininess, appearanceTextureScale, appearanceHideAll, appearanceHiddenGroupIds, appearanceSelectedBodyIds, appearanceSelectedFaces, appearanceHoveredGroupId, appearanceBrowserSelectedGroupId, appearanceHasPendingPreview, featureLit, bodyLit, moveActive, moveTarget, moveBodyIds, moveFaces, shellActive, shellTarget, shellBodyId, shellOpenings, shellHoveredBodyId, scaleActive, scaleBodies, scaleHoveredBodyId, scalePickStep, scaleRefFace, scaleHoveredFace, draftActive, draftFaces, holeActive, holeFaceName, holeBodyId, combineActive, combinePick, combineOp, combineTargetBodies, combineToolBodies, combineClearanceScope, combineClearanceFaces, combineHoveredBodyId, combineHoveredFace, splitBodyActive, splitBodyPick, splitBodyTargets, splitBodyTool, splitBodyHoveredBodyId, splitBodyHoveredFace, mirrorActive, mirrorType, mirrorBodyIds, mirrorFaces, mirrorPlane, mirrorHoveredBodyId, mirrorHoveredFace, patRectActive, patRectType, patRectBodyIds, patRectFaces, patRectHoveredBodyId, patRectHoveredFace, patCircActive, patCircType, patCircBodyIds, patCircFaces, patCircHoveredBodyId, patCircHoveredFace, patCircHoveredCylinderFace, patPathActive, patPathType, patPathBodyIds, patPathFaces, patPathHoveredBodyId, patPathHoveredFace, sectionActive, sectionHoveredFace, printOrientActive, printOrientHoveredFace, constructionActive, constructionTool, constructionOffsetBase, constructionMidplane1, constructionMidplane2, constructionHoveredFace, revolveActive, revolveFace, revolveAxis, revolveHoveredCylinderFace, measureActive, measureSelections, measureHovered, previewSolids, themeMode, themeOverrides]);
 
   /**
    * Faces picked on a solid, kept on screen through the body.
@@ -11064,6 +11103,143 @@ function disposeThreeObject(obj: THREE.Object3D): void {
   }, [sectionActive, sectionOrigin, sectionNormal, sectionOffset, sectionArrowAtClick, displaySolids, document.bodies, cameraController, themeMode, themeOverrides]);
 
   useEffect(() => {
+    const overlayGroup = printOrientOverlayGroupRef.current;
+    const clearOverlay = () => {
+      const had = overlayGroup.children.length > 0;
+      while (overlayGroup.children.length > 0) {
+        const obj = overlayGroup.children[0] as THREE.Mesh | THREE.LineSegments;
+        overlayGroup.remove(obj);
+        if (obj.geometry) obj.geometry.dispose();
+        const mat = obj.material;
+        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+        else if (mat) mat.dispose();
+      }
+      if (had) markSceneDirtyRef.current();
+    };
+    clearOverlay();
+
+    if (!printOrientActive && !printOrientBrowserHoveredBodyId) return clearOverlay;
+
+    const previewBodyId = printOrientBrowserHoveredBodyId ?? printOrientTargetBodyId;
+    const previewBodyOrient = previewBodyId
+      ? document.bodies[previewBodyId]?.printOrientation
+      : undefined;
+
+    let targetOrient: {
+      bodyId: string;
+      origin: [number, number, number] | null;
+      normal: [number, number, number];
+      isPreview: boolean;
+    } | null = null;
+
+    if (printOrientActive && printOrientHoveredFace) {
+      targetOrient = {
+        bodyId: printOrientHoveredFace.bodyId,
+        origin: printOrientHoveredFace.origin,
+        normal: printOrientHoveredFace.normal,
+        isPreview: true,
+      };
+    } else if (previewBodyId && previewBodyOrient) {
+      targetOrient = {
+        bodyId: previewBodyId,
+        origin: previewBodyOrient.bottomPoint ?? null,
+        normal: previewBodyOrient.bottomNormal,
+        isPreview: false,
+      };
+    } else if (printOrientBrowserHoveredBodyId) {
+      // Hovering the browser Print Orientation button on a body using default World Bottom (-Z)
+      targetOrient = {
+        bodyId: printOrientBrowserHoveredBodyId,
+        origin: null,
+        normal: [0, 0, -1],
+        isPreview: true,
+      };
+    }
+
+    if (!targetOrient) return clearOverlay;
+
+    const nVec = new THREE.Vector3(...targetOrient.normal);
+    if (nVec.lengthSq() < 1e-10) return clearOverlay;
+    nVec.normalize();
+
+    const solid = displaySolids.find((s) => s.bodyId === targetOrient.bodyId);
+    const box = new THREE.Box3();
+    if (solid) {
+      for (const face of solid.faces) {
+        for (let i = 0; i + 2 < face.positions.length; i += 3) {
+          box.expandByPoint(
+            new THREE.Vector3(face.positions[i], face.positions[i + 1], face.positions[i + 2]),
+          );
+        }
+      }
+    }
+    const sizeVec = new THREE.Vector3();
+    const centerVec = new THREE.Vector3(
+      ...(targetOrient.origin ?? ([0, 0, 0] as [number, number, number])),
+    );
+    if (!box.isEmpty()) {
+      box.getSize(sizeVec);
+      const boxCenter = new THREE.Vector3();
+      box.getCenter(boxCenter);
+      if (targetOrient.origin) {
+        const origPt = new THREE.Vector3(...targetOrient.origin);
+        const dist = boxCenter.clone().sub(origPt).dot(nVec);
+        centerVec.copy(boxCenter).addScaledVector(nVec, -dist);
+      } else {
+        // Project to the extreme face along `nVec` (e.g. box.min.z for [0, 0, -1])
+        const halfExtent =
+          Math.abs(nVec.x) * (sizeVec.x * 0.5) +
+          Math.abs(nVec.y) * (sizeVec.y * 0.5) +
+          Math.abs(nVec.z) * (sizeVec.z * 0.5);
+        centerVec.copy(boxCenter).addScaledVector(nVec, halfExtent);
+      }
+    }
+    const span = Math.max(40, sizeVec.length() * 1.15);
+    const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), nVec);
+    const bedColor = targetOrient.isPreview ? 0x38bdf8 : 0x22c55e;
+
+    const planeGeo = new THREE.PlaneGeometry(span, span);
+    const planeMat = new THREE.MeshBasicMaterial({
+      color: bedColor,
+      transparent: true,
+      opacity: targetOrient.isPreview ? 0.14 : 0.18,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+    });
+    const planeMesh = new THREE.Mesh(planeGeo, planeMat);
+    planeMesh.position.copy(centerVec).addScaledVector(nVec, 0.05);
+    planeMesh.quaternion.copy(quat);
+    planeMesh.renderOrder = 4;
+    overlayGroup.add(planeMesh);
+
+    const edgesGeo = new THREE.EdgesGeometry(planeGeo);
+    const edgesMat = new THREE.LineBasicMaterial({
+      color: bedColor,
+      transparent: true,
+      opacity: 0.75,
+      depthWrite: false,
+    });
+    const edgesLine = new THREE.LineSegments(edgesGeo, edgesMat);
+    edgesLine.position.copy(planeMesh.position);
+    edgesLine.quaternion.copy(quat);
+    edgesLine.renderOrder = 5;
+    overlayGroup.add(edgesLine);
+
+    markSceneDirtyRef.current();
+    return clearOverlay;
+  }, [
+    printOrientActive,
+    printOrientHoveredFace,
+    printOrientTargetBodyId,
+    printOrientBrowserHoveredBodyId,
+    displaySolids,
+    document.bodies,
+  ]);
+
+  useEffect(() => {
     const shellGroup = shellArrowGroupRef.current;
     const holeGroup = holeArrowGroupRef.current;
     const shellSpec = shellActive && shellAnchor
@@ -15224,6 +15400,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     useAlignStore.getState().active ||
     useMeasureStore.getState().active ||
     useSectionAnalysisStore.getState().active ||
+    usePrintOrientationStore.getState().active ||
     usePhysicsStore.getState().active ||
     useTextSession.getState().active ||
     useAssetPlaceStore.getState().active ||
@@ -15364,6 +15541,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       useMoveStore.getState().active ||
     useAlignStore.getState().active ||
       useSectionAnalysisStore.getState().active ||
+      usePrintOrientationStore.getState().active ||
       usePhysicsStore.getState().active ||
       useMeasureStore.getState().active ||
       useShellStore.getState().active ||
@@ -18240,6 +18418,16 @@ function disposeThreeObject(obj: THREE.Object3D): void {
               ? () => {
                   const sf = solidMenu.sketchFace!;
                   useSketchStore.getState().createSketchOnFace(sf.origin, sf.normal, sf.outline, sf.host);
+                }
+              : undefined
+          }
+          onSetPrintBottom={
+            solidMenu.sketchFace && solidMenu.bodyId && sketchMode !== 'draw'
+              ? () => {
+                  const sf = solidMenu.sketchFace!;
+                  usePrintOrientationStore
+                    .getState()
+                    .pickFace(solidMenu.bodyId!, sf.origin, sf.normal);
                 }
               : undefined
           }

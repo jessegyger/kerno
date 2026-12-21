@@ -16,6 +16,8 @@ export interface PrintPlate {
   id: string;
   name: string;
   size: PlateSize;
+  /** Optional link to `DocumentModel.printProfiles[].id` when generated from Design Settings. */
+  printProfileId?: string;
 }
 
 export const PLATE_GAP = 40;

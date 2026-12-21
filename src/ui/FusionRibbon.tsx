@@ -20,9 +20,10 @@ import { sketchSections, type SketchToolDef } from '../sketch/registry';
 import { useSketchStore } from '../sketch/store';
 import { useToolCoordinator } from '../session/toolCoordinator';
 import { usePrintStore } from '../print/printStore';
+import { usePrintProfileStore } from '../session/printProfileStore';
 import { useVariablesWindow } from './variablesStore';
 import { FxMark } from './marks';
-import { AssetsIcon, FusionLibraryIcon, PrintIcon } from './menuChromeIcons';
+import { AssetsIcon, FusionLibraryIcon, PrintIcon, PrintProfilesIcon } from './menuChromeIcons';
 import { MenuItem, menuDividerStyle, menuItemStyle, menuPanelStyle } from './Menu';
 import { useSettingsStore } from './settingsStore';
 import { cssVar } from './theme';
@@ -1844,6 +1845,9 @@ export function FusionRibbon() {
           </MenuItem>
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); useAssetStore.getState().openPage(); }}>
             <AssetsIcon size={15} /><span>Assets…</span>
+          </MenuItem>
+          <MenuItem compact={false} onClick={() => { setOpenDropdown(null); usePrintProfileStore.getState().openPage(); }}>
+            <PrintProfilesIcon size={15} /><span>Print Profiles…</span>
           </MenuItem>
           <MenuItem compact={false} onClick={() => { setOpenDropdown(null); usePrintStore.getState().open(); }}>
             <PrintIcon size={15} /><span>3D Print…</span>

@@ -15,11 +15,12 @@ const scaledTextureCache = new Map<string, ProceduralTextureSet>();
 
 function cloneScaledTexture(
   tex: THREE.CanvasTexture | null,
-  scale: number,
+  scaleX: number,
+  scaleY = scaleX,
 ): THREE.CanvasTexture | null {
   if (!tex) return null;
   const cloned = tex.clone();
-  cloned.repeat.set(tex.repeat.x / scale, tex.repeat.y / scale);
+  cloned.repeat.set(tex.repeat.x / scaleX, tex.repeat.y / scaleY);
   cloned.needsUpdate = true;
   return cloned;
 }
@@ -44,7 +45,10 @@ function finalizeTexture(
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
-  tex.anisotropy = 8;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = 16;
   if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
@@ -161,42 +165,51 @@ function grayArrayToTexture(
   return finalizeTexture(canvas, repeatX, repeatY, isColor);
 }
 
-/** Realistic FDM 3D printed horizontal extrusion layer lines (rounded beads + groove AO + sheen). */
+/**
+ * Realistic FDM 3D-printed horizontal extrusion layer lines.
+ * Uses a power-of-2 layer count (16 layers in 512px = 32 px/layer) so every mipmap level
+ * down to 16×16 averages cleanly without diagonal Moiré aliasing when zoomed out.
+ * Base repeatY = 1 tile = 16 layers; physical layer-height scaling sets repeatY = 2.5 / layerHeightMm
+ * (matching ensureBoxProjectedUvs's uvScale = 0.025 -> 40 mm per UV unit).
+ */
+const PRINT_LAYERS_PER_TILE = 16;
+
 function build3dPrintedTexture(silk: boolean): ProceduralTextureSet {
-  const size = 256;
+  const size = 512;
   const height = new Float32Array(size * size);
   const ao = new Float32Array(size * size);
   const rough = new Float32Array(size * size);
-  const layers = silk ? 32 : 24; // ~0.2mm visual layer cadence
+  const layers = PRINT_LAYERS_PER_TILE;
 
   for (let y = 0; y < size; y += 1) {
     const v = y / size;
-    const layerIdx = Math.floor(v * layers);
-    const layerJitter = (hashInt(layerIdx, 7, 1024, 1024) - 0.5) * 0.08;
     const phase = (v * layers) % 1;
-    // Semi-circular extruded filament bead profile: sharp groove at 0/1, rounded crest at 0.5
-    const bead = Math.pow(Math.sin(phase * Math.PI), 0.55);
+    // Smooth cosine-rounded filament bead profile (no sharp Nyquist spikes that alias in mipmaps)
+    const s = Math.sin(phase * Math.PI);
+    const bead = Math.pow(s, 0.72);
 
     for (let x = 0; x < size; x += 1) {
       const u = x / size;
-      // Subtle nozzle extrusion micro-variation along each layer
-      const micro = (tileableNoise(u, v, 16, layers) - 0.5) * 0.07;
-      const h = Math.max(0, Math.min(1, bead * 0.88 + 0.08 + layerJitter + micro));
+      // Very subtle micro-variation along extrusion path
+      const micro = (tileableNoise(u, v, 8, layers) - 0.5) * 0.03;
+      const h = Math.max(0, Math.min(1, bead * 0.92 + 0.04 + micro));
       const idx = y * size + x;
       height[idx] = h;
-      // Subtle ambient occlusion darkening inside layer grooves so lines read clearly at any angle
-      ao[idx] = silk ? 0.84 + bead * 0.16 : 0.78 + bead * 0.22;
-      // Glossy crest on each bead, slightly rougher in the valley
-      rough[idx] = silk ? 0.34 - bead * 0.14 : 0.62 - bead * 0.22;
+      // Gentle groove AO so layers read clearly up close and fade cleanly to solid color far away
+      ao[idx] = silk ? 0.93 + bead * 0.07 : 0.90 + bead * 0.10;
+      // Slightly shinier crest on each bead, slightly rougher in the valley
+      rough[idx] = silk ? 0.30 - bead * 0.10 : 0.56 - bead * 0.14;
     }
   }
 
+  // Default repeatY = 12.5 -> 12.5 * 16 = 200 layers per 40 mm = 0.20 mm/layer
+  const defaultRepeatY = 2.5 / 0.2;
   return {
-    normalMap: heightToNormalTexture(height, size, silk ? 3.2 : 4.2, 4, 4),
-    normalScale: silk ? 1.15 : 1.45,
-    roughnessMap: grayArrayToTexture(rough, size, 4, 4, false),
-    colorMap: grayArrayToTexture(ao, size, 4, 4, true),
-    envMapIntensity: silk ? 1.35 : 0.75,
+    normalMap: heightToNormalTexture(height, size, silk ? 1.8 : 2.2, 4, defaultRepeatY),
+    normalScale: silk ? 0.55 : 0.65,
+    roughnessMap: grayArrayToTexture(rough, size, 4, defaultRepeatY, false),
+    colorMap: grayArrayToTexture(ao, size, 4, defaultRepeatY, true),
+    envMapIntensity: silk ? 1.25 : 0.65,
   };
 }
 
@@ -487,24 +500,93 @@ export function createStudioEnvironment(renderer: THREE.WebGLRenderer): THREE.We
  *   continuously by arc-length, splitting any triangle that crosses the ±π branch cut
  *   so 360° curved surfaces have ZERO seam stretch!
  */
-export function ensureBoxProjectedUvs(geom: THREE.BufferGeometry, uvScale = 0.025): void {
-  if (geom.getAttribute('uv')) return;
+export function ensureBoxProjectedUvs(
+  geom: THREE.BufferGeometry,
+  uvScale = 0.025,
+  upAxis?: [number, number, number],
+  force = false,
+): void {
+  if (!force && geom.getAttribute('uv')) return;
   const posAttr = geom.getAttribute('position');
   if (!posAttr || posAttr.count === 0) return;
   const normAttr = geom.getAttribute('normal');
   const count = posAttr.count;
+
+  // Build an optional orthonormal frame whose local +Z aligns with `upAxis` (for 3D-print layer lines).
+  let useCustomFrame = false;
+  let uxX = 1, uxY = 0, uxZ = 0;
+  let uyX = 0, uyY = 1, uyZ = 0;
+  let uzX = 0, uzY = 0, uzZ = 1;
+  if (upAxis) {
+    const len = Math.hypot(upAxis[0], upAxis[1], upAxis[2]);
+    if (len > 1e-6) {
+      uzX = upAxis[0] / len;
+      uzY = upAxis[1] / len;
+      uzZ = upAxis[2] / len;
+      if (Math.abs(uzZ) < 0.9999) {
+        useCustomFrame = true;
+        // Pick a non-parallel reference vector and cross(ref, uZ) -> uX
+        const rx = Math.abs(uzZ) < 0.9 ? 0 : 1;
+        const ry = 0;
+        const rz = Math.abs(uzZ) < 0.9 ? 1 : 0;
+        let cx0 = ry * uzZ - rz * uzY;
+        let cy0 = rz * uzX - rx * uzZ;
+        let cz0 = rx * uzY - ry * uzX;
+        const clen = Math.hypot(cx0, cy0, cz0);
+        if (clen > 1e-6) {
+          uxX = cx0 / clen;
+          uxY = cy0 / clen;
+          uxZ = cz0 / clen;
+          uyX = uzY * uxZ - uzZ * uxY;
+          uyY = uzZ * uxX - uzX * uxZ;
+          uyZ = uzX * uxY - uzY * uxX;
+        }
+      }
+    }
+  }
+
+  const getPx = (i: number) =>
+    useCustomFrame
+      ? posAttr.getX(i) * uxX + posAttr.getY(i) * uxY + posAttr.getZ(i) * uxZ
+      : posAttr.getX(i);
+  const getPy = (i: number) =>
+    useCustomFrame
+      ? posAttr.getX(i) * uyX + posAttr.getY(i) * uyY + posAttr.getZ(i) * uyZ
+      : posAttr.getY(i);
+  const getPz = (i: number) =>
+    useCustomFrame
+      ? posAttr.getX(i) * uzX + posAttr.getY(i) * uzY + posAttr.getZ(i) * uzZ
+      : posAttr.getZ(i);
+  const getNx = (i: number) => {
+    const nx = normAttr ? normAttr.getX(i) : 0;
+    const ny = normAttr ? normAttr.getY(i) : 0;
+    const nz = normAttr ? normAttr.getZ(i) : 1;
+    return useCustomFrame ? nx * uxX + ny * uxY + nz * uxZ : nx;
+  };
+  const getNy = (i: number) => {
+    const nx = normAttr ? normAttr.getX(i) : 0;
+    const ny = normAttr ? normAttr.getY(i) : 0;
+    const nz = normAttr ? normAttr.getZ(i) : 1;
+    return useCustomFrame ? nx * uyX + ny * uyY + nz * uyZ : ny;
+  };
+  const getNz = (i: number) => {
+    const nx = normAttr ? normAttr.getX(i) : 0;
+    const ny = normAttr ? normAttr.getY(i) : 0;
+    const nz = normAttr ? normAttr.getZ(i) : 1;
+    return useCustomFrame ? nx * uzX + ny * uzY + nz * uzZ : nz;
+  };
 
   // Measure normal spread across X, Y, Z to classify planar vs curved & principal axis
   let minNx = 1, maxNx = -1, minNy = 1, maxNy = -1, minNz = 1, maxNz = -1;
   let sumAbsNx = 0, sumAbsNy = 0, sumAbsNz = 0;
   let cx = 0, cy = 0, cz = 0;
   for (let i = 0; i < count; i += 1) {
-    cx += posAttr.getX(i);
-    cy += posAttr.getY(i);
-    cz += posAttr.getZ(i);
-    const nx = normAttr ? normAttr.getX(i) : 0;
-    const ny = normAttr ? normAttr.getY(i) : 0;
-    const nz = normAttr ? normAttr.getZ(i) : 1;
+    cx += getPx(i);
+    cy += getPy(i);
+    cz += getPz(i);
+    const nx = getNx(i);
+    const ny = getNy(i);
+    const nz = getNz(i);
     sumAbsNx += Math.abs(nx);
     sumAbsNy += Math.abs(ny);
     sumAbsNz += Math.abs(nz);
@@ -528,12 +610,12 @@ export function ensureBoxProjectedUvs(geom: THREE.BufferGeometry, uvScale = 0.02
   const isCurved = varNx > 0.22 || varNy > 0.22 || varNz > 0.22;
 
   if (!isCurved) {
-    // Planar face: pure world-space mm projection with Z on V for vertical walls
+    // Planar face: pure print-frame mm projection with Print-Up on V for vertical walls
     const uvs = new Float32Array(count * 2);
     for (let i = 0; i < count; i += 1) {
-      const x = posAttr.getX(i);
-      const y = posAttr.getY(i);
-      const z = posAttr.getZ(i);
+      const x = getPx(i);
+      const y = getPy(i);
+      const z = getPz(i);
       if (avgAbsNz >= avgAbsNx && avgAbsNz >= avgAbsNy) {
         uvs[i * 2] = x * uvScale;
         uvs[i * 2 + 1] = y * uvScale;
@@ -562,9 +644,9 @@ export function ensureBoxProjectedUvs(geom: THREE.BufferGeometry, uvScale = 0.02
   const angles = new Float32Array(count);
   const linearV = new Float32Array(count);
   for (let i = 0; i < count; i += 1) {
-    const x = posAttr.getX(i);
-    const y = posAttr.getY(i);
-    const z = posAttr.getZ(i);
+    const x = getPx(i);
+    const y = getPy(i);
+    const z = getPz(i);
     let da: number;
     let db: number;
     let lin: number;
@@ -693,21 +775,33 @@ export function ensureBoxProjectedUvs(geom: THREE.BufferGeometry, uvScale = 0.02
 function getScaledProceduralTextures(
   material: AppearanceMaterialId,
   textureScale: number,
+  layerHeightMm?: number,
 ): ProceduralTextureSet {
   const base = getProceduralTextures(material);
   const scalePct = Math.round(Math.max(0.25, Math.min(4, textureScale)) * 100);
-  if (scalePct === 100 || (!base.normalMap && !base.roughnessMap && !base.colorMap)) {
+  const isPrinted = material === '3d-printed' || material === 'pla-silk';
+  const clampedLh =
+    isPrinted && typeof layerHeightMm === 'number' && layerHeightMm > 0
+      ? Math.max(0.04, Math.min(1.0, layerHeightMm))
+      : 0.2;
+  const lhCenti = Math.round(clampedLh * 100);
+  if (scalePct === 100 && (!isPrinted || lhCenti === 20)) {
     return base;
   }
-  const key = `${material}:${scalePct}`;
+  if (!base.normalMap && !base.roughnessMap && !base.colorMap) {
+    return base;
+  }
+  const key = isPrinted ? `${material}:${scalePct}:lh${lhCenti}` : `${material}:${scalePct}`;
   const cached = scaledTextureCache.get(key);
   if (cached) return cached;
   const scale = scalePct / 100;
+  // For 3D-printed textures, base was built at 0.20 mm/layer, so multiply scaleY by (clampedLh / 0.2)
+  const scaleY = isPrinted ? scale * (clampedLh / 0.2) : scale;
   const scaled: ProceduralTextureSet = {
-    normalMap: cloneScaledTexture(base.normalMap, scale),
+    normalMap: cloneScaledTexture(base.normalMap, scale, scaleY),
     normalScale: base.normalScale,
-    roughnessMap: cloneScaledTexture(base.roughnessMap, scale),
-    colorMap: cloneScaledTexture(base.colorMap, scale),
+    roughnessMap: cloneScaledTexture(base.roughnessMap, scale, scaleY),
+    colorMap: cloneScaledTexture(base.colorMap, scale, scaleY),
     envMapIntensity: base.envMapIntensity,
   };
   scaledTextureCache.set(key, scaled);
@@ -725,6 +819,7 @@ export function applyAppearanceToMaterial(
   fallbackRoughness: number,
   fallbackMetalness: number,
   fallbackOpacity: number,
+  layerHeightMm?: number,
 ): void {
   if (!spec) {
     const hadMaps = mat.normalMap !== null || mat.roughnessMap !== null || mat.map !== null || mat.bumpMap !== null;
@@ -744,7 +839,7 @@ export function applyAppearanceToMaterial(
   }
 
   const resolved = resolveAppearanceProps(spec);
-  const textures = getScaledProceduralTextures(resolved.material, resolved.textureScale);
+  const textures = getScaledProceduralTextures(resolved.material, resolved.textureScale, layerHeightMm);
   const prevNormal = mat.normalMap;
   const prevRough = mat.roughnessMap;
   const prevMap = mat.map;

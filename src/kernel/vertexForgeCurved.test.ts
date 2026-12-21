@@ -156,4 +156,32 @@ describe('curved-edge & curved-face vertex fillet and chamfer', () => {
     // Radius from arc center must stay on the circle (40 mm), NOT shoot off along the tangent (~50.7 mm)
     expect(Math.abs(Math.hypot(p[0], p[1]) - R)).toBeLessThan(0.05);
   });
+
+  it('fillets a D-shaped circle+chord extrusion corner (vertex_fail_2.krno) with zero flat ledge', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = (adapter as unknown as { smlib: typeof import('@classcad/smlibwasm') }).smlib;
+
+    // Exact geometry from vertex_fail_2.krno: cylinder R=43.073832 cut by plane x=18.9357, height 30.2486
+    const R = 43.073832;
+    const xCut = 18.9357;
+    const h = 30.2486;
+    const cyl = smlib.Cylinder(R, h, { align: ['center', 'center', 'min'] });
+    const cutBox = smlib.Box(100, 100, h + 10, { align: ['min', 'center', 'center'] })
+      .moved(smlib.Pos(xCut, 0, h / 2));
+    const dPart = cyl.cut(cutBox);
+    expect(dPart.isValid()).toBe(true);
+
+    // Top corner where cylinder R=43.073832 meets plane x=18.9357 at y=-38.688426, z=30.2486
+    const corner: [number, number, number] = [xCut, -Math.sqrt(R * R - xCut * xCut), h];
+
+    for (const r of [5, 9.1256, 15, 20, 25, 29]) {
+      const filleted = applyVertexFillet(smlib, dPart, corner, r, 'dome');
+      expect(filleted.isValid()).toBe(true);
+      expect(filleted.volume).toBeGreaterThan(0);
+      expect(filleted.volume).toBeLessThan(dPart.volume);
+      const extraFaces = filleted.faces().length - dPart.faces().length;
+      expect(extraFaces, `R=${r} left extra ledge faces`).toBe(1);
+    }
+  });
 });

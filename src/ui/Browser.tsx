@@ -18,13 +18,28 @@ import { resetSvgGroupFromAsset, useAssetPlaceStore } from '../sketch/assetPlace
 import { duplicateSketchText, duplicateSolidText, stepTextUndo, useTextSession } from '../sketch/textSession';
 import { sketchesAtPlayhead } from '../sketch/visibility';
 import { sketchIsFullyConstrained } from '../sketch/dragLock';
-import { Box, ChevronDown, ChevronRight, Copy, Download, Eye, EyeOff, FileCode2, FilePlus2, Focus, Image as ImageIcon, Lock, Orbit, Palette, Printer, Redo2, Type, Undo2 } from 'lucide-react';
+import { ArrowDownToLine, Box, Check, ChevronDown, ChevronRight, Copy, Download, Eye, EyeOff, FileCode2, FilePlus2, Focus, Image as ImageIcon, Lock, Orbit, Palette, Pencil, Plus, Printer, Redo2, SlidersHorizontal, Star, Type, Undo2 } from 'lucide-react';
 import { newDesignFromBody } from '../core/io/fileActions';
 import { useSettingsStore } from './settingsStore';
 import { toggleFeatureRepresentation } from './featureMenu';
 import { HistoryMenu } from './HistoryMenu';
 import { raiseSurface, releaseSurface, useSurfaceZIndex } from './windowFocus';
 import { usePrintStore } from '../print/printStore';
+import {
+  COMMON_NOZZLE_SIZES_MM,
+  NO_PRINT_PROFILE_ID,
+  defaultLayerHeightForNozzle,
+  documentProfileLabel,
+  effectiveLayerHeightMm,
+  effectiveNozzleMm,
+  layerHeightsForNozzle,
+  profileMaterials,
+  resolveBodyPrintProfile,
+  type DocumentPrintProfile,
+} from '../print/printProfiles';
+import { usePrintProfileStore } from '../session/printProfileStore';
+import { usePrintOrientationStore } from '../print/printOrientationSession';
+import { PrintProfileQuickAdd } from './PrintProfileQuickAdd';
 import { bodyIdsOf, curvesOf, featureIdOf, featureIdsOf, pickedFaceOf, useSelectionStore } from '../session/selection';
 import { useCombineStore } from '../solid/combineSession';
 import '../solid/move';
@@ -44,7 +59,7 @@ import {
   formatAppearanceAssignmentLabel,
 } from '../core/appearance/assignments';
 import { useAppearanceStore } from './appearanceSession';
-import { browserBodyRows } from './browserBodies';
+import { browserBodyRows, type BrowserBodyRow } from './browserBodies';
 import { useDesignStore } from '../session/designStore';
 import { SketchMark } from './marks';
 import { MenuItem, menuDividerStyle, menuPanelStyle } from './Menu';
@@ -66,6 +81,8 @@ type BrowserMenu =
   | { kind: 'corner'; sketchId: string; relation: SketchCornerRelation; title: string; x: number; y: number }
   | { kind: 'mirror'; sketchId: string; relation: SketchMirrorRelation; title: string; x: number; y: number }
   | { kind: 'offset'; sketchId: string; relation: SketchOffsetRelation; title: string; x: number; y: number }
+  | { kind: 'printProfile'; id: string; label: string; isDefault: boolean; materialIdx?: number; x: number; y: number }
+  | { kind: 'bodyPrintProfile'; bodyId: string; label: string; x: number; y: number }
   | { kind: 'section'; section: 'settings' | 'sketches' | 'bodies'; x: number; y: number };
 
 const EMPTY_ANALYSES: readonly SectionAnalysis[] = [];
@@ -250,6 +267,13 @@ export function Browser() {
   const undoStack = useDocumentStore((s) => s.undoStack);
   const redoStack = useDocumentStore((s) => s.redoStack);
   const [historyMenu, setHistoryMenu] = useState<{ x: number; y: number } | null>(null);
+  const [printProfileQuickAdd, setPrintProfileQuickAdd] = useState<{
+    x: number;
+    y: number;
+    assignBodyIds?: string[];
+    editProfile?: DocumentPrintProfile;
+  } | null>(null);
+  const [printProfileSubmenuOpen, setPrintProfileSubmenuOpen] = useState(false);
   const waiting = useKernelStore((s) => s.hydratedFromCache);
   const features = document.features;
   const rollbackIndex = document.rollbackIndex;
@@ -346,6 +370,8 @@ export function Browser() {
   const patPathToggleBodyPick = usePatternPathStore((s) => s.toggleBodyPick);
   const patPathSetHoveredBody = usePatternPathStore((s) => s.setHoveredBody);
   const [open, setOpen] = useState({ settings: true, sketches: true, bodies: true, construction: true, analysis: true });
+  const [expandedPrintProfiles, setExpandedPrintProfiles] = useState<Record<string, boolean>>({});
+  const [expandedPrinterBodyGroups, setExpandedPrinterBodyGroups] = useState<Record<string, boolean>>({});
   const [expandedSketches, setExpandedSketches] = useState<Record<string, boolean>>({});
   const [expandedBodies, setExpandedBodies] = useState<Record<string, boolean>>({});
   const drawerOpen = useDesignStore((s) => s.drawerOpen);
@@ -375,7 +401,12 @@ export function Browser() {
   const sketchAnchorRef = useRef<string | null>(null);
   const planeAnchorRef = useRef<string | null>(null);
   const [dragBodyId, setDragBodyId] = useState<string | null>(null);
-  const [dropBodyGap, setDropBodyGap] = useState<number | null>(null);
+  const [dropBodyTarget, setDropBodyTarget] = useState<{
+    bodyId: string;
+    after: boolean;
+    groupProfileId?: string;
+  } | null>(null);
+  const [dropPrinterGroupId, setDropPrinterGroupId] = useState<string | null>(null);
   const [dragSketchId, setDragSketchId] = useState<string | null>(null);
   const [dropSketchGap, setDropSketchGap] = useState<number | null>(null);
   const editingSolidTextId = useTextSession((s) =>
@@ -828,45 +859,404 @@ export function Browser() {
           </button>
         </div>
         {open.settings && (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 6,
-              padding: '2px 6px 2px 18px',
-              fontSize: 11,
-              color: cssVar('text-muted'),
-            }}
-          >
-            <span>Units</span>
-            <div style={{ display: 'inline-flex', gap: 2 }}>
-              {(['mm', 'cm', 'in'] as const).map((unit) => {
-                const active = docLengthUnit === unit;
-                return (
+          <>
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                marginLeft: 14,
+                padding: '2px 6px',
+                borderRadius: 5,
+                background: cssVar('chrome-inset'),
+                fontSize: 11,
+                color: cssVar('text-muted'),
+                width: 'max-content',
+              }}
+            >
+              <span>Units</span>
+              <div style={{ display: 'inline-flex', gap: 2 }}>
+                {(['mm', 'cm', 'in'] as const).map((unit) => {
+                  const active = docLengthUnit === unit;
+                  return (
+                    <button
+                      key={unit}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setDocUnits(unit)}
+                      style={{
+                        border: `1px solid ${active ? cssVar('accent') : cssVar('border')}`,
+                        background: active ? cssVar('accent-soft') : 'transparent',
+                        color: active ? cssVar('accent') : cssVar('text-muted'),
+                        borderRadius: 4,
+                        padding: '1px 5px',
+                        fontSize: 10.5,
+                        fontWeight: active ? 600 : 500,
+                        lineHeight: '15px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {unit}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'flex-start',
+                gap: 3,
+                padding: '2px 0 2px 14px',
+                fontSize: 11,
+                color: cssVar('text-muted'),
+              }}
+            >
+              <div
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  background: cssVar('chrome-inset'),
+                  borderRadius: 5,
+                  padding: '2px 6px',
+                  width: 'max-content',
+                }}
+              >
+                <span style={{ whiteSpace: 'nowrap' }}>Print Profiles</span>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                   <button
-                    key={unit}
                     type="button"
-                    aria-pressed={active}
-                    onClick={() => setDocUnits(unit)}
+                    title="Manage Printers & Filaments"
+                    aria-label="Manage Print Profiles"
+                    onClick={() => usePrintProfileStore.getState().openPage()}
                     style={{
-                      border: `1px solid ${active ? cssVar('accent') : cssVar('border')}`,
-                      background: active ? cssVar('accent-soft') : 'transparent',
-                      color: active ? cssVar('accent') : cssVar('text-muted'),
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      width: 18,
+                      height: 18,
+                      border: `1px solid ${cssVar('border')}`,
+                      background: 'transparent',
+                      color: cssVar('text-muted'),
                       borderRadius: 4,
-                      padding: '1px 5px',
-                      fontSize: 10.5,
-                      fontWeight: active ? 600 : 500,
-                      lineHeight: '15px',
+                      padding: 0,
                       cursor: 'pointer',
                     }}
                   >
-                    {unit}
+                    <SlidersHorizontal size={10} />
                   </button>
+                  <button
+                    type="button"
+                    title="Add Print Profile to Design Settings"
+                    aria-label="Add Print Profile"
+                    onClick={(e) => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setPrintProfileQuickAdd({ x: rect.left, y: rect.bottom + 4 });
+                    }}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      width: 18,
+                      height: 18,
+                      border: `1px solid ${cssVar('border')}`,
+                      background: 'transparent',
+                      color: cssVar('text'),
+                      borderRadius: 4,
+                      padding: 0,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Plus size={11} />
+                  </button>
+                </div>
+              </div>
+              {(document.printProfiles ?? []).map((dp) => {
+                const effNozzle = effectiveNozzleMm(dp);
+                const effLayer = effectiveLayerHeightMm(dp);
+                const isDefault = Boolean(dp.isDefault) || (document.printProfiles?.length ?? 0) === 1;
+                const isProfileExpanded = expandedPrintProfiles[dp.id] ?? true;
+                return (
+                  <div
+                    key={dp.id}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setMenu({
+                        kind: 'printProfile',
+                        id: dp.id,
+                        label: documentProfileLabel(dp),
+                        isDefault,
+                        x: e.clientX,
+                        y: e.clientY,
+                      });
+                    }}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'flex-start',
+                      gap: 2,
+                      paddingLeft: 2,
+                      maxWidth: 155,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        maxWidth: '100%',
+                        padding: '2px 6px',
+                        borderRadius: 5,
+                        background: cssVar('chrome-inset'),
+                        width: 'max-content',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={isProfileExpanded}
+                        onClick={() =>
+                          setExpandedPrintProfiles((prev) => ({
+                            ...prev,
+                            [dp.id]: !isProfileExpanded,
+                          }))
+                        }
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 3,
+                          minWidth: 0,
+                          border: 'none',
+                          background: 'transparent',
+                          padding: 0,
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                          color: cssVar('text'),
+                        }}
+                      >
+                        {isProfileExpanded ? (
+                          <ChevronDown size={10} color={cssVar('text-muted')} style={{ flex: 'none' }} />
+                        ) : (
+                          <ChevronRight size={10} color={cssVar('text-muted')} style={{ flex: 'none' }} />
+                        )}
+                        <span
+                          title={`${documentProfileLabel(dp)} (right-click to edit or remove)`}
+                          style={{
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            fontSize: 10.5,
+                            fontWeight: 500,
+                            color: cssVar('text'),
+                          }}
+                        >
+                          {dp.printer.name}
+                        </span>
+                        {(document.printProfiles?.length ?? 0) >= 2 && isDefault ? (
+                          <span
+                            title="Default print profile"
+                            style={{ display: 'inline-flex', alignItems: 'center', flex: 'none', color: cssVar('accent') }}
+                          >
+                            <Star size={9.5} fill="currentColor" />
+                          </span>
+                        ) : null}
+                      </button>
+                      <button
+                        type="button"
+                        title="Edit Print Profile"
+                        aria-label={`Edit ${documentProfileLabel(dp)}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setPrintProfileQuickAdd({
+                            x: rect.right + 6,
+                            y: rect.top,
+                            editProfile: dp,
+                          });
+                        }}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          width: 15,
+                          height: 15,
+                          border: 'none',
+                          background: 'transparent',
+                          color: cssVar('text-muted'),
+                          padding: 0,
+                          cursor: 'pointer',
+                          flex: 'none',
+                        }}
+                      >
+                        <Pencil size={9.5} />
+                      </button>
+                    </div>
+                    {isProfileExpanded ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2, paddingLeft: 13 }}>
+                        {profileMaterials(dp).map((mat, matIdx) => (
+                          <span
+                            key={`${dp.id}_${mat.id}_${matIdx}`}
+                            title={
+                              profileMaterials(dp).length > 1
+                                ? `${mat.name}${matIdx === 0 ? ' (default filament)' : ''} — double-click to edit, right-click for options`
+                                : `${mat.name} — double-click to edit in Print Profiles`
+                            }
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              const ppStore = usePrintProfileStore.getState();
+                              const found =
+                                ppStore.materials.find((m) => m.id === mat.id) ??
+                                ppStore.materials.find((m) => m.name === mat.name && m.color === mat.color) ??
+                                ppStore.materials.find((m) => m.name === mat.name);
+                              if (found) ppStore.selectMaterial(found.id);
+                              ppStore.openPage('materials');
+                            }}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setMenu({
+                                kind: 'printProfile',
+                                id: dp.id,
+                                label: documentProfileLabel(dp),
+                                isDefault,
+                                materialIdx: matIdx,
+                                x: e.clientX,
+                                y: e.clientY,
+                              });
+                            }}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              maxWidth: 145,
+                              padding: '1px 6px',
+                              borderRadius: 5,
+                              background: cssVar('chrome-inset'),
+                              fontSize: 10,
+                              color: cssVar('text-muted'),
+                            }}
+                          >
+                            {mat.color ? (
+                              <span
+                                style={{
+                                  width: 7,
+                                  height: 7,
+                                  borderRadius: '50%',
+                                  background: mat.color,
+                                  border: '1px solid rgba(255,255,255,0.28)',
+                                  flex: 'none',
+                                }}
+                              />
+                            ) : null}
+                            <span
+                              style={{
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {mat.name}
+                            </span>
+                            {profileMaterials(dp).length > 1 && matIdx === 0 ? (
+                              <span
+                                title="Default filament"
+                                style={{ display: 'inline-flex', alignItems: 'center', flex: 'none', color: cssVar('accent') }}
+                              >
+                                <Star size={8.5} fill="currentColor" />
+                              </span>
+                            ) : null}
+                          </span>
+                        ))}
+                        {dp.printer.type !== 'resin' ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}>
+                            <select
+                              aria-label="Nozzle size"
+                              value={String(effNozzle)}
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                if (val > 0) {
+                                  const needsLayer = effLayer > val * 0.8 || effLayer < val * 0.15;
+                                  useDocumentStore.getState().dispatch({
+                                    type: 'doc.updatePrintProfile',
+                                    version: 1,
+                                    params: {
+                                      id: dp.id,
+                                      nozzleMm: val,
+                                      ...(needsLayer ? { layerHeightMm: defaultLayerHeightForNozzle(val) } : {}),
+                                    },
+                                    meta: { source: 'ui', label: `Set nozzle ${val} mm` },
+                                  });
+                                }
+                              }}
+                              style={{
+                                border: `1px solid ${cssVar('border')}`,
+                                background: cssVar('chrome-inset'),
+                                color: cssVar('text'),
+                                borderRadius: 3,
+                                fontSize: 9.5,
+                                padding: '0 3px',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {Array.from(new Set([...COMMON_NOZZLE_SIZES_MM, effNozzle]))
+                                .sort((a, b) => a - b)
+                                .map((sz) => (
+                                  <option
+                                    key={sz}
+                                    value={String(sz)}
+                                    style={{ background: cssVar('surface-solid'), color: cssVar('text') }}
+                                  >
+                                    {sz} mm
+                                  </option>
+                                ))}
+                            </select>
+                            <select
+                              aria-label="Layer height"
+                              value={String(effLayer)}
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                if (val > 0) {
+                                  useDocumentStore.getState().dispatch({
+                                    type: 'doc.updatePrintProfile',
+                                    version: 1,
+                                    params: { id: dp.id, layerHeightMm: val },
+                                    meta: { source: 'ui', label: `Set layer height ${val} mm` },
+                                  });
+                                }
+                              }}
+                              style={{
+                                border: `1px solid ${cssVar('border')}`,
+                                background: cssVar('chrome-inset'),
+                                color: cssVar('text'),
+                                borderRadius: 3,
+                                fontSize: 9.5,
+                                padding: '0 3px',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {Array.from(new Set([...layerHeightsForNozzle(effNozzle), effLayer]))
+                                .sort((a, b) => a - b)
+                                .map((lh) => (
+                                  <option
+                                    key={lh}
+                                    value={String(lh)}
+                                    style={{ background: cssVar('surface-solid'), color: cssVar('text') }}
+                                  >
+                                    {lh.toFixed(2)} lh
+                                  </option>
+                                ))}
+                            </select>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
                 );
               })}
             </div>
-          </div>
+          </>
         )}
       </section>
       {sketches.length > 0 && (
@@ -1422,13 +1812,51 @@ export function Browser() {
         <section style={group}>
           <div
             style={headerRow}
+            onDragOver={(e) => {
+              if (!dragBodyId || (document.printProfiles?.length ?? 0) === 0) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              setDropPrinterGroupId(NO_PRINT_PROFILE_ID);
+              setDropBodyTarget(null);
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setDropPrinterGroupId((cur) => (cur === NO_PRINT_PROFILE_ID ? null : cur));
+              }
+            }}
+            onDrop={(e) => {
+              if (!dragBodyId || (document.printProfiles?.length ?? 0) === 0) return;
+              e.preventDefault();
+              useDocumentStore.getState().dispatch({
+                type: 'body.setPrintProfile',
+                version: 1,
+                params: { bodyIds: [dragBodyId], printProfileId: NO_PRINT_PROFILE_ID },
+                meta: { source: 'ui', label: 'Mark Body as Not 3D Printed' },
+              });
+              setDragBodyId(null);
+              setDropBodyTarget(null);
+              setDropPrinterGroupId(null);
+            }}
             onContextMenu={(e) => {
               e.preventDefault();
               e.stopPropagation();
               setMenu({ kind: 'section', section: 'bodies', x: e.clientX, y: e.clientY });
             }}
           >
-            <button type="button" style={header} aria-expanded={open.bodies} onClick={() => setOpen((s) => ({ ...s, bodies: !s.bodies }))}>
+            <button
+              type="button"
+              style={{
+                ...header,
+                ...(dragBodyId && dropPrinterGroupId === NO_PRINT_PROFILE_ID
+                  ? {
+                      color: cssVar('accent'),
+                      boxShadow: `inset 0 0 0 1px ${cssVar('accent')}`,
+                    }
+                  : {}),
+              }}
+              aria-expanded={open.bodies}
+              onClick={() => setOpen((s) => ({ ...s, bodies: !s.bodies }))}
+            >
               {open.bodies ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
               Bodies
             </button>
@@ -1450,9 +1878,10 @@ export function Browser() {
                 onClick={toggleHideAllAppearances}
                 style={{
                   ...eye,
-                  width: 18,
+                  width: 20,
                   padding: 0,
-                  borderRadius: 4,
+                  borderRadius: 5,
+                  background: cssVar('chrome-inset'),
                   position: 'relative',
                   color: appearanceHideAll ? cssVar('accent') : cssVar('text-muted'),
                 }}
@@ -1486,8 +1915,15 @@ export function Browser() {
             ) : null}
           </div>
           {open.bodies &&
-            bodyList.map((body, bodyIdx) => {
-              const isCombineTarget = combineActive && combineTargets.includes(body.id);
+            (() => {
+              const docProfiles = document.printProfiles ?? [];
+              const renderBodyRow = (
+                body: BrowserBodyRow,
+                bodyIdx: number,
+                indentPx = 0,
+                groupProfileId?: string,
+              ) => {
+                const isCombineTarget = combineActive && combineTargets.includes(body.id);
               const isCombineTool = combineActive && combineTools.includes(body.id);
               const isSplitTarget = splitBodyActive && splitBodyTargets.includes(body.id);
               const isMirrorBody = mirrorActive && mirrorType === 'bodies' && mirrorBodyIds.includes(body.id);
@@ -1540,19 +1976,59 @@ export function Browser() {
               const hasBodyChildren = bodyAppearances.length > 0 || bodyTexts.length > 0;
               const isBodyExpanded = expandedBodies[body.id] ?? true;
               const isDragSource = dragBodyId === body.id;
-              const dragBodyFromIdx = dragBodyId ? bodyList.findIndex((b) => b.id === dragBodyId) : -1;
               const showBodyDropBefore =
-                dropBodyGap === bodyIdx &&
-                dragBodyFromIdx >= 0 &&
-                dropBodyGap !== dragBodyFromIdx &&
-                dropBodyGap !== dragBodyFromIdx + 1;
+                Boolean(dragBodyId && dragBodyId !== body.id) &&
+                dropBodyTarget?.bodyId === body.id &&
+                !dropBodyTarget.after;
               const showBodyDropAfter =
-                bodyIdx === bodyList.length - 1 &&
-                dropBodyGap === bodyList.length &&
-                dragBodyFromIdx >= 0 &&
-                dropBodyGap !== dragBodyFromIdx + 1;
+                Boolean(dragBodyId && dragBodyId !== body.id) &&
+                dropBodyTarget?.bodyId === body.id &&
+                dropBodyTarget.after;
               return (
-              <div key={body.id} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <div
+                key={body.id}
+                onDragOver={(e) => {
+                  if (!dragBodyId || dragBodyId === body.id) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.dataTransfer.dropEffect = 'move';
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const after = e.clientY >= rect.top + rect.height / 2;
+                  if (groupProfileId) setDropPrinterGroupId(groupProfileId);
+                  setDropBodyTarget((prev) =>
+                    prev && prev.bodyId === body.id && prev.after === after && prev.groupProfileId === groupProfileId
+                      ? prev
+                      : { bodyId: body.id, after, groupProfileId },
+                  );
+                }}
+                onDrop={(e) => {
+                  if (!dragBodyId) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const after = e.clientY >= rect.top + rect.height / 2;
+                  const gap = after ? bodyIdx + 1 : bodyIdx;
+                  if (groupProfileId) {
+                    const currentResolved = resolveBodyPrintProfile(document, dragBodyId)?.profile.id;
+                    if (currentResolved !== groupProfileId) {
+                      const targetDp = docProfiles.find((p) => p.id === groupProfileId);
+                      useDocumentStore.getState().dispatch({
+                        type: 'body.setPrintProfile',
+                        version: 1,
+                        params: { bodyIds: [dragBodyId], printProfileId: groupProfileId },
+                        meta: { source: 'ui', label: `Assign ${targetDp?.printer.name ?? 'Print Profile'}` },
+                      });
+                    }
+                  }
+                  if (dragBodyId !== body.id) {
+                    reorderBodyToGap(dragBodyId, gap);
+                  }
+                  setDragBodyId(null);
+                  setDropBodyTarget(null);
+                  setDropPrinterGroupId(null);
+                }}
+                style={{ display: 'flex', flexDirection: 'column', gap: 2 }}
+              >
               {showBodyDropBefore ? <DropInsertionLine /> : null}
               <div
                 draggable={!isRenaming}
@@ -1565,29 +2041,14 @@ export function Browser() {
                   e.dataTransfer.effectAllowed = 'move';
                   e.dataTransfer.setData('text/plain', body.id);
                 }}
-                onDragOver={(e) => {
-                  if (!dragBodyId) return;
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const gap = e.clientY < rect.top + rect.height / 2 ? bodyIdx : bodyIdx + 1;
-                  setDropBodyGap((prev) => (prev === gap ? prev : gap));
-                }}
-                onDrop={(e) => {
-                  if (!dragBodyId) return;
-                  e.preventDefault();
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const gap = e.clientY < rect.top + rect.height / 2 ? bodyIdx : bodyIdx + 1;
-                  reorderBodyToGap(dragBodyId, gap);
-                  setDragBodyId(null);
-                  setDropBodyGap(null);
-                }}
                 onDragEnd={() => {
                   setDragBodyId(null);
-                  setDropBodyGap(null);
+                  setDropBodyTarget(null);
+                  setDropPrinterGroupId(null);
                 }}
                 style={{
                   ...chip(isPicked || isRenaming, !body.visible),
+                  ...(indentPx > 0 ? { marginLeft: 7 + indentPx } : {}),
                   ...(isDragSource ? { opacity: 0.45 } : {}),
                   ...(isWorkspaceBodyHovered
                     ? {
@@ -1614,6 +2075,7 @@ export function Browser() {
                     x: e.clientX,
                     y: e.clientY,
                   });
+                  setPrintProfileSubmenuOpen(false);
                 }}
               >
                 {hasBodyChildren ? (
@@ -1760,6 +2222,53 @@ export function Browser() {
                     ) : null}
                   </button>
                 )}
+                {!isRenaming && docProfiles.length > 0 && groupProfileId && groupProfileId !== NO_PRINT_PROFILE_ID ? (
+                  <button
+                    type="button"
+                    aria-label={
+                      document.bodies[body.id]?.printOrientation
+                        ? `Change Print Bottom for ${body.name}`
+                        : `Set Print Bottom for ${body.name}`
+                    }
+                    title={
+                      document.bodies[body.id]?.printOrientation
+                        ? 'Print Bottom set — click to change'
+                        : 'Set Print Bottom'
+                    }
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      usePrintOrientationStore.getState().setBrowserHoveredBodyId(null);
+                      usePrintOrientationStore.getState().open(body.id);
+                    }}
+                    onMouseEnter={() =>
+                      usePrintOrientationStore.getState().setBrowserHoveredBodyId(body.id)
+                    }
+                    onMouseLeave={() =>
+                      usePrintOrientationStore.getState().setBrowserHoveredBodyId(null)
+                    }
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      width: 16,
+                      height: 16,
+                      marginRight: 2,
+                      border: 'none',
+                      borderRadius: 4,
+                      background: document.bodies[body.id]?.printOrientation
+                        ? cssVar('accent-soft')
+                        : 'transparent',
+                      color: document.bodies[body.id]?.printOrientation
+                        ? cssVar('accent')
+                        : cssVar('text-muted'),
+                      padding: 0,
+                      cursor: 'pointer',
+                      flex: 'none',
+                    }}
+                  >
+                    <ArrowDownToLine size={11} />
+                  </button>
+                ) : null}
               </div>
               {isBodyExpanded ? (
                 <>
@@ -1782,7 +2291,7 @@ export function Browser() {
                         onMouseLeave={() => hover(null)}
                         style={{
                           ...chip(isLit, false),
-                          marginLeft: 13,
+                          marginLeft: 13 + indentPx,
                           height: 22,
                           padding: '0 7px',
                         }}
@@ -1843,7 +2352,7 @@ export function Browser() {
                         onMouseLeave={() => setAppearanceHoveredGroupId(null)}
                         style={{
                           ...chip(isLit, isVisuallyHidden && !isLit),
-                          marginLeft: 13,
+                          marginLeft: 13 + indentPx,
                           height: 22,
                           padding: '0 7px 0 3px',
                           ...(isAppHovered && !isLit
@@ -1929,7 +2438,137 @@ export function Browser() {
               {showBodyDropAfter ? <DropInsertionLine /> : null}
               </div>
               );
-            })}
+              };
+
+              if (docProfiles.length === 0) {
+                return bodyList.map((body, bodyIdx) => renderBodyRow(body, bodyIdx, 0));
+              }
+
+              const nonPrinted: { body: BrowserBodyRow; idx: number }[] = [];
+              const grouped = new Map<string, { body: BrowserBodyRow; idx: number }[]>();
+              for (const dp of docProfiles) grouped.set(dp.id, []);
+              bodyList.forEach((body, idx) => {
+                const resolved = resolveBodyPrintProfile(document, body.id);
+                if (!resolved) {
+                  nonPrinted.push({ body, idx });
+                  return;
+                }
+                const groupId = resolved.profile.id;
+                const list = grouped.get(groupId);
+                if (list) list.push({ body, idx });
+                else grouped.set(groupId, [{ body, idx }]);
+              });
+
+              return (
+                <>
+                  {nonPrinted.map(({ body, idx }) => renderBodyRow(body, idx, 0, NO_PRINT_PROFILE_ID))}
+                  {dragBodyId && dropPrinterGroupId === NO_PRINT_PROFILE_ID && nonPrinted.length === 0 ? (
+                    <div style={{ marginLeft: 7 }}>
+                      <DropInsertionLine />
+                    </div>
+                  ) : null}
+                  {docProfiles.map((dp) => {
+                const items = grouped.get(dp.id) ?? [];
+                const isGroupOpen = expandedPrinterBodyGroups[dp.id] ?? true;
+                const isPrinterDropHot = Boolean(dragBodyId) && dropPrinterGroupId === dp.id;
+                const showGroupBottomLine =
+                  isPrinterDropHot &&
+                  (!dropBodyTarget || dropBodyTarget.groupProfileId !== dp.id);
+                return (
+                  <div
+                    key={`printer_grp_${dp.id}`}
+                    onDragOver={(e) => {
+                      if (!dragBodyId) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      setDropPrinterGroupId(dp.id);
+                      if (items.length === 0) {
+                        setDropBodyTarget(null);
+                      } else {
+                        const lastItem = items[items.length - 1]!;
+                        if (lastItem.body.id !== dragBodyId) {
+                          setDropBodyTarget({ bodyId: lastItem.body.id, after: true, groupProfileId: dp.id });
+                        } else {
+                          setDropBodyTarget(null);
+                        }
+                      }
+                    }}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        setDropPrinterGroupId((cur) => (cur === dp.id ? null : cur));
+                        setDropBodyTarget((cur) => (cur?.groupProfileId === dp.id ? null : cur));
+                      }
+                    }}
+                    onDrop={(e) => {
+                      if (!dragBodyId) return;
+                      e.preventDefault();
+                      useDocumentStore.getState().dispatch({
+                        type: 'body.setPrintProfile',
+                        version: 1,
+                        params: { bodyIds: [dragBodyId], printProfileId: dp.id },
+                        meta: { source: 'ui', label: `Assign ${dp.printer.name}` },
+                      });
+                      setDragBodyId(null);
+                      setDropBodyTarget(null);
+                      setDropPrinterGroupId(null);
+                    }}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 2,
+                      paddingBottom: dragBodyId ? 6 : 0,
+                    }}
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={isGroupOpen}
+                      onClick={() =>
+                        setExpandedPrinterBodyGroups((prev) => ({
+                          ...prev,
+                          [dp.id]: !isGroupOpen,
+                        }))
+                      }
+                      onDragOver={(e) => {
+                        if (!dragBodyId) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.dataTransfer.dropEffect = 'move';
+                        setDropPrinterGroupId(dp.id);
+                        setDropBodyTarget(null);
+                      }}
+                      title={`${documentProfileLabel(dp)} — drag a body here to assign`}
+                      style={{
+                        ...chip(isPrinterDropHot, false),
+                        marginLeft: 7,
+                        height: 22,
+                        padding: '0 7px 0 4px',
+                        gap: 4,
+                        border: 'none',
+                        cursor: 'pointer',
+                        color: isPrinterDropHot ? cssVar('accent') : cssVar('text-muted'),
+                        ...(isPrinterDropHot
+                          ? { boxShadow: `inset 0 0 0 1px ${cssVar('accent')}` }
+                          : {}),
+                      }}
+                    >
+                      {isGroupOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                      <Printer size={11} style={{ flex: 'none' }} />
+                      <span style={{ ...label, fontSize: 11, fontWeight: 600 }}>{dp.printer.name}</span>
+                    </button>
+                    {isGroupOpen
+                      ? items.map(({ body, idx }) => renderBodyRow(body, idx, 10, dp.id))
+                      : null}
+                    {showGroupBottomLine ? (
+                      <div style={{ marginLeft: 17 }}>
+                        <DropInsertionLine />
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+                </>
+              );
+            })()}
         </section>
       )}
       {constructionPlanes.length > 0 && (
@@ -2092,7 +2731,7 @@ export function Browser() {
           ref={menuRef}
           role="menu"
           aria-label={
-            menu.kind === 'appearance' || menu.kind === 'solidText'
+            menu.kind === 'appearance' || menu.kind === 'solidText' || menu.kind === 'printProfile' || menu.kind === 'bodyPrintProfile'
               ? menu.label
               : menu.kind === 'analysis'
                 ? menu.item.name
@@ -2126,7 +2765,9 @@ export function Browser() {
                 menu.y,
                 window.innerHeight -
                   (menu.kind === 'body'
-                    ? 295
+                    ? printProfileSubmenuOpen
+                      ? 440
+                      : 340
                     : menu.kind === 'svgGroup'
                       ? 170
                       : menu.kind === 'analysis' || menu.kind === 'canvas'
@@ -2143,7 +2784,123 @@ export function Browser() {
             zIndex: 90,
           }}
         >
-          {menu.kind === 'section' ? (
+          {menu.kind === 'bodyPrintProfile' ? (
+            <>
+              <MenuItem
+                onClick={() => {
+                  const bid = menu.bodyId;
+                  setMenu(null);
+                  usePrintOrientationStore.getState().open(bid);
+                }}
+              >
+                <ArrowDownToLine size={13} style={{ flex: 'none', color: cssVar('accent') }} />
+                <span>Print Orientation…</span>
+              </MenuItem>
+              {document.bodies[menu.bodyId]?.printOrientation ? (
+                <MenuItem
+                  onClick={() => {
+                    useDocumentStore.getState().dispatch({
+                      type: 'body.setPrintOrientation',
+                      version: 1,
+                      params: { bodyId: menu.bodyId, orientation: null },
+                      meta: { source: 'ui', label: 'Reset Print Orientation' },
+                    });
+                    setMenu(null);
+                  }}
+                >
+                  Reset Print Orientation
+                </MenuItem>
+              ) : null}
+              <MenuItem
+                danger
+                onClick={() => {
+                  useDocumentStore.getState().dispatch({
+                    type: 'body.setPrintProfile',
+                    version: 1,
+                    params: { bodyIds: [menu.bodyId], printProfileId: null },
+                    meta: { source: 'ui', label: 'Unassign Print Profile from Body' },
+                  });
+                  setMenu(null);
+                }}
+              >
+                Unassign from Body
+              </MenuItem>
+            </>
+          ) : menu.kind === 'printProfile' ? (
+            <>
+              <MenuItem
+                onClick={() => {
+                  const target = (document.printProfiles ?? []).find((p) => p.id === menu.id);
+                  const { x, y } = menu;
+                  setMenu(null);
+                  if (target) {
+                    setPrintProfileQuickAdd({ x: x + 6, y, editProfile: target });
+                  }
+                }}
+              >
+                <Pencil size={12} style={{ flex: 'none', opacity: 0.9 }} />
+                <span>Edit Print Profile…</span>
+              </MenuItem>
+              {typeof menu.materialIdx === 'number' && menu.materialIdx > 0 ? (
+                <MenuItem
+                  onClick={() => {
+                    const target = (document.printProfiles ?? []).find((p) => p.id === menu.id);
+                    if (target) {
+                      const mats = profileMaterials(target);
+                      const chosen = mats[menu.materialIdx!];
+                      if (chosen) {
+                        const reordered = [chosen, ...mats.filter((_, i) => i !== menu.materialIdx)];
+                        useDocumentStore.getState().dispatch({
+                          type: 'doc.updatePrintProfile',
+                          version: 1,
+                          params: {
+                            id: target.id,
+                            materialId: chosen.id,
+                            material: chosen,
+                            materials: reordered,
+                          },
+                          meta: { source: 'ui', label: `Set ${chosen.name} as Default Filament` },
+                        });
+                      }
+                    }
+                    setMenu(null);
+                  }}
+                >
+                  <Star size={12} style={{ flex: 'none', color: cssVar('accent') }} />
+                  <span>Set as Default Filament</span>
+                </MenuItem>
+              ) : null}
+              {(document.printProfiles?.length ?? 0) >= 2 && !menu.isDefault ? (
+                <MenuItem
+                  onClick={() => {
+                    useDocumentStore.getState().dispatch({
+                      type: 'doc.updatePrintProfile',
+                      version: 1,
+                      params: { id: menu.id, isDefault: true },
+                      meta: { source: 'ui', label: 'Set Default Print Profile' },
+                    });
+                    setMenu(null);
+                  }}
+                >
+                  Set as Default
+                </MenuItem>
+              ) : null}
+              <MenuItem
+                danger
+                onClick={() => {
+                  useDocumentStore.getState().dispatch({
+                    type: 'doc.removePrintProfile',
+                    version: 1,
+                    params: { id: menu.id },
+                    meta: { source: 'ui', label: 'Remove Print Profile from Design' },
+                  });
+                  setMenu(null);
+                }}
+              >
+                Remove from Design
+              </MenuItem>
+            </>
+          ) : menu.kind === 'section' ? (
             <>
               <MenuItem
                 onClick={() => {
@@ -2781,6 +3538,188 @@ export function Browser() {
                 <Printer size={14} style={{ flex: 'none', opacity: 0.9 }} />
                 <span>3D Print…</span>
               </MenuItem>
+              {(() => {
+                const targets =
+                  selectedBodyIds.length > 1 && selectedBodyIds.includes(menu.id)
+                    ? selectedBodyIds
+                    : [menu.id];
+                const docProfiles = document.printProfiles ?? [];
+                if (docProfiles.length === 0) return null;
+                const resolved = resolveBodyPrintProfile(document, menu.id);
+                const hasExplicitOverride = Boolean(document.bodies[menu.id]?.printProfileId);
+                return (
+                  <>
+                    <MenuItem
+                      onClick={() => setPrintProfileSubmenuOpen((v) => !v)}
+                    >
+                      <SlidersHorizontal size={14} style={{ flex: 'none', opacity: 0.9 }} />
+                      <span style={{ flex: 1 }}>Print Profile</span>
+                      {printProfileSubmenuOpen ? (
+                        <ChevronDown size={12} style={{ opacity: 0.7 }} />
+                      ) : (
+                        <ChevronRight size={12} style={{ opacity: 0.7 }} />
+                      )}
+                    </MenuItem>
+                    {printProfileSubmenuOpen ? (
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 1,
+                          padding: '2px 0 4px 12px',
+                          borderLeft: `1px solid ${cssVar('border')}`,
+                          marginLeft: 12,
+                        }}
+                      >
+                        {docProfiles.map((dp) => {
+                          const isCurrent = resolved?.profile.id === dp.id;
+                          return (
+                            <MenuItem
+                              key={dp.id}
+                              onClick={() => {
+                                useDocumentStore.getState().dispatch({
+                                  type: 'body.setPrintProfile',
+                                  version: 1,
+                                  params: { bodyIds: targets, printProfileId: dp.id },
+                                  meta: { source: 'ui', label: `Assign ${documentProfileLabel(dp)}` },
+                                });
+                                setMenu(null);
+                              }}
+                            >
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  alignItems: 'flex-start',
+                                  flex: 1,
+                                  minWidth: 0,
+                                  lineHeight: 1.25,
+                                }}
+                              >
+                                <span style={{ fontWeight: 500, whiteSpace: 'nowrap' }}>
+                                  {dp.printer.name}
+                                  {dp.isDefault && docProfiles.length > 1 ? ' (Default)' : ''}
+                                </span>
+                                <span
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 4,
+                                    fontSize: 10,
+                                    color: cssVar('text-muted'),
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                >
+                                  {profileMaterials(dp).map((m, idx) =>
+                                    m.color ? (
+                                      <span
+                                        key={`${m.id}_${idx}`}
+                                        style={{
+                                          width: 6,
+                                          height: 6,
+                                          borderRadius: '50%',
+                                          background: m.color,
+                                          border: '1px solid rgba(255,255,255,0.28)',
+                                          flex: 'none',
+                                        }}
+                                      />
+                                    ) : null,
+                                  )}
+                                  <span>
+                                    {profileMaterials(dp)
+                                      .map((m) => m.name)
+                                      .join(', ')}
+                                  </span>
+                                </span>
+                              </div>
+                              {isCurrent ? <Check size={12} style={{ flex: 'none', color: cssVar('accent') }} /> : null}
+                            </MenuItem>
+                          );
+                        })}
+                        {resolved?.profile.material.color ? (
+                          <MenuItem
+                            onClick={() => {
+                              const col = resolved.profile.material.color!;
+                              for (const tid of targets) {
+                                useDocumentStore.getState().dispatch({
+                                  type: 'appearance.apply',
+                                  version: 1,
+                                  params: {
+                                    bodyId: tid,
+                                    appearance: { color: col, material: '3d-printed' },
+                                  },
+                                  meta: { source: 'ui', label: 'Apply Filament Color' },
+                                });
+                              }
+                              setMenu(null);
+                            }}
+                          >
+                            <Palette size={12} style={{ flex: 'none', opacity: 0.9 }} />
+                            <span>Apply Filament Color</span>
+                          </MenuItem>
+                        ) : null}
+                        <MenuItem
+                          onClick={() => {
+                            const bid = menu.id;
+                            setMenu(null);
+                            setPrintProfileSubmenuOpen(false);
+                            usePrintOrientationStore.getState().open(bid);
+                          }}
+                        >
+                          <ArrowDownToLine size={12} style={{ flex: 'none', color: cssVar('accent') }} />
+                          <span>Print Orientation…</span>
+                        </MenuItem>
+                        {document.bodies[menu.id]?.printOrientation ? (
+                          <MenuItem
+                            onClick={() => {
+                              useDocumentStore.getState().dispatch({
+                                type: 'body.setPrintOrientation',
+                                version: 1,
+                                params: { bodyId: menu.id, orientation: null },
+                                meta: { source: 'ui', label: 'Reset Print Orientation' },
+                              });
+                              setMenu(null);
+                            }}
+                          >
+                            Reset Print Orientation
+                          </MenuItem>
+                        ) : null}
+                        {document.bodies[menu.id]?.printProfileId !== NO_PRINT_PROFILE_ID ? (
+                          <MenuItem
+                            onClick={() => {
+                              useDocumentStore.getState().dispatch({
+                                type: 'body.setPrintProfile',
+                                version: 1,
+                                params: { bodyIds: targets, printProfileId: NO_PRINT_PROFILE_ID },
+                                meta: { source: 'ui', label: 'Mark as Not 3D Printed' },
+                              });
+                              setMenu(null);
+                            }}
+                          >
+                            Not 3D Printed (Hardware)
+                          </MenuItem>
+                        ) : null}
+                        {hasExplicitOverride && document.bodies[menu.id]?.printProfileId !== NO_PRINT_PROFILE_ID ? (
+                          <MenuItem
+                            danger
+                            onClick={() => {
+                              useDocumentStore.getState().dispatch({
+                                type: 'body.setPrintProfile',
+                                version: 1,
+                                params: { bodyIds: targets, printProfileId: null },
+                                meta: { source: 'ui', label: 'Unassign Print Profile from Body' },
+                              });
+                              setMenu(null);
+                            }}
+                          >
+                            Unassign from Body
+                          </MenuItem>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </>
+                );
+              })()}
               <MenuItem
                 onClick={() => {
                   useSettingsStore.getState().openSettings('import-export', 'export', menu.id);
@@ -2863,6 +3802,15 @@ export function Browser() {
           onClose={() => setHistoryMenu(null)}
         />
       )}
+      {printProfileQuickAdd && (
+        <PrintProfileQuickAdd
+          x={printProfileQuickAdd.x}
+          y={printProfileQuickAdd.y}
+          assignBodyIds={printProfileQuickAdd.assignBodyIds}
+          editProfile={printProfileQuickAdd.editProfile}
+          onClose={() => setPrintProfileQuickAdd(null)}
+        />
+      )}
     </aside>
   );
 }
@@ -2939,7 +3887,18 @@ function historyBtn(enabled: boolean): CSSProperties {
 function GroupEye({ label, hidden, onClick }: { label: string; hidden: boolean; onClick: () => void }) {
   const text = hidden ? `Show all ${label}` : `Hide all ${label}`;
   return (
-    <button type="button" aria-label={text} title={text} onClick={onClick} style={eye}>
+    <button
+      type="button"
+      aria-label={text}
+      title={text}
+      onClick={onClick}
+      style={{
+        ...eye,
+        borderRadius: 5,
+        background: cssVar('chrome-inset'),
+        color: hidden ? cssVar('text-faint') : cssVar('text-muted'),
+      }}
+    >
       {hidden ? <EyeOff size={12} /> : <Eye size={12} />}
     </button>
   );
@@ -2969,9 +3928,10 @@ function chip(on: boolean, hidden: boolean): CSSProperties {
     height: 22,
     paddingRight: 2,
     borderRadius: 5,
-    background: on ? cssVar('accent-soft') : cssVar('chrome-inset'),
-    color: on ? cssVar('accent') : cssVar('text'),
-    opacity: hidden ? 0.45 : 1,
+    background: on
+      ? `linear-gradient(${cssVar('accent-soft')}, ${cssVar('accent-soft')}), ${cssVar('chrome-inset')}`
+      : cssVar('chrome-inset'),
+    color: on ? cssVar('accent') : hidden ? cssVar('text-faint') : cssVar('text'),
     width: 'max-content',
     maxWidth: 220,
   };

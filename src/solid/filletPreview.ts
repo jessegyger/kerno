@@ -44,6 +44,8 @@ export function filletPreviewDocument(
     filletType?: FilletType;
     radiusEndMm?: number;
     continuity?: FilletContinuity;
+    printFlip?: boolean;
+    printAngle?: number;
     fullness?: number;
     cornerFlavor?: FilletCornerFlavor;
     concentricWall?: boolean;
@@ -71,6 +73,10 @@ export function filletPreviewDocument(
             ? { radiusEnd: `${opts.radiusEndMm}mm` }
             : {}),
           ...(opts?.continuity && opts.continuity !== 'circular' ? { continuity: opts.continuity } : {}),
+          ...(opts?.continuity === 'print' && opts.printFlip ? { printFlip: true } : {}),
+          ...(opts?.continuity === 'print' && typeof opts.printAngle === 'number' && Math.abs(opts.printAngle - 45) > 0.05
+            ? { printAngle: opts.printAngle }
+            : {}),
           ...(opts?.continuity === 'custom' && typeof opts.fullness === 'number' && Number.isFinite(opts.fullness)
             ? { fullness: opts.fullness }
             : {}),

@@ -11,6 +11,7 @@ import {
   materialHasTexture,
 } from '../core/appearance/presets';
 import { useDocumentStore } from '../core/commands/store';
+import { profileMaterials } from '../print/printProfiles';
 import { useKernelStore } from '../kernel/client';
 import { useSelectionStore } from '../session/selection';
 import { useAppearanceStore } from './appearanceSession';
@@ -79,6 +80,33 @@ export function AppearanceHud() {
     () => assignments.filter((a) => a.targetMode === targetMode),
     [assignments, targetMode],
   );
+
+  const designFilaments = useMemo(() => {
+    const profiles = document.printProfiles ?? [];
+    const seen = new Set<string>();
+    const out: {
+      key: string;
+      name: string;
+      family: string;
+      color?: string;
+      finish: AppearanceMaterialId;
+    }[] = [];
+    for (const dp of profiles) {
+      for (const m of profileMaterials(dp)) {
+        const key = `${m.id}|${(m.color ?? '').toLowerCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({
+          key,
+          name: m.name,
+          family: m.family,
+          color: m.color,
+          finish: m.name.toLowerCase().includes('silk') ? 'pla-silk' : '3d-printed',
+        });
+      }
+    }
+    return out;
+  }, [document.printProfiles]);
 
   const designSwatches = useMemo(() => {
     const seen = new Set<string>();
@@ -896,6 +924,68 @@ export function AppearanceHud() {
             </label>
           </div>
         </div>
+
+        {/* Design Filaments (only filaments attached to this design's Print Profiles) */}
+        {designFilaments.length > 0 ? (
+          <div>
+            <div style={sectionLabel}>Design Filaments</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+              {designFilaments.map((fil) => {
+                const isActive =
+                  material === fil.finish &&
+                  (!fil.color || color.toLowerCase() === fil.color.toLowerCase());
+                return (
+                  <button
+                    key={fil.key}
+                    type="button"
+                    aria-pressed={isActive}
+                    title={`${fil.name} (${fil.family})`}
+                    onClick={() => {
+                      setMaterial(fil.finish);
+                      if (fil.color) setColor(fil.color);
+                    }}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      padding: '4px 8px',
+                      borderRadius: 6,
+                      border: `1px solid ${isActive ? cssVar('accent') : cssVar('border')}`,
+                      background: isActive ? cssVar('accent-soft') : cssVar('section-bg'),
+                      color: isActive ? cssVar('accent') : cssVar('text'),
+                      fontSize: 11,
+                      fontWeight: isActive ? 600 : 500,
+                      cursor: 'pointer',
+                      maxWidth: '100%',
+                    }}
+                  >
+                    {fil.color ? (
+                      <span
+                        style={{
+                          width: 10,
+                          height: 10,
+                          borderRadius: '50%',
+                          background: fil.color,
+                          border: '1px solid rgba(255,255,255,0.28)',
+                          flex: 'none',
+                        }}
+                      />
+                    ) : null}
+                    <span
+                      style={{
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {fil.name}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
 
         {/* Collapsible Custom & Saved Colors */}
         <div>
