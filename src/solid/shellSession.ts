@@ -44,6 +44,8 @@ interface ShellSession {
   anchor: ShellAnchor | null;
   /** Body mode hovers the whole solid. Face mode leaves this empty. */
   hoveredBodyId: string | null;
+  /** Snap 3D arrow drags to exact multiples of the assigned printer's extrusion line width. */
+  wallSnap: boolean;
   error: string | null;
 
   open: () => void;
@@ -51,6 +53,7 @@ interface ShellSession {
   close: () => void;
   setTarget: (target: ShellTarget) => void;
   setThickness: (thickness: string, source?: 'drag' | 'type') => void;
+  setWallSnap: (on: boolean) => void;
   armThickness: () => void;
   toggleOpening: (face: PickedFace) => void;
   selectBody: (bodyId: string) => void;
@@ -481,6 +484,7 @@ export const useShellStore = create<ShellSession>((set, get) => ({
   openings: [],
   anchor: null,
   hoveredBodyId: null,
+  wallSnap: false,
   error: null,
 
   open: () => {
@@ -569,6 +573,10 @@ export const useShellStore = create<ShellSession>((set, get) => ({
     const next = { ...get(), thickness, thicknessTyped: source === 'type', error: null as string | null };
     set({ thickness, thicknessTyped: source === 'type', error: null, anchor: computeAnchor(next) });
     get().syncPreview();
+  },
+
+  setWallSnap: (wallSnap) => {
+    set({ wallSnap });
   },
 
   toggleOpening: (face) => {

@@ -20,7 +20,10 @@ import {
   type ExistingThreadOption,
   type ThreadFacePick,
 } from '../solid/threadSession';
+import { useDocumentStore } from '../core/commands/store';
 import { useKernelStore } from '../kernel/client';
+import { profileMaterials } from '../print/printProfiles';
+import { resolveToolPrintContext } from '../print/printToolMath';
 import { formatSketchMm } from '../sketch/snaps';
 import { autoFocusSelect, bindDraggedInput } from './dragInput';
 import {
@@ -199,6 +202,9 @@ export function ThreadHud() {
     autoFocusSelect(lengthRef.current);
   }, [active, fullLength, face, faces.length]);
 
+  const doc = useDocumentStore((s) => s.document);
+  const printProfile = resolveToolPrintContext(doc, face?.bodyId ?? faces[0]?.bodyId ?? null)?.profile ?? null;
+
   if (!active) return null;
 
   const existing = existingThreadOptions(editingId);
@@ -224,6 +230,7 @@ export function ThreadHud() {
         hand={hand}
         fit={fit}
         clearance={clearance}
+        printProfile={printProfile}
         depth={depth}
         profile={profile}
         modeled={modeled}
@@ -279,6 +286,7 @@ function ThreadHudBody({
   hand,
   fit,
   clearance,
+  printProfile,
   depth,
   profile,
   modeled,
@@ -329,6 +337,7 @@ function ThreadHudBody({
   hand: ThreadHand;
   fit: ThreadFit;
   clearance: string;
+  printProfile: NonNullable<ReturnType<typeof resolveToolPrintContext>>['profile'] | null;
   depth: string;
   profile: ThreadProfile;
   modeled: boolean;
@@ -639,6 +648,38 @@ function ThreadHudBody({
               </button>
             ))}
           </HudSegmented>
+          {printProfile && profileMaterials(printProfile).length > 0 && (
+            <div style={{ display: 'flex', gap: 4 }}>
+              {(
+                [
+                  ['Snug', printProfile.material.clearanceSnugMm],
+                  ['Std', printProfile.material.clearanceStandardMm],
+                  ['Loose', printProfile.material.clearanceLooseMm],
+                ] as const
+              ).map(([label, mm]) => {
+                const activeChip = customClear != null && Math.abs(customClear - mm) < 1e-4;
+                return (
+                  <button
+                    key={label}
+                    type="button"
+                    aria-pressed={activeChip}
+                    title={`${printProfile.material.name} ${label.toLowerCase()} clearance (${mm} mm)`}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setClearance(String(mm))}
+                    style={{
+                      ...adaptiveModeBtnStyle('solid', activeChip, layout),
+                      flex: 1,
+                      fontSize: 9.5,
+                      padding: '3px 4px',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {label} {mm}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           <div style={{ ...adaptiveFieldBoxStyle('solid', false, layout), display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
             <span style={{ fontSize: 10.5, color: cssVar('text-faint'), paddingLeft: 4 }}>Gap</span>
             <VariableOfferInput

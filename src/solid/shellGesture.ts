@@ -8,6 +8,7 @@ import type { ExtrudeArrow } from '../viewport/loopFill';
 import { worldUnitsPerPixel } from '../viewport/planes';
 import { arrowUnderPointer, dragDistance, faceFromHit, solidFaceUserData } from '../viewport/pointerMath';
 import { intersectUnclipped } from '../viewport/sectionMesh';
+import { resolveToolPrintContext, wallsToMm } from '../print/printToolMath';
 import { useShellStore } from './shellSession';
 
 interface ShellDrag {
@@ -84,11 +85,22 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
       along != null && drag.grabAlong != null
         ? along - drag.grabAlong
         : ((event.clientX - drag.x) * drag.screenX + (event.clientY - drag.y) * drag.screenY) * drag.wpp;
-    const nextVal = Math.max(0, drag.startValue + travel);
+    const rawVal = Math.max(0, drag.startValue + travel);
+    const store = useShellStore.getState();
+    let nextVal = rawVal;
+    if (store.wallSnap && rawVal > 0) {
+      const doc = useDocumentStore.getState().document;
+      const bodyId = store.openings[0]?.bodyId ?? store.bodyId ?? null;
+      const ctx = resolveToolPrintContext(doc, bodyId);
+      if (ctx && ctx.lineWidthMm > 0) {
+        const walls = Math.max(1, Math.round(rawVal / ctx.lineWidthMm));
+        nextVal = wallsToMm(walls, ctx.lineWidthMm);
+      }
+    }
     requestDragFocus('shell-thickness');
     drag.arrow.travel = nextVal;
     host.poseArrow?.(drag.arrow);
-    useShellStore.getState().setThickness(formatUserLength(nextVal), 'drag');
+    store.setThickness(formatUserLength(nextVal), 'drag');
     return true;
   }
   if (!useShellStore.getState().active) return false;

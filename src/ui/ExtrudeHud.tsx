@@ -3,11 +3,21 @@ import { useDocumentStore } from '../core/commands/store';
 import { parameterContext, userLengthMm } from '../core/expressions/parameters';
 import { formatLengthNumber } from '../core/expressions/units';
 import { useKernelStore } from '../kernel/client';
+import {
+  formatCountRatio,
+  isAlignedWithPrintUp,
+  layersToMm,
+  resolveToolPrintContext,
+  snapMmToLayerHeight,
+} from '../print/printToolMath';
+import { documentLoops } from '../sketch/loops';
 import { regionKeysOf, useSelectionStore } from '../session/selection';
 import { computeFacePinchLimit } from '../solid/facePinchLimit';
 import { effectiveFaceBinding, isOpposingThinWallPair, type FaceOffsetType, type FacePullMode, useExtrudeStore } from '../solid/session';
 import { ExtrudeOperation, ExtrudeSpan } from '../solid/span';
+import { frameVectors } from '../viewport/planes';
 import { bindDraggedInput, autoFocusSelect } from './dragInput';
+import { cssVar } from './theme';
 import {
   HudActions,
   HudCheckbox,
@@ -40,6 +50,7 @@ export function ExtrudeHud() {
   const span = useExtrudeStore((s) => s.span);
   const operation = useExtrudeStore((s) => s.operation);
   const meshMode = useExtrudeStore((s) => s.meshMode);
+  const layerSnap = useExtrudeStore((s) => s.layerSnap);
   const error = useExtrudeStore((s) => s.error);
   const setDistance = useExtrudeStore((s) => s.setDistance);
   const setDistance2 = useExtrudeStore((s) => s.setDistance2);
@@ -48,6 +59,7 @@ export function ExtrudeHud() {
   const setSpan = useExtrudeStore((s) => s.setSpan);
   const setOperation = useExtrudeStore((s) => s.setOperation);
   const setMeshMode = useExtrudeStore((s) => s.setMeshMode);
+  const setLayerSnap = useExtrudeStore((s) => s.setLayerSnap);
   const pullMode = useExtrudeStore((s) => s.pullMode);
   const offsetType = useExtrudeStore((s) => s.offsetType);
   const faceBinding = useExtrudeStore((s) => s.faceBinding);
@@ -61,7 +73,9 @@ export function ExtrudeHud() {
   const flip = useExtrudeStore((s) => s.flip);
   const commit = useExtrudeStore((s) => s.commit);
   const close = useExtrudeStore((s) => s.close);
-  const selected = useSelectionStore((s) => regionKeysOf(s.items).length);
+  const selectionItems = useSelectionStore((s) => s.items);
+  const selectedKeys = useMemo(() => regionKeysOf(selectionItems), [selectionItems]);
+  const selected = selectedKeys.length;
   const face = useExtrudeStore((s) => s.face);
   const faces = useExtrudeStore((s) => s.faces);
   const isFacePull = Boolean(face) && selected === 0;
@@ -158,6 +172,26 @@ export function ExtrudeHud() {
   const hasOpposingWallPair = isOpposingThinWallPair(faces, solids);
   const isPushPullMode = !editingId && selected === 0 && (pullMode === 'push-pull' || pullMode === 'slide');
 
+  const printLayerContext = useMemo(() => {
+    if (!active) return null;
+    const bodyId = face?.bodyId ?? null;
+    const ctx = resolveToolPrintContext(doc, bodyId);
+    if (!ctx) return null;
+    if (face) {
+      if (!isAlignedWithPrintUp(face.normal, ctx.upAxis)) return null;
+      return ctx;
+    }
+    if (selectedKeys.length > 0) {
+      const loops = documentLoops(doc);
+      const first = loops.find((l) => selectedKeys.includes(l.key));
+      if (!first) return null;
+      const frame = frameVectors(first.plane, first.placement);
+      if (!isAlignedWithPrintUp([frame.normal.x, frame.normal.y, frame.normal.z], ctx.upAxis)) return null;
+      return ctx;
+    }
+    return null;
+  }, [active, doc, face, selectedKeys]);
+
   if (!active) return null;
 
   return (
@@ -217,6 +251,18 @@ export function ExtrudeHud() {
         setSpan={setSpan}
         meshMode={meshMode}
         setMeshMode={setMeshMode}
+        layerHeightMm={printLayerContext?.layerHeightMm ?? null}
+        currentDistanceMm={currentDistanceMm}
+        unit={unit}
+        layerSnap={layerSnap}
+        onToggleLayerSnap={() => {
+          const next = !layerSnap;
+          setLayerSnap(next);
+          if (next && printLayerContext && Math.abs(currentDistanceMm) > 1e-4) {
+            const snapped = snapMmToLayerHeight(currentDistanceMm, printLayerContext.layerHeightMm);
+            setDistance(formatLengthNumber(snapped, unit, 4), 'type');
+          }
+        }}
         hasBody={hasBody}
         disabled={selected === 0 && !face}
       />
@@ -267,6 +313,11 @@ function ExtrudeHudBody({
   setSpan,
   meshMode,
   setMeshMode,
+  layerHeightMm,
+  currentDistanceMm,
+  unit,
+  layerSnap,
+  onToggleLayerSnap,
   hasBody,
   disabled,
 }: {
@@ -312,10 +363,42 @@ function ExtrudeHudBody({
   setSpan: (span: ExtrudeSpan) => void;
   meshMode: boolean;
   setMeshMode: (on: boolean) => void;
+  layerHeightMm: number | null;
+  currentDistanceMm: number;
+  unit: 'mm' | 'cm' | 'in';
+  layerSnap: boolean;
+  onToggleLayerSnap: () => void;
   hasBody: boolean;
   disabled: boolean;
 }) {
   const layout = useHudLayout();
+  const [layersHot, setLayersHot] = useState(false);
+  const [layersDraft, setLayersDraft] = useState<string | null>(null);
+  const displayLayers =
+    layersDraft !== null
+      ? layersDraft
+      : layerHeightMm && layerHeightMm > 0
+        ? formatCountRatio(currentDistanceMm / layerHeightMm)
+        : '';
+
+  const applyLayerCount = (rawLayers: number) => {
+    if (!layerHeightMm || layerHeightMm <= 0 || !Number.isFinite(rawLayers)) return;
+    const mm = layersToMm(rawLayers, layerHeightMm);
+    setDistance(formatLengthNumber(mm, unit, 4), 'type');
+  };
+
+  const stepLayers = (delta: number) => {
+    if (!layerHeightMm || layerHeightMm <= 0) return;
+    const currentLayers = currentDistanceMm / layerHeightMm;
+    const base = Math.abs(currentLayers - Math.round(currentLayers)) < 0.01
+      ? Math.round(currentLayers)
+      : delta > 0
+        ? Math.floor(currentLayers)
+        : Math.ceil(currentLayers);
+    const next = base + delta;
+    setLayersDraft(null);
+    applyLayerCount(next);
+  };
   const opChoices = isPushPullMode
     ? ([
         ['join', 'Join'],
@@ -521,6 +604,91 @@ function ExtrudeHudBody({
         </div>
       ) : null}
 
+      {layerHeightMm !== null ? (
+        <HudField label="Layers" hideLabelInHorizontal>
+          <HudPair>
+            <label
+              style={{ ...adaptiveFieldBoxStyle('solid', layersHot, layout), gap: 2, paddingRight: 3 }}
+              title={`Layer count at ${layerHeightMm} mm layer height — type a count to set distance`}
+            >
+              <input
+                type="text"
+                inputMode="decimal"
+                value={displayLayers}
+                placeholder="0"
+                aria-label="Extrude height in print layers"
+                autoComplete="off"
+                spellCheck={false}
+                onFocus={(e) => {
+                  setLayersHot(true);
+                  setLayersDraft(formatCountRatio(currentDistanceMm / layerHeightMm));
+                  e.currentTarget.select();
+                }}
+                onBlur={() => {
+                  setLayersHot(false);
+                  setLayersDraft(null);
+                }}
+                onChange={(event) => {
+                  const txt = event.target.value;
+                  setLayersDraft(txt);
+                  const trimmed = txt.trim();
+                  if (!trimmed || trimmed === '-' || trimmed === '.' || trimmed === '-.') return;
+                  const parsed = Number(trimmed);
+                  if (Number.isFinite(parsed)) {
+                    applyLayerCount(parsed);
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'ArrowUp') {
+                    event.preventDefault();
+                    stepLayers(1);
+                  } else if (event.key === 'ArrowDown') {
+                    event.preventDefault();
+                    stepLayers(-1);
+                  }
+                }}
+                style={adaptiveInputStyle(layout, 42, displayLayers)}
+              />
+              <span style={unitStyle} title={`${layerHeightMm} mm per layer`}>
+                L
+              </span>
+              <span style={stepperColStyle}>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label="Increase layers by 1"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => stepLayers(1)}
+                  style={stepperBtnStyle}
+                >
+                  ▲
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label="Decrease layers by 1"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => stepLayers(-1)}
+                  style={stepperBtnStyle}
+                >
+                  ▼
+                </button>
+              </span>
+            </label>
+            <button
+              type="button"
+              aria-pressed={layerSnap}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onToggleLayerSnap}
+              style={hudModeBtnStyle('solid', layerSnap)}
+              title={`Snap drag to ${layerHeightMm} mm layer height`}
+            >
+              Snap
+            </button>
+          </HudPair>
+        </HudField>
+      ) : null}
+
       {!isFacePull && !isPushPullMode ? (
         <HudField label="Taper" hideLabelInHorizontal>
           <label style={adaptiveFieldBoxStyle('solid', taperHot, layout)}>
@@ -650,6 +818,30 @@ function ExtrudeHudBody({
 const unitStyle: React.CSSProperties = hudUnitStyle;
 
 const commitBtn: React.CSSProperties = hudCommitBtnStyle('solid');
+
+const stepperColStyle: React.CSSProperties = {
+  display: 'inline-flex',
+  flexDirection: 'column',
+  gap: 1,
+  flexShrink: 0,
+  marginLeft: 2,
+};
+
+const stepperBtnStyle: React.CSSProperties = {
+  width: 14,
+  height: 11,
+  padding: 0,
+  border: `1px solid ${cssVar('border')}`,
+  borderRadius: 3,
+  background: cssVar('section-bg'),
+  color: cssVar('text-muted'),
+  fontSize: 7,
+  lineHeight: 1,
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  cursor: 'pointer',
+};
 
 function maxSuggestionPillStyle(atMax: boolean): React.CSSProperties {
   return {

@@ -1,9 +1,16 @@
 import * as THREE from 'three';
 import type { ToolGesture, ToolGestureHost, ToolPointer } from '../sketch/gesture';
+import type { PlaneId } from '../sketch/placement';
 import { isPlanarFace } from '../viewport/facePullMesh';
 import { faceFromHit, solidFaceUserData } from '../viewport/pointerMath';
 import { intersectUnclipped } from '../viewport/sectionMesh';
 import { usePrintOrientationStore } from './printOrientationSession';
+
+const ORIGIN_BOTTOM_NORMALS: Record<PlaneId, [number, number, number]> = {
+  xy: [0, 0, -1],
+  xz: [0, -1, 0],
+  yz: [-1, 0, 0],
+};
 
 function isHitPlanarFace(hit: THREE.Intersection, host: ToolGestureHost): boolean {
   const bodyId = hit.object.userData?.bodyId as string | undefined;
@@ -20,12 +27,48 @@ function isHitPlanarFace(hit: THREE.Intersection, host: ToolGestureHost): boolea
   return isPlanarFace(face as Parameters<typeof isPlanarFace>[0]);
 }
 
+function originPlaneUnderPointer(host: ToolGestureHost): PlaneId | null {
+  if (!host.originGroup || !host.originGroup.visible) return null;
+  const hits = host.raycaster.intersectObjects(host.originGroup.children, true);
+  for (const hit of hits) {
+    let obj: THREE.Object3D | null = hit.object;
+    while (obj) {
+      const plane = (obj.userData?.originPlane ?? obj.userData?.originPlaneGroup) as PlaneId | undefined;
+      if (plane === 'xy' || plane === 'xz' || plane === 'yz') return plane;
+      obj = obj.parent;
+    }
+  }
+  return null;
+}
+
+function matchingFaceHit(
+  host: ToolGestureHost,
+  targetBodyId: string | null,
+): THREE.Intersection | null {
+  const hits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes, true);
+  return (
+    hits.find((hit) => {
+      if (!solidFaceUserData(hit.object.userData)) return false;
+      if (targetBodyId && hit.object.userData?.bodyId !== targetBodyId) return false;
+      return isHitPlanarFace(hit, host);
+    }) ?? null
+  );
+}
+
 function fallbackPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
   const store = usePrintOrientationStore.getState();
   if (!store.active || event.shiftKey) return false;
 
-  const hits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes, true);
-  const faceHit = hits.find((hit) => solidFaceUserData(hit.object.userData) && isHitPlanarFace(hit, host));
+  // When Origin planes are shown, let the user click an Origin plane (XY/XZ/YZ) to orient parts without flat faces.
+  if (store.showOrigin) {
+    const originPlane = originPlaneUnderPointer(host);
+    if (originPlane) {
+      store.pickOriginPlane(originPlane);
+      return true;
+    }
+  }
+
+  const faceHit = matchingFaceHit(host, store.targetBodyId);
   if (faceHit) {
     const picked = faceFromHit(faceHit);
     if (picked) {
@@ -42,11 +85,31 @@ function pointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
   if (!store.active) return false;
   if (event.shiftKey) {
     store.setHoveredFace(null);
+    store.setHoveredOriginPlane(null);
     return false;
   }
 
-  const hits = intersectUnclipped(host.raycaster, host.solidGroup.children, host.clipPlanes, true);
-  const faceHit = hits.find((hit) => solidFaceUserData(hit.object.userData) && isHitPlanarFace(hit, host));
+  if (store.showOrigin) {
+    const originPlane = originPlaneUnderPointer(host);
+    if (originPlane) {
+      store.setHoveredOriginPlane(originPlane);
+      const previewBodyId =
+        store.targetBodyId ?? (host.solids.length === 1 ? host.solids[0]?.bodyId ?? null : null);
+      if (previewBodyId) {
+        store.setHoveredFace({
+          bodyId: previewBodyId,
+          faceName: `${originPlane.toUpperCase()} Origin Plane`,
+          origin: null,
+          normal: ORIGIN_BOTTOM_NORMALS[originPlane],
+        });
+      }
+      host.setCursor('pointer');
+      return true;
+    }
+    store.setHoveredOriginPlane(null);
+  }
+
+  const faceHit = matchingFaceHit(host, store.targetBodyId);
   if (faceHit) {
     const picked = faceFromHit(faceHit);
     if (picked) {

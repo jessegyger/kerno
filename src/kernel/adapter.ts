@@ -5321,6 +5321,7 @@ export class SMLibKernelAdapter {
       continuity?: 'circular' | 'G2' | 'G3' | 'custom' | 'print';
       printFlip?: boolean;
       printAngle?: number;
+      printUpAxis?: readonly [number, number, number];
       fullness?: number;
       cornerFlavor?: 'patch' | 'mitre' | 'setback';
       concentricWall?: boolean;
@@ -18837,6 +18838,7 @@ function filletWithOverlapRetry(
     continuity?: 'circular' | 'G2' | 'G3' | 'custom' | 'print';
     printFlip?: boolean;
     printAngle?: number;
+    printUpAxis?: readonly [number, number, number];
     fullness?: number;
     cornerFlavor?: 'patch' | 'mitre' | 'setback';
     concentricWall?: boolean;
@@ -18853,6 +18855,7 @@ function filletWithOverlapRetry(
       propagate: options.propagate,
       flip: options.printFlip === true,
       angleDeg: options.printAngle,
+      upAxis: options.printUpAxis,
     });
   }
   const initialWallPairs = findWallCornerPairs(selected);

@@ -122,4 +122,42 @@ describe('3D-print support-free hybrid chamfer-to-fillet', () => {
       expect(cylFace!.bbox().max.z).toBeCloseTo(R, 2);
     }
   });
+
+  it('maintains exact 45° overhang angle on a slanted (non-90°) trapezoid wall', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = (adapter as unknown as { smlib: typeof import('@classcad/smlibwasm') }).smlib;
+
+    // Build an outward-flared trapezoid (bottom width 40, top width 60, height 30 => wall rises at ~71.6° from bed)
+    const sk = smlib
+      .Polygon([
+        [-20, 0],
+        [20, 0],
+        [30, 30],
+        [-30, 30],
+      ])
+      .on(smlib.Plane.XZ);
+    const trap = sk.extrude(20);
+    // Find the bottom-right edge (x = +20, z = 0)
+    const bottomRight = [...trap.edges()].find((e) => {
+      const m = e.pointAt(0.5);
+      return Math.abs(m.z) < 0.01 && Math.abs(m.x - 20) < 0.01;
+    });
+    expect(bottomRight).toBeDefined();
+
+    const R = 6;
+    const res = buildPrintHybridFillet(trap, [bottomRight!], R, { angleDeg: 45 });
+    expect(res.isValid()).toBe(true);
+    const faces = [...res.faces()];
+    expect(faces.filter((f) => f.geomType === 'cylinder').length).toBe(1);
+
+    // The chamfer plane MUST slope at exactly 45° from horizontal (|nz| ≈ cos(45°) = 0.7071),
+    // NOT the flatter ~35.8° that a symmetric chamfer would produce on a 71.6° wall.
+    const chamferPlane = faces.find((f) => {
+      if (f.geomType !== 'plane') return false;
+      const n = f.normalAt();
+      return Math.abs(Math.abs(n.z) - Math.SQRT1_2) < 0.025;
+    });
+    expect(chamferPlane).toBeDefined();
+  });
 });

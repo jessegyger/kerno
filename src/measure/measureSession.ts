@@ -12,8 +12,15 @@ import {
   measurePair,
   measureSingle,
   type MeasureEntity,
+  type MeasureMetric,
   type MeasureResult,
 } from './measureMath';
+import {
+  classifyFdmFit,
+  formatCountRatio,
+  isAlignedWithPrintUp,
+  resolveToolPrintContext,
+} from '../print/printToolMath';
 
 interface MeasureSession {
   active: boolean;
@@ -34,10 +41,73 @@ interface MeasureSession {
 
 let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
+function enrichMeasureResultWithPrintInfo(
+  selections: MeasureEntity[],
+  base: MeasureResult,
+): MeasureResult {
+  const doc = useDocumentStore.getState().document;
+  const bodyId = selections[0]?.bodyId ?? selections[1]?.bodyId ?? null;
+  const ctx = resolveToolPrintContext(doc, bodyId);
+  if (!ctx) return base;
+
+  const extra: MeasureMetric[] = [];
+  const linearVis = base.visuals.find((v) => v.kind === 'linear');
+  if (linearVis) {
+    const dx = linearVis.p2[0] - linearVis.p1[0];
+    const dy = linearVis.p2[1] - linearVis.p1[1];
+    const dz = linearVis.p2[2] - linearVis.p1[2];
+    const distMm = Math.hypot(dx, dy, dz);
+    if (distMm > 1e-4 && isAlignedWithPrintUp([dx, dy, dz], ctx.upAxis)) {
+      const countStr = formatCountRatio(distMm / ctx.layerHeightMm);
+      extra.push({
+        label: 'Layers',
+        value: `${countStr} L`,
+        copyValue: countStr,
+      });
+    }
+    if (
+      selections.length === 2 &&
+      selections[0]?.bodyId &&
+      selections[1]?.bodyId &&
+      selections[0].bodyId !== selections[1].bodyId
+    ) {
+      const fit = classifyFdmFit(distMm, ctx.profile);
+      if (fit) {
+        extra.push({
+          label: 'FDM Fit',
+          value: fit,
+          copyValue: fit,
+        });
+      }
+    }
+  } else if (
+    selections.length === 1 &&
+    selections[0]?.kind === 'face' &&
+    selections[0].surfaceType === 'cylinder' &&
+    typeof selections[0].height === 'number' &&
+    selections[0].height > 1e-4 &&
+    selections[0].axisDir &&
+    isAlignedWithPrintUp(selections[0].axisDir, ctx.upAxis)
+  ) {
+    const countStr = formatCountRatio(selections[0].height / ctx.layerHeightMm);
+    extra.push({
+      label: 'Layers',
+      value: `${countStr} L`,
+      copyValue: countStr,
+    });
+  }
+
+  if (extra.length === 0) return base;
+  return {
+    ...base,
+    metrics: [...base.metrics, ...extra],
+  };
+}
+
 function computeResult(selections: MeasureEntity[]): MeasureResult | null {
   if (selections.length === 0) return null;
-  if (selections.length === 1) return measureSingle(selections[0]);
-  return measurePair(selections[0], selections[1]);
+  const base = selections.length === 1 ? measureSingle(selections[0]) : measurePair(selections[0], selections[1]);
+  return enrichMeasureResultWithPrintInfo(selections, base);
 }
 
 function resolvePreselectedEntities(items: SelectionItem[]): MeasureEntity[] {

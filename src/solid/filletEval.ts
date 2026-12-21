@@ -2,6 +2,7 @@ import type { FeatureNode, Ref } from '../core/document/types';
 import { type ExpressionInput, lengthMm } from '../core/expressions/parameters';
 import { resolveTopoRef } from '../core/naming/names';
 import { registerFeatureEvaluator, type BuiltBody } from '../kernel/featureEval';
+import { bodyPrintUpAxis } from '../print/printProfiles';
 import type {
   ConcentricWallRef,
   FilletContinuity,
@@ -24,7 +25,7 @@ function vertexTargetsOf(feature: FeatureNode): VertexTargetRef[] {
   );
 }
 
-registerFeatureEvaluator('solid.fillet', (adapter, _doc, feature, bodies, ctx) => {
+registerFeatureEvaluator('solid.fillet', (adapter, doc, feature, bodies, ctx) => {
   if (!bodies.length) throw new Error('A fillet needs a solid before it.');
   const radius = lengthMm((feature.params.radius as ExpressionInput | undefined) ?? '0', ctx);
   if (radius <= 0) throw new Error('Fillet radius must be greater than zero.');
@@ -118,6 +119,7 @@ registerFeatureEvaluator('solid.fillet', (adapter, _doc, feature, bodies, ctx) =
       radiusEnd,
       continuity,
       printFlip: feature.params.printFlip === true,
+      printUpAxis: bodyPrintUpAxis(doc.bodies[bodyId]),
       printAngle:
         typeof feature.params.printAngle === 'number' && Number.isFinite(feature.params.printAngle)
           ? feature.params.printAngle

@@ -14,6 +14,7 @@ import { faceSweepHitsOther, sweepHitsSolid } from './infer';
 import { landOnMeetingPlane, MEET_SNAP_MM } from './meet';
 import { effectiveFaceBinding, facesShareAxis, samePickedFace, useExtrudeStore } from './session';
 import { findOwningFilletFeature, useFilletStore } from './filletSession';
+import { isAlignedWithPrintUp, resolveToolPrintContext, snapMmToLayerHeight } from '../print/printToolMath';
 
 interface ExtrudeDrag {
   side: 1 | 2;
@@ -303,16 +304,24 @@ export const extrudeGesture: ToolGesture = {
           : ((event.clientX - drag.x) * drag.screenX + (event.clientY - drag.y) * drag.screenY) * drag.wpp;
       requestDragFocus(drag.side === 2 ? 'extrude-distance-2' : 'extrude-distance');
       const tool = useExtrudeStore.getState();
+      const applyLayerSnap = (mm: number): number => {
+        if (!tool.layerSnap) return mm;
+        const doc = useDocumentStore.getState().document;
+        const ctx = resolveToolPrintContext(doc, tool.face?.bodyId ?? null);
+        if (!ctx) return mm;
+        if (!isAlignedWithPrintUp([drag!.normal.x, drag!.normal.y, drag!.normal.z], ctx.upAxis)) return mm;
+        return snapMmToLayerHeight(mm, ctx.layerHeightMm);
+      };
       if (drag.side === 2) {
-        tool.setDistance2(formatUserLength(Math.max(0, drag.value - travel)));
+        tool.setDistance2(formatUserLength(applyLayerSnap(Math.max(0, drag.value - travel))));
         return true;
       }
       if (tool.face && effectiveFaceBinding(tool)?.kind === 'sketch-curve') {
-        const signed = drag.value + travel;
+        const signed = applyLayerSnap(drag.value + travel);
         tool.setDistance(formatUserLength(signed));
         return true;
       }
-      const signed = drag.value + travel;
+      const signed = applyLayerSnap(drag.value + travel);
       if (tool.span === 'symmetric') {
         tool.setDistance(formatUserLength(Math.abs(signed)));
         const chosen = host.loops.filter((loop) => host.selectedLoopKeys.includes(loop.key));

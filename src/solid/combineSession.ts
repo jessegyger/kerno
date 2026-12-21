@@ -17,7 +17,7 @@ import type {
 import { combinePreviewDocument } from './combinePreview';
 
 export type CombinePickStep = 'target' | 'tool' | 'clearanceFaces';
-export const DEFAULT_CUT_CLEARANCE = '0.1 mm';
+export const DEFAULT_CUT_CLEARANCE = '0.2 mm';
 
 let clearancePreviewTimer: ReturnType<typeof setTimeout> | null = null;
 function clearClearancePreviewTimer() {

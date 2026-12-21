@@ -1,6 +1,9 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { useKernelStore } from '../kernel/client';
+import { useDocumentStore } from '../core/commands/store';
+import { profileMaterials } from '../print/printProfiles';
+import { resolveToolPrintContext } from '../print/printToolMath';
 import { formatSketchMm } from '../sketch/snaps';
 import {
   CLEARANCE_FITS,
@@ -231,6 +234,8 @@ export function HoleHud() {
   const [chartTab, setChartTab] = useState<ChartTab>('metric');
   const shown = error || previewError;
   const placed = placement !== null;
+  const doc = useDocumentStore((s) => s.document);
+  const printProfile = resolveToolPrintContext(doc, placement?.bodyId ?? null)?.profile ?? null;
 
   useEffect(() => {
     if (!active) return;
@@ -295,6 +300,7 @@ export function HoleHud() {
         pressItemId={pressItemId}
         pressFit={pressFit}
         printTol={printTol}
+        printProfile={printProfile}
         depthMode={depthMode}
         depth={depth}
         diameter={diameter}
@@ -365,6 +371,7 @@ function HoleHudBody({
   pressItemId,
   pressFit,
   printTol,
+  printProfile,
   depthMode,
   depth,
   diameter,
@@ -430,6 +437,7 @@ function HoleHudBody({
   pressItemId: string;
   pressFit: (typeof PRESS_FITS)[number];
   printTol: string;
+  printProfile: NonNullable<ReturnType<typeof resolveToolPrintContext>>['profile'] | null;
   depthMode: 'through' | 'blind';
   depth: string;
   diameter: string;
@@ -838,6 +846,54 @@ function HoleHudBody({
               />
             </div>
           </div>
+          {printProfile && (
+            <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
+              {(
+                [
+                  [
+                    `Printer +${printProfile.printer.xyToleranceMm}`,
+                    printProfile.printer.xyToleranceMm,
+                    `Apply ${printProfile.printer.name} XY tolerance (${printProfile.printer.xyToleranceMm} mm)`,
+                  ],
+                  ...(profileMaterials(printProfile).length > 0
+                    ? ([
+                        [
+                          `Snug +${printProfile.material.clearanceSnugMm}`,
+                          printProfile.material.clearanceSnugMm,
+                          `Apply ${printProfile.material.name} snug clearance (${printProfile.material.clearanceSnugMm} mm)`,
+                        ],
+                        [
+                          `Std +${printProfile.material.clearanceStandardMm}`,
+                          printProfile.material.clearanceStandardMm,
+                          `Apply ${printProfile.material.name} standard clearance (${printProfile.material.clearanceStandardMm} mm)`,
+                        ],
+                      ] as const)
+                    : []),
+                ] as const
+              ).map(([label, mm, title]) => {
+                const activeChip = Math.abs(tolNum - mm) < 1e-4;
+                return (
+                  <button
+                    key={label}
+                    type="button"
+                    aria-pressed={activeChip}
+                    title={title}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setPrintTol(String(mm))}
+                    style={{
+                      ...adaptiveModeBtnStyle('solid', activeChip, layout),
+                      flex: 1,
+                      fontSize: 9.5,
+                      padding: '3px 4px',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </HudSection>
       )}
 

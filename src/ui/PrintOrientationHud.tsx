@@ -1,4 +1,4 @@
-import { RotateCcw } from 'lucide-react';
+import { Compass, RotateCcw } from 'lucide-react';
 import { useDocumentStore } from '../core/commands/store';
 import { usePrintOrientationStore } from '../print/printOrientationSession';
 import { HudActions, HudStatusPill, ToolHudShell, useHudLayout } from './ToolHudShell';
@@ -8,6 +8,8 @@ import { cssVar } from './theme';
 export function PrintOrientationHud() {
   const active = usePrintOrientationStore((s) => s.active);
   const targetBodyId = usePrintOrientationStore((s) => s.targetBodyId);
+  const showOrigin = usePrintOrientationStore((s) => s.showOrigin);
+  const setShowOrigin = usePrintOrientationStore((s) => s.setShowOrigin);
   const resetBody = usePrintOrientationStore((s) => s.resetBody);
   const close = usePrintOrientationStore((s) => s.close);
   const bodies = useDocumentStore((s) => s.document.bodies);
@@ -30,6 +32,8 @@ export function PrintOrientationHud() {
         targetBodyId={targetBodyId}
         targetBodyName={targetBody?.name ?? null}
         hasCustomOrientation={hasCustomOrientation}
+        showOrigin={showOrigin}
+        onToggleOrigin={() => setShowOrigin(!showOrigin)}
         onReset={() => {
           if (targetBodyId) resetBody(targetBodyId);
         }}
@@ -43,21 +47,29 @@ function PrintOrientationHudBody({
   targetBodyId,
   targetBodyName,
   hasCustomOrientation,
+  showOrigin,
+  onToggleOrigin,
   onReset,
   onDone,
 }: {
   targetBodyId: string | null;
   targetBodyName: string | null;
   hasCustomOrientation: boolean;
+  showOrigin: boolean;
+  onToggleOrigin: () => void;
   onReset: () => void;
   onDone: () => void;
 }) {
   const layout = useHudLayout();
-  const statusText = targetBodyName
-    ? hasCustomOrientation
-      ? `${targetBodyName} · Custom bottom face (click another face to change)`
-      : `${targetBodyName} · World Bottom (-Z) — click a flat face to set`
-    : 'Click any flat face to sit on the build plate';
+  const statusText = showOrigin
+    ? targetBodyName
+      ? `${targetBodyName} · Click a flat face or Origin plane (XY / XZ / YZ)`
+      : 'Click a flat face or Origin plane (XY / XZ / YZ)'
+    : targetBodyName
+      ? hasCustomOrientation
+        ? `${targetBodyName} · Custom bottom face (click another face to change)`
+        : `${targetBodyName} · World Bottom (-Z) — click a flat face to set`
+      : 'Click any flat face to sit on the build plate';
 
   return (
     <>
@@ -74,6 +86,22 @@ function PrintOrientationHudBody({
       </HudStatusPill>
 
       <HudActions>
+        <button
+          type="button"
+          aria-pressed={showOrigin}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={onToggleOrigin}
+          style={{
+            ...hudModeBtnStyle('solid', showOrigin),
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+          }}
+          title="Show Origin planes (XY / XZ / YZ) to orient parts with no flat bottom face"
+        >
+          <Compass size={12} />
+          <span>Origin</span>
+        </button>
         {targetBodyId && hasCustomOrientation ? (
           <button
             type="button"

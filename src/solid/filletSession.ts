@@ -21,6 +21,7 @@ import {
 import { cutAxisFromEdgeDistances, edgeDistancesFromAxis, sameVertexTarget } from './vertexPick';
 import { bodyEdgeRefs, edgeWireMidpoint, faceBoundaryEdgeRefs, filletChainRefs, projectPointToEdgeWire } from './filletGizmo';
 import { filletPreviewDocument } from './filletPreview';
+import { resolveToolPrintContext } from '../print/printToolMath';
 import * as THREE from 'three';
 
 const TYPE_SETTLE_MS = 90;
@@ -1211,8 +1212,18 @@ export const useFilletStore = create<FilletSession>((set, get) => ({
     if (get().continuity === continuity) return;
     resetPreviewTracking(false);
     if (useKernelStore.getState().previewError !== null) useKernelStore.setState({ previewError: null });
+    let nextPrintAngle = get().printAngle;
+    if (continuity === 'print' && nextPrintAngle === 45) {
+      const doc = useDocumentStore.getState().document;
+      const bodyId = get().edges[0]?.body ?? null;
+      const ctx = resolveToolPrintContext(doc, bodyId);
+      if (ctx && Number.isFinite(ctx.profile.printer.maxOverhangDeg)) {
+        nextPrintAngle = Math.max(15, Math.min(75, Math.round(90 - ctx.profile.printer.maxOverhangDeg)));
+      }
+    }
     set({
       continuity,
+      printAngle: nextPrintAngle,
       maxRadiusMm: null,
       atMaxLimit: false,
       error: null,

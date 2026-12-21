@@ -968,6 +968,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const printOrientTargetBodyId = usePrintOrientationStore((s) => s.targetBodyId);
   const printOrientHoveredFace = usePrintOrientationStore((s) => s.hoveredFace);
   const printOrientBrowserHoveredBodyId = usePrintOrientationStore((s) => s.browserHoveredBodyId);
+  const printOrientShowOrigin = usePrintOrientationStore((s) => s.showOrigin);
+  const printOrientHoveredOriginPlane = usePrintOrientationStore((s) => s.hoveredOriginPlane);
   const measureActive = useMeasureStore((s) => s.active);
   const measureSelections = useMeasureStore((s) => s.selections);
   const measureHovered = useMeasureStore((s) => s.hovered);
@@ -1454,6 +1456,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const threadHiddenFaceKeysRef = useRef<Set<string>>(new Set());
   const committedThreadHiddenFaceKeysRef = useRef<Set<string>>(new Set());
   const threadGhostBodiesRef = useRef<boolean>(false);
+  const printOrientIsolatedBodyIdRef = useRef<string | null>(null);
   const holeGhostBodiesRef = useRef<boolean>(false);
   const holeDragReplaceBodyIdRef = useRef<string | null>(null);
   const holeDragMeshGroupRef = useRef<THREE.Group>(new THREE.Group());
@@ -1514,7 +1517,14 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
           mat.depthWrite = false;
           if (changed) mat.needsUpdate = true;
         }
-      } else if (sketchHidden(ud.bodyId) || threadGhostBodiesRef.current || holeGhostBodiesRef.current) {
+      } else if (
+        sketchHidden(ud.bodyId) ||
+        threadGhostBodiesRef.current ||
+        holeGhostBodiesRef.current ||
+        (printOrientIsolatedBodyIdRef.current !== null &&
+          ud.bodyId !== undefined &&
+          ud.bodyId !== printOrientIsolatedBodyIdRef.current)
+      ) {
         mesh.visible = true;
         if (mat) {
           const ghostOpacity = threadGhostBodiesRef.current || holeGhostBodiesRef.current ? 0.28 : 0.18;
@@ -4719,6 +4729,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
           ((printOrientHoveredFace.pickToken && face.pickToken && printOrientHoveredFace.pickToken === face.pickToken) ||
             (printOrientHoveredFace.faceName && face.faceName && printOrientHoveredFace.faceName === face.faceName) ||
             (!!face.signature?.centroid &&
+              printOrientHoveredFace.origin !== null &&
               Math.hypot(
                 face.signature.centroid[0] - printOrientHoveredFace.origin[0],
                 face.signature.centroid[1] - printOrientHoveredFace.origin[1],
@@ -5646,9 +5657,14 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       hoverOriginPlane(origin, coilHoverPlane?.kind === 'datum' ? coilHoverPlane.datum : null);
       return;
     }
+    if (printOrientActive && printOrientShowOrigin) {
+      origin.visible = true;
+      hoverOriginPlane(origin, printOrientHoveredOriginPlane);
+      return;
+    }
     const sk = useSketchStore.getState();
     origin.visible = sk.mode === 'pick-plane' && sk.showOrigin;
-  }, [splitBodyActive, sectionActive, sectionOrigin, sectionHoveredDatum, constructionActive, constructionTool, constructionAngleRefPicking, constructionHoveredDatum, constructionShowOriginPicker, patCircActive, patCircShowOriginAxes, assetPlaceActive, assetPlaceStep, assetPlaceShowOrigin, sphereActive, sphereShowOriginPicker, sphereHoverPlane, cylinderActive, cylinderShowOriginPicker, cylinderHoverPlane, torusActive, torusShowOriginPicker, torusHoverPlane, boxActive, boxShowOriginPicker, boxHoverPlane, coilActive, coilShowOriginPicker, coilHoverPlane]);
+  }, [splitBodyActive, sectionActive, sectionOrigin, sectionHoveredDatum, constructionActive, constructionTool, constructionAngleRefPicking, constructionHoveredDatum, constructionShowOriginPicker, patCircActive, patCircShowOriginAxes, assetPlaceActive, assetPlaceStep, assetPlaceShowOrigin, sphereActive, sphereShowOriginPicker, sphereHoverPlane, cylinderActive, cylinderShowOriginPicker, cylinderHoverPlane, torusActive, torusShowOriginPicker, torusHoverPlane, boxActive, boxShowOriginPicker, boxHoverPlane, coilActive, coilShowOriginPicker, coilHoverPlane, printOrientActive, printOrientShowOrigin, printOrientHoveredOriginPlane]);
 
   useEffect(() => {
     if (!cameraController) return;
@@ -11118,6 +11134,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     };
     clearOverlay();
 
+    // Ghost all other bodies when Print Orientation is locked to a specific body so its faces are easy to see & pick.
+    const nextIsolated = printOrientActive && printOrientTargetBodyId ? printOrientTargetBodyId : null;
+    if (printOrientIsolatedBodyIdRef.current !== nextIsolated) {
+      printOrientIsolatedBodyIdRef.current = nextIsolated;
+      applyPullHideRef.current();
+    }
+
     if (!printOrientActive && !printOrientBrowserHoveredBodyId) return clearOverlay;
 
     const previewBodyId = printOrientBrowserHoveredBodyId ?? printOrientTargetBodyId;
@@ -11202,30 +11225,29 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     const planeMat = new THREE.MeshBasicMaterial({
       color: bedColor,
       transparent: true,
-      opacity: targetOrient.isPreview ? 0.14 : 0.18,
+      opacity: targetOrient.isPreview ? 0.2 : 0.24,
       side: THREE.DoubleSide,
+      depthTest: false,
       depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: 1,
-      polygonOffsetUnits: 1,
     });
     const planeMesh = new THREE.Mesh(planeGeo, planeMat);
     planeMesh.position.copy(centerVec).addScaledVector(nVec, 0.05);
     planeMesh.quaternion.copy(quat);
-    planeMesh.renderOrder = 4;
+    planeMesh.renderOrder = 90;
     overlayGroup.add(planeMesh);
 
     const edgesGeo = new THREE.EdgesGeometry(planeGeo);
     const edgesMat = new THREE.LineBasicMaterial({
       color: bedColor,
       transparent: true,
-      opacity: 0.75,
+      opacity: 0.9,
+      depthTest: false,
       depthWrite: false,
     });
     const edgesLine = new THREE.LineSegments(edgesGeo, edgesMat);
     edgesLine.position.copy(planeMesh.position);
     edgesLine.quaternion.copy(quat);
-    edgesLine.renderOrder = 5;
+    edgesLine.renderOrder = 91;
     overlayGroup.add(edgesLine);
 
     markSceneDirtyRef.current();

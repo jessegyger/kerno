@@ -5,6 +5,8 @@ import { useKernelStore } from '../kernel/client';
 import type { CombineOperation } from '../solid/combine';
 import { useCombineStore } from '../solid/combineSession';
 import { browserBodyRows } from './browserBodies';
+import { profileMaterials } from '../print/printProfiles';
+import { resolveToolPrintContext } from '../print/printToolMath';
 import {
   HudActions,
   HudCheckbox,
@@ -45,6 +47,7 @@ export function CombineHud() {
   const previewError = useKernelStore((s) => s.previewError);
   const previewBusy = useKernelStore((s) => s.previewBusy);
   const bodies = useDocumentStore((s) => s.document.bodies);
+  const doc = useDocumentStore((s) => s.document);
   const solids = useKernelStore((s) => s.solids);
   const generation = useKernelStore((s) => s.generation);
 
@@ -67,6 +70,7 @@ export function CombineHud() {
   if (!active) return null;
 
   const targetId = targetBodies[0] ?? null;
+  const printCtx = resolveToolPrintContext(doc, targetId);
   const targetName = targetId
     ? browserBodyRows(bodies, solids, generation).find((b) => b.id === targetId)?.name
     : undefined;
@@ -118,6 +122,7 @@ export function CombineHud() {
         clearanceScope={clearanceScope}
         clearanceFacesCount={clearanceFaces.length}
         clearanceHot={clearanceHot}
+        printProfile={printCtx?.profile ?? null}
         previewBusy={previewBusy}
         committing={committing}
         canCommit={canCommit}
@@ -149,6 +154,7 @@ function CombineHudBody({
   clearanceScope,
   clearanceFacesCount,
   clearanceHot,
+  printProfile,
   previewBusy,
   committing,
   canCommit,
@@ -175,6 +181,7 @@ function CombineHudBody({
   clearanceScope: 'all' | 'faces';
   clearanceFacesCount: number;
   clearanceHot: boolean;
+  printProfile: NonNullable<ReturnType<typeof resolveToolPrintContext>>['profile'] | null;
   previewBusy: boolean;
   committing: boolean;
   canCommit: boolean;
@@ -347,6 +354,46 @@ function CombineHudBody({
                   </span>
                 </label>
               </HudField>
+
+              {(() => {
+                const hasFilament = printProfile && profileMaterials(printProfile).length > 0;
+                const presets = hasFilament
+                  ? ([
+                      ['Snug', printProfile.material.clearanceSnugMm, `${printProfile.material.name} snug clearance`],
+                      ['Std', printProfile.material.clearanceStandardMm, `${printProfile.material.name} standard clearance`],
+                      ['Loose', printProfile.material.clearanceLooseMm, `${printProfile.material.name} loose clearance`],
+                    ] as const)
+                  : ([
+                      ['Snug', 0.15, 'Snug 3D-print clearance (0.15 mm)'],
+                      ['Std', 0.2, 'Standard 3D-print clearance (0.2 mm)'],
+                      ['Loose', 0.35, 'Loose 3D-print clearance (0.35 mm)'],
+                    ] as const);
+                return (
+                  <HudSegmented ariaLabel="Cut clearance presets">
+                    {presets.map(([label, mm, tip]) => {
+                      const num = Number.parseFloat(clearance);
+                      const isActive = Number.isFinite(num) && Math.abs(num - mm) < 1e-4;
+                      return (
+                        <button
+                          key={label}
+                          type="button"
+                          aria-pressed={isActive}
+                          title={`${tip} (${mm} mm)`}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => setClearance(String(mm))}
+                          style={adaptiveModeBtnStyle('solid', isActive, layout, {
+                            height: 24,
+                            fontSize: 10.5,
+                            padding: '0 6px',
+                          })}
+                        >
+                          {label} {mm}
+                        </button>
+                      );
+                    })}
+                  </HudSegmented>
+                );
+              })()}
 
               <HudSegmented ariaLabel="Clearance scope">
                 <button

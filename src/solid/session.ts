@@ -180,6 +180,8 @@ interface ExtrudeSession {
   editHeldUnchanged: boolean;
   /** Persist this profile extrude in fast Mesh mode (manifold-3d) instead of SMLib B-Rep. */
   meshMode: boolean;
+  /** Snap 3D arrow drags along Print Up to exact multiples of the assigned printer's layer height. */
+  layerSnap: boolean;
   error: string | null;
   open: (initialPullMode?: FacePullMode) => void;
   close: () => void;
@@ -196,6 +198,7 @@ interface ExtrudeSession {
   setPullMode: (mode: FacePullMode) => void;
   setOffsetType: (offsetType: FaceOffsetType) => void;
   setMeshMode: (on: boolean) => void;
+  setLayerSnap: (on: boolean) => void;
   nudgeOperation: (signed: number, cutsMaterial?: boolean) => void;
   setFace: (face: PickedFace | null) => void;
   /** Shift-click adds a face, or takes it away when it is already in the pull. */
@@ -231,6 +234,7 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
   editOriginFace: null,
   editHeldUnchanged: false,
   meshMode: false,
+  layerSnap: false,
   error: null,
 
   open: (initialPullMode = 'push-pull') => {
@@ -530,6 +534,9 @@ export const useExtrudeStore = create<ExtrudeSession>((set, get) => ({
   },
   setMeshMode: (meshMode) => {
     set({ meshMode, error: null, editHeldUnchanged: false });
+  },
+  setLayerSnap: (layerSnap) => {
+    set({ layerSnap });
   },
   nudgeOperation: (signed, cutsMaterial = false) => {
     if (get().operationLocked) return;
