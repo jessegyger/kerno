@@ -426,10 +426,28 @@ export function documentLoops(doc: DocumentModel, includeHidden = false): Sketch
   const loops: SketchLoop[] = [];
   for (const group of groups.values()) {
     const straightSegs = group.segs.slice();
-    for (const arc of group.arcs) {
-      emitSplitArcSegments(arc, group.endpoints, straightSegs, group.segs);
+    let minExplicitLen = Infinity;
+    for (const seg of straightSegs) {
+      if (seg.aInterior || seg.bInterior) continue;
+      const len = Math.hypot(seg.b[0] - seg.a[0], seg.b[1] - seg.a[1]);
+      if (len > 1e-5 && len < minExplicitLen) minExplicitLen = len;
     }
-    loops.push(...closedLoopsFromGroup(group.plane, group.segs, group.circles, group.placement, group.endpoints, straightSegs, group.arcs));
+    const weldTol = minExplicitLen < WELD ? Math.max(1e-4, minExplicitLen * 0.25) : WELD;
+    for (const arc of group.arcs) {
+      emitSplitArcSegments(arc, group.endpoints, straightSegs, group.segs, weldTol, group.circles);
+    }
+    loops.push(
+      ...closedLoopsFromGroup(
+        group.plane,
+        group.segs,
+        group.circles,
+        group.placement,
+        group.endpoints,
+        straightSegs,
+        group.arcs,
+        weldTol,
+      ),
+    );
   }
   for (let i = 0; i < limit; i++) {
     const feature = doc.features[i];
@@ -542,9 +560,10 @@ function closedLoopsFromGroup(
   endpoints: readonly [number, number][] = [],
   straightSegs: readonly Seg[] = segs,
   arcs: readonly DeferredArc[] = [],
+  weldTol = WELD,
 ): SketchLoop[] {
   if (circles.length === 0) {
-    return closedLoops(plane, segs, placement);
+    return closedLoops(plane, segs, placement, weldTol);
   }
   const n = circles.length;
   const disjoint = new Uint8Array(n);
@@ -649,7 +668,7 @@ function closedLoopsFromGroup(
       });
     }
   }
-  const generalLoops = closedLoopsRaw(plane, combinedSegs, placement, usedKeys);
+  const generalLoops = closedLoopsRaw(plane, combinedSegs, placement, usedKeys, weldTol);
   if (fastLoops.length === 0) return nestHoles(generalLoops);
   if (generalLoops.length === 0) return nestHoles(fastLoops);
   return nestHoles([...generalLoops, ...fastLoops]);
@@ -659,8 +678,51 @@ export function closedLoops(
   plane: PlaneId,
   segments: Seg[],
   placement: SketchPlacement | null = null,
+  weldTol = WELD,
 ): SketchLoop[] {
-  return nestHoles(closedLoopsRaw(plane, segments, placement, new Set<string>()));
+  return nestHoles(closedLoopsRaw(plane, segments, placement, new Set<string>(), weldTol));
+}
+
+function circleCircleIntersections(
+  c1: readonly [number, number],
+  r1: number,
+  c2: readonly [number, number],
+  r2: number,
+): [number, number][] {
+  const dx = c2[0] - c1[0];
+  const dy = c2[1] - c1[1];
+  const d = Math.hypot(dx, dy);
+  if (!(d > 1e-6)) return [];
+  if (d > r1 + r2 + 1e-4 || d < Math.abs(r1 - r2) - 1e-4) return [];
+  const a = (r1 * r1 - r2 * r2 + d * d) / (2 * d);
+  const hSq = r1 * r1 - a * a;
+  if (hSq < -1e-4) return [];
+  const px = c1[0] + (a * dx) / d;
+  const py = c1[1] + (a * dy) / d;
+  if (hSq <= 1e-10) return [[px, py]];
+  const h = Math.sqrt(hSq);
+  const rx = (-dy * h) / d;
+  const ry = (dx * h) / d;
+  return [
+    [px + rx, py + ry],
+    [px - rx, py - ry],
+  ];
+}
+
+function pointOnArcSpan(
+  pt: readonly [number, number],
+  fitted: { center: [number, number]; startAng: number; endAng: number },
+): boolean {
+  const sweep = fitted.endAng - fitted.startAng;
+  let ang = Math.atan2(pt[1] - fitted.center[1], pt[0] - fitted.center[0]);
+  if (sweep > 0) {
+    while (ang < fitted.startAng - 1e-4) ang += Math.PI * 2;
+    while (ang > fitted.startAng + Math.PI * 2) ang -= Math.PI * 2;
+    return ang >= fitted.startAng - 1e-4 && ang <= fitted.endAng + 1e-4;
+  }
+  while (ang > fitted.startAng + 1e-4) ang -= Math.PI * 2;
+  while (ang < fitted.startAng - Math.PI * 2) ang += Math.PI * 2;
+  return ang <= fitted.startAng + 1e-4 && ang >= fitted.endAng - 1e-4;
 }
 
 function emitSplitCircleSegments(
@@ -738,6 +800,20 @@ function emitSplitCircleSegments(
       }
     }
   }
+  for (const arc of arcs) {
+    if (arc.sketchId !== circle.sketchId) continue;
+    const fitted = fitArc(arc.start, arc.end, arc.mid);
+    if (!fitted) continue;
+    if (
+      Math.hypot(fitted.center[0] - cx, fitted.center[1] - cy) <= 0.01 &&
+      Math.abs(fitted.radius - r) <= 0.01
+    ) {
+      continue;
+    }
+    for (const pt of circleCircleIntersections(circle.center, r, fitted.center, fitted.radius)) {
+      if (pointOnArcSpan(pt, fitted)) addSplit(pt);
+    }
+  }
   rawSplits.sort((a, b) => a.ang - b.ang);
   const splits: { ang: number; pt: [number, number] }[] = [];
   for (const s of rawSplits) {
@@ -799,6 +875,8 @@ function emitSplitArcSegments(
   endpoints: readonly [number, number][],
   straightSegs: readonly Seg[],
   outSegs: Seg[],
+  weldTol = WELD,
+  circles: readonly CircleCandidate[] = [],
 ): void {
   const pushPoly = (poly: [number, number][]) => {
     for (let point = 0; point < poly.length - 1; point += 1) {
@@ -822,6 +900,11 @@ function emitSplitArcSegments(
     }
     const { center, radius, startAng, endAng } = fitted;
     const sweep = endAng - startAng;
+    const maxSagitta = Math.max(1e-4, weldTol * 0.25);
+    const arcSegs =
+      weldTol < WELD && radius > maxSagitta
+        ? Math.min(2048, Math.max(48, Math.ceil((Math.PI * 2) / (2 * Math.sqrt((2 * maxSagitta) / radius)))))
+        : 48;
     const splits: { ang: number; pt: [number, number] }[] = [];
     const tryAddSplit = (pt: [number, number]) => {
       if (
@@ -842,8 +925,9 @@ function emitSplitArcSegments(
       }
       splits.push({ ang, pt });
     };
+    const arcEndpointTol = Math.min(0.01, weldTol);
     for (const pt of endpoints) {
-      if (Math.abs(Math.hypot(pt[0] - center[0], pt[1] - center[1]) - radius) <= 0.01) {
+      if (Math.abs(Math.hypot(pt[0] - center[0], pt[1] - center[1]) - radius) <= arcEndpointTol) {
         tryAddSplit(pt);
       }
     }
@@ -884,9 +968,21 @@ function emitSplitArcSegments(
         }
       }
     }
+    for (const c of circles) {
+      if (c.sketchId !== arc.sketchId) continue;
+      if (
+        Math.hypot(c.center[0] - cx, c.center[1] - cy) <= 0.01 &&
+        Math.abs(c.radius - radius) <= 0.01
+      ) {
+        continue;
+      }
+      for (const pt of circleCircleIntersections(center, radius, c.center, c.radius)) {
+        tryAddSplit(pt);
+      }
+    }
 
     if (splits.length === 0) {
-      pushPoly(arcPolygonPoints(arc.start, arc.end, arc.mid, 48));
+      pushPoly(arcPolygonPoints(arc.start, arc.end, arc.mid, arcSegs));
       return;
     }
 
@@ -911,7 +1007,7 @@ function emitSplitArcSegments(
         center[0] + Math.cos(midAng) * radius,
         center[1] + Math.sin(midAng) * radius,
       ];
-      const poly = arcPolygonPoints(w0.pt, w1.pt, pMid, 48);
+      const poly = arcPolygonPoints(w0.pt, w1.pt, pMid, arcSegs);
       if (poly.length >= 2) {
         poly[0] = w0.pt;
         poly[poly.length - 1] = w1.pt;
@@ -926,12 +1022,14 @@ function closedLoopsRaw(
   segments: Seg[],
   placement: SketchPlacement | null,
   usedKeys: Set<string>,
+  weldTol = WELD,
 ): SketchLoop[] {
   const pieces = splitSegments(
     segments.filter((seg) => {
-      const minLen = seg.aInterior || seg.bInterior ? 1e-4 : WELD;
+      const minLen = seg.aInterior || seg.bInterior ? 1e-4 : weldTol;
       return Math.hypot(seg.b[0] - seg.a[0], seg.b[1] - seg.a[1]) > minLen;
     }),
+    weldTol,
   );
   if (pieces.length < 3) return [];
 
@@ -939,15 +1037,15 @@ function closedLoopsRaw(
   const vertInterior: boolean[] = [];
   const buckets = new Map<string, number[]>();
   const weld = (p: [number, number], isInterior: boolean) => {
-    const gx = Math.floor(p[0] / WELD);
-    const gy = Math.floor(p[1] / WELD);
+    const gx = Math.floor(p[0] / weldTol);
+    const gy = Math.floor(p[1] / weldTol);
     let best = -1;
     for (let dx = -1; dx <= 1; dx++) {
       for (let dy = -1; dy <= 1; dy++) {
         const list = buckets.get(`${gx + dx}:${gy + dy}`);
         if (!list) continue;
         for (const i of list) {
-          const tol = isInterior || vertInterior[i] ? 1e-4 : WELD;
+          const tol = isInterior || vertInterior[i] ? 1e-4 : weldTol;
           if ((best < 0 || i < best) && Math.hypot(verts[i][0] - p[0], verts[i][1] - p[1]) <= tol) {
             best = i;
           }
@@ -1167,7 +1265,7 @@ function nestHoles(loops: SketchLoop[]): SketchLoop[] {
   });
 }
 
-function splitSegments(segments: Seg[]): Seg[] {
+function splitSegments(segments: Seg[], weldTol = WELD): Seg[] {
   const n = segments.length;
   if (n === 0) return [];
   const minX = new Float64Array(n);
@@ -1208,7 +1306,7 @@ function splitSegments(segments: Seg[]): Seg[] {
   for (const p of extra) points.push(p);
   points.sort((a, b) => a[0] - b[0]);
 
-  const pad = WELD + 1e-4;
+  const pad = weldTol + 1e-4;
   const out: Seg[] = [];
   for (let i = 0; i < n; i++) {
     const seg = segments[i];
@@ -1228,7 +1326,7 @@ function splitSegments(segments: Seg[]): Seg[] {
       const p = points[pi];
       if (p[0] > hiX) break;
       if (p[1] < loY || p[1] > hiY) continue;
-      const t = pointOnSegment(p, seg.a, seg.b);
+      const t = pointOnSegment(p, seg.a, seg.b, weldTol);
       if (t != null) cuts.push(t);
     }
     cuts.sort((a, b) => a - b);
@@ -1269,7 +1367,7 @@ function segmentCross(
   return [a[0] + t * r[0], a[1] + t * r[1]];
 }
 
-function pointOnSegment(p: [number, number], a: [number, number], b: [number, number]): number | null {
+function pointOnSegment(p: [number, number], a: [number, number], b: [number, number], tol = WELD): number | null {
   const abx = b[0] - a[0];
   const aby = b[1] - a[1];
   const len2 = abx * abx + aby * aby;
@@ -1278,7 +1376,7 @@ function pointOnSegment(p: [number, number], a: [number, number], b: [number, nu
   const segLen = Math.sqrt(len2);
   const minT = Math.min(0.002, 1e-3 / segLen);
   if (t <= minT || t >= 1 - minT) return null;
-  if (distanceToSegment(p, a, b) > WELD) return null;
+  if (distanceToSegment(p, a, b) > tol) return null;
   return t;
 }
 

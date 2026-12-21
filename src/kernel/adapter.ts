@@ -37,10 +37,13 @@ import {
   tryApplyVertexFilletsBatch,
   type VertexFilletStyle,
 } from './vertexForge';
+import { buildPrintHybridFillet } from './printFillet';
 import {
   mirrorBodiesParts,
   mirrorFacesParts,
+  mirrorFeaturesParts,
   type MirrorFaceRefSpec,
+  type MirrorFeatureDeltaSpec,
   type MirrorOperation,
   type MirrorPlaneSpec,
 } from './mirror';
@@ -447,8 +450,16 @@ function decodeBase64Bytes(base64: string): Uint8Array {
 }
 
 function isShapeAlive(shape: ShapeHandle): boolean {
-  const part = shape as unknown as { _h?: { alive?: boolean } };
-  return part._h ? part._h.alive !== false : true;
+  const part = shape as unknown as { _h?: { alive?: boolean; _p?: number } };
+  if (!part._h) return true;
+  return part._h.alive !== false && (typeof part._h._p !== 'number' || part._h._p !== 0);
+}
+
+function sameHandle(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  const ha = (a as { _h?: unknown } | null | undefined)?._h;
+  const hb = (b as { _h?: unknown } | null | undefined)?._h;
+  return ha !== undefined && hb !== undefined && ha === hb;
 }
 
 function disposeShape(shape: ShapeHandle): void {
@@ -475,10 +486,17 @@ export interface CachedPrefixReport {
   bodyIds?: string[];
 }
 
+export interface CachedFeatureToolDelta {
+  op: 'add' | 'cut';
+  bodyId?: string;
+  shape: ShapeHandle;
+}
+
 export interface CachedPrefixEntry {
   bodies: CachedPrefixBody[];
   reports: CachedPrefixReport[];
   bodyHashes?: Record<string, string>;
+  toolDeltas?: CachedFeatureToolDelta[];
   lastUsed: number;
   pinned?: boolean;
 }
@@ -882,6 +900,7 @@ export class SMLibKernelAdapter {
     bodies: CachedPrefixBody[];
     reports: CachedPrefixReport[];
     bodyHashes?: Record<string, string>;
+    toolDeltas?: CachedFeatureToolDelta[];
   } | null {
     const entry = this.prefixCache.get(key);
     if (!entry) return null;
@@ -892,10 +911,15 @@ export class SMLibKernelAdapter {
       return null;
     }
     entry.lastUsed = ++this.prefixCacheSeq;
+    const aliveToolDeltas =
+      entry.toolDeltas && entry.toolDeltas.length > 0 && entry.toolDeltas.every((t) => isShapeAlive(t.shape))
+        ? entry.toolDeltas
+        : undefined;
     return {
       bodies: entry.bodies,
       reports: entry.reports,
       ...(entry.bodyHashes ? { bodyHashes: entry.bodyHashes } : {}),
+      ...(aliveToolDeltas ? { toolDeltas: aliveToolDeltas } : {}),
     };
   }
 
@@ -903,16 +927,18 @@ export class SMLibKernelAdapter {
     key: string,
     bodies: CachedPrefixBody[],
     reports: CachedPrefixReport[],
-    opts?: { pinned?: boolean; bodyHashes?: Record<string, string> },
+    opts?: { pinned?: boolean; bodyHashes?: Record<string, string>; toolDeltas?: CachedFeatureToolDelta[] },
   ): void {
     if (this.scopeDepth > 0) return;
     const prev = this.prefixCache.get(key);
     const prevPinned = prev?.pinned;
     const bodyHashes = opts?.bodyHashes ?? prev?.bodyHashes;
+    const toolDeltas = opts?.toolDeltas ?? prev?.toolDeltas;
     this.prefixCache.set(key, {
       bodies: bodies.map((b) => ({ ...b })),
       reports: reports.map((r) => ({ ...r })),
       ...(bodyHashes ? { bodyHashes: { ...bodyHashes } } : {}),
+      ...(toolDeltas?.length ? { toolDeltas: toolDeltas.map((t) => ({ ...t })) } : {}),
       lastUsed: ++this.prefixCacheSeq,
       ...(opts?.pinned || prevPinned ? { pinned: true } : {}),
     });
@@ -959,16 +985,35 @@ export class SMLibKernelAdapter {
         }
       }
       if (!oldestKey) break;
+      const evicted = this.stepCache.get(oldestKey);
       this.stepCache.delete(oldestKey);
+      if (evicted) {
+        for (const shape of this.stepEntryShapes(evicted)) {
+          if (!this.isShapeRetained(shape)) disposeShape(shape);
+        }
+      }
     }
   }
 
   private isShapeRetained(shape: ShapeHandle): boolean {
     for (const entry of this.importCache.values()) {
-      if (entry.bodies.some((b) => b.shape === shape)) return true;
+      if (entry.bodies.some((b) => sameHandle(b.shape, shape))) return true;
     }
     for (const entry of this.prefixCache.values()) {
-      if (entry.bodies.some((b) => b.shape === shape)) return true;
+      if (entry.bodies.some((b) => sameHandle(b.shape, shape))) return true;
+      if (entry.toolDeltas?.some((t) => sameHandle(t.shape, shape))) return true;
+    }
+    for (const entry of this.stepCache.values()) {
+      if (this.stepEntryShapes(entry).some((s) => sameHandle(s, shape))) return true;
+    }
+    for (const entry of this.combineResultCache) {
+      if (
+        entry.targets.some((t) => sameHandle(t.part, shape)) ||
+        entry.tools.some((t) => sameHandle(t.part, shape)) ||
+        entry.surviving.some((s) => sameHandle(s.part, shape))
+      ) {
+        return true;
+      }
     }
     return false;
   }
@@ -1207,6 +1252,11 @@ export class SMLibKernelAdapter {
           }
           if (!this.isShapeRetained(body.shape)) {
             disposeShape(body.shape);
+          }
+        }
+        for (const td of evicted.toolDeltas ?? []) {
+          if (!this.isShapeRetained(td.shape)) {
+            disposeShape(td.shape);
           }
         }
       }
@@ -2155,7 +2205,7 @@ export class SMLibKernelAdapter {
       clearanceFaceNames: t.clearanceFaceNames,
     }));
 
-    const cached = this.combineResultCache.find(
+    const cachedIdx = this.combineResultCache.findIndex(
       (entry) =>
         entry.operation === options.operation &&
         entry.targets.length === targetParts.length &&
@@ -2169,21 +2219,24 @@ export class SMLibKernelAdapter {
             et.faceKey === toolEntries[i].faceKey,
         ),
     );
-    if (
-      cached &&
-      cached.surviving.every((item) => {
+    const cached = cachedIdx >= 0 ? this.combineResultCache[cachedIdx] : undefined;
+    if (cached) {
+      const allAlive = cached.surviving.every((item) => {
+        if (!isShapeAlive(asShape(item.part))) return false;
         try {
           return item.part.isValid();
         } catch {
           return false;
         }
-      })
-    ) {
-      return cached.surviving.map((item) => ({
-        id: item.id,
-        shape: asShape(item.part),
-        nameTable: indexPart(item.part),
-      }));
+      });
+      if (allAlive) {
+        return cached.surviving.map((item) => ({
+          id: item.id,
+          shape: asShape(item.part),
+          nameTable: indexPart(item.part),
+        }));
+      }
+      this.combineResultCache.splice(cachedIdx, 1);
     }
 
     let surviving: { id: string; part: SmlibPart }[];
@@ -2204,7 +2257,12 @@ export class SMLibKernelAdapter {
         options.operation === 'join'
           ? joinPartsGroup(smlib, targetParts, toolParts)
           : options.operation === 'cut'
-            ? cutParts(targetParts, toolParts.map((t) => t.part), smlib)
+            ? cutParts(
+                targetParts,
+                toolParts.map((t) => t.part),
+                smlib,
+                (target, tool) => asPart(this.cutFlush(asShape(target), asShape(tool))),
+              )
             : intersectParts(targetParts, toolParts.map((t) => t.part));
       surviving = result.survivingTargets;
     }
@@ -2370,6 +2428,58 @@ export class SMLibKernelAdapter {
         nameTable: indexPart(b.part),
       })),
       touched: result.touched,
+    };
+  }
+
+  public mirrorFeatures(options: {
+    featureId: string;
+    operation: MirrorOperation;
+    featureDeltas: {
+      featureId: string;
+      before: { id: string; shape: ShapeHandle }[];
+      after: { id: string; shape: ShapeHandle }[];
+      toolDeltas?: { op: 'add' | 'cut'; bodyId?: string; shape: ShapeHandle }[];
+    }[];
+    targetBodyId?: string;
+    allBodies: { id: string; shape: ShapeHandle }[];
+    plane: MirrorPlaneSpec;
+    outputIds?: string[];
+  }): {
+    bodies: { id: string; shape: ShapeHandle; nameTable: NameTable }[];
+    touched: string[];
+    toolDeltas: { op: 'add' | 'cut'; bodyId?: string; shape: ShapeHandle }[];
+  } {
+    if (!this.smlib) throw new Error('Kernel is not initialized');
+    const deltas: MirrorFeatureDeltaSpec[] = options.featureDeltas.map((d) => ({
+      featureId: d.featureId,
+      before: d.before.map((b) => ({ id: b.id, part: asPart(b.shape) })),
+      after: d.after.map((b) => ({ id: b.id, part: asPart(b.shape) })),
+      ...(d.toolDeltas?.length
+        ? { toolDeltas: d.toolDeltas.map((t) => ({ op: t.op, bodyId: t.bodyId, part: asPart(t.shape) })) }
+        : {}),
+    }));
+    const result = mirrorFeaturesParts(this.smlib, {
+      featureId: options.featureId,
+      operation: options.operation,
+      featureDeltas: deltas,
+      targetBodyId: options.targetBodyId,
+      allBodies: options.allBodies.map((b) => ({ id: b.id, part: asPart(b.shape) })),
+      plane: options.plane,
+      outputIds: options.outputIds,
+      cutTool: (target, tool) => asPart(this.cutFlush(asShape(target), asShape(tool))),
+    });
+    return {
+      bodies: result.bodies.map((b) => ({
+        id: b.id,
+        shape: asShape(b.part),
+        nameTable: indexPart(b.part),
+      })),
+      touched: result.touched,
+      toolDeltas: result.toolDeltas.map((t) => ({
+        op: t.op,
+        ...(t.bodyId ? { bodyId: t.bodyId } : {}),
+        shape: asShape(t.part),
+      })),
     };
   }
 
@@ -5208,7 +5318,9 @@ export class SMLibKernelAdapter {
     options?: {
       filletType?: 'constant' | 'chordLength' | 'variable';
       radiusEnd?: number;
-      continuity?: 'circular' | 'G2' | 'G3' | 'custom';
+      continuity?: 'circular' | 'G2' | 'G3' | 'custom' | 'print';
+      printFlip?: boolean;
+      printAngle?: number;
       fullness?: number;
       cornerFlavor?: 'patch' | 'mitre' | 'setback';
       concentricWall?: boolean;
@@ -5235,6 +5347,7 @@ export class SMLibKernelAdapter {
       filleted = filletWithOverlapRetry(this.smlib, prepared.work, selected, radius, {
         ...options,
         previewFast: useFastForgePreview,
+        cutOp: (target, tool) => asPart(this.cutFlush(asShape(target), asShape(tool))),
       });
       filleted = restoreClosedShellVoids(filleted, prepared.voids, 'Fillet');
     } finally {
@@ -5379,7 +5492,7 @@ export class SMLibKernelAdapter {
     budgetMs = 1200,
     options?: {
       filletType?: 'constant' | 'chordLength' | 'variable';
-      continuity?: 'circular' | 'G2' | 'G3' | 'custom';
+      continuity?: 'circular' | 'G2' | 'G3' | 'custom' | 'print';
       fullness?: number;
       cornerFlavor?: 'patch' | 'mitre' | 'setback';
       concentricWall?: boolean;
@@ -5657,7 +5770,8 @@ export class SMLibKernelAdapter {
       const runEqualPass = (targetPart: SmlibPart, passEdges: Edge[], dist: number): SmlibPart => {
         const conicalEqual =
           cornerFlavor === 'patch'
-            ? tryConvexConicalArcChamfer(this.smlib!, targetPart, passEdges, dist, dist, null)
+            ? tryConvexConicalArcChamfer(this.smlib!, targetPart, passEdges, dist, dist, null) ??
+              tryConcaveConicalArcChamfer(this.smlib!, targetPart, passEdges, dist, dist, null)
             : null;
         if (conicalEqual) return conicalEqual;
         const chamferOpts: { propagate: boolean; corners?: 'patch' | 'mitre'; setback?: number } = {
@@ -6861,6 +6975,11 @@ export class SMLibKernelAdapter {
 
     if (!result && selected.length === 1 && selected[0].geomType === 'cylinder') {
       const healed = healPlaneCylinderFilletFace(this.smlib, solid, selected[0]);
+      if (healed && changed(healed)) result = healed;
+    }
+
+    if (!result && selected.length === 1 && !selected[0].isPlanar) {
+      const healed = healProtrudingCurvedLipFace(this.smlib, solid, selected[0]);
       if (healed && changed(healed)) result = healed;
     }
 
@@ -12215,6 +12334,259 @@ function healFilletFace(
  * Heal a convex cylindrical fillet face whose smooth edges meet one plane and one parallel
  * cylinder by building the exact sharp corner wedge between the plane and cylinder and fusing it.
  */
+function healProtrudingCurvedLipFace(
+  smlib: typeof import('@classcad/smlibwasm'),
+  solid: SmlibPart,
+  face: Face,
+): SmlibPart | null {
+  try {
+    const candidates: { floor: Face; innerEdge: Edge }[] = [];
+    const seen = new Set<string>();
+    const addCandidate = (floor: Face, innerEdge: Edge) => {
+      const fc = floor.center();
+      const ec = innerEdge.center();
+      const key = `${Math.round(fc.x * 100)},${Math.round(fc.y * 100)},${Math.round(fc.z * 100)}:${Math.round(ec.x * 100)},${Math.round(ec.y * 100)},${Math.round(ec.z * 100)}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      candidates.push({ floor, innerEdge });
+    };
+
+    for (const edge of face.edges()) {
+      if (edge.geomType !== 'line') continue;
+      let conv = '';
+      try {
+        conv = edge.convexity;
+      } catch {
+        conv = '';
+      }
+      const es = edge.start;
+      const ee = edge.end;
+      const edx = ee.x - es.x;
+      const edy = ee.y - es.y;
+      const edz = ee.z - es.z;
+      const eLen = Math.hypot(edx, edy, edz);
+      if (eLen < 1e-4) continue;
+      for (const adj of edge.faces()) {
+        if (adj.equals(face) || !adj.isPlanar) continue;
+        if (conv === 'smooth') {
+          addCandidate(adj, edge);
+        } else if (conv === 'convex' && adj.area < face.area * 0.25) {
+          const nStep = adj.normalAt();
+          for (const se of adj.edges()) {
+            if (se.geomType !== 'line') continue;
+            const sLen = Math.hypot(se.end.x - se.start.x, se.end.y - se.start.y, se.end.z - se.start.z);
+            if (sLen < 1e-4) continue;
+            const par = Math.abs(
+              ((se.end.x - se.start.x) * edx + (se.end.y - se.start.y) * edy + (se.end.z - se.start.z) * edz) /
+                (sLen * eLen),
+            );
+            if (par < 0.999) continue;
+            for (const floor of se.faces()) {
+              if (floor.equals(adj) || floor.equals(face) || !floor.isPlanar) continue;
+              const nFloor = floor.normalAt();
+              if (Math.abs(nStep.x * nFloor.x + nStep.y * nFloor.y + nStep.z * nFloor.z) < 0.05) {
+                addCandidate(floor, edge);
+              }
+            }
+          }
+        }
+      }
+    }
+    if (candidates.length === 0) return null;
+
+    const isOutside = (pt: [number, number, number]): boolean => {
+      try {
+        return solid.classify(pt)[0] === 'outside';
+      } catch {
+        return false;
+      }
+    };
+
+    const inputStrict = solid.isValid({ strict: true });
+    const baseSolids = [...solid.solids()].length;
+    const baseFaces = solid.faces().length;
+    const baseVol = solid.volume;
+    const fCenter = face.center();
+    const faceVerts = [...face.vertices()].map((v) => v.point);
+    if (faceVerts.length === 0) return null;
+
+    for (const { floor, innerEdge } of candidates) {
+      const rawN = floor.normalAt();
+      const nLen = Math.hypot(rawN.x, rawN.y, rawN.z);
+      if (nLen < 1e-8) continue;
+      const nF = { x: rawN.x / nLen, y: rawN.y / nLen, z: rawN.z / nLen };
+      const origF = facePoint(floor);
+
+      const rawE = {
+        x: innerEdge.end.x - innerEdge.start.x,
+        y: innerEdge.end.y - innerEdge.start.y,
+        z: innerEdge.end.z - innerEdge.start.z,
+      };
+      const eDotN = rawE.x * nF.x + rawE.y * nF.y + rawE.z * nF.z;
+      const flatE = { x: rawE.x - nF.x * eDotN, y: rawE.y - nF.y * eDotN, z: rawE.z - nF.z * eDotN };
+      const eLen = Math.hypot(flatE.x, flatE.y, flatE.z);
+      if (eLen < 1e-6) continue;
+      const eDir = { x: flatE.x / eLen, y: flatE.y / eLen, z: flatE.z / eLen };
+
+      let alongMax = -Infinity;
+      let validSide = true;
+      for (const p of faceVerts) {
+        const along = (p.x - origF.x) * nF.x + (p.y - origF.y) * nF.y + (p.z - origF.z) * nF.z;
+        if (along < -1e-3) {
+          validSide = false;
+          break;
+        }
+        if (along > alongMax) alongMax = along;
+      }
+      if (!validSide || !(alongMax > 1e-3)) continue;
+      // Include bbox corners so curved surface bulges above vertices are enclosed.
+      const fbb = face.bbox();
+      for (const x of [fbb.min.x, fbb.max.x]) {
+        for (const y of [fbb.min.y, fbb.max.y]) {
+          for (const z of [fbb.min.z, fbb.max.z]) {
+            const along = (x - origF.x) * nF.x + (y - origF.y) * nF.y + (z - origF.z) * nF.z;
+            if (along > alongMax) alongMax = along;
+          }
+        }
+      }
+
+      if (!isOutside([fCenter.x + nF.x * (alongMax + 0.5), fCenter.y + nF.y * (alongMax + 0.5), fCenter.z + nF.z * (alongMax + 0.5)])) {
+        continue;
+      }
+
+      // Right-handed plane basis (x = eDir, y = nF × eDir, z = nF).
+      const yAxis = {
+        x: nF.y * eDir.z - nF.z * eDir.y,
+        y: nF.z * eDir.x - nF.x * eDir.z,
+        z: nF.x * eDir.y - nF.y * eDir.x,
+      };
+      const iec = innerEdge.center();
+      const outDotY =
+        (fCenter.x - iec.x) * yAxis.x + (fCenter.y - iec.y) * yAxis.y + (fCenter.z - iec.z) * yAxis.z;
+      const outSign = outDotY >= 0 ? 1 : -1;
+      const outDir = { x: yAxis.x * outSign, y: yAxis.y * outSign, z: yAxis.z * outSign };
+
+      let uMin = Infinity;
+      let uMax = -Infinity;
+      let vMin = Infinity;
+      let vMax = -Infinity;
+      let outMin = Infinity;
+      let outMax = -Infinity;
+      for (const p of faceVerts) {
+        const dx = p.x - origF.x;
+        const dy = p.y - origF.y;
+        const dz = p.z - origF.z;
+        const u = dx * eDir.x + dy * eDir.y + dz * eDir.z;
+        const v = dx * yAxis.x + dy * yAxis.y + dz * yAxis.z;
+        const out = v * outSign;
+        if (u < uMin) uMin = u;
+        if (u > uMax) uMax = u;
+        if (v < vMin) vMin = v;
+        if (v > vMax) vMax = v;
+        if (out < outMin) outMin = out;
+        if (out > outMax) outMax = out;
+      }
+      for (const x of [fbb.min.x, fbb.max.x]) {
+        for (const y of [fbb.min.y, fbb.max.y]) {
+          for (const z of [fbb.min.z, fbb.max.z]) {
+            const dx = x - origF.x;
+            const dy = y - origF.y;
+            const dz = z - origF.z;
+            const v = dx * yAxis.x + dy * yAxis.y + dz * yAxis.z;
+            const out = v * outSign;
+            if (out > outMax) {
+              outMax = out;
+              if (outSign > 0) vMax = v;
+              else vMin = v;
+            }
+          }
+        }
+      }
+      if (!(uMax - uMin > 1e-3) || !(outMax - outMin > 1e-3)) continue;
+
+      const uSamples = [
+        uMin + 0.2 * (uMax - uMin),
+        0.5 * (uMin + uMax),
+        uMax - 0.2 * (uMax - uMin),
+      ];
+      const ptAt = (u: number, out: number, along: number): [number, number, number] => [
+        origF.x + eDir.x * u + outDir.x * out + nF.x * along,
+        origF.y + eDir.y * u + outDir.y * out + nF.y * along,
+        origF.z + eDir.z * u + outDir.z * out + nF.z * along,
+      ];
+      const outOpen = uSamples.every(
+        (u) =>
+          isOutside(ptAt(u, outMax + 1.0, alongMax * 0.5)) &&
+          isOutside(ptAt(u, outMax + 1.0, alongMax + 0.5)),
+      );
+      if (!outOpen) continue;
+
+      let boundedLo = false;
+      let boundedHi = false;
+      const uMid = 0.5 * (uMin + uMax);
+      for (const nb of face.neighbors()) {
+        if (!nb.isPlanar) continue;
+        const nw = nb.normalAt();
+        if (Math.abs(nw.x * eDir.x + nw.y * eDir.y + nw.z * eDir.z) <= 0.99) continue;
+        const nc = nb.center();
+        const nu = (nc.x - origF.x) * eDir.x + (nc.y - origF.y) * eDir.y + (nc.z - origF.z) * eDir.z;
+        if (nu < uMid) boundedLo = true;
+        else boundedHi = true;
+      }
+      const outMid = 0.5 * (outMin + outMax);
+      const padLo =
+        !boundedLo &&
+        isOutside(ptAt(uMin - 0.1, outMid, alongMax * 0.5)) &&
+        isOutside(ptAt(uMin - 1.0, outMid, alongMax * 0.5))
+          ? 1.0
+          : 0;
+      const padHi =
+        !boundedHi &&
+        isOutside(ptAt(uMax + 0.1, outMid, alongMax * 0.5)) &&
+        isOutside(ptAt(uMax + 1.0, outMid, alongMax * 0.5))
+          ? 1.0
+          : 0;
+
+      const vLo = outSign > 0 ? vMin : vMin - 2.0;
+      const vHi = outSign > 0 ? vMax + 2.0 : vMax;
+      const cutPlane = new smlib.Plane([origF.x, origF.y, origF.z], [eDir.x, eDir.y, eDir.z], [nF.x, nF.y, nF.z]);
+      const cutBox = smlib
+        .Polygon(
+          [uMin - padLo, vLo, 0],
+          [uMax + padHi, vLo, 0],
+          [uMax + padHi, vHi, 0],
+          [uMin - padLo, vHi, 0],
+        )
+        .on(cutPlane)
+        .extrude(alongMax + 2.0);
+      const cut = solid.cut(cutBox);
+      if (!cut.isValid() || [...cut.solids()].length !== baseSolids) continue;
+      if (inputStrict && !cut.isValid({ strict: true })) continue;
+      const focus = expandFocusBox(
+        { min: [fbb.min.x, fbb.min.y, fbb.min.z], max: [fbb.max.x, fbb.max.y, fbb.max.z] },
+        2.0,
+      );
+      let out = mergeSmoothSplits(cut, focus, 1e-4);
+      if (inputStrict && !out.isValid({ strict: true })) out = cut;
+      const drop = baseVol - out.volume;
+      const maxDrop = (uMax - uMin) * (outMax - outMin) * (alongMax + 0.5) * 1.5;
+      if (
+        out.isValid() &&
+        (!inputStrict || out.isValid({ strict: true })) &&
+        [...out.solids()].length === baseSolids &&
+        out.faces().length < baseFaces &&
+        drop > 1e-4 &&
+        drop < maxDrop
+      ) {
+        return out;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function healPlaneCylinderFilletFace(
   smlib: typeof import('@classcad/smlibwasm'),
   solid: SmlibPart,
@@ -13133,6 +13505,13 @@ export function loopToEdges(
         Math.abs(seg2 - seg3) <= Math.max(0.35 * seg2, 0.1)
       ) {
         const circle = c1;
+        const crossAt = (fromPt: [number, number], toPt: [number, number]): number =>
+          (fromPt[0] - circle.center[0]) * (toPt[1] - fromPt[1]) -
+          (fromPt[1] - circle.center[1]) * (toPt[0] - fromPt[0]);
+        const c12 = crossAt(p1, p2);
+        const arcSign = c12 > 0 ? 1 : c12 < 0 ? -1 : 0;
+        const followsCircleTangent = (fromPt: [number, number], toPt: [number, number], segLen: number): boolean =>
+          arcSign !== 0 && crossAt(fromPt, toPt) * arcSign >= 0.5 * circle.r * segLen;
         const curvesAlongCircle = (fromPt: [number, number], toPt: [number, number]): boolean => {
           const dx = toPt[0] - fromPt[0];
           const dy = toPt[1] - fromPt[1];
@@ -13143,16 +13522,21 @@ export function loopToEdges(
             ((circle.center[0] - fromPt[0]) * dx + (circle.center[1] - fromPt[1]) * dy) / circle.r;
           return actualDrop >= 0.5 * expectedDrop - 2e-6;
         };
-        let count = 4;
-        while (i + count < N) {
+        let count =
+          followsCircleTangent(p0, p1, seg1) &&
+          followsCircleTangent(p1, p2, seg2) &&
+          followsCircleTangent(p2, p3, seg3)
+            ? 4
+            : 0;
+        while (count >= 4 && i + count < N) {
           const prev = ordered[i + count - 1];
           const curr = ordered[i + count];
           const seg = Math.hypot(curr[0] - prev[0], curr[1] - prev[1]);
-          if (seg > 0.45 * circle.r) break;
+          if (seg > 0.45 * circle.r || seg < 0.35 * seg2) break;
           if (Math.abs(seg - seg2) > Math.max(0.35 * seg2, 0.2)) break;
           const dist = Math.abs(Math.hypot(curr[0] - circle.center[0], curr[1] - circle.center[1]) - circle.r);
           if (dist > 0.08 * circle.r && dist > 0.08) break;
-          if (!curvesAlongCircle(prev, curr)) break;
+          if (!curvesAlongCircle(prev, curr) || !followsCircleTangent(prev, curr, seg)) break;
           count++;
         }
         if (count >= 4) {
@@ -13172,7 +13556,8 @@ export function loopToEdges(
               leadSeg <= 0.45 * circle.r &&
               Math.abs(leadRadErr) <= clipTol &&
               leadRadErr <= maxOutwardRadErr &&
-              curvesAlongCircle(firstPt, prevPt)
+              curvesAlongCircle(firstPt, prevPt) &&
+              followsCircleTangent(prevPt, firstPt, leadSeg)
             ) {
               edges.pop();
               startIdx -= 1;
@@ -13192,7 +13577,8 @@ export function loopToEdges(
               trailSeg <= 0.45 * circle.r &&
               Math.abs(trailRadErr) <= clipTol &&
               trailRadErr <= maxOutwardRadErr &&
-              curvesAlongCircle(lastPt, nextPt)
+              curvesAlongCircle(lastPt, nextPt) &&
+              followsCircleTangent(lastPt, nextPt, trailSeg)
             ) {
               endIndex += 1;
             } else {
@@ -15881,9 +16267,9 @@ function offsetCylindricalFaceBoolean(
   const isSevereCheck = (c: { message: string }) => /bad orientation|zero area/i.test(c.message);
   const inputSevereCount = inputStrict ? 0 : solid.check().filter(isSevereCheck).length;
 
-  for (const tool of tools) {
+  const tryApply = (t: SmlibPart): SmlibPart | null => {
     try {
-      const candidate = distance < 0 ? solid.cut(tool) : solid.fuse(tool);
+      const candidate = distance < 0 ? solid.cut(t) : solid.fuse(t);
       const strict = candidate.isValid({ strict: true });
       const chk = strict ? [] : candidate.check();
       const candOk =
@@ -15891,14 +16277,32 @@ function offsetCylindricalFaceBoolean(
         (!inputStrict &&
           candidate.isValid() &&
           chk.filter(isSevereCheck).length <= inputSevereCount);
-      if (!candOk) continue;
-      if ([...candidate.solids()].length !== inputSolidsCount) continue;
+      if (!candOk) return null;
+      if ([...candidate.solids()].length !== inputSolidsCount) return null;
       const afterVol = candidate.volume;
       if (distance < 0 ? afterVol < beforeVol - 1e-6 : afterVol > beforeVol + 1e-6) {
         return candidate;
       }
     } catch {
       // try next tool
+    }
+    return null;
+  };
+
+  for (const tool of tools) {
+    const direct = tryApply(tool);
+    if (direct) return direct;
+    if (distance < 0 && (padMin === 0 || padMax === 0)) {
+      const shifts = padMax === 0 ? [1e-3, -1e-3, 2e-3, -2e-3] : [-1e-3, 1e-3, -2e-3, 2e-3];
+      for (const eps of shifts) {
+        try {
+          const shifted = tool.translate(d.x * eps, d.y * eps, d.z * eps);
+          const res = tryApply(shifted);
+          if (res) return res;
+        } catch {
+          // try next axial shift
+        }
+      }
     }
   }
   return null;
@@ -16068,17 +16472,13 @@ function offsetCoplanarPastVanishingProtrusion(
       const curVol = curPart.volume;
       let lo = 0;
       let hi = remaining;
-      let bestD = 0;
-      let bestPart: SmlibPart | null = null;
+      const cleanSteps: { d: number; part: SmlibPart }[] = [];
       const tryDist = (d: number): boolean => {
         if (!(d > 1e-3)) return false;
         try {
           const cand = curPart.offsetFaces(curFaces, d);
           if (isCleanStep(cand, curVol)) {
-            if (d > bestD) {
-              bestD = d;
-              bestPart = cand;
-            }
+            cleanSteps.push({ d, part: cand });
             return true;
           }
         } catch {
@@ -16097,91 +16497,116 @@ function offsetCoplanarPastVanishingProtrusion(
         if (tryDist(mid)) lo = mid;
         else hi = mid;
       }
-      if (!bestPart || !(bestD > 1e-3)) return null;
+      if (cleanSteps.length === 0) return null;
 
-      const s1: SmlibPart = bestPart;
-      const pMid = curPlane + bestD;
-      const midFaces = findCoplanarFaces(s1, pMid);
-      if (midFaces.length === 0) return null;
+      // Prefer a candidate with margin from the vanishing apex so the local trim cut
+      // does not land on a grazing sliver where strict validity becomes flaky.
+      const safeMargin = Math.min(1.0, remaining * 0.15);
+      const safeSteps = cleanSteps
+        .filter((c) => remaining - c.d >= safeMargin)
+        .sort((a, b) => b.d - a.d);
+      const razorSteps = cleanSteps
+        .filter((c) => remaining - c.d < safeMargin)
+        .sort((a, b) => b.d - a.d);
+      const orderedSteps = [...safeSteps, ...razorSteps];
 
-      const vanishing = collectVanishingProtrusion(midFaces, pMid, targetPlane);
-      if (vanishing.length === 0) return null;
+      let advanced = false;
+      for (const cand of orderedSteps) {
+        const s1: SmlibPart = cand.part;
+        const pMid = curPlane + cand.d;
+        const midFaces = findCoplanarFaces(s1, pMid);
+        if (midFaces.length === 0) continue;
 
-      let vuMin = Infinity;
-      let vuMax = -Infinity;
-      let vvMin = Infinity;
-      let vvMax = -Infinity;
-      let vMaxN = pMid;
-      for (const vf of vanishing) {
-        const bb = vf.bbox();
-        const ur = boxRangeAlong(bb, u);
-        const vr = boxRangeAlong(bb, v);
-        const nr = boxRangeAlong(bb, n);
-        if (ur.min < vuMin) vuMin = ur.min;
-        if (ur.max > vuMax) vuMax = ur.max;
-        if (vr.min < vvMin) vvMin = vr.min;
-        if (vr.max > vvMax) vvMax = vr.max;
-        if (nr.max > vMaxN) vMaxN = nr.max;
-      }
-      if (!(vuMax - vuMin > 1e-4) || !(vvMax - vvMin > 1e-4) || !(vMaxN - pMid > 1e-4)) {
-        return null;
-      }
+        const vanishing = collectVanishingProtrusion(midFaces, pMid, targetPlane);
+        if (vanishing.length === 0) continue;
 
-      const uvPad = 0.2;
-      const inVanishing = (cand: Face) => vanishing.some((vf) => vf.equals(cand));
-      const inMid = (cand: Face) => midFaces.some((mf) => mf.equals(cand));
-      const boundingWalls: Face[] = [];
-      for (const vf of vanishing) {
-        for (const nb of vf.neighbors()) {
-          if (inVanishing(nb) || inMid(nb) || boundingWalls.some((w) => w.equals(nb))) continue;
-          if (boxRangeAlong(nb.bbox(), n).min < pMid - 0.05) {
-            boundingWalls.push(nb);
+        let vuMin = Infinity;
+        let vuMax = -Infinity;
+        let vvMin = Infinity;
+        let vvMax = -Infinity;
+        let vMaxN = pMid;
+        for (const vf of vanishing) {
+          const bb = vf.bbox();
+          const ur = boxRangeAlong(bb, u);
+          const vr = boxRangeAlong(bb, v);
+          const nr = boxRangeAlong(bb, n);
+          if (ur.min < vuMin) vuMin = ur.min;
+          if (ur.max > vuMax) vuMax = ur.max;
+          if (vr.min < vvMin) vvMin = vr.min;
+          if (vr.max > vvMax) vvMax = vr.max;
+          if (nr.max > vMaxN) vMaxN = nr.max;
+        }
+        if (!(vuMax - vuMin > 1e-4) || !(vvMax - vvMin > 1e-4) || !(vMaxN - pMid > 1e-4)) {
+          continue;
+        }
+
+        const uvPad = 0.2;
+        const inVanishing = (c: Face) => vanishing.some((vf) => vf.equals(c));
+        const inMid = (c: Face) => midFaces.some((mf) => mf.equals(c));
+        const boundingWalls: Face[] = [];
+        for (const vf of vanishing) {
+          for (const nb of vf.neighbors()) {
+            if (inVanishing(nb) || inMid(nb) || boundingWalls.some((w) => w.equals(nb))) continue;
+            if (boxRangeAlong(nb.bbox(), n).min < pMid - 0.05) {
+              boundingWalls.push(nb);
+            }
           }
         }
-      }
-      for (const other of s1.faces()) {
-        if (inVanishing(other) || inMid(other) || boundingWalls.some((w) => w.equals(other))) continue;
-        const otherBb = other.bbox();
-        if (boxRangeAlong(otherBb, n).max <= pMid + 0.05) continue;
-        const ou = boxRangeAlong(otherBb, u);
-        const ov = boxRangeAlong(otherBb, v);
-        if (
-          ou.max >= vuMin - uvPad &&
-          ou.min <= vuMax + uvPad &&
-          ov.max >= vvMin - uvPad &&
-          ov.min <= vvMax + uvPad
-        ) {
-          return null;
+        let overlapsOther = false;
+        for (const other of s1.faces()) {
+          if (inVanishing(other) || inMid(other) || boundingWalls.some((w) => w.equals(other))) continue;
+          const otherBb = other.bbox();
+          if (boxRangeAlong(otherBb, n).max <= pMid + 0.05) continue;
+          const ou = boxRangeAlong(otherBb, u);
+          const ov = boxRangeAlong(otherBb, v);
+          if (
+            ou.max >= vuMin - uvPad &&
+            ou.min <= vuMax + uvPad &&
+            ov.max >= vvMin - uvPad &&
+            ov.min <= vvMax + uvPad
+          ) {
+            overlapsOther = true;
+            break;
+          }
         }
-      }
+        if (overlapsOther) continue;
 
-      const uMid = 0.5 * (vuMin + vuMax);
-      const vMid = 0.5 * (vvMin + vvMax);
-      const cutOrigin: [number, number, number] = [
-        u.x * uMid + v.x * vMid + n.x * pMid,
-        u.y * uMid + v.y * vMid + n.y * pMid,
-        u.z * uMid + v.z * vMid + n.z * pMid,
-      ];
-      const cutPlane = new smlib.Plane(cutOrigin, [u.x, u.y, u.z], [n.x, n.y, n.z]);
-      const cutBox = smlib
-        .Rectangle(vuMax - vuMin + uvPad * 2, vvMax - vvMin + uvPad * 2)
-        .on(cutPlane)
-        .extrude(vMaxN - pMid + 1.0);
-      const trimmed = s1.cut(cutBox);
-      if (
-        !trimmed.isValid({ strict: true }) ||
-        [...trimmed.solids()].length !== baseSolids ||
-        !Number.isFinite(trimmed.volume) ||
-        trimmed.volume <= 1e-4
-      ) {
-        return null;
-      }
+        const uMid = 0.5 * (vuMin + vuMax);
+        const vMid = 0.5 * (vvMin + vvMax);
+        const cutOrigin: [number, number, number] = [
+          u.x * uMid + v.x * vMid + n.x * pMid,
+          u.y * uMid + v.y * vMid + n.y * pMid,
+          u.z * uMid + v.z * vMid + n.z * pMid,
+        ];
+        const cutPlane = new smlib.Plane(cutOrigin, [u.x, u.y, u.z], [n.x, n.y, n.z]);
+        const cutBox = smlib
+          .Rectangle(vuMax - vuMin + uvPad * 2, vvMax - vvMin + uvPad * 2)
+          .on(cutPlane)
+          .extrude(vMaxN - pMid + 1.0);
+        let trimmed: SmlibPart;
+        try {
+          trimmed = s1.cut(cutBox);
+        } catch {
+          continue;
+        }
+        if (
+          !trimmed.isValid({ strict: true }) ||
+          [...trimmed.solids()].length !== baseSolids ||
+          !Number.isFinite(trimmed.volume) ||
+          trimmed.volume <= 1e-4
+        ) {
+          continue;
+        }
 
-      const nextFaces = findCoplanarFaces(trimmed, pMid);
-      if (nextFaces.length === 0) return null;
-      curPart = trimmed;
-      curFaces = nextFaces;
-      curPlane = pMid;
+        const nextFaces = findCoplanarFaces(trimmed, pMid);
+        if (nextFaces.length === 0) continue;
+        curPart = trimmed;
+        curFaces = nextFaces;
+        curPlane = pMid;
+        advanced = true;
+        break;
+      }
+      if (!advanced) return null;
     }
 
     if (
@@ -16290,25 +16715,72 @@ function pullConcaveBoundaryCap(
       p.z <= bb.max.z + tol;
 
     if (distance < 0) {
+      const ext = capUvExtents(cap, normal, origin);
+      const maxExpected = (ext.uMax - ext.uMin) * (ext.vMax - ext.vMin) * Math.abs(distance) * 1.2 + 1.0;
+      const baseSolids = [...part.solids()].length;
+      const isOutside = (pt: [number, number, number]): boolean => {
+        try {
+          return part.classify(pt)[0] === 'outside';
+        } catch {
+          return false;
+        }
+      };
       const buildPocketVoid = (reach: number) => {
-        const pocketBox = localCapBox(smlib, cap, normal, origin, 0, reach);
-        const allVoids = pocketBox.cut(part);
-        const voids = [...allVoids.solids()];
-        if (voids.length === 0) return null;
-        voids.sort((a, b) => {
-          const aHit = pointInBox(origin, a.bbox(), 0.2) ? 1 : 0;
-          const bHit = pointInBox(origin, b.bbox(), 0.2) ? 1 : 0;
-          if (aHit !== bHit) return bHit - aHit;
-          return b.volume - a.volume;
-        });
-        const mv = voids[0]!;
-        const caps = [...mv.faces()].filter((item) => {
-          if (!item.isPlanar) return false;
-          const fn = item.normalAt();
-          if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z < 0.999) return false;
-          return Math.abs(signedAlong(normal, item.center(), origin) - reach) < 0.05;
-        });
-        return { mainVoid: mv, backCaps: caps };
+        for (const uvPad of [0, 0.5, 1.0]) {
+          let allVoids: SmlibPart;
+          try {
+            const pocketBox = localCapBox(smlib, cap, normal, origin, 0, reach, uvPad);
+            allVoids = pocketBox.cut(part);
+          } catch {
+            continue;
+          }
+          const voids = [...allVoids.solids()];
+          if (voids.length === 0) continue;
+          voids.sort((a, b) => {
+            const aHit = pointInBox(origin, a.bbox(), 0.2) ? 1 : 0;
+            const bHit = pointInBox(origin, b.bbox(), 0.2) ? 1 : 0;
+            if (aHit !== bHit) return bHit - aHit;
+            return b.volume - a.volume;
+          });
+          const mv = voids[0]!;
+          if (uvPad > 0) {
+            let safePad = true;
+            for (const mf of mv.faces()) {
+              if (!mf.isPlanar) continue;
+              const mc = mf.center();
+              const dx = mc.x - origin.x;
+              const dy = mc.y - origin.y;
+              const dz = mc.z - origin.z;
+              const mu = dx * ext.u.x + dy * ext.u.y + dz * ext.u.z;
+              const mvCoord = dx * ext.v.x + dy * ext.v.y + dz * ext.v.z;
+              const onOuterPad =
+                Math.abs(mu - (ext.uMin - uvPad)) < 0.05 ||
+                Math.abs(mu - (ext.uMax + uvPad)) < 0.05 ||
+                Math.abs(mvCoord - (ext.vMin - uvPad)) < 0.05 ||
+                Math.abs(mvCoord - (ext.vMax + uvPad)) < 0.05;
+              if (!onOuterPad) continue;
+              if (
+                !isOutside([
+                  mc.x + normal.x * distance,
+                  mc.y + normal.y * distance,
+                  mc.z + normal.z * distance,
+                ])
+              ) {
+                safePad = false;
+                break;
+              }
+            }
+            if (!safePad) continue;
+          }
+          const caps = [...mv.faces()].filter((item) => {
+            if (!item.isPlanar) return false;
+            const fn = item.normalAt();
+            if (fn.x * normal.x + fn.y * normal.y + fn.z * normal.z < 0.999) return false;
+            return Math.abs(signedAlong(normal, item.center(), origin) - reach) < 0.05;
+          });
+          return { mainVoid: mv, backCaps: caps, uvPad };
+        }
+        return null;
       };
 
       const baseVoid = buildPocketVoid(forwardReach);
@@ -16317,13 +16789,23 @@ function pullConcaveBoundaryCap(
       for (const bc of baseVoid.backCaps) {
         tool = tool.fuse(smlib.extrude(bc, -distance, { direction: [normal.x, normal.y, normal.z] }));
       }
+      const inputStrict = part.isValid({ strict: true });
       const baseFaceCount = part.faces().length;
       let res: SmlibPart | null = null;
       try {
         const direct = mergeSmoothSplits(
           part.cut(tool.translate(normal.x * distance, normal.y * distance, normal.z * distance)),
+          undefined,
+          1e-4,
         );
-        if (direct.isValid() && direct.volume > 1e-6 && direct.volume < baseVol - 1e-4) {
+        if (
+          direct.isValid() &&
+          (!inputStrict || direct.isValid({ strict: true })) &&
+          direct.volume > 1e-6 &&
+          direct.volume < baseVol - 1e-4 &&
+          (baseVoid.uvPad === 0 ||
+            ([...direct.solids()].length === baseSolids && baseVol - direct.volume <= maxExpected))
+        ) {
           res = direct;
         }
       } catch {}
@@ -16345,14 +16827,152 @@ function pullConcaveBoundaryCap(
               part
                 .fuse(healVoid.mainVoid)
                 .cut(healTool.translate(normal.x * distance, normal.y * distance, normal.z * distance)),
+              undefined,
+              1e-4,
             );
             if (
               healed.isValid() &&
+              (!inputStrict || healed.isValid({ strict: true })) &&
               healed.volume > 1e-6 &&
               healed.volume < baseVol - 1e-4 &&
+              (healVoid.uvPad === 0 ||
+                ([...healed.solids()].length === baseSolids && baseVol - healed.volume <= maxExpected)) &&
               (!res || healed.faces().length < res.faces().length)
             ) {
               res = healed;
+            }
+          }
+        } catch {}
+      }
+
+      // Prismatic open-air void sweep fallback: when an open-sided concave-filleted shelf
+      // meets outer curved/tangent walls (e.g. R=74), `part.cut(tool)` hits coplanar/tangent
+      // squeeze vertices. If `tool` is a pure prism between two opposing open-air planar end
+      // caps, re-extrude its cross-section past both ends and pad any remaining open-air side
+      // walls so the cut exits cleanly past curved bounding walls.
+      if (!res) {
+        try {
+          const faceFacesOpenAir = (
+            tf: Face,
+            dir: { x: number; y: number; z: number },
+            dist: number,
+            shift = 0,
+          ): boolean => {
+            const tc = tf.center();
+            const samples: { x: number; y: number; z: number }[] = [tc];
+            try {
+              const verts = [...tf.vertices()];
+              const step = Math.max(1, Math.floor(verts.length / 8));
+              for (let vi = 0; vi < verts.length; vi += step) {
+                const p = verts[vi]!.point;
+                samples.push({
+                  x: p.x * 0.98 + tc.x * 0.02,
+                  y: p.y * 0.98 + tc.y * 0.02,
+                  z: p.z * 0.98 + tc.z * 0.02,
+                });
+              }
+            } catch {
+              // Keep center sample only.
+            }
+            return samples.every((s) =>
+              isOutside([
+                s.x + normal.x * shift + dir.x * dist,
+                s.y + normal.y * shift + dir.y * dist,
+                s.z + normal.z * shift + dir.z * dist,
+              ]),
+            );
+          };
+
+          const perpPlanar = [...tool.faces()].filter((tf) => {
+            if (!tf.isPlanar || !(tf.area > 1e-6)) return false;
+            const fn = tf.normalAt();
+            return Math.abs(fn.x * normal.x + fn.y * normal.y + fn.z * normal.z) < 0.05;
+          });
+          let cleanSweep: SmlibPart | null = null;
+          let sweepAxis: { x: number; y: number; z: number } | null = null;
+          for (let i = 0; i < perpPlanar.length && !cleanSweep; i += 1) {
+            const capA = perpPlanar[i]!;
+            const nA = capA.normalAt();
+            const aLen = Math.hypot(nA.x, nA.y, nA.z) || 1;
+            const w = { x: nA.x / aLen, y: nA.y / aLen, z: nA.z / aLen };
+            const cA = capA.center();
+            for (let j = i + 1; j < perpPlanar.length; j += 1) {
+              const capB = perpPlanar[j]!;
+              const nB = capB.normalAt();
+              const bLen = Math.hypot(nB.x, nB.y, nB.z) || 1;
+              const dotAB = (nA.x * nB.x + nA.y * nB.y + nA.z * nB.z) / (aLen * bLen);
+              if (dotAB > -0.999) continue;
+              const areaRatio = Math.min(capA.area, capB.area) / Math.max(capA.area, capB.area);
+              if (areaRatio <= 0.99) continue;
+              const cB = capB.center();
+              const spanW = (cA.x - cB.x) * w.x + (cA.y - cB.y) * w.y + (cA.z - cB.z) * w.z;
+              if (!(spanW > 1e-3)) continue;
+              if (Math.abs(tool.volume - capA.area * spanW) > tool.volume * 0.02 + 0.5) continue;
+              const negW = { x: -w.x, y: -w.y, z: -w.z };
+              if (
+                !faceFacesOpenAir(capA, w, 0.1, 0) ||
+                !faceFacesOpenAir(capA, w, 1.0, 0) ||
+                !faceFacesOpenAir(capA, w, 0.1, distance) ||
+                !faceFacesOpenAir(capA, w, 1.0, distance) ||
+                !faceFacesOpenAir(capB, negW, 0.1, 0) ||
+                !faceFacesOpenAir(capB, negW, 1.0, 0) ||
+                !faceFacesOpenAir(capB, negW, 0.1, distance) ||
+                !faceFacesOpenAir(capB, negW, 1.0, distance)
+              ) {
+                continue;
+              }
+              cleanSweep = smlib
+                .extrude(capA, spanW + 4.0, { direction: [negW.x, negW.y, negW.z] })
+                .translate(w.x * 2.0, w.y * 2.0, w.z * 2.0);
+              sweepAxis = w;
+              break;
+            }
+          }
+
+          if (cleanSweep && sweepAxis) {
+            const w = sweepAxis;
+            let sweep: SmlibPart = cleanSweep;
+            const sideFaces = [...sweep.faces()];
+            for (const sf of sideFaces) {
+              if (!sf.isPlanar || !(sf.area > 1e-6)) continue;
+              const rawSn = sf.normalAt();
+              const snLen = Math.hypot(rawSn.x, rawSn.y, rawSn.z);
+              if (snLen < 1e-8) continue;
+              const sn = { x: rawSn.x / snLen, y: rawSn.y / snLen, z: rawSn.z / snLen };
+              if (Math.abs(sn.x * normal.x + sn.y * normal.y + sn.z * normal.z) >= 0.05) continue;
+              if (Math.abs(sn.x * w.x + sn.y * w.y + sn.z * w.z) >= 0.05) continue;
+              if (
+                faceFacesOpenAir(sf, sn, 0.1, 0) &&
+                faceFacesOpenAir(sf, sn, 2.0, 0) &&
+                faceFacesOpenAir(sf, sn, 0.1, distance * 0.5) &&
+                faceFacesOpenAir(sf, sn, 0.1, distance) &&
+                faceFacesOpenAir(sf, sn, 2.0, distance)
+              ) {
+                try {
+                  const fused: SmlibPart = sweep.fuse(sf.extrude(2.0));
+                  if (fused.isValid() && Number.isFinite(fused.volume) && fused.volume > sweep.volume) {
+                    sweep = fused;
+                  }
+                } catch {
+                  // Keep previous sweep.
+                }
+              }
+            }
+            const cutter = sweep.translate(normal.x * distance, normal.y * distance, normal.z * distance);
+            const cut = part.cut(cutter);
+            const drop = baseVol - cut.volume;
+            if (
+              cut.isValid() &&
+              (!inputStrict || cut.isValid({ strict: true })) &&
+              [...cut.solids()].length === baseSolids &&
+              Number.isFinite(cut.volume) &&
+              cut.volume > 1e-6 &&
+              cut.volume < baseVol - 1e-4 &&
+              drop <= maxExpected
+            ) {
+              let out = mergeSmoothSplits(cut, undefined, 1e-4);
+              if (inputStrict && !out.isValid({ strict: true })) out = cut;
+              res = out;
             }
           }
         } catch {}
@@ -17435,6 +18055,7 @@ function localCapBox(
   origin: { x: number; y: number; z: number },
   alongMin: number,
   alongMax: number,
+  uvPad = 0,
 ): SmlibPart {
   const { u, uMin, uMax, vMin, vMax } = capUvExtents(cap, normal, origin);
   const baseOrigin: [number, number, number] = [
@@ -17444,10 +18065,10 @@ function localCapBox(
   ];
   const plane = new smlib.Plane(baseOrigin, [u.x, u.y, u.z], [normal.x, normal.y, normal.z]);
   const sketch = smlib.Polygon(
-    [uMin, vMin, 0],
-    [uMax, vMin, 0],
-    [uMax, vMax, 0],
-    [uMin, vMax, 0],
+    [uMin - uvPad, vMin - uvPad, 0],
+    [uMax + uvPad, vMin - uvPad, 0],
+    [uMax + uvPad, vMax + uvPad, 0],
+    [uMin - uvPad, vMax + uvPad, 0],
   ).on(plane);
   return sketch.extrude(Math.max(1e-3, alongMax - alongMin));
 }
@@ -18213,17 +18834,27 @@ function filletWithOverlapRetry(
   options?: {
     filletType?: 'constant' | 'chordLength' | 'variable';
     radiusEnd?: number;
-    continuity?: 'circular' | 'G2' | 'G3' | 'custom';
+    continuity?: 'circular' | 'G2' | 'G3' | 'custom' | 'print';
+    printFlip?: boolean;
+    printAngle?: number;
     fullness?: number;
     cornerFlavor?: 'patch' | 'mitre' | 'setback';
     concentricWall?: boolean;
     concentricWallRef?: 'outer' | 'inner';
     propagate?: boolean;
     previewFast?: boolean;
+    cutOp?: (target: SmlibPart, tool: SmlibPart) => SmlibPart;
   },
 ): SmlibPart {
   const filletType = options?.filletType ?? 'constant';
   const isVariable = filletType === 'variable' && options?.radiusEnd != null && options.radiusEnd > 0;
+  if (!isVariable && options?.continuity === 'print') {
+    return buildPrintHybridFillet(work, selected, radius, {
+      propagate: options.propagate,
+      flip: options.printFlip === true,
+      angleDeg: options.printAngle,
+    });
+  }
   const initialWallPairs = findWallCornerPairs(selected);
   const concentric =
     !isVariable && filletType === 'constant' && options?.concentricWall
@@ -18484,6 +19115,10 @@ function filletWithOverlapRetry(
       }
     }
     if (Array.isArray(radiusArg)) throw err;
+    if (isCornerOrKernelFail) {
+      const convexArc = tryConvexArcPlaneFillet(smlib, work, selected, radius, options?.cutOp);
+      if (convexArc) return convexArc;
+    }
     if ((isCornerOrKernelFail || isOverlap) && selected.length > 1) {
       // Connected-component fallback: when a multi-edge fillet spans disjoint edge chains
       // (or chains that only interact across a thin wall/tangent pinch), applying one
@@ -18680,7 +19315,8 @@ function filletWithOverlapRetry(
     }
     const fallback =
       tryConcaveCircularPocketRolloverFillet(smlib, work, selected, radius) ??
-      tryConcaveLinearFillet(smlib, work, selected, radius);
+      tryConcaveLinearFillet(smlib, work, selected, radius) ??
+      (!isCornerOrKernelFail ? tryConvexArcPlaneFillet(smlib, work, selected, radius, options?.cutOp) : null);
     if (fallback) return fallback;
     throw err;
   }
@@ -18840,6 +19476,449 @@ function tryConcaveCircularPocketRolloverFillet(
   return current;
 }
 
+/**
+ * Exact analytic rolling-ball fillet cutter for convex 90° `Cylinder × Plane` circular arc edges.
+ * When SMLib's corner solver fails at a three-way boundary vertex (e.g. an outer cylinder rim
+ * clipped by oblique planar side walls), revolve the exact quarter-round cutout profile along
+ * each arc's span — extending only ends that exit into open air so flat corner walls cut cleanly
+ * without leaving slivers — and subtract it from the solid.
+ */
+function tryConvexArcPlaneFillet(
+  smlib: typeof import('@classcad/smlibwasm'),
+  solid: SmlibPart,
+  selected: Edge[],
+  radius: number,
+  cutOp?: (target: SmlibPart, tool: SmlibPart) => SmlibPart,
+): SmlibPart | null {
+  if (selected.length === 0 || !(radius > 1e-4)) return null;
+  type ArcSpec = {
+    center: [number, number, number];
+    nPlane: [number, number, number];
+    b1: [number, number, number];
+    b2: [number, number, number];
+    bigR: number;
+    angStart: number;
+    angEnd: number;
+  };
+  const twoPi = Math.PI * 2;
+  const specs: ArcSpec[] = [];
+
+  for (const edge of selected) {
+    if (edge.geomType !== 'circle') return null;
+    const faces = [...edge.faces()];
+    if (faces.length !== 2) return null;
+    const cylFace = faces.find((f) => f.geomType === 'cylinder');
+    const planeFace = faces.find((f) => f.isPlanar);
+    if (!cylFace || !planeFace) return null;
+
+    const p0 = edge.start;
+    const p2 = edge.end;
+    // Closed 360° circle edges are handled directly by SMLib.
+    if (Math.hypot(p2.x - p0.x, p2.y - p0.y, p2.z - p0.z) <= 1e-3) return null;
+    const p1 = edge.pointAt(0.5);
+
+    const ax = p1.x - p0.x, ay = p1.y - p0.y, az = p1.z - p0.z;
+    const bx = p2.x - p0.x, by = p2.y - p0.y, bz = p2.z - p0.z;
+    const cx = ay * bz - az * by;
+    const cy = az * bx - ax * bz;
+    const cz = ax * by - ay * bx;
+    const cLen2 = cx * cx + cy * cy + cz * cz;
+    if (!(cLen2 > 1e-10)) return null;
+    const a2 = ax * ax + ay * ay + az * az;
+    const b2Len = bx * bx + by * by + bz * bz;
+    const cxaX = cy * az - cz * ay, cxaY = cz * ax - cx * az, cxaZ = cx * ay - cy * ax;
+    const bxcX = by * cz - bz * cy, bxcY = bz * cx - bx * cz, bxcZ = bx * cy - by * cx;
+    const inv2c2 = 1 / (2 * cLen2);
+    const center: [number, number, number] = [
+      p0.x + (b2Len * cxaX + a2 * bxcX) * inv2c2,
+      p0.y + (b2Len * cxaY + a2 * bxcY) * inv2c2,
+      p0.z + (b2Len * cxaZ + a2 * bxcZ) * inv2c2,
+    ];
+    const bigR = Math.hypot(p0.x - center[0], p0.y - center[1], p0.z - center[2]);
+    if (!(bigR > 1e-3) || !(bigR - radius > 0.2)) return null;
+
+    const nPlaneRaw = planeFace.normalAt(p1);
+    const nPlaneLen = Math.hypot(nPlaneRaw.x, nPlaneRaw.y, nPlaneRaw.z) || 1;
+    const nPlane: [number, number, number] = [
+      nPlaneRaw.x / nPlaneLen,
+      nPlaneRaw.y / nPlaneLen,
+      nPlaneRaw.z / nPlaneLen,
+    ];
+    const nCylRaw = cylFace.normalAt(p1);
+    const nCylLen = Math.hypot(nCylRaw.x, nCylRaw.y, nCylRaw.z) || 1;
+    const nCyl: [number, number, number] = [
+      nCylRaw.x / nCylLen,
+      nCylRaw.y / nCylLen,
+      nCylRaw.z / nCylLen,
+    ];
+    // Cylinder must be perpendicular to plane, convex (outward normal away from axis),
+    // and lie on the -nPlane side of the plane face.
+    if (Math.abs(nPlane[0] * nCyl[0] + nPlane[1] * nCyl[1] + nPlane[2] * nCyl[2]) > 1e-2) return null;
+    const radDot =
+      ((p1.x - center[0]) * nCyl[0] + (p1.y - center[1]) * nCyl[1] + (p1.z - center[2]) * nCyl[2]) / bigR;
+    if (radDot < 0.98) return null;
+    const cylCenter = cylFace.center();
+    const cylSide =
+      (cylCenter.x - p1.x) * nPlane[0] +
+      (cylCenter.y - p1.y) * nPlane[1] +
+      (cylCenter.z - p1.z) * nPlane[2];
+    if (cylSide >= -1e-4) return null;
+
+    // Build orthonormal basis (b1, b2) in the plane with b1 x b2 = nPlane.
+    const ref: [number, number, number] = Math.abs(nPlane[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const rx = ref[1] * nPlane[2] - ref[2] * nPlane[1];
+    const ry = ref[2] * nPlane[0] - ref[0] * nPlane[2];
+    const rz = ref[0] * nPlane[1] - ref[1] * nPlane[0];
+    const rLen = Math.hypot(rx, ry, rz) || 1;
+    const b1: [number, number, number] = [rx / rLen, ry / rLen, rz / rLen];
+    const b2: [number, number, number] = [
+      nPlane[1] * b1[2] - nPlane[2] * b1[1],
+      nPlane[2] * b1[0] - nPlane[0] * b1[2],
+      nPlane[0] * b1[1] - nPlane[1] * b1[0],
+    ];
+    const angOf = (pt: { x: number; y: number; z: number }) => {
+      const dx = pt.x - center[0];
+      const dy = pt.y - center[1];
+      const dz = pt.z - center[2];
+      return Math.atan2(dx * b2[0] + dy * b2[1] + dz * b2[2], dx * b1[0] + dy * b1[1] + dz * b1[2]);
+    };
+    const a0 = angOf(p0);
+    const am = angOf(p1);
+    const a1 = angOf(p2);
+    const dMid = ((am - a0) % twoPi + twoPi) % twoPi;
+    const dEnd = ((a1 - a0) % twoPi + twoPi) % twoPi;
+    const angStart = dMid < dEnd ? a0 : a1;
+    const angEnd = dMid < dEnd ? a0 + dEnd : a1 + (twoPi - dEnd);
+    if (!(angEnd - angStart > 1e-4) || angEnd - angStart >= twoPi - 1e-3) return null;
+
+    specs.push({ center, nPlane, b1, b2, bigR, angStart, angEnd });
+  }
+
+  const inputStrict = solid.isValid({ strict: true });
+  const baseSolids = [...solid.solids()].length;
+  const clsOf = (part: SmlibPart, pt: [number, number, number]) => {
+    const c = part.classify(pt);
+    return Array.isArray(c) ? c[0] : c;
+  };
+  const eps = Math.max(0.05, Math.min(0.2, radius * 0.05));
+  const rArc = radius + Math.min(5e-4, radius * 5e-4);
+  let cur = solid;
+
+  try {
+    // Coaxial full-ring fast path: when every convex Cylinder x Plane arc on a shared
+    // (center, nPlane, bigR) circle is selected, revolve ONE 360° quarter-round cutter with
+    // its seam centered in the longest empty-air angular gap so all corners cut simultaneously
+    // without radial end-cap collisions or extra seam splits.
+    const first = specs[0]!;
+    const allCoaxial = specs.every(
+      (s) =>
+        Math.hypot(
+          s.center[0] - first.center[0],
+          s.center[1] - first.center[1],
+          s.center[2] - first.center[2],
+        ) <= 0.05 &&
+        Math.abs(s.bigR - first.bigR) <= 0.05 &&
+        s.nPlane[0] * first.nPlane[0] +
+          s.nPlane[1] * first.nPlane[1] +
+          s.nPlane[2] * first.nPlane[2] >=
+          0.99,
+    );
+    if (allCoaxial) {
+      const { center, nPlane, b1, b2, bigR } = first;
+      const isSelected = (cand: Edge) => selected.some((se) => se.equals(cand));
+      const hasUnselectedRimEdge = [...solid.edges()].some((cand) => {
+        if (cand.geomType !== 'circle' || isSelected(cand)) return false;
+        const pts = [cand.start, cand.pointAt(0.5), cand.end];
+        const onCircle = pts.every((pt) => {
+          const dx = pt.x - center[0];
+          const dy = pt.y - center[1];
+          const dz = pt.z - center[2];
+          const h = dx * nPlane[0] + dy * nPlane[1] + dz * nPlane[2];
+          if (Math.abs(h) > 0.05) return false;
+          const rad = Math.hypot(dx - h * nPlane[0], dy - h * nPlane[1], dz - h * nPlane[2]);
+          return Math.abs(rad - bigR) <= 0.05;
+        });
+        if (!onCircle) return false;
+        const cfs = [...cand.faces()];
+        if (cfs.length !== 2) return false;
+        const cf = cfs.find((f) => f.geomType === 'cylinder');
+        const pf = cfs.find((f) => f.isPlanar);
+        if (!cf || !pf) return false;
+        const midPt = cand.pointAt(0.5);
+        const fn = pf.normalAt(midPt);
+        const cn = cf.normalAt(midPt);
+        const fnLen = Math.hypot(fn.x, fn.y, fn.z) || 1;
+        const cnLen = Math.hypot(cn.x, cn.y, cn.z) || 1;
+        return Math.abs((fn.x * cn.x + fn.y * cn.y + fn.z * cn.z) / (fnLen * cnLen)) <= 0.05;
+      });
+      if (!hasUnselectedRimEdge) {
+        const samples = 32;
+        const isEmpty = new Array<boolean>(samples);
+        for (let i = 0; i < samples; i += 1) {
+          const ang = (i * twoPi) / samples;
+          const ca = Math.cos(ang);
+          const sa = Math.sin(ang);
+          const radX = ca * b1[0] + sa * b2[0];
+          const radY = ca * b1[1] + sa * b2[1];
+          const radZ = ca * b1[2] + sa * b2[2];
+          isEmpty[i] = [0.15, 0.5, 0.85].every((frac) => {
+            const rProbe = bigR - radius * frac;
+            const hProbe = -radius * 0.5;
+            return (
+              clsOf(solid, [
+                center[0] + radX * rProbe + nPlane[0] * hProbe,
+                center[1] + radY * rProbe + nPlane[1] * hProbe,
+                center[2] + radZ * rProbe + nPlane[2] * hProbe,
+              ]) === 'outside'
+            );
+          });
+        }
+        let bestRun = 0;
+        let bestStart = 0;
+        for (let i = 0; i < samples; i += 1) {
+          if (!isEmpty[i]) continue;
+          let run = 0;
+          while (run < samples && isEmpty[(i + run) % samples]) run += 1;
+          if (run > bestRun) {
+            bestRun = run;
+            bestStart = i;
+          }
+        }
+        const seamIdx = bestRun > 0 ? (bestStart + (bestRun - 1) * 0.5) : 0;
+        const seamAng = (seamIdx * twoPi) / samples;
+        const buildRing = (startA: number, deg: number): SmlibPart => {
+          const cs = Math.cos(startA);
+          const ss = Math.sin(startA);
+          const uDir: [number, number, number] = [
+            cs * b1[0] + ss * b2[0],
+            cs * b1[1] + ss * b2[1],
+            cs * b1[2] + ss * b2[2],
+          ];
+          const pn: [number, number, number] = [
+            uDir[1] * nPlane[2] - uDir[2] * nPlane[1],
+            uDir[2] * nPlane[0] - uDir[0] * nPlane[2],
+            uDir[0] * nPlane[1] - uDir[1] * nPlane[0],
+          ];
+          const revolvePlane = new smlib.Plane(center, uDir, pn);
+          const cx = bigR - radius;
+          const cy = -radius;
+          const aStart: [number, number, number] = [cx + rArc, cy, 0];
+          const aMid: [number, number, number] = [
+            cx + rArc * Math.SQRT1_2,
+            cy + rArc * Math.SQRT1_2,
+            0,
+          ];
+          const aEnd: [number, number, number] = [cx, cy + rArc, 0];
+          const wire = new smlib.Wire([
+            smlib.Line([cx, eps, 0], [bigR + eps, eps, 0]),
+            smlib.Line([bigR + eps, eps, 0], [bigR + eps, cy, 0]),
+            smlib.Line([bigR + eps, cy, 0], aStart),
+            smlib.ThreePointArc(aStart, aMid, aEnd),
+            smlib.Line(aEnd, [cx, eps, 0]),
+          ]);
+          return wire.toSketch().on(revolvePlane).revolve(new smlib.Axis(center, nPlane), deg);
+        };
+        const isSevereRingCheck = (c: { message: string }) =>
+          /bad orientation|bInsideOut|zero area|self-intersect/i.test(c.message);
+        const checkRing = (prev: SmlibPart, cand: SmlibPart): boolean => {
+          if (
+            !cand.isValid() ||
+            [...cand.solids()].length !== baseSolids ||
+            !Number.isFinite(cand.volume) ||
+            !(cand.volume < prev.volume - 1e-4)
+          ) {
+            return false;
+          }
+          if (inputStrict && !cand.isValid({ strict: true })) {
+            const severe = cand.check().filter(isSevereRingCheck);
+            if (severe.length > 0) return false;
+          }
+          const b0 = prev.bbox();
+          const b1Box = cand.bbox();
+          return !(
+            b1Box.min.x < b0.min.x - 0.05 ||
+            b1Box.max.x > b0.max.x + 0.05 ||
+            b1Box.min.y < b0.min.y - 0.05 ||
+            b1Box.max.y > b0.max.y + 0.05 ||
+            b1Box.min.z < b0.min.z - 0.05 ||
+            b1Box.max.z > b0.max.z + 0.05
+          );
+        };
+        const applyRingCut = (prev: SmlibPart, tool: SmlibPart): SmlibPart | null => {
+          try {
+            const cand = prev.cut(tool);
+            if (checkRing(prev, cand)) return cand;
+          } catch {
+            // Try cutOp below.
+          }
+          if (cutOp) {
+            try {
+              const cand = cutOp(prev, tool);
+              if (checkRing(prev, cand)) return cand;
+            } catch {
+              // Return null.
+            }
+          }
+          return null;
+        };
+        // Prefer two non-periodic 180° half-rings (split at seamAng / seamAng+π in open air)
+        // because SMLib can silently drop one half when cutting a closed 360° torus against
+        // symmetric features.
+        let ringCut: SmlibPart | null = null;
+        try {
+          const h1 = buildRing(seamAng, 180);
+          const h2 = buildRing(seamAng + Math.PI, 180);
+          const c1 = applyRingCut(solid, h1);
+          if (c1) {
+            const c2 = applyRingCut(c1, h2);
+            if (c2) ringCut = c2;
+          }
+        } catch {
+          ringCut = null;
+        }
+        if (!ringCut) {
+          try {
+            ringCut = applyRingCut(solid, buildRing(seamAng, 360));
+          } catch {
+            ringCut = null;
+          }
+        }
+        if (ringCut) {
+          const merged = mergeSmoothSplits(ringCut, undefined, 1e-4);
+          if (merged.isValid() && (!inputStrict || merged.isValid({ strict: true }))) {
+            return merged;
+          }
+          return ringCut;
+        }
+      }
+    }
+
+    for (const sp of specs) {
+      const { center, nPlane, b1, b2, bigR, angStart, angEnd } = sp;
+      const exitsToOpenAir = (ang: number): boolean => {
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        const radX = ca * b1[0] + sa * b2[0];
+        const radY = ca * b1[1] + sa * b2[1];
+        const radZ = ca * b1[2] + sa * b2[2];
+        const rProbe = bigR - radius * 0.5;
+        return [0.25, 0.5, 0.85].every((frac) => {
+          const h = -radius * frac;
+          return (
+            clsOf(solid, [
+              center[0] + radX * rProbe + nPlane[0] * h,
+              center[1] + radY * rProbe + nPlane[1] * h,
+              center[2] + radZ * rProbe + nPlane[2] * h,
+            ]) === 'outside'
+          );
+        });
+      };
+      const maxPad = Math.min(0.25, Math.atan2(radius * 1.5, bigR));
+      const startPad = exitsToOpenAir(angStart - 0.02) ? maxPad : 0;
+      const endPad = exitsToOpenAir(angEnd + 0.02) ? maxPad : 0;
+      const buildCutter = (rStart: number, rEnd: number): SmlibPart | null => {
+        const sDeg = (rEnd - rStart) * (180 / Math.PI);
+        if (!(sDeg > 0.01) || sDeg >= 359.9) return null;
+        const cs = Math.cos(rStart);
+        const ss = Math.sin(rStart);
+        const uDir: [number, number, number] = [
+          cs * b1[0] + ss * b2[0],
+          cs * b1[1] + ss * b2[1],
+          cs * b1[2] + ss * b2[2],
+        ];
+        // planeN = uDir x nPlane so local Y = nPlane and right-handed revolve around nPlane advances revStart -> angEnd.
+        const pn: [number, number, number] = [
+          uDir[1] * nPlane[2] - uDir[2] * nPlane[1],
+          uDir[2] * nPlane[0] - uDir[0] * nPlane[2],
+          uDir[0] * nPlane[1] - uDir[1] * nPlane[0],
+        ];
+        const revolvePlane = new smlib.Plane(center, uDir, pn);
+        const cx = bigR - radius;
+        const cy = -radius;
+        const aStart: [number, number, number] = [cx + rArc, cy, 0];
+        const aMid: [number, number, number] = [
+          cx + rArc * Math.SQRT1_2,
+          cy + rArc * Math.SQRT1_2,
+          0,
+        ];
+        const aEnd: [number, number, number] = [cx, cy + rArc, 0];
+        const wire = new smlib.Wire([
+          smlib.Line([cx, eps, 0], [bigR + eps, eps, 0]),
+          smlib.Line([bigR + eps, eps, 0], [bigR + eps, cy, 0]),
+          smlib.Line([bigR + eps, cy, 0], aStart),
+          smlib.ThreePointArc(aStart, aMid, aEnd),
+          smlib.Line(aEnd, [cx, eps, 0]),
+        ]);
+        const prof = wire.toSketch().on(revolvePlane);
+        return prof.revolve(new smlib.Axis(center, nPlane), sDeg);
+      };
+      const isGoodCut = (cand: SmlibPart): boolean => {
+        if (
+          !cand.isValid() ||
+          (inputStrict && !cand.isValid({ strict: true })) ||
+          [...cand.solids()].length !== baseSolids ||
+          !Number.isFinite(cand.volume) ||
+          !(cand.volume < cur.volume - 1e-4)
+        ) {
+          return false;
+        }
+        const b0 = cur.bbox();
+        const b1Box = cand.bbox();
+        return !(
+          b1Box.min.x < b0.min.x - 0.05 ||
+          b1Box.max.x > b0.max.x + 0.05 ||
+          b1Box.min.y < b0.min.y - 0.05 ||
+          b1Box.max.y > b0.max.y + 0.05 ||
+          b1Box.min.z < b0.min.z - 0.05 ||
+          b1Box.max.z > b0.max.z + 0.05
+        );
+      };
+      const tryCutWith = (rStart: number, rEnd: number): SmlibPart | null => {
+        const cutter = buildCutter(rStart, rEnd);
+        if (!cutter) return null;
+        try {
+          const cand = cur.cut(cutter);
+          if (isGoodCut(cand)) return cand;
+        } catch {
+          // Fall through to cutFlush fallback below.
+        }
+        if (cutOp) {
+          try {
+            const cand = cutOp(cur, cutter);
+            if (isGoodCut(cand)) return cand;
+          } catch {
+            // Fall through to angular cap retry.
+          }
+        }
+        return null;
+      };
+      const revStart = angStart - startPad;
+      const revEnd = angEnd + endPad;
+      let next = tryCutWith(revStart, revEnd);
+      if (!next && (startPad === 0 || endPad === 0)) {
+        const capNudge = 1e-3;
+        const nudges: [number, number][] = [
+          [startPad === 0 ? revStart - capNudge : revStart, endPad === 0 ? revEnd + capNudge : revEnd],
+          [startPad === 0 ? revStart + capNudge : revStart, endPad === 0 ? revEnd - capNudge : revEnd],
+        ];
+        for (const [rs, re] of nudges) {
+          next = tryCutWith(rs, re);
+          if (next) break;
+        }
+      }
+      if (!next) return null;
+      cur = next;
+    }
+    const merged = mergeSmoothSplits(cur, undefined, 1e-4);
+    if (merged.isValid() && (!inputStrict || merged.isValid({ strict: true }))) {
+      return merged;
+    }
+    return cur;
+  } catch {
+    return null;
+  }
+}
+
 function tryConcaveLinearFillet(
   smlib: typeof import('@classcad/smlibwasm'),
   solid: SmlibPart,
@@ -18907,20 +19986,34 @@ function tryConcaveArcPlaneFillet(
   const dotNC = nP.x * nC0.x + nP.y * nC0.y + nP.z * nC0.z;
   if (Math.abs(dotNC) > 0.05) return null;
 
-  // Check concavity: point offset along nP + nC0 from mid must lie OUTSIDE the solid (in the concave pocket)
-  // while points along -nP or -nC0 lie inside the walls.
+  // Check concavity: at a true 90° concave corner, the diagonal mid + (nP + nC) * d lies
+  // outside the solid in open air, while stepping along either wall (+nP - nC or -nP + nC)
+  // enters solid material. (On a convex corner, all three points lie outside.)
   const nCMid = cylFace.normalAt(mid);
-  const testOut = {
-    x: mid.x + (nP.x + nCMid.x) * Math.min(0.1, radius * 0.2),
-    y: mid.y + (nP.y + nCMid.y) * Math.min(0.1, radius * 0.2),
-    z: mid.z + (nP.z + nCMid.z) * Math.min(0.1, radius * 0.2),
-  };
+  const probeD = Math.min(0.1, radius * 0.2);
   try {
-    const cls = solid.classify([testOut.x, testOut.y, testOut.z]);
-    const label = Array.isArray(cls) ? cls[0] : cls;
-    if (label === 'in') return null;
+    const clsOf = (pt: [number, number, number]) => {
+      const c = solid.classify(pt);
+      return Array.isArray(c) ? c[0] : c;
+    };
+    const diag = clsOf([
+      mid.x + (nP.x + nCMid.x) * probeD,
+      mid.y + (nP.y + nCMid.y) * probeD,
+      mid.z + (nP.z + nCMid.z) * probeD,
+    ]);
+    const wallP = clsOf([
+      mid.x + (nP.x - nCMid.x) * probeD,
+      mid.y + (nP.y - nCMid.y) * probeD,
+      mid.z + (nP.z - nCMid.z) * probeD,
+    ]);
+    const wallC = clsOf([
+      mid.x + (-nP.x + nCMid.x) * probeD,
+      mid.y + (-nP.y + nCMid.y) * probeD,
+      mid.z + (-nP.z + nCMid.z) * probeD,
+    ]);
+    if (diag !== 'outside' || wallP !== 'inside' || wallC !== 'inside') return null;
   } catch {
-    // Continue if classify unavailable
+    return null;
   }
 
   // Build exact concave quarter-round profile at p0 in the plane spanned by (nP, nC0)
@@ -18956,7 +20049,20 @@ function tryConcaveArcPlaneFillet(
     const prof = w.toSketch().on(profilePlane);
     const swept = smlib.sweep(prof, edge);
     const fused = fuseInto.fuse(swept);
-    if (fused.isValid()) return fused;
+    if (!fused.isValid() || !(fused.volume > fuseInto.volume + 1e-6)) return null;
+    const b0 = fuseInto.bbox();
+    const b1 = fused.bbox();
+    if (
+      b1.min.x < b0.min.x - 0.05 ||
+      b1.max.x > b0.max.x + 0.05 ||
+      b1.min.y < b0.min.y - 0.05 ||
+      b1.max.y > b0.max.y + 0.05 ||
+      b1.min.z < b0.min.z - 0.05 ||
+      b1.max.z > b0.max.z + 0.05
+    ) {
+      return null;
+    }
+    return fused;
   } catch {
     return null;
   }
@@ -19771,6 +20877,234 @@ function tryConvexConicalArcChamfer(
     const origVol = solid.volume;
     const newVol = cutPart.volume;
     if (Number.isFinite(newVol) && newVol > 1e-4 && newVol < origVol - 1e-4) {
+      return cutPart;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Exact analytic countersink chamfer for concave/hole `Cylinder x Plane` circular arc edges.
+ * SMLib's native `Part.chamfer()` can silently merge unrelated G1-tangent planes and extrusions
+ * across the body when beveling a partial hole rim; cutting a local revolved cone keeps every
+ * unrelated face intact.
+ */
+function tryConcaveConicalArcChamfer(
+  smlib: typeof import('@classcad/smlibwasm'),
+  solid: SmlibPart,
+  selected: Edge[],
+  distance1: number,
+  distance2: number,
+  refFaces: Set<Face> | null,
+): SmlibPart | null {
+  if (selected.length === 0 || !(distance1 > 1e-4) || !(distance2 > 1e-4)) return null;
+  let sharedAxisOrigin: [number, number, number] | null = null;
+  let sharedOutN: [number, number, number] | null = null;
+  let sharedRadius = 0;
+  let sharedDCyl = 0;
+  let sharedDPlane = 0;
+  let sampleDir: [number, number, number] | null = null;
+
+  for (const edge of selected) {
+    if (edge.geomType !== 'circle') return null;
+    const faces = [...edge.faces()];
+    if (faces.length !== 2) return null;
+    const cylFace = faces.find((f) => f.geomType === 'cylinder');
+    const planeFace = faces.find((f) => f.isPlanar);
+    if (!cylFace || !planeFace) return null;
+
+    const p0 = edge.start;
+    const p2 = edge.end;
+    if (Math.hypot(p2.x - p0.x, p2.y - p0.y, p2.z - p0.z) <= 1e-3) return null;
+    const p1 = edge.pointAt(0.5);
+
+    const ax = p1.x - p0.x, ay = p1.y - p0.y, az = p1.z - p0.z;
+    const bx = p2.x - p0.x, by = p2.y - p0.y, bz = p2.z - p0.z;
+    const cx = ay * bz - az * by;
+    const cy = az * bx - ax * bz;
+    const cz = ax * by - ay * bx;
+    const cLen2 = cx * cx + cy * cy + cz * cz;
+    if (!(cLen2 > 1e-10)) return null;
+    const a2 = ax * ax + ay * ay + az * az;
+    const b2 = bx * bx + by * by + bz * bz;
+    const cxaX = cy * az - cz * ay, cxaY = cz * ax - cx * az, cxaZ = cx * ay - cy * ax;
+    const bxcX = by * cz - bz * cy, bxcY = bz * cx - bx * cz, bxcZ = bx * cy - by * cx;
+    const inv2c2 = 1 / (2 * cLen2);
+    const center: [number, number, number] = [
+      p0.x + (b2 * cxaX + a2 * bxcX) * inv2c2,
+      p0.y + (b2 * cxaY + a2 * bxcY) * inv2c2,
+      p0.z + (b2 * cxaZ + a2 * bxcZ) * inv2c2,
+    ];
+    const radius = Math.hypot(p0.x - center[0], p0.y - center[1], p0.z - center[2]);
+    if (!(radius > 1e-3)) return null;
+
+    const nPlaneRaw = planeFace.normalAt(p1);
+    const nPlaneLen = Math.hypot(nPlaneRaw.x, nPlaneRaw.y, nPlaneRaw.z) || 1;
+    const nPlane: [number, number, number] = [
+      nPlaneRaw.x / nPlaneLen,
+      nPlaneRaw.y / nPlaneLen,
+      nPlaneRaw.z / nPlaneLen,
+    ];
+    const nCylRaw = cylFace.normalAt(p1);
+    const nCylLen = Math.hypot(nCylRaw.x, nCylRaw.y, nCylRaw.z) || 1;
+    const nCyl: [number, number, number] = [
+      nCylRaw.x / nCylLen,
+      nCylRaw.y / nCylLen,
+      nCylRaw.z / nCylLen,
+    ];
+    if (Math.abs(nPlane[0] * nCyl[0] + nPlane[1] * nCyl[1] + nPlane[2] * nCyl[2]) > 1e-2) return null;
+    const radDot =
+      ((p1.x - center[0]) * nCyl[0] + (p1.y - center[1]) * nCyl[1] + (p1.z - center[2]) * nCyl[2]) / radius;
+    // Must be concave (hole wall normal points inward toward the cylinder axis).
+    if (radDot > -0.98) return null;
+
+    const cylCenter = cylFace.center();
+    const cylSide =
+      (cylCenter.x - p1.x) * nPlane[0] +
+      (cylCenter.y - p1.y) * nPlane[1] +
+      (cylCenter.z - p1.z) * nPlane[2];
+    if (cylSide >= -1e-4) return null;
+
+    let dCyl = distance1;
+    let dPlane = distance2;
+    if (refFaces && refFaces.size > 0) {
+      const refIsCyl = [...refFaces].some((f) => f.equals(cylFace));
+      const refIsPlane = [...refFaces].some((f) => f.equals(planeFace));
+      if (refIsPlane && !refIsCyl) {
+        dCyl = distance2;
+        dPlane = distance1;
+      }
+    }
+
+    if (!sharedAxisOrigin) {
+      sharedAxisOrigin = center;
+      sharedOutN = nPlane;
+      sharedRadius = radius;
+      sharedDCyl = dCyl;
+      sharedDPlane = dPlane;
+      sampleDir = [
+        (p1.x - center[0]) / radius,
+        (p1.y - center[1]) / radius,
+        (p1.z - center[2]) / radius,
+      ];
+    } else if (
+      Math.hypot(
+        center[0] - sharedAxisOrigin[0],
+        center[1] - sharedAxisOrigin[1],
+        center[2] - sharedAxisOrigin[2],
+      ) > 0.05 ||
+      Math.abs(radius - sharedRadius) > 0.05 ||
+      Math.abs(dCyl - sharedDCyl) > 1e-3 ||
+      Math.abs(dPlane - sharedDPlane) > 1e-3
+    ) {
+      return null;
+    }
+  }
+
+  if (!sharedAxisOrigin || !sharedOutN || !sampleDir) return null;
+
+  try {
+    const rIn = Math.max(0.2, sharedRadius - 0.5);
+    const probePt: [number, number, number] = [
+      sharedAxisOrigin[0] + sampleDir[0] * rIn - sharedOutN[0] * (0.5 * sharedDCyl),
+      sharedAxisOrigin[1] + sampleDir[1] * rIn - sharedOutN[1] * (0.5 * sharedDCyl),
+      sharedAxisOrigin[2] + sampleDir[2] * rIn - sharedOutN[2] * (0.5 * sharedDCyl),
+    ];
+    if (solid.contains(probePt)) return null;
+
+    const slope = sharedDCyl / sharedDPlane;
+    const padTop = 0.5;
+    const rTop = sharedRadius + sharedDPlane + padTop / slope;
+    const hTop = padTop;
+
+    const ref: [number, number, number] = Math.abs(sharedOutN[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const b1x = ref[1] * sharedOutN[2] - ref[2] * sharedOutN[1];
+    const b1y = ref[2] * sharedOutN[0] - ref[0] * sharedOutN[2];
+    const b1z = ref[0] * sharedOutN[1] - ref[1] * sharedOutN[0];
+    const b1Len = Math.hypot(b1x, b1y, b1z) || 1;
+    const b1: [number, number, number] = [b1x / b1Len, b1y / b1Len, b1z / b1Len];
+    const b2: [number, number, number] = [
+      sharedOutN[1] * b1[2] - sharedOutN[2] * b1[1],
+      sharedOutN[2] * b1[0] - sharedOutN[0] * b1[2],
+      sharedOutN[0] * b1[1] - sharedOutN[1] * b1[0],
+    ];
+    const numSamples = 32;
+    const isEmptyAngle: boolean[] = [];
+    const sampleEmptyCount: number[] = [];
+    for (let k = 0; k < numSamples; k += 1) {
+      const ang = (k * Math.PI * 2) / numSamples;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const cand: [number, number, number] = [
+        ca * b1[0] + sa * b2[0],
+        ca * b1[1] + sa * b2[1],
+        ca * b1[2] + sa * b2[2],
+      ];
+      let emptyCount = 0;
+      for (const frac of [0.2, 0.5, 0.8]) {
+        const rProbe = sharedRadius + frac * sharedDPlane;
+        const hProbe = -0.5 * sharedDCyl;
+        const pt: [number, number, number] = [
+          sharedAxisOrigin[0] + cand[0] * rProbe + sharedOutN[0] * hProbe,
+          sharedAxisOrigin[1] + cand[1] * rProbe + sharedOutN[1] * hProbe,
+          sharedAxisOrigin[2] + cand[2] * rProbe + sharedOutN[2] * hProbe,
+        ];
+        if (!solid.contains(pt)) emptyCount += 1;
+      }
+      isEmptyAngle.push(emptyCount === 3);
+      sampleEmptyCount.push(emptyCount);
+    }
+    let bestStart = -1;
+    let bestLen = 0;
+    for (let k = 0; k < numSamples; k += 1) {
+      if (!isEmptyAngle[k]) continue;
+      if (isEmptyAngle[(k - 1 + numSamples) % numSamples]) continue;
+      let len = 0;
+      while (len < numSamples && isEmptyAngle[(k + len) % numSamples]) len += 1;
+      if (len > bestLen) {
+        bestLen = len;
+        bestStart = k;
+      }
+    }
+    let seamAng: number;
+    if (bestLen > 0) {
+      seamAng = (((bestStart + (bestLen - 1) * 0.5) % numSamples) * Math.PI * 2) / numSamples;
+    } else {
+      let bestK = 0;
+      for (let k = 1; k < numSamples; k += 1) {
+        if (sampleEmptyCount[k] > sampleEmptyCount[bestK]) bestK = k;
+      }
+      seamAng = (bestK * Math.PI * 2) / numSamples;
+    }
+    const uDir: [number, number, number] = [
+      Math.cos(seamAng) * b1[0] + Math.sin(seamAng) * b2[0],
+      Math.cos(seamAng) * b1[1] + Math.sin(seamAng) * b2[1],
+      Math.cos(seamAng) * b1[2] + Math.sin(seamAng) * b2[2],
+    ];
+    const pnX = uDir[1] * sharedOutN[2] - uDir[2] * sharedOutN[1];
+    const pnY = uDir[2] * sharedOutN[0] - uDir[0] * sharedOutN[2];
+    const pnZ = uDir[0] * sharedOutN[1] - uDir[1] * sharedOutN[0];
+    const revolvePlane = new smlib.Plane(sharedAxisOrigin, uDir, [pnX, pnY, pnZ]);
+    const profile = smlib.Polygon([
+      [rIn, hTop],
+      [rTop, hTop],
+      [sharedRadius, -sharedDCyl],
+      [rIn, -sharedDCyl],
+    ]).on(revolvePlane);
+    const cutter = profile.revolve(new smlib.Axis(sharedAxisOrigin, sharedOutN), 360);
+    const cutPart = solid.cut(cutter);
+    const origSolids = [...solid.solids()].length;
+    const origVol = solid.volume;
+    const newVol = cutPart.volume;
+    if (
+      cutPart.isValid() &&
+      [...cutPart.solids()].length === origSolids &&
+      Number.isFinite(newVol) &&
+      newVol > 1e-4 &&
+      newVol < origVol - 1e-4
+    ) {
       return cutPart;
     }
   } catch {

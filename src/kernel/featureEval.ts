@@ -13,6 +13,12 @@ export interface BuiltBody {
   nameTable: NameTable;
 }
 
+export interface FeatureToolDelta {
+  op: 'add' | 'cut';
+  bodyId?: string;
+  shape: ShapeHandle;
+}
+
 export interface SolidEval {
   bodies: BuiltBody[];
   touched: string[];
@@ -24,6 +30,8 @@ export interface SolidEval {
    * tool before reusing the cached step result.
    */
   spatialProbe?: ShapeHandle;
+  /** Exact tool solid(s) applied by this feature, captured on demand for feature mirror. */
+  toolDeltas?: FeatureToolDelta[];
 }
 
 /** A sketch does not change solids. A solid feature returns the bodies it produced. */
@@ -31,12 +39,20 @@ export type EvalOutcome =
   | { kind: 'pass'; status?: FeatureStatus; statusMessage?: string }
   | ({ kind: 'solid' } & SolidEval);
 
+export interface FeatureBodySnapshot {
+  before: BuiltBody[];
+  after: BuiltBody[];
+  toolDeltas?: FeatureToolDelta[];
+}
+
 export type FeatureEvaluator = (
   adapter: SMLibKernelAdapter,
   doc: DocumentModel,
   feature: FeatureNode,
   bodies: BuiltBody[],
   ctx: EvalContext,
+  featureHistory?: ReadonlyMap<string, FeatureBodySnapshot>,
+  captureTools?: boolean,
 ) => EvalOutcome;
 
 const evaluators = new Map<string, FeatureEvaluator>();

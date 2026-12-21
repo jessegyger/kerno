@@ -349,6 +349,7 @@ export function cutParts(
   targets: { id: string; part: Part }[],
   tools: Part[],
   smlib?: typeof import('@classcad/smlibwasm'),
+  cutTool?: (target: Part, tool: Part) => Part,
 ): { survivingTargets: { id: string; part: Part }[] } {
   const survivingTargets: { id: string; part: Part }[] = [];
   for (const target of targets) {
@@ -393,7 +394,14 @@ export function cutParts(
         res = current.cut(tool);
       } catch (err) {
         let fallback: Part | null = null;
-        if (smlib) {
+        if (cutTool) {
+          try {
+            fallback = cutTool(current, tool);
+          } catch {
+            fallback = null;
+          }
+        }
+        if (!fallback && smlib) {
           try {
             fallback = cutWithClippedTool(smlib, current, tool);
           } catch {

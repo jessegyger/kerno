@@ -79,9 +79,11 @@ const MirrorSchema = z
   .object({
     id: z.string().optional(),
     name: z.string().optional(),
-    type: z.enum(['bodies', 'faces']).default('bodies'),
+    type: z.enum(['bodies', 'faces', 'features']).default('bodies'),
     bodies: z.array(z.string().min(1)).default([]),
     faces: z.array(MirrorFaceTargetSchema).default([]),
+    features: z.array(z.string().min(1)).default([]),
+    body: z.string().min(1).optional(),
     plane: MirrorPlaneSchema,
     operation: z.enum(['join', 'newBody']).default('join'),
     outputBodies: z.array(z.string().min(1)).optional(),
@@ -97,6 +99,12 @@ const MirrorSchema = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: 'Mirror faces needs at least one face.',
+      });
+    }
+    if (val.type === 'features' && val.features.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Mirror features needs at least one feature.',
       });
     }
   });
@@ -122,16 +130,21 @@ export function mirrorFeatureRefs(
   bodies: string[],
   faces: MirrorFaceTarget[],
   plane: MirrorPlaneRef,
+  features: string[] = [],
+  body?: string,
 ): Record<string, Ref | Ref[]> {
   const refs: Record<string, Ref | Ref[]> = {
     plane: mirrorPlaneRefRecord(plane),
   };
   if (type === 'bodies') {
     refs.bodies = bodies.map((id) => ({ kind: 'body' as const, id }));
-  } else {
+  } else if (type === 'faces') {
     refs.faces = faces.map((f) =>
       topoFaceRef(f.body, f.faceName, f.signature ?? signatureFromOrigin(f.at)),
     );
+  } else {
+    refs.features = features.map((id) => ({ kind: 'feature' as const, id }));
+    if (body) refs.body = { kind: 'body' as const, id: body };
   }
   return refs;
 }
@@ -192,12 +205,17 @@ globalCommandRegistry.register({
             ...(f.signature ? { signature: f.signature as GeomSignature } : {}),
           }))
         : [];
+    const features = mirrorType === 'features' ? dedupeIds(params.features ?? []) : [];
+    const targetBody = mirrorType === 'features' && params.body ? params.body : undefined;
 
     if (mirrorType === 'bodies' && bodies.length === 0) {
       throw new Error('Mirror needs at least one body.');
     }
     if (mirrorType === 'faces' && faces.length === 0) {
       throw new Error('Mirror faces needs at least one face.');
+    }
+    if (mirrorType === 'features' && features.length === 0) {
+      throw new Error('Mirror features needs at least one feature.');
     }
 
     const rawPlane = params.plane;
@@ -216,7 +234,9 @@ globalCommandRegistry.register({
       operation === 'newBody'
         ? mirrorType === 'bodies'
           ? bodies.length
-          : new Set(faces.map((f) => f.body)).size
+          : mirrorType === 'faces'
+            ? new Set(faces.map((f) => f.body)).size
+            : Math.max(1, features.length)
         : 0;
     const outputBodies =
       outputCount > 0
@@ -250,10 +270,12 @@ globalCommandRegistry.register({
         type: mirrorType,
         bodies,
         faces: storedFaces,
+        ...(features.length > 0 ? { features } : {}),
+        ...(targetBody ? { body: targetBody } : {}),
         plane: storedPlane,
         operation,
       },
-      refs: mirrorFeatureRefs(mirrorType, bodies, faces, plane),
+      refs: mirrorFeatureRefs(mirrorType, bodies, faces, plane, features, targetBody),
       status: 'ok',
       ...(outputBodies.length > 0 ? { outputs: { bodies: outputBodies } } : {}),
     };

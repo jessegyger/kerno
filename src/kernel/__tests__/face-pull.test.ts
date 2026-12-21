@@ -1982,6 +1982,50 @@ describe('pulling several faces at once', () => {
     expect(ySpan.max).toBeCloseTo(75, 1);
     expect(result.solids[0].volume).toBeCloseTo(Math.PI * (75 * 75 - 65 * 65) * 1.5, -1);
   });
+
+  it('pulls an open-sided concave-filleted wing shelf down cleanly past an outer curved wall and hole', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = await import('@classcad/smlibwasm');
+
+    // Wing + upright riser extruded in Y, trimmed by outer R=74 cylinder, filleted R=10 at both
+    // the inner concave corner (z=10) and top convex corner (z=40), plus r=1.5 hole.
+    const block = smlib.Box(30, 60, 10, { align: ['min', 'center', 'min'] }).moved(smlib.Pos(44, 0, 0));
+    const riser = smlib.Box(10, 60, 40, { align: ['min', 'center', 'min'] }).moved(smlib.Pos(34, 0, 0));
+    const outerCyl = smlib.Cylinder(74, 100, { align: ['center', 'center', 'center'] }).moved(smlib.Pos(0, 0, 20));
+    let part = block.fuse(riser).intersect(outerCyl);
+    const concaveEdge = [...part.edges()].find(
+      (e) =>
+        e.geomType === 'line' &&
+        Math.abs(e.center().x - 44) < 0.1 &&
+        Math.abs(e.center().z - 10) < 0.1,
+    );
+    const topEdge = [...part.edges()].find(
+      (e) =>
+        e.geomType === 'line' &&
+        Math.abs(e.center().x - 44) < 0.1 &&
+        Math.abs(e.center().z - 40) < 0.1,
+    );
+    expect(concaveEdge).toBeTruthy();
+    expect(topEdge).toBeTruthy();
+    part = part.fillet([concaveEdge!, topEdge!], 10);
+    const hole = smlib.Cylinder(1.5, 20, { align: ['center', 'center', 'center'] }).moved(smlib.Pos(66, 0, 5));
+    part = part.cut(hole);
+
+    const shelf = [...part.faces()].find(
+      (f) => f.isPlanar && f.normalAt().z > 0.99 && Math.abs(f.center().z - 10) < 0.05 && f.center().x > 54,
+    );
+    expect(shelf).toBeTruthy();
+    const named = part.named('wing_shelf', { faces: [shelf!] });
+    const c = shelf!.center();
+    const beforeVol = part.volume;
+    // Lowering the shelf + R=10 concave fillet (width 10 mm * depth 60 mm) by 2 mm removes (shelf.area + 600) * 2.
+    const expectedDrop = (shelf!.area + 10 * 60) * 2;
+
+    const moved = adapter.offsetNamedFace(named as never, 'wing_shelf', -2, [c.x, c.y, c.z]);
+    expect(moved.part.isValid({ strict: true })).toBe(true);
+    expect(beforeVol - moved.part.volume).toBeCloseTo(expectedDrop, 0);
+  });
 });
 
 

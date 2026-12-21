@@ -92,7 +92,14 @@ function hashString64(text: string): string {
 }
 
 export function computePrefixKeys(doc: DocumentModel, limit: number): string[] {
-  let acc = hashString64(canonicalJsonStringify({ parameters: doc.parameters, datums: doc.datums }));
+  const featureIds = new Set(doc.features.map((f) => f.id));
+  const seedDatums: Record<string, unknown> = {};
+  for (const [id, datum] of Object.entries(doc.datums)) {
+    if (featureIds.has(id)) continue;
+    const { visible: _visible, ...rest } = datum as unknown as Record<string, unknown>;
+    seedDatums[id] = rest;
+  }
+  let acc = hashString64(canonicalJsonStringify({ parameters: doc.parameters, datums: seedDatums }));
   const keys: string[] = [];
   for (let i = 0; i < doc.features.length; i += 1) {
     const f = doc.features[i];

@@ -283,8 +283,10 @@ function flattenSplit(part: Part, group: Face[]): Part | null {
     const groupBoxes = group.map((f) => f.bbox());
     const isGrouped = (face: Face, bb: BoundBox) =>
       group.some((item, idx) => rawBoxesTouch(bb, groupBoxes[idx], 1e-4) && item.equals(face));
+    let beforeNonPlanar = 0;
     const sheets: Shell[] = [];
     for (const face of part.faces()) {
+      if (!face.isPlanar) beforeNonPlanar += 1;
       const bb = face.bbox();
       if (!isGrouped(face, bb)) sheets.push(face.toShell());
     }
@@ -294,6 +296,7 @@ function flattenSplit(part: Part, group: Face[]): Part | null {
     const healed = sheet.heal();
     if (!('volume' in healed) || !Number.isFinite(healed.volume)) return null;
     if (healed.faces().length >= part.faces().length) return null;
+    if ([...healed.faces()].filter((f) => !f.isPlanar).length < beforeNonPlanar) return null;
     if (Math.abs(healed.volume - part.volume) > 1) return null;
     if (!preservesStrictValidity(part, healed)) return null;
     return healed;
@@ -617,9 +620,11 @@ function mergeCoaxialCylinderGroup(part: Part, group: Face[]): Part | null {
       sheet = sheet.fuse(pf.toShell());
     }
 
+    const beforePlanar = partFaces.filter((f) => f.isPlanar).length;
     const healed = sheet.heal();
     if (!('volume' in healed) || !Number.isFinite(healed.volume)) return null;
     if (healed.faces().length >= part.faces().length) return null;
+    if ([...healed.faces()].filter((f) => f.isPlanar).length < beforePlanar) return null;
     if (Math.abs(healed.volume - part.volume) > 1) return null;
     if (!preservesStrictValidity(part, healed)) return null;
 

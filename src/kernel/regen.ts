@@ -18,7 +18,7 @@ import {
   type StoredCheckpointStamp,
 } from '../core/io/brepCheckpoint';
 import { currentGeometryStamp } from './geometryVersion';
-import { BuiltBody, featureEvaluator } from './featureEval';
+import { BuiltBody, FeatureBodySnapshot, FeatureToolDelta, featureEvaluator } from './featureEval';
 import { applyMeshFeaturesToSolids, getManifold } from './meshBoolean';
 import { applyImportedMeshBodiesToSolids } from './meshImportEval';
 import {
@@ -91,6 +91,7 @@ const SLOW_MILESTONE_THRESHOLD_MS = 600;
 const CHECKPOINT_MIN_SOLVE_MS = 120;
 const MAX_DISK_MILESTONES = 5;
 const SPACED_MILESTONE_MIN_FEATURES = 16;
+const TOOL_DELTA_PRODUCERS = new Set(['solid.extrude']);
 
 export function buildDocumentBodies(
   doc: DocumentModel,
@@ -113,20 +114,70 @@ export function buildDocumentBodies(
   const ctx = parameterContext(workingDoc);
   const prefixKeys = computePrefixKeys(workingDoc, limit);
 
+  const neededFeatureIds = new Set<string>();
+  const featureIndexById = new Map<string, number>();
+  for (let i = 0; i < limit && i < workingDoc.features.length; i += 1) {
+    const f = workingDoc.features[i];
+    if (!f) continue;
+    featureIndexById.set(f.id, i);
+    if (!f.suppressed && f.type === 'solid.mirror' && f.params.type === 'features') {
+      const rawIds = Array.isArray(f.params.features) ? f.params.features : [];
+      for (const id of rawIds) {
+        if (typeof id === 'string' && id) neededFeatureIds.add(id);
+      }
+    }
+  }
+
   let hitIdx = -1;
   let startBodies: BuiltBody[] = [];
   let startReports: FeatureReport[] = [];
   let startBodyHashes: Record<string, string> | undefined;
+  const featureHistory = new Map<string, FeatureBodySnapshot>();
   if (!bypassCache) {
-    for (let i = prefixKeys.length - 1; i >= 0; i -= 1) {
-      const cached = adapter.getPrefixCache(prefixKeys[i]);
-      if (cached) {
-        hitIdx = i;
-        startBodies = cached.bodies.map((b) => ({ ...b }));
-        startReports = cached.reports.map((r) => ({ ...r }));
-        startBodyHashes = cached.bodyHashes;
-        break;
+    let searchFrom = prefixKeys.length - 1;
+    while (searchFrom >= 0) {
+      hitIdx = -1;
+      startBodies = [];
+      startReports = [];
+      startBodyHashes = undefined;
+      for (let i = searchFrom; i >= 0; i -= 1) {
+        const cached = adapter.getPrefixCache(prefixKeys[i]);
+        if (cached) {
+          hitIdx = i;
+          startBodies = cached.bodies.map((b) => ({ ...b }));
+          startReports = cached.reports.map((r) => ({ ...r }));
+          startBodyHashes = cached.bodyHashes;
+          break;
+        }
       }
+      if (hitIdx < 0 || neededFeatureIds.size === 0) break;
+
+      featureHistory.clear();
+      let clampTo: number | null = null;
+      for (const neededId of neededFeatureIds) {
+        const nIdx = featureIndexById.get(neededId);
+        if (nIdx === undefined || nIdx > hitIdx) continue;
+        const neededFeat = workingDoc.features[nIdx];
+        const expectsTools = Boolean(
+          neededFeat &&
+            (TOOL_DELTA_PRODUCERS.has(neededFeat.type) ||
+              (neededFeat.type === 'solid.mirror' && neededFeat.params.type === 'features')),
+        );
+        const cachedBefore = nIdx === 0 ? { bodies: [] as BuiltBody[] } : adapter.getPrefixCache(prefixKeys[nIdx - 1]);
+        const cachedAfter = adapter.getPrefixCache(prefixKeys[nIdx]);
+        if (!cachedBefore || !cachedAfter || (expectsTools && !cachedAfter.toolDeltas?.length)) {
+          clampTo = clampTo === null ? nIdx - 1 : Math.min(clampTo, nIdx - 1);
+          continue;
+        }
+        featureHistory.set(neededId, {
+          before: cachedBefore.bodies.map((b) => ({ ...b })),
+          after: cachedAfter.bodies.map((b) => ({ ...b })),
+          ...(cachedAfter.toolDeltas?.length ? { toolDeltas: cachedAfter.toolDeltas } : {}),
+        });
+      }
+      if (clampTo === null) break;
+      featureHistory.clear();
+      searchFrom = clampTo;
     }
   }
 
@@ -170,6 +221,7 @@ export function buildDocumentBodies(
       bodies: BuiltBody[];
       reports: FeatureReport[];
       bodyHashes: Record<string, string>;
+      toolDeltas?: FeatureToolDelta[];
     }[] = [];
     const newStepEntries: { key: string; entry: CachedStepEntry }[] = [];
     const resolvedSketches: Record<string, Record<string, unknown>> = {};
@@ -223,14 +275,21 @@ export function buildDocumentBodies(
           ? analyzeFeatureDependencies(feature, workingDoc, bodies, bodyHashes, ctx, sketchHashes)
           : { mode: 'skip' as const, stepKey: '', inputBodyIds: [] };
 
+      const captureTools = neededFeatureIds.has(feature.id);
+      const stepBefore = captureTools ? bodies.slice() : null;
+      let stepToolDeltas: FeatureToolDelta[] | undefined;
+
       // Per-body step cache lookup: reuse exact body outputs when this feature's inputs
       // (its params, referenced variables, resolved sketches/datums, and input body hashes)
       // are unchanged — even when unrelated bodies earlier in the timeline changed.
-      if (!bypassCache && plan.mode !== 'skip' && plan.stepKey) {
+      if (!bypassCache && !captureTools && plan.mode !== 'skip' && plan.stepKey) {
         const cachedStep = adapter.getStepCache(plan.stepKey);
         if (cachedStep && canReuseStepEntry(cachedStep, bodies, bodyHashes, adapter, plan.mode)) {
           const applied = applyCachedStepEntry(cachedStep, bodies, bodyHashes, plan.stepKey);
           bodies = applied.bodies;
+          if (stepBefore) {
+            featureHistory.set(feature.id, { before: stepBefore, after: bodies.slice() });
+          }
           reports.push(applied.report);
           if (canCache) {
             snapshots.push({
@@ -258,7 +317,7 @@ export function buildDocumentBodies(
       onFeatureProgress?.(Math.max(0, stepNum - 1), totalRemaining, featureDetail);
       const stepStartedAt = performance.now();
       try {
-        const built = evaluate(adapter, workingDoc, feature, bodies, ctx);
+        const built = evaluate(adapter, workingDoc, feature, bodies, ctx, featureHistory, captureTools);
         if (feature.type === 'sketch' && prevParams) {
           sketchHashes.set(feature.id, computeSketchValueHash(feature));
           const prevSolved = (prevParams as { solved?: unknown }).solved;
@@ -320,6 +379,14 @@ export function buildDocumentBodies(
           for (const piece of pieces) touched.push(piece.bodyId);
           return pieces;
         });
+        if (stepBefore) {
+          stepToolDeltas = built.toolDeltas?.length ? built.toolDeltas : undefined;
+          featureHistory.set(feature.id, {
+            before: stepBefore,
+            after: bodies.slice(),
+            ...(stepToolDeltas ? { toolDeltas: stepToolDeltas } : {}),
+          });
+        }
         const faceNameSet = new Set<string>();
         const edgeNameSet = new Set<string>();
         for (const tid of touched) {
@@ -367,6 +434,7 @@ export function buildDocumentBodies(
           bodies: bodies.slice(),
           reports: reports.slice(),
           bodyHashes: snapshotHashes(),
+          ...(stepToolDeltas?.length ? { toolDeltas: stepToolDeltas } : {}),
         });
       }
       onStepTiming?.(i, prefixKeys[i], performance.now() - stepStartedAt);
@@ -392,6 +460,7 @@ export function buildDocumentBodies(
       adapter.setPrefixCache(snap.key, snap.bodies, snap.reports, {
         ...(isTip ? { pinned: true } : {}),
         bodyHashes: snap.bodyHashes,
+        ...(snap.toolDeltas?.length ? { toolDeltas: snap.toolDeltas } : {}),
       });
       const canonicalKey = canonicalKeys?.[snap.index];
       if (canonicalKey && canonicalKey !== snap.key) {
@@ -676,7 +745,25 @@ function failedReport(feature: FeatureNode, message: string, bodies: BuiltBody[]
 function separateLumps(adapter: SMLibKernelAdapter, body: BuiltBody, taken: Set<string>): BuiltBody[] {
   const lumps = adapter.lumps(body.shape);
   if (!lumps || lumps.length <= 1) return [body];
-  return lumps.map((item, index) => ({
+  const withVol = lumps
+    .map((item) => {
+      let vol = 0;
+      try {
+        vol = adapter.volume(item.shape);
+      } catch {
+        vol = 0;
+      }
+      return { shape: item.shape, vol };
+    })
+    .sort((a, b) => b.vol - a.vol);
+  const largest = withVol[0]?.vol ?? 0;
+  const kept = withVol.filter(
+    (item, idx) => idx === 0 || item.vol >= 1e-3 || largest <= 1.0 || item.vol >= largest * 1e-6,
+  );
+  if (kept.length === 1) {
+    return [{ bodyId: body.bodyId, shape: kept[0].shape, nameTable: adapter.index(kept[0].shape) }];
+  }
+  return kept.map((item, index) => ({
     bodyId: index === 0 ? body.bodyId : nextLumpId(body.bodyId, taken),
     shape: item.shape,
     nameTable: adapter.index(item.shape),

@@ -4,9 +4,16 @@ import { MEET_PLANE_MM } from '../solid/meet';
 import { fuseTouchingParts } from './combine';
 import { batchNameFacesOnPart, mergeSmoothSplits } from './mergeCoplanar';
 
-export type MirrorType = 'bodies' | 'faces';
+export type MirrorType = 'bodies' | 'faces' | 'features';
 export type MirrorOperation = 'join' | 'newBody';
 export type MirrorDatumPlane = 'xy' | 'yz' | 'xz';
+
+export interface MirrorFeatureDeltaSpec {
+  featureId: string;
+  before: { id: string; part: Part }[];
+  after: { id: string; part: Part }[];
+  toolDeltas?: { op: 'add' | 'cut'; bodyId?: string; part: Part }[];
+}
 
 export type MirrorPlaneSpec =
   | { kind: 'datum'; datum: MirrorDatumPlane }
@@ -414,4 +421,257 @@ export function mirrorFacesParts(
   });
 
   return { bodies: working, touched };
+}
+
+function samePartHandle(a: Part, b: Part): boolean {
+  if (a === b) return true;
+  const ha = (a as unknown as { _h?: unknown })._h;
+  const hb = (b as unknown as { _h?: unknown })._h;
+  return ha !== undefined && hb !== undefined && ha === hb;
+}
+
+function safeBooleanCut(a: Part, b: Part): Part | null {
+  if (!boxesNear(a.bbox(), b.bbox(), 0.05)) return null;
+  try {
+    const res = a.cut(b);
+    if ([...res.faces()].length === 0 || res.volume <= MIN_DELTA_VOL) return null;
+    return res;
+  } catch {
+    return null;
+  }
+}
+
+function padToolOpenAirFaces(tool: Part, host: Part, pad = 0.5): Part | null {
+  const openFaces: Face[] = [];
+  for (const face of tool.faces()) {
+    if (!face.isPlanar) continue;
+    try {
+      const c = face.center();
+      const n = face.normalAt();
+      const outCls = host.classify([c.x + n.x * 0.1, c.y + n.y * 0.1, c.z + n.z * 0.1])[0];
+      const onCls = host.classify([c.x, c.y, c.z])[0];
+      if (outCls === 'outside' && onCls !== 'inside') {
+        openFaces.push(face);
+      }
+    } catch {
+      // Skip face if classification fails.
+    }
+  }
+  if (openFaces.length === 0) return null;
+  try {
+    const padded = tool.offsetFaces(openFaces, pad);
+    if (padded.isValid() && padded.volume > tool.volume + MIN_DELTA_VOL) return padded;
+  } catch {
+    // Try offsetting open-air faces one at a time.
+  }
+  let current = tool;
+  let changed = false;
+  for (const face of openFaces) {
+    try {
+      const next = current.offsetFaces([face], pad);
+      if (next.isValid() && next.volume > current.volume + MIN_DELTA_VOL) {
+        current = next;
+        changed = true;
+      }
+    } catch {
+      // Skip face that cannot offset cleanly.
+    }
+  }
+  return changed ? current : null;
+}
+
+function cutMirroredTool(current: Part, tool: Part): Part {
+  const inputStrict = current.isValid({ strict: true });
+  const tryCut = (cutter: Part): Part | null => {
+    try {
+      const raw = current.cut(cutter);
+      if (
+        [...raw.faces()].length > 0 &&
+        raw.volume < current.volume - MIN_DELTA_VOL * 0.5 &&
+        (!inputStrict || raw.isValid({ strict: true }))
+      ) {
+        const merged = mergeSmoothSplits(raw, undefined, 1e-4);
+        return !inputStrict || merged.isValid({ strict: true }) ? merged : raw;
+      }
+    } catch {
+      // Caller will fall back.
+    }
+    return null;
+  };
+  const direct = tryCut(tool);
+  if (direct) return direct;
+  const padded = padToolOpenAirFaces(tool, current, 0.5);
+  if (padded) {
+    const paddedCut = tryCut(padded);
+    if (paddedCut) return paddedCut;
+  }
+  throw new Error('Could not apply mirrored feature cut cleanly to the target body.');
+}
+
+export function mirrorFeaturesParts(
+  smlib: typeof import('@classcad/smlibwasm'),
+  options: {
+    featureId: string;
+    operation: MirrorOperation;
+    featureDeltas: MirrorFeatureDeltaSpec[];
+    targetBodyId?: string;
+    allBodies: { id: string; part: Part }[];
+    plane: MirrorPlaneSpec;
+    outputIds?: string[];
+    cutTool?: (target: Part, tool: Part) => Part;
+  },
+): {
+  bodies: { id: string; part: Part }[];
+  touched: string[];
+  toolDeltas: { op: 'add' | 'cut'; bodyId?: string; part: Part }[];
+} {
+  if (options.featureDeltas.length === 0) {
+    throw new Error('Mirror features needs at least one selected feature.');
+  }
+  const mirrorPlane = resolveMirrorPlane(smlib, options.plane, options.allBodies);
+  const working = options.allBodies.map((b) => ({ id: b.id, part: b.part }));
+  const touched: string[] = [];
+  const appliedToolDeltas: { op: 'add' | 'cut'; bodyId?: string; part: Part }[] = [];
+
+  const addedDeltas: { bodyId: string; part: Part; key: string }[] = [];
+  const removedDeltas: { bodyId: string; part: Part; key: string }[] = [];
+
+  options.featureDeltas.forEach((delta, dIdx) => {
+    if (delta.toolDeltas && delta.toolDeltas.length > 0) {
+      delta.toolDeltas.forEach((td, tIdx) => {
+        try {
+          if ([...td.part.faces()].length === 0 || td.part.volume <= MIN_DELTA_VOL) return;
+        } catch {
+          return;
+        }
+        const entry = {
+          bodyId: td.bodyId ?? options.targetBodyId ?? '',
+          part: td.part,
+          key: `ft.${dIdx}.${tIdx}`,
+        };
+        if (td.op === 'add') addedDeltas.push(entry);
+        else removedDeltas.push(entry);
+      });
+      return;
+    }
+    const beforeById = new Map(delta.before.map((b) => [b.id, b.part]));
+    for (const afterBody of delta.after) {
+      const beforePart = beforeById.get(afterBody.id);
+      if (!beforePart) {
+        if ([...afterBody.part.faces()].length > 0 && afterBody.part.volume > MIN_DELTA_VOL) {
+          addedDeltas.push({ bodyId: afterBody.id, part: afterBody.part, key: `fa.${dIdx}.${afterBody.id}` });
+        }
+        continue;
+      }
+      if (samePartHandle(afterBody.part, beforePart)) continue;
+      const addPart = safeBooleanCut(afterBody.part, beforePart);
+      if (addPart) {
+        addedDeltas.push({ bodyId: afterBody.id, part: addPart, key: `fa.${dIdx}.${afterBody.id}` });
+      }
+      const remPart = safeBooleanCut(beforePart, afterBody.part);
+      if (remPart) {
+        removedDeltas.push({ bodyId: afterBody.id, part: remPart, key: `fr.${dIdx}.${afterBody.id}` });
+      }
+    }
+  });
+
+  if (addedDeltas.length === 0 && removedDeltas.length === 0) {
+    throw new Error('Selected features produced no mirrorable geometry.');
+  }
+
+  let outIdx = 0;
+  for (const add of addedDeltas) {
+    const mirroredAdded = nameMirroredFaces(add.part.mirror(mirrorPlane), options.featureId, add.key);
+    if (options.operation === 'newBody') {
+      const outId = options.outputIds?.[outIdx] || `body_${options.featureId}_${outIdx}`;
+      outIdx += 1;
+      const existingIdx = working.findIndex((b) => b.id === outId);
+      if (existingIdx >= 0) working[existingIdx] = { id: outId, part: mirroredAdded };
+      else working.push({ id: outId, part: mirroredAdded });
+      if (!touched.includes(outId)) touched.push(outId);
+      appliedToolDeltas.push({ op: 'add', bodyId: outId, part: mirroredAdded });
+      continue;
+    }
+
+    const hostId = options.targetBodyId ?? add.bodyId;
+    const hostIdx = working.findIndex((b) => b.id === hostId);
+    let connected = false;
+    if (hostIdx >= 0) {
+      const res = fuseTouchingParts(smlib, working[hostIdx].part, mirroredAdded);
+      if (res.connected) {
+        working[hostIdx] = { id: working[hostIdx].id, part: res.part };
+        if (!touched.includes(working[hostIdx].id)) touched.push(working[hostIdx].id);
+        appliedToolDeltas.push({ op: 'add', bodyId: working[hostIdx].id, part: mirroredAdded });
+        connected = true;
+      }
+    }
+    if (!connected) {
+      const addedBox = mirroredAdded.bbox();
+      for (let i = 0; i < working.length; i += 1) {
+        if (i === hostIdx) continue;
+        if (!boxesNear(working[i].part.bbox(), addedBox, MEET_PLANE_MM + 0.05)) continue;
+        try {
+          const otherRes = fuseTouchingParts(smlib, working[i].part, mirroredAdded);
+          if (otherRes.connected) {
+            working[i] = { id: working[i].id, part: otherRes.part };
+            if (!touched.includes(working[i].id)) touched.push(working[i].id);
+            appliedToolDeltas.push({ op: 'add', bodyId: working[i].id, part: mirroredAdded });
+            connected = true;
+            break;
+          }
+        } catch {
+          // Try next candidate.
+        }
+      }
+    }
+    if (!connected) {
+      const outId = options.outputIds?.[outIdx] || `body_${options.featureId}_${outIdx}`;
+      outIdx += 1;
+      working.push({ id: outId, part: mirroredAdded });
+      if (!touched.includes(outId)) touched.push(outId);
+      appliedToolDeltas.push({ op: 'add', bodyId: outId, part: mirroredAdded });
+    }
+  }
+
+  for (const rem of removedDeltas) {
+    const mirroredRemoved = nameMirroredFaces(rem.part.mirror(mirrorPlane), options.featureId, rem.key);
+    if (options.operation === 'newBody') {
+      const outId = options.outputIds?.[outIdx] || `body_${options.featureId}_${outIdx}`;
+      outIdx += 1;
+      const existingIdx = working.findIndex((b) => b.id === outId);
+      if (existingIdx >= 0) working[existingIdx] = { id: outId, part: mirroredRemoved };
+      else working.push({ id: outId, part: mirroredRemoved });
+      if (!touched.includes(outId)) touched.push(outId);
+      appliedToolDeltas.push({ op: 'add', bodyId: outId, part: mirroredRemoved });
+      continue;
+    }
+
+    const hostId = options.targetBodyId ?? rem.bodyId;
+    const hostIdx = working.findIndex((b) => b.id === hostId);
+    if (hostIdx < 0) {
+      throw new Error(`Target body '${hostId}' was not found.`);
+    }
+    let nextPart: Part | null = null;
+    if (options.cutTool) {
+      try {
+        const res = options.cutTool(working[hostIdx].part, mirroredRemoved);
+        if (
+          [...res.faces()].length > 0 &&
+          res.volume < working[hostIdx].part.volume - MIN_DELTA_VOL * 0.5
+        ) {
+          nextPart = res;
+        }
+      } catch {
+        // Fall through to cutMirroredTool fallback.
+      }
+    }
+    if (!nextPart) {
+      nextPart = cutMirroredTool(working[hostIdx].part, mirroredRemoved);
+    }
+    working[hostIdx] = { id: working[hostIdx].id, part: nextPart };
+    if (!touched.includes(working[hostIdx].id)) touched.push(working[hostIdx].id);
+    appliedToolDeltas.push({ op: 'cut', bodyId: working[hostIdx].id, part: mirroredRemoved });
+  }
+
+  return { bodies: working, touched, toolDeltas: appliedToolDeltas };
 }

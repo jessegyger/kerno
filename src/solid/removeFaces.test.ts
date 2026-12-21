@@ -986,4 +986,47 @@ describe('solid.removeFaces (delete hole)', () => {
     expect([...healed.part.faces()].length).toBe(beforeFaces - 1);
     expect(healed.part.volume).toBeGreaterThan(beforeVol + 10);
   });
+
+  it('heals a deleted curved protruding slot lip bordered by an outer cylinder and planar slot walls', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const { createEmptyNameTable } = await import('../core/naming/names');
+    const smlib = await import('@classcad/smlibwasm');
+
+    const outer = smlib.Cylinder(82.5, 15, { align: ['center', 'center', 'max'] });
+    const inner = smlib.Cylinder(65, 17, { align: ['center', 'center', 'max'] }).moved(smlib.Pos(0, 0, 1));
+    const slot = smlib.Box(90, 20.3, 9, { align: ['min', 'center', 'max'] }).moved(smlib.Pos(0, 0, 1));
+    const lipEdge = [...slot.edges()].find(
+      (e) => e.geomType === 'line' && Math.abs(e.center().x - 90) < 0.1 && Math.abs(e.center().z + 8) < 0.1,
+    );
+    expect(lipEdge).toBeTruthy();
+    const cutSlot = slot.fillet([lipEdge!], 10);
+    const base = outer.cut(inner).cut(cutSlot);
+
+    const lip = [...base.faces()].find(
+      (f) => !f.isPlanar && f.center().x > 80 && f.center().z < -7,
+    );
+    expect(lip).toBeTruthy();
+    const beforeFaces = [...base.faces()].length;
+    const beforeVol = base.volume;
+
+    // Exact expected volume drop: cutting away the curved lip down to z=-8 across the outer cylinder.
+    const flatSlot = smlib.Box(90, 20.3, 9, { align: ['min', 'center', 'max'] }).moved(smlib.Pos(0, 0, 1));
+    const sharpBase = outer.cut(inner).cut(flatSlot);
+    const expectedDrop = beforeVol - sharpBase.volume;
+    expect(expectedDrop).toBeGreaterThan(1);
+
+    const tess = adapter.tessellateSolid('body_1', base, createEmptyNameTable());
+    const lipTess = tess.faces.find(
+      (f) => f.geomType !== 'plane' && f.signature?.centroid && f.signature.centroid[0] > 80 && f.signature.centroid[2] < -7,
+    );
+    expect(lipTess).toBeTruthy();
+
+    const healed = adapter.removeNamedFaces(base, [
+      { faceName: lipTess!.faceName, at: lipTess!.signature!.centroid },
+    ]);
+    expect(healed.part.isValid({ strict: true })).toBe(true);
+    expect([...healed.part.faces()].length).toBeLessThan(beforeFaces);
+    expect(beforeVol - healed.part.volume).toBeCloseTo(expectedDrop, 1);
+  });
 });

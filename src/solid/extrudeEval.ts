@@ -3,7 +3,7 @@ import { angleDeg, lengthMm, type ExpressionInput } from '../core/expressions/pa
 import { resolveTopoRef } from '../core/naming/names';
 import type { TopoRef } from '../core/naming/topoRef';
 import type { ExtrudeRange, ProfileFrame, ShapeHandle, SMLibKernelAdapter } from '../kernel/adapter';
-import { registerFeatureEvaluator, type BuiltBody } from '../kernel/featureEval';
+import { registerFeatureEvaluator, type BuiltBody, type FeatureToolDelta } from '../kernel/featureEval';
 import { hasImportedMeshBodies, isImportedMeshBodyId } from '../kernel/meshImportEval';
 import type { PlaneId, SketchPlacement } from '../sketch/placement';
 import { chooseProfileRegion, type ExtrudeProfile, loopGeometryDedupKey, loopsForProfiles, regionsForProfile } from './extrude';
@@ -54,7 +54,7 @@ const DATUM_FRAME: Record<PlaneId, ProfileFrame> = {
   yz: { origin: [0, 0, 0], x: [0, 1, 0], normal: [1, 0, 0] },
 };
 
-registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) => {
+registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx, _featureHistory, captureTools) => {
   // Face-pull extrudes targeting imported mesh bodies are evaluated in the manifold mesh stage.
   const rawFacesParam = Array.isArray(feature.params.faces)
     ? (feature.params.faces as Array<{ body?: string }>)
@@ -358,10 +358,41 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
     operation === 'cut' &&
     (Boolean(explicitBodies) || (hostIndex >= 0 && feature.params.onlyBody === true));
   const cutThroughOthers = operation === 'cut' || hostCut;
+  const buildCapturedHostTool = (): FeatureToolDelta[] | undefined => {
+    if (!captureTools || hostIndex < 0) return undefined;
+    try {
+      const op: 'add' | 'cut' = operation === 'cut' ? 'cut' : 'add';
+      let tool: ShapeHandle;
+      if (!hasTaper && operation === 'cut' && span === 'one' && byPlane.size === 1) {
+        const group = [...byPlane.values()][0]!;
+        const frame = profileFrame(group.plane, group.placement);
+        const depth = extendThroughCut(
+          distance,
+          extentAlong(adapter.bbox(bodies[hostIndex].shape), frame.origin, frame.normal),
+        );
+        const prepped = adapter.prepareCutExtrusion(
+          bodies[hostIndex].shape,
+          frame,
+          group.profiles,
+          prismRange(span, depth, distance2),
+        );
+        tool = adapter.extrudeProfiles(prepped.frame, prepped.profiles, prepped.range);
+      } else {
+        tool = buildTool(distance, false);
+      }
+      return [{ op, bodyId: next[hostIndex].bodyId, shape: tool }];
+    } catch {
+      return undefined;
+    }
+  };
   if (hostHandled && (!cutThroughOthers || (targeted && (!explicitBodies || explicitBodies.size <= 1)))) {
-    return { kind: 'solid', bodies: next, touched };
+    const toolDeltas = buildCapturedHostTool();
+    return { kind: 'solid', bodies: next, touched, ...(toolDeltas ? { toolDeltas } : {}) };
   }
-  if (hostHandled && cutThroughOthers && next.length === 1) return { kind: 'solid', bodies: next, touched };
+  if (hostHandled && cutThroughOthers && next.length === 1) {
+    const toolDeltas = buildCapturedHostTool();
+    return { kind: 'solid', bodies: next, touched, ...(toolDeltas ? { toolDeltas } : {}) };
+  }
 
   const withTaper = (r: ExtrudeRange): ExtrudeRange =>
     hasTaper ? { ...r, taperDeg, taper2Deg: span === 'two' ? taper2Deg : taperDeg } : r;
@@ -420,6 +451,7 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
     // A flush refusal is handled inside the cut, at this depth, and is not stored.
     const bodies = next.slice();
     const done: string[] = [];
+    const cutToolDeltas: FeatureToolDelta[] = [];
     let cachedBaseTool: ShapeHandle | null = null;
     let probeTool: ShapeHandle | null = null;
     const getBaseTool = () => {
@@ -466,9 +498,18 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
       const cut = adapter.cutFlush(bodies[i].shape, cutter);
       bodies[i] = { bodyId: bodies[i].bodyId, shape: cut, nameTable: adapter.index(cut) };
       done.push(bodies[i].bodyId);
+      if (captureTools) cutToolDeltas.push({ op: 'cut', bodyId: bodies[i].bodyId, shape: cutter });
     }
     const probe = !targeted ? (probeTool ?? cachedBaseTool ?? undefined) : undefined;
-    if (done.length > 0) return { kind: 'solid' as const, bodies, touched: done, ...(probe ? { spatialProbe: probe } : {}) };
+    if (done.length > 0) {
+      return {
+        kind: 'solid' as const,
+        bodies,
+        touched: done,
+        ...(probe ? { spatialProbe: probe } : {}),
+        ...(captureTools && cutToolDeltas.length > 0 ? { toolDeltas: cutToolDeltas } : {}),
+      };
+    }
     if (hostIndex < 0) {
       if (hasImportedMeshBodies(doc)) return { kind: 'pass' as const };
       throw new Error('Cut needs a body.');
@@ -481,6 +522,7 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
       bodies,
       touched: [bodies[hostIndex].bodyId],
       ...(!targeted ? { spatialProbe: baseTool } : {}),
+      ...(captureTools ? { toolDeltas: [{ op: 'cut' as const, bodyId: bodies[hostIndex].bodyId, shape: baseTool }] } : {}),
     };
   }
 
@@ -528,14 +570,30 @@ registerFeatureEvaluator('solid.extrude', (adapter, doc, feature, bodies, ctx) =
         surviving[i] = { bodyId: surviving[i].bodyId, shape: cut, nameTable: adapter.index(cut) };
         touched.push(surviving[i].bodyId);
       }
-      return { kind: 'solid', bodies: surviving, touched, spatialProbe: prism };
+      return {
+        kind: 'solid',
+        bodies: surviving,
+        touched,
+        spatialProbe: prism,
+        ...(captureTools ? { toolDeltas: [{ op: 'add' as const, bodyId: hostId, shape: prism }] } : {}),
+      };
     }
-    return { kind: 'solid', bodies: surviving, touched };
+    return {
+      kind: 'solid',
+      bodies: surviving,
+      touched,
+      ...(captureTools ? { toolDeltas: [{ op: 'add' as const, bodyId: hostId, shape: prism }] } : {}),
+    };
   }
   const bodyId = requested || `body_${feature.id}`;
   const added = next.filter((body) => body.bodyId !== bodyId);
   added.push({ bodyId, shape: prism, nameTable: adapter.index(prism) });
-  return { kind: 'solid', bodies: added, touched: [bodyId] };
+  return {
+    kind: 'solid',
+    bodies: added,
+    touched: [bodyId],
+    ...(captureTools ? { toolDeltas: [{ op: 'add' as const, bodyId, shape: prism }] } : {}),
+  };
 });
 
 /**

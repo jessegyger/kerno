@@ -1736,17 +1736,49 @@ function fusionDistanceOneFace(
   // unless the edge set is flipped (verified against Hibrew Chamfer2: faces are
   // [side, top], and the 1.331 mm offset lands on the top face).
   const ref = flipped ? faces[0] : faces[1];
-  const normal = ref.normal;
-  if (!normal || !solid) return null;
-  let best: { name: string; score: number } | null = null;
-  for (const name of [a, b]) {
-    const signature = solid.nameTable.faces.get(name)?.signature;
-    const frame = signature?.frame;
-    if (!frame || frame.length < 6) continue;
-    const dot = frame[3] * normal[0] + frame[4] * normal[1] + frame[5] * normal[2];
-    if (!best || dot > best.score) best = { name, score: dot };
+  if (!solid) return null;
+  const sigA = solid.nameTable.faces.get(a)?.signature;
+  const sigB = solid.nameTable.faces.get(b)?.signature;
+  const wantType = ref.surfaceType?.toLowerCase();
+  if (wantType) {
+    const aMatches = sigA?.geomType?.toLowerCase() === wantType;
+    const bMatches = sigB?.geomType?.toLowerCase() === wantType;
+    if (aMatches !== bMatches) return aMatches ? a : b;
   }
-  return best && best.score > 0.9 ? best.name : null;
+  const normal = ref.normal;
+  if (normal) {
+    let best: { name: string; score: number } | null = null;
+    for (const [name, sig] of [
+      [a, sigA],
+      [b, sigB],
+    ] as const) {
+      if (sig?.geomType && sig.geomType !== 'plane') continue;
+      const frame = sig?.frame;
+      if (!frame || frame.length < 6) continue;
+      const dot = frame[3] * normal[0] + frame[4] * normal[1] + frame[5] * normal[2];
+      if (!best || dot > best.score) best = { name, score: dot };
+    }
+    if (best && best.score > 0.9) return best.name;
+  }
+  if (ref.at) {
+    const dA = sigA?.centroid
+      ? Math.hypot(sigA.centroid[0] - ref.at[0], sigA.centroid[1] - ref.at[1], sigA.centroid[2] - ref.at[2])
+      : Infinity;
+    const dB = sigB?.centroid
+      ? Math.hypot(sigB.centroid[0] - ref.at[0], sigB.centroid[1] - ref.at[1], sigB.centroid[2] - ref.at[2])
+      : Infinity;
+    if (Number.isFinite(dA) && Number.isFinite(dB) && Math.abs(dA - dB) > 1e-2) {
+      return dA < dB ? a : b;
+    }
+  }
+  if (typeof ref.areaMm2 === 'number' && Number.isFinite(ref.areaMm2)) {
+    const eA = typeof sigA?.size === 'number' ? Math.abs(sigA.size - ref.areaMm2) : Infinity;
+    const eB = typeof sigB?.size === 'number' ? Math.abs(sigB.size - ref.areaMm2) : Infinity;
+    if (Number.isFinite(eA) && Number.isFinite(eB) && Math.abs(eA - eB) > 1e-2) {
+      return eA < eB ? a : b;
+    }
+  }
+  return null;
 }
 
 function chamferCommands(step: FusionChamferStep, plan: PlannedStep, ctx: ApplyContext): Command[] {
@@ -2049,8 +2081,13 @@ function splitCommand(step: FusionSplitStep, plan: PlannedStep, ctx: ApplyContex
   };
 }
 
-/** Mirror bodies or faces across a planar face or construction/origin plane. */
-function mirrorCommand(step: FusionMirrorStep, plan: PlannedStep, ctx: ApplyContext): Command {
+/** Mirror bodies, faces, or features across a planar face or construction/origin plane. */
+function mirrorCommand(
+  step: FusionMirrorStep,
+  plan: PlannedStep,
+  manifest: FusionManifest,
+  ctx: ApplyContext,
+): Command {
   const plane =
     step.plane.kind === 'plane'
       ? {
@@ -2067,6 +2104,44 @@ function mirrorCommand(step: FusionMirrorStep, plan: PlannedStep, ctx: ApplyCont
           );
           return { kind: 'face' as const, body: hit.body, faceName: hit.name, at: hit.at };
         })();
+  if (step.features && step.features.length > 0) {
+    const stepComp = 'component' in step && typeof step.component === 'string' ? step.component : undefined;
+    const features: string[] = [];
+    for (const featName of step.features) {
+      let matchIdx = -1;
+      for (let j = plan.index - 1; j >= 0; j -= 1) {
+        const s = manifest.steps[j];
+        if (!s || s.name !== featName) continue;
+        const sComp = 'component' in s && typeof s.component === 'string' ? s.component : undefined;
+        if (stepComp && sComp === stepComp) {
+          matchIdx = j;
+          break;
+        }
+        if (matchIdx < 0) matchIdx = j;
+      }
+      if (matchIdx < 0) {
+        throw new Error(`${step.name}: could not resolve mirrored feature '${featName}'.`);
+      }
+      features.push(featureGcadId(matchIdx));
+    }
+    const targetBody =
+      step.targets.length > 0
+        ? bodyForTarget(ctx.solids, step.targets[0], step.name, 'oldest', ctx.bodyComponents)
+        : undefined;
+    return {
+      type: 'solid.mirror',
+      version: 1,
+      params: {
+        type: 'features',
+        features,
+        ...(targetBody ? { body: targetBody } : {}),
+        plane,
+        operation: 'join',
+        id: featureGcadId(plan.index),
+        name: step.name,
+      },
+    };
+  }
   if (step.faces && step.faces.length > 0) {
     const faces = step.faces.map((face) => {
       const hit = faceForTarget(ctx.solids, face, step.name);
@@ -2150,6 +2225,243 @@ function pointToTriangleDistance(
     p[1] - (ay + aby * v + acy * w),
     p[2] - (az + abz * v + acz * w),
   );
+}
+
+function findCoaxialCylinderGroup(
+  solid: TessellatedSolid,
+  targetAt: [number, number, number],
+  bestDistance: number | null,
+): { body: string; name: string; at: [number, number, number]; signature?: GeomSignature }[] | null {
+  const cyls = solid.faces.filter((f) => {
+    const gt = f.signature?.geomType ?? f.geomType;
+    return (
+      gt === 'cylinder' &&
+      f.cylinder &&
+      f.cylinder.radius > 1e-6 &&
+      f.signature?.centroid &&
+      f.signature?.bbox &&
+      f.signature.size > 0
+    );
+  });
+  if (cyls.length < 2) return null;
+
+  const sameCoax = (a: (typeof cyls)[number], b: (typeof cyls)[number]): boolean => {
+    const ca = a.cylinder!;
+    const cb = b.cylinder!;
+    if (Math.abs(ca.radius - cb.radius) >= 1e-2) return false;
+    const al = Math.hypot(ca.axis[0], ca.axis[1], ca.axis[2]) || 1;
+    const bl = Math.hypot(cb.axis[0], cb.axis[1], cb.axis[2]) || 1;
+    const ax = ca.axis[0] / al;
+    const ay = ca.axis[1] / al;
+    const az = ca.axis[2] / al;
+    const bx = cb.axis[0] / bl;
+    const by = cb.axis[1] / bl;
+    const bz = cb.axis[2] / bl;
+    if (Math.abs(ax * bx + ay * by + az * bz) <= 0.999) return false;
+    const wx = cb.origin[0] - ca.origin[0];
+    const wy = cb.origin[1] - ca.origin[1];
+    const wz = cb.origin[2] - ca.origin[2];
+    const perp = Math.hypot(wy * az - wz * ay, wz * ax - wx * az, wx * ay - wy * ax);
+    if (perp >= 0.1) return false;
+    const ba = a.signature!.bbox;
+    const bb = b.signature!.bbox;
+    const pad = 0.2;
+    return (
+      ba[0] <= bb[3] + pad &&
+      bb[0] <= ba[3] + pad &&
+      ba[1] <= bb[4] + pad &&
+      bb[1] <= ba[4] + pad &&
+      ba[2] <= bb[5] + pad &&
+      bb[2] <= ba[5] + pad
+    );
+  };
+
+  const visited = new Uint8Array(cyls.length);
+  let bestGroup: { faces: (typeof cyls)[number][]; dist: number } | null = null;
+  for (let i = 0; i < cyls.length; i += 1) {
+    if (visited[i]) continue;
+    visited[i] = 1;
+    const comp: (typeof cyls)[number][] = [];
+    const stack = [i];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      comp.push(cyls[cur]!);
+      for (let j = 0; j < cyls.length; j += 1) {
+        if (visited[j]) continue;
+        if (sameCoax(cyls[cur]!, cyls[j]!)) {
+          visited[j] = 1;
+          stack.push(j);
+        }
+      }
+    }
+    if (comp.length < 2) continue;
+    let totalArea = 0;
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    for (const f of comp) {
+      const w = f.signature!.size;
+      const c = f.signature!.centroid;
+      totalArea += w;
+      sx += w * c[0];
+      sy += w * c[1];
+      sz += w * c[2];
+    }
+    if (!(totalArea > 0)) continue;
+    const dist = Math.hypot(sx / totalArea - targetAt[0], sy / totalArea - targetAt[1], sz / totalArea - targetAt[2]);
+    if (!bestGroup || dist < bestGroup.dist) {
+      bestGroup = { faces: comp, dist };
+    }
+  }
+
+  if (!bestGroup || bestGroup.dist >= 2.0) return null;
+  if (bestDistance !== null && bestGroup.dist >= bestDistance * 0.25) return null;
+  return bestGroup.faces.map((f) => ({
+    body: solid.bodyId,
+    name: f.faceName,
+    at: f.signature!.centroid,
+    ...(f.signature ? { signature: f.signature } : {}),
+  }));
+}
+
+function facesForTarget(
+  solids: TessellatedSolid[],
+  target: FusionFaceTarget,
+  stepName: string,
+  bodyComponents?: ReadonlyMap<string, string>,
+  preferBodyId?: string,
+): { body: string; name: string; at: [number, number, number]; signature?: GeomSignature }[] {
+  if (solids.length === 0) {
+    throw new Error(`${stepName}: there is no body to change yet. Run the steps before it first.`);
+  }
+  const bodyId = target.body
+    ? bodyForTarget(solids, target.body, stepName, 'oldest', bodyComponents)
+    : preferBodyId && solids.some((item) => item.bodyId === preferBodyId)
+      ? preferBodyId
+      : solids[0].bodyId;
+  const solid = solids.find((item) => item.bodyId === bodyId) ?? solids[0];
+  let best: {
+    name: string;
+    distance: number;
+    score: number;
+    centroid: [number, number, number];
+    flat: number;
+    signature?: GeomSignature;
+  } | null = null;
+  for (const face of solid.faces) {
+    const centroid = face.signature?.centroid;
+    if (!centroid) continue;
+    const distance = Math.hypot(
+      centroid[0] - target.at[0],
+      centroid[1] - target.at[1],
+      centroid[2] - target.at[2],
+    );
+    // A point on a body usually sits on a face whose centre is far away (a big wall), so
+    // for planar faces the face's own plane and normal decide, not how near its centroid is.
+    // On curved faces (cylinders, fillets, cones, spheres), the normal varies across the face,
+    // so checking the first triangle's normal against `target.normal` would falsely reject
+    // quarter-cylinder fillets (up to 45° off at the endpoints).
+    let score = distance;
+    let flat = Number.POSITIVE_INFINITY;
+    const isPlanar = face.signature?.geomType === 'plane' || (!face.signature?.geomType && face.geomType === 'plane');
+    const normal = isPlanar ? faceNormal(face.positions) : null;
+    if (normal && target.normal) {
+      const agrees = normal[0] * target.normal[0] + normal[1] * target.normal[1] + normal[2] * target.normal[2];
+      if (Math.abs(agrees) < 0.9) continue;
+      const off = [
+        target.at[0] - centroid[0],
+        target.at[1] - centroid[1],
+        target.at[2] - centroid[2],
+      ];
+      const planeDistance = Math.abs(off[0] * normal[0] + off[1] * normal[1] + off[2] * normal[2]);
+      const inPlane = Math.hypot(
+        off[0] - normal[0] * (off[0] * normal[0] + off[1] * normal[1] + off[2] * normal[2]),
+        off[1] - normal[1] * (off[0] * normal[0] + off[1] * normal[1] + off[2] * normal[2]),
+        off[2] - normal[2] * (off[0] * normal[0] + off[1] * normal[1] + off[2] * normal[2]),
+      );
+      score = planeDistance * 100 + inPlane;
+      flat = planeDistance;
+    } else if (normal && !target.normal) {
+      // Even without an explicit target normal, a point that sits off a plane cannot belong
+      // to that planar face (e.g. a cylinder/cone axis point near a flange plane).
+      const off = [
+        target.at[0] - centroid[0],
+        target.at[1] - centroid[1],
+        target.at[2] - centroid[2],
+      ];
+      const planeDistance = Math.abs(off[0] * normal[0] + off[1] * normal[1] + off[2] * normal[2]);
+      if (planeDistance > 0.1) {
+        score = planeDistance * 100 + distance;
+      }
+    } else if (!isPlanar) {
+      let minSurfDist = distance;
+      const pos = face.positions;
+      const idx = face.indices;
+      if (pos && idx && idx.length >= 3) {
+        for (let ti = 0; ti + 2 < idx.length; ti += 3) {
+          const i0 = idx[ti] * 3;
+          const i1 = idx[ti + 1] * 3;
+          const i2 = idx[ti + 2] * 3;
+          const d = pointToTriangleDistance(
+            target.at,
+            pos[i0], pos[i0 + 1], pos[i0 + 2],
+            pos[i1], pos[i1 + 1], pos[i1 + 2],
+            pos[i2], pos[i2 + 1], pos[i2 + 2],
+          );
+          if (d < minSurfDist) minSurfDist = d;
+        }
+      } else if (pos && pos.length >= 9) {
+        for (let vi = 0; vi + 8 < pos.length; vi += 9) {
+          const d = pointToTriangleDistance(
+            target.at,
+            pos[vi], pos[vi + 1], pos[vi + 2],
+            pos[vi + 3], pos[vi + 4], pos[vi + 5],
+            pos[vi + 6], pos[vi + 7], pos[vi + 8],
+          );
+          if (d < minSurfDist) minSurfDist = d;
+        }
+      }
+      if (minSurfDist < 0.5) {
+        flat = minSurfDist;
+        score = minSurfDist * 100 + distance * 0.01;
+      } else {
+        score = Math.min(distance, minSurfDist);
+      }
+    }
+    const isFlat = flat < 0.5;
+    const bestIsFlat = Boolean(best && best.flat < 0.5);
+    const better =
+      !best ||
+      (isFlat && !bestIsFlat) ||
+      (isFlat === bestIsFlat && score < best.score);
+    if (better) {
+      best = { name: face.faceName, distance, score, centroid, flat, signature: face.signature };
+    }
+  }
+  // A face is found by its plane: the point lies on it even when its centre is far off.
+  const onPlane = Boolean(best && best.flat < 0.5);
+  if (!best || (!onPlane && best.distance > 1.0)) {
+    const groupHits = findCoaxialCylinderGroup(solid, target.at, best ? best.distance : null);
+    if (groupHits && groupHits.length > 0) return groupHits;
+  }
+  if (!best || (best.distance > 10 && !onPlane)) {
+    throw new Error(
+      `${stepName}: could not find the face Fusion used at (${target.at.map((value: number) => value.toFixed(2)).join(', ')}). ${
+        best ? `nearest Kerno face is ${best.distance.toFixed(1)} mm away` : 'the body has no faces with a signature'
+      }.`,
+    );
+  }
+  // gcad finds a face by name, or by the point given when there is no name. Hand over the
+  // centre of the face that was matched, which is exact, rather than the point Fusion
+  // named, which can sit nearer another face's centre.
+  return [
+    {
+      body: solid.bodyId,
+      name: best.name,
+      at: best.name ? target.at : best.centroid,
+      ...(best.signature ? { signature: best.signature } : {}),
+    },
+  ];
 }
 
 function faceForTarget(
@@ -2338,10 +2650,9 @@ function offsetFacesCommand(
   manifest: FusionManifest,
   ctx: ApplyContext,
 ): Command {
-  const targets = step.faces.map((face) => {
-    const hit = faceForTarget(ctx.solids, face, step.name);
-    return { body: hit.body, face: hit.name, at: hit.at };
-  });
+  const targets = step.faces.flatMap((face) =>
+    facesForTarget(ctx.solids, face, step.name).map((hit) => ({ body: hit.body, face: hit.name, at: hit.at })),
+  );
   // A negative offset pulls the face in, which removes material. gcad only shrinks a
   // face when the pull is a cut with a negative distance; a join with one is a no-op
   // that still reports success.
@@ -2366,10 +2677,9 @@ function offsetFacesCommand(
 
 /** Delete faces and heal the gap. */
 function deleteFacesCommand(step: FusionFacesStep, plan: PlannedStep, ctx: ApplyContext): Command {
-  const targets = step.faces.map((face) => {
-    const hit = faceForTarget(ctx.solids, face, step.name);
-    return { body: hit.body, faceName: hit.name, at: hit.at };
-  });
+  const targets = step.faces.flatMap((face) =>
+    facesForTarget(ctx.solids, face, step.name).map((hit) => ({ body: hit.body, faceName: hit.name, at: hit.at })),
+  );
   return {
     type: 'solid.removeFaces',
     version: 1,
@@ -3357,7 +3667,7 @@ export function commandsFor(
           )
         : -1;
       return [
-        mirrorCommand(step, planned, ctx),
+        mirrorCommand(step, planned, manifest, ctx),
         ...(idx >= 0
           ? [{ type: 'feature.setVisibility' as const, version: 1 as const, params: { id: featureGcadId(idx), visible: false }, meta: { source: 'macro' as const, label: `Hide ${planeName}` } }]
           : []),

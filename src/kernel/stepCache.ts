@@ -326,9 +326,13 @@ export function analyzeFeatureDependencies(
     feature.type === 'solid.patternCirc' ||
     feature.type === 'solid.patternPath'
   ) {
-    const op = typeof p.operation === 'string' ? p.operation : 'newBody';
-    addStringId(p.body, bodyIds);
-    mode = op === 'newBody' && bodyIds.size > 0 ? 'isolated' : 'global';
+    if (feature.type === 'solid.mirror' && p.type === 'features') {
+      mode = 'skip';
+    } else {
+      const op = typeof p.operation === 'string' ? p.operation : 'newBody';
+      addStringId(p.body, bodyIds);
+      mode = op === 'newBody' && bodyIds.size > 0 ? 'isolated' : 'global';
+    }
   } else if (feature.type === 'solid.text') {
     const op = typeof p.operation === 'string' ? p.operation : 'new';
     if (op !== 'new') addStringId(p.body, bodyIds);

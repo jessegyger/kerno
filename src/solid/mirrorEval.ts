@@ -184,9 +184,10 @@ function resolveFaceGroups(
   };
 }
 
-registerFeatureEvaluator('solid.mirror', (adapter, doc, feature, bodies) => {
+registerFeatureEvaluator('solid.mirror', (adapter, doc, feature, bodies, _ctx, featureHistory) => {
   const rawType = feature.params.type;
-  const mirrorType: MirrorType = rawType === 'faces' ? 'faces' : 'bodies';
+  const mirrorType: MirrorType =
+    rawType === 'features' ? 'features' : rawType === 'faces' ? 'faces' : 'bodies';
   const rawOp = feature.params.operation;
   const operation: MirrorOperation = rawOp === 'newBody' ? 'newBody' : 'join';
   const outputIds = feature.outputs?.bodies ?? [];
@@ -195,6 +196,50 @@ registerFeatureEvaluator('solid.mirror', (adapter, doc, feature, bodies) => {
   let warningStatus: { status?: FeatureStatus; statusMessage?: string } = resolvedPlane.warning
     ? { status: 'warning', statusMessage: resolvedPlane.warning }
     : {};
+
+  if (mirrorType === 'features') {
+    const featureIds = readBodyIds(feature.params.features);
+    if (featureIds.length === 0) {
+      throw new Error('Mirror features needs at least one selected feature.');
+    }
+    const targetBodyId =
+      typeof feature.params.body === 'string' && feature.params.body ? feature.params.body : undefined;
+    const featureDeltas = featureIds.map((featId) => {
+      const snap = featureHistory?.get(featId);
+      if (!snap) {
+        throw new Error(`Feature '${featId}' history snapshot is not available to mirror.`);
+      }
+      return {
+        featureId: featId,
+        before: snap.before.map((b) => ({ id: b.bodyId, shape: b.shape })),
+        after: snap.after.map((b) => ({ id: b.bodyId, shape: b.shape })),
+        ...(snap.toolDeltas?.length ? { toolDeltas: snap.toolDeltas } : {}),
+      };
+    });
+
+    const result = adapter.mirrorFeatures({
+      featureId: feature.id,
+      operation,
+      featureDeltas,
+      targetBodyId,
+      allBodies: bodies.map((b) => ({ id: b.bodyId, shape: b.shape })),
+      plane: resolvedPlane.plane,
+      outputIds,
+    });
+
+    const next: BuiltBody[] = result.bodies.map((b) => ({
+      bodyId: b.id,
+      shape: b.shape,
+      nameTable: b.nameTable,
+    }));
+    return {
+      kind: 'solid',
+      bodies: next,
+      touched: result.touched,
+      ...(result.toolDeltas.length > 0 ? { toolDeltas: result.toolDeltas } : {}),
+      ...warningStatus,
+    };
+  }
 
   if (mirrorType === 'faces') {
     const resolvedFaces = resolveFaceGroups(feature, bodies);

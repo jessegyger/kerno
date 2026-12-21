@@ -191,7 +191,12 @@ export const useMirrorStore = create<MirrorSession>((set, get) => ({
 
   edit: (feature) => {
     activateTool('mirror3d', 'Solid');
-    const mirrorType: MirrorType = feature.params.type === 'faces' ? 'faces' : 'bodies';
+    const mirrorType: MirrorType =
+      feature.params.type === 'features'
+        ? 'bodies'
+        : feature.params.type === 'faces'
+          ? 'faces'
+          : 'bodies';
     const operation: MirrorOperation = feature.params.operation === 'newBody' ? 'newBody' : 'join';
     const bodyIds = mirrorType === 'bodies' ? stringIds(feature.params.bodies) : [];
 

@@ -464,4 +464,102 @@ describe('closed sketch loops', () => {
     const leaf = loops.find((l) => l.key === 'sk_grid|c1')!;
     expect(findInnerLoops(leaf, loops)).toHaveLength(0);
   });
+
+  it('preserves a 0.005 mm wide concentric arc crescent using adaptive weld tolerance', () => {
+    const doc = createNewDocument('ThinCrescent');
+    const rOut = 9.999999;
+    const rIn = 9.995001;
+    const cx = -80;
+    const cy = -234;
+    const diag = Math.SQRT1_2;
+    doc.features = [
+      {
+        id: 'sk_thin',
+        type: 'sketch',
+        typeVersion: 1,
+        name: 'Sketch17',
+        suppressed: false,
+        params: {
+          plane: 'xy',
+          lines: [
+            { id: 'l_left', start: [cx - rIn, cy], length: String(rOut - rIn) + ' mm', angle: '180 deg' },
+            { id: 'l_bot', start: [cx, cy - rOut], length: String(rOut - rIn) + ' mm', angle: '90 deg' },
+          ],
+          arcs: [
+            {
+              id: 'a_out',
+              start: [cx - rOut, cy],
+              end: [cx, cy - rOut],
+              mid: [cx - rOut * diag, cy - rOut * diag],
+            },
+            {
+              id: 'a_in',
+              start: [cx - rIn, cy],
+              end: [cx, cy - rIn],
+              mid: [cx - rIn * diag, cy - rIn * diag],
+            },
+          ],
+        },
+        refs: {},
+      },
+    ];
+    const loops = documentLoops(doc);
+    expect(loops).toHaveLength(1);
+    const uv = loops[0]!.uv;
+    let twiceArea = 0;
+    for (let i = 0; i < uv.length; i += 1) {
+      const a = uv[i]!;
+      const b = uv[(i + 1) % uv.length]!;
+      twiceArea += a[0] * b[1] - b[0] * a[1];
+    }
+    const expected = (Math.PI / 4) * (rOut * rOut - rIn * rIn);
+    expect(Math.abs(twiceArea) * 0.5).toBeCloseTo(expected, 2);
+  });
+
+  it('splits intersecting circle and large arc analytically without flat chord sagitta', () => {
+    const doc = createNewDocument('CircleArcIntersect');
+    doc.features = [
+      {
+        id: 'sk_ca',
+        type: 'sketch',
+        typeVersion: 1,
+        name: 'Sketch21',
+        suppressed: false,
+        params: {
+          plane: 'xy',
+          lines: [
+            { id: 'l0', start: [-54.167421, -30], length: '60 mm', angle: '90 deg' },
+            { id: 'l1', start: [-54.167421, 30], length: '13.478717 mm', angle: '180 deg' },
+            { id: 'l2', start: [-67.646138, -30], length: '13.478717 mm', angle: '0 deg' },
+          ],
+          arcs: [
+            { id: 'a0', start: [-67.646138, 30], mid: [-74, 0], end: [-67.646138, -30] },
+          ],
+          circles: [
+            { id: 'c0', center: [-70, 0], radius: '1.5 mm' },
+            { id: 'c1', center: [-70, 0], radius: '5 mm' },
+          ],
+        },
+        refs: {},
+      },
+    ];
+    const loops = documentLoops(doc);
+    // D-shaped outer pocket region between R=5 circle and R=74 arc (area ~67.257 mm^2)
+    const dLoop = loops.find((l) => {
+      const area = Math.abs(
+        l.uv.reduce((acc, p, i) => {
+          const q = l.uv[(i + 1) % l.uv.length]!;
+          return acc + p[0] * q[1] - q[0] * p[1];
+        }, 0),
+      ) * 0.5;
+      return area > 60 && area < 75;
+    });
+    expect(dLoop).toBeDefined();
+    // Vertices sitting along the R=74 outer arc must lie accurately on radius 74 (no coarse chord sagitta)
+    const onOuterArc = dLoop!.uv.filter((_, i) => dLoop!.edgeIds?.[i] === 'a0' && dLoop!.edgeIds?.[(i + dLoop!.uv.length - 1) % dLoop!.uv.length] === 'a0');
+    expect(onOuterArc.length).toBeGreaterThanOrEqual(4);
+    for (const [u, v] of onOuterArc) {
+      expect(Math.abs(Math.hypot(u, v) - 74)).toBeLessThan(1e-4);
+    }
+  });
 });

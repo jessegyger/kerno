@@ -601,4 +601,40 @@ describe('Kernos Forge Tier 1 rolling-ball fillets', () => {
       expect(bb.min.y).toBeGreaterThanOrEqual(-50.02);
     }
   });
+
+  it('rounds convex Cylinder x Plane arcs clipped by flat walls and countersinks without inverting', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const { Box, Cylinder, Cone } = smlib;
+    const base = Cylinder(74, 6.5)
+      .translate(0, 0, 1.5 + 3.25)
+      .intersect(Box(160, 60, 20).translate(0, 0, 5));
+    const hole = (cx: number) =>
+      Cylinder(5, 10)
+        .translate(cx, 0, 5)
+        .fuse(Cone(5, 8, 3.05).translate(cx, 0, 5 + 3.05 / 2));
+    const part = base.cut(hole(-68)).cut(hole(68));
+    const beforeVol = part.volume;
+    const tbl = adapter.index(part as never);
+    const rimNames = [...tbl.edges.values()]
+      .filter((item) => {
+        if (item.signature.geomType !== 'circle') return false;
+        const [x, y, z] = item.signature.centroid;
+        return Math.abs(z - 8) < 0.05 && Math.hypot(x, y) > 70;
+      })
+      .map((item) => item.name);
+    expect(rimNames.length).toBe(4);
+
+    const { part: filleted } = adapter.filletNamedEdges(part as never, 4, rimNames, 'f_rim');
+    expect(filleted.isValid()).toBe(true);
+    expect([...filleted.solids()].length).toBe(1);
+    expect(filleted.volume).toBeLessThan(beforeVol - 300);
+    const bb = filleted.bbox();
+    expect(bb.min.x).toBeGreaterThanOrEqual(-74.05);
+    expect(bb.max.x).toBeLessThanOrEqual(74.05);
+    expect(bb.min.y).toBeGreaterThanOrEqual(-30.05);
+    expect(bb.max.y).toBeLessThanOrEqual(30.05);
+    expect(bb.min.z).toBeGreaterThanOrEqual(1.45);
+    expect(bb.max.z).toBeLessThanOrEqual(8.05);
+  });
 });
