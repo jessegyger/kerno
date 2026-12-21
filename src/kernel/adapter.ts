@@ -7606,12 +7606,13 @@ export class SMLibKernelAdapter {
     focus = expandFocusBox(focus, Math.abs(distance) + 4);
     const pullMeta: { directSharpPlanar?: boolean } = {};
     const pulled = pullFaceWithBlends(this.smlib, solid, face, distance, pullMeta);
+    const mergeStep = distance < 0 ? 1e-4 : undefined;
     let moved =
       heavyPart && pulled.faces().length <= before.faces
         ? pulled
         : pullMeta.directSharpPlanar && pulled.faces().length === before.faces
-          ? mergeCoplanarFaces(pulled, focus)
-          : mergeSmoothSplits(pulled, focus);
+          ? mergeCoplanarFaces(pulled, focus, mergeStep)
+          : mergeSmoothSplits(pulled, focus, mergeStep);
     const isCleanSolid = (p: SmlibPart) => {
       if (p.isValid({ strict: true })) return true;
       if (requireStrict || !p.isValid()) return false;
@@ -7838,15 +7839,24 @@ export class SMLibKernelAdapter {
       const hasTangentLeakRisk = resolved.some((f) => {
         if (!f.isPlanar) return false;
         const fn = f.normalAt();
-        for (const nb of f.neighbors()) {
-          if (isSelectedFace(nb)) continue;
-          if (nb.geomType !== 'cylinder' && nb.geomType !== 'torus') continue;
-          for (const nb2 of nb.neighbors()) {
-            if (isSelectedFace(nb2)) continue;
-            if (!nb2.isPlanar) continue;
-            const n2 = nb2.normalAt();
-            const dot = Math.abs(fn.x * n2.x + fn.y * n2.y + fn.z * n2.z);
-            if (dot < 0.95) return true;
+        for (const edge of f.edges()) {
+          let smooth = false;
+          try {
+            smooth = edge.convexity === 'smooth';
+          } catch {
+            smooth = false;
+          }
+          if (!smooth) continue;
+          for (const nb of edge.faces()) {
+            if (nb.equals(f) || isSelectedFace(nb)) continue;
+            if (nb.geomType !== 'cylinder' && nb.geomType !== 'torus') continue;
+            for (const nb2 of nb.neighbors()) {
+              if (isSelectedFace(nb2)) continue;
+              if (!nb2.isPlanar) continue;
+              const n2 = nb2.normalAt();
+              const dot = Math.abs(fn.x * n2.x + fn.y * n2.y + fn.z * n2.z);
+              if (dot < 0.95) return true;
+            }
           }
         }
         return false;
@@ -7856,11 +7866,20 @@ export class SMLibKernelAdapter {
         try {
           const moved = solid.offsetFaces(resolved, distance);
           if (moved.isValid({ strict: true }) && Math.abs(solid.volume - moved.volume) > 1e-6) {
-            const healed = mergeSmoothSplits(moved);
+            const healed = mergeSmoothSplits(moved, undefined, distance < 0 ? 1e-4 : undefined);
             return { part: healed, shape: asShape(healed), nameTable: indexPart(healed) };
           }
         } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        // If offsetting these faces together overtakes a protruding face ahead of the moving
+        // plane that vanishes at the target distance (e.g. pulling split faces past a rounded arch),
+        // advance in stages, locally trim only the vanishing protrusion cap, and finish the offset.
+        if (distance > 0 && /vanishes|run into each other|do not close the part again/i.test(msg)) {
+          const healed = offsetCoplanarPastVanishingProtrusion(smlib, solid, resolved, distance);
+          if (healed) {
+            return { part: healed, shape: asShape(healed), nameTable: indexPart(healed) };
+          }
+        }
         // If offsetting these faces together shrinks an adjacent concave fillet cylinder to radius 0,
         // offset all faces simultaneously up to `minRadius - 0.02` first (keeping the corner clean
         // with zero holes or slivers), then finish the small remaining distance.
@@ -13180,13 +13199,41 @@ export function loopToEdges(
               break;
             }
           }
-          const midIndex = Math.floor((startIdx + endIndex) / 2);
-          const pStart: [number, number, number] = [ordered[startIdx][0], ordered[startIdx][1], 0];
-          const pMid: [number, number, number] = [ordered[midIndex % N][0], ordered[midIndex % N][1], 0];
-          const pEnd: [number, number, number] = [ordered[endIndex % N][0], ordered[endIndex % N][1], 0];
+          const spanCount = endIndex - startIdx;
+          let totalSweep = 0;
+          for (let k = startIdx; k < endIndex; k += 1) {
+            const a = ordered[k % N];
+            const b = ordered[(k + 1) % N];
+            const angA = Math.atan2(a[1] - circle.center[1], a[0] - circle.center[0]);
+            const angB = Math.atan2(b[1] - circle.center[1], b[0] - circle.center[0]);
+            let delta = angB - angA;
+            while (delta > Math.PI) delta -= 2 * Math.PI;
+            while (delta < -Math.PI) delta += 2 * Math.PI;
+            totalSweep += delta;
+          }
+          const chunks =
+            Math.abs(totalSweep) > Math.PI * 1.75 && spanCount >= 4
+              ? Math.max(
+                  2,
+                  Math.min(
+                    Math.floor(spanCount / 2),
+                    Math.ceil(Math.abs(totalSweep) / (Math.PI * 0.85)),
+                  ),
+                )
+              : 1;
           try {
-            edges.push(ThreePointArc(pStart, pMid, pEnd));
-            if (edges.length === 1 && startIdx === 0) {
+            const arcEdges: Edge[] = [];
+            for (let c = 0; c < chunks; c += 1) {
+              const k0 = startIdx + Math.floor((spanCount * c) / chunks);
+              const k1 = c === chunks - 1 ? endIndex : startIdx + Math.floor((spanCount * (c + 1)) / chunks);
+              const km = Math.floor((k0 + k1) / 2);
+              const pStart: [number, number, number] = [ordered[k0 % N][0], ordered[k0 % N][1], 0];
+              const pMid: [number, number, number] = [ordered[km % N][0], ordered[km % N][1], 0];
+              const pEnd: [number, number, number] = [ordered[k1 % N][0], ordered[k1 % N][1], 0];
+              arcEdges.push(ThreePointArc(pStart, pMid, pEnd));
+            }
+            edges.push(...arcEdges);
+            if (chunks === 1 && edges.length === 1 && startIdx === 0) {
               firstArcInfo = { endIndex, circle, chordLen: seg2 };
             }
             hasArcs = true;
@@ -13355,7 +13402,7 @@ export function detectCircle(uv: [number, number][]): { center: [number, number]
   const avgR = rSum / n;
   if (avgR < 1e-4) return null;
   for (const r of rs) {
-    if (Math.abs(r - avgR) > 0.05 * avgR && Math.abs(r - avgR) > 0.05) return null;
+    if (Math.abs(r - avgR) > 0.01 * avgR && Math.abs(r - avgR) > 0.05) return null;
   }
 
   // Sitting on a circle is not being one. A rounded rectangle with short sides keeps all
@@ -13571,18 +13618,18 @@ function decomposePinchedPolygon(uv: [number, number][]): {
 } {
   const splitOnce = (pts: [number, number][]): [number, number][][] => {
     const n = pts.length;
-    if (n < 6) return [pts];
+    if (n < 4) return [pts];
     for (let i = 0; i < n; i++) {
       const a = pts[i]!;
-      for (let j = i + 3; j < n; j++) {
-        if (i === 0 && j >= n - 2) continue;
+      for (let j = i + 1; j < n; j++) {
         const b = pts[j]!;
         if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-4) {
           const loopA = pts.slice(i, j);
           const loopB = [...pts.slice(0, i), ...pts.slice(j)];
-          if (loopA.length >= 3 && loopB.length >= 3) {
-            return [...splitOnce(loopA), ...splitOnce(loopB)];
-          }
+          return [
+            ...(loopA.length >= 3 ? splitOnce(loopA) : []),
+            ...(loopB.length >= 3 ? splitOnce(loopB) : []),
+          ];
         }
       }
     }
@@ -13590,7 +13637,7 @@ function decomposePinchedPolygon(uv: [number, number][]): {
   };
 
   const parts = splitOnce(uv);
-  if (parts.length <= 1) {
+  if (parts.length === 0 || (parts.length === 1 && parts[0]!.length === uv.length)) {
     return { outers: [uv], innerHoles: [] };
   }
   const totalSign = signedPolygonArea2D(uv) >= 0 ? 1 : -1;
@@ -14527,19 +14574,20 @@ function snapPullToMeetingFace(
     for (const item of part.faces()) {
       if (!item.isPlanar || item.equals(face)) continue;
       const on = item.normalAt();
-      const align = on.x * dir.x + on.y * dir.y + on.z * dir.z;
-      if (align < 0.999 && align > -0.999) continue;
+      const normalAlign = on.x * normal.x + on.y * normal.y + on.z * normal.z;
+      if (normalAlign < 0.999 && normalAlign > -0.999) continue;
+      const isOpposing = normalAlign < -0.999;
       const itemBox = facePerpBox(item, u, v);
       const du = Math.max(0, srcBox.uMin - itemBox.uMax, itemBox.uMin - srcBox.uMax);
       const dv = Math.max(0, srcBox.vMin - itemBox.vMax, itemBox.vMin - srcBox.vMax);
       // Opposing faces only collide when their footprints overlap; same-facing walls snap flush when touching/adjacent.
-      const maxPerpGap = align < -0.999 ? 0.1 : 1.0;
+      const maxPerpGap = isOpposing ? 0.1 : 1.0;
       if (du > maxPerpGap || dv > maxPerpGap) continue;
       const point = facePoint(item);
       const gap = (point.x - origin.x) * dir.x + (point.y - origin.y) * dir.y + (point.z - origin.z) * dir.z;
       if (gap > 0.05) {
-        if (align > 0.999) sameGaps.push(gap);
-        else oppGaps.push(gap);
+        if (isOpposing) oppGaps.push(gap);
+        else sameGaps.push(gap);
       }
     }
   } catch {
@@ -14548,8 +14596,8 @@ function snapPullToMeetingFace(
   const absDist = Math.abs(distance);
   const oppLanded = landOnMeetingPlane(absDist, oppGaps, MEET_PLANE_MM);
   if (oppLanded !== absDist) return oppLanded * sign;
-  const sameTol = distance > 0 ? MEET_SNAP_MM : MEET_PLANE_MM;
-  return landOnMeetingPlane(absDist, sameGaps, sameTol) * sign;
+  if (distance <= 0) return distance;
+  return landOnMeetingPlane(absDist, sameGaps, MEET_SNAP_MM) * sign;
 }
 
 /**
@@ -15136,6 +15184,174 @@ function pullPlanarFaceByHalfspaces(
   }
 }
 
+/**
+ * Fallback cut for negative planar offsets when SMLib's `offsetFaces` fails or flips volume
+ * (for example, pulling a planar slot wall bounded by concentric curved cylinders).
+ * Extrudes `face` by `distance`, then pads only planar tool side faces (and the front cap)
+ * that face into verified open air so the cut exits cleanly past curved bounding walls
+ * without ever crossing a gap into another solid wall.
+ */
+function cutPlanarFaceAirPadded(
+  part: SmlibPart,
+  face: Face,
+  distance: number,
+): SmlibPart | null {
+  try {
+    if (!face.isPlanar || !(distance < -1e-6)) return null;
+    const baseVol = part.volume;
+    const baseSolids = [...part.solids()].length;
+    const inputStrict = part.isValid({ strict: true });
+    const rawN = face.normalAt();
+    const nLen = Math.hypot(rawN.x, rawN.y, rawN.z);
+    if (nLen < 1e-8) return null;
+    const n = { x: rawN.x / nLen, y: rawN.y / nLen, z: rawN.z / nLen };
+    const orig = facePoint(face);
+    const absDist = Math.abs(distance);
+    const expectedVol = face.area * absDist;
+    if (!Number.isFinite(expectedVol) || expectedVol <= 1e-6) return null;
+
+    const tool0 = face.extrude(distance);
+    if (!tool0.isValid() || !Number.isFinite(tool0.volume) || tool0.volume <= 1e-6) return null;
+
+    const isOutside = (pt: [number, number, number]): boolean => {
+      try {
+        return part.classify(pt)[0] === 'outside';
+      } catch {
+        return false;
+      }
+    };
+
+    const padCandidates = [
+      Math.min(2.0, Math.max(0.5, absDist * 3)),
+      Math.min(1.0, Math.max(0.3, absDist * 1.5)),
+      0.25,
+      0.1,
+    ];
+
+    let extTool = tool0;
+    const toolFaces = [...tool0.faces()];
+    for (const tf of toolFaces) {
+      if (!tf.isPlanar) continue;
+      const rawTn = tf.normalAt();
+      const tnLen = Math.hypot(rawTn.x, rawTn.y, rawTn.z);
+      if (tnLen < 1e-8) continue;
+      const tn = { x: rawTn.x / tnLen, y: rawTn.y / tnLen, z: rawTn.z / tnLen };
+      const dotN = tn.x * n.x + tn.y * n.y + tn.z * n.z;
+
+      if (Math.abs(dotN) < 0.05) {
+        const tc = tf.center();
+        const samples: { x: number; y: number; z: number }[] = [tc];
+        try {
+          const verts = [...tf.vertices()];
+          const vStep = Math.max(1, Math.floor(verts.length / 8));
+          for (let vi = 0; vi < verts.length; vi += vStep) {
+            const p = verts[vi]!.point;
+            samples.push({
+              x: p.x * 0.98 + tc.x * 0.02,
+              y: p.y * 0.98 + tc.y * 0.02,
+              z: p.z * 0.98 + tc.z * 0.02,
+            });
+          }
+        } catch {
+          // Keep remaining samples.
+        }
+        try {
+          const edges = [...tf.edges()];
+          const eStep = Math.max(1, Math.floor(edges.length / 8));
+          for (let ei = 0; ei < edges.length; ei += eStep) {
+            const ec = edges[ei]!.center();
+            samples.push({
+              x: ec.x * 0.98 + tc.x * 0.02,
+              y: ec.y * 0.98 + tc.y * 0.02,
+              z: ec.z * 0.98 + tc.z * 0.02,
+            });
+          }
+        } catch {
+          // Keep remaining samples.
+        }
+        const openAt = (d: number) =>
+          samples.every((s) => isOutside([s.x + tn.x * d, s.y + tn.y * d, s.z + tn.z * d]));
+        if (!openAt(0.05)) continue;
+        let safePad = 0;
+        for (const cand of padCandidates) {
+          if (cand > 0.05 && openAt(cand * 0.5) && openAt(cand)) {
+            safePad = cand;
+            break;
+          }
+        }
+        if (safePad > 0) {
+          try {
+            const fused = extTool.fuse(tf.extrude(safePad));
+            if (fused.isValid() && Number.isFinite(fused.volume) && fused.volume > extTool.volume) {
+              extTool = fused;
+            }
+          } catch {
+            // Keep previous extTool.
+          }
+        }
+      } else if (dotN > 0.999) {
+        const tp = facePoint(tf);
+        const along = (tp.x - orig.x) * n.x + (tp.y - orig.y) * n.y + (tp.z - orig.z) * n.z;
+        if (Math.abs(along) < 0.05) {
+          const fc = face.center();
+          if (isOutside([fc.x + n.x * 0.05, fc.y + n.y * 0.05, fc.z + n.z * 0.05])) {
+            try {
+              const fused = extTool.fuse(tf.extrude(0.05));
+              if (fused.isValid() && Number.isFinite(fused.volume) && fused.volume > extTool.volume) {
+                extTool = fused;
+              }
+            } catch {
+              // Keep previous extTool.
+            }
+          }
+        }
+      }
+    }
+
+    const cut = part.cut(extTool);
+    if (!cut.isValid()) return null;
+    if (inputStrict && !cut.isValid({ strict: true })) return null;
+    if ([...cut.solids()].length !== baseSolids) return null;
+    if (!Number.isFinite(cut.volume) || cut.volume >= baseVol - 1e-5) return null;
+    const removed = baseVol - cut.volume;
+    if (removed > expectedVol * 1.5 + 1.0 || removed < expectedVol * 0.25 - 0.5) return null;
+
+    let out = mergeSmoothSplits(cut, undefined, 1e-4);
+    if (inputStrict && !out.isValid({ strict: true })) {
+      out = cut;
+    }
+
+    const origName = face.name;
+    if (origName) {
+      const targetPos = orig.x * n.x + orig.y * n.y + orig.z * n.z + distance;
+      const tb = extTool.bbox();
+      const pad = 0.5;
+      const movedFaces = [...out.faces()].filter((f) => {
+        if (!f.isPlanar) return false;
+        const fn = f.normalAt();
+        if (fn.x * n.x + fn.y * n.y + fn.z * n.z <= 0.999) return false;
+        const fp = facePoint(f);
+        if (Math.abs(fp.x * n.x + fp.y * n.y + fp.z * n.z - targetPos) >= 0.05) return false;
+        const fb = f.bbox();
+        return (
+          fb.max.x >= tb.min.x - pad &&
+          fb.min.x <= tb.max.x + pad &&
+          fb.max.y >= tb.min.y - pad &&
+          fb.min.y <= tb.max.y + pad &&
+          fb.max.z >= tb.min.z - pad &&
+          fb.min.z <= tb.max.z + pad
+        );
+      });
+      if (movedFaces.length > 0) {
+        out = out.named(origName, { faces: movedFaces });
+      }
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 function pullSharpFace(
   smlib: typeof import('@classcad/smlibwasm'),
   part: SmlibPart,
@@ -15246,6 +15462,10 @@ function pullSharpFace(
         if (!ortho) {
           const viaHalfspaces = pullPlanarFaceByHalfspaces(smlib, part, face, distance);
           if (viaHalfspaces) return viaHalfspaces;
+        }
+        if (distance < 0) {
+          const airCut = cutPlanarFaceAirPadded(part, face, distance);
+          if (airCut) return airCut;
         }
         throw offsetErr;
       }
@@ -15682,6 +15902,301 @@ function offsetCylindricalFaceBoolean(
     }
   }
   return null;
+}
+
+/**
+ * Staged recovery for outward coplanar planar face offsets (`offsetFaces`) that fail
+ * because a protruding neighbor face ahead of the moving plane vanishes before reaching
+ * `distance` (for example, pulling two split wing faces forward across a semicircular arch).
+ * Advances to the largest strictly-valid intermediate offset, locally trims only the
+ * vanishing protrusion cap (aborting if any unrelated geometry overlaps the trim box),
+ * and finishes the remaining offset distance.
+ */
+function offsetCoplanarPastVanishingProtrusion(
+  smlib: typeof import('@classcad/smlibwasm'),
+  solid: SmlibPart,
+  faces: Face[],
+  distance: number,
+): SmlibPart | null {
+  try {
+    if (!(distance > 1e-4) || faces.length === 0) return null;
+    if (faces.some((f) => !f.isPlanar)) return null;
+
+    const rawN = faces[0]!.normalAt();
+    const nLen = Math.hypot(rawN.x, rawN.y, rawN.z);
+    if (nLen < 1e-8) return null;
+    const n = { x: rawN.x / nLen, y: rawN.y / nLen, z: rawN.z / nLen };
+
+    const dotDir = (p: { x: number; y: number; z: number }, dir: { x: number; y: number; z: number }) =>
+      p.x * dir.x + p.y * dir.y + p.z * dir.z;
+    const p0 = dotDir(facePoint(faces[0]!), n);
+    for (const f of faces.slice(1)) {
+      const fn = f.normalAt();
+      const fl = Math.hypot(fn.x, fn.y, fn.z) || 1;
+      const dot = (fn.x * n.x + fn.y * n.y + fn.z * n.z) / fl;
+      if (dot <= 0.999) return null;
+      if (Math.abs(dotDir(facePoint(f), n) - p0) >= 0.05) return null;
+    }
+
+    const sharedName =
+      faces[0]!.name && faces.every((f) => f.name === faces[0]!.name) ? faces[0]!.name : null;
+    const baseSolids = [...solid.solids()].length;
+    const { u, v } = perpBasis(n);
+
+    const boxRangeAlong = (
+      bb: { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } },
+      dir: { x: number; y: number; z: number },
+    ) => {
+      let min = Infinity;
+      let max = -Infinity;
+      for (const x of [bb.min.x, bb.max.x]) {
+        for (const y of [bb.min.y, bb.max.y]) {
+          for (const z of [bb.min.z, bb.max.z]) {
+            const p = x * dir.x + y * dir.y + z * dir.z;
+            if (p < min) min = p;
+            if (p > max) max = p;
+          }
+        }
+      }
+      return { min, max };
+    };
+
+    const collectVanishingProtrusion = (
+      movingFaces: Face[],
+      planePos: number,
+      targetPos: number,
+    ): Face[] => {
+      const movingSet = (cand: Face) => movingFaces.some((m) => m.equals(cand));
+      const collected: Face[] = [];
+      const queue: Face[] = [];
+      for (const mf of movingFaces) {
+        for (const nb of mf.neighbors()) {
+          if (movingSet(nb) || collected.some((c) => c.equals(nb))) continue;
+          const rng = boxRangeAlong(nb.bbox(), n);
+          if (rng.min >= planePos - 0.05 && rng.max > planePos + 0.05 && rng.max <= targetPos + 0.05) {
+            collected.push(nb);
+            queue.push(nb);
+          }
+        }
+      }
+      while (queue.length > 0 && collected.length < 24) {
+        const cur = queue.shift()!;
+        for (const nb of cur.neighbors()) {
+          if (movingSet(nb) || collected.some((c) => c.equals(nb))) continue;
+          const rng = boxRangeAlong(nb.bbox(), n);
+          if (rng.min >= planePos - 0.05 && rng.max <= targetPos + 0.05) {
+            collected.push(nb);
+            queue.push(nb);
+          }
+        }
+      }
+      return collected;
+    };
+
+    const targetPlane = p0 + distance;
+    const initialVanishing = collectVanishingProtrusion(faces, p0, targetPlane);
+    if (initialVanishing.length === 0) return null;
+
+    let envUMin = Infinity;
+    let envUMax = -Infinity;
+    let envVMin = Infinity;
+    let envVMax = -Infinity;
+    for (const f of [...faces, ...initialVanishing]) {
+      const bb = f.bbox();
+      const ur = boxRangeAlong(bb, u);
+      const vr = boxRangeAlong(bb, v);
+      if (ur.min < envUMin) envUMin = ur.min;
+      if (ur.max > envUMax) envUMax = ur.max;
+      if (vr.min < envVMin) envVMin = vr.min;
+      if (vr.max > envVMax) envVMax = vr.max;
+    }
+    const envPad = Math.max(2, Math.abs(distance) * 0.25);
+    envUMin -= envPad;
+    envUMax += envPad;
+    envVMin -= envPad;
+    envVMax += envPad;
+
+    const findCoplanarFaces = (part: SmlibPart, planePos: number): Face[] =>
+      [...part.faces()].filter((cand) => {
+        if (!cand.isPlanar) return false;
+        const fn = cand.normalAt();
+        const fl = Math.hypot(fn.x, fn.y, fn.z) || 1;
+        if ((fn.x * n.x + fn.y * n.y + fn.z * n.z) / fl <= 0.999) return false;
+        if (Math.abs(dotDir(facePoint(cand), n) - planePos) >= 0.05) return false;
+        const bb = cand.bbox();
+        const ur = boxRangeAlong(bb, u);
+        const vr = boxRangeAlong(bb, v);
+        return ur.max >= envUMin && ur.min <= envUMax && vr.max >= envVMin && vr.min <= envVMax;
+      });
+
+    const finalize = (result: SmlibPart): SmlibPart => {
+      let out = mergeSmoothSplits(result);
+      if (sharedName) {
+        const moved = findCoplanarFaces(out, targetPlane);
+        if (moved.length > 0) {
+          out = out.named(sharedName, { faces: moved });
+        }
+      }
+      return out;
+    };
+
+    const isCleanStep = (cand: SmlibPart, prevVol: number) =>
+      cand.isValid({ strict: true }) &&
+      [...cand.solids()].length === baseSolids &&
+      Number.isFinite(cand.volume) &&
+      cand.volume > prevVol + 1e-4;
+
+    let curPart = solid;
+    let curFaces = faces;
+    let curPlane = p0;
+
+    for (let stage = 0; stage < 3; stage += 1) {
+      const remaining = targetPlane - curPlane;
+      if (remaining <= 1e-4) break;
+
+      if (stage > 0) {
+        try {
+          const done = curPart.offsetFaces(curFaces, remaining);
+          if (isCleanStep(done, curPart.volume)) {
+            return finalize(done);
+          }
+        } catch {
+          // Continue with partial staged trim below.
+        }
+      }
+
+      const curVol = curPart.volume;
+      let lo = 0;
+      let hi = remaining;
+      let bestD = 0;
+      let bestPart: SmlibPart | null = null;
+      const tryDist = (d: number): boolean => {
+        if (!(d > 1e-3)) return false;
+        try {
+          const cand = curPart.offsetFaces(curFaces, d);
+          if (isCleanStep(cand, curVol)) {
+            if (d > bestD) {
+              bestD = d;
+              bestPart = cand;
+            }
+            return true;
+          }
+        } catch {
+          // Try smaller distance.
+        }
+        return false;
+      };
+
+      if (tryDist(remaining * 0.75)) {
+        lo = remaining * 0.75;
+      } else {
+        hi = remaining * 0.75;
+      }
+      for (let iter = 0; iter < 6; iter += 1) {
+        const mid = 0.5 * (lo + hi);
+        if (tryDist(mid)) lo = mid;
+        else hi = mid;
+      }
+      if (!bestPart || !(bestD > 1e-3)) return null;
+
+      const s1: SmlibPart = bestPart;
+      const pMid = curPlane + bestD;
+      const midFaces = findCoplanarFaces(s1, pMid);
+      if (midFaces.length === 0) return null;
+
+      const vanishing = collectVanishingProtrusion(midFaces, pMid, targetPlane);
+      if (vanishing.length === 0) return null;
+
+      let vuMin = Infinity;
+      let vuMax = -Infinity;
+      let vvMin = Infinity;
+      let vvMax = -Infinity;
+      let vMaxN = pMid;
+      for (const vf of vanishing) {
+        const bb = vf.bbox();
+        const ur = boxRangeAlong(bb, u);
+        const vr = boxRangeAlong(bb, v);
+        const nr = boxRangeAlong(bb, n);
+        if (ur.min < vuMin) vuMin = ur.min;
+        if (ur.max > vuMax) vuMax = ur.max;
+        if (vr.min < vvMin) vvMin = vr.min;
+        if (vr.max > vvMax) vvMax = vr.max;
+        if (nr.max > vMaxN) vMaxN = nr.max;
+      }
+      if (!(vuMax - vuMin > 1e-4) || !(vvMax - vvMin > 1e-4) || !(vMaxN - pMid > 1e-4)) {
+        return null;
+      }
+
+      const uvPad = 0.2;
+      const inVanishing = (cand: Face) => vanishing.some((vf) => vf.equals(cand));
+      const inMid = (cand: Face) => midFaces.some((mf) => mf.equals(cand));
+      const boundingWalls: Face[] = [];
+      for (const vf of vanishing) {
+        for (const nb of vf.neighbors()) {
+          if (inVanishing(nb) || inMid(nb) || boundingWalls.some((w) => w.equals(nb))) continue;
+          if (boxRangeAlong(nb.bbox(), n).min < pMid - 0.05) {
+            boundingWalls.push(nb);
+          }
+        }
+      }
+      for (const other of s1.faces()) {
+        if (inVanishing(other) || inMid(other) || boundingWalls.some((w) => w.equals(other))) continue;
+        const otherBb = other.bbox();
+        if (boxRangeAlong(otherBb, n).max <= pMid + 0.05) continue;
+        const ou = boxRangeAlong(otherBb, u);
+        const ov = boxRangeAlong(otherBb, v);
+        if (
+          ou.max >= vuMin - uvPad &&
+          ou.min <= vuMax + uvPad &&
+          ov.max >= vvMin - uvPad &&
+          ov.min <= vvMax + uvPad
+        ) {
+          return null;
+        }
+      }
+
+      const uMid = 0.5 * (vuMin + vuMax);
+      const vMid = 0.5 * (vvMin + vvMax);
+      const cutOrigin: [number, number, number] = [
+        u.x * uMid + v.x * vMid + n.x * pMid,
+        u.y * uMid + v.y * vMid + n.y * pMid,
+        u.z * uMid + v.z * vMid + n.z * pMid,
+      ];
+      const cutPlane = new smlib.Plane(cutOrigin, [u.x, u.y, u.z], [n.x, n.y, n.z]);
+      const cutBox = smlib
+        .Rectangle(vuMax - vuMin + uvPad * 2, vvMax - vvMin + uvPad * 2)
+        .on(cutPlane)
+        .extrude(vMaxN - pMid + 1.0);
+      const trimmed = s1.cut(cutBox);
+      if (
+        !trimmed.isValid({ strict: true }) ||
+        [...trimmed.solids()].length !== baseSolids ||
+        !Number.isFinite(trimmed.volume) ||
+        trimmed.volume <= 1e-4
+      ) {
+        return null;
+      }
+
+      const nextFaces = findCoplanarFaces(trimmed, pMid);
+      if (nextFaces.length === 0) return null;
+      curPart = trimmed;
+      curFaces = nextFaces;
+      curPlane = pMid;
+    }
+
+    if (
+      Math.abs(targetPlane - curPlane) <= 1e-4 &&
+      curPart !== solid &&
+      curPart.isValid({ strict: true }) &&
+      [...curPart.solids()].length === baseSolids &&
+      curPart.volume > solid.volume + 1e-4
+    ) {
+      return finalize(curPart);
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 /**

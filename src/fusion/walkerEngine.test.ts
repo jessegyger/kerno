@@ -54,4 +54,91 @@ describe('FusionWalkerSession (AI-controllable headless walker)', () => {
     expect(dump).toBe(dumpV2);
     expect(manifest.steps).toHaveLength(2);
   });
+
+  it('selects and extrudes the smaller +Y arch when two regions share identical curve IDs', async () => {
+    const manifest = {
+      version: 1,
+      source: {
+        app: 'fusion',
+        designId: 'synthetic:shared-curve-arch',
+        designName: 'Shared Curve Arch',
+        exportedAt: '2026-12-21T00:00:00.000Z',
+        units: 'mm',
+      },
+      parameters: [],
+      steps: [
+        {
+          kind: 'sketch',
+          id: 'sketch:Sketch1',
+          name: 'Sketch1',
+          frame: {
+            origin: [0, 0, 0],
+            xAxis: [1, 0, 0],
+            yAxis: [0, 1, 0],
+            normal: [0, 0, 1],
+          },
+          curves: [
+            { kind: 'line', start: [-35, -30], end: [35, -30] },
+            { kind: 'line', start: [35, -30], end: [35, 10] },
+            { kind: 'line', start: [35, 10], end: [-35, 10] },
+            { kind: 'line', start: [-35, 10], end: [-35, -30] },
+          ],
+        },
+        {
+          kind: 'feature',
+          type: 'extrude',
+          id: 'tl-1',
+          name: 'Extrude1',
+          sketchStepId: 'sketch:Sketch1',
+          sketchName: 'Sketch1',
+          profiles: [{ curves: [0, 1, 2, 3], area: 2800 }],
+          distance: '10 mm',
+          span: 'one',
+          operation: 'new',
+        },
+        {
+          kind: 'sketch',
+          id: 'sketch:Sketch2',
+          name: 'Sketch2',
+          frame: {
+            origin: [0, 0, 10],
+            xAxis: [1, 0, 0],
+            yAxis: [0, 1, 0],
+            normal: [0, 0, 1],
+          },
+          curves: [
+            { kind: 'line', start: [-35, 10], end: [35, 10] },
+            { kind: 'circle', center: [0, 0], radius: 20 },
+            { kind: 'circle', center: [0, 0], radius: 30 },
+          ],
+        },
+        {
+          kind: 'feature',
+          type: 'extrude',
+          id: 'tl-3',
+          name: 'Extrude2',
+          sketchStepId: 'sketch:Sketch2',
+          sketchName: 'Sketch2',
+          profiles: [{ curves: [0, 1, 2], area: 579.347 }],
+          distance: '-10 mm',
+          span: 'one',
+          operation: 'join',
+          targets: [
+            {
+              name: 'Body1',
+              centroid: [0, -10, 5],
+              bbox: [-35, -30, 0, 35, 10, 10],
+            },
+          ],
+        },
+      ],
+    };
+
+    const session = await FusionWalkerSession.create(manifest);
+    const report = session.run({ stopOnError: true });
+    expect(report.errors, report.firstError?.message).toBe(0);
+    expect(report.applied).toBe(4);
+    expect(report.solids).toHaveLength(1);
+    expect(report.solids[0]?.bbox?.max[1]).toBeCloseTo(30, 0);
+  }, 120_000);
 });

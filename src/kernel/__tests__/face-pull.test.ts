@@ -1840,6 +1840,148 @@ describe('pulling several faces at once', () => {
     expect(grown.part.check()).toHaveLength(0);
     expect(grown.part.volume).toBeCloseTo(part.volume + Math.PI * (30.25 - 25) * 6, 2);
   });
+
+  it('pulls split coplanar planar faces past a vanishing arch protrusion and bridges cleanly', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = await import('@classcad/smlibwasm');
+
+    const base = smlib.Box(80, 40, 10, { align: ['center', 'min', 'min'] }).moved(smlib.Pos(0, -30, 0));
+    const outerCyl = smlib.Cylinder(30, 10, { align: ['center', 'center', 'min'] });
+    const innerCyl = smlib.Cylinder(20, 12, { align: ['center', 'center', 'min'] }).moved(smlib.Pos(0, 0, -1));
+    const part = base.fuse(outerCyl).cut(innerCyl);
+
+    const frontFaces = [...part.faces()].filter(
+      (f) => f.isPlanar && f.normalAt().y > 0.99 && Math.abs(f.center().y - 10) < 0.05,
+    );
+    expect(frontFaces).toHaveLength(2);
+
+    const named = part.named('front', { faces: frontFaces });
+    const targets = frontFaces.map((f) => {
+      const c = f.center();
+      return { name: 'front', at: [c.x, c.y, c.z] as [number, number, number] };
+    });
+
+    const moved = adapter.offsetNamedFaces(named as never, targets, 20);
+    expect(moved.part.isValid({ strict: true })).toBe(true);
+    expect(moved.part.bbox().max.y).toBeCloseTo(30, 2);
+    expect(moved.part.volume).toBeCloseTo(80 * 60 * 10 - Math.PI * 20 * 20 * 10, 0);
+    const r30Cyls = [...moved.part.faces()].filter(
+      (f) => f.geomType === 'cylinder' && Math.abs((f as unknown as { radius: number }).radius - 30) < 0.5,
+    );
+    expect(r30Cyls).toHaveLength(0);
+  });
+
+  it('does not clip an unrelated taller protrusion near a vanishing arch during staged offset', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = await import('@classcad/smlibwasm');
+
+    const base = smlib.Box(80, 40, 10, { align: ['center', 'min', 'min'] }).moved(smlib.Pos(0, -30, 0));
+    const outerCyl = smlib.Cylinder(30, 10, { align: ['center', 'center', 'min'] });
+    const innerCyl = smlib.Cylinder(20, 12, { align: ['center', 'center', 'min'] }).moved(smlib.Pos(0, 0, -1));
+    // Tall boss extending past target Y=30 up to Y=40 right beside the arch on the front plane.
+    const tallBoss = smlib.Box(6, 30, 6, { align: ['center', 'min', 'min'] }).moved(smlib.Pos(20, 10, 2));
+    const part = base.fuse(outerCyl).cut(innerCyl).fuse(tallBoss);
+
+    const frontFaces = [...part.faces()].filter(
+      (f) => f.isPlanar && f.normalAt().y > 0.99 && Math.abs(f.center().y - 10) < 0.05,
+    );
+    expect(frontFaces.length).toBeGreaterThanOrEqual(2);
+    const named = part.named('front', { faces: frontFaces });
+    const targets = frontFaces.map((f) => {
+      const c = f.center();
+      return { name: 'front', at: [c.x, c.y, c.z] as [number, number, number] };
+    });
+
+    const res = adapter.offsetNamedFaces(named as never, targets, 20);
+    expect(res.part.bbox().max.y).toBeCloseTo(40, 1);
+  });
+
+  it('cuts a negative planar offset bordered by concentric cylinders and a corner fillet cleanly', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const smlib = await import('@classcad/smlibwasm');
+
+    const outer = smlib.Cylinder(82.5, 15, { align: ['center', 'center', 'max'] });
+    const inner = smlib.Cylinder(65, 17, { align: ['center', 'center', 'max'] }).moved(smlib.Pos(0, 0, 1));
+    const slot = smlib.Box(90, 20, 9, { align: ['max', 'center', 'max'] }).moved(smlib.Pos(0, 0, 1));
+    const bottomEdge = [...slot.edges()].find(
+      (e) =>
+        e.geomType === 'line' &&
+        Math.abs(e.center().x + 90) < 0.1 &&
+        Math.abs(e.center().z + 8) < 0.1,
+    );
+    const roundedSlot = bottomEdge ? slot.fillet([bottomEdge], 10) : slot;
+    const base = outer.cut(inner).cut(roundedSlot);
+
+    const slotWall = [...base.faces()].find(
+      (f) =>
+        f.isPlanar &&
+        f.normalAt().y > 0.99 &&
+        Math.abs(f.center().y + 10) < 0.05 &&
+        f.center().x < -60,
+    );
+    expect(slotWall).toBeTruthy();
+    const named = base.named('slot_wall', { faces: [slotWall!] });
+    const c = slotWall!.center();
+    const expectedDrop = slotWall!.area * 0.15;
+    const beforeFaces = base.faces().length;
+
+    const moved = adapter.offsetNamedFace(named as never, 'slot_wall', -0.15, [c.x, c.y, c.z]);
+    expect(moved.part.isValid({ strict: true })).toBe(true);
+    expect(moved.part.faces().length).toBe(beforeFaces);
+    expect(base.volume - moved.part.volume).toBeCloseTo(expectedDrop, 0);
+  });
+
+  it('splits near-360-degree slit circle arcs when extruding a concentric ring', async () => {
+    const adapter = new SMLibKernelAdapter();
+    await adapter.init();
+    const doc = createNewDocument('SlitRing');
+    doc.features = [
+      {
+        id: 'sk_ring',
+        type: 'sketch',
+        typeVersion: 1,
+        name: 'Sketch1',
+        suppressed: false,
+        params: {
+          plane: 'xy',
+          circles: [
+            { id: 'c_in', center: [0, 0], radius: { expr: '65 mm', unit: 'length' } },
+            { id: 'c_out', center: [0, 0], radius: { expr: '75 mm', unit: 'length' } },
+          ],
+          lines: [
+            { id: 'l_rad', start: [0, 65], length: { expr: '10 mm', unit: 'length' }, angle: { expr: '90 deg', unit: 'angle' } },
+          ],
+        },
+        refs: {},
+      },
+      {
+        id: 'ex_ring',
+        type: 'solid.extrude',
+        typeVersion: 1,
+        name: 'Extrude1',
+        suppressed: false,
+        params: {
+          profiles: [{ sketch: 'sk_ring', lines: ['c_in', 'l_rad', 'c_out'] }],
+          distance: '1.5 mm',
+          distance2: '0',
+          span: 'one',
+          operation: 'new',
+          body: 'body_ring',
+        },
+        refs: {},
+      },
+    ];
+    const result = regenerateDocument(doc, adapter);
+    expect(result.features.at(-1)?.statusMessage ?? result.features.at(-1)?.status).toBe('ok');
+    expect(result.solids).toHaveLength(1);
+    const ySpan = axisExtent(result.solids[0], 1);
+    expect(ySpan.min).toBeCloseTo(-75, 1);
+    expect(ySpan.max).toBeCloseTo(75, 1);
+    expect(result.solids[0].volume).toBeCloseTo(Math.PI * (75 * 75 - 65 * 65) * 1.5, -1);
+  });
 });
 
 

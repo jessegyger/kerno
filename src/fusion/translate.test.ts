@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { GeomSignature } from '../core/document/types';
 import type { TessellatedSolid } from '../kernel/adapter';
-import type { SketchLoop } from '../sketch/loops';
+import { pointInRegion, type SketchLoop } from '../sketch/loops';
 import { readManifest, type FusionManifest } from './manifest';
 import {
   commandsFor,
@@ -337,6 +337,61 @@ describe('extrude', () => {
     const commands = commandsFor(plan[1], parsed, { loops: [outerLoop, innerLoop], solids: [] });
     const profiles = (commands[0].params as { profiles: { lines: string[] }[] }).profiles;
     expect(profiles[0].lines).toEqual(outer);
+  });
+
+  it('disambiguates identical curve-ID siblings by area and emits an interior point', () => {
+    const doc = sampleManifest() as Record<string, unknown>;
+    const steps = doc.steps as Record<string, unknown>[];
+    const sharedIds = [0, 1, 2].map((index) => curveGcadId(0, index));
+    // Fusion profile area matches the smaller +Y region (area = 400), while the larger -Y
+    // sibling (area = 1000) shares the exact same boundary curve IDs and appears first.
+    steps[1] = { ...steps[1], profiles: [{ curves: [0, 1, 2], area: 400 }] };
+    const parsed = readManifest(doc);
+    const plan = planManifest(parsed);
+
+    const largerSibling: SketchLoop = {
+      ...loop(sharedIds),
+      key: `${sketchGcadId(0)}|${sharedIds.join(',')}~2`,
+      uv: [
+        [-25, -20],
+        [25, -20],
+        [25, 0],
+        [-25, 0],
+      ],
+    };
+    const matchingSibling: SketchLoop = {
+      ...loop(sharedIds),
+      key: `${sketchGcadId(0)}|${sharedIds.join(',')}`,
+      uv: [
+        [-20, 0],
+        [20, 0],
+        [20, 10],
+        [-20, 10],
+      ],
+    };
+
+    const fromLoops = commandsFor(plan[1], parsed, {
+      loops: [largerSibling, matchingSibling],
+      solids: [],
+    });
+    const profFromLoops = (
+      fromLoops[0].params as { profiles: { lines: string[]; at?: [number, number] }[] }
+    ).profiles[0];
+    expect(profFromLoops.at).toBeDefined();
+    expect(pointInRegion(profFromLoops.at!, matchingSibling)).toBe(true);
+    expect(pointInRegion(profFromLoops.at!, largerSibling)).toBe(false);
+
+    const fromIsolated = commandsFor(plan[1], parsed, {
+      loops: [largerSibling, matchingSibling],
+      loopsForSketch: () => [largerSibling, matchingSibling],
+      solids: [],
+    });
+    const profFromIsolated = (
+      fromIsolated[0].params as { profiles: { lines: string[]; at?: [number, number] }[] }
+    ).profiles[0];
+    expect(profFromIsolated.at).toBeDefined();
+    expect(pointInRegion(profFromIsolated.at!, matchingSibling)).toBe(true);
+    expect(pointInRegion(profFromIsolated.at!, largerSibling)).toBe(false);
   });
 });
 

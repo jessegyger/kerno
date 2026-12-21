@@ -1021,6 +1021,26 @@ function regionArea(loop: SketchLoop): number {
   return Math.abs(area);
 }
 
+function pickExactLoop(
+  pool: SketchLoop[],
+  wanted: string,
+  area?: number,
+  usedLoops?: Set<string>,
+): SketchLoop | undefined {
+  const all = pool.filter(
+    (loop) => [...uniqueIds(loopIdSet(loop))].sort(byIndexOrder).join(',') === wanted,
+  );
+  if (all.length === 0) return undefined;
+  const unused = usedLoops ? all.filter((loop) => !usedLoops.has(loop.key)) : all;
+  const choices = unused.length > 0 ? unused : all;
+  if (choices.length === 1 || typeof area !== 'number' || !(area > 0)) {
+    return choices[0];
+  }
+  return choices.reduce((best, item) =>
+    Math.abs(regionArea(item) - area) < Math.abs(regionArea(best) - area) ? item : best,
+  );
+}
+
 function loopForProfile(
   loops: SketchLoop[],
   sketchId: string,
@@ -1055,13 +1075,7 @@ function loopForProfile(
   // Exact: every curve the profile named is in this region, counting its holes. A curve
   // that Fusion kept whole but gcad split shows up more than once in the walk, so this
   // compares the curves themselves, not how many pieces each became.
-  const exact =
-    candidates.find(
-      (loop) => isUnused(loop) && [...uniqueIds(loopIdSet(loop))].sort(byIndexOrder).join(',') === wanted,
-    ) ??
-    candidates.find(
-      (loop) => [...uniqueIds(loopIdSet(loop))].sort(byIndexOrder).join(',') === wanted,
-    );
+  const exact = pickExactLoop(candidates, wanted, area, usedLoops);
   if (exact) return exact;
 
   // Curve lists cannot describe a region when two of the sketch's curves lie on top of
@@ -1166,13 +1180,7 @@ function loftCommand(
       }
       return hits;
     };
-    const ownExact =
-      isolated.find(
-        (item) => !usedLoops.has(item.key) && [...uniqueIds(loopIdSet(item))].sort(byIndexOrder).join(',') === wanted,
-      ) ??
-      isolated.find(
-        (item) => [...uniqueIds(loopIdSet(item))].sort(byIndexOrder).join(',') === wanted,
-      );
+    const ownExact = pickExactLoop(isolated, wanted, profile.area, usedLoops);
     const ownByArea =
       !ownExact && typeof profile.area === 'number' && profile.area > 0
         ? isolated
@@ -1320,13 +1328,7 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
       }
       return hits;
     };
-    const ownExact =
-      isolated.find(
-        (item) => !usedLoops.has(item.key) && [...uniqueIds(loopIdSet(item))].sort(byIndexOrder).join(',') === wanted,
-      ) ??
-      isolated.find(
-        (item) => [...uniqueIds(loopIdSet(item))].sort(byIndexOrder).join(',') === wanted,
-      );
+    const ownExact = pickExactLoop(isolated, wanted, profile.area, usedLoops);
     const ownByArea =
       !ownExact && typeof profile.area === 'number' && profile.area > 0
         ? isolated
@@ -1376,6 +1378,7 @@ function extrudeCommand(step: FusionExtrudeStep, plan: PlannedStep, manifest: Fu
       sketch: sketchId,
       lines: foreign.length > 0 || sameSketchOnly ? [...loop.lineIds] : own.length >= 3 ? own : [...loop.lineIds],
       ...(foreign.length > 0 ? { sketches: foreign } : {}),
+      ...(loop.uv.length >= 3 ? { at: interiorPoint(loop) } : {}),
       plane: loop.plane,
       ...(loop.placement ? { placement: loop.placement } : {}),
     }];
@@ -2616,13 +2619,12 @@ function revolveCommand(step: FusionRevolveStep, plan: PlannedStep, manifest: Fu
   const usedLoops = new Set<string>();
   const profiles = step.profiles.map((profile, at) => {
     const want = profile.curves.map((curve) => curveGcadId(sketchIndex, curve));
+    const wanted = [...uniqueIds(want)].sort(byIndexOrder).join(',');
     const sketchLoops =
       isolated.length > 0
         ? isolated
         : ctx.loops.filter((item) => item.sketchId === sketchId);
-    const ownExact = sketchLoops.find(
-      (item) => !usedLoops.has(item.key) && want.every((id) => item.lineIds.includes(id)) && item.lineIds.length === want.length,
-    );
+    const ownExact = pickExactLoop(sketchLoops, wanted, profile.area, usedLoops);
     const ownByArea =
       !ownExact && profile.area !== undefined
         ? sketchLoops
@@ -2657,6 +2659,7 @@ function revolveCommand(step: FusionRevolveStep, plan: PlannedStep, manifest: Fu
       sketch: sketchId,
       lines: foreign.length > 0 ? [...loop.lineIds] : own.length >= 2 ? own : [...loop.lineIds],
       ...(foreign.length > 0 ? { sketches: foreign } : {}),
+      ...(loop.uv.length >= 3 ? { at: interiorPoint(loop) } : {}),
       plane: loop.plane,
       ...(loop.placement ? { placement: loop.placement } : {}),
     };
