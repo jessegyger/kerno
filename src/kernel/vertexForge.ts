@@ -33,6 +33,98 @@ function compareDirCanonical(a: Vector, b: Vector): number {
   return bz - az;
 }
 
+function edgeStartsAt(e: Edge, pt: Vector): boolean {
+  return e.start.sub(pt).length <= e.end.sub(pt).length;
+}
+
+/** True outward unit tangent of `e` leaving vertex `pt` (works on straight, circular, and spline edges). */
+function edgeTangentOutward(e: Edge, pt: Vector): Vector | null {
+  try {
+    const atStart = edgeStartsAt(e, pt);
+    const t = atStart ? e.tangentAt(0) : e.tangentAt(1).neg();
+    if (t.length > 1e-6) return t.normalized();
+  } catch {
+    // Fall back to chord for degenerate edges.
+  }
+  const other = edgeStartsAt(e, pt) ? e.end : e.start;
+  const dir = other.sub(pt);
+  return dir.length > 1e-6 ? dir.normalized() : null;
+}
+
+/**
+ * Walk arc-length `dist` along B-Rep edge `e` starting from vertex `pt`.
+ * When `dist` exceeds `e.length` and `part` is provided, chains across obtuse bends
+ * (`turn < ~75°`, `dot > 0.25`) onto the continuing perimeter edge instead of shooting
+ * straight off into a face interior. Stops at 90°+ corners (e.g. box edges) and extrapolates.
+ */
+function pointAlongBrepEdge(
+  part: Part | undefined,
+  e: Edge | undefined,
+  pt: Vector,
+  dist: number,
+  fallbackDir: Vector,
+): Vector {
+  if (!e) return pt.add(fallbackDir.mul(dist));
+  let currEdge: Edge = e;
+  let currPt: Vector = pt;
+  let rem = dist;
+  const visitedPts: Vector[] = [pt];
+
+  for (let hop = 0; hop < 6; hop += 1) {
+    try {
+      const total = currEdge.length;
+      if (!(total > 1e-5)) break;
+      const atStart = edgeStartsAt(currEdge, currPt);
+      if (rem <= total + 1e-6) {
+        const frac = Math.max(0, Math.min(1, rem / total));
+        return currEdge.pointAt(atStart ? frac : 1 - frac);
+      }
+      const farPt = atStart ? currEdge.end : currEdge.start;
+      const farTan = (atStart ? currEdge.tangentAt(1) : currEdge.tangentAt(0).neg()).normalized();
+      rem -= total;
+
+      // Try to chain onto a unique continuing edge at `farPt` (obtuse bend or tangent continuation).
+      // Reject symmetric Y-forks where two outgoing edges have nearly equal forward alignment.
+      let nextEdge: Edge | null = null;
+      if (part) {
+        let bestDot = 0.25; // Require turn < ~75° so 90° box corners don't chain
+        let secondBestDot = -1;
+        for (const cand of part.edges()) {
+          if (cand.length < 1e-4) continue;
+          const dStart = cand.start.sub(farPt).length;
+          const dEnd = cand.end.sub(farPt).length;
+          if (Math.min(dStart, dEnd) > 0.05) continue;
+          const candOther = dStart <= dEnd ? cand.end : cand.start;
+          // Skip going back along `currEdge` or revisiting an earlier vertex
+          if (visitedPts.some((vp) => candOther.sub(vp).length < 0.05)) continue;
+          const candDir = edgeTangentOutward(cand, farPt);
+          if (!candDir) continue;
+          const dot = candDir.dot(farTan);
+          if (dot > bestDot) {
+            secondBestDot = bestDot;
+            bestDot = dot;
+            nextEdge = cand;
+          } else if (dot > secondBestDot) {
+            secondBestDot = dot;
+          }
+        }
+        if (secondBestDot > 0.25 && bestDot - secondBestDot < 0.1) {
+          nextEdge = null;
+        }
+      }
+      if (!nextEdge) {
+        return farPt.add(farTan.mul(rem));
+      }
+      visitedPts.push(farPt);
+      currEdge = nextEdge;
+      currPt = farPt;
+    } catch {
+      break;
+    }
+  }
+  return pt.add(fallbackDir.mul(dist));
+}
+
 function perpBasis(smlib: typeof SmlibNS, normal: Vector): Vector {
   const ref = Math.abs(normal.z) < 0.9 ? new smlib.Vector(0, 0, 1) : new smlib.Vector(1, 0, 0);
   return ref.cross(normal).normalized();
@@ -80,24 +172,23 @@ export function resolveVertexFrame(
     if (n.dot(tipAxis) <= 1e-3) return null;
   }
 
-  const edgeDirs: Vector[] = [];
+  const edgePairs: Array<{ edge: Edge; dir: Vector }> = [];
   for (const e of edges) {
-    const es = e.start;
-    const ee = e.end;
-    const other = es.sub(pt).length < ee.sub(pt).length ? ee : es;
-    const dir = other.sub(pt);
-    if (dir.length > 1e-6) edgeDirs.push(dir.normalized());
+    const dir = edgeTangentOutward(e, pt);
+    if (dir) edgePairs.push({ edge: e, dir });
   }
-  if (edgeDirs.length < 3) return null;
+  if (edgePairs.length < 3) return null;
 
-  const allNeg = edgeDirs.every((d) => d.dot(tipAxis) < -1e-3);
-  const allPos = edgeDirs.every((d) => d.dot(tipAxis) > 1e-3);
+  const allNeg = edgePairs.every((p) => p.dir.dot(tipAxis) < -1e-3);
+  const allPos = edgePairs.every((p) => p.dir.dot(tipAxis) > 1e-3);
   if (!allNeg && !allPos) return null;
   const concave = allPos;
 
-  edgeDirs.sort(compareDirCanonical);
+  edgePairs.sort((a, b) => compareDirCanonical(a.dir, b.dir));
+  const sortedEdges = edgePairs.map((p) => p.edge);
+  const edgeDirs = edgePairs.map((p) => p.dir);
 
-  return { vertex: bestV, point: pt, tipAxis, concave, faces, normals, edges, edgeDirs };
+  return { vertex: bestV, point: pt, tipAxis, concave, faces, normals, edges: sortedEdges, edgeDirs };
 }
 
 function resolvePerEdgeDistances(
@@ -144,6 +235,7 @@ function resolvePerEdgeDistances(
  */
 function computeCornerCutGeometry(
   smlib: typeof SmlibNS,
+  part: Part | undefined,
   frame: VertexFrame,
   distance: number,
   options?: VertexForgeOptions,
@@ -165,9 +257,9 @@ function computeCornerCutGeometry(
     const d0 = perEdge ? perEdge[0]! : distance;
     const d1 = perEdge ? perEdge[1]! : distance;
     const d2 = perEdge ? perEdge[2]! : distance;
-    const p0 = V.add(edgeDirs[0]!.mul(d0));
-    const p1 = V.add(edgeDirs[1]!.mul(d1));
-    const p2 = V.add(edgeDirs[2]!.mul(d2));
+    const p0 = pointAlongBrepEdge(part, frame.edges[0], V, d0, edgeDirs[0]!);
+    const p1 = pointAlongBrepEdge(part, frame.edges[1], V, d1, edgeDirs[1]!);
+    const p2 = pointAlongBrepEdge(part, frame.edges[2], V, d2, edgeDirs[2]!);
     const rawN = p1.sub(p0).cross(p2.sub(p0));
     if (rawN.length > 1e-6) {
       cutNormal = rawN.normalized();
@@ -540,10 +632,13 @@ function buildLocalCornerClipper(
   tipHeight: number,
   minRadialClearance: number,
 ): Part {
-  const { point: V, faces, normals } = frame;
+  const { point: V, normals } = frame;
   const xDir = perpBasis(smlib, cutNormal);
 
-  if (faces.every((f) => f.geomType === 'plane')) {
+  const supportingNormals = normals.filter((n) => pts.every((p) => p.sub(V).dot(n) <= 0.15));
+  const allFacesSupportedAtV = normals.length >= 3 && supportingNormals.length === normals.length;
+
+  if (allFacesSupportedAtV) {
     const fastTetra = buildPlanarCornerTetrahedron(smlib, frame, cutOrigin, cutNormal, 0.05);
     if (fastTetra) return fastTetra;
     try {
@@ -567,7 +662,7 @@ function buildLocalCornerClipper(
         return pyr;
       }
     } catch {
-      // Fall back to tight local cylinder below.
+      // Fall back to curved/general corner clipper below.
     }
   }
 
@@ -576,7 +671,23 @@ function buildLocalCornerClipper(
   const vProj = V.sub(cutNormal.mul(tipHeight));
   const vProjDist = vProj.sub(Pc).length;
   const cylR = Math.max(rc, vProjDist, minRadialClearance) * 1.08 + 0.25;
-  return smlib.Cylinder(cylR, cylH, { align: ['center', 'center', 'min'] }).on(plane);
+  let cyl: Part = smlib.Cylinder(cylR, cylH, { align: ['center', 'center', 'min'] }).on(plane);
+  if (supportingNormals.length > 0) {
+    try {
+      const trimSz = Math.max(cylR * 4, cylH * 2, 40);
+      for (const n of supportingNormals) {
+        const fx = perpBasis(smlib, n);
+        const facePlane = new smlib.Plane(V.add(n.mul(0.05)), fx, n);
+        const trimmed = cyl.cut(
+          smlib.Box(trimSz, trimSz, trimSz, { align: ['center', 'center', 'min'] }).on(facePlane),
+        );
+        if (trimmed.isValid() && trimmed.volume > 1e-4) cyl = trimmed;
+      }
+    } catch {
+      // Keep untrimmed cylinder.
+    }
+  }
+  return cyl;
 }
 
 function insetVertexOptions(
@@ -624,7 +735,7 @@ export function applyVertexChamfer(
   for (const eps of [0, 0.002, 0.01, 0.05]) {
     try {
       const { distance: dTry, opts } = insetVertexOptions(distance, baseOpts, eps);
-      const { cutOrigin, cutNormal, pts, Pc, rc, tipHeight } = computeCornerCutGeometry(smlib, frame, dTry, opts);
+      const { cutOrigin, cutNormal, pts, Pc, rc, tipHeight } = computeCornerCutGeometry(smlib, part, frame, dTry, opts);
       if (!(tipHeight > 1e-4) || !(rc > 1e-4)) {
         throw new Error('Vertex chamfer distance is invalid for this corner.');
       }
@@ -681,7 +792,7 @@ export function applyVertexFillet(
   for (const eps of [0, 0.002, 0.01, 0.05]) {
     try {
       const { distance: rTry, opts } = insetVertexOptions(radius, baseOpts, eps);
-      const { cutOrigin, cutNormal, pts, Pc, rc, tipHeight } = computeCornerCutGeometry(smlib, frame, rTry, opts);
+      const { cutOrigin, cutNormal, pts, Pc, rc, tipHeight } = computeCornerCutGeometry(smlib, part, frame, rTry, opts);
       if (!(tipHeight > 1e-4) || !(rc > 1e-4)) {
         throw new Error('Vertex fillet radius is invalid for this corner.');
       }
@@ -736,7 +847,17 @@ export function applyVertexFillet(
       }
 
       const center = Pc.add(cutNormal.mul(hCrown - Rs));
-      const localClip = buildLocalCornerClipper(smlib, frame, pts, cutOrigin, Pc, rc, cutNormal, tipHeight, rcSphere);
+      const localClip = buildLocalCornerClipper(
+        smlib,
+        frame,
+        pts,
+        cutOrigin,
+        Pc,
+        rc,
+        cutNormal,
+        tipHeight,
+        rcSphere,
+      );
 
       // Orient sphere so its poles (+Z/-Z) and seam meridian (+X) lie on the hidden back hemisphere
       // (plane X = -cutNormal, plane Z = xDir), leaving the cap completely seamless (1 spherical face).
@@ -762,6 +883,7 @@ export function applyVertexFillet(
  */
 function buildConvexVertexFilletSocket(
   smlib: typeof SmlibNS,
+  part: Part,
   frame: VertexFrame,
   radius: number,
   baseOpts: VertexForgeOptions | undefined,
@@ -770,7 +892,7 @@ function buildConvexVertexFilletSocket(
   for (const eps of [0, 0.002, 0.01, 0.05]) {
     try {
       const { distance: rTry, opts } = insetVertexOptions(radius, baseOpts, eps);
-      const { cutOrigin, cutNormal, pts, Pc, rc, tipHeight } = computeCornerCutGeometry(smlib, frame, rTry, opts);
+      const { cutOrigin, cutNormal, pts, Pc, rc, tipHeight } = computeCornerCutGeometry(smlib, part, frame, rTry, opts);
       if (!(tipHeight > 1e-4) || !(rc > 1e-4)) continue;
 
       let hCrown = Math.min(tipHeight * 0.42, rc * 0.58);
@@ -790,7 +912,17 @@ function buildConvexVertexFilletSocket(
       const Rs = (rcSphere * rcSphere + hCrown * hCrown) / (2 * hCrown);
       const xDir = perpBasis(smlib, cutNormal);
       const center = Pc.add(cutNormal.mul(hCrown - Rs));
-      const localClip = buildLocalCornerClipper(smlib, frame, pts, cutOrigin, Pc, rc, cutNormal, tipHeight, rcSphere);
+      const localClip = buildLocalCornerClipper(
+        smlib,
+        frame,
+        pts,
+        cutOrigin,
+        Pc,
+        rc,
+        cutNormal,
+        tipHeight,
+        rcSphere,
+      );
       const spherePlane = new smlib.Plane(center, cutNormal.neg(), xDir);
       const ball = smlib.Sphere(Rs).on(spherePlane);
       const socket = localClip.cut(ball);
@@ -818,7 +950,7 @@ export function tryApplyVertexFilletsBatch(
   for (const item of items) {
     const frame = resolveVertexFrame(smlib, part, item.point);
     if (!frame || frame.concave) return null;
-    const socket = buildConvexVertexFilletSocket(smlib, frame, radius, item.opts);
+    const socket = buildConvexVertexFilletSocket(smlib, part, frame, radius, item.opts);
     if (!socket) return null;
     sockets.push(socket);
   }

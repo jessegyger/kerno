@@ -56,6 +56,25 @@ export function extractSolidCornerVertices(solids: readonly TessellatedSolid[]):
   const out: SolidCornerVertex[] = [];
 
   for (const solid of solids) {
+    type OrientedEdgeSeg = {
+      edgeName: string;
+      pts: [number, number, number][];
+      startDir: [number, number, number];
+      endDir: [number, number, number];
+      arcLen: number;
+      farKey: string;
+      isCurved: boolean;
+    };
+    const vertexAdjacency = new Map<string, OrientedEdgeSeg[]>();
+    const pushAdj = (vKey: string, seg: OrientedEdgeSeg) => {
+      let arr = vertexAdjacency.get(vKey);
+      if (!arr) {
+        arr = [];
+        vertexAdjacency.set(vKey, arr);
+      }
+      arr.push(seg);
+    };
+
     const buckets = new Map<
       string,
       {
@@ -64,7 +83,10 @@ export function extractSolidCornerVertices(solids: readonly TessellatedSolid[]):
         sumZ: number;
         count: number;
         edgeNames: Set<string>;
-        edgeEntries: Map<string, { dir: [number, number, number]; length: number }>;
+        edgeEntries: Map<
+          string,
+          { dir: [number, number, number]; length: number; seg: OrientedEdgeSeg }
+        >;
       }
     >();
 
@@ -72,11 +94,7 @@ export function extractSolidCornerVertices(solids: readonly TessellatedSolid[]):
       x: number,
       y: number,
       z: number,
-      dx: number,
-      dy: number,
-      dz: number,
-      edgeLen: number,
-      edgeName: string,
+      seg: OrientedEdgeSeg,
     ) => {
       const key = quantKey(solid.bodyId, x, y, z);
       let b = buckets.get(key);
@@ -88,10 +106,9 @@ export function extractSolidCornerVertices(solids: readonly TessellatedSolid[]):
       b.sumY += y;
       b.sumZ += z;
       b.count += 1;
-      b.edgeNames.add(edgeName);
-      const len = Math.hypot(dx, dy, dz);
-      if (len > 1e-5 && !b.edgeEntries.has(edgeName)) {
-        b.edgeEntries.set(edgeName, { dir: [dx / len, dy / len, dz / len], length: edgeLen });
+      b.edgeNames.add(seg.edgeName);
+      if (!b.edgeEntries.has(seg.edgeName)) {
+        b.edgeEntries.set(seg.edgeName, { dir: seg.startDir, length: seg.arcLen, seg });
       }
     };
 
@@ -108,15 +125,106 @@ export function extractSolidCornerVertices(solids: readonly TessellatedSolid[]):
       // Skip closed circular loops (no corner endpoints)
       const chordLen = Math.hypot(x1 - x0, y1 - y0, z1 - z0);
       if (chordLen < 1e-2) continue;
-      const nx0 = pts[3]!;
-      const ny0 = pts[4]!;
-      const nz0 = pts[5]!;
-      const px1 = pts[last - 3]!;
-      const py1 = pts[last - 2]!;
-      const pz1 = pts[last - 1]!;
-      addEndpoint(x0, y0, z0, nx0 - x0, ny0 - y0, nz0 - z0, chordLen, edge.edgeName);
-      addEndpoint(x1, y1, z1, px1 - x1, py1 - y1, pz1 - z1, chordLen, edge.edgeName);
+      // Compute true polyline arc length (critical for curved arcs / splines)
+      let arcLen = 0;
+      const fwdPts: [number, number, number][] = [];
+      for (let i = 0; i + 2 < pts.length; i += 3) {
+        fwdPts.push([pts[i]!, pts[i + 1]!, pts[i + 2]!]);
+        if (i + 5 < pts.length) {
+          arcLen += Math.hypot(
+            pts[i + 3]! - pts[i]!,
+            pts[i + 4]! - pts[i + 1]!,
+            pts[i + 5]! - pts[i + 2]!,
+          );
+        }
+      }
+      if (arcLen < 1e-2) arcLen = chordLen;
+      const isCurved = pts.length > 6 && arcLen > chordLen * 1.0005;
+      const d0x = pts[3]! - x0;
+      const d0y = pts[4]! - y0;
+      const d0z = pts[5]! - z0;
+      const d0Len = Math.hypot(d0x, d0y, d0z);
+      const d1x = x1 - pts[last - 3]!;
+      const d1y = y1 - pts[last - 2]!;
+      const d1z = z1 - pts[last - 1]!;
+      const d1Len = Math.hypot(d1x, d1y, d1z);
+      if (d0Len < 1e-5 || d1Len < 1e-5) continue;
+
+      const fwdStartDir: [number, number, number] = [d0x / d0Len, d0y / d0Len, d0z / d0Len];
+      const fwdEndDir: [number, number, number] = [d1x / d1Len, d1y / d1Len, d1z / d1Len];
+      const revStartDir: [number, number, number] = [-fwdEndDir[0], -fwdEndDir[1], -fwdEndDir[2]];
+      const revEndDir: [number, number, number] = [-fwdStartDir[0], -fwdStartDir[1], -fwdStartDir[2]];
+      const k0 = quantKey(solid.bodyId, x0, y0, z0);
+      const k1 = quantKey(solid.bodyId, x1, y1, z1);
+      const revPts = [...fwdPts].reverse();
+
+      const fwdSeg: OrientedEdgeSeg = {
+        edgeName: edge.edgeName,
+        pts: fwdPts,
+        startDir: fwdStartDir,
+        endDir: fwdEndDir,
+        arcLen,
+        farKey: k1,
+        isCurved,
+      };
+      const revSeg: OrientedEdgeSeg = {
+        edgeName: edge.edgeName,
+        pts: revPts,
+        startDir: revStartDir,
+        endDir: revEndDir,
+        arcLen,
+        farKey: k0,
+        isCurved,
+      };
+      pushAdj(k0, fwdSeg);
+      pushAdj(k1, revSeg);
+      addEndpoint(x0, y0, z0, fwdSeg);
+      addEndpoint(x1, y1, z1, revSeg);
     }
+
+    const buildChainedPolyline = (
+      startKey: string,
+      seg: OrientedEdgeSeg,
+    ): [number, number, number][] | null => {
+      const chain: [number, number, number][] = [...seg.pts];
+      const visited = new Set<string>([startKey, seg.farKey]);
+      let currKey = seg.farKey;
+      let currEndDir = seg.endDir;
+      let chained = false;
+      for (let hop = 0; hop < 5; hop += 1) {
+        const cands = vertexAdjacency.get(currKey);
+        if (!cands) break;
+        let best: OrientedEdgeSeg | null = null;
+        let bestDot = 0.25; // Match kernel: chain obtuse bends (< ~75° turn), skip 90° box corners
+        let secondBestDot = -1;
+        for (const cand of cands) {
+          if (visited.has(cand.farKey)) continue;
+          const dot =
+            cand.startDir[0] * currEndDir[0] +
+            cand.startDir[1] * currEndDir[1] +
+            cand.startDir[2] * currEndDir[2];
+          if (dot > bestDot) {
+            secondBestDot = bestDot;
+            bestDot = dot;
+            best = cand;
+          } else if (dot > secondBestDot) {
+            secondBestDot = dot;
+          }
+        }
+        if (secondBestDot > 0.25 && bestDot - secondBestDot < 0.1) {
+          best = null;
+        }
+        if (!best) break;
+        for (let i = 1; i < best.pts.length; i += 1) {
+          chain.push(best.pts[i]!);
+        }
+        visited.add(best.farKey);
+        currKey = best.farKey;
+        currEndDir = best.endDir;
+        chained = true;
+      }
+      return seg.isCurved || chained ? chain : null;
+    };
 
     for (const [key, b] of buckets) {
       if (b.edgeNames.size < 3) continue;
@@ -148,6 +256,8 @@ export function extractSolidCornerVertices(solids: readonly TessellatedSolid[]):
       entries.sort((a, c) => compareDirCanonical(a.dir, c.dir));
       const dirs = entries.map((e) => e.dir);
       const lengths = entries.map((e) => e.length);
+      const polylines = entries.map((e) => buildChainedPolyline(key, e.seg));
+      const hasCurved = polylines.some((p) => p !== null);
       const allPos = dirs.length >= 3 && dirs.every((d) => d[0] * sumN.x + d[1] * sumN.y + d[2] * sumN.z > 1e-3);
       const allNeg = dirs.length >= 3 && dirs.every((d) => d[0] * sumN.x + d[1] * sumN.y + d[2] * sumN.z < -1e-3);
       // Only include clean convex (outer) or concave (inner) 3D corners
@@ -160,6 +270,7 @@ export function extractSolidCornerVertices(solids: readonly TessellatedSolid[]):
         concave: allPos,
         edgeDirs: dirs,
         edgeLengths: lengths,
+        ...(hasCurved ? { edgePolylines: polylines } : {}),
         edgeCount: b.edgeNames.size,
       });
     }
@@ -308,6 +419,76 @@ export function edgeDistancesFromAxis(
 }
 
 /**
+ * Sample a 3D point at arc-length `distance` along edge `edgeIndex` departing from `vertex.point`.
+ * Walks the curved polyline when available so setback handles sit directly on curved arcs/splines
+ * instead of floating off along the straight tangent ray.
+ */
+export function pointAlongVertexEdge(
+  vertex: VertexTargetRef,
+  edgeIndex: number,
+  distance: number,
+): [number, number, number] {
+  const poly = vertex.edgePolylines?.[edgeIndex];
+  if (poly && poly.length >= 2 && distance >= 0) {
+    let rem = distance;
+    for (let i = 0; i + 1 < poly.length; i += 1) {
+      const a = poly[i]!;
+      const b = poly[i + 1]!;
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const dz = b[2] - a[2];
+      const segLen = Math.hypot(dx, dy, dz);
+      if (segLen < 1e-8) continue;
+      if (rem <= segLen || i + 2 === poly.length) {
+        const t = rem / segLen;
+        return [a[0] + dx * t, a[1] + dy * t, a[2] + dz * t];
+      }
+      rem -= segLen;
+    }
+  }
+  const dir = vertex.edgeDirs?.[edgeIndex];
+  if (!dir) return [vertex.point[0], vertex.point[1], vertex.point[2]];
+  return [
+    vertex.point[0] + dir[0] * distance,
+    vertex.point[1] + dir[1] * distance,
+    vertex.point[2] + dir[2] * distance,
+  ];
+}
+
+/**
+ * Project a pointer ray onto a curved edge polyline and return the arc-length distance
+ * along the polyline to the closest point on any segment.
+ */
+export function closestArcLengthOnPolyline(
+  ray: THREE.Ray,
+  polyline: readonly [number, number, number][],
+): number | null {
+  if (polyline.length < 2) return null;
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const ptOnRay = new THREE.Vector3();
+  const ptOnSeg = new THREE.Vector3();
+  let bestDistSq = Infinity;
+  let bestArc: number | null = null;
+  let cumArc = 0;
+  for (let i = 0; i + 1 < polyline.length; i += 1) {
+    const pa = polyline[i]!;
+    const pb = polyline[i + 1]!;
+    a.set(pa[0], pa[1], pa[2]);
+    b.set(pb[0], pb[1], pb[2]);
+    const segLen = a.distanceTo(b);
+    if (segLen < 1e-8) continue;
+    const dSq = ray.distanceSqToSegment(a, b, ptOnRay, ptOnSeg);
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestArc = cumArc + a.distanceTo(ptOnSeg);
+    }
+    cumArc += segLen;
+  }
+  return bestArc;
+}
+
+/**
  * Compute the unit cut plane normal `cutAxis` defined by 3 explicit per-edge setbacks `[d1, d2, d3]`.
  */
 export function cutAxisFromEdgeDistances(
@@ -318,9 +499,9 @@ export function cutAxisFromEdgeDistances(
   if (!dirs || dirs.length !== 3 || distances.length !== 3) return undefined;
   if (!distances.every((d) => Number.isFinite(d) && d > 1e-4)) return undefined;
   const nat = new THREE.Vector3(vertex.tipAxis[0], vertex.tipAxis[1], vertex.tipAxis[2]).normalize();
-  const p0 = new THREE.Vector3(...dirs[0]!).normalize().multiplyScalar(distances[0]!);
-  const p1 = new THREE.Vector3(...dirs[1]!).normalize().multiplyScalar(distances[1]!);
-  const p2 = new THREE.Vector3(...dirs[2]!).normalize().multiplyScalar(distances[2]!);
+  const p0 = new THREE.Vector3(...pointAlongVertexEdge(vertex, 0, distances[0]!));
+  const p1 = new THREE.Vector3(...pointAlongVertexEdge(vertex, 1, distances[1]!));
+  const p2 = new THREE.Vector3(...pointAlongVertexEdge(vertex, 2, distances[2]!));
   const n = p1.clone().sub(p0).cross(p2.clone().sub(p0));
   if (n.lengthSq() < 1e-10) return undefined;
   n.normalize();
@@ -371,13 +552,9 @@ export function pickSelectedVertexEdgeDot(
     const dists = activeVertexEdgeDistances(v, baseDistance);
     if (!dists || !v.edgeDirs) continue;
     for (let ei = 0; ei < 3; ei += 1) {
-      const dir = v.edgeDirs[ei]!;
       const d = dists[ei]!;
-      pt.set(
-        v.point[0] + dir[0] * d,
-        v.point[1] + dir[1] * d,
-        v.point[2] + dir[2] * d,
-      ).project(camera);
+      const p = pointAlongVertexEdge(v, ei, d);
+      pt.set(p[0], p[1], p[2]).project(camera);
       if (pt.z < -1 || pt.z > 1) continue;
       const sx = ((pt.x + 1) * 0.5) * viewportRect.width;
       const sy = ((1 - pt.y) * 0.5) * viewportRect.height;

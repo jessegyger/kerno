@@ -17,7 +17,7 @@ import type { DocumentModel } from '../core/document/types';
  * `src/kernel/`) changes the geometry an existing design rebuilds to, without a Kernos
  * version bump, and add a `GEOMETRY_CHANGES` entry with the new epoch.
  */
-export const GEOMETRY_EPOCH = 4;
+export const GEOMETRY_EPOCH = 5;
 
 /** One release that changes the geometry some designs rebuild to. */
 export interface GeometryChange {
@@ -47,6 +47,7 @@ export const GEOMETRY_CHANGES: readonly GeometryChange[] = [
   { epoch: 3, features: ['solid.thread'], note: 'Straight-flank thread cutter and clean end overlaps' },
   { epoch: 4, features: ['solid.extrude'], note: 'Clean curved-wall sector cuts without slivers' },
   { kernos: '0.6.80', features: [], note: 'Concave fillets through tangent-pinched flush side walls' },
+  { epoch: 5, features: ['solid.fillet', 'solid.chamfer'], note: 'Curved-edge and curved-face vertex fillets and chamfers' },
 ];
 
 /** Installed Kernos (`@classcad/smlibwasm`) version, e.g. `0.6.79`. */

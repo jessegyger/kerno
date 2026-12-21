@@ -46,6 +46,12 @@ export interface VertexTargetRef {
   edgeDirs?: [number, number, number][];
   edgeLengths?: number[];
   edgeDistances?: number[];
+  /**
+   * Transient (non-persisted) 3D polylines for curved converging edges, oriented starting at
+   * `point`, so viewport setback handles and dot drags ride along curved edges instead of
+   * shooting off along the straight tangent ray. Straight edges use `null`.
+   */
+  edgePolylines?: ([number, number, number][] | null)[];
 }
 
 export type VertexFilletStyle = 'dome' | 'smooth';

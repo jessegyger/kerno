@@ -11,7 +11,7 @@ import { arrowUnderPointer, dragDistance, solidFaceUserData } from '../viewport/
 import { chamferChainRefs, chamferFaceBoundaryEdgeRefs, edgeWireMidpoint } from './chamferGizmo';
 import { useChamferStore } from './chamferSession';
 import { useSelectionStore } from '../session/selection';
-import { steerVertexCutAxis } from './vertexPick';
+import { closestArcLengthOnPolyline, pointAlongVertexEdge, steerVertexCutAxis } from './vertexPick';
 import type { VertexTargetRef } from './fillet';
 
 interface ChamferDrag {
@@ -40,8 +40,10 @@ interface VertexSteerDrag {
 interface VertexEdgeDotDrag {
   vertexIndex: number;
   edgeIndex: number;
+  vertex: VertexTargetRef;
   origin: THREE.Vector3;
   edgeDir: THREE.Vector3;
+  polyline: [number, number, number][] | null;
   edgeLength: number | null;
   startDist: number;
   grabAlong: number | null;
@@ -93,14 +95,20 @@ function claimPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
     if (edgeDot && edgeDot.vertex.edgeDirs?.[edgeDot.edgeIndex]) {
       const origin = new THREE.Vector3(...edgeDot.vertex.point);
       const edgeDir = new THREE.Vector3(...edgeDot.vertex.edgeDirs[edgeDot.edgeIndex]!).normalize();
+      const polyline = edgeDot.vertex.edgePolylines?.[edgeDot.edgeIndex] ?? null;
+      const grabAlong = polyline
+        ? closestArcLengthOnPolyline(host.raycaster.ray, polyline)
+        : dragDistance(host.raycaster.ray, origin, edgeDir, host.camera);
       edgeDotDrag = {
         vertexIndex: edgeDot.vertexIndex,
         edgeIndex: edgeDot.edgeIndex,
+        vertex: edgeDot.vertex,
         origin,
         edgeDir,
+        polyline,
         edgeLength: edgeDot.vertex.edgeLengths?.[edgeDot.edgeIndex] ?? null,
         startDist: edgeDot.distances[edgeDot.edgeIndex]!,
-        grabAlong: dragDistance(host.raycaster.ray, origin, edgeDir, host.camera),
+        grabAlong,
         baseDistances: [...edgeDot.distances] as [number, number, number],
       };
       host.setCursor('grabbing');
@@ -145,7 +153,9 @@ function claimPointerDown(event: ToolPointer, host: ToolGestureHost): boolean {
 
 function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
   if (edgeDotDrag) {
-    const along = dragDistance(host.raycaster.ray, edgeDotDrag.origin, edgeDotDrag.edgeDir, host.camera);
+    const along = edgeDotDrag.polyline
+      ? closestArcLengthOnPolyline(host.raycaster.ray, edgeDotDrag.polyline)
+      : dragDistance(host.raycaster.ray, edgeDotDrag.origin, edgeDotDrag.edgeDir, host.camera);
     if (along != null && edgeDotDrag.grabAlong != null) {
       let nextDist = Math.max(0.2, edgeDotDrag.startDist + (along - edgeDotDrag.grabAlong));
       let snappedDot: { point: [number, number, number]; kind: 'endpoint' | 'midpoint' } | null = null;
@@ -158,7 +168,8 @@ function claimPointerMove(event: ToolPointer, host: ToolGestureHost): boolean {
         let bestSnapDist: number | null = null;
         let bestDelta = Infinity;
         for (const cand of candidates) {
-          const pt = edgeDotDrag.origin.clone().addScaledVector(edgeDotDrag.edgeDir, cand.dist);
+          const p = pointAlongVertexEdge(edgeDotDrag.vertex, edgeDotDrag.edgeIndex, cand.dist);
+          const pt = new THREE.Vector3(p[0], p[1], p[2]);
           const wpp = worldUnitsPerPixel(
             host.camera,
             host.viewHeight,

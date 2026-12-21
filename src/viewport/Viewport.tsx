@@ -151,7 +151,7 @@ import {
 import { ExtrudeSpan } from '../solid/span';
 import { useFilletStore } from '../solid/filletSession';
 import { useChamferStore } from '../solid/chamferSession';
-import { activeVertexEdgeDistances, filterVisibleSolids, isSolidBodyVisible, pickSelectedVertexBall, pickSelectedVertexEdgeDot, pickSolidCornerVertex, sameVertexTarget, VERTEX_BALL_STEM_PX, VERTEX_EDGE_COLORS } from '../solid/vertexPick';
+import { activeVertexEdgeDistances, filterVisibleSolids, isSolidBodyVisible, pickSelectedVertexBall, pickSelectedVertexEdgeDot, pickSolidCornerVertex, pointAlongVertexEdge, sameVertexTarget, VERTEX_BALL_STEM_PX, VERTEX_EDGE_COLORS } from '../solid/vertexPick';
 import { useShellStore } from '../solid/shellSession';
 import {
   computeScaleArrowSpecs,
@@ -8770,12 +8770,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         const isCustom = Boolean(v.edgeDistances || v.cutAxis);
         for (let i = 0; i < 3; i += 1) {
           const d = edgeDists[i]!;
-          const dir = v.edgeDirs[i]!;
-          const pt: [number, number, number] = [
-            v.point[0] + dir[0] * d,
-            v.point[1] + dir[1] * d,
-            v.point[2] + dir[2] * d,
-          ];
+          const pt = pointAlongVertexEdge(v, i, d);
           const edgeLen = v.edgeLengths?.[i];
           const isSnapped =
             edgeLen != null &&
