@@ -1,15 +1,20 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import { useDocumentStore } from '../core/commands/store';
 import { parameterContext, userLengthMm } from '../core/expressions/parameters';
 import { formatLengthNumber } from '../core/expressions/units';
 import { useKernelStore } from '../kernel/client';
+import { computeOverhangOverlay, useOverhangStore } from '../print/overhangAnalysis';
 import {
+  checkSolidBedFit,
   formatCountRatio,
   isAlignedWithPrintUp,
   layersToMm,
   resolveToolPrintContext,
   snapMmToLayerHeight,
+  type BedFitCheck,
 } from '../print/printToolMath';
+import { BedOverflowBanner } from './BedOverflowBanner';
 import { documentLoops } from '../sketch/loops';
 import { regionKeysOf, useSelectionStore } from '../session/selection';
 import { computeFacePinchLimit } from '../solid/facePinchLimit';
@@ -99,6 +104,7 @@ export function ExtrudeHud() {
   const [taper2Hot, setTaper2Hot] = useState(false);
   const pendingFocus = useExtrudeStore((s) => s.pendingFocus);
   const solids = useKernelStore((s) => s.solids);
+  const previewSolids = useKernelStore((s) => s.previewSolids);
   const unit = useDisplayLengthUnit();
   const doc = useDocumentStore((s) => s.document);
   const hasBody = doc.features.some(
@@ -192,6 +198,73 @@ export function ExtrudeHud() {
     return null;
   }, [active, doc, face, selectedKeys]);
 
+  const bedOverflow = useMemo(() => {
+    if (!active) return null;
+    const activeSolids = previewSolids && previewSolids.length > 0 ? previewSolids : solids;
+    const bodyId = face?.bodyId ?? activeSolids[0]?.bodyId ?? null;
+    const ctx = resolveToolPrintContext(doc, bodyId);
+    if (!ctx) return null;
+    const targetSolid = bodyId ? activeSolids.find((s) => s.bodyId === bodyId) : activeSolids[0];
+    const check = checkSolidBedFit(targetSolid, ctx.profile, ctx.upAxis);
+    if (!check || check.fits) return null;
+    // Compute how much overflow lies along the active extrude/pull direction so Set Max can clamp Distance.
+    let dir: [number, number, number] | null = null;
+    if (face) {
+      dir = [face.normal[0], face.normal[1], face.normal[2]];
+    } else if (selectedKeys.length > 0) {
+      const loops = documentLoops(doc);
+      const first = loops.find((l) => selectedKeys.includes(l.key));
+      if (first) {
+        const frame = frameVectors(first.plane, first.placement);
+        dir = [frame.normal.x, frame.normal.y, frame.normal.z];
+      }
+    }
+    let setMaxDistMm: number | null = null;
+    if (dir && Math.abs(currentDistanceMm) > 1e-4) {
+      const dLen = Math.hypot(dir[0], dir[1], dir[2]) || 1;
+      const dx = dir[0] / dLen;
+      const dy = dir[1] / dLen;
+      const dz = dir[2] / dLen;
+      const dotU = Math.abs(dx * check.u[0] + dy * check.u[1] + dz * check.u[2]);
+      const dotV = Math.abs(dx * check.v[0] + dy * check.v[1] + dz * check.v[2]);
+      const dotW = Math.abs(dx * check.up[0] + dy * check.up[1] + dz * check.up[2]);
+      const overflowAlong = dotU * check.overflowX + dotV * check.overflowY + dotW * check.overflowZ;
+      const divisor = span === 'symmetric' ? 2 : 1;
+      const reduction = overflowAlong / divisor;
+      if (reduction > 0.05 && Math.abs(currentDistanceMm) > reduction + 0.05) {
+        const sign = currentDistanceMm >= 0 ? 1 : -1;
+        setMaxDistMm = sign * Math.max(0.1, Number((Math.abs(currentDistanceMm) - reduction).toFixed(3)));
+      }
+    }
+    return { check, setMaxDistMm };
+  }, [active, previewSolids, solids, face, doc, selectedKeys, currentDistanceMm, span]);
+
+  const overhangWarningsEnabled = useOverhangStore((s) => s.warningsEnabled);
+  const extrudePreviewWarn = useOverhangStore((s) => s.extrudePreviewWarn);
+
+  const extrudeOverhangWarn = useMemo(() => {
+    if (!active || !overhangWarningsEnabled || operation === 'new') return null;
+    if (previewSolids && previewSolids.length > 0) {
+      const bodyId = face?.bodyId ?? previewSolids[0]?.bodyId ?? null;
+      const ctx = resolveToolPrintContext(doc, bodyId);
+      if (!ctx) return null;
+      const target = bodyId ? previewSolids.filter((s) => s.bodyId === bodyId) : previewSolids;
+      if (target.length === 0) return null;
+      const res = computeOverhangOverlay(target, doc, null);
+      if (res.stats.maxAngleDeg >= ctx.profile.printer.maxOverhangDeg + 0.5) {
+        return {
+          maxDeg: Math.round(res.stats.maxAngleDeg),
+          limitDeg: Math.round(ctx.profile.printer.maxOverhangDeg),
+        };
+      }
+      return null;
+    }
+    if ((operation === 'join' || operation === 'cut') && extrudePreviewWarn) {
+      return extrudePreviewWarn;
+    }
+    return null;
+  }, [active, overhangWarningsEnabled, operation, previewSolids, extrudePreviewWarn, face, doc]);
+
   if (!active) return null;
 
   return (
@@ -241,6 +314,15 @@ export function ExtrudeHud() {
           setDistance(maxSuggestion.valueText, 'type');
           autoFocusSelect(distanceRef.current);
         }}
+        bedCheck={bedOverflow?.check ?? null}
+        onSetBedMax={
+          bedOverflow?.setMaxDistMm != null
+            ? () => {
+                setDistance(formatLengthNumber(bedOverflow.setMaxDistMm!, unit, 3), 'type');
+              }
+            : null
+        }
+        overhangWarn={extrudeOverhangWarn}
         setDistance2={setDistance2}
         setTaper={setTaper}
         setTaper2={setTaper2}
@@ -303,6 +385,9 @@ function ExtrudeHudBody({
   setDistance,
   maxSuggestion,
   onSnapMax,
+  bedCheck,
+  onSetBedMax,
+  overhangWarn,
   setDistance2,
   setTaper,
   setTaper2,
@@ -353,6 +438,9 @@ function ExtrudeHudBody({
   setDistance: (value: string, source: 'type' | 'drag') => void;
   maxSuggestion: { valueText: string; label: string; atMax: boolean } | null;
   onSnapMax: () => void;
+  bedCheck: BedFitCheck | null;
+  onSetBedMax: (() => void) | null;
+  overhangWarn: { maxDeg: number; limitDeg: number } | null;
   setDistance2: (value: string) => void;
   setTaper: (value: string) => void;
   setTaper2: (value: string) => void;
@@ -804,6 +892,32 @@ function ExtrudeHudBody({
           label="Mesh mode"
           title="Keep this extrude as a fast watertight mesh instead of SMLib B-Rep (switchable anytime)"
         />
+      ) : null}
+
+      <BedOverflowBanner check={bedCheck} onSetMax={onSetBedMax} />
+
+      {overhangWarn ? (
+        <div
+          role="status"
+          title={`Extrude creates a ${overhangWarn.maxDeg}° overhang (printer limit ${overhangWarn.limitDeg}°)`}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 5,
+            padding: '4px 7px',
+            borderRadius: 6,
+            border: '1px solid rgba(245, 158, 11, 0.55)',
+            background: 'rgba(245, 158, 11, 0.12)',
+            color: '#fbbf24',
+            fontSize: 10.5,
+            fontWeight: 600,
+          }}
+        >
+          <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+          <span>
+            {overhangWarn.maxDeg}° overhang (limit {overhangWarn.limitDeg}°)
+          </span>
+        </div>
       ) : null}
 
       <HudActions>

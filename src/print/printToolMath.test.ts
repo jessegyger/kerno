@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  checkBedFit,
   classifyFdmFit,
   formatCountRatio,
   isAlignedWithPrintUp,
@@ -7,6 +8,7 @@ import {
   snapMmToLayerHeight,
   wallsToMm,
 } from './printToolMath';
+import { computeOverhangOverlay, overhangAngleFromVerticalDeg } from './overhangAnalysis';
 import { createDocumentPrintProfile, FILAMENT_PRESETS, PRINTER_PRESETS } from './printProfiles';
 
 describe('printToolMath', () => {
@@ -43,5 +45,44 @@ describe('printToolMath', () => {
     expect(classifyFdmFit(profile.material.clearanceStandardMm, profile)).toBe('Standard clearance');
     expect(classifyFdmFit(profile.material.clearanceLooseMm, profile)).toBe('Loose fit');
     expect(classifyFdmFit(5, profile)).toBeNull();
+  });
+
+  it('checks printer bed fit with 90° XY rotation and computes exact maxUniformScale', () => {
+    const mk4 = PRINTER_PRESETS.find((p) => p.presetId === 'prusa-mk4s')!; // 250 x 210 x 220
+    const profile = createDocumentPrintProfile(mk4, FILAMENT_PRESETS[0]!);
+
+    // 200 x 240 fits when rotated 90° on a 250 x 210 bed
+    const rotatedFit = checkBedFit(200, 240, 100, profile);
+    expect(rotatedFit.fits).toBe(true);
+
+    // 260 x 100 x 250 exceeds X (250) and Z (220)
+    const over = checkBedFit(260, 100, 250, profile);
+    expect(over.fits).toBe(false);
+    expect(over.overflowX).toBeCloseTo(10, 4);
+    expect(over.overflowZ).toBeCloseTo(30, 4);
+    expect(over.maxUniformScale).toBeCloseTo(220 / 250, 4);
+  });
+
+  it('computes overhang angles and ignores build-plate contact faces in Overhang Analysis', () => {
+    expect(overhangAngleFromVerticalDeg(0, 0, 1, [0, 0, 1])).toBe(0);
+    expect(overhangAngleFromVerticalDeg(1, 0, 0, [0, 0, 1])).toBe(0);
+    expect(overhangAngleFromVerticalDeg(0, 0, -1, [0, 0, 1])).toBeCloseTo(90, 4);
+    expect(overhangAngleFromVerticalDeg(1, 0, -1, [0, 0, 1])).toBeCloseTo(45, 4);
+
+    // Triangle 1: bottom face on the build plate (z = 0, normal -Z) -> ignored!
+    // Triangle 2: elevated horizontal bridge (z = 10, normal -Z) -> flagged critical!
+    const positions = new Float32Array([
+      0, 0, 0, 10, 0, 0, 0, 10, 0, // CW from top => normal -Z at z=0 (bed contact)
+      0, 0, 10, 0, 10, 10, 10, 0, 10, // normal -Z at z=10 (elevated overhang)
+    ]);
+    const indices = new Uint32Array([0, 2, 1, 3, 4, 5]);
+    const out = computeOverhangOverlay(
+      [{ bodyId: 'body_1', faces: [{ positions, indices }] }],
+      { bodies: { body_1: { id: 'body_1', name: 'Body1', visible: true, color: '#cccccc', opacity: 1 } } },
+      45,
+    );
+    expect(out.positions.length).toBe(9); // Only 1 triangle (3 verts * 3 coords)
+    expect(out.stats.criticalAreaMm2).toBeCloseTo(50, 2);
+    expect(out.stats.marginalAreaMm2).toBe(0);
   });
 });

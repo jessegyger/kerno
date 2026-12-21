@@ -50,6 +50,7 @@ export const GEOMETRY_CHANGES: readonly GeometryChange[] = [
   { epoch: 5, features: ['solid.fillet', 'solid.chamfer'], note: 'Curved-edge and curved-face vertex fillets and chamfers' },
   { epoch: 6, features: ['solid.extrude'], note: 'Push/Pull past vanishing protrusions, curved-wall cuts, and large sketch arcs' },
   { epoch: 7, features: ['solid.extrude', 'solid.removeFaces', 'solid.mirror', 'solid.fillet', 'solid.chamfer'], note: 'Feature mirror, concave-filleted shelf pulls, curved-lip removal, coaxial merging, and analytic cylinder-plane fillets/chamfers' },
+  { kernos: '0.6.81', features: ['solid.fillet', 'solid.chamfer'], note: 'Concave fillets and chamfers continue smoothly across cutout walls and ceilings' },
 ];
 
 /** Installed Kernos (`@classcad/smlibwasm`) version, e.g. `0.6.79`. */

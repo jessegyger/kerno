@@ -29,6 +29,11 @@ export interface HoleDragSpot {
   counterSinkRadius?: number;
   angle?: number;
   drillPointAngle?: number;
+  teardrop?: {
+    peak: number;
+    upAxis: Vec3;
+    angleDeg: number;
+  };
 }
 
 export interface HoleDragMeshResult {
@@ -64,13 +69,31 @@ function cross3(a: Vec3, b: Vec3): Vec3 {
   ];
 }
 
-function frameMat4(origin: Vec3, zDir: Vec3): [
+function frameMat4(origin: Vec3, zDir: Vec3, preferredUp?: Vec3): [
   number, number, number, number,
   number, number, number, number,
   number, number, number, number,
   number, number, number, number,
 ] {
   const z = unit3(zDir, [0, 0, -1]);
+  if (preferredUp) {
+    const up = unit3(preferredUp, [0, 0, 1]);
+    const dot = up[0] * z[0] + up[1] * z[1] + up[2] * z[2];
+    const px = up[0] - dot * z[0];
+    const py = up[1] - dot * z[1];
+    const pz = up[2] - dot * z[2];
+    const pLen = Math.hypot(px, py, pz);
+    if (pLen > 0.15) {
+      const y: Vec3 = [px / pLen, py / pLen, pz / pLen];
+      const x = unit3(cross3(y, z), [1, 0, 0]);
+      return [
+        x[0], x[1], x[2], 0,
+        y[0], y[1], y[2], 0,
+        z[0], z[1], z[2], 0,
+        origin[0], origin[1], origin[2], 1,
+      ];
+    }
+  }
   const hint: Vec3 = Math.abs(z[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
   const x = unit3(cross3(hint, z), [1, 0, 0]);
   const y = unit3(cross3(z, x), [0, 1, 0]);
@@ -80,6 +103,45 @@ function frameMat4(origin: Vec3, zDir: Vec3): [
     z[0], z[1], z[2], 0,
     origin[0], origin[1], origin[2], 1,
   ];
+}
+
+function buildTeardropPolygon(radius: number, peak: number, angleDeg: number, arcSegs = 64): [number, number][] {
+  const alpha = (Math.max(30, Math.min(60, angleDeg)) * Math.PI) / 180;
+  const sinA = Math.sin(alpha);
+  const cosA = Math.cos(alpha);
+  const tx = radius * sinA;
+  const ty = radius * cosA;
+  const yPeak = radius / cosA;
+  const pts: [number, number][] = [];
+
+  // Bottom circular arc CCW from T_left (pi/2 + alpha) around -pi/2 to T_right (2*pi + pi/2 - alpha)
+  const startA = Math.PI * 0.5 + alpha;
+  const endA = Math.PI * 2.5 - alpha;
+  for (let i = 0; i <= arcSegs; i += 1) {
+    const a = startA + ((endA - startA) * i) / arcSegs;
+    pts.push([radius * Math.cos(a), radius * Math.sin(a)]);
+  }
+
+  // Top roof CCW from T_right back to T_left (excluding duplicate endpoints)
+  if (peak >= 0.995) {
+    pts.push([0, yPeak]);
+  } else {
+    const yCrown = radius + peak * (yPeak - radius);
+    const w = Math.max(cosA, (yCrown - ty) / Math.max(1e-6, yPeak - yCrown));
+    const roofSteps = 20;
+    for (let i = 1; i < roofSteps; i += 1) {
+      const u = i / roofSteps;
+      const om = 1 - u;
+      const b0 = om * om;
+      const b1 = 2 * om * u * w;
+      const b2 = u * u;
+      const denom = b0 + b1 + b2;
+      const sx = (b0 * tx + b2 * -tx) / denom;
+      const sy = (b0 * ty + b1 * yPeak + b2 * ty) / denom;
+      pts.push([sx, sy]);
+    }
+  }
+  return pts;
 }
 
 function getOrBuildHostManifold(M: ManifoldToplevel, solid: TessellatedSolid): Manifold | null {
@@ -122,8 +184,21 @@ function buildSingleCutter(M: ManifoldToplevel, spot: HoleDragSpot, segs = 96): 
   };
 
   try {
+    const td = spot.teardrop;
+    const useTeardrop = (() => {
+      if (!td || td.peak <= 0.005) return false;
+      const up = unit3(td.upAxis, [0, 0, 1]);
+      const dot = up[0] * inward[0] + up[1] * inward[1] + up[2] * inward[2];
+      const pLen = Math.hypot(up[0] - dot * inward[0], up[1] - dot * inward[1], up[2] - dot * inward[2]);
+      return pLen > 0.15;
+    })();
+    const makeBore = (r: number, len: number): Manifold =>
+      useTeardrop && td
+        ? M.Manifold.extrude([buildTeardropPolygon(r, td.peak, td.angleDeg)], len)
+        : M.Manifold.cylinder(len, r, r, segs);
+
     const mainLen = spot.depth + lead + exitPad;
-    const rawMain = M.Manifold.cylinder(mainLen, spot.radius, spot.radius, segs);
+    const rawMain = makeBore(spot.radius, mainLen);
     const main = rawMain.translate([0, 0, startDepth]);
     rawMain.delete();
     push(main);
@@ -135,7 +210,7 @@ function buildSingleCutter(M: ManifoldToplevel, spot: HoleDragSpot, segs = 96): 
       spot.counterBoreDepth > 0
     ) {
       const cbLen = Math.min(spot.counterBoreDepth, spot.depth) + lead;
-      const rawCb = M.Manifold.cylinder(cbLen, spot.counterBoreRadius, spot.counterBoreRadius, segs);
+      const rawCb = makeBore(spot.counterBoreRadius, cbLen);
       const cb = rawCb.translate([0, 0, startDepth]);
       rawCb.delete();
       push(cb);
@@ -173,7 +248,7 @@ function buildSingleCutter(M: ManifoldToplevel, spot: HoleDragSpot, segs = 96): 
     if (pieces.length > 1) {
       for (const p of pieces) p.delete();
     }
-    const worldCutter = localUnion.transform(frameMat4(spot.origin, inward));
+    const worldCutter = localUnion.transform(frameMat4(spot.origin, inward, spot.teardrop?.upAxis));
     localUnion.delete();
     if (worldCutter.status() !== 'NoError' || worldCutter.isEmpty()) {
       worldCutter.delete();

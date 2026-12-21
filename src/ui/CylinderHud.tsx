@@ -1,5 +1,8 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useDocumentStore } from '../core/commands/store';
+import { checkBedFit, resolveToolPrintContext, type BedFitCheck } from '../print/printToolMath';
 import { formatSketchMm } from '../sketch/snaps';
+import { BedOverflowBanner } from './BedOverflowBanner';
 import type { PrimitiveOperation, PrimitivePlane } from '../solid/sphere';
 import {
   parseCylinderDiameterMm,
@@ -62,6 +65,29 @@ export function CylinderHud() {
   const diameterRef = useRef<HTMLInputElement>(null);
   const heightRef = useRef<HTMLInputElement>(null);
   const [hotField, setHotField] = useState<'diameter' | 'height' | null>(null);
+  const doc = useDocumentStore((s) => s.document);
+
+  const bedCheck = useMemo(() => {
+    if (!active) return null;
+    const ctx = resolveToolPrintContext(doc, null);
+    if (!ctx) return null;
+    const d = Math.abs(parseCylinderDiameterMm(diameter) ?? 0);
+    const h = Math.abs(parseCylinderHeightMm(height) ?? 0);
+    if (d <= 0 && h <= 0) return null;
+    const check = checkBedFit(d, d, h, ctx.profile);
+    return check.fits ? null : check;
+  }, [active, doc, diameter, height]);
+
+  const handleSetBedMax = () => {
+    if (!bedCheck) return;
+    const maxDia = Math.min(bedCheck.matchedBedX, bedCheck.matchedBedY);
+    const rawD = parseCylinderDiameterMm(diameter) ?? 0;
+    const rawH = parseCylinderHeightMm(height) ?? 0;
+    if (rawD > maxDia) setDiameter(String(maxDia), 'type');
+    if (Math.abs(rawH) > bedCheck.bedZ) {
+      setHeight(String((rawH < 0 ? -1 : 1) * bedCheck.bedZ), 'type');
+    }
+  };
 
   useEffect(() => {
     if (!active) return;
@@ -111,6 +137,8 @@ export function CylinderHud() {
         setDiameter={setDiameter}
         setHeight={setHeight}
         setOperation={setOperation}
+        bedCheck={bedCheck}
+        onSetBedMax={bedCheck ? handleSetBedMax : null}
       />
     </ToolHudShell>
   );
@@ -133,6 +161,8 @@ interface CylinderHudBodyProps {
   setDiameter: (value: string, source?: 'type' | 'drag') => void;
   setHeight: (value: string, source?: 'type' | 'drag') => void;
   setOperation: (op: PrimitiveOperation) => void;
+  bedCheck: BedFitCheck | null;
+  onSetBedMax: (() => void) | null;
 }
 
 function CylinderHudBody({
@@ -152,6 +182,8 @@ function CylinderHudBody({
   setDiameter,
   setHeight,
   setOperation,
+  bedCheck,
+  onSetBedMax,
 }: CylinderHudBodyProps) {
   const layout = useHudLayout();
   const canCommit =
@@ -259,6 +291,8 @@ function CylinderHudBody({
           </HudSegmented>
         </HudSection>
       ) : null}
+
+      <BedOverflowBanner check={bedCheck} onSetMax={onSetBedMax} />
 
       <HudActions>
         <button

@@ -1,5 +1,8 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useDocumentStore } from '../core/commands/store';
+import { checkBedFit, resolveToolPrintContext, type BedFitCheck } from '../print/printToolMath';
 import { formatSketchMm } from '../sketch/snaps';
+import { BedOverflowBanner } from './BedOverflowBanner';
 import type { PrimitiveOperation, PrimitivePlane } from '../solid/sphere';
 import { parseSphereDiameterMm, useSphereStore } from '../solid/sphereSession';
 import { autoFocusSelect, bindDraggedInput } from './dragInput';
@@ -54,6 +57,23 @@ export function SphereHud() {
 
   const diameterRef = useRef<HTMLInputElement>(null);
   const [hot, setHot] = useState(false);
+  const doc = useDocumentStore((s) => s.document);
+
+  const bedCheck = useMemo(() => {
+    if (!active) return null;
+    const ctx = resolveToolPrintContext(doc, null);
+    if (!ctx) return null;
+    const d = Math.abs(parseSphereDiameterMm(diameter) ?? 0);
+    if (d <= 0) return null;
+    const check = checkBedFit(d, d, d, ctx.profile);
+    return check.fits ? null : check;
+  }, [active, doc, diameter]);
+
+  const handleSetBedMax = () => {
+    if (!bedCheck) return;
+    const maxDia = Math.min(bedCheck.matchedBedX, bedCheck.matchedBedY, bedCheck.bedZ);
+    setDiameter(String(maxDia), 'type');
+  };
 
   useEffect(() => {
     if (!active) return;
@@ -91,6 +111,8 @@ export function SphereHud() {
         repickCenter={repickCenter}
         setDiameter={setDiameter}
         setOperation={setOperation}
+        bedCheck={bedCheck}
+        onSetBedMax={bedCheck ? handleSetBedMax : null}
       />
     </ToolHudShell>
   );
@@ -110,6 +132,8 @@ interface SphereHudBodyProps {
   repickCenter: () => void;
   setDiameter: (value: string, source?: 'type' | 'drag') => void;
   setOperation: (op: PrimitiveOperation) => void;
+  bedCheck: BedFitCheck | null;
+  onSetBedMax: (() => void) | null;
 }
 
 function SphereHudBody({
@@ -126,6 +150,8 @@ function SphereHudBody({
   repickCenter,
   setDiameter,
   setOperation,
+  bedCheck,
+  onSetBedMax,
 }: SphereHudBodyProps) {
   const layout = useHudLayout();
   const canCommit = step === 'size' && center !== null && (parseSphereDiameterMm(diameter) ?? 0) > 0;
@@ -208,6 +234,8 @@ function SphereHudBody({
           </HudSection>
         </>
       ) : null}
+
+      <BedOverflowBanner check={bedCheck} onSetMax={onSetBedMax} />
 
       <HudActions>
         <button

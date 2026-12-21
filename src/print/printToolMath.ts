@@ -102,3 +102,171 @@ export function classifyFdmFit(
   if (gapMm <= loose * 1.25) return 'Loose fit';
   return 'Very loose';
 }
+
+export interface BedFitCheck {
+  fits: boolean;
+  printerName: string;
+  spanX: number;
+  spanY: number;
+  spanZ: number;
+  matchedBedX: number;
+  matchedBedY: number;
+  bedZ: number;
+  overflowX: number;
+  overflowY: number;
+  overflowZ: number;
+  /** Maximum uniform scale multiplier <= 1 that fits all 3 axes inside the bed. */
+  maxUniformScale: number;
+  /** Compact human-readable overflow label, e.g. "Z 280 / 256 mm". */
+  detail: string;
+}
+
+/** Build an orthonormal (u, v, up) print-bed frame from a body's normalized Print Up axis. */
+export function printBedFrame(upAxis: Vec3): {
+  u: [number, number, number];
+  v: [number, number, number];
+  up: [number, number, number];
+} {
+  const uLen = Math.hypot(upAxis[0], upAxis[1], upAxis[2]) || 1;
+  const up: [number, number, number] = [upAxis[0] / uLen, upAxis[1] / uLen, upAxis[2] / uLen];
+  if (Math.abs(up[2]) > 0.999) {
+    return { u: [1, 0, 0], v: [0, 1, 0], up };
+  }
+  const ref: Vec3 = Math.abs(up[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  // u = normalize(ref - (ref·up)*up)
+  const d = ref[0] * up[0] + ref[1] * up[1] + ref[2] * up[2];
+  const rx = ref[0] - d * up[0];
+  const ry = ref[1] - d * up[1];
+  const rz = ref[2] - d * up[2];
+  const rLen = Math.hypot(rx, ry, rz) || 1;
+  const u: [number, number, number] = [rx / rLen, ry / rLen, rz / rLen];
+  const v: [number, number, number] = [
+    up[1] * u[2] - up[2] * u[1],
+    up[2] * u[0] - up[0] * u[2],
+    up[0] * u[1] - up[1] * u[0],
+  ];
+  return { u, v, up };
+}
+
+/** Compute oriented (u, v, up) bounding spans of a tessellated solid in millimeters. */
+export function orientedSolidSpans(
+  faces: readonly { positions: Float32Array }[],
+  upAxis: Vec3,
+): {
+  spanX: number;
+  spanY: number;
+  spanZ: number;
+  u: [number, number, number];
+  v: [number, number, number];
+  up: [number, number, number];
+} | null {
+  const frame = printBedFrame(upAxis);
+  let minU = Infinity;
+  let maxU = -Infinity;
+  let minV = Infinity;
+  let maxV = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  let hasPts = false;
+  for (const face of faces) {
+    const pos = face.positions;
+    for (let i = 0; i + 2 < pos.length; i += 3) {
+      const px = pos[i]!;
+      const py = pos[i + 1]!;
+      const pz = pos[i + 2]!;
+      const pu = px * frame.u[0] + py * frame.u[1] + pz * frame.u[2];
+      const pv = px * frame.v[0] + py * frame.v[1] + pz * frame.v[2];
+      const pw = px * frame.up[0] + py * frame.up[1] + pz * frame.up[2];
+      if (pu < minU) minU = pu;
+      if (pu > maxU) maxU = pu;
+      if (pv < minV) minV = pv;
+      if (pv > maxV) maxV = pv;
+      if (pw < minZ) minZ = pw;
+      if (pw > maxZ) maxZ = pw;
+      hasPts = true;
+    }
+  }
+  if (!hasPts) return null;
+  return {
+    spanX: Math.max(0, maxU - minU),
+    spanY: Math.max(0, maxV - minV),
+    spanZ: Math.max(0, maxZ - minZ),
+    ...frame,
+  };
+}
+
+/** Check whether oriented dimensions (spanX, spanY, spanZ) fit inside a printer's build volume (allowing 90° XY rotation). */
+export function checkBedFit(
+  spanX: number,
+  spanY: number,
+  spanZ: number,
+  profile: DocumentPrintProfile,
+): BedFitCheck {
+  const bedX = Math.max(1, profile.printer.bedX);
+  const bedY = Math.max(1, profile.printer.bedY);
+  const bedZ = Math.max(1, profile.printer.bedZ);
+  const eps = 0.05;
+
+  // Test both 0° (X->bedX, Y->bedY) and 90° rotated (X->bedY, Y->bedX) on the build plate.
+  const ovA = Math.max(0, spanX - bedX) + Math.max(0, spanY - bedY);
+  const ovB = Math.max(0, spanX - bedY) + Math.max(0, spanY - bedX);
+  const matchedBedX = ovB < ovA - 1e-4 ? bedY : bedX;
+  const matchedBedY = ovB < ovA - 1e-4 ? bedX : bedY;
+
+  const overflowX = Math.max(0, spanX - matchedBedX);
+  const overflowY = Math.max(0, spanY - matchedBedY);
+  const overflowZ = Math.max(0, spanZ - bedZ);
+  const fits = overflowX <= eps && overflowY <= eps && overflowZ <= eps;
+
+  const scaleA = Math.min(
+    spanX > 1e-6 ? bedX / spanX : 1,
+    spanY > 1e-6 ? bedY / spanY : 1,
+    spanZ > 1e-6 ? bedZ / spanZ : 1,
+  );
+  const scaleB = Math.min(
+    spanX > 1e-6 ? bedY / spanX : 1,
+    spanY > 1e-6 ? bedX / spanY : 1,
+    spanZ > 1e-6 ? bedZ / spanZ : 1,
+  );
+  const maxUniformScale = Math.min(1, Math.max(scaleA, scaleB));
+
+  const parts: string[] = [];
+  if (overflowX > eps) parts.push(`X ${Math.round(spanX)}/${matchedBedX}`);
+  if (overflowY > eps) parts.push(`Y ${Math.round(spanY)}/${matchedBedY}`);
+  if (overflowZ > eps) parts.push(`Z ${Math.round(spanZ)}/${bedZ}`);
+  const detail = parts.length > 0 ? `${parts.join(' · ')} mm` : 'Fits bed';
+
+  return {
+    fits,
+    printerName: profile.printer.name,
+    spanX,
+    spanY,
+    spanZ,
+    matchedBedX,
+    matchedBedY,
+    bedZ,
+    overflowX,
+    overflowY,
+    overflowZ,
+    maxUniformScale,
+    detail,
+  };
+}
+
+/** Check a tessellated solid against its assigned printer's build volume along `upAxis`. */
+export function checkSolidBedFit(
+  solid: { faces: readonly { positions: Float32Array }[] } | null | undefined,
+  profile: DocumentPrintProfile,
+  upAxis: Vec3,
+): (BedFitCheck & { u: [number, number, number]; v: [number, number, number]; up: [number, number, number] }) | null {
+  if (!solid || solid.faces.length === 0) return null;
+  const spans = orientedSolidSpans(solid.faces, upAxis);
+  if (!spans) return null;
+  return {
+    ...checkBedFit(spans.spanX, spans.spanY, spans.spanZ, profile),
+    u: spans.u,
+    v: spans.v,
+    up: spans.up,
+  };
+}
+

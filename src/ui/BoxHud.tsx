@@ -1,5 +1,8 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useDocumentStore } from '../core/commands/store';
+import { checkBedFit, resolveToolPrintContext, type BedFitCheck } from '../print/printToolMath';
 import { formatSketchMm } from '../sketch/snaps';
+import { BedOverflowBanner } from './BedOverflowBanner';
 import type { PrimitiveOperation, PrimitivePlane } from '../solid/sphere';
 import { parseBoxDimMm, useBoxStore } from '../solid/boxSession';
 import { autoFocusSelect, bindDraggedInput } from './dragInput';
@@ -61,6 +64,35 @@ export function BoxHud() {
   const widthRef = useRef<HTMLInputElement>(null);
   const heightRef = useRef<HTMLInputElement>(null);
   const [hotField, setHotField] = useState<'length' | 'width' | 'height' | null>(null);
+  const doc = useDocumentStore((s) => s.document);
+
+  const bedCheck = useMemo(() => {
+    if (!active) return null;
+    const ctx = resolveToolPrintContext(doc, null);
+    if (!ctx) return null;
+    const l = Math.abs(parseBoxDimMm(length) ?? 0);
+    const w = Math.abs(parseBoxDimMm(width) ?? 0);
+    const h = Math.abs(parseBoxDimMm(height) ?? 0);
+    if (l <= 0 && w <= 0 && h <= 0) return null;
+    const check = checkBedFit(l, w, h, ctx.profile);
+    return check.fits ? null : check;
+  }, [active, doc, length, width, height]);
+
+  const handleSetBedMax = () => {
+    if (!bedCheck) return;
+    const rawL = parseBoxDimMm(length) ?? 0;
+    const rawW = parseBoxDimMm(width) ?? 0;
+    const rawH = parseBoxDimMm(height) ?? 0;
+    if (Math.abs(rawL) > bedCheck.matchedBedX) {
+      setLength(String((rawL < 0 ? -1 : 1) * bedCheck.matchedBedX), 'type');
+    }
+    if (Math.abs(rawW) > bedCheck.matchedBedY) {
+      setWidth(String((rawW < 0 ? -1 : 1) * bedCheck.matchedBedY), 'type');
+    }
+    if (Math.abs(rawH) > bedCheck.bedZ) {
+      setHeight(String((rawH < 0 ? -1 : 1) * bedCheck.bedZ), 'type');
+    }
+  };
 
   useEffect(() => {
     if (!active) return;
@@ -115,6 +147,8 @@ export function BoxHud() {
         setWidth={setWidth}
         setHeight={setHeight}
         setOperation={setOperation}
+        bedCheck={bedCheck}
+        onSetBedMax={bedCheck ? handleSetBedMax : null}
       />
     </ToolHudShell>
   );
@@ -140,6 +174,8 @@ interface BoxHudBodyProps {
   setWidth: (value: string, source?: 'type' | 'drag') => void;
   setHeight: (value: string, source?: 'type' | 'drag') => void;
   setOperation: (op: PrimitiveOperation) => void;
+  bedCheck: BedFitCheck | null;
+  onSetBedMax: (() => void) | null;
 }
 
 function BoxHudBody({
@@ -162,6 +198,8 @@ function BoxHudBody({
   setWidth,
   setHeight,
   setOperation,
+  bedCheck,
+  onSetBedMax,
 }: BoxHudBodyProps) {
   const layout = useHudLayout();
   const canCommit =
@@ -288,6 +326,8 @@ function BoxHudBody({
           </HudSegmented>
         </HudSection>
       ) : null}
+
+      <BedOverflowBanner check={bedCheck} onSetMax={onSetBedMax} />
 
       <HudActions>
         <button

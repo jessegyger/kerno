@@ -48,6 +48,7 @@ import {
 } from '../print/printProfiles';
 import { usePrintProfileStore } from '../session/printProfileStore';
 import { useCloudStore } from '../cloud/cloudStore';
+import { useOverhangStore } from '../print/overhangAnalysis';
 import { PrintProfilesIcon } from './menuChromeIcons';
 import { registerPaletteAction } from './paletteActions';
 import { toast } from './Toast';
@@ -116,6 +117,11 @@ function PrintProfilesPageInner() {
   const cloudSignedIn = useCloudStore((s) => Boolean(s.user));
   const prefsSyncStatus = useCloudStore((s) => s.prefsSyncStatus);
   const lastPrefsSyncedAt = useCloudStore((s) => s.lastPrefsSyncedAt);
+  const flushPrefsSync = useCloudStore((s) => s.flushPrefsSync);
+  const overhangWarningsEnabled = useOverhangStore((s) => s.warningsEnabled);
+  const overhangAlwaysShow = useOverhangStore((s) => s.alwaysShowWarnings);
+  const setOverhangWarningsEnabled = useOverhangStore((s) => s.setWarningsEnabled);
+  const setOverhangAlwaysShow = useOverhangStore((s) => s.setAlwaysShowWarnings);
   const selectedPrinterId = usePrintProfileStore((s) => s.selectedPrinterId);
   const selectedMaterialId = usePrintProfileStore((s) => s.selectedMaterialId);
   const closePage = usePrintProfileStore((s) => s.closePage);
@@ -458,6 +464,27 @@ function PrintProfilesPageInner() {
                             ? `Synced (${new Date(lastPrefsSyncedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })})`
                             : 'Cloud sync ready'}
                     </span>
+                    <button
+                      type="button"
+                      disabled={prefsSyncStatus === 'syncing'}
+                      onClick={() => {
+                        void flushPrefsSync();
+                      }}
+                      title="Sync Print Profiles with your mycad.space cloud account now"
+                      style={{
+                        border: `1px solid ${cssVar('border')}`,
+                        borderRadius: 5,
+                        background: cssVar('section-bg'),
+                        color: cssVar('text'),
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        padding: '1px 7px',
+                        cursor: prefsSyncStatus === 'syncing' ? 'default' : 'pointer',
+                        opacity: prefsSyncStatus === 'syncing' ? 0.6 : 1,
+                      }}
+                    >
+                      {prefsSyncStatus === 'syncing' ? 'Syncing…' : 'Sync Now'}
+                    </button>
                   </>
                 ) : (
                   <span>saved in browser (sign in on mycad.space to sync)</span>
@@ -466,7 +493,49 @@ function PrintProfilesPageInner() {
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <label
+              title="Enable automatic 3D-print overhang heatmap warnings when a Print Profile is active"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                fontSize: 11.5,
+                color: cssVar('text-muted'),
+                cursor: 'pointer',
+                userSelect: 'none',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={overhangWarningsEnabled}
+                onChange={(e) => setOverhangWarningsEnabled(e.target.checked)}
+                style={{ margin: 0, cursor: 'pointer', accentColor: cssVar('accent') }}
+              />
+              <span>Overhang warnings</span>
+            </label>
+            <label
+              title="Keep overhang warnings visible on printed parts all the time (uncheck to show only during live tool previews)"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                fontSize: 11.5,
+                color: overhangWarningsEnabled ? cssVar('text-muted') : cssVar('text-faint'),
+                opacity: overhangWarningsEnabled ? 1 : 0.55,
+                cursor: overhangWarningsEnabled ? 'pointer' : 'not-allowed',
+                userSelect: 'none',
+              }}
+            >
+              <input
+                type="checkbox"
+                disabled={!overhangWarningsEnabled}
+                checked={overhangAlwaysShow}
+                onChange={(e) => setOverhangAlwaysShow(e.target.checked)}
+                style={{ margin: 0, cursor: overhangWarningsEnabled ? 'pointer' : 'not-allowed', accentColor: cssVar('accent') }}
+              />
+              <span>Always show</span>
+            </label>
             {printers.length > 0 ? (
               <button
                 type="button"

@@ -330,12 +330,14 @@ export function SketchToolbar() {
         ...rawConstructionGroup.tools.filter(
           (t) =>
             t.id !== 'sectionAnalysis' &&
+            t.id !== 'overhangAnalysis' &&
             t.id !== 'measure' &&
             t.id !== 'comparator' &&
             t.id !== 'physics',
         ),
         ...rawConstructionGroup.tools.filter((t) => t.id === 'measure'),
         ...rawConstructionGroup.tools.filter((t) => t.id === 'sectionAnalysis'),
+        ...rawConstructionGroup.tools.filter((t) => t.id === 'overhangAnalysis'),
         ...rawConstructionGroup.tools.filter((t) => t.id === 'physics'),
         ...rawConstructionGroup.tools.filter((t) => t.id === 'comparator'),
       ],
@@ -346,6 +348,7 @@ export function SketchToolbar() {
       for (const tool of grp.tools) {
         const color =
           tool.id === 'sectionAnalysis' ||
+          tool.id === 'overhangAnalysis' ||
           tool.id === 'measure' ||
           tool.id === 'comparator' ||
           tool.id === 'physics'

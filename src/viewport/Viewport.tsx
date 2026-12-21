@@ -236,6 +236,7 @@ import {
 import { createMoveGizmo, type MoveGizmoHandle } from '../solid/moveGizmo';
 import { useSectionAnalysisStore, parseSectionOffsetMm } from '../solid/sectionAnalysisSession';
 import { usePrintOrientationStore } from '../print/printOrientationSession';
+import { computeOverhangOverlay, useOverhangStore } from '../print/overhangAnalysis';
 import { bodyPrintUpAxis, effectiveLayerHeightMm, resolveBodyPrintProfile } from '../print/printProfiles';
 import { usePhysicsStore } from '../physics/physicsSession';
 import { usePhysicsViewport } from '../physics/usePhysicsViewport';
@@ -852,6 +853,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const holeKind = useHoleStore((s) => s.kind);
   const holeSize = useHoleStore((s) => s.size);
   const holeDrillPoint = useHoleStore((s) => s.drillPoint);
+  const holeTeardrop = useHoleStore((s) => s.teardrop);
+  const holeTeardropPeak = useHoleStore((s) => s.teardropPeak);
   const holeReversed = useHoleStore((s) => s.reversed);
   const holeOffsetMode = useHoleStore((s) => s.offsetMode);
   const holeOffsetText = useHoleStore((s) => s.offset);
@@ -970,6 +973,10 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const printOrientBrowserHoveredBodyId = usePrintOrientationStore((s) => s.browserHoveredBodyId);
   const printOrientShowOrigin = usePrintOrientationStore((s) => s.showOrigin);
   const printOrientHoveredOriginPlane = usePrintOrientationStore((s) => s.hoveredOriginPlane);
+  const overhangActive = useOverhangStore((s) => s.active);
+  const overhangWarningsEnabled = useOverhangStore((s) => s.warningsEnabled);
+  const overhangAlwaysShow = useOverhangStore((s) => s.alwaysShowWarnings);
+  const overhangThresholdDeg = useOverhangStore((s) => s.thresholdOverrideDeg);
   const measureActive = useMeasureStore((s) => s.active);
   const measureSelections = useMeasureStore((s) => s.selections);
   const measureHovered = useMeasureStore((s) => s.hovered);
@@ -1337,6 +1344,8 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
   const lastSectionMatSigRef = useRef<string>('');
   const sectionOverlayGroupRef = useRef<THREE.Group>(new THREE.Group());
   const printOrientOverlayGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const overhangOverlayGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const refreshOverhangOverlayRef = useRef<() => void>(() => {});
   const sectionArrowGroupRef = useRef<THREE.Group>(new THREE.Group());
   const sectionArrowsRef = useRef<ExtrudeArrow[]>([]);
   const sectionBallRef = useRef<THREE.Group | null>(null);
@@ -2426,6 +2435,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
     scene.add(sectionCapGroupRef.current);
     scene.add(sectionOverlayGroupRef.current);
     scene.add(printOrientOverlayGroupRef.current);
+    scene.add(overhangOverlayGroupRef.current);
     scene.add(sectionArrowGroupRef.current);
     scene.add(shellArrowGroupRef.current);
     scene.add(scaleArrowGroupRef.current);
@@ -3300,6 +3310,7 @@ export const Viewport: React.FC<ViewportProps> = ({ onSelectFace }) => {
       sectionCapGroupRef.current,
       sectionOverlayGroupRef.current,
       printOrientOverlayGroupRef.current,
+      overhangOverlayGroupRef.current,
       sectionArrowGroupRef.current,
       shellArrowGroupRef.current,
       scaleArrowGroupRef.current,
@@ -8568,6 +8579,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       setExtrudePreviewBusy(previewRef.current, arrowsRef.current, true);
     }
     applyPullHideRef.current();
+    refreshOverhangOverlayRef.current();
   }, [extrudeActive, extrudeEditingId, extrudeEditHeldUnchanged, editingSolidsPending, kernelCommitProbing, loops, loopSelected, extrudeDistance, extrudeDistance2, extrudeTaper, extrudeTaper2, extrudeSpan, extrudeOperation, extrudeReversed, extrudeFace, extrudeFaces, extrudeFaceBinding, extrudePullMode, extrudeOffsetType, extrudeSketchFreeToMove, extrudeBindingAtTip, solids, previewSolids, previewError, document, kernelStatus, kernelGeneration]);
 
   useEffect(() => {
@@ -11262,6 +11274,328 @@ function disposeThreeObject(obj: THREE.Object3D): void {
   ]);
 
   useEffect(() => {
+    const group = overhangOverlayGroupRef.current;
+    const clear = () => {
+      const had = group.children.length > 0;
+      while (group.children.length > 0) {
+        const obj = group.children[0] as THREE.Mesh;
+        group.remove(obj);
+        if (obj.geometry) obj.geometry.dispose();
+        const mat = obj.material;
+        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+        else if (mat) mat.dispose();
+      }
+      if (had) markSceneDirtyRef.current();
+    };
+
+    const rebuild = () => {
+      clear();
+      const hasPrintProfile = (document.printProfiles?.length ?? 0) > 0;
+      const draftHasPreview = Boolean(draftActive && draftPreviewBodyIdRef.current && draftPreviewGroupRef.current.children.length > 0);
+      const holeHasDragMesh = Boolean(holeActive && holeDragReplaceBodyIdRef.current && holeDragMeshGroupRef.current.children.length > 0);
+      const extrudeJoinPreviewActive = Boolean(
+        extrudeActive &&
+          extrudeOperation === 'join' &&
+          !extrudeEditHeldUnchanged &&
+          (!previewSolids || previewSolids.length === 0) &&
+          previewRef.current.children.length > 0,
+      );
+      const extrudeCutPreviewActive = Boolean(
+        extrudeActive &&
+          extrudeOperation === 'cut' &&
+          !extrudeEditHeldUnchanged &&
+          (!previewSolids || previewSolids.length === 0) &&
+          previewRef.current.children.length > 0,
+      );
+      const autoOverhang =
+        hasPrintProfile &&
+        overhangWarningsEnabled &&
+        (overhangAlwaysShow ||
+          Boolean(previewSolids && previewSolids.length > 0) ||
+          draftHasPreview ||
+          holeHasDragMesh ||
+          extrudeJoinPreviewActive ||
+          extrudeCutPreviewActive);
+      if (!overhangActive && !autoOverhang) {
+        useOverhangStore.getState().setExtrudePreviewWarn(null);
+        return;
+      }
+
+      // Include live Draft, Hole, and Sketch Extrude Join fast drag meshes.
+      let solidsForOverhang: {
+        bodyId?: string;
+        faces: readonly { positions: Float32Array; normals?: Float32Array; indices: Uint32Array }[];
+      }[] = displaySolids.slice();
+
+      const extractGroupFaces = (grp: THREE.Group, excludeRoots?: Set<THREE.Object3D>) => {
+        const list: { positions: Float32Array; normals?: Float32Array; indices: Uint32Array }[] = [];
+        grp.updateWorldMatrix(true, true);
+        const tmpV = new THREE.Vector3();
+        const tmpN = new THREE.Vector3();
+        const normalMat = new THREE.Matrix3();
+        const isIdentity = (m: THREE.Matrix4) => {
+          const e = m.elements;
+          return (
+            Math.abs(e[0]! - 1) < 1e-6 &&
+            Math.abs(e[5]! - 1) < 1e-6 &&
+            Math.abs(e[10]! - 1) < 1e-6 &&
+            Math.abs(e[15]! - 1) < 1e-6 &&
+            Math.abs(e[1]!) < 1e-6 &&
+            Math.abs(e[2]!) < 1e-6 &&
+            Math.abs(e[3]!) < 1e-6 &&
+            Math.abs(e[4]!) < 1e-6 &&
+            Math.abs(e[6]!) < 1e-6 &&
+            Math.abs(e[7]!) < 1e-6 &&
+            Math.abs(e[8]!) < 1e-6 &&
+            Math.abs(e[9]!) < 1e-6 &&
+            Math.abs(e[11]!) < 1e-6 &&
+            Math.abs(e[12]!) < 1e-6 &&
+            Math.abs(e[13]!) < 1e-6 &&
+            Math.abs(e[14]!) < 1e-6
+          );
+        };
+        grp.traverse((child) => {
+          if (!(child instanceof THREE.Mesh) || !child.visible) return;
+          if (excludeRoots && excludeRoots.size > 0) {
+            let cur: THREE.Object3D | null = child;
+            while (cur && cur !== grp) {
+              if (excludeRoots.has(cur)) return;
+              cur = cur.parent;
+            }
+          }
+          const geo = child.geometry as THREE.BufferGeometry | undefined;
+          const posAttr = geo?.getAttribute('position');
+          if (!posAttr || !(posAttr.array instanceof Float32Array) || posAttr.count < 3) return;
+          const nrmAttr = geo?.getAttribute('normal');
+          const idxAttr = geo?.getIndex();
+          let indices: Uint32Array;
+          if (idxAttr && idxAttr.array) {
+            indices = idxAttr.array instanceof Uint32Array ? idxAttr.array : new Uint32Array(idxAttr.array);
+          } else {
+            indices = new Uint32Array(posAttr.count);
+            for (let k = 0; k < posAttr.count; k += 1) indices[k] = k;
+          }
+          let positions: Float32Array = posAttr.array;
+          let normals: Float32Array | undefined =
+            nrmAttr?.array instanceof Float32Array ? nrmAttr.array : undefined;
+          if (!isIdentity(child.matrixWorld)) {
+            positions = new Float32Array(posAttr.array.length);
+            for (let i = 0; i + 2 < posAttr.array.length; i += 3) {
+              tmpV.set(posAttr.array[i]!, posAttr.array[i + 1]!, posAttr.array[i + 2]!).applyMatrix4(child.matrixWorld);
+              positions[i] = tmpV.x;
+              positions[i + 1] = tmpV.y;
+              positions[i + 2] = tmpV.z;
+            }
+            if (normals) {
+              normalMat.getNormalMatrix(child.matrixWorld);
+              const outN = new Float32Array(normals.length);
+              for (let i = 0; i + 2 < normals.length; i += 3) {
+                tmpN.set(normals[i]!, normals[i + 1]!, normals[i + 2]!).applyMatrix3(normalMat).normalize();
+                outN[i] = tmpN.x;
+                outN[i + 1] = tmpN.y;
+                outN[i + 2] = tmpN.z;
+              }
+              normals = outN;
+            }
+          }
+          list.push({ positions, normals, indices });
+        });
+        return list;
+      };
+
+      if (draftHasPreview && draftPreviewBodyIdRef.current) {
+        const draftFacesList = extractGroupFaces(draftPreviewGroupRef.current);
+        if (draftFacesList.length > 0) {
+          const replacedId = draftPreviewBodyIdRef.current;
+          solidsForOverhang = [
+            ...solidsForOverhang.filter((s) => s.bodyId !== replacedId),
+            { bodyId: replacedId, faces: draftFacesList },
+          ];
+        }
+      }
+
+      if (holeHasDragMesh && holeDragReplaceBodyIdRef.current) {
+        const holeFacesList = extractGroupFaces(holeDragMeshGroupRef.current);
+        if (holeFacesList.length > 0) {
+          const replacedId = holeDragReplaceBodyIdRef.current;
+          solidsForOverhang = [
+            ...solidsForOverhang.filter((s) => s.bodyId !== replacedId),
+            { bodyId: replacedId, faces: holeFacesList },
+          ];
+        }
+      }
+
+      let extrudeWarnUpdate: { maxDeg: number; limitDeg: number } | null = null;
+      if ((extrudeJoinPreviewActive || extrudeCutPreviewActive) && solidsForOverhang.length > 0) {
+        const arrowRoots = new Set<THREE.Object3D>(arrowsRef.current.map((a) => a.root));
+        const previewFaces = extractGroupFaces(previewRef.current, arrowRoots);
+        if (previewFaces.length > 0) {
+          const hostBodyId =
+            extrudeFace?.bodyId ??
+            extrudeFaces[0]?.bodyId ??
+            solidsForOverhang.find((s) => !s.bodyId || document.bodies[s.bodyId]?.visible !== false)?.bodyId;
+          const hostIdx = hostBodyId
+            ? solidsForOverhang.findIndex((s) => s.bodyId === hostBodyId)
+            : 0;
+          const targetIdx = hostIdx >= 0 ? hostIdx : 0;
+          const hostSolid = solidsForOverhang[targetIdx]!;
+          const up = hostSolid.bodyId
+            ? bodyPrintUpAxis(document.bodies[hostSolid.bodyId])
+            : ([0, 0, 1] as [number, number, number]);
+          let hostMinAlongUp = Infinity;
+          let hostMaxAlongUp = -Infinity;
+          let hMinX = Infinity, hMaxX = -Infinity;
+          let hMinY = Infinity, hMaxY = -Infinity;
+          let hMinZ = Infinity, hMaxZ = -Infinity;
+          for (const f of hostSolid.faces) {
+            const p = f.positions;
+            for (let i = 0; i + 2 < p.length; i += 3) {
+              const x = p[i]!, y = p[i + 1]!, z = p[i + 2]!;
+              if (x < hMinX) hMinX = x;
+              if (x > hMaxX) hMaxX = x;
+              if (y < hMinY) hMinY = y;
+              if (y > hMaxY) hMaxY = y;
+              if (z < hMinZ) hMinZ = z;
+              if (z > hMaxZ) hMaxZ = z;
+              const h = x * up[0] + y * up[1] + z * up[2];
+              if (h < hostMinAlongUp) hostMinAlongUp = h;
+              if (h > hostMaxAlongUp) hostMaxAlongUp = h;
+            }
+          }
+          if (extrudeJoinPreviewActive) {
+            for (const f of previewFaces) {
+              const p = f.positions;
+              for (let i = 0; i + 2 < p.length; i += 3) {
+                const h = p[i]! * up[0] + p[i + 1]! * up[1] + p[i + 2]! * up[2];
+                if (h < hostMinAlongUp) hostMinAlongUp = h;
+              }
+            }
+            solidsForOverhang = solidsForOverhang.map((s, idx) =>
+              idx === targetIdx ? { ...s, faces: [...s.faces, ...previewFaces] } : s,
+            );
+            const joinRes = computeOverhangOverlay(
+              [{ bodyId: hostSolid.bodyId, minAlongUpOverride: hostMinAlongUp, faces: previewFaces }],
+              document,
+              null,
+            );
+            if (joinRes.stats.maxAngleDeg >= joinRes.stats.effectiveThresholdDeg + 0.5) {
+              extrudeWarnUpdate = {
+                maxDeg: Math.round(joinRes.stats.maxAngleDeg),
+                limitDeg: Math.round(joinRes.stats.effectiveThresholdDeg),
+              };
+            }
+          } else if (extrudeCutPreviewActive && Number.isFinite(hostMinAlongUp) && Number.isFinite(hostMaxAlongUp)) {
+            // A subtracted cut prism leaves cavity walls with INVERTED normals inside the host body.
+            // Filter to triangles inside the host body bbox and strictly below the top surface so
+            // vertical pocket openings never falsely warn, while horizontal rectangle/circle cuts do!
+            const cutCavityFaces: { positions: Float32Array; normals?: Float32Array; indices: Uint32Array }[] = [];
+            for (const f of previewFaces) {
+              const p = f.positions;
+              const idx = f.indices;
+              const kept: number[] = [];
+              for (let t = 0; t + 2 < idx.length; t += 3) {
+                const i0 = idx[t]!, i1 = idx[t + 1]!, i2 = idx[t + 2]!;
+                const cx = (p[i0 * 3]! + p[i1 * 3]! + p[i2 * 3]!) / 3;
+                const cy = (p[i0 * 3 + 1]! + p[i1 * 3 + 1]! + p[i2 * 3 + 1]!) / 3;
+                const cz = (p[i0 * 3 + 2]! + p[i1 * 3 + 2]! + p[i2 * 3 + 2]!) / 3;
+                if (
+                  cx < hMinX - 0.05 || cx > hMaxX + 0.05 ||
+                  cy < hMinY - 0.05 || cy > hMaxY + 0.05 ||
+                  cz < hMinZ - 0.05 || cz > hMaxZ + 0.05
+                ) {
+                  continue;
+                }
+                const ch = cx * up[0] + cy * up[1] + cz * up[2];
+                if (ch >= hostMaxAlongUp - 0.08) continue;
+                // Flip winding (i0, i2, i1) so geometric normal points INTO the cut cavity.
+                kept.push(i0, i2, i1);
+              }
+              if (kept.length > 0) {
+                let flippedNormals: Float32Array | undefined;
+                if (f.normals) {
+                  flippedNormals = new Float32Array(f.normals.length);
+                  for (let k = 0; k < f.normals.length; k += 1) {
+                    flippedNormals[k] = -f.normals[k]!;
+                  }
+                }
+                cutCavityFaces.push({
+                  positions: p,
+                  normals: flippedNormals,
+                  indices: new Uint32Array(kept),
+                });
+              }
+            }
+            if (cutCavityFaces.length > 0) {
+              solidsForOverhang = solidsForOverhang.map((s, idx) =>
+                idx === targetIdx ? { ...s, faces: [...s.faces, ...cutCavityFaces] } : s,
+              );
+              const cutRes = computeOverhangOverlay(
+                [{ bodyId: hostSolid.bodyId, minAlongUpOverride: hostMinAlongUp, faces: cutCavityFaces }],
+                document,
+                null,
+              );
+              if (cutRes.stats.maxAngleDeg >= cutRes.stats.effectiveThresholdDeg + 0.5) {
+                extrudeWarnUpdate = {
+                  maxDeg: Math.round(cutRes.stats.maxAngleDeg),
+                  limitDeg: Math.round(cutRes.stats.effectiveThresholdDeg),
+                };
+              }
+            }
+          }
+        }
+      }
+      useOverhangStore.getState().setExtrudePreviewWarn(extrudeWarnUpdate);
+
+      const result = computeOverhangOverlay(solidsForOverhang, document, overhangActive ? overhangThresholdDeg : null);
+      if (overhangActive) {
+        useOverhangStore.getState().setStats(result.stats);
+      }
+      if (result.positions.length > 0) {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(result.positions, 3));
+        geo.setAttribute('color', new THREE.BufferAttribute(result.colors, 3));
+        const mat = new THREE.MeshBasicMaterial({
+          vertexColors: true,
+          transparent: true,
+          opacity: overhangActive ? 0.72 : 0.65,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
+        });
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.renderOrder = 25;
+        group.add(mesh);
+        markSceneDirtyRef.current();
+      }
+    };
+
+    refreshOverhangOverlayRef.current = rebuild;
+    rebuild();
+    return clear;
+  }, [
+    overhangActive,
+    overhangWarningsEnabled,
+    overhangAlwaysShow,
+    overhangThresholdDeg,
+    displaySolids,
+    previewSolids,
+    draftActive,
+    draftAngle,
+    draftBodyId,
+    draftFaces,
+    draftPullPlane,
+    holeActive,
+    extrudeActive,
+    extrudeOperation,
+    extrudeFace,
+    extrudeFaces,
+    extrudeEditHeldUnchanged,
+    document,
+  ]);
+
+  useEffect(() => {
     const shellGroup = shellArrowGroupRef.current;
     const holeGroup = holeArrowGroupRef.current;
     const shellSpec = shellActive && shellAnchor
@@ -11571,6 +11905,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     draftPreviewBodyIdRef.current = draftBodyId;
     draftPreviewHoldSolidsRef.current = solids;
     applyPullHideRef.current();
+    refreshOverhangOverlayRef.current();
     markSceneDirtyRef.current?.();
 
     return () => {
@@ -13050,6 +13385,21 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         counterSinkRadius: tool.counterSinkRadius,
         angle: tool.angle,
         drillPointAngle: tool.drillPointAngle,
+        ...(holeTeardrop !== 'off' && holeTeardropPeak > 0.005
+          ? (() => {
+              const targetBodyId = spot.bodyId || holeBodyId || holePlacement.bodyId;
+              const bodyPrint = targetBodyId ? resolveBodyPrintProfile(document, targetBodyId) : null;
+              return {
+                teardrop: {
+                  peak: holeTeardropPeak,
+                  upAxis: bodyPrintUpAxis(document.bodies[targetBodyId]),
+                  angleDeg: bodyPrint
+                    ? Math.max(30, Math.min(60, 90 - bodyPrint.profile.printer.maxOverhangDeg))
+                    : 45,
+                },
+              };
+            })()
+          : {}),
       };
     });
 
@@ -13140,10 +13490,13 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       syncHoleCutPreview(group, null);
     }
     applyPullHideRef.current();
+    refreshOverhangOverlayRef.current();
     markSceneDirtyRef.current?.();
   }, [
     holeActive,
     holeXray,
+    holeTeardrop,
+    holeTeardropPeak,
     holePreviewDrag,
     holeDragHandle,
     holeManifoldReady,

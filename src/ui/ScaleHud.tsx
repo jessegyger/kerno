@@ -1,6 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useDocumentStore } from '../core/commands/store';
 import { useScaleStore } from '../solid/scaleSession';
 import { useKernelStore } from '../kernel/client';
+import { checkBedFit, orientedSolidSpans, resolveToolPrintContext, type BedFitCheck } from '../print/printToolMath';
+import { BedOverflowBanner } from './BedOverflowBanner';
 import { bindDraggedInput } from './dragInput';
 import {
   HudActions,
@@ -39,6 +42,8 @@ function ScaleHudInner() {
   const deltaDistance = useScaleStore((s) => s.deltaDistance);
   const error = useScaleStore((s) => s.error);
   const previewError = useKernelStore((s) => (active ? s.previewError : null));
+  const solids = useKernelStore((s) => s.solids);
+  const doc = useDocumentStore((s) => s.document);
 
   const setPickStep = useScaleStore((s) => s.setPickStep);
   const clearBodies = useScaleStore((s) => s.clearBodies);
@@ -75,6 +80,58 @@ function ScaleHudInner() {
   }, [active]);
 
   const shownError = error || previewError;
+
+  const bedCheck = useMemo(() => {
+    const bodyId = bodies[0] ?? null;
+    if (!bodyId) return null;
+    const ctx = resolveToolPrintContext(doc, bodyId);
+    if (!ctx) return null;
+    const baseSolid = solids.find((s) => s.bodyId === bodyId);
+    if (!baseSolid) return null;
+    const spans = orientedSolidSpans(baseSolid.faces, ctx.upAxis);
+    if (!spans) return null;
+    let mulX = 1;
+    let mulY = 1;
+    let mulZ = 1;
+    if (mode === 'uniform') {
+      const f = Math.abs(Number.parseFloat(factor));
+      if (!Number.isFinite(f) || f <= 0) return null;
+      mulX = f;
+      mulY = f;
+      mulZ = f;
+    } else {
+      const fx = Math.abs(Number.parseFloat(sx));
+      const fy = Math.abs(Number.parseFloat(sy));
+      const fz = Math.abs(Number.parseFloat(sz));
+      mulX = Number.isFinite(fx) && fx > 0 ? fx : 1;
+      mulY = Number.isFinite(fy) && fy > 0 ? fy : 1;
+      mulZ = Number.isFinite(fz) && fz > 0 ? fz : 1;
+    }
+    const check = checkBedFit(spans.spanX * mulX, spans.spanY * mulY, spans.spanZ * mulZ, ctx.profile);
+    return check.fits ? null : check;
+  }, [bodies, doc, solids, mode, factor, sx, sy, sz]);
+
+  const handleSetBedMax = () => {
+    if (!bedCheck) return;
+    if (mode === 'uniform') {
+      const cur = Number.parseFloat(factor) || 1;
+      const next = Math.max(0.01, Math.floor(cur * bedCheck.maxUniformScale * 1000) / 1000);
+      setFactor(String(next), 'type');
+    } else {
+      const curX = Number.parseFloat(sx) || 1;
+      const curY = Number.parseFloat(sy) || 1;
+      const curZ = Number.parseFloat(sz) || 1;
+      if (bedCheck.overflowX > 0.05 && bedCheck.spanX > 1e-6) {
+        setAxisFactor('sx', String(Math.max(0.01, Math.floor(curX * (bedCheck.matchedBedX / bedCheck.spanX) * 1000) / 1000)), 'type');
+      }
+      if (bedCheck.overflowY > 0.05 && bedCheck.spanY > 1e-6) {
+        setAxisFactor('sy', String(Math.max(0.01, Math.floor(curY * (bedCheck.matchedBedY / bedCheck.spanY) * 1000) / 1000)), 'type');
+      }
+      if (bedCheck.overflowZ > 0.05 && bedCheck.spanZ > 1e-6) {
+        setAxisFactor('sz', String(Math.max(0.01, Math.floor(curZ * (bedCheck.bedZ / bedCheck.spanZ) * 1000) / 1000)), 'type');
+      }
+    }
+  };
 
   return (
     <ToolHudShell
@@ -116,6 +173,8 @@ function ScaleHudInner() {
         clearAnchorPoint={clearAnchorPoint}
         clearRefFace={clearRefFace}
         setDeltaDistance={setDeltaDistance}
+        bedCheck={bedCheck}
+        onSetBedMax={bedCheck ? handleSetBedMax : null}
       />
     </ToolHudShell>
   );
@@ -147,6 +206,8 @@ function ScaleHudBody({
   clearAnchorPoint,
   clearRefFace,
   setDeltaDistance,
+  bedCheck,
+  onSetBedMax,
 }: {
   pickStep: 'bodies' | 'anchorPoint' | 'refFace' | 'snapTarget';
   bodiesCount: number;
@@ -173,6 +234,8 @@ function ScaleHudBody({
   clearAnchorPoint: () => void;
   clearRefFace: () => void;
   setDeltaDistance: (val: string, source?: 'type' | 'drag') => void;
+  bedCheck: BedFitCheck | null;
+  onSetBedMax: (() => void) | null;
 }) {
   const layout = useHudLayout();
   const displayUnit = useDisplayLengthUnit();
@@ -452,6 +515,8 @@ function ScaleHudBody({
           ))}
         </>
       )}
+
+      <BedOverflowBanner check={bedCheck} onSetMax={onSetBedMax} />
 
       <HudActions>
         <button

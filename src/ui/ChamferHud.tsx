@@ -1,6 +1,10 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle } from 'lucide-react';
+import { useDocumentStore } from '../core/commands/store';
 import { formatLength } from '../core/expressions/units';
 import { useKernelStore } from '../kernel/client';
+import { computeOverhangOverlay } from '../print/overhangAnalysis';
+import { resolveToolPrintContext } from '../print/printToolMath';
 import type { ChamferCornerFlavor } from '../solid/chamfer';
 import { useChamferStore } from '../solid/chamferSession';
 import type { ConcentricWallRef, VertexTargetRef } from '../solid/fillet';
@@ -45,6 +49,8 @@ export function ChamferHud() {
   const setConcentricWall = useChamferStore((s) => s.setConcentricWall);
   const swapConcentricWallRef = useChamferStore((s) => s.swapConcentricWallRef);
   const solids = useKernelStore((s) => s.solids);
+  const previewSolids = useKernelStore((s) => s.previewSolids);
+  const doc = useDocumentStore((s) => s.document);
   const { canMitre, canSetback } = useMemo(() => filletCornerAvailability(edges, solids), [edges, solids]);
   const wallInfo = useMemo(() => detectConcentricWallPairs(edges, solids), [edges, solids]);
   const error = useChamferStore((s) => s.error);
@@ -89,6 +95,34 @@ export function ChamferHud() {
     if (concentricWall && wallInfo.pairCount === 0) setConcentricWall(false);
   }, [active, solids.length, cornerFlavor, canMitre, canSetback, mode, setCornerFlavor, concentricWall, wallInfo.pairCount, setConcentricWall]);
 
+  const chamferPrintInfo = useMemo(() => {
+    if (!active || isVertexMode) return null;
+    const d1 = Math.abs(Number.parseFloat(distance1) || 0);
+    const d2 = mode === 'twoDistance' ? Math.abs(Number.parseFloat(distance2) || 0) : d1;
+    let angleLabel = '45°';
+    if (mode === 'twoDistance' && d1 > 1e-4 && d2 > 1e-4) {
+      const a1 = (Math.atan2(d2, d1) * 180) / Math.PI;
+      const a2 = 90 - a1;
+      angleLabel = Math.abs(a1 - a2) < 0.2 ? '45°' : `${a1.toFixed(1)}° / ${a2.toFixed(1)}°`;
+    }
+    const bodyId = edges[0]?.body ?? null;
+    const ctx = resolveToolPrintContext(doc, bodyId);
+    let overhangWarn: { maxDeg: number; limitDeg: number } | null = null;
+    if (ctx && previewSolids && previewSolids.length > 0) {
+      const target = bodyId ? previewSolids.filter((s) => s.bodyId === bodyId) : previewSolids;
+      if (target.length > 0) {
+        const res = computeOverhangOverlay(target, doc, null);
+        if (res.stats.maxAngleDeg >= ctx.profile.printer.maxOverhangDeg) {
+          overhangWarn = {
+            maxDeg: Math.round(res.stats.maxAngleDeg),
+            limitDeg: Math.round(ctx.profile.printer.maxOverhangDeg),
+          };
+        }
+      }
+    }
+    return { angleLabel, overhangWarn };
+  }, [active, isVertexMode, mode, distance1, distance2, edges, doc, previewSolids]);
+
   if (!active) return null;
 
   return (
@@ -118,6 +152,8 @@ export function ChamferHud() {
         d1Ref={d1Ref}
         d2Ref={d2Ref}
         snapEnabled={vertexSnapEnabled}
+        chamferAngleLabel={chamferPrintInfo?.angleLabel ?? null}
+        overhangWarn={chamferPrintInfo?.overhangWarn ?? null}
         setHot={setHot}
         setMode={setMode}
         setCornerFlavor={setCornerFlavor}
@@ -153,6 +189,8 @@ function ChamferHudBody({
   d1Ref,
   d2Ref,
   snapEnabled,
+  chamferAngleLabel,
+  overhangWarn,
   setHot,
   setMode,
   setCornerFlavor,
@@ -180,6 +218,8 @@ function ChamferHudBody({
   d1Ref: React.RefObject<HTMLInputElement | null>;
   d2Ref: React.RefObject<HTMLInputElement | null>;
   snapEnabled: boolean;
+  chamferAngleLabel: string | null;
+  overhangWarn: { maxDeg: number; limitDeg: number } | null;
   setHot: (hot: 'd1' | 'd2' | null) => void;
   setMode: (mode: 'equal' | 'twoDistance') => void;
   setCornerFlavor: (cornerFlavor: ChamferCornerFlavor) => void;
@@ -540,6 +580,44 @@ function ChamferHudBody({
           onChangeDistances={(dists) => setVertexEdgeDistances(0, dists)}
         />
       )}
+
+      {chamferAngleLabel && !(edgesCount === 0 && vertices.length > 0) ? (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 6,
+            fontSize: 11,
+            color: cssVar('text-muted'),
+            padding: '0 2px',
+          }}
+        >
+          <span>Angle: <strong style={{ color: cssVar('text'), fontVariantNumeric: 'tabular-nums' }}>{chamferAngleLabel}</strong></span>
+          {overhangWarn ? (
+            <span
+              role="status"
+              title={`Chamfer creates a ${overhangWarn.maxDeg}° overhang (printer limit ${overhangWarn.limitDeg}°)`}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: '1px 6px',
+                borderRadius: 999,
+                border: '1px solid rgba(245, 158, 11, 0.6)',
+                background: 'rgba(245, 158, 11, 0.16)',
+                color: '#fbbf24',
+                fontSize: 10.5,
+                fontWeight: 600,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <AlertTriangle size={11} />
+              <span>{overhangWarn.maxDeg}° overhang</span>
+            </span>
+          ) : null}
+        </div>
+      ) : null}
 
       <HudActions>
         <button type="submit" style={commitBtn} title="Apply chamfer (Enter)">

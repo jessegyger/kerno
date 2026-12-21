@@ -62,6 +62,7 @@ import { CornerGear } from './ui/CornerGear';
 import { SettingsApp } from './ui/SettingsApp';
 import { AssetsPage } from './ui/AssetsPage';
 import { PrintOrientationHud } from './ui/PrintOrientationHud';
+import { OverhangHud } from './ui/OverhangHud';
 import { PrintProfilesPage } from './ui/PrintProfilesPage';
 import { PrintDialog } from './ui/PrintDialog';
 import { VariablesWindow } from './ui/VariablesWindow';
@@ -622,6 +623,7 @@ export const App: React.FC = () => {
       <AppearanceHud />
       <SectionAnalysisHud />
       <PrintOrientationHud />
+      <OverhangHud />
       <PhysicsHud />
       <ConstructionPlaneHud />
       <MeasureHud />
