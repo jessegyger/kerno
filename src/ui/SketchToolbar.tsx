@@ -168,6 +168,7 @@ export function SketchToolbar() {
   const resetToolbars = useToolbarStore((s) => s.resetToolbars);
 
   const [openMenu, setOpenMenu] = useState<OpenMenuState | null>(null);
+  const [menuOverflows, setMenuOverflows] = useState(false);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [hoveredItemId, setHoveredItemId] = useState<string | null>(null);
   const [hoveredCustomizeKey, setHoveredCustomizeKey] = useState<string | null>(null);
@@ -222,6 +223,15 @@ export function SketchToolbar() {
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  useLayoutEffect(() => {
+    const el = menuPanelRef.current;
+    if (!openMenu || !el) {
+      setMenuOverflows(false);
+      return;
+    }
+    setMenuOverflows(el.scrollHeight > el.clientHeight + 2);
+  }, [openMenu, viewportSize]);
 
   // Measure toolbar dimensions so clamping, centering, and snapping use live sizes
   useEffect(() => {
@@ -840,8 +850,9 @@ export function SketchToolbar() {
       if (ev.type === 'pointercancel') return;
       if (source.kind === 'catalog-tool') setOpenMenu(null);
 
-      // Require the slide-in settle confirmation outside Customize Mode so brief brushes cancel safely
-      if (!dropReady && !customizing) return;
+      // Require the slide-in settle confirmation outside Customize Mode so brief brushes cancel safely.
+      // Catalog drags pulled out of a dropdown menu are explicit, so commit them on release right away.
+      if (!dropReady && !customizing && source.kind !== 'catalog-tool') return;
 
       const drop = currentDrop;
       if (source.kind === 'catalog-tool') {
@@ -1001,10 +1012,14 @@ export function SketchToolbar() {
       maxHeight: '72vh',
       overflowY: 'auto',
       scrollbarWidth: 'none',
+      touchAction: draggingFromMenu || customizing || !menuOverflows ? 'none' : 'pan-y',
       zIndex: surfaceZ,
       ...(draggingFromMenu ? { opacity: 0, pointerEvents: 'none' } : null),
     };
   };
+
+  const menuItemTouchAction: CSSProperties['touchAction'] =
+    customizing || !menuOverflows ? 'none' : 'pan-y';
 
   const activeGroup =
     openMenu && openMenu.menuId !== 'file' ? groups[openMenu.menuId] : null;
@@ -1818,10 +1833,16 @@ export function SketchToolbar() {
                     )
                   }
                   onClick={() => {
+                    if (performance.now() < suppressClickUntilRef.current) return;
                     if (!customizing) {
                       setOpenMenu(null);
                       entry.tool.start();
                     }
+                  }}
+                  style={{
+                    touchAction: menuItemTouchAction,
+                    userSelect: 'none',
+                    WebkitUserSelect: 'none',
                   }}
                 >
                   {entry.tool.icon}
@@ -1880,6 +1901,7 @@ export function SketchToolbar() {
                         )
                       }
                       onClick={() => {
+                        if (performance.now() < suppressClickUntilRef.current) return;
                         if (!customizing) {
                           setOpenMenu(null);
                           useVariablesWindow.getState().show();
@@ -1890,6 +1912,9 @@ export function SketchToolbar() {
                         borderLeft: `3px solid ${cssVar('palette-analysis')}`,
                         paddingLeft: 8,
                         cursor: customizing ? 'grab' : 'pointer',
+                        touchAction: menuItemTouchAction,
+                        userSelect: 'none',
+                        WebkitUserSelect: 'none',
                       }}
                     >
                       <span
@@ -1925,6 +1950,7 @@ export function SketchToolbar() {
                     )
                   }
                   onClick={() => {
+                    if (performance.now() < suppressClickUntilRef.current) return;
                     if (!customizing) runTool(tool);
                   }}
                   onContextMenu={(ev) => {
@@ -1959,6 +1985,9 @@ export function SketchToolbar() {
                     borderLeft: `3px solid ${color}`,
                     paddingLeft: 8,
                     cursor: customizing ? 'grab' : 'pointer',
+                    touchAction: menuItemTouchAction,
+                    userSelect: 'none',
+                    WebkitUserSelect: 'none',
                   }}
                 >
                   <span style={{ display: 'inline-flex', alignItems: 'center', color, flex: 'none' }}>
