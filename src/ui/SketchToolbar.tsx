@@ -784,7 +784,6 @@ export function SketchToolbar() {
       } catch {
         // ignore
       }
-      if (source.kind === 'catalog-tool') setOpenMenu(null);
       currentDrop = computeDropTarget(x, y);
       scheduleSettle(currentDrop, x, y);
     };
@@ -838,6 +837,8 @@ export function SketchToolbar() {
       suppressClickUntilRef.current = performance.now() + 300;
       suppressContextUntilRef.current = performance.now() + 500;
       setItemDrag(null);
+      if (ev.type === 'pointercancel') return;
+      if (source.kind === 'catalog-tool') setOpenMenu(null);
 
       // Require the slide-in settle confirmation outside Customize Mode so brief brushes cancel safely
       if (!dropReady && !customizing) return;
@@ -990,6 +991,7 @@ export function SketchToolbar() {
     left = Math.max(8, Math.min(vw - menuWidth - 8, left));
     top = Math.max(8, Math.min(vh - 120, top));
 
+    const draggingFromMenu = itemDrag?.source.kind === 'catalog-tool';
     return {
       ...menuPanelStyle,
       position: 'fixed',
@@ -1000,6 +1002,7 @@ export function SketchToolbar() {
       overflowY: 'auto',
       scrollbarWidth: 'none',
       zIndex: surfaceZ,
+      ...(draggingFromMenu ? { opacity: 0, pointerEvents: 'none' } : null),
     };
   };
 
@@ -1087,11 +1090,13 @@ export function SketchToolbar() {
                 display: 'inline-flex',
                 flexDirection: isVertical ? 'column' : 'row',
                 alignItems: 'center',
-                flexWrap: usePhoneFullWidth ? 'wrap' : 'nowrap',
-                justifyContent: 'center',
+                flexWrap: 'wrap',
+                justifyContent: 'flex-start',
                 gap: chrome.phone ? 3 : Math.max(4, Math.round(6 * iconScale)),
                 padding: chrome.phone ? 3 : 4,
+                boxSizing: 'border-box',
                 maxWidth: usePhoneFullWidth ? '100%' : 'calc(100vw - 12px)',
+                maxHeight: isVertical ? 'calc(100vh - 76px)' : undefined,
                 pointerEvents: 'auto',
                 touchAction: 'none',
                 borderRadius: 10,
