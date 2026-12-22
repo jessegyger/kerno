@@ -496,19 +496,64 @@ export function SketchToolbar() {
     isItemDraggingRef.current ||
     performance.now() < suppressContextUntilRef.current;
 
-  // Start dragging a toolbar by its grip handle or empty background (always available)
-  const beginBarDrag = (bar: ToolbarInstance, event: ReactPointerEvent<HTMLDivElement>) => {
+  const buildToolbarMenuItems = (bar: ToolbarInstance): ContextMenuState['items'] => {
+    const isVertical = bar.orientation === 'vertical';
+    const menuItems: ContextMenuState['items'] = [
+      {
+        label: customizing ? 'Finish Customizing' : 'Customize Toolbars…',
+        icon: <SlidersHorizontal size={14} />,
+        onClick: () => setCustomizing(!customizing),
+      },
+      {
+        label: 'Add Divider',
+        icon: <Plus size={14} />,
+        onClick: () => addDivider(bar.id),
+      },
+    ];
+    if (bar.dock === 'float') {
+      menuItems.push({
+        label: isVertical ? 'Flip to Horizontal' : 'Flip to Vertical',
+        icon: <RotateCw size={14} />,
+        onClick: () => rotateToolbar(bar.id),
+      });
+    }
+    if (toolbars.length > 1) {
+      menuItems.push({
+        label: 'Remove Toolbar',
+        icon: <Trash2 size={14} />,
+        danger: true,
+        onClick: () => removeToolbar(bar.id),
+      });
+    }
+    menuItems.push({
+      label: 'Reset All Toolbars',
+      icon: <RotateCcw size={14} />,
+      onClick: () => resetToolbars(),
+    });
+    return menuItems;
+  };
+
+  // Start dragging a toolbar by its grip handle or empty background (always available).
+  // On the grip handle, a short tap without crossing the drag threshold opens the toolbar menu.
+  const beginBarDrag = (
+    bar: ToolbarInstance,
+    event: ReactPointerEvent<HTMLDivElement>,
+    options?: { openMenuOnTap?: boolean },
+  ) => {
     if (event.button !== 0 && event.pointerType === 'mouse') return;
     event.preventDefault();
     event.stopPropagation();
     const captureEl = event.currentTarget;
     const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const dragThreshold = event.pointerType === 'mouse' ? 6 : 8;
+    let moved = false;
     try {
       captureEl.setPointerCapture(pointerId);
     } catch {
       // Synthetic or unsupported pointer capture
     }
-    isBarDraggingRef.current = true;
     suppressContextUntilRef.current = performance.now() + 800;
     setOpenMenu(null);
     setContextMenu(null);
@@ -553,6 +598,13 @@ export function SketchToolbar() {
 
     const onMove = (ev: PointerEvent) => {
       if (ev.pointerId !== pointerId) return;
+      if (!moved) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < dragThreshold) {
+          return;
+        }
+        moved = true;
+        isBarDraggingRef.current = true;
+      }
       const curSize = activeOrientation === bar.orientation ? initialSize : swappedSize;
       const flippedSize = activeOrientation === bar.orientation ? swappedSize : initialSize;
       const rawLeft = ev.clientX - offsetX;
@@ -606,13 +658,17 @@ export function SketchToolbar() {
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
       setBarDrag(null);
-      moveToolbar(bar.id, {
-        dock: lastSnapped.dock,
-        x: lastSnapped.x,
-        y: lastSnapped.y,
-        orientation: lastSnapped.orientation,
-        centered: lastSnapped.centered,
-      });
+      if (moved) {
+        moveToolbar(bar.id, {
+          dock: lastSnapped.dock,
+          x: lastSnapped.x,
+          y: lastSnapped.y,
+          orientation: lastSnapped.orientation,
+          centered: lastSnapped.centered,
+        });
+      } else if (options?.openMenuOnTap && ev.type !== 'pointercancel') {
+        openContextMenuAt(ev.clientX, ev.clientY, buildToolbarMenuItems(bar));
+      }
     };
 
     window.addEventListener('pointermove', onMove);
@@ -1015,39 +1071,7 @@ export function SketchToolbar() {
               event.preventDefault();
               event.stopPropagation();
               if (isContextSuppressed()) return;
-              const menuItems: ContextMenuState['items'] = [
-                {
-                  label: customizing ? 'Finish Customizing' : 'Customize Toolbars…',
-                  icon: <SlidersHorizontal size={14} />,
-                  onClick: () => setCustomizing(!customizing),
-                },
-                {
-                  label: 'Add Divider',
-                  icon: <Plus size={14} />,
-                  onClick: () => addDivider(bar.id),
-                },
-              ];
-              if (bar.dock === 'float') {
-                menuItems.push({
-                  label: isVertical ? 'Flip to Horizontal' : 'Flip to Vertical',
-                  icon: <RotateCw size={14} />,
-                  onClick: () => rotateToolbar(bar.id),
-                });
-              }
-              if (toolbars.length > 1) {
-                menuItems.push({
-                  label: 'Remove Toolbar',
-                  icon: <Trash2 size={14} />,
-                  danger: true,
-                  onClick: () => removeToolbar(bar.id),
-                });
-              }
-              menuItems.push({
-                label: 'Reset All Toolbars',
-                icon: <RotateCcw size={14} />,
-                onClick: () => resetToolbars(),
-              });
-              openContextMenuAt(event.clientX, event.clientY, menuItems);
+              openContextMenuAt(event.clientX, event.clientY, buildToolbarMenuItems(bar));
             }}
           >
             <div
@@ -1076,20 +1100,20 @@ export function SketchToolbar() {
                 boxShadow: isDraggingThis ? '0 10px 28px rgba(0,0,0,0.35)' : cssVar('shadow'),
               }}
             >
-              {/* Always-draggable grip handle to move / dock / magnetically snap */}
+              {/* Always-draggable grip handle to move / dock / magnetically snap; tap for toolbar menu */}
               <div
                 role="button"
                 tabIndex={-1}
-                aria-label="Move toolbar"
-                title="Drag to move or dock toolbar"
+                aria-label="Move toolbar or open toolbar menu"
+                title="Drag to move or dock toolbar · Tap for menu"
                 data-toolbar-grip={bar.id}
-                onPointerDown={(event) => beginBarDrag(bar, event)}
+                onPointerDown={(event) => beginBarDrag(bar, event, { openMenuOnTap: true })}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  width: isVertical ? buttonSize - 4 : 20,
-                  height: isVertical ? 20 : buttonSize - 4,
+                  width: isVertical ? buttonSize - 4 : 24,
+                  height: isVertical ? 24 : buttonSize - 4,
                   color: cssVar('text-faint'),
                   cursor: isDraggingThis ? 'grabbing' : 'grab',
                   touchAction: 'none',
