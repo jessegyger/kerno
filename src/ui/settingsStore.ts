@@ -22,9 +22,12 @@ export type SettingsIoMode = 'import' | 'insert' | 'export';
 export type ProjectionMode = 'isometric' | 'perspective' | 'perspective-ortho';
 /** Device-local only (never synced to cloud): Auto shows on tablet/phone, On forces it, Off hides it. */
 export type TouchKeysSetting = 'auto' | 'on' | 'off';
+/** Device-local only (never synced to cloud): Auto shows on tablet/phone, On forces it, Off hides it. */
+export type QuickActionsSetting = 'auto' | 'on' | 'off';
 
 const PROJECTION_KEY = 'gcad:projection:v1';
 const TOUCH_KEYS_KEY = 'gcad:touchKeys:v1';
+const QUICK_ACTIONS_KEY = 'gcad:quickActions:v1';
 const PERF_LOG_KEY = 'gcad:showPerfLog:v1';
 const CONFIRM_BEFORE_CLOSE_KEY = 'gcad:confirmBeforeClose:v1';
 const AUTO_LOOK_AT_SKETCH_KEY = 'gcad:autoLookAtSketch:v1';
@@ -332,6 +335,25 @@ function saveTouchKeys(mode: TouchKeysSetting): void {
   }
 }
 
+function loadQuickActions(): QuickActionsSetting {
+  if (typeof window === 'undefined' || !window.localStorage) return 'auto';
+  try {
+    const raw = window.localStorage.getItem(QUICK_ACTIONS_KEY);
+    return raw === 'on' || raw === 'off' ? raw : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+function saveQuickActions(mode: QuickActionsSetting): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(QUICK_ACTIONS_KEY, mode);
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
 interface SettingsState {
   open: boolean;
   section: SettingsSection;
@@ -339,6 +361,7 @@ interface SettingsState {
   exportBodyId: string | null;
   projection: ProjectionMode;
   touchKeys: TouchKeysSetting;
+  quickActions: QuickActionsSetting;
   showPerfLog: boolean;
   showVersionStamp: boolean;
   confirmBeforeClose: boolean;
@@ -358,6 +381,7 @@ interface SettingsState {
   setProjection: (projection: ProjectionMode) => void;
   applyProjection: (projection: ProjectionMode) => void;
   setTouchKeys: (mode: TouchKeysSetting) => void;
+  setQuickActions: (mode: QuickActionsSetting) => void;
   setShowPerfLog: (show: boolean) => void;
   setShowVersionStamp: (show: boolean) => void;
   setConfirmBeforeClose: (enabled: boolean) => void;
@@ -383,6 +407,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   exportBodyId: null,
   projection: loadProjection(),
   touchKeys: loadTouchKeys(),
+  quickActions: loadQuickActions(),
   showPerfLog: loadShowPerfLog(),
   showVersionStamp: loadShowVersionStamp(),
   confirmBeforeClose: loadConfirmBeforeClose(),
@@ -449,6 +474,11 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   setTouchKeys: (touchKeys) => {
     saveTouchKeys(touchKeys);
     set({ touchKeys });
+  },
+  // Intentionally local-only: do NOT sync quickActions to cloud across devices.
+  setQuickActions: (quickActions) => {
+    saveQuickActions(quickActions);
+    set({ quickActions });
   },
   setShowPerfLog: (showPerfLog) => {
     saveShowPerfLog(showPerfLog);

@@ -691,6 +691,8 @@ function GeneralSection() {
   const setProjection = useSettingsStore((s) => s.setProjection);
   const touchKeys = useSettingsStore((s) => s.touchKeys);
   const setTouchKeys = useSettingsStore((s) => s.setTouchKeys);
+  const quickActions = useSettingsStore((s) => s.quickActions);
+  const setQuickActions = useSettingsStore((s) => s.setQuickActions);
   const showPerfLog = useSettingsStore((s) => s.showPerfLog);
   const setShowPerfLog = useSettingsStore((s) => s.setShowPerfLog);
   const showVersionStamp = useSettingsStore((s) => s.showVersionStamp);
@@ -765,6 +767,27 @@ function GeneralSection() {
           label="Off"
           active={touchKeys === 'off'}
           onClick={() => setTouchKeys('off')}
+        />
+      </PlaceholderCard>
+
+      <PlaceholderCard
+        title="Selection quick actions (this device only)"
+        body="Subtle floating icon bar near a tapped face, edge, or sketch line offering quick tools (Push/Pull, Extrude, Move, Fillet, Chamfer, Offset). On automatically for tablets and phones, off on desktop."
+      >
+        <ModeChip
+          label="Auto (Tablet / Phone)"
+          active={quickActions === 'auto'}
+          onClick={() => setQuickActions('auto')}
+        />
+        <ModeChip
+          label="Always On"
+          active={quickActions === 'on'}
+          onClick={() => setQuickActions('on')}
+        />
+        <ModeChip
+          label="Off"
+          active={quickActions === 'off'}
+          onClick={() => setQuickActions('off')}
         />
       </PlaceholderCard>
 

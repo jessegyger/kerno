@@ -76,6 +76,7 @@ import { UpdateBanner } from './ui/UpdateBanner';
 import { initialPenBarrelState, stepPenBarrel } from './ui/penBarrel';
 import { useCloudStore } from './cloud/cloudStore';
 import { useSettingsStore } from './ui/settingsStore';
+import { QuickActionsPopup } from './ui/QuickActionsPopup';
 import { usePrintStore } from './print/printStore';
 import { cssVar } from './ui/theme';
 import './core/commands/coreCommands'; // Ensure core commands are registered
@@ -643,6 +644,7 @@ export const App: React.FC = () => {
       <FusionImportWindow />
       <FusionLibraryPage />
       <TouchKeysBar onTogglePalette={() => setIsCommandPaletteOpen((prev) => !prev)} />
+      <QuickActionsPopup />
       <UpdateBanner />
       <ToastHost />
       <MinimizedWindowTray />

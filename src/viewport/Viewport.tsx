@@ -414,6 +414,7 @@ import {
 } from './thumbnailCapture';
 import { isOrthoFaceDirection, orthoViewHeight, orthoZoomForDistance, perspectiveReach } from './projection';
 import { useSettingsStore, type ProjectionMode } from '../ui/settingsStore';
+import { useQuickActionsStore } from '../ui/quickActionsStore';
 import { useAiStore } from '../ui/ai/aiStore';
 import { marqueeAdds } from '../ui/ai/picker';
 import { facesInMarquee } from './aiMarqueeFaces';
@@ -16981,6 +16982,7 @@ function disposeThreeObject(obj: THREE.Object3D): void {
       } else {
         useSelectionStore.getState().clickRegion(target.loop.key, additive);
       }
+      useQuickActionsStore.getState().show(e.clientX, e.clientY, 'region');
       return;
     }
     if (target?.kind === 'stroke' && (kernelAcceptsModelEdits() || target.stroke.kind !== 'edge')) {
@@ -17015,6 +17017,9 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         useSelectionStore.getState().clearRegions();
         useSelectionStore.getState().selectFeature(null);
       }
+      useQuickActionsStore
+        .getState()
+        .show(e.clientX, e.clientY, curveHit.kind === 'edge' ? 'edge' : 'sketchLine');
       return;
     }
     const pickRect = rendererRef.current.domElement.getBoundingClientRect();
@@ -17033,21 +17038,26 @@ function disposeThreeObject(obj: THREE.Object3D): void {
         // Shift or Ctrl keeps the faces already picked, so a run of them can be
         // chosen in one go; a plain click still replaces the pick.
         useSelectionStore.getState().clickFace(picked, additive);
+        const stillPicked = useSelectionStore
+          .getState()
+          .items.some(
+            (item) =>
+              item.kind === 'topo' &&
+              item.ref.body === picked.bodyId &&
+              item.ref.name === picked.faceName,
+          );
         if (onSelectFace) {
-          const stillPicked = useSelectionStore
-            .getState()
-            .items.some(
-              (item) =>
-                item.kind === 'topo' &&
-                item.ref.body === picked.bodyId &&
-                item.ref.name === picked.faceName,
-            );
           onSelectFace(stillPicked ? picked.faceName : null);
         }
         if (!additive) {
           useSelectionStore.getState().clearRegions();
           useSelectionStore.getState().clearCurves();
           useSelectionStore.getState().selectFeature(null);
+        }
+        if (stillPicked) {
+          useQuickActionsStore.getState().show(e.clientX, e.clientY, 'face');
+        } else if (pickedFacesOf(useSelectionStore.getState().items).length === 0) {
+          useQuickActionsStore.getState().hide();
         }
       }
       return;
@@ -17058,10 +17068,12 @@ function disposeThreeObject(obj: THREE.Object3D): void {
     if (cpId) {
       useSelectionStore.getState().clear();
       useSelectionStore.getState().selectFeature(cpId);
+      useQuickActionsStore.getState().hide();
       if (onSelectFace) onSelectFace(null);
       return;
     }
     useSelectionStore.getState().clear();
+    useQuickActionsStore.getState().hide();
     if (onSelectFace) onSelectFace(null);
   };
 
